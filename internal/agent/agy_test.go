@@ -22,6 +22,7 @@ func TestAgy(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")
+	mpath := filepath.Join(home, ".gemini", "antigravity-cli", agyMagpieSettings)
 	os.MkdirAll(filepath.Dir(path), 0o755)
 	// the user's own: a model of theirs on their own Gemini key, and a
 	// setting magpie has nothing to do with
@@ -40,9 +41,9 @@ func TestAgy(t *testing.T) {
 }
 `
 	os.WriteFile(path, []byte(orig), 0o644)
-	read := func() map[string]any {
+	read := func(p string) map[string]any {
 		t.Helper()
-		b, _ := os.ReadFile(path)
+		b, _ := os.ReadFile(p)
 		var m map[string]any
 		if err := json.Unmarshal(b, &m); err != nil {
 			t.Fatalf("%v\n%s", err, b)
@@ -59,9 +60,13 @@ func TestAgy(t *testing.T) {
 	if err := a.Apply("model", "magpie/deepseek/pro"); err != nil {
 		t.Fatal(err)
 	}
-	m := read()
+	// settings.json stays completely untouched; magpie writes magpie-settings.json
+	if got := agyRead(t, path); got != orig {
+		t.Fatalf("settings.json was modified:\n%s", got)
+	}
+	m := read(mpath)
 	if m["model"] != "magpie/deepseek/pro" || m["modelProvider"] != "gemini" {
-		t.Fatalf("not wired: %v", m)
+		t.Fatalf("not wired in magpie-settings.json: %v", m)
 	}
 	cm := m["customModelsConfig"].(map[string]any)["customModels"].(map[string]any)
 	want := map[string]any{"apiProvider": "API_PROVIDER_GOOGLE_GEMINI", "modelName": "deepseek/pro"}
@@ -71,25 +76,22 @@ func TestAgy(t *testing.T) {
 	if cm["magpie/deepseek/flash"] == nil || cm["mine"] == nil {
 		t.Fatalf("custom models: %v", cm)
 	}
-	if ws, _ := m["trustedWorkspaces"].([]any); len(ws) != 1 {
-		t.Fatalf("other keys lost: %v", m)
-	}
 	if d := a.Drift(); d != nil {
 		t.Fatalf("drift: %+v", d)
 	}
 	l := a.Launch()
-	if want := "GEMINI_API_KEY=" + gateway.TokenFor("agy") + " GOOGLE_GEMINI_BASE_URL=" + gateway.URL() + " agy --model 'magpie/deepseek/pro'"; runtime.GOOS != "windows" && l != want {
-		t.Fatalf("launch: %q", l)
+	if want := "GEMINI_API_KEY=" + gateway.TokenFor("agy") + " GOOGLE_GEMINI_BASE_URL=" + gateway.URL() + " agy --settings '" + mpath + "' --model 'magpie/deepseek/pro'"; runtime.GOOS != "windows" && l != want {
+		t.Fatalf("launch: %q, want %q", l, want)
 	}
 	if n := a.Notice(); !strings.Contains(n, l) {
 		t.Fatalf("notice: %q", n)
 	}
-	// another of magpie's keeps the user's stashed
+	// another of magpie's updates magpie-settings.json and leaves settings.json alone
 	if err := a.Apply("model", "magpie/deepseek/flash"); err != nil {
 		t.Fatal(err)
 	}
-	// something else sets modelProvider back: agy asks Google directly
-	os.WriteFile(path, []byte(strings.Replace(agyRead(t, path), `"gemini"`, `"vertex"`, 1)), 0o644)
+	// something else sets modelProvider back in magpie-settings.json: drift catches it
+	os.WriteFile(mpath, []byte(strings.Replace(agyRead(t, mpath), `"gemini"`, `"vertex"`, 1)), 0o644)
 	if d := a.Drift(); d == nil || d.Kind != "unwired" {
 		t.Fatalf("drift: %+v", d)
 	}
@@ -98,9 +100,12 @@ func TestAgy(t *testing.T) {
 	if len(opts) == 0 || opts[0].Value != "mine" || opts[0].Group != "Antigravity CLI" {
 		t.Fatalf("options: %+v", opts)
 	}
-	// as installed: the user's model and provider back, magpie's models out
+	// as installed: magpie-settings.json removed, user's settings.json untouched
 	if err := a.Apply("model", ""); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(mpath); !os.IsNotExist(err) {
+		t.Fatalf("magpie-settings.json not removed: %v", err)
 	}
 	var back, was map[string]any
 	json.Unmarshal([]byte(agyRead(t, path)), &back)

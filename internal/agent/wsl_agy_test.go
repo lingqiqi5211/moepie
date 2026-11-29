@@ -89,9 +89,9 @@ func TestWSLAgyPick(t *testing.T) {
 	if !strings.HasPrefix(key, "wsl-") || !strings.HasSuffix(key, "-agy") {
 		t.Fatalf("key %q", key)
 	}
-	settings := filepath.Join(dhome, ".gemini", "antigravity-cli", "settings.json")
-	if m, _ := edit.GetJSON(settings, "model"); m != "magpie/relay/glm-4.6" {
-		t.Fatalf("settings.json:\n%s", readFile(settings))
+	mcfg := filepath.Join(dhome, ".gemini", "antigravity-cli", agyMagpieSettings)
+	if m, _ := edit.GetJSON(mcfg, "model"); m != "magpie/relay/glm-4.6" {
+		t.Fatalf("magpie-settings.json:\n%s", readFile(mcfg))
 	}
 	for _, p := range []string{bashrc, zshrc} {
 		body := readFile(p)
@@ -188,14 +188,19 @@ func TestWSLAgyFunctionRuns(t *testing.T) {
 			}
 			return strings.TrimSpace(string(out))
 		}
-		if got := run("-p 'hi there'"); got != on+" args=--model magpie/relay/glm-4.6 -p hi there" {
+		mcfg := filepath.Join(dhome, ".gemini", "antigravity-cli", agyMagpieSettings)
+		if got := run("-p 'hi there'"); got != on+" args=--settings "+mcfg+" --model magpie/relay/glm-4.6 -p hi there" {
 			t.Errorf("%s: %s", c.sh, got)
 		}
-		if got := run("--model=own -p hi"); got != on+" args=--model=own -p hi" {
+		if got := run("--model=own -p hi"); got != on+" args=--settings "+mcfg+" --model=own -p hi" {
 			t.Errorf("%s, a model given: %s", c.sh, got)
 		}
+		if got := run("remote-control"); got != "key= url= args=remote-control" {
+			t.Errorf("%s, remote-control: %s", c.sh, got)
+		}
 	}
-	// the user picked their own model in agy: it starts as it is
+	// the user stepped off magpie (magpie-settings.json removed): it starts as it is
+	os.Remove(filepath.Join(dhome, ".gemini", "antigravity-cli", agyMagpieSettings))
 	settings := filepath.Join(dhome, ".gemini", "antigravity-cli", "settings.json")
 	if err := edit.SetJSON(settings, edit.KV{Path: "model", Value: "gemini-3-pro"}); err != nil {
 		t.Fatal(err)

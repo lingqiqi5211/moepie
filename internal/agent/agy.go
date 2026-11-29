@@ -44,6 +44,7 @@ import (
 )
 
 const agyModels = "customModelsConfig.customModels"
+const agyMagpieSettings = "magpie-settings.json"
 
 // AgyLaunch is the command that starts agy on magpie's gateway and one of
 // its custom models, in the shell of this system. Its key names agy: its
@@ -52,28 +53,49 @@ const agyModels = "customModelsConfig.customModels"
 // (x-goog-api-key) alone. A command copied before, with the plain token,
 // still reaches magpie.
 func AgyLaunch(model string) string {
-	return agyLaunchAt(gateway.URL(), agentKey("agy"), model, runtime.GOOS == "windows")
+	home, _ := homes()
+	cfg := filepath.Join(home, ".gemini", "antigravity-cli", agyMagpieSettings)
+	return agyLaunchAt(gateway.URL(), agentKey("agy"), model, cfg, runtime.GOOS == "windows")
 }
 
 // agyLaunchAt is AgyLaunch for agy reaching the gateway at gw with key, in
-// PowerShell or a POSIX shell.
-func agyLaunchAt(gw, key, model string, powershell bool) string {
+// PowerShell or a POSIX shell, carrying --settings when settingsPath is set.
+func agyLaunchAt(gw, key, model, settingsPath string, powershell bool) string {
 	if powershell {
-		return `$env:GEMINI_API_KEY="` + key + `"; $env:GOOGLE_GEMINI_BASE_URL="` + gw + `"; agy --model '` + strings.ReplaceAll(model, "'", "''") + `'`
+		setArg := ""
+		if settingsPath != "" {
+			setArg = ` --settings '` + strings.ReplaceAll(settingsPath, "'", "''") + `'`
+		}
+		return `$env:GEMINI_API_KEY="` + key + `"; $env:GOOGLE_GEMINI_BASE_URL="` + gw + `"; agy` + setArg + ` --model '` + strings.ReplaceAll(model, "'", "''") + `'`
 	}
-	return "GEMINI_API_KEY=" + key + " GOOGLE_GEMINI_BASE_URL=" + gw + " agy --model '" + strings.ReplaceAll(model, "'", `'\''`) + "'"
+	setArg := ""
+	if settingsPath != "" {
+		setArg = " --settings '" + strings.ReplaceAll(settingsPath, "'", `'\''`) + "'"
+	}
+	return "GEMINI_API_KEY=" + key + " GOOGLE_GEMINI_BASE_URL=" + gw + " agy" + setArg + " --model '" + strings.ReplaceAll(model, "'", `'\''`) + "'"
 }
 
 // AgyStart is what starts agy on magpie, the variables and the model,
-// while settings.json's model is one of magpie's; nil and "" otherwise,
-// when agy starts as it is.
+// while magpie-settings.json's (or legacy settings.json's) model is one of
+// magpie's; nil and "" otherwise, when agy starts as it is.
 func AgyStart() (env []string, model string) {
+	env, model, _ = AgyStartConfig()
+	return env, model
+}
+
+// AgyStartConfig is AgyStart plus the path to magpie-settings.json to pass
+// via --settings ("" for legacy settings.json wiring).
+func AgyStartConfig() (env []string, model, settingsPath string) {
 	home, _ := homes()
-	m := jsonGet(filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"), "model")()
-	if !usesMagpie(m) {
-		return nil, ""
+	dir := filepath.Join(home, ".gemini", "antigravity-cli")
+	mp := filepath.Join(dir, agyMagpieSettings)
+	if m := jsonGet(mp, "model")(); usesMagpie(m) {
+		return []string{"GEMINI_API_KEY=" + agentKey("agy"), "GOOGLE_GEMINI_BASE_URL=" + gateway.URL()}, m, mp
 	}
-	return []string{"GEMINI_API_KEY=" + agentKey("agy"), "GOOGLE_GEMINI_BASE_URL=" + gateway.URL()}, m
+	if m := jsonGet(filepath.Join(dir, "settings.json"), "model")(); usesMagpie(m) {
+		return []string{"GEMINI_API_KEY=" + agentKey("agy"), "GOOGLE_GEMINI_BASE_URL=" + gateway.URL()}, m, ""
+	}
+	return nil, "", ""
 }
 
 // agyShell gives the user's shells the function agy, or takes it out of
@@ -102,6 +124,7 @@ func agyFunction(kind, prog string) string {
 		return `function agy {
     $real = Get-Command agy -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $real) { Write-Error 'agy is not installed'; return }
+    if (@($args | Where-Object { "$_" -match '^--?remote-control$' -or "$_" -eq 'remote-control' }).Count) { & $real @args; return }
     $start = @{}
     if (Test-Path -LiteralPath ` + q + `) {
         foreach ($l in @(& ` + q + ` agy env)) { $k, $v = "$l" -split '=', 2; if ($v) { $start[$k] = $v } }
@@ -109,8 +132,11 @@ func agyFunction(kind, prog string) string {
     if (-not $start.model) { & $real @args; return }
     $was = $env:GEMINI_API_KEY, $env:GOOGLE_GEMINI_BASE_URL
     $env:GEMINI_API_KEY = $start.GEMINI_API_KEY; $env:GOOGLE_GEMINI_BASE_URL = $start.GOOGLE_GEMINI_BASE_URL
+    $extra = @()
+    if ($start.settings -and -not @($args | Where-Object { "$_" -match '^--?settings(=|$)' }).Count) { $extra += '--settings', $start.settings }
+    if (-not @($args | Where-Object { "$_" -match '^--?model(=|$)' }).Count) { $extra += '--model', $start.model }
     try {
-        if (@($args | Where-Object { "$_" -match '^--?model(=|$)' }).Count) { & $real @args } else { & $real --model $start.model @args }
+        & $real @extra @args
     } finally { $env:GEMINI_API_KEY = $was[0]; $env:GOOGLE_GEMINI_BASE_URL = $was[1] }
 }`
 	}
@@ -171,27 +197,46 @@ func distroLoginShell(at place) string {
 const agyDistroModel = `s|^.*"model"[[:space:]]*:[[:space:]]*"\(` + magpieID + `/[^"]*\)".*$|\1|p`
 
 // agyDistroFunction is the function agy in a distro's shell of kind:
-// while settings.json's model is magpie's, the agy on PATH started with
-// the gateway at gw, its key and --model (none when one is given), as
-// `magpie agy run` does on this machine; as it is otherwise.
+// while magpie-settings.json's (or legacy settings.json's) model is magpie's,
+// the agy on PATH started with the gateway at gw, its key, --settings and
+// --model (none when given, and untouched for remote-control); as it is
+// otherwise.
 func agyDistroFunction(kind, key, gw string) string {
 	q := func(v string) string { return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'" }
+	mcfg := `"$HOME/.gemini/antigravity-cli/` + agyMagpieSettings + `"`
 	settings := `"$HOME/.gemini/antigravity-cli/settings.json"`
 	if kind == "fish" {
 		fq := func(v string) string { return "'" + strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(v) + "'" }
 		return "function agy\n" +
-			"    set -l m (sed -n " + fq(agyDistroModel) + " " + settings + " 2>/dev/null | head -n 1)\n" +
+			"    for a in $argv\n" +
+			"        switch $a\n" +
+			"            case 'remote-control' '--remote-control' '-remote-control'\n" +
+			"                command agy $argv\n" +
+			"                return\n" +
+			"        end\n" +
+			"    end\n" +
+			"    set -l s " + mcfg + "\n" +
+			"    set -l m (sed -n " + fq(agyDistroModel) + " $s 2>/dev/null | head -n 1)\n" +
+			"    if test -z \"$m\"\n" +
+			"        set s ''\n" +
+			"        set m (sed -n " + fq(agyDistroModel) + " " + settings + " 2>/dev/null | head -n 1)\n" +
+			"    end\n" +
 			"    if test -z \"$m\"\n        command agy $argv\n        return\n    end\n" +
-			"    for a in $argv\n        switch $a\n            case '--model' '--model=*' '-model' '-model=*'\n                set m ''\n        end\n    end\n" +
+			"    for a in $argv\n        switch $a\n            case '--model' '--model=*' '-model' '-model=*'\n                set m ''\n            case '--settings' '--settings=*' '-settings' '-settings=*'\n                set s ''\n        end\n    end\n" +
 			"    if test -n \"$m\"\n        set argv --model $m $argv\n    end\n" +
+			"    if test -n \"$s\"\n        set argv --settings $s $argv\n    end\n" +
 			"    env GEMINI_API_KEY=" + fq(key) + " GOOGLE_GEMINI_BASE_URL=" + fq(gw) + " agy $argv\nend"
 	}
 	return agyPosixHead +
-		"  local m a\n" +
-		"  m=$(sed -n " + q(agyDistroModel) + " " + settings + " 2>/dev/null | head -n 1)\n" +
+		"  local m s a\n" +
+		`  for a in "$@"; do case "$a" in remote-control|--remote-control|-remote-control) command agy "$@"; return;; esac; done` + "\n" +
+		"  s=" + mcfg + "\n" +
+		"  m=$(sed -n " + q(agyDistroModel) + ` "$s" 2>/dev/null | head -n 1)` + "\n" +
+		`  if [ -z "$m" ]; then s=""; m=$(sed -n ` + q(agyDistroModel) + " " + settings + " 2>/dev/null | head -n 1); fi\n" +
 		`  if [ -z "$m" ]; then command agy "$@"; return; fi` + "\n" +
-		`  for a in "$@"; do case "$a" in --model|--model=*|-model|-model=*) m=;; esac; done` + "\n" +
+		`  for a in "$@"; do case "$a" in --model|--model=*|-model|-model=*) m=;; --settings|--settings=*|-settings|-settings=*) s=;; esac; done` + "\n" +
 		`  if [ -n "$m" ]; then set -- --model "$m" "$@"; fi` + "\n" +
+		`  if [ -n "$s" ]; then set -- --settings "$s" "$@"; fi` + "\n" +
 		"  GEMINI_API_KEY=" + q(key) + " GOOGLE_GEMINI_BASE_URL=" + q(gw) + ` command agy "$@"` + "\n}"
 }
 
@@ -216,41 +261,85 @@ func agy(home string) *Agent { return agyIn(here(home)) }
 func agyIn(at place) *Agent {
 	home := at.home
 	dir := at.open(filepath.Join(home, ".gemini", "antigravity-cli"))
-	path := filepath.Join(dir, "settings.json")
-	get := jsonGet(path, "model")
-	provider := jsonGet(path, "modelProvider")
-	stashModel, stashProvider := "agy:"+path+":model", "agy:"+path+":modelProvider"
-	// setModels writes customModels with the user's own and, when with,
-	// magpie's; none left takes the key out
-	setModels := func(with bool) error {
+	basePath := filepath.Join(dir, "settings.json")
+	magpiePath := filepath.Join(dir, agyMagpieSettings)
+	getBase := jsonGet(basePath, "model")
+	getMagpie := jsonGet(magpiePath, "model")
+	get := func() string {
+		if m := getMagpie(); usesMagpie(m) {
+			return m
+		}
+		return getBase()
+	}
+	providerOf := func(p string) string { return jsonGet(p, "modelProvider")() }
+	stashModel, stashProvider := "agy:"+basePath+":model", "agy:"+basePath+":modelProvider"
+	// put sets key to v in target, or takes it out for ""
+	put := func(target, key, v string) error {
+		if v == "" {
+			return edit.DelJSON(target, key)
+		}
+		return edit.SetJSON(target, edit.KV{Path: key, Value: v})
+	}
+	// cleanLegacy removes any magpie/* wiring written into settings.json by
+	// an older magpie so the user's own settings.json and Google sign-in stay
+	// untouched.
+	cleanLegacy := func() error {
+		if usesMagpie(getBase()) {
+			if err := put(basePath, "modelProvider", unstash(stashProvider)); err != nil {
+				return err
+			}
+			if err := put(basePath, "model", unstash(stashModel)); err != nil {
+				return err
+			}
+		}
+		orig := agyCustom(basePath)
+		hasMagpie := false
 		ms := map[string]any{}
-		for k, v := range agyCustom(path) {
+		for k, v := range orig {
+			if strings.HasPrefix(k, magpieID+"/") {
+				hasMagpie = true
+				continue
+			}
+			ms[k] = v
+		}
+		if !hasMagpie {
+			return nil
+		}
+		if len(ms) > 0 {
+			return edit.SetJSON(basePath, edit.KV{Path: agyModels, Value: ms})
+		}
+		if err := edit.DelJSON(basePath, agyModels); err != nil {
+			return err
+		}
+		if v, ok := edit.GetJSON(basePath, "customModelsConfig"); ok && strings.TrimSpace(v) == "{}" {
+			return edit.DelJSON(basePath, "customModelsConfig")
+		}
+		return nil
+	}
+	// writeMagpieSettings writes magpie-settings.json carrying the user's own
+	// custom models from settings.json beside magpie's, leaving settings.json
+	// untouched (as @magpie-community/agent-agy v0.2.0 does).
+	writeMagpieSettings := func(model string) error {
+		ms := map[string]any{}
+		for k, v := range agyCustom(basePath) {
 			if !strings.HasPrefix(k, magpieID+"/") {
 				ms[k] = v
 			}
 		}
-		if with {
-			for _, m := range sharedModels("agy") {
-				ms[magpieID+"/"+m.ID] = map[string]string{"apiProvider": "API_PROVIDER_GOOGLE_GEMINI", "modelName": m.ID}
-			}
+		for _, m := range sharedModels("agy") {
+			ms[magpieID+"/"+m.ID] = map[string]string{"apiProvider": "API_PROVIDER_GOOGLE_GEMINI", "modelName": m.ID}
 		}
-		if len(ms) > 0 {
-			return edit.SetJSON(path, edit.KV{Path: agyModels, Value: ms})
-		}
-		if err := edit.DelJSON(path, agyModels); err != nil {
+		return edit.SetJSON(magpiePath,
+			edit.KV{Path: "model", Value: model},
+			edit.KV{Path: "modelProvider", Value: "gemini"},
+			edit.KV{Path: agyModels, Value: ms},
+		)
+	}
+	removeMagpieSettings := func() error {
+		if err := os.Remove(magpiePath); err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		if v, ok := edit.GetJSON(path, "customModelsConfig"); ok && strings.TrimSpace(v) == "{}" {
-			return edit.DelJSON(path, "customModelsConfig")
-		}
 		return nil
-	}
-	// put sets key to v, or takes it out for ""
-	put := func(key, v string) error {
-		if v == "" {
-			return edit.DelJSON(path, key)
-		}
-		return edit.SetJSON(path, edit.KV{Path: key, Value: v})
 	}
 	// the function agy, in this machine's shells or the distro's
 	distro := at.sys != nil
@@ -277,11 +366,11 @@ func agyIn(at place) *Agent {
 		if !distro {
 			return AgyLaunch(model)
 		}
-		return agyLaunchAt(gw(), key(), model, false)
+		return agyLaunchAt(gw(), key(), model, at.native(magpiePath), false)
 	}
 	return &Agent{
 		ID: "agy", Name: "Antigravity CLI", Icon: "antigravity-color", Aliases: []string{"antigravity-cli"}, Spelled: prefixed, NoNames: true,
-		Bin: "agy", Dir: dir, Path: path,
+		Bin: "agy", Dir: dir, Path: basePath,
 		Launch: func() string {
 			if v := get(); usesMagpie(v) {
 				return launch(v)
@@ -295,12 +384,16 @@ func agyIn(at place) *Agent {
 			return "agy"
 		},
 		Sync: func() error {
-			on := usesMagpie(get())
+			v := get()
+			on := usesMagpie(v)
 			shell(on)
 			if !on {
 				return nil
 			}
-			return setModels(true)
+			if err := writeMagpieSettings(v); err != nil {
+				return err
+			}
+			return cleanLegacy()
 		},
 		Notice: func() string {
 			v := get()
@@ -324,11 +417,15 @@ func agyIn(at place) *Agent {
 			if !usesMagpie(v) {
 				return ""
 			}
-			if _, ok := agyCustom(path)[v]; !ok {
-				return "Antigravity CLI's custom model " + v + " (settings.json) is gone, so it no longer reaches magpie"
+			cfgPath := magpiePath
+			if !usesMagpie(getMagpie()) {
+				cfgPath = basePath
 			}
-			if p := provider(); p != "gemini" {
-				return "Antigravity CLI's modelProvider (settings.json) is " + orDefault(p) + ", not gemini, so it asks Google directly"
+			if _, ok := agyCustom(cfgPath)[v]; !ok {
+				return "Antigravity CLI's custom model " + v + " (" + filepath.Base(cfgPath) + ") is gone, so it no longer reaches magpie"
+			}
+			if p := providerOf(cfgPath); p != "gemini" {
+				return "Antigravity CLI's modelProvider (" + filepath.Base(cfgPath) + ") is " + orDefault(p) + ", not gemini, so it asks Google directly"
 			}
 			// a distro's function names the gateway's address: one WSL
 			// changed on a restart (NAT) no longer reaches it
@@ -347,39 +444,37 @@ func agyIn(at place) *Agent {
 			Set: func(v string) error {
 				cur := get()
 				if ref, ok := strings.CutPrefix(v, magpieID+"/"); ok && isMagpie(ref) {
-					if !usesMagpie(cur) {
-						stash(map[string]string{stashModel: cur, stashProvider: provider()})
-					}
-					if err := setModels(true); err != nil {
+					if err := writeMagpieSettings(v); err != nil {
 						return err
 					}
-					if err := edit.SetJSON(path, edit.KV{Path: "modelProvider", Value: "gemini"}, edit.KV{Path: "model", Value: v}); err != nil {
+					if err := cleanLegacy(); err != nil {
 						return err
 					}
 					shell(true)
 					return nil
 				}
-				if usesMagpie(cur) {
-					// back to what the user had
-					if v == "" {
-						v = unstash(stashModel)
-					} else {
-						forget(stashModel)
-					}
-					if err := put("modelProvider", unstash(stashProvider)); err != nil {
+				if err := removeMagpieSettings(); err != nil {
+					return err
+				}
+				if err := cleanLegacy(); err != nil {
+					return err
+				}
+				if v != "" {
+					if err := put(basePath, "model", v); err != nil {
 						return err
 					}
-				}
-				if err := put("model", v); err != nil {
-					return err
+				} else if !usesMagpie(cur) {
+					if err := put(basePath, "model", ""); err != nil {
+						return err
+					}
 				}
 				if usesMagpie(cur) {
 					shell(false)
 				}
-				return setModels(false)
+				return nil
 			},
 			Options: func(cur map[string]string) []Option {
-				custom := agyCustom(path)
+				custom := agyCustom(basePath)
 				// its own say they go to their provider, not through magpie,
 				// as every agent's own do (EZN7L2C3, #834)
 				var own []Option

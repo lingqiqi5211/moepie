@@ -46,7 +46,7 @@ func agyCmd(args []string) (ok bool, err error) {
 			}
 			return true, fmt.Errorf("magpie agy env takes nothing after it, not %q", args[2])
 		}
-		env, model := agent.AgyStart()
+		env, model, cfg := agent.AgyStartConfig()
 		if model == "" {
 			return true, nil
 		}
@@ -54,6 +54,9 @@ func agyCmd(args []string) (ok bool, err error) {
 			fmt.Println(kv)
 		}
 		fmt.Println("model=" + model)
+		if cfg != "" {
+			fmt.Println("settings=" + cfg)
+		}
 		return true, nil
 	}
 	return false, nil
@@ -75,18 +78,36 @@ func agyRun(args []string) error {
 		return errors.New("the agy on your PATH is magpie itself; install Antigravity CLI")
 	}
 	env := os.Environ()
-	start, model := agent.AgyStart()
-	if model != "" {
-		env = slices.DeleteFunc(env, func(kv string) bool {
-			k, _, _ := strings.Cut(kv, "=")
-			return strings.EqualFold(k, "GEMINI_API_KEY") || strings.EqualFold(k, "GOOGLE_GEMINI_BASE_URL")
-		})
-		env = append(env, start...)
-		if !slices.ContainsFunc(args, modelFlag) {
-			args = append([]string{"--model", model}, args...)
+	if !slices.ContainsFunc(args, agyPlainArg) {
+		start, model, cfg := agent.AgyStartConfig()
+		if model != "" {
+			env = slices.DeleteFunc(env, func(kv string) bool {
+				k, _, _ := strings.Cut(kv, "=")
+				return strings.EqualFold(k, "GEMINI_API_KEY") || strings.EqualFold(k, "GOOGLE_GEMINI_BASE_URL")
+			})
+			env = append(env, start...)
+			var extra []string
+			if cfg != "" && !slices.ContainsFunc(args, settingsFlag) {
+				extra = append(extra, "--settings", cfg)
+			}
+			if !slices.ContainsFunc(args, modelFlag) {
+				extra = append(extra, "--model", model)
+			}
+			args = append(extra, args...)
 		}
 	}
 	return agyExec(bin, args, env)
+}
+
+// agyPlainArg marks subcommands/flags that must run on the user's own Google
+// sign-in without magpie's Gemini API-key override.
+func agyPlainArg(a string) bool {
+	return a == "remote-control" || a == "--remote-control" || a == "-remote-control"
+}
+
+func settingsFlag(a string) bool {
+	a, _, _ = strings.Cut(a, "=")
+	return a == "--settings" || a == "-settings"
 }
 
 // modelFlag says a is agy's --model, which it takes as -model too.
