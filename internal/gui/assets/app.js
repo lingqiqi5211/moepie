@@ -5259,11 +5259,16 @@ function rateTag(rate = 0, was = 0) {
   return tag;
 }
 
-// loadTag: how busy its plugin says the model is now (magpie.load)
-function loadTag(n) {
+// loadTag: how busy its plugin says the model is now (magpie.load), n a
+// percent, or [least, most] over the accounts that serve it when they
+// differ (Axel Burks on Discord); each, where the editor has it, names
+// every account's in the title
+function loadTag(n, each) {
   if (n == null) return null;
-  const g = el("span", "badge ctx", Math.round(n) + "%");
-  g.title = t("{n}% busy now, as its plugin says", { n: Math.round(n) });
+  const [lo, hi = lo] = [n].flat().map(Math.round), one = lo === hi;
+  const g = el("span", "badge ctx load", one ? lo + "%" : `${lo}–${hi}%`);
+  g.title = one ? t("{n}% busy now, as its plugin says", { n: lo }) : t("{lo}–{hi}% busy now over its accounts, as its plugin says", { lo, hi });
+  if (each?.[1]) g.title += each.map((e) => "\n" + t("{label}: {value}", { label: e.user, value: Math.round(e.load) + "%" })).join("");
   return g;
 }
 
@@ -10986,7 +10991,7 @@ function renderModels(p) {
       if (free) c.append(el("span", "badge free", t("free")));
       const rate = rateTag(m.rate, m.rateWas);
       if (rate) c.append(rate);
-      const load = loadTag(m.load);
+      const load = loadTag(m.loadTo != null ? [m.load, m.loadTo] : m.load, m.loads);
       if (load) c.append(load);
       const ctx = contextTag(m.context, m.name);
       if (ctx) c.append(ctx);

@@ -146,3 +146,64 @@ func TestBusyModelNotKeptAtNewTurn(t *testing.T) {
 		t.Fatal("a new conversation may go to the busy one")
 	}
 }
+
+// A plugin reports a model's load by its own id. One the user lists by
+// another (Listed as) is judged busy by that load all the same (axelburks
+// on Discord: a renamed model was never busy, the others were).
+func TestBusyModelListedAsAnotherID(t *testing.T) {
+	plugin.ForgetLoads()
+	t.Cleanup(plugin.ForgetLoads)
+	s := settings.Load()
+	was := s.ModelIDs
+	s.ModelIDs = map[string]string{"inhouse-plugin/fast": "big", "inhouse-plugin/grok": "grok-4.7@256k"}
+	if err := settings.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s := settings.Load(); s.ModelIDs = was; settings.Save(s) })
+	now := time.Now()
+	plugin.NoteLoadsForTest("inhouse", map[string]float64{"big": 92, "grok-4.7": 95}, now)
+	p := provider.PluginForTest("inhouse-plugin", "inhouse")
+	if own := p.OwnModelID("fast"); own != "big" {
+		t.Fatalf("OwnModelID(fast) = %q", own)
+	}
+	for _, model := range []string{"fast", "grok", "big"} {
+		load, busy := busyOf(candidate{p: p, model: model, rest: "inhouse-plugin/" + model}, 80, now)
+		if !busy || load < 92 {
+			t.Errorf("%s: load %v busy %v, want busy over 80", model, load, busy)
+		}
+	}
+	if load, busy := busyOf(candidate{p: p, model: "other", rest: "inhouse-plugin/other"}, 80, now); busy || load != 0 {
+		t.Errorf("other: load %v busy %v, want none", load, busy)
+	}
+}
+
+// Each account of a plugin provider is judged by its own load (Axel Burks
+// on Discord: one account busy on a model left the other, ready on it,
+// behind, since the last report overwrote the provider's figure): the
+// busy account goes behind the ready one of the same provider and model,
+// and an account its plugin said nothing of goes by the provider's figure.
+func TestBusyAccountGoesBehind(t *testing.T) {
+	plugin.ForgetLoads()
+	t.Cleanup(plugin.ForgetLoads)
+	now := time.Now()
+	plugin.NoteLoadsForTest("inhouse", map[string]float64{"m": 85}, now)
+	plugin.NoteAccountLoadsForTest("inhouse", "inhouse", map[string]float64{"m": 95}, now)
+	plugin.NoteAccountLoadsForTest("inhouse", "inhouse#2", map[string]float64{"m": 20}, now)
+	busyLoadAt(t, 80)
+	c := func(key string) candidate {
+		return candidate{p: provider.PluginAccountForTest("inhouse-plugin", "inhouse", key), model: "m", rest: "inhouse-plugin/m " + key}
+	}
+	in := []candidate{c("inhouse"), c("inhouse#3"), c("inhouse#2")}
+	out, pl := restLast(in, planned{order: make([]Weighed, len(in))})
+	var got []string
+	for _, x := range out {
+		got = append(got, x.p.PluginAccountKey())
+	}
+	want := []string{"inhouse#2", "inhouse", "inhouse#3"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+		t.Fatalf("order %v, want %v", got, want)
+	}
+	if pl.order[0].Busy != 0 || pl.order[1].Busy != 95 || pl.order[2].Busy != 85 {
+		t.Fatalf("the trace's Busy = %+v", pl.order)
+	}
+}

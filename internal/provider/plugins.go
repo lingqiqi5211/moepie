@@ -122,6 +122,27 @@ func PluginForTest(id, pluginID string) Provider {
 	return Provider{ID: id, Account: &Account{Agent: "plugin", User: id, plugin: &pp}}
 }
 
+// PluginAccountForTest is PluginForTest for the plugin's account key
+// (provider or provider#slot), as a candidate of one account is.
+func PluginAccountForTest(id, pluginID, key string) Provider {
+	p := PluginForTest(id, pluginID)
+	p.Account.pluginKey = key
+	return p
+}
+
+// PluginAccountKey is the account's key in the plugin host's sign-ins
+// (provider or provider#slot); "" for one no plugin gives.
+func (p Provider) PluginAccountKey() string {
+	if !p.IsPlugin() {
+		return ""
+	}
+	return p.Account.pluginKey
+}
+
+func toldList(a plugin.Account) []string {
+	return a.Models
+}
+
 // PluginProvider is the id OpenCode knows the plugin's provider p is by
 // (grok, kiro), whatever magpie names it; "" for one no plugin gives.
 func (p Provider) PluginProvider() string {
