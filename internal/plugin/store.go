@@ -100,6 +100,13 @@ func runBun(ctx context.Context, bun string, args ...string) ([]byte, error) {
 // package.json.broken. A file whose start isn't an object is left alone.
 // installMu held.
 func mendPackageJSON() {
+	cutPackageJSON()
+	// and a spec's token out of what bun keeps of it (#8194)
+	leaveUsersOutOfBun()
+}
+
+// cutPackageJSON is mendPackageJSON's cut. installMu held.
+func cutPackageJSON() {
 	pj := filepath.Join(Dir(), "package.json")
 	b, err := os.ReadFile(pj)
 	if err != nil || json.Valid(b) {
@@ -186,6 +193,9 @@ func list() List {
 	var l List
 	// Preserve partially decoded values on type errors, as Load has always done.
 	_ = json.Unmarshal(b, &l)
+	// a spec an older version kept with its token is read without it
+	// (#8194); LeaveUsersOut has the file follow
+	leaveUsersOut(&l)
 	pluginsList.path, pluginsList.raw, pluginsList.list = path, b, l
 	return l
 }
@@ -250,6 +260,7 @@ func writeWhole(p string, b []byte) error {
 }
 
 func save(l List) error {
+	leaveUsersOut(&l) // never written with a token (#8194)
 	b, err := json.MarshalIndent(l, "", "  ")
 	if err != nil {
 		return err
@@ -260,6 +271,8 @@ func save(l List) error {
 	if err := lastgood.Keep(listPath(), lastgood.JSON, 0o600); err != nil {
 		return err
 	}
+	// the list an older version kept with a token is the .bak now
+	defer leaveUsersOutOfBak()
 	defer filememo.Forget() // what follows plugins.json looks again (Written)
 	if err := writeWhole(listPath(), append(b, '\n')); err != nil {
 		return err
@@ -352,7 +365,7 @@ func gitName(spec string) string {
 		return ""
 	}
 	for name, s := range pj.Dependencies {
-		if s == spec {
+		if sameSpec(s, spec) {
 			return name
 		}
 	}
@@ -367,6 +380,7 @@ func Name(spec string) string {
 		return spec
 	}
 	if IsGit(spec) {
+		spec = WithoutUser(spec)
 		if n := gitName(spec); n != "" {
 			return n
 		}
@@ -396,22 +410,31 @@ func Target(spec string) string {
 // same package. A package is installed with its scripts left unrun. A
 // community plugin's short or shown name (workbuddy, WorkBuddy) is its
 // package (resolve); the entry gives the package installed.
+// A git address's user part (a token typed as git+https://ghp_…@host/…)
+// is left out of what is installed and kept, and one with a password is
+// refused (keptSpec, #8194).
 func Add(ctx context.Context, spec string) (Entry, error) {
-	spec, err := resolve(ctx, strings.TrimSpace(spec))
+	typed := spec
+	spec, err := keptSpec(spec)
 	if err != nil {
 		return Entry{}, err
 	}
-	return add(ctx, spec, "")
+	e, err := add(ctx, spec, "")
+	return e, userLeftOut(typed, err)
 }
 
 // AddExact is Add of a spec that is a package's own (another computer's
-// plugins.json), installed as written, never taken for a name.
-func AddExact(ctx context.Context, spec string) (Entry, error) { return add(ctx, spec, "") }
+// plugins.json), installed as written, never taken for a name. A user
+// part a magpie before #8194 kept is left out, a password with it.
+func AddExact(ctx context.Context, spec string) (Entry, error) {
+	e, err := add(ctx, WithoutUser(strings.TrimSpace(spec)), "")
+	return e, userLeftOut(spec, err)
+}
 
 // add is Add, an npm package installed at the version given when there is
 // one (installAt), its spec kept as given.
 func add(ctx context.Context, spec, version string) (Entry, error) {
-	spec = strings.TrimSpace(spec)
+	spec = WithoutUser(strings.TrimSpace(spec))
 	if spec == "" {
 		return Entry{}, errors.New("no plugin given")
 	}
@@ -596,6 +619,7 @@ func Update(ctx context.Context) error {
 // beside a third party's is each told apart by its own spec, so taking
 // one away or switching it off never reaches the other.
 func indexOf(l List, name string) int {
+	name = WithoutUser(name)
 	if i := slices.IndexFunc(l.Plugins, func(x Entry) bool { return x.Spec == name }); i >= 0 {
 		return i
 	}

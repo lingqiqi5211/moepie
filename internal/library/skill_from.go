@@ -358,6 +358,50 @@ func remoteRepo(s string) string {
 	return host + "/" + p
 }
 
+// noUser is src without the user of an http(s) address. A checkout's
+// origin can hold a token there (https://<token>@host/group/repo), and a
+// skill grouped or bound to the repository keeps its address in
+// library.json, on the page and in backups. git's credential helper signs
+// in without it. An ssh address keeps its user, as that is who it signs
+// in as (withoutUser).
+func noUser(src Source) Source {
+	if src.Kind == "git" {
+		src.Repo = withoutUser(src.Repo)
+	}
+	return src
+}
+
+// leaveUsersOut takes the user part out of every http(s) address the
+// library keeps (#8178): a skill's or subagent's source and the
+// repository it is grouped with, and the repositories
+// SeenSkills is keyed by. An address a version before this kept as typed
+// (https://ghp_…@host/…) is kept without it from the next load on, and
+// one that reaches the library another way (a sync from a computer on an
+// older version) is never written with it.
+func (l *Library) leaveUsersOut() {
+	for _, s := range l.Skills {
+		if s.Source != nil {
+			*s.Source = noUser(*s.Source)
+		}
+		if !filepath.IsAbs(expand(s.From)) {
+			s.From = withoutUser(s.From)
+		}
+	}
+	for _, s := range l.Subagents {
+		if s.From != nil {
+			*s.From = noUser(*s.From)
+		}
+	}
+	for k, v := range l.SeenSkills {
+		if strings.HasPrefix(k, foldersKey) {
+			continue
+		}
+		if n := withoutUser(k); n != k {
+			delete(l.SeenSkills, k)
+			l.SeenSkills[n] = slices.Compact(slices.Sorted(slices.Values(append(l.SeenSkills[n], v...))))
+		}
+	}
+}
 // noteFrom writes down, for the skills the library has already that a
 // repository being installed from has too, that they came from there (and
 // binds a copy that is the repository's whole to it, to update from):
