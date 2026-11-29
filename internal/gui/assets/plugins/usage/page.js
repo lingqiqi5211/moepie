@@ -1656,7 +1656,7 @@ const LED_PAGE = 100;
 let ledMetric = "tokens", ledSplit = "model";
 try {
   const m = localStorage.getItem("magpie.ledMetric");
-  if (["tokens", "cost", "calls", "speed"].includes(m)) ledMetric = m;
+  if (["tokens", "cost", "calls", "speed", "ttft"].includes(m)) ledMetric = m;
 } catch {}
 // Columns or lines (molvqingtai on Discord), kept per viewer as the metric
 // is; anything but "line", or a read that fails, is columns.
@@ -2273,7 +2273,7 @@ function ledContentBox(c) {
 // tab draws the same from the same answer.
 
 // the window's chart can also say how fast the replies came (#860)
-const LED_TREND = [...LED_METRICS, ["speed", "Speed"]];
+const LED_TREND = [...LED_METRICS, ["speed", "Speed"], ["ttft", "First token"]];
 // "modelAt" is a model at the provider it went to, so one model's speed at
 // each provider is ranked side by side (inaction on Discord); "callerKey"
 // the gateway key that made it, "none" for calls with none, offered while
@@ -2487,7 +2487,7 @@ function ledLines(g, Y, x0, slot, segs) {
   for (const r of segs) r.remove();
   segs.length = 0;
   if (!l) return;
-  const speed = metric === "speed";
+  const speed = ledMean(metric);
   const { top } = ledCategories(l.chartBy ? { by: l.chartBy } : l, split, metric);
   const X = (i) => x0 + slot * i, dot = slot >= 12 ? 4.5 : 3;
   const at = (i, v) => [X(i), Y(v)];
@@ -2521,7 +2521,7 @@ function ledLines(g, Y, x0, slot, segs) {
   };
   if (speed) {
     series("\0all", "var(--muted)", totals.map((v) => (v > 0 ? v : null)), null, true);
-    for (const c of top) series(c.id, c.color, pts.map((p) => ledSpeed(p.by?.[split]?.[c.id]) || null));
+    for (const c of top) series(c.id, c.color, pts.map((p) => ledPart(metric, p.by?.[split]?.[c.id] || {}) || null));
     return;
   }
   // from the bottom up: each one's part on what is under it, "Other" last

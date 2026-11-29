@@ -205,6 +205,15 @@ type Provider struct {
 	// can't keep to); one more waits for room (see RPMLimit). 0 is no
 	// limit.
 	MaxRPM int `json:"maxRPM,omitempty"`
+	// FirstToken is how many seconds a streamed reply of this provider
+	// may take to its first content (text, reasoning or a tool call)
+	// before its next key or account, or a routing group's next member,
+	// is asked instead, nothing of it having reached the agent (GoForceX
+	// on X), as a group's FirstToken does: from 1 to FirstTokenLongest, 0
+	// for none of its own, which leaves its tries timed as before, by the
+	// group they go through or not at all. Set, it is what its tries are
+	// timed by in any group. The last one left is always waited for.
+	FirstToken int `json:"firstToken,omitempty"`
 	// QuotaRest is how many minutes one of its keys sits out once the
 	// vendor says it is out of its allowance without saying when it is
 	// back (#1772: Ollama Cloud's weekly limit); 0 is the gateway's own
@@ -891,6 +900,8 @@ func accountSettings(a, pk Provider) Provider {
 	a.MaxRPM = pk.MaxRPM
 	// how long a request to it alone is kept while it is busy
 	a.Patience = pk.Patience
+	// and how long its replies may take to begin (FirstToken)
+	a.FirstToken = pk.FirstToken
 	// how long its accounts rest out of quota, and the most they rest
 	// while they keep failing (#2008); or not at all for a limit
 	a.QuotaRest, a.QuotaResetAt, a.RestCap, a.LimitRestOff = pk.QuotaRest, pk.QuotaResetAt, pk.RestCap, pk.LimitRestOff
@@ -1591,6 +1602,7 @@ func normalize(p Provider) Provider {
 	p.AccountModes = normalAccountModes(p.AccountModes)
 	p.QueueLimit, p.QueueWait = min(max(p.QueueLimit, 0), MaxQueueLimit), min(max(p.QueueWait, 0), MaxQueueWait)
 	p.MaxRPM = min(max(p.MaxRPM, 0), MaxRPMLimit)
+	p.FirstToken = min(max(p.FirstToken, 0), FirstTokenLongest)
 	p.QuotaRest = min(max(p.QuotaRest, 0), MaxQuotaRest)
 	if p.RestCap != RestCapOff {
 		p.RestCap = min(max(p.RestCap, 0), MaxQuotaRest)
