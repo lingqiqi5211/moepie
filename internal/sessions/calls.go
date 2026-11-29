@@ -101,6 +101,8 @@ type callFile struct {
 	Pi *piCarry
 	// dsh
 	Dsh *dshCarry
+	// WorkBuddy, WorkBuddy AI and CodeBuddy Code
+	Buddy *buddyCallCarry
 }
 
 // cxRun is where a rollout's read stands: what its lines have said so far.
@@ -442,6 +444,10 @@ func (st *callFile) cloneState() *callFile {
 			d.Tail = &t
 		}
 		c.Dsh = &d
+	}
+	if st.Buddy != nil {
+		b := *st.Buddy
+		c.Buddy = &b
 	}
 	return &c
 }

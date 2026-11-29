@@ -229,6 +229,9 @@ type state struct {
 	MsgModel string `json:"msg_model,omitempty"`
 	MsgUse   Tokens `json:"msg_use"`
 	MsgDay   string `json:"msg_day,omitempty"`
+	// Claude Code: before a fork subagent's first prompt, where its
+	// assistant messages copy the parent's reply (fork-context-ref)
+	ForkHead bool `json:"fork_head,omitempty"`
 	// Claude Code: the uuids of the first and the last message of the
 	// file's own conversation (ccLink)
 	Root string `json:"root,omitempty"`
@@ -1124,7 +1127,8 @@ const cacheVersion = 29
 // parseVersions is cacheVersion for one agent's parses, 0 when not listed:
 // raised, the parses of that agent's files kept by an older magpie are read
 // again, and the rest stand.
-var parseVersions = map[string]int{"agy": 1}
+// claude 1: a fork subagent's copy of its parent's reply (ForkHead).
+var parseVersions = map[string]int{"agy": 1, "claude": 1}
 
 type cacheFile struct {
 	Version int    `json:"version"`
