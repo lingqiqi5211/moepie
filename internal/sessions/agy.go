@@ -250,6 +250,7 @@ type agyLine struct {
 	Source    string `json:"source"`
 	Type      string `json:"type"`
 	CreatedAt string `json:"created_at"`
+	Model     string `json:"model"`
 	Content   string `json:"content"`
 	Thinking  string `json:"thinking"`
 	Input     *int   `json:"input_tokens"`
@@ -272,6 +273,7 @@ type agyCarry struct {
 
 type agyCounted struct {
 	Date   string `json:"d"`
+	Model  string `json:"m,omitempty"`
 	Tokens Tokens `json:"t"`
 }
 
@@ -338,15 +340,23 @@ func agyCount(s *state, c *agyCarry, b []byte) {
 		if l.CacheRead != nil {
 			t.CacheRead = *l.CacheRead
 		}
+		model := strings.TrimSpace(l.Model)
+		if model == "" {
+			model = agyModel
+		}
 		if was, ok := c.Steps[i]; ok {
-			s.dropUse(was.Date, agyModel, was.Tokens)
+			wasModel := was.Model
+			if wasModel == "" {
+				wasModel = agyModel
+			}
+			s.dropUse(was.Date, wasModel, was.Tokens)
 		}
 		if !t.zero() {
 			if c.Steps == nil {
 				c.Steps = map[int]agyCounted{}
 			}
-			c.Steps[i] = agyCounted{dateOf(at), t}
-			s.use(dateOf(at), agyModel, t)
+			c.Steps[i] = agyCounted{Date: dateOf(at), Model: model, Tokens: t}
+			s.use(dateOf(at), model, t)
 		} else {
 			delete(c.Steps, i)
 		}

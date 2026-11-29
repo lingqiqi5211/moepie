@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yetone/magpie/internal/provider"
 )
 
 // Antigravity CLI's (agy's) calls (#2097, parkavenue9639: a call agy made
@@ -49,6 +51,7 @@ type agyStep struct {
 	Step      *int   `json:"step_index"`
 	Source    string `json:"source"`
 	CreatedAt string `json:"created_at"`
+	Model     string `json:"model"`
 	Input     *int   `json:"input_tokens"`
 	CacheRead *int   `json:"cache_read_tokens"`
 	Output    *int   `json:"output_tokens"`
@@ -90,7 +93,150 @@ func readAgyCalls(f file) (*callFile, bool) {
 			break
 		}
 	}
+	if len(st.Calls) > 0 {
+		if timings := agyStepTimings(f.path, st.Session); len(timings) > 0 {
+			for step, idx := range at {
+				if tm, ok := timings[step]; ok {
+					if tm[0] > 0 {
+						st.Calls[idx].TTFT = tm[0]
+					}
+					if tm[1] > 0 {
+						st.Calls[idx].Millis = tm[1]
+					}
+				}
+			}
+		}
+	}
 	return st, true
+}
+
+// agyStepTimings reads per-step (ttft_ms, duration_ms) from agy's sibling
+// conversations/<session>.db when present. Missing or unreadable databases
+// return nil quietly so transcript-only environments still work.
+func agyStepTimings(transcriptPath, session string) map[int][2]int64 {
+	if session == "" || !safeID.MatchString(session) {
+		return nil
+	}
+	// <dir>/brain/<session>/.system_generated/logs/transcript_full.jsonl -> <dir>/conversations/<session>.db
+	base := filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(transcriptPath)))))
+	dbPath := filepath.Join(base, "conversations", session+".db")
+	if _, err := os.Stat(dbPath); err != nil {
+		return nil
+	}
+	db, err := provider.OpenReadOnly(dbPath)
+	if err != nil {
+		return nil
+	}
+	defer db.Close()
+	rows, err := db.Query("SELECT idx, metadata FROM steps WHERE step_type = 15")
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	out := map[int][2]int64{}
+	for rows.Next() {
+		var idx int
+		var meta []byte
+		if rows.Scan(&idx, &meta) != nil || len(meta) == 0 {
+			continue
+		}
+		ttft, dur := agyStepTiming(meta)
+		if ttft > 0 || dur > 0 {
+			out[idx] = [2]int64{ttft, dur}
+		}
+	}
+	return out
+}
+
+// agyStepTiming extracts (ttft_ms, duration_ms) from a PLANNER_RESPONSE step's
+// protobuf metadata: field 1 = created_at, field 6 = first token / viewable_at,
+// field 7 = completed_at (google.protobuf.Timestamp {1: seconds, 2: nanos}).
+func agyStepTiming(buf []byte) (ttftMs, durMs int64) {
+	var t1, t6, t7 int64 // unix milliseconds
+	for i := 0; i < len(buf); {
+		key, n := agyPBVarint(buf[i:])
+		if n == 0 {
+			break
+		}
+		i += n
+		fn, wt := key>>3, key&7
+		switch wt {
+		case 0:
+			_, vn := agyPBVarint(buf[i:])
+			if vn == 0 {
+				return
+			}
+			i += vn
+		case 1:
+			i += 8
+		case 5:
+			i += 4
+		case 2:
+			ln, lnN := agyPBVarint(buf[i:])
+			if lnN == 0 || i+lnN+int(ln) > len(buf) {
+				return
+			}
+			sub := buf[i+lnN : i+lnN+int(ln)]
+			i += lnN + int(ln)
+			switch fn {
+			case 1:
+				t1 = agyPBTimestampMs(sub)
+			case 6:
+				t6 = agyPBTimestampMs(sub)
+			case 7:
+				t7 = agyPBTimestampMs(sub)
+			}
+		default:
+			return
+		}
+	}
+	if t1 > 0 && t7 > t1 {
+		durMs = t7 - t1
+		if t6 > t1 && t6 < t7 {
+			ttftMs = t6 - t1
+		}
+	}
+	return ttftMs, durMs
+}
+
+func agyPBTimestampMs(sub []byte) int64 {
+	var sec, nanos uint64
+	for i := 0; i < len(sub); {
+		key, n := agyPBVarint(sub[i:])
+		if n == 0 {
+			return 0
+		}
+		i += n
+		if key&7 != 0 {
+			return 0
+		}
+		val, vn := agyPBVarint(sub[i:])
+		if vn == 0 {
+			return 0
+		}
+		i += vn
+		switch key >> 3 {
+		case 1:
+			sec = val
+		case 2:
+			nanos = val
+		}
+	}
+	if sec < 1_000_000_000 {
+		return 0
+	}
+	return int64(sec)*1000 + int64(nanos)/1_000_000
+}
+
+func agyPBVarint(b []byte) (uint64, int) {
+	var v uint64
+	for i := 0; i < len(b) && i < 10; i++ {
+		v |= uint64(b[i]&0x7f) << (7 * i)
+		if b[i]&0x80 == 0 {
+			return v, i + 1
+		}
+	}
+	return 0, 0
 }
 
 // agyCall is a model's step as a call.
@@ -102,7 +248,7 @@ func agyCall(st *callFile, s agyStep) (Call, bool) {
 	if err != nil {
 		return Call{}, false
 	}
-	c := Call{Agent: "agy", Time: t, Session: st.Session, Tokens: Tokens{Input: *s.Input, Output: *s.Output}}
+	c := Call{Agent: "agy", Time: t, Session: st.Session, Model: st.str(strings.TrimSpace(s.Model)), Tokens: Tokens{Input: *s.Input, Output: *s.Output}}
 	if s.CacheRead != nil {
 		c.CacheRead = *s.CacheRead
 	}

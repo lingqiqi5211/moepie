@@ -1124,7 +1124,7 @@ const cacheVersion = 29
 // parseVersions is cacheVersion for one agent's parses, 0 when not listed:
 // raised, the parses of that agent's files kept by an older magpie are read
 // again, and the rest stand.
-var parseVersions = map[string]int{}
+var parseVersions = map[string]int{"agy": 1}
 
 type cacheFile struct {
 	Version int    `json:"version"`

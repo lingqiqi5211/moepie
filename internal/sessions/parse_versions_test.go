@@ -16,6 +16,7 @@ import (
 func TestParseVersionRaiseReadsThatAgentAlone(t *testing.T) {
 	setup(t)
 	defer func(v map[string]int) { parseVersions = v }(parseVersions)
+	parseVersions = map[string]int{}
 	var mu sync.Mutex
 	read := map[string]int{}
 	scanHook = func(p string, off int64) {

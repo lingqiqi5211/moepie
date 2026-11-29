@@ -590,7 +590,11 @@ func Pricer() func(Record) *catalog.Price {
 			served = ""
 		}
 		id := r.priceID()
-		k := [4]string{id, r.Model, served, r.SessionProvider}
+		sp := r.SessionProvider
+		if sp == "" && r.Provider == UnknownProvider && r.Agent == "agy" {
+			sp = "antigravity"
+		}
+		k := [4]string{id, r.Model, served, sp}
 		if pr, ok := prices[k]; ok {
 			return atWindow(pr, windows[id], r.Time)
 		}
@@ -598,6 +602,19 @@ func Pricer() func(Record) *catalog.Price {
 		v, ok, ws := provider.BasePriceIn(s, id, r.Model)
 		if !ok && served != "" {
 			v, ok, ws = provider.BasePriceIn(s, id, served)
+		}
+		if !ok {
+			if fam := provider.EffortFamily(r.Model); fam != "" && fam != r.Model {
+				v, ok, ws = provider.BasePriceIn(s, id, fam)
+			}
+		}
+		if !ok && r.Provider == UnknownProvider && r.Agent == "agy" {
+			v, ok, ws = provider.BasePriceIn(s, "antigravity", r.Model)
+			if !ok {
+				if fam := provider.EffortFamily(r.Model); fam != "" && fam != r.Model {
+					v, ok, ws = provider.BasePriceIn(s, "antigravity", fam)
+				}
+			}
 		}
 		if ok {
 			pr = &v
