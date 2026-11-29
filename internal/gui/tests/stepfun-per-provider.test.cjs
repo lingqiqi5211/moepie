@@ -79,14 +79,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(posts[1].path, "/api/stepfun/stepfun/signout");
 
       // a key told its plan: no sign-in asked for, nothing to paste
-      await page.locator(".editor .bar .ed-cancel").click();
+      await page.locator(".editor .bar").getByRole("button", { name: words[lang].cancel, exact: true }).click();
       await page.locator(".editor").waitFor({ state: "detached" });
       await page.locator(".row.provider", { hasText: "StepFun Keyed" }).click();
       await page.locator(".editor").waitFor();
       assert.equal(await page.locator(".editor .stepplan").count(), 0);
 
       // and with a sign-in kept from before, only its Sign out, no paste
-      await page.locator(".editor .bar .ed-cancel").click();
+      await page.locator(".editor .bar").getByRole("button", { name: words[lang].cancel, exact: true }).click();
       await page.locator(".editor").waitFor({ state: "detached" });
       await page.locator(".row.provider", { hasText: "StepFun Both" }).click();
       await page.locator(".editor .stepplan").getByRole("button", { name: words[lang].out, exact: true }).click();
