@@ -104,6 +104,17 @@ func clipProbeError(s string) string {
 	return s[:cut] + "…"
 }
 
+// eachProbe calls f with each probe made since since (all for zero) and
+// where its line ends in the log.
+func eachProbe(probes []probeRow, since time.Time, f func(r Record, off int64)) {
+	for _, p := range probes {
+		if !since.IsZero() && p.Time.Before(since) {
+			continue
+		}
+		f(p.Record, p.off)
+	}
+}
+
 // probeChunk is the probes made since since as one chunk of the request
 // log's rows, each in the order its line has in the log as a gateway
 // row's is; nil for none.

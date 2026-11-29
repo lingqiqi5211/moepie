@@ -3,6 +3,7 @@
 magpie.strings({
   zh: {
     "Speed & TTFT": "速度与首字",
+    "{n} of {m} failed": "{m} 次中失败 {n} 次",
     "Paid {v}": "实付 {v}",
     "Sub {v}": "订阅 {v}",
     "Direct {v}": "直连 {v}",
@@ -340,6 +341,7 @@ magpie.strings({
   },
   "zh-TW": {
     "Speed & TTFT": "速度與首字",
+    "{n} of {m} failed": "{m} 次中失敗 {n} 次",
     "Paid {v}": "實付 {v}",
     "Sub {v}": "訂閱 {v}",
     "Direct {v}": "直連 {v}",
@@ -677,6 +679,7 @@ magpie.strings({
   },
   ja: {
     "Speed & TTFT": "速度と TTFT",
+    "{n} of {m} failed": "{m} 回中 {n} 回失敗",
     "Paid {v}": "実費 {v}",
     "Sub {v}": "定額 {v}",
     "Direct {v}": "直接 {v}",
@@ -1014,6 +1017,7 @@ magpie.strings({
   },
   de: {
     "Speed & TTFT": "Tempo & TTFT",
+    "{n} of {m} failed": "{n} von {m} fehlgeschlagen",
     "Paid {v}": "Bezahlt {v}",
     "Sub {v}": "Abo {v}",
     "Direct {v}": "Direkt {v}",

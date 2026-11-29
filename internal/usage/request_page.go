@@ -68,6 +68,9 @@ type RequestPage struct {
 	// how many there are of which at most groupsKept are listed
 	Groups     []RowGroup
 	GroupCount int
+	// Tools are the MCP tool calls the filter keeps, by tool, when it
+	// keeps those alone (mcpTools)
+	Tools []ToolCalls
 }
 
 type packedRow struct {
@@ -2631,6 +2634,7 @@ func buildRequestBlocksIn(p Period, f Filter, offset, limit int, now time.Time, 
 		}
 	}
 	out.Computers, out.Names = computerShares(computers, names)
+	out.Tools = mcpTools(f, since, p.Until(now), now, gateways)
 	if rowGroupSums != nil {
 		out.Groups, out.GroupCount = rowGroupSums.list(f)
 	}
@@ -2762,6 +2766,15 @@ func pageFromLedgerAt(p Period, f Filter, offset, limit int, all Ledgered, now t
 	}
 	offset = min(offset, len(l.Rows))
 	out.Rows = l.Rows[offset:min(len(l.Rows), offset+limit)]
+	if f.picksMCP() {
+		tools := mcpTally{}
+		for i := range l.Rows {
+			if l.Rows[i].Kind == KindMCP {
+				tools.add(&l.Rows[i])
+			}
+		}
+		out.Tools = tools.list(toolsEnd(p.Until(now), now), f.Day != "")
+	}
 	chartRows := l.Rows
 	if f.Day != "" {
 		chartFilter := f

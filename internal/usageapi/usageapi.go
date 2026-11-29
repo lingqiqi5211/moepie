@@ -380,6 +380,10 @@ type Ledger struct {
 	// whole period's sums (usage.RowGroup), and how many there are
 	Groups     []RowGroup `json:"groups,omitempty"`
 	GroupCount int        `json:"groupCount,omitempty"`
+	// Tools: the MCP tool calls of the rows the filter keeps, by server
+	// and tool, the most called first, while it keeps those alone (the
+	// MCP tool purpose)
+	Tools []usage.ToolCalls `json:"tools,omitempty"`
 }
 
 // Share is a usage.Share with the name and logo the page shows it by.
@@ -444,6 +448,7 @@ func LedgerPage(p usage.Period, f usage.Filter, offset, limit int) Ledger {
 	out.Through, out.Direct, out.Reported = l.Through, l.Direct, l.Reported
 	out.Bucket, out.Series = l.Bucket, l.Series
 	out.Purposes = l.Purposes
+	out.Tools = l.Tools
 	out.Day = f.Day
 	out.GroupCount = l.GroupCount
 	for _, g := range l.Groups {

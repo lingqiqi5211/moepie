@@ -119,6 +119,7 @@ magpie.plugin("usage", (ctx) => {
         </section>
       </div>
     </div>
+    <section class="led-speed" id="ledTools" hidden></section>
     <div class="led-table">
       <div class="led-wrap" id="ledWrap"></div>
       <div class="led-hscroll" id="ledHScroll" hidden><div></div></div>
