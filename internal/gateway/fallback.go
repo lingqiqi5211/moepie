@@ -332,7 +332,7 @@ func perKeyEvery(p provider.Provider, model string, from provider.Protocol) (out
 			}
 		}
 		all = slices.DeleteFunc(all, func(c candidate) bool {
-			if p.AccountServes(c.p.Account.User, model) {
+			if p.AccountServes(c.p.Account.User, model) && p.AccountServesProxy(c.p.Account.User) {
 				return false
 			}
 			barred = append(barred, c)

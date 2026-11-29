@@ -207,9 +207,13 @@ func imagesUnknown(e provider.Entry) bool { return e.ImageInput == nil && !e.Ima
 // name the user gave each (provider.AccountShown), or keys.
 func onOf(p provider.Provider) (kind string, who []string) {
 	if p.Account != nil {
-		who = append(who, p.AccountShown(p.Account.User))
+		if p.AccountServesProxy(p.Account.User) {
+			who = append(who, p.AccountShown(p.Account.User))
+		}
 		for _, q := range p.AlsoOn() {
-			who = append(who, p.AccountShown(q.Account.User))
+			if p.AccountServesProxy(q.Account.User) {
+				who = append(who, p.AccountShown(q.Account.User))
+			}
 		}
 		return "account", who
 	}

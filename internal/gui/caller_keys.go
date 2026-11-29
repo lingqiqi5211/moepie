@@ -83,6 +83,9 @@ func callerKeyRoutes(mux *http.ServeMux) {
 			// name the user gave it, else who is signed in; a key by its
 			// fingerprint
 			for _, a := range p.AccountIDs() {
+				if !a.Key && !p.AccountServesProxy(a.User) {
+					continue
+				}
 				accounts = append(accounts, keyModelJSON{ID: p.ID + "/" + a.ID, Name: a.Shown(p), Provider: p.ID, ProviderName: name, Account: !a.Key, Key: a.Key, Plan: a.Plan})
 			}
 		}

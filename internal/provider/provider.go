@@ -187,6 +187,10 @@ type Provider struct {
 	// account and a Pro one shared by how much more one allows); one not
 	// in it weighs 1. A key's weight is its own (KeyAccount.Weight).
 	AccountWeights map[string]int `json:"accountWeights,omitempty"`
+	// AccountModes is, for Antigravity, each account's usage mode override by
+	// lowercased account name: "proxy" (gateway reverse-proxy pool) or
+	// "direct" (local direct / switch-only); omitted follows SwitchOnly.
+	AccountModes map[string]string `json:"accountModes,omitempty"`
 	// QueueLimit is how many requests may wait for a slot of each key or
 	// account at once (#892); one more is turned away as the queue being
 	// full. 0 is no bound.
@@ -778,6 +782,7 @@ func (p Provider) clone() Provider {
 	}
 	p.AccountConcurrency = maps.Clone(p.AccountConcurrency)
 	p.AccountWeights = maps.Clone(p.AccountWeights)
+	p.AccountModes = maps.Clone(p.AccountModes)
 	p.Contexts = maps.Clone(p.Contexts)
 	if p.AccountModels != nil {
 		m := make(map[string][]string, len(p.AccountModels))
@@ -882,6 +887,7 @@ func accountSettings(a, pk Provider) Provider {
 	a.MaxAccounts = pk.MaxAccounts
 	a.AccountConcurrency, a.QueueLimit, a.QueueWait = pk.AccountConcurrency, pk.QueueLimit, pk.QueueWait
 	a.AccountWeights = pk.AccountWeights
+	a.AccountModes = pk.AccountModes
 	a.MaxRPM = pk.MaxRPM
 	// how long a request to it alone is kept while it is busy
 	a.Patience = pk.Patience
@@ -1582,6 +1588,7 @@ func normalize(p Provider) Provider {
 	}
 	p.AccountConcurrency = normalAccountConcurrency(p.AccountConcurrency)
 	p.AccountWeights = normalAccountWeights(p.AccountWeights)
+	p.AccountModes = normalAccountModes(p.AccountModes)
 	p.QueueLimit, p.QueueWait = min(max(p.QueueLimit, 0), MaxQueueLimit), min(max(p.QueueWait, 0), MaxQueueWait)
 	p.MaxRPM = min(max(p.MaxRPM, 0), MaxRPMLimit)
 	p.QuotaRest = min(max(p.QuotaRest, 0), MaxQuotaRest)
@@ -2109,7 +2116,28 @@ func (p Provider) On() bool { return p.Ready() && !p.Off && !p.KeptToAgent() }
 // (myduso on Discord). Codex's SwitchOnly only keeps failover out of its
 // config.
 func (p Provider) KeptToAgent() bool {
-	return p.SwitchOnly && p.ID == "claude" && p.Account != nil && p.Account.Agent == "claude"
+	if p.Account == nil {
+		return false
+	}
+	if p.ID == "claude" && p.Account.Agent == "claude" {
+		return p.SwitchOnly
+	}
+	if p.ID == "antigravity" && p.Account.Agent == "antigravity" {
+		ls := Logins("antigravity")
+		if len(ls) == 0 {
+			if p.Account.User != "" {
+				return !p.AccountServesProxy(p.Account.User)
+			}
+			return p.SwitchOnly
+		}
+		for _, l := range ls {
+			if ((l.Active && !l.Paused) || l.On) && p.AccountServesProxy(l.User) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // SetOff switches a provider off, or on again (see Provider.Off). Saving

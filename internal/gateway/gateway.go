@@ -267,6 +267,9 @@ func namesInCatalog() map[string]bool {
 // Claude Code's own sign-in (provider.Provider.KeptToAgent).
 func switchedOff(p provider.Provider, model string) string {
 	if p.KeptToAgent() {
+		if p.ID == "antigravity" {
+			return fmt.Sprintf("%s's accounts are set to switch-only in Magpie, so %q is not served; set the channel or an account to Gateway proxy under Providers to use it", p.Name, model)
+		}
 		return fmt.Sprintf("%s's accounts are kept to Claude Code's own sign-in in Magpie, so %q is not served; untick \"Only switch Claude Code's sign-in\" under its accounts in Magpie's Providers to use it", p.Name, model)
 	}
 	return fmt.Sprintf("%s is switched off in Magpie, so %q is not served; switch it on again in Magpie's Providers to use it", p.Name, model)

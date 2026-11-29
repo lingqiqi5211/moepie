@@ -83,7 +83,7 @@ func readCareful(ctx context.Context, ps []provider.Provider, models []string) {
 		}
 		for _, acct := range append([]provider.Provider{p}, p.AlsoOn()...) {
 			a := acct.Account
-			if a == nil {
+			if a == nil || !p.AccountServesProxy(a.User) {
 				continue
 			}
 			caps := provider.HoldCaps(p, a.Agent, a.User)
