@@ -2772,6 +2772,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	// the key or subscription account the last try went to (#557)
 	providerKeyID, providerKeyName, providerAccount := "", "", ""
 	var other *Try                    // the first failure that wasn't an allowance run out
+	var resort *Try                   // the failure that had the members roomy left out asked after all
 	var forbade []forbidden           // the plain 403s and 5xx rested so far (forbiddenAlike)
 	sameRefusal := false              // the last try's 5xx was a mate's word for word: the request's
 	autoReset := resetFirst != nil    // a Codex or Claude reset looked at, once a request
@@ -3480,6 +3481,23 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			continue
 		}
 		watched.attempt(call, try, c.p.ID, sent, hw, capture)
+		if hw.stream && hw.failure != 0 && !hw.passing && !hw.refused && !c.p.PassesErrors() &&
+			streamEffortRefused(hw.failure, hw.errBody(), wentAt) && !s.turnedAway(c.p, c.model, wentAt, call.To) {
+			// A refusal of none can be an error event inside a 200 stream
+			// (#4311), after the HTTP retry path returned. Nothing reached
+			// the client, so learn the refusal and ask this one at its
+			// lowest level, as for an HTTP 400. The learned mark bounds
+			// the retry even when the next stream refuses that level too.
+			refused := offRefused(c.model)
+			if otherOffNamed[wentAt].Match(hw.errBody()) {
+				refused = levelRefused(c.model, wentAt)
+			}
+			s.markUnfit(c.p.ID, refused, call.To)
+			try.Fail = failEffort
+			s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
+			i--
+			continue
+		}
 		if autoPicks(c) && repicked < 2 && !hw.passing && hw.code() == http.StatusBadRequest &&
 			(provider.CopilotRefusal(hw.errBody()) || wrongEndpoint(hw.code(), hw.errBody())) {
 			// Copilot refused the model its Auto picked, and Auto has
@@ -4196,14 +4214,22 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// the body is read for why last, once the try is known to have
 		// failed: a reply held whole that passed is the whole reply, and
 		// failure over a 24MB one held its client past its timeout
-		if last && len(small) > 0 && pin == "" && other == nil && hw.failed() && !hw.passing && !hw.turnedAway && !hw.refused && !outgrew &&
-			(try.Fail == failQuota || try.Fail == failCredit || slices.Contains([]string{failQuota, failCredit}, failure(hw.code(), hw.errBody()))) {
-			// every one with room is out of its allowance: those roomy
-			// left out as too small for the request are asked after all,
-			// those not resting, for the agent to be told to compact
-			// rather than to wait for an allowance hours away (Kai on
-			// Discord: Claude's two accounts spent, its Fallback a Codex
-			// model of 272K). This one rests, as one before the last does
+		if last && len(small) > 0 && pin == "" && (other == nil || upstreamDown(other.Status, []byte(other.Error))) && hw.failed() && !hw.passing && !hw.turnedAway && !hw.refused && !outgrew &&
+			(try.Fail == failQuota || try.Fail == failCredit ||
+				slices.Contains([]string{failQuota, failCredit}, failure(hw.code(), hw.errBody())) ||
+				upstreamDown(hw.code(), hw.errBody())) {
+			// every one with room is out of its allowance, or its upstream
+			// failed the request before any of it went (a 503, #7367):
+			// those roomy left out as too small for the request are asked
+			// after all, those not resting, for the agent to be told to
+			// compact rather than to wait for an allowance hours away (Kai
+			// on Discord: Claude's two accounts spent, its Fallback a
+			// Codex model of 272K), or to end the turn on the upstream's
+			// error with the narrower member never asked (sunburst89757:
+			// an ordered group's wide member answered 503, the request
+			// fit no other member, and the 8k fallback never received it).
+			// The first failure stays the trace's first try, the cause.
+			// This one rests, as one before the last does
 			var next []candidate
 			var nextW []Weighed
 			for k, x := range small {
@@ -4219,6 +4245,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			}
 			small = nil
 			if len(next) > 0 {
+				resort = other
+				if resort == nil {
+					resort = &Try{Status: call.Status, Error: call.Error, errType: call.Usage.ErrType}
+				}
 				rest := s.restAfterMarked(c, hw.code(), hw.header, hw.errBody(), hw.sharedPool)
 				try.Fail, try.Rest = rest.Why, &rest
 				s.trace.update(tr, func(t *Route) {
@@ -4275,6 +4305,20 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// same (#1425). The account isn't at fault, and doesn't rest
 			call.Status = turnedAwayStatus
 			failTo(w, kept, from, call.Status, call.Error)
+		} else if resort != nil && !hw.passing && hw.code() >= 400 && !outgrew && hw.code() != http.StatusRequestEntityTooLarge && !overflowed(hw.code(), wordsOf(hw.errBody())) {
+			// the members left out as too small, asked as the last resort,
+			// failed otherwise than as too small for the request: a shorter
+			// one wouldn't be answered either, and the agent is told the
+			// failure that had them asked, the cause, as it would have been
+			// without them (#7367: an outage's 503, not the narrower
+			// member's own 500 or 401; a spent allowance's 429, not a
+			// signed-out fallback's 401 an agent takes for its own sign-in)
+			try.Fail, try.Earlier = failureOf(c, hw.code(), hw.errBody()), true
+			s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
+			call.Status, call.Error, call.Usage.ErrType = resort.Status, resort.Error, resort.errType
+			s.trace.update(tr, func(t *Route) { t.Fail = toldFail(resort) })
+			failTo(w, kept, from, call.Status, call.Error)
+			break
 		} else if f := failure(call.Status, []byte(call.Error)); other != nil && !hw.passing && call.Status >= 400 && (f == failQuota || f == failCredit) {
 			// the last one left is out of its allowance, but one before it
 			// failed otherwise: the agent is told that one's error, not
@@ -5389,6 +5433,11 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	}
 	if asked != "" && effort != asked {
 		body = withBodyEffort(proto, body, effort)
+		// A learned refusal refitted this relayed try too: log the level
+		// that leaves, as a translated retry does (noteWireEffort).
+		if at, _ := r.Context().Value(wireAtKey{}).(*wireAt); at != nil {
+			at.effort, at.set = effort, true
+		}
 	}
 	path := upstreamPath(p, proto, upstream)
 	if proto == provider.Gemini && p.IsVertex() && geminiWhole {
@@ -6461,7 +6510,7 @@ func (s *Server) forwardTranslated(ctx context.Context, p provider.Provider, to 
 			r := *req
 			r.Effort, req = "", &r
 		}
-		if offEffort(req.Effort) && !s.fits(p.ID, offRefused(model), to) {
+		if offEffort(req.Effort) && s.turnedAway(p, model, req.Effort, to) {
 			r := *req
 			r.Effort, req = onEffort(p, model), &r
 		}
@@ -8418,6 +8467,26 @@ func unforced(req *Request) *Request {
 // "low"|"medium"|"high"|"xhigh"|"max"`.
 var effortLevelsNamed = lazyre.New(`(?i)\blow\b\W+(?:medium|high)\b`)
 
+// streamEffortRefused is a held stream's refusal of this off level, not an
+// account failure that happens to name the same levels. Some relays name
+// no status, so streamStatus's default 502 is allowed only without one.
+func streamEffortRefused(status int, body []byte, effort string) bool {
+	if !offEffort(effort) || status != http.StatusBadRequest && status != http.StatusBadGateway || !effortLevelsNamed.Match(body) {
+		return false
+	}
+	if named := namedStatusOf(body); named != 0 && named != http.StatusBadRequest {
+		return false
+	}
+	level := noneQuoted
+	if effort == "minimal" {
+		level = otherOffNamed["none"]
+	}
+	return streamEffortDenied.Match(body) && (reasoningLevelNamed.Match(body) || level.Match(body))
+}
+
+var streamEffortDenied = lazyre.New(`(?i)\b(?:unsupported|invalid)\b|\bnot supported\b|\bexpected one of\b`)
+var reasoningLevelNamed = lazyre.New(`(?i)\breasoning[_. -]*effort\b|\bthinking[_. -]*(?:level|mode)\b`)
+
 // otherOffNamed is, for one level of reasoning off, the other named in an
 // error: one refusing that level and listing the other among those taken
 // (OpenAI's "'minimal' is not supported with the 'gpt-5.1' model.
@@ -8709,6 +8778,14 @@ func streamError(w http.ResponseWriter, proto provider.Protocol, model string, s
 	makeEncoder(proto, sw, &Request{Model: model}).event(ev)
 }
 
+// upstreamDown says a try failed as its upstream's own fault before any
+// of the reply went: a 5xx that says nothing of quota or credit, an
+// overflow or a proxy (#7367). It is not the request's fault, so a member
+// left out as too small for the request is asked after it (roomy's last
+// resort).
+func upstreamDown(status int, body []byte) bool {
+	return status >= 500 && failure(status, body) == failOther
+}
 // passingSaid matches the words an agent that reads only an error's text
 // takes for a failure worth asking again (Pi's isRetryableError, #2372):
 // one of the usual statuses, a timeout, a rate limit, a busy or
