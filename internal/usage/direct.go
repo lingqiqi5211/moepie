@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"slices"
 	"sort"
 	"time"
 
@@ -18,6 +19,30 @@ import (
 func Direct(p Period) Summary {
 	now := Clock()
 	return direct(p, now, directRows(p, now))
+}
+
+// DirectIn is Direct with the period's days and timeline buckets in zone
+// (nil is this computer's), with Series and OverviewMetrics populated for
+// the Usage Overview page.
+func DirectIn(p Period, zone *time.Location) Summary {
+	if zone == nil {
+		zone = time.Local
+	}
+	now := Clock().In(zone)
+	return directWithTimeline(p, now, directRows(p, now), true)
+}
+
+// SummarizeWithDirectIn is SummarizeTopIn merged with DirectIn at one moment
+// so the Overview page can show gateway + direct local-session usage together
+// without double-counting calls already seen by the gateway.
+func SummarizeWithDirectIn(p Period, n int, zone *time.Location) Summary {
+	if zone == nil {
+		zone = time.Local
+	}
+	now := Clock().In(zone)
+	gw := topSummary(p, now, n)
+	dir := directWithTimeline(p, now, directRows(p, now), true)
+	return mergeSummaries(gw, dir, p, now)
 }
 
 // Summaries is Summarize(p) and Direct(p) asked at one moment, for a page
@@ -39,7 +64,13 @@ func Summaries(p Period) (Summary, Summary) {
 // made into a priced row. Over a long history (Vantiboo1ean, ~750k
 // requests) those were most of the TUI's and magpie usage's wait.
 func directRows(p Period, now time.Time) []Row {
-	since, until := p.Since(now), p.Until(now)
+	return directRowsSince(p.Since(now), p.Until(now), readLogSnapshot())
+}
+
+// directRowsSince returns the deduplicated local session-file rows in
+// [since, until) using snapshot's gateway blocks so callers that already hold
+// the snapshot (such as WithWindowHolds) do not re-read usage.jsonl.
+func directRowsSince(since, until time.Time, snapshot *logSnapshot) []Row {
 	reader := LogCalls
 	if reader == nil {
 		reader = sessions.Calls
@@ -56,12 +87,14 @@ func directRows(p Period, now time.Time) []Row {
 			local.add(Row{Record: r, Source: "log", codexActor: codexActor(c)}, c.Msg, int64(i), c.Error != "")
 		}
 		var gateways []*rowChunk
-		for _, b := range readLogSnapshot().blocks {
-			if !since.IsZero() && b.Latest.Before(since.Add(-24*time.Hour)) {
-				continue
-			}
-			if c := b.unpack(); c != nil {
-				gateways = append(gateways, c)
+		if snapshot != nil {
+			for _, b := range snapshot.blocks {
+				if !since.IsZero() && b.Latest.Before(since.Add(-24*time.Hour)) {
+					continue
+				}
+				if c := b.unpack(); c != nil {
+					gateways = append(gateways, c)
+				}
 			}
 		}
 		duplicates := foldCodexRows([]*rowChunk{local})
@@ -83,39 +116,69 @@ func directRows(p Period, now time.Time) []Row {
 }
 
 func direct(p Period, now time.Time, rows []Row) Summary {
-	s := Summary{Period: p, Since: p.Since(now), Bucket: "day", Agents: []Group{}, Models: []Group{}, ProviderKeys: []Group{}, Accounts: []Group{}, CallerKeys: []Group{}, Sessions: []Group{}, Series: []Point{}}
-	s.Period = p.shown()
-	until := p.Until(now)
-	agents, models, accounts, sessions := map[string]*Group{}, map[string]*Group{}, map[string]*Group{}, map[string]*Group{}
-	put := func(m map[string]*Group, k string, g Group, r Row) {
+	return directWithTimeline(p, now, rows, false)
+}
+
+func directWithTimeline(p Period, now time.Time, rows []Row, withSeries bool) Summary {
+	from, until := p.Since(now), p.Until(now)
+	var first time.Time
+	for _, r := range rows {
+		if r.Source != "log" || r.IsRejected() || r.Time.Before(from) || after(until, r.Time) {
+			continue
+		}
+		if first.IsZero() || r.Time.Before(first) {
+			first = r.Time
+		}
+	}
+	s := Summary{Period: p.shown(), Since: from, Bucket: "day", Agents: []Group{}, Models: []Group{}, ProviderKeys: []Group{}, Accounts: []Group{}, CallerKeys: []Group{}, Sessions: []Group{}, Series: []Point{}}
+	if withSeries {
+		s.Since, s.Bucket, s.Series = timeline(p, now, first)
+	}
+	agents, models, accounts, sessMap := map[string]*Group{}, map[string]*Group{}, map[string]*Group{}, map[string]*Group{}
+	priceOf := Pricer()
+	put := func(m map[string]*Group, k string, g Group, r Row) *Group {
 		if m[k] == nil {
 			m[k] = &g
 		}
 		m[k].addRow(r)
+		return m[k]
 	}
 	alias := provider.UsageAlias() // each row priced by its own id already
 	for _, r := range rows {
-		if r.Source != "log" || r.IsRejected() || r.Time.Before(s.Since) || after(until, r.Time) {
+		if r.Source != "log" || r.IsRejected() || r.Time.Before(from) || after(until, r.Time) {
 			continue
 		}
+		t := r.Time.In(now.Location())
+		if withSeries && t.Before(s.Since) {
+			continue
+		}
+		pr := priceOf(r.Record)
 		s.Totals.addRow(r)
+		s.OverviewMetrics.addOverview(r.Record, pr)
+		if withSeries {
+			if i := bucketIndex(s.Bucket, s.Since, t); i >= 0 && i < len(s.Series) {
+				s.Series[i].Totals.addRow(r)
+			}
+		}
 		id := ReportedAs(r.Agent)
-		put(agents, id, Group{ID: id}, r)
+		put(agents, id, Group{ID: id}, r).OverviewMetrics.addOverview(r.Record, pr)
 		model := r.Model
 		if alias != nil {
 			model = alias(model)
 		}
-		put(models, r.Provider+"/"+model, Group{ID: r.Provider + "/" + model, Provider: r.Provider, Model: model}, r)
+		put(models, r.Provider+"/"+model, Group{ID: r.Provider + "/" + model, Provider: r.Provider, Model: model}, r).OverviewMetrics.addOverview(r.Record, pr)
 		if who := r.Account(); who != "" {
-			put(accounts, r.Provider+"@"+who, Group{ID: r.Provider + "@" + who, Provider: r.Provider, Account: who}, r)
+			put(accounts, r.Provider+"@"+who, Group{ID: r.Provider + "@" + who, Provider: r.Provider, Account: who}, r).OverviewMetrics.addOverview(r.Record, pr)
 		}
 		if r.Session != "" {
-			put(sessions, id+"|"+r.Session, Group{ID: r.Session, Agent: id}, r)
+			put(sessMap, id+"|"+r.Session, Group{ID: r.Session, Agent: id}, r)
 		}
 	}
+	s.OverviewMetrics.finalizePercentiles()
 	list := func(m map[string]*Group) []Group {
 		gs := []Group{}
 		for _, g := range m {
+			g.OverviewMetrics.finalizePercentiles()
 			gs = append(gs, *g)
 		}
 		sort.SliceStable(gs, func(i, j int) bool {
@@ -129,7 +192,88 @@ func direct(p Period, now time.Time, rows []Row) Summary {
 		})
 		return gs
 	}
-	s.Agents, s.Models, s.Accounts, s.Sessions = list(agents), list(models), list(accounts), list(sessions)
+	s.Agents, s.Models, s.Accounts, s.Sessions = list(agents), list(models), list(accounts), list(sessMap)
 	s.SessionCount = len(s.Sessions)
 	return s
+}
+
+func mergeSummaries(gw, dir Summary, p Period, now time.Time) Summary {
+	if dir.Calls == 0 {
+		return gw
+	}
+	if gw.Calls == 0 {
+		return dir
+	}
+	out := gw
+	out.Totals.plus(&dir.Totals)
+	out.OverviewMetrics.plusOverview(&dir.OverviewMetrics)
+	out.Series = mergeSeries(gw, dir, p, now)
+	if len(out.Series) > 0 && (out.Since.IsZero() || out.Series[0].Time.Before(out.Since)) {
+		out.Since = out.Series[0].Time
+	}
+	out.Agents = mergeGroups(gw.Agents, dir.Agents)
+	out.Models = mergeGroups(gw.Models, dir.Models)
+	out.Accounts = mergeGroups(gw.Accounts, dir.Accounts)
+	out.Sessions = mergeGroups(gw.Sessions, dir.Sessions)
+	out.SessionCount = gw.SessionCount + dir.SessionCount
+	return out
+}
+
+func mergeSeries(gw, dir Summary, p Period, now time.Time) []Point {
+	if len(gw.Series) == len(dir.Series) && gw.Bucket == dir.Bucket && gw.Since.Equal(dir.Since) {
+		out := slices.Clone(gw.Series)
+		for i := range out {
+			out[i].Totals.plus(&dir.Series[i].Totals)
+		}
+		return out
+	}
+	first := gw.Since
+	if first.IsZero() || (!dir.Since.IsZero() && dir.Since.Before(first)) {
+		first = dir.Since
+	}
+	since, bucket, pts := timeline(p, now, first)
+	fold := func(src []Point) {
+		for _, pt := range src {
+			if pt.Calls == 0 && pt.Tokens() == 0 {
+				continue
+			}
+			if idx := bucketIndex(bucket, since, pt.Time.In(now.Location())); idx >= 0 && idx < len(pts) {
+				pts[idx].Totals.plus(&pt.Totals)
+			}
+		}
+	}
+	fold(gw.Series)
+	fold(dir.Series)
+	return pts
+}
+
+func mergeGroups(a, b []Group) []Group {
+	by := make(map[string]*Group, len(a)+len(b))
+	for _, g := range a {
+		cp := g
+		by[g.ID] = &cp
+	}
+	for _, g := range b {
+		if cur := by[g.ID]; cur != nil {
+			cur.Totals.plus(&g.Totals)
+			cur.OverviewMetrics.plusOverview(&g.OverviewMetrics)
+		} else {
+			cp := g
+			by[g.ID] = &cp
+		}
+	}
+	out := make([]Group, 0, len(by))
+	for _, g := range by {
+		out = append(out, *g)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if x, y := out[i].Tokens(), out[j].Tokens(); x != y {
+			return x > y
+		}
+		if out[i].Calls != out[j].Calls {
+			return out[i].Calls > out[j].Calls
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
 }

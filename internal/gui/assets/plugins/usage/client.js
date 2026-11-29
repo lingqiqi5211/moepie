@@ -19,6 +19,7 @@ magpie.plugin("usage", (ctx) => {
   <div class="usage-head">
     <div class="segs" id="usageTab"></div>
     <div class="segs" id="period"></div>
+    <div class="segs" id="usageSource" hidden></div>
     <div class="segs" id="sessRange" hidden></div>
     <span class="ctx-range" id="ctxRange" hidden></span>
     <button class="usage-range-menu" id="usageRangeMenu" type="button" aria-haspopup="menu" hidden></button>
@@ -30,6 +31,10 @@ magpie.plugin("usage", (ctx) => {
     <span class="usage-cost" id="usageCost"></span>
   </div>
   <div class="usage-pane" id="usagePane">
+    <section class="usage-ov" id="usageOv" hidden>
+      <div class="usage-ov-strip" id="usageOvStrip"></div>
+      <div class="usage-ov-drawer" id="usageOvDrawer" hidden></div>
+    </section>
     <div class="row-head quota-head" id="quotaHead" hidden>
       <span class="label" data-t>Allowances</span>
       <span class="grow"></span>

@@ -560,6 +560,97 @@ type Totals struct {
 	FloorN   int   `json:"floor_n,omitempty"`
 }
 
+// OverviewMetrics holds extra summary-only diagnostics (cache savings and
+// P50/P95 TTFT from a fixed log-spaced histogram) kept off Totals so Ledger /
+// packedRow stay strictly additive and compact.
+type OverviewMetrics struct {
+	CacheSaved float64 `json:"cache_saved,omitempty"`
+	TTFTP50    int64   `json:"ttft_p50_ms,omitempty"`
+	TTFTP95    int64   `json:"ttft_p95_ms,omitempty"`
+	ttftHist   [16]uint32
+}
+
+var ttftBounds = [15]int64{100, 200, 350, 500, 750, 1000, 1400, 2000, 2800, 4000, 6000, 9000, 14000, 22000, 35000}
+
+func (m *OverviewMetrics) addOverview(r Record, price *catalog.Price) {
+	if !r.Failed() && r.TTFT > 0 {
+		m.addTTFTBin(r.TTFT)
+	}
+	if price != nil && r.CacheRead > 0 && r.OwnCost == nil && r.Input+r.Output > 0 {
+		f := price.In(r.Time).At(r.Input + r.CacheRead + r.CacheWrite)
+		if diff := f.Input - f.CacheRead; diff > 0 {
+			m.CacheSaved += float64(r.CacheRead) * diff / 1e6
+		}
+	}
+}
+
+func (m *OverviewMetrics) addTTFTBin(ms int64) {
+	if ms <= 0 {
+		return
+	}
+	for i, hi := range ttftBounds {
+		if ms <= hi {
+			m.ttftHist[i]++
+			return
+		}
+	}
+	m.ttftHist[15]++
+}
+
+func (m *OverviewMetrics) ttftPercentile(q float64) int64 {
+	var total uint64
+	for _, c := range m.ttftHist {
+		total += uint64(c)
+	}
+	if total == 0 {
+		return 0
+	}
+	want := max(uint64(1), uint64(math.Ceil(float64(total)*q)))
+	var seen uint64
+	var lo int64
+	for i, c := range m.ttftHist {
+		if c == 0 {
+			if i < len(ttftBounds) {
+				lo = ttftBounds[i]
+			}
+			continue
+		}
+		next := seen + uint64(c)
+		if next >= want {
+			if i >= len(ttftBounds) {
+				return ttftBounds[len(ttftBounds)-1]
+			}
+			hi := ttftBounds[i]
+			frac := float64(want-seen) / float64(c)
+			return lo + int64(math.Round(float64(hi-lo)*frac))
+		}
+		seen = next
+		if i < len(ttftBounds) {
+			lo = ttftBounds[i]
+		}
+	}
+	return ttftBounds[len(ttftBounds)-1]
+}
+
+// finalizePercentiles populates TTFTP50 and TTFTP95 from the accumulated
+// histogram without mutating any cached prefix counts.
+func (m *OverviewMetrics) finalizePercentiles() {
+	m.TTFTP50 = m.ttftPercentile(0.50)
+	m.TTFTP95 = m.ttftPercentile(0.95)
+}
+
+// plusOverview merges another OverviewMetrics into m and recomputes percentiles.
+func (m *OverviewMetrics) plusOverview(o *OverviewMetrics) {
+	if o == nil {
+		return
+	}
+	m.CacheSaved += o.CacheSaved
+	for i := range m.ttftHist {
+		m.ttftHist[i] += o.ttftHist[i]
+	}
+	m.finalizePercentiles()
+}
+
 // Tokens is what went in and out, excluding cache traffic.
 func (t Totals) Tokens() int { return t.Input + t.Output }
 
@@ -864,6 +955,7 @@ type Group struct {
 	// Agent is the agent a session is of (sessions only).
 	Agent string `json:"agent,omitempty"`
 	Totals
+	OverviewMetrics
 	// Own is the share of these calls magpie made by itself (Record.ByMagpie):
 	// a routing classifier's, a web search's or an image description's,
 	// counted in Totals too, since they went to the same key or account
@@ -942,6 +1034,7 @@ type Summary struct {
 	Period Period    `json:"period"`
 	Since  time.Time `json:"since"`
 	Totals
+	OverviewMetrics
 	Bucket       string  `json:"bucket"` // hour | day | week
 	Series       []Point `json:"series"`
 	Agents       []Group `json:"agents"`

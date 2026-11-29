@@ -100,7 +100,12 @@ func requestContent(agent, session string, from, to, at time.Time) contentJSON {
 func usageRoutes(mux *http.ServeMux, w Windows) {
 	mux.HandleFunc("GET /api/usage", coldTurn(func(rw http.ResponseWriter, r *http.Request) {
 		// the days and hours of the reader's zone, which the page names
-		writeJSON(rw, usageState(periodOf(r.URL.Query().Get("period")), usageapi.ZoneOf(r)))
+		p, zone := periodOf(r.URL.Query().Get("period")), usageapi.ZoneOf(r)
+		if src := r.URL.Query().Get("source"); src == "all" || src == "direct" {
+			writeJSON(rw, usageapi.PageInSource(p, zone, src))
+			return
+		}
+		writeJSON(rw, usageState(p, zone))
 	}))
 	// the providers a deleted one's calls can be merged into: those there
 	// are now and shown, by name

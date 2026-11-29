@@ -1388,7 +1388,8 @@ function connectLine(a, kind) {
   if (!a.wired) {
     const src = a.source || "";
     const sw = switchEntry(a);
-    if (kindOf(a) === "agy") say(t("Not connected · once connected, start it with magpie's command"));
+    if (sw?.p.switchOnly) say(t("Not connected · switching accounts only"));
+    else if (kindOf(a) === "agy") say(t("Not connected · once connected, start it with magpie's command"));
     // not connected, yet through magpie for account failover (#1385): it
     // read as Codex on its own while magpie served every request, so the
     // line says why, and its account switch (below) turns it off
@@ -1396,7 +1397,6 @@ function connectLine(a, kind) {
       say(t("Not connected · goes through magpie only to fail over to your other ChatGPT accounts"));
       words.title = t("magpie set openai_base_url in {agent}'s config.toml, so a request the ChatGPT account {agent} is signed in to has no allowance for goes on to your other ChatGPT accounts on in magpie. {agent} keeps to its own models. To stop it, tick Only switch {agent}'s sign-in under Providers › Codex, or switch those accounts off; connecting {agent} adds magpie's models.", { agent: a.name });
     }
-    else if (sw?.p.switchOnly) say(t("Not connected · switching accounts only"));
     else if (CONNECT_BEFORE[kindOf(a)]) say(t(CONNECT_BEFORE[kindOf(a)]));
     else if (src === "sub") say(t("Not connected · now on its Claude subscription"));
     else if (src === "chatgpt") say(t("Not connected · now signed in with ChatGPT · OpenAI's models stay available once connected"));
@@ -1605,17 +1605,20 @@ function connectRow(a, row, who, { fields, extras, fieldBtn, sw, kind }) {
 // panel's (shuizhuyu on X) is drawn from the kept list (?last=1): a fresh
 // read takes seconds after a start, so it waits for the menu
 let accountSwitched = null, panelAccts = null;
-const switchesAccounts = (a) => !a.wired && (a.id === "claude" || a.id === "codex");
+const switchAgentProvider = (id) => (id === "agy" ? "antigravity" : id);
+const switchesAccounts = (a) => !a.wired && (a.id === "claude" || a.id === "codex" || a.id === "agy");
 
 function switchable(a) {
   if (!switchesAccounts(a)) return null;
-  const p = (mode === "panel" ? panelAccts : providers || providersEarly?.got)?.providers?.find((x) => x.id === a.id && x.account?.agent === a.id);
+  const pid = switchAgentProvider(a.id);
+  const p = (mode === "panel" ? panelAccts : providers || providersEarly?.got)?.providers?.find((x) => x.id === pid && x.account?.agent === pid);
   return p && loginsInOrder(p.account, p)[0]?.user ? p : null;
 }
 
 function switchEntry(a) {
   const p = switchable(a);
   if (!p) return null;
+  const pid = switchAgentProvider(a.id);
   const ls = loginsInOrder(p.account, p), cur = ls.find((l) => l.active)?.user || "", ag = { agent: a.name };
   // the panel's a line of its opened row
   const pn = mode === "panel", b = el("button", pn ? "field ag-who" : "ag-acc ag-who"), cx = a.id === "codex";
@@ -1625,7 +1628,7 @@ function switchEntry(a) {
   if (cur) b.title = t("Switch accounts only: {agent} is signed in as {user}. Pick another of its accounts to sign {agent} in to it, without connecting it to magpie.", { ...ag, user: cur });
   b.append(pn ? el("span", "k", t("account")) : svg(EXTRA_GLYPH["sign-in"], 12, 1.5), el("span", "v", cur || t("Not signed in")));
   const ago = performance.now() - (accountSwitched?.at || -1e9);
-  if (accountSwitched?.agent === a.id && accountSwitched.user === cur && ago < 5000) {
+  if (accountSwitched?.agent === pid && accountSwitched.user === cur && ago < 5000) {
     const ok = el("span", "ok");
     ok.append(svg(CHECK, 10, 2.2), el("span", "", t("Switched")));
     b.append(ok);
@@ -1633,8 +1636,10 @@ function switchEntry(a) {
     setTimeout(() => b.classList.remove("done"), 5000 - ago);
   }
   b.append(pn ? el("span", "chev", svg(CHEV, 11, 1.7)) : svg(CHEV, 10, 1.6));
-  const opts = ls.filter((l) => !l.token).map((l) => ({ v: "u:" + l.user, name: l.user, literalName: true, note: l.lapsed ? "Sign-in required" : accountPlan({ agent: a.id, plan: l.plan }) }));
-  const on = cx ? t("magpie only switches {agent}'s sign-in; its requests go straight to OpenAI", ag) : t("magpie serves no requests on these accounts");
+  const opts = ls.filter((l) => !l.token).map((l) => ({ v: "u:" + l.user, name: l.user, literalName: true, note: l.lapsed ? "Sign-in required" : accountPlan({ agent: pid, plan: l.plan }) }));
+  const on = cx ? t("magpie only switches {agent}'s sign-in; its requests go straight to OpenAI", ag)
+    : pid === "antigravity" ? t("Antigravity defaults to switch-only; accounts set to proxy still route through the gateway")
+    : t("magpie serves no requests on these accounts");
   // the Only switch setting, where the accounts page offers it
   if (!cx || ls.filter((l) => !l.lapsed && (l.active || l.on)).length > 1) opts.push({ v: "only", name: t("Only switch {agent}'s sign-in", ag), literalName: true, ticked: !!p.switchOnly, note: on });
   opts.push({ v: "manage", name: "Manage accounts…", note: "" });
@@ -1650,8 +1655,10 @@ function switchEntry(a) {
     openProtoMenu(b, opts, "u:" + cur, (v) => {
       const l = ls.find((x) => "u:" + x.user === v);
       if (v === "only") accountAction("provider/switchonly", { id: p.id, switchOnly: !p.switchOnly }, !p.switchOnly ? on
-        : cx ? t("{agent}'s requests go through magpie to fail over to your other accounts again", ag) : t("magpie serves requests on these accounts again"));
-      else if (v === "manage" || l?.lapsed) pn ? api("window/main?view=providers", {}).catch(statusErr) : openProvider(a.id);
+        : cx ? t("{agent}'s requests go through magpie to fail over to your other accounts again", ag)
+        : pid === "antigravity" ? t("Antigravity defaults to gateway reverse-proxy; switch-only accounts stay off the gateway")
+        : t("magpie serves requests on these accounts again"));
+      else if (v === "manage" || l?.lapsed) pn ? api("window/main?view=providers", {}).catch(statusErr) : openProvider(pid);
       else if (l && l.user !== cur) switchAccountTo(a, p, l.user);
     }, "Switch accounts only", "sess-menu", "right");
   };
@@ -1659,10 +1666,11 @@ function switchEntry(a) {
 }
 
 async function switchAccountTo(a, p, user) {
+  const pid = switchAgentProvider(a.id);
   const said = t("{agent} is now signed in as {user}. New {agent} sessions use this account; one already open keeps its account until it is started again.", { agent: a.name, user });
   // kept signed in to one of the user's choosing (#524): that choice moves
-  if (!await (keptLogin(p) ? accountAction("provider/keeplogin", { id: p.id, keepLogin: true, keepLoginAs: user }, said) : accountAction("login/switch", { agent: a.id, user }, said))) return;
-  accountSwitched = { agent: a.id, user, at: performance.now() };
+  if (!await (keptLogin(p) ? accountAction("provider/keeplogin", { id: p.id, keepLogin: true, keepLoginAs: user }, said) : accountAction("login/switch", { agent: pid, user }, said))) return;
+  accountSwitched = { agent: pid, user, at: performance.now() };
   renderAgents();
 }
 
@@ -12963,6 +12971,8 @@ function renderAccounts(a, p) {
     const capFor = (w) => windowCapOf(p, l.user, w);
     // how many requests it has out at once, and waiting (#892)
     if (p) pill(laneLimitPill(p, l.user, p.id + "@" + String(l.user).toLowerCase(), l.user));
+    // per-account proxy/switch mode on Antigravity (inherits channel SwitchOnly when unset)
+    if (p && a.agent === "antigravity") line.append(accountModePill(p, l.user));
     const held = capHeldOf(quota?.[l.user], capFor);
     if (held) line.append(capHeldNote(held, held.cap, several, direct));
     line.append(el("span", "grow"));
@@ -13093,7 +13103,7 @@ function renderAccounts(a, p) {
     box.append(keep, as);
     list.append(box);
   }
-  const cx = a.agent === "codex", ag = { agent: a.agentName };
+  const cx = a.agent === "codex", agyProv = a.agent === "antigravity", ag = { agent: a.agentName };
   if (p && (cx && several || a.agent === "claude")) {
     const [only, cb] = tick(t("Only switch {agent}'s sign-in", ag), p.switchOnly);
     const [tip, on, off] = cx ? [t("magpie signs {agent} in to the next account with room when the one it is on is used up, and keeps it there till that one is used up too, by writing {agent}'s own sign-in; {agent}'s requests go straight to OpenAI, never through magpie. A {agent} app or session already open stays on its account until it is opened again. Connected to magpie, {agent}'s requests go through it as before.", ag), t("magpie only switches {agent}'s sign-in; its requests go straight to OpenAI", ag), t("{agent}'s requests go through magpie to fail over to your other accounts again", ag)]
@@ -13101,6 +13111,23 @@ function renderAccounts(a, p) {
     only.title = tip;
     cb.onchange = () => accountAction("provider/switchonly", { id: p.id, switchOnly: cb.checked }, cb.checked ? on : off);
     list.append(el("div", "switch-only", only));
+  } else if (p && agyProv) {
+    const box = el("div", "switch-only agy-mode-row");
+    const seg = el("div", "segs");
+    for (const [isSwitch, label] of [[false, t("Gateway proxy")], [true, t("Switch accounts only")]]) {
+      const b = el("button", "opt" + (!!p.switchOnly === isSwitch ? " on" : ""), label);
+      b.type = "button";
+      b.onclick = () => {
+        if (!!p.switchOnly === isSwitch) return;
+        accountAction("provider/switchonly", { id: p.id, switchOnly: isSwitch },
+          isSwitch ? t("Antigravity defaults to switch-only; accounts set to proxy still route through the gateway")
+            : t("Antigravity defaults to gateway reverse-proxy; switch-only accounts stay off the gateway"));
+      };
+      seg.append(b);
+    }
+    const note = el("span", "note", t("Channel default; each account above can override. Only proxy accounts join gateway routing & key allocation."));
+    box.append(el("span", "", t("Default mode")), seg, note);
+    list.append(box);
   }
   // how a pool ends at its caps (plugins#349)
   const capped = (l) => accountCapOf(p, l.user) || windowCapsOf(p, l.user);
@@ -13814,6 +13841,39 @@ function windowCapMeter(m, p, user, w) {
   };
   return b;
 }
+function accountModeOf(p, user) {
+  const m = p?.accountModes?.[String(user || "").trim().toLowerCase()] || "";
+  return m === "direct" ? "switch" : m;
+}
+function accountModePill(p, user) {
+  const own = accountModeOf(p, user);
+  const eff = own || (p.switchOnly ? "switch" : "proxy");
+  const label = own === "proxy" ? t("Reverse proxy") : own === "switch" ? t("Switch only") : (eff === "switch" ? t("Default · Switch only") : t("Default · Proxy"));
+  const cls = "amode" + (own ? " set" : "") + (eff === "switch" ? " direct" : "");
+  const pill = el("button", cls, label);
+  pill.type = "button";
+  pill.title = eff === "switch"
+    ? t("Switch accounts only: excluded from gateway routing & key allocation. Click to change")
+    : t("Gateway proxy: participates in reverse-proxy routing & key allocation. Click to change");
+  pill.setAttribute("aria-haspopup", "menu");
+  pill.setAttribute("aria-expanded", "false");
+  const set = (mode) => accountAction("provider/accountmode", { id: p.id, account: user, mode },
+    mode === "proxy" ? t("{who} uses gateway reverse-proxy", { who: user })
+      : mode === "switch" ? t("{who} stays switch-only (off gateway routing)", { who: user })
+      : t("{who} follows channel default", { who: user }));
+  pill.onclick = (e) => {
+    e.stopPropagation();
+    if (pill.classList.contains("open")) return closeProtoMenu();
+    const defLabel = p.switchOnly ? t("Switch accounts only") : t("Gateway proxy");
+    openProtoMenu(pill, [
+      { v: "", name: t("Follow channel ({mode})", { mode: defLabel }), literalName: true, note: t("Inherit the channel default below") },
+      { v: "proxy", name: t("Gateway proxy"), note: t("Participate in gateway routing & key allocation") },
+      { v: "switch", name: t("Switch accounts only"), note: t("Excluded from gateway routing & key allocation") },
+    ], own, set, t("Account mode for {user}", { user }), "sess-menu");
+  };
+  return pill;
+}
+
 function accountCapPill(p, user, cap, direct) {
   // with no cap of its own but some windows', it says so
   const byWindow = !cap && windowCapsOf(p, user) > 0;
@@ -17953,23 +18013,45 @@ function familyQuota(sub) {
   return [box, b];
 }
 
-// holdsLine: a window's whole, reckoned from the calls magpie routed
-// through the account since it began over the share used (WindowHolds),
-// and in its tooltip how, and why it reads low if the account is used
-// elsewhere too.
+// holdsLine: a window's whole, reckoned from the calls seen for the account
+// since it began (or from an in-window delta) over the share used
+// (WindowHolds), and in its tooltip how, and why it reads low if the account
+// is used elsewhere too.
 function holdsLine(h) {
   const cost = (c) => fmtCost({ cost: c });
   const line = el("span", "quota-holds");
   line.append(el("span", "", t("Whole ≈ {n} tokens", { n: fmtN(h.tokens) }) + (h.priced ? " ·" : "")));
   if (h.priced) line.append(" ", el("span", "", "≈ " + cost(h.cost)));
-  const r = h.routed || {};
+  if (h.delta) line.append(" ", el("span", "quota-holds-delta", t("delta est.")));
+  const hr = h.routed || {};
+  const directNote = hr.directCalls > 0 ? t(" (incl. {n} direct)", { n: hr.directCalls }) : "";
   line.title = [
     h.priced ? t("The whole window ≈ {tokens} tokens of input and output, ≈ {cost} at API list prices", { tokens: fmtN(h.tokens), cost: cost(h.cost) })
       : t("The whole window ≈ {tokens} tokens of input and output; some of its models have no API price", { tokens: fmtN(h.tokens) }),
-    t("Reckoned from what magpie routed through this account in this window: {tokens} tokens in {calls} calls, {cache} cache reads, over the {used} the vendor says is used", { tokens: fmtN(r.tokens || 0), calls: r.calls || 0, cache: fmtN(r.cacheRead || 0), used: Math.round(h.used) + "%" }),
+    h.delta
+      ? t("Delta-estimated from {tokens} tokens in {calls} calls over a {used} increase since {since}", { tokens: fmtN(hr.tokens || 0), calls: hr.calls || 0, used: Math.round(h.used) + "%", since: quotaCycleDate(Date.parse(h.since)) }) + directNote
+      : t("Reckoned from what magpie routed through this account in this window: {tokens} tokens in {calls} calls, {cache} cache reads, over the {used} the vendor says is used", { tokens: fmtN(hr.tokens || 0), calls: hr.calls || 0, cache: fmtN(hr.cacheRead || 0), used: Math.round(h.used) + "%" }) + directNote,
     t("Only magpie's calls are counted: if this account is also used elsewhere, this reads low"),
     t("A heavier model fills a window sooner: this holds for the models used so far"),
   ].join("\n");
+  return line;
+}
+
+// routedLine: compact actual consumption in the current window (gateway +
+// matched direct session calls). Always a short single line; call count,
+// tokens and cache details live in the tooltip.
+function routedLine(r, why, hasHolds) {
+  const cost = (c) => fmtCost({ cost: c });
+  const spent = r.priced && r.cost > 0 ? cost(r.cost) : fmtN(r.tokens || 0) + " tok";
+  const srcTag = r.directCalls > 0
+    ? (r.directCalls >= r.calls ? " " + t("(direct)") : " " + t("(incl. direct)"))
+    : "";
+  const line = el("span", "quota-holds-routed", t("Window {spent}", { spent }) + srcTag);
+  const directDetail = r.directCalls > 0 ? t(" ({n} direct)", { n: r.directCalls }) : "";
+  line.title = [
+    t("Window usage: {tokens} tokens in {calls} calls, {cache} cache reads", { tokens: fmtN(r.tokens || 0), calls: r.calls, cache: fmtN(r.cacheRead || 0) }) + directDetail,
+    !hasHolds && why && holdsWhy[why] ? t("Whole window not estimated yet: {why}", { why: holdsWhy[why]() }) : "",
+  ].filter(Boolean).join("\n");
   return line;
 }
 
@@ -18102,15 +18184,19 @@ function quotaWindows(sub) {
       r.append(el("span", "", out + " ·"), " ", el("span", "", untilText(new Date(w.runsOutAt))));
       quota.title = tipLines(quota.title, runsOutText(w, (at) => at.toLocaleString(intlLang())));
     }
-    // what the whole window holds, by what magpie routed in it (Chiao), on
-    // the reset's line, so the window keeps its three rows
+    // what the whole window holds, by what magpie routed (or saw in local
+    // sessions) in it, on the reset's line, so the window keeps compact rows
+    if (!sub.history && w.routed?.calls > 0) {
+      if (!r) quota.append(r = el("div", "quota-reset"));
+      r.append(routedLine(w.routed, w.holdsWhy, !!w.holds));
+    }
     if (w.holds) {
       if (!r) quota.append(r = el("div", "quota-reset"));
       const line = holdsLine(w.holds);
       // a past cycle's whole is reckoned at its own last reading (#2009)
       if (sub.history) line.title = t("Estimated from the window that began {start}, read {at}", { start: quotaCycleDate(Date.parse(w.holds.since)), at: quotaCycleDate(w.recordedAt) }) + "\n" + line.title;
       r.append(line);
-    } else if (w.holdsWhy && holdsWhy[w.holdsWhy]) {
+    } else if (!(w.routed?.calls > 0) && w.holdsWhy && holdsWhy[w.holdsWhy]) {
       // and where it can't be told, so, and why in its tooltip (#2045)
       if (!r) quota.append(r = el("div", "quota-reset"));
       r.append(holdsUnknownLine(w.holdsWhy));

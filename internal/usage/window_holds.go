@@ -23,8 +23,9 @@ import (
 // Usage page (#2333).
 func init() { provider.ReckonHolds = WithWindowHolds }
 
-// WithWindowHolds is qs with each window's Holds reckoned from the log, as
-// it stood at now. qs itself, which the caller may share, is left as it is.
+// WithWindowHolds is qs with each window's Holds and Routed reckoned from
+// the log (both gateway calls and deduplicated local direct session calls),
+// as it stood at now. qs itself, which the caller may share, is left as it is.
 func WithWindowHolds(qs []provider.SubscriptionQuota, now time.Time) []provider.SubscriptionQuota {
 	since, ok := holdsSince(qs, now)
 	if !ok { // none can be reckoned: each one only says why
@@ -34,23 +35,184 @@ func WithWindowHolds(qs []provider.SubscriptionQuota, now time.Time) []provider.
 	hist := provider.QuotaHistories(since, "", "")
 	started := withRecordedWindowStarts(qs, hist, now)
 	dry := dryRuns(started, hist, now)
-	out := windowHolds(started, now, s.firstOwn, apiPricer(), provider.UsageRenames(), dry, func(fn func(Record)) { s.visit(since, fn) })
+	priceOf := apiPricer()
+	renames := provider.UsageRenames()
+	directRecs, earliestDirect := directQuotaRecords(started, directRowsSince(since, now, s))
+	first := s.firstOwn
+	if !earliestDirect.IsZero() && (first.IsZero() || earliestDirect.Before(first)) {
+		first = earliestDirect
+	}
+	visitAll := func(from time.Time, fn func(Record)) {
+		s.visit(from, fn)
+		for _, r := range directRecs {
+			if from.IsZero() || !r.Time.Before(from) {
+				fn(r)
+			}
+		}
+	}
+	out := windowHolds(started, now, first, priceOf, renames, dry, func(fn func(Record)) { visitAll(since, fn) })
+	out = fillDeltaHolds(out, started, hist, now, first, priceOf, renames, dry, visitAll)
 	return withSpansOf(out, qs)
 }
 
-// holdsSince is the earliest start of a window that could be reckoned.
+// directQuotaProvider maps a deduplicated direct session-file call to its
+// subscription provider id when unambiguous, or "" otherwise.
+func directQuotaProvider(r Row) string {
+	up := strings.ToLower(strings.TrimSpace(r.SessionProvider))
+	switch r.Agent {
+	case "claude", "claude-desktop":
+		if up == "" || up == "anthropic" || up == "claude" {
+			return "claude"
+		}
+		return ""
+	case "codex":
+		if up == "" || up == "openai" || up == "codex" {
+			return "codex"
+		}
+		return ""
+	case "agy":
+		if up == "" || up == "antigravity" || up == "google" {
+			return "antigravity"
+		}
+		return ""
+	default:
+		switch up {
+		case "copilot", "github-copilot":
+			return "copilot"
+		case "anthropic", "claude":
+			return "claude"
+		case "codex":
+			return "codex"
+		case "workbuddy", "workbuddy-ai":
+			return "workbuddy"
+		}
+	}
+	return ""
+}
+
+// directQuotaRecords turns deduplicated local direct session rows into
+// Records attributed to matching subscription accounts in qs:
+//   - exact account match via r.SessionAccount (e.g. Codex, Claude Desktop),
+//   - sole-account fallback when qs has exactly one non-error account for that
+//     provider (e.g. a single Claude Code CLI account), or
+//   - sole-active-usage fallback when multiple accounts exist for that provider
+//     (e.g. 4 Antigravity accounts) but exactly one of them has Used > 0 on a
+//     window that counts r.Model (the others sitting at 100% left / 0% used).
+func directQuotaRecords(qs []provider.SubscriptionQuota, rows []Row) ([]Record, time.Time) {
+	if len(rows) == 0 {
+		return nil, time.Time{}
+	}
+	provCards := map[string][]provider.SubscriptionQuota{}
+	provUsers := map[string]map[string]string{} // provider -> lower(user) -> user
+	for _, q := range qs {
+		if q.Error != "" || q.From != "" || q.User == "" || q.Balance != "" {
+			continue
+		}
+		provCards[q.Provider] = append(provCards[q.Provider], q)
+		if provUsers[q.Provider] == nil {
+			provUsers[q.Provider] = map[string]string{}
+		}
+		provUsers[q.Provider][strings.ToLower(q.User)] = q.User
+	}
+	soleUser := map[string]string{}
+	for prov, users := range provUsers {
+		if len(users) == 1 {
+			for _, u := range users {
+				soleUser[prov] = u
+			}
+		}
+	}
+	soleUsedFor := func(prov, model string) string {
+		matched := ""
+		for _, q := range provCards[prov] {
+			used := false
+			for _, w := range q.Windows {
+				if w.Unlimited || (w.Aside && !w.PoolWindow()) || w.Family != "" || (w.Pool != "" && !w.PoolWindow()) || math.IsNaN(w.Used) {
+					continue
+				}
+				if w.Used > 0 && w.CountsIn(q.Windows, model) {
+					used = true
+					break
+				}
+			}
+			if !used {
+				continue
+			}
+			if matched != "" && !strings.EqualFold(matched, q.User) {
+				return "" // ambiguous: more than one account has usage on this window
+			}
+			matched = q.User
+		}
+		return matched
+	}
+	var out []Record
+	var earliest time.Time
+	for _, r := range rows {
+		if r.Source != "log" || r.IsRejected() || r.Input+r.Output == 0 {
+			continue
+		}
+		prov := directQuotaProvider(r)
+		if prov == "" || len(provUsers[prov]) == 0 {
+			continue
+		}
+		who := r.SessionAccount
+		if who == "" {
+			// Guard unattributed Claude fallback against non-Claude models
+			// run through third-party relays.
+			if prov == "claude" && !strings.Contains(strings.ToLower(r.Model), "claude") {
+				continue
+			}
+			who = soleUser[prov]
+			if who == "" {
+				who = soleUsedFor(prov, r.Model)
+			}
+		}
+		if who == "" {
+			continue
+		}
+		rec := r.Record
+		rec.Source = "log"
+		rec.Provider = prov
+		rec.ProviderAccount = who
+		out = append(out, rec)
+		if earliest.IsZero() || rec.Time.Before(earliest) {
+			earliest = rec.Time
+		}
+	}
+	return out, earliest
+}
+
+// holdsSince is the earliest start of a window that could be reckoned or
+// have its routed gateway consumption summed.
 func holdsSince(qs []provider.SubscriptionQuota, now time.Time) (time.Time, bool) {
 	var since time.Time
 	found := false
 	for _, q := range qs {
 		at := readAtOf(q, now)
 		for _, w := range q.Windows {
-			if start, _, why := holdsBounds(q, w, at); why == "" && (!found || start.Before(since)) {
+			if start, _, ok := routedBounds(q, w, at); ok && (!found || start.Before(since)) {
 				since, found = start, true
 			}
 		}
 	}
 	return since, found
+}
+
+// routedBounds is holdsBounds without the HoldsFloor gate, so windows with
+// low share used still get their actual routed gateway totals summed.
+func routedBounds(q provider.SubscriptionQuota, w provider.QuotaWindow, at time.Time) (start, end time.Time, ok bool) {
+	if q.Error != "" || q.From != "" || q.User == "" || q.Balance != "" {
+		return time.Time{}, time.Time{}, false
+	}
+	pool := w.PoolWindow() && len(provider.PoolMembers(q.Windows, w)) > 0
+	if w.Unlimited || w.Aside && !pool || w.Family != "" || w.Pool != "" && !pool || math.IsNaN(w.Used) {
+		return time.Time{}, time.Time{}, false
+	}
+	start, end, ok = w.Bounds(at)
+	if !ok || !end.After(at) || !start.Before(at) {
+		return time.Time{}, time.Time{}, false
+	}
+	return start, end, true
 }
 
 func readAtOf(q provider.SubscriptionQuota, now time.Time) time.Time {
@@ -173,40 +335,45 @@ func dryRuns(qs []provider.SubscriptionQuota, hist []provider.QuotaHistory, now 
 	return out
 }
 
-// windowHolds fills in each window's Holds from the calls read gives: the
-// calls of the card's provider (by the id it has now) answered by its
-// account, to a model the window counts, from the window's start to when
-// its share was read. first is the log's first call: a window begun before
-// it has calls magpie can't see, and isn't reckoned. Nor is a window with a
-// call in one of its account's dry runs that may have been paid otherwise:
-// one where the vendor answered a call after a reading of none left, or
-// where no reading with some left is known before it.
+// windowHolds fills in each window's Holds and Routed from the calls read
+// gives: the calls of the card's provider (by the id it has now) answered
+// by its account, to a model the window counts, from the window's start to
+// when its share was read. first is the log's first call: a window begun
+// before it has calls magpie can't see, so Holds isn't reckoned from start
+// alone (fillDeltaHolds may still reckon it from an in-window delta).
+// Routed is filled whenever calls were seen in the window, even when Holds
+// cannot be scaled up.
 func windowHolds(qs []provider.SubscriptionQuota, now, first time.Time, priceOf func(Record) *catalog.Price, renamed provider.Renames, dry map[string][]dryRun, read func(func(Record))) []provider.SubscriptionQuota {
 	type slot struct{ q, w int }
 	type span struct{ start, end time.Time }
-	want := map[slot]span{}
-	why := map[slot]string{} // a window not reckoned, and why
+	want := map[slot]span{}       // eligible for full-window Holds
+	wantRouted := map[slot]span{} // eligible for actual routed window totals
+	why := map[slot]string{}      // a window not reckoned, and why
 	byAccount := map[string][]slot{}
 	for i, q := range qs {
 		at := readAtOf(q, now)
 		for j, w := range q.Windows {
+			s := slot{i, j}
+			k := q.Provider + "\x00" + strings.ToLower(q.User)
+			if rStart, _, ok := routedBounds(q, w, at); ok {
+				wantRouted[s] = span{rStart, at}
+				byAccount[k] = append(byAccount[k], s)
+			}
 			start, _, no := holdsBounds(q, w, at)
 			switch {
 			case no == "-":
 				continue
 			case no != "":
-				why[slot{i, j}] = no
+				why[s] = no
 				continue
 			case first.IsZero() || first.After(start):
-				why[slot{i, j}] = provider.HoldsBeforeLog
+				why[s] = provider.HoldsBeforeLog
 				continue
 			}
-			k := q.Provider + "\x00" + strings.ToLower(q.User)
-			byAccount[k] = append(byAccount[k], slot{i, j})
-			want[slot{i, j}] = span{start, at}
+			want[s] = span{start, at}
 		}
 	}
-	if len(want) == 0 && len(why) == 0 {
+	if len(want) == 0 && len(wantRouted) == 0 && len(why) == 0 {
 		return qs
 	}
 	sums := map[slot]*provider.WindowHolds{}
@@ -243,22 +410,32 @@ func windowHolds(qs []provider.SubscriptionQuota, now, first time.Time, priceOf 
 			}
 		}
 		for _, s := range byAccount[acct] {
-			b := want[s]
+			b := wantRouted[s]
 			if r.Time.Before(b.start) || r.Time.After(b.end) || !qs[s.q].Windows[s.w].CountsIn(qs[s.q].Windows, r.Model) {
 				continue
 			}
-			inRun[s] = append(inRun[s], runs...)
+			if _, ok := want[s]; ok {
+				inRun[s] = append(inRun[s], runs...)
+			}
 			h := sums[s]
 			if h == nil {
 				h = &provider.WindowHolds{Since: b.start}
+				h.Routed.Since = b.start
 				sums[s] = h
 			}
 			h.Routed.Calls++
+			if r.Source == "log" {
+				h.Routed.DirectCalls++
+			}
 			h.Routed.Tokens += int64(r.Input + r.Output)
 			h.Routed.CacheRead += int64(r.CacheRead)
 			h.Routed.CacheWrite += int64(r.CacheWrite)
-			if pr := priceOf(r); pr != nil {
-				h.Routed.Cost += r.CostAt(*pr)
+			if priceOf != nil {
+				if pr := priceOf(r); pr != nil {
+					h.Routed.Cost += r.CostAt(*pr)
+				} else {
+					unpriced[s] = true
+				}
 			} else {
 				unpriced[s] = true
 			}
@@ -287,7 +464,12 @@ func windowHolds(qs []provider.SubscriptionQuota, now, first time.Time, priceOf 
 		window(s).HoldsWhy = no
 	}
 	for s, h := range sums {
-		if why[s] != "" {
+		if h.Routed.Calls > 0 {
+			h.Routed.Priced = !unpriced[s] && h.Routed.Cost > 0
+			routedCopy := h.Routed
+			window(s).Routed = &routedCopy
+		}
+		if _, ok := want[s]; !ok || why[s] != "" {
 			continue
 		}
 		w := window(s)
@@ -299,6 +481,182 @@ func windowHolds(qs []provider.SubscriptionQuota, now, first time.Time, priceOf 
 			h.Cost = h.Routed.Cost * scale
 		}
 		w.Holds = h
+	}
+	return out
+}
+
+// fillDeltaHolds reckons a window's whole from an observed in-window delta
+// when the window started before magpie's log (HoldsBeforeLog), so users
+// don't stay stuck on "not enough data" when the log has two clean quota
+// readings in the current cycle spanning at least HoldsFloor percent.
+func fillDeltaHolds(
+	out, started []provider.SubscriptionQuota,
+	hist []provider.QuotaHistory,
+	now, first time.Time,
+	priceOf func(Record) *catalog.Price,
+	renamed provider.Renames,
+	dry map[string][]dryRun,
+	visit func(time.Time, func(Record)),
+) []provider.SubscriptionQuota {
+	if first.IsZero() || len(hist) == 0 {
+		return out
+	}
+	type slot struct{ q, w int }
+	type deltaPlan struct {
+		start, end time.Time
+		deltaUsed  float64
+	}
+	lines := map[string][]provider.QuotaPoint{}
+	for _, h := range hist {
+		for _, l := range h.Lines {
+			lines[h.Provider+"\x00"+strings.ToLower(h.User)+"\x00"+l.Name] = l.Points
+		}
+	}
+	plans := map[slot]deltaPlan{}
+	byAccount := map[string][]slot{}
+	var earliest time.Time
+	for i, q := range out {
+		at := readAtOf(q, now)
+		for j, w := range q.Windows {
+			if w.Holds != nil || w.HoldsWhy != provider.HoldsBeforeLog {
+				continue
+			}
+			wStart, _, ok := routedBounds(started[i], started[i].Windows[j], at)
+			if !ok {
+				continue
+			}
+			acctKey := q.Provider + "\x00" + strings.ToLower(q.User)
+			rawPts := lines[acctKey+"\x00"+w.LineName()]
+			if len(rawPts) == 0 {
+				continue
+			}
+			pts := make([]provider.QuotaPoint, 0, len(rawPts)+1)
+			for _, p := range rawPts {
+				if !p.At.After(at) {
+					pts = append(pts, p)
+				}
+			}
+			if n := len(pts); n == 0 || pts[n-1].At.Before(at) {
+				pts = append(pts, provider.QuotaPoint{At: at, Left: max(0, 100-w.Used), ResetsAt: w.ResetsAt})
+			}
+			// Keep only readings from the current cycle, starting at or after
+			// max(wStart, first).
+			floor := first
+			if wStart.After(floor) {
+				floor = wStart
+			}
+			cut := 0
+			for k := len(pts) - 1; k > 0; k-- {
+				if pts[k].StartsCycleAfter(pts[k-1]) {
+					cut = k
+					break
+				}
+			}
+			pts = pts[cut:]
+			var valid []provider.QuotaPoint
+			for _, p := range pts {
+				if !p.At.Before(floor) {
+					valid = append(valid, p)
+				}
+			}
+			if len(valid) < 2 {
+				continue
+			}
+			p1, p2 := valid[0], valid[len(valid)-1]
+			if !p2.At.After(p1.At) {
+				continue
+			}
+			du := (100 - p2.Left) - (100 - p1.Left)
+			if du < provider.HoldsFloor {
+				continue
+			}
+			// Skip if any dry run overlaps the delta span.
+			dryHit := false
+			for _, d := range dry[acctKey] {
+				if (d.refilled.IsZero() || d.refilled.After(p1.At)) && !d.lastLeft.After(p2.At) {
+					dryHit = true
+					break
+				}
+			}
+			if dryHit {
+				continue
+			}
+			s := slot{i, j}
+			plans[s] = deltaPlan{start: p1.At, end: p2.At, deltaUsed: du}
+			byAccount[acctKey] = append(byAccount[acctKey], s)
+			if earliest.IsZero() || p1.At.Before(earliest) {
+				earliest = p1.At
+			}
+		}
+	}
+	if len(plans) == 0 {
+		return out
+	}
+	sums := map[slot]*provider.WindowRouted{}
+	unpriced := map[slot]bool{}
+	visit(earliest, func(r Record) {
+		if r.IsRejected() || r.IsReported() || r.Input+r.Output == 0 {
+			return
+		}
+		r.Provider = renamed.Own(r.Provider, r.Time)
+		who := r.Account()
+		if who == "" {
+			who = r.ProviderKeyName
+		}
+		acct := r.Provider + "\x00" + strings.ToLower(who)
+		for _, s := range byAccount[acct] {
+			pl := plans[s]
+			if !r.Time.After(pl.start) || r.Time.After(pl.end) || !started[s.q].Windows[s.w].CountsIn(started[s.q].Windows, r.Model) {
+				continue
+			}
+			sum := sums[s]
+			if sum == nil {
+				sum = &provider.WindowRouted{Since: pl.start}
+				sums[s] = sum
+			}
+			sum.Calls++
+			if r.Source == "log" {
+				sum.DirectCalls++
+			}
+			sum.Tokens += int64(r.Input + r.Output)
+			sum.CacheRead += int64(r.CacheRead)
+			sum.CacheWrite += int64(r.CacheWrite)
+			if priceOf != nil {
+				if pr := priceOf(r); pr != nil {
+					sum.Cost += r.CostAt(*pr)
+				} else {
+					unpriced[s] = true
+				}
+			} else {
+				unpriced[s] = true
+			}
+		}
+	})
+	cloned := map[int]bool{}
+	for s, sum := range sums {
+		if sum.Tokens <= 0 {
+			continue
+		}
+		pl := plans[s]
+		scale := 100 / pl.deltaUsed
+		sum.Priced = !unpriced[s] && sum.Cost > 0
+		h := &provider.WindowHolds{
+			Tokens: int64(math.Round(float64(sum.Tokens) * scale)),
+			Used:   pl.deltaUsed,
+			Delta:  true,
+			Routed: *sum,
+			Since:  pl.start,
+		}
+		if sum.Priced {
+			h.Priced = true
+			h.Cost = sum.Cost * scale
+		}
+		if !cloned[s.q] {
+			out[s.q].Windows = append([]provider.QuotaWindow(nil), out[s.q].Windows...)
+			cloned[s.q] = true
+		}
+		out[s.q].Windows[s.w].Holds = h
+		out[s.q].Windows[s.w].HoldsWhy = ""
 	}
 	return out
 }
@@ -342,6 +700,11 @@ func apiPricer() func(Record) *catalog.Price {
 		pr := one(id, r.Model)
 		if pr == nil && served != "" {
 			pr = one(id, served)
+		}
+		if pr == nil {
+			if fam := provider.EffortFamily(r.Model); fam != "" && fam != r.Model {
+				pr = one(id, fam)
+			}
 		}
 		prices[k] = pr
 		return pr

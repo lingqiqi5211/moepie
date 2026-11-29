@@ -109,6 +109,13 @@ function archivePanel(name, id, redraw) {
 }
 
 const PERIODS = [["today", "Today"], ["7d", "7 days"], ["30d", "30 days"], ["all", "All"]];
+const USAGE_SOURCES = [["all", "Combined"], ["gateway", "Gateway"], ["direct", "Direct"]];
+let usageSource = "all";
+try {
+  const savedSrc = localStorage.getItem("magpie.usageSource");
+  if (savedSrc === "all" || savedSrc === "gateway" || savedSrc === "direct") usageSource = savedSrc;
+} catch {}
+const usageSourceQ = () => "&source=" + encodeURIComponent(usageSource);
 
 // The reader's time zone, which magpie reads the period's days, the chart's
 // hours and a picked day in: magpie web may be read from another zone than
@@ -143,14 +150,15 @@ async function loadUsage(asked) {
   renderUsageLoading();
   if (!asked) loadQuotas();
   const p = period, k = usageKey(), read = ++usageRead;
-  const next = await api("usage?period=" + encodeURIComponent(p) + usageZoneQ());
-  if (read !== usageRead || view !== "usage" || usageTab !== "usage" || period !== p) return;
+  const srcQ = typeof usageSourceQ === "function" ? usageSourceQ() : "";
+  const next = await api("usage?period=" + encodeURIComponent(p) + srcQ + usageZoneQ());
+  if (read !== usageRead || view !== "usage" || usageTab !== "usage" || k !== usageKey()) return;
   usage = next; usageFor = k;
   renderUsage();
 }
-// usageFor: the period and zone the figures on hand (usage) were read for
+// usageFor: the period, source and zone the figures on hand (usage) were read for
 let usageFor = "";
-const usageKey = () => period + usageZoneQ();
+const usageKey = () => period + (typeof usageSourceQ === "function" ? usageSourceQ() : "") + usageZoneQ();
 // A read past a moment shows as one: the refresh turns (on the Overview each
 // card's with it), and nothing on the page is taken out (jiabubu on Discord)
 const readingN = new WeakMap();
@@ -245,6 +253,38 @@ function renderPeriod(loading) {
 function pickPeriod(id) {
   period = id; ledDay = ""; ledOffset = 0;
   loadUsage().catch((e) => status(e.message, "err"));
+}
+// switchUsageSource switches All / Gateway / Direct smoothly in-place without
+// flashing loading skeletons or reloading subscription quotas.
+async function switchUsageSource(id) {
+  usageSource = id;
+  try { localStorage.setItem("magpie.usageSource", id); } catch {}
+  const p = period, k = usageKey(), read = ++usageRead;
+  const req = api("usage?period=" + encodeURIComponent(p) + usageSourceQ() + usageZoneQ());
+  usageReading(req, $("#usageReload"));
+  const next = await req;
+  if (read !== usageRead || view !== "usage" || usageTab !== "usage" || k !== usageKey()) return;
+  usage = next; usageFor = k;
+  renderUsage();
+}
+function renderUsageSource(loading) {
+  const seg = $("#usageSource");
+  if (!seg) return;
+  seg.hidden = usageTab !== "usage";
+  seg.replaceChildren();
+  for (const [id, name] of USAGE_SOURCES) {
+    const b = el("button", "opt" + (id === usageSource ? " on" : ""), t(name));
+    b.type = "button";
+    b.disabled = !!loading;
+    b.onclick = () => {
+      if (id === usageSource) return;
+      for (const x of seg.querySelectorAll(".opt")) x.classList.toggle("on", x === b);
+      slide(seg, "usageSource");
+      switchUsageSource(id).catch((e) => status(e.message, "err"));
+    };
+    seg.append(b);
+  }
+  slide(seg, "usageSource");
 }
 
 const dayKeyOf = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -373,7 +413,8 @@ function renderUsageLoading() {
   view.classList.add("loading");
   view.setAttribute("aria-busy", "true");
   renderPeriod(true);
-  $("#usageCost").replaceChildren(el("span", "skeleton sk-cost"));
+  renderUsageSource(true);
+  $("#usageCost").replaceChildren();
   // cards drawn already stay as they are: the read of the allowances that
   // goes with every load (loadQuotas) draws them again once it answers.
   // Drawn here as well, every card and curve was built twice, the first
@@ -420,6 +461,7 @@ const unpricedCallsWhy = (n) => n ? t(n === 1 ? "{n} call had no known price and
 // click on the setting never moves anything it isn't showing (#212)
 function renderCosts() {
   if (usage) renderUsage();
+  else renderUsageOverview();
   if (ledger && usageTab === "requests") renderLedger();
   if (sessions) renderSessions();
 }
@@ -944,6 +986,201 @@ function usageTokensPick() {
   return b;
 }
 
+// Compact top overview strip (#usageOv) + on-demand diagnostic drawer:
+// 3 calm, non-redundant tiles (spend split incl. direct, speed & TTFT,
+// prompt cache hit & savings) right above the allowance cards.
+let usageOvOpen = null;
+function ovSpeedOf(g) {
+  if (!g?.decode_ms || g.decode_ms <= 0 || !g.decode_out) return 0;
+  return g.decode_out / (g.decode_ms / 1000);
+}
+function ovTtftOf(g) {
+  if (g?.ttft_p50_ms > 0) return g.ttft_p50_ms;
+  if (g?.timed > 0 && g.ttft_ms > 0) return Math.round(g.ttft_ms / g.timed);
+  return 0;
+}
+function renderUsageOverview() {
+  const wrap = $("#usageOv"), strip = $("#usageOvStrip"), drawer = $("#usageOvDrawer");
+  if (!wrap || !strip || !drawer) return;
+  const u = usage;
+  const hasCalls = !!(u && u.calls > 0);
+  if (!hasCalls) {
+    wrap.hidden = true;
+    return;
+  }
+  wrap.hidden = false;
+  strip.replaceChildren();
+  const fmtMoney = (v) => fmtCost({ cost: v }) || (currency === "cny" && fx.rate > 0 ? "¥0" : "$0");
+
+  // 1. Spend (payg actual vs subscription vs direct local sessions)
+  const b = u.billing || {};
+  const hasPayg = (b.actual_calls || 0) > 0;
+  const hasSub = (b.sub_calls || 0) > 0;
+  const hasDirect = (b.direct_calls || 0) > 0;
+  let costVal = fmtCost(u) || "—", costVal2 = "", costSub = "", costTag = null;
+  if (usageSource === "direct") {
+    costVal = fmtMoney(b.direct_value || u.cost || 0);
+    costSub = t("{n} direct calls", { n: fmtN(u.calls) });
+  } else if (hasPayg && (hasSub || hasDirect)) {
+    costVal = t("Paid {v}", { v: fmtMoney(b.actual_cost) });
+    const subParts = [];
+    if (hasSub) subParts.push(t("Sub {v}", { v: fmtMoney(b.sub_value) }));
+    if (hasDirect) subParts.push(t("Direct {v}", { v: fmtMoney(b.direct_value) }));
+    costVal2 = subParts.join(" · ");
+    costSub = [
+      t("API {n}", { n: fmtN(b.actual_calls) }),
+      hasSub ? t("Sub {n}", { n: fmtN(b.sub_calls) }) : "",
+      hasDirect ? t("Direct {n}", { n: fmtN(b.direct_calls) }) : "",
+    ].filter(Boolean).join(" · ");
+  } else if (hasSub || hasDirect) {
+    costVal = fmtMoney((b.sub_value || 0) + (b.direct_value || 0));
+    if (hasSub && hasDirect) costVal2 = t("incl. direct {v}", { v: fmtMoney(b.direct_value) });
+    costSub = [
+      hasSub ? t("Sub {n}", { n: fmtN(b.sub_calls) }) : "",
+      hasDirect ? t("Direct {n}", { n: fmtN(b.direct_calls) }) : "",
+    ].filter(Boolean).join(" · ");
+  } else {
+    costVal = fmtCost(u) || "—";
+    costSub = t("{n} calls", { n: fmtN(u.calls) });
+  }
+  const costTitle = u.unpriced ? unpricedCalls(u.unpriced) + "\n" + unpricedCallsWhy(u.unpriced) : "";
+
+  // 2. Speed & TTFT (lead with clean tok/s; no alarmist slow-model pill)
+  const p50 = ovTtftOf(u), p95 = u.ttft_p95_ms || 0, tps = ovSpeedOf(u);
+  const speedVal = tps > 0 ? Math.round(tps) + " t/s" : (p50 ? ledTook(p50) : "—");
+  const speedVal2 = tps > 0 && p50 ? t("TTFT {ms}", { ms: ledTook(p50) }) : "";
+  const speedSub = (tps > 0 || p50)
+    ? [p95 ? "P95 " + ledTook(p95) : "", u.decode_n ? t("{n} streamed", { n: fmtN(u.decode_n) }) : ""].filter(Boolean).join(" · ")
+    : t("No timed streamed replies yet");
+
+  // 3. Prompt cache efficiency (positive-first savings pill)
+  const hitRate = cacheHitOf(u);
+  const hitPct = hitRate !== null ? (hitRate * 100).toFixed(1) + "%" : "—";
+  const savedStr = u.cache_saved > 0 ? t("Saved {v}", { v: fmtMoney(u.cache_saved) }) : "";
+  const cacheTag = savedStr ? [savedStr, "ok"] : null;
+  const cacheSub = (u.cache_read || u.cache_write)
+    ? t("{r} read · {w} write", { r: fmtN(u.cache_read), w: fmtN(u.cache_write) })
+    : t("No prompt cache traffic yet");
+
+  const tiles = [
+    { k: "cost", l: t("Spend"), v: costVal, v2: costVal2, tag: costTag, s: costSub, title: costTitle },
+    { k: "speed", l: t("Speed & TTFT"), v: speedVal, v2: speedVal2, tag: null, s: speedSub },
+    { k: "cache", l: t("Cache hit rate"), v: hitPct, v2: u.cache_read ? fmtN(u.cache_read) : "", tag: cacheTag, s: cacheSub },
+  ];
+  for (const item of tiles) {
+    const btn = el("button", "usage-ov-tile" + (usageOvOpen === item.k ? " open" : ""));
+    btn.type = "button";
+    btn.setAttribute("aria-expanded", String(usageOvOpen === item.k));
+    if (item.title) btn.title = item.title;
+    const l1 = el("span", "ov-l1");
+    l1.append(el("span", "", item.l));
+    if (item.tag) l1.append(el("span", "ov-pill ov-" + item.tag[1], item.tag[0]));
+    const l2 = el("span", "ov-l2");
+    l2.append(el("b", "", item.v));
+    if (item.v2) l2.append(el("em", "", item.v2));
+    btn.append(l1, l2, el("small", "ov-l3", item.s));
+    btn.onclick = () => {
+      usageOvOpen = usageOvOpen === item.k ? null : item.k;
+      renderUsageOverview();
+    };
+    strip.append(btn);
+  }
+
+  if (!usageOvOpen) {
+    drawer.hidden = true;
+    drawer.replaceChildren();
+    return;
+  }
+  drawer.hidden = false;
+  drawer.replaceChildren();
+  const hd = el("div", "ov-dr-hd");
+  const list = el("div", "ov-dr-list");
+  const closeBtn = el("button", "text ov-dr-close", t("Hide"));
+  closeBtn.type = "button";
+  closeBtn.onclick = () => { usageOvOpen = null; renderUsageOverview(); };
+
+  const addRow = (name, pill, barEl, statMain, statSub, tail) => {
+    const r = el("div", "ov-dr-row");
+    const nm = el("div", "ov-dr-nm");
+    nm.append(el("span", "", name));
+    if (pill) nm.append(el("span", "ov-pill ov-" + pill[1], pill[0]));
+    const st = el("div", "ov-dr-stat");
+    st.append(el("b", "", statMain));
+    if (statSub) st.append(el("small", "", statSub));
+    r.append(nm, barEl, st, el("div", "ov-dr-tail", tail || ""));
+    list.append(r);
+  };
+  const simpleBar = (pct, cls) => {
+    const bg = el("div", "ov-bar");
+    const i = el("i", cls || "");
+    i.style.width = Math.max(2, Math.min(100, pct)).toFixed(1) + "%";
+    bg.append(i);
+    return bg;
+  };
+
+  if (usageOvOpen === "cost") {
+    hd.append(el("b", "", t("Spend breakdown")), el("span", "", t("Pay-as-you-go API spend, subscription value, and direct sessions")), el("span", "grow"), closeBtn);
+    const rows = [...(u.models || [])].sort((a, b) => (b.cost || 0) - (a.cost || 0)).slice(0, 8);
+    const peak = Math.max(1e-6, ...rows.map((g) => g.cost || 0));
+    for (const g of rows) {
+      const isDirect = g.billing === "direct", isSub = g.billing === "sub";
+      const pill = isDirect ? [t("Direct"), "acc"] : (isSub ? [t("Sub"), "ok"] : [t("API"), "warn"]);
+      const barCls = isDirect ? "" : (isSub ? "ok" : "warn");
+      addRow(
+        g.name + (g.sub ? " · " + g.sub : ""),
+        pill,
+        simpleBar(100 * (g.cost || 0) / peak, barCls),
+        fmtCost(g) || "—",
+        t("{n} calls", { n: fmtN(g.calls) }),
+        isDirect ? t("Direct") : (isSub ? t("Sub value") : t("Actual")),
+      );
+    }
+  } else if (usageOvOpen === "speed") {
+    hd.append(el("b", "", t("TTFT & decode speed by model")), el("span", "", t("Top active models by call count")), el("span", "grow"), closeBtn);
+    const rows = [...(u.models || [])].filter((g) => g.timed > 0 || g.decode_ms > 0).sort((a, b) => b.calls - a.calls).slice(0, 8);
+    const maxTps = Math.max(1, ...rows.map(ovSpeedOf));
+    for (const g of rows) {
+      const gt = ovTtftOf(g), gp95 = g.ttft_p95_ms || 0, gs = ovSpeedOf(g);
+      addRow(
+        g.name + (g.sub ? " · " + g.sub : ""),
+        null,
+        simpleBar(gs > 0 ? (100 * gs / maxTps) : 10, "ok"),
+        gs > 0 ? gs.toFixed(1) + " t/s" : "—",
+        gt ? "TTFT " + ledTook(gt) + (gp95 ? " / P95 " + ledTook(gp95) : "") : "",
+        t("{n} calls", { n: fmtN(g.calls) }),
+      );
+    }
+  } else if (usageOvOpen === "cache") {
+    hd.append(el("b", "", t("Prompt cache efficiency")), el("span", "", t("Read / write / uncached share and estimated savings")), el("span", "grow"), closeBtn);
+    const rows = [...(u.models || [])].filter((g) => cacheHitOf(g) !== null).sort((a, b) => ((b.cache_read + b.input + b.cache_write) - (a.cache_read + a.input + a.cache_write))).slice(0, 8);
+    for (const g of rows) {
+      const prompt = Math.max(1, (g.input || 0) + (g.cache_read || 0) + (g.cache_write || 0) - (g.cache_unknown || 0));
+      const rPct = 100 * (g.cache_read || 0) / prompt;
+      const wPct = 100 * (g.cache_write || 0) / prompt;
+      const mPct = Math.max(0, 100 - rPct - wPct);
+      const low = g.calls >= 10 && prompt >= 50000 && rPct < 35;
+      const bg = el("div", "ov-bar");
+      bg.title = t("Read {r}% · Write {w}% · Uncached {m}%", { r: Math.round(rPct), w: Math.round(wPct), m: Math.round(mPct) });
+      const iR = el("i", low ? "bad" : "ok"); iR.style.width = rPct.toFixed(1) + "%";
+      const iW = el("i", "sky"); iW.style.width = wPct.toFixed(1) + "%";
+      const iM = el("i", "warn"); iM.style.width = mPct.toFixed(1) + "%";
+      bg.append(iR, iW, iM);
+      addRow(
+        g.name + (g.sub ? " · " + g.sub : ""),
+        low ? [t("Low hit"), "bad"] : null,
+        bg,
+        rPct.toFixed(1) + "%",
+        t("{r} read · {w} write", { r: fmtN(g.cache_read), w: fmtN(g.cache_write) }),
+        g.cache_saved > 0 ? t("Saved {v}", { v: fmtMoney(g.cache_saved) }) : "",
+      );
+    }
+  }
+  if (!list.childElementCount) {
+    list.append(el("div", "ov-dr-empty", t("No detailed records in this period yet.")));
+  }
+  drawer.append(hd, list);
+}
+
 function renderUsage() {
   const u = usage;
   const view = $("#view-usage");
@@ -951,7 +1188,19 @@ function renderUsage() {
   view.classList.remove("loading");
   view.removeAttribute("aria-busy");
   renderPeriod();
-  costHead(fmtCost(u), u.unpriced ? unpricedCalls(u.unpriced) : "", unpricedCallsWhy(u.unpriced));
+  renderUsageSource();
+  const scope = $("#usageScope");
+  if (scope) {
+    scope.textContent = t(
+      usageSource === "all" ? "Includes gateway and deduplicated local direct sessions. Local rejections are excluded from totals."
+        : usageSource === "direct" ? "Local direct session calls only (not routed through the gateway)."
+        : "Gateway calls only; session-log calls are in Requests. Local rejections are excluded from totals.",
+    );
+  }
+  // On Overview, the 3-card strip shows spend cleanly; keep #usageCost empty
+  // so it never duplicates the total or forces .usage-head into .tight mode.
+  costHead("", "", "");
+  renderUsageOverview();
 
   const stats = $("#stats");
   stats.replaceChildren();
@@ -3786,6 +4035,8 @@ function renderUsageTab() {
   const on = usageTab === "sessions";
   // the Context tab has its own range, in its pane
   $("#period").hidden = on || usageTab === "context";
+  const srcEl = $("#usageSource");
+  if (srcEl) srcEl.hidden = usageTab !== "usage";
   $("#sessRange").hidden = !on;
   $("#ctxRange").hidden = usageTab !== "context";
   $("#usagePane").hidden = usageTab !== "usage";
@@ -5125,8 +5376,9 @@ function refreshUsage(now = false) {
         else if (usage && performance.now() - quotasAsked > 60e3) { quotasAsked = performance.now(); loadQuotas(); }
         if (usage) {
           const p = period, k = usageKey(), read = ++usageRead;
-          const u = await api("usage?period=" + encodeURIComponent(p) + usageZoneQ());
-          if (read === usageRead && view === "usage" && usageTab === "usage" && p === period) {
+          const srcQ = typeof usageSourceQ === "function" ? usageSourceQ() : "";
+          const u = await api("usage?period=" + encodeURIComponent(p) + srcQ + usageZoneQ());
+          if (read === usageRead && view === "usage" && usageTab === "usage" && k === usageKey()) {
             usageFor = k;
             if (JSON.stringify(u) !== JSON.stringify(usage)) { usage = u; renderUsage(); }
             // this read claimed the newest one: a pick it superseded had put the

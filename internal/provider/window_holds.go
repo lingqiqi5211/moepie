@@ -12,27 +12,39 @@ import (
 	"time"
 )
 
+// WindowRouted is what magpie itself routed through an account in a window
+// up to when the share was read. Kept both inside WindowHolds and on
+// QuotaWindow.Routed so the card can still show actual gateway consumption
+// even when the whole window cannot be scaled up (e.g. under HoldsFloor or
+// when the window started before the log).
+type WindowRouted struct {
+	Calls       int       `json:"calls"`
+	DirectCalls int       `json:"directCalls,omitempty"`
+	Tokens      int64     `json:"tokens"`
+	CacheRead   int64     `json:"cacheRead,omitempty"`
+	CacheWrite  int64     `json:"cacheWrite,omitempty"`
+	Cost        float64   `json:"cost,omitempty"`
+	Priced      bool      `json:"priced,omitempty"`
+	Since       time.Time `json:"since,omitempty"`
+}
+
 // WindowHolds is a window's whole allowance reckoned from magpie's own
 // calls: Tokens of input and output (cache traffic aside, as the Usage
 // page counts tokens) and, when every call's model has an API list price,
 // Cost at those prices (cache reads and writes at the vendor's own rates).
 // Routed is what magpie routed through the account in the window so far,
-// up to when the share was read, and Used that share. A call made with the
-// account outside magpie is in Used but not in Routed, so the estimate is
-// then lower than the window really holds.
+// up to when the share was read, and Used that share. Delta is true when
+// reckoned from an in-window sampling delta rather than from window start.
+// A call made with the account outside magpie is in Used but not in Routed,
+// so the estimate is then lower than the window really holds.
 type WindowHolds struct {
-	Tokens int64   `json:"tokens"`
-	Cost   float64 `json:"cost,omitempty"`
-	Priced bool    `json:"priced"`
-	Used   float64 `json:"used"`
-	Routed struct {
-		Calls      int     `json:"calls"`
-		Tokens     int64   `json:"tokens"`
-		CacheRead  int64   `json:"cacheRead,omitempty"`
-		CacheWrite int64   `json:"cacheWrite,omitempty"`
-		Cost       float64 `json:"cost,omitempty"`
-	} `json:"routed"`
-	Since time.Time `json:"since"`
+	Tokens int64        `json:"tokens"`
+	Cost   float64      `json:"cost,omitempty"`
+	Priced bool         `json:"priced"`
+	Used   float64      `json:"used"`
+	Delta  bool         `json:"delta,omitempty"`
+	Routed WindowRouted `json:"routed"`
+	Since  time.Time    `json:"since"`
 }
 
 // HoldsFloor is the least share used a window's whole is reckoned from:
@@ -108,6 +120,36 @@ func (w QuotaWindow) CountsIn(ws []QuotaWindow, model string) bool {
 	for _, o := range PoolMembers(ws, w) {
 		id := strings.ToLower(o.Model)
 		if id == m || strings.ToLower(EffortFamily(id)) == m || EffortFamily(m) == EffortFamily(id) {
+			return true
+		}
+	}
+	// Fallback for newly rolled-out models (e.g. gemini-4-neon-high from agy
+	// CLI) on a generic family pool ("Gemini", "Claude & GPT") when no other
+	// pool in ws explicitly lists the model.
+	if !versioned(w.Pool) && poolMatchesFamilyWord(w.Pool, m) {
+		for _, other := range ws {
+			if !other.PoolWindow() || other.Pool == w.Pool {
+				continue
+			}
+			for _, o := range PoolMembers(ws, other) {
+				id := strings.ToLower(o.Model)
+				if id == m || strings.ToLower(EffortFamily(id)) == m || EffortFamily(m) == EffortFamily(id) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func poolMatchesFamilyWord(pool, model string) bool {
+	words := strings.FieldsFunc(strings.ToLower(pool), func(r rune) bool { return r == ' ' || r == '&' })
+	for _, word := range words {
+		if len(word) < 3 {
+			continue
+		}
+		if model == word || strings.HasPrefix(model, word+"-") || strings.HasPrefix(model, word+"_") || strings.HasPrefix(model, word+".") {
 			return true
 		}
 	}

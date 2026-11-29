@@ -36,12 +36,20 @@ function mergeQuotas(subs, now = Date.now()) {
       if (!kind) continue;
       const k = JSON.stringify([w.name, w.family || "", w.pool || "", w.unit || "", kind]);
       let m = by.get(k);
-      if (!m) by.set(k, (m = { w, kind, plan: q.plan || "", n: 0, stale: 0, amount: 0, limit: 0, balance: 0, used: 0, soon: null }));
+      if (!m) by.set(k, (m = { w, kind, plan: q.plan || "", n: 0, stale: 0, amount: 0, limit: 0, balance: 0, used: 0, soon: null, routedCalls: 0, routedDirect: 0, routedTokens: 0, routedCost: 0, routedPriced: true }));
       if (q.asOf && w.resetsAt && Date.parse(w.resetsAt) <= now) { m.stale++; continue; }
       m.n++;
       if (kind === "c") { m.amount += Math.max(0, w.amount || 0); m.limit += w.limit; }
       else if (kind === "b") m.balance += w.balance;
       else if (kind !== "u") m.used += to100(w.used);
+      const r = w.routed?.calls ? w.routed : w.holds?.routed;
+      if (r?.calls > 0) {
+        m.routedCalls += r.calls;
+        m.routedDirect += r.directCalls || 0;
+        m.routedTokens += r.tokens || 0;
+        m.routedCost += r.cost || 0;
+        if (!r.priced && !(r.cost > 0)) m.routedPriced = false;
+      }
       const at = w.resetsAt && Date.parse(w.resetsAt);
       if (at > now && (m.soon == null || at < m.soon)) m.soon = at;
     }
@@ -59,6 +67,7 @@ function mergeQuotas(subs, now = Date.now()) {
       out.used = Math.round((10 * m.used) / m.n) / 10;
       if (plans.size > 1) out.plan = m.plan;
     }
+    if (m.routedCalls > 0) out.routed = { calls: m.routedCalls, directCalls: m.routedDirect, tokens: m.routedTokens, cost: m.routedCost, priced: m.routedPriced && m.routedCost > 0 };
     if (m.soon) out.firstReset = new Date(m.soon).toISOString();
     windows.push(out);
   }
@@ -70,10 +79,22 @@ function quotaAll(subs, cls = "", max = Infinity) {
   const all = mergeQuotas(subs);
   if (all.accounts < 2 || !all.windows.length) return null;
   const box = el("div", "quota-all" + (cls ? " " + cls : ""));
-  const lead = el("span", "quota-all-head", t("All {n} accounts", { n: subs.length }));
+  const head = el("span", "quota-all-head");
+  const lead = el("span", "", t("All {n} accounts", { n: subs.length }));
   lead.title = t("These accounts' windows together: amounts of one unit are added up; a window said only as a share is the mean of the accounts on one plan, which have the same allowance. Each account is below.");
-  box.append(lead);
+  head.append(lead);
   const ws = familyWindows(all.windows);
+  const routedParts = ws.slice(0, max).filter((w) => w.how === "p" && w.routed?.calls > 0).map((w) => {
+    const val = w.routed.priced && w.routed.cost > 0 ? fmtCost({ cost: w.routed.cost }) : fmtN(w.routed.tokens);
+    return `${t(w.name)} ${val}`;
+  });
+  if (routedParts.length) {
+    const hasDirect = ws.some((w) => w.how === "p" && w.routed?.directCalls > 0);
+    const rs = el("span", "quota-all-routed", t("Window: {parts}", { parts: routedParts.join(" · ") }) + (hasDirect ? " " + t("(incl. direct)") : ""));
+    rs.title = t("Combined usage across these accounts in the current windows (gateway + matched local sessions)");
+    head.append(rs);
+  }
+  box.append(head);
   for (const w of ws.slice(0, max)) {
     const item = el("span", "quota-all-w");
     const name = t(w.name) + (w.plan ? " · " + w.plan : "");
@@ -88,6 +109,7 @@ function quotaAll(subs, cls = "", max = Infinity) {
     item.title = tipLines(
       name + " · " + quotaText(w),
       t(w.how === "p" ? "The mean of {n} accounts on one plan" : w.how === "u" ? "Unlimited on each of {n} accounts" : "Added up over {n} accounts", { n: w.accounts }),
+      w.routed?.calls > 0 && t("Routed across these accounts: {tokens} tokens in {calls} calls", { tokens: fmtN(w.routed.tokens), calls: w.routed.calls }) + (w.routed.priced ? " · ≈" + fmtCost({ cost: w.routed.cost }) : ""),
       w.unknown && t("{n} more read before it started again: left out", { n: w.unknown }),
       w.firstReset && t("The first of them starts again {when}", { when: resetClock(new Date(w.firstReset)) }),
       w.tiers && "\n" + tiersText(w));

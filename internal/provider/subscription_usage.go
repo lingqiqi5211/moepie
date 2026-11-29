@@ -110,6 +110,10 @@ type QuotaWindow struct {
 	// HoldsCredits. Empty where no whole is ever told (a pool, a family,
 	// money aside, another magpie's card).
 	HoldsWhy string `json:"holdsWhy,omitempty"`
+	// Routed is what magpie actually routed through the account in this
+	// window up to ReadAt, filled whenever calls were seen even if Holds
+	// cannot be scaled up (HoldsLow, HoldsBeforeLog, HoldsCredits).
+	Routed *WindowRouted `json:"routed,omitempty"`
 	// StartsAt is when the window began (Bounds), for the GUI only
 	// (WithWindowStarts): with ResetsAt it places an even pace through the
 	// window, which the card's Pace number is measured from (fflake33).
