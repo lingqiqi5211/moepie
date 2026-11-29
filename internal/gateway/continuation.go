@@ -718,6 +718,16 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 			failed += " — " + hint
 		}
 		u.ErrType = turnedAwayErrType
+	} else if failedStatus >= 400 && failedStatus < 600 && (serr == nil || errSent) {
+		// the upstream's error event named its own status (Google's 400
+		// INVALID_ARGUMENT in a 200 stream): the failure is booked and
+		// rested as it, a request's fault as one, as a relayed stream's
+		// is (namedStatusHeader, #4855). Antigravity's turning a prompt
+		// away is its own, above. An error the agent was sent is the
+		// try's last word: the holdWriter that read it stops the
+		// upstream, and the read's "context canceled" after it is not
+		// how the try failed (plugins#1563).
+		noteSaidStatus(w, failedStatus)
 	}
 	if !errSent {
 		enc.event(Event{Kind: KError, Text: failed, Code: failedCode})

@@ -394,6 +394,7 @@ func (l *Library) leaveUsersOut() {
 		}
 	}
 }
+
 // noteFrom writes down, for the skills the library has already that a
 // repository being installed from has too, that they came from there (and
 // binds a copy that is the repository's whole to it, to update from):
