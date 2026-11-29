@@ -77,7 +77,11 @@ func TestGitInstallLeavesTheTypedTokenOut(t *testing.T) {
 		if raw := read(t, path()); strings.Contains(raw, gitToken) {
 			t.Errorf("%s: library.json keeps the token:\n%s", when, raw)
 		}
-		if b := mustJSON(t, must(Collect())); strings.Contains(b, gitToken) {
+		col, err := Collect()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b := mustJSON(t, col); strings.Contains(b, gitToken) {
 			t.Errorf("%s: a sync carries the token:\n%s", when, b)
 		}
 	}
@@ -147,7 +151,6 @@ func TestOldLibraryTokensLeftOut(t *testing.T) {
 			{Name: "kept", From: typed, Agents: []string{}},
 			{Name: "ssh", Source: &Source{Kind: "git", Repo: ssh}, Agents: []string{}},
 		},
-		Subagents:  []*Subagent{{Name: "rev", From: &Source{Kind: "git", Repo: typed, Path: "agents/rev.md"}, Agents: []string{}}},
 		SeenSkills: map[string][]string{repoKey(typed, ""): {"skills/pdf"}, repoKey("https://git.example.com/team/skills.git", ""): {"skills/b"}},
 	}
 	b, err := json.Marshal(old)
@@ -169,7 +172,11 @@ func TestOldLibraryTokensLeftOut(t *testing.T) {
 	if got := l.SeenSkills[repoKey("https://git.example.com/team/skills.git", "")]; len(got) != 2 || len(l.SeenSkills) != 1 {
 		t.Errorf("seen skills read as %v", l.SeenSkills)
 	}
-	if c := mustJSON(t, must(Collect())); strings.Contains(c, gitToken) {
+	col, err := Collect()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := mustJSON(t, col); strings.Contains(c, gitToken) {
 		t.Errorf("a sync carries the token:\n%s", c)
 	}
 	if err := l.save(); err != nil {

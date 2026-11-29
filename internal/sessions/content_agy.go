@@ -88,7 +88,7 @@ func agyCallStep(l agyLine) bool {
 // folder agy keeps them in (agyCallFiles) or in a WSL distro's; "" when
 // there is none.
 func agyTranscriptOf(id string) string {
-	for _, f := range allowed(distinctOf(agyCallFiles(), wslCallFiles("agy"))) {
+	for _, f := range allowed(agyCallFiles()) {
 		if f.key == "agy:"+id && !agyRowOnly(f.path) {
 			return f.path
 		}

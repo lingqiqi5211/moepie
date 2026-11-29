@@ -3481,7 +3481,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			continue
 		}
 		watched.attempt(call, try, c.p.ID, sent, hw, capture)
-		if hw.stream && hw.failure != 0 && !hw.passing && !hw.refused && !c.p.PassesErrors() &&
+		if hw.stream && hw.failure != 0 && !hw.passing && !hw.refused &&
 			streamEffortRefused(hw.failure, hw.errBody(), wentAt) && !s.turnedAway(c.p, c.model, wentAt, call.To) {
 			// A refusal of none can be an error event inside a 200 stream
 			// (#4311), after the HTTP retry path returned. Nothing reached
@@ -4247,7 +4247,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			if len(next) > 0 {
 				resort = other
 				if resort == nil {
-					resort = &Try{Status: call.Status, Error: call.Error, errType: call.Usage.ErrType}
+					resort = &Try{Status: call.Status, Error: call.Error}
 				}
 				rest := s.restAfterMarked(c, hw.code(), hw.header, hw.errBody(), hw.sharedPool)
 				try.Fail, try.Rest = rest.Why, &rest
@@ -4315,8 +4315,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// signed-out fallback's 401 an agent takes for its own sign-in)
 			try.Fail, try.Earlier = failureOf(c, hw.code(), hw.errBody()), true
 			s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
-			call.Status, call.Error, call.Usage.ErrType = resort.Status, resort.Error, resort.errType
-			s.trace.update(tr, func(t *Route) { t.Fail = toldFail(resort) })
+			call.Status, call.Error = resort.Status, resort.Error
 			failTo(w, kept, from, call.Status, call.Error)
 			break
 		} else if f := failure(call.Status, []byte(call.Error)); other != nil && !hw.passing && call.Status >= 400 && (f == failQuota || f == failCredit) {

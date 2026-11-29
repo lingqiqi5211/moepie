@@ -387,15 +387,7 @@ func (l *Library) leaveUsersOut() {
 			s.From = withoutUser(s.From)
 		}
 	}
-	for _, s := range l.Subagents {
-		if s.From != nil {
-			*s.From = noUser(*s.From)
-		}
-	}
 	for k, v := range l.SeenSkills {
-		if strings.HasPrefix(k, foldersKey) {
-			continue
-		}
 		if n := withoutUser(k); n != k {
 			delete(l.SeenSkills, k)
 			l.SeenSkills[n] = slices.Compact(slices.Sorted(slices.Values(append(l.SeenSkills[n], v...))))

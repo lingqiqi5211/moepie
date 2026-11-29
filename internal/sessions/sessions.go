@@ -2566,7 +2566,7 @@ func priceOf(s settings.Settings, model string) (catalog.Price, bool) {
 			continue
 		}
 		if pr, ok := provider.MakerPrice(id); ok {
-			return provider.AgyScoped(m, pr), true
+			return pr, true
 		}
 	}
 	// Grok Build's fast variant (grok-4.7-build-fast), which only the Grok

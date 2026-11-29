@@ -344,7 +344,7 @@ func TestWindowHoldsDryPoolLeavesTheOtherPoolsReckoned(t *testing.T) {
 		{Time: now.Add(-10 * time.Hour), Provider: "agy-cli", ProviderAccount: "u@x.com", Model: "claude-sonnet-4-6", Status: 429}, // turned away: no credits
 	}
 	holds := func(recs []Record) []provider.QuotaWindow {
-		return windowHolds(qs, now, now.Add(-30*day), func(Record) *catalog.Price { return nil }, provider.Renames{}, nil, dryRuns(qs, hist, now), func(fn func(Record)) {
+		return windowHolds(qs, now, now.Add(-30*day), func(Record) *catalog.Price { return nil }, provider.Renames{}, dryRuns(qs, hist, now), func(fn func(Record)) {
 			for _, r := range recs {
 				fn(r)
 			}

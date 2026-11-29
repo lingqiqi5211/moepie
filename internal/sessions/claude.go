@@ -333,7 +333,7 @@ func ccReply(s *state, at time.Time, msg, b []byte, main bool) {
 func claudeFull(s *state, b []byte, main bool) {
 	at := tsAt(b, true)
 	s.saw(at, main)
-	want := s.more().ForkHead || bytes.Contains(b, ccAssistant) ||
+	want := s.ForkHead || bytes.Contains(b, ccAssistant) ||
 		main && bytes.Contains(b, ccUser) ||
 		main && (bytes.Contains(b, ccTitle) || bytes.Contains(b, ccCustom) || bytes.Contains(b, ccSummary)) ||
 		s.Cwd == "" && bytes.Contains(b, ccCwd) || bytes.Contains(b, ccFork)

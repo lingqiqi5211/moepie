@@ -4230,7 +4230,7 @@ func streamStatus(msg string) int {
 		return 429
 	case unservedWords.MatchString(msg):
 		return 400
-	case strings.Contains(l, "invalid"), strings.Contains(l, "context_length"), strings.Contains(l, "too long"):
+	case strings.Contains(l, "invalid"), strings.Contains(l, "unsupported"), strings.Contains(l, "context_length"), strings.Contains(l, "too long"):
 		return 400
 	}
 	return 502

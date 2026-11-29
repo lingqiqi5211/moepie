@@ -24,6 +24,19 @@ import (
 // other level goes as before. A routing group's member fixed at Max,
 // asked from a Messages client without output_config, is the same path
 // (withFixedEffort) and goes at max too.
+func codexUpstreamAt(t *testing.T, h http.HandlerFunc) {
+	t.Helper()
+	codexSignedIn(t)
+	up := httptest.NewServer(h)
+	t.Cleanup(up.Close)
+	was := provider.CodexBase
+	provider.CodexBase = up.URL + "/backend-api/codex"
+	t.Cleanup(func() { provider.CodexBase = was })
+	if err := provider.Save(provider.Provider{ID: "codex", Models: []string{"gpt-6.1-sol"}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSideMaxReachesCodex(t *testing.T) {
 	var mu sync.Mutex
 	var sent []string
@@ -69,9 +82,9 @@ func TestSideMaxReachesCodex(t *testing.T) {
 		}
 		return gjson.Parse(sent[len(sent)-1])
 	}
-	const plain = `{"model":"codex/gpt-6-luna","max_tokens":4096,"system":"s","messages":[{"role":"user","content":"u"}]}`
+	const plain = `{"model":"codex/gpt-6-luna","max_tokens":40000,"system":"s","messages":[{"role":"user","content":"u"}]}`
 	for _, want := range []string{"low", "medium", "high", "xhigh", "max"} {
-		q := ask(WithSideEffort([]byte(plain), "codex/gpt-6-luna", want))
+		q := ask(withFixedEffort(provider.Anthropic, []byte(plain), want))
 		if got := q.Get("reasoning.effort").String(); got != want {
 			t.Errorf("picked %s, the backend was sent %q: %s", want, got, q.Raw)
 		}

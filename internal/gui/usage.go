@@ -88,7 +88,7 @@ type contentJSON struct {
 // name them.
 func contentReaders() []string {
 	names := map[string]string{}
-	for _, a := range agent.Looks() {
+	for _, a := range agent.Clients() {
 		names[a.ID] = a.Name
 	}
 	var out []string

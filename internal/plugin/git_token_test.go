@@ -211,9 +211,6 @@ func TestOldPluginTokensLeftOut(t *testing.T) {
 	if n := Name(clean); n != "my-oc-plugin" {
 		t.Fatalf("Name = %q before package.json is mended", n)
 	}
-	if need, ok := needed(map[string]string{"my-oc-plugin": old}); !ok || !need["my-oc-plugin"] {
-		t.Fatalf("the plugin's dependency is taken for a leftover: %v %v", need, ok)
-	}
 
 	LeaveUsersOut()
 	noTokenUnder(t, home)

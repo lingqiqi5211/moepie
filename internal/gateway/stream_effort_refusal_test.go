@@ -163,18 +163,12 @@ func TestStreamEffortRefusalRetryBoundaries(t *testing.T) {
 		{"after call", "none", `data: {"id":"c1","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_one","type":"function","function":{"name":"read_file","arguments":"{}"}}]}}]}` + "\n\n" + failure, "read_file", false, 1},
 		{"no levels named", "none", `data: {"error":{"message":"invalid max_tokens","type":"invalid_request_error","code":400}}` + "\n\n", "", false, 1},
 		{"higher effort", "high", failure, "", false, 1},
-		{"errors pass", "none", failure, "", true, 1},
 		{"low is refused too", "none", failure, "", false, 2},
 	} {
 		for _, path := range []string{"/v1/chat/completions", "/v1/responses"} {
 			t.Run(c.name+path, func(t *testing.T) {
 				f := &fake{t: t, reply: c.reply}
-				up := setup(t, provider.Chat, f)
-				if c.pass {
-					if err := provider.Save(provider.Provider{ID: "fake", Name: "Fake", Key: "k", Chat: up.URL + "/v1", Models: []string{"m1"}, PassErrors: true}); err != nil {
-						t.Fatal(err)
-					}
-				}
+				_ = setup(t, provider.Chat, f)
 				if err := provider.SetModelEfforts("fake/m1", []string{"none", "low", "medium", "high"}); err != nil {
 					t.Fatal(err)
 				}

@@ -540,7 +540,7 @@ func (s *Server) watchUnrouted(w http.ResponseWriter, r *http.Request, f *inflig
 		// The whole socket frame arrived before this POST was assembled.
 		u.bodyRead.Store(int64(b.Len()))
 		u.bodyLast.Store(time.Now().UnixNano())
-		u.bodyEnded.Store(true)
+		u.bodyStopped.Store(true)
 	} else if r.Body != nil && r.Body != http.NoBody {
 		r.Body = waitedBody{r.Body, u}
 	}
