@@ -74,7 +74,7 @@ func readsKeyWindows(p Provider) bool {
 // account tells, not the key: Volcengine Ark's Coding and Agent Plans and
 // Tencent Cloud's Token Plan Enterprise, read with the account's access
 // key (volcengine_usage.go, tencent_usage.go), and StepFun's Step Plan,
-// read with magpie's sign-in to its platform (stepfun_plan.go). The
+// read with the key or magpie's sign-in to the platform (stepfun_plan.go). The
 // Usage page had their windows while routing had none, and the Routing
 // page said "one key" of a plan with them (chen on Discord). "" for any
 // other key, or one whose access key magpie isn't given; said without
@@ -113,7 +113,7 @@ func accountPlanWindows(ctx context.Context, q Provider) (keyReading, error) {
 		}
 		c = cs[0]
 	case "stepfun":
-		if !StepFunSignedIn(q.ID) {
+		if !stepPlanReadable(q) {
 			return keyReading{}, nil
 		}
 		c = stepPlanQuota(q.Via(ctx), q)
