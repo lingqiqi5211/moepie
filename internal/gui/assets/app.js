@@ -1669,7 +1669,7 @@ async function switchAccountTo(a, p, user) {
   const pid = switchAgentProvider(a.id);
   const said = t("{agent} is now signed in as {user}. New {agent} sessions use this account; one already open keeps its account until it is started again.", { agent: a.name, user });
   // kept signed in to one of the user's choosing (#524): that choice moves
-  if (!await (keptLogin(p) ? accountAction("provider/keeplogin", { id: p.id, keepLogin: true, keepLoginAs: user }, said) : accountAction("login/switch", { agent: pid, user }, said))) return;
+  if (!await (keptLogin(p) ? accountAction("provider/keeplogin", { id: p.id, keepLogin: true, keepLoginAs: user }, said) : accountAction("login/switch", { agent: pid, user, keyring: pid === "antigravity" }, said))) return;
   accountSwitched = { agent: pid, user, at: performance.now() };
   renderAgents();
 }

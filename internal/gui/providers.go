@@ -2382,7 +2382,10 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 	// Switching the account an agent is signed in to, among those magpie
 	// remembers, and forgetting one.
 	mux.HandleFunc("POST /api/login/{action}", func(rw http.ResponseWriter, r *http.Request) {
-		var in struct{ Agent, User string }
+		var in struct {
+			Agent, User string
+			Keyring     bool
+		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
 			return
@@ -2390,7 +2393,11 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 		var change func() error
 		switch r.PathValue("action") {
 		case "switch":
-			change = func() error { return provider.SwitchLogin(in.Agent, in.User) }
+			if in.Agent == "antigravity" && in.Keyring {
+				change = func() error { return provider.SwitchAgyLogin(in.User) }
+			} else {
+				change = func() error { return provider.SwitchLogin(in.Agent, in.User) }
+			}
 		case "forget":
 			change = func() error { return provider.ForgetLogin(in.Agent, in.User) }
 		case "on", "off":

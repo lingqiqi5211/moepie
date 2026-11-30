@@ -257,6 +257,9 @@ func googleSide(agent string) []sideLogin {
 func googleLoginList(agent string) []Login { return loginsOf(googleSide(agent)) }
 
 func switchGoogleLogin(agent, user string) error {
+	if agent == "antigravity" && antigravitySwitchesKeyring(user) {
+		return switchAntigravityAgyKeyring(user)
+	}
 	return switchSideLogin(agent, user, googleSide(agent))
 }
 
