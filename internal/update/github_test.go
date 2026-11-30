@@ -3,15 +3,19 @@ package update
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/yetone/magpie/internal/ghtoken"
 	"github.com/yetone/magpie/internal/settings"
 )
 
@@ -181,5 +185,98 @@ func TestForkHistoryScansBeforeSelecting(t *testing.T) {
 	rel, err := Latest(context.Background())
 	if err != nil || rel.Version != "0.1.201" || pages != 3 {
 		t.Fatalf("Stable: %+v, %d pages, %v", rel, pages, err)
+	}
+}
+
+func TestForkReleasesCarryGitHubToken(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
+	t.Setenv("MAGPIE_UPDATE_FEED", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
+	stableFor(t, "")
+	if err := settings.Save(settings.Settings{GitHubToken: "ghp_update_check_tok"}); err != nil {
+		t.Fatal(err)
+	}
+	const sumsURL = "https://github.com/lingqiqi5211/moepie/releases/download/v0.1.2000/SHA256SUMS"
+	const binaryURL = "https://github.com/lingqiqi5211/moepie/releases/download/v0.1.2000/moepie-cli-linux-amd64"
+	var mu sync.Mutex
+	var apiAuths, sumsAuths []string
+	mode := "ok"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		m := mode
+		if strings.HasSuffix(r.URL.Path, "/SHA256SUMS") {
+			sumsAuths = append(sumsAuths, r.Header.Get("Authorization"))
+		} else {
+			apiAuths = append(apiAuths, r.Header.Get("Authorization"))
+		}
+		mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "/SHA256SUMS") {
+			fmt.Fprintf(w, "%s  moepie-cli-linux-amd64\n", strings.Repeat("a", 64))
+			return
+		}
+		if m == "limited" {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(10*time.Minute).Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+			return
+		}
+		if m == "401" && r.Header.Get("Authorization") != "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"message":"Bad credentials"}`))
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"tag_name": "v0.1.2000", "body": twoNotes, "html_url": ReleasePage("0.1.2000"),
+			"published_at": time.Now().Add(-time.Hour),
+			"assets": []map[string]any{
+				{"name": "SHA256SUMS", "browser_download_url": sumsURL},
+				{"name": "moepie-cli-linux-amd64", "browser_download_url": binaryURL, "size": 42},
+			},
+		})
+	}))
+	defer srv.Close()
+	before := client
+	client = &http.Client{Transport: forkTransport{srv.URL, t}}
+	t.Cleanup(func() { client = before })
+
+	// 1. Settings GitHub token is sent to api.github.com, never to github.com asset downloads.
+	rel, err := Latest(context.Background())
+	if err != nil || rel.Version != "0.1.2000" {
+		t.Fatalf("Latest with token: %+v, %v", rel, err)
+	}
+	if len(apiAuths) != 1 || apiAuths[0] != "Bearer ghp_update_check_tok" {
+		t.Fatalf("api auths = %q, want Bearer ghp_update_check_tok", apiAuths)
+	}
+	if len(sumsAuths) != 1 || sumsAuths[0] != "" {
+		t.Fatalf("SHA256SUMS download unexpectedly carried Authorization: %q", sumsAuths)
+	}
+
+	// 2. Rate-limited response surfaces ghtoken.Limited with Token=true.
+	mu.Lock()
+	mode = "limited"
+	mu.Unlock()
+	_, err = Latest(context.Background())
+	var lim ghtoken.Limited
+	if !errors.As(err, &lim) || !lim.Token {
+		t.Fatalf("expected ghtoken.Limited with Token=true, got %v", err)
+	}
+
+	// 3. Refused (401) token is dropped and retried anonymously cleanly.
+	mu.Lock()
+	mode = "401"
+	apiAuths = nil
+	mu.Unlock()
+	rel, err = Latest(context.Background())
+	if err != nil || rel.Version != "0.1.2000" {
+		t.Fatalf("Latest after 401 retry: %+v, %v", rel, err)
+	}
+	if len(apiAuths) != 2 || apiAuths[0] != "Bearer ghp_update_check_tok" || apiAuths[1] != "" {
+		t.Fatalf("401 retry api auths = %q, want [Bearer ..., \"\"]", apiAuths)
 	}
 }

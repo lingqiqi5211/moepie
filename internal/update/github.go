@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yetone/magpie/internal/ghtoken"
 	"github.com/yetone/magpie/internal/source"
 )
 
@@ -42,12 +43,18 @@ func githubGet(ctx context.Context, address string, out any) error {
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "moepie-updater")
-	res, err := source.DoOfficial(client, req)
+	res, usedToken, err := ghtoken.Do(req, releaseAPI, func(r *http.Request) (*http.Response, error) {
+		return source.DoOfficial(client, r)
+	})
 	if err != nil {
 		return err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(res.Body, 4<<10))
+		if lim, ok := ghtoken.LimitedBy(res, body, usedToken); ok {
+			return lim
+		}
 		return fmt.Errorf("fork releases: %s", res.Status)
 	}
 	return json.NewDecoder(io.LimitReader(res.Body, 16<<20)).Decode(out)
