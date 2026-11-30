@@ -398,7 +398,7 @@ func logRecord(c sessions.Call) Record {
 		r.ResponseID = c.ResponseID
 		r.Compaction = codexCompactionOf(c)
 	}
-	if c.Agent == "codex" || c.Agent == "opencode" {
+	if c.Agent == "codex" || c.Agent == "opencode" || (c.Agent == "agy" && c.Requested == "") {
 		r.Requested, r.Served = c.Model, ""
 	}
 	if r.Requested != "" {

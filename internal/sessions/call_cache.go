@@ -57,7 +57,7 @@ const callCacheVersion = "calls-v15"
 // for one agent read every agent's history again, every call shard of a
 // long history (~16,000 files, minutes of CPU) after an update. An agent
 // not named here is at 0, as every shard written before this was.
-var callParseVersions = map[string]int{"agy": 2}
+var callParseVersions = map[string]int{"agy": 3}
 
 // CallCacheVersion is callCacheVersion and callParseVersions, for a cache
 // of what is made of the calls (usage's requests-v1.bin and heatmap): a

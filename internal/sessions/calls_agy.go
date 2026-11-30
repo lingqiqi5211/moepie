@@ -94,7 +94,7 @@ func readAgyCalls(f file) (*callFile, bool) {
 		}
 	}
 	if len(st.Calls) > 0 {
-		if timings := agyStepTimings(f.path, st.Session); len(timings) > 0 {
+		if timings, served := agyStepDB(f.path, st.Session); len(timings) > 0 || len(served) > 0 {
 			for step, idx := range at {
 				if tm, ok := timings[step]; ok {
 					if tm[0] > 0 {
@@ -104,48 +104,194 @@ func readAgyCalls(f file) (*callFile, bool) {
 						st.Calls[idx].Millis = tm[1]
 					}
 				}
+				if srv := served[step]; srv != "" {
+					srv = st.str(srv)
+					if st.Calls[idx].Model != "" {
+						st.Calls[idx].Requested = st.Calls[idx].Model
+					} else {
+						st.Calls[idx].Requested = srv
+					}
+					st.Calls[idx].Model = srv
+				}
 			}
 		}
 	}
 	return st, true
 }
 
-// agyStepTimings reads per-step (ttft_ms, duration_ms) from agy's sibling
-// conversations/<session>.db when present. Missing or unreadable databases
-// return nil quietly so transcript-only environments still work.
-func agyStepTimings(transcriptPath, session string) map[int][2]int64 {
+// agyStepDB reads per-step (ttft_ms, duration_ms) from steps and per-step
+// backend served model (gen_metadata f1.f19 keyed by last_step_index + 1)
+// from agy's sibling conversations/<session>.db when present. Missing or
+// unreadable databases or tables return nil quietly so transcript-only
+// environments still work.
+func agyStepDB(transcriptPath, session string) (map[int][2]int64, map[int]string) {
 	if session == "" || !safeID.MatchString(session) {
-		return nil
+		return nil, nil
 	}
 	// <dir>/brain/<session>/.system_generated/logs/transcript_full.jsonl -> <dir>/conversations/<session>.db
 	base := filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(transcriptPath)))))
 	dbPath := filepath.Join(base, "conversations", session+".db")
 	if _, err := os.Stat(dbPath); err != nil {
-		return nil
+		return nil, nil
 	}
 	db, err := provider.OpenReadOnly(dbPath)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer db.Close()
-	rows, err := db.Query("SELECT idx, metadata FROM steps WHERE step_type = 15")
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	out := map[int][2]int64{}
-	for rows.Next() {
-		var idx int
-		var meta []byte
-		if rows.Scan(&idx, &meta) != nil || len(meta) == 0 {
-			continue
+	var timings map[int][2]int64
+	if rows, err := db.Query("SELECT idx, metadata FROM steps WHERE step_type = 15"); err == nil {
+		timings = map[int][2]int64{}
+		for rows.Next() {
+			var idx int
+			var meta []byte
+			if rows.Scan(&idx, &meta) != nil || len(meta) == 0 {
+				continue
+			}
+			ttft, dur := agyStepTiming(meta)
+			if ttft > 0 || dur > 0 {
+				timings[idx] = [2]int64{ttft, dur}
+			}
 		}
-		ttft, dur := agyStepTiming(meta)
-		if ttft > 0 || dur > 0 {
-			out[idx] = [2]int64{ttft, dur}
+		rows.Close()
+	}
+	var served map[int]string
+	if rows, err := db.Query("SELECT data FROM gen_metadata"); err == nil {
+		served = map[int]string{}
+		for rows.Next() {
+			var data []byte
+			if rows.Scan(&data) != nil || len(data) == 0 {
+				continue
+			}
+			if step, model := agyGenModel(data); step >= 0 && model != "" {
+				served[step] = model
+			}
+		}
+		rows.Close()
+	}
+	return timings, served
+}
+
+// agyGenModel extracts the PLANNER_RESPONSE step index (last_step_index + 1)
+// and the server-returned backend model (field 19, e.g. "gemini-4-neon") from
+// a gen_metadata protobuf row's field 1 message.
+func agyGenModel(buf []byte) (step int, model string) {
+	step = -1
+	var f1 []byte
+	for i := 0; i < len(buf); {
+		key, n := agyPBVarint(buf[i:])
+		if n == 0 {
+			break
+		}
+		i += n
+		fn, wt := key>>3, key&7
+		switch wt {
+		case 0:
+			_, vn := agyPBVarint(buf[i:])
+			if vn == 0 {
+				return -1, ""
+			}
+			i += vn
+		case 1:
+			i += 8
+		case 5:
+			i += 4
+		case 2:
+			ln, lnN := agyPBVarint(buf[i:])
+			if lnN == 0 || i+lnN+int(ln) > len(buf) {
+				return -1, ""
+			}
+			if fn == 1 {
+				f1 = buf[i+lnN : i+lnN+int(ln)]
+			}
+			i += lnN + int(ln)
+		default:
+			return -1, ""
 		}
 	}
-	return out
+	if len(f1) == 0 {
+		return -1, ""
+	}
+	for i := 0; i < len(f1); {
+		key, n := agyPBVarint(f1[i:])
+		if n == 0 {
+			break
+		}
+		i += n
+		fn, wt := key>>3, key&7
+		switch wt {
+		case 0:
+			_, vn := agyPBVarint(f1[i:])
+			if vn == 0 {
+				return step, model
+			}
+			i += vn
+		case 1:
+			i += 8
+		case 5:
+			i += 4
+		case 2:
+			ln, lnN := agyPBVarint(f1[i:])
+			if lnN == 0 || i+lnN+int(ln) > len(f1) {
+				return step, model
+			}
+			sub := f1[i+lnN : i+lnN+int(ln)]
+			i += lnN + int(ln)
+			switch fn {
+			case 19:
+				model = strings.TrimSpace(string(sub))
+			case 20:
+				if k, v := agyPBMapEntry(sub); k == "last_step_index" {
+					if idx, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && idx >= 0 {
+						step = idx + 1
+					}
+				}
+			}
+		default:
+			return step, model
+		}
+	}
+	return step, model
+}
+
+// agyPBMapEntry decodes a string→string protobuf map entry ({1: key, 2: val}).
+func agyPBMapEntry(buf []byte) (k, v string) {
+	for i := 0; i < len(buf); {
+		key, n := agyPBVarint(buf[i:])
+		if n == 0 {
+			break
+		}
+		i += n
+		fn, wt := key>>3, key&7
+		switch wt {
+		case 0:
+			_, vn := agyPBVarint(buf[i:])
+			if vn == 0 {
+				return k, v
+			}
+			i += vn
+		case 1:
+			i += 8
+		case 5:
+			i += 4
+		case 2:
+			ln, lnN := agyPBVarint(buf[i:])
+			if lnN == 0 || i+lnN+int(ln) > len(buf) {
+				return k, v
+			}
+			sub := buf[i+lnN : i+lnN+int(ln)]
+			i += lnN + int(ln)
+			switch fn {
+			case 1:
+				k = string(sub)
+			case 2:
+				v = string(sub)
+			}
+		default:
+			return k, v
+		}
+	}
+	return k, v
 }
 
 // agyStepTiming extracts (ttft_ms, duration_ms) from a PLANNER_RESPONSE step's
