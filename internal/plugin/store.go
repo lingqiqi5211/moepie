@@ -419,6 +419,10 @@ func Add(ctx context.Context, spec string) (Entry, error) {
 	if err != nil {
 		return Entry{}, err
 	}
+	spec, err = resolve(ctx, spec)
+	if err != nil {
+		return Entry{}, err
+	}
 	e, err := add(ctx, spec, "")
 	return e, userLeftOut(typed, err)
 }
