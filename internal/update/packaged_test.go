@@ -3,6 +3,7 @@ package update
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -18,8 +19,8 @@ func writeFile(t *testing.T, path, body string) {
 }
 
 // pacman's local database as the AUR's magpie-bin 0.1.2342-1 leaves it
-// (its PKGBUILD installs /usr/bin/magpie), beside a package that doesn't
-// own magpie.
+// (its PKGBUILD installs /usr/bin/magpie), beside this fork's moepie-bin
+// (/usr/bin/moepie) and a package that owns neither.
 func pacmanRoot(t *testing.T) string {
 	root := t.TempDir()
 	local := filepath.Join(root, "var/lib/pacman/local")
@@ -28,6 +29,8 @@ func pacmanRoot(t *testing.T) string {
 	writeFile(t, filepath.Join(local, "bash-5.3.3-2/desc"), "%NAME%\nbash\n\n%VERSION%\n5.3.3-2\n")
 	writeFile(t, filepath.Join(local, "magpie-bin-0.1.2342-1/files"), "%FILES%\nusr/\nusr/bin/\nusr/bin/magpie\nusr/share/\nusr/share/applications/\nusr/share/applications/magpie.desktop\nusr/share/icons/hicolor/256x256/apps/magpie.png\nusr/share/licenses/magpie-bin/LICENSE\n\n")
 	writeFile(t, filepath.Join(local, "magpie-bin-0.1.2342-1/desc"), "%NAME%\nmagpie-bin\n\n%VERSION%\n0.1.2342-1\n\n%BASE%\nmagpie-bin\n")
+	writeFile(t, filepath.Join(local, "moepie-bin-0.1.2342-1/files"), "%FILES%\nusr/\nusr/bin/\nusr/bin/moepie\nusr/share/\nusr/share/applications/\nusr/share/applications/moepie.desktop\nusr/share/icons/hicolor/256x256/apps/moepie.png\nusr/share/licenses/moepie-bin/LICENSE\n\n")
+	writeFile(t, filepath.Join(local, "moepie-bin-0.1.2342-1/desc"), "%NAME%\nmoepie-bin\n\n%VERSION%\n0.1.2342-1\n\n%BASE%\nmoepie-bin\n")
 	return root
 }
 
@@ -41,6 +44,15 @@ func TestPackagedByPacman(t *testing.T) {
 		t.Fatalf("command %q", c)
 	}
 	if s := p.Say(); !strings.Contains(s, "pacman") || !strings.Contains(s, "yay -S magpie-bin") {
+		t.Fatalf("said %q", s)
+	}
+	// this fork's package comes from this fork's pacman repository, so
+	// pacman is what upgrades it
+	m := packagedIn(root, "linux", "/usr/bin/moepie")
+	if m == nil || m.Manager != "pacman" || m.Package != "moepie-bin" || m.Command() != "sudo pacman -Syu" {
+		t.Fatalf("/usr/bin/moepie from moepie-bin: %+v", m)
+	}
+	if s := m.Say(); !strings.Contains(s, "sudo pacman -Syu") || strings.Contains(s, "yay") {
 		t.Fatalf("said %q", s)
 	}
 	// /bin is /usr/bin on Arch: the same file
@@ -57,6 +69,32 @@ func TestPackagedByPacman(t *testing.T) {
 	// not Linux: pacman's files aren't read
 	if p := packagedIn(root, "darwin", "/usr/bin/magpie"); p != nil {
 		t.Fatalf("darwin: %+v", p)
+	}
+}
+
+// A machine that installed the terminal build has only moepie-cli-bin for
+// /usr/bin/moepie: the two packages conflict, so a root holds one of them.
+func TestPackagedByPacmanForkCli(t *testing.T) {
+	root := t.TempDir()
+	local := filepath.Join(root, "var/lib/pacman/local")
+	writeFile(t, filepath.Join(local, "moepie-cli-bin-0.1.2342-1/files"), "%FILES%\nusr/\nusr/bin/\nusr/bin/moepie\n\n")
+	writeFile(t, filepath.Join(local, "moepie-cli-bin-0.1.2342-1/desc"), "%NAME%\nmoepie-cli-bin\n\n%VERSION%\n0.1.2342-1\n")
+	p := packagedIn(root, "linux", "/usr/bin/moepie")
+	if p == nil || p.Package != "moepie-cli-bin" || p.Command() != "sudo pacman -Syu" {
+		t.Fatalf("%+v", p)
+	}
+	if s := p.Say(); strings.Contains(s, "yay") || strings.Contains(s, "paru") {
+		t.Fatalf("said %q", s)
+	}
+}
+
+// Every package's file list is read only when no known name owns the
+// binary, so the ones that can come first.
+func TestKnownFirst(t *testing.T) {
+	got := knownFirst([]string{"zlib-1.3.1-2", "moepie-cli-bin-0.1.1-1", "bash-5.3.3-2", "magpie-bin-0.1.2-1"})
+	want := []string{"moepie-cli-bin-0.1.1-1", "magpie-bin-0.1.2-1", "zlib-1.3.1-2", "bash-5.3.3-2"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("knownFirst: %q", got)
 	}
 }
 

@@ -274,6 +274,25 @@ Find them under Plugins › Discover › Gateway middleware. See [Gateway middle
 - **WSL**: on Windows, agents inside WSL distros are wired too, and their sessions counted.
 - **Keep awake**, light and dark, and your theme's look on [Omarchy](https://omarchy.org).
 
+## Arch Linux
+
+Add this to `/etc/pacman.conf`:
+
+```ini
+[moepie]
+Server = https://github.com/lingqiqi5211/moepie/releases/latest/download
+SigLevel = Optional TrustAll
+```
+
+On Arch Linux ARM, use `[moepie-aarch64]` instead:
+```ini
+[moepie-aarch64]
+Server = https://github.com/lingqiqi5211/moepie/releases/latest/download
+SigLevel = Optional TrustAll
+```
+
+`sudo pacman -Syu moepie/moepie-bin` installs the GUI app; `sudo pacman -Syu moepie/moepie-cli-bin` installs the terminal build.
+
 ## Docker
 
 moepie's server image is `ghcr.io/lingqiqi5211/moepie`, for `linux/amd64` and `linux/arm64`. From 0.1.5, `latest`, `0.1` and `0.1.N` follow releases; `edge` follows main.

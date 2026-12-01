@@ -36,9 +36,11 @@ func (p *Packaged) Name() string {
 }
 
 // Command is what updates the package, "" when there is no one command
-// (Nix: a profile or a system configuration). magpie is in no distribution's
-// own repository, so a pacman package is the AUR's, which pacman alone
-// doesn't upgrade: its AUR helper does.
+// (Nix: a profile or a system configuration). A pacman package is one of
+// two: this fork's moepie-bin or moepie-cli-bin, which this fork's own
+// pacman repository serves, so pacman upgrades it; or a package from the
+// AUR (upstream's magpie-bin), which pacman alone doesn't upgrade: its AUR
+// helper does.
 func (p *Packaged) Command() string {
 	pkg := p.Package
 	if pkg == "" {
@@ -46,6 +48,9 @@ func (p *Packaged) Command() string {
 	}
 	switch p.Manager {
 	case "pacman":
+		if strings.HasPrefix(pkg, "moepie") {
+			return "sudo pacman -Syu"
+		}
 		return "yay -S " + pkg
 	case "dpkg":
 		return "sudo apt install --only-upgrade " + pkg
@@ -66,7 +71,7 @@ func (p *Packaged) Say() string {
 	s += ", which updates it, not magpie"
 	if c := p.Command(); c != "" {
 		s += ": " + c
-		if p.Manager == "pacman" {
+		if strings.HasPrefix(c, "yay ") {
 			s += " (or paru, or the AUR helper it came from)"
 		}
 	}
@@ -151,16 +156,20 @@ func aliases(p string) []string {
 	return out
 }
 
-// magpieFirst orders names with those starting "magpie" first: the package
-// owning magpie is all but always one of them (magpie-bin, magpie-cli-bin,
+// knownFirst orders names with those starting "moepie" or "magpie" first:
+// the package owning magpie is all but always one of them (this fork's
+// moepie-bin and moepie-cli-bin, the AUR's magpie-bin, magpie-cli-bin,
 // magpie-git), so the rest are read only when none is.
-func magpieFirst(names []string) []string {
+func knownFirst(names []string) []string {
+	known := func(n string) bool {
+		return strings.HasPrefix(n, "moepie") || strings.HasPrefix(n, "magpie")
+	}
 	slices.SortStableFunc(names, func(a, b string) int {
-		ma, mb := strings.HasPrefix(a, "magpie"), strings.HasPrefix(b, "magpie")
+		ka, kb := known(a), known(b)
 		switch {
-		case ma && !mb:
+		case ka && !kb:
 			return -1
-		case mb && !ma:
+		case kb && !ka:
 			return 1
 		}
 		return 0
@@ -187,7 +196,7 @@ func pacmanOwner(root, p string) (string, bool) {
 	for i := range want {
 		want[i] = strings.TrimPrefix(want[i], "/")
 	}
-	for _, n := range magpieFirst(names) {
+	for _, n := range knownFirst(names) {
 		if listed(filepath.Join(dir, n, "files"), want) {
 			return pacmanName(filepath.Join(dir, n), n), true
 		}
@@ -230,7 +239,7 @@ func dpkgOwner(root, p string) (string, bool) {
 		}
 	}
 	want := aliases(p)
-	for _, n := range magpieFirst(names) {
+	for _, n := range knownFirst(names) {
 		if listed(filepath.Join(dir, n), want) {
 			name, _, _ := strings.Cut(strings.TrimSuffix(n, ".list"), ":")
 			return name, true
