@@ -13,7 +13,7 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/lingqiqi5211/moepie"
 license=('MIT')
 provides=('moepie')
-conflicts=('moepie' 'moepie-bin' 'magpie' 'magpie-bin')
+conflicts=('moepie' 'moepie-bin' 'moepie-git' 'magpie' 'magpie-bin' 'magpie-cli-bin' 'magpie-git')
 options=('!strip' '!debug')
 
 # the checksum is the release artifact's, the other files come from this
