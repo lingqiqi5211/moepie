@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yetone/magpie/internal/proc"
@@ -21,22 +23,31 @@ import (
 // per-account AccountModeSwitch), or when switched explicitly from the Agents
 // row's agy account picker (SwitchAgyLogin), picking it writes its Google
 // sign-in into agy's keyring entry (service "gemini", user "antigravity"),
-// which both agy CLI and the Antigravity 2.x desktop app read.
+// which both agy CLI (including Orca's native agy chat sessions) and the
+// Antigravity 2.x desktop app read at start.
+//
+// Switching is allowed while older agy CLI / Antigravity sessions are still
+// running: already-open sessions keep their old account in memory until they
+// exit, and newly opened sessions pick up the new account immediately.
+// Because an older running process may write its old account back to the
+// keyring when renewing its token (~55 min), a lightweight anti-overwrite
+// guard watches only the pre-switch PIDs and restores the target account if
+// one of the replaced refresh tokens is written back. Once all pre-switch
+// processes exit (or the user manually signs in to a third account outside
+// magpie), the guard stops automatically.
 //
 // Step by step, refused at the first failure:
 //  1. read the live keyring value (an unreadable keyring is unknown, refused);
 //  2. if agy already holds this exact account and refresh token, only update
 //     logins.json's order;
-//  3. refuse while a conversation was written in the last minute
-//     (agyTurnUnderWay) or while agy / the Antigravity app is running on the
-//     keyring (agyQuitFirst, since a running process keeps its old account in
-//     memory and writes it back over the switch);
-//  4. renew the picked account's access token with Google first using
+//  3. renew the picked account's access token with Google first using
 //     antigravityApp's OAuth client (the same client agy uses);
-//  5. back up what the keyring currently holds to 0600 agy-keyring-backup.json;
-//  6. write the keyring in place and read it back to verify id_token_email and
+//  4. back up what the keyring currently holds to 0600 agy-keyring-backup.json;
+//  5. write the keyring in place and read it back to verify id_token_email and
 //     refresh_token, rolling back to the backup on mismatch or logins.json
-//     update failure.
+//     update failure;
+//  6. if older agy / Antigravity processes were running at switch time, start
+//     (or update) the anti-overwrite keyring guard until they exit.
 
 // agyFamily and agyEnvOf are how agy's processes are listed and told apart;
 // a test stands in for them.
@@ -45,9 +56,9 @@ var (
 	agyEnvOf  = proc.EnvOf
 )
 
-// agyBusyWindow is how recently a conversation written to counts as a
-// turn under way.
-var agyBusyWindow = time.Minute
+// agyGuardEvery is how often the anti-overwrite guard checks the keyring
+// while pre-switch agy / Antigravity processes are still running.
+var agyGuardEvery = 10 * time.Second
 
 // agyProcKind is "agy" for the agy CLI, "app" for the Antigravity app's
 // main process, "" for anything else: its helpers (--type=…) and the
@@ -81,9 +92,7 @@ func agyProcKind(args string) string {
 }
 
 // AgyRunning is what runs on agy's own sign-in now: the Antigravity
-// app, and agy CLIs by pid. As a switch's refusal it names them for the
-// user to quit; the GUI says the same in the reader's language (code
-// agy_running).
+// app, and agy CLIs by pid.
 type AgyRunning struct {
 	App    bool
 	PIDs   []int
@@ -110,8 +119,7 @@ func (r *AgyRunning) Error() string {
 	return fmt.Sprintf("quit %s first: while it runs it keeps the account it started on, and writes it back over a switch; nothing was changed", strings.Join(r.names(), ", "))
 }
 
-// AgyUnlistedError is a switch refused because the processes couldn't be
-// listed: whether agy runs is unknown.
+// AgyUnlistedError is returned if agy processes couldn't be listed.
 type AgyUnlistedError struct{ Err error }
 
 func (e *AgyUnlistedError) Error() string {
@@ -159,20 +167,6 @@ func agyRunningNow(ctx context.Context) (AgyRunning, error) {
 		}
 	}
 	return r, nil
-}
-
-// agyQuitFirst is a switch's refusal while something runs on agy's
-// sign-in (*AgyRunning): nil when nothing does. A listing that fails is
-// unknown, and refused (*AgyUnlistedError).
-func agyQuitFirst(ctx context.Context) error {
-	r, err := agyRunningNow(ctx)
-	if err != nil {
-		return &AgyUnlistedError{err}
-	}
-	if !r.none() {
-		return &r
-	}
-	return nil
 }
 
 // agyStored is a sign-in as agy stores it, decoded.
@@ -256,35 +250,6 @@ func agyRenew(ctx context.Context, raw string) (string, error) {
 	return string(b), nil
 }
 
-// agyTurnUnderWay is a conversation agy or the Antigravity app wrote to
-// within agyBusyWindow, "" for none. A folder that can't be read tells
-// nothing either way.
-func agyTurnUnderWay(homes ...string) string {
-	if h, err := os.UserHomeDir(); err == nil {
-		homes = append([]string{h}, homes...)
-	}
-	since := time.Now().Add(-agyBusyWindow)
-	for _, h := range homes {
-		for _, app := range []string{"antigravity", "antigravity-insiders", "antigravity-cli"} {
-			dir := filepath.Join(h, ".gemini", app, "conversations")
-			es, err := os.ReadDir(dir)
-			if err != nil {
-				continue
-			}
-			for _, e := range es {
-				n := e.Name()
-				if !strings.HasSuffix(n, ".db") && !strings.HasSuffix(n, ".db-wal") {
-					continue
-				}
-				if fi, err := e.Info(); err == nil && fi.ModTime().After(since) {
-					return filepath.Join(dir, n)
-				}
-			}
-		}
-	}
-	return ""
-}
-
 // agyBackupPath keeps what the keyring held before magpie last switched
 // agy's account: the JSON as agy stores it, readable by the user alone.
 func agyBackupPath() string { return filepath.Join(settings.Dir(), "agy-keyring-backup.json") }
@@ -347,6 +312,209 @@ func agyPayloadFor(g googleAccount) (string, error) {
 	return string(b), nil
 }
 
+// agyGuardState tracks pre-switch agy / Antigravity processes so that if an
+// older running process refreshes its old token (~55 min) and overwrites the
+// shared OS keyring back to a replaced account, magpie restores the target
+// account automatically. The guard exits as soon as all watched processes
+// have ended or the user manually signs in to a third account outside magpie.
+var agyGuardState struct {
+	sync.Mutex
+	active      bool
+	targetUser  string
+	targetRT    string
+	targetRaw   string
+	watchApp    bool
+	watchPIDs   map[int]bool
+	replacedRTs map[string]bool
+	cancel      context.CancelFunc
+	done        chan struct{}
+}
+
+func agyGuardActive() bool {
+	agyGuardState.Lock()
+	defer agyGuardState.Unlock()
+	return agyGuardState.active
+}
+
+func stopAgyGuard() {
+	agyGuardState.Lock()
+	cancel, done := agyGuardState.cancel, agyGuardState.done
+	agyGuardState.active = false
+	agyGuardState.targetUser, agyGuardState.targetRT, agyGuardState.targetRaw = "", "", ""
+	agyGuardState.watchApp = false
+	agyGuardState.watchPIDs = nil
+	agyGuardState.replacedRTs = nil
+	agyGuardState.cancel, agyGuardState.done = nil, nil
+	agyGuardState.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+func stopAgyGuardIfUser(user string) {
+	agyGuardState.Lock()
+	match := agyGuardState.active && strings.EqualFold(agyGuardState.targetUser, user)
+	agyGuardState.Unlock()
+	if match {
+		stopAgyGuard()
+	}
+}
+
+func startAgyGuard(kr agyKeyring, targetUser, targetRT, targetRaw, oldRT string, running AgyRunning) {
+	agyGuardState.Lock()
+	oldCancel, oldDone := agyGuardState.cancel, agyGuardState.done
+	watchApp := running.App
+	watchPIDs := map[int]bool{}
+	replacedRTs := map[string]bool{}
+	if agyGuardState.active {
+		watchApp = watchApp || agyGuardState.watchApp
+		maps.Copy(watchPIDs, agyGuardState.watchPIDs)
+		maps.Copy(replacedRTs, agyGuardState.replacedRTs)
+	}
+	for _, pid := range running.PIDs {
+		watchPIDs[pid] = true
+	}
+	for _, pid := range running.Plugin {
+		watchPIDs[pid] = true
+	}
+	if oldRT != "" {
+		replacedRTs[oldRT] = true
+	}
+	delete(replacedRTs, targetRT)
+	if (!watchApp && len(watchPIDs) == 0) || len(replacedRTs) == 0 {
+		agyGuardState.active = false
+		agyGuardState.cancel, agyGuardState.done = nil, nil
+		agyGuardState.Unlock()
+		if oldCancel != nil {
+			oldCancel()
+		}
+		if oldDone != nil {
+			<-oldDone
+		}
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	agyGuardState.active = true
+	agyGuardState.targetUser = targetUser
+	agyGuardState.targetRT = targetRT
+	agyGuardState.targetRaw = targetRaw
+	agyGuardState.watchApp = watchApp
+	agyGuardState.watchPIDs = watchPIDs
+	agyGuardState.replacedRTs = replacedRTs
+	agyGuardState.cancel = cancel
+	agyGuardState.done = done
+	// Snapshot copies for the goroutine so it never races with a later update.
+	wApp := watchApp
+	wPIDs := maps.Clone(watchPIDs)
+	rRTs := maps.Clone(replacedRTs)
+	interval := agyGuardEvery
+	agyGuardState.Unlock()
+
+	if oldCancel != nil {
+		oldCancel()
+	}
+	if oldDone != nil {
+		<-oldDone
+	}
+
+	go runAgyGuard(ctx, done, kr, targetUser, targetRT, targetRaw, wApp, wPIDs, rRTs, interval)
+}
+
+func runAgyGuard(ctx context.Context, done chan struct{}, kr agyKeyring, targetUser, targetRT, targetRaw string, watchApp bool, watchPIDs map[int]bool, replacedRTs map[string]bool, interval time.Duration) {
+	defer close(done)
+	if interval <= 0 {
+		interval = 10 * time.Second
+	}
+	clearIfMine := func() {
+		agyGuardState.Lock()
+		if agyGuardState.done == done {
+			agyGuardState.active = false
+			agyGuardState.targetUser, agyGuardState.targetRT, agyGuardState.targetRaw = "", "", ""
+			agyGuardState.watchApp = false
+			agyGuardState.watchPIDs = nil
+			agyGuardState.replacedRTs = nil
+			agyGuardState.cancel, agyGuardState.done = nil, nil
+		}
+		agyGuardState.Unlock()
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if !agyWatchedAlive(ctx, watchApp, watchPIDs) {
+			clearIfMine()
+			log.Printf("agy: older processes exited; stopping keyring guard for %s", targetUser)
+			return
+		}
+		live, err := kr.Read()
+		if err != nil {
+			continue
+		}
+		cur, err := agyParse(live)
+		if err != nil {
+			continue
+		}
+		curRT := cur.refreshToken()
+		if curRT == targetRT {
+			continue
+		}
+		if !replacedRTs[curRT] {
+			clearIfMine()
+			log.Printf("agy: keyring changed to %s outside magpie; stopping keyring guard", firstNonEmpty(cur.Email, "another account"))
+			return
+		}
+		// An older process overwrote the keyring back to a replaced account: restore target.
+		toWrite := targetRaw
+		if s, err := agyParse(targetRaw); err == nil {
+			if exp := s.expiry(); exp.IsZero() || time.Until(exp) <= 5*time.Minute {
+				rctx, rcancel := context.WithTimeout(ViaLogin(ctx, "antigravity", targetUser), 20*time.Second)
+				if fresh, rerr := agyRenew(rctx, targetRaw); rerr == nil {
+					toWrite = fresh
+					targetRaw = fresh
+				}
+				rcancel()
+			}
+		}
+		if err := kr.Write(toWrite); err != nil {
+			log.Printf("agy: keyring guard failed to restore %s: %v", targetUser, err)
+			continue
+		}
+		log.Printf("agy: restored %s in keyring after older process wrote back %s", targetUser, firstNonEmpty(cur.Email, "previous account"))
+	}
+}
+
+func agyWatchedAlive(ctx context.Context, watchApp bool, watchPIDs map[int]bool) bool {
+	c, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	r, err := agyRunningNow(c)
+	if err != nil {
+		// Unlistable transiently: assume still alive so we don't drop the guard prematurely.
+		return true
+	}
+	if watchApp && r.App {
+		return true
+	}
+	for _, pid := range r.PIDs {
+		if watchPIDs[pid] {
+			return true
+		}
+	}
+	for _, pid := range r.Plugin {
+		if watchPIDs[pid] {
+			return true
+		}
+	}
+	return false
+}
+
 // SwitchAgyLogin writes user's built-in Antigravity sign-in into agy's OS
 // keyring entry (and makes user first in logins.json), regardless of
 // whether the Antigravity provider's default mode is proxy or switch.
@@ -362,7 +530,10 @@ func SwitchAgyLogin(user string) error {
 }
 
 // switchAntigravityAgyKeyring signs agy (and the Antigravity desktop app)
-// in to user, one of magpie's built-in Antigravity accounts.
+// in to user, one of magpie's built-in Antigravity accounts. Running agy
+// processes are allowed to continue undisturbed on their old account while
+// new sessions pick up user immediately; the anti-overwrite guard protects
+// the keyring until those older processes exit.
 func switchAntigravityAgyKeyring(user string) error {
 	gs := googleLogins("antigravity")
 	var target *googleLogin
@@ -399,16 +570,12 @@ func switchAntigravityAgyKeyring(user string) error {
 			return switchSideLogin("antigravity", target.User, ls)
 		}
 	}
-	if f := agyTurnUnderWay(); f != "" {
-		return errors.New("agy or the Antigravity app is in the middle of a turn; switch once it has finished")
-	}
-	// one running keeps its account and writes it back over the switch
-	lc, lcancel := context.WithTimeout(context.Background(), 20*time.Second)
-	err = agyQuitFirst(lc)
+	// Snapshot running agy / Antigravity processes so the anti-overwrite guard
+	// knows which older processes may refresh and write back the old account.
+	lc, lcancel := context.WithTimeout(context.Background(), 5*time.Second)
+	running, _ := agyRunningNow(lc)
 	lcancel()
-	if err != nil {
-		return err
-	}
+
 	raw, err := agyPayloadFor(target.acct)
 	if err != nil {
 		return fmt.Errorf("%s: %w", target.User, err)
@@ -462,6 +629,12 @@ func switchAntigravityAgyKeyring(user string) error {
 		return err
 	}
 	_ = writePrivate(agySwitchedPath(), []byte(time.Now().UTC().Format(time.RFC3339Nano)))
-	log.Printf("agy: signed in to %s (was %s)", want.Email, firstNonEmpty(old.Email, "no one"))
+	if old.refreshToken() != "" && old.refreshToken() != want.refreshToken() && !running.none() {
+		startAgyGuard(kr, want.Email, want.refreshToken(), fresh, old.refreshToken(), running)
+		log.Printf("agy: signed in to %s (was %s; guarding keyring while %s runs)", want.Email, firstNonEmpty(old.Email, "no one"), strings.Join(running.names(), ", "))
+	} else {
+		stopAgyGuard()
+		log.Printf("agy: signed in to %s (was %s)", want.Email, firstNonEmpty(old.Email, "no one"))
+	}
 	return nil
 }

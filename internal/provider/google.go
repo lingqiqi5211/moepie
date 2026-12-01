@@ -268,6 +268,9 @@ func setGoogleLoginOn(agent, user string, on bool) error {
 }
 
 func forgetGoogleLogin(agent, user string) error {
+	if agent == "antigravity" {
+		stopAgyGuardIfUser(user)
+	}
 	return forgetSideLogin(agent, user, googleSide(agent), nil)
 }
 

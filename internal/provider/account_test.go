@@ -88,6 +88,7 @@ func isolate(t testing.TB) {
 	codexKeychain = &fakeKeychain{}
 	resetCodexKeychain()
 	// nor agy's keyring or the machine's running agy / Antigravity app
+	stopAgyGuard()
 	oldAgyKeyring, oldAgyFamily := agyKeyringHere, agyFamily
 	agyKeyringHere = func() (agyKeyring, error) { return nil, errors.New("no system keyring in tests") }
 	agyFamily = func(context.Context) ([]proc.Kin, error) { return nil, nil }
@@ -113,6 +114,7 @@ func isolate(t testing.TB) {
 	codexSavedAsked.m = map[string]time.Time{}
 	codexSavedAsked.Unlock()
 	t.Cleanup(func() {
+		stopAgyGuard()
 		claudeKeychain, claudeBase, claudeExecutable = oldKeychain, oldBase, oldExe
 		DevinExecutable = oldDevin
 		codexKeychain, codexKeychainHere = oldCodexKeychain, oldCodexHere

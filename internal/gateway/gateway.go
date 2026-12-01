@@ -725,9 +725,10 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	// the magpie serving the gateway, and only it, keeps the saved accounts
 	// signed in, so two never refresh one sign-in at once
 	go provider.KeepLoginsAlive(ctx)
-	// and signs Codex and Claude Code in to their next account when the
-	// one they are on is spent
+	// and signs Codex, Claude Code and switch-mode Antigravity in to their
+	// next account when the one they are on is spent
 	go provider.KeepOnAnAccountWithRoom(ctx)
+	go provider.KeepAntigravityOnAnAccountWithRoom(ctx)
 	// and has the Codex app read its provider again as magpie becomes it
 	// for a used-up ChatGPT account, and after (its Send greys otherwise)
 	go provider.KeepCodexAppOnItsProvider(ctx, s.CodexBusy)

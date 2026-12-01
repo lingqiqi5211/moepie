@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 )
 
 type agyFakeKeyring struct {
+	mu      sync.Mutex
 	value   string
 	readErr error
 	keeps   func(string) string
@@ -27,6 +29,8 @@ type agyFakeKeyring struct {
 func (k *agyFakeKeyring) Where() string { return "the test's keyring" }
 
 func (k *agyFakeKeyring) Read() (string, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	if k.readErr != nil {
 		return "", k.readErr
 	}
@@ -37,12 +41,32 @@ func (k *agyFakeKeyring) Read() (string, error) {
 }
 
 func (k *agyFakeKeyring) Write(v string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	k.writes = append(k.writes, v)
 	if k.keeps != nil {
 		v = k.keeps(v)
 	}
 	k.value = v
 	return nil
+}
+
+func (k *agyFakeKeyring) setRaw(v string) {
+	k.mu.Lock()
+	k.value = v
+	k.mu.Unlock()
+}
+
+func (k *agyFakeKeyring) getRaw() string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.value
+}
+
+func (k *agyFakeKeyring) writeCount() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return len(k.writes)
 }
 
 func agyValue(email, refresh, access string, expiry time.Time) string {
@@ -83,14 +107,17 @@ func agyWorld(t *testing.T) *agyWorldT {
 	googleState.Lock()
 	delete(googleState.tokens, "ra")
 	delete(googleState.tokens, "rb")
+	delete(googleState.tokens, "rc")
 	googleState.Unlock()
 
-	oldKR, oldFam, oldEnv := agyKeyringHere, agyFamily, agyEnvOf
+	oldKR, oldFam, oldEnv, oldEvery := agyKeyringHere, agyFamily, agyEnvOf, agyGuardEvery
 	agyKeyringHere = func() (agyKeyring, error) { return w.kr, nil }
 	agyFamily = func(context.Context) ([]proc.Kin, error) { return nil, nil }
 	agyEnvOf = func(context.Context, int, ...string) (map[string]string, error) { return nil, proc.ErrNoEnv }
+	agyGuardEvery = 15 * time.Millisecond
 	t.Cleanup(func() {
-		agyKeyringHere, agyFamily, agyEnvOf = oldKR, oldFam, oldEnv
+		stopAgyGuard()
+		agyKeyringHere, agyFamily, agyEnvOf, agyGuardEvery = oldKR, oldFam, oldEnv, oldEvery
 	})
 
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
@@ -100,12 +127,13 @@ func agyWorld(t *testing.T) *agyWorldT {
 			rw.WriteHeader(http.StatusBadGateway)
 			return
 		}
-		if w.refuse.Load() || r.Form.Get("client_id") != antigravityApp.clientID || r.Form.Get("refresh_token") != "rb" {
+		rt := r.Form.Get("refresh_token")
+		if w.refuse.Load() || r.Form.Get("client_id") != antigravityApp.clientID || (rt != "rb" && rt != "rc") {
 			rw.WriteHeader(http.StatusBadRequest)
 			_, _ = rw.Write([]byte(`{"error":"invalid_grant","error_description":"Token has been expired or revoked."}`))
 			return
 		}
-		_, _ = rw.Write([]byte(`{"access_token":"fresh-b","expires_in":3599,"token_type":"Bearer"}`))
+		_, _ = rw.Write([]byte(`{"access_token":"fresh-` + rt + `","expires_in":3599,"token_type":"Bearer"}`))
 	}))
 	t.Cleanup(srv.Close)
 	oldURL := googleTokenURL
@@ -123,6 +151,18 @@ func agyWorld(t *testing.T) *agyWorldT {
 	return w
 }
 
+func waitForCondition(t *testing.T, timeout time.Duration, cond func() bool, desc string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", desc)
+}
+
 func TestAntigravitySwitchWritesAgyKeyringInSwitchMode(t *testing.T) {
 	w := agyWorld(t)
 	if err := SetSwitchOnly("antigravity", true); err != nil {
@@ -134,12 +174,15 @@ func TestAntigravitySwitchWritesAgyKeyringInSwitchMode(t *testing.T) {
 	if w.google.Load() != 1 {
 		t.Fatalf("expected 1 Google renew call, got %d", w.google.Load())
 	}
-	got, err := agyParse(w.kr.value)
+	got, err := agyParse(w.kr.getRaw())
 	if err != nil {
 		t.Fatalf("keyring value unreadable: %v", err)
 	}
-	if got.Email != "b@x.com" || got.refreshToken() != "rb" || got.accessToken() != "fresh-b" {
+	if got.Email != "b@x.com" || got.refreshToken() != "rb" || got.accessToken() != "fresh-rb" {
 		t.Fatalf("keyring got email=%q rt=%q acc=%q", got.Email, got.refreshToken(), got.accessToken())
+	}
+	if agyGuardActive() {
+		t.Fatal("guard should not stay active when no older agy process was running")
 	}
 	// backup kept the old keyring entry
 	bak, err := os.ReadFile(agyBackupPath())
@@ -166,8 +209,8 @@ func TestAntigravityPerAccountSwitchModeAndProxyMode(t *testing.T) {
 	if err := SwitchLogin("antigravity", "b@x.com"); err != nil {
 		t.Fatalf("proxy SwitchLogin: %v", err)
 	}
-	if len(w.kr.writes) != 0 {
-		t.Fatalf("proxy-mode SwitchLogin unexpectedly wrote keyring: %d writes", len(w.kr.writes))
+	if w.kr.writeCount() != 0 {
+		t.Fatalf("proxy-mode SwitchLogin unexpectedly wrote keyring: %d writes", w.kr.writeCount())
 	}
 	// Per-account switch override writes keyring even while channel default is proxy.
 	if err := SwitchLogin("antigravity", "a@x.com"); err != nil {
@@ -179,10 +222,10 @@ func TestAntigravityPerAccountSwitchModeAndProxyMode(t *testing.T) {
 	if err := SwitchLogin("antigravity", "b@x.com"); err != nil {
 		t.Fatalf("per-account switch SwitchLogin: %v", err)
 	}
-	if len(w.kr.writes) != 1 {
-		t.Fatalf("expected 1 keyring write, got %d", len(w.kr.writes))
+	if w.kr.writeCount() != 1 {
+		t.Fatalf("expected 1 keyring write, got %d", w.kr.writeCount())
 	}
-	got, _ := agyParse(w.kr.value)
+	got, _ := agyParse(w.kr.getRaw())
 	if got.Email != "b@x.com" || got.refreshToken() != "rb" {
 		t.Fatalf("keyring = %+v", got)
 	}
@@ -193,66 +236,110 @@ func TestSwitchAgyLoginWritesKeyringEvenInProxyMode(t *testing.T) {
 	if err := SwitchAgyLogin("b@x.com"); err != nil {
 		t.Fatalf("SwitchAgyLogin: %v", err)
 	}
-	got, _ := agyParse(w.kr.value)
+	got, _ := agyParse(w.kr.getRaw())
 	if got.Email != "b@x.com" || got.refreshToken() != "rb" {
 		t.Fatalf("keyring = %+v", got)
 	}
 }
 
-func TestAntigravitySwitchSafetyRefusals(t *testing.T) {
-	t.Run("running app or agy refused", func(t *testing.T) {
+func TestAntigravityLiveSwitchAndAntiOverwriteGuard(t *testing.T) {
+	t.Run("switches while running and restores when old process overwrites keyring", func(t *testing.T) {
 		w := agyWorld(t)
+		var procsMu sync.Mutex
+		procs := []proc.Kin{
+			{PID: 20, PPID: 1, Args: `C:\Users\me\AppData\Local\agy\bin\agy.exe acp`},
+		}
+		agyFamily = func(context.Context) ([]proc.Kin, error) {
+			procsMu.Lock()
+			defer procsMu.Unlock()
+			out := make([]proc.Kin, len(procs))
+			copy(out, procs)
+			return out, nil
+		}
+
+		if err := SwitchAgyLogin("b@x.com"); err != nil {
+			t.Fatalf("live switch while agy running should succeed: %v", err)
+		}
+		if !agyGuardActive() {
+			t.Fatal("expected anti-overwrite guard to be active while old agy pid 20 runs")
+		}
+		// Simulate old process renewing its old token and writing a@x.com back into keyring.
+		w.kr.setRaw(agyValue("a@x.com", "ra", "renewed-a", time.Now().Add(time.Hour)))
+		waitForCondition(t, 2*time.Second, func() bool {
+			got, err := agyParse(w.kr.getRaw())
+			return err == nil && got.Email == "b@x.com" && got.refreshToken() == "rb"
+		}, "guard to restore b@x.com after old process wrote back a@x.com")
+
+		// Once old process exits, guard stops automatically.
+		procsMu.Lock()
+		procs = nil
+		procsMu.Unlock()
+		waitForCondition(t, 2*time.Second, func() bool {
+			return !agyGuardActive()
+		}, "guard to stop after old agy process exited")
+	})
+
+	t.Run("chained switches guard all replaced accounts", func(t *testing.T) {
+		w := agyWorld(t)
+		authA, _ := json.Marshal(googleAuth{AccessToken: "acc-a", RefreshToken: "ra", Expiry: time.Now().Add(time.Hour).UnixMilli()})
+		authB, _ := json.Marshal(googleAuth{AccessToken: "old-b", RefreshToken: "rb", Expiry: time.Now().Add(time.Hour).UnixMilli()})
+		authC, _ := json.Marshal(googleAuth{AccessToken: "old-c", RefreshToken: "rc", Expiry: time.Now().Add(time.Hour).UnixMilli()})
+		if err := writeLogins([]savedLogin{
+			{Agent: "antigravity", User: "a@x.com", Auth: authA, First: true, On: true},
+			{Agent: "antigravity", User: "b@x.com", Auth: authB, On: true},
+			{Agent: "antigravity", User: "c@x.com", Auth: authC, On: true},
+		}); err != nil {
+			t.Fatal(err)
+		}
 		agyFamily = func(context.Context) ([]proc.Kin, error) {
 			return []proc.Kin{
-				{PID: 10, PPID: 1, Args: `C:\Users\me\AppData\Local\Programs\antigravity\Antigravity.exe`},
-				{PID: 20, PPID: 1, Args: `C:\Users\me\AppData\Local\Programs\agy\agy.exe chat`},
-				{PID: 21, PPID: 10, Args: `C:\Users\me\AppData\Local\Programs\antigravity\Antigravity.exe --type=renderer`},
+				{PID: 20, PPID: 1, Args: `C:\Users\me\AppData\Local\agy\bin\agy.exe acp`},
+				{PID: 30, PPID: 1, Args: `C:\Users\me\AppData\Local\agy\bin\agy.exe chat`},
 			}, nil
 		}
-		err := SwitchAgyLogin("b@x.com")
-		var busy *AgyRunning
-		if !errors.As(err, &busy) || !busy.App || len(busy.PIDs) != 1 || busy.PIDs[0] != 20 {
-			t.Fatalf("got err=%v (busy=%+v)", err, busy)
+		if err := SwitchAgyLogin("b@x.com"); err != nil {
+			t.Fatal(err)
 		}
-		if len(w.kr.writes) != 0 {
-			t.Fatal("keyring written while agy/app running")
+		if err := SwitchAgyLogin("c@x.com"); err != nil {
+			t.Fatal(err)
 		}
+		// Overwrite from first account a@x.com -> restored to c@x.com
+		w.kr.setRaw(agyValue("a@x.com", "ra", "renewed-a", time.Now().Add(time.Hour)))
+		waitForCondition(t, 2*time.Second, func() bool {
+			got, err := agyParse(w.kr.getRaw())
+			return err == nil && got.Email == "c@x.com" && got.refreshToken() == "rc"
+		}, "guard to restore c@x.com after a@x.com write-back")
+
+		// Overwrite from second account b@x.com -> restored to c@x.com
+		w.kr.setRaw(agyValue("b@x.com", "rb", "renewed-b", time.Now().Add(time.Hour)))
+		waitForCondition(t, 2*time.Second, func() bool {
+			got, err := agyParse(w.kr.getRaw())
+			return err == nil && got.Email == "c@x.com" && got.refreshToken() == "rc"
+		}, "guard to restore c@x.com after b@x.com write-back")
 	})
 
-	t.Run("ssh agy ignored", func(t *testing.T) {
+	t.Run("manual third-party sign-in stops guard without overwriting", func(t *testing.T) {
 		w := agyWorld(t)
 		agyFamily = func(context.Context) ([]proc.Kin, error) {
-			return []proc.Kin{{PID: 20, PPID: 1, Args: "/usr/local/bin/agy chat"}}, nil
-		}
-		agyEnvOf = func(context.Context, int, ...string) (map[string]string, error) {
-			return map[string]string{"SSH_CONNECTION": "1.2.3.4 22 5.6.7.8 22"}, nil
+			return []proc.Kin{{PID: 20, PPID: 1, Args: `C:\Users\me\AppData\Local\agy\bin\agy.exe acp`}}, nil
 		}
 		if err := SwitchAgyLogin("b@x.com"); err != nil {
-			t.Fatalf("ssh agy should not block switch: %v", err)
-		}
-		if len(w.kr.writes) != 1 {
-			t.Fatalf("writes = %d", len(w.kr.writes))
-		}
-	})
-
-	t.Run("active conversation refuses", func(t *testing.T) {
-		w := agyWorld(t)
-		dir := filepath.Join(w.home, ".gemini", "antigravity-cli", "conversations")
-		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "c.db-wal"), []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		err := SwitchAgyLogin("b@x.com")
-		if err == nil || !strings.Contains(err.Error(), "middle of a turn") {
-			t.Fatalf("err = %v", err)
-		}
-		if len(w.kr.writes) != 0 {
-			t.Fatal("keyring written during active turn")
+		// User manually runs `agy login` to a brand new account d@x.com ("rd").
+		manual := agyValue("d@x.com", "rd", "acc-d", time.Now().Add(time.Hour))
+		w.kr.setRaw(manual)
+		waitForCondition(t, 2*time.Second, func() bool {
+			return !agyGuardActive()
+		}, "guard to stop when user signs in to a new account manually")
+		got, err := agyParse(w.kr.getRaw())
+		if err != nil || got.Email != "d@x.com" || got.refreshToken() != "rd" {
+			t.Fatalf("guard unexpectedly overwrote manual sign-in: %+v (%v)", got, err)
 		}
 	})
+}
 
+func TestAntigravitySwitchSafetyRefusals(t *testing.T) {
 	t.Run("revoked token refuses", func(t *testing.T) {
 		w := agyWorld(t)
 		w.refuse.Store(true)
@@ -260,7 +347,7 @@ func TestAntigravitySwitchSafetyRefusals(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "Google no longer takes") {
 			t.Fatalf("err = %v", err)
 		}
-		if len(w.kr.writes) != 0 {
+		if w.kr.writeCount() != 0 {
 			t.Fatal("keyring written with revoked token")
 		}
 	})
@@ -272,7 +359,7 @@ func TestAntigravitySwitchSafetyRefusals(t *testing.T) {
 		if err := SwitchAgyLogin("b@x.com"); err != nil {
 			t.Fatalf("google down with 30m token left: %v", err)
 		}
-		got, _ := agyParse(w.kr.value)
+		got, _ := agyParse(w.kr.getRaw())
 		if got.accessToken() != "old-b" {
 			t.Fatalf("access = %q", got.accessToken())
 		}
@@ -280,7 +367,7 @@ func TestAntigravitySwitchSafetyRefusals(t *testing.T) {
 		googleState.Lock()
 		delete(googleState.tokens, "rb")
 		googleState.Unlock()
-		w.kr.value = agyValue("a@x.com", "ra", "acc-a", time.Now().Add(time.Hour))
+		w.kr.setRaw(agyValue("a@x.com", "ra", "acc-a", time.Now().Add(time.Hour)))
 		authB, _ := json.Marshal(googleAuth{AccessToken: "old-b", RefreshToken: "rb", Expiry: time.Now().Add(2 * time.Minute).UnixMilli()})
 		authA, _ := json.Marshal(googleAuth{AccessToken: "acc-a", RefreshToken: "ra", Expiry: time.Now().Add(time.Hour).UnixMilli()})
 		_ = writeLogins([]savedLogin{
@@ -294,9 +381,9 @@ func TestAntigravitySwitchSafetyRefusals(t *testing.T) {
 
 	t.Run("verification mismatch rolls back", func(t *testing.T) {
 		w := agyWorld(t)
-		before := w.kr.value
+		before := w.kr.getRaw()
 		w.kr.keeps = func(v string) string {
-			if strings.Contains(v, "fresh-b") {
+			if strings.Contains(v, "fresh-rb") {
 				return agyValue("wrong@x.com", "r-wrong", "acc-w", time.Now().Add(time.Hour))
 			}
 			return v
@@ -305,21 +392,18 @@ func TestAntigravitySwitchSafetyRefusals(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "didn't keep") {
 			t.Fatalf("err = %v", err)
 		}
-		if w.kr.value != before {
-			t.Fatalf("keyring not rolled back: %q", w.kr.value)
+		if w.kr.getRaw() != before {
+			t.Fatalf("keyring not rolled back: %q", w.kr.getRaw())
 		}
 	})
 
 	t.Run("already signed in skips rewrite", func(t *testing.T) {
 		w := agyWorld(t)
-		agyFamily = func(context.Context) ([]proc.Kin, error) {
-			return []proc.Kin{{PID: 10, PPID: 1, Args: "/Applications/Antigravity.app/Contents/MacOS/Electron"}}, nil
-		}
 		if err := SwitchAgyLogin("a@x.com"); err != nil {
 			t.Fatalf("already-on-account switch failed: %v", err)
 		}
-		if len(w.kr.writes) != 0 {
-			t.Fatalf("expected 0 writes, got %d", len(w.kr.writes))
+		if w.kr.writeCount() != 0 {
+			t.Fatalf("expected 0 writes, got %d", w.kr.writeCount())
 		}
 	})
 
@@ -329,6 +413,108 @@ func TestAntigravitySwitchSafetyRefusals(t *testing.T) {
 		t.Setenv("GEMINI_API_KEY", "AIza-test")
 		if err := SwitchAgyLogin("b@x.com"); err == nil || !strings.Contains(err.Error(), "GEMINI_API_KEY") {
 			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestAntigravityAutoSwitchWhenSpent(t *testing.T) {
+	t.Run("switches switch-only account when a pool hits 98% and skips proxy accounts", func(t *testing.T) {
+		w := agyWorld(t)
+		authA, _ := json.Marshal(googleAuth{AccessToken: "acc-a", RefreshToken: "ra", Expiry: time.Now().Add(time.Hour).UnixMilli()})
+		authB, _ := json.Marshal(googleAuth{AccessToken: "old-b", RefreshToken: "rb", Expiry: time.Now().Add(time.Hour).UnixMilli()})
+		authC, _ := json.Marshal(googleAuth{AccessToken: "old-c", RefreshToken: "rc", Expiry: time.Now().Add(time.Hour).UnixMilli()})
+		if err := writeLogins([]savedLogin{
+			{Agent: "antigravity", User: "a@x.com", Auth: authA, First: true, On: true},
+			{Agent: "antigravity", User: "b@x.com", Auth: authB, On: true},
+			{Agent: "antigravity", User: "c@x.com", Auth: authC, On: true},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Channel is SwitchOnly; b@x.com is explicitly overridden to proxy -> must be skipped!
+		if err := SetSwitchOnly("antigravity", true); err != nil {
+			t.Fatal(err)
+		}
+		if err := SetAccountMode("antigravity", "b@x.com", AccountModeProxy); err != nil {
+			t.Fatal(err)
+		}
+
+		resets := time.Now().Add(4 * time.Hour)
+		var reads int
+		LoginUsageVia(func(_ context.Context, agent string) map[string]SubscriptionQuota {
+			if agent != "antigravity" {
+				return nil
+			}
+			reads++
+			return map[string]SubscriptionQuota{
+				"a@x.com": {Provider: "antigravity", User: "a@x.com", Windows: []QuotaWindow{
+					{Name: "5 hours", Pool: "Gemini Models", Used: 20, ResetsAt: &resets},
+					{Name: "5 hours", Pool: "Claude and GPT models", Used: 99, ResetsAt: &resets},
+				}},
+				"b@x.com": {Provider: "antigravity", User: "b@x.com", Windows: []QuotaWindow{
+					{Name: "5 hours", Pool: "Gemini Models", Used: 0, ResetsAt: &resets},
+					{Name: "5 hours", Pool: "Claude and GPT models", Used: 0, ResetsAt: &resets},
+				}},
+				"c@x.com": {Provider: "antigravity", User: "c@x.com", Windows: []QuotaWindow{
+					{Name: "5 hours", Pool: "Gemini Models", Used: 10, ResetsAt: &resets},
+					{Name: "5 hours", Pool: "Claude and GPT models", Used: 15, ResetsAt: &resets},
+				}},
+			}
+		})
+		t.Cleanup(func() { LoginUsageVia(nil) })
+
+		to, err := SwitchAntigravityWhenSpent(context.Background())
+		if err != nil {
+			t.Fatalf("SwitchAntigravityWhenSpent: %v", err)
+		}
+		if to != "c@x.com" {
+			t.Fatalf("switched to %q, want c@x.com (skipping proxy account b@x.com)", to)
+		}
+		got, _ := agyParse(w.kr.getRaw())
+		if got.Email != "c@x.com" || got.refreshToken() != "rc" {
+			t.Fatalf("keyring = %+v", got)
+		}
+	})
+
+	t.Run("stays put when active switch account still has room", func(t *testing.T) {
+		w := agyWorld(t)
+		if err := SetSwitchOnly("antigravity", true); err != nil {
+			t.Fatal(err)
+		}
+		resets := time.Now().Add(4 * time.Hour)
+		var reads int
+		LoginUsageVia(func(_ context.Context, agent string) map[string]SubscriptionQuota {
+			if agent != "antigravity" {
+				return nil
+			}
+			reads++
+			return map[string]SubscriptionQuota{
+				"a@x.com": {Provider: "antigravity", User: "a@x.com", Windows: []QuotaWindow{
+					{Name: "5 hours", Pool: "Gemini Models", Used: 40, ResetsAt: &resets},
+				}},
+			}
+		})
+		t.Cleanup(func() { LoginUsageVia(nil) })
+
+		to, err := SwitchAntigravityWhenSpent(context.Background())
+		if err != nil || to != "" || w.kr.writeCount() != 0 {
+			t.Fatalf("expected stay: to=%q err=%v writes=%d", to, err, w.kr.writeCount())
+		}
+		if reads != 1 {
+			t.Fatalf("expected only 1 usage read (active account alone), got %d", reads)
+		}
+	})
+
+	t.Run("does nothing when all accounts are proxy mode", func(t *testing.T) {
+		w := agyWorld(t)
+		LoginUsageVia(func(_ context.Context, _ string) map[string]SubscriptionQuota {
+			t.Fatal("usage should not be polled when no switch-mode accounts exist")
+			return nil
+		})
+		t.Cleanup(func() { LoginUsageVia(nil) })
+
+		to, err := SwitchAntigravityWhenSpent(context.Background())
+		if err != nil || to != "" || w.kr.writeCount() != 0 {
+			t.Fatalf("got to=%q err=%v writes=%d", to, err, w.kr.writeCount())
 		}
 	})
 }
