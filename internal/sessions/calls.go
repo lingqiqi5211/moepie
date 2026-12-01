@@ -341,11 +341,23 @@ func callSourcesInto(out []file, codex []file) []file {
 	lists := append(callFileLists(codex), openCodeCallFiles(), zcodeCallFiles(), dshCallFiles(),
 		minimaxCallFiles(), kimiCallFiles(), wslFiles("kimi"), piCallFiles(), codebuddyCallFiles(),
 		agyCallFiles(), // #2097
-		workbuddyCallFiles())
+		workbuddyCallFiles(),
+		ccFiles("qoder", QoderDir("qoder")), ccFiles("qoder-cn", QoderDir("qoder-cn")))
 	if out == nil {
 		return allowed(distinctOf(lists...))
 	}
 	return allowed(distinctInto(out, lists...))
+}
+
+// ccCallAgent says whether agent's session files are Claude Code's, its
+// calls read by claudeCallLine: Claude Code's and Desktop's own, and
+// Qoder's (qoder.go), whose lines are Claude Code's.
+func ccCallAgent(agent string) bool {
+	switch agent {
+	case "claude", "claude-desktop", "qoder", "qoder-cn":
+		return true
+	}
+	return false
 }
 
 // desktopDataDirs are Claude Desktop's folders on this computer that
@@ -380,7 +392,7 @@ func prepareCalls(f file, old *callFile, owned bool) *callFile {
 	}
 	// Disk shards keep final calls, not message block/tool maps. A changed
 	// Claude source reconstructs its transient revision index after restart.
-	if (f.agent == "claude" || f.agent == "claude-desktop") && old != nil && old.Claude == nil {
+	if ccCallAgent(f.agent) && old != nil && old.Claude == nil {
 		old = nil
 	}
 

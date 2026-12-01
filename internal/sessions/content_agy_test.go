@@ -113,10 +113,21 @@ func TestFindAgyStep(t *testing.T) {
 }
 
 // Qoder's lines are Claude Code's, and what was said in one of its calls
-// is read as Claude Code's are (qodercli 1.1.89's, testdata/qoder-1.1.89).
+// is read as Claude Code's are.
 func TestContentOfQoder(t *testing.T) {
 	home := setupAgents(t)
-	copyTree(t, "testdata/qoder-1.1.89/qoder", filepath.Join(home, ".qoder"))
+	dir := filepath.Join(home, ".qoder", "projects", "-Users-me-proj")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const qoderJSONL = `{"type":"user","message":{"role":"user","content":"Read main.go"},"uuid":"u1","timestamp":"2026-11-15T08:12:01.204Z","parentUuid":null,"isSidechain":false,"cwd":"/Users/me/proj","sessionId":"5f0c9a3e-2b7d-4c1a-9e8f-3a6b1d2c4e51"}
+{"type":"assistant","uuid":"a1","timestamp":"2026-11-15T08:12:05.871Z","message":{"id":"msg_q1","type":"message","role":"assistant","model":"qwen3-coder-plus","stop_reason":"tool_use","content":[{"type":"tool_use","id":"call_q1","name":"Read","input":{"file_path":"/Users/me/proj/main.go"}}],"usage":{"input_tokens":10,"output_tokens":5}},"parentUuid":"u1","isSidechain":false,"cwd":"/Users/me/proj","sessionId":"5f0c9a3e-2b7d-4c1a-9e8f-3a6b1d2c4e51"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_q1","content":"package main"}]},"uuid":"u2","timestamp":"2026-11-15T08:12:05.990Z","parentUuid":"a1","isSidechain":false,"cwd":"/Users/me/proj","sessionId":"5f0c9a3e-2b7d-4c1a-9e8f-3a6b1d2c4e51"}
+{"type":"assistant","uuid":"a2","timestamp":"2026-11-15T08:12:09.330Z","message":{"id":"msg_q2","type":"message","role":"assistant","model":"qwen3-coder-plus","stop_reason":"end_turn","content":[{"type":"text","text":"It is an empty main package."}],"usage":{"input_tokens":20,"output_tokens":8}},"parentUuid":"u2","isSidechain":false,"cwd":"/Users/me/proj","sessionId":"5f0c9a3e-2b7d-4c1a-9e8f-3a6b1d2c4e51"}
+`
+	if err := os.WriteFile(filepath.Join(dir, "5f0c9a3e-2b7d-4c1a-9e8f-3a6b1d2c4e51.jsonl"), []byte(qoderJSONL), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	byMsg := map[string]Call{}
 	for _, c := range Calls(time.Time{}) {
 		if c.Agent == "qoder" {

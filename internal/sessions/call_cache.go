@@ -393,7 +393,7 @@ func readCalls(f file) *callFile {
 	if st.Claude != nil && (old == nil || old.Claude == nil) && !workingRevision(f.mod.UnixNano(), time.Now()) {
 		st = st.withoutRevisions()
 	}
-	if err == nil && (f.agent == "claude" || f.agent == "claude-desktop") {
+	if err == nil && ccCallAgent(f.agent) {
 		writeCallRevisions(st)
 	}
 
@@ -429,7 +429,7 @@ type callsRide struct {
 // a readCalls of the file meanwhile waits for what the ride reads rather
 // than read it again.
 func callsAlong(f file) *callsRide {
-	claude := f.agent == "claude" || f.agent == "claude-desktop"
+	claude := ccCallAgent(f.agent)
 	if !(f.agent == "codex" && packed(f.path)) && !claude || f.cold || wslCold(f.path) {
 		return nil
 	}

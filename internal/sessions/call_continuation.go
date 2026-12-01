@@ -18,7 +18,7 @@ type callContinuation struct {
 // are immutable; prepareCalls clones them before applying another append.
 func keepCallContinuation(st *callFile) {
 	defer trimCallRevisions(time.Now())
-	if st.Agent != "codex" && st.Agent != "claude" && st.Agent != "claude-desktop" {
+	if st.Agent != "codex" && !ccCallAgent(st.Agent) {
 		return
 	}
 	old, exists := callContinuations[st.Path]
