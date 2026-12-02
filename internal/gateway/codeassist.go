@@ -5,15 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/yetone/magpie/internal/lazyre"
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/yetone/magpie/internal/catalog"
+	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
 )
 
@@ -50,15 +51,15 @@ func accountAgent(p provider.Provider) string {
 // antigravityTurnsAway: a system prompt Antigravity answers with a 429
 // "Resource has been exhausted (e.g. check quota)" whatever the quota left:
 // one that carries a line of agTurnedAway anywhere in the system
-// instruction, in any case, is turned away on every model, while the same
-// words in a message go through (#666). magpie breaks those lines up before
-// they go (antigravityCloak); this still tells the refusal for what it is
-// when the user has the prompt sent as written, or Google turns away one
-// that was broken up, so no one chases a quota that isn't spent.
+// instruction, in any case, is turned away on every model (#666), and since
+// 11-14 Codex's GPT-5 line in a user's turn too. magpie rewords those lines
+// before they go (antigravityCloak, antigravityCloakMessages); this still tells the refusal for what it is
+// when the user has the prompt sent as written, or Google turns away a copy
+// someone broke up with invisible characters, so no one chases a quota that
+// isn't spent.
 func antigravityTurnsAway(system string) bool {
-	low := strings.ToLower(system)
-	for _, line := range agTurnedAway {
-		if strings.Contains(low, line) {
+	for _, re := range agTurnedAwayRes {
+		if re.MatchString(system) {
 			return true
 		}
 	}
@@ -75,100 +76,255 @@ func antigravityTurnsAway(system string) bool {
 //     conversation's first developer message, and a thread begun on a GPT
 //     model keeps it when it is switched to another (/model, resume -m) or
 //     forked as an agent's thread, so such a thread on an Antigravity model
-//     never got an answer (Jodiezzzzzz on X, 10-27). magpie's own Codex
-//     prompt for other models ("You are Codex, based on GPT-5."), "an AI
-//     agent based on GPT-5" and GPT-6's prompt go through;
+//     never got an answer (Jodiezzzzzz on X, 10-27). The prompt magpie
+//     handed other models until 11-01 ("You are Codex, based on GPT-5."),
+//     "an AI agent based on GPT-5" and GPT-6's prompt go through;
 //   - Hermes Agent's earlier default persona (its SOUL.md until Hermes
 //     replaced it: "You are Hermes Agent, an intelligent AI assistant
 //     created by Nous Research. …"), which a SOUL.md the user edited keeps
-//     (zgoodz on X, 10-27). The line without "Research", "AI" or "Hermes"
-//     goes through, and so does today's "You are Hermes Agent, built by
-//     Nous Research."
+//     (zgoodz on X, 10-27). Since 11-14 it is turned away with "built by"
+//     too, and as "You're Hermes Agent, …" with "created by", 3 of 3 each;
+//   - since the evening of 11-14 (Lmohn39 and ZhouYimingsjtu on X), 3 of 3
+//     or 5 of 5 each on a real account, on gemini-3-flash and
+//     claude-sonnet-4-6 alike: "You are Hermes Agent" (today's persona,
+//     "You are Hermes Agent, built by Nous Research.", and the earlier
+//     one), "You are OpenCode" (each of OpenCode 2.0.25's prompts), "You
+//     are a coding agent running in the Codex CLI" (Codex 0.165's prompt for
+//     a model it has none of its own for) and "a coding assistant running
+//     inside pi" (pi 1.5.0's default prompt).
 //
-// Each is broken up before it goes by a zero-width space after its first
-// letter (antigravityCloak), which Google lets through: each line so
-// broken ("Y", U+200B, "ou are Codex, an agent based on GPT-5"; "b",
-// U+200B, "uilt on Anthropic's Claude Agent SDK"; and so on) was answered
-// on a real account where the line as written was turned away. A mention
-// of the Claude Agent SDK elsewhere ("running within the Claude Agent
-// SDK") goes through as written, and is sent so.
+// Each goes reworded with the same meaning (agSaidAs). Until 11-14 they
+// went broken up by zero-width spaces, which Google let through; since then
+// its check reads past invisible characters.
 var agTurnedAway = []string{
-	"x-anthropic-billing-header:",
+	agBillingLine,
 	"built on anthropic's claude agent sdk",
 	"you are codex, an agent based on gpt-5",
 	"you are codex, a coding agent based on gpt-5",
-	"hermes agent, an intelligent ai assistant created by nous research",
+	"an intelligent ai assistant created by nous research",
+	agRFCLine,
+	"you are hermes agent",
+	"you are opencode",
+	"you are a coding agent running in the codex cli",
+	"a coding assistant running inside pi",
+	agPiCodemodeLine,
+}
+
+// agRFCLine is the line oh-my-pi (omp) starts its system prompt with, and
+// its advisor's and live mode's (omp 18.20.0), which Antigravity turns away
+// as it does the others (eric_li8983 on X, 11-14).
+const agRFCLine = "rfc 2119 keywords: must, required, should, recommended, may, optional."
+
+// agPiCodemodeLine is the codemode documentation phrase in pi's default
+// <docs> section (system-prompt.js), which Google Antigravity also refuses
+// with 429 "Resource has been exhausted".
+const agPiCodemodeLine = "codemode scripts and non-llm models such as classifiers and image models"
+
+// agSaidAs is how each line of agTurnedAway goes, in the same order, given
+// the line as it was matched with its invisible characters taken out and
+// its white space as it was.
+var agSaidAs = []func(string) string{
+	func(string) string { return "" },
+	func(m string) string { return agSDKSaidAs.ReplaceAllString(m, "${1}the${2}${3} by Anthropic") },
+	func(m string) string { return agBasedOn.ReplaceAllString(m, "built${1}on") },
+	func(m string) string { return agBasedOn.ReplaceAllString(m, "built${1}on") },
+	func(m string) string { return agCreatedBy.ReplaceAllString(m, "built${1}by") },
+	func(m string) string { return agRFCSaidAs.ReplaceAllString(m, "$1 $2") },
+	agYoure,
+	agYoure,
+	agYoure,
+	func(m string) string { return agInside.ReplaceAllString(m, "within") },
+	func(m string) string { return agSuchAs.ReplaceAllString(m, "like") },
+}
+
+// agYoure is m, which starts "You are", starting "You're" instead.
+func agYoure(m string) string { return agYouAre.ReplaceAllString(m, "${1}'re") }
+
+// each white space as agSpace has it, which Go's \s is not
+var (
+	agSDKSaidAs = lazyre.New(`(?i)^(built` + agSpace + `on` + agSpace + `)anthropic's(` + agSpace + `)(claude` + agSpace + `agent` + agSpace + `sdk)$`)
+	agBasedOn   = lazyre.New(`(?i)based(` + agSpace + `)on`)
+	agCreatedBy = lazyre.New(`(?i)created(` + agSpace + `)by`)
+	agRFCSaidAs = lazyre.New(`(?i)(key)(words)`)
+	agYouAre    = lazyre.New(`(?i)^(you)` + agSpace + `are`)
+	agInside    = lazyre.New(`(?i)inside`)
+	agSuchAs    = lazyre.New(`(?i)such` + agSpace + `as`)
+)
+
+// agSpace is a run of white space as Google's check reads it.
+const agSpace = `[\s\v\p{Zs}\x{2028}\x{2029}\x{feff}]+`
+
+// agInvisible are the characters Google's check reads past since 11-14:
+// a line broken up by them is turned away as the line itself.
+const agInvisible = `[\x{00ad}\x{180e}\x{200b}-\x{200f}\x{2060}-\x{2064}\x{feff}]`
+
+var agInvisibleRe = lazyre.New(agInvisible)
+
+// agLineRe matches line in any case, with any run of white space between
+// its words and any invisible characters inside them, so a copy someone
+// broke up (an older magpie, the antigravity-cloak middleware before 0.1.7)
+// is found as the line. Claude Code's billing line is matched to the end of
+// its line, since it goes whole.
+func agLineRe(line string) *lazyre.RE {
+	words := strings.Split(line, " ")
+	for i, w := range words {
+		var cs []string
+		for _, c := range w {
+			cs = append(cs, regexp.QuoteMeta(string(c)))
+		}
+		words[i] = strings.Join(cs, agInvisible+"*")
+	}
+	src := "(?i)" + strings.Join(words, agInvisible+"*"+agSpace+agInvisible+"*")
+	if line == agBillingLine {
+		src += `[^\n]*\n?`
+	}
+	return lazyre.New(src)
+}
+
+// agBillingLine is Claude Code's billing line, as agTurnedAway has it.
+const agBillingLine = "x-anthropic-billing-header:"
+
+// agTurnedAwayRes are agTurnedAway's lines as agLineRe matches them, in
+// the same order.
+var agTurnedAwayRes = func() []*lazyre.RE {
+	res := make([]*lazyre.RE, len(agTurnedAway))
+	for i, line := range agTurnedAway {
+		res[i] = agLineRe(line)
+	}
+	return res
+}()
+
+// agSays says whether system carries line, one of agTurnedAway's.
+func agSays(system, line string) bool {
+	return agSaysRe(line).MatchString(system)
+}
+
+// agSaysRe is line's agTurnedAwayRes; line is one of agTurnedAway's.
+func agSaysRe(line string) *lazyre.RE {
+	return agTurnedAwayRes[slices.Index(agTurnedAway, line)]
 }
 
 // antigravityTurnsCodexAway says whether system carries Codex's GPT-5
 // identity line that Antigravity turns away.
 func antigravityTurnsCodexAway(system string) bool {
-	low := strings.ToLower(system)
-	return strings.Contains(low, "you are codex, an agent based on gpt-5") ||
-		strings.Contains(low, "you are codex, a coding agent based on gpt-5")
+	return agSays(system, "you are codex, an agent based on gpt-5") ||
+		agSays(system, "you are codex, a coding agent based on gpt-5")
 }
 
 // antigravityTurnsHermesAway says whether system carries Hermes Agent's
-// earlier default persona that Antigravity turns away.
+// persona, today's or the earlier one, that Antigravity turns away.
 func antigravityTurnsHermesAway(system string) bool {
-	return strings.Contains(strings.ToLower(system), "hermes agent, an intelligent ai assistant created by nous research")
+	return agSays(system, "you are hermes agent") || agSays(system, "an intelligent ai assistant created by nous research")
 }
 
-// zeroWidth is what antigravityCloak puts inside a line Antigravity turns
-// away: U+200B, which the model reads past and Google's check doesn't.
-const zeroWidth = "\u200b"
+// antigravityTurnsRFCAway says whether system carries omp's RFC 2119 line.
+func antigravityTurnsRFCAway(system string) bool {
+	return agSays(system, agRFCLine)
+}
 
-// antigravityCloak is system with each line of agTurnedAway in it broken up
-// by a zero-width space after its first letter, wherever and in whatever
-// case it is, and every other word as the agent wrote it: what an
-// Antigravity account's system instruction is sent as, unless the user has
-// it sent as written (Provider.PromptAsWritten). A line already broken up
-// (the antigravity-cloak plugin's) isn't one any more and is left alone.
+// agReworded are paragraphs Antigravity takes but answers badly, each with
+// a rewording that says the same (magpie-community/plugins#1028).
+var agReworded = [][2]string{{
+	`Tokens prefixed with @ are paths the user explicitly referenced. Relative paths resolve from the workspace root; absolute paths identify files or directories on the host. A trailing slash marks a directory: list it when its contents matter. Anything else is a file: use the read tool when its contents are needed, and do not claim to have inspected it before reading. @"..." quotes a path containing spaces.`,
+	`When the user writes @ followed by a path, they are pointing at that file or folder. Relative paths start at the workspace root; absolute paths are host paths. A path ending in a slash is a folder, so list it if its contents matter; otherwise it is a file, so open it with the read tool before relying on it. Paths with spaces appear as @"...".`,
+}}
+
+// antigravityReword is system with each paragraph of agReworded in it, word
+// for word, said as its rewording, and everything else as written.
+func antigravityReword(system string) string {
+	for _, w := range agReworded {
+		system = strings.ReplaceAll(system, w[0], w[1])
+	}
+	return system
+}
+
+// antigravityCloak is system with each line of agTurnedAway in it said as
+// agSaidAs says, wherever and in whatever case it is, broken up by
+// invisible characters or not, and every other word as the agent wrote it:
+// what an Antigravity account's system instruction is sent as, unless the
+// user has it sent as written (Provider.PromptAsWritten).
 func antigravityCloak(system string) string {
 	if !antigravityTurnsAway(system) {
 		return system
 	}
-	// lower-casing keeps every byte offset here: each line is ASCII, and
-	// a match is found in low at the offset it has in system only while
-	// the two are the same length, which ToLower can change outside ASCII
-	low := strings.ToLower(system)
-	if len(low) != len(system) {
-		low = asciiLower(system)
+	return agCloakLines(system, nil)
+}
+
+// agUserTurnedAway are the lines of agTurnedAway Antigravity also turns
+// away in a user's turn.
+var agUserTurnedAway = func() []bool {
+	only := make([]bool, len(agTurnedAway))
+	for i, line := range agTurnedAway {
+		only[i] = strings.HasPrefix(line, "you are codex, ")
 	}
-	var at []int
-	for _, line := range agTurnedAway {
-		for i := 0; ; {
-			j := strings.Index(low[i:], line)
-			if j < 0 {
-				break
-			}
-			at = append(at, i+j+1)
-			i += j + len(line)
+	return only
+}()
+
+// agCloakLines is antigravityCloak over the lines of agTurnedAway only says
+// to reword, or over all of them when only is nil.
+func agCloakLines(system string, only []bool) string {
+	type match struct {
+		from, to int
+		as       func(string) string
+	}
+	var at []match
+	for i, re := range agTurnedAwayRes {
+		if only != nil && !only[i] {
+			continue
+		}
+		for _, m := range re.Regexp().FindAllStringIndex(system, -1) {
+			at = append(at, match{m[0], m[1], agSaidAs[i]})
 		}
 	}
-	slices.Sort(at)
-	at = slices.Compact(at)
+	slices.SortFunc(at, func(a, b match) int { return a.from - b.from })
 	var b strings.Builder
-	b.Grow(len(system) + len(at)*len(zeroWidth))
+	b.Grow(len(system))
 	prev := 0
-	for _, i := range at {
-		b.WriteString(system[prev:i])
-		b.WriteString(zeroWidth)
-		prev = i
+	for _, m := range at {
+		if m.from < prev {
+			continue
+		}
+		b.WriteString(system[prev:m.from])
+		b.WriteString(m.as(agInvisibleRe.Regexp().ReplaceAllString(system[m.from:m.to], "")))
+		prev = m.to
 	}
 	b.WriteString(system[prev:])
 	return b.String()
 }
 
-// asciiLower lower-cases only ASCII letters, keeping every byte where it is.
-func asciiLower(s string) string {
-	b := []byte(s)
-	for i, c := range b {
-		if 'A' <= c && c <= 'Z' {
-			b[i] = c + 'a' - 'A'
+// antigravityCloakMessages is msgs with each line of agUserTurnedAway in
+// the text of a user's turn said as agSaidAs says, and whether any was. The
+// model's own turns, tool results and every other line are left as they
+// are, and msgs itself is never changed.
+func antigravityCloakMessages(msgs []Message) ([]Message, bool) {
+	var out []Message
+	for i, m := range msgs {
+		if m.Role == "assistant" {
+			continue
 		}
+		var parts []Part
+		for j, pt := range m.Parts {
+			if pt.Kind != Text {
+				continue
+			}
+			t := agCloakLines(pt.Text, agUserTurnedAway)
+			if t == pt.Text {
+				continue
+			}
+			if parts == nil {
+				parts = slices.Clone(m.Parts)
+			}
+			parts[j].Text = t
+		}
+		if parts == nil {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(msgs)
+		}
+		out[i].Parts = parts
 	}
-	return string(b)
+	return out, out != nil
 }
 
 // antigravityRefuses is what Antigravity says when it turns such a request
@@ -227,9 +383,26 @@ const antigravityTurnedAwayHint = "Antigravity answers this 429 to the system pr
 // and a new one on the Antigravity model is sent magpie's own.
 const antigravityCodexHint = "Antigravity answers this 429 to Codex's own system prompt for GPT-5 models whatever quota is left, so it is not a quota and waiting won't help; a Codex chat begun on a GPT model keeps that prompt after a model switch or a fork, so start a new chat on this model"
 
-// antigravityHermesHint is the hint for Hermes Agent's earlier default
-// persona (routing/client.js AG_HERMES).
-const antigravityHermesHint = "Antigravity answers this 429 to Hermes Agent's earlier default persona (its SOUL.md) whatever quota is left, so it is not a quota and waiting won't help; Hermes' current default persona goes through, so put it in SOUL.md, or use another provider for these chats"
+// antigravityHermesHint is the hint for Hermes Agent's persona, today's or
+// the earlier one, word for word what the antigravity plugin says
+// (HERMES_HINT; routing/client.js AG_HERMES).
+const antigravityHermesHint = "Antigravity answers this 429 to Hermes Agent's default persona (\"You are Hermes Agent, …\" in its SOUL.md), the current one and the earlier one alike, whatever quota is left, so it is not a quota and waiting won't help; magpie sends it as \"You're Hermes Agent, …\", which goes through, so start SOUL.md another way, or use another provider for these chats"
+
+// antigravityOpenCodeHint is the hint for OpenCode's prompts (OPENCODE_HINT;
+// routing/client.js AG_OPENCODE).
+const antigravityOpenCodeHint = "Antigravity answers this 429 to OpenCode's system prompt (\"You are OpenCode, …\") whatever quota is left, so it is not a quota and waiting won't help; magpie sends that line as \"You're OpenCode, …\", which goes through, so use another provider for these chats, or put one after Antigravity in a routing group"
+
+// antigravityCodexCLIHint is the hint for Codex's prompt for a model it has
+// none of its own for (CODEX_CLI_HINT; routing/client.js AG_CODEX_CLI).
+const antigravityCodexCLIHint = "Antigravity answers this 429 to Codex's prompt for a model it has none of its own for (\"You are a coding agent running in the Codex CLI\") whatever quota is left, so it is not a quota and waiting won't help; magpie sends that line as \"You're …\", which goes through, so use another provider for these chats, or put one after Antigravity in a routing group"
+
+// antigravityPiHint is the hint for pi's default prompt (PI_HINT;
+// routing/client.js AG_PI).
+const antigravityPiHint = "Antigravity answers this 429 to pi's default system prompt (\"You are a coding assistant running inside pi\") whatever quota is left, so it is not a quota and waiting won't help; magpie sends that line as \"running within pi\", which goes through, so give pi a system prompt of your own (--system-prompt) or use another provider for these chats"
+
+// antigravityRFCHint is the hint for omp's RFC 2119 line, word for word
+// what the antigravity plugin says (RFC_HINT; routing/client.js AG_RFC).
+const antigravityRFCHint = "Antigravity answers this 429 to the line \"RFC 2119 keywords: MUST, REQUIRED, SHOULD, RECOMMENDED, MAY, OPTIONAL.\" that starts oh-my-pi (omp)'s system prompt, and to any prompt that has it, whatever quota is left, so it is not a quota and waiting won't help; magpie sends that line as \"RFC 2119 key words: …\", which goes through, so this one came from a copy of it that was worded another way"
 
 // antigravityHint is the hint for what Antigravity turned away with system
 // as its system instruction.
@@ -237,8 +410,20 @@ func antigravityHint(system string) string {
 	if antigravityTurnsCodexAway(system) {
 		return antigravityCodexHint
 	}
+	if agSays(system, "you are a coding agent running in the codex cli") {
+		return antigravityCodexCLIHint
+	}
 	if antigravityTurnsHermesAway(system) {
 		return antigravityHermesHint
+	}
+	if agSays(system, "you are opencode") {
+		return antigravityOpenCodeHint
+	}
+	if agSays(system, "a coding assistant running inside pi") || agSays(system, agPiCodemodeLine) {
+		return antigravityPiHint
+	}
+	if antigravityTurnsRFCAway(system) {
+		return antigravityRFCHint
 	}
 	return antigravityTurnedAwayHint
 }
@@ -288,12 +473,18 @@ func codeAssistBody(p provider.Provider, r *Request, model string, wires map[str
 	model = p.OwnModelID(model)
 	sent := codeAssistID(model, r.Effort, p.Account.Agent)
 	if p.Account.Agent == "antigravity" && !p.PromptAsWritten {
-		// the lines Google turns away, broken up; the request the
+		// the lines Google turns away, and the paragraphs
+		// it answers badly, reworded; the request the
 		// caller holds keeps the system prompt as written, which the
 		// refusal is told against (antigravityTurnedAway)
-		if cloaked := antigravityCloak(r.System); cloaked != r.System {
+		if cloaked := antigravityReword(antigravityCloak(r.System)); cloaked != r.System {
 			rc := *r
 			rc.System = cloaked
+			r = &rc
+		}
+		if msgs, ok := antigravityCloakMessages(r.Messages); ok {
+			rc := *r
+			rc.Messages = msgs
 			r = &rc
 		}
 	}
