@@ -421,16 +421,23 @@ function renderUsageLoading() {
   // time inside the click that opened the page, so its motion stuttered
   // (_hii11 on Discord)
   if (!quotas || !$("#subscriptionUsage").hasChildNodes()) renderQuotas();
+  const ov = $("#usageOv"), ovStrip = $("#usageOvStrip");
+  if (ov && ovStrip) {
+    ov.hidden = false;
+    ovStrip.replaceChildren();
+    for (let i = 0; i < 4; i++) {
+      const tile = el("div", "usage-ov-tile loading-ov");
+      tile.append(el("span", "skeleton sk-label"), el("span", "skeleton sk-number"), el("span", "skeleton sk-label"));
+      ovStrip.append(tile);
+    }
+  }
   const stats = $("#stats");
+  stats.hidden = true;
   stats.classList.remove("empty");
   stats.replaceChildren();
-  for (let i = 0; i < 4; i++) {
-    const tile = el("div", "kpi loading-kpi");
-    tile.append(el("span", "skeleton sk-number"), el("span", "skeleton sk-label"));
-    stats.append(tile);
-  }
-  $("#chart").hidden = true;
-  for (const id of ["usageAgents", "usageAgentsHid", "usageModels", "usageKeys"]) $("#" + id).hidden = true;
+  const ua = $("#usageAnalytics");
+  if (ua) ua.hidden = true;
+  $("#usageAgentsHid").hidden = true;
   // the allowances' head is renderQuotas' alone: the quotas it heads are
   // still there while the period loads (#809, Hu9956: 用量界面红框这行会延迟几秒才会出现)
   for (const h of $$("#view-usage .row-head:not(#quotaHead, .plugin-panel > .row-head)")) h.hidden = true;
@@ -964,12 +971,12 @@ let usageWithCache = false;
 try { usageWithCache = localStorage.getItem("magpie.usageWithCache") === "1"; } catch {}
 const cacheOf = (x) => (x.cache_read || 0) + (x.cache_write || 0);
 const usageTokens = (x) => tokensOf(x) + (usageWithCache ? cacheOf(x) : 0);
-// the tokens tile's label: a pop-up of the two ways to count
+// the tokens tile's mode switch: a compact pop-up of the two ways to count
 function usageTokensPick() {
   const b = el("button", "kpi-pick");
   b.type = "button";
   b.setAttribute("aria-haspopup", "menu");
-  b.append(el("span", "", t(usageWithCache ? "tokens with cache" : "tokens")), svg(CHEV, 10, 1.6));
+  b.append(el("span", "", t(usageWithCache ? "With cache" : "Without cache")), svg(CHEV, 10, 1.6));
   b.title = t("Count the cache's tokens in the totals, or leave them out");
   b.onclick = (e) => {
     e.stopPropagation();
@@ -986,10 +993,60 @@ function usageTokensPick() {
   return b;
 }
 
-// Compact top overview strip (#usageOv) + on-demand diagnostic drawer:
-// 3 calm, non-redundant tiles (spend split incl. direct, speed & TTFT,
-// prompt cache hit & savings) right above the allowance cards.
-let usageOvOpen = null;
+// Unified 4-card New API / codex2api dashboard icons (16x16 stroke paths).
+const OV_ICO_COST = "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM9.8 6.2a1.4 1.4 0 0 0-1.2-.7H7.5a1.3 1.3 0 0 0 0 2.6h1a1.3 1.3 0 0 1 0 2.6H7.2a1.4 1.4 0 0 1-1.2-.7M8 4.4v1.1m0 5.2v1.1";
+const OV_ICO_TOK = "M8 2.2 2 5.4l6 3.2 6-3.2-6-3.2ZM2 8.2l6 3.2 6-3.2M2 11l6 3.2 6-3.2";
+const OV_ICO_CACHE = "M8.8 2 3.2 8.8h4.5L7.1 14l5.7-6.8H8.3L8.8 2Z";
+const OV_ICO_SPEED = "M8 9.2 10.6 6.6M2.7 12.2a6 6 0 1 1 10.6 0";
+function ovIcon(d, cls) {
+  const box = el("span", "ov-ico " + cls);
+  box.setAttribute("aria-hidden", "true");
+  box.append(svg(d, 13, 1.7));
+  return box;
+}
+
+// Unified top 4-card overview dashboard (#usageOv) paired with the collapsible
+// analytics card (#usageAnalytics) directly below it (above Allowances).
+let usageMetric = "cost";
+let usageDim = "models";
+let usageAnalyticsFolded = false;
+try {
+  const m = localStorage.getItem("magpie.usageMetric");
+  if (["cost", "tokens", "cache", "speed"].includes(m)) usageMetric = m;
+  const d = localStorage.getItem("magpie.usageDim");
+  if (["models", "agents", "accounts", "keys"].includes(d)) usageDim = d;
+  usageAnalyticsFolded = localStorage.getItem("magpie.usageAnalyticsFolded") === "1";
+} catch {}
+function applyUsageAnalyticsFold() {
+  const host = $("#usageAnalytics"), body = $("#uaBody"), btn = $("#uaToggle");
+  if (host) host.classList.toggle("folded", usageAnalyticsFolded);
+  if (body) body.hidden = usageAnalyticsFolded;
+  if (btn) {
+    btn.setAttribute("aria-expanded", String(!usageAnalyticsFolded));
+    btn.title = t(usageAnalyticsFolded ? "Unfold" : "Collapse");
+    btn.replaceChildren(el("span", "", t(usageAnalyticsFolded ? "Unfold" : "Collapse")), svg(CHEV, 11, 1.8));
+    btn.onclick = () => setUsageAnalyticsFolded(!usageAnalyticsFolded);
+  }
+}
+function setUsageAnalyticsFolded(folded) {
+  usageAnalyticsFolded = !!folded;
+  try { localStorage.setItem("magpie.usageAnalyticsFolded", usageAnalyticsFolded ? "1" : "0"); } catch {}
+  applyUsageAnalyticsFold();
+}
+function setUsageMetric(m) {
+  if (!["cost", "tokens", "cache", "speed"].includes(m)) return;
+  usageMetric = m;
+  try { localStorage.setItem("magpie.usageMetric", m); } catch {}
+  if (usageAnalyticsFolded) setUsageAnalyticsFolded(false);
+  if (usage) renderUsageAnalytics(usage);
+}
+function setUsageDim(d) {
+  if (!["models", "agents", "accounts", "keys"].includes(d)) return;
+  usageDim = d;
+  try { localStorage.setItem("magpie.usageDim", d); } catch {}
+  if (usageAnalyticsFolded) setUsageAnalyticsFolded(false);
+  if (usage) renderUsageAnalytics(usage);
+}
 function ovSpeedOf(g) {
   if (!g?.decode_ms || g.decode_ms <= 0 || !g.decode_out) return 0;
   return g.decode_out / (g.decode_ms / 1000);
@@ -1000,8 +1057,8 @@ function ovTtftOf(g) {
   return 0;
 }
 function renderUsageOverview() {
-  const wrap = $("#usageOv"), strip = $("#usageOvStrip"), drawer = $("#usageOvDrawer");
-  if (!wrap || !strip || !drawer) return;
+  const wrap = $("#usageOv"), strip = $("#usageOvStrip");
+  if (!wrap || !strip) return;
   const u = usage;
   const hasCalls = !!(u && u.calls > 0);
   if (!hasCalls) {
@@ -1012,179 +1069,558 @@ function renderUsageOverview() {
   strip.replaceChildren();
   const fmtMoney = (v) => fmtCost({ cost: v }) || (currency === "cny" && fx.rate > 0 ? "¥0" : "$0");
 
-  // 1. Spend (payg actual vs subscription vs direct local sessions)
+  // 1. Spend & calls (payg actual vs subscription vs direct local sessions)
   const b = u.billing || {};
   const hasPayg = (b.actual_calls || 0) > 0;
   const hasSub = (b.sub_calls || 0) > 0;
   const hasDirect = (b.direct_calls || 0) > 0;
-  let costVal = fmtCost(u) || "—", costVal2 = "", costSub = "", costTag = null;
+  let costVal = fmtCost(u) || "—", costVal2 = "", costBase = [];
   if (usageSource === "direct") {
     costVal = fmtMoney(b.direct_value || u.cost || 0);
-    costSub = t("{n} direct calls", { n: fmtN(u.calls) });
+    costBase = [t("{n} direct calls", { n: fmtN(u.calls) })];
   } else if (hasPayg && (hasSub || hasDirect)) {
     costVal = t("Paid {v}", { v: fmtMoney(b.actual_cost) });
     const subParts = [];
     if (hasSub) subParts.push(t("Sub {v}", { v: fmtMoney(b.sub_value) }));
     if (hasDirect) subParts.push(t("Direct {v}", { v: fmtMoney(b.direct_value) }));
     costVal2 = subParts.join(" · ");
-    costSub = [
+    costBase = [
       t("API {n}", { n: fmtN(b.actual_calls) }),
       hasSub ? t("Sub {n}", { n: fmtN(b.sub_calls) }) : "",
       hasDirect ? t("Direct {n}", { n: fmtN(b.direct_calls) }) : "",
-    ].filter(Boolean).join(" · ");
+    ].filter(Boolean);
   } else if (hasSub || hasDirect) {
     costVal = fmtMoney((b.sub_value || 0) + (b.direct_value || 0));
     if (hasSub && hasDirect) costVal2 = t("incl. direct {v}", { v: fmtMoney(b.direct_value) });
-    costSub = [
+    costBase = [
       hasSub ? t("Sub {n}", { n: fmtN(b.sub_calls) }) : "",
       hasDirect ? t("Direct {n}", { n: fmtN(b.direct_calls) }) : "",
-    ].filter(Boolean).join(" · ");
+    ].filter(Boolean);
   } else {
     costVal = fmtCost(u) || "—";
-    costSub = t("{n} calls", { n: fmtN(u.calls) });
   }
+  const costTag = u.errors
+    ? [t("{n} failed", { n: fmtN(u.errors) }), "bad"]
+    : [t("{n} calls", { n: fmtN(u.calls) }), "muted"];
+  const costSub = [
+    ...costBase,
+    !u.errors ? t("none failed") : "",
+    u.retried ? t("{n} answered on a retry", { n: fmtN(u.retried) }) : "",
+    u.unpriced ? t("{n} unpriced", { n: fmtN(u.unpriced) }) : "",
+  ].filter(Boolean).join(" · ") || t("effective prices");
   const costTitle = u.unpriced ? unpricedCalls(u.unpriced) + "\n" + unpricedCallsWhy(u.unpriced) : "";
 
-  // 2. Speed & TTFT (lead with clean tok/s; no alarmist slow-model pill)
-  const p50 = ovTtftOf(u), p95 = u.ttft_p95_ms || 0, tps = ovSpeedOf(u);
-  const speedVal = tps > 0 ? Math.round(tps) + " t/s" : (p50 ? ledTook(p50) : "—");
-  const speedVal2 = tps > 0 && p50 ? t("TTFT {ms}", { ms: ledTook(p50) }) : "";
-  const speedSub = (tps > 0 || p50)
-    ? [p95 ? "P95 " + ledTook(p95) : "", u.decode_n ? t("{n} streamed", { n: fmtN(u.decode_n) }) : ""].filter(Boolean).join(" · ")
-    : t("No timed streamed replies yet");
+  // 2. Tokens (with interactive cache mode switch + reasoning count)
+  const tokTotal = usageTokens(u);
+  const tokSubParts = [
+    t("{a} in · {b} out", { a: fmtN(u.input), b: fmtN(u.output) }),
+    ...(usageWithCache && cacheOf(u) ? [t("{a} cache", { a: fmtN(cacheOf(u)) })] : []),
+  ];
+  const tokTitle = [ledNum(tokTotal), u.reasoning ? t("{n} reasoning", { n: ledNum(u.reasoning) }) + " (" + t("inside output") + ")" : ""].filter(Boolean).join(" · ");
 
-  // 3. Prompt cache efficiency (positive-first savings pill)
+  // 3. Prompt cache hit rate (savings badge + progress bar + write count)
   const hitRate = cacheHitOf(u);
   const hitPct = hitRate !== null ? (hitRate * 100).toFixed(1) + "%" : "—";
   const savedStr = u.cache_saved > 0 ? t("Saved {v}", { v: fmtMoney(u.cache_saved) }) : "";
-  const cacheTag = savedStr ? [savedStr, "ok"] : null;
-  const cacheSub = (u.cache_read || u.cache_write)
-    ? t("{r} read · {w} write", { r: fmtN(u.cache_read), w: fmtN(u.cache_write) })
-    : t("No prompt cache traffic yet");
+  const cacheTag = savedStr ? [savedStr, "ok"] : (u.cache_read ? [t("{r} read", { r: fmtN(u.cache_read) }), "muted"] : null);
+  const cacheVal2 = savedStr && u.cache_read ? t("{r} read", { r: fmtN(u.cache_read) }) : "";
+  const cacheHasTraffic = hitRate !== null || !!(u.cache_read || u.cache_write);
+  const cacheTitle = u.cache_write ? t("{n} written", { n: fmtN(u.cache_write) }) + cacheTTLs(u, fmtN) : "";
 
-  const tiles = [
-    { k: "cost", l: t("Spend"), v: costVal, v2: costVal2, tag: costTag, s: costSub, title: costTitle },
-    { k: "speed", l: t("Speed & TTFT"), v: speedVal, v2: speedVal2, tag: null, s: speedSub },
-    { k: "cache", l: t("Cache hit rate"), v: hitPct, v2: u.cache_read ? fmtN(u.cache_read) : "", tag: cacheTag, s: cacheSub },
-  ];
-  for (const item of tiles) {
-    const btn = el("button", "usage-ov-tile" + (usageOvOpen === item.k ? " open" : ""));
-    btn.type = "button";
-    btn.setAttribute("aria-expanded", String(usageOvOpen === item.k));
-    if (item.title) btn.title = item.title;
-    const l1 = el("span", "ov-l1");
-    l1.append(el("span", "", item.l));
-    if (item.tag) l1.append(el("span", "ov-pill ov-" + item.tag[1], item.tag[0]));
-    const l2 = el("span", "ov-l2");
-    l2.append(el("b", "", item.v));
-    if (item.v2) l2.append(el("em", "", item.v2));
-    btn.append(l1, l2, el("small", "ov-l3", item.s));
-    btn.onclick = () => {
-      usageOvOpen = usageOvOpen === item.k ? null : item.k;
-      renderUsageOverview();
-    };
-    strip.append(btn);
+  // 4. Speed & TTFT (lead with clean tok/s + TTFT + P95 / timed count)
+  const p50 = ovTtftOf(u), p95 = u.ttft_p95_ms || 0, tps = ovSpeedOf(u);
+  const speedVal = tps > 0 ? Math.round(tps) + " t/s" : (p50 ? ledTook(p50) : "—");
+  const speedVal2 = tps > 0 && p50 ? t("TTFT {ms}", { ms: ledTook(p50) }) : "";
+  const speedTag = u.decode_n ? [t("{n} streamed", { n: fmtN(u.decode_n) }), "muted"] : null;
+  const speedSub = (tps > 0 || p50)
+    ? [p95 ? "P95 " + ledTook(p95) : "", u.timed ? t(u.timed === 1 ? "{k} timed reply" : "{k} timed replies", { k: fmtN(u.timed) }) : ""].filter(Boolean).join(" · ")
+      || (u.decode_n ? t("{n} streamed", { n: fmtN(u.decode_n) }) : "")
+    : t("No timed streamed replies yet");
+
+  const buildTile = (cfg) => {
+    const card = el("div", "usage-ov-tile");
+    if (cfg.title) card.title = cfg.title;
+
+    const l1 = el("div", "ov-l1");
+    const title = el("span", "ov-title");
+    title.append(ovIcon(cfg.ico, cfg.icoCls), el("span", "", cfg.l));
+    l1.append(title);
+    if (cfg.rightEl) l1.append(cfg.rightEl);
+    else if (cfg.tag) l1.append(el("span", "ov-pill ov-" + cfg.tag[1], cfg.tag[0]));
+
+    const l2 = el("div", "ov-l2");
+    l2.append(el("b", cfg.valCls || "", cfg.v));
+    if (cfg.v2) l2.append(el("em", "", cfg.v2));
+
+    card.append(l1, l2);
+    if (cfg.meter !== undefined) {
+      if (cfg.meter !== null) {
+        const row = el("div", "ov-meter-row");
+        const m = el("div", "meter"), fi = el("i");
+        fi.style.width = Math.max(0, Math.min(100, cfg.meter)).toFixed(1) + "%";
+        m.append(fi);
+        row.append(m, el("span", "ov-meter-txt", cfg.meterText || ""));
+        card.append(row);
+      } else {
+        card.append(el("small", "ov-l3", cfg.s || ""));
+      }
+    } else if (Array.isArray(cfg.subParts)) {
+      const s = el("small", "ov-l3 parts");
+      s.append(...usageParts(cfg.subParts));
+      card.append(s);
+    } else {
+      card.append(el("small", "ov-l3", cfg.s || ""));
+    }
+    strip.append(card);
+  };
+
+  buildTile({ k: "cost", ico: OV_ICO_COST, icoCls: "ico-green", l: t("Spend"), v: costVal, valCls: costVal !== "—" ? "green" : "", v2: costVal2, tag: costTag, s: costSub, title: costTitle });
+  buildTile({ k: "tokens", ico: OV_ICO_TOK, icoCls: "ico-blue", l: t("Tokens"), v: fmtN(tokTotal), v2: u.reasoning ? t("{n} reasoning", { n: fmtN(u.reasoning) }) : "", rightEl: usageTokensPick(), subParts: tokSubParts, title: tokTitle });
+  buildTile({ k: "cache", ico: OV_ICO_CACHE, icoCls: "ico-cyan", l: t("Cache hit rate"), v: hitPct, v2: cacheVal2, tag: cacheTag, meter: cacheHasTraffic ? 100 * (hitRate || 0) : null, meterText: t("{w} write", { w: fmtN(u.cache_write) }), s: t("No prompt cache traffic yet"), title: cacheTitle });
+  buildTile({ k: "speed", ico: OV_ICO_SPEED, icoCls: "ico-amber", l: t("Speed & TTFT"), v: speedVal, v2: speedVal2, tag: speedTag, s: speedSub });
+}
+
+// Merge rows sharing the same model across multiple accounts/providers so the
+// Models tab shows one intuitive line per model (per-account split lives in Accounts).
+function aggregateUsageModels(models) {
+  const byModel = new Map();
+  for (const g of models || []) {
+    const key = g.model || g.name || g.id;
+    let agg = byModel.get(key);
+    if (!agg) {
+      agg = {
+        id: key,
+        name: g.name || g.model || g.id,
+        model: g.model || "",
+        provider: g.provider || "",
+        icon: g.icon || "generic",
+        calls: 0, errors: 0, retried: 0, loops: 0,
+        input: 0, output: 0, cache_read: 0, cache_write: 0, cache_unknown: 0, reasoning: 0,
+        cost: 0, unpriced: 0, cache_saved: 0,
+        timed: 0, ttft_ms: 0, ttft_p50_ms: 0, ttft_p95_ms: 0,
+        decode_n: 0, decode_ms: 0, decode_out: 0,
+        floor_n: 0, floor_ms: 0, floor_out: 0,
+        own: { calls: 0 },
+        billings: new Set(),
+        providers: new Set(),
+        rawItems: [],
+      };
+      byModel.set(key, agg);
+    }
+    agg.calls += g.calls || 0;
+    agg.errors += g.errors || 0;
+    agg.retried += g.retried || 0;
+    agg.loops += g.loops || 0;
+    agg.input += g.input || 0;
+    agg.output += g.output || 0;
+    agg.cache_read += g.cache_read || 0;
+    agg.cache_write += g.cache_write || 0;
+    agg.cache_unknown += g.cache_unknown || 0;
+    agg.reasoning += g.reasoning || 0;
+    agg.cost += g.cost || 0;
+    agg.unpriced += g.unpriced || 0;
+    agg.cache_saved += g.cache_saved || 0;
+    agg.timed += g.timed || 0;
+    agg.ttft_ms += g.ttft_ms || 0;
+    if ((g.ttft_p95_ms || 0) > agg.ttft_p95_ms) agg.ttft_p95_ms = g.ttft_p95_ms || 0;
+    agg.decode_n += g.decode_n || 0;
+    agg.decode_ms += g.decode_ms || 0;
+    agg.decode_out += g.decode_out || 0;
+    agg.floor_n += g.floor_n || 0;
+    agg.floor_ms += g.floor_ms || 0;
+    agg.floor_out += g.floor_out || 0;
+    agg.own.calls += g.own?.calls || 0;
+    if (g.billing) agg.billings.add(g.billing);
+    const prov = (g.sub || "").split(" · ")[0].trim();
+    if (prov) agg.providers.add(prov);
+    agg.rawItems.push(g);
   }
+  const out = [];
+  for (const agg of byModel.values()) {
+    if (agg.rawItems.length === 1) {
+      agg.ttft_p50_ms = agg.rawItems[0].ttft_p50_ms || 0;
+      agg.ttft_p95_ms = agg.rawItems[0].ttft_p95_ms || 0;
+    } else {
+      agg.ttft_p50_ms = agg.timed > 0 ? Math.round(agg.ttft_ms / agg.timed) : 0;
+    }
+    const provs = [...agg.providers];
+    const n = agg.rawItems.length;
+    const onlyDirect = agg.billings.size === 1 && agg.billings.has("direct");
+    const onlySub = agg.billings.size === 1 && agg.billings.has("sub");
+    if (onlyDirect) {
+      agg.badge = [t("Direct") + " · " + t("Local session"), "acc"];
+      agg.barCls = "";
+    } else if (onlySub) {
+      const pLabel = provs.length === 1 ? provs[0] : "";
+      const acctSuffix = n > 1 ? ` (${t("{n} accounts", { n })})` : "";
+      agg.badge = [t("Sub") + (pLabel ? " · " + pLabel : "") + acctSuffix, "ok"];
+      agg.barCls = "ok";
+    } else if (agg.billings.size > 1) {
+      agg.badge = [provs.slice(0, 2).join(" / ") || t("All"), "muted"];
+      agg.barCls = "";
+    } else {
+      const pLabel = provs.length === 1 ? provs[0] : "";
+      agg.badge = [t("API") + (pLabel ? " · " + pLabel : ""), "warn"];
+      agg.barCls = "warn";
+    }
+    out.push(agg);
+  }
+  return out;
+}
 
-  if (!usageOvOpen) {
-    drawer.hidden = true;
-    drawer.replaceChildren();
+function renderUsageAnalytics(u) {
+  const host = $("#usageAnalytics");
+  if (!host) return;
+  if (!u || !u.calls) {
+    host.hidden = true;
     return;
   }
-  drawer.hidden = false;
-  drawer.replaceChildren();
-  const hd = el("div", "ov-dr-hd");
-  const list = el("div", "ov-dr-list");
-  const closeBtn = el("button", "text ov-dr-close", t("Hide"));
-  closeBtn.type = "button";
-  closeBtn.onclick = () => { usageOvOpen = null; renderUsageOverview(); };
+  host.hidden = false;
+  const fmtMoney = (v) => fmtCost({ cost: v }) || (currency === "cny" && fx.rate > 0 ? "¥0" : "$0");
 
-  const addRow = (name, pill, barEl, statMain, statSub, tail) => {
-    const r = el("div", "ov-dr-row");
-    const nm = el("div", "ov-dr-nm");
-    nm.append(el("span", "", name));
-    if (pill) nm.append(el("span", "ov-pill ov-" + pill[1], pill[0]));
-    const st = el("div", "ov-dr-stat");
-    st.append(el("b", "", statMain));
-    if (statSub) st.append(el("small", "", statSub));
-    r.append(nm, barEl, st, el("div", "ov-dr-tail", tail || ""));
-    list.append(r);
-  };
-  const simpleBar = (pct, cls) => {
-    const bg = el("div", "ov-bar");
-    const i = el("i", cls || "");
-    i.style.width = Math.max(2, Math.min(100, pct)).toFixed(1) + "%";
-    bg.append(i);
-    return bg;
-  };
+  // 1. Metric switcher
+  const mSeg = $("#uaMetric");
+  mSeg.setAttribute("role", "group");
+  mSeg.replaceChildren();
+  for (const [id, label] of [["cost", "Spend"], ["tokens", "Tokens"], ["cache", "Cache"], ["speed", "Speed"]]) {
+    const b = el("button", "opt" + (usageMetric === id ? " on" : ""), t(label));
+    b.type = "button";
+    b.setAttribute("aria-pressed", String(usageMetric === id));
+    b.onclick = () => {
+      if (usageMetric !== id) setUsageMetric(id);
+      else if (usageAnalyticsFolded) setUsageAnalyticsFolded(false);
+    };
+    mSeg.append(b);
+  }
+  slide(mSeg, "uaMetric");
 
-  if (usageOvOpen === "cost") {
-    hd.append(el("b", "", t("Spend breakdown")), el("span", "", t("Pay-as-you-go API spend, subscription value, and direct sessions")), el("span", "grow"), closeBtn);
-    const rows = [...(u.models || [])].sort((a, b) => (b.cost || 0) - (a.cost || 0)).slice(0, 8);
-    const peak = Math.max(1e-6, ...rows.map((g) => g.cost || 0));
-    for (const g of rows) {
-      const isDirect = g.billing === "direct", isSub = g.billing === "sub";
-      const pill = isDirect ? [t("Direct"), "acc"] : (isSub ? [t("Sub"), "ok"] : [t("API"), "warn"]);
-      const barCls = isDirect ? "" : (isSub ? "ok" : "warn");
-      addRow(
-        g.name + (g.sub ? " · " + g.sub : ""),
-        pill,
-        simpleBar(100 * (g.cost || 0) / peak, barCls),
-        fmtCost(g) || "—",
-        t("{n} calls", { n: fmtN(g.calls) }),
-        isDirect ? t("Direct") : (isSub ? t("Sub value") : t("Actual")),
-      );
+  // 2. Dimension tabs (Models / Agents / Accounts / Gateway keys)
+  const aggModels = aggregateUsageModels(u.models);
+  const hid = new Set(state.settings?.usageAgentsHidden || []);
+  const visAgents = (u.agents || []).filter((g) => !hid.has(g.id));
+  const hidAgents = (u.agents || []).filter((g) => hid.has(g.id));
+  const accounts = u.accounts || [];
+  const keys = u.callerKeys || [];
+  const dims = [
+    { id: "models", label: "Models", rows: aggModels, show: true },
+    { id: "agents", label: "Agents", rows: visAgents, show: true },
+    { id: "accounts", label: "Accounts", rows: accounts, show: accounts.length > 0 },
+    { id: "keys", label: "Gateway keys", rows: keys, show: keys.length > 0 },
+  ].filter((d) => d.show);
+  if (!dims.some((d) => d.id === usageDim)) usageDim = dims[0]?.id || "models";
+
+  const dSeg = $("#uaDim");
+  dSeg.setAttribute("role", "group");
+  dSeg.replaceChildren();
+  for (const d of dims) {
+    const b = el("button", "opt" + (usageDim === d.id ? " on" : ""));
+    b.type = "button";
+    b.setAttribute("aria-pressed", String(usageDim === d.id));
+    b.append(el("span", "", t(d.label)), el("span", "ua-cnt", String(d.rows.length)));
+    b.onclick = () => {
+      if (usageDim !== d.id) setUsageDim(d.id);
+      else if (usageAnalyticsFolded) setUsageAnalyticsFolded(false);
+    };
+    dSeg.append(b);
+  }
+  slide(dSeg, "uaDim");
+  applyUsageAnalyticsFold();
+
+  // 3. Metric-aware timeline bar chart (#chart)
+  const chart = $("#chart");
+  chart.hidden = false;
+  chart.replaceChildren();
+  const series = u.series || [];
+  const bkt = u.bucket === "hour" ? "Hourly" : u.bucket === "week" ? "Weekly" : "Daily";
+  const descKey = {
+    cost: bkt + " spend",
+    tokens: bkt + " tokens",
+    cache: bkt + " cache hit rate",
+    speed: bkt + " output speed",
+  }[usageMetric];
+  const pointVal = (p) => {
+    if (usageMetric === "cost") return p.cost || 0;
+    if (usageMetric === "cache") { const r = cacheHitOf(p); return r !== null ? 100 * r : 0; }
+    if (usageMetric === "speed") return ovSpeedOf(p) || ledSpeed(p) || 0;
+    return usageTokens(p);
+  };
+  const vals = series.map(pointVal);
+  const rawPeak = Math.max(0, ...vals);
+  const peak = usageMetric === "cache" ? 100 : Math.max(usageMetric === "cost" ? 1e-6 : 1, rawPeak);
+  const peakStr = usageMetric === "cost" ? (rawPeak > 0 ? fmtMoney(rawPeak) : "—")
+    : usageMetric === "cache" ? (rawPeak > 0 ? Math.round(rawPeak) + "%" : "—")
+    : usageMetric === "speed" ? (rawPeak > 0 ? Math.round(rawPeak) + " t/s" : "—")
+    : fmtN(rawPeak);
+
+  const meta = el("div", "ua-chart-meta");
+  const descText = t(descKey) + (usageMetric === "tokens" ? " · " + t(usageWithCache ? "With cache" : "Without cache") : "");
+  meta.append(el("span", "", descText), el("span", "peak", t("Peak {v}", { v: peakStr })));
+
+  const bars = el("div", "bars");
+  const labels = el("div", "labels");
+  const n = series.length;
+  const every = n <= 8 ? 1 : n <= 31 ? Math.ceil(n / 6) : Math.ceil(n / 5);
+  const dayOf = (p) => u.bucket === "hour" || !p.time ? p.label : new Date(p.time).toLocaleDateString(intlLang(), { month: "short", day: "numeric" });
+  series.forEach((p, i) => {
+    const b = el("div", "bar");
+    const v = vals[i];
+    if (usageMetric === "tokens") {
+      const inp = el("i", "in"), out = el("i", "out");
+      inp.style.height = (100 * Math.max(0, usageTokens(p) - (p.output || 0)) / peak).toFixed(1) + "%";
+      out.style.height = (100 * (p.output || 0) / peak).toFixed(1) + "%";
+      b.append(out, inp);
+    } else {
+      const bar = el("i", usageMetric);
+      bar.style.height = (v > 0 ? Math.max(2, 100 * v / peak) : 0).toFixed(1) + "%";
+      b.append(bar);
     }
-  } else if (usageOvOpen === "speed") {
-    hd.append(el("b", "", t("TTFT & decode speed by model")), el("span", "", t("Top active models by call count")), el("span", "grow"), closeBtn);
-    const rows = [...(u.models || [])].filter((g) => g.timed > 0 || g.decode_ms > 0).sort((a, b) => b.calls - a.calls).slice(0, 8);
-    const maxTps = Math.max(1, ...rows.map(ovSpeedOf));
-    for (const g of rows) {
-      const gt = ovTtftOf(g), gp95 = g.ttft_p95_ms || 0, gs = ovSpeedOf(g);
-      addRow(
-        g.name + (g.sub ? " · " + g.sub : ""),
-        null,
-        simpleBar(gs > 0 ? (100 * gs / maxTps) : 10, "ok"),
-        gs > 0 ? gs.toFixed(1) + " t/s" : "—",
-        gt ? "TTFT " + ledTook(gt) + (gp95 ? " / P95 " + ledTook(gp95) : "") : "",
-        t("{n} calls", { n: fmtN(g.calls) }),
-      );
+    const when = u.bucket === "hour" ? `${p.label}:00` : u.bucket === "week" ? t("week of {label}", { label: dayOf(p) }) : dayOf(p);
+    if (p.calls) {
+      const extras = [];
+      if (fmtCost(p)) extras.push("≈" + fmtCost(p));
+      const hr = cacheHitOf(p);
+      if (hr !== null) extras.push(t("Hit {p}", { p: Math.round(100 * hr) + "%" }));
+      const sp = ovSpeedOf(p) || ledSpeed(p);
+      if (sp > 0) extras.push(Math.round(sp) + " t/s");
+      b.title = t(p.calls === 1 ? "{when} · {tokens} tokens · {n} call" : "{when} · {tokens} tokens · {n} calls", { when, tokens: fmtN(usageTokens(p)), n: p.calls }) + (extras.length ? " · " + extras.join(" · ") : "");
+    } else {
+      b.title = t("{when} · nothing", { when });
     }
-  } else if (usageOvOpen === "cache") {
-    hd.append(el("b", "", t("Prompt cache efficiency")), el("span", "", t("Read / write / uncached share and estimated savings")), el("span", "grow"), closeBtn);
-    const rows = [...(u.models || [])].filter((g) => cacheHitOf(g) !== null).sort((a, b) => ((b.cache_read + b.input + b.cache_write) - (a.cache_read + a.input + a.cache_write))).slice(0, 8);
-    for (const g of rows) {
+    bars.append(b);
+    const last = i === n - 1 && (n - 1) % every >= every / 2;
+    labels.append(el("span", "", i % every === 0 || last ? dayOf(p) : ""));
+  });
+  chart.append(meta, bars, labels);
+  fitChartLabels();
+
+  // 4. Metric-aware ranked rows (#uaList)
+  const listBox = $("#uaList");
+  keepIcons(listBox);
+  listBox.replaceChildren();
+  const activeDim = dims.find((d) => d.id === usageDim) || dims[0];
+  const rawRows = [...(activeDim?.rows || [])];
+
+  const speedOf = (g) => ovSpeedOf(g) || ledSpeed(g) || 0;
+  if (usageMetric === "cost") {
+    rawRows.sort((a, b) => (b.cost || 0) - (a.cost || 0) || usageTokens(b) - usageTokens(a));
+  } else if (usageMetric === "tokens") {
+    rawRows.sort((a, b) => usageTokens(b) - usageTokens(a));
+  } else if (usageMetric === "cache") {
+    rawRows.sort((a, b) => {
+      const ha = cacheHitOf(a), hb = cacheHitOf(b);
+      if (ha === null && hb === null) return usageTokens(b) - usageTokens(a);
+      if (ha === null) return 1;
+      if (hb === null) return -1;
+      return hb - ha || (b.cache_read || 0) - (a.cache_read || 0);
+    });
+  } else {
+    rawRows.sort((a, b) => speedOf(b) - speedOf(a) || (b.calls || 0) - (a.calls || 0));
+  }
+
+  const totalCost = Math.max(1e-6, rawRows.reduce((s, g) => s + (g.cost || 0), 0));
+  const totalTok = Math.max(1, rawRows.reduce((s, g) => s + usageTokens(g), 0));
+  const maxSpeed = Math.max(1, ...rawRows.map(speedOf));
+
+  const buildRow = (g, act) => {
+    const r = el("div", "ua-row");
+    r.dataset.id = g.id || "";
+
+    // Col 1: icon + name + clean badge + concise subline
+    const who = el("div", "ua-who");
+    const head = el("div", "ua-head-row");
+    head.append(icon(g.icon || "generic"));
+    const nmWrap = el("div", "ua-nm-wrap");
+    const nm = el("div", "ua-name");
+    nm.append(el("span", g.name ? "" : "faint", g.name || t("account not recorded")));
+    if (usageDim === "agents" && g.id === "magpie") nm.append(ownBadge());
+    if (usageDim === "models" && g.badge) {
+      nm.append(el("span", "ov-pill ov-" + g.badge[1], g.badge[0]));
+    } else if (g.sub && usageDim !== "models") {
+      nm.append(el("span", "ov-pill ov-muted", g.sub));
+    }
+    const subParts = [];
+    if (usageDim === "agents") {
+      const counted = Object.entries(state.settings?.clientAgents || {}).filter(([, as]) => as === g.id).map(([c]) => c);
+      if (counted.length) subParts.push(t("with {clients}", { clients: counted.join(", ") }));
+    }
+    subParts.push(t(g.calls === 1 ? "{n} call" : "{n} calls", { n: fmtN(g.calls) }));
+    if (usageDim !== "agents" && g.own?.calls) subParts.push(ownCalls(g.own.calls));
+    if (g.errors) subParts.push(t("{n} failed", { n: fmtN(g.errors) }));
+    if (g.loops) subParts.push(t("{n} looped", { n: fmtN(g.loops) }));
+    if (g.retried) subParts.push(t("{n} answered on a retry", { n: fmtN(g.retried) }));
+    const hr = cacheHitOf(g);
+    if (hr !== null && usageMetric !== "cache") subParts.push(t("Hit {p}", { p: Math.round(100 * hr) + "%" }));
+    const sp = speedOf(g);
+    if (sp > 0 && usageMetric !== "speed") subParts.push(Math.round(sp) + " t/s");
+    const subEl = el("div", "ua-sub", subParts.join(" · "));
+    if (g.own?.calls) subEl.title = ownWhy();
+    nmWrap.append(nm, subEl);
+    head.append(nmWrap);
+    who.append(head);
+
+    // Col 2: metric bar + share label
+    const barCol = el("div", "ua-bar-col");
+    const bar = el("div", "ua-bar");
+    let shareLbl = "", statMain = "—", statCls = "", statSub = "", tailNode = el("div", "ua-tail");
+    if (usageMetric === "cost") {
+      const pct = g.cost > 0 ? 100 * g.cost / totalCost : 0;
+      const fi = el("i", g.barCls ?? (g.billing === "direct" ? "" : g.billing === "api" ? "warn" : "ok"));
+      fi.style.width = (pct > 0 ? Math.max(2, pct) : 0).toFixed(1) + "%";
+      bar.append(fi);
+      shareLbl = g.cost > 0 ? t("{p} of spend", { p: (pct >= 10 ? pct.toFixed(0) : pct.toFixed(1)) + "%" }) : "";
+      statMain = fmtCost(g) || "—";
+      statCls = g.cost > 0 ? "green" : "";
+      statSub = t(g.calls === 1 ? "{n} call" : "{n} calls", { n: fmtN(g.calls) });
+      tailNode.append(el("b", "", fmtN(usageTokens(g))));
+    } else if (usageMetric === "tokens") {
+      const tok = usageTokens(g);
+      const pct = 100 * tok / totalTok;
+      const fi = el("i", "");
+      fi.style.width = (tok > 0 ? Math.max(2, pct) : 0).toFixed(1) + "%";
+      bar.append(fi);
+      shareLbl = t("{p} of tokens", { p: (pct >= 10 ? pct.toFixed(0) : pct.toFixed(1)) + "%" });
+      statMain = fmtN(tok);
+      statSub = t("{a} in · {b} out", { a: fmtN(g.input), b: fmtN(g.output) }) + (g.reasoning ? " · " + t("{n} reasoning", { n: fmtN(g.reasoning) }) : "");
+      tailNode.append(el("span", "green", fmtCost(g) ? "≈" + fmtCost(g) : ""));
+    } else if (usageMetric === "cache") {
       const prompt = Math.max(1, (g.input || 0) + (g.cache_read || 0) + (g.cache_write || 0) - (g.cache_unknown || 0));
-      const rPct = 100 * (g.cache_read || 0) / prompt;
-      const wPct = 100 * (g.cache_write || 0) / prompt;
-      const mPct = Math.max(0, 100 - rPct - wPct);
-      const low = g.calls >= 10 && prompt >= 50000 && rPct < 35;
-      const bg = el("div", "ov-bar");
-      bg.title = t("Read {r}% · Write {w}% · Uncached {m}%", { r: Math.round(rPct), w: Math.round(wPct), m: Math.round(mPct) });
-      const iR = el("i", low ? "bad" : "ok"); iR.style.width = rPct.toFixed(1) + "%";
-      const iW = el("i", "sky"); iW.style.width = wPct.toFixed(1) + "%";
-      const iM = el("i", "warn"); iM.style.width = mPct.toFixed(1) + "%";
-      bg.append(iR, iW, iM);
-      addRow(
-        g.name + (g.sub ? " · " + g.sub : ""),
-        low ? [t("Low hit"), "bad"] : null,
-        bg,
-        rPct.toFixed(1) + "%",
-        t("{r} read · {w} write", { r: fmtN(g.cache_read), w: fmtN(g.cache_write) }),
-        g.cache_saved > 0 ? t("Saved {v}", { v: fmtMoney(g.cache_saved) }) : "",
-      );
+      const rPct = hr !== null ? 100 * (g.cache_read || 0) / prompt : 0;
+      const wPct = hr !== null ? 100 * (g.cache_write || 0) / prompt : 0;
+      const mPct = hr !== null ? Math.max(0, 100 - rPct - wPct) : 0;
+      if (hr !== null) {
+        const iR = el("i", "sky"); iR.style.width = rPct.toFixed(1) + "%";
+        const iW = el("i", ""); iW.style.width = wPct.toFixed(1) + "%";
+        const iM = el("i", "warn muted-bar"); iM.style.width = mPct.toFixed(1) + "%";
+        bar.append(iR, iW, iM);
+        bar.title = t("Read {r}% · Write {w}% · Uncached {m}%", { r: Math.round(rPct), w: Math.round(wPct), m: Math.round(mPct) });
+        shareLbl = t("Read {r} · Uncached {m}%", { r: fmtN(g.cache_read), m: Math.round(mPct) });
+      }
+      statMain = hr !== null ? (hr * 100).toFixed(1) + "%" : "—";
+      statSub = g.cache_read || g.cache_write ? t("{r} read · {w} write", { r: fmtN(g.cache_read), w: fmtN(g.cache_write) }) : t("No prompt cache traffic yet");
+      if (g.cache_saved > 0) tailNode.append(el("span", "green", t("Saved {v}", { v: fmtMoney(g.cache_saved) })));
+    } else {
+      const gt = ovTtftOf(g), gp95 = g.ttft_p95_ms || 0;
+      const fi = el("i", "warn");
+      fi.style.width = (sp > 0 ? Math.max(4, 100 * sp / maxSpeed) : 0).toFixed(1) + "%";
+      bar.append(fi);
+      shareLbl = [gt ? t("TTFT {ms}", { ms: ledTook(gt) }) : "", gp95 ? "P95 " + ledTook(gp95) : ""].filter(Boolean).join(" · ");
+      statMain = sp > 0 ? Math.round(sp) + " t/s" : (gt ? ledTook(gt) : "—");
+      statSub = gt ? t("TTFT {ms}", { ms: ledTook(gt) }) : t("No timed streamed replies yet");
+      tailNode.append(el("span", "", t(g.calls === 1 ? "{n} call" : "{n} calls", { n: fmtN(g.calls) })));
+    }
+    barCol.append(bar);
+    if (shareLbl) barCol.append(el("span", "ua-share-lbl", shareLbl));
+
+    // Col 3: primary stat + sub
+    const stat = el("div", "ua-stat");
+    stat.append(el("b", statCls, statMain));
+    if (statSub) stat.append(el("small", "", statSub));
+
+    r.append(who, barCol, stat, tailNode);
+    if (act) act(r, g, tailNode);
+    return r;
+  };
+
+  if (!rawRows.length) {
+    listBox.append(el("div", "ua-empty", t("No data for this view yet.")));
+  } else {
+    for (const g of rawRows) {
+      if (usageDim === "agents") {
+        listBox.append(buildRow(g, (r, item, tailNode) => {
+          r.classList.add("acts");
+          const b = el("button", "icon us-more");
+          b.type = "button";
+          b.setAttribute("aria-haspopup", "menu");
+          b.setAttribute("aria-label", t("Actions for {name}", { name: item.name || item.id }));
+          b.append(svg(DOTS, 14, 2.2));
+          const counted = Object.entries(state.settings?.clientAgents || {}).filter(([, as]) => as === item.id).map(([c]) => c);
+          const menu = () => {
+            const again = agentMenu?.anchor === b;
+            closeAgentMenu();
+            if (again) return;
+            openRowMenu(b, [
+              ...(countable(item.id) ? [{ name: "Count as an agent…", icon: COUNT_AS, run: () => pickCountAs(b, item) }] : []),
+              ...counted.map((c) => ({ name: t("Count {client} on its own", { client: c }), icon: OUT, run: () => countClientAs(c, "") })),
+              { name: "Hide from this list", icon: EYE_OFF, sep: countable(item.id) || counted.length > 0, run: () => hideUsageAgent(item.id, true) },
+            ]);
+          };
+          b.onclick = (e) => { e.stopPropagation(); menu(); };
+          r.oncontextmenu = (e) => { e.preventDefault(); menu(); };
+          tailNode.append(b);
+        }));
+      } else if (usageDim === "models") {
+        const clearTargets = [];
+        const seenPM = new Set();
+        for (const raw of g.rawItems || []) {
+          if (!raw.model) continue;
+          const k = (raw.provider || "") + "|" + raw.model;
+          if (seenPM.has(k)) continue;
+          seenPM.add(k);
+          clearTargets.push(raw);
+        }
+        listBox.append(buildRow(g, clearTargets.length ? (r, item, tailNode) => {
+          r.classList.add("acts");
+          const b = el("button", "icon us-more");
+          b.type = "button";
+          b.setAttribute("aria-haspopup", "menu");
+          b.setAttribute("aria-label", t("Actions for {name}", { name: item.name || item.model }));
+          b.append(svg(DOTS, 14, 2.2));
+          const menu = () => {
+            const again = agentMenu?.anchor === b;
+            closeAgentMenu();
+            if (again) return;
+            const items = clearTargets.length === 1
+              ? [{ name: "Clear usage…", icon: USAGE_CLEAR, run: () => clearUsage(clearTargets[0]) }]
+              : clearTargets.map((raw) => ({
+                  name: t("Clear usage…") + ((raw.sub || raw.provider) ? " (" + (raw.sub || raw.provider).split(" · ")[0] + ")" : ""),
+                  literalName: true,
+                  icon: USAGE_CLEAR,
+                  run: () => clearUsage(raw),
+                }));
+            openRowMenu(b, items);
+          };
+          b.onclick = (e) => { e.stopPropagation(); menu(); };
+          r.oncontextmenu = (e) => { e.preventDefault(); menu(); };
+          tailNode.append(b);
+        } : null));
+      } else {
+        listBox.append(buildRow(g, null));
+      }
     }
   }
-  if (!list.childElementCount) {
-    list.append(el("div", "ov-dr-empty", t("No detailed records in this period yet.")));
+  keptIcons = null;
+
+  // Hidden agents line (shown under the Agents tab when any agent is hidden)
+  const hb = $("#usageAgentsHid");
+  const showHid = usageDim === "agents" && hidAgents.length > 0;
+  hb.hidden = !showHid;
+  if (!hidAgents.length) usageHidOpen = false;
+  if (showHid) {
+    const line = hb.querySelector(".us-hidline"), hl = hb.querySelector(".list");
+    line.replaceChildren(el("span", "", t("{n} hidden", { n: hidAgents.length })), svg(CHEV, 11, 1.6));
+    line.title = t("Hidden from this list only: their calls still count in the totals and the chart. Click to see them.");
+    line.setAttribute("aria-expanded", String(usageHidOpen));
+    line.onclick = () => { usageHidOpen = !usageHidOpen; renderUsageAnalytics(u); };
+    hl.hidden = !usageHidOpen;
+    hl.replaceChildren();
+    if (usageHidOpen) {
+      for (const g of hidAgents) {
+        const row = buildRow(g, (r, item, tailNode) => {
+          r.classList.add("hid", "acts");
+          const ub = el("button", "text us-unhide", t("Unhide"));
+          ub.type = "button";
+          ub.onclick = (e) => { e.stopPropagation(); hideUsageAgent(item.id, false); };
+          tailNode.append(ub);
+        });
+        hl.append(row);
+      }
+    }
   }
-  drawer.append(hd, list);
 }
 
 function renderUsage() {
   const u = usage;
   const view = $("#view-usage");
-  showUsageFolds();
   view.classList.remove("loading");
   view.removeAttribute("aria-busy");
   renderPeriod();
@@ -1197,208 +1633,29 @@ function renderUsage() {
         : "Gateway calls only; session-log calls are in Requests. Local rejections are excluded from totals.",
     );
   }
-  // On Overview, the 3-card strip shows spend cleanly; keep #usageCost empty
-  // so it never duplicates the total or forces .usage-head into .tight mode.
+  // On Overview, the unified 4-card top dashboard shows spend & KPIs cleanly;
+  // keep #usageCost empty and hide the legacy #stats strip once calls exist.
   costHead("", "", "");
   renderUsageOverview();
 
   const stats = $("#stats");
   stats.replaceChildren();
   const empty = !u.calls;
-  $("#chart").hidden = empty;
-  for (const id of ["usageAgents", "usageModels"]) $("#" + id).hidden = empty;
-  if (empty) $("#usageAgentsHid").hidden = true;
-  for (const h of $$("#view-usage .row-head:not(#quotaHead, .plugin-panel > .row-head)")) h.hidden = empty;
-  $("#usageKeysHead").hidden = $("#usageKeys").hidden = empty || !u.callerKeys?.length;
-  // each subscription account's share, by the account that answered (#557)
-  $("#usageAccountsHead").hidden = $("#usageAccounts").hidden = empty || !u.accounts?.length;
   if (empty) {
+    const ua = $("#usageAnalytics");
+    if (ua) ua.hidden = true;
+    $("#usageAgentsHid").hidden = true;
+    stats.hidden = false;
     stats.classList.add("empty");
     stats.append(el("div", "none", t(noCallsIn(period)) + " " + t("Point an agent at a catalog model and use it; every call through the gateway is counted here.")));
     $("#usageNote").textContent = "";
     $("#usageClear").hidden = true;
     return;
   }
+  stats.hidden = true;
   stats.classList.remove("empty");
-  const tile = (n, label, sub, title) => {
-    const t = el("div", "kpi");
-    if (title) t.title = title;
-    t.append(el("b", "", n), typeof label === "string" ? el("span", "", label) : label);
-    // a line in parts keeps each whole, wrapping between them rather than
-    // cutting the last off
-    if (Array.isArray(sub)) {
-      const s = el("small", "parts");
-      s.append(...usageParts(sub));
-      t.append(s);
-    } else if (sub) t.append(el("small", "", sub));
-    stats.append(t);
-  };
-  tile(fmtN(usageTokens(u)), usageTokensPick(), [t("{a} in · {b} out", { a: fmtN(u.input), b: fmtN(u.output) }), ...(usageWithCache && cacheOf(u) ? [t("{a} cache", { a: fmtN(cacheOf(u)) })] : [])]);
-  // cache reads are billed at a fraction of input, so how much of the prompt
-  // came from cache is the number that explains the bill; input here already
-  // excludes the cached tokens, read and written (the gateway subtracts
-  // them), so what was written counts in the prompt too: left out, a prompt
-  // written to the cache again at every turn showed a rate near 100%. The
-  // written count is secondary and only fits in the tooltip.
-  // a vendor that counts no cache (cache_unknown) is left out (#3464)
-  const hitRate = cacheHitOf(u);
-  const hit = u.cache_read && hitRate !== null ? t("hit rate {p}", { p: Math.round(100 * hitRate) + "%" }) : "";
-  tile(fmtN(u.cache_read), t("cache read"), hit, u.cache_write ? t("{n} written", { n: fmtN(u.cache_write) }) + cacheTTLs(u, fmtN) : "");
-  tile(fmtN(u.reasoning), t("reasoning"), t("inside output"));
-  tile(String(u.calls), t(u.calls === 1 ? "call" : "calls"), [u.errors ? t("{n} failed", { n: u.errors }) : "", u.retried ? t("{n} answered on a retry", { n: u.retried }) : "", u.unpriced ? t("{n} unpriced", { n: u.unpriced }) : ""].filter(Boolean).join(" · "), u.unpriced ? unpricedCallsWhy(u.unpriced) : "");
 
-  // the timeline: one bar per hour, day or week; output sits on top of input
-  const chart = $("#chart");
-  chart.replaceChildren();
-  const bars = el("div", "bars");
-  const peak = Math.max(1, ...u.series.map(usageTokens));
-  const labels = el("div", "labels");
-  const n = u.series.length;
-  const every = n <= 8 ? 1 : n <= 31 ? Math.ceil(n / 6) : Math.ceil(n / 5);
-  // the day in the reader's language (the label comes as "Sep 5" in every one)
-  const dayOf = (p) => u.bucket === "hour" || !p.time ? p.label : new Date(p.time).toLocaleDateString(intlLang(), { month: "short", day: "numeric" });
-  u.series.forEach((p, i) => {
-    const b = el("div", "bar");
-    const inp = el("i", "in"), out = el("i", "out");
-    // counted with the cache, its tokens are in the prompt's part
-    inp.style.height = (100 * (usageTokens(p) - p.output) / peak).toFixed(1) + "%";
-    out.style.height = (100 * p.output / peak).toFixed(1) + "%";
-    b.append(out, inp);
-    const when = u.bucket === "hour" ? `${p.label}:00` : u.bucket === "week" ? t("week of {label}", { label: dayOf(p) }) : dayOf(p);
-    b.title = p.calls ? t(p.calls === 1 ? "{when} · {tokens} tokens · {n} call" : "{when} · {tokens} tokens · {n} calls", { when, tokens: fmtN(usageTokens(p)), n: p.calls }) + (fmtCost(p) ? " · ≈" + fmtCost(p) : "") : t("{when} · nothing", { when });
-    bars.append(b);
-    const last = i === n - 1 && (n - 1) % every >= every / 2;
-    labels.append(el("span", "", i % every === 0 || last ? dayOf(p) : ""));
-  });
-  chart.append(el("div", "peak", fmtN(peak)), bars, labels);
-  fitChartLabels();
-
-  const total = Math.max(1, usageTokens(u));
-  const list = (id, groups, act) => {
-    const box = typeof id === "string" ? $("#" + id) : id;
-    keepIcons(box); // a logo made again blinks (keepIcons)
-    box.replaceChildren();
-    for (const g of groups) {
-      const r = el("div", "row stat");
-      r.dataset.id = g.id || "";
-      r.append(icon(g.icon || "generic"));
-      const who = el("div", "who");
-      who.append(el("div", "name" + (g.name ? "" : " faint"), g.name || t("account not recorded")));
-      const sub = [];
-      if (g.sub) sub.push(g.sub);
-      sub.push(t(g.calls === 1 ? "{n} call" : "{n} calls", { n: g.calls }));
-      // magpie's own calls apart from the agents' (#1839): magpie's row
-      // says it is, and a model's, a key's or an account's how many of
-      // its calls were
-      if (id === "usageAgents" && g.id === "magpie") who.firstChild.append(ownBadge());
-      else if (g.own?.calls) sub.push(ownCalls(g.own.calls));
-      if (g.errors) sub.push(t("{n} failed", { n: g.errors }));
-      // of those, the replies magpie ended stuck in a loop (#1858)
-      if (g.loops) sub.push(t("{n} looped", { n: g.loops }));
-      if (g.retried) sub.push(t("{n} answered on a retry", { n: g.retried }));
-      // how long the streamed replies took to begin, and how fast they
-      // wrote after (#196)
-      if (g.timed) {
-        sub.push(t("TTFT {ms}", { ms: ledTook(Math.round(g.ttft_ms / g.timed)) }));
-      }
-      const gs = ledGroupSpeed(g);
-      if (gs) sub.push(gs.text);
-      const subLine = el("div", "sub", sub.join(" · "));
-      if (g.own?.calls) subLine.title = ownWhy();
-      who.append(subLine);
-      r.append(who);
-      const share = el("div", "share");
-      const fill = el("i");
-      fill.style.width = Math.max(1.5, 100 * usageTokens(g) / total).toFixed(1) + "%";
-      share.append(fill);
-      share.title = t("{n}% of tokens", { n: Math.round(100 * usageTokens(g) / total) });
-      r.append(share);
-      const num = el("div", "num");
-      // how much of its prompt came from the cache, counted as the cache
-      // read tile counts it (#925)
-      const hitRate = cacheHitOf(g);
-      const hit = g.cache_read && hitRate !== null ? " · " + t("hit rate {p}", { p: Math.round(100 * hitRate) + "%" }) : "";
-      num.append(el("b", "", fmtN(usageTokens(g))), el("small", "", t("{a} in · {b} out", { a: fmtN(g.input), b: fmtN(g.output) }) + (g.cache_read ? " · " + t("{n} cached", { n: fmtN(g.cache_read) }) : "") + hit));
-      r.append(num);
-      r.append(el("div", "cost", fmtCost(g) ? "≈" + fmtCost(g) : ""));
-      if (act) act(r, g);
-      box.append(r);
-    }
-    keptIcons = null;
-  };
-  // a client hidden from the Agents list (ikunbots on X: curl,
-  // Go-http-client, python-httpx beside the agents in use) is left out of
-  // it, and only of it: the totals, the chart and every share above still
-  // count its calls. One line under the list says how many, and opens them.
-  const hid = new Set(state.settings?.usageAgentsHidden || []);
-  const hidden = u.agents.filter((g) => hid.has(g.id));
-  list("usageAgents", u.agents.filter((g) => !hid.has(g.id)), (r, g) => {
-    r.classList.add("acts");
-    const b = el("button", "icon us-more");
-    b.type = "button";
-    b.setAttribute("aria-haspopup", "menu");
-    b.setAttribute("aria-label", t("Actions for {name}", { name: g.name || g.id }));
-    b.append(svg(DOTS, 14, 2.2));
-    // a client magpie doesn't know can be counted as one of the agents
-    // it does (#1958, NorethSea): a bridge that starts Codex under a name
-    // of its own; the agent counting one has it put back on its own
-    const counted = Object.entries(state.settings?.clientAgents || {}).filter(([, as]) => as === g.id).map(([c]) => c);
-    const menu = () => {
-      const again = agentMenu?.anchor === b;
-      closeAgentMenu();
-      if (again) return;
-      openRowMenu(b, [
-        ...(countable(g.id) ? [{ name: "Count as an agent…", icon: COUNT_AS, run: () => pickCountAs(b, g) }] : []),
-        ...counted.map((c) => ({ name: t("Count {client} on its own", { client: c }), icon: OUT, run: () => countClientAs(c, "") })),
-        { name: "Hide from this list", icon: EYE_OFF, sep: countable(g.id) || counted.length > 0, run: () => hideUsageAgent(g.id, true) },
-      ]);
-    };
-    if (counted.length) {
-      const sub = r.querySelector(".who .sub");
-      sub.textContent = t("with {clients}", { clients: counted.join(", ") }) + " · " + sub.textContent;
-    }
-    b.onclick = (e) => { e.stopPropagation(); menu(); };
-    r.oncontextmenu = (e) => { e.preventDefault(); menu(); };
-    r.querySelector(".share").after(b);
-  });
-  const hb = $("#usageAgentsHid");
-  hb.hidden = !hidden.length;
-  if (!hidden.length) usageHidOpen = false;
-  const line = hb.querySelector(".us-hidline"), hl = hb.querySelector(".list");
-  line.replaceChildren(el("span", "", t("{n} hidden", { n: hidden.length })), svg(CHEV, 11, 1.6));
-  line.title = t("Hidden from this list only: their calls still count in the totals and the chart. Click to see them.");
-  line.setAttribute("aria-expanded", String(usageHidOpen));
-  line.onclick = () => { usageHidOpen = !usageHidOpen; renderUsage(); };
-  hl.hidden = !usageHidOpen;
-  list(hl, usageHidOpen ? hidden : [], (r, g) => {
-    r.classList.add("hid", "acts");
-    const b = el("button", "text us-unhide", t("Unhide"));
-    b.type = "button";
-    b.onclick = (e) => { e.stopPropagation(); hideUsageAgent(g.id, false); };
-    r.append(b);
-  });
-  // a model's usage cleared (CrazyMouse_TT on X: a local model deployed
-  // again, its requests, speed and cache wanted from nothing)
-  list("usageModels", u.models, (r, g) => {
-    if (!g.model) return;
-    r.classList.add("acts");
-    const b = el("button", "icon us-more");
-    b.type = "button";
-    b.setAttribute("aria-haspopup", "menu");
-    b.setAttribute("aria-label", t("Actions for {name}", { name: g.name || g.model }));
-    b.append(svg(DOTS, 14, 2.2));
-    const menu = () => {
-      const again = agentMenu?.anchor === b;
-      closeAgentMenu();
-      if (again) return;
-      openRowMenu(b, [{ name: "Clear usage…", icon: USAGE_CLEAR, run: () => clearUsage(g) }]);
-    };
-    b.onclick = (e) => { e.stopPropagation(); menu(); };
-    r.oncontextmenu = (e) => { e.preventDefault(); menu(); };
-    r.querySelector(".share").after(b);
-  });
-  list("usageAccounts", u.accounts || []);
-  list("usageKeys", u.callerKeys || []);
+  renderUsageAnalytics(u);
   $("#usageNote").textContent = t("Counted from the providers' own usage reports on every call through the gateway · {path}", { path: u.path });
   const clear = $("#usageClear");
   clear.hidden = false;
@@ -1474,7 +1731,7 @@ async function hideUsageAgent(id, hide) {
     if (!usage) return;
     renderUsage();
     // the focus stays on the list: the row put back, else the hidden line
-    const to = hide ? $("#usageAgentsHid .us-hidline") : $(`#usageAgents .row.stat[data-id="${CSS.escape(id)}"] .us-more`);
+    const to = hide ? $("#usageAgentsHid .us-hidline") : $(`#uaList .ua-row[data-id="${CSS.escape(id)}"] .us-more`);
     (to && !to.closest("[hidden]") ? to : null)?.focus({ preventScroll: true });
   };
   again();
@@ -1833,8 +2090,9 @@ function renderLedgerLoading() {
   view.classList.add("loading");
   view.setAttribute("aria-busy", "true");
   renderPeriod(true);
-  $("#usageCost").replaceChildren(el("span", "skeleton sk-cost"));
+  $("#usageCost").replaceChildren();
   $("#ledSum").textContent = "";
+  $("#ledSum").hidden = false;
   $("#ledPager").hidden = true;
   const wrap = $("#ledWrap");
   wrap.classList.remove("none");
@@ -2368,58 +2626,97 @@ function renderLedgerDash(l) {
   const rate = cacheHitOf(l);
   const strip = $("#ledKpi");
   strip.replaceChildren();
-  const block = (label, value, sub, cls, title) => {
+
+  const card = (ico, icoCls, label, rightEl, mainNodes, title) => {
     const b = el("div", "blk");
     if (title) b.title = title;
-    // a value in parts (an array) keeps each whole, wrapping between them
-    const v = el("span", "v" + (cls ? " " + cls : "") + (Array.isArray(value) ? " parts" : ""), Array.isArray(value) ? undefined : value);
-    // (a space between two stays out of them: one leading a part is dropped)
-    if (Array.isArray(value)) value.forEach((x, i) => v.append(...(i && /^\s/.test(x) ? [" "] : []), el("span", "", x.trim())));
-    b.append(el("span", "k", t(label)), v);
-    if (sub) b.append(sub);
+    const l1 = el("div", "ov-l1");
+    const tl = el("span", "ov-title");
+    tl.append(ovIcon(ico, icoCls), el("span", "k", t(label)));
+    l1.append(tl);
+    if (rightEl) l1.append(rightEl);
+    const l2 = el("div", "ov-l2");
+    l2.append(...mainNodes);
+    b.append(l1, l2);
     strip.append(b);
     return b;
   };
   const line = (...parts) => { const s = el("span", "sub"); s.append(...parts); return s; };
-  // a line holding a count's button wraps rather than cut the button off
-  // (German's "nach erneutem Versuch beantwortet" runs past a narrow card)
   const jumps = (...parts) => { const s = line(...parts); s.classList.add("jumps"); return s; };
-  // its parts kept whole, the cache's going under in a card too narrow for
-  // all three rather than cut (#2378: 缓存 879… in a wide window's five cards)
-  const tokParts = line(...usageParts([t("{a} in · {b} out", { a: fmtN(l.input), b: fmtN(l.output) }), t("{a} cache", { a: fmtN(l.cache_read + l.cache_write) })]));
-  tokParts.classList.add("parts");
-  block("Tokens", fmtN(total), tokParts, "", ledNum(total));
-  // a request is counted once, by how it ended: one a later try answered
-  // is not a failure, and is counted beside them as answered on a retry
-  // (小一 on Discord). Each count is a button for its requests in the list.
-  const jump = (text, to, title) => {
-    const b = el("button", "led-jump" + (to === "failed" ? " bad" : "") + (ledStatusOf() === to ? " on" : ""), text);
+  const jump = (text, to, title, pillCls) => {
+    const b = el("button", (pillCls ? "ov-pill " + pillCls + " " : "") + "led-jump" + (to === "failed" ? " bad" : "") + (ledStatusOf() === to ? " on" : ""), text);
     b.type = "button";
     b.title = title;
     b.setAttribute("aria-pressed", ledStatusOf() === to ? "true" : "false");
     b.onclick = () => ledShowStatus(ledStatusOf() === to ? "" : to);
     return b;
   };
-  block("Requests", ledNum(l.calls), l.errors
-    ? jumps(jump(t("{n} failed", { n: ledNum(l.errors) }), "failed", t("Show only the failed requests")), " · " + t("{p} succeeded", { p: (100 * (1 - l.errors / l.calls)).toFixed(1) + "%" }))
-    : line(t("none failed")));
-  if (l.retried) strip.lastChild.append(jumps(jump(t("{n} answered on a retry", { n: ledNum(l.retried) }), "retried", t("Show only the requests answered on a retry"))));
+
+  // 1. Requests & cost (with clickable failed/retried jump filters)
   const c = fmtCost(l);
-  block("Cost", c ? "≈" + c : "—", line(l.unpriced ? t(l.unpriced === 1 ? "{n} call had no known price and is not counted" : "{n} calls had no known price and are not counted", { n: l.unpriced }) : t("effective prices")), c ? "cost" : "");
-  const hit = block("Cache hit rate", rate === null ? "—" : (100 * rate).toFixed(1) + "%", cacheLeftOut(l) ? line(cacheLeftOut(l)) : null, "", t("The share of the prompt read from the cache"));
+  const reqBadge = l.errors
+    ? jump(t("{n} failed", { n: ledNum(l.errors) }), "failed", t("Show only the failed requests"), "ov-bad")
+    : el("span", "ov-pill ov-ok", t("none failed"));
+  const reqMain = [
+    el("b", "v", ledNum(l.calls)),
+    el("em", "", t(l.calls === 1 ? "request" : "requests")),
+    el("span", "ov-right-money" + (c ? "" : " faint"), c ? "≈" + c : "—"),
+  ];
+  const reqCard = card(OV_ICO_COST, "ico-green", "Requests & cost", reqBadge, reqMain, l.unpriced ? unpricedCallsWhy(l.unpriced) : "");
+  if (l.errors || l.retried) {
+    const subParts = [];
+    if (l.errors) subParts.push(t("{p} succeeded", { p: (100 * (1 - l.errors / l.calls)).toFixed(1) + "%" }));
+    if (l.retried) {
+      if (subParts.length) subParts.push(" · ");
+      subParts.push(jump(t("{n} answered on a retry", { n: ledNum(l.retried) }), "retried", t("Show only the requests answered on a retry")));
+    }
+    if (l.unpriced) {
+      if (subParts.length) subParts.push(" · ");
+      subParts.push(t("{n} unpriced", { n: ledNum(l.unpriced) }));
+    }
+    reqCard.append(jumps(...subParts));
+  } else {
+    reqCard.append(line(l.unpriced ? t(l.unpriced === 1 ? "{n} call had no known price and is not counted" : "{n} calls had no known price and are not counted", { n: l.unpriced }) : t("effective prices")));
+  }
+
+  // 2. Tokens (Requests totals always include cache)
+  const tokMain = [el("b", "v", fmtN(total))];
+  if (l.reasoning) tokMain.push(el("em", "", t("{n} reasoning", { n: fmtN(l.reasoning) })));
+  const tokCard = card(OV_ICO_TOK, "ico-blue", "Tokens", el("span", "ov-pill ov-muted", t("With cache")), tokMain, ledNum(total));
+  const tokParts = line(...usageParts([t("{a} in · {b} out", { a: fmtN(l.input), b: fmtN(l.output) }), t("{a} cache", { a: fmtN(l.cache_read + l.cache_write) })]));
+  tokParts.classList.add("parts");
+  tokCard.append(tokParts);
+
+  // 3. Cache hit rate (meter + write count + optional left-out note)
+  const hitBadge = l.cache_read ? el("span", "ov-pill ov-muted", t("{r} read", { r: fmtN(l.cache_read) })) : null;
+  const hitCard = card(OV_ICO_CACHE, "ico-cyan", "Cache hit rate", hitBadge, [el("b", "v", rate === null ? "—" : (100 * rate).toFixed(1) + "%")], t("The share of the prompt read from the cache"));
+  const meterRow = el("div", "ov-meter-row");
   const meter = el("div", "meter"), fill = el("i");
-  fill.style.width = (100 * (rate || 0)).toFixed(1) + "%";
+  fill.style.width = Math.max(0, Math.min(100, 100 * (rate || 0))).toFixed(1) + "%";
   meter.append(fill);
-  hit.append(meter);
-  // how fast the streamed replies wrote, and how long they took to begin (#860):
-  // the figure of more replies, its count beside it; the other under it; the
-  // wait for the first token on a line of its own, with how many it is of
-  // (Fallmonkey on Discord)
+  meterRow.append(meter, el("span", "ov-meter-txt", t("{w} write", { w: fmtN(l.cache_write) })));
+  hitCard.append(meterRow);
+  if (cacheLeftOut(l)) hitCard.append(line(cacheLeftOut(l)));
+
+  // 4. Speed & TTFT (keeps ledGroupSpeed semantics and detailed tooltip)
   const gs = ledGroupSpeed(l);
-  const ttft = ledTTFT(l) ? t("first token in {ms} on average", { ms: ledTook(ledTTFT(l)) }) + " · " + t(l.timed === 1 ? "{k} timed reply" : "{k} timed replies", { k: ledNum(l.timed) }) : t("no streamed replies timed");
-  const speedCard = block("Output speed", gs ? gs.mainParts : "—", gs?.other ? line(gs.other) : null,
-    "", [gs?.title, t("Output tokens a second after the first, over the streamed replies") + ". " + t("A reply that reasoned counts only its answer, from its first text: the reasoning was written before the stream showed it") + ". " + t("No answer text: speed includes reasoning only when visible reasoning streamed; hidden reasoning has no speed")].filter(Boolean).join("\n"));
-  speedCard.append(Object.assign(line(ttft), { className: "sub ttft" }));
+  const ttftMs = ledTTFT(l);
+  const timedLabel = l.timed ? t(l.timed === 1 ? "{k} timed reply" : "{k} timed replies", { k: ledNum(l.timed) }) : "";
+  const speedBadgeText = gs?.mainParts[1]?.trim() || timedLabel;
+  const speedBadge = speedBadgeText ? el("span", "ov-pill ov-muted", speedBadgeText) : null;
+  const speedMain = [el("b", "v", gs ? gs.mainParts[0] : (ttftMs ? ledTook(ttftMs) : "—"))];
+  const speedTitle = [gs?.title, t("Output tokens a second after the first, over the streamed replies") + ". " + t("A reply that reasoned counts only its answer, from its first text: the reasoning was written before the stream showed it") + ". " + t("No answer text: speed includes reasoning only when visible reasoning streamed; hidden reasoning has no speed")].filter(Boolean).join("\n");
+  const speedCard = card(OV_ICO_SPEED, "ico-amber", "Speed & TTFT", speedBadge, speedMain, speedTitle);
+  const speedSubs = [];
+  if (ttftMs) {
+    speedSubs.push(t("first token in {ms} on average", { ms: ledTook(ttftMs) }));
+    if (timedLabel && timedLabel !== speedBadgeText) speedSubs.push(timedLabel);
+  } else if (!gs) {
+    speedSubs.push(t("no streamed replies timed"));
+  }
+  if (gs?.other) speedSubs.push(gs.other);
+  if (speedSubs.length) speedCard.append(Object.assign(line(speedSubs.join(" · ")), { className: "sub ttft" }));
+
   drawLedTrend();
 }
 
@@ -3593,7 +3890,9 @@ function renderLedger(quiet) {
   renderPeriod();
   renderArchive();
 
-  costHead(fmtCost(l), l.unpriced ? unpricedCalls(l.unpriced) : "", unpricedCallsWhy(l.unpriced));
+  // Requests shows cost in its summary bar / 4-card dashboard; keep #usageCost
+  // empty so the top header never duplicates it.
+  costHead("", "", "");
 
   // the filters: choices seen in the period, and failures alone
   sessPick($("#ledPurpose"), "All purposes", ledPurpose, purposeOptions(l.purposes || [], ledPurpose), "Purpose", (v) => { ledPurpose = v; ledOwn("purpose"); ledOffset = 0; loadLedger().catch((e) => status(e.message, "err")); });
@@ -3638,50 +3937,31 @@ function renderLedger(quiet) {
   ledGroupTools(l);
   $("#ledExport").disabled = !l.total;
 
-  // requests as the cells above count them: a try handed on to the next is
-  // a row of its own, but no request
-  const calls = l.calls ?? l.total;
-  const sum = [t(calls === 1 ? "{n} request" : "{n} requests", { n: ledNum(calls) })];
-  if (l.total) {
-    sum.push(t("{n} in", { n: fmtN(l.input) }), t("{n} out", { n: fmtN(l.output) }), t("{n} cache write", { n: fmtN(l.cache_write) }), t("{n} cache read", { n: fmtN(l.cache_read) }));
-    if (l.errors) sum.push(t("{n} failed", { n: l.errors }));
-    if (l.retried) sum.push(t("{n} answered on a retry", { n: l.retried }));
-  }
-  $("#ledSum").textContent = sum.join(" · ");
-  // the period's replies that named another model, the switch beside says
-  // the same count
-  if (l.total && l.swaps) $("#ledSum").append(" · ", el("span", "mis", t(l.swaps === 1 ? "{n} served-model mismatch" : "{n} served-model mismatches", { n: ledNum(l.swaps) })));
-  // the two sources and their total, in the same block of cells as the totals
-  // above them: what magpie carried, what it only read about in the agents'
-  // own session files, and the two together. Each is a filter: picking one
-  // lists only its requests, and the total is the way back. Its own numbers
-  // are counted with the pick cleared (usage.RequestPage), so all three stay
-  // switchable whichever is on.
+  // The sources and their total as compact inline pills inside .fx-sum-head.
+  // Each is a filter: picking one lists only its requests, and the total is
+  // the way back. Its own numbers are counted with the pick cleared
+  // (usage.RequestPage), so all pills stay switchable whichever is on.
   const via = $("#ledVia");
   const thru = l.through || { calls: 0 }, dir = l.direct || { calls: 0 }, rep = l.reported || { calls: 0 };
   if (thru.calls + dir.calls + rep.calls > 0) {
-    // the total is the two sources added up, not the page's own totals: those
-    // are the rows the filter keeps, so with one source picked the total cell
-    // would read that one's figures under the whole period's count
     const all = {};
     for (const k of ["calls", "errors", "input", "output", "cache_read", "cache_write", "cache_unknown", "cache_unknown_calls", "cost", "timed", "ttft_ms", "decode_ms", "decode_out"]) {
       all[k] = (thru[k] || 0) + (dir[k] || 0) + (rep[k] || 0);
     }
     const tile = (b, label, calls, tot, pick) => {
       const on = ledVia === pick;
-      b.className = "blk" + (on ? " on" : "");
+      b.className = "blk led-via-pill" + (on ? " on" : "");
       b.type = "button";
       b.setAttribute("aria-pressed", on ? "true" : "false");
-      b.title = pick ? t("Show only these requests") : t("Show every request again");
-      const v = el("span", "v", ledNum(calls));
-      // the unit, so a bare number isn't read as the tokens below it
-      v.append(el("em", "", t(calls === 1 ? "request" : "requests")));
-      b.replaceChildren(el("span", "k", t(label)), v,
-        el("span", "sub", t("{n} tokens", { n: fmtN(allTokens(tot)) })));
+      b.title = (pick ? t("Show only these requests") : t("Show every request again")) + " · " + t("{n} tokens", { n: fmtN(allTokens(tot)) });
+      b.replaceChildren(
+        el("span", "k", t(label)),
+        el("b", "v", ledNum(calls)),
+        el("small", "sub", fmtN(allTokens(tot))),
+      );
       b.onclick = () => {
         const next = ledVia === pick ? "" : pick;
         if (next === ledVia) return;
-        // pressed at once, as the filters' pickers say theirs: the read can take seconds
         for (const c of via.children) {
           c.classList.toggle("on", c === b && !!next || c === via.firstElementChild && !next);
           c.setAttribute("aria-pressed", c.classList.contains("on") ? "true" : "false");
@@ -3693,11 +3973,7 @@ function renderLedger(quiet) {
       };
       return b;
     };
-    // the calls apps reported themselves (#1874) are a fourth cell, once
-    // there are some, or while they are the ones picked
     const n = rep.calls > 0 || ledVia === "reported" ? 4 : 3;
-    // the cells are the same elements from one redraw to the next, so
-    // one being pressed or focused is never swapped out from under a reader
     let cells = [...via.children];
     if (cells.length !== n) {
       cells = cells.slice(0, n);
@@ -3714,6 +3990,7 @@ function renderLedger(quiet) {
     via.replaceChildren();
     via.hidden = true;
   }
+  updateLedSum(l);
   const routeFilter = $("#ledRoute");
   routeFilter.hidden = !ledRoute;
   $("#ledRouteLabel").textContent = ledRouteInfo ? t("Request: {what}", { what: new Date(ledRouteInfo.time).toLocaleString(intlLang()) + " · " + ledRouteInfo.model }) : "";
@@ -5507,31 +5784,58 @@ const LED_TREND_KEY = "magpie.ledSumOpen";
 let ledTrendOpen = false;
 try { ledTrendOpen = localStorage.getItem(LED_TREND_KEY) === "1"; } catch {}
 let ledTrendWired = false, ledTrendFrame = 0;
-// syncLedTrend: the fold's body shows what the page drew into #ledDash and
-// #ledHeat, and the button only when there is something to open.
+// updateLedSum keeps #ledSum concise with the dashboard always expanded:
+// - When source pills (#ledVia) are hidden: shows request count + cost + alerts.
+// - When source pills are shown: only shows served-model mismatch warnings so
+//   nothing duplicates the 4 KPI cards directly underneath.
+function updateLedSum(l) {
+  const sumEl = $("#ledSum");
+  if (!sumEl) return;
+  if (!l) {
+    sumEl.replaceChildren();
+    sumEl.hidden = false;
+    return;
+  }
+  const via = $("#ledVia");
+  const viaShown = !!(via && !via.hidden);
+  const parts = [];
+  const push = (node) => {
+    if (parts.length) parts.push(" · ");
+    parts.push(node);
+  };
+  const calls = l.calls ?? l.total;
+  const c = fmtCost(l);
+  if (!viaShown) {
+    push(t(calls === 1 ? "{n} request" : "{n} requests", { n: ledNum(calls) }));
+    if (l.total) {
+      if (c) push(el("b", "led-sum-cost", "≈" + c));
+      if (l.errors) push(el("span", "led-sum-bad", t("{n} failed", { n: ledNum(l.errors) })));
+      if (l.retried) push(t("{n} answered on a retry", { n: ledNum(l.retried) }));
+    }
+  }
+  if (l.total && l.swaps) {
+    push(el("span", "mis", t(l.swaps === 1 ? "{n} served-model mismatch" : "{n} served-model mismatches", { n: ledNum(l.swaps) })));
+  }
+  sumEl.replaceChildren(...parts);
+  sumEl.hidden = viaShown && !parts.length;
+}
+
+// syncLedTrend: always show the dashboard & heatmap body whenever either has
+// content (no fold toggle), and re-measure charts once visible.
 function syncLedTrend() {
-  const body = $("#ledTrendBody"), btn = $("#ledTrendToggle");
-  if (!body || !btn) return;
+  const body = $("#ledTrendBody");
+  if (!body) return;
   const dash = $("#ledDash"), heat = $("#ledHeat");
   const any = !!dash && !dash.hidden || !!heat && !heat.hidden;
-  btn.hidden = !any;
-  body.hidden = !ledTrendOpen || !any;
-  btn.setAttribute("aria-expanded", String(!body.hidden));
-  // the heatmap and the chart are sized to the room they are in: once the
-  // fold is open, they read it again
+  body.hidden = !any;
+  updateLedSum(ledger);
   if (!body.hidden && !ledTrendFrame) {
     ledTrendFrame = requestAnimationFrame(() => { ledTrendFrame = 0; dispatchEvent(new Event("resize")); });
   }
 }
 function wireLedTrend() {
-  const btn = $("#ledTrendToggle");
-  if (!btn || ledTrendWired) return;
+  if (ledTrendWired) return;
   ledTrendWired = true;
-  btn.onclick = () => {
-    ledTrendOpen = !ledTrendOpen;
-    try { localStorage.setItem(LED_TREND_KEY, ledTrendOpen ? "1" : "0"); } catch {}
-    syncLedTrend();
-  };
   const obs = new MutationObserver(syncLedTrend);
   for (const n of [$("#ledDash"), $("#ledHeat")]) if (n) obs.observe(n, { attributes: true, attributeFilter: ["hidden"] });
   syncLedTrend();

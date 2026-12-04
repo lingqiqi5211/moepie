@@ -33,7 +33,20 @@ magpie.plugin("usage", (ctx) => {
   <div class="usage-pane" id="usagePane">
     <section class="usage-ov" id="usageOv" hidden>
       <div class="usage-ov-strip" id="usageOvStrip"></div>
-      <div class="usage-ov-drawer" id="usageOvDrawer" hidden></div>
+    </section>
+    <section class="stats" id="stats"></section>
+    <section class="usage-analytics" id="usageAnalytics" hidden>
+      <div class="ua-head">
+        <div class="segs" id="uaMetric"></div>
+        <span class="grow"></span>
+        <div class="segs" id="uaDim"></div>
+        <button class="ua-toggle" id="uaToggle" type="button" aria-expanded="true"></button>
+      </div>
+      <div class="ua-body" id="uaBody">
+        <div class="chart ua-chart" id="chart"></div>
+        <div class="ua-list" id="uaList"></div>
+        <div class="us-hid" id="usageAgentsHid" hidden><button class="text us-hidline" type="button" aria-expanded="false"></button><div class="list" hidden></div></div>
+      </div>
     </section>
     <div class="row-head quota-head" id="quotaHead" hidden>
       <span class="label" data-t>Allowances</span>
@@ -45,18 +58,7 @@ magpie.plugin("usage", (ctx) => {
     </div>
     <section class="subscription-usage" id="subscriptionUsage"></section>
     <div class="us-hid" id="quotaHid" hidden><button class="text us-hidline" type="button" aria-expanded="false"></button><div class="list" hidden></div></div>
-    <p class="usage-note" id="usageScope" data-t>Gateway calls only; session-log calls are in Requests. Local rejections are excluded from totals.</p>
-    <section class="stats" id="stats"></section>
-    <section class="chart" id="chart"></section>
-    <div class="row-head"><button class="fold" type="button" data-fold="agents" aria-expanded="true" aria-controls="usageAgents"><span class="label" data-t>Agents</span></button></div>
-    <div class="list" id="usageAgents"></div>
-    <div class="us-hid" id="usageAgentsHid" hidden><button class="text us-hidline" type="button" aria-expanded="false"></button><div class="list" hidden></div></div>
-    <div class="row-head"><button class="fold" type="button" data-fold="models" aria-expanded="true" aria-controls="usageModels"><span class="label" data-t>Models</span></button></div>
-    <div class="list" id="usageModels"></div>
-    <div class="row-head" id="usageAccountsHead" hidden><button class="fold" type="button" data-fold="accounts" aria-expanded="true" aria-controls="usageAccounts"><span class="label" data-t>Accounts</span></button></div>
-    <div class="list" id="usageAccounts" hidden></div>
-    <div class="row-head" id="usageKeysHead" hidden><button class="fold" type="button" data-fold="keys" aria-expanded="true" aria-controls="usageKeys"><span class="label" data-t>Gateway keys</span></button></div>
-    <div class="list" id="usageKeys" hidden></div>
+    <p class="usage-note" id="usageScope"></p>
     <p class="usage-note" id="usageNote"></p>
     <p class="usage-clear"><button class="text" id="usageClear" type="button" hidden><span data-t>Clear all usage…</span></button></p>
     <div class="plugin-slot" data-slot="usage" hidden></div>
@@ -83,12 +85,11 @@ magpie.plugin("usage", (ctx) => {
       <button class="text" id="ledExport" type="button" title="Save every request listed, all pages, as a CSV file in Downloads" data-tt><span data-t>Export CSV</span></button>
     </div>
     <div class="fx-sum" id="ledSumCard">
-      <div class="led-strip led-vias" id="ledVia" hidden></div>
       <div class="led-head fx-sum-head">
+        <div class="led-vias" id="ledVia" hidden></div>
         <p class="led-sum" id="ledSum"></p>
         <span class="grow"></span>
         <span class="led-arch" id="ledArchive"></span>
-        <button class="fx-fold" id="ledTrendToggle" type="button" aria-expanded="false" aria-controls="ledTrendBody"><span data-t>Trend and analysis</span><i aria-hidden="true"></i></button>
       </div>
       <div class="fx-sum-body" id="ledTrendBody" hidden>
         <div class="led-dash" id="ledDash" hidden>

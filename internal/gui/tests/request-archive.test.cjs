@@ -134,29 +134,23 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(await sw.getAttribute("aria-checked"), "false", "off unless turned on");
       assert.equal(await sw.getAttribute("title"), w.local, "no bucket: kept on this computer");
       // The summary card shares the list's width; its header keeps the
-      // archive between the total and the trend toggle, within its padding.
+      // archive switch at the right edge of the summary bar, within its padding.
       const head = page.locator("#ledSumCard .fx-sum-head");
-      const trend = page.locator("#ledTrendToggle");
-      const [swBox, sumBox, trendBox, cardBox, listBox] = await Promise.all([
-        sw, page.locator("#ledSum"), trend, page.locator("#ledSumCard"), page.locator("#ledWrap"),
+      const [swBox, sumBox, cardBox, listBox] = await Promise.all([
+        sw, page.locator("#ledSum"), page.locator("#ledSumCard"), page.locator("#ledWrap"),
       ].map((l) => l.boundingBox()));
-      assert.equal(await head.locator("#ledArchive, #ledTrendToggle").count(), 2, "both controls belong to the summary header");
+      assert.equal(await head.locator("#ledArchive").count(), 1, "archive control belongs to the summary header");
       assert(Math.abs(cardBox.x - listBox.x) <= 2 && Math.abs(cardBox.x + cardBox.width - (listBox.x + listBox.width)) <= 2, "the summary card and list share their edges");
-      assert(sumBox.x + sumBox.width <= swBox.x && swBox.x + swBox.width <= trendBox.x, "total, archive and trend do not overlap and keep their order");
+      assert(sumBox.x + sumBox.width <= swBox.x, "total and archive do not overlap and keep their order");
       const headerRight = await head.evaluate((e) => e.getBoundingClientRect().right - parseFloat(getComputedStyle(e).paddingRight));
-      assert(Math.abs(trendBox.x + trendBox.width - headerRight) <= 2, "the trend toggle ends at the header's padded right edge");
+      assert(Math.abs(swBox.x + swBox.width - headerRight) <= 2, "the archive switch ends at the header's padded right edge");
       assert(swBox.y + swBox.height <= listBox.y, "the switch is over the list");
       assert(Math.abs(swBox.y + swBox.height / 2 - (sumBox.y + sumBox.height / 2)) <= 3, "on the line of the requests' sum");
-      assert(Math.abs(swBox.y + swBox.height / 2 - (trendBox.y + trendBox.height / 2)) <= 3, "both controls share the summary's line");
 
       for (const width of [640, 390]) {
         await page.setViewportSize({ width, height: 760 });
-        const [card, ...boxes] = await Promise.all([page.locator("#ledSumCard"), sw, trend].map((l) => l.boundingBox()));
-        for (const box of boxes) {
-          assert(box.x >= card.x && box.x + box.width <= card.x + card.width && box.y >= card.y && box.y + box.height <= card.y + card.height, `controls stay inside the summary at ${width}px`);
-        }
-        const [a, b] = boxes;
-        assert(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y, `controls do not overlap at ${width}px`);
+        const [card, box] = await Promise.all([page.locator("#ledSumCard"), sw].map((l) => l.boundingBox()));
+        assert(box.x >= card.x && box.x + box.width <= card.x + card.width && box.y >= card.y && box.y + box.height <= card.y + card.height, `archive control stays inside the summary at ${width}px`);
       }
       await page.setViewportSize({ width: 1000, height: 760 });
 
