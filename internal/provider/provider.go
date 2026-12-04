@@ -162,6 +162,11 @@ type Provider struct {
 	// Code's own sign-in, which magpie still moves: the gateway serves no
 	// request on them (KeptToAgent; myduso on Discord).
 	SwitchOnly bool `json:"switchOnly,omitempty"`
+	// DefaultMode is, for Antigravity, the channel-wide default mode for
+	// accounts without an explicit AccountModes override: "proxy" (gateway
+	// reverse proxy), "acp" (direct via local agy CLI / agy-cli plugin), or
+	// "switch" (switch accounts only). Kept synced with SwitchOnly.
+	DefaultMode string `json:"defaultMode,omitempty"`
 
 	// MaxConcurrency is how many requests may be out at the vendor at once
 	// on each of its keys or accounts (Discord, Lemon: a Codex account is
@@ -878,7 +883,7 @@ func withPicks(a, pk Provider) Provider {
 func accountSettings(a, pk Provider) Provider {
 	a.PickedFrom, a.Delisted = pk.PickedFrom, pk.Delisted
 	a.Models, a.Unlisted, a.Off, a.Fallback, a.Routing, a.Affinity, a.KeepLogin, a.KeepLoginAs, a.Contexts, a.Family = pk.Models, pk.Unlisted, pk.Off, pk.Fallback, pk.Routing, pk.Affinity, pk.KeepLogin, pk.KeepLoginAs, pk.Contexts, pk.Family
-	a.SwitchOnly = pk.SwitchOnly
+	a.SwitchOnly, a.DefaultMode = pk.SwitchOnly, pk.DefaultMode
 	a.Sink, a.NoModels, a.BestInFamily = pk.Sink, pk.NoModels, pk.BestInFamily
 	a.NativeCompaction = pk.NativeCompaction
 	a.PromptAsWritten = pk.PromptAsWritten
@@ -1599,6 +1604,7 @@ func normalize(p Provider) Provider {
 	}
 	p.AccountConcurrency = normalAccountConcurrency(p.AccountConcurrency)
 	p.AccountWeights = normalAccountWeights(p.AccountWeights)
+	p.DefaultMode, p.SwitchOnly = normalDefaultMode(p.ID, p.DefaultMode, p.SwitchOnly)
 	p.AccountModes = normalAccountModes(p.AccountModes)
 	p.QueueLimit, p.QueueWait = min(max(p.QueueLimit, 0), MaxQueueLimit), min(max(p.QueueWait, 0), MaxQueueWait)
 	p.MaxRPM = min(max(p.MaxRPM, 0), MaxRPMLimit)

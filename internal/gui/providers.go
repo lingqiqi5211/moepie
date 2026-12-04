@@ -247,6 +247,11 @@ type providerJSON struct {
 	// Claude's, the accounts are kept to Claude Code's own sign-in and
 	// serve no request through magpie (myduso on Discord)
 	SwitchOnly bool `json:"switchOnly,omitempty"`
+	// DefaultMode: Antigravity channel default ("proxy", "acp", or "switch").
+	DefaultMode string `json:"defaultMode,omitempty"`
+	// AgyCLIReady: whether the agy-cli plugin (@magpie-community/opencode-agy-cli-auth)
+	// is installed and enabled (required for Antigravity "acp" direct mode).
+	AgyCLIReady bool `json:"agyCliReady,omitempty"`
 	// CapStop and CapCareful: how its accounts end at their caps
 	// (plugins#349), set on their own with capstop and capcareful
 	CapStop    bool `json:"capStop,omitempty"`
@@ -688,11 +693,15 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		Catalog: p.Catalog, Website: p.Website, KeysURL: p.KeysURL,
 		Proxy: p.Proxy, AccountProxies: p.AccountProxies, AccountModels: p.AccountModels, AccountCaps: p.AccountCaps, AccountWindowCaps: p.AccountWindowCaps, AccountNames: p.AccountNames, Headers: p.Headers, ExtraBody: p.ExtraBody, Searches: p.Searches, Cline: p.ClinePinnable(), PinUpstream: p.PinUpstream, Unredacted: p.Unredacted, CountFree: p.CountFree, InsecureTLS: p.InsecureTLS, TakesInsecureTLS: p.TakesInsecureTLS(), LimitRestOff: p.LimitRestOff, NativeCompaction: p.NativeCompaction, CarriesCompaction: p.CarriesCompaction(), PassUserAgent: p.PassUserAgent, OwnClient: p.OwnClient(), AuthHeader: p.AuthHeader, BothAuth: p.BothAuth(), BalanceURL: p.BalanceURL, BalancePath: p.BalancePath, BalanceMethod: p.BalanceMethod, ModelsURL: p.ModelsURL,
 		Ready: p.Ready(), Chosen: p.PicksOf(avail), ModelListLimit: p.ModelListLimit(), Agents: make([]providerAgent, 0, len(agents)), Models: make([]modelJSON, 0, len(avail)),
-		Fallback: p.Fallback, Routing: p.Routing, Sink: p.Sink, Affinity: p.Affinity, KeepLogin: p.KeepLogin, KeepLoginAs: p.KeepLoginAs, SwitchOnly: p.SwitchOnly, CapStop: p.CapStop, CapCareful: p.CapCareful, Unlisted: p.Unlisted, NoModels: p.ServesNone(), BestInFamily: p.BestInFamily && len(p.Models) == 0 && !p.NoModels, Off: p.Off, Contexts: p.Contexts,
+		Fallback: p.Fallback, Routing: p.Routing, Sink: p.Sink, Affinity: p.Affinity, KeepLogin: p.KeepLogin, KeepLoginAs: p.KeepLoginAs, SwitchOnly: p.SwitchOnly, DefaultMode: p.DefaultMode, CapStop: p.CapStop, CapCareful: p.CapCareful, Unlisted: p.Unlisted, NoModels: p.ServesNone(), BestInFamily: p.BestInFamily && len(p.Models) == 0 && !p.NoModels, Off: p.Off, Contexts: p.Contexts,
 		MaxConcurrency: p.MaxConcurrency, PluginConcurrency: p.PluginConcurrency(), MaxAccounts: p.MaxAccounts, PluginAccounts: p.PluginAtOnce(), PriceRate: p.PriceRate,
 		RateWindows: p.RateWindows, RateNow: rateNowOf(p, time.Now()),
 		AccountConcurrency: p.AccountConcurrency, AccountWeights: p.AccountWeights, AccountModes: p.AccountModes, QueueLimit: p.QueueLimit, QueueWait: p.QueueWait, FirstToken: p.FirstToken, MaxRPM: p.MaxRPM,
 		Outputs: provider.OutputsOf(p.ID), Compacts: provider.CompactsOf(p.ID),
+	}
+	if p.ID == "antigravity" && p.Account != nil && p.Account.Agent == "antigravity" {
+		out.DefaultMode = p.ChannelAccountMode()
+		out.AgyCLIReady = provider.AgyCLIPluginInstalled()
 	}
 	if p.Account != nil {
 		for _, r := range p.AccountRefs() {
@@ -1930,6 +1939,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 					in.KeepLogin = old.KeepLogin // set on its own, with keeplogin
 					in.KeepLoginAs = old.KeepLoginAs
 					in.SwitchOnly = old.SwitchOnly
+					in.DefaultMode = old.DefaultMode
 					in.CapStop, in.CapCareful = old.CapStop, old.CapCareful // capstop, capcareful
 					in.Off = old.Off                                        // and this with off and on
 					if in.Contexts == nil {
@@ -2095,6 +2105,20 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			}
 		case "accountmode":
 			if err := provider.SetAccountMode(in.ID, req.Account, req.Mode); err != nil {
+				fail(rw, err)
+				return
+			}
+			if in.ID == "antigravity" && strings.EqualFold(strings.TrimSpace(req.Mode), provider.AccountModeACP) && req.Account != "" {
+				acct := req.Account
+				go func() {
+					ctx, cancel := context.WithTimeout(provider.Via(context.Background(), "antigravity"), 2*time.Minute)
+					defer cancel()
+					_, _ = provider.EnsureAgyCLIAccount(ctx, acct)
+				}()
+			}
+			agent.SyncCatalogSoon()
+		case "defaultmode":
+			if err := provider.SetDefaultMode(in.ID, req.Mode); err != nil {
 				fail(rw, err)
 				return
 			}

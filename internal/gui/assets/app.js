@@ -13126,20 +13126,27 @@ function renderAccounts(a, p) {
     cb.onchange = () => accountAction("provider/switchonly", { id: p.id, switchOnly: cb.checked }, cb.checked ? on : off);
     list.append(el("div", "switch-only", only));
   } else if (p && agyProv) {
+    const def = agyDefaultMode(p), acpReady = !!p.agyCliReady;
     const box = el("div", "switch-only agy-mode-row");
     const seg = el("div", "segs");
-    for (const [isSwitch, label] of [[false, t("Gateway proxy")], [true, t("Switch accounts only")]]) {
-      const b = el("button", "opt" + (!!p.switchOnly === isSwitch ? " on" : ""), label);
+    for (const [mode, label] of [["proxy", t("Gateway proxy")], ["acp", t("ACP direct")], ["switch", t("Switch accounts only")]]) {
+      const need = mode === "acp" && !acpReady;
+      const b = el("button", "opt" + (def === mode ? " on" : "") + (need ? " need-plugin" : ""), label);
       b.type = "button";
+      if (need) b.title = t("ACP direct requires the agy-cli plugin (@magpie-community/opencode-agy-cli-auth). Install and enable it in Plugins first.");
       b.onclick = () => {
-        if (!!p.switchOnly === isSwitch) return;
-        accountAction("provider/switchonly", { id: p.id, switchOnly: isSwitch },
-          isSwitch ? t("Antigravity defaults to switch-only; accounts set to proxy still route through the gateway")
-            : t("Antigravity defaults to gateway reverse-proxy; switch-only accounts stay off the gateway"));
+        if (def === mode) return;
+        if (need) return status(t("ACP direct requires the agy-cli plugin (@magpie-community/opencode-agy-cli-auth). Install and enable it in Plugins first."), "err");
+        accountAction("provider/defaultmode", { id: p.id, mode },
+          mode === "acp" ? t("Antigravity defaults to ACP direct (via agy-cli plugin); each account can still override")
+            : mode === "switch" ? t("Antigravity defaults to switch-only; accounts set to proxy still route through the gateway")
+              : t("Antigravity defaults to gateway reverse-proxy; switch-only accounts stay off the gateway"));
       };
       seg.append(b);
     }
-    const note = el("span", "note", t("Channel default; each account above can override. Only proxy accounts join gateway routing & key allocation."));
+    const note = el("span", "note", acpReady
+      ? t("Channel default; each account above can override. Proxy and ACP accounts join gateway routing & key allocation.")
+      : t("Channel default; each account above can override. ACP direct requires the agy-cli plugin (@magpie-community/opencode-agy-cli-auth)."));
     box.append(el("span", "", t("Default mode")), seg, note);
     list.append(box);
   }
@@ -13855,33 +13862,41 @@ function windowCapMeter(m, p, user, w) {
   };
   return b;
 }
+function agyDefaultMode(p) {
+  return p?.defaultMode === "acp" ? "acp" : p?.defaultMode === "switch" || p?.switchOnly ? "switch" : "proxy";
+}
 function accountModeOf(p, user) {
   const m = p?.accountModes?.[String(user || "").trim().toLowerCase()] || "";
   return m === "direct" ? "switch" : m;
 }
 function accountModePill(p, user) {
-  const own = accountModeOf(p, user);
-  const eff = own || (p.switchOnly ? "switch" : "proxy");
-  const label = own === "proxy" ? t("Reverse proxy") : own === "switch" ? t("Switch only") : (eff === "switch" ? t("Default · Switch only") : t("Default · Proxy"));
-  const cls = "amode" + (own ? " set" : "") + (eff === "switch" ? " direct" : "");
+  const def = agyDefaultMode(p), own = accountModeOf(p, user), eff = own || def, acpReady = !!p.agyCliReady;
+  const label = own === "proxy" ? t("Reverse proxy") : own === "acp" ? t("ACP direct") : own === "switch" ? t("Switch only")
+    : eff === "acp" ? t("Default · ACP") : eff === "switch" ? t("Default · Switch only") : t("Default · Proxy");
+  const cls = "amode" + (own ? " set" : "") + (eff === "switch" ? " direct" : eff === "acp" ? " acp" : "");
   const pill = el("button", cls, label);
   pill.type = "button";
-  pill.title = eff === "switch"
-    ? t("Switch accounts only: excluded from gateway routing & key allocation. Click to change")
-    : t("Gateway proxy: participates in reverse-proxy routing & key allocation. Click to change");
+  pill.title = eff === "acp" ? t("ACP direct: routes via local agy CLI (requires agy-cli plugin). Click to change")
+    : eff === "switch" ? t("Switch accounts only: excluded from gateway routing & key allocation. Click to change")
+      : t("Gateway proxy: participates in reverse-proxy routing & key allocation. Click to change");
   pill.setAttribute("aria-haspopup", "menu");
   pill.setAttribute("aria-expanded", "false");
-  const set = (mode) => accountAction("provider/accountmode", { id: p.id, account: user, mode },
-    mode === "proxy" ? t("{who} uses gateway reverse-proxy", { who: user })
-      : mode === "switch" ? t("{who} stays switch-only (off gateway routing)", { who: user })
-      : t("{who} follows channel default", { who: user }));
+  const set = (mode) => {
+    if (mode === "acp" && !acpReady) return status(t("ACP direct requires the agy-cli plugin (@magpie-community/opencode-agy-cli-auth). Install and enable it in Plugins first."), "err");
+    accountAction("provider/accountmode", { id: p.id, account: user, mode },
+      mode === "proxy" ? t("{who} uses gateway reverse-proxy", { who: user })
+        : mode === "acp" ? t("{who} uses ACP direct (via agy-cli plugin)", { who: user })
+          : mode === "switch" ? t("{who} stays switch-only (off gateway routing)", { who: user })
+            : t("{who} follows channel default", { who: user }));
+  };
   pill.onclick = (e) => {
     e.stopPropagation();
     if (pill.classList.contains("open")) return closeProtoMenu();
-    const defLabel = p.switchOnly ? t("Switch accounts only") : t("Gateway proxy");
+    const defLabel = def === "acp" ? t("ACP direct") : def === "switch" ? t("Switch accounts only") : t("Gateway proxy");
     openProtoMenu(pill, [
       { v: "", name: t("Follow channel ({mode})", { mode: defLabel }), literalName: true, note: t("Inherit the channel default below") },
       { v: "proxy", name: t("Gateway proxy"), note: t("Participate in gateway routing & key allocation") },
+      { v: "acp", name: t("ACP direct"), note: acpReady ? t("Route via local agy CLI (agy-cli plugin)") : t("Requires the agy-cli plugin (@magpie-community/opencode-agy-cli-auth)") },
       { v: "switch", name: t("Switch accounts only"), note: t("Excluded from gateway routing & key allocation") },
     ], own, set, t("Account mode for {user}", { user }), "sess-menu");
   };

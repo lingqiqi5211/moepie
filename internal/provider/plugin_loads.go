@@ -101,15 +101,12 @@ func accountLoads(pp plugin.Provider, accounts []pluginLogin, own string, now ti
 // provider not a plugin's, or one with no load reported at all, whose
 // accounts are then never read.
 func (p Provider) ModelLoadSpans(now time.Time) func(model string) (LoadSpan, bool) {
-	if !p.IsPlugin() {
+	pp, ok := p.pluginProvider()
+	if !ok {
 		return nil
 	}
-	pp := *p.Account.plugin
 	if _, ok := plugin.LoadedModels(now)[pp.ID]; !ok {
 		return nil
-	}
-	if cur, ok := PluginOf(p.ID); ok {
-		pp = cur
 	}
 	accounts := loadAccounts(pp)
 	return func(model string) (LoadSpan, bool) {

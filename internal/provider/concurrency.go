@@ -23,13 +23,11 @@ func (p Provider) Concurrency() int {
 // at once, as it lists it now; 0 for none, or for a provider no plugin
 // gives.
 func (p Provider) PluginConcurrency() int {
-	if !p.IsPlugin() {
+	pp, ok := p.pluginProvider()
+	if !ok {
 		return 0
 	}
-	if cur, ok := PluginOf(p.ID); ok {
-		return max(cur.MaxConcurrency, 0)
-	}
-	return max(p.Account.plugin.MaxConcurrency, 0)
+	return max(pp.MaxConcurrency, 0)
 }
 
 // AtOnce is how many of the provider's accounts or keys take requests at
@@ -55,13 +53,11 @@ func (p Provider) AtOnce() int {
 // says may take requests at the same time, as it lists it now; 0 for none,
 // or for a provider no plugin gives.
 func (p Provider) PluginAtOnce() int {
-	if !p.IsPlugin() {
+	pp, ok := p.pluginProvider()
+	if !ok {
 		return 0
 	}
-	if cur, ok := PluginOf(p.ID); ok {
-		return min(max(cur.MaxAccounts, 0), MaxLimit)
-	}
-	return min(max(p.Account.plugin.MaxAccounts, 0), MaxLimit)
+	return min(max(pp.MaxAccounts, 0), MaxLimit)
 }
 
 // SetAtOnce sets how many of the provider's accounts or keys take requests

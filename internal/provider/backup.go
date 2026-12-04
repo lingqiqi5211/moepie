@@ -112,7 +112,7 @@ func Mirror(ps []Provider, gs []Group) error {
 		}
 		if h, ok := here[p.ID]; ok {
 			p = KeepSecrets(p, h, p.Key == "" && len(p.Keys) == 0)
-			p.KeepLogin, p.KeepLoginAs, p.SwitchOnly = h.KeepLogin, h.KeepLoginAs, h.SwitchOnly
+			p.KeepLogin, p.KeepLoginAs, p.SwitchOnly, p.DefaultMode = h.KeepLogin, h.KeepLoginAs, h.SwitchOnly, h.DefaultMode
 		} else {
 			p.KeepLoginAs = "" // an account signed in on the other computer
 		}

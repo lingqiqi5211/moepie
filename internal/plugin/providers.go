@@ -164,6 +164,12 @@ type Provider struct {
 	Accounts []Account `json:"accounts"`
 	// Single is the auth hook declaring that sign-in replaces one identity.
 	Single bool `json:"single,omitempty"`
+	// Importable says the plugin takes accounts from a file (auth.import).
+	Importable  bool              `json:"importable,omitempty"`
+	ImportFrom  string            `json:"importFrom,omitempty"`
+	ImportFroms map[string]string `json:"importFroms,omitempty"`
+	// CLI is the vendor CLI the plugin runs through and can install itself (auth.cli).
+	CLI *CLI `json:"cli,omitempty"`
 	// MaxConcurrency is how many requests the plugin says each of its
 	// accounts takes at once (magpie's own field, which OpenCode ignores:
 	// the auth hook's maxConcurrency, else package.json's
@@ -1073,6 +1079,51 @@ func Take(ctx context.Context, provider string, keys []string) (map[string]map[s
 // Restore puts auth back as provider's account key.
 func Restore(ctx context.Context, provider, key string, auth map[string]any) error {
 	return Call(ctx, "import", map[string]any{"provider": provider, "key": key, "auth": auth}, nil)
+}
+
+// CLI is a vendor CLI a plugin can install.
+type CLI struct {
+	Name   string `json:"name"`
+	Manual string `json:"manual,omitempty"`
+}
+
+// Imported is the outcome of one account handed to ImportFiles.
+type Imported struct {
+	Status   string `json:"status"`
+	User     string `json:"user"`
+	Error    string `json:"error"`
+	Provider string `json:"provider"`
+	Account  string `json:"account"`
+}
+
+// ImportFiles hands texts to provider's import hook (auth.import) and keeps
+// each account it took, through the proxy ctx carries.
+func ImportFiles(ctx context.Context, provider string, texts []string) ([]Imported, error) {
+	var r struct {
+		Results []Imported `json:"results"`
+	}
+	if err := Call(ctx, "importFiles", map[string]any{"provider": provider, "texts": texts, "proxy": proxyOf(ctx)}, &r); err != nil {
+		return nil, err
+	}
+	return r.Results, nil
+}
+
+// CLIInstalled asks the plugin whether the CLI its Provider.CLI names is on
+// this machine.
+func CLIInstalled(ctx context.Context, provider string) (bool, error) {
+	var r struct {
+		Installed bool `json:"installed"`
+	}
+	if err := Call(ctx, "cliInstalled", map[string]any{"provider": provider}, &r); err != nil {
+		return false, err
+	}
+	return r.Installed, nil
+}
+
+// InstallCLI has the plugin install the CLI its Provider.CLI names, through
+// the proxy ctx carries.
+func InstallCLI(ctx context.Context, provider string) error {
+	return Call(ctx, "installCli", map[string]any{"provider": provider, "proxy": proxyOf(ctx)}, nil)
 }
 
 // Usage is how much of its allowance one account has used, as the

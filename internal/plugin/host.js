@@ -2109,6 +2109,8 @@ async function providers({ proxies } = {}) {
       api: p.api ?? "",
       methods: methods(a.auth),
       single: a.auth.single === true,
+      ...importOf(a.auth),
+      ...cliOf(a.auth),
       icon: iconOf(a),
       usage: typeof a.auth.usage === "function",
       checkin: typeof a.auth.checkin === "function",
@@ -2294,6 +2296,71 @@ async function apiKey({ provider, method, inputs, key, account, proxy }) {
   const r = await via.run(proxy ?? "", () => inScope(provider, at, () => m.authorize(inputs ?? {})))
   if (!r || r.type !== "success") return failed(r)
   return { ok: true, ...save(provider, at, r, inputs, key) }
+}
+
+function keptAs(r) {
+  if ("refresh" in r || "key" in r) return r
+  if (typeof r.access === "string" && r.access) return { ...r, refresh: "" }
+  return null
+}
+
+const IMPORT_MOST = 100
+
+function importOf(auth) {
+  if (typeof auth?.import !== "function") return {}
+  const from = shown(auth.importFrom, 300)
+  const froms = inLanguages(auth.importFroms, 300)
+  return { importable: true, ...(from ? { importFrom: from } : {}), ...(froms ? { importFroms: froms } : {}) }
+}
+
+function cliOf(auth) {
+  const c = auth?.cli
+  if (!c || typeof c !== "object" || typeof c.installed !== "function" || typeof c.install !== "function") return {}
+  const name = shown(c.name, 80)
+  if (!name) return {}
+  const manual = shown(c.manual, 300)
+  return { cli: { name, ...(manual ? { manual } : {}) } }
+}
+
+function cliHook(provider) {
+  const c = authOf(provider).cli
+  if (!cliOf({ cli: c }).cli) throw new Error(`${provider} names no CLI to install`)
+  return c
+}
+
+async function cliInstalled({ provider }) {
+  return { installed: (await cliHook(provider).installed()) === true }
+}
+
+async function installCli({ provider, proxy }) {
+  const c = cliHook(provider)
+  await via.run(proxy ?? "", () => c.install({}))
+  return null
+}
+
+async function importFiles({ provider, texts, proxy }) {
+  const a = authOf(provider)
+  if (typeof a.import !== "function") throw new Error(`${provider} takes no accounts from a file`)
+  const files = (Array.isArray(texts) ? texts : []).filter((t) => typeof t === "string" && t.trim())
+  const got = await via.run(proxy ?? "", () => inScope(provider, freshKey(provider), () => a.import(files, {})))
+  const list = (Array.isArray(got) ? got : got ? [got] : []).slice(0, IMPORT_MOST)
+  const results = []
+  for (const r of list) {
+    const user = typeof whoOf(r) === "string" ? whoOf(r).slice(0, 200) : ""
+    if (!r || r.type !== "success") {
+      results.push({ status: "failed", user, error: failed(r).error || `${provider} didn't take it` })
+      continue
+    }
+    const kept = keptAs(r)
+    if (!kept) {
+      results.push({ status: "failed", user, error: `${provider} gave nothing to keep` })
+      continue
+    }
+    const had = new Set(accountsOf(readAuth(), r.provider ?? provider))
+    const saved = save(provider, signInKey(provider), kept)
+    results.push({ status: had.has(saved.account) ? "updated" : "added", user, ...saved })
+  }
+  return { results }
 }
 
 // ---- renewing a sign-in ------------------------------------------------------
@@ -2800,6 +2867,9 @@ const handlers = {
   callback,
   tool: runTool,
   apiKey,
+  importFiles,
+  cliInstalled,
+  installCli,
   load,
   usage,
   checkin,

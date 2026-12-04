@@ -60,14 +60,11 @@ const FallbackHeader = "X-Magpie-Fallback"
 // a plugin's first fetch waits for besides its vendor. A failure is left
 // for the fetch to meet and say.
 func (p Provider) warmPlugin(ctx context.Context) {
-	if !p.IsPlugin() {
+	pp, ok := p.pluginProvider()
+	if !ok {
 		return
 	}
-	id := p.Account.plugin.ID
-	if cur, ok := PluginOf(p.ID); ok {
-		id = cur.ID
-	}
-	_, _ = plugin.LoaderOptions(p.Via(ctx), id, p.Account.pluginKey)
+	_, _ = plugin.LoaderOptions(p.Via(ctx), pp.ID, p.Account.pluginKey)
 }
 
 // PluginID is the id magpie gives the provider OpenCode calls id: the same,
@@ -157,13 +154,26 @@ func (p Provider) PluginProvider() string {
 // other routes, the images API among them, its fetch sends under the same
 // base: SenseNova's plugin at token.sensenova.cn/v1. A plugin of a vendor
 // with an API of its own (Cursor's, Kiro's) speaks another package.
-func (p Provider) PluginOpenAICompatible(model string) bool {
+// pluginProvider returns the live plugin.Provider backing p, preferring the
+// plugin's own ID before p.ID so an ACP-wrapped built-in (p.ID="antigravity",
+// plugin.ID="agy-cli") always resolves agy-cli rather than antigravity-plugin.
+func (p Provider) pluginProvider() (plugin.Provider, bool) {
 	if !p.IsPlugin() {
-		return false
+		return plugin.Provider{}, false
 	}
-	pp := *p.Account.plugin
-	if cur, ok := PluginOf(p.ID); ok {
-		pp = cur
+	if cur, ok := PluginOf(PluginID(p.Account.plugin.ID)); ok {
+		return cur, true
+	}
+	if cur, ok := PluginOf(p.ID); ok && cur.ID == p.Account.plugin.ID {
+		return cur, true
+	}
+	return *p.Account.plugin, true
+}
+
+func (p Provider) PluginOpenAICompatible(model string) bool {
+	pp, ok := p.pluginProvider()
+	if !ok {
+		return false
 	}
 	m, ok := pluginModel(pp, model)
 	return ok && firstOf(m.NPM, pp.NPM) == "@ai-sdk/openai-compatible"
@@ -279,10 +289,7 @@ func pluginOwnModel(pp plugin.Provider, id string) (plugin.Model, bool) {
 // model at (m.serviceTiers, #2514): none for a provider not a plugin's, or
 // a model it doesn't list.
 func PluginTiers(p Provider, model string) []string {
-	if !p.IsPlugin() {
-		return nil
-	}
-	pp, ok := PluginOf(p.ID)
+	pp, ok := p.pluginProvider()
 	if !ok {
 		return nil
 	}
@@ -425,12 +432,9 @@ func PluginListError(pp plugin.Provider, key string) string {
 // ListError is why a plugin's account lists only the plugin's defaults,
 // "" for any other provider.
 func (p Provider) ListError() string {
-	if !p.IsPlugin() {
+	pp, ok := p.pluginProvider()
+	if !ok {
 		return ""
-	}
-	pp := *p.Account.plugin
-	if cur, ok := PluginOf(p.ID); ok {
-		pp = cur
 	}
 	return PluginListError(pp, p.Account.pluginKey)
 }
@@ -571,11 +575,11 @@ func pluginProviderServing(pp plugin.Provider, l pluginLogin, keys []string) Pro
 
 // pluginAPIs is the one API a plugin provider's model is spoken to on.
 func (p Provider) pluginAPIs(model string) []Protocol {
-	pp := p.Account.plugin
-	if cur, ok := PluginOf(p.ID); ok {
-		pp = &cur
+	pp, ok := p.pluginProvider()
+	if !ok {
+		return nil
 	}
-	if m, ok := pluginModel(*pp, model); ok {
+	if m, ok := pluginModel(pp, model); ok {
 		return []Protocol{pluginProtocol(pp.ID, m)}
 	}
 	return nil
@@ -587,11 +591,7 @@ func (p Provider) pluginAPIs(model string) []Protocol {
 // the plugin; any other's its API's. "" when it has none.
 func (p Provider) Origin(ctx context.Context) string {
 	base := ""
-	if p.IsPlugin() {
-		pp := *p.Account.plugin
-		if cur, ok := PluginOf(p.ID); ok {
-			pp = cur
-		}
+	if pp, ok := p.pluginProvider(); ok {
 		base = pp.API
 		// the loader may renew the sign-in: through the account's proxy,
 		// as its requests go (#2777)
@@ -652,7 +652,11 @@ func pluginFetch(pp plugin.Provider, account string, req *http.Request) (*http.R
 		}
 	}
 	if !ok {
-		m = plugin.Model{ID: model, NPM: pp.NPM}
+		npm := pp.NPM
+		if npm == "" && len(pp.Models) > 0 {
+			npm = pp.Models[0].NPM
+		}
+		m = plugin.Model{ID: model, NPM: npm}
 	}
 	api := modelAPIID(m)
 	if api != model && !codeAssist {

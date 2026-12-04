@@ -159,6 +159,13 @@ func SetSwitchOnly(id string, on bool) error {
 		return fmt.Errorf("magpie doesn't route %s's own requests for account failover", p.Name)
 	}
 	p.SwitchOnly = on
+	if p.ID == "antigravity" {
+		if on {
+			p.DefaultMode = AccountModeSwitch
+		} else if p.DefaultMode == AccountModeSwitch || p.DefaultMode == "" {
+			p.DefaultMode = AccountModeProxy
+		}
+	}
 	return Save(*p)
 }
 

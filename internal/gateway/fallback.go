@@ -365,8 +365,16 @@ func perKeyEvery(p provider.Provider, model string, from provider.Protocol) (out
 				lacking = append(lacking, c)
 			}
 		}
+		wrapAgyACP := func(cs []candidate) []candidate {
+			for i := range cs {
+				if p.AccountUsesACP(cs[i].p.Account.User) {
+					cs[i].p = cs[i].p.AsAgyACP()
+				}
+			}
+			return cs
+		}
 		if len(out) == 0 {
-			return all, nil, nil, barred
+			return wrapAgyACP(all), nil, nil, barred
 		}
 		// a list older than the model says nothing of it (ListLags): such
 		// an account is asked as one that lists it, at its own place in
@@ -390,7 +398,7 @@ func perKeyEvery(p provider.Provider, model string, from provider.Protocol) (out
 			}
 			out = slices.DeleteFunc(slices.Clone(all), func(c candidate) bool { return !lags[c.rank] && !lists[c.rank] })
 		}
-		return out, nil, left, barred
+		return wrapAgyACP(out), nil, wrapAgyACP(left), barred
 	}
 	keys := p.KeysOn()
 	serves := p.Serving(model) // the lists read once, not once a key (@NetRozee on X)
