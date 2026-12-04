@@ -122,18 +122,28 @@ commit to build (default `main`), and optionally set `version` to `0.1.N`:
 2. **mac**, **cli**, **linux**, **windows-check** build the 15 application files
    and prove the Windows and Linux apps start and answer on the gateway;
    **arch** repacks the Linux app and the terminal build into `moepie-bin` and
-   `moepie-cli-bin`.
+   `moepie-cli-bin`, then writes the pacman databases `moepie.db` (x86_64) and
+   `moepie-aarch64.db` (aarch64) with `repo-add` and reads them back with
+   pacman.
 3. **publish** verifies the file set, creates `dist/SHA256SUMS`, generates bilingual
-   notes, uploads them, and publishes a draft release atomically: the updater
-   never sees a half-uploaded release. It explicitly reserves the Git tag and
-   resolves lightweight or annotated tags to the build commit, including a
-   creation conflict; it checks again immediately before making the draft
-   public. `--target` is retry metadata, not proof of the tag's commit.
+   notes, uploads them and the two pacman databases, and publishes a draft release
+   atomically: the updater never sees a half-uploaded release. It explicitly
+   reserves the Git tag and resolves lightweight or annotated tags to the build
+   commit, including a creation conflict; it checks again immediately before
+   making the draft public. `--target` is retry metadata, not proof of the tag's
+   commit.
 
 Runs are artifacts-only unless `publish` is ticked. To make a public release,
 tick it explicitly; the exact commit must already have a successful main-push
-Test run. A published release contains exactly the 20 files the updater looks
-for; anything else fails the run instead of shipping.
+Test run. A published release contains the 20 files the updater looks for plus
+the two pacman databases; anything else fails the run instead of shipping. The
+checksums cover the 19 builds only: a database is generated from them in the
+same run and carries no signature, so a checksum beside it adds nothing.
+
+Signing is optional. Without `MAC_CERTIFICATE_P12` the mac build is ad-hoc
+signed and not notarised; without `DEEPSEEK_API_KEY` the notes stay English
+and use the commit list. Set the repository variable `RELEASE_NOTES_MODEL` to
+change the default `deepseek-chat` model. See the workflow for signing secrets.
 
 ### The Arch packages
 
@@ -162,18 +172,41 @@ nothing: Arch Linux ARM publishes no official container image, and the binary
 comes from the ARM runner.
 
 A packaged install is updated by pacman, which magpie says: `internal/update`
-reads pacman's own database to find the package that owns its binary. The
-command it names is still the AUR helper's, so a `moepie-bin` install from these
-releases is told to run `yay -S moepie-bin`, which does not exist there yet.
+reads pacman's own database to find the package that owns its binary. A
+`moepie-bin` or `moepie-cli-bin` install is told to run `sudo pacman -Syu`,
+because the repository below serves it; a package from the AUR (upstream's
+`magpie-bin`) is still told to run its AUR helper's `yay -S`.
 
 `site/public/install.sh` is upstream's installer for upstream's releases, so it
 keeps writing upstream's `magpie.desktop`; it is not a path this fork's packages
 go through.
 
-Signing is optional. Without `MAC_CERTIFICATE_P12` the mac build is ad-hoc
-signed and not notarised; without `DEEPSEEK_API_KEY` the notes stay English
-and use the commit list. Set the repository variable `RELEASE_NOTES_MODEL` to
-change the default `deepseek-chat` model. See the workflow for signing secrets.
+### The pacman repository
+
+The same job writes a pacman repository beside the packages: `repo-add` builds
+`moepie.db` from the x86_64 packages and `moepie-aarch64.db` from the aarch64
+ones, and both are published in the release's assets. One database per
+architecture, because a release's assets are one flat namespace and a database
+holds one record per package name. Users add it to `/etc/pacman.conf`:
+
+```ini
+[moepie]
+Server = https://github.com/lingqiqi5211/moepie/releases/latest/download
+SigLevel = Optional TrustAll
+```
+
+`releases/latest/download` is a stable URL that follows GitHub's Latest, and
+**publish** gives `--latest` only to the highest patch version, so a release
+that lands after a newer one cannot move the repository back. The databases are
+not signed, hence `TrustAll`: signing would mean `repo-add --sign`, each user's
+`pacman-key --lsign-key`, and `Required DatabaseOptional` in place of that line.
+A database names only the versions its own release carries, and older versions
+are kept nowhere else: one is installed from its own release with
+`pacman -U <asset URL>`. Deleting a release takes its databases with it, and
+`releases/latest/download/moepie.db` answers 404 until the next release. A
+machine that installed a package by hand with `pacman -U` keeps it after the
+repository is added: `pacman -Syu` takes it over as the repository's package,
+and does not downgrade a version newer than the repository's.
 
 ## Deliberately omitted automation
 

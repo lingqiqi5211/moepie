@@ -274,6 +274,25 @@ magpie plugin options model-map '{"mapping": {"fast": "deepseek/deepseek-chat"}}
 - **WSL**：在 Windows 上，WSL 发行版里的 Agent 一样能配置，会话也一样统计。
 - **保持唤醒**、浅色和深色，在 [Omarchy](https://omarchy.org) 上跟随你的主题。
 
+## Arch Linux
+
+在 `/etc/pacman.conf` 中增加如下内容
+
+```ini
+[moepie]
+Server = https://github.com/lingqiqi5211/moepie/releases/latest/download
+SigLevel = Optional TrustAll
+```
+
+ArchLinux Arm 请使用 `[moepie-aarch64]`：
+```ini
+[moepie-aarch64]
+Server = https://github.com/lingqiqi5211/moepie/releases/latest/download
+SigLevel = Optional TrustAll
+```
+
+使用 `sudo pacman -Syu moepie/moepie-bin` 安装 GUI 版本，使用 `sudo pacman -Syu moepie/moepie-cli-bin` 安装 CLI 版本
+
 ## Docker
 
 moepie 的服务器镜像是 `ghcr.io/lingqiqi5211/moepie`，支持 `linux/amd64` 和 `linux/arm64`。从 0.1.5 起，`latest`、`0.1` 和 `0.1.N` 跟随正式版本，`edge` 跟随 main。
