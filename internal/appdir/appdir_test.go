@@ -127,10 +127,14 @@ func TestFolders(t *testing.T) {
 	t.Cleanup(func() { UseExecutable("") })
 
 	UseExecutable("")
-	if Portable() != "" || Config() != filepath.Join(r, "cfg", "magpie") || Cache() != filepath.Join(r, "cache", "magpie") {
+	if Portable() != "" || Config() != filepath.Join(r, "cfg", "moepie") || Cache() != filepath.Join(r, "cache", "moepie") {
 		t.Errorf("installed: portable %q, config %q, cache %q", Portable(), Config(), Cache())
 	}
-	if d, _ := SystemCache(); filepath.Base(d) != "magpie" {
+	if d, _ := SystemCache(); runtime.GOOS == "windows" {
+		if filepath.Base(d) != "cache" || filepath.Base(filepath.Dir(d)) != "moepie" {
+			t.Errorf("installed windows system cache %q", d)
+		}
+	} else if filepath.Base(d) != "moepie" {
 		t.Errorf("installed system cache %q", d)
 	}
 
@@ -155,17 +159,29 @@ func TestFolders(t *testing.T) {
 }
 
 // #508: portable, WebView2's profile goes into the data folder, not
-// %APPDATA%\magpie.exe; installed, it is left at WebView2's default.
+// %APPDATA%\<exe name>; installed on Windows, it stays fixed at
+// %LOCALAPPDATA%\moepie\webview2 regardless of executable filename.
 func TestWebView(t *testing.T) {
 	t.Setenv("APPIMAGE", "")
 	r := root(t)
+	local := filepath.Join(r, "local")
+	t.Setenv("LOCALAPPDATA", local)
 	t.Cleanup(func() { UseExecutable("") })
 
 	UseExecutable("")
-	if got := WebView(); got != "" {
-		t.Errorf("installed: WebView() = %q, want the default", got)
+	if got, want := WebView(), InstalledWebView(); got != want {
+		t.Errorf("installed: WebView() = %q, want %q", got, want)
 	}
-	exe := touch(t, filepath.Join(r, "port", "magpie.exe"))
+	if got, want := installedWebViewOn("windows"), filepath.Join(local, "moepie", "webview2"); got != want {
+		t.Errorf("windows installed WebView = %q, want %q", got, want)
+	}
+	if got, want := installedSystemCacheOn("windows", local), filepath.Join(local, "moepie", "cache"); got != want {
+		t.Errorf("windows installed SystemCache = %q, want %q", got, want)
+	}
+	if got := installedWebViewOn("linux"); got != "" {
+		t.Errorf("linux installed WebView = %q, want empty", got)
+	}
+	exe := touch(t, filepath.Join(r, "port", "moepie.exe"))
 	touch(t, filepath.Join(r, "port", ".portable"))
 	UseExecutable(exe)
 	if got, want := WebView(), filepath.Join(r, "port", "data", "webview2"); got != want {
@@ -203,8 +219,8 @@ func TestResolveSharedFolder(t *testing.T) {
 	if got := Passed(exe); got != "" {
 		t.Errorf("nothing installed: Passed %q", got)
 	}
-	// installed magpie has its files: the data folder isn't taken
-	touch(t, filepath.Join(r, "cfg", "magpie", "providers.json"))
+	// installed moepie has its files: the data folder isn't taken
+	touch(t, filepath.Join(r, "cfg", "moepie", "providers.json"))
 	if got := Resolve(exe); got != "" {
 		t.Errorf("installed has files: %q, want installed", got)
 	}
@@ -213,7 +229,7 @@ func TestResolveSharedFolder(t *testing.T) {
 	}
 	t.Cleanup(func() { UseExecutable("") })
 	UseExecutable(exe)
-	if Config() != filepath.Join(r, "cfg", "magpie") {
+	if Config() != filepath.Join(r, "cfg", "moepie") {
 		t.Errorf("Config %q, want the installed folder", Config())
 	}
 	// asked for with .portable: portable
@@ -256,7 +272,7 @@ func TestResolveDownloads(t *testing.T) {
 	if got := Resolve(exe); got != data {
 		t.Errorf("portable run before: %q, want %q", got, data)
 	}
-	touch(t, filepath.Join(h, ".config", "magpie", "logins.json"))
+	touch(t, filepath.Join(h, ".config", "moepie", "logins.json"))
 	if got := Resolve(exe); got != "" {
 		t.Errorf("installed has files: %q, want installed", got)
 	}

@@ -27,7 +27,7 @@ func TestClaudeHomesIn(t *testing.T) {
 	nested := mk(".claude-profiles/b/projects")
 	mk(".claude-notes/todo")
 	mk("projects")
-	saved := mk("cfg/magpie/claude-accounts/abc/projects")
+	saved := mk("cfg/moepie/claude-accounts/abc/projects")
 	if err := os.Symlink(filepath.Dir(main), filepath.Join(home, ".claude-link")); err != nil {
 		t.Skip(err)
 	}

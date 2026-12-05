@@ -35,6 +35,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/wslrun"
 )
@@ -871,11 +872,11 @@ func interactiveArgs(pargs []string) []string {
 // (brokenFor), runs go straight to -p, rather than each waiting out
 // readyWait. It holds how many starts in a row failed.
 func broken() string {
-	dir, err := os.UserCacheDir()
+	dir, err := appdir.SystemCache()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(dir, "magpie", "claude-tui-broken")
+	return filepath.Join(dir, "claude-tui-broken")
 }
 
 // brokenFor is how long runs go to -p after the interactive mode failed

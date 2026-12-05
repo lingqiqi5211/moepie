@@ -45,6 +45,9 @@ import (
 )
 
 const (
+	// AppName is the folder name moepie keeps its own config, cache,
+	// logs and Windows WebView2 profile under.
+	AppName = "moepie"
 	// DataName is the folder beside magpie that makes it portable and
 	// holds its files.
 	DataName = "data"
@@ -183,17 +186,17 @@ var sharedFolder = func(dir string) bool {
 	return false
 }
 
-// installed is the folder an installed magpie keeps its files in, or ""
+// installed is the folder an installed moepie keeps its files in, or ""
 // with no home folder.
 func installed() string {
 	if x := os.Getenv("XDG_CONFIG_HOME"); rooted(x) {
-		return filepath.Join(x, "magpie")
+		return filepath.Join(x, AppName)
 	}
 	h, err := Home()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(h, ".config", "magpie")
+	return filepath.Join(h, ".config", AppName)
 }
 
 // Beside is the folder a portable magpie run from exe keeps its data folder
@@ -232,23 +235,23 @@ func absolute(p string) string {
 	return p
 }
 
-// Config is the folder magpie keeps its settings, providers, usage and the
+// Config is the folder moepie keeps its settings, providers, usage and the
 // rest of its own state in.
 func Config() string {
 	if p := Portable(); p != "" {
 		return p
 	}
 	if x := os.Getenv("XDG_CONFIG_HOME"); rooted(x) {
-		return Join(x, "magpie")
+		return Join(x, AppName)
 	}
-	return Join(Join(mustHome(), ".config"), "magpie")
+	return Join(Join(mustHome(), ".config"), AppName)
 }
 
-// Redirected is the folder magpie keeps its files in when it is opened
-// from the Dock, the Start menu or a desktop launcher (~/.config/magpie),
-// while this magpie reads them from another that XDG_CONFIG_HOME, set in
-// the shell it was run from, names; "" when they are the same, or magpie
-// is portable. A magpie run in such a shell sees none of what the app's
+// Redirected is the folder moepie keeps its files in when it is opened
+// from the Dock, the Start menu or a desktop launcher (~/.config/moepie),
+// while this moepie reads them from another that XDG_CONFIG_HOME, set in
+// the shell it was run from, names; "" when they are the same, or moepie
+// is portable. A moepie run in such a shell sees none of what the app's
 // window shows.
 func Redirected() string {
 	if Portable() != "" || os.Getenv("XDG_CONFIG_HOME") == "" {
@@ -258,13 +261,13 @@ func Redirected() string {
 	if err != nil {
 		return ""
 	}
-	if def := filepath.Join(h, ".config", "magpie"); filepath.Clean(def) != filepath.Clean(Config()) {
+	if def := filepath.Join(h, ".config", AppName); filepath.Clean(def) != filepath.Clean(Config()) {
 		return def
 	}
 	return ""
 }
 
-// Cache is the folder for what magpie can fetch again (the models.dev
+// Cache is the folder for what moepie can fetch again (the models.dev
 // catalog, exchange rates, market lists).
 func Cache() string {
 	if p := Portable(); p != "" {
@@ -273,19 +276,32 @@ func Cache() string {
 	return InstalledCache()
 }
 
-// InstalledCache is Cache of an installed magpie.
+// InstalledCache is Cache of an installed moepie. On Windows, when
+// XDG_CACHE_HOME points directly at %LOCALAPPDATA%, it resolves to
+// %LOCALAPPDATA%\moepie\cache so it shares InstalledSystemCache instead of
+// overlapping sibling webview2/logs folders.
 func InstalledCache() string {
 	if x := os.Getenv("XDG_CACHE_HOME"); rooted(x) {
-		return Join(x, "magpie")
+		if runtime.GOOS == "windows" && SameCachePath(x, localAppData()) {
+			return Join(Join(x, AppName), "cache")
+		}
+		return Join(x, AppName)
 	}
-	return Join(Join(mustHome(), ".cache"), "magpie")
+	return Join(Join(mustHome(), ".cache"), AppName)
+}
+
+func localAppData() string {
+	if local := os.Getenv("LOCALAPPDATA"); rooted(local) {
+		return local
+	}
+	return filepath.Join(mustHome(), "AppData", "Local")
 }
 
 // Logs is the folder the desktop app writes its log in, where each system
-// keeps an app's logs: ~/Library/Logs/magpie on a Mac (beside the launch
-// agent's serve.log, `magpie daemon install`), %LOCALAPPDATA%\magpie\logs
-// on Windows, and $XDG_STATE_HOME/magpie (~/.local/state/magpie) elsewhere;
-// portable, data/logs. A user asked for magpie's log finds it there
+// keeps an app's logs: ~/Library/Logs/moepie on a Mac (beside the launch
+// agent's serve.log, `magpie daemon install`), %LOCALAPPDATA%\moepie\logs
+// on Windows, and $XDG_STATE_HOME/moepie (~/.local/state/moepie) elsewhere;
+// portable, data/logs. A user asked for moepie's log finds it there
 // (rayem1w on X: the app opened from the Finder had written none).
 func Logs() string {
 	return logsOn(runtime.GOOS)
@@ -298,35 +314,45 @@ func logsOn(goos string) string {
 	}
 	switch goos {
 	case "darwin":
-		return filepath.Join(mustHome(), "Library", "Logs", "magpie")
+		return filepath.Join(mustHome(), "Library", "Logs", AppName)
 	case "windows":
-		local := os.Getenv("LOCALAPPDATA")
-		if !rooted(local) {
-			local = filepath.Join(mustHome(), "AppData", "Local")
-		}
-		return filepath.Join(local, "magpie", "logs")
+		return filepath.Join(localAppData(), AppName, "logs")
 	}
 	if x := os.Getenv("XDG_STATE_HOME"); rooted(x) {
-		return filepath.Join(x, "magpie")
+		return filepath.Join(x, AppName)
 	}
-	return filepath.Join(mustHome(), ".local", "state", "magpie")
+	return filepath.Join(mustHome(), ".local", "state", AppName)
+}
+
+// InstalledWebView is WebView of an installed moepie on Windows
+// (%LOCALAPPDATA%\moepie\webview2), independent of the executable name so
+// test/preview binaries never create %APPDATA%\<exe-name> folders. Off
+// Windows it is "".
+func InstalledWebView() string {
+	return installedWebViewOn(runtime.GOOS)
+}
+
+func installedWebViewOn(goos string) string {
+	if goos != "windows" {
+		return ""
+	}
+	return filepath.Join(localAppData(), AppName, "webview2")
 }
 
 // WebView is the folder the Windows webview (WebView2) keeps its profile
-// in — its cache, cookies and the pages' storage — or "" for its own
-// default. Installed, that default is %APPDATA%\<exe name>, as it always
-// was, so nothing kept there is lost; portable, it is data\webview2, so a
-// portable magpie leaves no magpie.exe folder in the user's AppData (#508).
+// in — its cache, cookies and the pages' storage. Portable, it is
+// data\webview2; installed on Windows, it is %LOCALAPPDATA%\moepie\webview2
+// regardless of executable filename; off Windows, "".
 func WebView() string {
 	if p := Portable(); p != "" {
 		return filepath.Join(p, "webview2")
 	}
-	return ""
+	return InstalledWebView()
 }
 
-// SystemCache is the cache folder the OS names for magpie
-// (~/Library/Caches/magpie on a Mac, %LocalAppData%\magpie on Windows),
-// which a few caches have always used; portable, it is Cache.
+// SystemCache is the cache folder the OS names for moepie
+// (~/Library/Caches/moepie on a Mac, %LocalAppData%\moepie\cache on Windows),
+// which a few caches have always used; portable, it is Cache or system-cache.
 func SystemCache() (string, error) {
 	d, err := InstalledSystemCache()
 	if err != nil {
@@ -342,12 +368,21 @@ func SystemCache() (string, error) {
 }
 
 // InstalledSystemCache is the OS cache root, before portable selection.
+// On Windows it is placed in %LOCALAPPDATA%\moepie\cache so it stays a
+// sibling of webview2 and logs under %LOCALAPPDATA%\moepie.
 func InstalledSystemCache() (string, error) {
 	d, err := os.UserCacheDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(d, "magpie"), nil
+	return installedSystemCacheOn(runtime.GOOS, d), nil
+}
+
+func installedSystemCacheOn(goos, userCacheDir string) string {
+	if goos == "windows" {
+		return filepath.Join(userCacheDir, AppName, "cache")
+	}
+	return filepath.Join(userCacheDir, AppName)
 }
 
 // SameCachePath compares the two resolved cache paths. Migration separately

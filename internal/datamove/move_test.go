@@ -65,8 +65,8 @@ func TestPairsMapTheTwoPlaces(t *testing.T) {
 	data := filepath.Join(filepath.Dir(e), "data")
 	home := os.Getenv("HOME")
 	installed := []Pair{
-		{From: filepath.Join(home, ".config", "magpie"), To: data},
-		{From: filepath.Join(home, ".cache", "magpie"), To: filepath.Join(data, "cache")},
+		{From: filepath.Join(home, ".config", "moepie"), To: data},
+		{From: filepath.Join(home, ".cache", "moepie"), To: filepath.Join(data, "cache")},
 	}
 	sys, err := appdir.InstalledSystemCache()
 	if err != nil {
@@ -76,7 +76,7 @@ func TestPairsMapTheTwoPlaces(t *testing.T) {
 		installed = append(installed, Pair{From: sys, To: filepath.Join(data, "system-cache")})
 	}
 	if runtime.GOOS == "windows" {
-		installed = append(installed, Pair{From: filepath.Join(home, "AppData", "Roaming", "moepie.exe"), To: filepath.Join(data, "webview2"), Web: true})
+		installed = append(installed, Pair{From: filepath.Join(home, "AppData", "Local", "moepie", "webview2"), To: filepath.Join(data, "webview2"), Web: true})
 	}
 	got, err := Pairs(e, appdir.ModeInstalled, appdir.ModePortable)
 	if err != nil {
@@ -84,6 +84,21 @@ func TestPairsMapTheTwoPlaces(t *testing.T) {
 	}
 	if !slices.Equal(got, installed) {
 		t.Fatalf("installed to portable:\n got %v\nwant %v", got, installed)
+	}
+	// Preview/test executable names (e.g. moepie-windows-amd64.exe) must resolve
+	// to the exact same installed places, never creating %AppData%\<exe name>.
+	preview := filepath.Join(filepath.Dir(e), "moepie-windows-amd64.exe")
+	write(t, preview, "binary")
+	p1, err := PlacesOf(e, appdir.ModeInstalled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := PlacesOf(preview, appdir.ModeInstalled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1 != p2 {
+		t.Fatalf("installed places differ by exe name: %+v vs %+v", p1, p2)
 	}
 	got, err = Pairs(e, appdir.ModePortable, appdir.ModeInstalled)
 	if err != nil {

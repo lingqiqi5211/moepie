@@ -128,11 +128,52 @@ func Stale(target, dir, exe string) bool {
 	return !same(target, exe) || !same(dir, filepath.Dir(exe))
 }
 
+// UninstallArgs are what Windows' Installed apps runs magpie with for its
+// Uninstall: the app's window on Settings › Uninstall magpie, which asks
+// first and puts every agent back before magpie's files go. It is started
+// with no console, so the terminal's `magpie uninstall` couldn't ask.
+var UninstallArgs = []string{"uninstall", "--window"}
+
+// UninstallCommand is the command line Installed apps runs for exe.
+func UninstallCommand(exe string) string {
+	return `"` + exe + `" ` + strings.Join(UninstallArgs, " ")
+}
+
+// ProductCode names moepie's Installed apps entry, the key under
+// …\CurrentVersion\Uninstall. winget reads that name as the app's
+// product code and takes an entry for the package declaring it. Under
+// "magpie", winget took it for newdee.Magpie; using moepie's own code
+// keeps it distinct from both newdee.Magpie and upstream magpie.
+const ProductCode = "ai.moepie.moepie"
+
+// LegacyProductCode is the name the entry had before ProductCode. An
+// entry under it is moved, while it is magpie/moepie's (OwnUninstall).
+const LegacyProductCode = "magpie"
+
+// UpstreamProductCode is the key upstream magpie writes; an entry under it
+// pointing to this install (OwnUninstall) is also cleaned up when moepie
+// registers its own entry.
+const UpstreamProductCode = "ai.usemagpie.magpie"
+
+// Publisher is the entry's publisher, distinct from other Magpie packages
+// in winget.
+const Publisher = "moepie"
+
+// OwnUninstall reports whether cmd, an entry's UninstallString, is the
+// one magpie writes (UninstallCommand): the entry is magpie's. Another
+// app's entry under the same name (newdee.Magpie's runs its
+// uninstall.exe) is not, and stays.
+func OwnUninstall(cmd string) bool {
+	exe, ok := strings.CutSuffix(cmd, `" `+strings.Join(UninstallArgs, " "))
+	return ok && len(exe) > 1 && exe[0] == '"' && !strings.Contains(exe[1:], `"`)
+}
+
 // what Remove asks of the system besides startMenu; the tests put fakes in
 var unregister = unregisterAppPath
 
 // Remove takes out what Ensure made, for magpie uninstall: the Start menu
-// shortcut, the App Paths entry while it names exe (or an exe gone), and
+// shortcut, the App Paths and Installed apps entries while they name exe
+// (or an exe gone), and
 // the record of having made them. A portable magpie made none, and an
 // entry another copy of magpie registered stays that copy's.
 func Remove(exe string) error {

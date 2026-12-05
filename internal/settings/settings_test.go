@@ -140,26 +140,89 @@ func TestMigrate(t *testing.T) {
 		t.Fatal(err)
 	}
 	Migrate()
-	fi, err := os.Stat(filepath.Join(cfg, "magpie", "providers.json"))
+	fi, err := os.Stat(filepath.Join(cfg, "moepie", "providers.json"))
 	if err != nil || runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 { // Windows has no such bits
 		t.Fatalf("providers.json not copied with its mode: %v %v", fi, err)
 	}
-	if _, err := os.Stat(filepath.Join(cfg, "magpie", "sub", "x")); err != nil {
+	if _, err := os.Stat(filepath.Join(cfg, "moepie", "sub", "x")); err != nil {
 		t.Fatal("nested file not copied")
 	}
 	if _, err := os.Stat(old); err != nil {
 		t.Fatal("the old folder must stay")
 	}
-	if _, err := os.Stat(filepath.Join(cache, "magpie")); err == nil {
+	if _, err := os.Stat(filepath.Join(cache, "moepie")); err == nil {
 		t.Fatal("no old cache, so no new one")
 	}
 	// a second run must not touch an existing folder
-	if err := os.WriteFile(filepath.Join(cfg, "magpie", "providers.json"), []byte("new"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(cfg, "moepie", "providers.json"), []byte("new"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	Migrate()
-	if b, _ := os.ReadFile(filepath.Join(cfg, "magpie", "providers.json")); string(b) != "new" {
+	if b, _ := os.ReadFile(filepath.Join(cfg, "moepie", "providers.json")); string(b) != "new" {
 		t.Fatal("existing folder overwritten")
+	}
+}
+
+func TestMigrateFromMagpieAndWindowsWebView(t *testing.T) {
+	root := t.TempDir()
+	cfg := filepath.Join(root, "cfg")
+	cache := filepath.Join(root, "cache")
+	local := filepath.Join(root, "local")
+	roaming := filepath.Join(root, "roaming")
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("LOCALAPPDATA", local)
+	t.Setenv("APPDATA", roaming)
+
+	writeFile := func(p, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Both dial and magpie exist: magpie takes priority over dial.
+	writeFile(filepath.Join(cfg, "dial", "settings.json"), `{"theme":"dial"}`)
+	writeFile(filepath.Join(cfg, "magpie", "settings.json"), `{"theme":"magpie"}`)
+	writeFile(filepath.Join(cache, "magpie", "catalog.json"), `{"ok":true}`)
+	writeFile(filepath.Join(cache, "magpie", "bun", "install-cache", "skip"), "x")
+	writeFile(filepath.Join(local, "magpie", "market.json"), `{"v":1}`)
+	writeFile(filepath.Join(local, "magpie", "logs", "app.log"), "old-log")
+	writeFile(filepath.Join(roaming, "moepie-windows-amd64.exe", "EBWebView", "Default", "Local Storage", "state"), "kept")
+	writeFile(filepath.Join(roaming, "moepie-windows-amd64.exe", "EBWebView", "Default", "Cache", "blob"), "drop")
+	writeFile(filepath.Join(roaming, "moepie-windows-amd64.exe", "EBWebView", "lockfile"), "drop")
+
+	migrateOn("windows", filepath.Join(root, "dist", "moepie-windows-amd64.exe"))
+
+	if b, err := os.ReadFile(filepath.Join(cfg, "moepie", "settings.json")); err != nil || string(b) != `{"theme":"magpie"}` {
+		t.Fatalf("config migration got %q, %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(cache, "moepie", "catalog.json")); err != nil {
+		t.Fatalf("cache migration missing catalog.json: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cache, "moepie", "bun", "install-cache", "skip")); !os.IsNotExist(err) {
+		t.Fatalf("bun/install-cache should be skipped during cache migration")
+	}
+	if _, err := os.Stat(filepath.Join(local, "moepie", "cache", "market.json")); err != nil {
+		t.Fatalf("windows system cache migration missing market.json: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(local, "moepie", "cache", "logs")); !os.IsNotExist(err) {
+		t.Fatalf("logs subdir should be skipped when migrating local magpie cache")
+	}
+	if b, err := os.ReadFile(filepath.Join(local, "moepie", "webview2", "EBWebView", "Default", "Local Storage", "state")); err != nil || string(b) != "kept" {
+		t.Fatalf("webview2 storage migration got %q, %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(local, "moepie", "webview2", "EBWebView", "Default", "Cache")); !os.IsNotExist(err) {
+		t.Fatalf("webview2 Cache should be skipped during migration")
+	}
+	if _, err := os.Stat(filepath.Join(local, "moepie", "webview2", "EBWebView", "lockfile")); !os.IsNotExist(err) {
+		t.Fatalf("webview2 lockfile should be skipped during migration")
+	}
+	// Legacy folders remain intact (non-destructive).
+	if _, err := os.Stat(filepath.Join(cfg, "magpie", "settings.json")); err != nil {
+		t.Fatalf("legacy config removed: %v", err)
 	}
 }
 

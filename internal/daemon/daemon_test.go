@@ -300,7 +300,7 @@ func TestLaunchdInstall(t *testing.T) {
 	if err != nil || !st.Running || st.PID != 777 || st.State != "running" || st.LastExit != "" {
 		t.Errorf("status %+v, %v", st, err)
 	}
-	if !strings.Contains(st.Logs, filepath.Join("Library", "Logs", "magpie", "serve.log")) {
+	if !strings.Contains(st.Logs, filepath.Join("Library", "Logs", "moepie", "serve.log")) {
 		t.Errorf("logs %q", st.Logs)
 	}
 

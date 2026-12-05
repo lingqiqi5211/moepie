@@ -25,7 +25,7 @@ func TestCodexOffersLevelsForUnknownModels(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
-	os.MkdirAll(filepath.Join(cache, "magpie"), 0o755)
+	os.MkdirAll(filepath.Join(cache, "moepie"), 0o755)
 	if err := os.WriteFile(catalog.CachePath(), []byte(`{
 	  "deepseek": {"models": {"deepseek-v4-pro": {"id":"deepseek-v4-pro","name":"DeepSeek V4 Pro","reasoning":true,
 	    "reasoning_options":[{"type":"toggle"},{"type":"effort","values":["low","high","max"]}],"limit":{"context":1000000}}}},

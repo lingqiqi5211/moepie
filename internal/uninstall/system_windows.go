@@ -34,8 +34,9 @@ func unregisterScheme(exe string) error {
 	return nil
 }
 
-// webData is WebView2's profile of an installed magpie: %APPDATA%\<exe
-// name> (portable, it is in the data folder already).
+// webData returns any legacy WebView2 profile folder left under
+// %APPDATA%\<exe name> (the active installed profile %LOCALAPPDATA%\moepie\webview2
+// is already returned by appdir.WebView()).
 func webData() []string {
 	if appdir.Portable() != "" {
 		return nil

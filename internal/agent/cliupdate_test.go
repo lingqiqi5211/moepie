@@ -75,10 +75,10 @@ func TestClaudeManagedCLIVersion(t *testing.T) {
 	t.Setenv("PATH", path)
 	a := &Agent{ID: "claude", Name: "Claude Code", Bin: "claude"}
 	for _, v := range []string{"2.1.99", "2.1.330"} {
-		p := filepath.Join(cache, "magpie", "claude-code", v, "claude")
+		p := filepath.Join(cache, "moepie", "claude-code", v, "claude")
 		testenv.Program(t, p, "#!/bin/sh\necho '"+v+" (Claude Code)'\n")
 	}
-	managed := filepath.Join(cache, "magpie", "claude-code", "2.1.330", "claude")
+	managed := filepath.Join(cache, "moepie", "claude-code", "2.1.330", "claude")
 	c, ok := a.CLI()
 	if !ok || c.Version != "2.1.330" || c.Path != managed || c.Update || c.Command != "" {
 		t.Fatalf("cache-only Claude CLI = %+v, %v; want cached version without an updater", c, ok)

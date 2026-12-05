@@ -22,8 +22,8 @@ func TestWindowsOptionsWebViewData(t *testing.T) {
 	}
 
 	appdir.UseExecutable("")
-	if o := windowsOptions(); o.WebviewUserDataPath != "" || !o.DisableQuitOnLastWindowClosed {
-		t.Fatalf("installed: %+v, want WebView2's default folder and no quit on last close", o)
+	if o := windowsOptions(); o.WebviewUserDataPath != appdir.InstalledWebView() || !o.DisableQuitOnLastWindowClosed {
+		t.Fatalf("installed: %+v, want WebviewUserDataPath=%q and no quit on last close", o, appdir.InstalledWebView())
 	}
 
 	exe := filepath.Join(r, "Magpie", "magpie.exe")

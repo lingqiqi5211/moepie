@@ -416,9 +416,10 @@ func TestShimFallsBackToPrint(t *testing.T) {
 				t.Fatalf("got %v, want the -p run's answer", out)
 			}
 			home := filepath.Dir(os.Getenv("MAGPIE_TUI_TEST_CFG"))
-			m, _ := filepath.Glob(filepath.Join(home, "*", "*", "magpie", "claude-tui-broken"))
-			m2, _ := filepath.Glob(filepath.Join(home, "*", "magpie", "claude-tui-broken"))
-			if got := len(m)+len(m2) > 0; got != c.broken {
+			m, _ := filepath.Glob(filepath.Join(home, "*", "*", "moepie", "claude-tui-broken"))
+			m2, _ := filepath.Glob(filepath.Join(home, "*", "moepie", "claude-tui-broken"))
+			m3, _ := filepath.Glob(filepath.Join(home, "*", "*", "moepie", "cache", "claude-tui-broken"))
+			if got := len(m)+len(m2)+len(m3) > 0; got != c.broken {
 				t.Fatalf("marked broken: %v, want %v", got, c.broken)
 			}
 		})
