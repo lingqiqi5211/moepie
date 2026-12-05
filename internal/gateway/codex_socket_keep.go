@@ -68,18 +68,23 @@ type itemSum [sha256.Size]byte
 // codexKept is a socket to the backend and what its last turn sent and
 // got back.
 type codexKept struct {
-	c       *websocket.Conn
-	cancel  context.CancelFunc
-	key     string // "" for a turn that names no conversation
-	host    string
-	header  http.Header // the handshake's, as each reply carries them
-	opened  time.Time
-	used    time.Time
-	once    sync.Once
-	timer   *time.Timer
-	fields  map[string]string
-	input   []itemSum
-	output  []itemSum
+	c      *websocket.Conn
+	cancel context.CancelFunc
+	key    string // "" for a turn that names no conversation
+	host   string
+	header http.Header // the handshake's, as each reply carries them
+	opened time.Time
+	used   time.Time
+	once   sync.Once
+	timer  *time.Timer
+	fields map[string]string
+	input  []itemSum
+	output []itemSum
+	// sealed says which of output are reasoning items, which a turn may
+	// come back without: another API's client keeps no Responses reasoning
+	// item. The backend keeps the response's reasoning itself, so a turn
+	// that carries on from it without those items is still a delta.
+	sealed  []bool
 	replyID string
 }
 
@@ -299,7 +304,7 @@ func codexSocketItemBare(v any) any {
 
 // delta is body as its new input after previous_response_id, when s
 // carries on from k's last turn.
-func (k *codexKept) delta(body []byte, s *codexTurnShape) ([]byte, bool) {
+func (k *codexKept) delta(body []byte, s *codexTurnShape, translated bool) ([]byte, bool) {
 	if k.replyID == "" || k.fields == nil || len(s.fields) != len(k.fields) {
 		return nil, false
 	}
@@ -308,8 +313,7 @@ func (k *codexKept) delta(body []byte, s *codexTurnShape) ([]byte, bool) {
 			return nil, false
 		}
 	}
-	n := len(k.input) + len(k.output)
-	if len(s.sums) < n {
+	if len(s.sums) < len(k.input) {
 		return nil, false
 	}
 	for i, sum := range k.input {
@@ -317,10 +321,16 @@ func (k *codexKept) delta(body []byte, s *codexTurnShape) ([]byte, bool) {
 			return nil, false
 		}
 	}
+	n := len(k.input)
 	for i, sum := range k.output {
-		if s.sums[len(k.input)+i] != sum {
-			return nil, false
+		if n < len(s.sums) && s.sums[n] == sum {
+			n++
+			continue
 		}
+		if translated && i < len(k.sealed) && k.sealed[i] {
+			continue
+		}
+		return nil, false
 	}
 	in := gjson.GetBytes(body, "input")
 	if !in.IsArray() || in.Index <= 0 {
@@ -357,11 +367,13 @@ func withField(body []byte, key string, raw []byte) []byte {
 	return append(out, rest...)
 }
 
-// codexReplyItem is a response.output_item.done frame's item's digest.
-func codexReplyItem(frame []byte) (itemSum, bool) {
+// codexReplyItem is a response.output_item.done frame's item's digest,
+// and whether it is a reasoning item (which translated clients omit).
+func codexReplyItem(frame []byte) (itemSum, bool, bool) {
 	it := gjson.GetBytes(frame, "item")
 	if !it.IsObject() {
-		return itemSum{}, false
+		return itemSum{}, false, false
 	}
-	return codexSocketItem([]byte(it.Raw))
+	sum, ok := codexSocketItem([]byte(it.Raw))
+	return sum, it.Get("type").String() == "reasoning", ok
 }

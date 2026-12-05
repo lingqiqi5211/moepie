@@ -43,6 +43,14 @@ type gPart struct {
 		// image agy's view_file read, as inlineData (#1038)
 		Parts []gPart `json:"parts,omitempty"`
 	} `json:"functionResponse,omitempty"`
+	ExecutableCode *struct {
+		Language string `json:"language,omitempty"`
+		Code     string `json:"code,omitempty"`
+	} `json:"executableCode,omitempty"`
+	CodeExecutionResult *struct {
+		Outcome string `json:"outcome,omitempty"`
+		Output  string `json:"output,omitempty"`
+	} `json:"codeExecutionResult,omitempty"`
 }
 
 type gContent struct {

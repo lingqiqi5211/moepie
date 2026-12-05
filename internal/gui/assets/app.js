@@ -21439,6 +21439,8 @@ function renderReplies(s, keep) {
     [...onOff, ["only", t("Interactive only")]], s.claudePrintMode ? "off" : s.claudeTUIOnly ? "only" : "on",
     (v) => { claudeMode = null; savePrefs({ ...keep, claudePrintMode: v === "off", claudeTUIOnly: v === "only" }); });
   box.append(r, l, f, a, k, c, u);
+  const fb = () => fallbackAllFill(box, s, keep);
+  window.fallbackAllFill ? fb() : import("./fallbackall.js").then(fb, () => {});
 }
 
 // The default vendor list belongs with model discovery, not reply behavior.

@@ -86,6 +86,16 @@ type candidate struct {
 	// given a request for want of a slot (laneMate) nor kept on by a
 	// conversation (affine)
 	reserve int
+	// everyOne is set on one only the fallbacks every provider goes on
+	// to (settings' Fallback) reached: the routing groups the user built
+	// around the model asked come before it (onlyEveryOnes)
+	everyOne bool
+}
+
+// onlyEveryOnes says nothing in cs is the provider's own nor one of its
+// own fallbacks: none, or only those every provider falls back to.
+func onlyEveryOnes(cs []candidate) bool {
+	return !slices.ContainsFunc(cs, func(c candidate) bool { return !c.everyOne })
 }
 
 // capHold is how an account is held at its usage cap: the cap of the
@@ -555,7 +565,14 @@ func (s *Server) planPaused(p provider.Provider, model string, from provider.Pro
 		return restLast(out, pl)
 	}
 	seen := map[string]bool{p.ID + "/" + model: true}
-	for _, id := range p.Fallback {
+	// its own fallbacks, then those every provider goes on to; a
+	// fallback's own fallbacks are never followed, so neither list can
+	// lead back to one tried already
+	everyAt := -1
+	for n, id := range provider.Fallbacks(p) {
+		if n == len(p.Fallback) {
+			everyAt = len(out)
+		}
 		if g, ms, ok := provider.FallbackGroup(id); ok {
 			// a routing group: its members as a request to it has them,
 			// in its order, routing and sink, less any model tried
@@ -582,7 +599,29 @@ func (s *Server) planPaused(p provider.Provider, model string, from provider.Pro
 		seen[fp.ID+"/"+fm] = true
 		out = append(out, add(fp, fm, true)...)
 	}
+	if everyAt >= 0 {
+		for i := range out[everyAt:] {
+			out[everyAt+i].everyOne = true
+		}
+	}
 	return restLast(out, pl)
+}
+
+// groupsAfter is p with the routing groups the user built that have p's
+// model in them (provider.GroupsAfter) added after its own fallbacks,
+// those it has already left out; ok is false when there are none to add.
+func groupsAfter(p provider.Provider, model string) (provider.Provider, bool) {
+	var add []string
+	for _, id := range provider.GroupsAfter(p.ID + "/" + model) {
+		if !slices.Contains(p.Fallback, id) {
+			add = append(add, id)
+		}
+	}
+	if len(add) == 0 {
+		return p, false
+	}
+	p.Fallback = append(slices.Clone(p.Fallback), add...)
+	return p, true
 }
 
 // planFallbackGroup is planGroup for a routing group a provider falls back
@@ -1402,7 +1441,50 @@ var restingUntil = struct {
 	// found, from whichever page lifted it (zoecats on Discord: Try now
 	// in the provider's editor left Routing at 429 until a restart)
 	lifted map[string]time.Time
+	// slowAsks is, by restID, each model resting after slow starts
+	// (failSlow) that a request is asking now (takeSlowAsk)
+	slowAsks map[string]bool
 }{m: map[string]time.Time{}, note: map[string]Rest{}, lifted: map[string]time.Time{}}
+
+// takeSlowAsk holds, for the request about to ask c, c's one ask while
+// c's model rested after slow starts (restSlow) and hasn't answered
+// since: during its rest and once that is over, until it answers. Every
+// group the model is in shares its rest, so they share the ask too: while
+// one request finds out whether it is back, another with a candidate left
+// after c goes on to it, rather than wait out its own first-token time on
+// the same model (lumokato on Discord: a model shared by several groups,
+// asked by each group's requests at once as its rest ended, 63 slow starts
+// in an afternoon). ok is false when another request holds it; held is
+// the key to give back (letSlowAsk), "" for nothing held. The last
+// candidate, a lone one too, is asked whether or not it gets the ask: it
+// is waited for, not cut at the first-token time.
+func takeSlowAsk(c candidate) (held string, ok bool) {
+	id := c.restID()
+	restingUntil.Lock()
+	defer restingUntil.Unlock()
+	if restingUntil.note[id].Why != failSlow {
+		return "", true
+	}
+	if restingUntil.slowAsks[id] {
+		return "", false
+	}
+	if restingUntil.slowAsks == nil {
+		restingUntil.slowAsks = map[string]bool{}
+	}
+	restingUntil.slowAsks[id] = true
+	return id, true
+}
+
+// slowAskedSaid is why a request went on past a model takeSlowAsk held
+// for another.
+const slowAskedSaid = "slow to start lately, and another request is asking whether it is back"
+
+// letSlowAsk gives back the ask takeSlowAsk held.
+func letSlowAsk(id string) {
+	restingUntil.Lock()
+	delete(restingUntil.slowAsks, id)
+	restingUntil.Unlock()
+}
 
 // liftedLocked notes that the rest by key was lifted now, with
 // restingUntil held. A lift older than any rest can be is let go.
@@ -1633,6 +1715,34 @@ func shapeRefused(status int, body []byte) bool {
 	body = wordsOf(body)
 	return (status == 400 || status == 422) && (shapeWords.Match(body) || unsaidWords.Match(body) || customToolRefusal.Match(body) || wrongEndpoint(status, body) || upstreamFailedWords.Match(body)) &&
 		!quotaWords.Match(body) && !creditWords.Match(body) && !unservedWords.Match(body) && !refusedWords.Match(body)
+}
+
+// shapeToldHeader carries, from forward through keepRetry to the routing
+// loop, that a plugin said its error was over something it alone can't
+// send on (provider.ShapeRefusedHeader): the next member is asked, as for
+// shapeRefused, and the plugin doesn't rest.
+const shapeToldHeader = "X-Magpie-Shape-Told"
+
+// notePluginShape takes provider.ShapeRefusedHeader off a reply, and
+// keeps it as shapeToldHeader only when p is a plugin and the reply a 400
+// or 422: a vendor, a relay or another magpie saying so is not taken at
+// its word, and neither is a note of magpie's own it sent.
+func notePluginShape(p provider.Provider, res *http.Response) {
+	if res == nil || res.Header == nil {
+		return
+	}
+	said := strings.TrimSpace(res.Header.Get(provider.ShapeRefusedHeader)) == "1"
+	res.Header.Del(provider.ShapeRefusedHeader)
+	res.Header.Del(shapeToldHeader)
+	if said && p.IsPlugin() && (res.StatusCode == http.StatusBadRequest || res.StatusCode == http.StatusUnprocessableEntity) {
+		res.Header.Set(shapeToldHeader, "1")
+	}
+}
+
+// pluginShapeRefused says a try's error was a plugin's word that another
+// member may take the request (notePluginShape).
+func pluginShapeRefused(status int, header http.Header) bool {
+	return (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && header.Get(shapeToldHeader) != ""
 }
 
 // regionWords are how a vendor says it doesn't serve where the request
@@ -2334,7 +2444,7 @@ func (h *holdWriter) pass() {
 	}
 	dst := h.w.Header()
 	for k, v := range h.header {
-		if k != resetsHeader && k != refusedHeader && k != zdrHeader && k != answeredThereHeader && k != keyLimitThereHeader && k != namedStatusHeader { // magpie's own notes, for restAfter and settle
+		if k != resetsHeader && k != refusedHeader && k != zdrHeader && k != shapeToldHeader && k != answeredThereHeader && k != keyLimitThereHeader && k != namedStatusHeader { // magpie's own notes, for restAfter and settle
 			dst[k] = v
 		}
 	}
@@ -2868,7 +2978,7 @@ func (h *holdWriter) keepAlive() {
 		}
 		dst := h.w.Header()
 		for k, v := range src {
-			if k != resetsHeader && k != refusedHeader && k != zdrHeader && k != answeredThereHeader && k != keyLimitThereHeader && k != namedStatusHeader && k != "Content-Length" {
+			if k != resetsHeader && k != refusedHeader && k != zdrHeader && k != shapeToldHeader && k != answeredThereHeader && k != keyLimitThereHeader && k != namedStatusHeader && k != "Content-Length" {
 				dst[k] = slices.Clone(v)
 			}
 		}

@@ -893,8 +893,7 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 		out, code, err := s.draw(ctx, p, model, d)
 		return p, out, code, time.Time{}, err
 	}
-	q := p
-	q.Fallback = nil
+	q := p.Alone()
 	cs := s.candidates(q, model, provider.Chat)
 	// an account whose list lacks the image model is put aside for text
 	// when another's list is unknown; for drawing it is asked last

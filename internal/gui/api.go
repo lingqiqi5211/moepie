@@ -1396,6 +1396,28 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if in.SearcherThen == nil {
 			in.SearcherThen = cur.SearcherThen
 		}
+		// the fallbacks every provider goes on to, set in their own row: kept
+		// when a save doesn't send them, cleared by an empty list; one added
+		// must be a model or routing group magpie routes to now
+		if in.Fallback == nil {
+			in.Fallback = cur.Fallback
+		}
+		for _, v := range in.Fallback {
+			if v = strings.TrimSpace(v); v == "" || slices.Contains(cur.Fallback, v) {
+				continue
+			}
+			if !strings.Contains(v, "/") {
+				fail(rw, fmt.Errorf("a fallback is a model's id such as deepseek/deepseek-v4, or a routing group's such as group/coding, not %q", v))
+				return
+			}
+			if _, _, ok := provider.FallbackGroup(v); ok {
+				continue
+			}
+			if _, _, ok := provider.ResolveRoute(v); !ok {
+				fail(rw, fmt.Errorf("no model or routing group %s to fall back to", v))
+				return
+			}
+		}
 		for _, v := range append([]string{in.Searcher}, in.SearcherThen...) {
 			if v = strings.TrimSpace(v); v != "" && v != "off" && v != cur.Searcher && !slices.Contains(cur.SearcherThen, v) {
 				id, _, _ := strings.Cut(v, "/")
@@ -1467,6 +1489,11 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			// nor whether a value masked for the first time is told (Must2333)
 			if _, sent := fields["maskAlert"]; !sent {
 				in.MaskAlert = cur.MaskAlert
+			}
+			// nor whether replies ask for a shorter final answer, drawn by the
+			// gateway's settings script (#8530)
+			if _, sent := fields["conciseOutput"]; !sent {
+				in.ConciseOutput = cur.ConciseOutput
 			}
 			in.SearchAll = cur.SearchAll // set on its own (search-all below)
 			in.AgentOrder, in.AgentsHidden, in.AgentsShown = cur.AgentOrder, cur.AgentsHidden, cur.AgentsShown

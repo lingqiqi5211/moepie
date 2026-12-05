@@ -136,6 +136,8 @@ func shunCodexSocket(host string, why string) {
 // WebSocket, and every other request through next.
 type codexSocket struct{ next http.RoundTripper }
 
+type translatedSocketInputKey struct{}
+
 func (t codexSocket) RoundTrip(req *http.Request) (*http.Response, error) {
 	if codexSocketOff.Load() || req.Method != http.MethodPost || req.GetBody == nil ||
 		!provider.CodexTurnURL(req.URL) || codexShunned(req.URL.Host) {
@@ -157,7 +159,8 @@ func (t codexSocket) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	if k := codexKeepTake(key); k != nil {
 		send := msg
-		if d, ok := k.delta(body, shape); ok {
+		translated, _ := req.Context().Value(translatedSocketInputKey{}).(bool)
+		if d, ok := k.delta(body, shape, translated); ok {
 			send = codexCreate(d)
 		}
 		if codexMessageTooBig(req.URL.Host, len(send)) {
@@ -567,6 +570,7 @@ type codexSocketBody struct {
 	k       *codexKept
 	shape   *codexTurnShape // nil: the socket isn't kept after the turn
 	output  []itemSum
+	sealed  []bool
 	pending []byte
 	done    bool
 	err     error
@@ -599,8 +603,9 @@ func (b *codexSocketBody) frame() ([]byte, error) {
 		return nil, nil
 	case "response.output_item.done":
 		if b.shape != nil {
-			if sum, ok := codexReplyItem(data); ok {
+			if sum, sealed, ok := codexReplyItem(data); ok {
 				b.output = append(b.output, sum)
+				b.sealed = append(b.sealed, sealed)
 			} else {
 				b.shape = nil
 			}
@@ -611,7 +616,7 @@ func (b *codexSocketBody) frame() ([]byte, error) {
 			// kept for the conversation's next turn, which may carry on
 			// from this one
 			b.k.fields, b.k.input = b.shape.fields, b.shape.sums
-			b.k.output, b.k.replyID = b.output, id
+			b.k.output, b.k.sealed, b.k.replyID = b.output, b.sealed, id
 			codexKeepPut(b.k)
 		} else {
 			b.k.closeNormally()

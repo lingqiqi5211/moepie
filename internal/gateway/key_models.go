@@ -347,8 +347,7 @@ func (s *Server) onKeys(r *http.Request, p provider.Provider, model, asked strin
 	if p.Account == nil && p.Key == "" {
 		return []candidate{{p: p, model: model, rest: p.ID}}, 0, ""
 	}
-	q := p
-	q.Fallback = nil
+	q := p.Alone()
 	cs, pl := s.plan(q, model, provider.Chat)
 	if len(cs) == 0 && len(pl.left) > 0 && !slices.ContainsFunc(pl.left, func(w Weighed) bool { return !w.Barred }) {
 		return nil, http.StatusForbidden, barredError(asked, pl.left)

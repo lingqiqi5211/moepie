@@ -2168,6 +2168,11 @@ func keepRetry(dst, src http.Header, body []byte) {
 		// was its Zero Data Retention setting goes on beside it
 		dst.Set(zdrHeader, "1")
 	}
+	if src.Get(shapeToldHeader) != "" {
+		// a plugin said another member may take the request
+		// (notePluginShape): noted for the routing loop
+		dst.Set(shapeToldHeader, "1")
+	}
 }
 
 // keepRetryOut is keepRetry onto a reply that goes to the client as it
@@ -2175,6 +2180,7 @@ func keepRetry(dst, src http.Header, body []byte) {
 func keepRetryOut(dst, src http.Header, body []byte) {
 	keepRetry(dst, src, body)
 	dst.Del(answeredThereHeader)
+	dst.Del(shapeToldHeader)
 	dst.Del(keyLimitThereHeader)
 }
 
@@ -2236,6 +2242,16 @@ func retryAfter(h http.Header, now time.Time) time.Duration {
 	for k, vs := range h {
 		k = strings.ToLower(k)
 		if d > 0 || len(vs) == 0 || !strings.Contains(k, "reset") || !strings.Contains(k, "ratelimit") {
+			continue
+		}
+		if base, ok := strings.CutSuffix(k, "-reset"); ok && strings.Contains(base, "ratelimit-unified") && h.Get(base+"-status") != "rejected" {
+			// an allowance window that didn't refuse (allowed,
+			// allowed_warning, or no status said) only says when it
+			// renews, not when to try again: magpie says a Claude
+			// account's kept 5-hour window on every reply of its own
+			// (limitHeaders), and a passing 502 beside it was taken to
+			// say "hours", so it was never asked again after a moment
+			// (#8824). A window Anthropic rejected says when it is back
 			continue
 		}
 		v := vs[0]

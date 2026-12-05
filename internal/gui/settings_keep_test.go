@@ -201,12 +201,14 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.ProxyCustom = "http://me:secret@proxy.example:8080"
 	was.PanelShortcut = "Ctrl+Alt+K"
 	was.SearcherThen = []string{"fake/m1", "fake/m2"} // set in its own row
+	was.Fallback = []string{"fake/m2", "group/g"}     // Settings › Models › Routing's Fallback models, sent by that row alone
 	was.RouterNote = "Los Angeles"                    // the Library's servers/hub-note
 	was.BusyLoad = 150                                // the Routing page's busy-load
 	// the Routing groups page's defaults for every group (groups/defaults)
 	was.GroupSink, was.GroupFirstToken, was.GroupPatience = true, 30, 120
 	cap := 60
 	was.RetryAfterCap = &cap // the Models page's RetryAfterCap row
+	was.ConciseOutput = true // Settings › Models › Replies' Concise output, drawn by the gateway settings plugin, sent by its own row alone
 	if err := settings.Save(was); err != nil {
 		t.Fatal(err)
 	}
