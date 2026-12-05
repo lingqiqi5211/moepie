@@ -11155,7 +11155,8 @@ function renderModels(p) {
     const sayLabel = (mode) => {
       const name = prefs[first.id]?.name ?? (first.default ? first.name : "");
       const base = name || first.default || first.name || first.id;
-      let label = suffixed(base, p.name || p.id, !!name, mode);
+      mode ||= suffixMode();
+      let label = mode === "id" && !name ? p.id + "/" + first.id : suffixed(base, p.name || p.id, !!name, mode);
       // a remote magpie's model, named there with its provider after it,
       // is that name alone when none is put after it here (ARNO on Discord)
       if (!name && first.plain && label === base) label = first.plain;
@@ -19536,6 +19537,9 @@ function renderSettings() {
   $("#lightweightRow").hidden = web;
   $("#lightweightSegs").replaceChildren(segs([["off", t("Off")], ["on", t("On")]], s.lightweight === true ? "on" : "off",
     (v) => savePrefs({ ...keep, lightweight: v === "on" })));
+  // General's Advanced: Model IDs as names & Provider before model names (generalmore.js)
+  const gm = () => drawGeneralMore(s, keep);
+  window.drawGeneralMore ? gm() : import("./generalmore.js").then(gm, () => {});
   // the display kept on too (#975): an agent recording the screen found it locked
   $("#keepAwakeSegs").replaceChildren(segs([["off", t("Off")], ["on", t("On")], ["display", t("Screen on too")]],
     !s.keepAwake ? "off" : s.keepAwakeDisplay ? "display" : "on",
@@ -20250,19 +20254,9 @@ const IN_USE = "|*";
 // renderTrayUsage: the subscriptions and plans whose windows show beside
 // the tray icon, side by side. The cards are the Usage page's, asked for
 // when the menu opens; any number are ticked in it.
-// suffixSegs: how the agents' lists name a model — with its provider's
-// (or "routing group") after it, all but the names the user gave models
-// and the groups they made (#92), or none (#335). Set on its own, so the
-// agents are told. Offered on Settings and where names are given, the
-// provider's Names & levels and over Routing's groups (#868: an agent's
-// narrow menu cut "· routing group" short, and the setting wasn't found;
-// in one group's editor it read as that group's, PAMI on Discord);
-// drawn(mode) redraws the place it was picked in.
-// The mode is read from the state's settings, which startup reads before
-// any page is drawn, not from Settings' own read, which only opening
-// Settings makes: Routing and the provider editor said On over a saved Off
-// until Settings had been opened (#1433, ObsidianArch02).
-function suffixMode(s = state.settings || {}) { return s.plainNames ? "off" : s.plainOwnNames ? "own" : "on"; }
+// suffixSegs: a model named with its provider's after it, but the user's
+// own (#92), or none (#335); from the state's settings (#1433)
+function suffixMode(s = state.settings || {}) { return s.idNames ? "id" : s.providerFirst ? "first" : s.plainNames ? "off" : s.plainOwnNames ? "own" : "on"; }
 function suffixSegs(drawn) {
   const mode = suffixMode();
   const seg = segs([["off", t("Off")], ["own", t("Not on names I set")], ["on", t("On")]], mode, (v) =>
@@ -20297,14 +20291,8 @@ function redrawNoNames() {
     e.textContent = noNamesSaid();
     e.hidden = !e.textContent;
   }
-  if ($("#plainNamesSegs")) sayNoNamesInSettings();
-}
-// the Settings row's name says enough on its own (1ooogle on X): a line
-// under it only for an agent it changes nothing in
-function sayNoNamesInSettings() {
-  const who = $("#plainNamesSegs").parentElement.querySelector(".who"), said = noNamesSaid();
-  who.querySelector(".no-names")?.remove();
-  if (said) who.append(el("div", "sub no-names", said));
+  // Settings' own line, by generalmore.js once it is drawn
+  window.sayNoNamesInSettings?.();
 }
 // redrawSuffix draws each suffix choice in the page again when the
 // settings that came in say another mode than it was drawn with: a page
@@ -20323,11 +20311,12 @@ function redrawSuffix() {
 }
 // suffixed: what an agent's list calls a model named name, by its
 // provider's or group's name by, under mode; own when the user gave it
-// (Labels in internal/provider)
+// (Labels in internal/provider); under id, own alone (the rest are ids);
+// under first, the provider's before the name
 function suffixed(name, by, own, mode = suffixMode()) {
-  if (mode === "off" || mode === "own" && own) return name;
+  if (mode === "off" || mode !== "on" && mode !== "first" && own) return name;
   if (own && name.toLowerCase().includes(by.toLowerCase())) return name;
-  return name + " · " + by;
+  return mode === "first" ? by + " · " + name : name + " · " + by;
 }
 
 // the menu bar's menu waiting on the allowances: the pill drawn last opens
@@ -20350,7 +20339,6 @@ function renderTrayUsage(s, keep) {
     (v) => savePrefs({ ...keep, chineseUnits: v })));
   renderAlerts(s, keep);
   $("#plainNamesSegs").replaceChildren(suffixSegs());
-  sayNoNamesInSettings();
   renderAgentPrefs();
   renderAgentPrefLinks();
   const rate = s.fx?.rate;

@@ -1559,7 +1559,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			// and the clients it counts as agents, set there too (#1958)
 			in.ClientAgents = cur.ClientAgents
 			// how agents' lists name models, set on its own for the agents to be told
-			in.PlainNames, in.PlainOwnNames = cur.PlainNames, cur.PlainOwnNames
+			in.PlainNames, in.PlainOwnNames, in.IDNames, in.ProviderFirst, in.AgentSuffix = cur.PlainNames, cur.PlainOwnNames, cur.IDNames, cur.ProviderFirst, cur.AgentSuffix
 			in.BareModelIDs = cur.BareModelIDs // set on its own (bare-ids below)
 			in.BusyLoad = cur.BusyLoad         // and so is this (busy-load below)
 			// what every routing group does that says nothing of its own,
@@ -1763,8 +1763,10 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	// whether the agents' lists name a model with its provider's after it or
 	// alone (#335): their files are written again, and Codex asks again
 	mux.HandleFunc("POST /api/settings/plain-names", func(rw http.ResponseWriter, r *http.Request) {
-		// Mode is on, own (#92: not on the names the user gave) or off; a
-		// body of On alone is the two-way switch's, On meaning plain
+		// Mode is on, own (#92: not on the names the user gave), off, id
+		// (#8645: Model IDs as names) or first (Sinian__ on X: the
+		// provider before the name); a body of On alone is the two-way
+		// switch's, On meaning plain
 		var in struct {
 			On   bool
 			Mode string

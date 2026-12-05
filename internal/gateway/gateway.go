@@ -1301,10 +1301,19 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 	} else if agent == ScienceID {
 		data = scienceModels(shown)
 	} else {
-		labels := provider.Labels(shown)
+		labels := provider.LabelsFor(agent, shown)
 		// for another magpie: how it searches the web for each model
 		magpie := r.Header.Get(provider.DrawersHeader) != ""
 		searches := magpie && canSearch()
+		// with Model IDs as names for the caller (its own mode, or
+		// every agent's), display_name is the id its label is, as
+		// magpie's own window names the model (#8645, imty42); with
+		// the provider before the names, that label, so a client's
+		// picker sorting by name keeps each provider's together
+		// (Sinian__ on X). Not for another magpie: its user's switch
+		// names the models there
+		mode := provider.SuffixModeFor(agent)
+		labelled := !magpie && (mode == provider.SuffixID || mode == provider.SuffixFirst)
 		// for another magpie, what each model costs here, so its usage
 		// there is counted at the same price: told only to this computer
 		// and to one this magpie is shared with by a gateway key, as the
@@ -1368,6 +1377,9 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 			// plain, so two providers' models of one name are told apart
 			// there as they are here
 			m["magpie_label"] = labels[i]
+			if labelled {
+				m["display_name"] = labels[i]
+			}
 			if agentOf(r) == "cursor-local" {
 				cursorLocalModel(m, e)
 			}
