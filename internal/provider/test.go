@@ -116,8 +116,18 @@ func tiny(q Provider, proto Protocol, model string) (url, body string) {
 	if q.Account != nil && q.Account.Stream && body != "" {
 		body = strings.TrimSuffix(body, "}") + `,"stream":true}`
 	}
-	if q.OpenCodeFree(model) && body != "" {
-		url, body = OpenCodeFreeURL(url, proto), zenFreeProbe(proto, body)
+	if q.OpenCodeShaped(model) && body != "" {
+		if q.ZenFreeOnGo(model) && proto != Gemini {
+			// one of Zen's free models an OpenCode Go key lists, asked at
+			// Zen's free tier as the gateway asks it (forwardOnce), and
+			// signed there with the user's key (probeOnce); asked at Go
+			// it was refused "isn't included in OpenCode Go" (CorrectRoad
+			// on X, 测试模型)
+			if u := ZenFreeOnGoURL(url, proto); u != "" {
+				url = u
+			}
+		}
+		url, body = OpenCodeFreeURL(url, proto), zenFreeProbe(proto, body, q.OpenCodePrompt(model, "", time.Now()))
 	}
 	if q.IsCline() && body != "" {
 		body = clineProbe(body)
@@ -561,7 +571,11 @@ func (p Provider) testModel(q Provider, proto Protocol) string {
 	} {
 		for _, pool := range pools {
 			for _, m := range pool {
-				if public && !p.OpenCodeFree(m.ID) {
+				if public && !p.OpenCodeFree(m.ID) || !public && p.ZenFreeOnGo(m.ID) {
+					// a Go key is tested on a model Go serves it, never
+					// on one of Zen's free models it lists, which is asked
+					// again with the public key when Zen turns the key
+					// away (opencode_go_zen.go)
 					continue
 				}
 				if !p.DecidesModel(m.ID) && !off(p.ID, m.ID) && want(m.ID) && (k.Key == "" || p.Serves(k, m.ID)) {
@@ -693,7 +707,7 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 		req.Header.Set("anthropic-version", "2023-06-01")
 	}
 	if OpenCodeURL(url) {
-		OpenCodeClient(req.Header, "", "") // a session of the probe's own, from the home folder
+		OpenCodeClient(req.Header, "", "", "") // a session of the probe's own, from the home folder
 	}
 	if p.IsCline() {
 		ClineClient(req.Header)
@@ -712,6 +726,14 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 	if err := p.Sign(ctx, req, proto, body); err != nil {
 		r.Error = err.Error()
 		return r
+	}
+	// the OpenCode account, else the user's key, and what OpenCode's
+	// Console gives it, as the gateway sends it (opencode_account.go)
+	OpenCodeFreeAuth(req)
+	if OpenCodeURL(url) {
+		// gzipped, as the gateway sends it and OpenCode 2.4.3 and later
+		// send theirs (opencode_gzip.go)
+		OpenCodeCompressed(req, body)
 	}
 	start := time.Now()
 	// each request sent, a retry's too, is a row; the last one carries
@@ -755,6 +777,17 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 	if err == nil && proto == Chat {
 		// a GLM Coding Plan's key at Zhipu's pay-as-you-go endpoint
 		res, err = RetryZhipuCoding(p, req, res, send)
+	}
+	if err == nil && OpenCodeURL(req.URL.String()) {
+		// one of Zen's free models whose key Zen turned away as a key,
+		// asked again signed out, as the gateway asks it
+		res, err = RetryZenFreePublic(p, proto, req, res, send)
+	}
+	if err == nil && OpenCodeURL(req.URL.String()) {
+		// a free model OpenCode Go turns away ("Model is unavailable",
+		// "isn't included in OpenCode Go") asked at Zen's free tier with
+		// the user's key, as the gateway asks it
+		res, err = RetryOpenCodeFreeOnZen(p, proto, req, res, send)
 	}
 	if err == nil {
 		// Zhipu's Responses API refuses a key 200, in an envelope: the

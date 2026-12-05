@@ -184,6 +184,10 @@ type providerJSON struct {
 	// platform sign-in: which site's, whether one is kept, and whether the
 	// key is told them
 	StepPlan *stepPlanJSON `json:"stepPlan,omitempty"`
+	// an OpenCode provider's free models, signed with the OpenCode
+	// account signed in to in magpie: whether there is one, and whose
+	// (never its token)
+	OpenCodeAccount *provider.OpenCodeAccountState `json:"opencodeAccount,omitempty"`
 	// a Zhipu or Z.ai key's team, for a team's GLM Coding Plan (#236):
 	// set, if empty, for those providers alone, which the editor asks it of
 	ZhipuTeam *provider.ZhipuTeam `json:"zhipuTeam,omitempty"`
@@ -758,6 +762,10 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 	}
 	if site := provider.StepFunSite(p); site != "" {
 		out.StepPlan = &stepPlanJSON{site, provider.StepFunSignedIn(p.ID), provider.StepFunSignInURL(site), provider.StepFunBookmarklet(), provider.StepPlanByKey(p)}
+	}
+	if provider.OpenCodeAccountFor(p) {
+		a := provider.OpenCodeAccountNow()
+		out.OpenCodeAccount = &a
 	}
 	out.Key.Set = p.Key != ""
 	out.Key.Masked = provider.Mask(p.Key)
@@ -2728,6 +2736,39 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			return
 		}
 		if err := provider.SignOutStepFun(id); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeProvidersJSON(rw, providersState())
+	})
+	// the OpenCode account whose token signs Zen's free models, signed
+	// in to with OpenCode's own device sign-in (opencode_account.go)
+	mux.HandleFunc("POST /api/opencode/signin", func(rw http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		u, code, err := provider.StartOpenCodeSignIn(ctx)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, struct {
+			URL  string `json:"url"`
+			Code string `json:"code"`
+		}{u, code})
+	})
+	mux.HandleFunc("GET /api/opencode/signin", func(rw http.ResponseWriter, r *http.Request) {
+		state, why := provider.OpenCodeSignInState()
+		writeJSON(rw, struct {
+			State string `json:"state"`
+			Error string `json:"error,omitempty"`
+		}{state, why})
+	})
+	mux.HandleFunc("POST /api/opencode/signin/cancel", func(rw http.ResponseWriter, r *http.Request) {
+		provider.CancelOpenCodeSignIn()
+		rw.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /api/opencode/signout", func(rw http.ResponseWriter, r *http.Request) {
+		if err := provider.SignOutOpenCodeAccount(); err != nil {
 			fail(rw, err)
 			return
 		}

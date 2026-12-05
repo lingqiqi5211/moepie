@@ -232,18 +232,23 @@ type Request struct {
 	// (zenFreeTools).
 	strictSaid bool
 
-	Model      string
-	System     string
-	Messages   []Message
-	Tools      []Tool
-	ToolChoice string // "" | auto | none | required | name:<tool>
-	MaxTokens  int
-	Temp       *float64
-	TopP       *float64
-	Stop       []string
-	Stream     bool
-	Effort     string // low | medium | high | xhigh | max, when the client asked
-	Thinking   bool   // the client asked for visible reasoning
+	// openCodeOut, when not 0, has a Chat request's body go as OpenCode
+	// 2.4.4 sends it (openCodeChatBody), with this max_completion_tokens
+	// when the client named none: Zen's free tier and Go's free models
+	// (zenPrompt).
+	openCodeOut int
+	Model       string
+	System      string
+	Messages    []Message
+	Tools       []Tool
+	ToolChoice  string // "" | auto | none | required | name:<tool>
+	MaxTokens   int
+	Temp        *float64
+	TopP        *float64
+	Stop        []string
+	Stream      bool
+	Effort      string // low | medium | high | xhigh | max, when the client asked
+	Thinking    bool   // the client asked for visible reasoning
 	// ThinkOff is the client turning reasoning off: effort "none" (which
 	// Effort reads as low, for vendors with no way to turn it off) or an
 	// Anthropic request with thinking disabled.

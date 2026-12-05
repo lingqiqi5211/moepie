@@ -1556,7 +1556,7 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 			// key's own limit apart): the sink keeps the same scope, or
 			// one model's 429 would send the remote's other models, never
 			// limited, behind the others too
-			if remoteModelRest(c, failRate, header) || modelLimitedBy(c, failRate, header, body) {
+			if remoteModelRest(c, failRate, header) || modelLimitedBy(c, failRate, header, body) || freeRateAlone(c, failRate) {
 				sink(c.restID(), now)
 			} else {
 				sink(c.restKey(), now)
@@ -1694,7 +1694,7 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 	// on Discord: WorkBuddy AI's 14018 "Credits exhausted" on glm-5.3-flash
 	// rested the account, and its free models went nowhere). A free model
 	// the vendor refuses all the same rests on its own refusal.
-	if (why == failCredit || why == failQuota) && c.p.PaidBesideFree(c.model) {
+	if (why == failCredit || why == failQuota) && (c.p.PaidBesideFree(c.model) || c.p.ZenFreeOnGo(c.model) || c.p.OpenCodeGoOwnFree(c.model)) || freeRateAlone(c, why) {
 		id = c.restID()
 	}
 	if remoteModelRest(c, why, header) {
@@ -2005,6 +2005,13 @@ func backingOff(key string, now time.Time) bool {
 	return ok && now.Before(until) && restingUntil.note[key].Why == failOther
 }
 
+// freeRateAlone says whether a rate limit is the model's alone because
+// it is a free model beside paid ones on OpenCode Go: its rest, backoff
+// count and sink are kept to the model so paid models keep going.
+func freeRateAlone(c candidate, why string) bool {
+	return why == failRate && (c.p.ZenFreeOnGo(c.model) || c.p.OpenCodeGoOwnFree(c.model))
+}
+
 // rateRest is how long a rate-limited candidate sits out: as long as the
 // vendor says (Retry-After, a reset header or a reset time in its error),
 // and a minute when it says nothing. One limited again as soon as its rest
@@ -2016,7 +2023,7 @@ func backingOff(key string, now time.Time) bool {
 // count where it is, so one request's own retries don't stretch it.
 func (s *Server) rateRest(c candidate, header http.Header, body []byte, sharedPool bool, now time.Time) (time.Duration, string, int) {
 	id := c.restKey()
-	if c.isOpenRouterFree() && sharedPool || remoteModelRest(c, failRate, header) || modelLimitedBy(c, failRate, header, body) {
+	if c.isOpenRouterFree() && sharedPool || remoteModelRest(c, failRate, header) || modelLimitedBy(c, failRate, header, body) || freeRateAlone(c, failRate) {
 		id = c.restID()
 	}
 	n := 1
@@ -2129,7 +2136,9 @@ func (c candidate) allowance() (provider.Allowance, bool) {
 func keepRetry(dst, src http.Header, body []byte) {
 	for k, vs := range src {
 		l := strings.ToLower(k)
-		if l == "retry-after" || strings.Contains(l, "ratelimit") && strings.Contains(l, "reset") {
+		// retry-after-ms too, which OpenCode's gateway can send and
+		// OpenCode reads first (retryAfterSaid)
+		if l == "retry-after" || l == "retry-after-ms" || strings.Contains(l, "ratelimit") && strings.Contains(l, "reset") {
 			dst[k] = vs
 		}
 	}
@@ -2232,7 +2241,16 @@ func resetsNoted(h http.Header, now time.Time) time.Duration {
 // or as a date, or the reset headers of OpenAI's and Anthropic's kind.
 func retryAfter(h http.Header, now time.Time) time.Duration {
 	var d time.Duration
-	if v := h.Get("Retry-After"); v != "" {
+	// retry-after-ms first, as OpenCode's client reads its gateway's
+	// refusals (packages/ai/src/route/executor.ts, retryAfterMs, v2.4.4)
+	// and OpenAI's and Anthropic's SDKs read theirs: a free model Zen
+	// refused for 90 seconds rested 15 minutes (CorrectRoad on X)
+	if v := h.Get("Retry-After-Ms"); v != "" {
+		if n, err := strconv.ParseFloat(v, 64); err == nil && n > 0 && !math.IsInf(n, 0) {
+			d = time.Duration(min(n, float64(math.MaxInt64/int64(time.Millisecond))) * float64(time.Millisecond))
+		}
+	}
+	if v := h.Get("Retry-After"); v != "" && d <= 0 {
 		if n, err := strconv.ParseFloat(v, 64); err == nil {
 			d = time.Duration(n * float64(time.Second))
 		} else if t, err := http.ParseTime(v); err == nil {

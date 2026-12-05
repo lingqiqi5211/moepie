@@ -173,8 +173,12 @@ func unicodeNullEscape(pattern string) string {
 // Only the key is renamed, in place, so the rest of the body keeps its
 // bytes. A request that names max_tokens too goes as it is, since
 // DeepSeek reads that one. Another vendor's chat API is left alone:
-// OpenAI's and Azure's want max_completion_tokens.
+// OpenAI's and Azure's want max_completion_tokens. So are OpenCode Zen
+// and Go, which serve DeepSeek's models behind their own gateway.
 func deepseekTokenField(p provider.Provider, to provider.Protocol, body []byte) []byte {
+	if provider.OpenCodeURL(p.Base(to)) {
+		return body
+	}
 	if to != provider.Chat || p.Preset != "deepseek" && provider.HostOf(p.Base(to)) != "api.deepseek.com" {
 		return body
 	}
