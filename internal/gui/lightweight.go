@@ -58,6 +58,7 @@ func (h *host) makeMain(url string) *application.WebviewWindow {
 	})
 	h.zoomWhenLoaded(w)
 	lowWhileHidden(w)
+	h.mendWebView(w)
 	if runtime.GOOS == "windows" {
 		w.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) { w.ExecJS(frameOnlyResizeJS) })
 	}
@@ -134,6 +135,7 @@ func (h *host) makePanel() *application.WebviewWindow {
 	w := h.app.Window.NewWithOptions(po)
 	h.zoomWhenLoaded(w)
 	lowWhileHidden(w)
+	h.mendWebView(w)
 	if h.tray != nil {
 		h.tray.AttachWindow(w).WindowOffset(6)
 	}
@@ -284,6 +286,8 @@ func (h *host) openMain(url string) {
 	}
 	// the window a restart by itself brings back: up, not in front
 	quiet := quietShow.Swap(false)
+	// and minimised, on the taskbar, if it was (#3495)
+	minimised := quietMinimised.Swap(false) && quiet
 	h.dockFront(settings.Load(), true, !quiet)
 	if h.main == nil {
 		w := h.makeMain(cmp.Or(url, "/?"+h.query))
@@ -291,8 +295,7 @@ func (h *host) openMain(url string) {
 		h.madeAgain(w)
 		h.whenLoaded(w, func() {
 			if h.main == w {
-				h.placeMain(w)
-				showHere(w, !quiet)
+				h.reveal(w, quiet, minimised)
 			}
 		})
 		return
@@ -303,8 +306,21 @@ func (h *host) openMain(url string) {
 	if h.loading[h.main] {
 		return // made again, it is shown once its page has come
 	}
-	h.placeMain(h.main)
-	showHere(h.main, !quiet)
+	h.reveal(h.main, quiet, minimised)
+}
+
+// reveal places the main window and shows it; on the main thread. One a
+// restart by itself brings back minimised goes onto the taskbar as it was,
+// to restore at its place and size, maximised if it was, where the system
+// can do that without showing it first (showsMinimised); elsewhere it is
+// shown quietly, as any window a restart by itself brings back.
+func (h *host) reveal(w *application.WebviewWindow, quiet, minimised bool) {
+	if minimised && showsMinimised {
+		showMinimised(w, h.placeAt(w))
+		return
+	}
+	h.placeMain(w)
+	showHere(w, !quiet)
 }
 
 // reopenMain answers a click on magpie's Dock icon (#1252). A window that is
@@ -332,16 +348,27 @@ const spaceSettle = 500 * time.Millisecond
 // was last; on the main thread. It moves only while being shown: left on,
 // activating magpie in any way (the Dock, Command-Tab) would pull the open
 // window off its own Space onto the user's (#1252). Without focus, it is
-// shown and left behind the app the user is in (a restart by itself).
+// shown and left behind the app the user is in (a restart by itself),
+// asking nothing of the user (showQuietly).
 func showHere(w *application.WebviewWindow, focus bool) {
 	setMovesToActiveSpace(w, true)
-	w.Show()
 	if focus {
+		showWebview(w)
 		w.Focus()
+	} else {
+		showQuietly(w)
 	}
 	time.AfterFunc(spaceSettle, func() {
 		application.InvokeAsync(func() { setMovesToActiveSpace(w, false) })
 	})
+}
+
+func showWebview(w *application.WebviewWindow) *application.WebviewWindow {
+	if w == nil {
+		return nil
+	}
+	w.Show()
+	return w
 }
 
 // placeMain puts the main window, made and not shown yet, as it was last
@@ -367,13 +394,23 @@ func showHere(w *application.WebviewWindow, focus bool) {
 // to its own size, which the Mac fits to the screen again, so it couldn't
 // be restored at all.
 func (h *host) placeMain(w *application.WebviewWindow) {
+	if h.placeAt(w) {
+		w.EnableSizeConstraints()
+		w.Maximise()
+		w.EnableSizeConstraints()
+	}
+}
+
+// placeAt is placeMain short of maximising: it puts the window where and at
+// the size it was left, and says whether it is to be maximised.
+func (h *host) placeAt(w *application.WebviewWindow) (maximise bool) {
 	if h.placed.Swap(w) == w {
-		return
+		return false
 	}
 	// where it was left, on a screen there now (putBack)
 	put := h.putBack(w)
 	if runtime.GOOS == "linux" || w.IsMaximised() {
-		return
+		return false
 	}
 	wd, ht := w.Size()
 	sw, sh := h.mainRoom(w)
@@ -385,11 +422,7 @@ func (h *host) placeMain(w *application.WebviewWindow) {
 		}
 		fitted = false
 	}
-	if settings.Load().WindowMaximised && !fitted {
-		w.EnableSizeConstraints()
-		w.Maximise()
-		w.EnableSizeConstraints()
-	}
+	return settings.Load().WindowMaximised && !fitted
 }
 
 // putBack moves the main window, not shown yet, to where it was last left
