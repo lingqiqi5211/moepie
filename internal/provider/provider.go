@@ -835,6 +835,11 @@ func allProviders() []Provider {
 	AllBuilt.Add(1)
 	f := load()
 	out, picks := ownOf(f)
+	if keysTimed(out) {
+		// a key whose timed stop is over is on again for every reader at
+		// once, before the next write keeps it so (key_off_until.go)
+		wakeKeysDue(out, offClock())
+	}
 	for _, a := range Accounts() {
 		if _, taken := find(out, a.ID); taken || picks[a.ID].Hidden {
 			continue

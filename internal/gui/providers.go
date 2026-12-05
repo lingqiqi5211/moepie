@@ -2409,6 +2409,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 		var in struct {
 			Agent, User string
 			Keyring     bool
+			// Hours is how long an account turned off stays off, 0 for
+			// until it is turned on again (infiniter on Discord)
+			Hours float64
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
@@ -2425,7 +2428,12 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 		case "forget":
 			change = func() error { return provider.ForgetLogin(in.Agent, in.User) }
 		case "on", "off":
-			change = func() error { return provider.SetLoginOn(in.Agent, in.User, r.PathValue("action") == "on") }
+			change = func() error {
+				if r.PathValue("action") == "off" && in.Hours > 0 {
+					return provider.SetLoginOffFor(in.Agent, in.User, time.Now().Add(time.Duration(in.Hours*float64(time.Hour))))
+				}
+				return provider.SetLoginOn(in.Agent, in.User, r.PathValue("action") == "on")
+			}
 		default:
 			http.NotFound(rw, r)
 			return
@@ -2508,6 +2516,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			Protocol           provider.Protocol
 			Weight             int
 			Plan               string
+			// Hours is how long a key turned off stays off, 0 for until
+			// it is turned on again (infiniter on Discord), as login/off
+			Hours float64
 		}
 		var added, had, removed int
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -2543,7 +2554,12 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 		case "replace":
 			err = replaceKey(in.ID, in.Ref, in.Key)
 		case "on", "off":
-			moved, err = agent.Reseat(func() error { return provider.SetKeyOn(in.ID, in.Ref, r.PathValue("action") == "on") })
+			moved, err = agent.Reseat(func() error {
+				if r.PathValue("action") == "off" && in.Hours > 0 {
+					return provider.SetKeyOffFor(in.ID, in.Ref, time.Now().Add(time.Duration(in.Hours*float64(time.Hour))))
+				}
+				return provider.SetKeyOn(in.ID, in.Ref, r.PathValue("action") == "on")
+			})
 		default:
 			http.NotFound(rw, r)
 			return
