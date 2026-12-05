@@ -21,23 +21,44 @@ func fakeReach(t *testing.T, answers map[string]bool) *sync.Mutex {
 	was, age := reachProbe, reachAge
 	reachProbe = func(base string) bool { mu.Lock(); defer mu.Unlock(); return answers[base] }
 	reachAge = time.Hour
-	reach.Lock()
-	reach.m = nil
-	reach.Unlock()
+	// a probe an earlier test's Drift left out is waited for, not cut
+	// off: its answer is written into reach.m, so a nil map there panics
+	reachForget()
+	wslBackForget()
 	t.Cleanup(func() {
+		reachForget()
+		wslBackForget()
 		reachProbe, reachAge = was, age
-		reach.Lock()
-		reach.m = nil
-		reach.Unlock()
 	})
 	return &mu
 }
 
-// reachForget drops every answer, so the next Drift asks again.
+// wslBackForget drops when each distro last asked the WSL network's address
+// again from a via (wslViaBack), so the next probe asks it.
+func wslBackForget() {
+	wslBack.Lock()
+	wslBack.at = nil
+	wslBack.Unlock()
+}
+
+// reachForget drops every answer, so the next Drift asks again. A probe
+// still out (one the last Drift started, for an address it was just set
+// at) is waited for first: its answer would be written into no map.
 func reachForget() {
-	reach.Lock()
-	reach.m = nil
-	reach.Unlock()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		reach.Lock()
+		busy := false
+		for _, r := range reach.m {
+			busy = busy || r.busy
+		}
+		if !busy {
+			reach.m = nil
+			reach.Unlock()
+			return
+		}
+		reach.Unlock()
+	}
+	panic("a reach probe never answered")
 }
 
 // driftSettled is the agent's drift once the probes it starts have

@@ -819,6 +819,9 @@ func targets(gone bool) []*Target {
 // running now: none is a target, as its files can't be opened without
 // starting the distro, but the page lists them (asleepView). Each running
 // one's places are kept for when it is stopped (keepShape).
+// detectAgents lists every agent, as agent.All does; a var for tests.
+var detectAgents = agent.All
+
 func targetsAsleep(gone bool) ([]*Target, []*agent.Agent) {
 	var out []*Target
 	var asleep []*agent.Agent
@@ -826,7 +829,7 @@ func targetsAsleep(gone bool) ([]*Target, []*agent.Agent) {
 	for _, a := range apps() {
 		own[a.ID] = true
 	}
-	for _, a := range agent.All() {
+	for _, a := range detectAgents() {
 		// the agents here, and a folder an agent shares with its vendor's
 		// other app when only that app is here: the Cursor editor reads
 		// ~/.cursor's mcp.json and skills with no cursor-agent installed
@@ -890,7 +893,7 @@ func (l *Library) held(have []*Target) []*Target {
 			slices.ContainsFunc(l.Hooks, func(h *Hook) bool { return slices.Contains(h.Agents, id) })
 	}
 	var out []*Target
-	for _, a := range append(apps(), agent.All()...) {
+	for _, a := range append(apps(), detectAgents()...) {
 		if in[a.ID] || a.WSL != "" || !has(a.ID) {
 			continue
 		}
