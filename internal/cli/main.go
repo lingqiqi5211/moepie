@@ -72,6 +72,7 @@ const usage = `magpie — one place to pick every agent's model
   magpie webdav [on <address>|set k=v…|now|off]      the same, kept the same on every computer through a WebDAV folder (magpie webdav help)
   magpie s3 [on s3://<bucket>[/<prefix>]|set k=v…|now|off]   the same through an S3-compatible bucket: AWS, R2, B2, MinIO… (magpie s3 help)
   magpie github [on github://<owner>/<repo>[/<folder>]|set k=v…|now|off]   the same in an encrypted GitHub repository (magpie github help)
+  magpie azure [on https://<account>.blob.core.windows.net/<container>|set k=v…|now|off]   the same in an Azure Blob Storage container (magpie azure help)
 
   magpie library [sync|instructions|mcp|skill]   the instructions, MCP servers and skills written into every agent (magpie library help)
 
@@ -419,7 +420,7 @@ func run(args []string) error {
 	gateway.WhileServing = append(gateway.WhileServing, agent.KeepClaudeScience)
 	// and the request archive, when it is on, goes to the bucket sync is to
 	gateway.ArchiveBucket = func() (gateway.Putter, bool) {
-		if b, ok := davsync.S3Bucket(); ok {
+		if b, ok := davsync.SyncBucket(); ok {
 			return b, true
 		}
 		return nil, false
@@ -548,6 +549,8 @@ func run(args []string) error {
 		return s3Cmd(args[1:])
 	case "github":
 		return githubCmd(args[1:])
+	case "azure":
+		return azureCmd(args[1:])
 	case "claude-code":
 		return claudeCodeCmd(args[1:])
 	}

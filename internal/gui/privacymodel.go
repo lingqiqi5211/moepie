@@ -21,13 +21,21 @@ type privacyModelJSON struct {
 	// a request held back for it (masking.ModelOn)
 	Chosen bool `json:"chosen,omitempty"`
 	pii.Status
+	// RunOn is where Privacy Filter runs, the user's pick
+	// (settings.RedactModelDevice, pii.SetDevice): "" for pf-serve's own,
+	// "cpu", or a GPU's id; Devices are the GPUs to pick from, Listing
+	// while pf-serve lists them. Only while Privacy Filter is the model
+	// and on disk, and has a GPU to pick or a pick made.
+	RunOn        string       `json:"runOn,omitempty"`
+	Devices      []pii.Device `json:"devices,omitempty"`
+	Listing      bool         `json:"listing,omitempty"`
 	MinScore     float64      `json:"minScore"`
 	DefaultScore float64      `json:"defaultScore"`
 	Models       []pii.Status `json:"models"`
 }
 
-// modelOf and models are pii's; vars for tests.
-var modelOf, models = pii.Of, pii.Models
+// modelOf, models, devicesOf and setDevice are pii's; vars for tests.
+var modelOf, models, devicesOf, setDevice = pii.Of, pii.Models, pii.Devices, pii.SetDevice
 
 func privacyModelState() privacyModelJSON {
 	st := settings.Load()
@@ -37,19 +45,25 @@ func privacyModelState() privacyModelJSON {
 	for _, m := range models() {
 		out.Models = append(out.Models, m.Now())
 	}
+	if out.Model == pii.PrivacyFilter && out.Installed {
+		var known bool
+		out.Devices, known = devicesOf()
+		out.Listing, out.RunOn = !known, st.RedactModelDevice
+	}
 	return out
 }
 
 // privacyModelRoutes: GET /api/privacy-model is its state; POST with
-// {"do": "on" | "off" | "cancel" | "remove" | "pick" | "score", "model": id,
-// "score": s} turns
+// {"do": "on" | "off" | "cancel" | "remove" | "pick" | "score" | "folder" |
+// "device", "model": id, "score": s, "device": d} turns
 // it on (as model, or the one it would use: downloading it first, and
 // saving it on once that is done), off (a download is stopped, the model
 // let go and kept), stops a download, turns it off and deletes every
 // model downloaded, or picks model: while it is on, that is turning it on
 // as model (the one before masks until model is downloaded); while off,
 // the pick is kept for turning it on; score keeps s as the threshold of
-// model (the one masking uses, with none), 0 for its default.
+// model (the one masking uses, with none), 0 for its default; device runs
+// Privacy Filter on d ("" its own pick, "cpu", or a GPU's id).
 func privacyModelRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/privacy-model", func(rw http.ResponseWriter, r *http.Request) {
 		writeJSON(rw, privacyModelState())
@@ -59,6 +73,8 @@ func privacyModelRoutes(mux *http.ServeMux) {
 			Do    string  `json:"do"`
 			Model string  `json:"model"`
 			Score float64 `json:"score"`
+			// Device is do "device"'s
+			Device string `json:"device"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
@@ -82,6 +98,8 @@ func privacyModelRoutes(mux *http.ServeMux) {
 			default:
 				err = settings.SetRedactModelName(in.Model)
 			}
+		case "device":
+			err = setDevice(in.Device)
 		case "score":
 			id := in.Model
 			if id == "" {
@@ -124,7 +142,7 @@ func privacyModelRoutes(mux *http.ServeMux) {
 				}
 			}
 		default:
-			err = fmt.Errorf("do is on, off, cancel, remove, pick or score, not %q", in.Do)
+			err = fmt.Errorf("do is on, off, cancel, remove, pick, score or device, not %q", in.Do)
 		}
 		if err != nil {
 			fail(rw, err)

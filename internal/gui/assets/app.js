@@ -6974,7 +6974,7 @@ function modelInfo(m) {
   return box;
 }
 
-// The request archive: each call, secrets out, kept in sync's S3 bucket or
+// The request archive: each call, secrets out, kept in sync's S3 bucket (or Azure Blob container) or
 // else a folder here (gateway/archive*.go), read back by its Usage row. Its
 // switch is over that list (Jorben); where it keeps is its tooltip, a failed
 // save is beside it. It is changed in place, never swapped out mid-press.
@@ -19788,7 +19788,7 @@ function renderLangPick(s, keep) {
 // setup the same on every computer, and a sealed file to carry by hand.
 // One of the three opens a form below its row at a time.
 let syncOpen = ""; // "dav" | "export" | "import"
-const syncNames = { webdav: "WebDAV", s3: "S3", github: "GitHub" };
+const syncNames = { webdav: "WebDAV", s3: "S3", github: "GitHub", azure: "Azure Blob" };
 function syncServers(v) {
   const servers = { ...v.servers };
   if (v.other) servers[v.other.kind] ||= v.other;
@@ -19834,16 +19834,17 @@ async function renderSync(v) {
   const github = v.on && v.kind === "github";
   if (v.on) {
     const hostOf = (u) => { try { return new URL(u).host; } catch { return u; } };
-    // a bucket is named by its address, and the server it is on unless AWS
+    // a bucket is named by its address, and the server it is on unless AWS;
+    // an Azure container by its URL (v.container, Azure Blob's only)
     const host = github ? [v.url, v.branch].filter(Boolean).join(" · ")
-      : s3 ? [v.url, v.endpoint && hostOf(v.endpoint.includes("://") ? v.endpoint : "https://" + v.endpoint)].filter(Boolean).join(" · ") : hostOf(v.url);
+      : s3 ? [v.url, v.endpoint && hostOf(v.endpoint.includes("://") ? v.endpoint : "https://" + v.endpoint)].filter(Boolean).join(" · ") : v.container || hostOf(v.url);
     line = v.error ? t("Couldn't sync: {error}", { error: v.serverFile ? serverFileSaid(v.serverFile) : t(v.error) })
       : v.last ? t("Synced {when} · {host}", { when: syncWhen(v.last), host }) : t("Not synced yet · {host}", { host });
     // the other kind's server, kept from before sync moved here
     for (const kind of Object.keys(syncServers(v))) line += " · " + t("{kind} settings kept", { kind: syncNames[kind] });
     if (v.auto === 0) line += " · " + t("only when asked");
   }
-  const sub = row(t(github ? "GitHub sync" : s3 ? "S3 sync" : v.on ? "WebDAV sync" : "WebDAV, S3 or GitHub sync"), line, ...(v.on
+  const sub = row(t(github ? "GitHub sync" : s3 ? "S3 sync" : v.container ? "Azure Blob sync" : v.on ? "WebDAV sync" : "WebDAV, S3, GitHub or Azure sync"), line, ...(v.on
     ? [btn(t("Sync now"), async (e) => { e.target.classList.add("busy"); renderSync(await api("davsync/now", {}).catch((x) => ({ ...v, error: x.message }))); }),
        btn(t(syncOpen === "dav" ? "Close" : "Edit"), toggle("dav"))]
     : [btn(t(syncOpen === "dav" ? "Close" : "Set up"), toggle("dav"))]));
@@ -20077,7 +20078,7 @@ function davForm(v) {
   const saved = t("saved · type a new one to replace it");
   const servers = syncServers(v);
   const server = (k) => active === k ? v : servers[k] || {};
-  const dav = server("webdav"), bk = server("s3"), gh = server("github");
+  const dav = server("webdav"), bk = server("s3"), gh = server("github"), az = server("azure");
   const url = input(dav.url || "", "https://dav.jianguoyun.com/dav/");
   const user = input(dav.user || "", t("user name"));
   const pass = input("", dav.passwordSet ? saved : t("password, or an app password"), "password");
@@ -20095,6 +20096,14 @@ function davForm(v) {
   const branch = input(gh.branch || "", t("default branch"));
   const ghPrefix = input(ghParts?.[2] || "", t("optional"));
   const token = input("", gh.passwordSet ? saved : t("GitHub token"), "password");
+  const container = input(az.container || "", "https://<account>.blob.core.windows.net/<container>?sv=…&sig=…");
+  const accountKey = input("", az.accountKey ? saved : t("storage account key"), "password");
+  accountKey.setAttribute("aria-label", t("Account key"));
+  const azKeyL = el("div", "sync-azure-key");
+  azKeyL.append(el("span", "", t("Account key")), accountKey);
+  const azAdv = el("details", "adv-fold sync-advanced");
+  azAdv.open = !!az.accountKey;
+  azAdv.append(el("summary", "", t("Advanced")), azKeyL);
   const phrase = input("", v.passphraseSet ? saved : t("the same on every computer"), "password");
   const [keysL, keys] = tick(t("Providers' API keys"), v.keys !== false);
   const [agentsL, agents] = tick(t("Agents' models"), v.agents !== false);
@@ -20117,6 +20126,10 @@ function davForm(v) {
     ...field(t("Branch"), branch, t("Empty uses the repository's default branch. Empty repositories are initialized by the first sync; other branches must already exist.")),
     ...field(t("Folder"), ghPrefix, t("The encrypted backup goes in <folder>/magpie/magpie.magpie-backup. Each update creates a commit.")),
     ...field(t("GitHub token"), token, t("A fine-grained token for this repository with Contents: read and write. Kept on this computer, separately from the library's GitHub token."))];
+  const azFields = [...field(t("Container"), container, az.passwordSet && !az.accountKey
+    ? t("Its SAS token is saved: paste a new SAS URL to replace it.")
+    : t("The container's SAS URL, with Read, Add, Create, Write, Delete and List. A folder named magpie is made in it.")),
+    ...field("", azAdv)];
   // which one is synced to, and that the other's settings stay
   const to = field(t("Sync to"), segs(Object.entries(syncNames).map(([id, n]) => [id, id === active ? t("{kind} · on", { kind: n }) : n]), kind, (k) => { kind = k; show(); }), " ");
   const where = to[1].querySelector(".hint");
@@ -20126,6 +20139,8 @@ function davForm(v) {
     for (const x of davFields) x.hidden = kind !== "webdav";
     for (const x of s3Fields) x.hidden = kind !== "s3";
     for (const x of ghFields) x.hidden = kind !== "github";
+    for (const x of azFields) x.hidden = kind !== "azure";
+    azKeyL.hidden = kind !== "azure";
     where.textContent = !active ? ""
       : kind === active ? (other ? t("Syncing here now. The {other} settings are kept, not synced to: pick {other} to see them.", { other }) : t("Syncing here now."))
       : t("{active} is synced to now. Saving moves sync here; the {active} settings are kept for moving back.", { active: syncNames[active] });
@@ -20133,7 +20148,7 @@ function davForm(v) {
     save.textContent = !active ? t("Turn on") : kind === active ? t("Save") : t("Move sync to {kind}", { kind: syncNames[kind] });
   };
   ed.append(...to,
-    ...davFields, ...s3Fields, ...ghFields,
+    ...davFields, ...s3Fields, ...ghFields, ...azFields,
     ...field(t("Passphrase"), phrase, t("The file is sealed with it on this computer; the server only ever sees it sealed. Keep it: without it the file can't be opened.")),
     ...field(t("Also sync"), what, t("Usage goes as a file a day: times, tokens, models and costs, never what was said. Turn it on on each computer that shares its own.")));
   show();
@@ -20145,6 +20160,9 @@ function davForm(v) {
   save.onclick = async () => {
     const b = bucket.value.trim(), p = prefix.value.trim().replace(/^\/+|\/+$/g, "");
     if (kind === "s3" && !b) return say(t("Name the bucket"));
+    const azURL = container.value.trim();
+    if (kind === "azure" && !/^https?:\/\/[^/?#]+\/[^/?#]/i.test(azURL)) return say(t("Paste the container's SAS URL"));
+    if (kind === "azure" && !az.passwordSet && !/[?&]sig=/.test(azURL) && !accountKey.value.trim()) return say(t("Paste the SAS URL with its token, or give the account key under Advanced"));
     const repository = repo.value.trim().replace(/^https:\/\/github\.com\//i, "").replace(/\/+$/, "").replace(/\.git$/i, "");
     const ghFolder = ghPrefix.value.trim().replace(/^\/+|\/+$/g, "");
     if (kind === "github" && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) return say(t("Name the GitHub repository as owner/repo"));
@@ -20153,6 +20171,8 @@ function davForm(v) {
     save.classList.add("busy");
     const where = kind === "github"
       ? { url: "github://" + repository + (ghFolder ? "/" + ghFolder : ""), branch: branch.value.trim(), password: token.value.trim() }
+      : kind === "azure"
+      ? { container: azURL, password: accountKey.value.trim() }
       : kind === "s3"
       ? { url: "s3://" + b + (p ? "/" + p : ""), user: keyID.value.trim(), password: secret.value, endpoint: endpoint.value.trim(), region: region.value.trim(), pathStyle: pathStyle.checked }
       : { url: url.value.trim(), user: user.value.trim(), password: pass.value };

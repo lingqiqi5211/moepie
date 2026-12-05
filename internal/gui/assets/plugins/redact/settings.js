@@ -112,13 +112,16 @@ function renderRedact(s, keep) {
 // (privacy-model): read when the row is drawn, and each second while it
 // downloads or starts. Under it, once the model can run, its threshold
 // (pmScore).
-let pmState = null, pmTimer = 0;
+let pmState = null, pmTimer = 0, pmAdvOpen = false;
 function privacyModelRow(box, why) {
   const r = el("div", "row pref" + (why ? " pm-wait" : ""));
   r.id = "privacyModelRow";
   box.append(r);
   const sr = el("div", "row pref");
   sr.id = "pmScoreRow";
+  const adv = el("details", "adv-fold pm-adv");
+  adv.append(el("summary", "", t("Advanced")));
+  adv.ontoggle = () => { pmAdvOpen = adv.open; };
   const name = () => { const n = el("div", "name", t("Find with a local model")); n.append(el("span", "badge new", t("New"))); return n; };
   // nothing is masked: the model has nothing to find more of
   if (why) {
@@ -157,15 +160,53 @@ function privacyModelRow(box, why) {
       sr.replaceChildren(sw, sv);
       if (!sr.isConnected) r.after(sr);
     } else sr.remove();
+    const devRow = m ? pmDevice(m, act) : null;
+    if (devRow) {
+      adv.open = pmAdvOpen || !!m.runOn;
+      adv.replaceChildren(adv.firstChild, devRow);
+      const anchor = sr.isConnected ? sr : r;
+      if (!adv.isConnected) anchor.after(adv);
+    } else adv.remove();
     clearTimeout(pmTimer);
     // a download's progress, and where pf-serve runs once it has started
     const starting = m?.on && m.installed && !m.running && !m.failed && tries++ < 30;
-    if (pmBusy(m) || starting) pmTimer = setTimeout(load, 1000);
+    if (pmBusy(m) || starting || m?.listing) pmTimer = setTimeout(load, 1000);
   };
   const load = () => api("privacy-model").then((m) => { pmState = m; draw(m); }).catch(() => {});
-  const act = (doing, model, score) => { tries = 0; api("privacy-model", { do: doing, model, score }).then((m) => { pmState = m; draw(m); }).catch((e) => { statusTErr(e); load(); }); };
+  const act = (doing, model, score, device) => { tries = 0; api("privacy-model", { do: doing, model, score, device }).then((m) => { pmState = m; draw(m); }).catch((e) => { statusTErr(e); load(); }); };
   draw(pmState);
   load();
+}
+function pmDevice(m, act) {
+  if (m.model !== "privacy-filter" || !m.installed || !(m.listing || m.devices?.length || m.runOn)) return null;
+  const r = el("div", "row pref pm-device");
+  const who = el("div", "who"), val = el("div", "val");
+  who.append(el("div", "name", t("Runs the model on")));
+  const gpus = m.devices || [];
+  const cur = m.runOn || "auto";
+  const gpu = gpus.find((g) => g.id === m.runOn);
+  if (m.runOn && m.runOn !== "cpu" && !gpu && !m.listing) who.append(el("div", "sub wraps bad pm-device-gone", t("{device} isn't on this computer now", { device: m.runOn })));
+  const b = el("button", "sess-pick pm-device-pick");
+  b.type = "button";
+  b.setAttribute("aria-haspopup", "menu");
+  b.setAttribute("aria-expanded", "false");
+  b.title = t("Runs the model on");
+  b.append(el("span", "", cur === "auto" ? t("Automatic") : cur === "cpu" ? "CPU" : gpu?.description || m.runOn), svg(CHEV, 11, 1.6));
+  b.onclick = (e) => {
+    e.stopPropagation();
+    if (b.classList.contains("open")) return closeProtoMenu();
+    const opts = [{ v: "auto", name: "Automatic", note: "The GPU with the most memory" },
+      ...gpus.map((g) => ({ v: g.id, name: g.description, literalName: true, note: g.type === "igpu" ? "Integrated GPU" : pmVRAM(g.memory) })),
+      { v: "cpu", name: "CPU", literalName: true, note: "Slower, leaves the GPU free" }];
+    openProtoMenu(b, opts, cur, (v) => v !== cur && act("device", "", 0, v === "auto" ? "" : v), "Runs the model on", "sess-menu", "right");
+  };
+  val.append(b);
+  r.append(who, val);
+  return r;
+}
+function pmVRAM(n) {
+  if (!n) return "";
+  return n >= 2 ** 30 ? Math.round(n / 2 ** 29) / 2 + " GB" : fmtBytes(n);
 }
 // the local models to pick from (pii.Models), by the app's menu: what
 // each is, its size and whether it is downloaded

@@ -197,6 +197,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		RedactRouteTo:        "fake/m1",
 	}
 	was.RedactModelOff, was.RedactModelAuto = true, true
+	was.RedactModelDevice = "Vulkan1"
 	was.DesktopSubagentEffort = "high"
 	was.CodexAsyncCompact, was.CodexAsyncCompactPercent = true, 70
 	was.ClaudeRunsMost = 3

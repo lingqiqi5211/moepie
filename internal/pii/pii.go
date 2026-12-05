@@ -52,15 +52,15 @@ var (
 // oldTags are the tags pinned before, newest first: one of theirs on disk
 // is run until serveTag's is downloaded (upgrade).
 var (
-	serveTag  = "pf-v2"
-	oldTags   = []string{"pf-v1"}
+	serveTag  = "pf-v5"
+	oldTags   = []string{"pf-v4", "pf-v3", "pf-v2", "pf-v1"}
 	serveBase = "https://github.com/yetone/magpie/releases/download/"
 	serveSHA  = map[string]string{
-		"darwin-amd64":  "4b68c9f06b14b909ec35e491ba58fcb06df500a5a0985465dd1115f9e7a5d753",
-		"darwin-arm64":  "13ea258cc139dd0fc024f8eab70ee3566aa12ce6b5ab71f890b68bc8507159d3",
-		"linux-amd64":   "ff0af5cd1a3d350e7c93ca45c0b5285088c9666340826e87fbb14e5dcb23f772",
-		"linux-arm64":   "05970f7c5ba202e0e577cb22e0d12f009789c321583574a1ae1196d9522f7181",
-		"windows-amd64": "f4993000cc09500c907d3dd7042d783fa0b9310f272bc0bdf323ba9d012556f0",
+		"darwin-amd64":  "4b1575c2e1bf8e1686f9ac74a38f65efb70f3dddf234db163bddbd083fe23e58",
+		"darwin-arm64":  "ad4cd32db6cced9997534648fbfe2b0ec51f3f5133f727441d343a56021c5357",
+		"linux-amd64":   "7ed55bd7d2b8ccd6ca70e965e08171c08341feade4b0000021d7a7ec5eeec8b3",
+		"linux-arm64":   "516876d8bc350ce95956bd1bb0c2711f002e589a74373ea6bd7abadb3ccc9143",
+		"windows-amd64": "ef346232d356107fbe6e612e92d6f09717b7d8c267081c9ec29f2a9d47566e10",
 	}
 )
 
@@ -138,6 +138,8 @@ type Status struct {
 	// to start
 	Running bool   `json:"running,omitempty"`
 	Device  string `json:"device,omitempty"`
+	// DeviceID is the GPU's id (Device.ID), where pf-serve says it
+	DeviceID string `json:"deviceId,omitempty"`
 	// Via is the runtime AstrLink Guard runs on, "CoreML" on a Mac where
 	// it does (Device then the one its plan puts most of the model on, or
 	// ""); "" for magpie's own Go code on the CPU
@@ -160,6 +162,7 @@ func Now() Status {
 	srv.mu.Lock()
 	if srv.h != nil {
 		s.Running, s.Device, s.GPU, s.LoadMS, s.GPUError = true, srv.h.hello.Device, srv.h.hello.GPU, srv.h.hello.MS, srv.h.hello.GPUError
+		s.DeviceID = srv.h.hello.ID
 	}
 	s.Failed, s.Loading = srv.failed, srv.loading
 	if s.GPUError == "" {

@@ -1534,6 +1534,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			in.RedactModelName = cur.RedactModelName           // set on its own (privacy-model)
 			in.RedactModelScore = cur.RedactModelScore         // set on its own (privacy-model)
 			in.RedactModelOff = cur.RedactModelOff             // set on its own (privacy-model)
+			in.RedactModelDevice = cur.RedactModelDevice       // set on its own (privacy-model)
 			in.RedactModelAuto = cur.RedactModelAuto           // set on its own (masking)
 			in.RedactRouteTo = cur.RedactRouteTo               // set on its own (redact-route)
 			in.RedactActions = cur.RedactActions               // set on their own (redact-actions below)
