@@ -1431,7 +1431,9 @@ function renderUsageAnalytics(u) {
     head.append(icon(g.icon || "generic"));
     const nmWrap = el("div", "ua-nm-wrap");
     const nm = el("div", "ua-name");
-    nm.append(el("span", g.name ? "" : "faint", g.name || t("account not recorded")));
+    // a gateway key's name is the user's own label (own-name), not an
+    // account Hide accounts hides
+    nm.append(el("span", g.name ? (usageDim === "keys" ? "own-name" : "") : "faint", g.name || t("account not recorded")));
     if (usageDim === "agents" && g.id === "magpie") nm.append(ownBadge());
     if (usageDim === "models" && g.badge) {
       nm.append(el("span", "ov-pill ov-" + g.badge[1], g.badge[0]));
@@ -1552,11 +1554,14 @@ function renderUsageAnalytics(u) {
         const clearTargets = [];
         const seenPM = new Set();
         for (const raw of g.rawItems || []) {
-          if (!raw.model) continue;
-          const k = (raw.provider || "") + "|" + raw.model;
+          // a router's row (auto → the model it picked) clears the router's
+          // calls, which were made under it
+          const target = raw.asked ? { ...raw, model: raw.asked, name: raw.asked } : raw;
+          if (!target.model) continue;
+          const k = (target.provider || "") + "|" + target.model;
           if (seenPM.has(k)) continue;
           seenPM.add(k);
-          clearTargets.push(raw);
+          clearTargets.push(target);
         }
         listBox.append(buildRow(g, clearTargets.length ? (r, item, tailNode) => {
           r.classList.add("acts");
@@ -3366,7 +3371,12 @@ function ledRowEl(r, key) {
   const name = r.agentName || r.agent;
   // one made on another computer, whose usage sync brought (#542)
   const at = r.computerName ? t("{agent} · on {computer}", { agent: name, computer: r.computerName }) : name;
-  who.append(icon(r.icon || "generic"), el("span", "", [r.via ? t("{agent} · via {host}", { agent: at, host: r.via }) : at, r.callerKeyLabel || r.callerKeyName].filter(Boolean).join(" · ")));
+  // callerLine: agent + gateway key's name in a span of its own (own-name),
+  // so Hide accounts doesn't hide a key name matching an account
+  const callerKeyText = r.callerKeyLabel || r.callerKeyName;
+  const callerSpan = el("span", "", r.via ? t("{agent} · via {host}", { agent: at, host: r.via }) : at);
+  if (callerKeyText) callerSpan.append(callerSpan.textContent ? " · " : "", el("span", "own-name", callerKeyText));
+  who.append(icon(r.icon || "generic"), callerSpan);
   // a request magpie made by itself, apart from the agents' own (#1839);
   // one that tested the provider (the editor's Test, Detect APIs, a model
   // list) is counted nowhere, and says so (neiko on Discord)

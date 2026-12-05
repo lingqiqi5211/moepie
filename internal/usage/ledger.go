@@ -865,6 +865,9 @@ func (t *Totals) addRow(r Row) {
 	}
 }
 
+// Plus adds another sum into t.
+func (t *Totals) Plus(d Totals) { t.plus(&d) }
+
 // plus adds what another sum counted: a row's own, made once by addRow,
 // added to each of the many groups it is in instead of each reading the
 // row again (#3493).

@@ -44,8 +44,11 @@ func lastQuotasPath() string { return filepath.Join(filepath.Dir(Path()), "quota
 // rate limiting, failing or out of reach, or a Claude account's usage not
 // read this time (errClaudeNotAsked, errClaudeSaved), or one a setup-token
 // can't read at all (errClaudeSetupToken). A sign-in gone bad
-// is not one.
-var passing = lazyre.New(`(?i)not read yet|a setup-token can't read|doesn't read a saved account|rate.?limit|too many requests|429|internal server error|bad gateway|service unavailable|gateway timeout|deadline exceeded|timeout|timed out|connection (refused|reset)|no such host|network is unreachable|EOF|asks again|fetch failed|unable to connect|ECONN[A-Z]+|ENOTFOUND|EAI_AGAIN|socket hang up|HTTP 5\d\d`)
+// is not one. agy-cli reads its quota through agy alone and says three of
+// its own: agy isn't run while its sign-in is due to be renewed, agy is
+// still reading past magpie's wait, and agy's read ran out of time and is
+// asked again (usage.mjs's DUE_FOR_RENEWAL, STILL_READING and its timeouts).
+var passing = lazyre.New(`(?i)is due to be renewed|is still reading|asked again in a minute|not read yet|a setup-token can't read|doesn't read a saved account|rate.?limit|too many requests|429|internal server error|bad gateway|service unavailable|gateway timeout|deadline exceeded|timeout|timed out|connection (refused|reset)|no such host|network is unreachable|EOF|asks again|fetch failed|unable to connect|ECONN[A-Z]+|ENOTFOUND|EAI_AGAIN|socket hang up|HTTP 5\d\d`)
 
 // keyTag names a key's card among the last readings, by what it is (a
 // plan's windows, a balance) and a digest of the key, never the key: a
@@ -169,7 +172,7 @@ func (c *lastQuotasT) reading(key string) (SubscriptionQuota, bool) {
 		// as read, before any window started again (none had by the zero
 		// time)
 		wasUp := usedUp(out, time.Time{})
-		out.Windows = elapsed(out.Windows, now)
+		out.Windows = elapsed(out.Windows, *out.AsOf, now)
 		// a hold that came with a window used up ends when that window
 		// starts again; one with no window used up stands till a fresh read
 		if out.Held && wasUp && !usedUp(out, now) {

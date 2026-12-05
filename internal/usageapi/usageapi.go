@@ -54,6 +54,11 @@ type Group struct {
 	Sub     string `json:"sub,omitempty"`     // models: the provider's name
 	Icon    string `json:"icon,omitempty"`    // a real logo, or "generic" for an unknown client
 	Billing string `json:"billing,omitempty"` // "sub" for subscription/plan providers, "payg" for pay-as-you-go API keys
+	// Asked is the router a model's calls asked for when the model is the
+	// one it picked (usage.Picked): Name says both, "auto → …", and the
+	// row's price and clear act on the router's calls, which is what they
+	// were made under
+	Asked string `json:"asked,omitempty"`
 }
 
 // BillingSummary splits period cost into pay-as-you-go actual spend,
@@ -95,7 +100,7 @@ func Page(p usage.Period) Usage { return PageIn(p, nil) }
 // PageIn is Page with the period's days and the chart's hours in zone, the
 // reader's (ZoneOf); nil is this computer's.
 func PageIn(p usage.Period, zone *time.Location) Usage {
-	return stateOf(usage.SummarizeTopIn(p, PageSessions, zone))
+	return stateOf(pageSummary(p, zone))
 }
 
 // PageInSource is PageIn selecting which call sources are summarized:
@@ -165,7 +170,7 @@ func stateOf(s usage.Summary) Usage {
 		case subProviders[g.Provider]:
 			bKind = "sub"
 		}
-		ug := Group{Group: g, Name: g.Model, Sub: p.Name, Icon: p.Icon, Billing: bKind}
+		ug := Group{Group: g, Name: g.PickedName(), Sub: p.Name, Icon: p.Icon, Billing: bKind, Asked: g.Asked()}
 		if g.Host != "" {
 			ug.Sub += " · " + g.Host
 		}

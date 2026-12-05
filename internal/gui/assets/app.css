@@ -1360,16 +1360,16 @@ button.ov-pill.on { outline: 1.5px solid currentColor; outline-offset: -1px; }
 .ua-head .segs .opt { height: 24px; }
 .ua-cnt { font-size: 10.5px; color: var(--muted); opacity: .78; margin-left: 4px; font-variant-numeric: tabular-nums; }
 .ua-head .opt.on .ua-cnt { color: inherit; opacity: .75; }
-.ua-chart {
+.chart.ua-chart {
   margin-top: 0; padding: 9px 14px 7px; border: 0; border-radius: 0; background: none;
   border-bottom: 1px solid var(--line-2);
 }
-.ua-chart .bars { height: 64px; }
+.chart.ua-chart .bars { height: 64px; }
 .ua-chart-meta {
   display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
   margin-bottom: 5px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums;
 }
-.ua-chart-meta .peak { margin: 0; font-size: 11px; color: var(--faint); }
+.chart.ua-chart .ua-chart-meta .peak { margin: 0; font-size: 11px; color: var(--faint); }
 .chart .bar i.cost { background: var(--green); opacity: .82; }
 .chart .bar i.cache { background: var(--c2); opacity: .82; }
 .chart .bar i.speed { background: var(--amber); opacity: .85; }

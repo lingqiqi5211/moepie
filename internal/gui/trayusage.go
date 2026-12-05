@@ -212,6 +212,16 @@ func trayCardText(q provider.SubscriptionQuota, now time.Time, left, pace bool, 
 	kinds = trayShownKinds(ws, kinds)
 	var short, long []string
 	for _, w := range ws {
+		if w.NotReadSince != nil {
+			// started again since the reading kept for it: what it holds
+			// now is unknown, so no figure, not "100% left" (plugins#1923)
+			if kinds == nil || slices.Contains(kinds, trayWindowKind(w)) {
+				short = append(short, "—")
+			}
+			at := w.NotReadSince.Local().Format("Jan 2 15:04")
+			long = append(long, w.Name+" reset at "+at+", not read since")
+			continue
+		}
 		used := math.Max(0, math.Min(100, w.Used))
 		n := int(math.Round(used))
 		word := "used"

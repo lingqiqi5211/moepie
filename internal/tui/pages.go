@@ -1310,7 +1310,7 @@ func (m model) usageBlock(b *strings.Builder, s usage.Summary, room int, names m
 	})
 	table("models", s.Models, func(g usage.Group) string {
 		if g.Provider == usage.UnknownProvider {
-			return g.Model // a session file's call whose provider isn't known
+			return g.PickedName() // a session file's call whose provider isn't known
 		}
 		return g.ID
 	})
@@ -1434,6 +1434,11 @@ func quotaLines(qs []provider.SubscriptionQuota, asked, left bool, width int, no
 func quotaCell(w provider.QuotaWindow, left bool, now time.Time) string {
 	if w.Unlimited {
 		return sMuted.Render(w.Name) + " " + sText.Render("Unlimited")
+	}
+	if w.NotReadSince != nil {
+		// started again since the reading kept for it: what it holds is
+		// unknown, so no meter and no share (plugins#1923)
+		return sMuted.Render(w.Name) + " " + sFaint.Render(fmt.Sprintf("reset %s, not read since", provider.ResetClock(*w.NotReadSince, now)))
 	}
 	used := int(math.Round(math.Max(0, math.Min(100, w.Used))))
 	n, word := used, "used"

@@ -5846,7 +5846,9 @@ function routingPage(part) {
     for (const i of g.memberInfo || []) {
       if (!shown.includes(i.id) || i.group || i.providerOff || !i.provider || seen.has(i.provider)) continue;
       seen.add(i.provider);
-      const subs = quotas.filter((q) => !q.from && q.provider === i.provider && (q.error || q.windows?.length));
+      const pvQuotas = quotas.filter((q) => !q.from && q.provider === i.provider);
+      const readWin = (q) => q.error || q.windows?.length;
+      const subs = pvQuotas.some(readWin) ? pvQuotas.filter((q) => readWin(q) || q.balance) : [];
       if (!subs.length) continue;
       // mergeQuotas is quotaall.js's: once it is in, the groups are drawn again
       if (!window.mergeQuotas) { quotaAllJS().then(() => { groupsQuotas = null; }); return []; }
