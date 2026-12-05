@@ -2,6 +2,7 @@
 // kernel adds them to i18n.js's (magpie.strings).
 magpie.strings({
   zh: {
+    "Pick the agents that may search and read what was said in your other sessions.": "选择可以搜索、阅读你其他会话内容的 Agent。",
     "This computer only": "只在这台电脑",
     "Not through the router": "不经过路由",
     "Each agent is given its own entry for it, as with the MCP router off": "每个 Agent 各自有它的条目，和关掉 MCP 路由时一样",
@@ -767,6 +768,7 @@ magpie.strings({
     "{agents} can be changed once it runs.": "{agents} 要等它运行后才能修改。",
   },
   "zh-TW": {
+    "Pick the agents that may search and read what was said in your other sessions.": "選擇可以搜尋、閱讀你其他會話內容的 Agent。",
     "This computer only": "只在這台電腦",
     "Not through the router": "不經過路由",
     "Each agent is given its own entry for it, as with the MCP router off": "每個 Agent 各自有它的條目，和關掉 MCP 路由時一樣",
@@ -1532,6 +1534,7 @@ magpie.strings({
     "{agents} can be changed once it runs.": "{agents} 要等它執行後才能修改。",
   },
   ja: {
+    "Pick the agents that may search and read what was said in your other sessions.": "ほかのセッションで話した内容を検索して読める Agent を選びます。",
     "This computer only": "このコンピュータだけ",
     "Not through the router": "ルーターを通さない",
     "Each agent is given its own entry for it, as with the MCP router off": "各エージェントに個別のエントリを渡します（MCP ルーターがオフのときと同じ）",
@@ -2297,6 +2300,7 @@ magpie.strings({
     "{agents} can be changed once it runs.": "{agents} は起動後に変更できます。",
   },
   de: {
+    "Pick the agents that may search and read what was said in your other sessions.": "Wähle die Agents, die durchsuchen und lesen dürfen, was in deinen anderen Sitzungen gesagt wurde.",
     "This computer only": "Nur dieser Computer",
     "Not through the router": "Nicht über den Router",
     "Each agent is given its own entry for it, as with the MCP router off": "Jeder Agent bekommt einen eigenen Eintrag dafür, wie bei ausgeschaltetem MCP-Router",

@@ -30,6 +30,7 @@ func TestClientPathCoversHandler(t *testing.T) {
 		"claudeMCPPath": claudeMCPPath, "CodexPath": CodexPath, "CodexCatalogPath": CodexCatalogPath,
 		"AlphaSearchPath": AlphaSearchPath, "HeapPath": HeapPath, "CPUPath": CPUPath,
 		"GoroutinesPath": GoroutinesPath, "ClaudeRunsPath": ClaudeRunsPath, "SearchMCPPath": SearchMCPPath, "VisionMCPPath": VisionMCPPath,
+		"SessionsMCPPath": SessionsMCPPath, "interactionsPath": interactionsPath,
 		"ImageMCPPath": ImageMCPPath, "ImageMCPFiles": ImageMCPFiles, "OwnMCPPath": OwnMCPPath,
 		"ToolsMCPPath": ToolsMCPPath, "ToolsMCPOne": ToolsMCPOne, "HubMCPPath": HubMCPPath, "HubMCPAll": HubMCPAll, "provider.RemoteCardsPath": provider.RemoteCardsPath,
 		"provider.RemoteRefreshPath": provider.RemoteRefreshPath, "KeysPath": KeysPath, "OIDCKeysPath": OIDCKeysPath, "KeyPagePath": KeyPagePath, "keyPageData": keyPageData, "RestartPath": RestartPath,

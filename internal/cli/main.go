@@ -145,6 +145,11 @@ const usage = `magpie — one place to pick every agent's model
   magpie sessions --days N|today|all [--model <m>] [--folder <f>] [--json]
                                   what every session spent, day by day, with the top models and folders (7 days)
   magpie sessions read [on|off all|<agent>…]   which agents' session history magpie may read (none until allowed)
+  magpie sessions search <words…> [--agent <a>] [--days N|today|all] [--limit N] [--json]
+                                  every agent's sessions that said those words, newest first, with where
+  magpie sessions show <agent:id> [--find <words>] [--from N] [--max-chars N] [--full] [--json]
+                                  one session's conversation as text, from where the words were said;
+                                  --full gives each message whole (cut at 8000 characters otherwise)
   magpie quota [<provider>] [--json]  what is left of every subscription, plan and key balance
   magpie quota wait <provider|account> [--timeout <d>] [--quiet]
                                   block until that subscription (any of its accounts) or account has allowance again
@@ -348,6 +353,9 @@ func run(args []string) error {
 			}
 			if len(args) > 1 && args[1] == "vision" {
 				return browsermcp.RunVision(args[2:])
+			}
+			if len(args) > 1 && args[1] == "sessions" {
+				return browsermcp.RunSessions(args[2:])
 			}
 			return imagemcp.Run(args[1:])
 		case "claude-mcp-helper": // internal: stdio MCP subprocess spawned by Claude Code

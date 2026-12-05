@@ -197,6 +197,16 @@ func hubServers(agentID string) []*Server {
 	return out
 }
 
+// hereOnly is whether s acts as this computer's user beyond what its
+// tools' arguments say: magpie's image and sessions servers.
+func hereOnly(s *Server) bool { return isSelf(s) || isSessions(s) }
+
+// isSessions is whether s is magpie's own sessions server (`magpie mcp
+// sessions`), which reads this computer's user's conversations.
+func isSessions(s *Server) bool {
+	return !s.Remote() && len(s.Args) >= 2 && s.Args[0] == "mcp" && s.Args[1] == "sessions"
+}
+
 func (theHub) Tools(ctx context.Context, agentID string) []gateway.HubTool {
 	ss := hubServers(agentID)
 	lists := make([][]gateway.HubTool, len(ss))

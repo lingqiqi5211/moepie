@@ -15,10 +15,25 @@ import (
 
 // Transcript is what was said in a session, in the order it was said.
 type Transcript struct {
-	Parts    []Part `json:"parts"`
-	Cut      bool   `json:"cut,omitempty"` // there was more than is kept here
+	Parts []Part `json:"parts"`
+	Cut   bool   `json:"cut,omitempty"` // there was more than is kept here
+	// From is the parts before the first one kept, left out so that the
+	// part a search found is shown (TranscriptAt)
+	From     int    `json:"from,omitempty"`
 	Source   string `json:"source,omitempty"`
 	Captured int    `json:"captured,omitempty"`
+	size     int    // characters of Parts' text, kept up as they are added
+	whole    bool
+}
+
+// Next is the number of the message a read of the rest starts at (as
+// From, TranscriptAfter's n), when t stops before the session's end; 0
+// when it reaches it.
+func (t Transcript) Next() int {
+	if !t.Cut {
+		return 0
+	}
+	return t.From + len(t.Parts)
 }
 
 // transcriptMax is the characters of all of a transcript's parts.
@@ -46,30 +61,124 @@ func readable(s Session) bool {
 }
 
 func (t *Transcript) add(_ bool, p Part) bool {
-	size := 0
-	for _, x := range t.Parts {
-		size += len(x.Text)
-	}
-	if size >= transcriptMax {
+	if t.size >= transcriptMax {
 		t.Cut = true
 		return false
 	}
-	if p, ok := keep(p); ok {
+	if p, ok := keepAs(p, t.whole); ok {
 		t.Parts = append(t.Parts, p)
+		t.size += len(p.Text)
 	}
 	return true
 }
 
 // TranscriptOf reads a session's conversation from its (main) file.
-func TranscriptOf(s Session) (Transcript, error) {
+func TranscriptOf(s Session) (Transcript, error) { return transcriptOf(s, false) }
+
+// transcriptOf is TranscriptOf, each part whole with whole.
+func transcriptOf(s Session, whole bool) (Transcript, error) {
 	if !Reads(s.Agent) {
 		return Transcript{Parts: []Part{}}, ErrNotRead
 	}
-	out := Transcript{Parts: []Part{}}
+	out := Transcript{Parts: []Part{}, whole: whole}
 	if !HasTranscript(s.Agent) || s.Path == "" {
 		return out, ErrNoTranscript
 	}
 	return out, readTranscript(s, out.add)
+}
+
+// transcriptLead is the parts kept before the one TranscriptAt finds,
+// when the ones before it are left out.
+const transcriptLead = 6
+
+// TranscriptAt is TranscriptOf for a reader brought to the part that
+// holds needle (NeedleOf), the first said one, else the first anywhere,
+// as SearchSession's hit: when TranscriptOf would be cut before that
+// part, the parts before it are left out (but a few) and From says how
+// many were.
+func TranscriptAt(s Session, needle string) (Transcript, error) {
+	return transcriptAt(s, needle, false)
+}
+
+// transcriptAt is TranscriptAt, each part whole with whole.
+func transcriptAt(s Session, needle string, whole bool) (Transcript, error) {
+	if needle == "" {
+		return transcriptOf(s, whole)
+	}
+	if !Reads(s.Agent) {
+		return Transcript{Parts: []Part{}}, ErrNotRead
+	}
+	if !HasTranscript(s.Agent) || s.Path == "" {
+		return Transcript{Parts: []Part{}}, ErrNoTranscript
+	}
+	// the parts TranscriptOf keeps are counted as it keeps them, and the
+	// found one's place among them noted, and the characters before it
+	at, saidAt, n, size, sizeAt, saidSize := -1, -1, 0, 0, 0, 0
+	if err := readTranscript(s, func(_ bool, p Part) bool {
+		p, ok := keepAs(p, whole)
+		if !ok {
+			return true
+		}
+		if searched(p) {
+			if _, hit := hitIn(p, needle); hit {
+				if at < 0 {
+					at, sizeAt = n, size
+				}
+				if said(p) && saidAt < 0 {
+					saidAt, saidSize = n, size
+				}
+			}
+		}
+		n++
+		size += len(p.Text)
+		return saidAt < 0
+	}); err != nil {
+		return Transcript{Parts: []Part{}}, err
+	}
+	if saidAt >= 0 {
+		at, sizeAt = saidAt, saidSize
+	}
+	if at < 0 || sizeAt < transcriptMax {
+		return transcriptOf(s, whole)
+	}
+	return transcriptAfter(s, max(0, at-transcriptLead), whole)
+}
+
+// TranscriptAfter is TranscriptOf from the part after the first n it
+// keeps, and From says n: the rest of a transcript that was Cut, read
+// when the reader asks for it, so that a long session is never shown
+// only up to its first transcriptMax characters (usrname1833 on Discord:
+// a long session's sheet stopped before its last turns).
+func TranscriptAfter(s Session, n int) (Transcript, error) {
+	return transcriptAfter(s, n, false)
+}
+
+// transcriptAfter is TranscriptAfter, each part whole with whole: the
+// parts are numbered as TranscriptAfter numbers them, since a part is
+// left out only when it says nothing, whole or not.
+func transcriptAfter(s Session, n int, whole bool) (Transcript, error) {
+	if n <= 0 {
+		return transcriptOf(s, whole)
+	}
+	if !Reads(s.Agent) {
+		return Transcript{Parts: []Part{}}, ErrNotRead
+	}
+	if !HasTranscript(s.Agent) || s.Path == "" {
+		return Transcript{Parts: []Part{}}, ErrNoTranscript
+	}
+	out := Transcript{Parts: []Part{}, From: n, whole: whole}
+	i := 0
+	err := readTranscript(s, func(in bool, p Part) bool {
+		if _, ok := keep(p); !ok {
+			return true
+		}
+		i++
+		if i <= n {
+			return true
+		}
+		return out.add(in, p)
+	})
+	return out, err
 }
 
 // readTranscript tells add each part of a session's conversation, in order,

@@ -46,6 +46,8 @@ func ownMCP() []OwnMCP {
 	if _, ok := drawer(); ok {
 		out = append(out, OwnMCP{"magpie-image", "Magpie Image", ImageMCPPath})
 	}
+	// sessions need no model: it reads what Settings › Sessions allows
+	out = append(out, OwnMCP{sessionsServerName, "Magpie Sessions", SessionsMCPPath})
 	if gwtool.Served(gwtool.PluginTools) {
 		// a note that can't be read says nothing: the server is listed,
 		// and its tools/list tells
