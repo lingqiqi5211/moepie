@@ -153,6 +153,12 @@ type Provider struct {
 	AuthType  string  `json:"authType"`
 	AccountID string  `json:"accountId"`
 	Models    []Model `json:"models"`
+	// ListKept says Models are the last good list, kept because this
+	// answer fell back (keepListed). The relist loop asks soon once, then
+	// leaves a plugin that keeps falling back on its normal interval.
+	// Never written: an answer kept so lists the same as the one before,
+	// with no change to tell (sameList).
+	ListKept bool `json:"-"`
 	// FellBack says the plugin's models hook couldn't fetch its vendor's
 	// list and gave the default one back.
 	FellBack bool `json:"fellBack,omitempty"`
@@ -243,6 +249,7 @@ type Account struct {
 	// Models are the ids of the provider's models this account has, when
 	// the provider has more than one account; none, it has them all.
 	Models    []string `json:"models,omitempty"`
+	ListKept  bool     `json:"-"` // the last good list, kept as Provider.ListKept says
 	FellBack  bool     `json:"fellBack,omitempty"`
 	ListError string   `json:"listError,omitempty"`
 }
@@ -263,6 +270,14 @@ var (
 	// provSettling is set while Settle runs: no refresh starts, nor goes
 	// on to a newer invalidation, to start a host in a folder going away.
 	provSettling bool
+	// provNoBG suppresses background refreshes started by Cached (for tests).
+	provNoBG bool
+	// provKeptAt is when provCache was kept: plugin-providers.json's
+	// time once this magpie wrote it, else when the list was kept. A
+	// file another magpie wrote later is its newer listing
+	// (listedElsewhere); one from before is no news, its own write
+	// having failed (a rename Windows refused) or not.
+	provKeptAt time.Time
 )
 
 func providersPath() string { return filepath.Join(settings.Dir(), "plugin-providers.json") }
@@ -316,6 +331,7 @@ func commitProviders(ps []Provider, epoch *uint64) []Provider {
 	ps = keepUnloaded(ps, provCache)
 	was := provCache
 	provCache, provGood, provTried = ps, true, true
+	provKeptAt = time.Now()
 	provMu.Unlock()
 	b, err := json.Marshal(ps)
 	if err == nil {
@@ -326,7 +342,13 @@ func commitProviders(ps []Provider, epoch *uint64) []Provider {
 				_ = json.Unmarshal(kept, &was)
 			}
 		}
-		_ = writeWhole(providersPath(), b)
+		if writeWhole(providersPath(), b) == nil {
+			if st, err := os.Stat(providersPath()); err == nil {
+				provMu.Lock()
+				provKeptAt = st.ModTime()
+				provMu.Unlock()
+			}
+		}
 	}
 	if err != nil || !sameList(was, b) {
 		listed()
@@ -468,6 +490,7 @@ func keepListed(ps, last []Provider) []Provider {
 		}
 		if p.FellBack && !l.FellBack && len(l.Models) > 0 {
 			ps[i].Models, ps[i].FellBack, ps[i].ListError = l.Models, false, ""
+			ps[i].ListKept = true
 			// the first account's list is the provider's: it is kept with it
 			if len(ps[i].Accounts) > 0 && ps[i].Accounts[0].Models == nil {
 				ps[i].Accounts[0].FellBack, ps[i].Accounts[0].ListError = false, ""
@@ -480,6 +503,7 @@ func keepListed(ps, last []Provider) []Provider {
 			for _, b := range l.Accounts {
 				if b.Key == a.Key && !b.FellBack && len(b.Models) > 0 {
 					ps[i].Accounts[j].Models, ps[i].Accounts[j].FellBack, ps[i].Accounts[j].ListError = b.Models, false, ""
+					ps[i].Accounts[j].ListKept = true
 				}
 			}
 		}
@@ -517,11 +541,73 @@ func keepUnloaded(ps, last []Provider) []Provider {
 	return ps
 }
 
+// keepListedMeanwhile is what checkList keeps for Cached while the host,
+// started again with the plugins as they are now, lists them: the list
+// kept here, with what another magpie listed since it (listedElsewhere)
+// over it. checkList forgot the list kept here and left Cached the file
+// alone, so whenever the file was missing, unreadable or older than the
+// list (a write Windows refused), a plugin's models left /v1/models, the
+// agents' lists and the pickers until the listing was in, though a
+// request to one was still answered (#7863: two of a plugin's models
+// gone for minutes on Windows as plugins updated in the background). A
+// plugin removed or switched off leaves at once all the same: Cached
+// gives nothing of a plugin plugins.json doesn't have on, and the next
+// listing keeps nothing of one not installed (keepUnloaded).
+func keepListedMeanwhile() {
+	// no listing is kept meanwhile, as it would be lost under this one
+	provWriteMu.Lock()
+	defer provWriteMu.Unlock()
+	provMu.Lock()
+	last, at := provCache, provKeptAt
+	provMu.Unlock()
+	if last == nil {
+		return // nothing kept here: Cached reads the file
+	}
+	saved, mod, ok := listedElsewhere(at)
+	if !ok {
+		return
+	}
+	// a list the other magpie's plugin fell back to is the one told
+	// here, and a plugin it had none of keeps what it listed here
+	ps := keepUnloaded(keepListed(saved, last), last)
+	provMu.Lock()
+	provCache, provKeptAt = ps, mod
+	provMu.Unlock()
+}
+
+// listedElsewhere is plugin-providers.json, and when it was written, when
+// another magpie wrote it after at: false when it was written before (this
+// magpie's own list, or an older one its write didn't replace), is missing
+// or can't be read. What it gives is its own to change.
+func listedElsewhere(at time.Time) ([]Provider, time.Time, bool) {
+	st, err := os.Stat(providersPath())
+	if err != nil || !st.ModTime().After(at) {
+		return nil, time.Time{}, false
+	}
+	b, err := steady.ReadFile(providersPath())
+	var ps []Provider
+	if err != nil || json.Unmarshal(b, &ps) != nil || ps == nil {
+		return nil, time.Time{}, false
+	}
+	return ps, st.ModTime(), true
+}
+
+// ListInBackground sets whether Cached starts a background refresh when the
+// cached list is stale, returning the prior setting (used by tests).
+func ListInBackground(on bool) bool {
+	provMu.Lock()
+	was := !provNoBG
+	provNoBG = !on
+	provMu.Unlock()
+	return was
+}
+
 // UseCached is for tests: Cached answers with ps, as though the plugins
 // had just been asked, without Bun; nil forgets them.
 func UseCached(ps []Provider) {
 	provMu.Lock()
 	provCache, provGood, provTried = ps, ps != nil, ps != nil
+	provKeptAt = time.Now()
 	// a refresh in flight began under what this replaces: what it read
 	// must not go over it
 	provEpoch++
@@ -683,7 +769,7 @@ func Cached() []Provider {
 		// Whether one is already in flight is read and set under one lock,
 		// so two callers asking at once start one refresh, not two.
 		provMu.Lock()
-		start := !provBusy && !provGood && !provTried && !provSettling
+		start := !provBusy && !provGood && !provTried && !provSettling && !provNoBG
 		var ctx context.Context
 		if start {
 			ctx, provCancel = context.WithCancel(context.Background())

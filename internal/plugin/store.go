@@ -311,8 +311,9 @@ func listStamp() string {
 var hostStale atomic.Bool
 
 // checkList notices plugins.json changed by another magpie: the host is
-// started again with the plugins as they are, and the providers the other
-// magpie last saw asked for are the ones known meanwhile.
+// started again with the plugins as they are, and the providers known
+// meanwhile are the ones listed last, here or by the other magpie
+// (keepListedMeanwhile).
 func checkList() {
 	st := listStamp()
 	listSeen.Lock()
@@ -322,9 +323,7 @@ func checkList() {
 	if !moved {
 		return
 	}
-	provMu.Lock()
-	provCache = nil
-	provMu.Unlock()
+	keepListedMeanwhile()
 	hostStale.Store(true)
 	changed()
 }
@@ -793,6 +792,13 @@ func install(ctx context.Context, spec string) error {
 	_ = refreshGitCache(ctx, spec)
 	mendDist(ctx, bun)
 	err = bunAdd(ctx, bun, spec)
+	// npm's newest is asked of npm's own registry beside npmmirror
+	// (fetchLatest), which may not have copied it yet: bun, installing
+	// from the mirror with 「国内镜像」, then finds no such version, and the
+	// add is made from npm's own
+	if err != nil && mirrorBehind(err) {
+		err = bunAdd(npmOwn(ctx), bun, spec)
+	}
 	// a @magpie-community package or version npm doesn't have (a new
 	// one waits for an owner to publish it there) comes from the
 	// community repo's dist branch; one Bun's minimumReleaseAge holds
@@ -810,6 +816,18 @@ func install(ctx context.Context, spec string) error {
 		pruneInstallCache()
 	}
 	return err
+}
+
+var ansiEsc = lazyre.New(`\x1b\[[0-9;]*[a-zA-Z]`)
+
+// mirrorBehind is whether err is bun, installing from the 「国内镜像」
+// switch's npmmirror, finding no version of a package that matches what
+// was asked: one npm has published and the mirror hasn't copied yet. Bun
+// 1.4.5 says `No version matching "2.1.4" found for specifier "<name>"
+// (but package exists)` and writes nothing.
+func mirrorBehind(err error) bool {
+	return err != nil && strings.Contains(ansiEsc.ReplaceAllString(err.Error(), ""), "No version matching") &&
+		Registry().From == FromChina
 }
 
 // bunAdd adds spec to plugins/ with bun, its scripts left unrun.
@@ -898,7 +916,7 @@ var newestOf = func(ctx context.Context, name string) string {
 	cancel()
 	if err == nil || errors.Is(err, errNotFound) {
 		npmMu.Lock()
-		npmCached()[name] = npmEntry{info, time.Now()}
+		npmCached()[name] = npmEntry{Info: info, At: time.Now(), WeeklyAt: time.Now()}
 		saveNPM()
 		npmMu.Unlock()
 	}

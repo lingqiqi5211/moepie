@@ -91,10 +91,14 @@ func ownIcon(said string) string {
 var (
 	marketMu   sync.Mutex
 	marketList []Listing
-	marketAt   time.Time
-	marketErr  error // why marketList isn't a list just fetched; nil when it is
-	npmMu      sync.Mutex
-	npmCache   map[string]npmEntry // nil until read from npmCacheFile
+	// marketAt is when marketList was read, or a read last failed; zero
+	// has the next ask wait for a read (RefreshMarket)
+	marketAt  time.Time
+	marketErr error // why marketList isn't a list just fetched; nil when it is
+	// marketReading is closed when the read under way ends, nil when none is
+	marketReading chan struct{}
+	npmMu         sync.Mutex
+	npmCache      map[string]npmEntry // nil until read from npmCacheFile
 )
 
 // npmEntry is what npm said of a package, and when; kept on disk beside
@@ -102,7 +106,17 @@ var (
 type npmEntry struct {
 	Info NPM       `json:"info"`
 	At   time.Time `json:"at"`
+	// WeeklyAt is when Info.Weekly was asked of npm's download counts:
+	// asked again hourly, not with each ask of the version (npmKeep)
+	WeeklyAt time.Time `json:"weeklyAt,omitzero"`
 }
+
+// npmKeep is how long what npm said of a package is the page's answer
+// before it is asked again. It was an hour, and the answer then came only
+// on the page's next look, so a version published that morning could be
+// missing from the page all day (NG_shiyu on X). The download counts,
+// which only order the page, are still asked hourly (npmEntry.WeeklyAt).
+const npmKeep = 10 * time.Minute
 
 // Where npm is asked, moved by tests; how many packages are asked at once;
 // how long one is waited for, and all of them.
@@ -113,6 +127,16 @@ var (
 	npmEach      = 6 * time.Second
 	npmAll       = 8 * time.Second
 )
+
+// npmAsks are the asks of npm under way, for the tests to wait on: one
+// outlives the Info that started it when Info didn't wait for it, or
+// stopped waiting at npmAll.
+var npmAsks sync.WaitGroup
+
+// npmAsking is each package npm is being asked of now, closed once its
+// answer is kept; npmMu held. An Info that finds one under way waits on
+// it, or not, as it would on an ask of its own, and doesn't ask again.
+var npmAsking = map[string]chan struct{}{}
 
 func npmCacheFile() string { return filepath.Join(filepath.Dir(marketCache()), "plugin-npm.json") }
 
@@ -198,60 +222,201 @@ func parseMarket(b []byte) ([]Listing, error) {
 	return out, nil
 }
 
-// Market is the list of plugins magpie suggests: fetched at most every six
-// hours, else the copy fetched last, else the one built in.
+// Market is the list of plugins magpie suggests: the one read last, read
+// again in the background once it is marketKeep old; else the copy kept
+// on disk, else the one built in.
 func Market(ctx context.Context) []Listing {
 	l, _ := market(ctx)
 	return l
 }
 
-// market is Market, and why the list it gives isn't one fetched within
-// the six hours: the fetch's failure, when it is the copy fetched some
-// time before or the one built in. A newer list may name a plugin
-// neither does, so what one leaves out is unknown, not absent.
+var (
+	// marketKeep is how long a list read is the answer before the next ask
+	// reads it again. It was six hours, so a plugin added to registry.json
+	// showed up to six hours later (NG_shiyu on X: an update published that
+	// morning not on the page all day). The held list answers while the
+	// next is read: no ask waits on GitHub for it.
+	marketKeep = 10 * time.Minute
+	// marketMirror is the copy of the list asked beside it, the 「国内镜像」
+	// switch's jsDelivr, "" when none is (moved by tests)
+	marketMirror = source.ChinaFirst
+	// marketGrace is how much longer GitHub's own list is waited for once
+	// the mirror's has come
+	marketGrace = 3 * time.Second
+)
+
+// market is Market, and why the list it gives isn't one just read: the
+// read's failure, when it is the copy read some time before or the one
+// built in. A newer list may name a plugin neither does, so what one
+// leaves out is unknown, not absent. A list held answers at once while a
+// newer one is read; with none held, or after RefreshMarket, the read is
+// waited for (as long as ctx allows).
 func market(ctx context.Context) ([]Listing, error) {
 	marketMu.Lock()
-	defer marketMu.Unlock()
-	if marketList != nil && time.Since(marketAt) < 6*time.Hour {
+	if marketList != nil && time.Since(marketAt) < marketKeep {
+		defer marketMu.Unlock()
 		return marketList, marketErr
 	}
+	reading := marketReading
+	if reading == nil {
+		reading = make(chan struct{})
+		marketReading = reading
+		go readMarket(context.WithoutCancel(ctx), reading)
+	}
+	if marketList != nil && !marketAt.IsZero() {
+		defer marketMu.Unlock()
+		return marketList, marketErr
+	}
+	marketMu.Unlock()
+	select {
+	case <-reading:
+	case <-ctx.Done():
+	}
+	marketMu.Lock()
+	defer marketMu.Unlock()
+	if marketList == nil {
+		l, _ := parseMarket(builtinMarket)
+		return l, fmt.Errorf("the list isn't read yet: %w", ctx.Err())
+	}
+	return marketList, marketErr
+}
+
+// MarketReading is whether the list is being read now: what Market gave
+// may be older than the list that read brings.
+func MarketReading() bool {
+	marketMu.Lock()
+	defer marketMu.Unlock()
+	return marketReading != nil
+}
+
+// MarketWait is Market once the read under way, if one is, has ended (or
+// ctx has).
+func MarketWait(ctx context.Context) []Listing {
+	marketMu.Lock()
+	reading := marketReading
+	marketMu.Unlock()
+	if reading != nil {
+		select {
+		case <-reading:
+		case <-ctx.Done():
+		}
+	}
+	return Market(ctx)
+}
+
+var errMarketOff = errors.New("the list is off (MAGPIE_PLUGIN_MARKET=off)")
+
+// readMarket reads the list into marketList, closing done when it has.
+// One that fails is asked again in a minute; till then the list held
+// stays, else the copy on disk, else the one built in. ctx gives it
+// values only, not its time.
+func readMarket(ctx context.Context, done chan struct{}) {
 	src := os.Getenv("MAGPIE_PLUGIN_MARKET")
 	if src == "" {
 		src = MarketURL
 	}
-	ferr := errors.New("the list is off (MAGPIE_PLUGIN_MARKET=off)")
+	var l []Listing
+	var b []byte
+	err := errMarketOff
 	if src != "off" {
 		c, cancel := context.WithTimeout(ctx, 6*time.Second)
-		// the list names the packages installed: a copy of the very file
-		// may stand in for it (with 「国内镜像」), a proxy may not
-		b, err := fetchJSONFaithful(c, src, 1<<20)
+		l, b, err = fetchMarket(c, src)
 		cancel()
-		if err == nil {
-			l, perr := parseMarket(b)
-			if perr == nil {
-				marketList, marketAt, marketErr = l, time.Now(), nil
-				_ = os.MkdirAll(filepath.Dir(marketCache()), 0o755)
-				_ = os.WriteFile(marketCache(), b, 0o644)
-				return l, nil
+	}
+	marketMu.Lock()
+	defer func() {
+		marketReading = nil
+		marketMu.Unlock()
+		close(done)
+	}()
+	if err == nil {
+		marketList, marketAt, marketErr = l, time.Now(), nil
+		_ = os.MkdirAll(filepath.Dir(marketCache()), 0o755)
+		_ = os.WriteFile(marketCache(), b, 0o644)
+		return
+	}
+	// tried again in a minute, not marketKeep
+	again := time.Now().Add(-marketKeep + time.Minute)
+	if src != "off" {
+		if marketList == nil {
+			if b, rerr := os.ReadFile(marketCache()); rerr == nil {
+				marketList, _ = parseMarket(b)
 			}
-			err = perr
 		}
-		ferr = err
-		if b, err := os.ReadFile(marketCache()); err == nil {
-			if l, err := parseMarket(b); err == nil {
-				// tried again in a minute, not six hours
-				marketList, marketAt, marketErr = l, time.Now().Add(-6*time.Hour+time.Minute), ferr
-				return l, ferr
-			}
+		if marketList != nil {
+			marketAt, marketErr = again, err
+			return
 		}
 	}
-	l, _ := parseMarket(builtinMarket)
-	marketList, marketAt, marketErr = l, time.Now().Add(-6*time.Hour+time.Minute), ferr
-	return l, ferr
+	marketList, _ = parseMarket(builtinMarket)
+	marketAt, marketErr = again, err
 }
 
-// RefreshMarket has the next Market fetch the list again, as with the
-// 「国内镜像」 switch just turned on; the one held is kept till then.
+// fetchMarket reads the list at src. With the 「国内镜像」 switch on,
+// jsDelivr's copy is asked beside it: a copy that is the branch as it was
+// when the edge cached it, up to 12 hours before (s-maxage=43200; 164
+// plugins while GitHub's had 167, 12-04). GitHub's own is the answer when
+// it comes within marketGrace of the copy, the copy's when it doesn't
+// (where GitHub can't be reached) or fails. Never a proxy: the list names
+// the packages installed.
+func fetchMarket(ctx context.Context, src string) ([]Listing, []byte, error) {
+	type read struct {
+		l   []Listing
+		b   []byte
+		err error
+	}
+	get := func(ctx context.Context, u string) read {
+		b, err := fetchJSONFrom(ctx, u, 1<<20, source.DoOfficial)
+		if err != nil {
+			return read{err: err}
+		}
+		l, err := parseMarket(b)
+		return read{l, b, err}
+	}
+	m := marketMirror(src)
+	if m == "" {
+		r := get(ctx, src)
+		return r.l, r.b, r.err
+	}
+	octx, ocancel := context.WithCancel(ctx)
+	defer ocancel()
+	mctx, mcancel := context.WithCancel(ctx)
+	defer mcancel()
+	official, mirror := make(chan read, 1), make(chan read, 1)
+	go func() { official <- get(octx, src) }()
+	go func() { mirror <- get(mctx, m) }()
+	var or, mr read
+	select {
+	case or = <-official:
+		if or.err == nil {
+			return or.l, or.b, nil
+		}
+		mr = <-mirror
+	case mr = <-mirror:
+		if mr.err != nil {
+			or = <-official
+			break
+		}
+		t := time.NewTimer(marketGrace)
+		defer t.Stop()
+		select {
+		case or = <-official:
+		case <-t.C:
+			return mr.l, mr.b, nil
+		}
+	}
+	switch {
+	case or.err == nil:
+		return or.l, or.b, nil
+	case mr.err == nil:
+		return mr.l, mr.b, nil
+	}
+	return nil, nil, errors.Join(or.err, mr.err)
+}
+
+// RefreshMarket has the next Market read the list again and wait for it,
+// as with the 「国内镜像」 switch just turned on; the one held is kept till
+// then.
 func RefreshMarket() {
 	marketMu.Lock()
 	marketAt = time.Time{}
@@ -324,21 +489,35 @@ func (e *statusError) Error() string { return e.URL + ": " + e.Status }
 // npmPath is a package's name as the registry's paths take it.
 func npmPath(name string) string { return strings.Replace(url.PathEscape(name), "%40", "@", 1) }
 
-// Info is what npm says of each package, asked at most hourly: a few at a
-// time, and for no longer than npmAll in all (or ctx). A package npm didn't
-// answer for in time is what it said last, or missing when it never has;
-// its answer, when it comes, is kept for the next time. A package npm
-// doesn't have has no Version.
+// Info is what npm says of each package, asked at most every npmKeep: a
+// few at a time, and for no longer than npmAll in all (or ctx). A package
+// npm answered for before is what it said last, at once, while it is asked
+// again; one it never answered for is waited on, and missing when it
+// doesn't answer in time. An answer, when it comes, is kept for the next
+// time. A package npm doesn't have has no Version.
 func Info(ctx context.Context, names []string) map[string]NPM {
-	return infoWithin(ctx, names, time.Hour)
+	out, _ := infoAsk(ctx, names, npmKeep, false)
+	return out
+}
+
+// InfoPage is Info for the Plugins page, and whether npm is being asked
+// again of a package it gave what npm said last of (asking): the page then
+// asks again with wait, which waits for those asks too (up to npmAll), and
+// redraws with npm's newer answers.
+func InfoPage(ctx context.Context, names []string, wait bool) (map[string]NPM, bool) {
+	return infoAsk(ctx, names, npmKeep, wait)
 }
 
 // infoWithin is Info asking npm of each package it last answered for over
-// age ago; 0 asks of every one.
+// age ago; 0 asks of every one, and waits for every answer.
 func infoWithin(ctx context.Context, names []string, age time.Duration) map[string]NPM {
-	out := map[string]NPM{}
-	var mu sync.Mutex
-	var wg sync.WaitGroup
+	out, _ := infoAsk(ctx, names, age, false)
+	return out
+}
+
+// infoAsk is infoWithin, waiting for every ask when wait is set, and
+// whether an ask it didn't wait for is under way.
+func infoAsk(ctx context.Context, names []string, age time.Duration, wait bool) (map[string]NPM, bool) {
 	sem := make(chan struct{}, npmAtOnce)
 	ctx, cancel := context.WithTimeout(ctx, npmAll)
 	defer cancel()
@@ -346,6 +525,8 @@ func infoWithin(ctx context.Context, names []string, age time.Duration) map[stri
 	// waiting is still kept
 	bg := context.WithoutCancel(ctx)
 	asked := map[string]bool{}
+	var waits []chan struct{}
+	asking := false
 	npmMu.Lock()
 	cache := npmCached()
 	for _, n := range names {
@@ -354,51 +535,69 @@ func infoWithin(ctx context.Context, names []string, age time.Duration) map[stri
 		}
 		asked[n] = true
 		e, hit := cache[n]
-		if hit {
-			// what it said last, until it says otherwise
-			if !e.missingStale(time.Hour) {
-				out[n] = e.Info
-			}
-			if time.Since(e.At) < age {
+		said := hit && !e.missingStale(time.Hour)
+		hold := !said || age == 0 || wait
+		ch, under := npmAsking[n]
+		if !under {
+			if hit && time.Since(e.At) < age {
 				continue
 			}
+			ch = make(chan struct{})
+			npmAsking[n] = ch
+			// the download counts at most hourly: they only order the page
+			weekly := !hit || time.Since(e.WeeklyAt) >= time.Hour
+			npmAsks.Add(1)
+			go func(n string, prev npmEntry, weekly bool, done chan struct{}) {
+				defer npmAsks.Done()
+				sem <- struct{}{}
+				c, cancel := context.WithTimeout(bg, npmEach)
+				info, err := npmAskOf(c, n, weekly)
+				cancel()
+				<-sem
+				npmMu.Lock()
+				defer func() {
+					delete(npmAsking, n)
+					npmMu.Unlock()
+					close(done)
+				}()
+				if err != nil && !errors.Is(err, errNotFound) {
+					return
+				}
+				now := time.Now()
+				ne := npmEntry{Info: info, At: now, WeeklyAt: now}
+				if !weekly {
+					ne.Info.Weekly, ne.WeeklyAt = prev.Info.Weekly, prev.WeeklyAt
+				}
+				npmCached()[n] = ne
+				saveNPM()
+			}(n, e, weekly, ch)
 		}
-		wg.Add(1)
-		go func(n string) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			c, cancel := context.WithTimeout(bg, npmEach)
-			info, ok := npmInfo(c, n)
-			cancel()
-			if !ok {
-				return // npm didn't answer: what it said last
-			}
-			npmMu.Lock()
-			npmCached()[n] = npmEntry{info, time.Now()}
-			saveNPM()
-			npmMu.Unlock()
-			mu.Lock()
-			if ctx.Err() == nil {
-				out[n] = info
-			}
-			mu.Unlock()
-		}(n)
+		if hold {
+			waits = append(waits, ch)
+		} else {
+			asking = true
+		}
 	}
 	npmMu.Unlock()
-	done := make(chan struct{})
-	go func() { wg.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-ctx.Done():
+	for _, ch := range waits {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+		}
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	res := make(map[string]NPM, len(out))
-	for k, v := range out {
-		res[k] = v
+	npmMu.Lock()
+	defer npmMu.Unlock()
+	out := map[string]NPM{}
+	cache = npmCached()
+	for n := range asked {
+		if e, ok := cache[n]; ok && !e.missingStale(time.Hour) {
+			out[n] = e.Info
+		}
+		if _, under := npmAsking[n]; under {
+			asking = true
+		}
 	}
-	return res
+	return out, asking
 }
 
 type npmLatest struct {
@@ -465,13 +664,18 @@ func npmInfo(ctx context.Context, name string) (NPM, bool) {
 // npmAsk is what npm says of the package now, or why it said nothing:
 // errNotFound when it has no such package.
 func npmAsk(ctx context.Context, name string) (NPM, error) {
+	return npmAskOf(ctx, name, true)
+}
+
+// npmAskOf is npmAsk, its download counts asked only when weekly is set.
+func npmAskOf(ctx context.Context, name string, askWeekly bool) (NPM, error) {
 	var info NPM
 	var wg sync.WaitGroup
 	var latestErr error
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		b, err := fetchNPM(ctx, name, "/"+npmPath(name)+"/latest", 1<<20)
+		b, err := fetchLatest(ctx, name, 1<<20)
 		if err != nil {
 			latestErr = err
 			return
@@ -486,6 +690,9 @@ func npmAsk(ctx context.Context, name string) (NPM, error) {
 	var weekly int
 	go func() {
 		defer wg.Done()
+		if !askWeekly {
+			return
+		}
 		b, err := fetchJSON(ctx, npmDownloads+"/downloads/point/last-week/"+npmPath(name), 64<<10)
 		if err != nil {
 			return
@@ -514,6 +721,90 @@ func npmAsk(ctx context.Context, name string) (NPM, error) {
 		return NPM{}, latestErr
 	}
 	return info, nil
+}
+
+var (
+	// npmMirrorOf is the copy of npm's registry at u the 「国内镜像」 switch
+	// asks, npmmirror, "" when none is (moved by tests)
+	npmMirrorOf = source.ChinaFirst
+	// npmGrace is how much longer npm's own answer is waited for once
+	// the mirror's has come
+	npmGrace = 3 * time.Second
+)
+
+// fetchLatest is the package's latest version's package.json, from the
+// registry in use, as fetchNPM reads it. With the 「国内镜像」 switch on,
+// npmmirror answered alone whenever it answered at all, and it copies a
+// version some time after npm has it, days after at times
+// (magpie-models-price 2.1.4, on npm from 11-30, still 2.1.3 on
+// npmmirror on 12-04): the page and the update check said a plugin was
+// up to date with a newer version out. So npm's own is asked beside it,
+// and the newer of the two is the answer; npm's is waited for no longer
+// than npmGrace after the mirror's has come, where npm can't be reached.
+func fetchLatest(ctx context.Context, name string, limit int64) ([]byte, error) {
+	suffix := "/" + npmPath(name) + "/latest"
+	base, _, official := npmBase(name)
+	m := ""
+	if official {
+		m = npmMirrorOf(base + suffix)
+	}
+	if m == "" {
+		return fetchNPM(ctx, name, suffix, limit)
+	}
+	type read struct {
+		b   []byte
+		v   string
+		err error
+	}
+	get := func(ctx context.Context, u string) read {
+		b, err := fetchJSONFrom(ctx, u, limit, source.DoOfficial)
+		if err != nil {
+			return read{err: err}
+		}
+		var l struct {
+			Version string `json:"version"`
+		}
+		if err := json.Unmarshal(b, &l); err != nil {
+			return read{err: err}
+		}
+		return read{b, l.Version, nil}
+	}
+	octx, ocancel := context.WithCancel(ctx)
+	defer ocancel()
+	mctx, mcancel := context.WithCancel(ctx)
+	defer mcancel()
+	own, mirror := make(chan read, 1), make(chan read, 1)
+	go func() { own <- get(octx, base+suffix) }()
+	go func() { mirror <- get(mctx, m) }()
+	var or, mr read
+	select {
+	case or = <-own:
+		if or.err == nil {
+			// the mirror is never ahead of npm
+			return or.b, nil
+		}
+		mr = <-mirror
+	case mr = <-mirror:
+		if mr.err != nil {
+			or = <-own
+			break
+		}
+		t := time.NewTimer(npmGrace)
+		select {
+		case or = <-own:
+		case <-t.C:
+			or.err = context.DeadlineExceeded
+		}
+		t.Stop()
+	}
+	switch {
+	case or.err == nil && (mr.err != nil || !update.Newer(mr.v, or.v)):
+		return or.b, nil
+	case mr.err == nil:
+		return mr.b, nil
+	}
+	// npm's own says why: not found is npm not having it
+	return nil, or.err
 }
 
 // npmOf is what a version's package.json says, as NPM has it.

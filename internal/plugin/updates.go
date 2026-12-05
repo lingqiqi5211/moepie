@@ -170,7 +170,9 @@ func LastUpdated(pkg string, since time.Time) (Updated, bool) {
 // CheckUpdates asks npm for each plugin's newest version, updates the
 // community's (unpinned, switched on) to it and notes the others' as
 // waiting. The plugins updated are loaded again, a reply streaming
-// through the old ones finishing first.
+// through the old ones finishing first. While the plugins answer
+// requests, an update it would make waits (UpdateWaits): loading it
+// again restarts every plugin.
 func CheckUpdates(ctx context.Context) (Updates, error) {
 	var es, gits []Entry
 	var names []string
@@ -191,6 +193,16 @@ func CheckUpdates(ctx context.Context) (Updates, error) {
 	var waiting []Waiting
 	var made []Updated
 	var errs []error
+	// the updates held while the plugins answer requests (UpdateWaits);
+	// every other plugin looked at has none held now
+	holds := map[string]bool{}
+	defer func() {
+		for _, e := range append(gits, es...) {
+			if !holds[e.Spec] {
+				updateGoes(e.Spec)
+			}
+		}
+	}()
 	// a git one waits for the reader whoever's it is: its repository's
 	// newest commit is nobody's release
 	for _, e := range gits {
@@ -205,6 +217,10 @@ func CheckUpdates(ctx context.Context) (Updates, error) {
 		}
 		if !Official(pkg) || Pinned(e.Spec) {
 			waiting = append(waiting, Waiting{Spec: e.Spec, Package: pkg, Version: have, Latest: now})
+			continue
+		}
+		if UpdateWaits(e.Spec, now) {
+			holds[e.Spec] = true
 			continue
 		}
 		if err := installNewest(ctx, pkg, now); err != nil {
@@ -293,7 +309,8 @@ func KeepUpdated(ctx context.Context) {
 			_, _ = CheckUpdates(cctx)
 			cancel()
 		}
-		t.Reset(updateEvery)
+		// sooner when an update waits for the plugins to be quiet
+		t.Reset(nextLook(updateEvery))
 	}
 }
 
@@ -409,7 +426,7 @@ func CheckNow(ctx context.Context) VersionChecks {
 			cancel()
 			if err == nil || errors.Is(err, errNotFound) {
 				npmMu.Lock()
-				npmCached()[c.Package] = npmEntry{info, time.Now()}
+				npmCached()[c.Package] = npmEntry{Info: info, At: time.Now(), WeeklyAt: time.Now()}
 				saveNPM()
 				npmMu.Unlock()
 			}
