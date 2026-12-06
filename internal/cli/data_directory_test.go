@@ -1,6 +1,73 @@
 package cli
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/yetone/magpie/internal/appdir"
+	"github.com/yetone/magpie/internal/datamove"
+	"github.com/yetone/magpie/internal/settings"
+	"github.com/yetone/magpie/internal/testenv"
+)
+
+// TestDataStartupDoesNotBlockLegacyConfigMigrate verifies the real Main()
+// sequence: datamove.Start acquires its .moepie-runtime leases first, and
+// startUp's settings.Migrate must still carry ~/.config/magpie and
+// ~/.cache/magpie into the new moepie directories.
+func TestDataStartupDoesNotBlockLegacyConfigMigrate(t *testing.T) {
+	r := t.TempDir()
+	home := filepath.Join(r, "home")
+	testenv.SetHome(t, home)
+	cfg := filepath.Join(r, "cfg")
+	cache := filepath.Join(r, "cache")
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(r, "state"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(r, "local"))
+	t.Setenv("APPDATA", filepath.Join(r, "roaming"))
+	t.Setenv("APPIMAGE", "")
+
+	exe := filepath.Join(r, "bin", "moepie")
+	if err := os.MkdirAll(filepath.Dir(exe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	appdir.UseExecutable(exe)
+	t.Cleanup(func() { appdir.UseExecutable("") })
+
+	if err := os.MkdirAll(filepath.Join(cfg, "magpie"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "magpie", "providers.json"), []byte(`{"providers":[{"id":"kept"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(cache, "magpie"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cache, "magpie", "catalog.json"), []byte(`{"ok":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	lease, err := datamove.Start(exe)
+	if err != nil {
+		t.Fatalf("datamove.Start: %v", err)
+	}
+	defer lease()
+
+	if !settings.Migrate() {
+		t.Fatal("settings.Migrate returned false after datamove.Start created .moepie-runtime")
+	}
+	if b, err := os.ReadFile(filepath.Join(cfg, "moepie", "providers.json")); err != nil || !strings.Contains(string(b), `"kept"`) {
+		t.Fatalf("providers.json lost after startup: %q, %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(cache, "moepie", "catalog.json")); err != nil || string(b) != `{"ok":true}` {
+		t.Fatalf("cache catalog.json lost after startup: %q, %v", b, err)
+	}
+}
 
 func TestNeedsData(t *testing.T) {
 	for _, args := range [][]string{nil, {"mcp", "image"}, {"claude-mcp-helper"}, {"serve"}, {"web"}, {"tui"}, {"app"}, {"tool", "image"}, {"daemon", "start"}, {"data-directory", "status"}} {
