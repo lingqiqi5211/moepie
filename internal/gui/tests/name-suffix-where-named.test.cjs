@@ -17,12 +17,13 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { sheetIn, sheetDone } = require("./model-sheet.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const words = {
-  en: { names: "Names & levels", edit: "Edit", general: "General", global: "“Provider in model names” is one setting for every provider", change: "Change in Settings", own: "Not on names I set", on: "On", off: "Off", label: "In agents’ lists",
+  en: { names: "Model settings", edit: "Edit", general: "General", global: "“Provider in model names” is one setting for every provider", change: "Change in Settings", own: "Not on names I set", on: "On", off: "Off", label: "In agents’ lists",
     shows: (l) => `Agents’ lists show “${l}”`, above: " · “· routing group” is set for every group above", setting: "Names in agents’ lists" },
-  zh: { names: "名称与推理档位", edit: "编辑", general: "常规", global: "「模型名带供应商」是全局设置，对所有供应商生效", change: "在设置中修改", own: "自定义名称不带供应商", on: "开启", off: "关闭", label: "Agent 列表里的名称",
+  zh: { names: "模型设置", edit: "编辑", general: "常规", global: "「模型名带供应商」是全局设置，对所有供应商生效", change: "在设置中修改", own: "自定义名称不带供应商", on: "开启", off: "关闭", label: "Agent 列表里的名称",
     shows: (l) => `Agent 的模型列表里显示为「${l}」`, above: " · 是否带「· routing group」在上方统一设置，对所有路由组生效", setting: "Agent 列表里的名称" },
 };
 
@@ -98,6 +99,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.goto("http://magpie.test/?view=providers");
       await page.locator(".row.provider").click();
       if (!(await page.locator(".mnames:not([hidden])").count())) await page.getByRole("button", { name: w.names, exact: true }).click();
+      await sheetIn(page);
       const sfx = page.locator(".mnames:not([hidden]) .msuffix");
       await sfx.waitFor();
       // no choices in one provider's editor: it says the setting is every
@@ -127,6 +129,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       if (!(await page.locator(".mnames:not([hidden])").count())) {
         if (await page.locator(".row.provider").isVisible()) await page.locator(".row.provider").click();
         if (!(await page.locator(".mnames:not([hidden])").count())) await page.getByRole("button", { name: w.names, exact: true }).click();
+        await sheetIn(page);
       }
       await says(page.locator(".mnames:not([hidden]) .msuffix .hint"), w.shows("My Sol"));
       assert.deepEqual(errors, []);

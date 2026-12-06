@@ -3772,6 +3772,45 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .mnhead { position: sticky; top: -1px; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 2px 8px; background: var(--card); }
 .mnhead b { flex: 1; min-width: 0; font-size: 11.5px; font-weight: 600; color: var(--muted); }
 .mnhead .text.action { flex: none; padding: 2px 7px; font-size: 11.5px; }
+/* a long list's search and Expand (soilzhu80 on X): open, the list is as
+   tall as its rows and the editor scrolls, its head held at the top */
+.mnhead { flex-wrap: wrap; }
+.mnhead.finds b { flex: none; }
+.mnhead .mbig { margin-left: auto; }
+.mnhead .mfind { flex: 1 1 140px; min-width: 0; max-width: 260px; padding: 3px 8px; font-size: 12px; }
+.mnames.open { max-height: none; overflow-y: visible; }
+.mnames > .mnone { padding: 4px 8px; }
+/* Model settings' own sheet over the editor (modelsheet.js; jwaitq on
+   Discord): the window dimmed again, the list a card as tall as its rows,
+   centred in what the veil covers (the window; on the Mac, below its bar),
+   as even above as below, clear of the drag strip; once the reader presses
+   or types in it, its top is held (.held, modelsheet.js) so a row growing
+   or a search narrowing it never moves Done from under the pointer; the
+   editor's Expand gone */
+.msheet {
+  --msheet-pad: max(24px, var(--grip-h, 0px));
+  position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center;
+  padding: var(--msheet-pad) 24px; background: rgba(0, 0, 0, .18); overflow: hidden; overscroll-behavior: contain;
+}
+.msheet.held { align-items: flex-start; }
+/* the Mac's scrim, and so the sheet, begins under the bar; a browser has
+   no strip to drag */
+body:is(.mac, .web) .msheet { --msheet-pad: 24px; }
+.msheet > .mnames {
+  width: min(640px, 100%); max-height: 100%; box-sizing: border-box; align-content: start; gap: 6px; padding: 0 14px 14px;
+  border-radius: 14px; background: var(--card); outline: none; overscroll-behavior: contain;
+  box-shadow: 0 0 0 1px var(--line), 0 24px 60px rgba(0, 0, 0, .32), 0 2px 8px rgba(0, 0, 0, .12);
+}
+.msheet .mnhead { margin: 0 -14px; padding: 12px 14px 8px; border-radius: 14px 14px 0 0; }
+.msheet .mnhead b { font-size: 13px; color: var(--fg); }
+.msheet .mnhead .mfind { max-width: none; }
+.msheet .mbig { display: none; }
+@media (max-width: 520px) { .msheet { --msheet-pad: max(10px, var(--grip-h, 0px)); padding-inline: 10px; } body:is(.mac, .web) .msheet { --msheet-pad: 10px; } }
+/* the dark editor under it dimmed as much as the light one */
+:root[data-theme="dark"] .msheet { background: rgba(0, 0, 0, .45); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .msheet { background: rgba(0, 0, 0, .45); } }
+/* a redraw under it is no new content to show */
+.modal .dialog.swap:has(.msheet) { animation: none; }
 /* how the agents' lists will call them, and the setting that says so (#868) */
 .msuffix { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 2px 8px 4px; font-size: 12px; }
 .msuffix .hint { font-size: 11px; color: var(--faint); overflow-wrap: anywhere; }

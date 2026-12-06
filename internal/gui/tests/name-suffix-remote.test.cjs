@@ -10,6 +10,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { sheetIn, sheetDone } = require("./model-sheet.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 
@@ -73,7 +74,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.goto("http://magpie.test/?view=providers");
         const tr = (k, vars = {}) => page.evaluate(([k, vars]) => t(k, vars), [k, vars]);
         await page.locator(".row.provider").click();
-        if (!(await page.locator(".mnames:not([hidden])").count())) await page.getByRole("button", { name: await tr("Names & levels"), exact: true }).click();
+        if (!(await page.locator(".mnames:not([hidden])").count())) await page.getByRole("button", { name: await tr("Model settings"), exact: true }).click();
+        await sheetIn(page);
         const sfx = page.locator(".mnames:not([hidden]) .msuffix");
         await sfx.waitFor();
         await says(sfx.locator(".hint"), await tr("Agents’ lists show “{label}”", { label }));

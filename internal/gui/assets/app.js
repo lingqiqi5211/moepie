@@ -78,6 +78,7 @@ let pick = null; // { agent, field, options, items, cursor, anchor }
 let editing = null; // provider id being edited; { preset } or { custom: true } for a new one
 let draft = null; // the editor's working copy
 let naming = null; // the provider whose models' names and levels are open in its editor
+const editorModels = {}; // hook for Model settings' sheet over the open editor
 let advanced = null; // { of, open }: the editor's Advanced as it was opened or closed by hand, kept by
 // what the editor edits (editing), not its draft: a move to the plugin or a
 // refresh made under it starts a new draft, and the fold stays as left
@@ -7567,10 +7568,12 @@ window.addEventListener("beforeunload", (e) => {
 
 // priceTypedError: a model with no list price given half a price in Names &
 // levels holds the Save, its empty box focused, rather than drop the half.
-function priceTypedError(ed) {
+function priceTypedError(ed, again) {
   const id = Object.keys(draft?.priceTyped || {}).find((x) => !draft.chosen?.length || draft.chosen.includes(x));
   if (id === undefined) return false;
   const row = [...ed.querySelectorAll(".mname")].find((r) => r.querySelector("code")?.textContent === id);
+  // its row is in Model settings' sheet, opened on it
+  if (!row && !again) editorModels?.open?.(document.activeElement, id).then(() => priceTypedError(ed, 1), statusErr);
   [...(row?.querySelectorAll(".mprice input") || [])].find((i) => i.value.trim() === "" && !i.placeholder)?.focus(NO_SCROLL);
   editorError(t("{id} has no list price: give its input and output prices", { id }), "warn");
   return true;
@@ -8488,7 +8491,8 @@ const modalHold = { off: 0, at: null, y: 0, cap: null, capSet: "", touched: fals
 // how far down the dialog an element sits, its animation left out: one
 // that scales by its own top (the owner, 10-23), one that turns by its holder.
 function modalDepth(a, d) {
-  if (!a?.isConnected || !d.contains(a) || a === d || !a.offsetParent) return null;
+  // (Model settings' sheet lies still over it)
+  if (!a?.isConnected || !d.contains(a) || a === d || !a.offsetParent || a.closest(".msheet")) return null;
   if (getComputedStyle(d).transform === "none") {
     const moves = [];
     for (let x = a; x && x !== d; x = x.parentElement) {
@@ -10939,6 +10943,8 @@ function renderModels(p) {
         const k = kindNow(id);
         acts.push({ name: k ? t("Makes: {kind}…", { kind: t(KIND_NAMES[k]) }) : t("Makes: Auto…"), icon: "M2.5 4h11v8h-11zM6.5 6.25v3.5L9.5 8z", tip: t("Say this model makes images or videos, when the provider's model list doesn't"), run: () => pickKind(c, id) });
       }
+      // its own row of Model settings, in their sheet (jwaitq on Discord)
+      acts.push({ name: "Model settings…", icon: "M2.5 4.5h11M2.5 11.5h11M5.5 2.5v4M10.5 9.5v4", run: () => editorModels.open(c, id).catch(statusErr) });
       openRowMenu(c, acts);
     };
     // the API it is asked on, when one is picked (or staged)
@@ -11157,22 +11163,9 @@ function renderModels(p) {
     names.hidden = naming !== p.id;
     if (names.hidden) return;
     names.style.minHeight = tall + "px";
-    // its own quiet title and a Fold where it opened (Hu9956, #868: the
-    // only way to close it was the button under the list, out of sight
-    // once it was open, and the editor read as one long run of settings)
-    const head = el("div", "mnhead");
-    const fold = el("button", "text action", t("Fold"));
-    fold.title = t("Fold Names & levels");
-    fold.onclick = (e) => {
-      e.stopPropagation();
-      naming = null;
-      rename.classList.remove("on");
-      drawNames();
-      rename.focus(NO_SCROLL);
-    };
-    head.append(el("b", "", t("Names & levels")), fold);
-    names.append(head);
-    const ids = servedIds(p);
+    // in its sheet over the editor (modelsheet.js), its title and Done at
+    // its top; the ids a right-click's model is added to
+    const [head, ids] = modelSheet(names, p.id, servedIds(p), drawNames);
     if (!ids.length) { names.append(el("span", "hint", t("Pick a model first."))); return; }
     const prefs = draft.modelPrefs = draft.modelPrefs || {};
     draft.onModelPrefs = drawNames;
@@ -11502,6 +11495,7 @@ function renderModels(p) {
       drawReset();
       names.append(row);
     }
+    sheetFind(names, head, ids);
     names.style.minHeight = "";
     names.scrollTop = top;
   };
@@ -11664,9 +11658,13 @@ function renderModels(p) {
     } catch (e) { delete got[id]; testErr(e); }
     draw();
   };
-  const rename = el("button", "text action" + (naming === p.id ? " on" : ""), t("Names & levels"));
-  rename.title = t("Rename the models agents see, or offer fewer of their reasoning levels");
-  rename.onclick = () => { naming = naming === p.id ? null : p.id; rename.classList.toggle("on", naming === p.id); drawNames(); };
+  const rename = el("button", "text action", t("Model settings"));
+  rename.title = t("Rename the models agents see, set what each costs at this provider, or offer fewer of their reasoning levels");
+  // in a sheet of its own (jwaitq on Discord), a chip's right-click opens
+  // it on that model, a Save held by a half price on the one it holds
+  // (priceTypedError)
+  editorModels.open = (b, id) => import("./modelsheet.js").then(() => sheetOpen(b, drawNames, p.id, id));
+  rename.onclick = () => editorModels.open(rename).catch(statusErr);
   foot.append(add, addOne, refresh);
   if (noTest) { testAll.disabled = true; testAll.title = testAll.dataset.tip = noTest; }
   foot.append(testAll);
@@ -14839,7 +14837,9 @@ function scrollCloses(box, e) {
   // a box scrolling its own text (a long one goes back to its start as it
   // loses focus to the click that opened the menu) moves nothing
   if (e.target.matches?.("input, textarea")) return false;
-  return !e.target.classList?.contains("view") || performance.now() < purposeUntil && purposeUntil !== guardUntil;
+  // nor a view or Model settings' sheet scrolled by no reader: a row in it
+  // drawn shorter as its menu opened
+  return !e.target.matches?.(".view,.msheet>*") || performance.now() < purposeUntil && purposeUntil !== guardUntil;
 }
 // openProtoMenu picks one of opts, or several when value is a list: each
 // ticked or unticked in turn with the menu kept open, choose given the
@@ -21276,7 +21276,7 @@ function renderImages(s, keep) {
   const notMarked = s.visionNotMarked || [];
   if (v !== "off") who.append(...libWay("magpie-vision", t("Give agents Magpie Image Recognition…"), "vision-mcp-lib"));
   if (notMarked.length && v !== "off") who.append(el("div", "sub vision-not-marked", t("Models of {providers} aren’t listed until marked in their provider’s {names} › {images}",
-    { providers: notMarked.join(", "), names: t("Names & levels"), images: t("Accepts images") })));
+    { providers: notMarked.join(", "), names: t("Model settings"), images: t("Accepts images") })));
   b.onclick = (ev) => openPicker({ id: "", name: "", fields: [] }, { key: "vision", label: "model", value: v, options: [
     { value: "", label: t("Automatic"), note: s.visionAuto ? named(s.visionAuto) : t("no model that sees"), reset: true },
     { value: "off", label: t("Off"), note: t("images turned away"), reset: true },

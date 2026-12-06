@@ -72,15 +72,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await t.test(`${lang} at ${width}px: the providers are named, with where to mark a model`, async () => {
           const page = await open(lang, settingsPayload(lang, { visionNotMarked: ["My Relay", "Local vLLM"] }), width);
           const tr = (k, vars = {}) => page.evaluate(([k, vars]) => t(k, vars), [k, vars]);
-          const names = await tr("Names & levels"), images = await tr("Accepts images");
+          const names = await tr("Model settings"), images = await tr("Accepts images");
           const line = page.locator("#imagesList .row").nth(0).locator(".vision-not-marked");
           assert.equal(await line.isVisible(), true);
           const text = await line.textContent();
           assert.match(text, /My Relay, Local vLLM/);
           // the checkbox and the section by the words the editor shows
           assert.ok(text.includes(names) && text.includes(images), text);
-          if (lang !== "en") assert.ok(!/Names & levels|Accepts images|aren’t listed/.test(text), "untranslated: " + text);
-          if (lang === "zh") assert.ok(text.includes("名称与推理档位") && text.includes("支持图片输入"), text);
+          if (lang !== "en") assert.ok(!/Model settings|Accepts images|aren’t listed/.test(text), "untranslated: " + text);
+          if (lang === "zh") assert.ok(text.includes("模型设置") && text.includes("支持图片输入"), text);
           const fit = await page.evaluate(() => {
             const l = document.querySelector("#imagesList .vision-not-marked"), row = l.closest(".row").getBoundingClientRect(), r = l.getBoundingClientRect();
             return { inRow: r.left >= row.left - 1 && r.right <= row.right + 1, scroll: document.documentElement.scrollWidth - document.documentElement.clientWidth,
