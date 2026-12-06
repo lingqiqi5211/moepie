@@ -13,6 +13,8 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -201,12 +203,13 @@ func CheckWebKey(k string) error {
 func webGuard(cookie, key string, keep time.Duration, next http.Handler) http.Handler {
 	same := func(v string) bool { return subtle.ConstantTimeCompare([]byte(v), []byte(key)) == 1 }
 	signIn := func(rw http.ResponseWriter, r *http.Request, back string) {
+		prefix := webPathPrefix(r)
 		// Priority=High (Chrome's): the page's host is often an address
 		// other services share on other ports, and a browser keeps a
 		// limited number of cookies for one host, all ports together;
 		// past it Chrome drops the low and medium ones first (#2033)
-		rw.Header().Add("Set-Cookie", (&http.Cookie{Name: cookie, Value: key, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: int(keep / time.Second)}).String()+"; Priority=High")
-		http.Redirect(rw, r, back, http.StatusSeeOther)
+		rw.Header().Add("Set-Cookie", (&http.Cookie{Name: cookie, Value: key, Path: prefix + "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: int(keep / time.Second)}).String()+"; Priority=High")
+		http.Redirect(rw, r, prefix+back, http.StatusSeeOther)
 	}
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		// a plugin's page's files: a sandboxed frame's requests carry no
@@ -224,7 +227,7 @@ func webGuard(cookie, key string, keep time.Duration, next http.Handler) http.Ha
 			q.Del("k")
 			u := *r.URL
 			u.RawQuery = q.Encode()
-			signIn(rw, r, u.RequestURI())
+			signIn(rw, r, localPath(u.RequestURI()))
 			return
 		}
 		// what a phone's home screen reads to add the page as an app
@@ -282,11 +285,26 @@ var webAppFiles = map[string]bool{
 // webSignInPath takes the key pasted into the form a page turned away shows.
 const webSignInPath = "/_magpie/sign-in"
 
-// localPath is back when it is a path on this server, else "/": the form's
-// return address never leads to another site, nor to the form's own.
+var webPrefixPath = regexp.MustCompile(`^(/[a-zA-Z0-9._~-]+)+$`)
+
+// webPathPrefix is the public mount path stripped by the reverse proxy.
+// Only canonical paths safe in redirects, cookies and CSP are accepted.
+func webPathPrefix(r *http.Request) string {
+	prefix := strings.TrimSuffix(r.Header.Get("X-Forwarded-Prefix"), "/")
+	if !webPrefixPath.MatchString(prefix) || path.Clean(prefix) != prefix {
+		return ""
+	}
+	return prefix
+}
+
+// localPath keeps the form's return address inside this web mount.
 func localPath(back string) string {
 	u, err := url.Parse(back)
-	if err != nil || u.Scheme != "" || u.Host != "" || !strings.HasPrefix(back, "/") || strings.HasPrefix(back, "//") || strings.HasPrefix(back, "/\\") || u.Path == webSignInPath {
+	if err != nil || u.Scheme != "" || u.Host != "" || !strings.HasPrefix(back, "/") ||
+		strings.HasPrefix(u.Path, "//") || strings.Contains(u.Path, `\`) || u.Path == webSignInPath {
+		return "/"
+	}
+	if clean := path.Clean(u.Path); u.Path != clean && u.Path != clean+"/" {
 		return "/"
 	}
 	return back
@@ -303,7 +321,7 @@ func webTurnedAway(rw http.ResponseWriter, r *http.Request, back, why string) {
 <style>body{font:15px/1.5 system-ui,sans-serif;max-width:32em;margin:12vh auto;padding:0 16px;color:#222;background:#fafafa}@media(prefers-color-scheme:dark){body{color:#ddd;background:#1c1c1e}}input,button{font:inherit;padding:.4em .6em}input{width:100%%;box-sizing:border-box;margin:.5em 0}</style></head>
 <body><h1>moepie web</h1><p>%s</p><p>Paste the key (MAGPIE_WEB_KEY, or the k= in the link magpie web printed when it started):</p>
 <form method="post" action="%s"><input type="hidden" name="back" value="%s"><input type="password" name="key" autocomplete="current-password" autofocus required><button type="submit">Sign in</button></form></body></html>`,
-		html.EscapeString(why), webSignInPath, html.EscapeString(back))
+		html.EscapeString(why), webPathPrefix(r)+webSignInPath, html.EscapeString(back))
 }
 
 // NetworkLinks are the links to the page, served on port, that other

@@ -2982,7 +2982,7 @@ function routingPage(part) {
     bodiesGot.set(id, pending);
     let got;
     try {
-      const res = await fetch("/api/gateway/call?route=" + encodeURIComponent(id), { cache: "no-store" });
+      const res = await fetch("api/gateway/call?route=" + encodeURIComponent(id), { cache: "no-store" });
       if (res.status === 404) got = { gone: true };
       else if (!res.ok) got = { error: (await res.json().catch(() => null))?.error || res.statusText || String(res.status) };
       else got = await res.json();
@@ -3628,7 +3628,7 @@ function routingPage(part) {
     // "Back to live"
     if (!r && (sightWait || !loaded)) { await catchUp(); r = routes.get(id); }
     if (!r) {
-      const res = await fetch("/api/gateway/route?id=" + encodeURIComponent(id) + "&day=" + encodeURIComponent(time.slice(0, 10)));
+      const res = await fetch("api/gateway/route?id=" + encodeURIComponent(id) + "&day=" + encodeURIComponent(time.slice(0, 10)));
       if (res.status === 404) throw new Error(t("Routing history for this request is no longer available."));
       if (!res.ok) throw new Error(await res.text());
       r = whole(await res.json());
@@ -3903,7 +3903,7 @@ function routingPage(part) {
   };
   async function loadDays(d) {
     try {
-      const res = await (await fetch("/api/gateway/history?day=" + encodeURIComponent(d || ""))).json();
+      const res = await (await fetch("api/gateway/history?day=" + encodeURIComponent(d || ""))).json();
       days = res.days || [];
       noteAccounts(res.routes);
       if (d && d === day) { past = (res.routes || []).map(whole); pastCut = !!res.cut; }
@@ -3964,7 +3964,7 @@ function routingPage(part) {
     const keys = [...new Set(listed().map(ownKey).filter(Boolean))].slice(0, 2000);
     if (!keys.length) return false;
     for (const k of keys) { askedTitles.add(k); namesDue.delete(k); }
-    const res = await fetch("/api/gateway/session-titles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: [], routeIds: [], sessions: keys }) });
+    const res = await fetch("api/gateway/session-titles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: [], routeIds: [], sessions: keys }) });
     if (!res.ok) return false;
     const titles = (await res.json()).titles || {};
     let changed = false;
@@ -3993,7 +3993,7 @@ function routingPage(part) {
       for (let i = 0; i < rs.length; i += 2000) {
         const batch = rs.slice(i, i + 2000), ids = [...new Set(batch.map(groupSession).filter(Boolean))];
         for (const id of ids) namesDue.delete("codex\u0000" + id);
-        const res = await fetch("/api/gateway/session-titles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids, groups: true, routeIds: batch.map((r) => r.id), day: sourceDay }) });
+        const res = await fetch("api/gateway/session-titles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids, groups: true, routeIds: batch.map((r) => r.id), day: sourceDay }) });
         if (!res.ok) return;
         const part = await res.json();
         if (day !== sourceDay) return;
@@ -5308,7 +5308,7 @@ function routingPage(part) {
   // gateway down), takes nothing
   async function catchUp() {
     try {
-      const d = await (await fetch(`/api/gateway/trace?after=${seq}`)).json();
+      const d = await (await fetch(`api/gateway/trace?after=${seq}`)).json();
       if (!d.mine || (loaded && (d.by?.pid || 0) !== (by?.pid || 0))) return;
       noteAccounts(d);
       take(d);
@@ -5323,7 +5323,7 @@ function routingPage(part) {
       // asked once, a failure too: a gateway that's down was asked every 3 s out of sight
       heard = true;
       try {
-        const res = await fetch(`/api/gateway/trace?after=${seq}${loaded ? "&wait=1" : ""}`);
+        const res = await fetch(`api/gateway/trace?after=${seq}${loaded ? "&wait=1" : ""}`);
         const d = await res.json();
         noteAccounts(d);
         noteLifted(d.lifted);
@@ -6217,7 +6217,7 @@ function routingPage(part) {
     const tick = async () => {
       if (gSmartAbort !== ctl) return;
       try {
-        const r = await fetch("/api/groups/draft?job=" + job, { signal: ctl.signal });
+        const r = await fetch("api/groups/draft?job=" + job, { signal: ctl.signal });
         if (r.status === 200 && gSmartAbort === ctl) gSmartStep = await r.json();
       } catch { /* the draft's own request says what went wrong */ }
       if (gSmartAbort !== ctl) return;
