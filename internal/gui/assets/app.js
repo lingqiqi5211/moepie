@@ -8361,9 +8361,6 @@ const IOS_EASE = "cubic-bezier(.32, .72, 0, 1)";
 // a declaration, so code above it can ask too
 // the system's Reduce Motion, or Settings' (#3813)
 function calm() { return document.documentElement.dataset.motion === "reduce" || matchMedia("(prefers-reduced-motion: reduce)").matches; }
-// magpie's bird in parts, its wing and tail free to move (the header's logo
-// holds the shapes)
-const BIRD = `<svg viewBox="0 0 44 44"><use href="#bird" clip-path="url(#bird-body)"/><g class="tail"><use href="#bird" clip-path="url(#bird-tail)"/></g><g class="wing"><use href="#bird" clip-path="url(#bird-wing)"/></g></svg>`;
 // what was last pressed, and a way to find it again once re-rendered
 let pressed = null;
 document.addEventListener("pointerdown", (e) => {
@@ -23212,13 +23209,12 @@ if (mode !== "window" || !document.body.classList.contains("linux")) $("#winclos
 
 // Config files may change underneath us (another magpie, an editor); reload when
 // the panel comes back into view.
-// The magpie in the corner flaps and wags its tail as the window opens and
-// when the pointer comes over it.
+// Lightweight hover/open micro-animation on the corner brand mark.
 function wag() {
   const logo = document.querySelector(".brand .logo");
   if (!logo || logo.classList.contains("wag") || calm()) return;
   logo.classList.add("wag");
-  logo.querySelector(".tail").addEventListener("animationend", () => logo.classList.remove("wag"), { once: true });
+  logo.querySelector(".bird").addEventListener("animationend", () => logo.classList.remove("wag"), { once: true });
 }
 document.querySelector(".brand")?.addEventListener("mouseenter", wag);
 setTimeout(wag, 250);

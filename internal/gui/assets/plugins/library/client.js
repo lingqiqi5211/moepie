@@ -90,12 +90,11 @@ magpie.plugin("library", (ctx) => {
     });
   }
 
-  // the hub's mark: magpie's bird, the one server each agent is given,
-  // its tail three lines out to three servers (the owner's pick, 10-31)
+  // the hub's mark: moepie's mark with three routes out to three servers
   function hubMark() {
     const g = el("span", "lib-glyph lib-hubmark");
-    g.innerHTML = '<svg viewBox="0 0 44 44" aria-hidden="true"><use href="#bird" clip-path="url(#bird-notail)"/>'
-      + '<g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M13.5 24C9 21 7 15 4.5 9.5"/><path d="M13 25C9 24 6 21.5 3 19.5"/><path d="M12.5 26.2C9 27 6.5 28 4 29.5"/></g>'
+    g.innerHTML = '<svg viewBox="0 0 44 44" aria-hidden="true"><use href="#bird" transform="translate(8 5) scale(0.78)"/>'
+      + '<g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12.5 21C9 18 7 14 4.5 9.5"/><path d="M11.5 22.5C8.5 22 6 20.8 3.2 19.5"/><path d="M12 24.5C9 26 6.5 28 4 29.8"/></g>'
       + '<g fill="currentColor"><circle cx="4" cy="8.5" r="2.6"/><circle cx="2.8" cy="19.2" r="2.6"/><circle cx="3.6" cy="29.8" r="2.6"/></g></svg>';
     return g;
   }

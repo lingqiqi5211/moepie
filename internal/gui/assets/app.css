@@ -208,39 +208,15 @@ body:not(.window.linux) #winclose { display: none; }
    as GNOME draws its close button, and set a little apart from the icons */
 .icon.winclose { align-self: center; width: 22px; height: 22px; margin-left: 8px; border-radius: 50%; background: var(--pill); color: var(--fg-2); }
 .icon.winclose:hover { background: color-mix(in srgb, var(--fg) 12%, transparent); }
-/* the magpie flaps, flicks its tail and bobs when the window opens and on
-   hover. It moves in pieces cut from the logo, and is drawn whole at rest, so
-   the cuts never show. */
+/* lightweight CSS micro-animation for the header mark on open and hover. */
 .logo svg { display: block; overflow: visible; }
-.logo .parts, .logo.wag .whole { display: none; }
-.logo.wag .parts { display: inline; }
-.logo .tail { transform-box: view-box; transform-origin: 14px 22px; }
-.logo .wing { transform-box: view-box; transform-origin: 30px 19.8px; }
-.logo .bird { transform-box: view-box; transform-origin: 26px 38px; }
-.logo.wag .tail { animation: tail-flick .9s cubic-bezier(.3, 0, .3, 1); }
-.logo.wag .wing { animation: wing-flap .9s cubic-bezier(.3, 0, .3, 1); }
-.logo.wag .bird { animation: bird-bob .9s cubic-bezier(.3, 0, .3, 1); }
-@keyframes wing-flap {
+.logo .bird { transform-box: view-box; transform-origin: 22px 35px; }
+.logo.wag .bird { animation: moe-hop .42s cubic-bezier(.34, 1.56, .64, 1); }
+@keyframes moe-hop {
   0%, 100% { transform: none; }
-  12% { transform: rotate(10deg); }
-  26% { transform: rotate(-3deg); }
-  40% { transform: rotate(8deg); }
-  56% { transform: rotate(-2deg); }
-  72% { transform: rotate(3deg); }
-}
-@keyframes tail-flick {
-  0%, 100% { transform: none; }
-  18% { transform: rotate(16deg); }
-  36% { transform: rotate(-7deg); }
-  54% { transform: rotate(9deg); }
-  72% { transform: rotate(-3deg); }
-  86% { transform: rotate(2deg); }
-}
-@keyframes bird-bob {
-  0%, 100% { transform: none; }
-  18% { transform: rotate(-4deg); }
-  40% { transform: rotate(2deg); }
-  62% { transform: rotate(-1deg); }
+  30% { transform: translateY(-2.5px) rotate(-5deg) scale(1.05); }
+  62% { transform: translateY(.5px) rotate(3deg) scale(.98); }
+  84% { transform: translateY(-1px) rotate(-1.5deg) scale(1.01); }
 }
 .logo { color: var(--fg); display: inline-flex; } /* ink, like the wordmark; the accent blue fought the text in light mode */
 .seg {
@@ -1231,13 +1207,6 @@ body.masked :hover > .acct-eye, body.masked .pq-card:hover .acct-eye, body.maske
    was painted again each frame */
 .skeleton { display: block; border-radius: 5px; background: var(--skel, var(--pill)); animation: skeleton-pulse 1.4s ease-in-out infinite; }
 @keyframes skeleton-pulse { 50% { opacity: .5; } }
-/* magpie's bird on the plugin page's README strings, placed by its feet */
-.sk-bird { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 1; pointer-events: none; }
-.sk-bird svg { position: absolute; left: -13.2px; top: -19.6px; width: 22px; height: 22px; color: var(--fg); fill: currentColor; overflow: visible; }
-.sk-bird .tail { transform-box: view-box; transform-origin: 14px 22px; }
-.sk-bird .wing { transform-box: view-box; transform-origin: 30px 19.8px; }
-.sk-bird[data-flap] .wing { animation: sk-flap .16s ease-in-out infinite alternate; }
-@keyframes sk-flap { from { transform: rotate(-22deg); } to { transform: rotate(18deg); } }
 .sk-cost { width: 72px; height: 15px; }
 .skeleton-card { min-height: 78px; display: flex; flex-direction: column; gap: 9px; justify-content: center; }
 .sk-title { width: 38%; height: 12px; }
@@ -4348,7 +4317,7 @@ body.panel .modal { padding: 16px 12px; }
      the old one, and the page stayed a few pixels wider than the window
      (#2142, #1864, #2023). No specificity: any transition declared wins. */
   :where(*), :where(*)::before, :where(*)::after { transition-property: none; }
-  .skeleton, .sk-bird .wing { animation: none !important; }
+  .skeleton, .pm-bounce > svg { animation: none !important; }
 }
 
 /* A browser on a phone: keep the desktop and tray's layout independent.

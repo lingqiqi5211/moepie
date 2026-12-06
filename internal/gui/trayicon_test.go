@@ -6,20 +6,13 @@ import (
 	"bytes"
 	"image"
 	"image/png"
-	"io/fs"
 	"testing"
 )
 
-// The menu bar's own glyphs are about 18pt in its 22pt: a bird drawn to the
-// canvas's edges looked too big beside them (@SherlockYoYo), and its flap
-// frames were cut off at the sides.
+// The menu bar's own glyphs are about 18pt in its 22pt: a mark drawn to the
+// canvas's edges looked too big beside them (@SherlockYoYo).
 func TestTrayIconSize(t *testing.T) {
 	files := map[string][]byte{"tray.png": trayIcon}
-	names, _ := fs.Glob(trayFlap, "trayflap/*.png")
-	for _, n := range names {
-		b, _ := trayFlap.ReadFile(n)
-		files[n] = b
-	}
 	for n, b := range files {
 		img, err := png.Decode(bytes.NewReader(b))
 		if err != nil {

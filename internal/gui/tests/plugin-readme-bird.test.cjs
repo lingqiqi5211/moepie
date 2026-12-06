@@ -40,12 +40,11 @@ function server(reply) {
   };
 }
 
-// the loader's state in one frame: each line's path, and the bird's place
+// the loader's state in one frame: each line's path, with no bird overlay
 const look = (page) => page.evaluate(() => {
   const b = document.querySelector("#modal .pm-bounce");
   if (!b) return null;
-  return { paths: [...b.querySelectorAll("path")].map((p) => p.getAttribute("d")), bird: b.querySelector(".sk-bird").style.transform,
-    feet: b.querySelector(".sk-bird svg").getBoundingClientRect().height };
+  return { paths: [...b.querySelectorAll("path")].map((p) => p.getAttribute("d")), birds: b.querySelectorAll(".sk-bird").length };
 });
 // how far a line's middle bends below its ends
 const bend = (d) => { const n = (d || "").match(/-?[\d.]+/g)?.map(Number) || []; return n.length < 14 ? 0 : n[7] - n[1]; };
@@ -71,49 +70,29 @@ async function open(browser, reduced) {
 }
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
-  test(engine + ": the README loads under a bird sitting still on its pulsing lines, and it flies off when the README comes", async (t) => {
+  test(engine + ": the README loads under pulsing skeleton lines with no bird, and disappears when the README comes", async (t) => {
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
     t.after(() => browser.close());
     const { page, errors, release } = await open(browser, false);
     await page.waitForFunction(() => document.querySelector("#modal .pm-bounce path").getAttribute("d"));
     const first = await look(page);
     assert.equal(first.paths.length, 4, "four lines");
-    assert(first.feet > 10, `the bird is drawn: ${JSON.stringify(first)}`);
+    assert.equal(first.birds, 0, `no bird overlay: ${JSON.stringify(first)}`);
     for (const d of first.paths) assert.equal(bend(d), 0, `straight: ${d}`);
-    await page.waitForTimeout(600);
-    const later = await look(page); // its size eases in with the dialog
-    assert.deepEqual([later.paths, later.bird], [first.paths, first.bird], "neither the bird nor a line moves");
-    // only the lines' opacity is animated
+    await page.waitForTimeout(400);
+    const later = await look(page);
+    assert.deepEqual(later.paths, first.paths, "lines stay straight");
     assert.deepEqual(await page.evaluate(() => document.querySelector("#modal .pm-bounce").getAnimations({ subtree: true })
       .map((a) => [a.animationName, Object.keys(a.effect.getKeyframes()[1] || {}).filter((k) => !/offset|easing|composite/i.test(k))])),
     [["skeleton-pulse", ["opacity"]]]);
 
-    // read at the swap itself: a few frames on, the dialog has moved on its
-    // spring and the leaving box has not, so a later read measures timing
-    await page.evaluate(() => {
-      const o = new MutationObserver(() => {
-        const b = document.querySelector("#modal .pm-bounce"), m = document.querySelector("#modal .pm-md");
-        if (!m) return;
-        o.disconnect();
-        window.__swap = { gone: b ? "gone" in b.dataset : null, inReadme: b ? !!b.closest(".pm-readme") : null, boxTop: b?.getBoundingClientRect().top,
-          mdTop: m.getBoundingClientRect().top, readmeTop: m.parentElement.getBoundingClientRect().top };
-      });
-      o.observe(document.querySelector("#modal"), { childList: true, subtree: true });
-    });
     release({ readme: readme(12), updated: "2026-09-01T00:00:00Z" });
     await page.locator("#modal .pm-md p", { hasText: "Paragraph 11." }).waitFor();
-    // flying off, it sits over the README, not above it, and leaves from
-    // where it was
-    const md = await page.evaluate(() => window.__swap);
-    assert.notEqual(md.gone, false, `the box leaves when the README comes: ${JSON.stringify(md)}`);
-    assert.notEqual(md.inReadme, true, `it leaves from outside the README's flow: ${JSON.stringify(md)}`);
-    assert(md.boxTop == null || Math.abs(md.boxTop - md.mdTop) < 4, `it leaves from where it was: ${JSON.stringify(md)}`);
-    assert(md.mdTop - md.readmeTop < 20, `the README takes the top, the leaving bird no room: ${JSON.stringify(md)}`);
-    await page.waitForFunction(() => !document.querySelector("#modal .pm-bounce"), null, { timeout: 2000 });
+    assert.equal(await page.locator("#modal .pm-bounce").count(), 0, "the skeleton box goes at once");
     assert.deepEqual(errors, []);
   });
 
-  test(engine + ": with reduced motion the lines stay straight and the bird sits still", async (t) => {
+  test(engine + ": with reduced motion the skeleton lines stay straight and still", async (t) => {
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
     t.after(() => browser.close());
     const { page, errors, release } = await open(browser, true);
@@ -122,8 +101,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     await page.waitForTimeout(400);
     const b = await look(page);
     assert.deepEqual(a, b, "nothing moves");
+    assert.equal(a.birds, 0, "no bird overlay");
     for (const d of a.paths) assert.equal(bend(d), 0, `straight: ${d}`);
-    assert.match(a.bird, /translate\(/);
+    assert.deepEqual(await page.evaluate(() => document.querySelector("#modal .pm-bounce").getAnimations({ subtree: true }).length), 0, "no animation under reduced motion");
     release({ readme: readme(3), updated: "2026-09-01T00:00:00Z" });
     await page.locator("#modal .pm-md p", { hasText: "Paragraph 2." }).waitFor();
     assert.equal(await page.locator("#modal .pm-bounce").count(), 0, "the box goes at once");

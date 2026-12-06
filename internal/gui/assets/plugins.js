@@ -1606,46 +1606,17 @@
     return d;
   }
 
-  // a README on its way: its lines pulse under magpie's bird, sitting
-  // still on the first (it bounced down them, a frame of script each until
-  // 10-30); leave() sends it off when the README comes. Its marks are data-*,
-  // not classes, so the dialog's observer doesn't place it again
+  // a README on its way: four pulsing skeleton lines
   function bounceLoader() {
-    const box = el("div", "pm-bounce"), s = document.createElementNS("http://www.w3.org/2000/svg", "svg"), b = el("div", "sk-bird");
+    const box = el("div", "pm-bounce"), s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     s.innerHTML = "<path/><path/><path/><path/>";
-    b.innerHTML = BIRD;
-    box.append(s, b);
+    box.append(s);
     const ps = [...s.children], ws = [1, .94, .6, .82];
-    // the bird is placed by its feet: f faces it, r leans it, sx/sy squash it
-    let W = 0, x = 0, y = 0, f = 1, r = 0, sx = 1, sy = 1, gone = false;
-    const put = (o) => { ({ x = x, y = y, f = f, r = r, sx = sx, sy = sy } = o); b.style.transform = `translate(${x}px,${y}px) rotate(${r * f}deg) scale(${f * sx},${sy})`; };
-    // a step over frames; it stops when the box is gone
-    const tween = (ms, fn, ease = (t) => t) => new Promise((ok, no) => {
-      const t0 = performance.now();
-      const step = (now) => {
-        if (!box.isConnected) return no();
-        const t = Math.min(1, (now - t0) / ms);
-        fn(ease(t), t);
-        t < 1 ? requestAnimationFrame(step) : ok();
-      };
-      requestAnimationFrame(step);
+    requestAnimationFrame(() => {
+      if (!box.isConnected) return;
+      const W = box.clientWidth;
+      ps.forEach((p, i) => p.setAttribute("d", `M5 ${18 + i * 22}H${Math.max(10, W * ws[i] - 5)}`));
     });
-    const easeIn = (t) => t * t * t;
-    (async () => {
-      await new Promise(requestAnimationFrame);
-      if (!box.isConnected || gone) return;
-      W = box.clientWidth;
-      ps.forEach((p, i) => p.setAttribute("d", `M5 ${31 + i * 22}H${W * ws[i] - 5}`));
-      put({ x: .16 * W, y: 26 });
-    })().catch(() => {});
-    box.leave = () => {
-      gone = true;
-      box.dataset.gone = b.dataset.flap = "";
-      const xa = x, ya = y;
-      tween(420, (e) => put({ x: xa + (W + 60 - xa) * e, y: ya - (ya + 80) * e, f: 1, r: -14, sx: 1, sy: 1 }), easeIn)
-        // gone once the dialog has grown to the README, not while it does
-        .then(() => tween(200, () => {})).then(() => box.remove(), () => {});
-    };
     return box;
   }
 
@@ -1739,20 +1710,11 @@
     const tick = setInterval(() => { if (!ed.isConnected) return stop(); redrawAct(); }, 600);
     function stop() { clearInterval(tick); }
     // the README takes the skeleton's place, and the dialog grows to it on
-    // the spring it opened on, centred as it goes, not in one jump; the
-    // bird flies off over it
+    // the spring it opened on, centred as it goes, not in one jump
     const fill = (n) => {
-      const d = ed.parentElement, h = d.offsetHeight, y = d.style.top, wait = readme.querySelector(".pm-bounce");
-      const m = d.parentElement, at = wait?.getBoundingClientRect(), o = m.getBoundingClientRect();
+      const d = ed.parentElement, h = d.offsetHeight, y = d.style.top;
       readme.replaceChildren(n);
       if (!ed.isConnected || calm()) return;
-      // it leaves from over the dialog, where it was: anywhere in it, WebKit
-      // lays the fields out 8px short while it is there
-      if (wait) {
-        Object.assign(wait.style, { top: at.top - o.top + m.scrollTop + "px", left: at.left - o.left + m.scrollLeft + "px", width: at.width + "px" });
-        m.append(wait);
-        wait.leave();
-      }
       holdModal();
       d.animate([{ height: h + "px", top: y, overflow: "hidden" }, { height: d.offsetHeight + "px", top: d.style.top, overflow: "hidden" }], { duration: 570, easing: SPRING });
       n.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300, easing: "ease-out" });
