@@ -197,6 +197,36 @@ func TestWebOnePortServedHere(t *testing.T) {
 	onePortCases(t, onePortPage(&reached), &reached)
 }
 
+func TestWebOnePortUnderProxyPrefix(t *testing.T) {
+	onePortHome(t)
+	key := onePortKey(t)
+	prev := served.Swap(gateway.New())
+	t.Cleanup(func() { served.Store(prev) })
+
+	const prefix = "/moepie"
+	var reached bool
+	proxy := http.StripPrefix(prefix, onePortPage(&reached))
+	for _, tc := range []struct {
+		path, cookie, bearer string
+		status               int
+	}{
+		{"/v1/models", "", key, http.StatusOK},
+		{"/v1/models", onePortWebKey, "", http.StatusUnauthorized},
+		{"/api/settings", "", key, http.StatusUnauthorized},
+		{"/api/settings", onePortWebKey, "", http.StatusTeapot},
+	} {
+		reached = false
+		headers := []string{"X-Forwarded-Prefix", prefix}
+		if tc.bearer != "" {
+			headers = append(headers, "Authorization", "Bearer "+tc.bearer)
+		}
+		w := onePortCall(t, proxy, "GET", prefix+tc.path, "127.0.0.21:50001", "magpie.example.com", tc.cookie, headers...)
+		if w.Code != tc.status || reached != (tc.status == http.StatusTeapot) {
+			t.Errorf("%s: status %d, want %d, page reached %t: %s", tc.path, w.Code, tc.status, reached, w.Body)
+		}
+	}
+}
+
 // With another magpie serving the gateway (the service, the app), the page
 // passes the client routes on to it, and they are judged there as they
 // came: Host, Origin and a proxy's forwarding headers kept, and one from

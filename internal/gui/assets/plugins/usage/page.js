@@ -31,7 +31,7 @@ async function downloadArchive(name, b) {
   const q = `date=${encodeURIComponent(date)}&id=${encodeURIComponent(aid)}`;
   if (web) {
     const a = el("a");
-    Object.assign(el("a"), { href: "/api/archive/file?" + q, download: "" }).click();
+    Object.assign(el("a"), { href: "api/archive/file?" + q, download: "" }).click();
     return;
   }
   b.classList.add("busy");
@@ -2442,7 +2442,7 @@ function ledBodies(id, bx) {
   let got = ledBodiesGot.get(id);
   if (!got) {
     if (ledBodiesGot.size >= 20) ledBodiesGot.delete(ledBodiesGot.keys().next().value);
-    got = fetch("/api/gateway/call?route=" + encodeURIComponent(id), { cache: "no-store" })
+    got = fetch("api/gateway/call?route=" + encodeURIComponent(id), { cache: "no-store" })
       .then(async (res) => (res.status === 404 ? { gone: true } : res.ok ? res.json() : { error: (await res.json().catch(() => null))?.error || res.statusText || String(res.status) }))
       .catch((e) => ({ error: e.message }))
       .then((b) => { if (ledBodiesGot.get(id) === got) ledBodiesGot.set(id, b); return b; });
@@ -4112,7 +4112,7 @@ function renderLedger(quiet) {
     // in a browser the file comes to it; in the app it goes to Downloads
     if (web) {
       const a = el("a");
-      a.href = "/api/usage/requests.csv?" + ledParams();
+      a.href = "api/usage/requests.csv?" + ledParams();
       a.download = "";
       a.click();
       return;

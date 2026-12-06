@@ -38,6 +38,36 @@ three.
 
 ## Constraints and failure behavior
 
+### Serving the browser UI under a reverse-proxy path
+
+Serve the page at a directory URL such as `/moepie/`. The proxy strips
+`/moepie` before forwarding requests and sets `X-Forwarded-Prefix` to that
+public path. The proxy sets the header itself and overwrites any value the
+client sends. The header accepts slash-separated segments containing
+ASCII letters, digits, dots, underscores, hyphens or tildes. Dot segments
+and malformed paths are ignored.
+
+```nginx
+location = /moepie {
+    return 308 /moepie/$is_args$args;
+}
+
+location /moepie/ {
+    proxy_pass http://127.0.0.1:3430/;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Prefix /moepie;
+}
+```
+
+The trailing slash in `proxy_pass` replaces the matching location prefix
+with `/`. Both sign-in methods return to the public path with the view's
+query parameters and set the cookie for that directory. The UI resolves
+its assets, API calls and downloads relative to the page. The URLs for
+plugin pages, icons and panels and their sandbox's CSP use the supplied
+prefix. See `webGuard` in [`web.go`](../../internal/gui/web.go),
+`pluginPageRoutes` in [`pluginpage.go`](../../internal/gui/pluginpage.go)
+and `TestWebUnderProxyPrefix` in [`web_test.go`](../../internal/gui/web_test.go).
+
 ### Routing's live request card
 
 The live Routing card keeps the request it is explaining while that request

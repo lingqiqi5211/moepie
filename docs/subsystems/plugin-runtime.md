@@ -326,6 +326,9 @@ starts a Bun host.
   source without a scheme matches only http(s) there. `ownWindow` puts the
   native scheme on the request's context and `pagePolicy` names the folder
   under it (#2501); the web keeps a scheme-less source.
+  Behind a reverse proxy with a path prefix, the CSP names the same
+  prefixed folder as the page and panel URLs. See
+  [Serving the browser UI under a reverse-proxy path](gui-shell.md#serving-the-browser-ui-under-a-reverse-proxy-path).
   `TestPluginPageWindowPolicy` checks the policy, and
   `TestPluginPageLoadsItsFilesInTheWindow` loads a page through
   `ownWindow` in a real WKWebView; Playwright, on http, can't see it.

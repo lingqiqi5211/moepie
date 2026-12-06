@@ -1,7 +1,9 @@
 package gui
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -70,6 +72,31 @@ func TestWebKey(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/?k=0123456789abcdef-kept", nil))
 	if ck := rec.Result().Cookies(); len(ck) != 1 || time.Duration(ck[0].MaxAge)*time.Second != webCookieAge {
 		t.Fatalf("fixed key's cookie: %+v", ck)
+	}
+}
+
+func TestWebGuardForwardedPrefix(t *testing.T) {
+	h := webGuard("c", "key", 0, http.NotFoundHandler())
+	for _, tc := range []struct {
+		prefix string
+		path   string
+	}{
+		{"/tools/moepie/", "/tools/moepie/"},
+		{"", "/"},
+		{"//other.example", "/"},
+		{"/moepie/../other", "/"},
+		{"/moepie/%2e%2e", "/"},
+		{"/moepie;other", "/"},
+		{"/moepie, /other", "/"},
+	} {
+		r := httptest.NewRequest("GET", "/?k=key&view=settings", nil)
+		r.Header.Set("X-Forwarded-Prefix", tc.prefix)
+		w := do(h, r)
+		cookies := w.Result().Cookies()
+		if want := tc.path + "?view=settings"; w.Code != http.StatusSeeOther ||
+			w.Header().Get("Location") != want || len(cookies) != 1 || cookies[0].Path != tc.path {
+			t.Errorf("prefix %q: status %d, Location %q, cookies %v", tc.prefix, w.Code, w.Header().Get("Location"), cookies)
+		}
 	}
 }
 
@@ -142,5 +169,81 @@ func TestWebGuardBookmark(t *testing.T) {
 		if l := post(key, back).Header().Get("Location"); l != "/" {
 			t.Fatalf("back %q went to %q", back, l)
 		}
+	}
+}
+
+func TestWebUnderProxyPrefix(t *testing.T) {
+	pagePlugins(t)
+	const (
+		prefix = "/moepie"
+		key    = "0123456789abcdef-key"
+		page   = prefix + "/?view=usage"
+		signIn = prefix + webSignInPath
+	)
+	handler := webHandler("3430", key, 0, Handler(webHost{}, nil))
+	proxy := http.StripPrefix(prefix, handler)
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(method, path string, form url.Values) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, "http://example.test"+path, strings.NewReader(form.Encode()))
+		publicURL := *r.URL
+		r.Header.Set("X-Forwarded-Prefix", prefix)
+		r.Header.Set("Accept", "text/html")
+		if form != nil {
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		for _, cookie := range jar.Cookies(&publicURL) {
+			r.AddCookie(cookie)
+		}
+		resp := do(proxy, r)
+		jar.SetCookies(&publicURL, resp.Result().Cookies())
+		return resp
+	}
+	checkForm := func(resp *httptest.ResponseRecorder) {
+		t.Helper()
+		if resp.Code != http.StatusUnauthorized || !strings.Contains(resp.Body.String(), `action="`+signIn+`"`) ||
+			!strings.Contains(resp.Body.String(), `name="back" value="/?view=usage"`) || len(resp.Result().Cookies()) != 0 {
+			t.Fatalf("sign-in form: %d %s", resp.Code, resp.Body)
+		}
+	}
+	checkRedirect := func(resp *httptest.ResponseRecorder, location string) {
+		t.Helper()
+		cookies := resp.Result().Cookies()
+		if resp.Code != http.StatusSeeOther || resp.Header().Get("Location") != location ||
+			len(cookies) != 1 || cookies[0].Path != prefix+"/" {
+			t.Fatalf("sign-in redirect: %d, Location %q, cookies %+v", resp.Code, resp.Header().Get("Location"), cookies)
+		}
+	}
+
+	checkForm(request("GET", page, nil))
+	post := func(key, back string) *httptest.ResponseRecorder {
+		return request("POST", signIn, url.Values{"key": {key}, "back": {back}})
+	}
+	checkForm(post("wrong-key", "/?view=usage"))
+	checkRedirect(post(key, "/?view=usage"), page)
+	checkRedirect(request("GET", page+"&k="+key, nil), page)
+	checkRedirect(post(key, "/%2e%2e/other"), prefix+"/")
+
+	for _, path := range []string{page, prefix + "/app.js", prefix + "/manifest.json"} {
+		if resp := request("GET", path, nil); resp.Code != http.StatusOK {
+			t.Errorf("signed-in GET %s: %d", path, resp.Code)
+		}
+	}
+	resp := request("GET", prefix+"/api/plugin-pages", nil)
+	var pages []pluginPage
+	if err := json.Unmarshal(resp.Body.Bytes(), &pages); resp.Code != http.StatusOK || err != nil || len(pages) != 1 {
+		t.Fatalf("plugin pages: %d %s, %v", resp.Code, resp.Body, err)
+	}
+	pluginRoot := prefix + pluginPagePrefix
+	if !strings.HasPrefix(pages[0].URL, pluginRoot) || !strings.HasPrefix(pages[0].Icon, pluginRoot) {
+		t.Fatalf("plugin page escaped the prefix: %+v", pages[0])
+	}
+	resp = request("GET", pages[0].URL, nil)
+	cspPath := "example.test" + pages[0].URL[:strings.LastIndex(pages[0].URL, "/")+1]
+	if resp.Code != http.StatusOK || !strings.Contains(resp.Header().Get("Content-Security-Policy"), "script-src "+cspPath) {
+		t.Fatalf("plugin page: %d, CSP %q", resp.Code, resp.Header().Get("Content-Security-Policy"))
 	}
 }

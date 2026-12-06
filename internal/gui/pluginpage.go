@@ -228,7 +228,7 @@ func pagePolicy(r *http.Request, tok string) string {
 	own := "'self'"
 	if r.Host != "" {
 		// the page's own folder: not the window's files, nor /api
-		own = r.Host + pluginPagePrefix + tok + "/"
+		own = r.Host + webPathPrefix(r) + pluginPagePrefix + tok + "/"
 		// WebKit does not match a scheme-less host source under wails://.
 		// Only the native handler supplies this scheme; web keeps its
 		// relative source so HTTP, HTTPS and reverse proxies still work.
@@ -403,7 +403,12 @@ func pluginPageRoutes(mux *http.ServeMux, web bool) {
 		if out == nil {
 			out = []pluginPage{}
 		}
+		prefix := webPathPrefix(r)
 		for i := range out {
+			out[i].URL = prefix + out[i].URL
+			if out[i].Icon != "" {
+				out[i].Icon = prefix + out[i].Icon
+			}
 			if web && out[i].servicePort() > 0 {
 				out[i].Service = strings.Repeat("../", strings.Count(out[i].file, "/")) + pageServicePath
 			}
@@ -414,6 +419,10 @@ func pluginPageRoutes(mux *http.ServeMux, web bool) {
 		_, out := windowParts()
 		if out == nil {
 			out = []pluginPanel{}
+		}
+		prefix := webPathPrefix(r)
+		for i := range out {
+			out[i].URL = prefix + out[i].URL
 		}
 		writeJSON(rw, out)
 	})
