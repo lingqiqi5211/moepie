@@ -291,7 +291,7 @@ Server = https://github.com/lingqiqi5211/moepie/releases/latest/download
 SigLevel = Optional TrustAll
 ```
 
-使用 `sudo pacman -Syu moepie/moepie-bin` 安装 GUI 版本，使用 `sudo pacman -Syu moepie/moepie-cli-bin` 安装 CLI 版本
+使用 `sudo pacman -Syu moepie/moepie-bin` 安装 GUI 版本，使用 `sudo pacman -Syu moepie/moepie-cli-bin` 安装 CLI 版本（Arch Linux ARM 请将 `moepie/` 替换为 `moepie-aarch64/`）。
 
 ## Docker
 

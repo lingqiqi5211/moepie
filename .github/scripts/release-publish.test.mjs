@@ -17,7 +17,7 @@ const files = [...assets, 'SHA256SUMS', 'moepie.db', 'moepie-aarch64.db'].sort()
 function script(name) {
   return readFileSync(new URL(name, import.meta.url), 'utf8').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 }
-function publish({ conflict = false, target = sha, annotated = false, moved = false, draft = false } = {}) {
+function publish({ conflict = false, target = sha, annotated = false, moved = false, draft = false, distFiles = files } = {}) {
   const calls = [];
   let refs = 0;
   const execFileSync = (cmd, args) => {
@@ -44,7 +44,7 @@ function publish({ conflict = false, target = sha, annotated = false, moved = fa
   let error;
   try {
     runInNewContext(script('release-publish.mjs'), {
-      execFileSync, readdirSync: () => [...files, 'release-notes.md'],
+      execFileSync, readdirSync: () => [...distFiles, 'release-notes.md'],
       process: { env: { GITHUB_REPOSITORY: 'lingqiqi5211/moepie', VERSION: '0.1.2000' } }, console: { log() {} },
     });
   } catch (e) { error = e; }
@@ -79,6 +79,13 @@ test('a ref moved during upload leaves the release draft', () => {
   assert.match(r.error?.message || '', /does not point to build commit/);
   assert.equal(r.refs, 2);
   assert.equal(released(r.calls), false);
+});
+
+test('missing pacman database blocks publication even with 22 files', () => {
+  const withoutDb = [...assets, 'SHA256SUMS', 'moepie.db', 'extra.txt'];
+  const r = publish({ distFiles: withoutDb });
+  assert.match(r.error?.message || '', /Incomplete release files/);
+  assert.equal(changedRelease(r.calls), false);
 });
 
 test('asset manifest accepts all 19 moepie builds and rejects upstream names', () => {

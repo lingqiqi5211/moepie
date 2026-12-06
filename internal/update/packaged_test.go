@@ -86,6 +86,12 @@ func TestPackagedByPacmanForkCli(t *testing.T) {
 	if s := p.Say(); strings.Contains(s, "yay") || strings.Contains(s, "paru") {
 		t.Fatalf("said %q", s)
 	}
+	// an AUR or local package outside this fork's pacman repository (such as
+	// moepie-git) is still told to use its AUR helper, not pacman -Syu
+	gitPkg := &Packaged{Manager: "pacman", Package: "moepie-git"}
+	if gitPkg.Command() != "yay -S moepie-git" || !strings.Contains(gitPkg.Say(), "paru") {
+		t.Fatalf("moepie-git: cmd=%q say=%q", gitPkg.Command(), gitPkg.Say())
+	}
 }
 
 // Every package's file list is read only when no known name owns the

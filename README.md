@@ -291,7 +291,7 @@ Server = https://github.com/lingqiqi5211/moepie/releases/latest/download
 SigLevel = Optional TrustAll
 ```
 
-`sudo pacman -Syu moepie/moepie-bin` installs the GUI app; `sudo pacman -Syu moepie/moepie-cli-bin` installs the terminal build.
+`sudo pacman -Syu moepie/moepie-bin` installs the GUI app; `sudo pacman -Syu moepie/moepie-cli-bin` installs the terminal build (use `moepie-aarch64/` instead of `moepie/` on Arch Linux ARM).
 
 ## Docker
 

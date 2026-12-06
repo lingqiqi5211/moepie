@@ -48,7 +48,7 @@ func (p *Packaged) Command() string {
 	}
 	switch p.Manager {
 	case "pacman":
-		if strings.HasPrefix(pkg, "moepie") {
+		if pkg == "moepie-bin" || pkg == "moepie-cli-bin" {
 			return "sudo pacman -Syu"
 		}
 		return "yay -S " + pkg

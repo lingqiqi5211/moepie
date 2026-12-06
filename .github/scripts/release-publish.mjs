@@ -18,7 +18,9 @@ if (existing && !existing.draft) throw new Error('Release already exists; do not
 const files = readdirSync('dist').filter((f) => f !== 'release-notes.md').sort();
 // 19 builds, SHA256SUMS, and the two pacman databases the arch job writes
 // (moepie.db for x86_64, moepie-aarch64.db for aarch64).
-if (files.length !== 22 || !files.includes('SHA256SUMS')) throw new Error('Incomplete release files');
+if (files.length !== 22 || !files.includes('SHA256SUMS') || !files.includes('moepie.db') || !files.includes('moepie-aarch64.db')) {
+  throw new Error('Incomplete release files');
+}
 // Reserve the tag explicitly. --target on release create is ignored when a
 // ref already exists, and another publisher can create it after preparation.
 // Resolve annotated tags as well as lightweight ones, using GitHub's current
