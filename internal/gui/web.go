@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +22,7 @@ import (
 	"github.com/klauspost/compress/gzhttp"
 
 	"github.com/yetone/magpie/internal/gateway"
+	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/update"
 )
 
@@ -285,7 +285,7 @@ var webAppFiles = map[string]bool{
 // webSignInPath takes the key pasted into the form a page turned away shows.
 const webSignInPath = "/_magpie/sign-in"
 
-var webPrefixPath = regexp.MustCompile(`^(/[a-zA-Z0-9._~-]+)+$`)
+var webPrefixPath = lazyre.New(`^(/[a-zA-Z0-9._~-]+)+$`)
 
 // webPathPrefix is the public mount path stripped by the reverse proxy.
 // Only canonical paths safe in redirects, cookies and CSP are accepted.
