@@ -94,6 +94,7 @@ magpie.plugin("usage", (ctx) => {
       <div class="fx-sum-body" id="ledTrendBody" hidden>
         <div class="led-dash" id="ledDash" hidden>
           <div class="led-strip" id="ledKpi"></div>
+          <section class="led-up" id="ledUp" hidden></section>
           <section class="led-trend">
             <div class="led-bar">
               <div class="segs" id="ledMetric"></div>

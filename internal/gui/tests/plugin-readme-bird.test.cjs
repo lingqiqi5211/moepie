@@ -66,7 +66,7 @@ async function open(browser, reduced) {
   await page.waitForLoadState("networkidle");
   await card.locator(".pm-sum").click();
   await page.locator("#modal .pm-bounce").waitFor();
-  return { page, errors, release, pend };
+  return { page, errors, release: (v) => release(v), pend };
 }
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
