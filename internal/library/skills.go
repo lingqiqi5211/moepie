@@ -209,8 +209,8 @@ func ours(p, name string) bool {
 		return false
 	}
 	if linkEntry(fi) {
-		to, err := os.Readlink(p)
-		return err == nil && filepath.Clean(to) == filepath.Clean(skillDir(name))
+		to, ok := linkAbsTarget(p)
+		return ok && sameLinkPath(to, skillDir(name))
 	}
 	if fi.IsDir() {
 		_, err := os.Stat(filepath.Join(p, marker))
@@ -618,7 +618,7 @@ func (l *Library) syncSkills(t *Target, res *Result, all []*Target) {
 			mine = append(mine, name)
 			continue
 		}
-		if wanted(s) && !inShared(s) || !ours(p, name) {
+		if wanted(s) && !inShared(s) || (!ours(p, name) && !l.movedLink(p, name)) {
 			continue
 		}
 		if err := unlink(p); err != nil {
@@ -629,13 +629,48 @@ func (l *Library) syncSkills(t *Target, res *Result, all []*Target) {
 		dropOld(p, name)
 		res.changed(id)
 	}
+	// Stale links from an earlier library location that were already dropped
+	// from a.Skills (e.g. disabled/unticked skills after a data-directory move)
+	// are unlinked too; movedLink only matches symlinks pointing into magpie's
+	// previous library/skills roots.
+	for _, s := range l.Skills {
+		if wanted(s) && !inShared(s) {
+			continue
+		}
+		p := filepath.Join(t.Skills, s.Name)
+		if !l.movedLink(p, s.Name) {
+			continue
+		}
+		if err := unlink(p); err != nil {
+			res.fail(id, "skill:"+s.Name, err)
+			continue
+		}
+		dropOld(p, s.Name)
+		res.changed(id)
+	}
 	for _, s := range l.Skills {
 		if !s.gives(id) {
 			continue
 		}
 		// an agent gone from here is given nothing: what it has still
-		// stays its, until unticked
+		// stays its, until unticked. A broken/stale link it already held
+		// from an earlier library location is relinked in place so what
+		// it had keeps working.
 		if t.Gone {
+			p := filepath.Join(t.Skills, s.Name)
+			if l.movedLink(p, s.Name) {
+				if err := unlink(p); err != nil {
+					res.fail(id, "skill:"+s.Name, err)
+				} else if err := link(p, s.Name); err != nil {
+					res.fail(id, "skill:"+s.Name, err)
+				} else {
+					res.changed(id)
+				}
+				if !slices.Contains(mine, s.Name) {
+					mine = append(mine, s.Name)
+				}
+				continue
+			}
 			if slices.Contains(a.Skills, s.Name) && !slices.Contains(mine, s.Name) {
 				mine = append(mine, s.Name)
 			}
@@ -657,9 +692,15 @@ func (l *Library) syncSkills(t *Target, res *Result, all []*Target) {
 			}
 		}
 		if inShared(s) {
-			// a copy of its own of the very same files would be the skill
-			// twice as much as a link: kept aside, as it would be for one
-			if _, err := os.Lstat(p); err == nil && !ours(p, s.Name) && realDir(p) != realDir(skillDir(s.Name)) && sameTree(p, skillDir(s.Name)) {
+			if l.movedLink(p, s.Name) {
+				if err := unlink(p); err != nil {
+					res.fail(id, "skill:"+s.Name, err)
+				} else {
+					res.changed(id)
+				}
+			} else if _, err := os.Lstat(p); err == nil && !ours(p, s.Name) && realDir(p) != realDir(skillDir(s.Name)) && sameTree(p, skillDir(s.Name)) {
+				// a copy of its own of the very same files would be the skill
+				// twice as much as a link: kept aside, as it would be for one
 				if _, err := setAside(id, p); err != nil {
 					res.fail(id, "skill:"+s.Name, err)
 				} else {
@@ -709,19 +750,29 @@ func (l *Library) syncSkills(t *Target, res *Result, all []*Target) {
 			continue
 		}
 		if _, err := os.Lstat(p); err == nil {
-			// the agent has one of its own by that name: the very one, or
-			// a copy of it (what installed it put it back, or copied it
-			// into each agent, as CC Switch does), gives way to the
-			// library's, kept aside; one that differs is the user's to
-			// settle (UseLibrarySkill, KeepAgentSkill)
-			if !sameTree(p, skillDir(s.Name)) {
-				res.Problems = append(res.Problems, Problem{Agent: id, What: "skill:" + s.Name, Own: true,
-					Error: fmt.Sprintf("%s already has a skill of its own called %s", t.Agent.Name, s.Name)})
-				continue
-			}
-			if _, err := setAside(id, p); err != nil {
-				res.fail(id, "skill:"+s.Name, err)
-				continue
+			if l.movedLink(p, s.Name) {
+				// Our own link from an earlier library location (data move or
+				// magpie → moepie migration): replace in place rather than
+				// reporting a broken/stale link as an agent-owned skill.
+				if err := unlink(p); err != nil {
+					res.fail(id, "skill:"+s.Name, err)
+					continue
+				}
+			} else {
+				// the agent has one of its own by that name: the very one, or
+				// a copy of it (what installed it put it back, or copied it
+				// into each agent, as CC Switch does), gives way to the
+				// library's, kept aside; one that differs is the user's to
+				// settle (UseLibrarySkill, KeepAgentSkill)
+				if !sameTree(p, skillDir(s.Name)) {
+					res.Problems = append(res.Problems, Problem{Agent: id, What: "skill:" + s.Name, Own: true,
+						Error: fmt.Sprintf("%s already has a skill of its own called %s", t.Agent.Name, s.Name)})
+					continue
+				}
+				if _, err := setAside(id, p); err != nil {
+					res.fail(id, "skill:"+s.Name, err)
+					continue
+				}
 			}
 		}
 		put := link

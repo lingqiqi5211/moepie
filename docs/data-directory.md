@@ -6,14 +6,14 @@ Settings → General → **Data directory** offers exactly two locations: **Orig
 
 | Data | Original location | Beside the app |
 | --- | --- | --- |
-| Magpie configuration, accounts, providers, plugins and application-owned files | `$XDG_CONFIG_HOME/magpie`, otherwise `~/.config/magpie` | `data/` beside the resolved executable |
-| Ordinary regenerable caches | `$XDG_CACHE_HOME/magpie`, otherwise `~/.cache/magpie` | `data/cache/` |
-| OS cache used for marketplace lists and update staging | `os.UserCacheDir()/magpie` | `data/cache/` when the two original cache paths coincide; otherwise `data/system-cache/` |
-| Windows WebView2 profile | WebView2's default `%AppData%/<executable name>` | `data/webview2/` |
+| Moepie configuration, accounts, providers, plugins and application-owned files | `$XDG_CONFIG_HOME/moepie`, otherwise `~/.config/moepie` | `data/` beside the resolved executable |
+| Ordinary regenerable caches | `$XDG_CACHE_HOME/moepie`, otherwise `~/.cache/moepie` | `data/cache/` |
+| OS cache used for marketplace lists and update staging | `os.UserCacheDir()/moepie` (`%LOCALAPPDATA%/moepie/cache` on Windows) | `data/cache/` when the two original cache paths coincide; otherwise `data/system-cache/` |
+| Windows WebView2 profile | `%LOCALAPPDATA%/moepie/webview2` | `data/webview2/` |
 
 On macOS, “beside the app” means beside the application bundle. An AppImage uses the actual AppImage location. Executable links are resolved. Non-Windows system WebView storage remains in its system location and is not migrated. The marketplace and update caches can be regenerated; older portable versions may have kept these in `data/cache`, and those old cache entries remain ordinary cache entries rather than being reclassified.
 
-External agents' homes/configuration, system keychain entries, custom archive locations, autostart registrations and other applications' data are not relocated. Paths inside application-owned configuration are copied as data; selecting a directory does not rewrite external paths.
+External agents' homes/configuration, system keychain entries, custom archive locations, autostart registrations and other applications' data are not relocated. Paths inside application-owned configuration are copied as data; after restart, startup/Library sync automatically relinks moepie-managed agent and project skill symlinks that still point into the previous `library/skills` location to the new one.
 
 ## Move and restart
 
