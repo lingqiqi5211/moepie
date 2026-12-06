@@ -59,7 +59,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await sheet.locator(".kind b", { hasText: w.section }).waitFor();
         const row = sheet.locator('.tile[data-pick="Lemon"]');
         // the plugin's own picture
-        const img = row.locator('.ic img[src="/api/icons/0123456789abcdef.svg"]');
+        const img = row.locator('.ic img[src="api/icons/0123456789abcdef.svg"]');
         await img.waitFor();
         await page.waitForFunction((e) => e.complete && e.naturalWidth > 0, await img.elementHandle());
 

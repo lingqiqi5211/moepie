@@ -290,7 +290,11 @@ var webPrefixPath = regexp.MustCompile(`^(/[a-zA-Z0-9._~-]+)+$`)
 // webPathPrefix is the public mount path stripped by the reverse proxy.
 // Only canonical paths safe in redirects, cookies and CSP are accepted.
 func webPathPrefix(r *http.Request) string {
-	prefix := strings.TrimSuffix(r.Header.Get("X-Forwarded-Prefix"), "/")
+	vs := r.Header.Values("X-Forwarded-Prefix")
+	if len(vs) != 1 {
+		return ""
+	}
+	prefix := strings.TrimSuffix(vs[0], "/")
 	if !webPrefixPath.MatchString(prefix) || path.Clean(prefix) != prefix {
 		return ""
 	}

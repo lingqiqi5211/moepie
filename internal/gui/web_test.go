@@ -98,6 +98,15 @@ func TestWebGuardForwardedPrefix(t *testing.T) {
 			t.Errorf("prefix %q: status %d, Location %q, cookies %v", tc.prefix, w.Code, w.Header().Get("Location"), cookies)
 		}
 	}
+	// duplicate X-Forwarded-Prefix headers are rejected like comma-joined ones
+	r := httptest.NewRequest("GET", "/?k=key&view=settings", nil)
+	r.Header.Add("X-Forwarded-Prefix", "/other")
+	r.Header.Add("X-Forwarded-Prefix", "/moepie")
+	w := do(h, r)
+	cookies := w.Result().Cookies()
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/?view=settings" || len(cookies) != 1 || cookies[0].Path != "/" {
+		t.Errorf("duplicate prefix headers: status %d, Location %q, cookies %v", w.Code, w.Header().Get("Location"), cookies)
+	}
 }
 
 // #2033 (321sssrt-bit): the sign-in cookie is the last Chrome drops when
