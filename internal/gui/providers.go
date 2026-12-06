@@ -65,6 +65,15 @@ type modelJSON struct {
 	Same   string                 `json:"same,omitempty"`  // the model the user said it is the same as, for the groups magpie finds (#583)
 	Merge  string                 `json:"merge,omitempty"` // what those groups merge it by when the user says nothing
 	Kind   string                 `json:"kind,omitempty"`  // what the user said it makes: image or video (#1399)
+	// Maker is the logo of the model's maker, as its id or else its name
+	// says (agent.ModelIcon, what the agents' pickers draw beside it), ""
+	// for one magpie doesn't know: the editor draws its models by maker
+	// (modelorder.js; WJaunita45604 on X)
+	Maker string `json:"maker,omitempty"`
+	// Released is the day it came out, its list's or else models.dev's
+	// (catalog.ReleasedOf): a maker's models are drawn the newest first
+	// (elis_pina on X); "" when neither dates it
+	Released string `json:"released,omitempty"`
 	// Vendor is the provider's own id of a model the user lists by
 	// another (provider.SetModelID), "" for one listed by its own; IDs
 	// says the provider's models can be given ids at all (a key's)
@@ -882,6 +891,7 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		}
 		window := p.WindowOf(m)
 		j := modelJSON{ID: m.ID, Name: m.Name, Efforts: provider.EffortsOf(m), On: on, Context: window, Output: provider.OutputWithin(window, p.ReplyLimitIn(m, set)), Listed: provider.ListedWindow(m), Max: m.MaxContext, Free: m.Free, Rate: m.Rate, RateWas: m.RateWas, Images: images, ImageSet: imageSet, Own: own, Best: newest[m.ID]}
+		j.Maker, j.Released = modelMaker(m.ID, m.Name), cmp.Or(m.Released, catalog.ReleasedOf(m.ID))
 		if s, ok := loadSpan(m.ID); ok {
 			j.Load = &s.Lo
 			if s.Hi != s.Lo {

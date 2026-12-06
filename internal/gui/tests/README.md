@@ -1,5 +1,20 @@
 # Dropdown browser regression
 
+`provider-model-context.test.cjs` checks the provider editor's exact context
+counts in model tooltips, including 128K, 200K, 256K, 300K, 960K and 1M,
+in all five languages at 1100px and 420px on Chromium and WebKit (#6635).
+`model-context-tooltip.test.cjs` runs the production model-list insertion
+without a browser, including unknown windows and existing tooltip text.
+
+`media-select-all.test.cjs` checks that a provider editor's Image models
+have the chat models' Select all / Select none row (jimlee0824v2 on X: ~35
+image models unticked one by one), in the same classes and computed style.
+Select none unticks the list, Select all ticks it back, Save writes
+hiddenDrawers, a hidden id the list no longer has stays hidden, and a list
+of one has no row. In all five languages at 1000px and 360px on Chromium
+and WebKit; the API is faked, and `MAGPIE_ASSETS` selects older assets to
+see it fail.
+
 `modal-backdrop.test.cjs` checks the modal's computed backdrop filter using
 the real stylesheet and platform marker: Windows desktop windows and panels
 keep the dimming veil without filtering, while browser pages, macOS and Linux

@@ -1,0 +1,219 @@
+// The provider editor's models by maker, the newest first (WJaunita45604
+// on X: 供应商的模型里面应该支持默认按厂商分类，并且按模型里的数字从大到小排序).
+// Each maker's models stand under its name, a plain small label, makers in
+// the order below; one whose maker magpie doesn't know goes under Other,
+// last, by the name shown (quentin_hsu on X: 其他里的模型按名称统一排序，上游
+// 返回的顺序很乱不好找), as a list is read: case aside, numbers as
+// numbers (model-9 before model-10), in the reader's language's
+// collation. A list of no maker magpie knows has no Other to read: it
+// keeps its day, else the vendor's order (Trae's and Cline's lists put
+// theirs first). The maker is the server's (modelJSON.Maker: agent.ModelIcon, the
+// logo the agents' pickers draw beside it). A list of one maker has no
+// labels. Within a maker the day it came out decides (modelJSON.Released,
+// elis_pina on X: 根据模型的推出时间进行排序), the newest first and an
+// undated one after every dated one; then the version its name holds,
+// compared number by number (5.10 over 5.9, 5 over 4.8): a higher version
+// first, a release before its preview, the alias before its dated
+// snapshots, a later snapshot first; then the vendor's order. Only the order drawn
+// changes: the 24 a vendor's list serves with none picked are still its
+// first 24.
+// advgroups.js imports it as the Providers page first draws, which an
+// editor waits for, and app.js when it draws a provider's models without
+// it (they show in the vendor's order for that moment), and an agent's
+// model list as it opens (makerGroups); it weighs nothing on the core.
+// It also holds a model's API menu (modelAPIPick), opened from a chip's
+// right-click.
+
+// the makers, in the order their groups go, by the logo the server names
+const MAKERS = {
+  "claude-color": "Anthropic", openai: "OpenAI", "gemini-color": "Google", "deepseek-color": "DeepSeek", xai: "xAI",
+  "qwen-color": "Qwen", kimi: "Moonshot AI", "zhipu-color": "Zhipu", "minimax-color": "MiniMax", "mistral-color": "Mistral",
+  mimocode: "Xiaomi", "stepfun-color": "StepFun",
+};
+const RANK = Object.keys(MAKERS);
+
+// versionOf reads what catalog.FamilyOf reads off a name: its version
+// numbers, its snapshot (a date or revision after them) and whether it is
+// a preview. A size (70b, a22b, 32k) is no version.
+const NUM = /^\d+(?:\.\d+)*$/, TAIL = /^([a-z][a-z.]*?[a-z])(\d+(?:\.\d+)*)$|^([a-z])(\d+(?:\.\d+)*)$/, HEAD = /^(\d+(?:\.\d+)*)([a-z]+)$/;
+const SIZE = /^(?:[a-z]?\d+(?:\.\d+)?|\d+x\d+(?:\.\d+)?)[bmkte]$/, PREVIEW = new Set(["preview", "exp", "experimental", "beta", "alpha"]);
+const versions = new Map();
+function versionOf(name) {
+  let f = versions.get(name);
+  if (f) return f;
+  const w = name.toLowerCase().trim().split(/[-_/:@[\]\s]+/), snap = [];
+  f = { v: [], snap: "", pre: false };
+  w.forEach((x, i) => { if (/^\d+$/.test(x) && (x.length >= 4 || (x.length >= 2 && x[0] === "0"))) snap[i] = true; });
+  // the day after a month (05-20), the month before a year (12-2024)
+  w.forEach((x, i) => { if (!snap[i] && /^\d\d$/.test(x) && (snap[i - 1] || /^(?:19|20)\d\d$/.test(w[i + 1] || ""))) snap[i] = true; });
+  const add = (s) => f.v.push(...s.split(".").map((n) => parseInt(n, 10) || 0));
+  w.forEach((x, i) => {
+    let m;
+    if (!x || x === "latest") return;
+    if (snap[i]) f.snap += (f.snap ? "-" : "") + x;
+    else if (PREVIEW.has(x)) f.pre = true;
+    else if (NUM.test(x)) add(x);
+    else if (SIZE.test(x)) return;
+    else if ((m = TAIL.exec(x))) add(m[2] || m[4]);
+    else if ((m = HEAD.exec(x))) add(m[1]);
+  });
+  versions.set(name, f);
+  return f;
+}
+
+// newer: below 0 when a goes before b
+function newer(a, b) {
+  for (let i = 0; i < Math.min(a.v.length, b.v.length); i++) if (a.v[i] !== b.v[i]) return b.v[i] - a.v[i];
+  if (a.v.length !== b.v.length) return b.v.length - a.v.length;
+  if (a.pre !== b.pre) return a.pre ? 1 : -1;
+  if (!a.snap !== !b.snap) return a.snap ? 1 : -1;
+  return a.snap === b.snap ? 0 : a.snap > b.snap ? -1 : 1;
+}
+
+const makerOf = (m) => (RANK.includes(m.maker) ? m.maker : "");
+
+// released: below 0 when a came out after b, one with no day last
+const released = (a, b) => (b.released || "").localeCompare(a.released || "");
+
+// byMaker: models by maker, then the newest first; kept, in the order
+// they come in (an order the user dragged, which is theirs); Other, when
+// labelled, by name
+function byMaker(models, kept, labelled) {
+  const rank = (m) => (makerOf(m) ? RANK.indexOf(m.maker) : RANK.length);
+  // the name shown, else its id, where it says a version
+  const ver = (m) => { const a = versionOf(m.name || m.id); return a.v.length || !m.name ? a : versionOf(m.id); };
+  // Other's models are different makers': no day or version of one is
+  // comparable to another's, so under its label they go by the name shown
+  const named = labelled && new Intl.Collator(intlLang(), { numeric: true, sensitivity: "base" });
+  const other = (a, b) => (named ? named.compare(a.name || a.id, b.name || b.id) : released(a, b));
+  return models.map((m, i) => [m, rank(m), makerOf(m) && ver(m), i]).sort((a, b) => a[1] - b[1] ||
+    (kept ? 0 : a[2] ? released(a[0], b[0]) || newer(a[2], b[2]) : other(a[0], b[0])) || a[3] - b[3]).map((x) => x[0]);
+}
+
+// newestFirst: models sorted in place, the newest release first, the
+// undated after in the order they came (an agent's list by provider)
+const newestFirst = (models) => models.sort(released);
+
+// modelOrder: models in the order drawn, and put(chip, model), which
+// appends a chip to chips under its maker's label
+window.modelOrder = function (models, chips) {
+  const many = new Set(models.map(makerOf)).size > 1;
+  const list = byMaker(models, false, many);
+  let last;
+  return {
+    list,
+    put(c, m) {
+      // The compact badge marks large windows; every known window has a tip
+      if (m.context > 0) c.title = [c.title, t("holds {n} tokens", { n: m.context.toLocaleString(intlLang()) })].filter(Boolean).join("\n");
+      const k = makerOf(m);
+      if (many && k !== last) chips.append(el("div", "mmaker", k ? t(MAKERS[k]) : t("Other")));
+      last = k;
+      chips.append(c);
+    },
+  };
+};
+
+// modelAPIPick: the API a model is asked on (01huadalang), picked from a
+// chip's right-click and staged as Model settings stages it
+window.modelAPIPick = function (c, p, id, apis, apiNow, draw) {
+  const m = p.models.find((x) => x.id === id) || { id };
+  const auto = (m.auto || []).map(apiLabel).join(" · ");
+  const opts = [{ v: "", name: "Auto", note: auto ? t("As its vendor's list says: {apis}", { apis: auto }) : "Each API the provider has, as it answers" },
+    ...apis.map(([k, l, hint]) => ({ v: k, name: l, note: hint }))];
+  openProtoMenu(c, opts, apiNow(id), (v) => {
+    if (v === apiNow(id)) return;
+    const prefs = draft.modelPrefs = draft.modelPrefs || {};
+    prefs[id] = prefs[id] || {};
+    if (v === (m.api || "")) delete prefs[id].api; else prefs[id].api = v;
+    if (!Object.keys(prefs[id]).length) delete prefs[id];
+    draw();
+    status(v ? t("{model} is asked on {api} once saved", { model: id, api: apiLabel(v) }) : t("{model} is asked as its vendor's list says once saved", { model: id }), "ok");
+  }, "API this model is asked on", "model-api-menu");
+};
+
+// makerGroups: an agent's model list by maker, as the editor has a
+// provider's (elis_pina on X: 给Agent配置模型的那里也加一个分类): a group
+// a maker, in the editor's order, named and drawn by its logo, its models
+// the newest first, each provider's together where they tie. A group's
+// name is its key, apart from any provider's.
+function makerGroups(models, kept) {
+  const out = [];
+  for (const m of byMaker(models, kept, true)) {
+    const k = makerOf(m);
+    if (out.at(-1)?.key !== k) out.push({ key: k, name: "\0" + k, label: k ? t(MAKERS[k]) : t("Other"), icon: k, models: [] });
+    out.at(-1).models.push(m);
+  }
+  return out;
+}
+window.makerGroups = makerGroups;
+
+// agentGroups: an agent's model list's groups, the routing groups first:
+// by provider, as the list comes (its order), or by maker (makerGroups),
+// each group's models the newest first (elis_pina on X), unless ordered:
+// orderJoin is an agent's models after a drag in its Order view: the shown
+// as dragged, and each of the rest (hidden) right after the last shown of
+// its provider (its group: the routing groups as one), else after them
+// all, in the order they come, as provider.InOrder lists them once the
+// drag is saved. A model ticked next stands where the agent will list it.
+window.orderJoin = function (shown, rest) {
+  const last = new Map(shown.map((m, i) => [m.group, i])), at = shown.map((m) => [m]), end = [];
+  for (const m of rest) (last.has(m.group) ? at[last.get(m.group)] : end).push(m);
+  return [...at.flat(), ...end];
+};
+
+// an order the user dragged stays theirs, in every group. By maker, a
+// server of the user's own (Ollama, another magpie: m.server) keeps its
+// models under its name, after the routing groups (maohy915 on X)
+window.agentGroups = function (models, maker, ordered) {
+  const groups = [];
+  const own = (m) => m.group === ROUTING_GROUPS || m.server;
+  for (const m of models) {
+    if (maker && !own(m)) continue;
+    let g = groups.find((x) => x.name === m.group);
+    if (!g) groups.push(g = { name: m.group, icon: m.icon, models: [] });
+    g.models.push(m);
+  }
+  groups.sort((x, y) => (y.name === ROUTING_GROUPS) - (x.name === ROUTING_GROUPS));
+  if (!ordered) for (const g of groups) if (g.name !== ROUTING_GROUPS) newestFirst(g.models);
+  if (maker) groups.push(...makerGroups(models.filter((m) => !own(m)), ordered));
+  return groups;
+};
+
+// mediaChips: a provider editor's image models (drawIds), each ticked to
+// be offered, a click unticking it into draft[key] (hiddenDrawers). Here
+// rather than in the core: the editor waits for this file, as for its
+// models' order.
+window.mediaChips = function (cls, ids, key, p, names) {
+  const chips = el("div", cls);
+  draft[key] ||= [...(p[key] || [])];
+  const shows = [];
+  for (const id of ids) {
+    const c = el("button", "mchip pick");
+    c.type = "button";
+    const n = names?.[id];
+    c.append(el("span", "", n || id));
+    if (n) c.title = id;
+    const show = () => { const on = !draft[key].includes(id); c.classList.toggle("on", on); c.setAttribute("aria-pressed", on); };
+    c.onclick = () => {
+      draft[key] = draft[key].includes(id) ? draft[key].filter((x) => x !== id) : [...draft[key], id];
+      show();
+    };
+    show();
+    shows.push(show);
+    chips.append(c);
+  }
+  if (ids.length < 2) return chips;
+  // every one ticked or none, as the chat models' (jimlee0824v2 on X:
+  // ~35 image models unticked one by one)
+  const box = el("div", "models"), bulk = el("div", "mbulk");
+  const set = (off) => { draft[key] = [...draft[key].filter((x) => !ids.includes(x)), ...off]; shows.forEach((f) => f()); };
+  const allOn = el("button", "text action", t("Select all"));
+  allOn.type = "button";
+  allOn.onclick = () => set([]);
+  const allOff = el("button", "text action", t("Select none"));
+  allOff.type = "button";
+  allOff.onclick = () => set(ids);
+  bulk.append(allOn, allOff);
+  box.append(bulk, chips);
+  return box;
+};

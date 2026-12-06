@@ -731,23 +731,19 @@ func CodexNativeHidden() map[string]bool {
 // CodexOrder is where each model of Codex's list goes when the user put
 // them in an order of their own on the Agents page (#855), by the slug
 // Codex knows it by — a ChatGPT account's own by its bare one, as the
-// backend lists it — and whether they did. A model it doesn't name keeps
-// its place after them.
+// backend lists it — and whether they did. A model it doesn't name goes
+// after the last of its provider's it does, as InOrder puts it
+// (orderPlaces); one with none of its provider's named keeps its place
+// after them all.
 func CodexOrder() (map[string]int, bool) {
-	order := ModelOrder("codex")
-	if len(order) == 0 {
+	es := catalogOf("codex")
+	idx, placed, ok := orderPlaces("codex", es)
+	if !ok {
 		return nil, false
 	}
-	at := make(map[string]int, len(order))
-	for i, id := range order {
-		at[id] = i
-	}
 	out := map[string]int{}
-	for _, e := range catalogOf("codex") {
-		i, ok := at[e.ID]
-		if !ok {
-			continue
-		}
+	for i, at := range idx[:placed] {
+		e := es[at]
 		slug := e.ID
 		if CodexOwn(e) {
 			slug = e.Model
