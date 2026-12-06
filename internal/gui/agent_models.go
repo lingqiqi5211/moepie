@@ -53,14 +53,27 @@ type agentModelJSON struct {
 	// Logo is its maker's: known by the model's family, or its provider's
 	// when that is the maker; "" when neither says, and for a group, which
 	// has Icons
-	Logo    string `json:"logo,omitempty"`
+	Logo string `json:"logo,omitempty"`
+	// Maker is its maker's logo as a provider's editor groups it
+	// (modelMaker), which the list groups it by when asked to (elis_pina
+	// on X); "" for a group and a maker magpie doesn't know
+	Maker   string `json:"maker,omitempty"`
 	Context int    `json:"context,omitempty"`
-	Hidden  bool   `json:"hidden,omitempty"`
+	// Released is the day it came out (provider.Entry.ReleaseDate), which
+	// the list puts each provider's or maker's newest first by unless the
+	// user dragged an order (elis_pina on X); "" for a group and an undated one
+	Released string `json:"released,omitempty"`
+	Hidden   bool   `json:"hidden,omitempty"`
 	// InUse: the agent is set to it, so it can't be taken out
 	InUse bool `json:"inUse,omitempty"`
 	// Own: one of Codex's own, a ChatGPT account's, which Codex lists
 	// ahead of magpie's until the user puts them in an order (#855)
 	Own bool `json:"own,omitempty"`
+	// Server: its provider is a server of the user's own, one on their
+	// computers (Ollama, LM Studio, ...: KindLocal) or another magpie
+	// (KindRemote), so by maker its models stand under its name, as the
+	// routing groups do, not among the makers' (maohy915 on X)
+	Server bool `json:"server,omitempty"`
 }
 
 // takesCatalog reports whether an agent picks among magpie's catalog: some
@@ -208,14 +221,16 @@ func agentModelList(a *agent.Agent) []agentModelJSON {
 		if m.Name == "" {
 			m.Name = e.Model
 		}
-		m.Logo = agent.ModelIcon(e.Model)
+		m.Maker = modelMaker(e.Model, e.Name)
+		m.Logo, m.Released = m.Maker, e.ReleaseDate()
 		if e.Group != "" {
 			// a group shows its providers' icons, as it does everywhere else
-			m.Group, m.Icons, m.Logo = agent.RoutingGroups, e.Icons, ""
-		} else if m.Logo == "" {
-			if p := provider.Preset(e.Provider.Preset); p != nil && p.Kind == provider.KindVendor {
+			m.Group, m.Icons, m.Logo, m.Maker = agent.RoutingGroups, e.Icons, "", ""
+		} else if p := provider.Preset(e.Provider.Preset); p != nil {
+			if m.Logo == "" && p.Kind == provider.KindVendor {
 				m.Logo = e.Provider.Icon
 			}
+			m.Server = p.Kind == provider.KindLocal || p.Kind == provider.KindRemote
 		}
 		out = append(out, m)
 	}

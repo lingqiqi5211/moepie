@@ -172,11 +172,15 @@ type modelRef struct {
 	// whichever is named (a ChatGPT account's, #1865), which Settings ›
 	// Images says
 	VendorPicks bool `json:"vendorPicks,omitempty"`
+	// Released is the day it came out (provider.Entry.ReleaseDate): the
+	// Routing page's pickers offer each provider's newest first (elis_pina
+	// on X); "" when nothing dates it
+	Released string `json:"released,omitempty"`
 }
 
 // servedRef is a served model as the Routing page lists it
 func servedRef(e provider.Entry) modelRef {
-	return modelRef{ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Name, Icon: e.Provider.Icon, Context: e.Context, Efforts: e.Efforts, CanFast: provider.CanFast(e.Provider, e.Model), OwnFast: provider.OwnFast(e.Provider, e.Model), Images: seesImages(e), ImagesUnknown: imagesUnknown(e), Sub: e.Provider.Account != nil}
+	return modelRef{ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Name, Icon: e.Provider.Icon, Context: e.Context, Efforts: e.Efforts, CanFast: provider.CanFast(e.Provider, e.Model), OwnFast: provider.OwnFast(e.Provider, e.Model), Images: seesImages(e), ImagesUnknown: imagesUnknown(e), Sub: e.Provider.Account != nil, Released: e.ReleaseDate()}
 }
 
 type poolJSON struct {
@@ -281,7 +285,7 @@ func groupsState() groupsJSON {
 		named[g.Classifier] = true
 	}
 	for _, e := range provider.OfferedDeciders(func(id string) bool { return named[id] }) {
-		out.Deciders = append(out.Deciders, modelRef{ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Name, Icon: e.Provider.Icon, Sub: e.Provider.Account != nil})
+		out.Deciders = append(out.Deciders, modelRef{ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Name, Icon: e.Provider.Icon, Sub: e.Provider.Account != nil, Released: e.ReleaseDate()})
 	}
 	served := provider.Served()
 	for _, e := range served {

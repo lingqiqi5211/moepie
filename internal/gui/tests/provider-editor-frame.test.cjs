@@ -42,7 +42,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ['chromium',
     await page.locator('.row.provider[data-id="alpha"]').click();
     await settled(page);
     const before = await geometry(page), stages = [];
-    for (const label of ['Advanced', 'More endpoints', 'Names & levels', 'Fold', 'More endpoints', 'Advanced']) {
+    for (const label of ['Advanced', 'More endpoints', 'Model settings', 'Done', 'More endpoints', 'Advanced']) {
       await page.locator('#modal summary, #modal button').filter({hasText: new RegExp('^' + label + '$')}).first().click();
       await settled(page);
       stages.push({label, ...await geometry(page)});

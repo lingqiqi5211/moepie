@@ -13,6 +13,12 @@ Plugin ownership of the deprecated built-in subscriptions is in
 [Provider and plugin ownership](provider-plugins.md). How the gateway orders
 keys and accounts per request is in [Gateway routing and fallback](gateway-routing.md).
 
+Every model in the provider editor with a known context window includes
+its exact token count in the model button's tooltip (`modelOrder` in
+[`modelorder.js`](../../internal/gui/assets/modelorder.js), #6635). The tooltip also keeps
+the model id, default alias and routing hints. Million-token windows keep
+their compact badge, while smaller windows expose their count on hover.
+
 ## Responsibilities and sources of truth
 
 | Part | Responsibility | Source |
@@ -180,6 +186,70 @@ names supplied by the provider stay as supplied. Models picked by the user
 that the upstream does not list are named against all listed names and ids;
 listed models keep their `Available` names unchanged
 ([`Exposed`](../../internal/provider/models.go)).
+
+The provider editor draws a provider's models by maker, the newest first
+(WJaunita45604 on X). `/api/providers` gives each model its `maker`: the
+logo the agents' pickers draw by it (`agent.ModelIcon` on its id, else its
+name; `modelMaker` in [`model_maker.go`](../../internal/gui/model_maker.go),
+which an agent's model list asks too), empty for one magpie doesn't know.
+[`modelorder.js`](../../internal/gui/assets/modelorder.js), imported by
+`app.js` as the Providers page draws, puts each maker's models under its
+name (Anthropic, OpenAI, Google, DeepSeek, xAI, Qwen, Moonshot AI, Zhipu,
+MiniMax, Mistral, Xiaomi, StepFun, then Other), a plain small label, and
+none when the list has one maker. Within a maker the day the model came
+out decides first, the newest first and an undated one after every dated
+one (`released`: the list's own day, else `catalog.ReleasedOf`, the day
+most models.dev providers give the bare id, a tie to the earlier;
+elis_pina on X). Then the version in the name
+shown (else the id), read as `catalog.FamilyOf` reads it and
+compared number by number (5.10 over 5.9, 5 over 4.8), a release before
+its preview, the alias before its dated snapshots, a later snapshot first,
+then the vendor's order. Other's models belong to different makers, so
+no day or version of one compares with another's: they go by the name
+shown (else the id), case aside and numbers as numbers (model-9 before
+model-10), in the language's collation (`Intl.Collator`, numeric, base
+sensitivity; quentin_hsu on X: the vendor's order was hard to scan;
+`model-makers.test.cjs`), and by maker an agent's model list does the
+same (`agent-models-other-by-name.test.cjs`). A list with no maker magpie
+knows draws no Other label and keeps the day, else the vendor's order,
+which Trae's and Cline's lists use to put theirs first. Only the order
+drawn changes: with
+none picked the vendor's first 24 are still the ones served.
+
+Every other list a model is picked from puts each provider's models the
+newest first the same way: by day, two of a day by name, and the undated
+after them in the provider's own order (most relays' lists date none of
+their models, and those lists look as they did), each provider's together
+where its first stands and the routing groups in their order
+(`provider.NewestFirst`, `Entry.ReleaseDate`): an agent's model fields
+(`buildVia` through `provider.PickOrder`, so the TUI too) and Codex's
+subagent and compaction pickers (`CodexSubagentPicks`); Settings' vision,
+title, masking, side-job, image and video pickers; an agent's model list
+(`agentGroups` in modelorder.js); and a routing group's member and
+classifier pickers (`newestFirst` in the Routing plugin's client.js, on a
+copy: `groups.models` keeps the catalog's order, which patterns match in).
+Claude Code's `/model` list (`modelPicker`) and Paseo's model list are
+made from the same options, so they follow it too, and the next sync
+writes them once in the new order. An order the user dragged an agent's
+models into (`ModelOrder`, the list's `ordered`) is theirs, and is kept.
+A model it doesn't name, shown or ticked since, goes right after the last
+of its provider's that it does name, the routing groups counting as one
+provider as the list groups them (Discord, 12-03: a ChatGPT model ticked
+after the drag went after every WorkBuddy model); several of one provider
+keep the order they come in, and one whose provider has none named goes
+last, with a ChatGPT account's own ahead of magpie's for Codex. The saved
+order isn't rewritten. `InOrder` and Codex's priorities (`CodexOrder`)
+both place them through `orderPlaces`, and the Order view places a model
+ticked after a drag the same way (`orderJoin` in modelorder.js;
+`TestInOrderPutsANewModelWithItsProvider`,
+`TestCodexModelListInUsersOrder`, `codex-model-order.test.cjs`).
+The models an agent is handed keep the catalog's order: `CatalogFor`
+(what fits a menu cap, /v1/models), the model files magpie writes
+(`magpieModels`) and Codex's catalog (#2106, #5980;
+`TestPickersPutTheNewestFirst`, `TestNewestFirst`,
+`model-newest-first.test.cjs`). A new logo in
+`byFamily` needs a maker there (`TestEveryModelMakerIsNamedInTheEditor`;
+`TestProviderModelsSayTheirMaker`, `model-makers.test.cjs`).
 
 A listed model's window, reply limit and levels come from the vendor's
 list first; only what it leaves out is filled from models.dev. `Decorate`
