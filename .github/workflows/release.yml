@@ -463,6 +463,59 @@ jobs:
             fi
           done
 
+      - name: Build the pacman databases
+        run: |
+          set -eu
+          # One database per architecture: a release is a flat namespace, and
+          # a database holds one record per package name.
+          cd dist
+          for pair in x86_64:moepie aarch64:moepie-aarch64; do
+            parch=${pair%%:*}; repo=${pair##*:}
+            repo-add --nocolor "$repo.db.tar.zst" \
+              "moepie-bin-$VERSION-1-$parch.pkg.tar.zst" \
+              "moepie-cli-bin-$VERSION-1-$parch.pkg.tar.zst"
+            # pacman fetches <repo>.db, which repo-add leaves as a symlink to
+            # the archive: the release carries the file itself.
+            cp --remove-destination "$repo.db.tar.zst" "$repo.db"
+            rm -f "$repo.db.tar.zst" "$repo.files" "$repo.files.tar.zst"
+          done
+
+      - name: Check the pacman databases
+        run: |
+          set -eu
+          # pacman is the referee that matters: it asks the Server for
+          # <repo>.db and takes the version, architecture and file name from
+          # it. This configuration holds this repository alone, so -S's
+          # dependency resolution has nothing to satisfy moepie-bin's gtk3 and
+          # webkit2gtk-4.1 from, and a plain -Sp would fail before printing:
+          # -dd skips those checks, which leave the URL to check intact.
+          for pair in x86_64:moepie aarch64:moepie-aarch64; do
+            parch=${pair%%:*}; repo=${pair##*:}
+            work=$(mktemp -d)
+            mkdir -p "$work/db" "$work/cache"
+            conf=$work/pacman.conf
+            printf '%s\n' '[options]' "Architecture = $parch" 'SigLevel = Never' \
+              '' "[$repo]" "Server = file://$PWD/dist" > "$conf"
+            pacman -Sy --noconfirm --dbpath "$work/db" --cachedir "$work/cache" \
+              --config "$conf"
+            for pkg in moepie-bin moepie-cli-bin; do
+              info=$(pacman -Si --dbpath "$work/db" --config "$conf" "$pkg")
+              for pattern in "^Version *: *$VERSION-1$" "^Architecture *: *$parch$"; do
+                if ! printf '%s\n' "$info" | grep -Eq "$pattern"; then
+                  printf '%s\n' "$info"
+                  echo "::error::$pkg in $repo.db does not match $pattern"; exit 1
+                fi
+              done
+              want="file://$PWD/dist/$pkg-$VERSION-1-$parch.pkg.tar.zst"
+              # -Sp prints the package's URL, %l, unless told otherwise
+              got=$(pacman -Spdd --dbpath "$work/db" --cachedir "$work/cache" \
+                --config "$conf" "$pkg")
+              if [ "$got" != "$want" ]; then
+                echo "::error::$pkg resolves to $got, not $want"; exit 1
+              fi
+            done
+          done
+
       - name: Upload the packages
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
@@ -470,6 +523,17 @@ jobs:
           path: |
             dist/moepie-bin-*.pkg.tar.zst
             dist/moepie-cli-bin-*.pkg.tar.zst
+          if-no-files-found: error
+
+      # Not part of build-arch: the release's file set is asserted to be the
+      # 19 builds, and release-assets.mjs writes the checksums from them.
+      - name: Upload the pacman databases
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: pacman-db
+          path: |
+            dist/moepie.db
+            dist/moepie-aarch64.db
           if-no-files-found: error
 
   publish:
@@ -490,12 +554,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # Every build artifact, not every artifact: the pacman databases come
+      # on their own below, after the 19-build file set is verified.
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
+          pattern: build-*
           path: dist
           merge-multiple: true
       - name: Verify complete assets and generate checksums
         run: node .github/scripts/release-assets.mjs
+      # After the 19-build assertion above, which the databases would fail.
+      - name: Download the pacman databases
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: pacman-db
+          path: dist
       - name: Generate bilingual release notes
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}

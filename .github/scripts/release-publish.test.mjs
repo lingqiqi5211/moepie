@@ -12,7 +12,7 @@ const assets = [
   ...['amd64', 'arm64'].flatMap((a) => [`moepie-cli-windows-${a}.exe`, `moepie-windows-${a}.exe`, `moepie-linux-${a}`]),
   ...['x86_64', 'aarch64'].flatMap((a) => [`moepie-bin-0.1.2000-1-${a}.pkg.tar.zst`, `moepie-cli-bin-0.1.2000-1-${a}.pkg.tar.zst`]),
 ].sort();
-const files = [...assets, 'SHA256SUMS'].sort();
+const files = [...assets, 'SHA256SUMS', 'moepie.db', 'moepie-aarch64.db'].sort();
 // Exercise the real script with isolated command/file adapters, never gh or git.
 function script(name) {
   return readFileSync(new URL(name, import.meta.url), 'utf8').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');

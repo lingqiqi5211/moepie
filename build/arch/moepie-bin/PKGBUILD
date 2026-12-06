@@ -14,7 +14,7 @@ url="https://github.com/lingqiqi5211/moepie"
 license=('MIT')
 depends=('gtk3' 'webkit2gtk-4.1' 'gdk-pixbuf2' 'glib2' 'libsoup3' 'hicolor-icon-theme')
 provides=('moepie')
-conflicts=('moepie' 'moepie-cli-bin' 'magpie' 'magpie-cli-bin')
+conflicts=('moepie' 'moepie-cli-bin' 'moepie-git' 'magpie' 'magpie-bin' 'magpie-cli-bin' 'magpie-git')
 install=moepie.install
 options=('!strip' '!debug')
 
