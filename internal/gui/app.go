@@ -4,9 +4,8 @@ package gui
 
 import (
 	"crypto/sha256"
-	"embed"
+	_ "embed"
 	"encoding/hex"
-	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -37,12 +36,6 @@ import (
 
 //go:embed tray.png
 var trayIcon []byte // black glyph, tinted by the macOS menu bar
-
-// trayFlap is the bird beating its wing and flicking its tail, played on
-// the tray icon when it is clicked (build/icon/gen.go tray-flap).
-//
-//go:embed trayflap/*.png
-var trayFlap embed.FS
 
 // winTrayIcon is the tile for Windows' tray, at each size it asks for
 // (build/icon/gen.go win-ico): filling its square as the icons beside it
@@ -78,9 +71,6 @@ type host struct {
 	panel *application.WebviewWindow
 	main  *application.WebviewWindow
 	tray  *application.SystemTray
-	// flapping is set while the tray bird plays its flap, so a second
-	// click in it doesn't start another over it
-	flapping atomic.Bool
 
 	panelHeight int          // the panel's, in points
 	panelPage   int          // what its page last asked for, in CSS pixels
@@ -488,9 +478,8 @@ func Run(version string, showMain bool, link string) error {
 	watchHide()
 	// The Dock icon opens the window, or goes to it where it is open. Wails
 	// would show every hidden window on it, the panel too, so the hook
-	// answers first and stops it. The icon flaps as the header logo does.
+	// answers first and stops it.
 	h.app.Event.RegisterApplicationEventHook(events.Mac.ApplicationShouldHandleReopen, func(e *application.ApplicationEvent) {
-		go dockFlap()
 		application.InvokeSync(h.reopenMain)
 		e.Cancel()
 	})
@@ -626,9 +615,6 @@ func Run(version string, showMain bool, link string) error {
 		if runtime.GOOS == "linux" && menuOpening() {
 			return // a right-click opening the menu, not a click (#1430)
 		}
-		if runtime.GOOS == "darwin" {
-			go h.flap()
-		}
 		if settings.Load().Tray == "window" {
 			h.ShowMain("")
 			return
@@ -744,33 +730,6 @@ func singleInstance(h *host) *application.SingleInstanceOptions {
 func instanceID() string {
 	sum := sha256.Sum256([]byte(settings.Dir()))
 	return "ai.usemagpie.app.i" + hex.EncodeToString(sum[:6])
-}
-
-// flap plays trayFlap on the tray icon, a frame every 30ms as they were
-// drawn — the .9s of the header logo's flap — and ends on the still bird.
-func (h *host) flap() {
-	if !h.flapping.CompareAndSwap(false, true) {
-		return
-	}
-	defer h.flapping.Store(false)
-	names, _ := fs.Glob(trayFlap, "trayflap/*.png")
-	for _, n := range names {
-		b, err := trayFlap.ReadFile(n)
-		if err != nil {
-			break
-		}
-		h.setBird(b)
-		time.Sleep(30 * time.Millisecond)
-	}
-	h.setBird(trayIcon)
-}
-
-// setBird sets a frame of the bird: in the menu bar's image while it shows
-// the usage cards (trayImageFrame), else as the tray's icon.
-func (h *host) setBird(b []byte) {
-	if !trayImageFrame(b) {
-		h.tray.SetTemplateIcon(b)
-	}
 }
 
 // panelOptions: the tray panel's window, frameless and (but on Linux)
