@@ -13,6 +13,7 @@ import (
 
 	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/redact"
+	"github.com/yetone/magpie/internal/testenv"
 )
 
 func TestRoundTrip(t *testing.T) {
@@ -126,9 +127,11 @@ func TestRoundTrip(t *testing.T) {
 }
 
 func TestMigrate(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
 	cfg, cache := t.TempDir(), t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", cfg)
 	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	old := filepath.Join(cfg, "dial")
 	if err := os.MkdirAll(filepath.Join(old, "sub"), 0o755); err != nil {
 		t.Fatal(err)
@@ -223,6 +226,210 @@ func TestMigrateFromMagpieAndWindowsWebView(t *testing.T) {
 	// Legacy folders remain intact (non-destructive).
 	if _, err := os.Stat(filepath.Join(cfg, "magpie", "settings.json")); err != nil {
 		t.Fatalf("legacy config removed: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(local, "moepie", "logs", "app.log")); err != nil || string(b) != "old-log" {
+		t.Fatalf("windows logs migration got %q, %v", b, err)
+	}
+}
+
+// datamove.Start creates .moepie-runtime/{gate,run-*} in Config, Cache and
+// SystemCache before startUp calls settings.Migrate. Migration must still copy
+// the legacy magpie folders rather than treating a runtime-only directory as
+// already populated (across macOS, Linux and Windows).
+func TestMigrateAfterDatamoveRuntimeCreated(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux", "windows"} {
+		t.Run(goos, func(t *testing.T) {
+			root := t.TempDir()
+			home := filepath.Join(root, "home")
+			testenv.SetHome(t, home)
+			t.Setenv("XDG_CONFIG_HOME", "")
+			t.Setenv("XDG_CACHE_HOME", "")
+			t.Setenv("XDG_STATE_HOME", "")
+			local := filepath.Join(home, "AppData", "Local")
+			roaming := filepath.Join(home, "AppData", "Roaming")
+			t.Setenv("LOCALAPPDATA", local)
+			t.Setenv("APPDATA", roaming)
+
+			writeFile := func(p, body string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// Seed legacy magpie data.
+			writeFile(filepath.Join(home, ".config", "magpie", "providers.json"), `{"providers":[{"id":"p1"}]}`)
+			writeFile(filepath.Join(home, ".config", "magpie", "settings.json"), `{"theme":"dark"}`)
+			writeFile(filepath.Join(home, ".cache", "magpie", "catalog.json"), `{"ok":true}`)
+			writeFile(filepath.Join(home, "Library", "Caches", "magpie", "market.json"), `{"mac":1}`)
+			writeFile(filepath.Join(home, "Library", "Logs", "magpie", "serve.log"), "mac-log")
+			writeFile(filepath.Join(home, ".local", "state", "magpie", "app.log"), "linux-log")
+			writeFile(filepath.Join(local, "magpie", "market.json"), `{"win":1}`)
+
+			// Pre-create .moepie-runtime/ inside destination folders, exactly as
+			// datamove.Start / datamove.Enter does before startUp runs.
+			writeFile(filepath.Join(home, ".config", "moepie", ".moepie-runtime", "run-live"), "lease")
+			writeFile(filepath.Join(home, ".cache", "moepie", ".moepie-runtime", "run-live"), "lease")
+			writeFile(filepath.Join(home, "Library", "Caches", "moepie", ".moepie-runtime", "run-live"), "lease")
+			writeFile(filepath.Join(local, "moepie", "cache", ".moepie-runtime", "run-live"), "lease")
+			// Legacy source also has an old runtime folder that must not overwrite the live one.
+			writeFile(filepath.Join(home, ".config", "magpie", ".moepie-runtime", "run-live"), "stale")
+
+			if !migrateOn(goos, filepath.Join(root, "moepie")) {
+				t.Fatalf("%s: expected config migration to run when dst only had .moepie-runtime", goos)
+			}
+			if b, err := os.ReadFile(filepath.Join(home, ".config", "moepie", "providers.json")); err != nil || !strings.Contains(string(b), `"p1"`) {
+				t.Fatalf("%s: providers.json not migrated: %q, %v", goos, b, err)
+			}
+			if b, err := os.ReadFile(filepath.Join(home, ".config", "moepie", ".moepie-runtime", "run-live")); err != nil || string(b) != "lease" {
+				t.Fatalf("%s: live runtime lease overwritten: %q, %v", goos, b, err)
+			}
+			if b, err := os.ReadFile(filepath.Join(home, ".cache", "moepie", "catalog.json")); err != nil || string(b) != `{"ok":true}` {
+				t.Fatalf("%s: cache not migrated: %q, %v", goos, b, err)
+			}
+			switch goos {
+			case "darwin":
+				if b, err := os.ReadFile(filepath.Join(home, "Library", "Caches", "moepie", "market.json")); err != nil || string(b) != `{"mac":1}` {
+					t.Fatalf("darwin system cache not migrated: %q, %v", b, err)
+				}
+				if b, err := os.ReadFile(filepath.Join(home, "Library", "Logs", "moepie", "serve.log")); err != nil || string(b) != "mac-log" {
+					t.Fatalf("darwin logs not migrated: %q, %v", b, err)
+				}
+			case "linux":
+				if b, err := os.ReadFile(filepath.Join(home, ".local", "state", "moepie", "app.log")); err != nil || string(b) != "linux-log" {
+					t.Fatalf("linux state logs not migrated: %q, %v", b, err)
+				}
+			case "windows":
+				if b, err := os.ReadFile(filepath.Join(local, "moepie", "cache", "market.json")); err != nil || string(b) != `{"win":1}` {
+					t.Fatalf("windows system cache not migrated: %q, %v", b, err)
+				}
+			}
+		})
+	}
+}
+
+// A user who already opened an earlier build once into a blank ~/.config/moepie
+// only has auto-generated startup files (runtime lease, plugins.yml, install-id,
+// last-version, empty library.json stub). Re-running Migrate must carry their
+// real ~/.config/magpie config over, and never overwrite once user data exists.
+func TestMigrateRecoversBootstrapOnlyEmptyLaunch(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	testenv.SetHome(t, home)
+	cfg := filepath.Join(root, "cfg")
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+
+	writeFile := func(p, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Simulate an unconfigured first launch on ~/.config/moepie.
+	dst := filepath.Join(cfg, "moepie")
+	writeFile(filepath.Join(dst, ".moepie-runtime", "gate"), "")
+	writeFile(filepath.Join(dst, "plugins.yml"), "default: true\n")
+	writeFile(filepath.Join(dst, "install-id"), "new-id\n")
+	writeFile(filepath.Join(dst, "last-version"), "0.1.0\n")
+	writeFile(filepath.Join(dst, "app-123456abcdef.lock"), "")
+	writeFile(filepath.Join(dst, "library.json"), `{"instructions":{"agents":[]},"mcp":[],"skills":[]}`)
+
+	// Real legacy config in ~/.config/magpie.
+	src := filepath.Join(cfg, "magpie")
+	writeFile(filepath.Join(src, "providers.json"), `{"providers":[{"id":"real"}]}`)
+	writeFile(filepath.Join(src, "plugins.yml"), "custom: true\n")
+	writeFile(filepath.Join(src, "library.json"), `{"instructions":{"agents":["claude"]},"mcp":[],"skills":[{"name":"s1","agents":["claude"]}]}`)
+
+	if !migrateOn("linux", filepath.Join(root, "moepie")) {
+		t.Fatal("expected migration to recover bootstrap-only destination")
+	}
+	if b, err := os.ReadFile(filepath.Join(dst, "providers.json")); err != nil || !strings.Contains(string(b), `"real"`) {
+		t.Fatalf("providers.json not recovered: %q, %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dst, "plugins.yml")); err != nil || string(b) != "custom: true\n" {
+		t.Fatalf("plugins.yml not recovered: %q, %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dst, "library.json")); err != nil || !strings.Contains(string(b), `"s1"`) {
+		t.Fatalf("library.json not recovered: %q, %v", b, err)
+	}
+
+	// Once real user data exists, a subsequent migration must not overwrite it.
+	writeFile(filepath.Join(dst, "providers.json"), `{"providers":[{"id":"edited"}]}`)
+	if migrateOn("linux", filepath.Join(root, "moepie")) {
+		t.Fatal("second migration should not run once user data exists")
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "providers.json")); !strings.Contains(string(b), `"edited"`) {
+		t.Fatalf("user data overwritten: %q", b)
+	}
+}
+
+func TestMigratePreservesSymlinksAndRespectsXDGState(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	testenv.SetHome(t, home)
+	cfg := filepath.Join(root, "cfg")
+	state := filepath.Join(root, "state")
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_CACHE_HOME", "relative/cache/ignored")
+	t.Setenv("XDG_STATE_HOME", state)
+
+	extSkill := filepath.Join(root, "external-skill")
+	if err := os.MkdirAll(extSkill, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extSkill, "SKILL.md"), []byte("# skill\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srcSkills := filepath.Join(cfg, "magpie", "library", "skills")
+	if err := os.MkdirAll(srcSkills, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "magpie", "settings.json"), []byte(`{"theme":"dark"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkSrc := filepath.Join(srcSkills, "linked-skill")
+	if err := makeLink(extSkill, linkSrc); err != nil {
+		t.Skipf("makeLink unsupported here: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".cache", "magpie"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".cache", "magpie", "c.json"), []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(state, "magpie"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "magpie", "app.log"), []byte("log"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if !migrateOn("linux", filepath.Join(root, "moepie")) {
+		t.Fatal("expected config migration")
+	}
+	linkDst := filepath.Join(cfg, "moepie", "library", "skills", "linked-skill")
+	to, err := os.Readlink(linkDst)
+	if err != nil {
+		t.Fatalf("symlink not preserved in migrated config: %v", err)
+	}
+	if filepath.Clean(strings.TrimPrefix(strings.TrimPrefix(to, `\??\`), `\\?\`)) != filepath.Clean(extSkill) {
+		t.Fatalf("symlink target = %q, want %q", to, extSkill)
+	}
+	// Relative XDG_CACHE_HOME is ignored so ~/.cache/magpie migrates to ~/.cache/moepie.
+	if b, err := os.ReadFile(filepath.Join(home, ".cache", "moepie", "c.json")); err != nil || string(b) != "1" {
+		t.Fatalf("fallback ~/.cache migration got %q, %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(state, "moepie", "app.log")); err != nil || string(b) != "log" {
+		t.Fatalf("XDG_STATE_HOME migration got %q, %v", b, err)
 	}
 }
 

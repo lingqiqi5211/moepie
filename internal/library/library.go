@@ -63,6 +63,13 @@ type Library struct {
 	// install, or set aside after a check. A check offers only the others
 	// as new (skillnew.go).
 	SeenSkills map[string][]string `json:"seenSkills,omitempty"`
+	// SkillsDir is the library/skills folder path last used to link skills
+	// on this computer, and PrevSkillsDirs are earlier ones (e.g. before a
+	// data-directory move or magpie → moepie migration). Neither is carried
+	// in sync bundles (carry.go); together they let Sync recognize and
+	// relink magpie's own symlinks when the data folder moves.
+	SkillsDir      string   `json:"skillsDir,omitempty"`
+	PrevSkillsDirs []string `json:"prevSkillsDirs,omitempty"`
 	// kept is where a change put what it kept aside before the sync, for
 	// the sync to keep the agents' files beside it
 	kept *backups

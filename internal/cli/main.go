@@ -23,6 +23,7 @@ import (
 	"github.com/yetone/magpie/internal/davsync"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/imagemcp"
+	"github.com/yetone/magpie/internal/library"
 	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/notices"
 	"github.com/yetone/magpie/internal/pluginrt"
@@ -266,7 +267,8 @@ var startUp = func() {
 	// below write the files it may still be writing
 	update.AwaitPredecessor()
 	makeDirs()
-	settings.Migrate()
+	migrated := settings.Migrate()
+	library.RelinkMovedSkills(migrated)
 	// every built-in plugin starts on (plugins.yml), on a new install too
 	if _, err := pluginrt.Settle(); err != nil {
 		fmt.Fprintf(os.Stderr, "magpie: plugins.yml: %v\n", err)

@@ -42,7 +42,9 @@ func instanceLock(dir, exe string) string {
 // app bundle, or Homebrew's.
 func installedCopy(exe string) bool {
 	exe = filepath.ToSlash(exe)
-	return strings.Contains(exe, ".app/Contents/MacOS/") || strings.Contains(exe, "/Cellar/magpie/")
+	return strings.Contains(exe, ".app/Contents/MacOS/") ||
+		strings.Contains(exe, "/Cellar/moepie/") ||
+		strings.Contains(exe, "/Cellar/magpie/")
 }
 
 // holdInstance takes the lock at path for this process, or reports that

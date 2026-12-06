@@ -131,7 +131,10 @@ func syncSteps(all, gone []*Target, b *backups, res *Result) []func(*Library) {
 			}
 		}
 	}
-	return append(steps, func(l *Library) { l.syncProjects(res) })
+	return append(steps, func(l *Library) {
+		l.syncProjects(res)
+		l.recordSkillsDir()
+	})
 }
 
 // Sync writes the library into the agents again: after an agent is
