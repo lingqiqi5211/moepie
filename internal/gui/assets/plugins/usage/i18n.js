@@ -2,6 +2,10 @@
 // kernel adds them to i18n.js's (magpie.strings).
 magpie.strings({
   zh: {
+    "Gateway traffic": "网关流量",
+    "{n}/{total} via gateway": "经网关 {n}/{total}",
+    "Traffic counts only the {n} of {total} requests routed through the gateway. Click to show only gateway requests.": "流量仅统计经过网关的 {n} / {total} 次请求（直连请求来自本地日志，无网络字节记录）。点击仅看经网关请求",
+    "Upload breakdown": "上传组成",
     "What the bytes sent upstream were made of": "发往上游的字节由什么组成",
     "≈ {size} a request": "每个请求约 {size}",
     "Each request sends the whole conversation again, with the system prompt and the tools' definitions, so a request's bytes grow with its context.": "每个请求都会把整段对话连同系统提示词和工具定义重新发送一遍，所以一个请求的字节数随上下文增长。",
@@ -377,6 +381,10 @@ magpie.strings({
     "Ring: {outer}": "环：{outer}",
   },
   "zh-TW": {
+    "Gateway traffic": "閘道流量",
+    "{n}/{total} via gateway": "經閘道 {n}/{total}",
+    "Traffic counts only the {n} of {total} requests routed through the gateway. Click to show only gateway requests.": "流量僅統計經過閘道的 {n} / {total} 次請求（直連請求來自本機日誌，無網路位元組紀錄）。點擊僅看經閘道請求",
+    "Upload breakdown": "上傳組成",
     "What the bytes sent upstream were made of": "傳往上游的位元組由什麼組成",
     "≈ {size} a request": "每個請求約 {size}",
     "Each request sends the whole conversation again, with the system prompt and the tools' definitions, so a request's bytes grow with its context.": "每個請求都會把整段對話連同系統提示詞和工具定義重新傳送一遍，所以一個請求的位元組數隨上下文增長。",
@@ -752,6 +760,10 @@ magpie.strings({
     "Ring: {outer}": "環：{outer}",
   },
   ja: {
+    "Gateway traffic": "ゲートウェイ通信量",
+    "{n}/{total} via gateway": "経由 {n}/{total}",
+    "Traffic counts only the {n} of {total} requests routed through the gateway. Click to show only gateway requests.": "通信量はゲートウェイ経由の {n} / {total} 件のみ計測されます（直接リクエストはローカルログ由来でバイト数なし）。クリックで経由分のみ表示",
+    "Upload breakdown": "送信内訳",
     "What the bytes sent upstream were made of": "上流へ送ったバイトの内訳",
     "≈ {size} a request": "1 リクエストあたり約 {size}",
     "Each request sends the whole conversation again, with the system prompt and the tools' definitions, so a request's bytes grow with its context.": "各リクエストは会話全体をシステムプロンプトとツール定義ごと送り直すため、リクエストのバイト数はコンテキストとともに増えます。",
@@ -1127,6 +1139,10 @@ magpie.strings({
     "Ring: {outer}": "リング：{outer}",
   },
   de: {
+    "Gateway traffic": "Gateway-Verkehr",
+    "{n}/{total} via gateway": "{n}/{total} Gateway",
+    "Traffic counts only the {n} of {total} requests routed through the gateway. Click to show only gateway requests.": "Der Datenverkehr zählt nur die {n} von {total} Anfragen über das Gateway (direkte Anfragen enthalten keine Byte-Daten). Klicken zum Filtern",
+    "Upload breakdown": "Upload-Aufteilung",
     "What the bytes sent upstream were made of": "Woraus die an den Upstream gesendeten Bytes bestehen",
     "≈ {size} a request": "≈ {size} pro Anfrage",
     "Each request sends the whole conversation again, with the system prompt and the tools' definitions, so a request's bytes grow with its context.": "Jede Anfrage sendet die ganze Unterhaltung erneut, samt Systemprompt und Tool-Definitionen, daher wachsen die Bytes einer Anfrage mit ihrem Kontext.",

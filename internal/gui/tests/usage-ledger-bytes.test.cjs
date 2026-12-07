@@ -92,8 +92,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await p.locator(":is(#usageTab .opt, .nav-s):visible").nth(1).click();
           await p.locator("#ledWrap .led tbody tr.led-row").first().waitFor();
 
-          // the period's traffic under the Requests card
-          const io = p.locator("#ledKpi .led-io");
+          // the period's traffic in the dedicated gateway traffic bar under the KPI strip
+          const io = p.locator("#ledTraffic .led-io");
           assert.equal(await io.count(), 1);
           assert.equal((await io.textContent()).trim(), w.line);
           assert.equal(await io.getAttribute("title"), `${w.up}: 1,288,567 B\n${w.down}: 35,000 B`.replace(/,/g, lang === "de" ? "." : ","));
@@ -123,7 +123,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert.equal((await readRow(3))[w.saved], w.three);
           assert.equal((await readRow(4))[w.saved], w.one, "one image, singular");
 
-          const sideways = await p.evaluate(() => [document.documentElement.scrollWidth - innerWidth, ...[...document.querySelectorAll("#ledKpi .blk")].map((b) => b.scrollWidth - b.clientWidth)]);
+          const sideways = await p.evaluate(() => [document.documentElement.scrollWidth - innerWidth, ...[...document.querySelectorAll("#ledKpi .blk, #ledTraffic")].map((b) => b.scrollWidth - b.clientWidth)]);
           assert(sideways.every((n) => n <= 1), `scrolls sideways: ${sideways}`);
           assert.deepEqual(errors, []);
           await ctx.close();
@@ -140,17 +140,17 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           await p.goto("http://magpie.test/");
           await p.locator('[data-view="usage"]').first().click();
           await p.locator(":is(#usageTab .opt, .nav-s):visible").nth(1).click();
-          await p.locator("#ledKpi .led-io").waitFor();
-          const io = p.locator("#ledKpi .led-io");
+          await p.locator("#ledTraffic .led-io").waitFor();
+          const io = p.locator("#ledTraffic .led-io");
           assert.deepEqual(await io.locator("span").allTextContents(), w.big);
           const cut = await io.evaluate((e) => [e.scrollWidth - e.clientWidth, ...[...e.querySelectorAll("span")].map((s) => s.scrollWidth - s.clientWidth)]);
           assert(cut.every((n) => n <= 1), `cut: ${cut}`);
-          const card = await io.evaluate((e) => { const b = e.closest(".blk").getBoundingClientRect(), r = e.getBoundingClientRect(); return [r.left >= b.left - 1, r.right <= b.right + 1]; });
-          assert.deepEqual(card, [true, true], "inside its card");
+          const bar = await io.evaluate((e) => { const b = e.closest("#ledTraffic").getBoundingClientRect(), r = e.getBoundingClientRect(); return [r.left >= b.left - 1, r.right <= b.right + 1]; });
+          assert.deepEqual(bar, [true, true], "inside the traffic bar");
           await ctx.close();
         });
       }
-      // a period of rows from before: the card says nothing of traffic
+      // a period of rows from before: the traffic bar stays hidden
       await t.test(lang + " old", async () => {
         const ctx = await browser.newContext({ viewport: { width: 1180, height: 760 }, reducedMotion: "reduce" });
         const p = await ctx.newPage();
@@ -163,7 +163,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await p.locator(":is(#usageTab .opt, .nav-s):visible").nth(1).click();
         await p.locator("#ledWrap .led tbody tr.led-row").first().waitFor();
         await p.locator("#ledKpi .blk").first().waitFor();
-        assert.equal(await p.locator("#ledKpi .led-io").count(), 0);
+        assert.equal(await p.locator("#ledTraffic").isVisible(), false);
+        assert.equal(await p.locator("#ledTraffic .led-io").count(), 0);
         await ctx.close();
       });
     }

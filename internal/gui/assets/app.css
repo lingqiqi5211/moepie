@@ -1497,11 +1497,53 @@ button.ov-pill.on { outline: 1.5px solid currentColor; outline-offset: -1px; }
 .led-strip .sub.ttft { white-space: normal; line-height: 1.4; }
 .led-strip .sub.parts, .kpi small.parts { white-space: normal; }
 .led-strip .sub.parts > span, .kpi small.parts > span { display: inline-block; max-width: 100%; vertical-align: bottom; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* the traffic line's parts read whole: one wider than the card wraps in itself, never cut (matrix0487) */
-.led-strip .sub.led-io > span { white-space: normal; }
-/* how fast the traffic flows now, while requests are in flight */
-.led-strip .sub.led-rate { color: var(--fg-2); }
-.led-strip .sub.led-rate[hidden] { display: none; }
+/* standalone compact gateway traffic bar under the 4 KPI cards */
+.led-traffic {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 6px 14px; padding: 8px 12px; border-radius: 10px;
+  border: 1px solid var(--line); background: color-mix(in srgb, var(--bg) 45%, var(--card));
+  font-size: 12px; font-variant-numeric: tabular-nums; min-width: 0;
+}
+.led-traffic[hidden] { display: none; }
+.led-t-main { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
+.led-t-k { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--fg); white-space: nowrap; }
+.led-t-k svg { width: 14px; height: 14px; color: var(--c1); flex: none; }
+.led-t-scope {
+  display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
+  font-size: 11px; font-weight: 500; line-height: 1.45; white-space: nowrap;
+  color: var(--c1); background: color-mix(in srgb, var(--c1) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c1) 26%, transparent);
+}
+button.led-t-scope { font-family: inherit; cursor: pointer; }
+button.led-t-scope:hover { background: color-mix(in srgb, var(--c1) 20%, transparent); }
+/* the traffic line's parts read whole: one wider than the bar wraps in itself, never cut (matrix0487) */
+.led-traffic .led-io { display: block; white-space: normal; color: var(--fg-2); min-width: 0; max-width: 100%; }
+.led-traffic .led-io > span { display: inline-block; max-width: 100%; vertical-align: bottom; white-space: normal; }
+.led-t-act { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-left: auto; min-width: 0; }
+.led-traffic .led-rate {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px;
+  font-size: 11px; color: var(--fg-2); background: var(--pill); white-space: nowrap; max-width: 100%;
+}
+.led-traffic .led-rate[hidden] { display: none; }
+.led-traffic .led-rate .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); flex: none; }
+.led-traffic .led-rate .live-k { color: var(--muted); }
+.led-traffic .led-up-open {
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 7px;
+  border: 1px solid var(--line); background: var(--card); color: var(--fg-2);
+  font: inherit; font-size: 11.5px; font-weight: 500; line-height: 1.35; cursor: pointer; white-space: nowrap;
+}
+.led-traffic .led-up-open:hover,
+.led-traffic .led-up-open[aria-expanded="true"] {
+  border-color: color-mix(in srgb, var(--c1) 45%, var(--line));
+  color: var(--fg);
+  background: color-mix(in srgb, var(--c1) 10%, var(--card));
+}
+.led-traffic .led-up-open .chev { display: inline-block; font-size: 10px; transition: transform .15s ease; }
+.led-traffic .led-up-open[aria-expanded="true"] .chev { transform: rotate(180deg); }
+@media (max-width: 720px) {
+  .led-t-act { margin-left: 0; width: 100%; justify-content: space-between; }
+  .led-t-act .led-up-open { margin-left: auto; }
+}
 /* not the tile's label: .kpi span is its small capitals */
 .kpi small.parts > span { margin-top: 0; font: inherit; letter-spacing: normal; text-transform: none; color: inherit; }
 .led-strip .led-jump:not(.ov-pill) { text-align: start; font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
@@ -1613,6 +1655,18 @@ button.ov-pill.on { outline: 1.5px solid currentColor; outline-offset: -1px; }
 .led-rank .rk-bar i { display: block; height: 100%; border-radius: 2px; }
 .led-rank .rk-b { margin-left: 15px; font-size: 10.5px; line-height: 1.45; color: var(--muted); font-variant-numeric: tabular-nums; }
 .led-rank .rk-b .rk-bad { color: var(--red); }
+.led-rank .rk-val.faint { color: var(--muted); font-weight: 450; }
+.led-rank .rk.uncounted { padding: 5px 8px; opacity: .78; }
+.led-rank .rk.uncounted:hover { opacity: 1; }
+.led-rank .rk-uncounted { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.led-rank .rk-uncounted > summary {
+  padding: 4px 8px; border-radius: 6px; font-size: 11px; color: var(--muted);
+  cursor: pointer; list-style: none; display: flex; align-items: center; gap: 5px;
+}
+.led-rank .rk-uncounted > summary::-webkit-details-marker { display: none; }
+.led-rank .rk-uncounted > summary::before { content: "▸"; font-size: 10px; display: inline-block; transition: transform .15s ease; }
+.led-rank .rk-uncounted[open] > summary::before { transform: rotate(90deg); }
+.led-rank .rk-uncounted > summary:hover { background: var(--pill); color: var(--fg-2); }
 /* beside the chart, the ranking is as tall as the chart and scrolls in itself,
    however many there are: the chart sizes the row, not the list. No scrollbar,
    as the views have none: the edge with more beyond it fades out instead */
