@@ -4849,14 +4849,31 @@ function sessIndexHero() {
     ctx.globalAlpha = 1;
     num.textContent = known ? String(Math.floor(shown * 100)) : "";
   }
-  // it runs until the page takes it away
+  // it runs until the page takes it away, pausing while hidden
+  const viewEl = $("#view-usage"), paneEl = $("#sessionsPane");
+  const heroVis = () => hero.isConnected && !document.hidden && !viewEl?.hidden && !paneEl?.hidden;
+  let heroRaf = 0;
+  const obs = new MutationObserver(() => wake());
+  const cleanup = () => { obs.disconnect(); document.removeEventListener("visibilitychange", wake); };
   const loop = (now) => {
-    if (!hero.isConnected) return;
+    heroRaf = 0;
+    if (!hero.isConnected) { cleanup(); return; }
+    if (!heroVis()) return;
     paint(now);
-    requestAnimationFrame(loop);
+    heroRaf = requestAnimationFrame(loop);
   };
-  if (!reduced) requestAnimationFrame(loop);
-  else requestAnimationFrame(() => paint(0));
+  const wake = () => {
+    if (!hero.isConnected) { cleanup(); return; }
+    if (!reduced && heroVis() && !heroRaf) heroRaf = requestAnimationFrame(loop);
+  };
+  if (!reduced) {
+    if (viewEl) obs.observe(viewEl, { attributes: true, attributeFilter: ["hidden"] });
+    if (paneEl) obs.observe(paneEl, { attributes: true, attributeFilter: ["hidden"] });
+    document.addEventListener("visibilitychange", wake);
+    heroRaf = requestAnimationFrame(loop);
+  } else {
+    requestAnimationFrame(() => paint(0));
+  }
   return hero;
 }
 // hexA is a #rrggbb colour at an alpha
@@ -6021,10 +6038,19 @@ function syncLedTrend() {
   if (!body) return;
   const dash = $("#ledDash"), heat = $("#ledHeat");
   const any = !!dash && !dash.hidden || !!heat && !heat.hidden;
+  const wasHidden = body.hidden;
   body.hidden = !any;
   updateLedSum(ledger);
-  if (!body.hidden && !ledTrendFrame) {
-    ledTrendFrame = requestAnimationFrame(() => { ledTrendFrame = 0; dispatchEvent(new Event("resize")); });
+  if (wasHidden && !body.hidden && !ledTrendFrame) {
+    ledTrendFrame = requestAnimationFrame(() => {
+      ledTrendFrame = 0;
+      if (ledger && usageTab === "requests" && view === "usage" && !$("#ledDash").hidden) {
+        drawLedColumns($("#ledChart"), ledger, ledSplit, ledMetric, false);
+        ledRankEdges($("#ledRank"));
+      }
+      ledHeatKeepEnd();
+      ledHScroll();
+    });
   }
 }
 function wireLedTrend() {

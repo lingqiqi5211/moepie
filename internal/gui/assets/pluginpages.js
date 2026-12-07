@@ -46,6 +46,7 @@
 
   // the theme or the language changed: every page open is told
   function pushTheme() {
+    if (!pages.size && !panels.size) return;
     const data = theme();
     for (const p of [...pages.values(), ...panels.values()]) if (p.hello) post(p.frame?.contentWindow, { event: "theme", data });
   }
