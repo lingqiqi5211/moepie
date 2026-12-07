@@ -559,6 +559,8 @@ body:not(.side-nav) .side-toggle .st-pane { opacity: 0; }
    Only then: Chromium holds the wheel even in a box that doesn't overflow.
    :where() weighs nothing, so .mchips in a short window still passes it on */
 :where(.holds) { overscroll-behavior-y: contain; }
+/* pause accidental hover transitions on rows sliding past a stationary pointer while scrolling */
+.view.scrolling :is(.row, .sess-item, .led-row, .pm-card) { transition: none; }
 /* a page scrolls rather than squeeze what is on it: as a flex column, a
    view taller than its window shrank every box of a set height, so opening
    the Gateway page's models took a header from 26px to 21 and moved the

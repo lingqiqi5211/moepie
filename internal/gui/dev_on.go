@@ -39,6 +39,8 @@ func assetsDir() string {
 	return filepath.Join(filepath.Dir(file), "assets")
 }
 
+const staticAssetsImmutable = false
+
 func staticFS() fs.FS { return os.DirFS(assetsDir()) }
 
 // stamp is the newest modification time under assets, as a string.

@@ -6846,10 +6846,7 @@ function segs(items, current, onPick) {
     };
     box.append(b);
   }
-  queueMicrotask(() => { // once it is in the page
-    key = segsPlace(box) || key;
-    slide(box, key);
-  });
+  queueSlide(box, key, (k) => { key = k; });
   return box;
 }
 // where a control is in the page: the nearest element with an id, and which
@@ -7100,7 +7097,7 @@ function renderAdd() {
   // under a list now ending far above it — the page blank (#509).
   if (!adding && !sheet.hidden) {
     const view = $("#view-providers");
-    if (held?.v === view) held = null;
+    if (held?.v === view) { held = null; stopHeld(); }
     setRoom(view, 0);
   }
   sheet.hidden = !adding;
@@ -8372,21 +8369,35 @@ document.addEventListener("pointerdown", (e) => {
   pressed = { el: at, find, time: performance.now(), x: e.clientX };
 }, true);
 // Text cut short says its whole self on hover (#721), measured then; a
-// title the app wrote itself is never touched (data-full-tip).
-document.addEventListener("mouseover", (e) => {
-  let el = e.target instanceof Element ? e.target : null;
-  for (let i = 0; el && i < 4 && getComputedStyle(el).textOverflow !== "ellipsis"; i++) el = el.parentElement;
-  if (!el || getComputedStyle(el).textOverflow !== "ellipsis") return;
-  const ours = el.hasAttribute("title") && el.getAttribute("title") === el.dataset.fullTip;
-  if (el.hasAttribute("title") && !ours) return;
-  const full = el.textContent.replace(/\s+/g, " ").trim();
-  if (el.scrollWidth > el.clientWidth && full) {
-    el.title = full;
-    el.dataset.fullTip = full;
-  } else if (ours) {
-    el.removeAttribute("title");
-    el.removeAttribute("data-full-tip");
+// title the app wrote itself is never touched (data-full-tip). Coalesced to a
+// frame and skipped while a view is scrolling so rows passing under a still
+// pointer never force layout (container-type rows).
+let scrollViews = 0, tipFrame = 0, tipTarget = null;
+function checkFullTip(target) {
+  let el = target instanceof Element ? target : null, hit = null;
+  for (let i = 0; el && i <= 4; i++, el = el.parentElement) {
+    if (getComputedStyle(el).textOverflow === "ellipsis") { hit = el; break; }
   }
+  if (!hit) return;
+  const ours = hit.hasAttribute("title") && hit.getAttribute("title") === hit.dataset.fullTip;
+  if (hit.hasAttribute("title") && !ours) return;
+  const full = hit.textContent.replace(/\s+/g, " ").trim();
+  if (hit.scrollWidth > hit.clientWidth && full) {
+    hit.title = full;
+    hit.dataset.fullTip = full;
+  } else if (ours) {
+    hit.removeAttribute("title");
+    hit.removeAttribute("data-full-tip");
+  }
+}
+document.addEventListener("mouseover", (e) => {
+  if (scrollViews) return;
+  tipTarget = e.target;
+  if (!tipFrame) tipFrame = requestAnimationFrame(() => {
+    tipFrame = 0;
+    const target = tipTarget; tipTarget = null;
+    if (!scrollViews && target?.isConnected) checkFullTip(target);
+  });
 }, { passive: true });
 let modalOrigin = null, modalDone = null;
 // originRect: where the dialog came from, as it is now, or null when it's gone
@@ -8758,13 +8769,11 @@ function thumbTo(box, on) {
 }
 const thumbAt = (p) => ({ transform: p.y ? `translate(${p.x}px, ${p.y}px)` : `translateX(${p.x}px)`, width: p.w + "px" });
 const thumbGlide = (th) => th.getAnimations().find((a) => a.id === "thumb" && a.playState === "running");
-// a thumb put at p at once, any glide of it stopped
+// a thumb put at p at once, any glide of it stopped; .thumb transitions
+// opacity only (app.css), so transform/width/height need no forced reflow
 function thumbPut(th, p) {
   for (const a of th.getAnimations()) if (a.id === "thumb") a.cancel();
-  th.classList.add("still");
   Object.assign(th.style, thumbAt(p), { height: p.h ? p.h + "px" : "" });
-  void th.offsetWidth;
-  th.classList.remove("still");
 }
 // where a thumb in the page is drawn now, partway through a glide included
 function thumbNow(th) {
@@ -8777,46 +8786,82 @@ const thumbPick = (box, on) => [...box.children].filter((c) => !c.classList.cont
 const thumbSame = (a, b) => Math.abs(a.x - b.x) < 0.5 && Math.abs((a.y || 0) - (b.y || 0)) < 0.5 && Math.abs(a.w - b.w) < 0.5;
 // a control shown, or sized again (the fonts come in, the language changes,
 // the window narrows, on its resize first): its thumb is put under its option
-function thumbRefit(box) {
-  const th = box.querySelector(":scope > .thumb"), on = box.querySelector(":scope > .on"), to = th && on && thumbTo(box, on);
-  if (!to) return;
-  const control = thumbKey(box, thumbKeys.get(box)), last = control && thumbs.get(control), pick = thumbPick(box, on);
-  if (last?.th === th && last.pick === pick && thumbSame(last.to, to) && th.style.width) return;
-  thumbPut(th, to);
-  if (control) thumbs.set(control, { th, pick, to });
+function thumbRefitAll(boxes) {
+  const work = [];
+  for (const box of boxes) {
+    const th = box.querySelector(":scope > .thumb"), on = box.querySelector(":scope > .on"), to = th && on && thumbTo(box, on);
+    if (!to) continue;
+    const control = thumbKey(box, thumbKeys.get(box)), last = control && thumbs.get(control), pick = thumbPick(box, on);
+    if (last?.th === th && last.pick === pick && thumbSame(last.to, to) && th.style.width) continue;
+    work.push([th, to, control, pick]);
+  }
+  for (const [th, to, control, pick] of work) {
+    thumbPut(th, to);
+    if (control) thumbs.set(control, { th, pick, to });
+  }
 }
 const thumbFit = new ResizeObserver((es) => {
-  for (const { target: box } of es) box.isConnected ? thumbRefit(box) : thumbFit.unobserve(box);
+  const live = [];
+  for (const { target: box } of es) box.isConnected ? live.push(box) : thumbFit.unobserve(box);
+  if (live.length) thumbRefitAll(live);
 });
-addEventListener("resize", () => document.querySelectorAll(".segs").forEach(thumbRefit));
-function slide(box, key) {
-  const control = thumbKey(box, key);
-  const last = control && thumbs.get(control);
-  let th = box.querySelector(":scope > .thumb");
-  if (!th) {
-    // drawn again: the thumb of the control it replaces, glide and all
-    th = last?.th && !last.th.isConnected ? last.th : el("span", "thumb");
-    box.prepend(th);
-  }
-  thumbKeys.set(box, key);
-  thumbFit.observe(box);
-  const on = box.querySelector(":scope > .on");
-  if (!on) { th.style.opacity = "0"; return; }
-  th.style.opacity = "";
-  const to = thumbTo(box, on);
-  if (!to) return; // hidden: thumbFit puts it once it is shown
-  const pick = thumbPick(box, on);
-  if (control) thumbs.set(control, { th, pick, to });
-  // already there, or on its way there
-  if (last?.th === th && thumbSame(last.to, to) && (thumbGlide(th) || (th.style.width && thumbSame(thumbNow(th), to)))) return;
-  const from = thumbNow(th);
-  thumbPut(th, to);
-  if (!from || thumbSame(from, to)) return;
-  // the height is the strip's unless it wraps: only a wrapped one's glides
-  const f = thumbAt(from), t = thumbAt(to);
-  if (from.h && to.h) { f.height = from.h + "px"; t.height = to.h + "px"; }
-  th.animate([f, t], { duration: THUMB_MS, easing: THUMB_EASE, id: "thumb" });
+addEventListener("resize", () => thumbRefitAll(document.querySelectorAll(".segs")));
+// batch microtask slides from segs() into one read-then-write pass
+const slideQueue = new Map();
+let slideQueued = false;
+function queueSlide(box, fallback, setKey) {
+  slideQueue.set(box, [fallback, setKey]);
+  if (slideQueued) return;
+  slideQueued = true;
+  queueMicrotask(flushSlides);
 }
+function slideBatch(items) {
+  const prep = [];
+  for (const [box, key] of items) {
+    const control = thumbKey(box, key), last = control && thumbs.get(control);
+    let th = box.querySelector(":scope > .thumb");
+    if (!th) {
+      th = last?.th && !last.th.isConnected ? last.th : el("span", "thumb");
+      box.prepend(th);
+    }
+    thumbKeys.set(box, key);
+    thumbFit.observe(box);
+    const on = box.querySelector(":scope > .on");
+    if (!on) { th.style.opacity = "0"; continue; }
+    if (th.style.opacity) th.style.opacity = "";
+    prep.push({ box, control, last, th, on });
+  }
+  const measured = [];
+  for (const it of prep) {
+    const to = thumbTo(it.box, it.on);
+    if (!to) continue;
+    const pick = thumbPick(it.box, it.on);
+    if (it.control) thumbs.set(it.control, { th: it.th, pick, to });
+    if (it.last?.th === it.th && thumbSame(it.last.to, to) && thumbGlide(it.th)) continue;
+    const from = thumbNow(it.th);
+    if (it.last?.th === it.th && thumbSame(it.last.to, to) && it.th.style.width && from && thumbSame(from, to)) continue;
+    measured.push({ th: it.th, to, from });
+  }
+  for (const { th, to, from } of measured) {
+    thumbPut(th, to);
+    if (!from || thumbSame(from, to)) continue;
+    const f = thumbAt(from), t = thumbAt(to);
+    if (from.h && to.h) { f.height = from.h + "px"; t.height = to.h + "px"; }
+    th.animate([f, t], { duration: THUMB_MS, easing: THUMB_EASE, id: "thumb" });
+  }
+}
+function flushSlides() {
+  slideQueued = false;
+  const items = [];
+  for (const [box, [fallback, setKey]] of slideQueue) {
+    const key = segsPlace(box) || fallback;
+    setKey?.(key);
+    items.push([box, key]);
+  }
+  slideQueue.clear();
+  if (items.length) slideBatch(items);
+}
+const slide = (box, key) => slideBatch([[box, key]]);
 
 const PROTOS = [["chat", "OpenAI", "Chat Completions — most agents"], ["responses", "Responses", "OpenAI Responses — what Codex speaks"], ["anthropic", "Anthropic", "Anthropic Messages — what Claude Code speaks"], ["gemini", "Gemini", "Gemini generateContent — what the Gemini CLI speaks"], ["decide", "System One", "A decision API on System One (TypeSafe's Jev, a gateway's, or Bailian's decision model) — what a routing group asks as a turn begins"]];
 // Gemini generateContent at a Vertex AI provider's project, as its
@@ -15372,7 +15417,7 @@ new IntersectionObserver(([en]) => {
 function closeAddSheet() {
   const view = $("#view-providers"), sheet = $("#addSheet");
   if (!adding) return;
-  if (held?.v === view) held = null;
+  if (held?.v === view) { held = null; stopHeld(); }
   setRoom(view, 0);
   addReturnPick = null;
   rollUpSheet(sheet, () => {
@@ -16076,8 +16121,8 @@ function packUsage() {
     return { n, at, tall, empty };
   };
   const heights = () => {
-    for (const c of cards) c.style.minHeight = "";
-    for (const g of list.querySelectorAll(".quota-windows")) fitQuota(g);
+    for (const c of cards) if (c.style.minHeight) c.style.minHeight = "";
+    fitQuotaAll(list.querySelectorAll(".quota-windows"));
     return cards.map((c) => c.getBoundingClientRect().height);
   };
   const columns = (n) => { list.style.gridTemplateColumns = `repeat(${n}, minmax(0, 1fr))`; };
@@ -16088,16 +16133,20 @@ function packUsage() {
   } else {
     list.classList.remove("packed");
     for (const c of cards) c.style.gridArea = "";
+    let lastN = 0;
     for (let n = most; n >= Math.max(1, most - 1); n--) {
       if (n < most && (width - (n - 1) * USAGE_GAP) / n > USAGE_MAX) break;
       columns(n);
+      lastN = n;
       const p = place(n, heights());
       if (!best) best = p;
       else if (p.tall <= best.tall * 1.3 && p.empty < best.empty * 0.6) best = p;
     }
-    // measured again: a count beside its name or under it is the width's
-    columns(best.n);
-    best = place(best.n, heights());
+    // measured again when columns reverted: a count beside its name or under it is the width's
+    if (best.n !== lastN) {
+      columns(best.n);
+      best = place(best.n, heights());
+    }
   }
   usagePacked = { most, keys, n: best.n };
   list.classList.add("packed");
@@ -17862,23 +17911,40 @@ const quotaFit = new ResizeObserver((es) => {
   for (const { target } of es) quotaFitting.add(target);
 });
 function fitQuotas() {
-  for (const g of quotaFitting) fitQuota(g);
+  fitQuotaAll(quotaFitting);
   quotaFitting.clear();
 }
-function fitQuota(g) {
+function fitQuotaAll(gs) {
+  const list = [...gs];
+  if (!list.length) return;
   // a count's own width, its parts laid end to end: once stacked it spans
   // the row and may be two lines, so its box no longer says
   const wide = (e) => [...e.children].reduce((w, c) => w + c.getBoundingClientRect().width, 0) + 4 * (e.children.length - 1);
-  const wraps = [...g.querySelectorAll(".quota-labels")].some((l) => {
+  // phase 1: read all widths before toggling .stacked or clearing minHeight
+  const wraps = list.map((g) => [...g.querySelectorAll(".quota-labels")].some((l) => {
     const [name, n] = l.children;
     return name.getBoundingClientRect().width + 6 + wide(n) > l.clientWidth;
+  }));
+  // phase 2: write .stacked and clear minHeight
+  const groups = list.map((g, i) => {
+    g.classList.toggle("stacked", wraps[i]);
+    const ls = [...g.querySelectorAll(":scope > .quota > .quota-labels")];
+    for (const l of ls) if (l.style.minHeight) l.style.minHeight = "";
+    return ls;
   });
-  g.classList.toggle("stacked", wraps);
-  const ls = g.querySelectorAll(":scope > .quota > .quota-labels"), top = {}, h = (l) => l.getBoundingClientRect().height;
-  for (const l of ls) l.style.minHeight = "";
-  for (const l of ls) top[l.offsetTop] = Math.max(top[l.offsetTop] || 0, h(l));
-  for (const l of ls) if (top[l.offsetTop] > h(l) + 0.5) l.style.minHeight = top[l.offsetTop] + "px";
+  // phase 3: read all row tops and heights
+  const sets = groups.map((ls) => {
+    const top = {}, hs = ls.map((l) => {
+      const t = l.offsetTop, h = l.getBoundingClientRect().height;
+      top[t] = Math.max(top[t] || 0, h);
+      return [l, t, h];
+    });
+    return { top, hs };
+  });
+  // phase 4: write aligned minHeights
+  for (const { top, hs } of sets) for (const [l, t, h] of hs) if (top[t] > h + 0.5) l.style.minHeight = top[t] + "px";
 }
+function fitQuota(g) { fitQuotaAll([g]); }
 
 // balanceRow: what is left on an account, as a figure; a balance field
 // with several amounts, each on a line of its own, its label quiet and the
@@ -18825,7 +18891,7 @@ let textSize = window.bootPrefs?.textSize || 100;
 // page zoomed out at its foot was given a blank as tall as it shrank
 // (#911). Nothing is scrolled; the browser fits the page as it is.
 function newTextSize() {
-  held = null;
+  held = null; stopHeld();
   for (const v of document.querySelectorAll(".view")) setRoom(v, 0);
 }
 async function setTextSize(n) {
@@ -22379,7 +22445,7 @@ let purposeUntil = 0, held = null;
 // but it isn't the reader's, so an app menu the click opens stays open.
 let guardUntil = 0;
 // A new purposeful scroll supersedes any still-pending quota navigation.
-const readerScrolls = (ms) => { quotaFocus = ""; purposeUntil = Math.max(purposeUntil, performance.now() + ms); held = null; guardUntil = 0; };
+const readerScrolls = (ms) => { quotaFocus = ""; purposeUntil = Math.max(purposeUntil, performance.now() + ms); if (held) { held = null; stopHeld(); } guardUntil = 0; };
 function scrollOnPurpose(e, ms = 1000) {
   if (!e?.isTrusted || performance.now() - e.timeStamp > 1000) {
     console.warn("magpie: a scroll not asked for by the reader was refused");
@@ -22459,9 +22525,47 @@ function givesBack(e, dir) {
   putBack = putBack.filter((p) => !mine(p));
   for (const p of back) p.v.scrollTop += p.by;
 }
-// marks a box that scrolls in a page while it overflows (.holds, app.css)
-const holds = (e) => { for (let b = e.target; b instanceof Element && !b.matches(".view,body"); b = b.parentNode) b.classList.toggle("holds", b.scrollHeight > b.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(b).overflowY)); };
-addEventListener("pointerover", holds, { capture: true, passive: true });
+// marks a box that scrolls in a page while it overflows (.holds, app.css);
+// coalesce pointerover to a frame and skip while a view is already scrolling
+// so rows sliding past a stationary cursor never force layout (container-type)
+const NO_SCROLL_TAG = new Set(["B", "I", "EM", "STRONG", "CODE", "SMALL", "IMG", "A", "LABEL", "BUTTON", "INPUT"]);
+let holdsFrame = 0, holdsTarget = null, holdsLast = null, holdsAt = 0;
+const viewScrollTimers = new WeakMap();
+function markScrolling(v) {
+  const t = viewScrollTimers.get(v);
+  if (t) clearTimeout(t);
+  else { scrollViews++; v.classList.add("scrolling"); }
+  viewScrollTimers.set(v, setTimeout(() => {
+    viewScrollTimers.delete(v);
+    scrollViews = Math.max(0, scrollViews - 1);
+    v.classList.remove("scrolling");
+  }, 140));
+}
+function checkHolds(target) {
+  const set = [];
+  for (let b = target; b instanceof Element && !b.matches(".view,body"); b = b.parentNode) {
+    if (NO_SCROLL_TAG.has(b.tagName) || b instanceof SVGElement) continue;
+    const want = /auto|scroll/.test(getComputedStyle(b).overflowY) && b.scrollHeight > b.clientHeight + 1;
+    if (b.classList.contains("holds") !== want) set.push([b, want]);
+  }
+  for (const [b, want] of set) b.classList.toggle("holds", want);
+}
+const holds = (e) => {
+  if (scrollViews) return;
+  const now = performance.now();
+  if (e.target === holdsLast && now - holdsAt < 250) return;
+  holdsLast = e.target; holdsAt = now;
+  checkHolds(e.target);
+};
+addEventListener("pointerover", (e) => {
+  if (scrollViews) return;
+  holdsTarget = e.target;
+  if (!holdsFrame) holdsFrame = requestAnimationFrame(() => {
+    holdsFrame = 0;
+    const t = holdsTarget; holdsTarget = null;
+    if (!scrollViews && t?.isConnected) { holdsLast = t; holdsAt = performance.now(); checkHolds(t); }
+  });
+}, { capture: true, passive: true });
 let touchY = null;
 addEventListener("wheel", (e) => { holds(e); flings(); givesBack(e, Math.sign(e.deltaY)); }, { capture: true, passive: true });
 addEventListener("touchstart", (e) => { touchY = e.touches[0]?.clientY ?? null; }, { capture: true, passive: true });
@@ -22513,13 +22617,13 @@ addEventListener("pointerdown", (e) => {
   panEnds();
   if (e.button === 1 && e.isTrusted) {
     const pv = e.target instanceof Element ? e.target.closest(".view") : null;
-    if (pv && !pv.hidden && pv.scrollHeight > pv.clientHeight) { panning = { v: pv, from: downAt, far: false, lifted: false }; held = null; }
+    if (pv && !pv.hidden && pv.scrollHeight > pv.clientHeight) { panning = { v: pv, from: downAt, far: false, lifted: false }; held = null; stopHeld(); }
   }
   const v = e.target;
   const bar = v instanceof Element && v.classList.contains("view") ? v.offsetWidth - v.clientWidth : 0;
   barDrag = v instanceof Element && v.classList.contains("view") && !v.hidden && bar > 0 &&
     e.clientX >= v.getBoundingClientRect().right - bar ? v : null;
-  if (barDrag) held = null;
+  if (barDrag) { held = null; stopHeld(); }
 }, { capture: true, passive: true });
 addEventListener("pointerup", (e) => {
   barLifted();
@@ -22631,7 +22735,8 @@ function setRoom(v, px) {
   if (!px) { r?.remove(); room.delete(v); return; }
   if (!r) { r = document.createElement("div"); r.className = "view-room"; r.setAttribute("aria-hidden", "true"); }
   if (r !== v.lastElementChild) v.append(r);
-  r.style.height = px + "px";
+  const h = px + "px";
+  if (r.style.height !== h) r.style.height = h;
   room.set(v, px);
 }
 // Where what's in the view ends, its padding at the foot included, the room
@@ -22718,7 +22823,7 @@ function hold(h) {
   readerLeaves(v);
   h.lay = laid(h);
 }
-let holding = false; // one frame loop, whatever the clicks
+let heldRaf = 0; // one frame loop, whatever the clicks
 // A window made wider or narrower lays the whole page out again, the sidebar
 // coming or going with it: nothing the click did, and what it held is no
 // longer where it was read, so the page isn't scrolled after it
@@ -22739,6 +22844,7 @@ addEventListener("resize", () => {
   if (innerWidth === heldWidth) return;
   heldWidth = innerWidth;
   held = null;
+  stopHeld();
   const v = $("#view-" + view);
   if (!v || v.hidden) return;
   relaidUntil = performance.now() + 1000;
@@ -22753,14 +22859,41 @@ addEventListener("resize", () => {
 // above the button that unrolls it) is held again as soon as it is laid out,
 // before it's painted: a frame's loop sees it only as the frame before left
 // it, a frame late, so what was clicked would tremble by as much as it grew
-// in a frame.
-const heldSizes = new ResizeObserver(() => { if (held) hold(held); });
-function keepHeld() {
-  const h = held;
-  if (h && (h.v.hidden || performance.now() > h.until)) held = null;
-  if (!held) { holding = false; heldSizes.disconnect(); return; }
+// in a frame. Run on demand (resize, DOM change or a moving animation) instead
+// of polling getAnimations/layout every frame for 4s while the view is idle.
+let heldTimer = 0;
+function stopHeld() {
+  if (heldRaf) { cancelAnimationFrame(heldRaf); heldRaf = 0; }
+  heldSizes.disconnect();
+  heldMut.disconnect();
+  clearTimeout(heldTimer);
+  heldTimer = 0;
+}
+function wakeHeld() {
+  if (!held) { stopHeld(); return; }
+  if (held.v.hidden || performance.now() > held.until) { held = null; stopHeld(); return; }
+  if (!heldRaf) heldRaf = requestAnimationFrame(keepHeld);
+}
+const heldSizes = new ResizeObserver(() => {
+  if (!held) { stopHeld(); return; }
+  if (held.v.hidden || performance.now() > held.until) { held = null; stopHeld(); return; }
   hold(held);
-  requestAnimationFrame(keepHeld);
+});
+const heldMut = new MutationObserver((recs) => {
+  if (!held) { stopHeld(); return; }
+  // mutations inside a self-scrolling canvas ([data-unrolls]) or .view-room
+  // do not need another anchor pass on the outer view
+  for (const r of recs) {
+    const el = r.target.nodeType === 1 ? r.target : r.target.parentElement;
+    if (el && !el.classList.contains("view-room") && !el.closest?.("[data-unrolls]")) { wakeHeld(); return; }
+  }
+});
+function keepHeld() {
+  heldRaf = 0;
+  const h = held;
+  if (!h || h.v.hidden || performance.now() > h.until) { held = null; stopHeld(); return; }
+  hold(h);
+  if (h.chain.some(([n]) => n.isConnected && n.getAnimations().some(moving))) heldRaf = requestAnimationFrame(keepHeld);
 }
 addEventListener("click", (e) => {
   const readers = performance.now() < purposeUntil;
@@ -22769,7 +22902,7 @@ addEventListener("click", (e) => {
   // opened it: what it changes comes in around that pill, which stays put (#961)
   const at = protoMenu?.box.contains(e.target) ? protoMenu.anchor : e.target;
   const v = at.closest?.(".view");
-  if (!v || v.hidden) { held = null; return; }
+  if (!v || v.hidden) { held = null; stopHeld(); return; }
   // a click before a frame has held the one before it (a tab list's keys
   // pressed in quick turn) holds that one first: the page it shrank is put
   // back, so this one is taken where the reader left it, not at the top.
@@ -22786,10 +22919,14 @@ addEventListener("click", (e) => {
   for (let n = from; n && n !== v; n = n.parentElement) {
     for (const m of [n, n.previousElementSibling, n.nextElementSibling]) if (m instanceof HTMLElement && m.offsetParent) chain.push([m, onScreen(m, v), pathIn(v, m)]);
   }
+  stopHeld();
   held = chain.length ? { v, chain, until: performance.now() + 4000, top: v.scrollTop < 1 } : null;
-  heldSizes.disconnect();
-  if (held) for (const c of v.children) if (!c.classList.contains("view-room")) heldSizes.observe(c);
-  if (held && !holding) { holding = true; requestAnimationFrame(keepHeld); }
+  if (held) {
+    for (const c of v.children) if (!c.classList.contains("view-room")) heldSizes.observe(c);
+    heldMut.observe(v, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "class", "style"] });
+    heldTimer = setTimeout(() => { if (held && performance.now() >= held.until) { held = null; stopHeld(); } }, 4050);
+    wakeHeld();
+  }
 }, true);
 for (const v of document.querySelectorAll(".view")) {
   v.tabIndex = -1;
@@ -22799,7 +22936,8 @@ for (const v of document.querySelectorAll(".view")) {
     if (performance.now() < purposeUntil || barDrag === v) {
       const by = v.scrollTop - (readerAt.get(v) ?? v.scrollTop);
       if (Math.abs(by) >= 1) readerWay.set(v, Math.sign(by));
-      fitRoom(v); readerLeaves(v); scrolledFrom.set(v, document.activeElement); return;
+      fitRoom(v); readerLeaves(v); scrolledFrom.set(v, document.activeElement);
+      markScrolling(v); return;
     }
     const from = v.scrollTop;
     // a click's hold takes what a redraw moved; a scroll with the page laid
@@ -23457,9 +23595,15 @@ function sideBars() {
       bar.addEventListener("pointercancel", end);
     });
     if (window.ResizeObserver) {
-      const ro = new ResizeObserver(place);
+      let placeRaf = 0;
+      const placeSoon = () => { if (!placeRaf) placeRaf = requestAnimationFrame(() => { placeRaf = 0; place(); }); };
+      const ro = new ResizeObserver(placeSoon);
       ro.observe(box);
-      new MutationObserver(() => { for (const c of box.children) ro.observe(c); place(); }).observe(box, { childList: true, subtree: true });
+      for (const c of box.children) ro.observe(c);
+      new MutationObserver((recs) => {
+        for (const r of recs) for (const n of r.addedNodes) if (n instanceof Element && n.parentElement === box) ro.observe(n);
+        placeSoon();
+      }).observe(box, { childList: true, subtree: true });
     }
     addEventListener("resize", place);
     place();
@@ -23529,6 +23673,7 @@ function navSubs() {
   const sig = [side, view, locale, pluginUpdates, ...items.map((b) => b.textContent.trim() + (b.classList.contains("on") ? "*" : ""))].join("|");
   if (sig === navSubsAt) return;
   navSubsAt = sig;
+  navTop.ty = null;
   let box = document.querySelector(".nav-sub:not(.leaving)");
   const want = side && at && items.length > 1;
   // another page's list folds away as this one's opens, both at once
@@ -23633,16 +23778,17 @@ function navTopHl() {
     nav.append(hl);
     // the rows moved at rest (the window, the language, a page left out):
     // the shape stays on its row
-    new ResizeObserver(() => { if (!navTop.raf && navTop.row && !hl.hidden) navTopPut(hl, navTop.row); }).observe(nav);
+    new ResizeObserver(() => { if (!navTop.raf && navTop.row && !hl.hidden) navTopPut(hl, navTop.row); else navTop.ty = null; }).observe(nav);
   }
   return hl;
 }
 function navTopDraw(hl) {
   hl.style.transform = `translateY(${navTop.y}px)`;
-  hl.style.height = navTop.h + "px";
+  const h = navTop.h.toFixed(2) + "px";
+  if (hl._h !== h) { hl._h = h; hl.style.height = h; }
 }
 function navTopPut(hl, row) {
-  Object.assign(navTop, { y: row.offsetTop, h: row.offsetHeight, vy: 0, vh: 0 });
+  Object.assign(navTop, { y: row.offsetTop, h: row.offsetHeight, ty: row.offsetTop, th: row.offsetHeight, vy: 0, vh: 0, subWas: false });
   navTopDraw(hl);
 }
 // navTopGo sends the shape to row, still unless glide
@@ -23656,6 +23802,7 @@ function navTopGo(row, glide) {
   // the page it was left on) is put there, not sent
   if (to && ((to === navTop.row && !navTop.raf) || !navTop.seen)) glide = false;
   navTop.row = to;
+  navTop.ty = null; navTop.subWas = true;
   if (!to) { cancelAnimationFrame(navTop.raf); navTop.raf = 0; hl.hidden = true; return; }
   const appearing = hl.hidden;
   hl.hidden = false;
@@ -23676,7 +23823,13 @@ function navTopStep(now) {
   const dt = Math.min(1 / 30, Math.max(0, (now - navTop.at) / 1000));
   navTop.at = now;
   const k = (2 * Math.PI / NAV_SPRING.response) ** 2, c = 4 * Math.PI * NAV_SPRING.damping / NAV_SPRING.response;
-  const ty = row.offsetTop, th = row.offsetHeight;
+  const subMoving = !!nav.querySelector(".nav-sub.moving, .nav-sub.leaving");
+  if (subMoving || navTop.subWas || navTop.ty == null) {
+    navTop.ty = row.offsetTop;
+    navTop.th = row.offsetHeight;
+    navTop.subWas = subMoving;
+  }
+  const ty = navTop.ty, th = navTop.th;
   // a few small steps a frame keep the spring true at any frame rate
   for (let i = 0, d = dt / 4; i < 4; i++) {
     navTop.vy += (k * (ty - navTop.y) - c * navTop.vy) * d;
@@ -23686,7 +23839,7 @@ function navTopStep(now) {
   }
   const still = Math.abs(ty - navTop.y) < 0.25 && Math.abs(navTop.vy) < 4 && Math.abs(th - navTop.h) < 0.25 && Math.abs(navTop.vh) < 4;
   // at rest once there, and nothing above it still folding
-  if (still && !nav.querySelector(".nav-sub.moving, .nav-sub.leaving")) {
+  if (still && !subMoving) {
     navTopPut(hl, row);
     navTop.raf = 0;
     return;
@@ -23787,10 +23940,41 @@ if (mode === "window") {
   }, true);
   // the page's strip drawn again (a count, another language, a tab picked
   // there or by a link) is drawn again in the sidebar, once a frame
+  // Observe each view's own tab strip (and titlebar tools head) instead of
+  // every live-updating subtree in Routing/Usage/Settings, which otherwise
+  // triggered tools()'s forced layout on every trace update and packet tick.
   let queued = false;
   const again = () => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; navSubs(); }); };
-  const mo = new MutationObserver(() => { again(); if (document.body.classList.contains("side-nav")) tools(); });
-  for (const v of Object.keys(NAV_SUBS)) mo.observe($("#view-" + v), { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "hidden"] });
+  const libView = $("#view-library"), plugView = $("#view-plugins");
+  const navRelevant = (r) => {
+    const t = r.target;
+    if (t === libView || t === plugView) return r.type === "childList" || r.attributeName === "hidden";
+    if (libView?.contains(t) || plugView?.contains(t)) return !!t.closest?.(".lib-head, .pm-head");
+    return true;
+  };
+  const navMoOpts = { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "hidden"] };
+  const navScopes = new Map();
+  const navScopeOf = (v) => v === "settings" ? $("#view-settings .set-head") : (v === "routing" || v === "usage") ? NAV_SUBS[v]?.() : null;
+  const watchScope = (v) => {
+    const scope = navScopeOf(v);
+    if (scope && navScopes.get(v) !== scope) { navScopes.set(v, scope); mo.observe(scope, navMoOpts); }
+  };
+  const mo = new MutationObserver((recs) => {
+    for (const [v, sc] of navScopes) if (!sc.isConnected) watchScope(v);
+    if (!recs.some(navRelevant)) return;
+    again();
+    if (document.body.classList.contains("side-nav")) tools();
+  });
+  for (const v of Object.keys(NAV_SUBS)) {
+    const viewEl = $("#view-" + v);
+    const scope = navScopeOf(v);
+    if (scope) {
+      watchScope(v);
+      if (viewEl) mo.observe(viewEl, { childList: true, attributes: true, attributeFilter: ["hidden"] });
+    } else if (viewEl) {
+      mo.observe(viewEl, navMoOpts);
+    }
+  }
   // a page whose head is only its tools (Library, Plugins, Settings) has them
   // in the title bar beside the sidebar (app.css): between where the reader
   // is and the window's own buttons, so no row of its own stands empty

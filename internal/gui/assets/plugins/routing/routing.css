@@ -6,8 +6,8 @@
 .rt-what { font-size: 13px; color: var(--muted); }
 .rt-what b { color: var(--fg); font-weight: 600; }
 .rt-mode { grid-column: 1 / -1; margin: 0; font-size: 12.5px; color: var(--fg-2); line-height: 1.45; }
-.rt-stage { position: absolute; display: grid; grid-template-columns: 124px 124px minmax(0, 1fr); column-gap: 56px; align-items: center; padding: 22px 2px; }
-.rt-stage { transform-origin: 0 0; min-width: min-content; }
+.rt-stage { position: absolute; display: grid; grid-template-columns: 124px 124px minmax(0, 1fr); column-gap: 56px; align-items: center; padding: 22px 2px; box-sizing: border-box; }
+.rt-stage { transform-origin: 0 0; }
 /* taller than its window (client.js tallness): the agents and magpie at
    its top, beside the first accounts, not out of sight at its middle */
 .rt-stage.tall:not(.max560) > :is(.rt-srcs, .rt-hub) { align-self: start; }
@@ -48,7 +48,7 @@
 .rt-sky { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 /* each agent's requests and answers fly in its colour: a request filled
    with it, an answer ringed with it, a failure ringed red */
-.rt-sky .pkt { fill: var(--agent, var(--fg)); filter: drop-shadow(0 0 3px var(--agent, var(--muted))); }
+.rt-sky .pkt { fill: var(--agent, var(--fg)); }
 .rt-sky .pkt.back { fill: var(--card); stroke: var(--agent, var(--fg)); stroke-width: 2.25; }
 .rt-sky .pkt.back.err { fill: var(--agent, var(--card)); stroke: var(--red); }
 .rt-sky path.via { fill: none; stroke: none; }
@@ -118,13 +118,17 @@
 .rt-accts .bar { grid-column: 2 / 4; height: 3px; border-radius: 2px; background: var(--card-2); overflow: hidden; }
 .rt-accts .bar i { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--muted); transition: width .4s; }
 .rt-accts li.nobar .bar { display: none; }
-.rt-accts .dot { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--muted); }
+.rt-accts .dot { position: relative; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--muted); }
 .rt-accts li.on { border-color: var(--fg); }
 .rt-accts li.on em { color: var(--fg); }
 .rt-accts li.on .bar i { background: var(--fg); }
 .rt-accts li.on .dot { background: var(--fg); border-color: var(--fg); }
-.rt-accts li.now .dot { animation: rtlive 1.8s infinite; }
-@keyframes rtlive { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--fg) 40%, transparent); } 70%, 100% { box-shadow: 0 0 0 6px transparent; } }
+/* compositor-only pulse (opacity + transform on ::after): animating
+   box-shadow repainted the stage on the main thread every frame */
+.rt-accts li.now .dot { animation: rtlive 1.8s ease-in-out infinite; }
+.rt-accts li.now .dot::after { content: ""; position: absolute; inset: -1.5px; border-radius: 50%; background: var(--fg); pointer-events: none; animation: rtlive-ring 1.8s ease-out infinite; }
+@keyframes rtlive { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+@keyframes rtlive-ring { 0% { opacity: .4; transform: scale(1); } 70%, 100% { opacity: 0; transform: scale(2.6); } }
 .rt-accts li.low em { color: var(--fg-2); }
 .rt-accts li.rest { border-style: dashed; }
 .rt-accts li.rest > :not(.tag) { opacity: .5; }
@@ -138,8 +142,8 @@
 .rt-accts li.tagged .tag { opacity: 1; transform: none; }
 /* a provider's keys for one model, folded into one row (#1319): it opens
    to head them, as a group in the group heads its models */
-.rt-accts li.rt-fold { grid-template-columns: 10px minmax(0, 1fr) auto auto; cursor: pointer; user-select: none; }
-.rt-accts li.rt-fold em { white-space: normal; text-align: right; }
+.rt-accts li.rt-fold { grid-template-columns: 10px minmax(0, 1fr) fit-content(60%) auto; cursor: pointer; user-select: none; }
+.rt-accts li.rt-fold em { white-space: normal; text-align: right; overflow-wrap: anywhere; }
 .rt-accts li.rt-fold .chev { display: inline-flex; color: var(--muted); transition: transform .2s; }
 .rt-accts li.rt-fold:hover .chev { color: var(--fg); }
 .rt-accts li.rt-fold.open { background: var(--card-2); }
@@ -341,7 +345,8 @@
 :is(.rt-time, .rt-timing, .rt-time-fine) .vendor { --rt-time: var(--fg-2); }
 .rt-off { padding: 18px 4px; text-align: center; color: var(--muted); font-size: 13px; }
 @media (prefers-reduced-motion: reduce) {
-  .rt-accts li.now .dot, .rt-flows, .rt-sky .pkt.held, .rt-accts li.new, .rt-accts li.hit, .rt-hub.tick, .rt-src.tick, .rt-cap.in, .rt-steps li.wait::before, .rt-st[data-tone="live"] .dot, .masking .pii { animation: none; }
+  .rt-accts li.now .dot, .rt-accts li.now .dot::after, :is(.rt-req, .rt-probe).wait .to i, :is(.rt-req, .rt-probe).wait .to i::after, .rt-flows, .rt-sky .pkt.held, .rt-accts li.new, .rt-accts li.hit, .rt-hub.tick, .rt-src.tick, .rt-cap.in, .rt-steps li.wait::before, .rt-st[data-tone="live"] .dot, .masking .pii { animation: none; }
+  .rt-accts li.now .dot::after, :is(.rt-req, .rt-probe).wait .to i::after { opacity: 0; }
   .rt-sr .chev { transition: none; }
   .rt-accts li { transition: none; }
 }
@@ -354,9 +359,9 @@
 .rt-accts:where(.max460) li { grid-template-columns: 10px minmax(0, 1fr); }
 .rt-accts:where(.max460) em { grid-column: 2; white-space: normal; }
 .rt-accts:where(.max460) .bar { grid-column: 2; }
-.rt-accts:where(.max460) li.rt-fold { grid-template-columns: 10px minmax(0, 1fr) auto; }
-.rt-accts:where(.max460) li.rt-fold em { grid-row: 2; text-align: left; }
-.rt-accts:where(.max460) li.rt-fold .chev { grid-column: 3; grid-row: 1; }
+.rt-accts:where(.max460, .max560) li.rt-fold { grid-template-columns: 10px minmax(0, 1fr) auto; }
+.rt-accts:where(.max460, .max560) li.rt-fold em { grid-column: 2 / -1; grid-row: 2; text-align: left; }
+.rt-accts:where(.max460, .max560) li.rt-fold .chev { grid-column: 3; grid-row: 1; }
 /* narrow (the tray panel, or the stage zoomed in): magpie and the agent
    side by side, the accounts under them, on a lane down their left */
 .rt-stage:where(.max560) { grid-template-columns: 1fr 1fr; column-gap: 28px; row-gap: 26px; padding: 16px 0; }
@@ -460,11 +465,12 @@ body.side-nav #rtTabs { display: none !important; }
   :is(.rt-req, .rt-probe) .to .said .who { min-width: 40px; }
   :is(.rt-req, .rt-probe) .to .said .mdl { max-width: calc(100% - 40px); }
 }
-:is(.rt-req, .rt-probe) .to i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
+:is(.rt-req, .rt-probe) .to i { position: relative; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
 :is(.rt-req, .rt-probe).moved .to i { background: var(--accent); }
 :is(.rt-req, .rt-probe).bad .to { color: var(--red); }
 :is(.rt-req, .rt-probe).bad .to i { background: var(--red); }
-:is(.rt-req, .rt-probe).wait .to i { background: var(--muted); animation: rtlive 1.8s infinite; }
+:is(.rt-req, .rt-probe).wait .to i { background: var(--muted); animation: rtlive 1.8s ease-in-out infinite; }
+:is(.rt-req, .rt-probe).wait .to i::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--fg); pointer-events: none; animation: rtlive-ring 1.8s ease-out infinite; }
 /* the reasoning keeps to its own box: what it was asked at is cut first,
    then what it was sent at, never drawn over the numbers beside it (#435) */
 :is(.rt-req, .rt-probe) .to .ef { flex: 0 1 auto; display: flex; min-width: 0; margin-left: -2px; color: var(--muted); }
@@ -598,10 +604,11 @@ button.rt-session { cursor: pointer; }
 .rt-act.rt-keys.open .chev { transform: rotate(180deg); }
 .rt-act.rt-keys:focus { outline: none; }
 .rt-act.rt-keys:focus-visible { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
-.rt-livedot { width: 6px; height: 6px; margin-left: 7px; border-radius: 50%; background: var(--green); --fg: var(--green); }
+.rt-livedot { position: relative; width: 6px; height: 6px; margin-left: 7px; border-radius: 50%; background: var(--green); --fg: var(--green); }
 /* it pulses while a request is under way only (#2827) */
-.rt-livedot.on { animation: rtlive 1.8s infinite; }
-@media (prefers-reduced-motion: reduce) { .rt-livedot.on { animation: none; } }
+.rt-livedot.on { animation: rtlive 1.8s ease-in-out infinite; }
+.rt-livedot.on::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--fg); pointer-events: none; animation: rtlive-ring 1.8s ease-out infinite; }
+@media (prefers-reduced-motion: reduce) { .rt-livedot.on, .rt-livedot.on::after { animation: none; } .rt-livedot.on::after { opacity: 0; } }
 /* routing groups, and the providers routing over several of their own */
 .rt-gsec { display: grid; gap: 6px; margin-top: 16px; }
 .rt-gsec .row-head .note { margin-right: 6px; }
@@ -1024,16 +1031,17 @@ button.rt-session { cursor: pointer; }
 .ps-node .ic, .ps-node .ic img, .ps-node .ic svg { width: 13px; height: 13px; flex: none; }
 .ps-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
 .ps-name small { margin-left: 4px; font-size: 10.5px; font-weight: 400; color: var(--muted); }
-.ps-dst > i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
+.ps-dst > i { position: relative; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
 .ps-dst.bad > i { background: var(--red); }
-.ps-dst.wait > i { background: var(--muted); animation: rtlive 1.8s infinite; }
+.ps-dst.wait > i { background: var(--muted); animation: rtlive 1.8s ease-in-out infinite; }
+.ps-dst.wait > i::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--fg); pointer-events: none; animation: rtlive-ring 1.8s ease-out infinite; }
 .ps-hub { position: relative; z-index: 1; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; color: var(--fg); background: var(--card); box-shadow: inset 0 0 0 1px var(--line), 0 1px 3px rgba(0, 0, 0, .08); }
 .ps-hub svg { width: 24px; height: 24px; }
-.ps-hub.busy { animation: ps-ring 1.8s ease-out infinite; }
-@keyframes ps-ring { 0% { box-shadow: inset 0 0 0 1px var(--line), 0 0 0 0 color-mix(in srgb, var(--fg) 16%, transparent); } 70%, 100% { box-shadow: inset 0 0 0 1px var(--line), 0 0 0 7px transparent; } }
-.ps-dot { fill: var(--agent, var(--accent)); filter: drop-shadow(0 0 3px color-mix(in srgb, var(--agent, var(--accent)) 60%, transparent)); transition: fill .2s, opacity .3s; }
-.ps-dot.ok { fill: var(--green); filter: drop-shadow(0 0 3px color-mix(in srgb, var(--green) 60%, transparent)); }
-.ps-dot.bad { fill: var(--red); filter: drop-shadow(0 0 3px color-mix(in srgb, var(--red) 60%, transparent)); }
+.ps-hub.busy::after { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--fg); pointer-events: none; animation: ps-ring 1.8s ease-out infinite; }
+@keyframes ps-ring { 0% { opacity: .22; transform: scale(1); } 70%, 100% { opacity: 0; transform: scale(1.35); } }
+.ps-dot { fill: var(--agent, var(--accent)); transition: fill .2s, opacity .3s; }
+.ps-dot.ok { fill: var(--green); }
+.ps-dot.bad { fill: var(--red); }
 .ps-dot.wait { animation: ps-wait 1.2s ease-in-out infinite; }
 .ps-dot.gone { opacity: 0; }
 @keyframes ps-wait { 50% { opacity: .45; } }
@@ -1073,7 +1081,7 @@ button.rt-session { cursor: pointer; }
 .pr-line { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; min-width: 0; }
 .pr-line .pr-to { flex: 1 1 auto; }
 .pr-req .meta { flex: none; max-width: 100%; margin-left: auto; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
-@media (prefers-reduced-motion: reduce) { .pr-req.wait .pr-to > i, .ps-dst.wait > i, .ps-hub.busy, .ps-dot.wait { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .pr-req.wait .pr-to > i, .ps-dst.wait > i, .ps-dst.wait > i::after, .ps-hub.busy::after, .ps-dot.wait { animation: none; } .ps-dst.wait > i::after, .ps-hub.busy::after { opacity: 0; } }
 @supports not (grid-template-columns: subgrid) {
   @media (max-width: 700px) {
     .rt-reqs { --rt-tpl: auto minmax(0, 1fr); }

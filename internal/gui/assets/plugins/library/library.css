@@ -689,7 +689,10 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
    in — in WebKit each fade, given a layer of its own while it ran, cost a
    long frame (library.js marks a list .scrolling while it scrolls) */
 .lib-vl > .row { border-top: 1px solid var(--line-2); overflow: hidden; flex-wrap: nowrap; contain: layout paint style; }
-.lib-vl.scrolling > .row .lib-rowacts { transition: none; }
+.lib-vl.scrolling > .row .lib-rowacts,
+#view-library.scrolling .lib-row,
+#view-library.scrolling .lib-row .lib-rowacts,
+#view-library.scrolling .lib-row > .lib-agents .lib-ag { transition: none; }
 .lib-vl.bare > .row.first { border-top: 0; }
 .lib-vl > .row.lib-skill { height: 51px; min-height: 0; padding: 7px 10px 7px 12px; gap: 11px; }
 .lib-vl > .row.lib-skill.src { height: 67px; }
