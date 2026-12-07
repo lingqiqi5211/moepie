@@ -40,11 +40,12 @@ magpie.plugin("routing", (ctx) => {
 // The page, drawn once app.js is set up; part is its part, given the hooks
 // app.js calls
 function routingPage(part) {
-  const box = $("#rt");
+  const box = $("#rt"), paneView = $("#rtPaneView");
   if (!box) return;
   const NS = "http://www.w3.org/2000/svg";
   const still = calm;
   const shown = () => !$("#view-routing").hidden && !document.hidden;
+  const liveShown = () => shown() && !paneView?.hidden;
   // steady redraws a part of the page where the reader is: WebKit has no
   // scroll anchoring, and a part emptied and filled again, measured between,
   // pulls the page up to what was left of it for that moment
@@ -203,7 +204,7 @@ function routingPage(part) {
   // pick is kept (magpie.routingTab), as the stage's height and zoom are,
   // and a jump to a group from elsewhere (a model's card, a window opened
   // on one) picks the groups' pane.
-  const tabBox = $("#rtTabs"), paneView = $("#rtPaneView"), paneGroups = $("#rtPaneGroups");
+  const tabBox = $("#rtTabs"), paneGroups = $("#rtPaneGroups");
   const TAB_WORDS = { view: "Live routing", groups: "Routing groups" };
   const tabOf = () => { try { return localStorage.getItem("magpie.routingTab") === "groups" ? "groups" : "view"; } catch { return "view"; } };
   const tabWords = () => {
@@ -481,8 +482,9 @@ function routingPage(part) {
   // the gateway's clock: here, or anywhere else the trace tells of
   // (d.lifted: the provider's editor's Try now, a key's new value)
   const liftedAt = new Map();
+  let liftedGen = 0;
   function noteLifted(m) {
-    for (const [k, v] of Object.entries(m || {})) if (at(v) > (liftedAt.get(k) || 0)) liftedAt.set(k, at(v));
+    for (const [k, v] of Object.entries(m || {})) if (at(v) > (liftedAt.get(k) || 0)) { liftedAt.set(k, at(v)); liftedGen++; }
   }
   // lifted: the rest by key, found at found, was lifted since — by the
   // time shown, so a replay of a request before the lift shows its rest
@@ -1598,7 +1600,9 @@ function routingPage(part) {
   try { keysOpen = new Set(JSON.parse(localStorage.getItem("magpie.routingKeysOpen") || "[]")); } catch {}
   try { keysShut = new Set(JSON.parse(localStorage.getItem("magpie.routingFolded") || "[]")); } catch {}
   const isOpen = (k, dflt) => keysShut.has(k) ? false : keysOpen.has(k) ? true : dflt;
+  let openGen = 0;
   function keepOpen(k, open) {
+    openGen++;
     if (open) { keysOpen.add(k); keysShut.delete(k); } else { keysOpen.delete(k); keysShut.add(k); }
     try {
       localStorage.setItem("magpie.routingKeysOpen", JSON.stringify([...keysOpen]));
@@ -1622,26 +1626,26 @@ function routingPage(part) {
   function holdAll() {
     for (const [dot, row] of holds) pose({ dot, legs: wiresTo(row).map((p) => ({ p })) }, 1);
   }
-  let capQ = [], capAt = -1e9, capLo = false, flipUntil = 0;
+  let capQ = [], capAt = -1e9, capLo = false, capTimer = 0, flipUntil = 0;
   // the frame loop's own state; see frame below
   let seen = false, lastFrame = 0, ticking = 0;
-  // busy: something on the stage still moves — a flight, a caption waiting
-  // its turn, rows sliding to their new places. Only then does the loop
-  // ask for frames; an idle stage asks for none (#2827: a frame every
-  // vsync, nothing drawn, cost a renderer without a GPU a core and more)
-  const busy = () => trips.length > 0 || capQ.length > 0 || performance.now() < flipUntil;
+  // busy: something on the stage still moves — a flight or rows sliding to
+  // their new places. Only then does the loop ask for frames; an idle stage
+  // asks for none (#2827: a frame every vsync, nothing drawn, cost a renderer
+  // without a GPU a core and more). Captions pace themselves on a timer.
+  const busy = () => trips.length > 0 || performance.now() < flipUntil;
   // kick wakes the loop for new motion. Waking from idle is not a gap in
   // the frames — the page was in sight and still — so the gap resume()
   // looks for counts from now
   function kick() {
-    if (ticking || !shown()) return;
+    if (ticking || !liveShown()) return;
     if (seen) lastFrame = performance.now();
     ticking = requestAnimationFrame(frame);
   }
 
   // fly carries a dot along paths one after another, as one flight
   const fly = (dot, legs, ms) => new Promise((res) => {
-    if (!shown()) { res(); return; } // no hidden frame is needed to finish it
+    if (!liveShown()) { res(); return; } // no hidden frame is needed to finish it
     const tr = { dot, legs, t0: performance.now(), ms: still() ? 0 : ms, res, g: gen };
     pose(tr, 0);
     trips.push(tr);
@@ -1830,14 +1834,23 @@ function routingPage(part) {
   }
   const until = (f) => f() ? Promise.resolve() : new Promise((res) => waiters.push({ f, res }));
   const wake = () => { const w = waiters; waiters = []; for (const x of w) if (x.f()) x.res(); else waiters.push(x); };
+  function capStep() {
+    clearTimeout(capTimer);
+    capTimer = 0;
+    if (!capQ.length) return;
+    if (!liveShown()) { show(capQ[capQ.length - 1]); capQ = []; return; }
+    const wait = (capLo && !capQ[0].lo ? 500 : 1700) - (performance.now() - capAt);
+    if (wait <= 0) { show(capQ.shift()); if (capQ.length) capStep(); }
+    else capTimer = setTimeout(capStep, wait);
+  }
   function say(s, lo) {
     if (!s) return;
-    if (!shown()) { capQ = []; show({ s, lo }); return; }
+    if (!liveShown()) { clearTimeout(capTimer); capTimer = 0; capQ = []; show({ s, lo }); return; }
     if (lo && capQ.length) return;
     if (!lo) capQ = capQ.filter((c) => !c.lo);
     capQ.push({ s, lo });
     if (capQ.length > 3) capQ.shift();
-    kick();
+    capStep();
   }
   function show(c) { capLo = !!c.lo; cap.textContent = c.s; updateCaption(); rerun(cap, "in", "rtin"); capAt = performance.now(); }
   function updateCaption() {
@@ -2020,7 +2033,7 @@ function routingPage(part) {
     layout();
   }); };
 
-  function layout() {
+  function layout(flip) {
     const r = stage.getBoundingClientRect();
     if (!r.width) return;
     // every box is read before any wire is drawn, each once: a wire drawn
@@ -2044,10 +2057,15 @@ function routingPage(part) {
     };
     const h = b(hub), low = b(srcs).b;
     // a key off screen is not drawn, and its content is as tall as a drawn
-    // key's (routing.css, #3164)
-    let row = list.firstElementChild;
-    while (row && (row.matches(".rt-fold, .rt-sub, .idle") || !row.firstElementChild?.checkVisibility?.({ contentVisibilityAuto: true }))) row = row.nextElementSibling;
-    const pad = row && getComputedStyle(row), rowH = row && Math.round((b(row).b - b(row).t - parseFloat(pad.paddingTop) - parseFloat(pad.paddingBottom) - parseFloat(pad.borderTopWidth) - parseFloat(pad.borderBottomWidth)) * 100) / 100;
+    // key's (routing.css, #3164); skipped during a FLIP translate pass where
+    // row sizes and styles do not change
+    let rowH = 0;
+    if (!flip) {
+      let row = list.firstElementChild;
+      while (row && (row.matches(".rt-fold, .rt-sub, .idle") || !row.firstElementChild?.checkVisibility?.({ contentVisibilityAuto: true }))) row = row.nextElementSibling;
+      const pad = row && getComputedStyle(row);
+      rowH = row && Math.round((b(row).b - b(row).t - parseFloat(pad.paddingTop) - parseFloat(pad.paddingBottom) - parseFloat(pad.borderTopWidth) - parseFloat(pad.borderBottomWidth)) * 100) / 100;
+    }
     for (const a of agents.values()) {
       const s = b(a.node), mx = (s.r + h.l) / 2;
       sets.push([a.wire, h.l > s.r ? curve(s.r, s.cy, mx, h.l, h.cy) : `M${s.cx} ${s.b} L${h.cx} ${h.t}`]);
@@ -2086,33 +2104,36 @@ function routingPage(part) {
     }
     // set after this frame: the keys not drawn changing size resize the
     // stage, which in its own ResizeObserver WebKit reports as a loop
-    if (rowH && list.style.getPropertyValue("--rt-row") !== rowH + "px") requestAnimationFrame(() => list.style.setProperty("--rt-row", rowH + "px"));
-    // read before the wires are set, which lays the stage out again: what
-    // of the stage its window shows, the stage's top the top of what the
-    // window scrolls
-    scrolled = (canvas.scrollTop - panPadY) / z;
-    viewH = canvas.clientHeight / z;
-    // what place() lays the next list out by: the list's top in the stage,
-    // and each li's height as it is now
-    listAt = b(list).t;
-    listGap = parseFloat(getComputedStyle(list).rowGap) || 0;
-    for (const e of list.children) {
-      if (e.classList.contains("rt-gap") || e.classList.contains("idle")) continue;
-      const x = b(e), nobar = e.classList.contains("nobar");
-      laidHs.set(e, { h: x.b - x.t, nobar });
-      if (isKey(e) && e.firstElementChild?.checkVisibility?.({ contentVisibilityAuto: true })) usual.set(nobar, x.b - x.t);
+    if (!flip) {
+      if (rowH && list.style.getPropertyValue("--rt-row") !== rowH + "px") requestAnimationFrame(() => list.style.setProperty("--rt-row", rowH + "px"));
+      // read before the wires are set, which lays the stage out again: what
+      // of the stage its window shows, the stage's top the top of what the
+      // window scrolls
+      scrolled = (canvas.scrollTop - panPadY) / z;
+      viewH = canvas.clientHeight / z;
+      // what place() lays the next list out by: the list's top in the stage,
+      // and each li's height as it is now
+      listAt = b(list).t;
+      listGap = parseFloat(getComputedStyle(list).rowGap) || 0;
+      for (const e of list.children) {
+        if (e.classList.contains("rt-gap") || e.classList.contains("idle")) continue;
+        const x = b(e), nobar = e.classList.contains("nobar");
+        laidHs.set(e, { h: x.b - x.t, nobar });
+        if (isKey(e) && e.firstElementChild?.checkVisibility?.({ contentVisibilityAuto: true })) usual.set(nobar, x.b - x.t);
+      }
+      const box = `0 0 ${r.width / z} ${r.height / z}`;
+      for (const svg of [wires, flows, sky]) if (svg.getAttribute("viewBox") !== box) svg.setAttribute("viewBox", box);
     }
-    const box = `0 0 ${r.width / z} ${r.height / z}`;
-    for (const svg of [wires, flows, sky]) if (svg.getAttribute("viewBox") !== box) svg.setAttribute("viewBox", box);
+    let wireChanged = false;
     for (const [p, d] of sets) {
-      if (d === null) { if (p.hasAttribute("d")) p.removeAttribute("d"); }
-      else if (p.getAttribute("d") !== d) p.setAttribute("d", d);
+      if (d === null) { if (p.hasAttribute("d")) { p.removeAttribute("d"); wireChanged = true; } }
+      else if (p.getAttribute("d") !== d) { p.setAttribute("d", d); wireChanged = true; }
     }
-    if (!panReady && loaded) sized(r.width / z, r.height / z, true);
-    flowSoon();
+    if (!flip && !panReady && loaded) sized(r.width / z, r.height / z, true);
+    if (!flip || wireChanged) flowSoon();
     // the window moved by more than a scroll told of (the stage grown or
     // shrunk under it): the list made again around where it is
-    if (win) placeSoon();
+    if (!flip && win) placeSoon();
     holdAll();
   }
 
@@ -2332,6 +2353,7 @@ function routingPage(part) {
   }
   function toggleSub(s) {
     keepOpen(s.pk, !s.open);
+    builtFrom = [];
     const rs = staged();
     if (rs.length) steady(() => rebuild(rs, false));
     render();
@@ -2395,6 +2417,7 @@ function routingPage(part) {
   // clicked stays where it is (app.js holds it under the pointer)
   function toggleFold(f) {
     keepOpen(f.pk, !f.open);
+    builtFrom = [];
     const rs = staged();
     if (rs.length) steady(() => rebuild(rs, false));
     render();
@@ -2436,12 +2459,18 @@ function routingPage(part) {
   // accounts and wires made anew each time the page was picked (#4652)
   let builtFrom = [];
   function sync(force) {
-    if (!shown()) return;
+    if (!liveShown()) return;
     const rs = staged();
     if (!rs.length) return;
-    const from = () => [cur, pinned, day, rp, purpose.join(), document.documentElement.lang, ...rs,
+    const n = now(), ags = [...new Set(rs.map((r) => r.agent))];
+    const foldersSig = ags.map((id) => {
+      const going = pinned ? [] : [...src().values()].filter((x) => x.agent === id && (!x.done || at(x.time) + (x.ms || 0) > n - LINGER));
+      return foldersOf([...new Set([...going, ...rs.filter((x) => x.agent === id)])].sort((x, y) => x.id - y.id)).join("\u0000");
+    });
+    const from = () => [cur, pinned, day, rp, purpose.join(), document.documentElement.lang, openGen, providers, ...rs, ...foldersSig,
       ...rs.flatMap((r) => [...r.order, ...(r.left || [])].map(who))];
-    const now = from(), same = now.length === builtFrom.length && now.every((x, i) => x === builtFrom[i]);
+    const curFrom = from(), same = curFrom.length === builtFrom.length && curFrom.every((x, i) => x === builtFrom[i]);
+    if (!force && same) return;
     if (force === "back" ? !same : force) steady(() => rebuild(rs, true));
     else rebuild(rs, false);
     builtFrom = from(); // as built: rebuild takes cur from the routes
@@ -3977,12 +4006,12 @@ function routingPage(part) {
     return changed;
   }
   async function refreshSessionNames() {
-    if (namesBusy || !shown()) return;
+    if (namesBusy || !liveShown()) return;
     namesBusy = true;
     let others = false;
     try { others = await refreshOtherNames(); } catch {} finally { namesBusy = false; }
     if (others) { steady(renderHist); render(); renderLog(); }
-    if (namesBusy || !shown()) return;
+    if (namesBusy || !liveShown()) return;
     const rs = listed().filter((r) => r.agent === "codex"), sourceDay = day, routeIDs = new Set(rs.map((r) => r.id));
     if (!rs.some(groupSession)) return;
     namesBusy = true;
@@ -4091,7 +4120,7 @@ function routingPage(part) {
     return els;
   }
   function renderHist() {
-    if (!shown()) return; // drawn by resume()'s renderAll, as the stage
+    if (!liveShown()) return; // drawn by resume()'s renderAll, as the stage
     const rs = listed();
     renderStats(rs);
     const all = allListed();
@@ -4578,7 +4607,13 @@ function routingPage(part) {
     actsFold = { rs: [...rs], by };
     return by;
   }
-  function renderActs(rs) {
+  let actsTick = { rs: [], day: "", lang: "", quotas: null, tallies: null, lifted: 0, open: -1, at: 0, fast: true };
+  function renderActs(rs, tick) {
+    const n = now();
+    if (tick && !rp && actsTick.rs.length === rs.length && rs.every((r, i) => r === actsTick.rs[i])
+      && actsTick.day === day && actsTick.lang === document.documentElement.lang && actsTick.quotas === quotas
+      && actsTick.tallies === tallies && actsTick.lifted === liftedGen && actsTick.open === openGen
+      && !actsTick.fast && n - actsTick.at < 15000) return;
     // a rest lifted by hand since the request that found it (#1869): the
     // kept requests still say it, until the next one asks it again. By the
     // time shown, which a replay takes back, so the fold is left as it is
@@ -4588,6 +4623,15 @@ function routingPage(part) {
         ? new Map([...a.mrests].filter(([, x]) => !lifted(x.rest.key, x.at))) : a.mrests;
       return rest === a.rest && mrests === a.mrests ? a : { ...a, rest, mrests };
     }).sort((x, y) => (x.w.name || "").localeCompare(y.w.name || "") || x.w.provider.localeCompare(y.w.provider) || rankOf(x.w) - rankOf(y.w) || x.pos - y.pos);
+    let fast = false;
+    for (const a of list) {
+      if (a.rest && at(a.rest.until) > n && at(a.rest.until) - n < 90000) { fast = true; break; }
+      for (const x of a.mrests.values()) if (at(x.rest.until) > n && at(x.rest.until) - n < 90000) { fast = true; break; }
+      if (fast) break;
+      const soon = a.w.known ? usedRenews(a.w) : 0;
+      if (soon && soon > n && soon - n < 90000) { fast = true; break; }
+    }
+    actsTick = { rs: [...rs], day, lang: document.documentElement.lang, quotas, tallies, lifted: liftedGen, open: openGen, at: n, fast };
     setText(actLabel, t("Accounts and keys"));
     setText(actNote, t(!day && tallies && Object.keys(tallies).length ? "over today's requests" : "over those requests"));
     // live, with a subscription account listed: a kept day's were weighed
@@ -4597,7 +4641,6 @@ function routingPage(part) {
       actRead.title = t("Read the accounts' allowances again");
       actRead.setAttribute("aria-label", t("Refresh now"));
     }
-    const n = now();
     let prov = "";
     const out = [];
     // each provider's keys and accounts, gathered once: each of hundreds
@@ -4703,8 +4746,8 @@ function routingPage(part) {
         if (rest.why !== "restricted" && rest.why !== "verify") go.title = t("Ends the rest: the next request asks it again. Refused again, it rests again.");
         go.onclick = async () => {
           try {
-            for (const x of lifts) { await api("gateway/unrest", { key: x.key }); liftedAt.set(x.key, Date.now() + skew); }
-            render();
+            for (const x of lifts) { await api("gateway/unrest", { key: x.key }); liftedAt.set(x.key, Date.now() + skew); liftedGen++; }
+            render(); renderActs(listed());
           } catch (e) { go.textContent = e.message; }
         };
         fix.append(go);
@@ -4795,7 +4838,7 @@ function routingPage(part) {
   function renderAll() { if (!drawing) drawing = requestAnimationFrame(drawAll); }
   function drawAll() {
     drawing = 0;
-    if (!shown()) return;
+    if (!liveShown()) return;
     render(); renderLog(); renderHist();
   }
   const newest = () => (day ? past : [...routes.values()]).filter(matchesPurpose).reduce((a, b) => (!a || b.id > a.id ? b : a), null);
@@ -4818,6 +4861,8 @@ function routingPage(part) {
 
   function packet() {
     const dot = document.createElementNS(NS, "circle");
+    dot.setAttribute("cx", "0");
+    dot.setAttribute("cy", "0");
     dot.setAttribute("r", 4.5);
     dot.setAttribute("class", "pkt");
     dot.setAttribute("visibility", "hidden"); // until a flight puts it somewhere
@@ -5119,8 +5164,8 @@ function routingPage(part) {
     // starts and ends a dot clear of them, so a dot held at its seat or
     // waiting at magpie is seen whole
     const edge = Math.min(6, total / 4), d = edge + e * (total - 2 * edge), pt = point(d);
-    setAttr(tr.dot, "cx", String(pt.x));
-    setAttr(tr.dot, "cy", String(pt.y));
+    const tf = `translate(${pt.x.toFixed(2)}px,${pt.y.toFixed(2)}px)`;
+    if (tr.dot.style.transform !== tf) tr.dot.style.transform = tf;
     tr.dot.removeAttribute("visibility");
   }
 
@@ -5149,7 +5194,7 @@ function routingPage(part) {
   // the stage is busy, and kick() wakes it (#2827).
   function frame(ts) {
     ticking = 0;
-    const vis = shown();
+    const vis = liveShown();
     if (vis && (!seen || ts - lastFrame > 1000)) resume();
     seen = vis;
     lastFrame = ts;
@@ -5163,8 +5208,7 @@ function routingPage(part) {
         } catch { tr.res(); continue; } // one that can't be flown ends, and the rest fly on
         if (k >= 1) tr.res(); else trips.push(tr);
       }
-      if (ts < flipUntil) layout();
-      if (capQ.length && ts - capAt > (capLo && !capQ[0].lo ? 500 : 1700)) show(capQ.shift());
+      if (ts < flipUntil) layout(true);
     } else pause();
     if (vis && busy() && !ticking) ticking = requestAnimationFrame(frame);
   }
@@ -5177,6 +5221,8 @@ function routingPage(part) {
     for (const tr of trips) tr.res();
     trips = [];
     wake();
+    clearTimeout(capTimer);
+    capTimer = 0;
     if (capQ.length) { show(capQ[capQ.length - 1]); capQ = []; }
   }
   // Visibility events can arrive after the browser has suspended frames, so
@@ -5185,7 +5231,7 @@ function routingPage(part) {
     const waking = !!sightWait; // the poll waited: it reads what came meanwhile
     inSightAgain();
     countdown();
-    if (!shown()) { pause(); return; }
+    if (!liveShown()) { pause(); return; }
     backToPick(!waking);
     kick();
   }
@@ -5203,7 +5249,7 @@ function routingPage(part) {
   // backToPick: the reader is back; done, it was the last word on this
   // time away (the poll may still be reading what came meanwhile)
   function backToPick(done) {
-    if (!awayAt || blurred || !shown() || !loaded) return;
+    if (!awayAt || blurred || !liveShown() || !loaded) return;
     const was = awayAt;
     if (done) awayAt = 0;
     if (!pinned || day || rp || !((newest()?.id || 0) > was)) return;
@@ -5213,7 +5259,9 @@ function routingPage(part) {
   }
   // in sight again: the view picked, the window shown, another tab left,
   // the window covered and drawing frames once more
-  new MutationObserver(start).observe($("#view-routing"), { attributes: true, attributeFilter: ["hidden"] });
+  const viewVis = new MutationObserver(start);
+  viewVis.observe($("#view-routing"), { attributes: true, attributeFilter: ["hidden"] });
+  if (paneView) viewVis.observe(paneView, { attributes: true, attributeFilter: ["hidden"] });
   document.addEventListener("visibilitychange", start);
   window.addEventListener("blur", () => { blurred = true; leftPick(); });
   window.addEventListener("focus", () => { blurred = false; start(); });
@@ -5223,7 +5271,11 @@ function routingPage(part) {
   let second = 0;
   function countdown() {
     if (!shown()) { clearInterval(second); second = 0; return; }
-    second ||= setInterval(() => { if (!shown()) return countdown(); if (!pinned && loaded && cur) sync(); render(); renderActs(listed()); tickSteps(); groupsReadAgain(); }, 1000);
+    second ||= setInterval(() => {
+      if (!shown()) return countdown();
+      if (liveShown()) { if (!pinned && loaded && cur) sync(); render(); renderActs(listed(), true); tickSteps(); }
+      groupsReadAgain();
+    }, 1000);
   }
   countdown();
 
@@ -5235,7 +5287,7 @@ function routingPage(part) {
   }
 
   function empty() {
-    if (!shown()) return; // resume() empties it in sight, as sync
+    if (!liveShown()) return; // resume() empties it in sight, as sync
     offline("");
     what.replaceChildren(el("b", "", t(purpose.length || day ? "No requests match these filters." : "Waiting for a request")));
     mode.textContent = t("Send one from any agent routed through magpie and it plays here as it happens: who routing put first and why, each try, and what each answered.");
@@ -5278,7 +5330,7 @@ function routingPage(part) {
   // on every change, 4 to 8 times a second under traffic, for nothing it
   // drew. Out of sight it asks nothing; in sight again it asks once for all
   // that changed meanwhile, and plays only the requests still under way
-  const inSight = () => !document.hidden && (shown() || !!(pBox && pShown()));
+  const inSight = () => !document.hidden && (liveShown() || !!(pBox && pShown()));
   let heard = false, sightWait = null, caught = false;
   function inSightAgain() {
     if (sightWait && inSight()) { const go = sightWait; sightWait = null; go(); }
@@ -5372,7 +5424,7 @@ function routingPage(part) {
           if (r) { cur = r; sync(true); say(affWhy(r, true) || ruleWhy(r, true) || firstWhy(r)); renderAll(); } else empty();
           // the page's first frame came before the trace did, and found
           // nothing to fly: the requests under way fly now, not never
-          if (seen && shown()) for (const u of underWay()) if (!playing.has(u.id)) play(u.id);
+          if (seen && liveShown()) for (const u of underWay()) if (!playing.has(u.id)) play(u.id);
         } else {
           if (cur && routes.has(cur.id) && !rp) cur = routes.get(cur.id);
           if (pinned && routes.has(pinned.id)) pinned = routes.get(pinned.id);
@@ -5398,13 +5450,13 @@ function routingPage(part) {
           }
           // played only in sight: coming back into it plays those still
           // under way, not all that came meanwhile (#302)
-          const go = !back && !pinned && !rp && !day && shown() ? fresh.filter((id) => matchesPurpose(routes.get(id))) : [];
+          const go = !back && !pinned && !rp && !day && liveShown() ? fresh.filter((id) => matchesPurpose(routes.get(id))) : [];
           for (const id of go) playing.set(id, gen);
           if (go.length) sync(); // the stage once for them all (#308)
           for (const id of go) play(id, true);
           // back in sight, those still under way fly, not all that came
           for (const id of (back ? fresh.filter((id) => !routes.get(id).done) : fresh).slice(-4)) pPlay(id);
-          if (back && seen && shown()) for (const u of underWay()) if (!playing.has(u.id)) play(u.id);
+          if (back && seen && liveShown()) for (const u of underWay()) if (!playing.has(u.id)) play(u.id);
           wake();
           renderAll();
         }
@@ -5861,7 +5913,7 @@ function routingPage(part) {
       const subs = pvQuotas.some(readWin) ? pvQuotas.filter((q) => readWin(q) || q.balance) : [];
       if (!subs.length) continue;
       // mergeQuotas is quotaall.js's: once it is in, the groups are drawn again
-      if (!window.mergeQuotas) { quotaAllJS().then(() => { groupsQuotas = null; }); return []; }
+      if (!window.mergeQuotas) { quotaAllJS().then(() => { groupsQuotas = null; if (shown()) groupsReadAgain(); }); return []; }
       const all = mergeQuotas(subs);
       const ws = (familyWindows(all.windows) || []).slice(0, 3);
       if (!ws.length) continue;
@@ -8664,8 +8716,8 @@ function routingPage(part) {
       const L = pathLength(tr.n.wire);
       if (L) {
         const pt = pointAt(tr.n.wire, (tr.back ? 1 - e : e) * L);
-        tr.dot.setAttribute("cx", pt.x);
-        tr.dot.setAttribute("cy", pt.y);
+        const tf = `translate(${pt.x.toFixed(2)}px,${pt.y.toFixed(2)}px)`;
+        if (tr.dot.style.transform !== tf) tr.dot.style.transform = tf;
         tr.dot.removeAttribute("visibility");
       }
       if (k >= 1) tr.res(); else going.push(tr);
@@ -8688,6 +8740,8 @@ function routingPage(part) {
     pPlays.add(id);
     pDraw();
     const dot = document.createElementNS(NS, "circle");
+    dot.setAttribute("cx", "0");
+    dot.setAttribute("cy", "0");
     dot.setAttribute("r", 3.5);
     dot.setAttribute("class", "ps-dot");
     dot.setAttribute("visibility", "hidden");
@@ -8920,22 +8974,23 @@ function routingPage(part) {
   let stageW = 0, stageH = 0, fieldH = 0;
   // the stage's own size, to the fraction of a px (offset* round it)
   const own = () => { const r = stage.getBoundingClientRect(); return [r.width / scale, r.height / scale]; };
-  function sized(w, h, fresh) {
-    if (!(w > 0 && h > 0 && canvas.clientWidth && canvas.clientHeight)) return;
+  function sized(w, h, fresh, cw, ch) {
+    cw ??= canvas.clientWidth; ch ??= canvas.clientHeight;
+    if (!(w > 0 && h > 0 && cw && ch)) return;
     stageW = w; stageH = h;
     const need = h * scale;
-    fieldH = fresh ? need : Math.max(need, Math.min(fieldH, canvas.scrollTop - panPadY + canvas.clientHeight));
+    fieldH = fresh ? need : Math.max(need, Math.min(fieldH, canvas.scrollTop - panPadY + ch));
     const sw = w * scale + panPadX * 2 + "px", sh = fieldH + panPadY * 2 + "px";
     if (field.style.width !== sw) field.style.width = sw;
     if (field.style.height !== sh) field.style.height = sh;
     if (loaded && panPadX && panPadY && !viewTouched) {
       panReady = true;
-      positionView(initialView);
+      positionView(initialView, cw, ch);
     }
-    tallness();
+    tallness(ch);
   }
-  function positionView(view) {
-    const cw = canvas.clientWidth, ch = canvas.clientHeight;
+  function positionView(view, cw, ch) {
+    cw ??= canvas.clientWidth; ch ??= canvas.clientHeight;
     // Center a small diagram. A tall list starts at its first accounts.
     const x = view ? view.x * stageW : stageW / 2;
     canvas.scrollLeft = panPadX + x * scale - cw / 2;
@@ -8963,8 +9018,8 @@ function routingPage(part) {
   // Tall scenes keep agents and magpie beside the first accounts. Compare
   // unscaled scene and viewport sizes so zoom never rearranges the nodes;
   // the accounts determine scene height in either alignment.
-  function tallness() {
-    const ch = canvas.clientHeight;
+  function tallness(ch) {
+    ch ??= canvas.clientHeight;
     if (!ch || !stageH) return;
     const tall = stageH > ch + .5;
     if (tall !== stage.classList.contains("tall")) { stage.classList.toggle("tall", tall); layoutSoon(); }
@@ -8979,23 +9034,23 @@ function routingPage(part) {
   }
   // Zoom only transforms the scene. Layout width and breakpoints follow
   // the viewport at 100%, never its inverse zoom (which stretched cards).
-  function zoomed() {
+  function zoomed(cw, ch) {
+    const w = cw ?? canvas.clientWidth, h = ch ?? canvas.clientHeight;
     stage.style.transform = scale === 1 ? "" : `scale(${scale})`;
-    const w = canvas.clientWidth, h = canvas.clientHeight;
     if (w && h) {
       const dx = w - panPadX, dy = h - panPadY;
       panPadX = w; panPadY = h;
-      stage.style.left = panPadX + "px";
-      stage.style.top = panPadY + "px";
-      const sw = w + "px";
+      const l = panPadX + "px", tp = panPadY + "px", sw = w + "px";
+      if (stage.style.left !== l) stage.style.left = l;
+      if (stage.style.top !== tp) stage.style.top = tp;
       if (stage.style.width !== sw) stage.style.width = sw;
       stage.classList.toggle("max560", w <= 560);
       if (panReady && (dx || dy)) {
-        sized(...own(), true);
+        sized(...own(), true, w, h);
         if (viewTouched) { canvas.scrollLeft += dx; canvas.scrollTop += dy; }
       }
     }
-    tallness();
+    tallness(h);
     setText(zAt, Math.round(scale * 100) + "%");
     atLabel();
     zOut.disabled = scale <= ZOOM_MIN + 1e-3;
@@ -9005,20 +9060,23 @@ function routingPage(part) {
   // middle) left where it is
   function zoomTo(k, at) {
     k = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, k));
-    if (Math.abs(k - scale) < 1e-4 || !canvas.clientWidth) return;
+    const cw = canvas.clientWidth, ch = canvas.clientHeight;
+    if (Math.abs(k - scale) < 1e-4 || !cw) return;
     viewTouched = true;
     const c = canvas.getBoundingClientRect();
-    const px = at ? at.clientX - c.left : canvas.clientWidth / 2, py = at ? at.clientY - c.top : canvas.clientHeight / 2;
+    const px = at ? at.clientX - c.left : cw / 2, py = at ? at.clientY - c.top : ch / 2;
     const x = (canvas.scrollLeft + px - panPadX) / scale, y = (canvas.scrollTop + py - panPadY) / scale;
-    scaleTo(k);
+    scaleTo(k, cw, ch);
     canvas.scrollLeft = x * k + panPadX - px;
     canvas.scrollTop = y * k + panPadY - py;
   }
-  function scaleTo(k) {
+  function scaleTo(k, cw, ch) {
+    cw ??= canvas.clientWidth; ch ??= canvas.clientHeight;
     scale = k;
     try { localStorage.setItem("magpie.routingStageZoom", String(Math.round(k * 1e4) / 1e4)); } catch {}
-    zoomed();
-    sized(...own(), true);
+    zoomed(cw, ch);
+    if (stageW > 0 && stageH > 0) sized(stageW, stageH, true, cw, ch);
+    else sized(...own(), true, cw, ch);
     scrolled = (canvas.scrollTop - panPadY) / scale;
     layoutSoon();
   }
