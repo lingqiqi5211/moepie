@@ -44,7 +44,7 @@ func fresh(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	restingUntil.Lock()
-	restingUntil.m = map[string]time.Time{}
+	restingUntil.m, restingUntil.note = map[string]time.Time{}, map[string]Rest{}
 	restingUntil.Unlock()
 	sticks.Lock()
 	sticks.m = map[string]stick{}
