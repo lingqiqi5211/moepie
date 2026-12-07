@@ -46,6 +46,9 @@ var Vars = []string{
 	// Raft (slock), whose agents keep their Pi sessions in its folder
 	"SLOCK_HOME",
 	"PRIME_AGENT_CODING_AGENT_DIR",
+	// the folder Feynman's .feynman goes in (getFeynmanHome in
+	// src/config/paths.ts)
+	"FEYNMAN_HOME",
 	// StepCode: config root resolution and folder overrides
 	"STEP_CODING_AGENT_DIR", "STEPCODE_CONFIG_DIR",
 	// MothX's config folder ($MOTHX_DIR/settings.json)

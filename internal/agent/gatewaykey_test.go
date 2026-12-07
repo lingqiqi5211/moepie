@@ -218,21 +218,22 @@ func TestPinnedGatewayKeyForEveryWriter(t *testing.T) {
 			agy = m[1]
 		}
 		return map[string]string{
-			"agy":        agy,
-			"aionui":     aionuiKey(AionUiLink(gw)),
-			"alma":       almaKey(),
-			"cindy":      cindy.Auth.APIKey,
-			"copilotjb":  jbKey,
-			"cursor":     cursorLocalEnv(gw)[cursorLocalVars[1]],
-			"hanako":     hanakoProvider().APIKey,
-			"newmax":     newMaxEntryFor(gw).APIKey,
-			"openclaw":   openClawProviderAt(gw)["apiKey"],
-			"openpencil": openPencilEntry(gw).APIKey,
-			"pencil":     pencilProviderJSON(gw)["apiKey"].(string),
-			"vscode":     vscodeStable.token(),
-			"vscodium":   vscodiumKind.token(),
-			"workbuddy":  buddyModel("codebuddy", "m", "m", 0, 0, false, nil)["apiKey"].(string),
-			"zcode":      zc,
+			"agy":         agy,
+			"aionui":      aionuiKey(AionUiLink(gw)),
+			"alma":        almaKey(),
+			"cindy":       cindy.Auth.APIKey,
+			"copilot-app": strings.TrimPrefix(copilotAppWant(gw).Auth, "Bearer "),
+			"copilotjb":   jbKey,
+			"cursor":      cursorLocalEnv(gw)[cursorLocalVars[1]],
+			"hanako":      hanakoProvider().APIKey,
+			"newmax":      newMaxEntryFor(gw).APIKey,
+			"openclaw":    openClawProviderAt(gw)["apiKey"],
+			"openpencil":  openPencilEntry(gw).APIKey,
+			"pencil":      pencilProviderJSON(gw)["apiKey"].(string),
+			"vscode":      vscodeStable.token(),
+			"vscodium":    vscodiumKind.token(),
+			"workbuddy":   buddyModel("codebuddy", "m", "m", 0, 0, false, nil)["apiKey"].(string),
+			"zcode":       zc,
 		}
 	}
 	plain := keys()

@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-
-	"github.com/yetone/magpie/internal/proc"
 )
 
 // An agent uninstalled outside magpie leaves its folder behind (~/.dsh,
@@ -32,15 +30,14 @@ var goneOS = runtime.GOOS
 // folder as the agent does, so the folder is no leftover; known is false
 // when magpie can't tell, which never counts as gone.
 func (a *Agent) cliHeld() (held, known bool) {
-	if a.Bin != "" && (a.binsOwn(binAt(a.Bin)) || a.binsOwn(proc.FindTool(a.Bin))) {
+	if a.ownBin() != "" {
 		if a.ID != "goose" {
 			return true, true
 		}
-		// pressly's goose, a Go program, is not Block's (see goose's detect)
-		for _, bin := range []string{binAt(a.Bin), proc.FindTool(a.Bin)} {
-			if bin != "" && !goProgram(bin) {
-				return true, true
-			}
+		// pressly's goose, a Go program, is not Block's (see goose's
+		// detect); Block's may be further down PATH
+		if binPast(binAt(a.Bin), a.Bin, goProgram) != "" {
+			return true, true
 		}
 	}
 	if a.HasApp() {

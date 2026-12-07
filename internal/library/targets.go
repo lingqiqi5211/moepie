@@ -143,12 +143,17 @@ func targetOf(a *agent.Agent) *Target {
 		t.Agent = &named
 	}
 	switch a.ID {
-	case "claude":
+	case "claude", "cc-haha":
+		// cc-haha, a fork of Claude Code, reads Claude Code's own files
+		// (its CLAUDE_CONFIG_DIR, else ~/.claude, and ~/.claude.json), so
+		// the two are twins; Claude Code's settings.json is Claude Code's
 		d := claudeDir()
 		t.Instructions = filepath.Join(d, "CLAUDE.md")
 		t.MCP = &mcpFile{Path: claudeJSON(), Format: fmtClaude}
 		t.Skills = filepath.Join(d, "skills")
-		t.Settings = filepath.Join(d, "settings.json")
+		if a.ID == "claude" {
+			t.Settings = filepath.Join(d, "settings.json")
+		}
 	case "codex":
 		d := codexDir()
 		t.Instructions = filepath.Join(d, "AGENTS.md")
@@ -234,6 +239,19 @@ func targetOf(a *agent.Agent) *Target {
 		// are found as Pi's are: AGENTS.override.md, else the first there
 		// is of AGENTS.md, AGENTS.MD, CLAUDE.md and CLAUDE.MD
 		// (loadContextFileFromDir, @code-yeongyu/senpi 2026.10.12)
+		d := a.Dir
+		t.Instructions = firstThere(d, "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD")
+		t.Override = filepath.Join(d, "AGENTS.override.md")
+		t.MCP = &mcpFile{Path: filepath.Join(d, "mcp.json"), Format: fmtPiNative}
+		t.Skills = filepath.Join(d, "skills")
+	case "feynman":
+		// Feynman runs its bundled Pi 1.7.0 on its own agent folder
+		// (agent.feynmanDir; Companion-Inc/feynman src/pi/runtime.ts).
+		// Its --system-prompt replaces Pi's preamble only: Pi still adds
+		// AGENTS.override.md, else the first there is of AGENTS.md,
+		// AGENTS.MD, CLAUDE.md and CLAUDE.MD (dist/core/resource-loader.js,
+		// system-prompt.js), and reads its mcp.json (extensions/mcp/
+		// config.js) and its skills
 		d := a.Dir
 		t.Instructions = firstThere(d, "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD")
 		t.Override = filepath.Join(d, "AGENTS.override.md")
@@ -657,6 +675,12 @@ func wslTargetOf(a *agent.Agent) *Target {
 		t.Override = filepath.Join(d, "AGENTS.override.md")
 		t.MCP = &mcpFile{Path: filepath.Join(d, "mcp.json"), Format: fmtPiNative}
 		t.Skills = filepath.Join(d, "skills")
+	case "feynman":
+		d := j(h, ".feynman", "agent")
+		t.Instructions = firstThere(d, "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD")
+		t.Override = filepath.Join(d, "AGENTS.override.md")
+		t.MCP = &mcpFile{Path: filepath.Join(d, "mcp.json"), Format: fmtPiNative}
+		t.Skills = filepath.Join(d, "skills")
 	case "gemini":
 		// as targetOf's, under the distro's home
 		d := j(h, ".gemini")
@@ -907,8 +931,8 @@ func (l *Library) held(have []*Target) []*Target {
 }
 
 // readsShared are the agents that read ~/.agents/skills as well as their
-// own folder (each one's docs or source).
-var readsShared = []string{"codex", "gemini", "opencode", "deveco", "crush", "dsh", "commandcode", "devin", "droid", "cline", "grok", "grok-app", "fx", "alma"}
+// own folder (each one's docs or source). Feynman's bundled Pi 1.7.0 reads it too.
+var readsShared = []string{"codex", "gemini", "opencode", "deveco", "crush", "dsh", "commandcode", "devin", "droid", "cline", "grok", "grok-app", "fx", "alma", "feynman"}
 
 // Pi reads ~/.agents/skills from 0.54.0 (2026-02-19, its CHANGELOG: "Added
 // default skill auto-discovery for .agents/skills locations … global

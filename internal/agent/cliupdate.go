@@ -220,6 +220,10 @@ var cliSpecs = map[string]cliSpec{
 	// the engine it pins (senpi) with it
 	"omo": {npm: []string{"omo-ai"},
 		self: func(bin, real string) []string { return []string{bin, "update"} }},
+	// @companion-ai/feynman from npm: its own `feynman update` updates its
+	// Pi packages, not Feynman (src/cli.ts), and points to npm or its
+	// installer for that
+	"feynman": {npm: []string{"@companion-ai/feynman"}},
 }
 
 // updater is how an installed CLI is brought up to date.
@@ -809,15 +813,12 @@ func (a *Agent) cliBin() (string, cliSpec) {
 		}
 		return "", spec
 	}
-	bin := binAt(a.Bin)
-	if !a.binsOwn(bin) {
-		// a launcher of another program's is not the CLI: where else a
-		// user's tools are installed, then (VS Code's copilot shim, #3269)
-		if at := proc.FindTool(a.Bin); a.binsOwn(at) {
-			bin = at
-		} else {
-			return "", spec
-		}
+	// a launcher of another program's is not the CLI: the next one on
+	// PATH, or where else a user's tools are installed (VS Code's copilot
+	// shim, #3269)
+	bin := a.ownBin()
+	if bin == "" {
+		return "", spec
 	}
 	if abs, err := filepath.Abs(bin); err == nil {
 		bin = abs
@@ -836,13 +837,7 @@ func (a *Agent) BinPath() string {
 		bin, _ := a.cliBin()
 		return bin
 	}
-	if bin := binAt(a.Bin); a.binsOwn(bin) {
-		return bin
-	}
-	if bin := proc.FindTool(a.Bin); a.binsOwn(bin) {
-		return bin
-	}
-	return ""
+	return a.ownBin()
 }
 
 // CLI is the agent's CLI: its version, the newest, and whether magpie can

@@ -43,10 +43,11 @@ var claudeDesktopApp = desktopApp{id: "com.anthropic.claudefordesktop", names: [
 
 // restartApps are the agents whose desktop app the Agents row restarts.
 // macOS: Claude.app, WorkBuddy.app and WorkBuddy AI.app (both run an
-// executable named Electron). Windows: Claude Desktop is claude.exe, from
-// Squirrel's %LOCALAPPDATA%\AnthropicClaude (a claude.exe stub beside
-// app-<version>\claude.exe) or its MSIX (desktopdir's Claude_… and
-// AnthropicPBC.Claude_…), never Claude Code's claude.exe elsewhere;
+// executable named Electron), Tinycast.app, GitHub Copilot.app and Wox.app. Windows:
+// Claude Desktop is claude.exe, from Squirrel's %LOCALAPPDATA%\AnthropicClaude
+// (a claude.exe stub beside app-<version>\claude.exe) or its MSIX
+// (desktopdir's Claude_… and AnthropicPBC.Claude_…), never Claude Code's
+// claude.exe elsewhere;
 // WorkBuddy is C:\Program Files\WorkBuddy\WorkBuddy.exe (5.6.2, seen on
 // the Windows box). WorkBuddy AI's Windows build wasn't to hand, so it has
 // no Restart there. None of them ships a Linux app.
@@ -58,6 +59,21 @@ var restartApps = map[string]restartable{
 		return winBase(image, "WorkBuddy.exe") && !winHas(image, `WorkBuddy AI`) && !winHas(image, `WorkBuddy-AI`)
 	}},
 	"workbuddy-ai": {mac: workbuddyAIApp},
+	// Tinycast reads its AI connections at start, and again only when its
+	// own Settings window changes one (tinycast.go); it is macOS only
+	"tinycast": {mac: tinycastApp},
+	// Wox reads its AI providers once and keeps them (wox.go); its
+	// Windows build is a portable exe with no folder of its own, so it
+	// has no Restart there, nor on Linux
+	"wox": {mac: woxMac},
+	// GitHub Copilot's open window may hold the models it listed
+	// (copilot_app.go); on Windows it is github.exe in a folder GitHub
+	// Copilot, the per-user installer's under %LOCALAPPDATA%\Programs or
+	// the MSI's under Program Files, or in the folder the user picked,
+	// as its installer recorded it (copilotAppWinInstalled)
+	"copilot-app": {mac: copilotAppMac, winExe: "github.exe", win: func(image string) bool {
+		return winBase(image, "github.exe") && (winHas(image, `\GitHub Copilot\`) || copilotAppWinInstalled(image))
+	}},
 }
 
 func winBase(image, name string) bool {
@@ -225,6 +241,10 @@ func (a *Agent) AppBehind() *AppRun {
 // at start, and that part. Claude Desktop: deploymentMode, the profile
 // applied and magpie's profile (or the user's for magpie's gateway), with the models the gateway lists it.
 // WorkBuddy: magpie's models in its models.json (workbuddyPart).
+// Tinycast: magpie's connection in its defaults domain (tinycastPart).
+// GitHub Copilot: magpie's row and its models in data.db, which magpie
+// writes through its WAL (copilotAppPart).
+// Wox: magpie's provider in wox.db's AIProviders (woxPart).
 func (a *Agent) appReads() (files []string, reads func() string) {
 	switch a.ID {
 	case "claude-desktop":
@@ -269,6 +289,12 @@ func (a *Agent) appReads() (files []string, reads func() string) {
 		}
 	case "workbuddy", "workbuddy-ai":
 		return []string{a.Path}, func() string { return workbuddyPart(a.Path) }
+	case "tinycast":
+		return []string{a.Path}, func() string { return tinycastPart(a.Path) }
+	case "copilot-app":
+		return []string{a.Path, a.Path + "-wal"}, func() string { return copilotAppPart(a.Path) }
+	case "wox":
+		return []string{a.Path}, func() string { return woxPart(a.Path) }
 	}
 	return nil, nil
 }

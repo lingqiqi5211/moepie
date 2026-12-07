@@ -76,9 +76,10 @@ func moveHostDirs(t *testing.T) string {
 	return moved
 }
 
-// The probe asks after each of them by its folder and, but for grok and
-// fx, whose names other tools have too, its command; and finds each by
-// either.
+// The probe asks after each of them by its folder and, but for grok,
+// whose name other tools have too, its command; and finds each by either.
+// fx's command, which the JSON viewer's shares, is asked its version
+// (TestWSLFxByItsVersion).
 func TestWSLProbeFindsMoreAgents(t *testing.T) {
 	for _, c := range wslMore {
 		k := wslKindOf(c.id)
@@ -102,7 +103,7 @@ func TestWSLProbeFindsMoreAgents(t *testing.T) {
 			}
 		}
 	}
-	for _, bin := range []string{"fx", "grok", "goose"} {
+	for _, bin := range []string{"grok", "goose"} {
 		if strings.Contains(wslProbeScript(), `command -v `+bin+` `) {
 			t.Errorf("probe takes any %s command for the agent", bin)
 		}
