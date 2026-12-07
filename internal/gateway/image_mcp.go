@@ -754,11 +754,9 @@ func (s *Server) imageMCPFile(w http.ResponseWriter, r *http.Request) {
 		// ask without a key (as the GUI's SVG icons are served)
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
 	}
-	w.Header().Set("Content-Length", strconv.Itoa(len(f.data)))
-	if r.Method == http.MethodHead {
-		return
-	}
-	w.Write(f.data)
+	// ranges, which a player asks a video in (Safari only plays an MP4
+	// served so)
+	http.ServeContent(w, r, "", f.made, bytes.NewReader(f.data))
 }
 
 // imageMCPBase is the address the agent reaches the gateway at, for the
