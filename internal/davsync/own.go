@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/yetone/magpie/internal/agent"
 	"github.com/yetone/magpie/internal/backup"
@@ -65,10 +66,84 @@ func hashesOwn(b backup.Bundle, own map[string]bool) map[string]string {
 	return hashes(withoutOwn(b, own))
 }
 
+const providerOwn = "\x00provider:"
+
+func withProviders(own map[string]bool, ids []string) map[string]bool {
+	if len(ids) == 0 {
+		return own
+	}
+	out := maps.Clone(own)
+	if out == nil {
+		out = map[string]bool{}
+	}
+	for _, id := range ids {
+		out[providerOwn+id] = true
+	}
+	return out
+}
+
+func keepTheirsOfHere(merged *backup.Bundle, remote backup.Bundle, own map[string]bool) {
+	in := map[string]bool{}
+	for _, m := range merged.Providers {
+		in[m.ID] = true
+	}
+	var theirs []string
+	for _, r := range remote.Providers {
+		if in[r.ID] || !(own[providerOwn+r.ID] || r.OnThisDevice()) {
+			continue
+		}
+		in[r.ID] = true
+		theirs = append(theirs, r.ID)
+		merged.Providers = append(slices.Clone(merged.Providers), r)
+		if name, ok := strings.CutPrefix(r.Icon, "file:"); ok {
+			if data, ok := remote.Icons[name]; ok {
+				if _, have := merged.Icons[name]; !have {
+					icons := maps.Clone(merged.Icons)
+					if icons == nil {
+						icons = map[string][]byte{}
+					}
+					icons[name] = data
+					merged.Icons = icons
+				}
+			}
+		}
+	}
+	if len(theirs) > 0 && len(remote.Order) > 0 {
+		merged.Order = withPlaces(merged.Order, remote.Order, theirs)
+	}
+}
+
+func withPlaces(order, from, ids []string) []string {
+	out := slices.Clone(order)
+	put := map[string]bool{}
+	for _, id := range ids {
+		put[id] = true
+	}
+	at := 0
+	for _, id := range from {
+		if !put[id] {
+			if i := slices.Index(out, id); i >= 0 {
+				at = i + 1
+			}
+			continue
+		}
+		if slices.Contains(out, id) {
+			continue
+		}
+		out = slices.Insert(out, at, id)
+		at++
+	}
+	return out
+}
+
 // keepServersOwn puts the server's values of this computer's own fields
-// back into the agents a sync takes up from here: they never go up.
-func keepServersOwn(merged *backup.Bundle, remote backup.Bundle, own map[string]bool) {
-	if len(own) == 0 {
+// back into the bundle a sync takes up from here: they never go up.
+func keepServersOwn(merged *backup.Bundle, remote backup.Bundle, own map[string]bool, part string) {
+	if part == "providers" {
+		keepTheirsOfHere(merged, remote, own)
+		return
+	}
+	if part != "agents" || len(own) == 0 {
 		return
 	}
 	a := maps.Clone(merged.Agents)
@@ -76,6 +151,9 @@ func keepServersOwn(merged *backup.Bundle, remote backup.Bundle, own map[string]
 		a = map[string]string{}
 	}
 	for k := range own {
+		if strings.HasPrefix(k, providerOwn) {
+			continue
+		}
 		if v, ok := remote.Agents[k]; ok {
 			a[k] = v
 		} else {

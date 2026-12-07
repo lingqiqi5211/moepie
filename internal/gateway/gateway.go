@@ -5420,6 +5420,13 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		// alone; to this API the item is its summary, as before
 		body = withoutClaudeSeals(body)
 	}
+	// a Messages client that asked for one body during an internal search:
+	// asked streamed, so a relay that writes search blocks only into a stream
+	// keeps its pages (gatherMessages, #8772)
+	wholeMessages := proto == provider.Anthropic && searching(r.Context()) && !streamOf(body)
+	if wholeMessages {
+		body = withFields(body, map[string]any{"stream": true})
+	}
 	// a client that asked for one body, of an account that only streams:
 	// asked streamed, the stream read here (gathered)
 	var gather *gathered
@@ -6020,6 +6027,26 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	}
 	defer res.Body.Close()
 	u.RequestID = requestID(res.Header)
+	if wholeMessages && res.StatusCode < 400 {
+		gb, sse := eventStream(res)
+		if !sse {
+			res.Body = io.NopCloser(gb)
+		} else {
+			message, status, err := gatherMessages(gb)
+			if err != nil {
+				msg := p.Name + ": " + err.Error()
+				if r.Context().Err() != nil {
+					status = 499
+				}
+				return writeError(w, proto, status, msg), msg, true
+			}
+			res.StatusCode = status
+			res.Status = strings.TrimSpace(strconv.Itoa(status) + " " + http.StatusText(status))
+			res.ContentLength = int64(len(message))
+			res.Header.Set("Content-Type", "application/json")
+			res.Body = io.NopCloser(bytes.NewReader(message))
+		}
+	}
 	if res.StatusCode >= 400 {
 		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 		msg := p.Explain(p.Name+": "+provider.APIError(b, res.Status), res.StatusCode, b)

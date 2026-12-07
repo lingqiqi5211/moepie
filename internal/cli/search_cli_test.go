@@ -2,7 +2,9 @@ package cli
 
 import (
 	"os"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/yetone/magpie/internal/provider"
@@ -79,6 +81,41 @@ func TestSearchCLIYouWithoutKey(t *testing.T) {
 	}
 	if as := provider.SearchAPIs(); len(as) != 1 || as[0] != (provider.SearchAPI{Vendor: "you"}) {
 		t.Fatalf("%+v", as)
+	}
+}
+
+func TestSearchCLIOllamaAndContextDev(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	for name, text := range map[string]string{"search help": searchUsage, "root help": usage} {
+		for _, want := range []string{"ollama", "jina", "context.dev"} {
+			if !strings.Contains(strings.ToLower(text), want) && !strings.Contains(strings.ToLower(text), strings.ReplaceAll(want, ".", "")) {
+				t.Errorf("%s doesn't name %s", name, want)
+			}
+		}
+	}
+	if err := searchCmd([]string{"add", "ollama", "ollama-key"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := searchCmd([]string{"add", "jina", "jina-key"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := searchCmd([]string{"add", "contextdev"}); err != nil {
+		t.Fatal(err)
+	}
+	as := provider.SearchAPIs()
+	if len(as) != 3 ||
+		!reflect.DeepEqual(as[0], provider.SearchAPI{Vendor: "ollama", Key: "ollama-key"}) ||
+		!reflect.DeepEqual(as[1], provider.SearchAPI{Vendor: "jina", Key: "jina-key"}) ||
+		!reflect.DeepEqual(as[2], provider.SearchAPI{Vendor: "contextdev"}) {
+		t.Fatalf("after adds %+v", as)
+	}
+	if err := searchCmd([]string{"add", "contextdev", "ctxt_secret_k"}); err != nil {
+		t.Fatal(err)
+	}
+	if as := provider.SearchAPIs(); len(as) != 3 || as[2].Key != "ctxt_secret_k" {
+		t.Fatalf("after contextdev key add %+v", as)
 	}
 }
 

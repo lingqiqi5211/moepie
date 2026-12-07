@@ -287,6 +287,10 @@ func (s *Server) askSearchAPI(ctx context.Context, a provider.SearchAPI, query s
 		// (api-docs.deepseek.com/guides/search); its page text is its
 		// summary, so need_content is left false
 		post("/v1/tools/search", map[string]any{"query": firstRunes(query, deepseekQueryMax), "count": searchHits})
+	case "ollama":
+		// Ollama's web search (docs.ollama.com/capabilities/web-search)
+		// gives at most 10 results a call; the reply is cut to searchHits below
+		post("/api/web_search", map[string]any{"query": query, "max_results": min(searchHits, 10)})
 	case "volcengine":
 		// Doubao Search Custom (volcengine.com/docs/87772/2272953): a
 		// query of 1 to 100 characters, web pages only, and only those
@@ -300,6 +304,17 @@ func (s *Server) askSearchAPI(ctx context.Context, a provider.SearchAPI, query s
 		// a smaller one is turned away, so the fewest, cut to searchHits
 		// below
 		post("/SearchPro", map[string]any{"Query": query, "Cnt": wsaCnt})
+	case "jina":
+		// Jina Reader's s.jina.ai search (s.jinaai.cn in China,
+		// jina-ai/reader#1237): X-Respond-With: no-content asks for the
+		// SERP's snippets without crawling each page
+		post("/", map[string]any{"q": query, "num": searchHits})
+	case "contextdev":
+		// Context.dev's Web Search (docs.context.dev/api-reference/
+		// web-scraping/search): a query of 1 to 500 characters and 1 to
+		// 100 results; no markdownOptions or highlightsOptions, which cost
+		// more and need a key, so its pages are their descriptions
+		post("/v1/web/search", map[string]any{"query": firstRunes(query, contextDevQueryMax), "numResults": searchHits})
 	case "searxng":
 		get("/search", url.Values{"q": {query}, "format": {"json"}})
 	case "you":
@@ -324,6 +339,9 @@ func (s *Server) askSearchAPI(ctx context.Context, a provider.SearchAPI, query s
 	if a.Vendor == "you" {
 		// the tag You.com asked for, to tell magpie's searches apart (#1626)
 		r.Header.Set("User-Agent", SearchAgent+" youdotcom-integration/yetone-magpie")
+	}
+	if a.Vendor == "jina" {
+		r.Header.Set("X-Respond-With", "no-content")
 	}
 	if a.Key != "" {
 		switch a.Vendor {
@@ -385,6 +403,23 @@ func (s *Server) askSearchAPI(ctx context.Context, a provider.SearchAPI, query s
 				msg = e.Message
 			}
 		}
+		if a.Vendor == "jina" {
+			// Jina's ParamValidationError puts the status number ("40001")
+			// in message and the words in readableMessage
+			var e struct {
+				Status          int    `json:"status"`
+				Message         string `json:"message"`
+				ReadableMessage string `json:"readableMessage"`
+			}
+			if json.Unmarshal(b, &e) == nil && e.ReadableMessage != "" && (e.Message == "" || e.Message == fmt.Sprint(e.Status)) {
+				msg = e.ReadableMessage
+			}
+		}
+		if a.Vendor == "contextdev" {
+			if m := contextDevMessage(b, status, a.Key != ""); m != "" {
+				msg = m
+			}
+		}
 		// an API that says the key back in its error doesn't get it into
 		// magpie's logs or the model's turn
 		if a.Key != "" {
@@ -414,24 +449,27 @@ func readSearchAPI(vendor string, b []byte) ([]foundPage, error) {
 		return readVolcSearch(b)
 	case "wsa":
 		return readWSASearch(b)
+	case "contextdev":
+		return readContextDevSearch(b)
 	}
 	type result struct {
-		Title       string `json:"title"`
-		URL         string `json:"url"`
-		Content     string `json:"content"`
-		Description string `json:"description"`
-		Text        string `json:"text"`
-		Markdown    string `json:"markdown"`
-		Summary     string `json:"summary"` // deepseek: its longer text for a model
-		Snippet     string `json:"snippet"` // deepseek: its short one
-		Date        string `json:"date"`    // deepseek: RFC 3339, or null
+		Title         string `json:"title"`
+		URL           string `json:"url"`
+		Content       string `json:"content"`
+		Description   string `json:"description"`
+		Text          string `json:"text"`
+		Markdown      string `json:"markdown"`
+		Summary       string `json:"summary"`       // deepseek: its longer text for a model
+		Snippet       string `json:"snippet"`       // deepseek: its short one
+		Date          string `json:"date"`          // deepseek: RFC 3339, or null; jina: age or date
+		PublishedTime string `json:"publishedTime"` // jina: when the page says it was published
 	}
 	var out struct {
-		Results []result `json:"results"` // tavily, exa, searxng, deepseek
+		Results []result `json:"results"` // tavily, exa, searxng, deepseek, ollama
 		Web     struct {
 			Results []result `json:"results"`
 		} `json:"web"` // brave
-		Data json.RawMessage `json:"data"` // firecrawl: {web: […]}, or […] on its v1
+		Data json.RawMessage `json:"data"` // firecrawl: {web: […]}, or […] on its v1; jina: […]
 	}
 	if err := json.Unmarshal(b, &out); err != nil {
 		return nil, err
@@ -449,6 +487,12 @@ func readSearchAPI(vendor string, b []byte) ([]foundPage, error) {
 		} else {
 			rs = v2.Web
 		}
+	case "jina":
+		if len(out.Data) > 0 && string(out.Data) != "null" {
+			if err := json.Unmarshal(out.Data, &rs); err != nil {
+				return nil, err
+			}
+		}
 	}
 	var pages []foundPage
 	for _, r := range rs {
@@ -465,7 +509,11 @@ func readSearchAPI(vendor string, b []byte) ([]foundPage, error) {
 		if title == "" {
 			title = r.URL
 		}
-		pages = append(pages, foundPage{Title: title, URL: r.URL, Text: clipText(searchPlain(text), pageText), Age: r.Date})
+		age := r.Date
+		if age == "" {
+			age = r.PublishedTime
+		}
+		pages = append(pages, foundPage{Title: title, URL: r.URL, Text: clipText(searchPlain(text), pageText), Age: age})
 	}
 	return pages, nil
 }
@@ -476,6 +524,82 @@ const deepseekQueryMax = 128
 
 // volcQueryMax is the most characters Doubao Search takes in a query.
 const volcQueryMax = 100
+
+// contextDevQueryMax is the most characters Context.dev's Web Search takes
+// in a query; a longer one is turned away with 400.
+const contextDevQueryMax = 500
+
+// readContextDevSearch reads Context.dev's Web Search reply: results[] of
+// url, title and description (its snippet, "" when it has none), each with
+// a markdown and a highlights object that are empty unless asked for.
+func readContextDevSearch(b []byte) ([]foundPage, error) {
+	var out struct {
+		Results []struct {
+			URL         string `json:"url"`
+			Title       string `json:"title"`
+			Description string `json:"description"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, err
+	}
+	var pages []foundPage
+	for _, r := range out.Results {
+		if r.URL == "" {
+			continue
+		}
+		title := searchPlain(r.Title)
+		if title == "" {
+			title = r.URL
+		}
+		pages = append(pages, foundPage{Title: title, URL: r.URL, Text: clipText(searchPlain(r.Description), pageText)})
+	}
+	return pages, nil
+}
+
+// contextDevMessage is what a Context.dev error says: its message, or the
+// list of issues a request it turned away has in its place, each as
+// "path: message".
+func contextDevMessage(b []byte, status int, keyed bool) string {
+	var e struct {
+		Code    string          `json:"error_code"`
+		Message json.RawMessage `json:"message"`
+	}
+	if json.Unmarshal(b, &e) != nil || len(e.Message) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(e.Message, &s) == nil {
+		switch {
+		case !keyed || status != http.StatusUnauthorized:
+		case e.Code == "NOT_FOUND":
+			return "the API key is wrong or was removed (" + s + ")"
+		case e.Code == "DISABLED":
+			return "the API key is turned off (" + s + ")"
+		}
+		return s
+	}
+	var issues []struct {
+		Path    []any  `json:"path"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(e.Message, &issues) != nil {
+		return ""
+	}
+	var said []string
+	for _, i := range issues {
+		var path []string
+		for _, p := range i.Path {
+			path = append(path, fmt.Sprint(p))
+		}
+		if len(path) > 0 {
+			said = append(said, strings.Join(path, ".")+": "+i.Message)
+		} else if i.Message != "" {
+			said = append(said, i.Message)
+		}
+	}
+	return strings.Join(said, "; ")
+}
 
 // volcSearchError is the status a Doubao Search reply stands for, and its
 // error's words: its ResponseMetadata.Error, read by its code, as a key

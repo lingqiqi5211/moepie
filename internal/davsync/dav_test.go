@@ -200,6 +200,7 @@ func TestDAVShortWrite(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		d.noMove = true
 		return d, &writes
 	}
 	ctx := context.Background()

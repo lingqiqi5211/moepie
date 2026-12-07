@@ -202,7 +202,8 @@ func Upload(ctx context.Context) error {
 			st.Follow = false
 		}
 		st.Local, st.Remote, st.Sum, st.Server = hashesOwn(local, st.Own), hashesOwn(b, st.Own), sum(sealed), v
-		st.Blind = nil // it replaced what wasn't a backup: nothing to merge again
+		st.Blind = nil   // it replaced what wasn't a backup: nothing to merge again
+		st.ended(ctx, d) // and no write of this computer's is under way
 		remember(sealed)
 		st.Last, st.Error, st.File = time.Now(), "", nil
 		saveState(st)

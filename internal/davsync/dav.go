@@ -43,10 +43,19 @@ type version struct {
 	// refused): another computer's write in the moment between may have
 	// gone over it (#1776)
 	Blind bool `json:"-"`
+	// NoCondRead: the server breaks on conditional GETs (123pan 500, 坚果云
+	// 403 over ~10 MB, #4927), so reads check HEAD/PROPFIND instead.
+	NoCondRead bool `json:"noCondRead,omitempty"`
+	// NoMove: the server can't move a temporary file over the real one, so
+	// writes go straight to the real name.
+	NoMove bool `json:"noMove,omitempty"`
 }
 
 // conditions are the headers that ask for the file only when it isn't v.
 func (v version) conditions() map[string]string {
+	if v.NoCondRead {
+		return nil
+	}
 	switch {
 	case v.ETag != "":
 		return map[string]string{"If-None-Match": v.ETag}
@@ -142,6 +151,8 @@ type dav struct {
 	base       *url.URL
 	user, pass string
 	client     *http.Client
+	noCondRead bool
+	noMove     bool
 }
 
 func newDAV(c Config) (*dav, error) {
@@ -262,7 +273,22 @@ func (d *dav) there(ctx context.Context, u string) bool {
 // W/"…"; either never matches the file in an If-Match, so every write after
 // such a read was refused as changed meanwhile (#1362).
 func (d *dav) get(ctx context.Context, have version) (data []byte, v version, err error) {
+	if have.NoCondRead {
+		d.noCondRead = true
+	}
+	if have.NoMove {
+		d.noMove = true
+	}
 	cond := have.conditions()
+	// a server that can't be asked with a condition is asked whether the
+	// file changed with a HEAD (or PROPFIND) instead (#4927)
+	if cond == nil && d.noCondRead && (have.ETag != "" || have.Modified != "") && d.same(ctx, have) {
+		return nil, have, errNotModified
+	}
+	return d.fetch(ctx, have, cond)
+}
+
+func (d *dav) fetch(ctx context.Context, have version, cond map[string]string) (data []byte, v version, err error) {
 	h := map[string]string{"Accept-Encoding": "identity"}
 	for k, v := range cond {
 		h[k] = v
@@ -270,6 +296,11 @@ func (d *dav) get(ctx context.Context, have version) (data []byte, v version, er
 	res, err := d.send(ctx, http.MethodGet, d.url(folder, file), nil, h)
 	if err != nil {
 		return nil, version{}, err
+	}
+	if cond != nil && (res.StatusCode >= 500 || res.StatusCode == http.StatusForbidden) {
+		res.Body.Close()
+		d.noCondRead = true
+		return d.fetch(ctx, version{ETag: have.ETag, Modified: have.Modified, NoCondRead: true}, nil)
 	}
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusNotModified && cond != nil {
@@ -311,21 +342,155 @@ func (d *dav) get(ctx context.Context, have version) (data []byte, v version, er
 			return nil, version{}, &notBackup{f: f, where: "the file " + folder + "/" + file + " on the WebDAV server", cmd: "webdav", err: backup.ErrNotBackup}
 		}
 	}
-	return data, versionOf(res.Header), nil
+	v = versionOf(res.Header)
+	v.NoCondRead, v.NoMove = d.noCondRead, d.noMove
+	return data, v, nil
 }
 
-// put writes the backup, only over the version read (etag) when there was
-// one, making the folder if the server has none. Relays and tunnels cut
-// long writes short, and the half that lands reads back as "not a magpie
-// backup" on every sync after, so what a write kept is read back and
-// compared; a short write is tried again and told as itself in the end.
+// same is whether the file is still have, as a HEAD of it says — or, from
+// a HEAD that says no ETag, PROPFIND's getetag — for a server that can't be
+// asked with a condition (#4927).
+func (d *dav) same(ctx context.Context, have version) bool {
+	u := d.url(folder, file)
+	res, err := d.send(ctx, http.MethodHead, u, nil, nil)
+	if err != nil {
+		return false
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return false
+	}
+	hv := versionOf(res.Header)
+	if have.ETag == "" {
+		return hv.ETag == "" && have.Modified != "" && hv.Modified == have.Modified
+	}
+	e := hv.ETag
+	if e == "" {
+		_, _, e = d.stat(ctx, u)
+	}
+	return e != "" && weakETag(e) == weakETag(have.ETag)
+}
+
+func weakETag(e string) string {
+	return strings.Trim(strings.TrimPrefix(strings.TrimSpace(e), "W/"), `"`)
+}
+
+// put writes the backup over a version read via a temporary .part file +
+// MOVE so a cut upload never replaces the last whole backup; first writes
+// and servers that refuse MOVE go straight to the real name.
 func (d *dav) put(ctx context.Context, data []byte, etag string) (version, error) {
+	if !d.noMove {
+		if v, done, err := d.putMoved(ctx, data, etag); done {
+			return v, err
+		}
+	}
+	v, err := d.putAs(ctx, file, data, etag)
+	v.NoMove = d.noMove
+	return v, err
+}
+
+func tempName(data []byte) string {
+	h := sum(data)
+	if s := sendingOf(data, ""); s != nil {
+		h = s.Head
+	}
+	return tempFor(h)
+}
+
+func tempFor(head string) string { return file + "." + head[:min(len(head), 16)] + ".part" }
+
+func (d *dav) dropTemp(ctx context.Context, s *sending) {
+	if s == nil || d.noMove {
+		return
+	}
+	d.drop(ctx, tempFor(s.Head))
+}
+
+func (d *dav) drop(ctx context.Context, name string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if res, err := d.send(ctx, http.MethodDelete, d.url(folder, name), nil, nil); err == nil {
+		res.Body.Close()
+	}
+}
+
+func moveRefused(code int) bool {
+	switch code {
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed,
+		http.StatusConflict, http.StatusPreconditionFailed, http.StatusNotImplemented, http.StatusBadGateway:
+		return true
+	}
+	return false
+}
+
+func (d *dav) putMoved(ctx context.Context, data []byte, etag string) (v version, done bool, err error) {
+	if etag == "" {
+		return version{}, false, nil
+	}
+	real := d.url(folder, file)
+	e, err := d.etagOf(ctx, real)
+	if err != nil {
+		return version{}, false, nil
+	}
+	if e == "" {
+		d.noMove = true
+		return version{}, false, nil
+	}
+	if weakETag(e) != weakETag(etag) {
+		return version{}, false, nil
+	}
+	tmp := tempName(data)
+	if _, err := d.putAs(ctx, tmp, data, ""); err != nil {
+		d.drop(ctx, tmp)
+		return version{}, true, err
+	}
+	res, err := d.send(ctx, "MOVE", d.url(folder, tmp), nil, map[string]string{"Destination": real, "Overwrite": "T"})
+	if err != nil {
+		return version{}, true, err
+	}
+	res.Body.Close()
+	switch {
+	case res.StatusCode >= 200 && res.StatusCode < 300:
+	case moveRefused(res.StatusCode):
+		d.drop(ctx, tmp)
+		d.noMove = true
+		return version{}, false, nil
+	default:
+		d.drop(ctx, tmp)
+		return version{}, true, fmt.Errorf("moving %s into place on the WebDAV server: HTTP %d", file, res.StatusCode)
+	}
+	if _, err := d.check(ctx, real, file, len(data)); err != nil {
+		return version{}, true, err
+	}
+	return version{ETag: res.Header.Get("ETag"), NoCondRead: d.noCondRead, Blind: true}, true, nil
+}
+
+func (d *dav) etagOf(ctx context.Context, u string) (string, error) {
+	res, err := d.send(ctx, http.MethodHead, u, nil, nil)
+	if err != nil {
+		return "", err
+	}
+	res.Body.Close()
+	if res.StatusCode >= 500 && res.StatusCode != http.StatusNotImplemented {
+		return "", fmt.Errorf("asking the WebDAV server for %s: HTTP %d", file, res.StatusCode)
+	}
+	if res.StatusCode == http.StatusOK {
+		if e := res.Header.Get("ETag"); e != "" {
+			return e, nil
+		}
+	}
+	_, _, e := d.stat(ctx, u)
+	return e, nil
+}
+
+func (d *dav) putAs(ctx context.Context, name string, data []byte, etag string) (version, error) {
 	h := map[string]string{"Content-Type": "application/octet-stream"}
 	if etag != "" {
 		h["If-Match"] = etag
 	}
+	u := d.url(folder, name)
 	for try, writes := 0, 0; ; try++ {
-		res, err := d.send(ctx, http.MethodPut, d.url(folder, file), data, h)
+		res, err := d.send(ctx, http.MethodPut, u, data, h)
 		if err != nil {
 			return version{}, err
 		}
@@ -333,13 +498,9 @@ func (d *dav) put(ctx context.Context, data []byte, etag string) (version, error
 		switch {
 		case res.StatusCode >= 200 && res.StatusCode < 300:
 			writes++
-			he, cerr := d.check(ctx, d.url(folder, file), file, len(data))
+			he, cerr := d.check(ctx, u, name, len(data))
 			if cerr != nil {
 				if writes < 3 {
-					// the half file is a new version: the retry matches
-					// it — the ETag the PUT answered, else the one the
-					// check read; with neither, the old one goes, for it
-					// can't hold any more
 					if e := res.Header.Get("ETag"); e != "" {
 						h["If-Match"] = e
 					} else if he != "" {
@@ -351,14 +512,11 @@ func (d *dav) put(ctx context.Context, data []byte, etag string) (version, error
 				}
 				return version{}, cerr
 			}
-			// an ETag said here is the version written; with none, the
-			// next sync reads the file in full, as before
-			return version{ETag: res.Header.Get("ETag")}, nil
+			return version{ETag: res.Header.Get("ETag"), NoCondRead: d.noCondRead}, nil
 		case res.StatusCode == http.StatusPreconditionFailed:
 			return version{}, errChanged
 		case res.StatusCode == http.StatusForbidden && (try > 0 || d.there(ctx, d.url(folder)+"/")):
 			return version{}, d.forbidden(ctx)
-		// a 403 for a folder not there (a Synology) is made as a 404 is
 		case (res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusConflict || res.StatusCode == http.StatusForbidden) && try == 0:
 			if err := d.mkcol(ctx); err != nil {
 				return version{}, err
@@ -367,7 +525,7 @@ func (d *dav) put(ctx context.Context, data []byte, etag string) (version, error
 		case res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusConflict:
 			return version{}, d.nowhere(ctx, res.StatusCode)
 		}
-		return version{}, fmt.Errorf("writing %s to the WebDAV server: HTTP %d", file, res.StatusCode)
+		return version{}, fmt.Errorf("writing %s to the WebDAV server: HTTP %d", name, res.StatusCode)
 	}
 }
 
@@ -412,28 +570,42 @@ func (d *dav) check(ctx context.Context, u, name string, want int) (etag string,
 // length is the file at u's size as PROPFIND (Depth 0) says it; false when
 // it says none.
 func (d *dav) length(ctx context.Context, u string) (int64, bool) {
+	n, ok, _ := d.stat(ctx, u)
+	return n, ok
+}
+
+// stat is the file at u as PROPFIND (Depth 0) says it: its size (false when
+// it says none) and its getetag ("" when none).
+func (d *dav) stat(ctx context.Context, u string) (n int64, hasLen bool, etag string) {
 	res, err := d.send(ctx, "PROPFIND", u, nil, map[string]string{"Depth": "0"})
 	if err != nil {
-		return 0, false
+		return 0, false, ""
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusMultiStatus {
-		return 0, false
+		return 0, false, ""
 	}
 	var ms struct {
 		Responses []struct {
 			Length string `xml:"propstat>prop>getcontentlength"`
+			ETag   string `xml:"propstat>prop>getetag"`
 		} `xml:"response"`
 	}
 	if xml.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&ms) != nil {
-		return 0, false
+		return 0, false, ""
 	}
 	for _, r := range ms.Responses {
-		if n, err := strconv.ParseInt(strings.TrimSpace(r.Length), 10, 64); err == nil && n >= 0 {
-			return n, true
+		if etag == "" {
+			etag = strings.TrimSpace(r.ETag)
+		}
+		if hasLen {
+			continue
+		}
+		if m, err := strconv.ParseInt(strings.TrimSpace(r.Length), 10, 64); err == nil && m >= 0 {
+			n, hasLen = m, true
 		}
 	}
-	return 0, false
+	return n, hasLen, etag
 }
 
 func (d *dav) mkcol(ctx context.Context) error {

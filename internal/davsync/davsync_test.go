@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -49,6 +50,8 @@ type fakeDAV struct {
 	// gets are the reads, full those answered with the file, of bytes
 	// bytes in all, and notModified those answered 304
 	gets, full, bytes, notModified int
+	move, noMove                   bool
+	moves                          int
 }
 
 func (f *fakeDAV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +110,9 @@ func (f *fakeDAV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		b, _ := io.ReadAll(r.Body)
 		f.n++
-		f.puts++
+		if !strings.HasSuffix(r.URL.Path, ".part") {
+			f.puts++
+		}
 		f.files[r.URL.Path], f.etags[r.URL.Path] = b, fmt.Sprintf(`"%d"`, f.n)
 		if f.mtimes == nil {
 			f.mtimes = map[string]time.Time{}
@@ -126,6 +131,70 @@ func (f *fakeDAV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.dirs[p] = true
 		w.WriteHeader(http.StatusCreated)
+	case http.MethodHead:
+		if !f.move {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		b, ok := f.files[r.URL.Path]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if f.lastModified {
+			w.Header().Set("Last-Modified", f.mtimes[r.URL.Path].Format(http.TimeFormat))
+		} else {
+			w.Header().Set("ETag", f.etags[r.URL.Path])
+		}
+		w.Header().Set("Content-Length", fmt.Sprint(len(b)))
+		w.WriteHeader(http.StatusOK)
+	case http.MethodDelete:
+		if !f.move {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if _, ok := f.files[r.URL.Path]; !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		delete(f.files, r.URL.Path)
+		delete(f.etags, r.URL.Path)
+		w.WriteHeader(http.StatusNoContent)
+	case "MOVE":
+		if !f.move || f.noMove {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		b, ok := f.files[r.URL.Path]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		to, err := url.Parse(r.Header.Get("Destination"))
+		if err != nil || to.Host != r.Host {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_, there := f.files[to.Path]
+		if there && r.Header.Get("Overwrite") == "F" {
+			w.WriteHeader(http.StatusPreconditionFailed)
+			return
+		}
+		f.n++
+		f.moves++
+		f.puts++
+		f.files[to.Path], f.etags[to.Path] = b, fmt.Sprintf(`"%d"`, f.n)
+		delete(f.files, r.URL.Path)
+		delete(f.etags, r.URL.Path)
+		if f.mtimes == nil {
+			f.mtimes = map[string]time.Time{}
+		}
+		f.mtimes[to.Path] = time.Date(2026, 1, 1, 0, 0, f.n, 0, time.UTC)
+		if there {
+			w.WriteHeader(http.StatusNoContent)
+		} else {
+			w.WriteHeader(http.StatusCreated)
+		}
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
