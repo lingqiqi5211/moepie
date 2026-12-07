@@ -218,3 +218,50 @@ test("chromium en: the sidebar lists the Routing page's two parts under Routing"
   assert(over <= 0, `no sideways scroll (${over}px)`);
   assert.deepEqual(errors, []);
 });
+
+// clicking the hub's strategy chip on Live routing switches to the Routing groups
+// tab and highlights the target group or multi-account provider pool
+test("chromium en: clicking the hub strategy chip opens the Routing groups tab", async (t) => {
+  const browser = await chromium.launch({ channel: "chromium" });
+  const page = await (await browser.newContext({ viewport: { width: 1000, height: 620 }, reducedMotion: "reduce" })).newPage();
+  t.after(() => browser.close());
+  page.setDefaultTimeout(5000);
+  page.setDefaultNavigationTimeout(60000);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const poolRoute = {
+    id: "rpool", seq: 1, at: new Date(now - 5000).toISOString(), agent: "pi", asked: "codex/gpt-5",
+    model: "codex/gpt-5", provider: "codex", status: 200, ms: 800, ttft: 200, in: 100, out: 20, done: true,
+    order: [
+      { id: "codex:a1", provider: "codex", name: "Codex", kind: "account", model: "gpt-5", routing: "" },
+      { id: "codex:a2", provider: "codex", name: "Codex", kind: "account", model: "gpt-5", routing: "" },
+    ],
+    tries: [{ id: "codex:a1", model: "gpt-5", start: new Date(now - 5000).toISOString(), ms: 800, status: 200, done: true }],
+  };
+  const pool = { provider: "codex", name: "Codex", icon: "codex-color", kind: "account", routing: "", affinity: "", who: ["a1@example.com", "a2@example.com"] };
+  const baseServe = serve("en", true);
+  await page.route("**/*", async (r) => {
+    const url = new URL(r.request().url());
+    if (url.pathname === "/api/gateway/trace") {
+      if (url.searchParams.get("wait")) return new Promise(() => {});
+      return r.fulfill({ json: { mine: true, now: new Date().toISOString(), seq: 1, totals: { requests: 1, rerouted: 0, errors: 0 }, routes: [poolRoute] } });
+    }
+    if (url.pathname === "/api/groups") {
+      return r.fulfill({ json: { models, pools: [pool], deciders: [], found: true, groups: [found] } });
+    }
+    return baseServe(r);
+  });
+  await page.goto("http://magpie.test/?view=routing");
+  const chip = page.locator(".rt-hub i.rt-go[data-go='pool:codex']");
+  await chip.waitFor({ state: "visible" });
+  assert.equal(await page.locator("#rtPaneView").isVisible(), true);
+  assert.equal(await page.locator("#rtPaneGroups").isVisible(), false);
+
+  await chip.click();
+  const poolRow = page.locator(".rt-pool[data-provider='codex']");
+  await poolRow.waitFor({ state: "visible" });
+  assert.equal(await page.locator("#rtPaneGroups").isVisible(), true, "switches to Routing groups tab");
+  assert.equal(await page.locator("#rtPaneView").isVisible(), false, "hides Live routing tab");
+  assert.equal(await poolRow.evaluate((el) => el.classList.contains("rt-found")), true, "highlights target pool row");
+  assert.deepEqual(errors, []);
+});
