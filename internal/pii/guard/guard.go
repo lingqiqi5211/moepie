@@ -103,17 +103,29 @@ func Load(dir string) (*Model, error) {
 	return m, nil
 }
 
+// Close lets go of the CoreML program the model reads on, at once and
+// once, after a window being read on it: one read after is read on the
+// CPU. Whoever loaded the model closes it when it lets the model go;
+// nothing closes it on the garbage collector's say (#9335).
+func (m *Model) Close() {
+	if m.ml != nil {
+		m.ml.Close()
+	}
+}
+
 // logits are the network's scores for ids, from CoreML when it is there
 // and the window is long enough to gain by it, else over procs goroutines.
 func (m *Model) logits(ids []int, procs int) []float32 {
 	if m.ml != nil && len(ids) >= coremlMin {
 		lg, err := coremlRead(m.ml, m.net, ids)
-		if err == nil {
+		switch {
+		case err == nil:
 			m.mlFail.Store(nil)
 			return lg
+		case !errors.Is(err, coreml.ErrClosed): // closed is let go, not failed
+			e := err.Error()
+			m.mlFail.Store(&e)
 		}
-		e := err.Error()
-		m.mlFail.Store(&e)
 	}
 	return m.net.logits(ids, procs)
 }
