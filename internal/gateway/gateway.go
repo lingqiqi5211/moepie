@@ -464,6 +464,9 @@ type Call struct {
 // Server is the gateway.
 type Server struct {
 	client *http.Client
+	// recall is the reasoning of replies with calls, for a client that
+	// sends the calls back without it (reasoning_recall.go)
+	recall reasoningRecall
 	mu     sync.Mutex
 	recent []Call
 	calls  uint64 // the last Call.ID given
@@ -551,6 +554,7 @@ type Server struct {
 // New makes a gateway.
 func New() *Server {
 	redact.SetKeyPath(filepath.Join(settings.Dir(), "redact.key"))
+	redact.SetSentPath(filepath.Join(settings.Dir(), "redact-sent"))
 	return &Server{
 		// a request counted against a MaxRPM waits for room in its minute
 		// first (rpm.go); the ChatGPT backend is spoken to over HTTP/1.1
@@ -806,6 +810,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		s.subscription.abortAll()
 		provider.FlushServed() // what answered last, kept for the next start and the CLI
 		flushSticks()          // who answered which conversation, for the next start or the magpie handed over to
+		redact.FlushSent()     // how each text sent was masked, so the next start sends it the same
 		// the MCP servers the hub started end with the gateway
 		StopHub()
 	}()
@@ -1934,6 +1939,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	// the upstream names in force for this request, read once here rather
 	// than once per place a name is looked up below
 	r = withWires(r)
+	// whose reasoning a client that doesn't keep it is given back
+	// (reasoning_recall.go)
+	r = withRecallScope(r)
 	// secrets go as placeholders and come back as they were; the log has
 	// what the vendor saw and said. plain is the body as the agent wrote
 	// it, for a request that goes only where the user said it may go
@@ -4923,6 +4931,15 @@ func (s *Server) forward(ctx context.Context, p provider.Provider, to provider.P
 	}()
 	// the reply limit a vendor turned a larger one away over (maxoutput.go)
 	body = s.withinOutputCap(p, to, model, path, body)
+	// the reasoning a client that doesn't keep it was given with its
+	// calls, back on them (reasoning_recall.go); and this reply's
+	// remembered for the next
+	body = s.recalledReasoning(ctx, p, to, model, body)
+	defer func() {
+		if err == nil {
+			s.tapReasoning(ctx, p, to, model, body, res)
+		}
+	}()
 	res, err = s.forwardOnce(ctx, p, to, path, body, in)
 	if err == nil && res.StatusCode >= 400 {
 		// a reply limit over the vendor's own: asked again within it
@@ -8981,6 +8998,14 @@ func streamError(w http.ResponseWriter, proto provider.Protocol, model string, s
 	if byteCap && !ownShape && !alreadySaid {
 		ev.Text = text + " (request_too_large)"
 	}
+	lower := strings.ToLower(ev.Text)
+	switch {
+	case !overflow || ownShape:
+	case proto == provider.Anthropic && !strings.Contains(lower, "prompt is too long"):
+		ev.Text = "prompt is too long: " + ev.Text
+	case proto != provider.Anthropic && !strings.Contains(lower, "context_length_exceeded"):
+		ev.Text += " (context_length_exceeded)"
+	}
 	if byteCap && proto == provider.Responses {
 		// The Responses API has one code that says the input must be
 		// smaller. Codex reads only the code: server_error had it send
@@ -9133,7 +9158,7 @@ func writeErrorSaid(w http.ResponseWriter, proto provider.Protocol, status int, 
 // "输出过长" (the reply) isn't taken; bare "token数量超过上限" isn't either,
 // as a day's allowance is said so too.
 var tooLongRe = lazyre.New(`(?i)context_length_exceeded|prompt is too long|input is too long|(exceeds?|exceeded|over|beyond)( the)?( model'?s?)?( maximum)? context|context (length|limit|window) (exceeded|is exceeded)|context (window )?(is )?full\b|maximum context length|too many (input |prompt )?tokens|上下文(长度)?(超|过长)|超(过|出)(了)?(模型)?(的)?(最大)?上下文` +
-	`|input token count.*exceeds the maximum|maximum prompt length is \d|reduce the length of the messages|maximum allowed input length|longer than the model'?s context length|available context size|greater than the context length|prompt token count of [\d,]+ exceeds the limit|context window exceeds limit|exceeded model token limit|configured context size|prompt too long|prompt exceeds max length|context_window_exceeded|exceeded (max |maximum )?context length|range of input length should be|token limit exceeded|input tokens? (count )?(exceeds?|exceeded) (the )?(max(imum)? )?limit` +
+	`|input token count.*exceeds the maximum|maximum prompt length is \d|reduce the length of the messages|maximum allowed input length|longer than the model'?s context length|available context size|greater than the context length|prompt token count of [\d,]+ exceeds the limit|context window exceeds limit|exceeded model token limit|configured context size|prompt too long|prompt exceeds max length|context_window_exceeded|exceeded (max |maximum )?context length|range of input length should be|token limit exceeded|input tokens? (count )?(exceeds?|exceeded) (the )?(max(imum)? )?limit|prompt length (of )?\d+ (must (be )?less than|exceeds?|is (greater|more|larger) than) (the )?max(imum)? input length|\binput token limit is \d+ \(InferHub\.` +
 	`|(内容|输入|文本|提示词?|prompt|问题|对话|消息)(内容|文本)?(长度)?\s*(太长|过长|超长)|字数(太多|过多)` +
 	`|(内容|输入|文本|提示词?|prompt|问题|对话|消息)[^，。,.;；!！]{0,12}超(过|出)[^，。,.;；!！]{0,12}(长度|token|令牌|字数)` +
 	`|(输入|提示词?|prompt)\s*的?\s*(长度|token|令牌|字数)[^，。,.;；!！]{0,8}超(过|出)`)
