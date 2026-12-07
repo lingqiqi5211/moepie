@@ -134,6 +134,13 @@ type Key struct {
 	// every model it may use, of the accounts and keys it may use, names
 	// and balances included. Off, it is told none (#1981).
 	Quotas bool `json:"quotas,omitempty"`
+	// Browser holds the key to connecting the Magpie Browser extension
+	// (GET /v1/magpie/browser/extension) and nothing else: the key the
+	// GUI writes into the extension's zip (gui's browserKey), which lands
+	// in Downloads, where anyone who reads it has it. The gateway refuses
+	// it every other route, every model and MCP server among them
+	// (browserKeyGuard).
+	Browser bool `json:"browser,omitempty"`
 	// Expires is when the key stops working (an issued key, IssueKey);
 	// zero for one that doesn't. Prune removes it a while after.
 	Expires time.Time `json:"expires,omitzero"`
@@ -154,6 +161,12 @@ type Identity struct {
 	Models         []string
 	Accounts       []string
 	Quotas         bool
+	// Browser: the key may connect the Magpie Browser extension and do
+	// nothing else (Key.Browser).
+	Browser bool
+	// sum is the SHA-256 of the secret the request came with, so a
+	// connection kept open can tell the key was rotated since (Current).
+	sum [32]byte
 	// Expires is when the key stops working, its issuer's expiry if
 	// sooner; zero for never.
 	Expires time.Time
@@ -323,6 +336,9 @@ type Change struct {
 	Accounts []string `json:"accounts,omitempty"`
 	// Quotas is what "quotas-key" sets (#2216).
 	Quotas bool `json:"quotas,omitempty"`
+	// Browser is what "add-key" gives the new key: it may connect the
+	// Magpie Browser extension alone (Key.Browser).
+	Browser bool `json:"browser,omitempty"`
 	// Issues is what "issuer-key" sets: the key may issue short-lived
 	// keys under itself (Key.Issues).
 	Issues bool `json:"issues,omitempty"`
@@ -367,7 +383,7 @@ func Update(action string, in Change) (string, error) {
 			}
 			secret = Prefix + token
 		}
-		keys = append(keys, Key{ID: id, Name: name, Secret: secret})
+		keys = append(keys, Key{ID: id, Name: name, Secret: secret, Browser: in.Browser})
 	} else {
 		i := slices.IndexFunc(keys, func(k Key) bool { return k.ID == in.Key })
 		if i < 0 {
@@ -469,6 +485,9 @@ func Update(action string, in Change) (string, error) {
 			keys[i].Quotas = in.Quotas
 		case "issuer-key":
 			// may issue short-lived keys under itself (POST /v1/magpie/keys)
+			if in.Issues && keys[i].Browser {
+				return "", errors.New("This key is the Magpie Browser extension's, which can't issue keys: let another key of yours issue them")
+			}
 			if in.Issues && (keys[i].Issuer != "" || !keys[i].Expires.IsZero()) {
 				return "", errors.New("An issued key can't issue keys of its own: let a key of yours issue them")
 			}
