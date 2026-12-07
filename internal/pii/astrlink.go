@@ -222,14 +222,31 @@ func guardClassifyTurn(texts []string) ([][]redact.Found, error) {
 		}
 	}
 	gsrv.mu.Lock()
-	if gsrv.gen == gen && gsrv.m != nil { // not stopped meanwhile
+	// not stopped meanwhile: gsrv.m is m (only guardUnload takes it away,
+	// and it moves gen on)
+	kept := gsrv.gen == gen && gsrv.m != nil
+	if kept {
 		if gsrv.idle != nil {
 			gsrv.idle.Stop()
 		}
 		gsrv.idle = time.AfterFunc(idleAfter, guardIdle)
 	}
 	gsrv.mu.Unlock()
+	if !kept {
+		// stopped while it read, or loaded after a stop and never kept:
+		// no one else has it (Close is once, so one guardUnload closed
+		// already is left as it is)
+		closeGuard(m)
+	}
 	return out, nil
+}
+
+// closeGuard lets go of the native program a model reads on (CoreML's),
+// which nothing else does (#9335).
+func closeGuard(m spanFinder) {
+	if c, ok := m.(interface{ Close() }); ok {
+		c.Close()
+	}
 }
 
 // guardIdle lets the model go after idleAfter with no request, unless
@@ -244,15 +261,23 @@ func guardIdle() {
 	guardUnload()
 }
 
+// guardUnload lets the model go, and closes it after the lock: Close
+// waits for a window being read on CoreML, which a request reading it
+// may be doing (Stop doesn't wait for turns); that request reads the
+// rest on the CPU.
 func guardUnload() {
 	gsrv.mu.Lock()
 	if gsrv.idle != nil {
 		gsrv.idle.Stop()
 		gsrv.idle = nil
 	}
+	m := gsrv.m
 	gsrv.m = nil
 	gsrv.gen++
 	gsrv.mu.Unlock()
+	if m != nil {
+		closeGuard(m)
+	}
 }
 
 // guardLabels names the model's labels as Privacy Filter does, which is

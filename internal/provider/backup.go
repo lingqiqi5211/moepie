@@ -110,6 +110,13 @@ func Mirror(ps []Provider, gs []Group) error {
 		if p.ID == "" || p.ID != Slug(p.ID) || p.ID == "magpie" {
 			continue
 		}
+		// a provider kept on this computer isn't replaced by another
+		// computer's copy of its id, and one another computer keeps (one
+		// on its loopback, from a magpie that still sent it) is not here
+		// to be taken in
+		if p.OnThisDevice() || here[p.ID].OnThisDevice() {
+			continue
+		}
 		if h, ok := here[p.ID]; ok {
 			p = KeepSecrets(p, h, p.Key == "" && len(p.Keys) == 0)
 			p.KeepLogin, p.KeepLoginAs, p.SwitchOnly, p.DefaultMode = h.KeepLogin, h.KeepLoginAs, h.SwitchOnly, h.DefaultMode
@@ -118,9 +125,40 @@ func Mirror(ps []Provider, gs []Group) error {
 		}
 		out = append(out, p)
 	}
+	for _, h := range f.Providers { // and those kept here stay, whatever the others have
+		if h.OnThisDevice() {
+			out = append(out, h)
+		}
+	}
 	f.Providers = out
 	f.Groups = slices.DeleteFunc(slices.Clone(gs), func(g Group) bool { return g.ID == "" || g.ID != GroupSlug(g.ID) })
 	return store(f)
+}
+
+// SetThisDevice keeps a provider on this computer, out of sync, or lets it
+// sync again (Provider.ThisDevice); one on loopback, kept here without the
+// mark, syncs then all the same (SyncLocal).
+func SetThisDevice(id string, only bool) error {
+	p, err := Find(id)
+	if err != nil {
+		return err
+	}
+	p.ThisDevice = only
+	p.SyncLocal = !only && p.OnLoopback()
+	return Save(*p)
+}
+
+// SyncedOnly is the providers and their order without those kept on this
+// computer (OnThisDevice): what sync sends out.
+func SyncedOnly(ps []Provider, order []string) ([]Provider, []string) {
+	here := map[string]bool{}
+	out := slices.DeleteFunc(slices.Clone(ps), func(p Provider) bool {
+		if p.OnThisDevice() {
+			here[p.ID] = true
+		}
+		return here[p.ID]
+	})
+	return out, slices.DeleteFunc(slices.Clone(order), func(id string) bool { return here[id] })
 }
 
 // Carried is the plugins a backup or a sync carries: those added from npm

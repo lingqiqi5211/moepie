@@ -114,14 +114,41 @@ func MirrorOrder(order []string) error {
 	if err != nil {
 		return err
 	}
+	kept := map[string]bool{}
+	for _, p := range f.Providers {
+		if p.OnThisDevice() {
+			kept[p.ID] = true
+		}
+	}
 	out := []string{}
 	seen := map[string]bool{}
-	for _, id := range slices.Concat(order, f.Order) {
+	for _, id := range order {
 		if id != "" && !seen[id] {
 			seen[id] = true
 			out = append(out, id)
 		}
 	}
+	var tail []string
+	at := 0 // where the next one kept here goes: after the last placed before it
+	for _, id := range f.Order {
+		if id == "" {
+			continue
+		}
+		if seen[id] {
+			if i := slices.Index(out, id); i >= 0 {
+				at = i + 1
+			}
+			continue
+		}
+		seen[id] = true
+		if kept[id] {
+			out = slices.Insert(out, at, id)
+			at++
+			continue
+		}
+		tail = append(tail, id)
+	}
+	out = append(out, tail...)
 	if slices.Equal(out, f.Order) {
 		return nil
 	}

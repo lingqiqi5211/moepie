@@ -241,3 +241,81 @@ func TestAgyThirdPartyQuotaThroughThePlugin(t *testing.T) {
 		t.Fatalf("the vendor was asked for Claude %d times and the other model %d, want once each", claude, other)
 	}
 }
+
+const agyTUIThirdParty = "agy-tui: Antigravity quota reached: Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h41m53s."
+
+const agyTUIThirdPartyReset = 4*time.Hour + 41*time.Minute + 53*time.Second
+
+func TestAgyTUIQuotaRestsTheModelNotTheAccount(t *testing.T) {
+	for _, said := range []string{
+		agyTUIThirdParty,
+		"agy-tui: Antigravity quota reached: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h41m53s.",
+	} {
+		t.Run(said[36:58], func(t *testing.T) {
+			fresh(t)
+			acct := func(model string) candidate {
+				return candidate{p: provider.PluginForTest("agy-tui", "agy-tui"), model: model, rest: "agy-tui"}
+			}
+			opus, neon := acct("claude-opus-5-5"), acct("gemini-4-neon")
+			r := (&Server{}).restAfter(opus, http.StatusTooManyRequests, http.Header{"Retry-After": {"16913"}}, []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"`+said+`"}}`))
+			if r.Why != failQuota || r.Key != opus.restID() || r.Model != opus.model {
+				t.Fatalf("rest: %+v, want the model %s", r, opus.restID())
+			}
+			if d := time.Until(r.Until); r.By != "resets" || d < agyTUIThirdPartyReset-time.Minute || d > agyTUIThirdPartyReset {
+				t.Fatalf("Opus rests %v by %q, not the %v the notice says", d, r.By, agyTUIThirdPartyReset)
+			}
+			if _, _, held := timedHeld([]candidate{opus}); !held {
+				t.Fatal("Opus, refused until its reset, is asked again")
+			}
+			if r, ok := restingOf(neon); ok {
+				t.Fatalf("Gemini 4 Neon rests with Opus's pool: %+v", r)
+			}
+			if _, _, held := timedHeld([]candidate{neon}); held {
+				t.Fatal("Gemini 4 Neon is answered Opus's 429 from the rest")
+			}
+		})
+	}
+	// relay framing of agy-tui's notice rests the model on the key, not the whole key
+	fresh(t)
+	c := candidate{p: provider.Provider{ID: "relay", Key: "k"}, model: "claude-opus-5-5", rest: "relay"}
+	if r := (&Server{}).restAfter(c, http.StatusTooManyRequests, http.Header{}, []byte(`{"error":{"message":"`+agyTUIThirdParty+`","type":"rate_limit_error"}}`)); r.Key != c.restID() || r.Model != c.model {
+		t.Fatalf("agy-tui's refusal through a relay rested %+v, want the model", r)
+	}
+}
+
+func TestAgyTUIQuotaThroughThePlugin(t *testing.T) {
+	var mu sync.Mutex
+	var claude, other int
+	t.Setenv("FAKE_NO_FREE", "1")
+	pid := besideFake(t, "agy-tui", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "/messages") {
+			claude++
+			w.Header().Set("Retry-After", "16913")
+			w.WriteHeader(http.StatusTooManyRequests)
+			io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"`+agyTUIThirdParty+`"}}`)
+			return
+		}
+		other++
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, sse(`data: {"choices":[{"delta":{"content":"hello"}}]}`,
+			`data: {"choices":[{"delta":{},"finish_reason":"stop"}]}`, `data: [DONE]`))
+	}))
+	s := New()
+	for i := range 2 {
+		if code, body := postAs(t, s, "", `{"model":"`+pid+`/fake-claude","messages":[{"role":"user","content":"hi"}]}`); code != http.StatusTooManyRequests {
+			t.Fatalf("the Claude model, ask %d: %d %s", i+1, code, body)
+		}
+	}
+	code, body := postAs(t, s, "", `{"model":"`+pid+`/fake-1","messages":[{"role":"user","content":"hi"}]}`)
+	mu.Lock()
+	defer mu.Unlock()
+	if code != 200 || !strings.Contains(body, "hello") {
+		t.Fatalf("the Gemini pool's model: %d %s", code, body)
+	}
+	if claude != 1 || other != 1 {
+		t.Fatalf("the vendor was asked for Claude %d times and the other model %d, want once each", claude, other)
+	}
+}

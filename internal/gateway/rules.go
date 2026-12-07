@@ -190,7 +190,7 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 		}
 	}
 	turnRules.Lock()
-	tr, had := turnRules.m[key]
+	tr, had := ruleOf(key) // the file's, after a restart
 	turnRules.Unlock()
 	if had && now.Sub(tr.at) > stickKeep {
 		had = false
@@ -253,6 +253,7 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 		if had {
 			q.Intent = tr.intent // as the classifier said when the turn began
 		}
+		defer noteRules() // once turnRules is let go
 		turnRules.Lock()
 		defer turnRules.Unlock()
 		switch {
@@ -340,6 +341,7 @@ func ruleFor(key string, g provider.Group, ms []provider.Member, req *Request, a
 	if i := provider.MatchRule(g.Rules, q); i >= 0 {
 		hit.N, hit.Use, hit.More, hit.When = i+1, g.Rules[i].Use, g.Rules[i].More, g.Rules[i].Conditions()
 	}
+	defer noteRules() // once turnRules is let go
 	turnRules.Lock()
 	defer turnRules.Unlock()
 	input, answered, hour := tr.input, tr.answered, tr.hour
@@ -428,9 +430,10 @@ func ruleAnswered(key string, u Usage, cold time.Duration) {
 	if n <= 0 {
 		return
 	}
+	defer noteRules() // once turnRules is let go
 	turnRules.Lock()
 	defer turnRules.Unlock()
-	if tr, ok := turnRules.m[key]; ok {
+	if tr, ok := ruleOf(key); ok {
 		now := ruleClock()
 		tr.input, tr.answered, tr.hour, tr.cold = n, now, tr.hour.after(u, now), cold
 		turnRules.m[key] = tr
