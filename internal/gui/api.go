@@ -2888,6 +2888,14 @@ func held(h http.Handler) http.Handler {
 			// anything that may have written drops what was held, once it
 			// has answered with it
 			defer provider.Changed()
+			if api {
+				// and one from magpie's own window (noFramedAPI), not a
+				// plugin's page, is the user's own change, which a list
+				// named for the Codex app reaches the running app for at
+				// once (ashh on Discord: a provider added or dragged
+				// waited for a restart)
+				provider.UserAsked()
+			}
 		}
 		h.ServeHTTP(rw, r)
 	})

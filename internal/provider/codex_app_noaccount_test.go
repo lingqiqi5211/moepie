@@ -85,3 +85,48 @@ func TestCodexNoAccountSwitchRestartsNothing(t *testing.T) {
 		t.Fatalf("switched on a provider that takes the account: ended %v, want [100]", got)
 	}
 }
+
+// Codex's sign-in made Always magpie while magpie served Codex for its
+// used-up account (#6140): Codex's config stays as the takeover wrote it
+// (magpie its provider, no requires_openai_auth), and only the takeover
+// ends. The app-servers the takeover started read no account, as Always
+// magpie has them, so none is restarted, with Restart the Codex app to
+// follow on or off, and the row never says the app is still on the
+// takeover's app-server. A takeover that ends with the config changed
+// still restarts it.
+func TestCodexTakeoverEndedIntoAlwaysMagpieRestartsNothing(t *testing.T) {
+	signIn(t)
+	s := stubCodexApp(t)
+	oldNo := CodexNoAccount
+	t.Cleanup(func() { CodexNoAccount = oldNo })
+	noAccount := true
+	CodexNoAccount = func() bool { return noAccount }
+	now := time.Now()
+	idle := func() (int, time.Time) { return 0, now.Add(-time.Minute) }
+	step := func() []int { return codexAppStep(context.Background(), now, idle) }
+
+	s.route, s.running = "magpie,noauth", []int{60}
+	step()
+	s.on = true
+	if got := step(); !slices.Equal(got, []int{60}) {
+		t.Fatalf("the takeover: ended %v, want [60]", got)
+	}
+	step()
+	s.on = false // Always magpie: the config as the takeover left it
+	for range 3 {
+		if got := step(); got != nil {
+			t.Fatalf("the takeover ended into Always magpie: ended %v", got)
+		}
+	}
+
+	// the takeover again, then its end with the provider taking the
+	// account again: restarted, as before
+	s.on = true
+	if got := step(); !slices.Equal(got, []int{100}) {
+		t.Fatalf("the takeover again: ended %v, want [100]", got)
+	}
+	noAccount, s.on = false, false
+	if got := step(); !slices.Equal(got, []int{101}) {
+		t.Fatalf("the takeover's end on a provider that takes the account: ended %v, want [101]", got)
+	}
+}

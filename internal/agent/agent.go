@@ -198,6 +198,12 @@ type Agent struct {
 	// its sign-in only as it opens, sends nothing on it till it is opened
 	// again (MasterYi on Discord).
 	AppOut func() bool
+	// DeskAt is when magpie named its model list for the Codex app
+	// (model_catalog_json beside the ChatGPT sign-in), zero while none.
+	DeskAt func() time.Time
+	// DeskList is the models magpie's list for the Codex app names now,
+	// "" while none or unreadable.
+	DeskList func() string
 	// HoldMatters reports Codex takes magpie's models beside a ChatGPT
 	// sign-in, so that magpie is its provider while the Codex app holds
 	// the account (out), or is that already: what the app holds is read
