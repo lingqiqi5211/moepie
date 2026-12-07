@@ -40,6 +40,8 @@
   --tk-s: #1a7f45; --tk-k: #7c3aed; --tk-f: #1d4ed8; --tk-n: #b45309; --tk-v: #0e7490; --tk-o: #a21caf; --tk-c: #85858d;
   /* what a chart tells apart: providers, agents, models */
   --c1: #4f46e5; --c2: #0ea5e9; --c3: #10b981; --c4: #f59e0b; --c5: #ec4899; --c6: #8b5cf6; --c7: #64748b;
+  /* moepie brand mark (Scheme 3D) */
+  --mp-s1: #4f46e5; --mp-s2: #7c3aed; --mp-b1: #0ea5e9; --mp-b2: #6366f1; --mp-tint: rgba(79, 70, 229, .08); --mp-halo-op: .26;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -75,6 +77,7 @@
     --logo-invert: 1;
     --tk-s: #98d8a4; --tk-k: #c4b5fd; --tk-f: #93c5fd; --tk-n: #f2b544; --tk-v: #67e8f9; --tk-o: #f0abfc; --tk-c: #8b8b94;
     --c1: #a5b4fc; --c2: #7dd3fc; --c3: #6ee7b7; --c4: #fcd34d; --c5: #f9a8d4; --c6: #c4b5fd; --c7: #94a3b8;
+    --mp-s1: #a5b4fc; --mp-s2: #c4b5fd; --mp-b1: #7dd3fc; --mp-b2: #a5b4fc; --mp-tint: rgba(165, 180, 252, .12); --mp-halo-op: .34;
   }
 }
 :root[data-theme="dark"] {
@@ -89,6 +92,7 @@
   --logo-invert: 1;
   --tk-s: #98d8a4; --tk-k: #c4b5fd; --tk-f: #93c5fd; --tk-n: #f2b544; --tk-v: #67e8f9; --tk-o: #f0abfc; --tk-c: #8b8b94;
   --c1: #a5b4fc; --c2: #7dd3fc; --c3: #6ee7b7; --c4: #fcd34d; --c5: #f9a8d4; --c6: #c4b5fd; --c7: #94a3b8;
+  --mp-s1: #a5b4fc; --mp-s2: #c4b5fd; --mp-b1: #7dd3fc; --mp-b2: #a5b4fc; --mp-tint: rgba(165, 180, 252, .12); --mp-halo-op: .34;
 }
 /* Okabe–Ito qualitative series (#2073): adjacent series stay apart in hue and
    lightness in both light and dark themes */
