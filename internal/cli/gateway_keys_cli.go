@@ -111,6 +111,9 @@ func gatewayKeysTo(out io.Writer, args []string) error {
 			} else if k.Issues {
 				state += ", issues keys"
 			}
+			if k.Browser {
+				state += ", browser only"
+			}
 			// a key that names accounts and no model may use only its
 			// accounts' providers' models (access.HeldModels)
 			models := "all"

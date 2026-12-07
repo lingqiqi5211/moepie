@@ -19,6 +19,7 @@ import (
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/claudebridge"
 	"github.com/yetone/magpie/internal/claudetui"
+	"github.com/yetone/magpie/internal/coderun"
 	"github.com/yetone/magpie/internal/codexrelay"
 	"github.com/yetone/magpie/internal/davsync"
 	"github.com/yetone/magpie/internal/gateway"
@@ -184,6 +185,11 @@ var (
 
 // Main runs magpie with os.Args, at the version the build was stamped with.
 func Main(v string) {
+	if coderun.Helping() {
+		// internal: a browser run script, in a process of its own; it reads
+		// and writes no file of magpie's
+		os.Exit(coderun.Main())
+	}
 	version = v
 	// before anything reads or writes a file: no home, or a relative one,
 	// would put the agents' configs and magpie's keys under the working
