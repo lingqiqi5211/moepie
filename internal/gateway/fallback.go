@@ -1295,7 +1295,7 @@ func quotaHeld(cs []candidate) (Rest, time.Time, bool) {
 	now := time.Now()
 	for i, c := range cs {
 		r, ok := restingOf(c)
-		if !ok || c.p.Account != nil || r.there || r.Why != failQuota && r.Why != failCredit || !quotaStatus(r.Status) || r.said == "" {
+		if !ok || c.p.Account != nil && !copilotHeld(c, r) || r.there || r.Why != failQuota && r.Why != failCredit || !quotaStatus(r.Status) || r.said == "" {
 			return Rest{}, time.Time{}, false
 		}
 		at := r.asksAt(now)
@@ -1310,6 +1310,14 @@ func quotaHeld(cs []candidate) (Rest, time.Time, bool) {
 		}
 	}
 	return first, back, len(cs) > 0
+}
+
+// copilotHeld says c, a Copilot account, rests on GitHub's 402 for its
+// allowance (copilotQuotaOut): held as a key is, as it spends no resets
+// by itself, and asked again before its rest ends it is refused the same
+// (AlanOpsLab, plugins#2123).
+func copilotHeld(c candidate, r Rest) bool {
+	return copilotAccount(c.p) && r.Why == failQuota && r.Status == http.StatusPaymentRequired
 }
 
 // timedHeld is the refusal to give again, without asking, when every
@@ -1338,6 +1346,65 @@ func timedHeld(cs []candidate) (Rest, time.Time, bool) {
 		}
 	}
 	return first, back, len(cs) > 0
+}
+
+// overloadHeld is, when every candidate of cs rests and at least one
+// of them because its vendor said it is overloaded (restOverload), the
+// rest of the first overloaded one, and when the first of them is
+// asked again. The others rest for a time their vendor named, or out
+// of their allowance (vendorTimed, or a quota or credit rest not asked
+// again before then): asked before then, an overloaded one is overloaded
+// still, and asked as the agent retries it is answered at once with
+// Retry-After rather than hammering an overloaded account.
+func overloadHeld(cs []candidate) (Rest, time.Time, bool) {
+	var first Rest
+	var back time.Time
+	over := false
+	now := time.Now()
+	for _, c := range cs {
+		r, ok := restingOf(c)
+		if !ok || r.there {
+			return Rest{}, time.Time{}, false
+		}
+		at := r.asksAt(now)
+		if !now.Before(at) {
+			return Rest{}, time.Time{}, false
+		}
+		switch {
+		case overloadRested(r):
+			if !over {
+				first, over = r, true
+			}
+		case vendorTimed(c, r), r.Why == failQuota || r.Why == failCredit:
+		default:
+			return Rest{}, time.Time{}, false
+		}
+		if back.IsZero() || at.Before(back) {
+			back = at
+		}
+	}
+	return first, back, over
+}
+
+// overloadResting says c rests because its vendor said it is
+// overloaded (restOverload), and isn't back yet.
+func overloadResting(c candidate) bool {
+	r, ok := restingOf(c)
+	return ok && !r.there && overloadRested(r) && time.Now().Before(r.asksAt(time.Now()))
+}
+
+// overloadedFailure says a try's failure is its vendor too busy for the
+// request, as restAfterMarked reads it to rest the model on the account
+// (vendorOverloaded, restOverload).
+func overloadedFailure(c candidate, status int, header http.Header, body []byte) bool {
+	status = failedNamed(header, carriedStatus(status, body))
+	if c.model == "" || failureOf(c, status, body) != failOther {
+		return false
+	}
+	if modelRefused(status, body) || codeAssistModelMissing(c.p, status, body) || zcodeTrialBlocked(c, status, body) {
+		return false
+	}
+	return vendorOverloaded(status, body)
 }
 
 // vendorTimed says whether r, c's rest, is a 429's for the time its vendor
@@ -1964,6 +2031,11 @@ const (
 	// lastRetries is how many times the last one left is tried again after
 	// a failure that passes — a busy vendor, a dropped connection.
 	lastRetries = 2
+	// overloadAsks: one request asks a model on one account its vendor
+	// said is overloaded (vendorOverloaded) at most this many times, the
+	// second once its rest is over (restOverload, noteBusy); then the
+	// next account is asked, or the agent is told
+	overloadAsks = 2
 	// rateRetries is as many for a rate limit, which takes longer to
 	// clear than a busy moment: pauses of 1, 2 and 4s, or what Retry-After
 	// says, under half a minute in all
@@ -4420,7 +4492,14 @@ func streamStatus(msg string) int {
 		return 400
 	case strings.Contains(l, "overloaded"):
 		return 529
-	case creditWords.MatchString(msg) && !strings.Contains(l, "rate"):
+	case demanded(wordsOf([]byte(msg))):
+		// the vendor too busy for anyone just now ("We're experiencing
+		// high demand right now … or upgrade to a monthly subscription"),
+		// as overloaded, never a 402
+		return 529
+	case creditWords.Match(wordsOf([]byte(msg))) && !strings.Contains(l, "rate"):
+		// the words without a plugin's own (pluginGloss): AutoClaw's
+		// "credits route" is how the plugin checked the sign-in
 		return 402
 	case strings.Contains(l, "rate_limit"), strings.Contains(l, "rate limit"), strings.Contains(l, "too many"), quotaSaid(msg):
 		return 429

@@ -59,30 +59,49 @@ type busyTry struct {
 }
 
 // busy says whether a failure is one a member may be over in a moment:
-// overloaded, unavailable, timed out, or a rate limit that isn't the
-// plan's or the money's, nor an account's token wall (walled). A proxy
-// that refused the connection, a quota used up, response protection's
-// 502, or an upstream that answered a stream request with a whole reply
-// (didNotStream) isn't: each fails the same however often it is asked.
+// overloaded, unavailable, timed out, too busy (demandRefused), or a
+// rate limit that isn't the plan's or the money's, nor an account's
+// token wall (walled). A proxy that refused the connection, a quota used
+// up, response protection's 502, or an upstream that answered a stream
+// request with a whole reply (didNotStream) isn't: each fails the same
+// however often it is asked.
 func busy(status int, body []byte) bool {
-	switch status {
-	case 408, 500, 502, 503, 504, 529:
+	switch {
+	case status == 408 || status == 500 || status == 502 || status == 503 || status == 504 || status == 529:
 		return failure(status, body) == failOther && !protectionRefused(status, body) &&
 			!bytes.Contains(body, []byte(didNotStream))
-	case 429:
-		return failure(status, body) == failRate && !creditWords.Match(wordsOf(body)) && !walled(body)
+	case status == 429:
+		return failure(status, body) == failRate && !moneySaid(body) && !walled(body)
+	case demandRefused(status, wordsOf(body)):
+		// the vendor too busy for anyone just now under another status,
+		// AutoClaw's 403 "We're experiencing high demand right now.
+		// Please try again shortly" (煮酒 on Discord, 12-07)
+		return failure(status, body) == failOther
 	}
 	return false
 }
 
+// moneySaid says a 429's body names billing or credit rather than a
+// short per-minute rate limit or temporary high demand.
+func moneySaid(body []byte) bool {
+	w := wordsOf(body)
+	return creditWords.Match(w) && !minuteLimit(w) && !demanded(w)
+}
+
 // noteBusy adds c to the members to ask again, once, with when its vendor
-// said it may be asked.
+// said it may be asked, or its rest for an overload ends.
 func noteBusy(list []busyTry, c candidate, header http.Header) []busyTry {
 	if slices.ContainsFunc(list, func(b busyTry) bool { return b.c.restKey() == c.restKey() && b.c.effort == c.effort }) {
 		return list
 	}
 	now := time.Now()
-	return append(list, busyTry{c: c, ready: now.Add(retryAfter(header, now))})
+	ready := now.Add(retryAfter(header, now))
+	if r, ok := restingOf(c); ok && overloadRested(r) && r.Until.After(ready) {
+		// its vendor said it is overloaded: asked again once that rest is
+		// over, longer each time (restOverload), not at the round's pause
+		ready = r.Until
+	}
+	return append(list, busyTry{c: c, ready: ready})
 }
 
 // waitsOf is how long a member may be kept for replan: its own Patience
@@ -159,12 +178,46 @@ func replan(list []busyTry, round int, waitFrom time.Time, fallback time.Duratio
 	var next, later []candidate
 	for _, b := range alive {
 		if b.ready.After(at) {
+			if restsOverloaded(b) {
+				continue // carried to the round after (carriedOver)
+			}
 			later = append(later, b.c) // still asking for time: after those back
 			continue
 		}
 		next = append(next, b.c)
 	}
+	if len(next) == 0 {
+		// none is back by the pause: those asking for time are asked
+		// after it as before, an overloaded one held as the last left
+		for _, b := range alive {
+			if b.ready.After(at) && restsOverloaded(b) {
+				later = append(later, b.c)
+			}
+		}
+	}
 	return append(next, later...), wait, true
+}
+
+// restsOverloaded: b's vendor said it is overloaded, and it rests so
+// (restOverload). Asked before that rest is over, it would be held, the
+// agent answered the 529 as the last one left (overloadHeld).
+func restsOverloaded(b busyTry) bool {
+	r, ok := restingOf(b.c)
+	return ok && overloadRested(r)
+}
+
+// carriedOver is what of list a round of replan leaves for the round
+// after: a member resting for an overload past the round's pause, asked
+// once that rest is over, while its patience lasts (#9367).
+func carriedOver(list []busyTry, next []candidate) []busyTry {
+	var keep []busyTry
+	for _, b := range list {
+		asked := slices.ContainsFunc(next, func(c candidate) bool { return c.restKey() == b.c.restKey() && c.effort == b.c.effort })
+		if !asked && restsOverloaded(b) {
+			keep = append(keep, b)
+		}
+	}
+	return keep
 }
 
 func minTime(a, b time.Time) time.Time {
