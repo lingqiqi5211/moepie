@@ -2656,7 +2656,7 @@ const ledUpEach = (x) => (x.up_calls > 0 ? (x.up_bytes || 0) / x.up_calls : 0);
 function drawLedUp(l, entering) {
   const box = $("#ledUp");
   if (!box) return;
-  box.hidden = !ledUpOpen || !(l.up_bytes > 0);
+  box.hidden = !ledUpOpen || !(l.up_bytes > 0) || ledVia === "direct" || ledVia === "reported";
   box.replaceChildren();
   if (box.hidden) return;
   const head = el("div", "led-bar");
@@ -2728,9 +2728,81 @@ let ledUpLast = null;
 function ledUpToggle(open) {
   ledUpOpen = open;
   try { localStorage.setItem("magpie.ledUp", open ? "1" : "0"); } catch {}
-  for (const b of document.querySelectorAll("#ledKpi .led-up-open")) b.setAttribute("aria-expanded", String(open));
+  for (const b of document.querySelectorAll("#ledTraffic .led-up-open")) b.setAttribute("aria-expanded", String(open));
   if (ledUpLast) drawLedUp(ledUpLast, open);
-  if (!open) $("#ledKpi .led-up-open")?.focus({ preventScroll: true });
+  if (!open) $("#ledTraffic .led-up-open")?.focus({ preventScroll: true });
+}
+
+const OV_ICO_TRAFFIC = "M3 5.5h10M10.5 3 13 5.5 10.5 8M13 10.5H3M5.5 8 3 10.5 5.5 13";
+let ledTrafficHasBytes = false;
+function renderLedTraffic(l) {
+  const bar = $("#ledTraffic");
+  if (!bar) return;
+  const allow = ledVia !== "direct" && ledVia !== "reported";
+  const hasBytes = allow && (l.up_bytes > 0 || l.down_bytes > 0);
+  ledTrafficHasBytes = hasBytes;
+  const flowOk = ledFlowAllowed();
+  if (!flowOk) ledFlowStop();
+  bar.replaceChildren();
+  if (!allow) {
+    bar.hidden = true;
+    return;
+  }
+
+  const main = el("div", "led-t-main");
+  const title = el("span", "led-t-k");
+  title.append(svg(OV_ICO_TRAFFIC, 14, 1.5), el("span", "", t("Gateway traffic")));
+  main.append(title);
+
+  // Only show the compact scope badge when part of the current view has no gateway bytes
+  let counted = 0;
+  if (l.up_calls > 0 && l.calls > 0 && l.up_calls < l.calls) counted = l.up_calls;
+  else if (!l.up_calls && ledVia === "" && l.calls > 0 && l.through?.calls > 0 && l.through.calls < l.calls && (l.direct?.calls > 0 || l.reported?.calls > 0)) counted = l.through.calls;
+  if (hasBytes && counted > 0) {
+    const canFilter = ledVia !== "through" && ((l.direct?.calls || 0) > 0 || (l.reported?.calls || 0) > 0);
+    const label = t("{n}/{total} via gateway", { n: ledNum(counted), total: ledNum(l.calls) });
+    const tip = t("Traffic counts only the {n} of {total} requests routed through the gateway. Click to show only gateway requests.", { n: ledNum(counted), total: ledNum(l.calls) });
+    if (canFilter) {
+      const chip = el("button", "led-t-scope", label);
+      chip.type = "button";
+      chip.title = tip;
+      chip.onclick = () => {
+        ledVia = "through";
+        ledOwn("via");
+        ledOffset = 0;
+        loadLedger().catch((e) => status(e.message, "err"));
+      };
+      main.append(chip);
+    } else {
+      const chip = el("span", "led-t-scope", label);
+      chip.title = tip;
+      main.append(chip);
+    }
+  }
+
+  if (hasBytes) {
+    const io = el("span", "parts led-io");
+    io.append(...usageParts(["↑ " + fmtBytes(l.up_bytes || 0), "↓ " + fmtBytes(l.down_bytes || 0), ...(l.image_files_saved > 0 ? [t("{n} saved by image files", { n: fmtBytes(l.image_files_saved) })] : [])]));
+    io.title = t("Sent upstream") + ": " + ledNum(l.up_bytes || 0) + " B\n" + t("Received") + ": " + ledNum(l.down_bytes || 0) + " B";
+    main.append(io);
+  }
+
+  const act = el("div", "led-t-act");
+  if (flowOk) act.append(ledFlowLine());
+  if (hasBytes && l.up_bytes > 0) {
+    const b = el("button", "led-up-open");
+    b.type = "button";
+    b.title = t("What the bytes sent upstream were made of");
+    b.setAttribute("aria-controls", "ledUp");
+    b.setAttribute("aria-expanded", String(ledUpOpen));
+    b.append(el("span", "", t("Upload breakdown")), el("span", "chev", "▾"));
+    b.onclick = () => ledUpToggle(!ledUpOpen);
+    act.append(b);
+  }
+
+  bar.append(main);
+  if (act.childNodes.length) bar.append(act);
+  bar.hidden = !(hasBytes || (flowOk && !!ledFlow.text));
 }
 
 function renderLedgerDash(l) {
@@ -2797,27 +2869,7 @@ function renderLedgerDash(l) {
   } else {
     reqCard.append(line(l.unpriced ? t(l.unpriced === 1 ? "{n} call had no known price and is not counted" : "{n} calls had no known price and are not counted", { n: l.unpriced }) : t("effective prices")));
   }
-  // the period's traffic, of the requests that kept it: up and down, and
-  // what image files saved on the way up. Its parts kept whole, never cut.
-  if (l.up_bytes > 0 || l.down_bytes > 0) {
-    const io = line(...usageParts(["↑ " + fmtBytes(l.up_bytes || 0), "↓ " + fmtBytes(l.down_bytes || 0), ...(l.image_files_saved > 0 ? [t("{n} saved by image files", { n: fmtBytes(l.image_files_saved) })] : [])]));
-    io.classList.add("parts", "led-io");
-    io.title = t("Sent upstream") + ": " + ledNum(l.up_bytes || 0) + " B\n" + t("Received") + ": " + ledNum(l.down_bytes || 0) + " B";
-    // the ↑ opens what those bytes were made of (drawLedUp)
-    if (l.up_bytes > 0) {
-      const up = io.firstElementChild;
-      const b = el("button", "led-jump led-up-open", up.textContent);
-      b.type = "button";
-      b.title = t("What the bytes sent upstream were made of");
-      b.setAttribute("aria-controls", "ledUp");
-      b.setAttribute("aria-expanded", String(ledUpOpen));
-      b.onclick = () => ledUpToggle(!ledUpOpen);
-      up.replaceChildren(b);
-    }
-    reqCard.append(io);
-  }
-  // and how fast it flows now, while requests are in flight (ledFlow)
-  reqCard.append(ledFlowLine());
+  renderLedTraffic(l);
 
   // 2. Tokens (Requests totals always include cache)
   const tokMain = [el("b", "v", fmtN(total))];
@@ -2863,21 +2915,36 @@ function renderLedgerDash(l) {
 // ---- how fast the gateway's traffic flows now
 const LED_FLOW_EVERY = 1000, LED_FLOW_SPAN = 3000;
 const ledFlow = { samples: [], timer: 0, text: "", reading: false };
+function ledFlowAllowed() {
+  if (ledVia === "direct" || ledVia === "reported") return false;
+  const today = sessISO(new Date());
+  if (ledDay && ledDay !== today) return false;
+  const range = periodDays(period);
+  if (range && range.to && range.to < today) return false;
+  return true;
+}
 function ledFlowLine() {
-  const s = el("span", "sub led-rate");
+  const s = el("span", "led-rate");
   s.hidden = !ledFlow.text;
-  s.textContent = ledFlow.text;
+  const dot = el("i", "dot");
+  dot.setAttribute("aria-hidden", "true");
+  s.append(dot, el("span", "live-k", t("Live")), el("span", "live-v", ledFlow.text));
   ledFlowStart();
   return s;
 }
 function ledFlowShow(text) {
   ledFlow.text = text;
-  for (const s of document.querySelectorAll("#ledKpi .led-rate")) {
-    if (s.textContent !== text) s.textContent = text;
+  for (const s of document.querySelectorAll("#ledTraffic .led-rate")) {
+    const v = s.querySelector(".live-v");
+    if (v && v.textContent !== text) v.textContent = text;
     s.hidden = !text;
   }
+  const bar = $("#ledTraffic");
+  if (bar && ledVia !== "direct" && ledVia !== "reported") {
+    bar.hidden = !(ledTrafficHasBytes || !!text);
+  }
 }
-const ledFlowOn = () => view === "usage" && usageTab === "requests" && !document.hidden;
+const ledFlowOn = () => view === "usage" && usageTab === "requests" && !document.hidden && ledFlowAllowed();
 function ledFlowStart() {
   if (ledFlow.timer || !ledFlowOn()) return;
   ledFlow.timer = setInterval(ledFlowTick, LED_FLOW_EVERY);
@@ -2907,7 +2974,7 @@ async function ledFlowTick() {
   const rate = (v) => t("{n}/s", { n: fmtBytes(Math.round(v)) });
   ledFlowShow(dt > 0 ? "↑ " + rate(up) + " · ↓ " + rate(down) : "");
 }
-document.addEventListener("visibilitychange", () => { if (document.hidden) ledFlowStop(); else if ($("#ledKpi .led-rate")) ledFlowStart(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) ledFlowStop(); else if ($("#ledTraffic .led-rate")) ledFlowStart(); });
 
 // the chart's two looks, as a pair of icons beside the metrics: columns
 // (the default) or lines
@@ -3040,6 +3107,7 @@ function drawLedTrend() {
   if (ledSplit === "callerKey" && !keyed) ledSplit = "model";
   pill($("#ledSplit"), "ledSplit", LED_SPLITS.filter(([id]) => id !== "callerKey" || keyed), ledSplit, (id) => { ledSplit = id; drawLedTrend(); });
   const chart = $("#ledChart"), rank = $("#ledRank");
+  l._via = ledVia;
   chart.drawn = ledLine ? ledLines : null;
   drawLedColumns(chart, l, ledSplit, ledMetric, false, (day) => {
     ledDay = ledDay === day ? "" : day;

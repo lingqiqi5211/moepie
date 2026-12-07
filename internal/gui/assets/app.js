@@ -18510,7 +18510,8 @@ function drawLedColumns(box, l, split, metric, compact, chooseDay, focusDay) {
   const speed = ledMean(metric);
   const max = Math.max(0, ...totals, ...(speed ? pts.flatMap((p) => top.map((c) => ledPart(metric, p.by?.[split]?.[c.id] || {}))) : []));
   if (!(max > 0)) {
-    plot.append(el("div", "none", t(metric === "cost" ? "No known price for these requests" : speed ? "No streamed replies timed in this period" : metric === "traffic" ? "No traffic counted in this period" : "Nothing in this period")));
+    const directOnly = metric === "traffic" && (l._via === "direct" || l._via === "reported" || (l.calls > 0 && !(l.through?.calls > 0) && ((l.direct?.calls || 0) > 0 || (l.reported?.calls || 0) > 0)));
+    plot.append(el("div", "none", t(metric === "cost" ? "No known price for these requests" : speed ? "No streamed replies timed in this period" : directOnly ? "Direct requests have no network traffic data" : metric === "traffic" ? "No traffic counted in this period" : "Nothing in this period")));
     return;
   }
   const topV = ledAxis(max);
@@ -18674,10 +18675,15 @@ function drawLedRank(box, l, split, metric, picked, choose, compact) {
     for (const x of top) x.color = colors.find((c) => c.id === x.id)?.color || "var(--faint)";
   }
   if (!list.length) return;
-  const sum = list.reduce((a, x) => a + ledValue(metric, x), 0) || 1;
-  const leader = Math.max(1, ledRankValue(metric, top[0]));
-  const one = (x, color, plain) => {
-    const b = el("button", "rk" + (plain ? " plain" : "") + (picked && picked === x.id ? " on" : ""));
+  const traffic = metric === "traffic";
+  const measured = traffic ? list.filter((x) => ledBytes(x) > 0) : list;
+  const unmeasured = traffic ? list.filter((x) => !(ledBytes(x) > 0)) : [];
+  const shownTop = traffic ? top.filter((x) => ledBytes(x) > 0) : top;
+  const shownRest = traffic ? rest.filter((x) => ledBytes(x) > 0) : rest;
+  const sum = measured.reduce((a, x) => a + ledValue(metric, x), 0) || 1;
+  const leader = Math.max(1, shownTop[0] ? ledRankValue(metric, shownTop[0]) : 1);
+  const one = (x, color, plain, uncounted) => {
+    const b = el("button", "rk" + (plain ? " plain" : "") + (uncounted ? " uncounted" : "") + (picked && picked === x.id ? " on" : ""));
     b.type = "button";
     const v = ledRankValue(metric, x), gs = ledGroupSpeed(x);
     const l1 = el("div", "rk-a");
@@ -18687,15 +18693,20 @@ function drawLedRank(box, l, split, metric, picked, choose, compact) {
     if (x.icon && split !== "model") l1.append(icon(x.icon));
     const nm = el("span", "rk-nm", t(x.name || x.id || "—"));
     nm.title = t(x.name || x.id || "");
-    const val = el("span", "rk-val", metric === "speed" ? gs?.text || "—" : ledFormatLong(metric, v));
-    if (metric === "speed" && gs?.title) val.title = gs.title;
+    const val = el("span", "rk-val" + (uncounted ? " faint" : ""), uncounted ? "—" : metric === "speed" ? gs?.text || "—" : ledFormatLong(metric, v));
+    if (uncounted) val.title = t("Not routed through the gateway; no wire bytes recorded");
+    else if (metric === "speed" && gs?.title) val.title = gs.title;
     l1.append(nm, val);
-    const bar = el("div", "rk-bar"), fill = el("i");
-    fill.style.width = Math.max(1.5, (100 * v) / leader).toFixed(1) + "%";
-    fill.style.background = color;
-    bar.append(fill);
+    let bar = null;
+    if (!uncounted) {
+      bar = el("div", "rk-bar");
+      const fill = el("i");
+      fill.style.width = Math.max(1.5, (100 * v) / leader).toFixed(1) + "%";
+      fill.style.background = color;
+      bar.append(fill);
+    }
     const more = [];
-    if (metric === "traffic") more.push("↑ " + fmtBytes(x.up_bytes || 0) + " · ↓ " + fmtBytes(x.down_bytes || 0));
+    if (metric === "traffic" && !uncounted) more.push("↑ " + fmtBytes(x.up_bytes || 0) + " · ↓ " + fmtBytes(x.down_bytes || 0));
     if (metric !== "calls") more.push(t(x.calls === 1 ? "{n} request" : "{n} requests", { n: ledNum(x.calls) }));
     if (metric !== "tokens") more.push(t("{n} tokens", { n: fmtN(allTokens(x)) }));
     if (metric !== "cost" && x.cost) more.push("≈" + fmtCost(x));
@@ -18706,25 +18717,39 @@ function drawLedRank(box, l, split, metric, picked, choose, compact) {
     const hit = cacheHitOf(x);
     if (hit !== null && !compact) more.push(t("hit rate {p}", { p: Math.round(100 * hit) + "%" }));
     // a speed is no one's share of all
-    if (!ledMean(metric)) more.push(Math.round((100 * v) / sum) + "%");
+    if (!ledMean(metric) && !uncounted) more.push(Math.round((100 * v) / sum) + "%");
     const l2 = el("div", "rk-b");
     more.forEach((m, i) => l2.append(...(i ? [" · ", m] : [m])));
     if (x.errors) l2.append(" · ", Object.assign(el("span", "rk-bad"), { textContent: t("{n} failed", { n: x.errors }) }));
     // of those, the replies magpie ended stuck in a loop (#1858)
     if (x.loops) l2.append(" · ", Object.assign(el("span", "rk-bad rk-loop"), { textContent: t("{n} looped", { n: ledNum(x.loops) }), title: t("Replies magpie ended because the model kept repeating itself") }));
-    b.append(l1, bar, l2);
+    b.append(...(bar ? [l1, bar, l2] : [l1, l2]));
     if (!plain) b.onclick = () => choose(x);
-    b.onpointerenter = () => box.chart?.emphasize?.(x.id);
-    b.onpointerleave = () => box.chart?.emphasize?.(null);
+    if (!uncounted) {
+      b.onpointerenter = () => box.chart?.emphasize?.(x.id);
+      b.onpointerleave = () => box.chart?.emphasize?.(null);
+    }
     return b;
   };
-  for (const x of top) box.append(one(x, x.color));
-  if (rest.length) {
-    const tot = rest.reduce((acc, x) => {
+  for (const x of shownTop) box.append(one(x, x.color));
+  if (shownRest.length) {
+    const tot = shownRest.reduce((acc, x) => {
       for (const k of ["calls", "errors", "loops", "input", "output", "cache_read", "cache_write", "cache_unknown", "cache_unknown_calls", "cost", "credits", "credited", "timed", "ttft_ms", "decode_ms", "decode_out", "decode_n", "floor_out", "floor_ms", "floor_n", "up_bytes", "down_bytes"]) acc[k] = (acc[k] || 0) + (x[k] || 0);
       return acc;
-    }, { id: "\0other", name: t("Other ({n})", { n: rest.length }) });
+    }, { id: "\0other", name: t("Other ({n})", { n: shownRest.length }) });
     box.append(one(tot, "var(--faint)", true));
+  }
+  if (unmeasured.length && !compact) {
+    const unCalls = unmeasured.reduce((a, x) => a + (+x.calls || 0), 0);
+    const det = el("details", "rk-uncounted");
+    if (picked && unmeasured.some((x) => x.id === picked)) det.open = true;
+    det.append(el("summary", "", t("Not counted in traffic ({n} · {calls})", {
+      n: ledNum(unmeasured.length),
+      calls: t(unCalls === 1 ? "{n} request" : "{n} requests", { n: ledNum(unCalls) }),
+    })));
+    for (const x of unmeasured) det.append(one(x, "var(--faint)", false, true));
+    det.ontoggle = () => ledRankEdges(box);
+    box.append(det);
   }
   box.scrollTop = kept;
   box.onscroll = () => ledRankEdges(box);

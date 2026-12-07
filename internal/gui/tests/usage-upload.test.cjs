@@ -58,11 +58,11 @@ function server(lang, sent) {
 }
 
 const L = {
-  en: { each: "≈ 1.1 MB a request", conv: "Conversation", tools: "Tool definitions", system: "System prompt", images: "Images", rest: "Not measured", agent: "Agent", model: "Model", made: "Made of", note: /whole conversation again/ },
-  zh: { each: "每个请求约 1.1 MB", conv: "会话内容", tools: "工具定义", system: "系统提示词", images: "图像", rest: "未测量", agent: "Agent", model: "模型", made: "组成", note: /整段对话/ },
-  "zh-TW": { each: "每個請求約 1.1 MB", conv: "會話內容", tools: "工具定義", system: "系統提示詞", images: "影像", rest: "未測量", agent: "Agent", model: "模型", made: "組成", note: /整段對話/ },
-  ja: { each: "1 リクエストあたり約 1.1 MB", conv: "会話", tools: "ツール定義", system: "システムプロンプト", images: "画像", rest: "未計測", agent: "エージェント", model: "モデル", made: "内訳", note: /会話全体/ },
-  de: { each: "≈ 1.1 MB pro Anfrage", conv: "Unterhaltung", tools: "Tool-Definitionen", system: "Systemprompt", images: "Bilder", rest: "Nicht gemessen", agent: "Agent", model: "Modell", made: "Zusammensetzung", note: /ganze Unterhaltung/ },
+  en: { btn: "Upload breakdown", each: "≈ 1.1 MB a request", conv: "Conversation", tools: "Tool definitions", system: "System prompt", images: "Images", rest: "Not measured", agent: "Agent", model: "Model", made: "Made of", note: /whole conversation again/ },
+  zh: { btn: "上传组成", each: "每个请求约 1.1 MB", conv: "会话内容", tools: "工具定义", system: "系统提示词", images: "图像", rest: "未测量", agent: "Agent", model: "模型", made: "组成", note: /整段对话/ },
+  "zh-TW": { btn: "上傳組成", each: "每個請求約 1.1 MB", conv: "會話內容", tools: "工具定義", system: "系統提示詞", images: "影像", rest: "未測量", agent: "Agent", model: "模型", made: "組成", note: /整段對話/ },
+  ja: { btn: "送信内訳", each: "1 リクエストあたり約 1.1 MB", conv: "会話", tools: "ツール定義", system: "システムプロンプト", images: "画像", rest: "未計測", agent: "エージェント", model: "モデル", made: "内訳", note: /会話全体/ },
+  de: { btn: "Upload-Aufteilung", each: "≈ 1.1 MB pro Anfrage", conv: "Unterhaltung", tools: "Tool-Definitionen", system: "Systemprompt", images: "Bilder", rest: "Nicht gemessen", agent: "Agent", model: "Modell", made: "Zusammensetzung", note: /ganze Unterhaltung/ },
 };
 
 async function open(browser, lang, width, sent, storage) {
@@ -92,9 +92,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       for (const width of [1180, 420]) {
         await t.test(lang + " " + width, async () => {
           const { ctx, p, errors } = await open(browser, lang, width, true);
-          const btn = p.locator("#ledKpi .led-io .led-up-open");
+          const btn = p.locator("#ledTraffic .led-up-open");
           assert.equal(await btn.count(), 1);
-          assert.equal((await btn.textContent()).trim(), "↑ 8.6 GB");
+          assert((await p.locator("#ledTraffic .led-io").textContent()).includes("↑ 8.6 GB"));
+          assert.equal((await btn.locator("span").first().textContent()).trim(), w.btn);
           assert.equal(await btn.getAttribute("aria-expanded"), "false");
           assert.equal(await p.locator("#ledUp").isVisible(), false);
           await btn.click();
@@ -118,7 +119,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
             [[w.agent, tables[0][0][1], tables[0][0][2]], ["Codex", "6.5 GB", "1.6 MB"], ["Claude Code", "2.1 GB", "525 KB"]],
             [[w.model, tables[1][0][1], tables[1][0][2]], ["gpt-5", "6.5 GB", "1.6 MB"], ["claude-sonnet", "2.1 GB", "525 KB"]],
           ]);
-          const sideways = await p.evaluate(() => [document.documentElement.scrollWidth - innerWidth, ...[...document.querySelectorAll("#ledKpi .blk, #ledUp")].map((b) => b.scrollWidth - b.clientWidth)]);
+          const sideways = await p.evaluate(() => [document.documentElement.scrollWidth - innerWidth, ...[...document.querySelectorAll("#ledKpi .blk, #ledTraffic, #ledUp")].map((b) => b.scrollWidth - b.clientWidth)]);
           assert(sideways.every((n) => n <= 1), `scrolls sideways: ${sideways}`);
 
           // a request's inline details: what its bytes were made of; one without parts, nothing
@@ -133,10 +134,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const state = await ctx.storageState();
           const again = await open(browser, lang, width, true, state);
           await again.p.locator("#ledUp").waitFor();
-          assert.equal(await again.p.locator("#ledKpi .led-up-open").getAttribute("aria-expanded"), "true");
+          assert.equal(await again.p.locator("#ledTraffic .led-up-open").getAttribute("aria-expanded"), "true");
           await again.p.locator("#ledUp .led-up-x").click();
           assert.equal(await again.p.locator("#ledUp").isVisible(), false);
-          assert.equal(await again.p.locator("#ledKpi .led-up-open").getAttribute("aria-expanded"), "false");
+          assert.equal(await again.p.locator("#ledTraffic .led-up-open").getAttribute("aria-expanded"), "false");
           assert.deepEqual([...errors, ...again.errors], []);
           await again.ctx.close();
           await ctx.close();
@@ -144,7 +145,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       }
       await t.test(lang + " nothing sent", async () => {
         const { ctx, p, errors } = await open(browser, lang, 1180, false);
-        assert.equal(await p.locator("#ledKpi .led-up-open").count(), 0);
+        assert.equal(await p.locator("#ledTraffic .led-up-open").count(), 0);
         assert.equal(await p.locator("#ledUp").isVisible(), false);
         assert.deepEqual(errors, []);
         await ctx.close();

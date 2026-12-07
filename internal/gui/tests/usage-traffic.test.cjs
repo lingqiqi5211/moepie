@@ -120,12 +120,21 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const state = { mode: "flowing", asked: 0 };
           const { ctx, p, errors } = await open(browser, lang, width, true, state);
           try {
-            // how fast it flows now, under the Requests card
-            const rate = p.locator("#ledKpi .led-rate:not([hidden])");
+            // how fast it flows now, in the dedicated gateway traffic bar under the KPI strip
+            const rate = p.locator("#ledTraffic .led-rate:not([hidden])");
             await rate.waitFor();
-            const [up, down] = rates((await rate.textContent()).trim());
+            const [up, down] = rates((await rate.locator(".live-v").textContent()).trim());
             assert(up > 0.7e6 && up < 1.3e6, `up ${up} B/s, the gateway sends 1 MB/s`);
             assert(down > 28e3 && down < 52e3, `down ${down} B/s, the gateway reads 40 KB/s`);
+            // at desktop width the traffic bar's left summary and right actions align on one row
+            if (width >= 1100) {
+              const aligned = await p.locator("#ledTraffic").evaluate((b) => {
+                const m = b.querySelector(".led-t-main").getBoundingClientRect();
+                const a = b.querySelector(".led-t-act").getBoundingClientRect();
+                return Math.abs((m.top + m.height / 2) - (a.top + a.height / 2));
+              });
+              assert(aligned <= 3, `traffic bar vertical misalignment: ${aligned}px`);
+            }
 
             // the chart's Traffic (6th metric, after First token)
             const pill = p.locator("#ledMetric .opt").nth(5);
@@ -152,7 +161,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
             const sub = (await rk.locator(".rk-b").allTextContents()).map((s) => s.split(" · ").slice(0, 2).join(" · "));
             assert.deepEqual(sub, ["↑ 44 MB · ↓ 8.8 MB", "↑ 22 MB · ↓ 4.4 MB"]);
 
-            const sideways = await p.evaluate(() => [document.documentElement.scrollWidth - innerWidth, ...[...document.querySelectorAll("#ledKpi .blk, #ledMetric")].map((b) => b.scrollWidth - b.clientWidth)]);
+            const sideways = await p.evaluate(() => [document.documentElement.scrollWidth - innerWidth, ...[...document.querySelectorAll("#ledKpi .blk, #ledTraffic, #ledMetric")].map((b) => b.scrollWidth - b.clientWidth)]);
             assert(sideways.every((n) => n <= 1), `scrolls sideways: ${sideways}`);
             if (shots) await p.locator(".led-trend").screenshot({ path: path.join(shots, `traffic-${engine}-${lang}-${width}.png`) });
             assert.deepEqual(errors, []);
@@ -180,17 +189,17 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const state = { mode: "flowing", asked: 0 };
       const { ctx, p, errors } = await open(browser, "en", 1180, true, state);
       try {
-        await p.locator("#ledKpi .led-rate:not([hidden])").waitFor();
+        await p.locator("#ledTraffic .led-rate:not([hidden])").waitFor();
         state.mode = "idle";
-        await p.locator("#ledKpi .led-rate[hidden]").waitFor({ state: "attached", timeout: 10000 });
-        assert.equal((await p.locator("#ledKpi .led-rate").textContent()), "");
+        await p.locator("#ledTraffic .led-rate[hidden]").waitFor({ state: "attached", timeout: 10000 });
+        assert.equal((await p.locator("#ledTraffic .led-rate .live-v").textContent()), "");
         // and it comes back when requests flow again
         state.mode = "flowing";
-        await p.locator("#ledKpi .led-rate:not([hidden])").waitFor({ timeout: 10000 });
+        await p.locator("#ledTraffic .led-rate:not([hidden])").waitFor({ timeout: 10000 });
 
         // leaving the Requests stops the asking
         await p.locator(":is(#usageTab .opt, .nav-s):visible").nth(0).click();
-        await p.waitForFunction(() => !document.querySelector("#ledKpi .led-rate:not([hidden])") || document.querySelector("#ledKpi").offsetParent === null);
+        await p.waitForFunction(() => !document.querySelector("#ledTraffic .led-rate:not([hidden])") || document.querySelector("#ledTraffic").offsetParent === null);
         const asked = state.asked;
         await p.waitForTimeout(2500);
         assert(state.asked - asked <= 1, `asked ${state.asked - asked} times after leaving the Requests`);
@@ -207,7 +216,71 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       try {
         // three answers read, each of them {}
         for (const end = Date.now() + 10000; state.asked < 3; await p.waitForTimeout(100)) assert(Date.now() < end, `asked ${state.asked} times`);
-        assert.equal(await p.locator("#ledKpi .led-rate:not([hidden])").count(), 0);
+        assert.equal(await p.locator("#ledTraffic .led-rate:not([hidden])").count(), 0);
+        assert.deepEqual(errors, []);
+      } finally {
+        await ctx.close();
+      }
+    });
+
+    // mixed gateway + direct requests: scope chip, no misleading 0 B / 0% in ranking,
+    // and direct-only view hides the gateway traffic bar and live rate
+    await t.test("mixed gateway and direct scope", async () => {
+      const state = { mode: "flowing", asked: 0 };
+      const ctx = await browser.newContext({ viewport: { width: 1180, height: 760 }, reducedMotion: "reduce" });
+      const p = await ctx.newPage();
+      const errors = [];
+      p.setDefaultTimeout(5000);
+      p.setDefaultNavigationTimeout(60000);
+      p.on("pageerror", (e) => errors.push(e.message));
+      const mixedPage = (via) => {
+        const gwShare = { id: "gpt-6.2-sol", name: "gpt-6.2-sol", calls: 546, errors: 1, input: 34_000_000, output: 0, cache_read: 0, cache_write: 0, cost: 8.23, up_bytes: 43_000_000, down_bytes: 111_000_000, up_calls: 546 };
+        const dirA = { id: "gemini-4-neon-xhigh", name: "gemini-4-neon-xhigh", calls: 968, errors: 0, input: 261_000_000, output: 0, cache_read: 0, cache_write: 0, cost: 97.94 };
+        const dirB = { id: "claude-opus-5-5", name: "claude-opus-5-5", calls: 420, errors: 0, input: 89_000_000, output: 0, cache_read: 0, cache_write: 0, cost: 28.0 };
+        const through = { calls: 546, input: 34_000_000, output: 0, cache_read: 0, cache_write: 0, cost: 8.23 };
+        const direct = { calls: 1388, input: 350_000_000, output: 0, cache_read: 0, cache_write: 0, cost: 125.94 };
+        const base = page(via !== "direct");
+        if (via === "direct") {
+          return { ...base, calls: 1388, total: 1388, up_bytes: 0, down_bytes: 0, up_calls: 0, through, direct, by: { model: [dirA, dirB], provider: [], agent: [] }, series: base.series.map((s) => ({ ...s, up_bytes: 0, down_bytes: 0, by: { model: {} } })) };
+        }
+        if (via === "through") {
+          return { ...base, calls: 546, total: 546, up_bytes: 43_000_000, down_bytes: 111_000_000, up_calls: 546, through, direct, by: { model: [gwShare], provider: base.by.provider, agent: base.by.agent } };
+        }
+        return { ...base, calls: 1934, total: 1934, up_bytes: 43_000_000, down_bytes: 111_000_000, up_calls: 546, through, direct, by: { model: [gwShare, dirA, dirB], provider: base.by.provider, agent: base.by.agent } };
+      };
+      const baseHandler = server("zh", true, state);
+      await p.route("**/*", async (route) => {
+        const url = new URL(route.request().url());
+        if (url.pathname === "/api/usage/requests") return route.fulfill({ json: mixedPage(url.searchParams.get("via") || "") });
+        return baseHandler(route);
+      });
+      try {
+        await p.goto("http://magpie.test/");
+        await p.locator('[data-view="usage"]').first().click();
+        await p.locator(":is(#usageTab .opt, .nav-s):visible").nth(1).click();
+        await p.locator("#ledTraffic .led-t-scope").waitFor();
+        await p.locator("#ledTraffic .led-rate:not([hidden])").waitFor();
+        assert.equal((await p.locator("#ledTraffic .led-t-scope").textContent()).trim(), "经网关 546/1,934");
+        // switch chart to Traffic: only measured models appear in top ranking; direct models move to .rk-uncounted with no 0 B
+        await reader.click(p, p.locator("#ledMetric .opt").nth(5));
+        assert.deepEqual(await p.locator("#ledRank > button.rk .rk-nm").allTextContents(), ["gpt-6.2-sol"]);
+        const un = p.locator("#ledRank .rk-uncounted");
+        assert.equal(await un.count(), 1);
+        assert((await un.locator("summary").textContent()).includes("2 项"));
+        await un.locator("summary").click();
+        assert.deepEqual(await un.locator(".rk.uncounted .rk-val").allTextContents(), ["—", "—"]);
+        assert(!(await un.textContent()).includes("0 B"), "uncounted items must not show 0 B");
+
+        // clicking the compact scope chip filters to through-gateway requests and hides the partial chip
+        await p.locator("#ledTraffic .led-t-scope").click();
+        await p.waitForFunction(() => document.querySelectorAll("#ledTraffic .led-t-scope").length === 0);
+        assert.equal(await p.locator("#ledRank .rk-uncounted").count(), 0);
+
+        // switching to direct-only hides the gateway traffic bar, stops live rate, and explains why chart has no bytes
+        await p.locator("#ledVia .blk").nth(2).click();
+        await p.waitForFunction(() => document.querySelector("#ledTraffic")?.hidden === true);
+        assert.equal(await p.locator("#ledTraffic .led-rate:not([hidden])").count(), 0);
+        assert.match((await p.locator("#ledChart .none").textContent()).trim(), /直连请求无网络流量数据/);
         assert.deepEqual(errors, []);
       } finally {
         await ctx.close();
