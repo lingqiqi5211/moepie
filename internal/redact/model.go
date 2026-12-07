@@ -60,8 +60,19 @@ func modelSpans(s string, o Options) []span {
 	}
 	var out []span
 	for _, f := range o.found[s] {
+		if f.Start < 0 || f.End > len(s) || f.Start >= f.End {
+			continue
+		}
 		kind := modelKinds[f.Label]
-		if kind == "" || !o.covers(modelCat(kind)) || f.Start < 0 || f.End > len(s) || f.Start >= f.End {
+		if f.Label == "private_url" && o.Secrets {
+			// a link it found goes as written, but for a key in it
+			// (linkKeys): AstrLink Guard calls every link private_url,
+			// one with a token in its path too, as Privacy Filter does
+			// some (https://aaa.com.cn/2dP9…vud/, #8552)
+			out = append(out, linkKeys(s, f.Start, f.End, f.Score)...)
+			continue
+		}
+		if kind == "" || !o.covers(modelCat(kind)) {
 			continue
 		}
 		a, b := f.Start, f.End
@@ -87,6 +98,9 @@ func modelSpans(s string, o Options) []span {
 		}
 		if a < b && utf8.ValidString(s[a:b]) && modelTakes(kind, s[a:b]) && modelFits(s, a, b, kind, o.args) && !(kind == "PERSON" && zhWordNotName(s, a, b)) {
 			out = append(out, span{a, b, kind, ByModel, f.Score, false})
+		} else if kind == "SECRET" && a < b {
+			// a link it took for a secret: its pieces written as keys
+			out = append(out, linkKeys(s, a, b, f.Score)...)
 		}
 	}
 	if o.covers(catPersonal) {
@@ -386,6 +400,148 @@ func modelFits(s string, a, b int, kind string, args bool) bool {
 	}
 	return true
 }
+
+// publicID says s[a:b] is a video's id on a public site (Bilibili BV/av or
+// YouTube id in its link), which should go as written unless named as a key.
+func publicID(s string, a, b int) bool {
+	v := s[a:b]
+	if bvidRe.MatchString(v) {
+		return true
+	}
+	if !youtubeID.MatchString(v) {
+		return false
+	}
+	return youtubeAt.MatchString(s[max(0, a-160):a])
+}
+
+var (
+	bvidRe    = lazyre.New(`^BV1[1-9A-HJ-NP-Za-km-z]{9}$|^(?i:av)[1-9]\d{0,11}$`)
+	youtubeAt = lazyre.New(`(?i)(?:^|[^a-z0-9.-])(?:(?:www|m|music)\.)?(?:(?:youtube|youtube-nocookie)\.com/(?:(?:watch|playlist)\?(?:[^\s"'<>&]*&)*(?:v|list)=|(?:shorts|embed|live|v|channel)/)|youtu\.be/)$`)
+	youtubeID = lazyre.New(`^[A-Za-z0-9_-]{10,64}$`)
+)
+
+// codeName says v is a name in code (class, product, identifier, host/route,
+// user-agent version, or class field) rather than a random secret key.
+func codeName(v string) bool {
+	if len(v) < 8 {
+		return false
+	}
+	up := 0
+	for i := 0; i < len(v); i++ {
+		if v[i] >= 'A' && v[i] <= 'Z' {
+			up++
+		}
+	}
+	if 3*up > len(v) {
+		return false
+	}
+	if numberedName(v) {
+		return true
+	}
+	if scatteredDigits(v) {
+		return false
+	}
+	for _, re := range []*lazyre.RE{pascalRe, camelNameRe, snakeIdentRe, hostNameRe, agentVersionRe, classFieldRe} {
+		if re.MatchString(v) {
+			return true
+		}
+	}
+	return false
+}
+
+func numberedName(v string) bool {
+	upper := func(c byte) bool { return c >= 'A' && c <= 'Z' }
+	lower := func(c byte) bool { return c >= 'a' && c <= 'z' }
+	digit := func(c byte) bool { return c >= '0' && c <= '9' }
+	const (
+		lowerWord = iota + 1
+		capWord
+		acronym
+		number
+		letter
+	)
+	camel, numbers, prev := false, 0, 0
+	for i := 0; i < len(v); {
+		j := i
+		cur := 0
+		switch c := v[i]; {
+		case digit(c):
+			for j < len(v) && digit(v[j]) {
+				j++
+			}
+			if i == 0 || j == len(v) || !nameNumbers[v[i:j]] || prev == letter {
+				return false
+			}
+			numbers++
+			cur = number
+		case lower(c):
+			for j < len(v) && lower(v[j]) {
+				j++
+			}
+			switch {
+			case prev == number && j-i == 1:
+				cur = letter
+			case prev == 0:
+				cur = lowerWord
+			default:
+				return false
+			}
+		case upper(c):
+			for j < len(v) && upper(v[j]) {
+				j++
+			}
+			if j == len(v) || !lower(v[j]) {
+				if prev == lowerWord || prev == letter || j-i > 5 {
+					return false
+				}
+				cur = acronym
+				break
+			}
+			if j-1 > i {
+				if prev == lowerWord || prev == letter {
+					return false
+				}
+				i = j - 1
+			}
+			for j < len(v) && lower(v[j]) {
+				j++
+			}
+			if j-i < 3 {
+				return false
+			}
+			camel, cur = true, capWord
+		default:
+			return false
+		}
+		prev, i = cur, j
+	}
+	return camel && numbers >= 1 && numbers <= 2
+}
+
+var nameNumbers = map[string]bool{
+	"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true, "8": true, "9": true,
+	"10": true, "11": true, "16": true, "18": true, "32": true, "64": true,
+	"128": true, "256": true, "264": true, "265": true, "384": true, "509": true, "512": true,
+}
+
+func scatteredDigits(v string) bool {
+	for _, w := range strings.FieldsFunc(v, func(r rune) bool { return !(r < 0x80 && wordByte(byte(r))) || r == '_' }) {
+		lead := strings.TrimRight(w, digits)
+		if strings.ContainsAny(lead, digits) || len(w)-len(lead) > 4 {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	pascalRe       = lazyre.New(`^[A-Z][a-z]{3,23}$`)
+	camelNameRe    = lazyre.New(`^[A-Z][a-z]+(?:[A-Z][a-z]+){1,4}$`)
+	snakeIdentRe   = lazyre.New(`^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$`)
+	hostNameRe     = lazyre.New(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$`)
+	agentVersionRe = lazyre.New(`^[A-Za-z][A-Za-z0-9.]*/\d+(?:\.\d+)+$`)
+	classFieldRe   = lazyre.New(`^[A-Z][A-Za-z0-9]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$`)
+)
 
 // programWords says v, which the model took for a person's or a place's,
 // is a program's words: it has an underscore (node_modules, __pycache__,

@@ -1,9 +1,10 @@
 package provider
 
 // Search APIs answer a model's web search when no provider can (#419):
-// Tavily, Brave Search, Exa, Firecrawl, You.com, DeepSeek, Volcengine's
-// Doubao Search, Tencent Cloud's Yuanbao Search, a SearXNG of the user's. They are
-// kept in providers.json beside the providers, their keys with theirs.
+// Tavily, Brave Search, Exa, Firecrawl, You.com, DeepSeek, Ollama,
+// Volcengine's Doubao Search, Tencent Cloud's Yuanbao Search, Jina,
+// Context.dev, a SearXNG of the user's. They are kept in providers.json
+// beside the providers, their keys with theirs.
 
 import (
 	"fmt"
@@ -65,6 +66,9 @@ var SearchVendors = []SearchVendor{
 	{ID: "firecrawl", Name: "Firecrawl", Base: "https://api.firecrawl.dev", KeysURL: "https://www.firecrawl.dev/app/api-keys", Paths: []string{"/v2/search"}},
 	{ID: "you", Name: "You.com", Base: "https://ydc-index.io", KeysURL: "https://you.com/platform", KeyOptional: true, Paths: []string{"/v1/search", "/v1/agents/search"}},
 	{ID: "deepseek", Name: "DeepSeek", Base: "https://api.deepseek.com", KeysURL: "https://platform.deepseek.com/api_keys", Paths: []string{"/v1/tools/search"}},
+	// Ollama's web search, with an ollama.com account key (the one
+	// ollama-cloud takes)
+	{ID: "ollama", Name: "Ollama", Base: "https://ollama.com", KeysURL: "https://ollama.com/settings/keys", Paths: []string{"/api/web_search"}},
 	// Volcengine's Doubao Search Custom (豆包搜索 Custom版, once 联网搜索 /
 	// 融合信息搜索), with an API key from its console (CyberCaius on Discord)
 	{ID: "volcengine", Name: "Doubao Search (Volcengine)", Base: "https://open.feedcoopapi.com", KeysURL: "https://console.volcengine.com/search-infinity/api-key", Paths: []string{"/search_api/web_search"}},
@@ -72,6 +76,14 @@ var SearchVendors = []SearchVendor{
 	// key (服务 API KEY 方式, cloud.tencent.com/document/product/1806/130615),
 	// made in its console's 概览 › 服务 API KEY 方式 (plugins#509)
 	{ID: "wsa", Name: "Yuanbao Search (Tencent Cloud)", Base: "https://api.wsa.cloud.tencent.com", KeysURL: "https://console.cloud.tencent.com/wsapi/index", Paths: []string{"/SearchPro"}},
+	// Jina Reader's s.jina.ai search (s.jinaai.cn in China, jina-ai/reader#1237)
+	{ID: "jina", Name: "Jina", Base: "https://s.jina.ai", KeysURL: "https://jina.ai/api-dashboard/key-manager", Paths: []string{"/"}},
+	// Context.dev's Web Search (docs.context.dev/api-reference/web-scraping/
+	// search, #9260): POST /v1/web/search, a key from its dashboard as
+	// Bearer (1,000 free credits a month, a credit for each 10 results),
+	// or none: a search with no key is rate limited and never billed
+	// (docs.context.dev/keyless)
+	{ID: "contextdev", Name: "Context.dev", Base: "https://api.context.dev", KeysURL: "https://www.context.dev/dashboard/api-keys", KeyOptional: true, Paths: []string{"/v1/web/search"}},
 	{ID: "searxng", Name: "SearXNG", KeyOptional: true, Paths: []string{"/search"}},
 }
 

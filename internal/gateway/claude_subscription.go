@@ -5428,13 +5428,15 @@ func (s *Server) serveSubscription(w http.ResponseWriter, r *http.Request, from 
 			}
 		}
 	}
-	// its model searches the web with magpie's tool, which magpie answers
+	// Claude Code runs its own WebSearch unless Settings asks magpie to
+	// search for every model (SearchAll), when only magpie's tool is given.
 	var search Tool
-	if req.WebSearch && !searching(r.Context()) {
-		if canSearch() {
-			search = searchTool(req.Tools)
-			req.Tools = append(slices.Clone(req.Tools), search)
-		}
+	if req.WebSearch && !searching(r.Context()) && settings.Shared().SearchAll && canSearch() {
+		withoutWeb := *req
+		withoutWeb.WebSearch = false
+		req = &withoutWeb
+		search = searchTool(req.Tools)
+		req.Tools = append(slices.Clone(req.Tools), search)
 	}
 
 	run, results, how := s.subscription.match(req)

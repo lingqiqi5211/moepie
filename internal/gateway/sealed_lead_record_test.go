@@ -111,6 +111,9 @@ func TestSealedTaskStillGoesToTheLeadsProviderAfterItsReplyBrokeOff(t *testing.T
 	codexSubTurn(s, "xxxx/gpt-6-astra", "lead-1", "", leadAsk)
 	codexSubTurn(s, "xxxx/gpt-6-astra", "worker-1", "lead-1", sealedTaskFernet)
 	relay.setOverload(false)
+	// a turn while xxxx rests for its overload is told the 529 without
+	// asking (overloadHeld): the task's next turn comes after
+	overloadsOver(t, "xxxx")
 	asked := relay.requests()
 	rec := codexSubTurn(s, "xxxx/gpt-6-astra", "lead-1", "", leadAsk+","+sealedReplyFernet)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "on it") {
@@ -118,6 +121,24 @@ func TestSealedTaskStillGoesToTheLeadsProviderAfterItsReplyBrokeOff(t *testing.T
 	}
 	if relay.requests() != asked+1 || !strings.Contains(relay.last(), fernetSealed) {
 		t.Fatalf("xxxx was asked %d more times; last: %s", relay.requests()-asked, relay.last())
+	}
+}
+
+// overloadsOver waits out the overload rests of provider id's accounts.
+func overloadsOver(t *testing.T, id string) {
+	t.Helper()
+	restingUntil.Lock()
+	var until time.Time
+	for k, r := range restingUntil.note {
+		if (k == id || strings.HasPrefix(k, id+"/") || strings.HasPrefix(k, id+"@")) && overloadRested(r) {
+			if u := restingUntil.m[k]; u.After(until) {
+				until = u
+			}
+		}
+	}
+	restingUntil.Unlock()
+	if wait := time.Until(until); wait > 0 {
+		time.Sleep(wait)
 	}
 }
 
