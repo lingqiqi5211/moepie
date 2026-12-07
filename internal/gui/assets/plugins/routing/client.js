@@ -224,6 +224,7 @@ function routingPage(part) {
     paneView.hidden = tab !== "view";
     paneGroups.hidden = tab !== "groups";
     slide(tabBox, "rtTabs");
+    if (typeof navSubs === "function") navSubs();
     try { localStorage.setItem("magpie.routingTab", tab); } catch {}
   }
   for (const id of ["view", "groups"]) {
@@ -2721,13 +2722,19 @@ function routingPage(part) {
   }
   function goRouting(e, go) {
     const i = go.indexOf(":"), kind = go.slice(0, i), id = CSS.escape(go.slice(i + 1));
-    const row = kind === "group" ? gList.querySelector(`.rt-group[data-id="${id}"]`) : pList.querySelector(`.rt-pool[data-provider="${id}"]`);
+    let row = kind === "group" ? gList.querySelector(`.rt-group[data-id="${id}"]`) : pList.querySelector(`.rt-pool[data-provider="${id}"]`);
+    if (!row && kind === "group" && gQ.value) {
+      gQ.value = "";
+      renderGroups();
+      row = gList.querySelector(`.rt-group[data-id="${id}"]`);
+    }
     if (!row) return;
+    showTab("groups");
     if (window.scrollOnPurpose?.(e)) row.scrollIntoView({ block: "center", behavior: still() ? "auto" : "smooth" });
     row.classList.remove("rt-found");
     void row.offsetWidth;
     row.classList.add("rt-found");
-    row.querySelector(".segs .opt.on")?.focus({ preventScroll: true });
+    row.querySelector(".segs .opt.on, .rt-groute")?.focus({ preventScroll: true });
   }
   $("#view-routing").addEventListener("click", (e) => {
     const g = e.target.closest(".rt-go[data-go]");
