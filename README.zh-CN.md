@@ -1,73 +1,96 @@
 <div align="center">
 
-<a href="https://usemagpie.ai/zh/"><img src="site/public/img/icon-256.png" width="112" alt="magpie"></a>
+<a href="https://github.com/lingqiqi5211/moepie"><img src="site/public/img/icon-256.png" width="112" alt="moepie"></a>
 
-# magpie
+# moepie
 
-### 所有 Agent 的模型，一处搞定。
+### 所有 Agent 的模型，一处管起来。
 
 **Claude Code 跑 Kimi，Codex 跑 DeepSeek，Gemini CLI 跑 GLM，OpenCode 用你的 ChatGPT 订阅。**<br>
-在菜单栏一点就能切换。所有 Agent 共用一个本地网关，<br>
-额度用完时，它会悄悄切到你的下一个账号。
+在菜单栏、桌面窗口、终端 TUI 或浏览器里点一下就能换模型；所有 Agent 共用一个本地网关，某个账号额度耗尽时自动切到下一个账号。<br>
+基于 [yetone/magpie](https://github.com/yetone/magpie) 持续维护，换成猫派图标，并加入便携数据目录、请求流量拆解和默认关闭赞助商推荐等改动。
 
-[![Release](https://img.shields.io/github/v/release/yetone/magpie-releases?label=release&color=111111)](https://github.com/yetone/magpie-releases/releases/latest) [![Stars](https://img.shields.io/github/stars/yetone/magpie?style=flat&color=111111)](https://github.com/yetone/magpie/stargazers) [![Discord](https://img.shields.io/badge/Discord-加入社区-5865F2?logo=discord&logoColor=white)](https://discord.gg/vGSnD3ZKQF) [![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE)<br>
+[![Release](https://img.shields.io/github/v/release/lingqiqi5211/moepie?label=release&color=111111)](https://github.com/lingqiqi5211/moepie/releases/latest) [![Stars](https://img.shields.io/github/stars/lingqiqi5211/moepie?style=flat&color=111111)](https://github.com/lingqiqi5211/moepie/stargazers) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?logo=docker&logoColor=white)](#docker) [![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE)<br>
 ![macOS](https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=white) ![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black) ![Docker](https://img.shields.io/badge/Docker-2496ED?logo=docker&logoColor=white) ![Termux](https://img.shields.io/badge/Termux-000000?logo=android&logoColor=white)
 
-**[下载](https://usemagpie.ai/zh/)** &nbsp;·&nbsp; **[文档](https://usemagpie.ai/docs/zh/start)** &nbsp;·&nbsp; **[完整参考（英文）](docs/reference.md)** &nbsp;·&nbsp; **[插件](https://github.com/magpie-community/plugins)** &nbsp;·&nbsp; **[Discord](https://discord.gg/vGSnD3ZKQF)** &nbsp;·&nbsp; [English](README.md) · **简体中文**
+**[下载发布版](https://github.com/lingqiqi5211/moepie/releases/latest)** &nbsp;·&nbsp; **[moepie 的独立特性](#moepie-的独立特性)** &nbsp;·&nbsp; **[快速开始](#快速开始)** &nbsp;·&nbsp; **[分支说明](docs/fork.md)** &nbsp;·&nbsp; **[完整参考（英文）](docs/reference.md)** &nbsp;·&nbsp; [English](README.md) · **简体中文**
 
 <br>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/agents-zh-dark.png">
-  <img src="site/public/img/agents-zh-light.png" width="900" alt="magpie 的 Agents 页：Claude Code 用 Kimi K3，Codex 用 DeepSeek V4 Pro，Gemini CLI 用 GLM-5.3，都在一个列表里选">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/agents-zh-dark.png">
+  <img src="docs/img/agents-zh-light.png" width="900" alt="moepie 的 Agent 页面：在一张列表里为 Claude Code、Codex、Gemini CLI、OpenCode、Antigravity CLI、Pi 和 Goose 配置模型与方案">
 </picture>
 
 </div>
 
 <br>
 
-## magpie 适合你吗？
+## moepie 解决的问题
 
-每个 Agent 都把模型写在自己的配置文件里，格式各不相同，key 和 base URL 各管各的。花钱买的订阅只能在一个 Agent 里用。magpie 把这些收进一个应用和一个本地网关：
+每个编程 Agent 都把模型配置写在自己的文件里，格式、API key 和请求地址各管各的。你花钱买的订阅通常也只能在对应的那一个 Agent 里使用。`moepie` 用一个桌面应用和本地网关把它们统一接起来：
 
-- **任意 Agent 用任意模型**，在一张表里选。magpie 只改 Agent 配置里该改的那一个键。
-- **一个 provider 处处能用**：API key、本地模型，或者你登录着的 Claude、ChatGPT、Copilot、Gemini、Grok 订阅。
-- **额度用完也不断**：同一个服务商的下一个账号自动接上，路由组还能换到别的模型或服务商，Agent 看不到报错。只有一个账号又没建路由组时，没有可换的，报错会原样回给 Agent。
-- **密钥不出你的电脑**：在 **设置 → 隐私** 打开脱敏后（默认关闭），提示词里的密钥、密码、邮箱，在请求离开电脑前就在本地脱敏，回复里再换回原值。
+- **同一张列表给所有 Agent 选模型**：`moepie` 会以原子方式改写 Agent 配置文件里对应的模型项，原有的注释、键序和排版都会保留。
+- **一个服务商处处可用**：`moepie` 支持把 API key、本地模型（Ollama / LM Studio）以及本机已登录的 Claude、ChatGPT、Copilot、Gemini、Grok 订阅统一提供给其他 Agent 调用。
+- **额度耗尽不断线**：当前账号或模型不可用时，网关会自动切到同服务商的下一个账号，或按路由组顺位切到备选模型，正在运行的 Agent 不会看到报错。如果只配了一个账号且没有建路由组，网关没有可切换的目标，就会把上游错误原样返回。
+- **敏感信息留在本地**：在 **设置 → 隐私** 打开隐私脱敏后（默认关闭），提示词里的 API key、密码和邮箱会在离开电脑前替换成占位符，上游回复回来后再换回原值。
 
-如果你用不止一个 Agent、不止一个 provider 或不止一个账号，它就适合你。如果你只用一个 Agent、只用它自家的订阅，而且够用，那就不需要 magpie。
+`moepie` 支持 macOS、Windows 和 Linux（菜单栏、桌面窗口、终端 TUI、Web 界面和命令行），也支持 Docker 部署与 Termux。
 
-支持 macOS、Windows 和 Linux（菜单栏应用、窗口、TUI、Web 界面和 CLI），也能跑在 Docker 和 Termux 上。
+## moepie 的独立特性
+
+`moepie` 会按需挑选并合并上游 [yetone/magpie](https://github.com/yetone/magpie) 的改动，并维护了以下分支特性：
+
+| 模块 | moepie 提供的改动 |
+| :-- | :-- |
+| **干净的默认界面** | 默认关闭内置赞助商和合作伙伴推荐列表（`partnersSource = "off"`）。 |
+| **猫派视觉标识** | macOS、Windows、Linux、系统托盘、浏览器扩展与 Web 界面均换用圆润猫派图标，并精简了界面动画。 |
+| **用量概览与流量拆解** | 统一了概览与请求页的 KPI 指标条，提供首字耗时（TTFT）趋势、**流量**堆叠柱图（`↑ 上行 · ↓ 下行`）、实时网关速率以及可展开的**发往上游**拆解（会话内容、工具定义、系统提示词、图像、未测量）。 |
+| **便携数据目录** | 在 **设置 → 通用 → 数据目录** 中可以在默认路径（`~/.config/moepie`）和程序旁的便携目录 `data/` 之间切换，支持 SHA-256 校验事务迁移、旧版 `~/.config/magpie` 自动迁移和技能符号链接自动重连（详见 [docs/data-directory.md](docs/data-directory.md)）。 |
+| **跨 Agent 检索与扩展能力** | 支持跨 Agent 全文搜索会话（`moepie sessions search` 与本地 MCP）、账号/API key 定时暂停、Azure Blob 同步、本地隐私过滤模型 GPU 选择、OpenCode Go/Zen 以及 Antigravity ACP 直连模式。 |
+| **多平台打包与自动更新** | 内置更新器直接从 `lingqiqi5211/moepie` Releases 拉取更新与 `SHA256SUMS` 校验，并提供 Arch Linux pacman 软件源（`[moepie]` / `[moepie-aarch64]`）与多架构 Docker 镜像（`ghcr.io/lingqiqi5211/moepie`）。 |
+
+`moepie` 保留了上游的核心协议与兼容入口，方便直接复用现有工具链和社区插件。本地网关默认监听 `127.0.0.1:3425`，`OPENAI_API_KEY=magpie`、`/v1/magpie/...` 路径、`MAGPIE_*` 环境变量、`magpie://` 导入链接和 `@magpie-community/*` 插件都能直接工作；原本存放在 `~/.config/magpie` 的配置会在启动时自动迁移到 `~/.config/moepie`。
 
 ## 快速开始
 
-**1 · 安装**。从 **[usemagpie.ai](https://usemagpie.ai/zh/)** 下载应用，或者运行：
+### 1. 安装
+
+| 方式 | 适用平台 | 获取与安装 |
+| :-- | :-- | :-- |
+| **GitHub Releases** | macOS / Windows / Linux / Termux | 从 [Releases](https://github.com/lingqiqi5211/moepie/releases/latest) 下载桌面版（`moepie-darwin-<arch>.dmg`、`moepie-windows-<arch>.exe`、`moepie-linux-<arch>`）或纯终端版（`moepie-cli-<os>-<arch>`，含 `android/arm64`），配合 `SHA256SUMS` 校验完整性 |
+| **Arch Linux** | x86_64 / ARM64 | 添加 `[moepie]` 或 `[moepie-aarch64]` 软件源后用 `pacman` 安装 `moepie-bin` 或 `moepie-cli-bin`（详见 [Arch Linux](#arch-linux)） |
+| **Docker** | 服务器 / NAS | 运行多架构镜像 `ghcr.io/lingqiqi5211/moepie`（详见 [Docker](#docker)） |
+| **源码编译** | Go 1.25 及以上环境 | 克隆本仓库后通过 `make` 编译（命令见下方） |
+
+> 发布版内置自动更新，元数据与 `SHA256SUMS` 均从 `lingqiqi5211/moepie` Releases 拉取。macOS 发布包在未配置签名证书时采用 ad-hoc 签名，首次打开如果触发系统拦截提示，须在「系统设置 → 隐私与安全性」里手动允许运行。另外因为 `go.mod` 沿用了上游模块路径，从源码编译时请直接克隆仓库并用 `make`，不要使用 `go install`。
 
 ```sh
-curl -fsSL https://usemagpie.ai/install.sh | sh
+git clone https://github.com/lingqiqi5211/moepie.git
+cd moepie
+make build   # 桌面版，输出 ./moepie
+make cli     # 纯终端版（无需 GTK / WebView），输出 ./moepie
 ```
 
-<sub>Mac 版已签名并公证，每个版本都会自动更新。Linux 上脚本装桌面版；没有桌面或没装 WebKitGTK 时装终端版（并告诉你该装哪个包），用 `--gui` 或 `--tui` 可以自己选。网络受限时可用 `--proxy` 或 `--mirror`。也可以 `go install github.com/yetone/magpie@latest`，或者用 [Docker 镜像](https://usemagpie.ai/docs/zh/docker)。 用 `curl -fsSL https://usemagpie.ai/install.sh | sh -s -- --uninstall` 卸载脚本装上的东西；`~/.config/magpie` 里的设置会保留，加 `--purge` 才会断开 Agent 并一起删除。</sub>
+### 2. 添加服务商并选模型
 
-**2 · 添加 provider**。打开 magpie，进入 **Providers → 添加 provider**。选一个预设、粘贴 key，或者登录一个订阅。
+打开 `moepie`，进入 **供应商 → 添加供应商**，选好预设粘贴 API key，或者登录已有订阅。接着在 **Agent** 页面为每个已检测到的 Agent 选定模型或路由组，重开一个新会话即可生效。
 
-**3 · 选模型**。在 **Agents** 页给每个 Agent 选一个模型。开一个新会话就用上了。
-
-也可以全程在终端里操作：
+也可以全部在终端里完成：
 
 ```sh
-magpie provider add deepseek sk-…              # 预设只需要 key
-magpie claude deepseek/deepseek-v4-pro          # Claude Code 用 DeepSeek
-magpie codex moonshot/kimi-k2.5                 # Codex 用 Kimi
-magpie group add "Opus anywhere" models=claude/claude-opus-5-5,copilot/claude-opus-5.5 routing=smart
-magpie claude group/opus-anywhere               # 在多个订阅间自动切换
-magpie save work && magpie use work             # 方案
-magpie quota                                    # 每个套餐还剩多少
-magpie tool generate_image "一只喜鹊，水彩" -o hero.png   # 直接调用 magpie 的生图、识图、搜索工具
-magpie tui                                      # 全部功能，在终端里
+moepie provider add deepseek sk-…              # 预设只需填 API key
+moepie claude deepseek/deepseek-v3.2            # Claude Code 用 DeepSeek
+moepie codex moonshot/kimi-k2.5                 # Codex 用 Kimi
+moepie group add "Daily coding" models=claude/claude-sonnet-4-6,copilot/claude-sonnet-4.6 routing=smart
+moepie claude group/daily-coding                # 在多个订阅账号之间自动切换
+moepie save work && moepie use work             # 保存并切换方案
+moepie quota                                    # 查看所有套餐与账号余量
+moepie sessions search "timeout"                # 跨 Agent 全文搜索会话历史
+moepie tui                                      # 在终端里打开完整界面
 ```
 
-magpie 通过读取智能体的登录信息（Claude Code 和 Codex 的文件、钥匙串）找到它们登录的订阅。不想让它读取，可以在 设置 → 隐私 里关闭「订阅账号」，或运行 `magpie accounts discovery off`（`on` 重新开启）。`MAGPIE_NO_ACCOUNTS=1` 只对这一次运行关闭，不改动保存的设置。API Key 服务商不受影响。
+`moepie` 会读取本机已登录 Agent 的凭据文件（如 Claude Code、Codex 的配置或系统钥匙串）来自动发现订阅。如果你不希望它读取这些登录状态，可以在 **设置 → 隐私** 里关闭「订阅账号」，或运行 `moepie accounts discovery off`（`on` 可重新打开）；临时单次关闭可以加环境变量 `MAGPIE_NO_ACCOUNTS=1`。关闭订阅发现后，API key 类型的服务商不受影响。
 
 ## 支持的 Agent
 
@@ -79,7 +102,7 @@ Claude Code · Claude Desktop · Claude Science · Codex · Gemini CLI · Antigr
 </td></tr>
 </table>
 
-magpie 只显示你电脑上装了的 Agent；部分 Agent 的配置说明见[参考文档](docs/reference.md#notes-on-some-agents)（英文）。其他任何能填 base URL 的工具也都能用这个网关：
+`moepie` 只会列出你电脑上实际安装的 Agent；部分 Agent 的接入细节见[参考文档（英文）](docs/reference.md#notes-on-some-agents)。其他只要支持自定义 base URL 的工具都可以直接接入本地网关（兼容沿用 `magpie` 作为默认认证占位键）：
 
 ```sh
 export OPENAI_BASE_URL=http://127.0.0.1:3425/v1     OPENAI_API_KEY=magpie
@@ -87,196 +110,110 @@ export ANTHROPIC_BASE_URL=http://127.0.0.1:3425     ANTHROPIC_API_KEY=magpie
 export GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:3425 GEMINI_API_KEY=magpie
 ```
 
-## 整体结构
+## 整体架构
 
-`127.0.0.1:3425` 上的网关同时支持 OpenAI Chat、OpenAI Responses、Anthropic Messages 和 Gemini，并在它们之间互相转换，流式输出、工具调用和推理都支持。
+`127.0.0.1:3425` 上的本地网关同时支持 OpenAI Chat、OpenAI Responses、Anthropic Messages 和 Gemini 四种协议，并负责流式输出、工具调用与推理字段的跨协议互转。
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/architecture-zh-dark.svg">
-  <img src="site/public/img/architecture-zh.svg" alt="magpie 的整体结构：你的 Agent 把请求发到 127.0.0.1:3425 上的 magpie 网关，经路由组和插件，再发往你的 API key、订阅和本地模型。">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/architecture-zh-dark.svg">
+  <img src="docs/img/architecture-zh.svg" alt="moepie 整体架构：你的 Agent 把请求发到 127.0.0.1:3425 上的 moepie 网关，经路由组与插件发往 API key、订阅和本地模型">
 </picture>
 
-
-## 功能
+## 核心功能
 
 ### 任意模型，任意 Agent
 
-点一下模型，弹出可搜索的列表：你添加的每个 provider 的每个模型，格式是 `provider/model`。选中后 magpie 原子地改写 Agent 的配置，注释、顺序和格式原样保留。**方案**（Profile）把所有 Agent 的配置存成一个名字，比如「省钱」「专注」，一键全部切回去。每个 Agent 还可以有自己的常用模型短名单，方案也会一并保存。
+点一下模型栏就能打开可搜索列表，里面按厂商分组列出所有已添加服务商的模型（`provider/model`）。选中后，`moepie` 会以原子方式只改写该 Agent 配置文件里对应的字段，原有的注释、顺序和格式保持不变。你可以把所有 Agent 的当前组合存成一份**方案**（例如「日常开发」「省钱模式」），需要时一键整体切换；每个 Agent 也可以维护自己的常用模型短名单，保存方案时会一并记录。
 
-<table>
-<tr>
-<td width="50%">
+### 供应商、订阅与路由组
+
+- **API 与本地模型**：内置预设覆盖 Anthropic、OpenAI、Google Gemini、Google Vertex AI、Amazon Bedrock（runtime 与 Mantle）、DeepSeek、Kimi、智谱 GLM、MiniMax、阶跃星辰、通义千问、百度千帆、腾讯云、华为云 MaaS、火山方舟、Mistral、Groq、Nous Portal、xAI、OpenRouter、OpenCode Go / Zen、Together、Fireworks、硅基流动、NVIDIA NIM、魔搭、Ollama、LM Studio 以及任意兼容 OpenAI 或 Anthropic 接口的地址。模型列表直接向厂商拉取，并用 [models.dev](https://models.dev) 补全显示名称与推理档位。
+- **订阅账号池**：`moepie` 可以把本机已登录的订阅包装成统一服务商供其他 Agent 调用，支持 Claude、ChatGPT / Codex、GitHub Copilot、Gemini（Code Assist）、Antigravity（含 `agy-cli` ACP 直连模式）、Grok 以及 npm 上的 OpenCode 登录插件和 pi 包。单个订阅支持添加多个账号，并可设置独立代理、定时暂停与每日预热。
+- **路由组**：把多个模型打包成一个供 Agent 选择的入口（如 `group/daily-coding`），网关会按策略在成员的账号和密钥之间分配请求，并在提示词缓存有效期内尽量让同一会话停留在原账号上：
+
+| 模式 | 调度规则 |
+| :-- | :-- |
+| **`smart`** | 在仍有余量的订阅里优先使用最快重置的账号，减少重置前的额度浪费 |
+| **`order`** | 优先使用排在最前的模型，无法响应时再顺位切到下一个 |
+| **`rotate`** | 每轮请求依次轮换下一个成员 |
+| **`usage`** | 优先使用近期用量最少的成员 |
+| **`pace`** | 优先使用距离重置前每小时剩余周额度最多的账号 |
+
+路由组支持嵌套，也可以启用**意图路由**，由你指定的小模型读取每轮提问并把复杂编码、修测试或简单问答自动分流到对应模型。
+
+### 用量、花费与请求流量分析
+
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/panel-dark.png">
-  <img src="site/public/img/panel-light.png" alt="菜单栏面板">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/usage-zh-dark.png">
+  <img src="docs/img/usage-zh-light.png" width="900" alt="moepie 用量请求页：展示 KPI 卡片、发往上游字节构成拆解、实时网关速率和按小时统计的流量堆叠图">
 </picture>
-</td>
-<td width="50%">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/picker-dark.png">
-  <img src="site/public/img/picker-light.png" alt="模型选择器">
-</picture>
-</td>
-</tr>
-</table>
+
+| 能力 | 说明 |
+| :-- | :-- |
+| **Token、缓存与速度** | 统计输入/输出 token、缓存读写命中率、推理 token、吐字速度（token/秒）、平均首字耗时（TTFT），按官方或自定义价格换算美元与人民币花费 |
+| **请求流量与发往上游拆解** | 按小时统计的**流量**堆叠图（`↑ 上行 · ↓ 下行`）、实时网关速率、图片文件节省流量，以及可点击展开的**发往上游**字节构成（会话内容、工具定义、系统提示词、图像、未测量）与 Agent / 模型排行 |
+| **额度监控** | 集中展示各个 API key、订阅套餐和账号的余量与重置倒计时（`moepie quota`），窗口快重置且剩余较多时发出提醒 |
+| **会话与全文检索** | 汇总多个 Agent 的会话记录与花费，支持一键在终端重开，并可通过 `moepie sessions search` 或本地 MCP 跨 Agent 全文搜索 |
+| **上下文与账单** | 查看单次请求的上下文窗口占用和缓存来源，按账号与上游 key 汇总账单，并支持 OTLP 导出 |
 
 ### 隐私脱敏
 
-Agent 会把读到的东西放进提示词：一个 `.env`、一份配置、一段带 token 的日志。打开脱敏后，请求离开电脑前，magpie 在本地把这些值换成占位符，回复里再换回来。Agent 和你的文件里始终是真值，厂商一个也看不到。
+Agent 常会把读到的 `.env`、配置文件或带 token 的日志塞进提示词。在 **设置 → 隐私** 打开隐私脱敏后，请求离开电脑前，`moepie` 会在本地把匹配的敏感值替换成稳定占位符（如 `{{API_KEY_k3v9x2mq}}`），上游流式回复和工具调用参数返回后再还原成原值，对话上下文、提示词缓存和 thinking 签名都不会被打断。
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/masking-zh-dark.png">
-  <img src="site/public/img/masking-zh-light.png" width="900" alt="观测 › 脱敏：7 天里没让厂商看到的 5,812 处，从 Claude Code 和 Codex 经 magpie 流向 OpenAI、Kimi 和 DeepSeek，以及每个请求遮掉的值">
-</picture>
+脱敏功能默认关闭。识别手段包括内置规则（API key、私钥、token、邮箱以及通过校验位的卡号与证件号）和可选的本地模型（约 1.6 GB，支持 CPU 或在设置里指定 GPU），命中后可按策略执行 **脱敏**、**提醒** 或 **拦截**。原值只存放在内存里，脱敏模块异常时网关会返回 503 拦截请求而不会明文放出；每次改写都能在 **观测 › 脱敏** 里左右对照查看。因为模型只看得到占位符而看不到原值，需要排查某个密钥或 token 本身内容时，要先把该值加入 **从不脱敏** 白名单。
 
-| | |
-| :-- | :-- |
-| **两种方式找** | 规则管确定的：API key、私钥、token、邮箱，以及校验位对得上的银行卡号和证件号；需要的话，再加一个在这台电脑上运行的模型，找规则找不到的人名、地址和密码（下载 1.6 GB，用 CPU 跑） |
-| **处处换回** | 值变成 `{{API_KEY_k3v9x2mq}}` 这样的占位符，回复里的占位符都换回原值，流式文本和工具调用参数也算，所以 Agent 执行的命令里是真的 key |
-| **什么都不坏** | 同一个值每次的占位符都一样，对话上下文、提示词缓存和 thinking 签名都不受影响。一个值遮过一次，以后出现在哪里都会遮 |
-| **从不落盘** | 原值只在内存里。记录只留每个值的类型、长度和开头几个字符。脱敏打开却运行不了时，请求会被拦下（503），绝不按原样发出 |
-| **看得见** | **观测 › 脱敏** 列出它改过的每个请求，厂商实际收到了什么，左右对照；设置里的 **试一试** 能看一段文字会变成什么 |
-| **你说了算** | 机密和个人信息各自开关，更细的类型（护照、IBAN、MAC、公网 IP…），自己的词和规则，以及找到值后是 **脱敏**、只 **提醒**，还是 **拦截** |
-
-代价：模型看到的是 `{{API_KEY_…}}` 而不是 key，所以针对值本身的任务（比如这个 token 为什么被拒）没法做，这类值可以加进 **从不脱敏**。规则偶尔会判错，在脱敏页一眼就能看到。默认关闭，在 **设置 → 隐私** 里打开。专门留作示例的域名（`example.com`、`.test`、`.invalid`）下的邮箱不会脱敏。
-
-### Provider
-
-选一个预设，粘贴 key。模型列表直接来自厂商，名称和推理档位从 [models.dev](https://models.dev) 补全，今天早上刚发布的模型，下次刷新就出现在你的选择器里。
-
-> **预设包括** Anthropic · OpenAI · Google Gemini · Amazon Bedrock（runtime 与 Mantle）· DeepSeek · Kimi · 智谱 GLM · MiniMax · 阶跃星辰 · 通义千问 · 百度千帆 · 腾讯云 · 华为云 MaaS · 火山方舟 · Mistral · Groq · Nous Portal · xAI · OpenRouter · Together · Fireworks · 硅基流动 · NVIDIA NIM · 魔搭 · Ollama · LM Studio …… 以及任何兼容 OpenAI 或 Anthropic 的地址。
-
-**导入**能读取你在 CC Switch、Claude Code、Codex 和 Alma 里配置的 provider。[**「添加到 magpie」链接**](https://usemagpie.ai/docs/zh/import)让 provider 网站一键把配置交给 magpie。每个 key 和每个账号都可以走自己的代理。
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/add-zh-dark.png">
-  <img src="site/public/img/add-zh-light.png" width="900" alt="添加 provider：可登录的订阅、厂商、中转站和本地服务">
-</picture>
-
-### 订阅
-
-你登录过的 Agent 背后就是一个带模型的订阅，magpie 把它当成 provider 给其他所有 Agent 用。每个订阅可以加多个账号，magpie 会在它们之间自动切换。
-
-- **Claude**：驱动本机真正的 `claude` 程序，通过 MCP 桥接你的 Agent 的工具
-- **Codex / ChatGPT**：你的 ChatGPT 订阅里的模型，给所有其他 Agent 用
-- **GitHub Copilot**、**Gemini（Code Assist）**、**Antigravity**、**Grok（SuperGrok）** 等等
-- **任何 OpenCode 登录插件或 pi 包**，直接从 npm 安装
-
-**每日预热**会在你选定的时间，或者上一个窗口刚重置时，启动每个 Claude 和 ChatGPT 账号的 5 小时窗口。
-
-### 路由组
-
-**路由组**是 Agent 当作一个模型来选的一组模型，比如 `group/daily-coding`。网关会把请求分摊到每个成员的 key 和账号上：
-
-| 模式 | 作用 |
-| :-- | :-- |
-| **`smart`** | 在还有额度的订阅里，优先用最快重置的那个，重置时浪费得最少 |
-| **`order`** | 先用第一个模型，它答不了再用下一个 |
-| **`rotate`** | 每一轮换下一个成员 |
-| **`usage`** | 优先用用得最少的成员 |
-| **`pace`** | 优先用距离重置前每小时剩余周额度最多的账号 |
-
-只要厂商的提示词缓存还值得保留，**对话就留在回答它的那个账号上**。路由组可以嵌套。[**意图路由**](https://usemagpie.ai/docs/zh/intent)由你选的一个小模型读每一轮新消息，写测试交给强模型，简单问题交给便宜的模型。路由页实时展示每一次决策。
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/routing-zh-dark.png">
-  <img width="760" src="site/public/img/routing-zh-light.png" alt="路由页：四个 Agent 经过 magpie 连到七个 provider，实时显示">
-</picture>
-
-<table>
-<tr>
-<td width="50%">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/intent-trace-zh-dark.png">
-  <img src="site/public/img/intent-trace-zh-light.png" alt="一轮意图路由，逐步解释">
-</picture>
-</td>
-<td width="50%">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/nested-routing-zh-dark.png">
-  <img src="site/public/img/nested-routing-zh-light.png" alt="路由组里套路由组">
-</picture>
-</td>
-</tr>
-</table>
-
-### 插件
+### 插件与网关中间件
 
 ```sh
-magpie plugin add opencode-gemini-auth   # npm 上的 OpenCode 插件
-magpie plugin add pi-antigravity         # pi 包，同样的方式
-magpie plugin login google-plugin        # 在 magpie 里走它自己的登录流程
+moepie plugin add opencode-gemini-auth   # npm 上的 OpenCode 登录插件
+moepie plugin add pi-antigravity         # pi 包，命令相同
+moepie plugin login google-plugin        # 在 moepie 里完成插件登录流程
 ```
 
-插件运行在 [Bun](https://bun.sh) 上，第一次需要时自动下载。插件负责登录、列出模型和发送请求，Agent 像用其他 provider 一样用它的模型。去 **[magpie-community/plugins](https://github.com/magpie-community/plugins)** 逛逛，或者[自己写一个](https://usemagpie.ai/docs/zh/plugins)。
-
-插件还可以是**网关中间件**：一段 JavaScript，能看到每个 Agent 发出和收到的内容。`onRequest` 可以改写或拒绝请求，`onEvent` 看到每个流式事件，`onResponse` 看到完整回复。钩子抛错或超时，请求原样放行。
+插件运行在 [Bun](https://bun.sh) 上（首次使用时自动下载），兼容 `@magpie-community/*` 插件生态。插件也可以注册 JavaScript **网关中间件**，通过 `onRequest`、`onEvent` 和 `onResponse` 改写或拦截请求与流式响应；钩子抛错或超时时，网关会把原请求照常放行。
 
 ```js
-// alias.middleware.js — magpie plugin add ./alias.middleware.js
+// alias.middleware.js — moepie plugin add ./alias.middleware.js
 export function onRequest(body, ctx) {
   if (body.model === "fast") return { ...body, model: "deepseek/deepseek-chat" };
 }
 ```
 
 <details>
-<summary><b>现成的中间件</b>，大多对应 <a href="https://github.com/QuantumNous/new-api">New API</a> 给渠道做的事，JSON 格式也一样</summary>
+<summary><b>现成的社区中间件</b>（兼容 <a href="https://github.com/QuantumNous/new-api">New API</a> 常用渠道配置格式）</summary>
 
 <br>
 
 | 包 | 作用 |
 | :-- | :-- |
-| `param-override` | New API 的 `param_override`：按条件设置、删除、移动或改写请求字段，或拒绝请求 |
-| `model-map` | New API 的 `model_mapping`：把模型换个名字发出去，回复里仍是原来请求的名字 |
-| `system-prompt` | 给所有请求，或某些 Agent、某些模型的请求加上你的系统提示词 |
-| `word-guard` | New API 的敏感词过滤：在用户发送的内容和回复里拒绝或屏蔽敏感词 |
-| `think-tags` | 去掉回复里的 `<think>…</think>`，或把 `reasoning_content` 放进回复 |
+| `param-override` | 按条件设置、删除、移动或改写请求字段，或拦截指定请求 |
+| `model-map` | 发往上游时映射模型名称，返回给客户端时保持原请求名 |
+| `system-prompt` | 为全局或指定 Agent、模型的请求追加系统提示词 |
+| `word-guard` | 在提示词和回复里拦截或屏蔽敏感词 |
+| `think-tags` | 剥离回复中的 `<think>…</think>` 标签，或把 `reasoning_content` 包装为标签 |
 
 ```sh
-magpie plugin add @magpie-community/middleware-model-map
-magpie plugin options model-map '{"mapping": {"fast": "deepseek/deepseek-chat"}}'
+moepie plugin add @magpie-community/middleware-model-map
+moepie plugin options model-map '{"mapping": {"fast": "deepseek/deepseek-chat"}}'
 ```
-
-在「插件 › 发现 › 网关中间件」里可以找到它们。详见[网关中间件](https://usemagpie.ai/docs/zh/plugins#middleware)。
 
 </details>
 
-### 用量和花费
+### 共享、同步与资料库
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/usage-zh-dark.png">
-  <img src="site/public/img/usage-zh-light.png" width="900" alt="用量页：余额、token、缓存命中率和花费">
-</picture>
-
-| | |
+| 能力 | 说明 |
 | :-- | :-- |
-| **token 和花费** | token、缓存读写、推理和调用次数，按官方价格算花费，美元或人民币；任何模型都能自定义价格 |
-| **额度** | 每个 key、套餐和账号的余额和额度窗口（`magpie quota`），窗口还剩很多就要重置时提醒你 |
-| **会话** | 每个 Agent 对话的花费和标题，一键在终端里重新打开 |
-| **上下文** | 每个请求的上下文窗口用了多满、多少来自缓存、被什么占着 |
-| **账单** | 按账号、按上游 key 统计，还能 OTLP 导出到你自己的可观测性系统 |
-
-### 共享
-
-| | |
-| :-- | :-- |
-| **局域网** | 打开「局域网共享」，给每个客户端一个命名的网关 key，各自设每天、每周或每月的 token 和花费上限 |
-| **[远程 magpie](https://usemagpie.ai/docs/zh/remote)** | 笔记本用台式机上那个 magpie 的 provider、账号和路由组，同时照样配置自己的 Agent |
-| **[Docker](https://usemagpie.ai/docs/zh/docker)** | 在服务器或 NAS 上跑 `ghcr.io/yetone/magpie`，用 Web 界面管理 |
-| **同步** | 备份到文件，或者通过 WebDAV（坚果云、Nextcloud……）或 S3 在多台机器间同步 |
-
-### 还有
-
-- **资料库**：指令、MCP 服务器、技能和子代理只写一次，magpie 按每个 Agent 的格式写进它的文件，删除时只删自己写的部分。
-- **任何模型都能联网搜索**：不能搜索的模型由 magpie 代为搜索，用能搜索的 provider 或搜索 API（Tavily、Brave、Exa、Firecrawl、You.com、DeepSeek、火山引擎豆包搜索、腾讯云元宝搜索、SearXNG），按你拖好的顺序调用，每个都能单独关闭而不删除密钥。一个 API 可以填多个密钥：搜索默认轮流使用（`pick=order` 则按顺序），最近被拒的密钥最后才用；Tavily 的每个密钥用了多少额度，在设置页和 `magpie search` 里都能看到。任何 Agent 都能把同一个搜索挂成 MCP 服务器，提供 `web_search` 工具和按 URL 读取网页的 `web_fetch` 工具。
-- **图片和视频**：通过 MCP 给任何 Agent 一个生图工具，用你选的模型；有 Grok 订阅或 MiniMax API Key（MiniMax H3）还能生成视频。
-- **Agent 保持最新**：Agents 页显示每个 CLI 的版本，按当初的安装方式更新，没装的也给出安装命令。
-- **WSL**：在 Windows 上，WSL 发行版里的 Agent 一样能配置，会话也一样统计。
-- **保持唤醒**、浅色和深色，在 [Omarchy](https://omarchy.org) 上跟随你的主题。
+| **局域网共享与网关密钥** | 开启局域网共享后，可给不同客户端签发独立网关 key，配置日/周/月 token 与费用上限、允许模型范围、短期 TTL 密钥及 CI OIDC 换签 |
+| **远程网关** | 笔记本可以直接使用台式机或服务器上 `moepie` 托管的服务商、账号与路由组，同时继续管理本机 Agent |
+| **Docker 部署** | 在服务器或 NAS 上运行 `ghcr.io/lingqiqi5211/moepie`，通过浏览器管理配置 |
+| **加密备份与多端同步** | 支持带口令加密的本地备份文件，以及 WebDAV、S3 兼容存储、加密 GitHub 仓库和 Azure Blob 多机同步 |
+| **数据目录迁移** | 支持在 `~/.config/moepie` 和程序旁便携目录 `data/` 间带校验迁移（详见 [docs/data-directory.md](docs/data-directory.md)） |
+| **资料库（Library）** | 统一维护指令、MCP 服务器、Skills 与子代理，按各 Agent 格式写入并在迁移数据目录后自动重连技能符号链接 |
+| **内置工具与 WSL** | 为任意模型提供联网搜索 MCP（Tavily、Brave、Exa、Firecrawl、You.com、DeepSeek、豆包、元宝、SearXNG）、生图/视频 MCP、Agent CLI 版本检测，以及 Windows 下的 WSL 发行版 Agent 接入 |
 
 ## Arch Linux
 
-在 `/etc/pacman.conf` 中增加如下内容
+在 `/etc/pacman.conf` 中添加 `[moepie]` 软件源：
 
 ```ini
 [moepie]
@@ -284,18 +221,22 @@ Server = https://github.com/lingqiqi5211/moepie/releases/latest/download
 SigLevel = Optional TrustAll
 ```
 
-ArchLinux Arm 请使用 `[moepie-aarch64]`：
+Arch Linux ARM（`aarch64`）请改为 `[moepie-aarch64]`：
+
 ```ini
 [moepie-aarch64]
 Server = https://github.com/lingqiqi5211/moepie/releases/latest/download
 SigLevel = Optional TrustAll
 ```
 
-使用 `sudo pacman -Syu moepie/moepie-bin` 安装 GUI 版本，使用 `sudo pacman -Syu moepie/moepie-cli-bin` 安装 CLI 版本（Arch Linux ARM 请将 `moepie/` 替换为 `moepie-aarch64/`）。
+- 桌面版：`sudo pacman -Syu moepie/moepie-bin`
+- 纯终端版：`sudo pacman -Syu moepie/moepie-cli-bin`
+
+Arch Linux ARM 请将命令里的 `moepie/` 替换为 `moepie-aarch64/`。
 
 ## Docker
 
-moepie 的服务器镜像是 `ghcr.io/lingqiqi5211/moepie`，支持 `linux/amd64` 和 `linux/arm64`。从 0.1.5 起，`latest`、`0.1` 和 `0.1.N` 跟随正式版本，`edge` 跟随 main。
+`moepie` 的服务器镜像发布在 `ghcr.io/lingqiqi5211/moepie`，支持 `linux/amd64` 和 `linux/arm64`。正式版镜像带有 `latest`、`0.1` 与 `0.1.N` 标签，需要跟踪 `main` 分支最新提交时可拉取 `edge` 标签。
 
 ```sh
 docker run -d --name moepie --restart unless-stopped \
@@ -306,41 +247,39 @@ docker run -d --name moepie --restart unless-stopped \
 docker logs moepie
 ```
 
-端口、`/config` 数据卷和环境变量与 [Docker 文档](https://usemagpie.ai/docs/zh/docker) 一致，只是文档里写的是上游镜像。容器里 `magpie` 和 `moepie` 是同一个命令。
+容器内执行 `moepie` 和 `magpie` 指向同一个二进制程序。端口映射、`/config` 数据卷与环境变量说明和上游 [Docker 文档](https://usemagpie.ai/docs/zh/docker)一致，只需把镜像名替换为 `ghcr.io/lingqiqi5211/moepie`。
 
 ## 文档
 
-| | |
+| 文档 | 内容 |
 | :-- | :-- |
-| **[快速上手](https://usemagpie.ai/docs/zh/start)** | 入门导览 |
-| **[完整参考](docs/reference.md)**（英文） | 每个 Agent、provider 选项、网关接口、CLI 命令和文件 |
-| **[插件](https://usemagpie.ai/docs/zh/plugins)** | 使用插件和编写插件 |
-| **[意图路由](https://usemagpie.ai/docs/zh/intent)** | 按每轮对话的内容选择模型 |
-| **[导入链接](https://usemagpie.ai/docs/zh/import)** | 给 provider 网站用的「添加到 magpie」按钮 |
-| **[远程 magpie](https://usemagpie.ai/docs/zh/remote)** | 在其他电脑上用同一个 magpie 的 provider 和路由组 |
-| **[Docker](https://usemagpie.ai/docs/zh/docker)** | 在服务器或 NAS 上运行 magpie |
+| **[分支说明](docs/fork.md)**（英文） | `moepie` 的上游同步策略、发布流程、Arch 打包与兼容约定 |
+| **[数据目录与迁移](docs/data-directory.md)**（英文） | 默认目录与便携 `data/` 目录、事务迁移与恢复契约 |
+| **[完整参考](docs/reference.md)**（英文） | Agent 清单、服务商选项、网关接口、CLI 命令与配置文件路径 |
+| **[集成指南](docs/integrating.md)**（英文） | 外部工具与导入链接接入说明 |
+| **[上游通用指南](https://usemagpie.ai/docs/zh/start)** | [插件](https://usemagpie.ai/docs/zh/plugins)、[意图路由](https://usemagpie.ai/docs/zh/intent)、[远程模式](https://usemagpie.ai/docs/zh/remote) 与 [Docker](https://usemagpie.ai/docs/zh/docker) 文档（原文沿用上游 `magpie` 名称与镜像） |
 
-## 隐私
+## 隐私与遥测
 
-你的提示词、回复、密钥和账号只发给你用的供应商；打开[隐私脱敏](#隐私脱敏)后，其中的密钥连供应商也收不到。正式版 magpie 每天告诉我们一次它在用：一个随机 ID、版本和系统，以及用了哪些 agent、供应商和模型，只用 magpie 自己的 ID（你自己添加的供应商只记作 `custom`），以及添加供应商页里排在最前的合作伙伴每天被展示、打开和添加的次数（只有次数）。不发送名称、URL、账号、密钥、提示词和用量。可以在 **设置 → 隐私** 里关掉一部分或全部，也可以设 `DO_NOT_TRACK=1`。合作伙伴的官网和获取 Key 链接经 `usemagpie.ai/go/…` 跳转并计一次点击，usemagpie.ai 也统计合作伙伴列表的拉取次数；这是服务器本身看到的，不受设置影响，不记录 ID 和 IP。插件、导入链接和库里的图标经 `usemagpie.ai/api/icon` 获取，图标所在的服务器只看到 Cloudflare 的地址，看不到你的 IP；这台服务器只转发图片，不计数也不记录。[隐私页](https://usemagpie.ai/docs/zh/privacy)列出了 magpie 自己发出的所有内容，附示例和每个开关；规则见[参考文档](docs/reference.md#counting-users)。
+你的提示词、回复、API key 和账号凭据只会发往你自己配置的服务商；打开[隐私脱敏](#隐私脱敏)后，命中的敏感值在发出前就会在本地替换掉。
 
-## 社区
+`moepie` 默认关闭了上游内置的合作伙伴与赞助商推荐功能，默认不会拉取上游合作伙伴列表，也不会上报合作伙伴展示或点击计数。
 
-有问题、有想法，或者某个模型就是不出现？请到 **[Discord](https://discord.gg/vGSnD3ZKQF)** 反馈。
+GitHub Releases 分发的正式构建保留了上游的每日匿名使用心跳（发往 PostHog），上报内容包含一个随机 ID、应用版本、操作系统以及内置 Agent、服务商和模型的 ID（自行添加的自定义服务商只记作 `custom`），不包含名称、URL、账号、密钥、提示词或具体用量。这条匿名心跳只在正式发布版里生效，从源码自行编译时默认不会发送。使用正式版时，你可以在 **设置 → 隐私** 里随时关掉，也可以设置环境变量 `DO_NOT_TRACK=1` 或 `MAGPIE_NO_STATS=1` 将其停用。如果插件、导入链接或资料库引用了外部图标，客户端会经由 `usemagpie.ai/api/icon` 代理获取图片，第三方图标源不会看到你的真实 IP。详细字段与开关说明见[参考文档（英文）](docs/reference.md#counting-users)。
 
-**本仓库不接受 Pull Request**，只有维护者能提交。想要修复或新功能，请在 Discord 里描述清楚，我们来实现。
+## 反馈与参与
 
-如果 magpie 帮你少改了一次配置文件，**点个 ⭐ 能让更多人发现它。**
+遇到问题、希望补充模型或想提交改进，欢迎直接在 [lingqiqi5211/moepie](https://github.com/lingqiqi5211/moepie/issues) 提交 Issue 或发起 Pull Request。
 
-<a href="https://star-history.com/#yetone/magpie&Date">
+<a href="https://star-history.com/#lingqiqi5211/moepie&Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=yetone/magpie&type=Date&theme=dark">
-    <img src="https://api.star-history.com/svg?repos=yetone/magpie&type=Date" width="600" alt="Star history">
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=lingqiqi5211/moepie&type=Date&theme=dark">
+    <img src="https://api.star-history.com/svg?repos=lingqiqi5211/moepie&type=Date" width="600" alt="moepie Star History">
   </picture>
 </a>
 
-## 许可证
+## 上游与许可证
 
-[MIT](LICENSE)
+本项目基于 [MIT 许可证](LICENSE) 开源。
 
-magpie 与 [Apache Magpie](https://magpie.apache.org) 及 [Apache 软件基金会](https://apache.org)没有隶属关系。
+`moepie` 派生自 [yetone/magpie](https://github.com/yetone/magpie)（MIT 许可证），构建产物保留原有的版权与第三方声明。关于本分支如何挑选合并上游补丁以及维护差异，见 [docs/fork.md](docs/fork.md)。

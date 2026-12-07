@@ -1,73 +1,97 @@
 <div align="center">
 
-<a href="https://usemagpie.ai"><img src="site/public/img/icon-256.png" width="112" alt="magpie"></a>
+<a href="https://github.com/lingqiqi5211/moepie"><img src="site/public/img/icon-256.png" width="112" alt="moepie"></a>
 
-# magpie
+# moepie
 
-### Every agent's model. One place.
+### Every agent's model. One local gateway.
 
 **Claude Code on Kimi. Codex on DeepSeek. Gemini CLI on GLM. OpenCode on your ChatGPT plan.**<br>
-Switch any of them from the menu bar. One local gateway serves them all,<br>
-and when a quota runs out, it quietly moves on to your next account.
+Switch models from the menu bar, desktop window, terminal TUI, or browser.<br>
+One local gateway serves every agent and automatically moves to your next account when a quota runs out.<br>
+A maintained fork of [yetone/magpie](https://github.com/yetone/magpie) with Cat-Pie branding, a portable data directory, traffic breakdown analytics, and built-in sponsor promotions turned off by default.
 
-[![Release](https://img.shields.io/github/v/release/yetone/magpie-releases?label=release&color=111111)](https://github.com/yetone/magpie-releases/releases/latest) [![Stars](https://img.shields.io/github/stars/yetone/magpie?style=flat&color=111111)](https://github.com/yetone/magpie/stargazers) [![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/vGSnD3ZKQF) [![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE)<br>
+[![Release](https://img.shields.io/github/v/release/lingqiqi5211/moepie?label=release&color=111111)](https://github.com/lingqiqi5211/moepie/releases/latest) [![Stars](https://img.shields.io/github/stars/lingqiqi5211/moepie?style=flat&color=111111)](https://github.com/lingqiqi5211/moepie/stargazers) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?logo=docker&logoColor=white)](#docker) [![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE)<br>
 ![macOS](https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=white) ![Windows](https://img.shields.io/badge/Windows-0078D4?logo=windows&logoColor=white) ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black) ![Docker](https://img.shields.io/badge/Docker-2496ED?logo=docker&logoColor=white) ![Termux](https://img.shields.io/badge/Termux-000000?logo=android&logoColor=white)
 
-**[Download](https://usemagpie.ai)** &nbsp;·&nbsp; **[Docs](https://usemagpie.ai/docs/start)** &nbsp;·&nbsp; **[Reference](docs/reference.md)** &nbsp;·&nbsp; **[Plugins](https://github.com/magpie-community/plugins)** &nbsp;·&nbsp; **[Discord](https://discord.gg/vGSnD3ZKQF)** &nbsp;·&nbsp; **English** · [简体中文](README.zh-CN.md)
+**[Releases](https://github.com/lingqiqi5211/moepie/releases/latest)** &nbsp;·&nbsp; **[What's different](#whats-different-in-moepie)** &nbsp;·&nbsp; **[Quick start](#quick-start)** &nbsp;·&nbsp; **[Fork notes](docs/fork.md)** &nbsp;·&nbsp; **[Reference](docs/reference.md)** &nbsp;·&nbsp; **English** · [简体中文](README.zh-CN.md)
 
 <br>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/agents-dark.png">
-  <img src="site/public/img/agents-light.png" width="900" alt="magpie's Agents page: Claude Code on Kimi K3, Codex on DeepSeek V4 Pro, Gemini CLI on GLM-5.3, each picked from one list">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/agents-dark.png">
+  <img src="docs/img/agents-light.png" width="900" alt="moepie Agents page showing Claude Code, Codex, Gemini CLI, OpenCode, Antigravity CLI, Pi, and Goose configured from one list">
 </picture>
 
 </div>
 
 <br>
 
-## Is magpie for you?
+## Why moepie
 
-Each agent keeps its model in its own file, in its own format, with its own keys and base URLs. A subscription you pay for works in one agent and nowhere else. magpie puts all of that behind one app and one local gateway:
+Coding agents each store their models in separate config files, formats, keys, and base URLs, and a paid subscription usually works inside one agent only. `moepie` brings all of them behind one desktop app and one local gateway:
 
-- **Pick any model for any agent** from one list. magpie edits the one key that matters in the agent's own config.
-- **Use one provider everywhere**: an API key, a local model, or the Claude, ChatGPT, Copilot, Gemini or Grok plan you're signed in to.
-- **Keep going when a quota runs out**: a provider's next account takes over, and a routing group moves on to another model or provider, so the agent never sees the error. With one account and no group there is nothing to move to, and the error reaches the agent.
-- **Keep your secrets off the vendor's servers**: once you turn masking on in **Settings → Privacy** (it's off by default), keys, passwords and emails in a prompt are masked on your computer before the request leaves it, and put back in the reply.
+- **One list for every agent**: pick any model or routing group and `moepie` atomically updates only the relevant config keys, keeping your comments, ordering, and formatting intact.
+- **One provider everywhere**: use API keys, local models (Ollama, LM Studio), or the Claude, ChatGPT, Copilot, Gemini, and Grok subscriptions already signed in on your machine across every supported agent.
+- **Keep working when quotas run out**: when an account hits a rate limit or quota cap, the gateway fails over to the provider's next account or moves down a routing group so the agent never sees an error. If only one account is configured with no routing group, upstream errors pass straight back to the agent.
+- **Keep secrets on your machine**: turn on Privacy masking in **Settings → Privacy** (off by default) to replace keys, passwords, and emails with stable local placeholders before requests leave your computer and restore them in streamed replies and tool calls.
 
-It's for you if you use more than one agent, more than one provider, or more than one account. If you use one agent on its vendor's own plan and that's enough, you don't need it.
+Runs on macOS, Windows, and Linux (menu bar, desktop window, TUI, web UI, and CLI), in Docker, and on Termux.
 
-Runs on macOS, Windows and Linux (menu bar app, window, TUI, web UI and CLI), in Docker, and on Termux.
+## What's different in moepie
+
+`moepie` tracks upstream [yetone/magpie](https://github.com/yetone/magpie) selectively rather than mirroring every commit blindly, and adds several fork-specific improvements:
+
+| Area | What moepie ships |
+| :-- | :-- |
+| **Clean defaults** | Built-in sponsor and partner promotions are disabled by default (`partnersSource = "off"`). |
+| **Cat-Pie branding** | Rounded Cat-Pie ("猫派") icon set across macOS, Windows, Linux, tray, browser extension, and web UI, paired with lightweight UI animations. |
+| **Usage & traffic analytics** | Unified Overview & Requests KPI strip, First-token (TTFT) trend, **Traffic** stacked chart (`↑ up · ↓ down`), live gateway rate, and clickable **Sent upstream** breakdown (Conversation, Tool definitions, System prompt, Images, Not measured). |
+| **Portable data directory** | Switch between `~/.config/moepie` and portable `data/` beside the executable in **Settings → General → Data directory** with SHA-256 verified transactional moves, automatic migration from legacy `~/.config/magpie`, and automatic skill symlink relinking ([docs/data-directory.md](docs/data-directory.md)). |
+| **Cross-agent search & extras** | Full-text session search across agents (`moepie sessions search` & local MCP), timed account/key pause, Azure Blob sync, GPU selection for local Privacy Filter, OpenCode Go/Zen support, and Antigravity ACP direct mode. |
+| **Packaging & self-updates** | Built-in updater fetches releases and `SHA256SUMS` from `lingqiqi5211/moepie`, alongside official Arch Linux pacman repositories (`[moepie]` / `[moepie-aarch64]`) and multi-arch Docker images (`ghcr.io/lingqiqi5211/moepie`). |
+
+To keep existing tooling and community plugins working without friction, `moepie` intentionally preserves upstream protocol compatibility: the local gateway still listens on `127.0.0.1:3425`, `OPENAI_API_KEY=magpie` / `/v1/magpie/...` routes, `MAGPIE_*` environment variables, `magpie://` import links, and `@magpie-community/*` plugins all work as-is. Existing `~/.config/magpie` data is migrated automatically to `~/.config/moepie` on startup.
 
 ## Quick start
 
-**1 · Install.** Download the app from **[usemagpie.ai](https://usemagpie.ai)**, or run:
+### 1. Install
+
+| Method | Targets | How to get it |
+| :-- | :-- | :-- |
+| **GitHub Releases** | macOS, Windows, Linux, Termux | Download desktop builds (`moepie-darwin-<arch>.dmg`, `moepie-windows-<arch>.exe`, `moepie-linux-<arch>`) or terminal-only builds (`moepie-cli-<os>-<arch>`, incl. `android/arm64`) from [Releases](https://github.com/lingqiqi5211/moepie/releases/latest) and verify against `SHA256SUMS`. |
+| **Arch Linux** | x86_64, ARM64 | Add the `[moepie]` or `[moepie-aarch64]` pacman repository and install `moepie-bin` or `moepie-cli-bin` (see [Arch Linux](#arch-linux)). |
+| **Docker** | Servers, NAS | Run the multi-arch image `ghcr.io/lingqiqi5211/moepie` (see [Docker](#docker)). |
+| **Build from source** | Any platform with Go 1.25+ | Clone this repository and build with `make` (see below). |
+
+> Release builds self-update directly from `lingqiqi5211/moepie` Releases with `SHA256SUMS` verification. macOS builds use ad-hoc signing unless signing secrets are configured, so macOS Gatekeeper may ask you to allow the app under **System Settings → Privacy & Security** on first launch. Because `go.mod` retains the upstream module path, build from source by cloning the repository instead of running `go install`:
 
 ```sh
-curl -fsSL https://usemagpie.ai/install.sh | sh
+git clone https://github.com/lingqiqi5211/moepie.git
+cd moepie
+make build   # desktop app -> ./moepie
+make cli     # terminal-only build (no GTK/WebView) -> ./moepie
 ```
 
-<sub>Mac builds are signed and notarised, and every build updates itself. On Linux the script installs the desktop app, or the terminal build where there is no desktop or its WebKitGTK isn't installed (it says which package to add); `--gui` or `--tui` chooses. Behind a firewall, use `--proxy` or `--mirror`. Or `go install github.com/yetone/magpie@latest`, or the [Docker image](https://usemagpie.ai/docs/docker). Remove what the script installed with `curl -fsSL https://usemagpie.ai/install.sh | sh -s -- --uninstall`; your settings in `~/.config/magpie` stay unless you add `--purge`, which disconnects your agents and deletes them too.</sub>
+### 2. Add a provider and pick models
 
-**2 · Add a provider.** Open magpie and go to **Providers → Add provider**. Pick a preset and paste a key, or sign in with a subscription.
+Open `moepie`, go to **Providers → Add provider**, choose a preset and paste an API key (or sign in to a subscription). Then open **Agents**, pick a model or routing group for each detected agent, and start a new session.
 
-**3 · Pick a model** for each agent on the **Agents** page. Start a new session and it's on the new model.
-
-Or do it all from the terminal:
+Or configure everything from the terminal:
 
 ```sh
-magpie provider add deepseek sk-…              # a preset needs only the key
-magpie claude deepseek/deepseek-v4-pro          # Claude Code on DeepSeek
-magpie codex moonshot/kimi-k2.5                 # Codex on Kimi
-magpie group add "Opus anywhere" models=claude/claude-opus-5-5,copilot/claude-opus-5.5 routing=smart
-magpie claude group/opus-anywhere               # fails over between subscriptions
-magpie save work && magpie use work             # profiles
-magpie quota                                    # what's left on every plan
-magpie tool generate_image "a magpie, watercolour" -o hero.png   # magpie's image, vision and search tools, called directly
-magpie tui                                      # the whole thing, in a terminal
+moepie provider add deepseek sk-…              # a preset needs only the key
+moepie claude deepseek/deepseek-v3.2            # Claude Code on DeepSeek
+moepie codex moonshot/kimi-k2.5                 # Codex on Kimi
+moepie group add "Daily coding" models=claude/claude-sonnet-4-6,copilot/claude-sonnet-4.6 routing=smart
+moepie claude group/daily-coding                # fail over across subscriptions
+moepie save work && moepie use work             # save and switch profiles
+moepie quota                                    # check remaining quota across plans
+moepie sessions search "timeout"                # full-text search across agent sessions
+moepie tui                                      # full interface inside a terminal
 ```
 
-magpie finds the subscriptions your agents are signed in to by reading their sign-ins (Claude Code's and Codex's files, the Keychain). To keep it from reading them, turn off Settings → Privacy → *Subscription accounts*, or run `magpie accounts discovery off` (`on` turns it back on). `MAGPIE_NO_ACCOUNTS=1` turns it off for one run without changing the saved setting. API-key providers work either way.
+`moepie` detects subscriptions your agents are signed in to by reading their local sign-in files or system keychain. To disable automatic subscription discovery, turn off **Settings → Privacy → Subscription accounts** or run `moepie accounts discovery off` (`on` re-enables it). For a single run, pass `MAGPIE_NO_ACCOUNTS=1`. API-key providers work either way.
 
 ## Supported agents
 
@@ -79,7 +103,7 @@ Claude Code · Claude Desktop · Claude Science · Codex · Gemini CLI · Antigr
 </td></tr>
 </table>
 
-magpie shows only the agents installed on your machine; setup notes for some of them are in the [reference](docs/reference.md#notes-on-some-agents). Anything else that takes a base URL can use the gateway too:
+`moepie` shows only the agents installed on your machine; agent-specific setup notes live in the [reference](docs/reference.md#notes-on-some-agents). Any other tool that accepts a custom base URL can talk to the local gateway too (keeping `magpie` as the default placeholder key for compatibility):
 
 ```sh
 export OPENAI_BASE_URL=http://127.0.0.1:3425/v1     OPENAI_API_KEY=magpie
@@ -89,194 +113,110 @@ export GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:3425 GEMINI_API_KEY=magpie
 
 ## How it fits together
 
-The gateway at `127.0.0.1:3425` speaks OpenAI Chat, OpenAI Responses, Anthropic Messages and Gemini, and translates between them, streaming, tool calls and reasoning included.
+The local gateway at `127.0.0.1:3425` speaks OpenAI Chat, OpenAI Responses, Anthropic Messages, and Gemini, translating streaming output, tool calls, and reasoning fields across them.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/architecture-dark.svg">
-  <img src="site/public/img/architecture.svg" alt="How magpie fits together: your agents send requests to the magpie gateway at 127.0.0.1:3425, which routes them through routing groups and plugins to your API keys, subscriptions and local models.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/architecture-dark.svg">
+  <img src="docs/img/architecture.svg" alt="How moepie fits together: your agents send requests to the moepie gateway at 127.0.0.1:3425, which routes them through routing groups and plugins to your API keys, subscriptions, and local models.">
 </picture>
 
-
-## What it does
+## Core capabilities
 
 ### Any model, any agent
 
-Click a value and a searchable list opens: every model of every provider you added, as `provider/model`. The agent's config is rewritten atomically, and its comments, order and formatting stay as they were. **Profiles** save every agent's setup under one name ("Budget", "Focus") and switch them all back in one move. Each agent can also have its own short list of models; a profile keeps that list too.
+Click any model field to open a searchable list grouped by maker, listing every model across your configured providers as `provider/model`. `moepie` rewrites each agent's config file atomically while preserving comments, ordering, and formatting. **Profiles** save your entire multi-agent layout (such as "Daily", "Budget", or "Deep focus") and restore it in one click, including per-agent model shortlists.
 
-<table>
-<tr>
-<td width="50%">
+### Providers, subscriptions, and routing groups
+
+- **API & local providers**: presets include Anthropic, OpenAI, Google Gemini, Google Vertex AI, Amazon Bedrock (runtime and Mantle), DeepSeek, Kimi, Zhipu GLM, MiniMax, StepFun, Qwen, Baidu Qianfan, Tencent Cloud, Huawei Cloud MaaS, Volcengine Ark, Mistral, Groq, Nous Portal, xAI, OpenRouter, OpenCode Go & Zen, Together, Fireworks, SiliconFlow, NVIDIA NIM, ModelScope, Ollama, LM Studio, and any OpenAI- or Anthropic-compatible endpoint. Model catalogs sync from vendors and enrich names and reasoning tiers from [models.dev](https://models.dev).
+- **Subscriptions**: expose Claude, ChatGPT / Codex, GitHub Copilot, Gemini (Code Assist), Antigravity (including ACP direct mode via `agy-cli`), Grok, and npm OpenCode auth plugins or pi packages to every agent. Add multiple accounts per subscription with per-account proxies, timed pause, and daily warm-up.
+- **Routing groups**: combine multiple models behind one entry such as `group/daily-coding`. The gateway distributes requests across keys and accounts while keeping active conversations sticky to preserve prompt caches:
+
+| Mode | Behavior |
+| :-- | :-- |
+| **`smart`** | Among subscriptions with quota left, prefer the one resetting soonest to minimize unused reset waste |
+| **`order`** | Use the first member until it cannot answer, then move to the next |
+| **`rotate`** | Advance to the next member on each turn |
+| **`usage`** | Prefer the least-used member first |
+| **`pace`** | Prefer the account with the highest remaining weekly quota per hour until reset |
+
+Groups can nest inside groups, and **Intent routing** lets a small classifier model inspect each new turn so complex tasks route to stronger models while quick questions go to cheaper ones.
+
+### Usage, cost, and traffic analytics
+
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/panel-dark.png">
-  <img src="site/public/img/panel-light.png" alt="The menu bar panel">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/usage-dark.png">
+  <img src="docs/img/usage-light.png" width="900" alt="moepie Usage Requests view showing KPI cards, Sent upstream byte breakdown, live gateway rate, and hourly Traffic chart">
 </picture>
-</td>
-<td width="50%">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/picker-dark.png">
-  <img src="site/public/img/picker-light.png" alt="The model picker">
-</picture>
-</td>
-</tr>
-</table>
+
+| Feature | Details |
+| :-- | :-- |
+| **Tokens, cache & speed** | Input/output tokens, cache read/write hit rates, reasoning tokens, streaming speed (`tok/s`), average TTFT, and list/custom pricing in USD or CNY |
+| **Traffic & Sent upstream** | Hourly **Traffic** stacked chart (`↑ up · ↓ down`), live gateway throughput, image-file savings, and clickable **Sent upstream** breakdown (Conversation, Tool definitions, System prompt, Images, Not measured) ranked by agent and model |
+| **Quotas** | Balances and quota reset windows across keys, subscriptions, and accounts (`moepie quota`), with unused-window reminders |
+| **Sessions** | Cross-agent session ledger with per-session cost, one-click terminal reopen, and full-text search via `moepie sessions search` or local MCP |
+| **Context & bills** | Per-request context window fill & cache breakdown, account/key billing views, and OTLP telemetry export |
 
 ### Privacy masking
 
-Agents put what they read into the prompt: an `.env`, a config file, a log with a token in it. With masking on, magpie swaps those values for placeholders on your computer before a request leaves it, and swaps them back in the reply. Your agent and your files keep the real values; the vendor never sees them.
+Agents regularly pull `.env` files, configs, and logs into prompts. With masking enabled in **Settings → Privacy** (off by default), `moepie` replaces matched secrets with consistent local placeholders such as `{{API_KEY_k3v9x2mq}}` before requests leave your computer and restores the original values across streamed text and tool-call arguments.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/masking-dark.png">
-  <img src="site/public/img/masking-light.png" width="900" alt="Insights › Masking: 5,812 values kept from vendors in 7 days, flowing from Claude Code and Codex through magpie to OpenAI, Kimi and DeepSeek, and each request's masked values">
-</picture>
+- **Rule + optional local model detection**: deterministic rules catch API keys, private keys, tokens, emails, and checksum-valid card/ID numbers; an optional local model (~1.6 GB, running on CPU or a selected GPU) catches names, addresses, and passwords rules miss.
+- **In-memory only & fail-closed**: real secret values never touch disk. If masking is enabled and fails to execute, requests are blocked (`503`) rather than leaked unmasked. Every change is auditable side-by-side in **Insights › Masking**, with **Mask**, **Warn**, and **Block** policies.
+- **Trade-off**: because the model sees placeholders instead of raw values, add any token you specifically want the model to inspect under **Never mask**.
 
-| | |
-| :-- | :-- |
-| **Found two ways** | Rules for what is certain (API keys, private keys, tokens, emails, and card and ID numbers whose checksum adds up), and, if you want it, a model that runs on this computer for the names, addresses and passwords no rule can find (a 1.6 GB download, on the CPU) |
-| **Put back everywhere** | A value becomes a placeholder such as `{{API_KEY_k3v9x2mq}}`, and every placeholder in the reply turns back into its value: streamed text and tool-call arguments too, so a command the agent runs has the real key |
-| **Nothing breaks** | A value gets the same placeholder every time, so the conversation, the prompt cache and thinking signatures stay valid. A value masked once is masked wherever it shows up later |
-| **Never on disk** | Values are held in memory only. The record keeps each value's kind, length and first characters. If masking is on and can't run, the request is held back (503), never sent as written |
-| **You can check it** | **Insights › Masking** lists every request it changed, with what the vendor got instead, side by side, and **Try it** in Settings shows what a text would become |
-| **Your rules** | Secrets and personal data each on or off, finer kinds (passport, IBAN, MAC, public IP…), your own words and patterns, and whether a value found is masked, only warned about, or held back (**Mask**, **Warn**, **Block**) |
-
-The cost: the model sees `{{API_KEY_…}}`, not the key, so a task about the value itself (why is this token refused?) can't be done on it. Put such values under **Never mask**. Rules can be wrong now and then; the Masking page is where you'd see it. It's off until you turn it on in **Settings → Privacy**. Emails at names kept for examples (`example.com`, `.test`, `.invalid`) are left as written.
-
-### Providers
-
-Pick a preset, paste a key. Model lists come from the vendor, with names and reasoning levels filled in from [models.dev](https://models.dev), so a model released this morning is in your picker on the next refresh.
-
-> **Presets include** Anthropic · OpenAI · Google Gemini · Google Vertex AI · Amazon Bedrock (runtime and Mantle) · DeepSeek · Kimi · Zhipu GLM · MiniMax · StepFun · Qwen · Baidu Qianfan · Tencent Cloud · Huawei Cloud MaaS · Volcengine Ark · Mistral · Groq · Nous Portal · xAI · OpenRouter · Together · Fireworks · SiliconFlow · NVIDIA NIM · ModelScope · Ollama · LM Studio … and any OpenAI- or Anthropic-compatible URL.
-
-**Import** brings in the providers from CC Switch, Claude Code, Codex and Alma. **[Add to magpie](https://usemagpie.ai/docs/import)** links let a provider's website hand its config to magpie in one click. Each key and each account can go through a proxy of its own.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/add-dark.png">
-  <img src="site/public/img/add-light.png" width="900" alt="Add provider: subscriptions to sign in to, vendors, relays and local servers">
-</picture>
-
-### Subscriptions
-
-An agent you're signed in to is a subscription with models behind it, so magpie offers it as a provider to every other agent. Add several accounts per subscription and magpie fails over between them.
-
-- **Claude**: drives the real local `claude` binary and bridges your agent's tools over MCP
-- **Codex / ChatGPT**: your ChatGPT plan's models, in every other agent
-- **GitHub Copilot**, **Gemini (Code Assist)**, **Antigravity**, **Grok (SuperGrok)** and more
-- **Any OpenCode auth plugin or pi package** from npm
-
-**Daily warm-up** starts each Claude and ChatGPT account's 5-hour window at the times you choose, or the moment the last one resets.
-
-### Routing groups
-
-A **routing group** is several models an agent picks as one, such as `group/daily-coding`. The gateway spreads requests over every member's keys and accounts:
-
-| Mode | What it does |
-| :-- | :-- |
-| **`smart`** | Of the subscriptions with quota left, use the one that renews soonest, so less is wasted at the reset |
-| **`order`** | Use the first model until it can't answer, then the next |
-| **`rotate`** | Move to the next member on each turn |
-| **`usage`** | Use the least-used member first |
-| **`pace`** | Use the account with the most of its week left per hour until it resets |
-
-A conversation **stays with the account that answered it** while the vendor's prompt cache is worth keeping. Groups can contain groups. **[Intent routing](https://usemagpie.ai/docs/intent)** has a small model of your choice read each new turn, so tests go to the strong model and quick questions to the cheap one. The Routing view shows every decision live.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/routing-dark.png">
-  <img width="760" src="site/public/img/routing-light.png" alt="The Routing view: four agents through magpie to seven providers, live">
-</picture>
-
-<table>
-<tr>
-<td width="50%">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/intent-trace-dark.png">
-  <img src="site/public/img/intent-trace-light.png" alt="An intent-routed turn, explained step by step">
-</picture>
-</td>
-<td width="50%">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/nested-routing-dark.png">
-  <img src="site/public/img/nested-routing-light.png" alt="A routing group inside a routing group">
-</picture>
-</td>
-</tr>
-</table>
-
-### Plugins
+### Plugins and gateway middleware
 
 ```sh
-magpie plugin add opencode-gemini-auth   # an OpenCode plugin from npm
-magpie plugin add pi-antigravity         # a pi package, the same way
-magpie plugin login google-plugin        # its own sign-in flow, in magpie
+moepie plugin add opencode-gemini-auth   # OpenCode auth plugin from npm
+moepie plugin add pi-antigravity         # pi package, same command
+moepie plugin login google-plugin        # run its sign-in flow inside moepie
 ```
 
-Plugins run on [Bun](https://bun.sh), downloaded the first time one needs it. A plugin signs in, lists its models and makes each request; agents use those models like any other provider's. Browse **[magpie-community/plugins](https://github.com/magpie-community/plugins)**, or [write your own](https://usemagpie.ai/docs/plugins).
-
-A plugin can also be **gateway middleware**: JavaScript that sees what every agent sends and gets back. `onRequest` can rewrite a request or turn it away, `onEvent` sees each streamed event, `onResponse` the whole reply. A hook that throws or runs too long leaves the request as it was.
+Plugins run on [Bun](https://bun.sh) (downloaded automatically on first use) and remain compatible with `@magpie-community/*` packages. Plugins can also register JavaScript **gateway middleware** (`onRequest`, `onEvent`, `onResponse`); if a hook throws or times out, the request continues unmodified.
 
 ```js
-// alias.middleware.js — magpie plugin add ./alias.middleware.js
+// alias.middleware.js — moepie plugin add ./alias.middleware.js
 export function onRequest(body, ctx) {
   if (body.model === "fast") return { ...body, model: "deepseek/deepseek-chat" };
 }
 ```
 
 <details>
-<summary><b>Ready-made middleware</b>, most of it what <a href="https://github.com/QuantumNous/new-api">New API</a> does for its channels, with the same JSON</summary>
+<summary><b>Ready-made middleware</b> (compatible with <a href="https://github.com/QuantumNous/new-api">New API</a> channel rules)</summary>
 
 <br>
 
 | Package | What it does |
 | :-- | :-- |
-| `param-override` | New API's `param_override`: set, delete, move or rewrite request fields, under conditions, or turn a request away |
-| `model-map` | New API's `model_mapping`: send a model under another name; replies keep the name asked for |
-| `system-prompt` | Your system prompt on every request, or some agents' or models' |
-| `word-guard` | New API's sensitive-word filter: turn away or mask words in what users send, and in replies |
-| `think-tags` | Take `<think>…</think>` out of replies, or put `reasoning_content` into them |
+| `param-override` | Set, delete, move, or conditionally rewrite request fields, or reject matching requests |
+| `model-map` | Forward a model under a different upstream name while keeping the requested name in replies |
+| `system-prompt` | Inject a custom system prompt globally or per agent/model |
+| `word-guard` | Reject or mask sensitive words in prompts and replies |
+| `think-tags` | Strip `<think>…</think>` from replies or wrap `reasoning_content` in tags |
 
 ```sh
-magpie plugin add @magpie-community/middleware-model-map
-magpie plugin options model-map '{"mapping": {"fast": "deepseek/deepseek-chat"}}'
+moepie plugin add @magpie-community/middleware-model-map
+moepie plugin options model-map '{"mapping": {"fast": "deepseek/deepseek-chat"}}'
 ```
-
-Find them under Plugins › Discover › Gateway middleware. See [Gateway middleware](https://usemagpie.ai/docs/plugins#middleware).
 
 </details>
 
-### Usage and cost
+### Sharing, sync, and library
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="site/public/img/usage-dark.png">
-  <img src="site/public/img/usage-light.png" width="900" alt="The Usage page: balances, tokens, cache hit rate and cost">
-</picture>
-
-| | |
+| Feature | Details |
 | :-- | :-- |
-| **Tokens and cost** | Tokens, cache reads and writes, reasoning and calls, with cost at list price in dollars or yuan; set your own price for any model |
-| **Quota** | Balances and quota windows for every key, plan and account (`magpie quota`), and a reminder before a window renews with much of it unused |
-| **Sessions** | Every agent conversation with its cost and title, reopened in your terminal with one click |
-| **Context** | How full each request's context window is, how much came from the cache, and what fills it |
-| **Bills** | By account and by upstream key, and OTLP export to your own observability stack |
-
-### Sharing
-
-| | |
-| :-- | :-- |
-| **Local network** | Turn on *Share on local network* and give each client a named gateway key with its own daily, weekly or monthly token and cost limit |
-| **[Remote magpie](https://usemagpie.ai/docs/remote)** | A laptop uses the providers, accounts and groups of the magpie on your desktop, and still wires its own agents |
-| **[Docker](https://usemagpie.ai/docs/docker)** | Run `ghcr.io/yetone/magpie` on a server or a NAS and manage it from the web UI |
-| **Sync** | Back up to a file, or sync machines over WebDAV (Nutstore, Nextcloud…), S3, or an encrypted GitHub repository backup |
-
-### Also
-
-- **Library**: write instructions, MCP servers, skills and subagents once; magpie writes them into each agent's files in its format, and removes only what it wrote.
-- **Web search for any model**: a model that can't search gets magpie's search: a provider that can, or search APIs (Tavily, Brave, Exa, Firecrawl, You.com, DeepSeek, Doubao Search on Volcengine, Yuanbao Search on Tencent Cloud, SearXNG), asked in the order you drag them into, each one able to be switched off without losing its key. An API can hold several keys: searches take turns over them (or use them in order with `pick=order`), a key refused lately is asked last, and Tavily keys show what each has used of its limit, in Settings and in `magpie search`. Any agent can mount the same search as an MCP server, with a `web_search` tool and a `web_fetch` tool that reads a page by its URL.
-- **Images and video**: an image tool for any agent over MCP, with the model you choose, and videos with a Grok subscription or a MiniMax API key (MiniMax H3).
-- **Agents kept current**: the Agents page shows each CLI's version, updates it the way it was installed, and gives the commands for the ones you don't have.
-- **WSL**: on Windows, agents inside WSL distros are wired too, and their sessions counted.
-- **Keep awake**, light and dark, and your theme's look on [Omarchy](https://omarchy.org).
+| **LAN sharing & gateway keys** | Share your gateway on the local network with named keys, per-key token/cost budgets, model/account scopes, short-lived TTL keys, and CI OIDC token exchange |
+| **Remote gateway** | Let a laptop share providers, accounts, and routing groups hosted on another machine while still managing its own local agents |
+| **Docker** | Run `ghcr.io/lingqiqi5211/moepie` on a server or NAS and manage everything over the web UI |
+| **Encrypted backup & sync** | Passphrase-sealed backups to a file or multi-machine sync via WebDAV, S3-compatible storage, encrypted GitHub repositories, or Azure Blob Storage |
+| **Data directory** | Move between `~/.config/moepie` and portable `data/` beside the app with verified migration ([docs/data-directory.md](docs/data-directory.md)) |
+| **Library** | Author instructions, MCP servers, skills, and subagents once; `moepie` writes them into each agent's format and automatically relinks managed skill symlinks after a data-directory move |
+| **Tools & WSL** | Built-in web search (`web_search` / `web_fetch` MCP across Tavily, Brave, Exa, Firecrawl, You.com, DeepSeek, Doubao, Yuanbao, SearXNG), image/video MCP tools, agent CLI version checks, and WSL agent wiring on Windows |
 
 ## Arch Linux
 
-Add this to `/etc/pacman.conf`:
+Add the `moepie` repository to `/etc/pacman.conf`:
 
 ```ini
 [moepie]
@@ -284,18 +224,19 @@ Server = https://github.com/lingqiqi5211/moepie/releases/latest/download
 SigLevel = Optional TrustAll
 ```
 
-On Arch Linux ARM, use `[moepie-aarch64]` instead:
+On Arch Linux ARM (`aarch64`), use `[moepie-aarch64]` instead:
+
 ```ini
 [moepie-aarch64]
 Server = https://github.com/lingqiqi5211/moepie/releases/latest/download
 SigLevel = Optional TrustAll
 ```
 
-`sudo pacman -Syu moepie/moepie-bin` installs the GUI app; `sudo pacman -Syu moepie/moepie-cli-bin` installs the terminal build (use `moepie-aarch64/` instead of `moepie/` on Arch Linux ARM).
+Install the desktop app with `sudo pacman -Syu moepie/moepie-bin`, or the terminal-only build with `sudo pacman -Syu moepie/moepie-cli-bin` (replace `moepie/` with `moepie-aarch64/` on ARM).
 
 ## Docker
 
-moepie's server image is `ghcr.io/lingqiqi5211/moepie`, for `linux/amd64` and `linux/arm64`. From 0.1.5, `latest`, `0.1` and `0.1.N` follow releases; `edge` follows main.
+Multi-arch server images (`linux/amd64`, `linux/arm64`) are published to `ghcr.io/lingqiqi5211/moepie`. Tags `latest`, `0.1`, and `0.1.N` track releases; `edge` tracks `main`.
 
 ```sh
 docker run -d --name moepie --restart unless-stopped \
@@ -306,41 +247,39 @@ docker run -d --name moepie --restart unless-stopped \
 docker logs moepie
 ```
 
-Ports, the `/config` volume and environment variables work as in the [Docker guide](https://usemagpie.ai/docs/docker), which names upstream's image. In the container, `magpie` and `moepie` are the same command.
+Inside the container, `moepie` and `magpie` invoke the same binary. Ports, `/config`, and environment variables follow the same layout described in the upstream [Docker guide](https://usemagpie.ai/docs/docker) (substitute `ghcr.io/lingqiqi5211/moepie` as the image).
 
 ## Documentation
 
-| | |
+| Document | Description |
 | :-- | :-- |
-| **[Get started](https://usemagpie.ai/docs/start)** | The guided tour |
-| **[Reference](docs/reference.md)** | Every agent, provider option, gateway endpoint, CLI command and file |
-| **[Plugins](https://usemagpie.ai/docs/plugins)** | Use plugins and write your own |
-| **[Intent routing](https://usemagpie.ai/docs/intent)** | Route each turn by what it asks for |
-| **[Import links](https://usemagpie.ai/docs/import)** | "Add to magpie" buttons for provider websites |
-| **[Remote magpie](https://usemagpie.ai/docs/remote)** | Use one magpie's providers and groups from your other computers |
-| **[Docker](https://usemagpie.ai/docs/docker)** | Run magpie on a server or a NAS |
+| **[Fork notes](docs/fork.md)** | How `moepie` tracks upstream, builds releases, packages Arch repos, and maintains compatibility |
+| **[Data directory](docs/data-directory.md)** | Default vs portable `data/` mode, verified migration, and recovery contract |
+| **[Reference](docs/reference.md)** | Full list of agents, provider options, gateway endpoints, CLI commands, and files |
+| **[Integrating](docs/integrating.md)** | Connecting external tools and import links to the gateway |
+| **[Upstream guides](https://usemagpie.ai/docs/start)** | General guides for [Plugins](https://usemagpie.ai/docs/plugins), [Intent routing](https://usemagpie.ai/docs/intent), [Remote mode](https://usemagpie.ai/docs/remote), and [Docker](https://usemagpie.ai/docs/docker) *(written for upstream `magpie` names/images)* |
 
-## Privacy
+## Privacy and telemetry
 
-Your prompts, replies, keys and accounts go only to the providers you use, and with [privacy masking](#privacy-masking) on, the secrets in them don't go even there. Once a day a released magpie tells us it is in use: a random id, its version and system, and which agents, providers and models it is used with, by magpie's own ids (a provider you added yourself is only `custom`), and for each partner listed first in the add sheet, how many times a day it was shown, opened and added (counts only). No names, URLs, accounts, keys, prompts or usage. Turn part or all of it off in **Settings → Privacy**, or with `DO_NOT_TRACK=1`. A partner's website and key links go through `usemagpie.ai/go/…`, which counts the click, and usemagpie.ai counts fetches of the partner list; the server sees these whatever the settings, and keeps no id or address. Icons named by a plugin, an import link or the library are fetched through `usemagpie.ai/api/icon`, so their hosts see Cloudflare's address, not yours; the server only passes the picture on, and counts and keeps nothing. The [Privacy page](https://usemagpie.ai/docs/privacy) lists everything magpie sends by itself, with an example and every switch; the [reference](docs/reference.md#counting-users) has the rules.
+Your prompts, replies, API keys, and subscription credentials go only to the providers you configure; with [privacy masking](#privacy-masking) enabled, matched secrets stay on your machine.
 
-## Community
+- **No partner promotions by default**: `moepie` disables upstream's built-in sponsor/partner promotion feed by default, so it does not fetch partner lists or report partner impression/click counts unless explicitly configured.
+- **Anonymous daily ping in release builds**: binaries published via GitHub Releases retain upstream's once-a-day anonymous PostHog ping (a random ID, app version, OS, and built-in agent/provider/model IDs; custom providers are reported only as `custom`; no names, URLs, accounts, keys, prompts, or usage counts). Builds compiled from source never send it. Turn it off anytime in **Settings → Privacy**, or set `DO_NOT_TRACK=1` or `MAGPIE_NO_STATS=1`.
+- **Icon proxy**: external icons referenced by plugins, import links, or library items may be fetched via `usemagpie.ai/api/icon` so upstream hosts do not see your IP address. See the [reference](docs/reference.md#counting-users) for details.
 
-Questions, ideas, or a model that won't show up? Tell us on **[Discord](https://discord.gg/vGSnD3ZKQF)**. That is where feedback goes.
+## Feedback and contributing
 
-**This repository doesn't take pull requests.** Only maintainers can open them. If you'd like a fix or a feature, describe it on Discord and we'll build it.
+Bug reports, feature ideas, and pull requests are welcome on **[lingqiqi5211/moepie](https://github.com/lingqiqi5211/moepie/issues)**.
 
-If magpie saved you from editing one more config file, **a ⭐ helps others find it.**
-
-<a href="https://star-history.com/#yetone/magpie&Date">
+<a href="https://star-history.com/#lingqiqi5211/moepie&Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=yetone/magpie&type=Date&theme=dark">
-    <img src="https://api.star-history.com/svg?repos=yetone/magpie&type=Date" width="600" alt="Star history">
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=lingqiqi5211/moepie&type=Date&theme=dark">
+    <img src="https://api.star-history.com/svg?repos=lingqiqi5211/moepie&type=Date" width="600" alt="moepie Star History">
   </picture>
 </a>
 
-## License
+## Upstream and license
 
-[MIT](LICENSE)
+Released under the [MIT License](LICENSE).
 
-magpie is not affiliated with [Apache Magpie](https://magpie.apache.org) or the [Apache Software Foundation](https://apache.org).
+`moepie` is a fork of [yetone/magpie](https://github.com/yetone/magpie) (MIT License) and retains original copyright and third-party notices in all builds. See [docs/fork.md](docs/fork.md) for fork maintenance and upstream cherry-picking notes.
