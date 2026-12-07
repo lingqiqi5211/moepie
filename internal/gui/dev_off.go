@@ -8,6 +8,8 @@ import (
 )
 
 // The shipped app serves the UI from the binary, in one process.
+const staticAssetsImmutable = true
+
 func staticFS() fs.FS                             { f, _ := fs.Sub(assets, "assets"); return f }
 func devRoutes(*http.ServeMux)                    {}
 func devListen(http.Handler)                      {}

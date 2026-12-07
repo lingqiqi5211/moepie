@@ -885,6 +885,45 @@ func registerAssetTypes() {
 	}
 }
 
+type cachedAsset struct {
+	etag string
+	v    string
+	body []byte // populated for versioned "/" index.html only
+}
+
+var staticAssetCache sync.Map // cache key -> cachedAsset
+
+func staticAssetMeta(name string, versioned bool) (cachedAsset, bool) {
+	key := name
+	if versioned {
+		key = "\x00/"
+	}
+	if staticAssetsImmutable {
+		if v, ok := staticAssetCache.Load(key); ok {
+			return v.(cachedAsset), true
+		}
+	}
+	b, err := fs.ReadFile(staticFS(), name)
+	if err != nil {
+		return cachedAsset{}, false
+	}
+	var body []byte
+	if versioned {
+		b = versionedPage(b)
+		body = b
+	}
+	sum := sha256.Sum256(b)
+	meta := cachedAsset{
+		etag: `"` + hex.EncodeToString(sum[:12]) + `"`,
+		v:    hex.EncodeToString(sum[:6]),
+		body: body,
+	}
+	if staticAssetsImmutable {
+		staticAssetCache.Store(key, meta)
+	}
+	return meta, true
+}
+
 // revalidated serves the page's own files to be asked for again each time,
 // by their content's hash: an embedded file has no date, so they went out
 // with nothing to check them by, and a cache in front of `magpie web` (a
@@ -906,28 +945,24 @@ func revalidated(next http.Handler) http.Handler {
 		if name == "" {
 			name = "index.html"
 		}
-		b, err := fs.ReadFile(staticFS(), name)
-		if err != nil {
+		meta, ok := staticAssetMeta(name, r.URL.Path == "/")
+		if !ok {
 			next.ServeHTTP(rw, r)
 			return
 		}
-		if r.URL.Path == "/" {
-			b = versionedPage(b)
-		}
-		sum := sha256.Sum256(b)
-		rw.Header().Set("ETag", `"`+hex.EncodeToString(sum[:12])+`"`)
+		rw.Header().Set("ETag", meta.etag)
 		rw.Header().Set("Cache-Control", "no-cache")
 		// a file asked for by the address the page names it by, its
 		// content's hash, is the same at that address for good: a browser
 		// keeps it and doesn't ask again, which a slow link to `magpie web`
 		// feels at every load (akic404 on Discord). Another version's hash,
 		// or none, is asked for again as before.
-		if v := r.URL.Query().Get("v"); v != "" && v == hex.EncodeToString(sum[:6]) {
+		if v := r.URL.Query().Get("v"); v != "" && v == meta.v {
 			rw.Header().Set("Cache-Control", "max-age=31536000, immutable")
 		}
 		if r.URL.Path == "/" {
 			rw.Header().Set("Content-Type", "text/html; charset=utf-8")
-			http.ServeContent(rw, r, "index.html", time.Time{}, bytes.NewReader(b))
+			http.ServeContent(rw, r, "index.html", time.Time{}, bytes.NewReader(meta.body))
 			return
 		}
 		next.ServeHTTP(rw, r)
@@ -944,12 +979,11 @@ var pageFile = lazyre.New(`(src|href)="([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.(?
 func versionedPage(page []byte) []byte {
 	return pageFile.ReplaceAllFunc(page, func(m []byte) []byte {
 		g := pageFile.FindSubmatch(m)
-		b, err := fs.ReadFile(staticFS(), string(g[2]))
-		if err != nil {
+		meta, ok := staticAssetMeta(string(g[2]), false)
+		if !ok {
 			return m
 		}
-		sum := sha256.Sum256(b)
-		return []byte(fmt.Sprintf(`%s="%s?v=%s"`, g[1], g[2], hex.EncodeToString(sum[:6])))
+		return []byte(fmt.Sprintf(`%s="%s?v=%s"`, g[1], g[2], meta.v))
 	})
 }
 
