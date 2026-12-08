@@ -824,6 +824,15 @@ type Settings struct {
 	// own order. Only the page's: the order providers are tried in is the
 	// Providers page's.
 	UsageOrder []string `json:"usageOrder,omitempty"`
+	// PluginPagesFolded folds the sidebar's Plugins group, the plugins'
+	// own pages, under its heading (chen on Discord, 12-05). Kept here,
+	// not in the browser, so it holds over an update (a Docker image
+	// pulled again on the same /config) and in another browser.
+	PluginPagesFolded bool `json:"pluginPagesFolded,omitempty"`
+	// NavFolded lists the sidebar's built-in groups folded under their
+	// headings (work, models, insights, extend; chen in #help, 12-06),
+	// kept here for the same reason as PluginPagesFolded.
+	NavFolded []string `json:"navFolded,omitempty"`
 	// ProviderGroups are the groups the user made on the Providers page to
 	// tidy a long list (#7230), each folded or open as it was left. They
 	// change how that page shows the list and nothing else: routing, the

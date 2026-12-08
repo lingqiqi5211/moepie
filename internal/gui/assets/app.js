@@ -18995,12 +18995,16 @@ if (!web) addEventListener("keydown", (e) => {
 }, true);
 // Cmd+, (Ctrl+, off the Mac) opens Settings, as it does in a Mac app
 // (#670), from the window or the panel alike and from a text box too; in a
-// browser tab it is the browser's.
+// browser tab it is the browser's. Cmd+F (Ctrl+F) finds in the app as a
+// browser's does in a page (findHere); in a tab it is the browser's own.
 if (!web) addEventListener("keydown", (e) => {
   const mod = /^Mac/.test(navigator.platform) ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-  if (!mod || e.altKey || e.shiftKey || e.repeat || (e.key !== "," && e.code !== "Comma")) return;
+  if (!mod || e.altKey || e.shiftKey || e.repeat) return;
+  const k = e.code === "KeyF" || e.key === "f" ? findHere
+    : e.key === "," || e.code === "Comma" ? openSettings : null;
+  if (!k) return;
   e.preventDefault();
-  openSettings();
+  k();
 }, true);
 
 // Font discovery is lazy and separate from polling the app's state. Drafts
@@ -23284,6 +23288,16 @@ function openSettings() {
   closeProtoMenu();
   closeAgentMenu();
   show("settings");
+}
+function findHere() {
+  const over = !$("#modal").hidden ? $("#modal") : document.querySelector("dialog[open]");
+  const box = over || (mode === "window" && $("#view-" + view));
+  const q = box && [...box.querySelectorAll('input[type="search"]')].find((n) => !n.disabled && n.getClientRects().length && !n.closest(".proto-menu, #pop"));
+  if (!q) return;
+  closeProtoMenu();
+  closeAgentMenu();
+  q.focus({ preventScroll: true });
+  q.select();
 }
 // openSettingsAt: Settings at a row, in sight and lit; e is the click
 async function openSettingsAt(e, tab, row) {

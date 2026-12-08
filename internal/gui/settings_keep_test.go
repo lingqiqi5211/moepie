@@ -20,6 +20,8 @@ func TestSettingsSaveKeepsCorruptFile(t *testing.T) {
 	for _, tc := range []struct{ path, body string }{
 		{"/api/settings", `{"theme":"light"}`},
 		{"/api/settings/quota-left", `{"on":true}`},
+		{"/api/plugin-pages/fold", `{"folded":true}`},
+		{"/api/nav/fold", `{"group":"models","folded":true}`},
 		{"/api/providers/groups", `{"groups":[{"id":"g1","name":"Relays","members":["relay"]}]}`},
 		{"/api/providers/groups/fold", `{"id":"g1","folded":true}`},
 	} {
@@ -155,6 +157,8 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		GatewayConversations:    true,
 		QuotaLeft:               true,
 		UsageOrder:              []string{"kimi", "codex"},
+		PluginPagesFolded:       true,
+		NavFolded:               []string{"insights", "work"},
 		ProviderGroups:          []settings.ProviderGroup{{ID: "g1", Name: "Relays", Members: []string{"relay"}, Folded: true}},
 		ProviderUngroupedAt:     &ungroupedAt,
 		ProviderUngroupedFolded: true,

@@ -1066,6 +1066,11 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if th, ok := omarchyTheme(); ok {
 			boot["omarchy"] = th
 		}
+		// and the sidebar's groups folded, Plugins' among them, so their
+		// pages are away from the first paint (layout.js)
+		if f := navFolded(s); len(f) > 0 {
+			boot["navFolded"] = f
+		}
 		b, _ := json.Marshal(boot)
 		rw.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		rw.Header().Set("Cache-Control", "no-store")
@@ -1622,8 +1627,10 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			// used or left is the Usage page's toggle as much as Settings', set on its own
 			in.QuotaLeft = cur.QuotaLeft
 			in.QuotaReads = cur.QuotaReads         // set on its own (quota-reads below)
-			in.UsageOrder = cur.UsageOrder         // the Usage page's, dragged there
-			in.ProviderGroups = cur.ProviderGroups // the Providers page's own groups (providers/groups)
+			in.UsageOrder = cur.UsageOrder               // the Usage page's, dragged there
+			in.PluginPagesFolded = cur.PluginPagesFolded // sidebar Plugins group folded (plugin-pages/fold)
+			in.NavFolded = cur.NavFolded                 // sidebar groups folded (nav/fold)
+			in.ProviderGroups = cur.ProviderGroups       // the Providers page's own groups (providers/groups)
 			in.ProviderUngroupedAt, in.ProviderUngroupedFolded = cur.ProviderUngroupedAt, cur.ProviderUngroupedFolded
 			// and what the tray panel's Allowances tab leaves out, set there
 			in.PanelUsageHidden = cur.PanelUsageHidden
