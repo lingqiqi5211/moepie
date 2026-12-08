@@ -3351,6 +3351,14 @@ func fail(rw http.ResponseWriter, err error) {
 			out["code"] = "signed_in_only"
 		}
 	}
+	// a skill's download that broke partway, or that the reader stopped
+	// (library/download.go), said in the reader's language
+	var partway *library.PartwayError
+	if errors.As(err, &partway) {
+		out["code"], out["said"], out["detail"] = "download_partway", library.PartwaySaid, partway.Err.Error()
+	} else if errors.Is(err, library.ErrCancelled) {
+		out["code"], out["said"] = "download_cancelled", "Download cancelled"
+	}
 	// a text that isn't a group to import (laincatx on X), said in the
 	// reader's language
 	var share *provider.ShareError

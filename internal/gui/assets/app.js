@@ -155,6 +155,7 @@ async function api(path, body, heads, signal) {
     }
     if (data?.why) err.why = data.why; // a failed move's reason, said in the reader's language
     if (data?.said) err.message = t(data.said, data); // an i18n.js key (api.go)
+    if (data?.code && !err.code) err.code = data.code;
     // an account the agent is signed in to, refused removal while it has
     // another: said in the reader's language
     if (data?.code === "signed_in" || data?.code === "signed_in_only") {
