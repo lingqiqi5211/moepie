@@ -230,6 +230,7 @@ func Drained(key string) {
 // it on the first not used up, in the listed order. Asking again with
 // nothing changed gives the same order, so a preview moves nothing.
 var Drain = Strategy{Exact: true, Order: func(pool string, seats []Seat) []int {
+	pool, peek := peeked(pool)
 	spent := func(s Seat) bool { return s.Spent || s.Known && s.Used >= provider.SpentShareOf(provider.Drain) }
 	drains.Lock()
 	defer drains.Unlock()
@@ -245,7 +246,9 @@ var Drain = Strategy{Exact: true, Order: func(pool string, seats []Seat) []int {
 			}
 		}
 	}
-	drains.m[pool] = drainAt{key: seats[at].Key}
+	if !peek {
+		drains.m[pool] = drainAt{key: seats[at].Key}
+	}
 	return append(identity(len(seats))[at:], identity(at)...)
 }}
 
@@ -256,9 +259,12 @@ var turns = struct {
 
 // Rotate starts each request one further along the pool.
 var Rotate = Strategy{Order: func(pool string, seats []Seat) []int {
+	pool, peek := peeked(pool)
 	turns.Lock()
 	n := turns.m[pool] % len(seats)
-	turns.m[pool]++
+	if !peek {
+		turns.m[pool]++
+	}
 	turns.Unlock()
 	return append(identity(len(seats))[n:], identity(n)...)
 }}

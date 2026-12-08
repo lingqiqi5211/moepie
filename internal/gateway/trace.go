@@ -521,6 +521,19 @@ type planned struct {
 	// model is, though no other can read it
 	unlisted  []candidate
 	unlistedW []Weighed
+	// dry: planned for a preview (PlanGroup), every pool's state left as
+	// it was
+	dry bool
+}
+
+// shown is the account or key w is of as a message names it: an account
+// by the name the user gave it (AccountShownOf), a key as Who has it
+// (KeyShown). Who stays the account's own: it is matched.
+func (w Weighed) shown() string {
+	if w.Kind == "account" && w.Who != "" {
+		return provider.AccountShownOf(w.Provider, w.Who)
+	}
+	return w.Who
 }
 
 func weighed(c candidate, p provider.Provider, wg weighing, fallback bool, from provider.Protocol) Weighed {
