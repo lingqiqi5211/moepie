@@ -536,7 +536,6 @@ type unaskedKey struct{}
 func unasked(ctx context.Context) context.Context {
 	return context.WithValue(ctx, unaskedKey{}, true)
 }
-
 type heldPlugin string
 
 func (h heldPlugin) Error() string { return string(h) }
@@ -547,7 +546,7 @@ var (
 		// what the user has is theirs: a version they pinned stays, and
 		// a git one is reinstalled from its own repository, where a bare
 		// name would replace either with <pkg>@latest
-		found, older := pkg, false
+		found, older, held := pkg, false, false
 		for _, e := range plugin.Load().Plugins {
 			if plugin.PackageName(e.Spec) != pkg {
 				continue
@@ -571,10 +570,16 @@ var (
 			if ctx.Value(unaskedKey{}) != nil && plugin.UpdateWaits(pkg, min) {
 				return errUpdateWaits
 			}
+			// automatic updates the user switched off hold it where it
+			// is, but min is a fix the subscription needs: raised to min,
+			// not to npm's newest
+			held = older && e.AutoUpdate == plugin.AutoUpdateOff
 			break
 		}
 		var err error
-		if older {
+		if held {
+			err = raisePlugin(ctx, pkg, min)
+		} else if older {
 			// npm's newest, which bun says why it won't install (a
 			// minimumReleaseAge), where bun's own latest is an older
 			// version without a word (sweanng424 on Discord)
@@ -595,6 +600,9 @@ var (
 	// so a test can read what it is handed
 	addPlugin     = plugin.Add
 	upgradePlugin = plugin.Upgrade
+	// raisePlugin installs a moved subscription's min exactly, for a
+	// plugin whose automatic updates the user switched off
+	raisePlugin = plugin.InstallVersion
 	// addPluginExact is a backup's or a sync's install: the spec as the
 	// other computer has it, never taken for a name
 	addPluginExact = plugin.AddExact

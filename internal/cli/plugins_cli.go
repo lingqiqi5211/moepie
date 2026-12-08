@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ const pluginUsage = `usage: magpie plugin [list] [--json]
        magpie plugin rm <name>                     remove one
        magpie plugin update                        install the newest version of each
        magpie plugin on|off <name>                 turn one on or off
+       magpie plugin autoupdate <name> [on|off|default] show or set whether magpie updates it by itself (default: the magpie community's do, anyone else's wait for you)
        magpie plugin options <name> [<json> | off] show or set what a plugin is handed: the switches it declares for its provider (as its editor's Plugin options), else a middleware's ctx.options
        magpie plugin use <name> <provider>         have this plugin serve a provider another plugin signs in to as well
        magpie plugin login <provider> [<method>]   sign in to a provider a plugin adds
@@ -112,6 +114,11 @@ func pluginCmd(args []string) error {
 			}
 		}
 		return nil
+	case "autoupdate", "auto-update":
+		if len(rest) < 1 || len(rest) > 2 {
+			return errors.New(pluginUsage)
+		}
+		return pluginAutoUpdate(rest[0], rest[1:])
 	case "options", "config":
 		if len(rest) < 1 || len(rest) > 2 {
 			return errors.New(pluginUsage)
@@ -128,14 +135,31 @@ func pluginCmd(args []string) error {
 		fmt.Println(green.Render("✓"), rest[0], "serves", rest[1])
 		return listPlugins(ctx, false)
 	case "login", "signin":
-		if len(rest) < 1 || len(rest) > 2 {
+		var o loginOpts
+		var pos []string
+		for i := 0; i < len(rest); i++ {
+			switch a := rest[i]; {
+			case a == "--no-open":
+				o.noOpen = true
+			case a == "--account" && i+1 < len(rest):
+				i++
+				o.account = rest[i]
+			case strings.HasPrefix(a, "--account="):
+				o.account = strings.TrimPrefix(a, "--account=")
+			case strings.HasPrefix(a, "-"):
+				return errors.New(pluginUsage)
+			default:
+				pos = append(pos, a)
+			}
+		}
+		if len(pos) < 1 || len(pos) > 2 {
 			return errors.New(pluginUsage)
 		}
 		method := ""
-		if len(rest) == 2 {
-			method = rest[1]
+		if len(pos) == 2 {
+			method = pos[1]
 		}
-		return pluginLogin(ctx, rest[0], method)
+		return pluginLoginAs(ctx, pos[0], method, o)
 	case "logout", "signout":
 		if len(rest) != 1 {
 			return errors.New(pluginUsage)
@@ -570,12 +594,57 @@ var pluginSignInCLI = struct {
 // does: the method, its questions, then a browser (and a code pasted
 // back) or a key.
 func pluginLogin(ctx context.Context, name, method string) error {
+	return pluginLoginAs(ctx, name, method, loginOpts{})
+}
+
+// loginOpts are magpie plugin login's flags.
+type loginOpts struct {
+	// noOpen prints the sign-in's link and opens no browser: the user
+	// opens it in the browser, or the private window, signed in to the
+	// account they mean (#8763)
+	noOpen bool
+	// account is the account signed in to again, as the accounts list
+	// names it (or its key): the sign-in goes through its proxy, as the
+	// window's Sign in again does, and one that lands on another account
+	// says so rather than reading as done (#8763)
+	account string
+}
+
+// pluginAccount is the account of pp that name names (its user, as the
+// accounts list names it, or its key): that user and its key. An error
+// lists them when none is.
+func pluginAccount(pp plugin.Provider, name string) (string, string, error) {
+	var users []string
+	for _, a := range pp.Accounts {
+		user := provider.PluginUser(plugin.Saved{Provider: pp.ID, Account: a.Key})
+		if strings.EqualFold(user, name) || a.Key == name {
+			return user, a.Key, nil
+		}
+		if user != "" {
+			users = append(users, user)
+		}
+	}
+	if len(users) == 0 {
+		return "", "", fmt.Errorf("%s has no account %q: none is signed in", pp.Name, name)
+	}
+	return "", "", fmt.Errorf("%s has no account %q: its accounts are %s", pp.Name, name, strings.Join(users, ", "))
+}
+
+func pluginLoginAs(ctx context.Context, name, method string, o loginOpts) error {
 	pp, err := pluginProvider(ctx, name)
 	if err != nil {
 		return err
 	}
 	if len(pp.Methods) == 0 {
 		return fmt.Errorf("%s's plugin has no way to sign in", pp.Name)
+	}
+	// target is the account as the list names it, again its key: the
+	// sign-in is kept there when it is that account, under that name
+	target, again := "", ""
+	if o.account != "" {
+		if target, again, err = pluginAccount(pp, o.account); err != nil {
+			return err
+		}
 	}
 	m := 0
 	switch {
@@ -649,18 +718,18 @@ func pluginLogin(ctx context.Context, name, method string) error {
 				return err
 			}
 		}
-		if saved, err = plugin.APIKey(ctx, pp.ID, m, inputs, key, plugin.NewAccount); err != nil {
+		if saved, err = plugin.APIKeyAgain(ctx, pp.ID, m, inputs, key, again); err != nil {
 			return err
 		}
 	} else {
-		a, err := plugin.Authorize(ctx, pp.ID, m, inputs, plugin.NewAccount)
+		a, err := plugin.AuthorizeAgain(ctx, pp.ID, m, inputs, again)
 		if err != nil {
 			return err
 		}
 		if a.URL != "" {
 			// the user may keep sign-in pages to a browser of their own; a
 			// page the plugin's CLI opened itself is open either way
-			linkOnly := settings.Load().SignInLinkOnly && !a.Opened
+			linkOnly := (o.noOpen || settings.Load().SignInLinkOnly) && !a.Opened
 			if linkOnly {
 				fmt.Println("Open this link in the browser you sign in with:")
 			} else {
@@ -713,6 +782,12 @@ func pluginLogin(ctx context.Context, name, method string) error {
 	// as the window's sign-in does: its lapsed mark goes and, removed from
 	// magpie, it comes back
 	id := provider.PluginSignedIn(saved)
+	if target != "" {
+		got := provider.PluginUser(saved)
+		if got != "" && !strings.EqualFold(got, target) {
+			fmt.Println(amber.Render("!"), "signed in as", got, "instead of", target)
+		}
+	}
 	fmt.Println(green.Render("✓"), "signed in to", pp.Name, muted.Render("· its models are "+id+"/<model>"))
 	sayStillOff(id)
 	return nil
@@ -888,4 +963,40 @@ func registryFrom(r plugin.RegistryInUse) string {
 		return "the 国内镜像 switch on the Plugins page"
 	}
 	return "npm's own"
+}
+
+// pluginAutoUpdate shows whether magpie updates the plugin named by
+// itself, or keeps the user's choice: on, off, or default for magpie's.
+func pluginAutoUpdate(name string, set []string) error {
+	name = installedName(name)
+	if len(set) == 1 {
+		v := strings.ToLower(set[0])
+		if v == "default" {
+			v = ""
+		}
+		if err := plugin.SetAutoUpdate(name, v); err != nil {
+			return err
+		}
+	}
+	l := plugin.Load()
+	i := slices.IndexFunc(l.Plugins, func(e plugin.Entry) bool { return e.Spec == name || plugin.Name(e.Spec) == name })
+	if i < 0 {
+		return fmt.Errorf("no plugin %q", name)
+	}
+	e := l.Plugins[i]
+	state, how := "off", "you update it"
+	if plugin.AutoUpdates(e) {
+		state, how = "on", "magpie updates it by itself within the hour"
+	}
+	if e.AutoUpdate == "" {
+		how += ", magpie's default"
+	}
+	if len(set) == 1 {
+		fmt.Print(green.Render("✓"), " ")
+	}
+	fmt.Printf("%s automatic updates: %s (%s)\n", e.Spec, state, how)
+	if state == "off" && len(provider.MovedOnto(plugin.Name(e.Spec))) > 0 {
+		fmt.Println(faint.Render("  a subscription moved onto it still gets the version it needs"))
+	}
+	return nil
 }
