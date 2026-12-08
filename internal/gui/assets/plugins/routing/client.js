@@ -19,12 +19,11 @@ magpie.plugin("routing", (ctx) => {
     key: "routing",
     title: "Routing",
     html: `
-    <div class="row-head"><span class="label" data-t>Routing</span><div class="segs" id="rtTabs" role="tablist"></div><span class="rt-livedot" aria-hidden="true"></span><span class="note" data-t>live, as the gateway decides</span><span class="grow"></span>
-      <button class="text rt-mask" id="rtMask" aria-pressed="false" data-tt="Mask the accounts on this page — email addresses and account names — for a screenshot to share"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.9 4.2A10.4 10.4 0 0 1 12 4c6.5 0 10 8 10 8a17.6 17.6 0 0 1-2.2 3.2M6.6 6.6C3.9 8.4 2 12 2 12s3.5 8 10 8a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M2 2l20 20"/></svg><span data-t>Hide accounts</span></button></div>
-    <div id="rtPanes">
-      <div id="rtPaneView" role="tabpanel"><section class="rt" id="rt"></section><div class="rt-more" id="rtMore"></div></div>
-      <div id="rtPaneGroups" role="tabpanel" hidden></div>
-    </div>
+    <div class="row-head"><span class="label" data-t>Routing</span><span class="rt-livedot" aria-hidden="true"></span><span class="note" data-t>live, as the gateway decides</span><span class="grow"></span>
+      <button class="text rt-togroups" type="button" id="rtToGroups"><span data-t>Routing groups</span> ›</button>
+      <button class="text rt-mask" id="rtMask" aria-pressed="false" data-tt="Mask the accounts on every page — email addresses and account names — for a screenshot to share"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.9 4.2A10.4 10.4 0 0 1 12 4c6.5 0 10 8 10 8a17.6 17.6 0 0 1-2.2 3.2M6.6 6.6C3.9 8.4 2 12 2 12s3.5 8 10 8a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M2 2l20 20"/></svg><span data-t>Hide accounts</span></button></div>
+    <section class="rt" id="rt"></section>
+    <div class="rt-more" id="rtMore"></div>
 `,
     // once the window's scripts have all run: the page it opens on is
     // shown by then, so the first draw is of a page in sight (WebKit
@@ -35,26 +34,41 @@ magpie.plugin("routing", (ctx) => {
       return ready.then(() => routingPage(this));
     },
   });
+  // Routing groups, a page of their own beside Routing (11-06): under the
+  // stage and every request they were a long scroll down, and New group
+  // with them. The same script draws them (routingPage), into this page.
+  ctx.slots.add("page", {
+    key: "groups",
+    title: "Routing groups",
+    html: `<div class="rt-gpage" id="rtGroups"></div>`,
+    // Try again filled the page with its markup anew: the groups go back in
+    mount(main) { window.routingGroupsHome?.(main); },
+  });
 });
 
 // The page, drawn once app.js is set up; part is its part, given the hooks
 // app.js calls
 function routingPage(part) {
-  const box = $("#rt"), paneView = $("#rtPaneView");
+  const box = $("#rt");
   if (!box) return;
+  // the groups' way in where the header's row has no tab for them (markNav)
+  const toGroups = $("#rtToGroups");
+  if (toGroups) toGroups.onclick = () => window.show("groups");
   const NS = "http://www.w3.org/2000/svg";
   const still = calm;
   const shown = () => !$("#view-routing").hidden && !document.hidden;
-  const liveShown = () => shown() && !paneView?.hidden;
+  const liveShown = shown;
+  // the Routing groups page, which this script draws too (gsec)
+  const gView = () => $("#view-groups");
+  const gShown = () => !gView().hidden && !document.hidden;
   // steady redraws a part of the page where the reader is: WebKit has no
   // scroll anchoring, and a part emptied and filled again, measured between,
   // pulls the page up to what was left of it for that moment
-  // The stage's own window is kept as the reader left it too
-  function steady(fn) {
-    const v = $("#view-routing"), top = v.scrollTop, inner = canvas.scrollTop;
+  function steady(fn, v = $("#view-routing")) {
+    const top = v.scrollTop, isRt = v === $("#view-routing"), inner = isRt ? canvas.scrollTop : 0;
     try { return fn(); } finally {
       if (v.scrollTop !== top) v.scrollTop = top;
-      if (canvas.scrollTop !== inner) canvas.scrollTop = inner;
+      if (isRt && canvas.scrollTop !== inner) canvas.scrollTop = inner;
     }
   }
 
@@ -194,64 +208,7 @@ function routingPage(part) {
   // under the stage: every request the gateway keeps, and each account or
   // key as those requests found it
   const more = $("#rtMore");
-
-  // ---------- the page's two parts ----------
-  // The live view — the stage, the requests and the accounts and keys it is
-  // read with — and the routing groups with their settings: two panes, one
-  // shown, picked by the tabs in the head (the same .segs strip the Usage
-  // page's tabs are) or, in the sidebar's layout, by the page's rows under
-  // Routing there (app.js's NAV_SUBS, routing.css hiding this strip). The
-  // pick is kept (magpie.routingTab), as the stage's height and zoom are,
-  // and a jump to a group from elsewhere (a model's card, a window opened
-  // on one) picks the groups' pane.
-  const tabBox = $("#rtTabs"), paneGroups = $("#rtPaneGroups");
-  const TAB_WORDS = { view: "Live routing", groups: "Routing groups" };
-  const tabOf = () => { try { return localStorage.getItem("magpie.routingTab") === "groups" ? "groups" : "view"; } catch { return "view"; } };
-  const tabWords = () => {
-    for (const b of tabBox.querySelectorAll(":scope > .opt")) b.textContent = t(TAB_WORDS[b.dataset.tab]);
-  };
-  // showTab: the pane picked, the strip drawn as picked, the pick kept. A
-  // jump to the page's groups says the same as a click on their tab.
-  function showTab(id) {
-    const tab = id === "groups" ? "groups" : "view";
-    for (const b of tabBox.querySelectorAll(":scope > .opt")) {
-      const on = b.dataset.tab === tab;
-      b.classList.toggle("on", on);
-      b.setAttribute("aria-pressed", String(on));
-      b.setAttribute("aria-selected", String(on));
-      b.tabIndex = on ? 0 : -1;
-    }
-    paneView.hidden = tab !== "view";
-    paneGroups.hidden = tab !== "groups";
-    slide(tabBox, "rtTabs");
-    if (typeof navSubs === "function") navSubs();
-    try { localStorage.setItem("magpie.routingTab", tab); } catch {}
-  }
-  for (const id of ["view", "groups"]) {
-    const b = el("button", "opt");
-    b.type = "button";
-    b.dataset.tab = id;
-    b.setAttribute("role", "tab");
-    b.onclick = () => { if (!b.classList.contains("on")) showTab(id); };
-    tabBox.append(b);
-  }
-  tabWords();
-  // a link may name the pane (?view=routing&tab=groups), as the Usage page's
-  // tab=requests does; otherwise the one picked last
-  const askedTab = params.get("view") === "routing" && params.get("tab");
-  showTab(askedTab === "groups" || askedTab === "view" ? askedTab : tabOf());
-  requestAnimationFrame(() => slide(tabBox, "rtTabs"));
-  // arrow keys walk the strip, as a tablist's do
-  tabBox.onkeydown = (e) => {
-    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-    if (!step) return;
-    e.preventDefault();
-    const next = e.target?.dataset?.tab === "view" ? "groups" : "view";
-    showTab(next);
-    tabBox.querySelector(`[data-tab="${next}"]`)?.focus();
-  };
-  // the tabs say their words again when the language changes
-  new MutationObserver(tabWords).observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
+  if (params.get("view") === "routing" && params.get("tab") === "groups") window.show?.("groups");
 
   const reqHead = el("div", "row-head rt-req-head"), reqNote = el("span", "note");
   const reqs = el("div", "list rt-reqs");
@@ -2720,7 +2677,7 @@ function routingPage(part) {
       if (e.title !== title) e.title = title;
     } else for (const a of ["data-go", "tabindex", "role", "title"]) e.removeAttribute(a);
   }
-  function goRouting(e, go) {
+  async function goRouting(e, go) {
     const i = go.indexOf(":"), kind = go.slice(0, i), id = CSS.escape(go.slice(i + 1));
     let row = kind === "group" ? gList.querySelector(`.rt-group[data-id="${id}"]`) : pList.querySelector(`.rt-pool[data-provider="${id}"]`);
     if (!row && kind === "group" && gQ.value) {
@@ -2729,23 +2686,36 @@ function routingPage(part) {
       row = gList.querySelector(`.rt-group[data-id="${id}"]`);
     }
     if (!row) return;
-    showTab("groups");
-    if (window.scrollOnPurpose?.(e)) row.scrollIntoView({ block: "center", behavior: still() ? "auto" : "smooth" });
+    // they are on the Routing groups page: it opens, and the row comes
+    // into sight as the reader's click asked. A page just opened is at the
+    // row at once, and that is where the reader is in it (arrived): else
+    // the page put itself back where the reader last left it
+    const asked = window.scrollOnPurpose?.(e), opens = gView().hidden;
+    if (opens && !(await window.show("groups"))) return;
+    if (asked) {
+      readerScrolls(1000);
+      row.scrollIntoView({ block: "center", behavior: opens || still() ? "auto" : "smooth" });
+      if (opens) window.arrived?.(gView());
+    }
     row.classList.remove("rt-found");
     void row.offsetWidth;
     row.classList.add("rt-found");
     row.querySelector(".segs .opt.on, .rt-groute")?.focus({ preventScroll: true });
   }
-  $("#view-routing").addEventListener("click", (e) => {
-    const g = e.target.closest(".rt-go[data-go]");
-    if (g) goRouting(e, g.dataset.go);
-  });
-  $("#view-routing").addEventListener("keydown", (e) => {
-    const g = (e.key === "Enter" || e.key === " ") && e.target.closest?.(".rt-go[data-go]");
-    if (!g) return;
-    e.preventDefault();
-    goRouting(e, g.dataset.go);
-  });
+  // on both pages: a request's group, and a group or provider named in
+  // another group's card
+  for (const v of [$("#view-routing"), gView()]) {
+    v?.addEventListener("click", (e) => {
+      const g = e.target.closest(".rt-go[data-go]");
+      if (g) goRouting(e, g.dataset.go);
+    });
+    v?.addEventListener("keydown", (e) => {
+      const g = (e.key === "Enter" || e.key === " ") && e.target.closest?.(".rt-go[data-go]");
+      if (!g) return;
+      e.preventDefault();
+      goRouting(e, g.dataset.go);
+    });
+  }
 
   // lightRow lights a row and its wire: on for the one answering or that
   // answered the request shown, now and a flowing wire only while a
@@ -5268,7 +5238,6 @@ function routingPage(part) {
   // the window covered and drawing frames once more
   const viewVis = new MutationObserver(start);
   viewVis.observe($("#view-routing"), { attributes: true, attributeFilter: ["hidden"] });
-  if (paneView) viewVis.observe(paneView, { attributes: true, attributeFilter: ["hidden"] });
   document.addEventListener("visibilitychange", start);
   window.addEventListener("blur", () => { blurred = true; leftPick(); });
   window.addEventListener("focus", () => { blurred = false; start(); });
@@ -5543,12 +5512,45 @@ function routingPage(part) {
   };
   const gOffBox = el("div", "list rt-goffbox");
   gOffBox.append(el("div", "rt-goffwhy", t("Routing groups are off in Plugins › Built-in: the groups magpie finds, one model several providers serve, still route, but your own can't be made or changed here.")), gOn);
-  gOff.append(el("div", "row-head", el("span", "label", t("Routing groups"))), gOffBox);
-  gsec.append(gHead, gFound, gNames, ...gDefs, gList, gOff, pHead, pList);
-  // the groups are the page's other pane: their own tab, under the tabs'
-  // head, rather than after the requests (they sat at the page's foot,
-  // a long scroll down with many models)
-  paneGroups.append(gsec);
+  gOff.append(gOffBox);
+  // the settings that hold for every group, under the list (11-06)
+  const sHead = el("div", "row-head rt-gset-head");
+  sHead.dataset.feature = "groups";
+  sHead.append(el("span", "label", t("Settings")));
+  const gSet = el("div", "list rt-gset");
+  gSet.dataset.feature = "groups";
+  gSet.append(gFound, gNames, ...gDefs);
+  gsec.append(gHead, gList, gOff, sHead, gSet, pHead, pList);
+  // on the Routing groups page, a page of their own; Try again on it puts
+  // them back in its markup made anew
+  const gHome = () => $("#rtGroups");
+  window.routingGroupsHome = (main) => (main?.querySelector("#rtGroups") || gHome())?.append(gsec);
+  window.routingGroupsHome();
+  if (gHome()) byWidth(gHome(), { max520: (w) => w <= 520, max720: (w) => w <= 720 });
+  // the toolbar's buttons once the page has scrolled them away (chen on
+  // Discord): beside the sidebar they show in the title bar, between the
+  // page's name and its icons; a narrow window has no room there, so its
+  // toolbar is held at the top instead (routing.css).
+  const gActs = el("span", "rt-gacts");
+  let gDocked = false, gSeen = false;
+  const gv = gView();
+  if (gv && typeof IntersectionObserver === "function") {
+    new IntersectionObserver((es) => {
+      const e = es[es.length - 1], seen = !gv.hidden;
+      const up = seen && !!e.rootBounds && document.body.classList.contains("side-nav") && gv.contains(gHead) && !e.isIntersecting && e.boundingClientRect.bottom <= e.rootBounds.top + 2;
+      const moved = seen && gSeen;
+      gSeen = seen;
+      if (up === gDocked) return;
+      gDocked = up;
+      gActs.classList.toggle("afloat", up);
+      self.sideTools?.();
+      if (moved) for (const b of gActs.children) b.animate(still() ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, transform: `translateY(${up ? 4 : -4}px)` }, { opacity: 1, transform: "none" }], { duration: up ? 200 : 150, easing: "cubic-bezier(.23, 1, .32, 1)" });
+    }, { root: gv }).observe(gHead);
+    gv.addEventListener("scroll", () => gHead.classList.toggle("stuck", gv.scrollTop > 6), { passive: true });
+    new ResizeObserver(([e]) => gv.style.setProperty("--rt-ghead", Math.ceil(e.borderBoxSize?.[0]?.blockSize ?? gHead.offsetHeight) + "px")).observe(gHead);
+  }
+  const gAway = () => gDocked || (!document.body.classList.contains("side-nav") && gHead.classList.contains("stuck"));
+  const gReveal = (e) => { if (gAway() && window.scrollOnPurpose?.(e)) gView().scrollTo({ top: 0, behavior: still() ? "auto" : "smooth" }); };
   const SPARK = "M7 2.5l1.2 3.3 3.3 1.2-3.3 1.2L7 11.5 5.8 8.2 2.5 7l3.3-1.2zM12.5 10v4M10.5 12h4";
   const ROUTE_OPTS = [["", "Smart"], ["order", "In order"], ["drain", "Until used up"], ["rotate", "In turn"], ["usage", "Least used"], ["pace", "Weekly pace"], ["free", "Free first"], ["fast", "Speed first"]];
   // a group may also be routed by hand: every request to the member the
@@ -5709,8 +5711,8 @@ function routingPage(part) {
       // calling it on a row already in view would drop the hold the next editor
       // opens under (backToReader, app.js, guards the same way).
       const saved = body.id || body.from || "";
-      const row = saved && document.querySelector(`#view-routing .rt-group[data-id="${CSS.escape(saved)}"]`);
-      const view = row && gFolded !== saved && document.getElementById("view-routing");
+      const row = saved && gList.querySelector(`.rt-group[data-id="${CSS.escape(saved)}"]`);
+      const view = row && gFolded !== saved && gView();
       if (view) {
         const rr = row.getBoundingClientRect(), vb = view.getBoundingClientRect();
         if (rr.bottom > vb.bottom || rr.top < vb.top) { readerScrolls(1000); row.scrollIntoView({ block: "nearest" }); }
@@ -5792,7 +5794,7 @@ function routingPage(part) {
   // there, rather than leaving the slot empty.
   const openGroupEditor = async (g) => {
     if (groupDirty() && !(await confirmDiscard())) return false;
-    showTab("groups");
+    if (gView().hidden && !(await window.show("groups"))) return false;
     gEdit = { id: g.id, draft: editDraftOf(g) };
     renderGroups();
     return true;
@@ -5850,7 +5852,7 @@ function routingPage(part) {
     if (!groups) return;
     // not under a row being dragged: it is drawn when let go
     if (groupArranging) { groupRenderPending = true; return; }
-    steady(drawGroups);
+    steady(drawGroups, gView());
   }
   // gSel: the groups picked to be removed together, while picking (lc on
   // Discord: they could only be removed one at a time); null otherwise
@@ -5941,28 +5943,38 @@ function routingPage(part) {
     const shown = words.length ? all.filter((g) => gEdit?.id === g.id || gSmart?.of?.id === g.id || groupMatches(g, words)) : all;
     if (gSel) gSel = new Set([...gSel].filter((id) => shown.some((g) => g.id === id)));
     if (gSel && !all.length) gSel = null;
-    const newBtn = el("button", "text rt-gnew");
+    // the page's toolbar (11-06): the filter and how many there are on the
+    // left, what makes or picks groups on the right, New group the one
+    // filled button
+    const newBtn = el("button", "text primary rt-gnew");
     newBtn.type = "button";
+    newBtn.dataset.feature = "groups"; // off with them, as the note says
     newBtn.append(svg(PLUS, 11, 1.8), el("span", "", t("New group")));
-    newBtn.onclick = () => newGroup();
-    const head = [el("span", "label", t("Routing groups")), el("span", "grow"), el("span", "note", t("models agents pick as one"))];
+    newBtn.title = t("Make a routing group of any models you like — agents pick it as one model");
+    newBtn.onclick = (e) => newGroup(gAway() ? e : undefined);
+    const head = [];
     if (all.length > 1 || gQ.value) {
       gQ.placeholder = t("Filter groups and models");
       gQ.setAttribute("aria-label", gQ.placeholder);
       head.push(gQ);
     }
+    if (all.length) head.push(el("span", "note rt-gcount", t("{n} groups · {m} on", { n: all.length, m: all.filter((g) => !g.disabled).length })));
+    head.push(el("span", "grow"));
+    // the buttons on the right are one group (gActs), which follows the
+    // reader down into the title bar
+    const acts = [];
     // templates: a group for a common need made of the user's own models
     // in a click (provider.Templates). Cards while the user has no group of
     // their own, a menu by New group after
     const own = all.some((g) => !g.auto), tpls = groups.templates || [];
     if (!gSel) {
-      if (own && tpls.length) head.push(templateButton(tpls));
+      if (own && tpls.length) acts.push(templateButton(tpls));
       const imp = el("button", "text rt-gimportbtn", t("Import"));
       imp.type = "button";
       imp.title = t("Add a routing group someone shared from their magpie");
       imp.setAttribute("aria-expanded", gImport ? "true" : "false");
-      imp.onclick = () => gImport ? closeImport() : openImport();
-      head.push(imp);
+      imp.onclick = (e) => gImport ? closeImport() : openImport().then(() => gImport && gReveal(e));
+      acts.push(imp);
       // smart create: a group from what the user says they want
       const smart = el("button", "text rt-gsmartbtn");
       smart.type = "button";
@@ -5971,8 +5983,8 @@ function routingPage(part) {
       smart.title = t("Say what you want and magpie drafts the group from your models");
       smart.setAttribute("aria-label", t("Smart create"));
       smart.setAttribute("aria-expanded", gSmart && !gSmart.of ? "true" : "false");
-      smart.onclick = () => gSmart && !gSmart.of ? closeSmart() : openSmart();
-      head.push(smart);
+      smart.onclick = (e) => gSmart && !gSmart.of ? closeSmart() : openSmart().then(() => gSmart && gReveal(e));
+      acts.push(smart);
       // several removed at once: pick them, then Remove
       if (all.length > 1) {
         const pick = el("button", "text rt-gselect", t("Select"));
@@ -5981,13 +5993,16 @@ function routingPage(part) {
           if (groupDirty() && !(await confirmDiscard())) return;
           gEdit = null; gSel = new Set(); renderGroups();
         };
-        head.push(pick);
+        acts.push(pick);
       }
-      head.push(newBtn);
+      acts.push(newBtn);
     }
+    replaceKeeping(gActs, acts);
+    if (acts.length) head.push(gActs);
     // the filter stays in the page as the rest of the row is drawn again,
     // so the key being typed into it lands once (#1055)
     replaceKeeping(gHead, head);
+    if (gDocked) self.sideTools?.();
     drawFound();
     drawNames();
     drawDefaults();
@@ -6043,7 +6058,7 @@ function routingPage(part) {
   let gMorph = null, gSaved = null, gFolded = null;
   const slotKey = (n) => n.dataset?.gslot;
   function slotsOf() {
-    const m = new Map(), vt = document.getElementById("view-routing").getBoundingClientRect().top;
+    const m = new Map(), vt = gView().getBoundingClientRect().top;
     for (const n of gList.children) {
       const k = slotKey(n);
       if (k === undefined) continue;
@@ -6057,7 +6072,7 @@ function routingPage(part) {
   function morphSlots(was) {
     const alias = gMorph, saved = gSaved;
     gMorph = gSaved = gFolded = null;
-    if (still() || !shown()) return;
+    if (still() || !gShown()) return;
     for (const n of gList.children) {
       const k = slotKey(n);
       if (k === undefined) continue;
@@ -6102,7 +6117,7 @@ function routingPage(part) {
   // was above the window's; the page's scroll is read once the redraw
   // has put it back (steady).
   function foldInSight(n, grow, from, to, top) {
-    const view = document.getElementById("view-routing");
+    const view = gView();
     readerScrolls(1000);
     let s0, target;
     const step = () => {
@@ -7274,7 +7289,7 @@ function routingPage(part) {
       const mode = suffixMode();
       const gname = d.name.trim() || t("New group");
       sfxSaid.textContent = t("Agents’ lists show “{label}”", { label: mode === "id" ? refOf() : mode === "first" ? "Routing group · " + gname : gname + (mode === "on" ? " · routing group" : "") }) +
-        " · " + t("“· routing group” is set for every group above");
+        " · " + t("“· routing group” is set for every group, under the list");
     };
     name.oninput = () => { d.name = name.value; showId(); sayLabel(); };
     const nw = el("div");
@@ -8499,31 +8514,38 @@ function routingPage(part) {
   }
   // loaded when the view is shown, and again when the window comes back
   // back on the page, the same groups aren't drawn again either (#4652)
-  new MutationObserver(() => { if (!$("#view-routing").hidden) loadGroups(true); }).observe($("#view-routing"), { attributes: true, attributeFilter: ["hidden"] });
-  window.addEventListener("focus", () => { if (shown()) loadGroups(true); });
+  // on either page: Routing names the groups too (its stage, the story)
+  for (const v of [$("#view-routing"), gView()]) new MutationObserver(() => { if (!v.hidden) loadGroups(true); }).observe(v, { attributes: true, attributeFilter: ["hidden"] });
+  window.addEventListener("focus", () => { if (shown() || gShown()) loadGroups(true); });
+  // the groups' rows say what is left of their accounts, drawn again when
+  // the Usage page's readings come while the page is open (Routing's own
+  // second does it there); the page may be open already, from ?view=groups
+  let gTick = 0;
+  const gTicks = () => {
+    clearInterval(gTick);
+    gTick = gView().hidden ? 0 : setInterval(() => { if (gShown()) groupsReadAgain(); }, 1000);
+  };
+  gTicks();
+  new MutationObserver(gTicks).observe(gView(), { attributes: true, attributeFilter: ["hidden"] });
   // newGroupWith: a new group's editor, opened with the model in it — a
   // model of a provider kept for routing groups that no group has, which
   // agents can reach no other way. The picker and the provider's editor
   // ask it (and the tray panel, by ?newgroup= on the window it opens).
   window.newGroupWith = async (id, name, ev) => {
     // app.js's show, the page's: this one's own show is the stage's caption
-    if (document.body.classList.contains("window") && $("#view-routing").hidden && !(await window.show("routing"))) return;
+    if (document.body.classList.contains("window") && gView().hidden && !(await window.show("groups"))) return;
     if (!groups) await loadGroups();
     if (!groups) return;
     if (groupDirty() && !(await confirmDiscard())) return;
-    showTab("groups");
     gEdit = { id: "", draft: { name: name || modelOf(id)?.name || id.split("/").pop(), members: [id], fast: [], routing: "", affinity: "", rules: [] } };
     renderGroups();
     const ed = gList.querySelector(".rt-gedit");
     if (ed && window.scrollOnPurpose?.(ev)) ed.scrollIntoView({ block: "center", behavior: "smooth" });
     ed?.querySelector("input")?.focus({ preventScroll: true });
   };
-  // newGroup: an empty new group's editor, opened from the groups' own New
-  // group. The head used to have one too (#944), for the groups sat below
-  // the requests out of sight; they have their own tab now, so it went.
+  // newGroup: an empty new group's editor, at the list's top
   async function newGroup(ev) {
     if (groupDirty() && !(await confirmDiscard())) return;
-    showTab("groups");
     gSel = null;
     if (gSmart) { gSmartAbort?.abort(); gSmartAbort = null; gSmart = null; gSmartFlow = null; gMorph = [SMART_SLOT, ""]; }
     gEdit = { id: "", draft: { name: "", members: [], match: [], matched: [], fast: [], off: [], routing: "", affinity: "", rules: [] } };
@@ -8538,29 +8560,16 @@ function routingPage(part) {
   else loadGroups();
 
   // ---------- where the reader is, as requests come ----------
-  // Every request redraws what is above the routing groups: the stage gains
-  // or loses a row, the story a line, the lists theirs. The view kept its
-  // scrollTop, so all of it pushed the groups down or pulled them up under
-  // the reader, a group being edited too (Jerell.OvO on Discord). The view
-  // keeps a part of itself where it is on the screen instead (keepInView in
-  // app.js): the groups, while they are in the upper half of the view or a
-  // field in them has the focus, else the lists, while they are; with
-  // neither (the stage in sight at the top), the view stays as it is.
-  // The groups too while the pointer is on them, low in the view as they
-  // are at the page's foot: a manual group's card, its pick a click away,
-  // slid down from under the pointer as the requests list above it grew
-  // (cwfox67 on X).
+  // Every request redraws what is above the lists: the stage gains or
+  // loses a row, the story a line. The view keeps the lists where they are
+  // on the screen while they are in its upper half (keepInView in app.js);
+  // with the stage in sight at the top, the view stays as it is. The
+  // routing groups sat below them until they had a page of their own.
   const rv = $("#view-routing");
   keepInView(rv, () => {
     const mid = rv.getBoundingClientRect().top + rv.clientHeight / 2;
-    if ((gsec.contains(document.activeElement) || gsec.matches(":hover")) && gsec.offsetParent) return gsec;
-    return [gsec, hist].find((p) => p.offsetParent && p.getBoundingClientRect().top <= mid) || null;
+    return hist.offsetParent && hist.getBoundingClientRect().top <= mid ? hist : null;
   });
-  // the pointer coming onto the groups or off them changes the part kept,
-  // so where the reader is is taken again, as their scroll would
-  const repin = () => { if (held?.v !== rv && !rv.hidden) readerLeaves(rv); };
-  gsec.addEventListener("pointerenter", repin);
-  gsec.addEventListener("pointerleave", repin);
 
   // ---------- the tray panel's Routing tab ----------
   // The gateway's latest requests, as they come, from the same trace the

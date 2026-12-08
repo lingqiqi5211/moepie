@@ -71,7 +71,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const errors = [], posts = [], st = { defaults: { sink: false, firstToken: 0, patience: 0 }, group: {} };
       page.on("pageerror", (e) => errors.push(e.message));
       await page.route("**/*", serve(lang, posts, st));
-      await page.goto("http://magpie.test/?view=routing&tab=groups");
+      await page.goto("http://magpie.test/?view=groups");
       const card = page.locator(".rt-group", { hasText: "Sol" });
       await card.waitFor();
       const tr = (k, v) => page.evaluate(([k, v]) => t(k, v), [k, v]);
