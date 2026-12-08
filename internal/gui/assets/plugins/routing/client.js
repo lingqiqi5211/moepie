@@ -6054,6 +6054,386 @@ function routingPage(part) {
     if (again) return;
     openRowMenu(e.currentTarget, [{ name: "Hide this line", icon: EYE_OFF, run: hideSavingLines }], { x: e.clientX, y: e.clientY });
   }
+  function windowHours(w) {
+    const hours = { minute: 1 / 60, hour: 1, day: 24, week: 168, month: 720 };
+    const m = /^(\d+)\s*(minute|hour|day|week|month)s?\b/i.exec(w.name || "");
+    if (m) return m[1] * hours[m[2].toLowerCase()];
+    const k = /^(minute|hour|da(?=y|ily)|week|month)/i.exec(w.name || "")?.[1].toLowerCase();
+    return k ? hours[k === "da" ? "day" : k] : Infinity;
+  }
+  function stopping(q) {
+    const ws = (q.windows || []).filter((w) => !w.aside || isPool(w));
+    return ws.some((w) => !w.unlimited && !w.text && (w.limit > 0 || w.used != null)) ? { ...q, windows: ws } : q;
+  }
+  function planWindow(ws) {
+    const has = ws.filter((w) => !w.unlimited && !quotaNoShare(w));
+    return has.length ? has.reduce((a, b) => {
+      const ha = windowHours(a), hb = windowHours(b);
+      return hb > ha || (hb === ha && b.used > a.used) ? b : a;
+    }) : null;
+  }
+  function barWindow(ws) { return planWindow(ws); }
+  function leftOf(w) { return w.limit > 0 ? Math.max(0, w.limit - Math.max(0, w.amount || 0)) / w.limit : 1 - to100(w.used) / 100; }
+  const provById = (id) => (id ? providers?.providers?.find((p) => p.id === id) : undefined);
+  const winName = (w) => (w.group ? w.name : t(w.name));
+  function usedUp(w) { return !w.unlimited && !w.text && w.balance == null && (w.limit > 0 || w.used != null) && leftOf(w) <= 0; }
+  function spentSay(w) {
+    const at = Date.parse(w.resetsAt || w.firstReset || ""), n = now();
+    return shortWindow(w.name) + " " + t("used up") + (at > n ? " · " + t("back in {d}", { d: dur(at - n) }) : "");
+  }
+  function memberCards(i) {
+    const read = (q) => q.error || q.windows?.length;
+    const of = (list) => list.some(read) ? list.filter((q) => read(q) || q.balance) : [];
+    if (!i.cards) return { key: i.provider, subs: of(quotas.filter((q) => !q.from && q.provider === i.provider)) };
+    for (let k = i.cards; k.length > i.provider.length && k.includes("/"); k = k.slice(0, k.lastIndexOf("/"))) {
+      const subs = of(quotas.filter((q) => q.from && q.provider === k));
+      if (subs.length) return { key: k, subs };
+    }
+    return { key: i.cards, subs: [] };
+  }
+  // windowTokens: what an account's window holds in tokens, whole and
+  // left, and how that was told (how): its own count when the vendor
+  // counts in tokens (a Marvis key's 10,000,000 token); in a window
+  // counted in credits, its credits over what a token of the group's
+  // models costs there (rate: /api/usage/groups' rates, from what the
+  // calls said they cost), so a group of a dear model is told fewer
+  // tokens than one of a cheap model on the same accounts (chen on
+  // Discord); in a window whose vendor tells only a share used, its
+  // whole in money (spend: what magpie spent through it at API prices
+  // over how far the share fell, chen on Discord again) over what a
+  // million of the group's tokens cost there at those prices (cost:
+  // /api/usage/groups' costs, else the account's own calls'); else its
+  // whole as the Usage page reckons it (WindowHolds: what magpie routed
+  // through the account in it, over the share used) times the share
+  // left. Null when none is known: under 5% used, no reset clock,
+  // nothing routed in it yet, readings that don't bear it out
+  // creditParts: the windows set aside that w, a whole counted in
+  // credits, adds up (WorkBuddy's Credits and Extra credits under its
+  // Total credits): those that renew with it, by a reset of their own,
+  // and those that don't, each package ending on its own day. Null
+  // unless both kinds are there and their limits make w's
+  function creditParts(q, w) {
+    const ps = (q?.windows || []).filter((x) => x.aside && x.limit > 0 && !x.text && x.unit === w.unit);
+    const sum = ps.reduce((a, x) => a + x.limit, 0);
+    if (!(Math.abs(sum - w.limit) <= 0.005 * w.limit)) return null;
+    const renew = ps.filter((x) => x.resetsAt), keep = ps.filter((x) => !x.resetsAt);
+    return renew.length && keep.length ? { renew, keep } : null;
+  }
+  function wholeCredits(q, w) {
+    const p = creditParts(q, w);
+    if (!p) return w.limit;
+    return p.renew.reduce((a, x) => a + x.limit, 0) + p.keep.reduce((a, x) => a + Math.max(0, x.limit - Math.max(0, x.amount || 0)), 0);
+  }
+  function lapsing(w, left, per) {
+    const at = w.runsOutAt ? Date.parse(w.runsOutAt) : 0, end = w.resetsAt ? Date.parse(w.resetsAt) : 0;
+    if (!(at > Date.now() && end > at && w.runsOut > 0 && left > 0)) return {};
+    return { lapse: Math.round(Math.min(w.runsOut, left) * per), lapseAt: at };
+  }
+  const CREDIT_UNIT = /credit|积分|^pts$|^points?$/i;
+  function windowTokens(w, rate, cost, q) {
+    if (!w || w.notReadSince) return null;
+    const unit = String(w.unit || "").trim(), used = Math.max(0, w.amount || 0);
+    if (w.limit > 0 && /^tokens?$/i.test(unit)) { const left = Math.max(0, w.limit - used); return { whole: w.limit, left, how: "tokens", ...lapsing(w, left, 1) }; }
+    if (w.limit > 0 && rate?.perM > 0 && CREDIT_UNIT.test(unit)) {
+      const per = 1e6 / rate.perM, left = Math.max(0, w.limit - used), whole = wholeCredits(q, w);
+      return { whole: Math.round(Math.max(left, whole) * per), left: Math.round(left * per), how: "credits", split: whole !== w.limit, ...lapsing(w, left, per) };
+    }
+    // a provider whose calls price themselves in credits is told by them
+    // or not at all: what magpie routed leaves use outside magpie out
+    if (rate && w.limit > 0 && CREDIT_UNIT.test(unit)) return null;
+    const perM = cost?.perM > 0 ? cost.perM : w.spend?.perM;
+    if (w.spend?.cost > 0 && perM > 0) {
+      const per = 1e6 / perM;
+      return { whole: Math.round(w.spend.cost * per), left: Math.round(w.spend.cost * leftOf(w) * per), how: "spend" };
+    }
+    const whole = w.holds?.tokens;
+    return whole > 0 ? { whole, left: Math.round(whole * leftOf(w)), how: "holds" } : null;
+  }
+  // notCounted: why an account's window holds no figure, in a few words,
+  // each of the Usage page's reasons (holdsWhy) its own, and first why
+  // its spend against its share used (spendWhy) bore none out
+  function notCounted(q, w, rate) {
+    if (q.error) return t("magpie couldn't read its usage");
+    if (!w) return t("its vendor tells no share used");
+    if (w.notReadSince) return t("not read since its window started again");
+    if (rate && !(rate.perM > 0) && CREDIT_UNIT.test(String(w.unit || "").trim())) return t("too few calls here said what they cost to price its tokens ({calls} of {need})", { calls: rate.calls || 0, need: 3 }); // priceCalls in group_tokens.go
+    const spendWhy = {
+      short: t("its window starts again every few hours, too soon to reckon from"),
+      few: t("too few readings of its share used to reckon from"),
+      still: t("its share used has moved too little to reckon from"),
+      outside: t("too much of it was used outside magpie to reckon from"),
+      unsteady: t("its share used doesn't follow magpie's spend closely enough"),
+      unpriced: t("some of magpie's calls through it have no known price"),
+      none: t("magpie sent nothing through it in this window"),
+      balance: t("its calls may have been paid from its balance"),
+    }[w.spendWhy];
+    if (spendWhy) return spendWhy;
+    return {
+      low: t("under 5% used, too little to reckon from"),
+      clock: t("its vendor tells no reset time"),
+      log: t("its window began before magpie's log"),
+      none: t("magpie sent nothing through it in this window"),
+      credits: t("its calls may have been paid from credits"),
+      balance: t("its calls may have been paid from its balance"),
+    }[w.holdsWhy] || (q.from ? t("its calls go through another magpie, whose log this one doesn't have")
+      : w.family ? t("its window counts only some models' calls")
+      : w.pool ? t("the models sharing its window aren't known")
+      : w.aside ? t("using its window up doesn't stop the account")
+      // planSpends: a card naming no account is told only as its
+      // provider's one card, whose every call is its own
+      : !q.user && quotas.filter((x) => !x.from && x.provider === q.provider).length > 1 ? t("it names no account, so which of its provider's calls are its own isn't known")
+      : t("not reckoned yet"));
+  }
+  // tokenWindows: a card's windows in the order its tokens are tried:
+  // the one its bar is (barWindow), then the others, longest first
+  function tokenWindows(ws) {
+    const bar = barWindow(ws);
+    if (!bar) return [];
+    const rest = ws.filter((w) => w !== bar && !w.unlimited && !quotaNoShare(w));
+    rest.sort((a, b) => windowHours(b) - windowHours(a) || (b.used || 0) - (a.used || 0)); // NaN, two endless, is a tie
+    return [bar, ...rest];
+  }
+  // binds: whether a window holds an account's tokens for planTokens:
+  // one of a day or longer (budgetSpan), credits that don't say too
+  function binds(w) { return !((w.period > 0 ? w.period / 3600 : windowHours(w)) < 24); }
+  // planTokens: the tokens the group's members' plans hold and have
+  // left, together: each account by its window with the fewest tokens
+  // left, as windowTokens has them (tokenWindows: its bar first, a tie
+  // to it), since routing stops an account when any of its windows runs
+  // out (Allowance.Full). chen on Discord (v0.1.5805): Command Code's
+  // Credits told 2.7M left while its Weekly, used up, held every card,
+  // and OpenCode's Month 4.1M while its 7 days had 1.7M. Windows of a
+  // day or longer only (budgetSpan): a few hours' window is back before
+  // long, and its bar says so in red. One of those used up and telling
+  // no figure leaves the account at none left, out of the count with
+  // when it is back. Added up over the accounts the group can send
+  // through, a provider once (as groupQuota's bars).
+  // Pay-as-you-go members hold no figure. Each provider keeps how many
+  // of its accounts were counted (n of all), each one left out with why
+  // (out), the windows counted (ws) and how they were told (how)
+  function planTokens(g) {
+    const out = { whole: 0, left: 0, n: 0, all: 0, by: [], keys: [] };
+    if (!Array.isArray(quotas) || g.decides) return out;
+    const shown = shownMembers(g), seen = new Set();
+    for (const i of g.memberInfo || []) {
+      if (!shown.includes(i.id) || i.group || i.providerOff || !i.provider) continue;
+      const { key, subs } = memberCards(i);
+      if (seen.has(key) || !subs.length) continue;
+      seen.add(key);
+      const rate = gTokens?.rates?.[g.id]?.[i.provider], cost = gTokens?.costs?.[g.id]?.[i.provider];
+      const p = { name: i.cards ? subs[0].name || key : i.name || i.provider, whole: 0, left: 0, n: 0, all: 0, out: [], ws: [], how: new Set(), rate, cost };
+      const cards = [];
+      for (const q of subs) {
+        // its windows as its plan bar has them: a model family's one
+        // window (familyWindows), a balance alone no plan
+        const ws = (familyWindows(stopping(q).windows || []) || []).filter((w) => !w.text);
+        if (!q.error && !ws.length) continue;
+        if (!q.error && ws.every((w) => w.unlimited)) continue; // nothing to count
+        p.all++;
+        const tries = (q.error ? [] : tokenWindows(ws)).map((w) => ({ w, got: windowTokens(w, rate, cost, q) }));
+        cards.push({ q, tries });
+      }
+      for (const { q, tries } of cards) {
+        const long = tries.filter((x) => binds(x.w)), spent = long.find((x) => usedUp(x.w) && !x.w.notReadSince && !(Date.parse(x.w.resetsAt) <= now()));
+        const told = (long.some((x) => x.got) ? long : tries).filter((x) => x.got);
+        const pick = spent?.got ? spent : spent ? null : told.reduce((a, x) => (!a || x.got.left < a.got.left ? x : a), null);
+        if (spent && !spent.got) { p.out.push({ who: q.user ? accountShownOf(provById(q.provider), q.user) : q.name || key, why: spentSay(spent.w) + " · " + notCounted(q, spent.w, rate) }); continue; }
+        if (told.length > 1 || spent) p.tight = true; // the tooltip says how the window was chosen
+        const got = pick?.got, w = pick?.w || tries[0]?.w;
+        if (got) { p.whole += got.whole; p.left += got.left; p.n++; p.ws.push(w); p.how.add(got.how); if (got.split) p.split = true;
+          if (got.lapse) { p.lapse = (p.lapse || 0) + got.lapse; p.lapseAt = Math.min(p.lapseAt || Infinity, got.lapseAt); } }
+        else p.out.push({ who: q.user ? accountShownOf(provById(q.provider), q.user) : q.name || key, why: notCounted(q, w, rate) });
+      }
+      if (!p.all) continue;
+      out.whole += p.whole;
+      out.left += p.left;
+      out.n += p.n;
+      out.all += p.all;
+      out.by.push(p);
+      out.keys.push(key);
+    }
+    return out;
+  }
+  // windowSpan: how long a window runs, to tell windows of different
+  // lengths apart: its period when magpie knows it, else what its name
+  // says (windowHours), else its name
+  function windowSpan(w) {
+    if (w.period > 0) return w.period / 3600;
+    const h = windowHours(w);
+    return Number.isFinite(h) ? h : "name:" + (w.name || "");
+  }
+  // sinceText: the earliest since of xs (WindowSpend's, WindowHolds'), a
+  // date and time; "" with none
+  window.dateFmt ||= (opts) => new Intl.DateTimeFormat(intlLang(), opts);
+  window.hourClock ||= () => ({});
+  function sinceText(xs) {
+    const at = Math.min(...xs.map((x) => Date.parse(x.since || "")).filter((n) => n > 0));
+    return Number.isFinite(at) ? dateFmt({ month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", ...hourClock() }).format(new Date(at)) : "";
+  }
+  // sharedWith: how many other groups send through the accounts this
+  // one counts: what is left is theirs as much as its own
+  function sharedWith(g, keys) {
+    if (!keys.length) return 0;
+    return (groups?.groups || []).filter((x) => x.id !== g.id && !x.hidden && !x.decides
+      && (x.memberInfo || []).some((i) => !i.group && !i.providerOff && i.provider && keys.includes(memberCards(i).key))).length;
+  }
+  // tokenTip: the row's tooltip. What is left comes first and alone:
+  // plan accounts only, for each provider its window, the figure, n of
+  // its accounts and how it was reckoned, each account left out with
+  // why; windows of different lengths, and accounts other groups share,
+  // said. Then what the group's calls took, which is every member's,
+  // plans or not, and not drawn from what is left
+  function tokenTip(g, est, week, prev) {
+    const lines = [], week7 = [];
+    if (est.all) {
+      lines.push(t("Left now in its members' plans, pay-as-you-go aside: {n} of {total} accounts counted", { n: est.n, total: est.all }));
+      for (const p of est.by) {
+        const names = [...new Set(p.ws.map((w) => winName(w)))].join(", ");
+        const soon = p.ws.map((w) => w.resetsAt && new Date(w.resetsAt)).filter((d) => d > Date.now()).sort((a, b) => a - b)[0];
+        lines.push("• " + p.name + (names ? " · " + names : "") + (soon ? " · " + resetInText(soon) : "") + ": "
+          + (p.whole ? t("≈ {n} of {whole} tokens left", { n: fmtN(p.left), whole: fmtN(p.whole) }) : t("not reckoned yet"))
+          + " · " + t("{n} of {total} accounts", { n: p.n, total: p.all }));
+        if (p.how.has("credits")) lines.push("   " + t(p.rate.average ? "at ≈ {n} credits per 1M tokens, what every call here cost together, as no call of {models} said its cost ({calls} calls)"
+          : p.rate.byUse ? "at ≈ {n} credits per 1M tokens, what {models} cost here, weighed by the group's own use ({calls} calls)"
+          : "at ≈ {n} credits per 1M tokens, what {models} cost here, each alike ({calls} calls)",
+        { n: fmtN(Math.round(p.rate.perM)), models: (p.rate.models || []).join(", "), calls: p.rate.calls }));
+        // groupRate.fit: each model priced at the group's own input, output and cache reads
+        if (p.how.has("credits") && p.rate.fit) lines.push("   " + t("priced by the group's own mix of input, output and cache reads"));
+        if (p.split) lines.push("   " + t("extra credits don't start again with the plan's, so they count by what is left of them"));
+        if (p.how.has("spend")) {
+          // the whole in money, from magpie's spend against the share's
+          // fall, and what a million of the group's tokens cost there
+          const sp = p.ws.filter((w) => w.spend?.cost > 0).map((w) => w.spend);
+          const whole = sp.reduce((a, x) => a + x.cost, 0);
+          lines.push("   " + t(sp.every((x) => x.sure === "measured") ? "≈ {cost} a window at API prices: what magpie spent through it until it ran out"
+            : sp.some((x) => x.sure === "medium") ? "≈ {cost} a window at API prices, a rough fit of magpie's spend through it against its share used"
+              : "≈ {cost} a window at API prices, from magpie's spend through it against its share used", { cost: usd(whole) }));
+          // groupRate.average: none of the group's models priced on this
+          // provider, so the price is every call's here together (chen)
+          lines.push("   " + (p.cost?.perM > 0 ? t(p.cost.average ? "at ≈ {n} per 1M tokens, what every call here cost together at API prices, as no call of {models} was priced here ({calls} calls)"
+            : "at ≈ {n} per 1M tokens, what {models} cost at API prices", { n: usd(p.cost.perM), models: (p.cost.models || []).join(", "), calls: p.cost.calls })
+            : t("at ≈ {n} per 1M tokens, what its calls cost at API prices", { n: usd(sp[0].perM) })));
+          // how sure: the readings the fit stands on, since when, and its
+          // worst fit (chen: 13 readings since Dec 4 told a month's whole)
+          const reads = sp.reduce((a, x) => a + (x.readings || 0), 0);
+          if (reads > 0 && sinceText(sp)) lines.push("   " + t("from {n} readings since {when}, r² {r2}", { n: reads, when: sinceText(sp), r2: Math.min(...sp.map((x) => x.r2 ?? 1)).toFixed(3) }));
+          // the vendor's own count beside it: the dollars are no price of
+          // its credits (chen: "6.06 / 10 credits" was nowhere)
+          const counted = p.ws.filter((w) => w.spend?.cost > 0 && w.limit > 0);
+          if (counted.length) {
+            const limit = counted.reduce((a, w) => a + w.limit, 0), left = counted.reduce((a, w) => a + Math.max(0, w.limit - Math.max(0, w.amount || 0)), 0);
+            lines.push("   " + t("{count} left by its vendor's own count. The dollars are magpie's calls at API prices, not a price of its credits.",
+              { count: (countFormat.format(left) + " / " + countFormat.format(limit) + (counted[0].unit ? " " + t(counted[0].unit) : "")).trim() }));
+          }
+        }
+        if (p.lapse) lines.push("   " + t("at least {n} of the tokens left run out before it starts again, the first {when}", { n: fmtN(p.lapse), when: resetClock(new Date(p.lapseAt)) }));
+        if (p.how.has("holds")) {
+          lines.push("   " + t("from the tokens magpie sent through it over the share used: use outside magpie makes it low"));
+          const hs = p.ws.filter((w) => !(w.spend?.cost > 0) && w.holds?.tokens > 0).map((w) => w.holds), calls = hs.reduce((a, x) => a + (x.routed?.calls || 0), 0);
+          if (calls > 0 && sinceText(hs)) lines.push("   " + t(calls === 1 ? "from 1 call since {when}" : "from {n} calls since {when}", { n: calls, when: sinceText(hs) }));
+        }
+        if (p.how.has("tokens")) lines.push("   " + t("counted in tokens by its vendor"));
+        for (const o of p.out) lines.push("   " + o.who + ": " + o.why);
+      }
+      if (est.by.some((p) => p.tight)) lines.push(t("Each account is counted by its window with the fewest tokens left, of those a day or longer: routing stops it when any runs out."));
+      const spans = new Set(est.by.flatMap((p) => p.ws.map(windowSpan)));
+      if (spans.size > 1) lines.push(t("The windows run for different lengths: the sum is what each has left now, before it starts again."));
+      const others = sharedWith(g, est.keys);
+      if (others) lines.push(t(others === 1 ? "Another group sends through these accounts too, so what is left is shared with it." : "{n} other groups send through these accounts too, so what is left is shared with them.", { n: others }));
+    }
+    if (week) {
+      week7.push(prev ? t("The group's calls took {n} tokens in the last 7 days, {prev} in the 7 before", { n: fmtN(week), prev: fmtN(prev) })
+        : t("The group's calls took {n} tokens in the last 7 days", { n: fmtN(week) }));
+      week7.push(t("That is every member's, plans or not, and isn't taken from what is left."));
+    }
+    // the two apart, a blank line between
+    return [tipLines(...lines), tipLines(...week7)].filter(Boolean).join("\n\n");
+  }
+  // tokenLine: the group's tokens at a glance, under its plans' bars:
+  // what its plans are reckoned to hold and have left (planTokens), with
+  // a bar as long as what is left and how many of their accounts it
+  // counts when not all, then what the group's own calls took in the
+  // last 7 days, up or down on the 7 before, and a small chart of each
+  // of the 14 days (/api/usage/groups). Tokens are input and output, as
+  // the Usage page counts them. Null with neither
+  function tokenLine(g) {
+    const est = planTokens(g);
+    const use = gTokens?.groups?.[g.id], days = gTokens?.days;
+    const daily = Array.isArray(use) && Array.isArray(days) && use.length === days.length && use.length >= 14 ? use : null;
+    const sum = (xs) => xs.reduce((a, b) => a + (Number(b) || 0), 0);
+    const week = daily ? sum(daily.slice(-7)) : 0, prev = daily ? sum(daily.slice(-14, -7)) : 0;
+    if (!est.whole && !week) return null;
+    const line = el("div", "mem rt-gplan rt-gtok");
+    const name = el("span", "pv");
+    name.append(el("span", "n", t("Tokens")));
+    const bar = el("span", "rt-pbar" + (est.whole ? "" : " none")), bi = el("i");
+    bi.style.width = (est.whole ? Math.round(100 * est.left / est.whole) : 0) + "%";
+    bar.append(bi);
+    const fig = el("span", "fig"), say = el("span", "say");
+    // each part whole on its line when a narrow card wraps them
+    if (est.whole) {
+      const part = el("span", "part left", quotaLeft ? t("≈ {n} / {whole} left", { n: fmtN(est.left), whole: fmtN(est.whole) })
+        : t("≈ {n} / {whole} used", { n: fmtN(est.whole - est.left), whole: fmtN(est.whole) }));
+      say.append(part);
+      // accounts left out are not dropped without a word: a part of its
+      // own, in the line's grey, so a narrow card wraps it whole
+      if (est.n < est.all) say.append(" ", el("span", "part of", t("{n}/{total} accounts", { n: est.n, total: est.all })));
+    }
+    if (week) {
+      const part = el("span", "part week", t("{n} in 7 days", { n: fmtN(week) }));
+      // up or down on the 7 days before, whole percents; none from nothing
+      const change = prev > 0 ? Math.round(100 * (week - prev) / prev) : 0;
+      if (change) part.append(" ", el("span", "trend " + (change > 0 ? "up" : "down"), (change > 0 ? "↑" : "↓") + Math.abs(change) + "%"));
+      say.append(...(say.childNodes.length ? [" ", part] : [part])); // a space to break at
+    }
+    fig.append(say);
+    if (daily && sum(daily) > 0) fig.append(tokenChart(daily.slice(-14), days.slice(-14)));
+    line.append(name, bar, fig);
+    line.title = tokenTip(g, est, week, prev);
+    return line;
+  }
+  // tokenChart: a group's tokens a day, a bar each, the last 7 days
+  // darker than the 7 before; each day's figure on hover
+  function tokenChart(daily, days) {
+    const W = 4, GAP = 1.5, H = 12, top = Math.max(...daily, 1);
+    const s = document.createElementNS(NS, "svg");
+    s.setAttribute("class", "rt-gspark");
+    s.setAttribute("viewBox", `0 0 ${daily.length * (W + GAP) - GAP} ${H}`);
+    s.setAttribute("aria-hidden", "true");
+    daily.forEach((n, k) => {
+      const h = n > 0 ? Math.max(1, H * n / top) : 0.5;
+      const r = document.createElementNS(NS, "rect");
+      r.setAttribute("x", k * (W + GAP));
+      r.setAttribute("y", H - h);
+      r.setAttribute("width", W);
+      r.setAttribute("height", h);
+      r.setAttribute("rx", 1);
+      if (k >= daily.length - 7) r.setAttribute("class", "now");
+      const tip = document.createElementNS(NS, "title");
+      tip.textContent = dayName(days[k]) + " · " + t("{n} tokens", { n: fmtN(n) });
+      r.append(tip);
+      s.append(r);
+    });
+    return s;
+  }
+  // askTokens: the groups' tokens a day and what a token of each costs
+  // in credits, asked again at most once a minute as the groups are
+  // drawn, as askSavings is. The groups are drawn again only when a
+  // group's days or rates changed: an answer with neither, as before
+  // it, moves nothing
+  let gTokens = null, gTokensAt = 0, gTokensSaid = "[{},{},{}]";
+  async function askTokens() {
+    if (!groups || document.body.classList.contains("panel") || Date.now() - gTokensAt < 60000) return;
+    gTokensAt = Date.now();
+    let got;
+    try { got = await api("usage/groups"); } catch { return; }
+    const ok = got && Array.isArray(got.days) && got.groups && typeof got.groups === "object" && !Array.isArray(got.groups);
+    const said = JSON.stringify(ok ? [got.groups, got.rates || {}, got.costs || {}] : [{}, {}, {}]);
+    gTokens = ok ? got : null;
+    if (said === gTokensSaid) return;
+    gTokensSaid = said;
+    if (!gEdit && !gsec.contains(document.activeElement)) renderGroups();
+  }
   async function hideSavingLines() {
     const root = document.documentElement.dataset;
     root.groupSavings = "off";
@@ -6094,9 +6474,25 @@ function routingPage(part) {
     gSavings = got && typeof got === "object" ? got : null;
     if (!gEdit && !gsec.contains(document.activeElement)) renderGroups();
   }
+  const plansHidden = () => { try { return localStorage.getItem("magpie.routingGroupPlans") === "hidden"; } catch { return false; } };
+  let gPlansHid = plansHidden();
+  function plansButton() {
+    const b = el("button", "text rt-gplans", t(gPlansHid ? "Show plans" : "Hide plans"));
+    b.type = "button";
+    b.title = t("What is left of each provider's accounts, under every group");
+    b.onclick = () => {
+      gPlansHid = !gPlansHid;
+      try { localStorage.setItem("magpie.routingGroupPlans", gPlansHid ? "hidden" : "shown"); } catch {}
+      b.textContent = t(gPlansHid ? "Show plans" : "Hide plans");
+      gList.classList.toggle("rt-noplans", gPlansHid);
+      if (gDocked) self.sideTools?.();
+    };
+    return b;
+  }
   function drawGroups() {
     groupsQuotas = typeof quotas === "undefined" ? undefined : quotas;
     queueMicrotask(askSavings);
+    queueMicrotask(askTokens);
     const all = groups.groups.filter((g) => !g.hidden), hidden = groups.groups.filter((g) => g.hidden);
     const words = gQ.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
     // the group being changed stays, whatever the filter
@@ -6123,6 +6519,7 @@ function routingPage(part) {
     // the buttons on the right are one group (gActs), which follows the
     // reader down into the title bar
     const acts = [];
+    if (!gSel) acts.push(plansButton());
     // templates: a group for a common need made of the user's own models
     // in a click (provider.Templates). Cards while the user has no group of
     // their own, a menu by New group after
@@ -6199,6 +6596,9 @@ function routingPage(part) {
       h.append(b);
       rows.push(h);
     }
+    const plans = gHead.querySelector(".rt-gplans");
+    if (plans) plans.hidden = !rows.some((r) => r.querySelector?.(".rt-gquota, .rt-gtok"));
+    gList.classList.toggle("rt-noplans", gPlansHid);
     // the import box's text stays in the page as the list is drawn again
     const was = slotsOf();
     replaceKeeping(gList, rows);
@@ -7259,6 +7659,8 @@ function routingPage(part) {
     const mem = manual ? pickRow(g) : el("div", "mem", shownMembers(g).map((id) => memberLabel(g, id) + (g.off?.includes(id) ? ` (${t("off")})` : "")).join(sep));
     main.append(nm, mem);
     if (!g.decides) main.append(...groupQuota(g));
+    const tokens = !g.decides && tokenLine(g);
+    if (tokens) main.append(tokens);
     const saved = !g.decides && savingLine(g);
     if (saved) main.append(saved);
     for (const p of g.patterns || []) {

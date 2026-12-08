@@ -402,6 +402,8 @@
 :where(.rt-gpage.max720) .rt-gsmartbtn > span { display: none; }
 /* Smart edit, at the end of an open group's heading */
 .rt-gedit .ehead .rt-gsmartedit { margin-left: auto; flex: none; }
+/* the toolbar's Hide plans: every group's quota lines folded */
+.rt-groups.rt-noplans .rt-gquota, .rt-groups.rt-noplans .rt-gtok { display: none; }
 /* the groups page's toolbar: the filter first, then how many */
 .rt-gsec > .row-head:first-child .rt-gfilter { flex: 0 1 300px; width: auto; margin: 0; }
 .rt-gsec > .row-head:first-child .rt-gcount { margin-left: 10px; white-space: nowrap; }
@@ -705,6 +707,26 @@ button.rt-session { cursor: pointer; }
 .rt-gedit button.primary.busy::before { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 1.6px solid currentColor; border-right-color: transparent; animation: spin .7s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .rt-gedit button.primary.busy::before { animation-duration: 2s !important; animation-iteration-count: infinite !important; } }
 .rt-group .mem { margin-top: 2px; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* (shown only: display grid would undo Hide plans' display none) */
+.rt-groups:not(.rt-noplans) .rt-group .mem.rt-gplan { display: grid; grid-template-columns: minmax(0, 11em) minmax(0, 112px) minmax(0, 1fr); align-items: center; column-gap: 8px; }
+.rt-gplan .pv { display: flex; align-items: center; min-width: 0; }
+.rt-gplan .pv .n { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-gplan .pv::after { content: ""; flex: 1 1 0; min-width: 6px; margin-left: 6px; border-bottom: 1px dotted var(--line-2); transform: translateY(2px); }
+.rt-gplan .rt-pbar { display: block; height: var(--px6); border-radius: 3px; box-shadow: inset 0 0 0 1px var(--line-2); overflow: hidden; }
+.rt-gplan .rt-pbar i { display: block; height: 100%; border-radius: inherit; background: var(--fg-2); opacity: .5; }
+.rt-gplan .rt-pbar.none { visibility: hidden; }
+.rt-gplan .fig { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* a group's tokens (tokenLine): the figure, then its 14 days as small
+   bars, the last 7 darker; the change on the week before in the line's
+   own grey, more use being neither good nor bad */
+.rt-gtok .fig { display: flex; align-items: center; gap: 8px; }
+.rt-gtok .fig .say { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-gtok .fig .trend, .rt-gtok .fig .of { color: var(--muted); }
+.rt-gtok .fig .part { white-space: nowrap; }
+.rt-gtok .fig .part + .part { margin-inline-start: .4em; }
+.rt-gspark { flex: none; width: 76px; height: 12px; overflow: visible; }
+.rt-gspark rect { fill: var(--fg-2); opacity: .22; }
+.rt-gspark rect.now { opacity: .5; }
 /* a pattern the group finds models by, and how many it matches now */
 .rt-group .mem.pat code, .rt-pats code { font: var(--code-style, normal) 500 11px/1.5 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--fg-2); }
 .rt-group .mem.pat.none, .rt-pats .fbrow.none small { color: var(--amber); }
@@ -793,6 +815,23 @@ body:not(.side-nav) #view-groups .rt-gsel { top: calc(var(--rt-ghead, 26px) + 4p
 .rt-pool .lab small { font-size: 11px; color: var(--muted); }
 /* narrow, a row keeps only its routing, which switches from here */
 @media (max-width: 560px) { body:not(.web) .rt-group .tags > :not(.rt-groute) { display: none; } }
+.list.rt-groups { container: rt-groups / inline-size; }
+@container rt-groups (max-width: 1000px) {
+  .rt-groups > .rt-group { display: grid; grid-template-columns: auto minmax(0, 1fr) auto 32px; column-gap: 12px; row-gap: 6px; }
+  .rt-groups > .rt-group > .tags { grid-column: 2 / -1; grid-row: 2; justify-content: flex-start; max-width: none; }
+  .rt-groups > .rt-group > button.text { grid-column: 3; grid-row: 1; }
+  .rt-groups > .rt-group > button.text:last-child { margin-right: 0; }
+  .rt-groups > .rt-group > .rt-gon { grid-column: 4; grid-row: 1; }
+  .rt-groups > .rt-group .nm { flex-wrap: wrap; }
+}
+@container rt-groups (max-width: 640px) {
+  .rt-groups:not(.rt-noplans) .rt-group .mem.rt-gplan { grid-template-columns: minmax(min(7em, 45%), 1fr) minmax(0, auto); grid-template-areas: "pv fig" "bar bar"; gap: 3px 6px; margin-top: 6px; }
+  .rt-groups .rt-gplan .pv { grid-area: pv; }
+  .rt-groups .rt-gplan .rt-pbar { grid-area: bar; }
+  .rt-groups .rt-gplan .fig { grid-area: fig; text-align: end; }
+  .rt-groups .rt-gtok .fig { justify-content: flex-end; flex-wrap: wrap; row-gap: 3px; }
+  .rt-groups .rt-gtok .fig .say { min-width: auto; }
+}
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
   body.web .rt-group {
     display: grid; grid-template-columns: auto minmax(0, 1fr) auto; /* the logos as wide as they are */
@@ -802,6 +841,12 @@ body:not(.side-nav) #view-groups .rt-gsel { top: calc(var(--rt-ghead, 26px) + 4p
   body.web .rt-group > .text { grid-column: 3; grid-row: 1; }
   body.web .rt-group .nm { flex-wrap: wrap; }
   body.web .rt-group .mem { white-space: normal; overflow-wrap: anywhere; }
+  body.web .rt-groups:not(.rt-noplans) .rt-group .mem.rt-gplan { grid-template-columns: minmax(min(7em, 45%), 1fr) minmax(0, auto); grid-template-areas: "pv fig" "bar bar"; gap: 3px 6px; margin-top: 6px; }
+  body.web .rt-gplan .pv { grid-area: pv; }
+  body.web .rt-gplan .rt-pbar { grid-area: bar; }
+  body.web .rt-gplan .fig { grid-area: fig; text-align: end; white-space: normal; overflow-wrap: normal; }
+  body.web .rt-gtok .fig { justify-content: flex-end; flex-wrap: wrap; row-gap: 3px; }
+  body.web .rt-gtok .fig .say { min-width: auto; text-align: end; white-space: normal; }
   body.web .rt-pick { height: auto; min-height: 44px; padding: 8px; font-size: 12.5px; }
   body.web .rt-pick { flex-wrap: wrap; }
   body.web .rt-gedit { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 12px; }
