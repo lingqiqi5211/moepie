@@ -6189,6 +6189,8 @@ function renderProviders(quiet) {
       const rate = "×" + (p.rateNow < 0.01 ? "<0.01" : +p.rateNow.toFixed(2));
       name.append(Object.assign(el("span", "badge rate-now", rate), { title: t("Bills at {rate} now: the price rate times this hour's window", { rate }) }));
     }
+    // its budgets' used/limit (#1410), red once one is spent
+    if (p.budgets) modDraw("budgetBadge", () => import("./budget.js"), () => name.append(budgetBadge(p)));
     // a provider that only draws images (Settings → Image generation) says so
     const models = n ? t(n === 1 ? "{n} model" : "{n} models", { n })
       : p.draws ? t(p.draws === 1 ? "{n} image model" : "{n} image models", { n: p.draws }) : t(p.noModels ? "usage only" : "no models exposed");
@@ -7604,6 +7606,18 @@ function proxyPicker() {
   return box;
 }
 
+// a provider of keys' budgets (#1410), in budget.js. The row is drawn
+// whole before budget.js is in, its hint and a pill in its place, so it
+// keeps its height as the pills come: Advanced, opening, grows to the
+// height it ends at
+function budgetRow(p) {
+  const b = el("div", "budgets"), row = p?.id && !p.account ? field(t("Budget"), b, t("A local estimate of what this computer sent the provider, at the Usage page's prices; the vendor's bill may differ. Past a budget, requests go to a group's other providers and the fallbacks; with none, they are refused until it renews")) : [];
+  if (row.length) {
+    b.append(el("button", "rt-cond", "…"));
+    modDraw("budgetFill", () => import("./budget.js"), () => budgetFill(p, b));
+  }
+  return row;
+}
 // concurrencyField: requests each key or account has out at once (Lemon:
 // Codex risk control past five); "" takes the plugin's, as its placeholder
 function concurrencyField(p) {
@@ -7796,7 +7810,7 @@ function advancedSet(d, p) {
     [d.concurrency, d.maxAccounts, d.queueLimit, d.queueWait, d.firstToken, d.maxRPM, d.priceRate, d.contexts, d.outputs, d.compacts].some((v) => String(v ?? "").trim()) ||
     !!d.rateWindows?.length ||
     !!(d.searches || d.authHeader || d.passUserAgent || d.unredacted || d.countFree || d.pinUpstream || d.nativeCompaction || d.balanceToken || d.limitRestOff) ||
-    !!d.fallback?.length || !!p?.balanceToken?.set;
+    !!d.fallback?.length || !!(p?.balanceToken?.set || p?.budgets);
 }
 function priceRateError(ed) {
   shown(ed.querySelector("input.price-rate"))?.focus(NO_SCROLL);
@@ -9435,7 +9449,7 @@ function drawEditor(p, presetID) {
   const perKey = keyProxyPicker(p);
   if (perKey) proxies.append(perKey);
   advIn.append(...field(t("Proxy"), proxies));
-  advIn.append(...concurrencyField(p));
+  advIn.append(...concurrencyField(p), ...budgetRow(p));
   advIn.append(...priceRateField(), ...countFreeField(), ...rateWindowsField());
 
   if (p?.cline || (isNew && pr?.id === "clinepass")) advIn.append(...upstreamField());
@@ -14277,6 +14291,14 @@ function untilText(at) {
 
 function resetText(at, when = at <= Date.now() ? at.toLocaleString(intlLang()) : resetClock(at)) {
   return t(at <= Date.now() ? "Reset time passed {when}" : "Resets {when}", { when });
+}
+const resetTip = (at) => resetText(at, at.toLocaleString(intlLang()));
+let modDrawing = Promise.resolve();
+function modDraw(name, load, f, e = () => {}) {
+  if (typeof window[name] == "function") return f();
+  const p = load().then(f, e);
+  modDrawing = Promise.all([modDrawing, p]);
+  return p;
 }
 
 function resetInText(at) {

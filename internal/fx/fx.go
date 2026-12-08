@@ -157,6 +157,35 @@ func Soon() Rate {
 	return r
 }
 
+// Known is the rate magpie last learned and whether it has ever learned
+// one, for a sum that must not be counted at a guessed rate (a budget
+// typed in yuan). A stale or missing rate is asked for behind it, as Soon
+// does.
+func Known() (Rate, bool) {
+	path := CachePath()
+	mu.Lock()
+	if mem == nil {
+		if r, ok := readCache(path); ok {
+			mem = &r
+		}
+	}
+	var r Rate
+	ok := mem != nil
+	if ok {
+		r = *mem
+	}
+	mu.Unlock()
+	if r.Stale() && refreshing.TryLock() {
+		go func() {
+			defer refreshing.Unlock()
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			getAt(ctx, path)
+		}()
+	}
+	return r, ok
+}
+
 // Settle waits for a fetch Soon started to end; for tests, whose home goes
 // once they do.
 func Settle() {

@@ -110,6 +110,27 @@ type capHold struct {
 	// unread: held by a careful provider as its usage can't be told, why
 	// (carefulDoubt), cap then the account's own
 	unread string
+	// spend: a provider held at a budget set on it (provider.Budgets),
+	// cap then 100 and used the share of it spent
+	spend *spendHold
+}
+
+// spendHold is how a provider is held at a budget set on it: the cap,
+// what magpie counted spent in its period, and the period. amount and
+// cur are the cap as the user typed it and its currency, so a budget set
+// in yuan is told in yuan; rate is the yuan a dollar counted at.
+type spendHold struct {
+	usd, spent float64
+	period     string
+	since      time.Time
+	amount     float64
+	cur        string
+	rate       float64
+	// budget: the provider's budget (provider_budget.go); flight what
+	// requests under way are held at in it, unread that what it spent
+	// can't be read
+	budget, unread bool
+	flight         float64
 }
 
 // label names a candidate in a call's record: the provider, and the key
@@ -409,6 +430,12 @@ func perKeyEvery(p provider.Provider, model string, from provider.Protocol) (out
 			out = slices.DeleteFunc(slices.Clone(all), func(c candidate) bool { return !lags[c.rank] && !lists[c.rank] })
 		}
 		return wrapAgyACP(out), nil, wrapAgyACP(left), barred
+	}
+	// a provider at a budget set on it is used up for routing as a whole
+	// until that period renews, its keys with it: the group's next member
+	// and the fallbacks take the request (provider/budget.go, #1410)
+	if h := budgetHeld(p, time.Now()); h != nil {
+		return nil, nil, nil, []candidate{{p: p, model: model, rest: p.ID, capped: h}}
 	}
 	keys := p.KeysOn()
 	serves := p.Serving(model) // the lists read once, not once a key (@NetRozee on X)
@@ -973,6 +1000,23 @@ func capHeld(p, acct provider.Provider, model string, now time.Time) *capHold {
 // would when all are used up; the soonest one is back is the wait.
 func cappedError(model string, ws []Weighed, now time.Time) (string, time.Time) {
 	held, soonest := heldReasons(ws, now)
+	if budgetOnly(ws) {
+		if budgetUnreadOnly(ws) {
+			return fmt.Sprintf("budget unknown: every provider that serves %q has a budget set on it in magpie that can't be checked right now — %s. magpie reads its usage again in a minute; %s", model, strings.Join(held, "; "), budgetAdvice), soonest
+		}
+		return fmt.Sprintf("budget reached: every provider that serves %q has spent a budget set on it in magpie — %s. The spend is magpie's local estimate. magpie uses the provider again once that period renews; %s", model, strings.Join(held, "; "), budgetAdvice), soonest
+	}
+	if slices.ContainsFunc(ws, func(w Weighed) bool { return w.Capped > 0 && w.Budget }) {
+		msg, _ := cappedError(model, slices.DeleteFunc(slices.Clone(ws), func(w Weighed) bool { return w.Budget }), now)
+		var budgets []string
+		for _, w := range ws {
+			if w.Capped > 0 && w.Budget {
+				r, _ := heldReasons([]Weighed{w}, now)
+				budgets = append(budgets, r...)
+			}
+		}
+		return msg + "; and " + strings.Join(budgets, "; ") + " (to use it, " + budgetAdvice + ")", soonest
+	}
 	capped, noCredits := heldBy(ws)
 	if unread(ws) {
 		return fmt.Sprintf("usage cap reached: every account that serves %q is held at the usage cap set on it in magpie, or held as its usage can't be told right now — %s. magpie reads it again at the next request and uses it once it is under its cap; %s, or turn off Check usage near the cap (Providers → the provider's accounts, or magpie provider pool <id> --careful off)", model, strings.Join(held, "; "), heldAdvice(capped, noCredits)), soonest
@@ -1006,6 +1050,9 @@ func heldReasons(ws []Weighed, now time.Time) ([]string, time.Time) {
 			continue
 		}
 		s := fmt.Sprintf("%s (%s) is at %.0f%% of a usage window, past its %d%% cap", w.Name, w.Who, w.Used, w.Capped)
+		if w.SpendCap > 0 && w.Budget {
+			s = budgetReason(w)
+		}
 		if w.NoCredits {
 			s = fmt.Sprintf("%s (%s) has used up a usage window and is set not to spend its credits", w.Name, w.Who)
 		}
@@ -1060,6 +1107,12 @@ func checkpointCappedRecord(ws []Weighed) string {
 // cappedRecord is the call's record of the same refusal as cappedError,
 // told apart the same way.
 func cappedRecord(ws []Weighed) string {
+	if budgetOnly(ws) {
+		if budgetUnreadOnly(ws) {
+			return "every provider at a budget that can't be checked"
+		}
+		return "every provider at its budget"
+	}
 	if unread(ws) {
 		return "every account at its usage cap or its usage unread"
 	}
@@ -1119,6 +1172,14 @@ func barredOf(cs []candidate, q provider.Provider, fallback bool, from provider.
 		w.Unlisted, w.Via = true, via
 		if h := c.capped; h != nil {
 			w.Capped, w.Used, w.NoCredits, w.Unread = h.cap, h.used, h.noCredits, h.unread
+			if sp := h.spend; sp != nil {
+				w.SpendCap, w.Spent, w.SpendPeriod = sp.usd, sp.spent, sp.period
+				w.SpendAmount, w.SpendCur, w.SpendRate = sp.amount, sp.cur, sp.rate
+				w.Budget, w.BudgetUnread, w.SpendFlight = sp.budget, sp.unread, sp.flight
+				if sp.period == provider.SpendTotal {
+					w.SpendSince = &sp.since
+				}
+			}
 			if !h.back.IsZero() {
 				w.CapBack = &h.back
 			}
