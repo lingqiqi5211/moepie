@@ -136,8 +136,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await fold.getAttribute("title"), w.unfold);
         const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
         assert(over <= 0, `no sideways scroll (${over}px)`);
-        // the sidebar's card is whole still
-        if (width > 600) assert.equal(await page.locator("#side .sv-side .sv-spark polyline").count(), 1);
+        assert.equal(await page.locator("#side .sv-sidebox, #side .sv-side").count(), 0, "no sidebar card");
 
         // kept across a reload
         assert.equal(await page.evaluate(() => localStorage.getItem("magpie.savedFolded")), "1");
@@ -236,72 +235,21 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     assert.deepEqual(errors, []);
   });
 
-  // the sidebar's card folds as the page's does (the owner, 12-04:
-  // 这两块是可以折叠的), on its own and kept on its own; the card itself
-  // is what folds it (chen, 12-05)
-  for (const [lang, w] of Object.entries(words)) {
-    test(`${engine} ${lang}: the sidebar's card folds to its sum when pressed, opens again, and is kept`, async (t) => {
-      const { page, errors } = await open(t, engine, { lang, name: "-side" });
-      const side = page.locator("#side .sv-side");
-      await side.locator(".sv-spark").waitFor({ timeout: boot });
-      const calm = () => page.waitForFunction(() => !document.querySelector("#side .sv-side").getAnimations({ subtree: true }).some((a) => a.playState === "running"), null, { timeout: 3000 });
-      await calm();
-      const open0 = (await side.boundingBox()).height;
-      const fold = side.locator(".sv-go");
-      assert.equal(await fold.getAttribute("aria-expanded"), "true");
-      await side.click();
-      await page.waitForFunction(() => document.querySelector("#side .sv-side")?.classList.contains("folded"));
-      await calm();
-      assert.equal(await shown(side, ".sv-spark"), 0, "the days folded away");
-      assert.equal(await shown(side, ".sv-sub"), 0);
-      assert.equal(await side.locator(".sv-head .sv-v").textContent(), "$51.30");
-      assert.equal(await side.locator(".sv-head .sv-pct").textContent(), w.pct);
-      const box = await side.boundingBox();
-      assert(box.height <= 34, `folded ${box.height}px high (open ${open0}px)`);
-      const [v, pct, chev] = await Promise.all([".sv-v", ".sv-pct", ".sv-fold"].map((q) => side.locator(".sv-head " + q).boundingBox()));
-      const mid = (b) => b.y + b.height / 2;
-      for (const b of [pct, chev]) assert(Math.abs(mid(b) - mid(v)) < 3, `on the sum's line: ${JSON.stringify({ v, b })}`);
-      assert(box.x <= v.x && v.x + v.width <= pct.x && pct.x + pct.width <= chev.x && chev.x + chev.width <= box.x + box.width + 0.5, `the sum, the percent and the chevron in order, inside the card: ${JSON.stringify({ v, pct, chev, box })}`);
-      const cut = await side.locator(".sv-head .sv-v, .sv-head .sv-pct").evaluateAll((ns) => ns.filter((n) => n.scrollWidth > n.clientWidth).length);
-      assert.equal(cut, 0, "the sum and the percent said whole");
-      assert.equal(await fold.getAttribute("aria-expanded"), "false");
-      // the page's card is its own: still open
-      assert.equal(await page.locator("#view-groups .sv-hero").evaluate((e) => e.classList.contains("folded")), false);
-      assert.equal(await page.evaluate(() => [localStorage.getItem("magpie.savedSideFolded"), localStorage.getItem("magpie.savedFolded")].join()), "1,");
-      await page.reload();
-      await side.locator(".sv-head .sv-v").waitFor({ timeout: boot });
-      assert.equal(await side.evaluate((e) => e.classList.contains("folded")), true, "still folded after a reload");
-      // a key opens it again, and opens no page
-      await page.evaluate(() => window.show("agents"));
-      await fold.focus();
-      await page.keyboard.press("Enter");
-      await side.locator(".sv-spark").waitFor();
-      assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("sv-go")), true, "focus kept on the card");
-      assert.equal(await fold.getAttribute("aria-expanded"), "true");
-      assert.equal(await page.locator("#view-groups").isVisible(), false, "the card opens no page");
-      await calm();
-      assert(Math.abs((await side.boundingBox()).height - open0) < 2, "as tall as before");
-      assert.equal(await page.evaluate(() => localStorage.getItem("magpie.savedSideFolded")), null);
-      assert.deepEqual(errors, []);
-    });
-  }
-
   // the sum and the percent travel: as a glide starts each is drawn where
   // it was said before, the big figure shrinking into the row and growing
-  // out of it, in the page's card and the sidebar's
+  // out of it, in the page's card
   test(`${engine}: with motion on, the sum and the percent travel between the open card and the folded row`, async (t) => {
     const { page, errors } = await open(t, engine, { motion: "no-preference", name: "-travel" });
     await page.locator("#view-groups .sv-hero .sv-big").waitFor({ timeout: boot });
-    await page.locator("#side .sv-side .sv-spark").waitFor({ timeout: boot });
     await page.waitForFunction(() => !document.getAnimations().some((a) => a.playState === "running" && !(a instanceof CSSTransition)), null, { timeout: 3000 });
-    for (const card of ["#view-groups .sv-hero", "#side .sv-side"]) {
+    for (const card of ["#view-groups .sv-hero"]) {
       for (const way of ["fold", "open"]) {
         const r = await page.evaluate((q) => {
           const c = document.querySelector(q);
           const live = (m) => [...c.querySelectorAll(`[data-m="${m}"]`)].find((n) => !n.closest(".sv-out, .sv-ghost"));
           const text = (n) => { const g = document.createRange(); g.selectNodeContents(n); const b = g.getBoundingClientRect(); return { x: b.left, y: b.top + b.height / 2, w: b.width }; };
           const was = { sum: text(live("sum")), pct: text(live("pct")) };
-          (c.querySelector(":scope > .sv-go") || c.querySelector(".sv-fold")).click();
+          c.querySelector(".sv-fold").click();
           const all = c.getAnimations({ subtree: true }).filter((a) => !(a instanceof CSSAnimation) && !(a instanceof CSSTransition));
           for (const a of all) { a.pause(); a.currentTime = 0; }
           const now = { sum: text(live("sum")), pct: text(live("pct")) };
@@ -322,19 +270,6 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await page.locator(card + " :is(.sv-out, .sv-ghost)").count(), 0, "what went is gone");
       }
     }
-    assert.deepEqual(errors, []);
-  });
-
-  test(`${engine}: with motion reduced, the sidebar's card folds at once and what opens fades in`, async (t) => {
-    const { page, errors } = await open(t, engine, { name: "-side-calm" });
-    const side = page.locator("#side .sv-side");
-    await side.locator(".sv-spark").waitFor({ timeout: boot });
-    const moved = () => page.evaluate(() => document.querySelector("#side .sv-side").getAnimations({ subtree: true }).filter((a) => !(a instanceof CSSAnimation) && !(a instanceof CSSTransition)).map((a) => Object.keys(a.effect.getKeyframes()[0]).filter((k) => !["offset", "easing", "composite", "computedOffset"].includes(k)).join()));
-    await side.click();
-    assert.deepEqual((await moved()).filter((k) => k !== "opacity"), [], "nothing moves as it folds");
-    await side.click();
-    const fades = await moved();
-    assert(fades.length && fades.every((k) => k === "opacity"), `only fades: ${JSON.stringify(fades)}`);
     assert.deepEqual(errors, []);
   });
 }

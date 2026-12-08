@@ -120,23 +120,11 @@ const noPlaceholder = (s) => assert(!/\{[a-z]+\}/.test(s), `a placeholder left i
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   for (const [lang, w] of Object.entries(words)) {
-    test(`${engine} ${lang}: the sidebar and the groups page say what routing saved`, async (t) => {
+    test(`${engine} ${lang}: the groups page says what routing saved, and the sidebar does not`, async (t) => {
       const { page, errors, seen } = await open(t, engine, { lang });
-      const side = page.locator("#side .side-foot .sv-side");
-      await side.waitFor({ timeout: boot });
-      assert.equal(await side.locator(".sv-k").textContent(), w.k);
-      assert.equal(await side.locator(".sv-v").textContent(), "$51.30");
-      assert.equal(await side.locator(".sv-sub").textContent(), w.sub);
-      assert.equal(await side.locator(".sv-spark polyline").count(), 1, "the days drawn under it");
-      const tip = await side.getAttribute("title");
-      assert(tip.includes("$12.50") && tip.includes("$63.80"), tip);
-      noPlaceholder(tip);
-      // over Settings, in the sidebar's foot
-      const [card, prefs] = await Promise.all([side.boundingBox(), page.locator("#side #prefs").boundingBox()]);
-      assert(card.y + card.height <= prefs.y + 0.5, `over Settings: ${JSON.stringify({ card, prefs })}`);
-
       const hero = page.locator("#view-groups .sv-hero");
       await hero.waitFor({ timeout: boot });
+      assert.equal(await page.locator("#side .sv-sidebox, #side .sv-side").count(), 0, "no sidebar card");
       assert.equal(await hero.locator(".sv-big").textContent(), "$51.30");
       const sub = await hero.locator(".sv-sub").textContent();
       assert(sub.includes("$12.50") && sub.includes("$63.80"), sub);
@@ -149,10 +137,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const border = await hero.evaluate((e) => { const c = getComputedStyle(e); return c.borderLeftWidth !== c.borderRightWidth || c.borderLeftColor !== c.borderRightColor; });
       assert.equal(border, false, "no left-border accent");
 
-      // another period: asked for, and said in both places
+      // another period: asked for and updated on the groups page
       await hero.locator(".sv-pers .opt", { hasText: w.week }).click();
       await page.waitForFunction(() => document.querySelector("#view-groups .sv-big")?.textContent === "$6.30");
-      await page.waitForFunction(() => document.querySelector("#side .sv-side .sv-v")?.textContent === "$6.30");
       assert(seen.periods.includes("7d"), JSON.stringify(seen.periods));
       assert.equal(await page.evaluate(() => localStorage.getItem("magpie.savedPeriod")), "7d", "kept for the next start");
       assert.deepEqual(errors, []);
@@ -164,10 +151,10 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
   // (routing-saved-sharecard.test.cjs draws it in every language)
   test(`${engine}: Share copies a picture of the card`, async (t) => {
     const { page, errors, seen } = await open(t, engine, { at: "/?view=agents", name: "-share" });
-    const side = page.locator("#side .sv-side");
-    await side.waitFor({ timeout: boot });
-    // the sidebar's card folds when pressed (chen, 12-05); the page is
-    // the sidebar's Routing link away
+    await page.locator("#view-agents").waitFor({ timeout: boot });
+    await page.waitForTimeout(1000);
+    assert.equal(await page.locator("#side .sv-sidebox, #side .sv-side").count(), 0, "no sidebar card on Agents");
+    assert.deepEqual(seen.periods, [], "not fetched while off Routing groups");
     await page.evaluate(() => window.show("groups"));
     await page.locator("#view-groups .sv-hero").waitFor({ timeout: boot });
     assert.equal(await page.locator("#view-groups").isVisible(), true, "the groups page shown");
@@ -234,24 +221,21 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
   test(`${engine}: with motion on, the figures roll up, the chart sweeps in and the rows follow`, async (t) => {
     const { page, errors } = await open(t, engine, { motion: "no-preference" });
-    // every figure the sidebar's card and the page's say on the way, kept
+    // every figure the groups page says on the way, kept
     await page.evaluate(() => {
-      window.said = { side: [], big: [] };
+      window.said = { big: [] };
       new MutationObserver(() => {
-        const s = document.querySelector("#side .sv-side .sv-v")?.textContent, b = document.querySelector("#view-groups .sv-big")?.textContent;
-        if (s && s !== window.said.side.at(-1)) window.said.side.push(s);
+        const b = document.querySelector("#view-groups .sv-big")?.textContent;
         if (b && b !== window.said.big.at(-1)) window.said.big.push(b);
       }).observe(document.body, { subtree: true, childList: true, characterData: true });
     });
-    await page.waitForFunction(() => document.querySelector("#view-groups .sv-big")?.textContent === "$51.30" && document.querySelector("#side .sv-side .sv-v")?.textContent === "$51.30", null, { timeout: boot });
+    await page.waitForFunction(() => document.querySelector("#view-groups .sv-big")?.textContent === "$51.30", null, { timeout: boot });
     const said = await page.evaluate(() => window.said);
     const n = (v) => Number(v.slice(1).replace(/,/g, ""));
-    for (const k of ["side", "big"]) {
-      const v = said[k].map(n);
-      assert(v.length >= 4, `${k} rolled through ${said[k].join(" ")}`);
-      assert(v.every((x, i) => !i || x >= v[i - 1]), `${k} only goes up: ${said[k].join(" ")}`);
-      assert.equal(v.at(-1), 51.3);
-    }
+    const v = said.big.map(n);
+    assert(v.length >= 4, `big rolled through ${said.big.join(" ")}`);
+    assert(v.every((x, i) => !i || x >= v[i - 1]), `big only goes up: ${said.big.join(" ")}`);
+    assert.equal(v.at(-1), 51.3);
     const looks = () => page.evaluate(() => ({
       sweep: getComputedStyle(document.querySelector("#view-groups .sv-chart > svg")).animationName,
       rows: [...document.querySelectorAll("#view-groups .sv-group")].map((r) => getComputedStyle(r).animationName + " " + getComputedStyle(r).animationDelay),
@@ -289,23 +273,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     assert.deepEqual(errors, []);
   });
 
-  test(`${engine}: the tray panel says it over every tab and opens the window's groups`, async (t) => {
+  test(`${engine}: the tray panel does not show or poll the savings strip`, async (t) => {
     const { page, errors, seen } = await open(t, engine, { width: 380, web: true, at: "/?mode=panel", name: "-panel" });
-    const strip = page.locator("#view-agents > .sv-stripbox > .sv-strip");
-    await strip.waitFor({ timeout: boot });
-    assert.equal(await strip.evaluate((e) => e === e.parentElement.firstElementChild), true, "at the top");
-    const text = await strip.textContent();
-    assert(text.includes("$51.30") && text.includes("80% less") && !text.includes("Past 30 days"), text);
-    assert.match(await strip.getAttribute("title"), /^Past 30 days\n/, "the period in its tooltip");
-    const cut = await strip.evaluate((e) => [e, e.querySelector(".sv-k")].filter((n) => n.scrollWidth > n.clientWidth).length);
-    assert.equal(cut, 0, "nothing in it cut off");
-    for (const tab of ["usage", "stats", "routing"]) {
-      await page.evaluate((tab) => { document.body.dataset.ptab = tab; }, tab);
-      assert.equal(await strip.isVisible(), true, `shown on ${tab}`);
-    }
-    await strip.click();
-    for (let i = 0; i < 50 && !seen.opened.length; i++) await page.waitForTimeout(100);
-    assert.deepEqual(seen.opened, ["?view=groups"]);
+    await page.locator("#view-agents").waitFor({ timeout: boot });
+    await page.waitForTimeout(1000);
+    assert.equal(await page.locator(".sv-stripbox, .sv-strip").count(), 0, "no tray savings strip");
+    assert.deepEqual(seen.periods, [], "tray panel does not poll /api/groups/saved");
     assert.deepEqual(errors, []);
   });
 
