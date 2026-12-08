@@ -132,91 +132,12 @@ const away = (page) => page.mouse.move(700, 880);
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   for (const [lang, w] of Object.entries(words)) {
-    test(`${engine} ${lang}: the sidebar card's × hides the small cards and keeps the page's panel, and Settings › General brings the card back`, async (t) => {
-      const st = {};
-      const { page, errors, log } = await open(t, engine, { lang, st });
-      const box = page.locator("#side .side-foot > .sv-sidebox");
-      const card = box.locator(".sv-side"), x = box.locator(".sv-x");
-      await card.locator(".sv-v").waitFor({ timeout: boot });
-      await page.locator("#view-groups .sv-hero .sv-fold").waitFor();
-      // on by default; the × out of sight and out of reach until the pointer comes
-      await away(page);
-      assert.deepEqual(await look(x), { opacity: 0, reach: false });
-      await card.hover();
-      await page.waitForFunction(() => +getComputedStyle(document.querySelector("#side .sv-x")).opacity === 1);
-      assert.equal((await look(x)).reach, true);
-      assert.equal(await x.getAttribute("aria-label"), await page.evaluate(() => t("Hide")));
-      // on the card's top right corner, over none of its words
-      const [cb, xb] = await Promise.all([card.boundingBox(), x.boundingBox()]);
-      // the label's words, not its box (it spans the card)
-      const kb = await card.locator(".sv-k").evaluate((k) => { const r = document.createRange(); r.selectNodeContents(k); const b = r.getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height }; });
-      const corner = [xb.x + xb.width / 2 - (cb.x + cb.width), xb.y + xb.height / 2 - cb.y];
-      assert(corner.every((d) => Math.abs(d) <= 6), `the × on the card's top right corner: ${JSON.stringify({ cb, xb })}`);
-      // and whole on the page: the sidebar's foot doesn't cut it
-      assert.equal(await x.evaluate((b) => { const r = b.getBoundingClientRect(), f = b.closest(".side-foot").getBoundingClientRect(); return r.left >= f.left && r.right <= f.right && r.top >= f.top; }), true, "the × inside the sidebar's foot");
-      assert(kb.x + kb.width <= xb.x || kb.y >= xb.y + xb.height, `the label clear of the ×: ${JSON.stringify({ kb, xb })}`);
-      // and the card's fold chevron beside it, not under it
-      const fb = await card.locator(".sv-fold").boundingBox();
-      assert(fb.x + fb.width <= xb.x + 0.5, `the chevron left of the ×: ${JSON.stringify({ fb, xb })}`);
-
-      const before = log.filter(([k]) => k === "settings").length;
-      await x.click();
-      await page.waitForFunction(() => document.documentElement.dataset.savingsCard === "off");
-      assert.deepEqual(log.filter(([k]) => k === "savings").map(([, b]) => b), [{ card: false }]);
-      assert.equal(log.filter(([k]) => k === "settings").length, before, "saved by its own route, once");
-      assert.equal(await page.locator("#status").textContent(), w.note);
-      for (const q of ["#side .sv-sidebox", "#side .sv-side"]) assert.equal(await shown(page, q), false, `${q} gone`);
-      // the Routing groups page's panel stays, and Routing savings is on
-      assert.equal(await page.evaluate(() => document.documentElement.dataset.savings), undefined);
-      for (const q of ["#view-groups .sv-hero", "#view-groups .sv-hero .sv-fold"]) assert.equal(await shown(page, q), true, `${q} kept`);
-      // the card isn't clicked through: the page stays where it was
-      assert.equal(await page.evaluate(() => document.querySelector("#view-groups").hidden), false);
-
-      // a reload with this browser's storage emptied: the choice comes
-      // back from the server's settings (/config in Docker), not the
-      // browser, so the card is gone from the first paint and the panel drawn
-      assert.equal(await page.evaluate(() => Object.keys(localStorage).filter((k) => /saving/i.test(k)).length), 0, "nothing of it kept in the browser");
-      await page.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });
-      await page.reload();
-      await page.locator('#view-groups .rt-group[data-id="mix"]').waitFor({ timeout: boot });
-      assert.equal(await page.evaluate(() => document.documentElement.dataset.savingsCard), "off");
-      await page.locator("#view-groups .sv-hero .sv-fold").waitFor({ timeout: boot });
-      assert.equal(await shown(page, "#side .sv-sidebox"), false, "the card still gone after a reload");
-
-      // another browser reads the same settings
-      const other = await (await page.context().browser().newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" })).newPage();
-      await other.route("**/*", serve(lang, false, st, []));
-      await other.goto("http://magpie.test/?view=groups");
-      await other.locator("#view-groups .sv-hero .sv-fold").waitFor({ timeout: boot });
-      assert.equal(await other.evaluate(() => document.documentElement.dataset.savingsCard), "off", "another browser has the card off too");
-      assert.equal(await shown(other, "#side .sv-sidebox"), false, "the card gone in another browser");
-      await other.close();
-
-      // Settings › General: Routing savings still On, as the page's panel
-      // is shown; pressing On brings the card back
-      await page.goto("http://magpie.test/?view=settings&tab=general");
-      const row = page.locator("#savingsRow");
-      await row.locator(".segs").waitFor({ timeout: boot });
-      assert.equal(await row.locator(".name").textContent(), w.label);
-      const on = row.locator(".opt").nth(1);
-      assert.match(await on.getAttribute("class"), /\bon\b/);
-      await on.click();
-      await page.waitForFunction(() => !document.documentElement.dataset.savingsCard);
-      assert.equal(log.filter(([k]) => k === "settings").at(-1)[1].noSavings, false);
-      await page.locator("#side .sv-sidebox .sv-side .sv-v").waitFor({ timeout: boot });
-      await page.evaluate(() => window.show("groups"));
-      await page.locator("#view-groups .sv-hero .sv-fold").waitFor();
-      assert.deepEqual(errors, []);
-    });
-  }
-
-  for (const [lang, w] of Object.entries(words)) {
-    test(`${engine} ${lang}: the page's panel's Hide, before its fold, hides that panel alone, and Settings › General brings it back`, async (t) => {
+    test(`${engine} ${lang}: the page's panel's Hide, before its fold, hides the panel, and Settings › General brings it back`, async (t) => {
       const st = {};
       const { page, errors, log } = await open(t, engine, { lang, st });
       const hero = page.locator("#view-groups .sv-hero"), hide = hero.locator(".sv-top > .sv-hide");
       await hero.locator(".sv-big").waitFor({ timeout: boot });
-      await page.locator("#side .sv-sidebox .sv-v").waitFor({ timeout: boot });
+      assert.equal(await shown(page, "#side .sv-sidebox"), false, "no sidebar card");
       // a text button, in the row's order: the periods, Share, Hide, the fold
       assert.equal(await hide.textContent(), w.hide);
       assert.deepEqual(await hero.locator(".sv-top").evaluate((r) => [...r.children].map((n) => n.matches(".sv-pers") ? "periods" : n.matches(".sv-share") ? "share" : n.matches(".sv-hide") ? "hide" : n.matches(".sv-fold") ? "fold" : "").filter(Boolean)), ["periods", "share", "hide", "fold"]);
@@ -241,9 +162,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(await page.locator("#status").textContent(), w.panel);
       assert.equal(await shown(page, ".modal"), false, "no sheet asks");
       assert.equal(await shown(page, "#view-groups .sv-hero"), false, "the panel gone");
-      // the small cards and Routing savings are kept
-      assert.equal(await page.evaluate(() => [document.documentElement.dataset.savings, document.documentElement.dataset.savingsCard].join()), ",");
-      assert.equal(await shown(page, "#side .sv-sidebox .sv-side"), true, "the sidebar card kept");
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.savings), undefined);
 
       // a reload with this browser's storage emptied: gone from the first
       // paint, as the server's settings say, before the window reads them
@@ -254,7 +173,6 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         new MutationObserver(() => { const h = document.querySelector("#view-groups .sv-hero"); if (h && h.getClientRects().length) window.__heroSeen = true; }).observe(document, { subtree: true, childList: true, attributes: true });
       });
       await page.reload();
-      await page.locator("#side .sv-sidebox .sv-v").waitFor({ timeout: boot });
       await page.locator('#view-groups .rt-group[data-id="mix"]').waitFor({ timeout: boot });
       await page.waitForTimeout(3000); // the first read's moment (saved.js waits 800ms), and the settings'
       log.slow = 0;
@@ -361,157 +279,25 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     assert.deepEqual(errors, []);
   });
 
-  // the card's × and the panel's Hide each keep the other's place
-  test(`${engine}: the card's × leaves a panel Hide put away`, async (t) => {
-    const st = { noSavingsPanel: true };
-    const { page, errors, log } = await open(t, engine, { st });
-    await page.locator("#side .sv-sidebox .sv-v").waitFor({ timeout: boot });
-    await page.waitForTimeout(1200);
-    assert.equal(await shown(page, "#view-groups .sv-hero"), false);
-    await page.locator("#side .sv-side").hover();
-    await page.locator("#side .sv-x").click();
-    await page.waitForFunction(() => document.documentElement.dataset.savingsCard === "off");
-    assert.deepEqual(log.filter(([k]) => k === "savings").map(([, b]) => b), [{ card: false }]);
-    assert.equal(st.noSavingsPanel, true);
-    assert.equal(await page.evaluate(() => document.documentElement.dataset.savingsPanel), "off");
-    assert.equal(await shown(page, "#view-groups .sv-hero"), false);
-    assert.deepEqual(errors, []);
-  });
-
-  // the × of a magpie before 12-05 saved noSavings: after the upgrade
-  // both stay away, and On in Settings brings both
-  test(`${engine}: Routing savings an older × turned off stays off in both places until On`, async (t) => {
-    const st = { noSavings: true };
-    const { page, errors } = await open(t, engine, { st });
-    await page.locator('#view-groups .rt-group[data-id="mix"]').waitFor({ timeout: boot });
-    await page.waitForTimeout(1200); // the first read's moment (saved.js waits 800ms)
-    for (const q of ["#side .sv-sidebox", "#view-groups .sv-hero"]) assert.equal(await shown(page, q), false, `${q} still away`);
-    await page.evaluate(() => window.show("settings"));
-    const row = page.locator("#savingsRow");
-    await row.locator(".segs").waitFor({ timeout: boot });
-    assert.match(await row.locator(".opt").nth(0).getAttribute("class"), /\bon\b/, "Off");
-    await row.locator(".opt").nth(1).click();
-    await page.locator("#side .sv-sidebox .sv-v").waitFor({ timeout: boot });
-    await page.evaluate(() => window.show("groups"));
-    await page.locator("#view-groups .sv-hero .sv-fold").waitFor({ timeout: boot });
-    assert.deepEqual(errors, []);
-  });
-
-  // a card closed by its ×, then Routing savings Off and On: all three back
-  test(`${engine}: Off then On in Settings brings back a card its × closed`, async (t) => {
-    const st = { noSavingsCard: true };
-    const { page, errors } = await open(t, engine, { at: "/?view=settings&tab=general", st });
-    const row = page.locator("#savingsRow");
-    await row.locator(".segs").waitFor({ timeout: boot });
-    assert.equal(await page.evaluate(() => document.documentElement.dataset.savingsCard), "off");
-    await row.locator(".opt").nth(0).click();
-    await page.waitForFunction(() => document.documentElement.dataset.savings === "off");
-    await row.locator(".opt").nth(1).click();
-    await page.locator("#side .sv-sidebox .sv-v").waitFor({ timeout: boot });
-    assert.equal(st.noSavingsCard, false);
-    assert.deepEqual(errors, []);
-  });
-
-  test(`${engine}: Off in Settings hides the sidebar card and the page's panel at once, On shows them`, async (t) => {
+  test(`${engine}: Off in Settings hides the page's panel, On brings it back`, async (t) => {
     const st = {};
     const { page, errors, log } = await open(t, engine, { at: "/?view=settings&tab=general", st });
-    await page.locator("#side .sv-sidebox .sv-v").waitFor({ timeout: boot });
     const row = page.locator("#savingsRow");
-    await row.locator(".segs").waitFor();
+    await row.locator(".segs").waitFor({ timeout: boot });
     assert.match(await row.locator(".opt").nth(1).getAttribute("class"), /\bon\b/, "On by default");
     await row.locator(".opt").nth(0).click();
     await page.waitForFunction(() => document.documentElement.dataset.savings === "off");
     assert.equal(log.filter(([k]) => k === "settings").at(-1)[1].noSavings, true);
-    assert.equal(await shown(page, "#side .sv-sidebox"), false);
     await page.evaluate(() => window.show("groups"));
     await page.locator('#view-groups .rt-group[data-id="mix"]').waitFor();
     assert.equal(await shown(page, "#view-groups .sv-hero"), false);
+    assert.equal(await shown(page, "#side .sv-sidebox"), false);
     await page.evaluate(() => window.show("settings"));
     await row.locator(".opt").nth(1).click();
-    await page.locator("#side .sv-sidebox .sv-v").waitFor();
-    assert.deepEqual(errors, []);
-  });
-
-  test(`${engine}: the tray line's × hides it, the chevron making room`, async (t) => {
-    const st = {};
-    const { page, errors, log } = await open(t, engine, { width: 380, web: true, at: "/?mode=panel", st });
-    const box = page.locator("#view-agents > .sv-stripbox"), strip = box.locator(".sv-strip"), x = box.locator(".sv-x");
-    await strip.locator(".sv-v").waitFor({ timeout: boot });
-    await away(page);
-    assert.deepEqual(await look(x), { opacity: 0, reach: false });
-    await strip.hover();
-    await page.waitForFunction(() => +getComputedStyle(document.querySelector("#view-agents .sv-x")).opacity === 1);
-    const chev = await strip.evaluate((s) => +getComputedStyle(s.querySelector(":scope > svg")).opacity);
-    assert.equal(chev, 0, "the chevron gives the × its place");
-    const [sb, xb, pb] = await Promise.all([strip.boundingBox(), x.boundingBox(), strip.locator(".sv-pct").boundingBox()]);
-    assert(xb.y >= sb.y && xb.y + xb.height <= sb.y + sb.height && xb.x + xb.width <= sb.x + sb.width, `the × inside the line: ${JSON.stringify({ sb, xb })}`);
-    assert(pb.x + pb.width <= xb.x, `the percent clear of the ×: ${JSON.stringify({ pb, xb })}`);
-    await x.click();
-    await page.waitForFunction(() => document.documentElement.dataset.savingsCard === "off");
-    assert.deepEqual(log.filter(([k]) => k === "savings").map(([, b]) => b), [{ card: false }]);
-    assert.equal(await shown(page, "#view-agents .sv-stripbox"), false);
-    assert.equal(log.filter(([k]) => k === "window").length, 0, "the window isn't opened");
+    await page.waitForFunction(() => !document.documentElement.dataset.savings);
+    await page.evaluate(() => window.show("groups"));
+    await page.locator("#view-groups .sv-hero .sv-fold").waitFor({ timeout: boot });
+    assert.equal(await shown(page, "#side .sv-sidebox"), false, "sidebar card stays absent");
     assert.deepEqual(errors, []);
   });
 }
-
-// the tray panel follows Routing savings turned Off and On in the window
-// (another page: the server's settings change under it) as soon as it is
-// shown again: the state it reads on its focus is drawn when it lands,
-// not a focus later (OnurBennm on X: On, and the panel's line stayed away)
-for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
-  for (const lang of ["en", "zh"]) {
-    test(`${engine} ${lang}: the tray panel's line goes with Off in the window and comes back with On`, async (t) => {
-      const st = {};
-      const { page, errors, log } = await open(t, engine, { lang, width: 380, at: "/?mode=panel", st });
-      const strip = "#view-agents > .sv-stripbox .sv-strip";
-      await page.locator(strip + " .sv-v").waitFor({ timeout: boot });
-      // shown again, as the tray opens it: a focus, the page in sight
-      const again = () => page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); window.dispatchEvent(new Event("focus")); });
-      const states = () => log.filter(([k]) => k === "state").length;
-      // the window's Settings › General saved it (settingsapi.Merge)
-      st.noSavings = true;
-      await again();
-      await page.waitForFunction(() => document.documentElement.dataset.savings === "off", null, { timeout: boot });
-      assert.equal(await shown(page, strip), false, "Off: the line gone");
-      // that read done, so the next focus reads again (loadBack)
-      await page.waitForFunction(() => !loadBack.flight, null, { timeout: boot });
-      st.noSavings = false;
-      const n = states();
-      await again();
-      await page.waitForFunction(() => !document.documentElement.dataset.savings, null, { timeout: boot });
-      await page.locator(strip + " .sv-v").waitFor({ timeout: boot });
-      assert(states() > n, "the state read again");
-      assert.deepEqual(errors, []);
-    });
-  }
-}
-
-// a touch screen has no hover: the × is always there, on the card's
-// corner clear of its chevron, so a tap on the card folds it and a tap on
-// the × hides it (chen, 12-05: a tap on the old corner met both)
-test("chromium: on a touch screen the × shows, apart from the chevron", async (t) => {
-  const { page, errors, log } = await open(t, "chromium", { width: 1280, web: true, touch: true, at: "/?view=agents" });
-  const box = page.locator("#side .side-foot > .sv-sidebox");
-  await box.locator(".sv-v").waitFor({ timeout: boot });
-  const x = box.locator(".sv-x");
-  assert.deepEqual(await look(x), { opacity: 1, reach: true });
-  for (const folded of [false, true]) {
-    const [xb, fb] = await Promise.all([x.boundingBox(), box.locator(".sv-fold").boundingBox()]);
-    assert(fb.x + fb.width <= xb.x || fb.y >= xb.y + xb.height, `${folded ? "folded" : "open"}: the chevron clear of the ×: ${JSON.stringify({ fb, xb })}`);
-    // what a finger meets at the chevron is the card, at the × the ×
-    const hit = (b) => page.evaluate(([x, y]) => ((n) => n?.closest("#side .sv-x") ? "x" : n?.closest("#side .sv-go") ? "card" : String(n?.className?.baseVal ?? n?.className))(document.elementFromPoint(x, y)), [b.x + b.width / 2, b.y + b.height / 2]);
-    assert.equal(await hit(fb), "card");
-    assert.equal(await hit(xb), "x");
-    if (!folded) {
-      await page.touchscreen.tap(fb.x + fb.width / 2, fb.y + fb.height / 2);
-      await page.waitForFunction(() => document.querySelector("#side .sv-side")?.classList.contains("folded"));
-    }
-  }
-  assert.equal(log.filter(([k]) => k === "savings").length, 0, "folding hides nothing");
-  const xb = await x.boundingBox();
-  await page.touchscreen.tap(xb.x + xb.width / 2, xb.y + xb.height / 2);
-  await page.waitForFunction(() => document.documentElement.dataset.savingsCard === "off");
-  assert.deepEqual(log.filter(([k]) => k === "savings").map(([, b]) => b), [{ card: false }]);
-  assert.deepEqual(errors, []);
-});

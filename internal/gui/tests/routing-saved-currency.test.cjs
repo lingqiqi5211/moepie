@@ -123,18 +123,12 @@ async function open(t, engine, { lang = "en", width = 1280, web = false, at = "/
 
 const textOf = (loc) => loc.textContent().then((s) => s.trim());
 
-// every place on the window that says a figure, in sign's currency
+// every place on the Routing groups page that says a figure, in sign's currency
 async function says(page, lang, sign) {
   const f = FIG[sign], other = sign === "$" ? "¥" : "$";
-  const side = page.locator("#side .side-foot .sv-side");
-  await page.waitForFunction((v) => document.querySelector("#side .sv-side .sv-v")?.textContent === v, f.sum, { timeout: boot });
-  const tip = await side.getAttribute("title");
-  assert(tip.includes(f.cost) && tip.includes(f.alone) && !tip.includes(other), `the sidebar's tooltip: ${tip}`);
-  const label = await side.locator(".sv-go").getAttribute("aria-label");
-  assert(label.includes(f.sum) && !label.includes(other), `the sidebar's aria-label: ${label}`);
-
   const hero = page.locator("#view-groups .sv-hero");
   await page.waitForFunction((v) => document.querySelector("#view-groups .sv-big")?.textContent === v, f.sum, { timeout: boot });
+  assert.equal(await page.locator("#side .sv-sidebox, #side .sv-side").count(), 0, "no sidebar savings card");
   const bigTip = await hero.locator(".sv-big").getAttribute("title");
   assert(bigTip.includes(f.cost) && bigTip.includes(f.alone) && !bigTip.includes(other), bigTip);
   const sub = await textOf(hero.locator(".sv-sub"));
@@ -211,14 +205,4 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.deepEqual(errors, []);
     });
   }
-
-  test(`${engine}: the tray panel's line says it in yuan`, async (t) => {
-    const { page, errors } = await open(t, engine, { width: 380, web: true, at: "/?mode=panel", settings: { currency: "cny" }, name: "-panel" });
-    const strip = page.locator("#view-agents > .sv-stripbox > .sv-strip");
-    await strip.waitFor({ timeout: boot });
-    assert.equal(await textOf(strip.locator(".sv-v")), FIG["¥"].sum);
-    const tip = await strip.getAttribute("title");
-    assert(tip.includes(FIG["¥"].cost) && tip.includes(FIG["¥"].alone) && !tip.includes("$"), tip);
-    assert.deepEqual(errors, []);
-  });
 }

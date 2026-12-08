@@ -154,8 +154,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await shown(page, ".row-menu"), false, "the menu closed");
         assert.equal(await shown(page, "#view-groups .rt-gsave"), false, "every group's line gone");
         assert.equal(await shown(page, "#view-groups .sv-hero"), true, "the 智能路由已省 panel kept");
-        assert.equal(await root(page), ",,,off", "Routing savings, the panel and the small cards kept");
-        if (width > 800) assert.equal(await shown(page, "#side .sv-sidebox .sv-side"), true, "the sidebar card kept");
+        assert.equal(await root(page), ",,,off", "Routing savings and the panel kept");
+        assert.equal(await shown(page, "#side .sv-sidebox"), false, "no sidebar card");
 
         // after a reload (boot.js), still away and not asked for
         await page.reload();
