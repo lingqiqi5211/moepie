@@ -21,6 +21,11 @@ import (
 // (for example a model provider) and replaces them verbatim, while every
 // other line of the file stays untouched.
 
+// UnmarshalTOML decodes TOML data into v after stripping any UTF-8 BOM.
+func UnmarshalTOML(data []byte, v any) error {
+	return toml.Unmarshal(TrimBOM(data), v)
+}
+
 // TOMLTables lists explicit ordinary table headers in file order, excluding
 // array-table headers. A name is the header's key path: a quoted part keeps its
 // quotes, and whitespace around the dots is not part of it, so `[ a . b ]` is

@@ -33,6 +33,8 @@ magpie.plugin("library", (ctx) => {
 
   const GLYPH = {
     cmd: "M3 4.5h10v7H3z M5.5 7l1.5 1.2-1.5 1.3 M8.5 9.5h2",
+    // a box letting one line out: context-mode keeping tool output aside
+    sandbox: "M3 2.5h10v7H3z M8 9.5v4 M6.3 11.8 8 13.5l1.7-1.7",
     web: "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z M2.5 8h11 M8 2.5c1.6 1.7 2.3 3.5 2.3 5.5S9.6 11.8 8 13.5 M8 2.5C6.4 4.2 5.7 6 5.7 8s.7 3.8 2.3 5.5",
     skill: "M4 2.5h6.5L12 4v9.5H4z M6 6h4 M6 8.5h4 M6 11h2.5",
     doc: "M4 2.5h5.5L12 5v8.5H4z M9.5 2.5V5H12",
@@ -510,6 +512,7 @@ magpie.plugin("library", (ctx) => {
       if (glanced && tab !== "skills") return;
       if ((quiet === true || glanced) && seen(lib) === was) return;
       rtk = null; // asked again when its tab is drawn: an agent may have been installed since
+      cmode = null;
       render();
     } catch (e) {
       status(e.message, "err");
@@ -748,8 +751,8 @@ magpie.plugin("library", (ctx) => {
       ch.append(bar("26px", 26, "lib-sk-icon"), bar("150px", 11));
       card.append(ch, rows(1, false).firstChild);
       box.append(card, head("60px"), rows(6, true));
-    } else if (which === "rtk") {
-      box.append(rows(1, false), head("60px"), rows(5, true));
+    } else if (which === "rtk" || which === "ctxmode") {
+      box.append(rows(1, false), head("60px"), rows(which === "rtk" ? 5 : 3, true));
     } else {
       box.append(rows(5, true));
     }
@@ -762,6 +765,7 @@ magpie.plugin("library", (ctx) => {
     // RTK's count read afresh each time its tab is opened: an agent run
     // since adds to it (#741); the page keeps the last one until then
     if (id === "rtk" && rtk) loadRTK();
+    if (id === "ctxmode" && cmode) loadCtx();
     if (!lib) return page.querySelector(":scope > .lib-skel")?.replaceWith(skeleton(id));
     render(); syncLists();
   }
@@ -778,6 +782,7 @@ magpie.plugin("library", (ctx) => {
       ["hooks", t("Hooks") + n("hooks")],
       ["subagents", t("Subagents") + n("subagents")],
       ["rtk", "RTK"],
+      ["ctxmode", "context-mode"],
     ], tab, openTab);
     tabs.classList.add("lib-tabs");
     head.append(tabs);
@@ -844,6 +849,7 @@ magpie.plugin("library", (ctx) => {
     if (tab === "instructions") renderInstructions(body);
     else if (tab === "mcp") renderServers(body);
     else if (tab === "rtk") renderRTK(body);
+    else if (tab === "ctxmode") renderCtx(body);
     else if (tab === "hooks") renderHooks(body);
     else if (tab === "subagents") renderSubagents(body);
     else renderSkills(body);
@@ -1065,18 +1071,143 @@ magpie.plugin("library", (ctx) => {
     rtkBusy.delete(a.id);
     render();
   }
+  // ---------- context-mode ----------
+
+  // context-mode runs an agent's commands and file reads in a sandbox and
+  // gives the model only the part it asks for. magpie switches it on and
+  // off for one agent at a time with that agent's own plugin or extension
+  // command, never context-mode's setup, whose remove puts back every
+  // agent's files at once (ctxmode.go).
+  let cmode = null;          // /api/library/ctxmode
+  const ctxBusy = new Set(); // agents being switched
+  let ctxLoading = false;
+  async function loadCtx() {
+    if (ctxLoading) return;
+    ctxLoading = true;
+    try {
+      cmode = await api("library/ctxmode");
+    } catch (e) {
+      status(e.message, "err");
+    }
+    ctxLoading = false;
+    if (tab === "ctxmode" && cmode) render();
+  }
+  function renderCtx(body) {
+    body.append(intro(t("context-mode runs an agent's commands and file reads in a sandbox and gives the model only the part it asks for, so tool output stays out of its context. Switch it on for an agent and magpie installs it with that agent's own plugin command.")));
+    if (!cmode) {
+      body.append(el("div", "row skeleton"));
+      loadCtx();
+      return;
+    }
+    const card = el("div", "list lib-card lib-ctx");
+    const ttl = el("div", "lib-cardhead");
+    ttl.append(glyph(GLYPH.sandbox), el("b", "", "context-mode"), el("span", "grow"));
+    if (cmode.node) ttl.append(el("span", "note mono", "Node.js " + cmode.node));
+    card.append(ttl);
+    if (!cmode.nodeOK) {
+      card.append(el("p", "lib-rtk-note lib-rtk-err lib-ctx-node", cmode.node
+        ? t("context-mode runs on Node.js {min} or later, and this computer has Node.js {version}. Update it, then Check again.", { min: cmode.nodeMin, version: cmode.node })
+        : t("context-mode runs on Node.js {min} or later, and this computer has no Node.js. Install it, then Check again.", { min: cmode.nodeMin })));
+    }
+    // context-mode's own record of what it kept out (ctxmode_stats.go):
+    // every project on this computer, as its ctx_stats counts it, in its
+    // tokens (bytes / 4); one magpie couldn't read is unknown, with why
+    const st = cmode.stats;
+    const gain = el("p", "lib-rtk-gain lib-ctx-gain", st?.calls
+      ? t("{saved} tokens kept out of context over {n} calls — {pct}% of what the tools made", { saved: tokens(Math.round(st.saved / 4)), n: st.calls.toLocaleString(intlLang()), pct: Math.round(100 * st.saved / Math.max(1, st.produced)) })
+      : cmode.statsErr
+        ? t("magpie couldn't read what context-mode kept out: {why}", { why: cmode.statsErr })
+        : t("Nothing kept out yet: an agent's tool calls are counted once it has context-mode and is restarted."));
+    if (st?.calls || cmode.statsErr) gain.append(" ", el("span", "lib-rtk-scope", t("context-mode's own count (ctx_stats), every project on this computer.")));
+    card.append(gain);
+    if (st?.days?.length) card.append(ctxChart(st.days));
+    const acts = el("div", "lib-acts");
+    acts.append(button(t("Get context-mode"), "", () => browse(cmode.url)));
+    if (!cmode.nodeOK) acts.append(button(t("Check again"), "action", () => { cmode = null; render(); }));
+    card.append(acts);
+    body.append(card);
+    const rh = el("div", "row-head");
+    rh.append(el("span", "label", t("Agents")), el("span", "grow"), el("span", "note", t("restart an agent after switching it")));
+    body.append(rh);
+    const list = el("div", "list lib-list");
+    const rows = cmode.agents.filter((a) => !isHidden(a));
+    // context-mode records an agent by its kind (claude-code, codex…): a
+    // kind with two rows here (two Claude Code folders) can't be told apart
+    const kind = (a) => a.id.split("#")[0].split("@")[0];
+    const kinds = new Map();
+    for (const a of rows) kinds.set(kind(a), (kinds.get(kind(a)) || 0) + 1);
+    for (const a of rows) {
+      const row = el("div", "row lib-row");
+      const who = el("div", "who");
+      who.append(el("div", "name", a.name));
+      row.append(icon(a.icon), who, el("span", "grow"));
+      if (a.err) row.append(tag(t("Can't read"), "warn", a.err));
+      // in use: what context-mode kept out for it; on, but nothing of its
+      // recorded yet (it wasn't restarted, or hasn't run a tool)
+      else if (a.on && st && kinds.get(kind(a)) === 1) {
+        const use = st.agents?.[kind(a)];
+        row.append(use?.calls
+          ? tag(t("{saved} tokens kept out", { saved: tokens(Math.round(use.saved / 4)) }), "lib-ctx-use", t("{n} of {agent}'s tool calls went through context-mode, most recently {when}", { n: use.calls.toLocaleString(intlLang()), agent: a.name, when: new Date(use.last).toLocaleString(intlLang()) }))
+          : tag(t("Not used yet"), "lib-ctx-use", t("context-mode has no call of {agent}'s yet: restart it after switching it on", { agent: a.name })));
+      }
+      const sw = toggle(a.on, t("{agent} keeps tool output aside with context-mode", { agent: a.name }), (v) => setCtx(a, v));
+      // switching on needs the Node.js context-mode runs on; off never does
+      if (ctxBusy.has(a.id) || a.err || (!a.on && !cmode.nodeOK)) sw.disabled = true;
+      row.append(sw);
+      list.append(row);
+    }
+    if (!rows.length) list.append(el("div", "lib-none", t("None of your agents can take context-mode from magpie: Claude Code, Codex, Gemini CLI, Qwen Code, ZCode, OpenCode, Pi or omp.")));
+    body.append(list);
+  }
+  async function setCtx(a, on) {
+    ctxBusy.add(a.id);
+    render();
+    try {
+      cmode = await api("library/ctxmode", { agent: a.id, on });
+      status(on ? t("context-mode is on for {agent} — restart it to use it", { agent: a.name }) : t("context-mode is off for {agent} — restart it to see it", { agent: a.name }), "ok", 6000);
+    } catch (e) {
+      status(e.message, "err", 8000);
+    }
+    ctxBusy.delete(a.id);
+    render();
+  }
   // what rtk saved day by day (week by week past 92 days), over the last
   // 30 or 90 days or since it first ran: each bar the commands' whole
-  // output, the part RTK kept from the model on top of what still went
+  // output, the part RTK kept from the model on top of what still went.
+  // context-mode's card draws its calls the same way (savedChart).
   let rtkRange = 0; // days; 0 all
   try { rtkRange = +(localStorage.getItem("magpie.rtkRange") ?? 0) || 0; } catch {}
+  let ctxRange = 0;
+  try { ctxRange = +(localStorage.getItem("magpie.ctxRange") ?? 0) || 0; } catch {}
   const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const dayOf = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
   function rtkChart(days) {
-    const chart = el("div", "chart lib-rtk-chart");
+    return savedChart(days, {
+      cls: "lib-rtk-chart", range: rtkRange,
+      pick: (r) => { rtkRange = r; try { localStorage.setItem("magpie.rtkRange", String(r)); } catch {} },
+      redraw: rtkChart,
+      tip: (a) => t("{when} · {saved} tokens saved over {n} commands — {pct}%", a),
+      sum: (a) => t("{saved} tokens saved over {n} commands — {pct}%", a),
+      none: () => t("Nothing run through RTK in this time"),
+    });
+  }
+  // context-mode's days (bytes, as it records them) in tokens, as its own
+  // ctx_stats says them: bytes / 4
+  function ctxChart(days) {
+    return savedChart(days.map((d) => ({ date: d.date, commands: d.calls, input: Math.round(d.produced / 4), saved: Math.round(d.saved / 4) })), {
+      cls: "lib-rtk-chart lib-ctx-chart", range: ctxRange,
+      pick: (r) => { ctxRange = r; try { localStorage.setItem("magpie.ctxRange", String(r)); } catch {} },
+      redraw: () => ctxChart(days),
+      tip: (a) => t("{when} · {saved} tokens kept out over {n} calls — {pct}%", a),
+      sum: (a) => t("{saved} tokens kept out over {n} calls — {pct}%", a),
+      none: () => t("Nothing ran through context-mode in this time"),
+    });
+  }
+  function savedChart(days, o) {
+    const chart = el("div", "chart " + o.cls);
     const today = new Date(); today.setHours(0, 0, 0, 0);
     let first = dayOf(days[0].date);
-    if (rtkRange) { first = new Date(today); first.setDate(first.getDate() - rtkRange + 1); }
+    if (o.range) { first = new Date(today); first.setDate(first.getDate() - o.range + 1); }
     if (first > today) first = new Date(today);
     const n = Math.round((today - first) / 864e5) + 1;
     const step = n > 92 ? 7 : 1;
@@ -1095,10 +1226,9 @@ magpie.plugin("library", (ctx) => {
     }
     const peak = Math.max(1, ...buckets.map((b) => b.input));
     const head = el("div", "sess-chart-head");
-    const seg = segs([[30, t("30 days")], [90, t("90 days")], [0, t("All")]], rtkRange, (r) => {
-      rtkRange = r;
-      try { localStorage.setItem("magpie.rtkRange", String(r)); } catch {}
-      chart.replaceWith(rtkChart(days));
+    const seg = segs([[30, t("30 days")], [90, t("90 days")], [0, t("All")]], o.range, (r) => {
+      o.pick(r);
+      chart.replaceWith(o.redraw(days));
     });
     head.append(el("span", "label", t(step === 7 ? "Saved by week" : "Saved by day")), seg, el("span", "grow"), el("span", "peak", tokens(peak)));
     const bars = el("div", "bars"), labels = el("div", "labels");
@@ -1113,7 +1243,7 @@ magpie.plugin("library", (ctx) => {
       bar.append(saved, kept);
       const when = step === 7 ? t("week of {label}", { label: short(b.day) }) : short(b.day);
       bar.title = b.commands
-        ? t("{when} · {saved} tokens saved over {n} commands — {pct}%", { when, saved: tokens(b.saved), n: b.commands.toLocaleString(intlLang()), pct: b.input ? Math.round(100 * b.saved / b.input) : 0 })
+        ? o.tip({ when, saved: tokens(b.saved), n: b.commands.toLocaleString(intlLang()), pct: b.input ? Math.round(100 * b.saved / b.input) : 0 })
         : t("{when} · nothing", { when });
       bars.append(bar);
       const end = i === k - 1 && (k - 1) % every >= every / 2;
@@ -1123,8 +1253,8 @@ magpie.plugin("library", (ctx) => {
     const key = (cls, text) => { const x = el("span", "lib-rtk-key"); x.append(el("i", cls), el("span", "", text)); return x; };
     foot.append(key("out", t("saved")), key("in", t("still sent")), el("span", "grow"),
       el("span", "", sum.commands
-        ? t("{saved} tokens saved over {n} commands — {pct}%", { saved: tokens(sum.saved), n: sum.commands.toLocaleString(intlLang()), pct: sum.input ? Math.round(100 * sum.saved / sum.input) : 0 })
-        : t("Nothing run through RTK in this time")));
+        ? o.sum({ saved: tokens(sum.saved), n: sum.commands.toLocaleString(intlLang()), pct: sum.input ? Math.round(100 * sum.saved / sum.input) : 0 })
+        : o.none()));
     chart.append(head, bars, labels, foot);
     return chart;
   }
