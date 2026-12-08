@@ -46,6 +46,9 @@ var Vars = []string{
 	// Raft (slock), whose agents keep their Pi sessions in its folder
 	"SLOCK_HOME",
 	"PRIME_AGENT_CODING_AGENT_DIR",
+	// the folder Feynman's .feynman goes in (getFeynmanHome in
+	// src/config/paths.ts)
+	"FEYNMAN_HOME",
 	// StepCode: config root resolution and folder overrides
 	"STEP_CODING_AGENT_DIR", "STEPCODE_CONFIG_DIR",
 	// MothX's config folder ($MOTHX_DIR/settings.json)
@@ -53,6 +56,8 @@ var Vars = []string{
 	// PenguinHarness's data root and the Project its CLI works in
 	// ($PENGUIN_HOME/$PENGUIN_PROJECT_ID/.project_config.toml)
 	"PENGUIN_HOME", "PENGUIN_PROJECT_ID",
+	// Devin CLI's sessions folder ($DEVIN_SESSIONS_DIR/cli)
+	"DEVIN_SESSIONS_DIR",
 	// omp
 	"OMP_PROFILE",
 	// Qoder's two builds, the global site's and China's

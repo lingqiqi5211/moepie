@@ -252,11 +252,16 @@ func Main(v string) {
 // runTUI runs the TUI, which quits on Ctrl+C and SIGTERM itself once it
 // has started; it asks CLIs first, and a signal then ends those.
 func runTUI() error {
+	// the terminal closing (SIGHUP) drains the gateway it serves first
+	defer stopGatewayOnSignal(tuiStop)()
 	return tuiRun(ownSignals)
 }
 
 // tuiRun is tui.Run; a var so tests can stand in for it.
 var tuiRun = tui.Run
+
+// tuiStop is tui.StopGateway; a var so tests can stand in for it.
+var tuiStop = tui.StopGateway
 
 // syncAgentsOnChange sets what a catalog change (a provider or group
 // saved, a vendor's list fetched anew) does: the model lists agents keep
@@ -309,6 +314,10 @@ func run(args []string) error {
 	// what a shell's agy runs (agy_cli.go): every argument after run is
 	// agy's, --help too, and nothing is moved or started first
 	if ok, err := agyCmd(args); ok {
+		return err
+	}
+	// Claude Magpie.app (claude_desktop_launch_cli.go), --help too
+	if ok, err := claudeDesktopLaunchCmd(args); ok {
 		return err
 	}
 	// before anything is read, moved or started: --help on any command
@@ -435,6 +444,10 @@ func run(args []string) error {
 	// and Claude Science's daemon, which a restart of the computer ends,
 	// started on the gateway again while it is connected
 	gateway.WhileServing = append(gateway.WhileServing, agent.KeepClaudeScience)
+	// and Claude Magpie.app made again when an older magpie made it: it
+	// ran Desktop from the user's Claude.app, which then wouldn't open
+	// beside it (baranwang on X)
+	gateway.WhileServing = append(gateway.WhileServing, agent.KeepClaudeMagpieCurrent)
 	// and the request archive, when it is on, goes to the bucket sync is to
 	gateway.ArchiveBucket = func() (gateway.Putter, bool) {
 		if b, ok := davsync.SyncBucket(); ok {

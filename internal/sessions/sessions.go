@@ -710,7 +710,7 @@ func allFiles() []file {
 	// agent's name is held to that agent too
 	return allowed(distinctOf(append(callFileLists(codexFiles()), openCodeFiles(), piFiles(), raftFiles(), cindyFiles(),
 		wslFiles("pi", "raft", "omp", "kimi"), zcodeFiles(), dshFiles(), clineFiles(), ccFiles("qoder", QoderDir("qoder")), ccFiles("qoder-cn", QoderDir("qoder-cn")),
-		grokFiles(), workbuddyFiles(), codebuddyFiles(), droidFiles(), ompFiles(), cursorFiles(), hermesFiles(), almaFiles(), kimiFiles(), agyFiles())...))
+		grokFiles(), workbuddyFiles(), codebuddyFiles(), droidFiles(), ompFiles(), cursorFiles(), hermesFiles(), almaFiles(), kimiFiles(), agyFiles(), devinFiles())...))
 }
 
 // distinctOf is lists one after another with each path kept once, the
@@ -820,6 +820,14 @@ func Dirs() []string {
 			named = append(named, fi)
 		}
 		out = append(out, d.dir)
+	}
+	// Devin CLI's, where either of its stores is
+	for _, d := range DevinCLIDirs() {
+		if _, err := os.Stat(filepath.Join(d, "sessions.db")); err == nil {
+			out = append(out, d)
+		} else if st, err := os.Stat(filepath.Join(d, "sessions")); err == nil && st.IsDir() {
+			out = append(out, d)
+		}
 	}
 	// Cindy's Pi sessions, by their own folder: Cindy's is the app's
 	// whole data
@@ -1925,6 +1933,8 @@ func parserFor(agent string) sessionParser {
 		return sessionParser{whole: parseHermes}
 	case "alma":
 		return sessionParser{whole: parseAlma}
+	case "devin":
+		return sessionParser{whole: parseDevin}
 	case "opencode", "zcode":
 		return sessionParser{whole: parseOpenCode}
 	case "dsh":

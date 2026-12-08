@@ -51,6 +51,7 @@ import (
 type place struct {
 	home  string
 	id    string              // the agent's id when not its own: its stash keys go under it
+	dir   string              // explicit config dir when not default (e.g. CLAUDE_CONFIG_DIR)
 	spell func(string) string // a path under home as the agent names it; nil: as is
 	sys   func(string) string // a path of the agent's system (/etc/…) as magpie opens it; nil: as is
 	base  func() string       // the gateway's URL from the agent; nil: gateway.URL
@@ -121,6 +122,9 @@ func (p place) codexHome() string {
 // this machine (appdir.ClaudeDir), ~/.claude in a distro, whose variables
 // magpie can't read.
 func (p place) claudeDir() string {
+	if p.dir != "" {
+		return p.dir
+	}
 	if p.spell != nil {
 		return p.join(".claude")
 	}
@@ -436,6 +440,10 @@ type wslKind struct {
 	// restartAt, when set, is restart's choice at a place (kimi-cli or Kimi
 	// Code 2.x, told by the folder there)
 	restartAt func(place) notice
+	// installed, under $HOME, is where its installer puts bin, looked at
+	// before the distro's PATH: a command another tool has the name of,
+	// which may come first there ("" none)
+	installed string
 	// version: the probe asks the distro's own bin its version (--version),
 	// for an agent whose config depends on it
 	version bool
@@ -510,6 +518,17 @@ var wslKinds = []wslKind{
 			if key == "model" {
 				return func(cur map[string]string) []Option {
 					return withVia(ownOptions("", cur["model"]), "prime-agent", magpieID+"/")
+				}
+			}
+			return nil
+		}},
+	// Feynman, Pi's files in ~/.feynman/agent: the distro's FEYNMAN_HOME
+	// that moves it isn't read
+	{id: "feynman", name: "Feynman", dir: ".feynman/agent", bin: "feynman", in: feynmanIn,
+		asleep: func(key string) func(map[string]string) []Option {
+			if key == "model" {
+				return func(cur map[string]string) []Option {
+					return withVia(ownOptions("", cur["model"]), "feynman", magpieID+"/")
 				}
 			}
 			return nil
@@ -639,8 +658,13 @@ var wslKinds = []wslKind{
 				return withVia(group("Droid", own), "droid", magpieID+"/")
 			}
 		}},
-	// no bin: fx is also the JSON viewer's name
-	{id: "fx", name: "fx", dir: ".fx", in: fxIn,
+	// fx by its folder, or before its first start by a command that says a
+	// 0.x version: fx is also the JSON viewer's name (30 on). Its
+	// installer's ~/.local/bin/fx is asked before the one on PATH, as on
+	// this machine (fxVersion); the version says whether it takes each
+	// model's reasoning levels (#6636).
+	{id: "fx", name: "fx", dir: ".fx", bin: "fx", installed: ".local/bin/fx", in: fxIn, version: true,
+		accept:  func(d distro) bool { return d.Has["dir:.fx"] || strings.HasPrefix(d.Versions["fx"], "0.") },
 		restart: newNotice("{agent} in WSL {distro} reads its settings at start-up — restart open fx sessions to use this.")},
 	{id: "commandcode", name: "Command Code", dir: ".commandcode", bin: "command-code", in: commandCodeIn,
 		restart: newNotice("{agent} in WSL {distro} wants its own sign-in there (cmd login) even for models through magpie, and reads its settings at start-up — restart open Command Code sessions to use this.")},
@@ -1854,7 +1878,11 @@ var wslProbeScript = sync.OnceValue(func() string {
 			s += `[ -d "$HOME/` + k.dir + `" ] && echo dir:` + k.dir + `; `
 		}
 		if k.bin != "" {
-			s += `p=$(command -v ` + k.bin + ` 2>/dev/null || wslbin ` + k.bin + `) && echo "bin:` + k.bin + ` $p"`
+			look := `command -v ` + k.bin + ` 2>/dev/null || wslbin ` + k.bin
+			if k.installed != "" {
+				look = `{ [ -f "$HOME/` + k.installed + `" ] && [ -x "$HOME/` + k.installed + `" ] && echo "$HOME/` + k.installed + `"; } || ` + look
+			}
+			s += `p=$(` + look + `) && echo "bin:` + k.bin + ` $p"`
 			if k.version {
 				// not one on Windows' drives (WSL's /mnt/c), which isn't the distro's
 				s += ` && case "$p" in /mnt/*) ;; *) echo "ver:` + k.id + ` $(PATH="${p%/*}:$PATH" timeout 10 "$p" --version </dev/null 2>&1 | head -n1)";; esac`

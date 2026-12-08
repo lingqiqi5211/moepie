@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,13 @@ type restartable struct {
 	mac    desktopApp
 	winExe string
 	win    func(image string) bool
+	// macCmd, when set, says a main process of the bundle is the copy
+	// magpie wires: Claude Desktop runs twice with the isolated one on
+	// (desktopInstance)
+	macCmd func(cmd string) bool
+	// macMore, when set, are more bundles the app runs from, looked at
+	// first: Claude Magpie's copy of Claude.app (desktopTwinBundles)
+	macMore func() []string
 }
 
 // claudeDesktopApp is Claude Desktop's bundle (Claude 2.7032's Info.plist:
@@ -43,21 +51,37 @@ var claudeDesktopApp = desktopApp{id: "com.anthropic.claudefordesktop", names: [
 
 // restartApps are the agents whose desktop app the Agents row restarts.
 // macOS: Claude.app, WorkBuddy.app and WorkBuddy AI.app (both run an
-// executable named Electron). Windows: Claude Desktop is claude.exe, from
-// Squirrel's %LOCALAPPDATA%\AnthropicClaude (a claude.exe stub beside
-// app-<version>\claude.exe) or its MSIX (desktopdir's Claude_… and
-// AnthropicPBC.Claude_…), never Claude Code's claude.exe elsewhere;
+// executable named Electron), Tinycast.app, GitHub Copilot.app and Wox.app. Windows:
+// Claude Desktop is claude.exe, from Squirrel's %LOCALAPPDATA%\AnthropicClaude
+// (a claude.exe stub beside app-<version>\claude.exe) or its MSIX
+// (desktopdir's Claude_… and AnthropicPBC.Claude_…), never Claude Code's
+// claude.exe elsewhere;
 // WorkBuddy is C:\Program Files\WorkBuddy\WorkBuddy.exe (5.6.2, seen on
 // the Windows box). WorkBuddy AI's Windows build wasn't to hand, so it has
 // no Restart there. None of them ships a Linux app.
 var restartApps = map[string]restartable{
-	"claude-desktop": {mac: claudeDesktopApp, winExe: "claude.exe", win: func(image string) bool {
+	"claude-desktop": {mac: claudeDesktopApp, macCmd: desktopInstance, macMore: desktopTwinBundles, winExe: "claude.exe", win: func(image string) bool {
 		return winBase(image, "claude.exe") && (winHas(image, `\AnthropicClaude\`) || winHas(image, `\WindowsApps\Claude_`) || winHas(image, `\WindowsApps\AnthropicPBC.Claude_`))
 	}},
 	"workbuddy": {mac: workbuddyApp, winExe: "WorkBuddy.exe", win: func(image string) bool {
 		return winBase(image, "WorkBuddy.exe") && !winHas(image, `WorkBuddy AI`) && !winHas(image, `WorkBuddy-AI`)
 	}},
 	"workbuddy-ai": {mac: workbuddyAIApp},
+	// Tinycast reads its AI connections at start, and again only when its
+	// own Settings window changes one (tinycast.go); it is macOS only
+	"tinycast": {mac: tinycastApp},
+	// Wox reads its AI providers once and keeps them (wox.go); its
+	// Windows build is a portable exe with no folder of its own, so it
+	// has no Restart there, nor on Linux
+	"wox": {mac: woxMac},
+	// GitHub Copilot's open window may hold the models it listed
+	// (copilot_app.go); on Windows it is github.exe in a folder GitHub
+	// Copilot, the per-user installer's under %LOCALAPPDATA%\Programs or
+	// the MSI's under Program Files, or in the folder the user picked,
+	// as its installer recorded it (copilotAppWinInstalled)
+	"copilot-app": {mac: copilotAppMac, winExe: "github.exe", win: func(image string) bool {
+		return winBase(image, "github.exe") && (winHas(image, `\GitHub Copilot\`) || copilotAppWinInstalled(image))
+	}},
 }
 
 func winBase(image, name string) bool {
@@ -114,6 +138,7 @@ var (
 type appRunning struct {
 	since  time.Time
 	bundle string
+	exe    string
 	procs  []winProc
 	main   winProc
 }
@@ -154,12 +179,20 @@ func findRestartable(r restartable) (appRunning, bool) {
 	if !restartOnMac || r.mac.id == "" {
 		return appRunning{}, false
 	}
-	for _, b := range macBundles(r.mac) {
+	bundles := macBundles(r.mac)
+	if r.macMore != nil {
+		bundles = append(r.macMore(), bundles...)
+	}
+	for _, b := range bundles {
 		exe := bundleExecutable(b, r.mac.id)
 		if exe == "" {
 			continue
 		}
-		ps := running("^" + regexp.QuoteMeta(filepath.Join(b, "Contents", "MacOS", exe)) + "( |$)")
+		main := filepath.Join(b, "Contents", "MacOS", exe)
+		ps := running("^" + regexp.QuoteMeta(main) + "( |$)")
+		if r.macCmd != nil {
+			ps = slices.DeleteFunc(ps, func(p runningProc) bool { return !r.macCmd(p.cmd) })
+		}
 		if len(ps) == 0 {
 			continue
 		}
@@ -167,7 +200,7 @@ func findRestartable(r restartable) (appRunning, bool) {
 		for _, p := range ps[1:] {
 			up = max(up, p.up)
 		}
-		return appRunning{since: time.Now().Add(-up), bundle: b}, true
+		return appRunning{since: time.Now().Add(-up), bundle: b, exe: main}, true
 	}
 	return appRunning{}, false
 }
@@ -225,6 +258,10 @@ func (a *Agent) AppBehind() *AppRun {
 // at start, and that part. Claude Desktop: deploymentMode, the profile
 // applied and magpie's profile (or the user's for magpie's gateway), with the models the gateway lists it.
 // WorkBuddy: magpie's models in its models.json (workbuddyPart).
+// Tinycast: magpie's connection in its defaults domain (tinycastPart).
+// GitHub Copilot: magpie's row and its models in data.db, which magpie
+// writes through its WAL (copilotAppPart).
+// Wox: magpie's provider in wox.db's AIProviders (woxPart).
 func (a *Agent) appReads() (files []string, reads func() string) {
 	switch a.ID {
 	case "claude-desktop":
@@ -269,6 +306,12 @@ func (a *Agent) appReads() (files []string, reads func() string) {
 		}
 	case "workbuddy", "workbuddy-ai":
 		return []string{a.Path}, func() string { return workbuddyPart(a.Path) }
+	case "tinycast":
+		return []string{a.Path}, func() string { return tinycastPart(a.Path) }
+	case "copilot-app":
+		return []string{a.Path, a.Path + "-wal"}, func() string { return copilotAppPart(a.Path) }
+	case "wox":
+		return []string{a.Path}, func() string { return woxPart(a.Path) }
 	}
 	return nil, nil
 }
@@ -318,6 +361,9 @@ func (a *Agent) RestartApp(ctx context.Context) error {
 	c, ok := findRestartable(r)
 	if !ok {
 		return restartErr(noticeRestartCurrent, a)
+	}
+	if c.bundle != "" && a.ID == "claude-desktop" && desktopIsolatedOn() {
+		return reopenIsolated(ctx, a, r, c.exe)
 	}
 	if c.bundle != "" {
 		return reopenBundle(ctx, a, c.bundle)

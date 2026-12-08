@@ -41,6 +41,7 @@ func syncHome(t *testing.T) string {
 	t.Setenv("OMO_CODING_AGENT_DIR", "")
 	t.Setenv("SENPI_CODING_AGENT_DIR", "")
 	t.Setenv("PRIME_AGENT_CODING_AGENT_DIR", "")
+	t.Setenv("FEYNMAN_HOME", "")
 	t.Setenv("MOTHX_DIR", "")
 	t.Setenv("PENGUIN_HOME", "")
 	t.Setenv("PENGUIN_PROJECT_ID", "")

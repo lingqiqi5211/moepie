@@ -21,6 +21,8 @@ const clients = [
   { id: "kimi", name: "Kimi Code", icon: "kimi" },
   { id: "kimi-code-desktop", name: "Kimi Code Desktop", icon: "kimi-code-desktop" },
   { id: "workbuddy", name: "WorkBuddy", icon: "workbuddy-color" },
+  { id: "infinitary", name: "Infinitary", icon: "infinitary-color" },
+  { id: "proval", name: "Proval", icon: "proval-color" },
 ];
 const routes = clients.map((c, i) => ({
   id: 100 + i, seq: 100 + i, time: at(i), agent: c.id, model: "kimi-k3", provider: "kimi-code",
@@ -94,6 +96,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const desk = rows.find((x) => x.title.startsWith("Kimi Code Desktop · "));
       assert.equal(desk.src, "icons/kimi-code-desktop.png", JSON.stringify(desk));
       assert(desk.loaded, JSON.stringify(desk));
+      // known by its key alone (#8465)
+      const inf = rows.find((x) => x.title.startsWith("Infinitary · "));
+      assert.equal(inf.src, "icons/infinitary-color.svg", JSON.stringify(inf));
+      assert(inf.loaded, JSON.stringify(inf));
+      // its User-Agent, "Proval", is its id
+      const prov = rows.find((x) => x.title.startsWith("Proval · "));
+      assert.equal(prov.src, "icons/proval-color.svg", JSON.stringify(prov));
+      assert(prov.loaded, JSON.stringify(prov));
       // no raw client id stands for a name
       assert(!rows.some((x) => /^kimi-code-(cli|desktop) · /.test(x.title)), JSON.stringify(rows));
       assert.deepEqual(errors, []);

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -28,6 +29,56 @@ func FindTool(name string) string {
 		}
 		return lookAnswer{path: toolIn(name, runtime.GOOS, dirs)}
 	}).path)
+}
+
+// FindTools is every program for the command-line tool name this machine
+// has, in the order FindTool ranks them: each of PATH's folders, then the
+// folders a user's tools are installed in.
+func FindTools(name string) []string {
+	a := looked("findall\x00"+name, func() lookAnswer {
+		dirs := pathDirs()
+		var found []string
+		seen := map[string]bool{}
+		add := func(p string) {
+			if p == "" {
+				return
+			}
+			key := p
+			if r, err := RealPath(p); err == nil {
+				key = r
+			}
+			if !seen[key] {
+				seen[key] = true
+				found = append(found, p)
+			}
+		}
+		if mayBeIn(name, dirs) {
+			for _, d := range dirs {
+				if d == "" || d == "." {
+					continue
+				}
+				if p, err := execLookPath(filepath.Join(d, name)); err == nil {
+					add(p)
+				}
+			}
+		}
+		if more := findDirs(); mayBeIn(name, more) {
+			for _, d := range more {
+				add(toolIn(name, runtime.GOOS, []string{d}))
+			}
+		}
+		return lookAnswer{path: strings.Join(found, "\x00")}
+	})
+	if a.path == "" {
+		return nil
+	}
+	var out []string
+	for _, p := range strings.Split(a.path, "\x00") {
+		if p = Unwrap(name, p); !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // sandboxVar is testenv.Marker, which proc can't import: the home a test

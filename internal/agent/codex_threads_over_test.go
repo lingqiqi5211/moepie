@@ -44,8 +44,8 @@ func TestCodexThreadsFollowMagpieIn(t *testing.T) {
 		if p, _ := edit.GetTOMLTop(filepath.Join(dir, "config.toml"), "model_provider"); p != "magpie" {
 			t.Fatalf("provider %q, want magpie as Codex's provider with no sign-in", p)
 		}
-		// listed where Codex is now, at the switch itself
-		for id, want := range map[string]string{plain: "magpie", packed: "openai", theirs: "custom"} {
+		// listed where Codex is now, at the switch itself (packed threads of any age too)
+		for id, want := range map[string]string{plain: "magpie", packed: "magpie", theirs: "custom"} {
 			if p := codexRowOn(t, dir, id); p != want {
 				t.Errorf("connected: thread %s on %q, want %q", id, p, want)
 			}
@@ -92,7 +92,7 @@ func TestCodexThreadsFollowMagpieIn(t *testing.T) {
 			t.Fatal(err)
 		}
 		cx.Sync()
-		for id, want := range map[string]string{plain: "openai", theirs: "custom"} {
+		for id, want := range map[string]string{plain: "openai", theirs: "magpie"} {
 			if p := codexRowOn(t, dir, id); p != want {
 				t.Errorf("thread %s on %q, want %q", id, p, want)
 			}
@@ -117,4 +117,26 @@ func packThread(t *testing.T, path string) {
 	z.Close()
 	os.Chtimes(path+".zst", fi.ModTime(), fi.ModTime())
 	os.Remove(path)
+}
+
+// zstMetaProvider is the model_provider of a packed rollout's session_meta.
+func zstMetaProvider(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z, _ := zstd.NewReader(nil)
+	defer z.Close()
+	out, err := z.DecodeAll(b, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, _, _ := strings.Cut(string(out), "\n")
+	_, rest, ok := strings.Cut(line, `"model_provider":"`)
+	if !ok {
+		t.Fatalf("no provider in %s", line)
+	}
+	p, _, _ := strings.Cut(rest, `"`)
+	return p
 }

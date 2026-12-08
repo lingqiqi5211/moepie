@@ -340,7 +340,8 @@ func callSourcesWith(codex []file) []file { return callSourcesInto(nil, codex) }
 func callSourcesInto(out []file, codex []file) []file {
 	lists := append(callFileLists(codex), openCodeCallFiles(), zcodeCallFiles(), dshCallFiles(),
 		minimaxCallFiles(), kimiCallFiles(), wslFiles("kimi"), piCallFiles(), codebuddyCallFiles(),
-		agyCallFiles(), // #2097
+		agyCallFiles(),   // #2097
+		devinCallFiles(), // aohan0905 on X
 		workbuddyCallFiles(),
 		ccFiles("qoder", QoderDir("qoder")), ccFiles("qoder-cn", QoderDir("qoder-cn")))
 	if out == nil {

@@ -48,6 +48,7 @@ func TestPiEnabledModelsLoseDeselected(t *testing.T) {
 		{"pi", []string{".pi", "agent"}, pi},
 		{"omo", []string{".omo", "agent"}, omo},
 		{"prime-agent", []string{".prime", "agent"}, primeAgent},
+		{"feynman", []string{".feynman", "agent"}, feynman},
 	} {
 		t.Run(c.id, func(t *testing.T) {
 			home := syncHome(t)

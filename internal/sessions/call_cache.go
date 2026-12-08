@@ -237,7 +237,8 @@ var wholeCallReaders = map[string]func(file) (*callFile, bool){
 	"zcode":    readZCodeCalls,
 	// #1605
 	"minimax-code": readMiniMaxCalls,
-	"agy":          readAgyCalls, // #2097
+	"agy":          readAgyCalls,   // #2097
+	"devin":        readDevinCalls, // aohan0905 on X
 }
 
 // resumeCallReaders read an agent's calls from a file only appended to that
