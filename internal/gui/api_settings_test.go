@@ -448,6 +448,7 @@ func TestSettingsNoSavings(t *testing.T) {
 		}
 	}
 }
+
 // A small card's × (chen, 12-05) hides the small cards alone
 // (NoSavingsCard), not Routing savings: the Routing groups page's panel
 // is kept. A save that doesn't say noSavings keeps the card's choice,
@@ -511,6 +512,7 @@ func TestSettingsNoSavingsCard(t *testing.T) {
 		t.Fatalf("an older × kept Routing savings off: boot.js = %s", b)
 	}
 }
+
 // The Routing groups page's panel's Hide (chen, 12-06) hides that panel
 // alone (NoSavingsPanel): Routing savings and the small cards are kept,
 // and the card's × leaves the panel be. A save that doesn't say noSavings
@@ -570,6 +572,7 @@ func TestSettingsNoSavingsPanel(t *testing.T) {
 		}
 	}
 }
+
 // A group's saving line's Hide this line (chen, 12-07) hides the line
 // under each group's Tokens row alone (NoGroupSavings): Routing savings,
 // the small cards and the page's panel are kept. A save of the Settings
@@ -627,6 +630,7 @@ func TestSettingsNoGroupSavings(t *testing.T) {
 		}
 	}
 }
+
 // "Models that search by themselves" (Settings › Models › Web search) is
 // set on its own: the endpoint sets it, and a save of the whole page, which
 // doesn't name it, keeps it.

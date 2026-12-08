@@ -173,6 +173,7 @@ func TestWithWindowHoldsTellsASoleKeysSpend(t *testing.T) {
 		t.Errorf("with a second card: %+v", w)
 	}
 }
+
 // chenRow is one stretch of chen's tables (#help, v0.1.5791): the
 // reading that ends it, the share left then, and magpie's calls in it,
 // how many, what they cost at API prices and their tokens.

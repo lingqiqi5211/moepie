@@ -1649,7 +1649,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			in.RequestArchiveLocal, in.RequestArchiveLocalMB = cur.RequestArchiveLocal, cur.RequestArchiveLocalMB
 			// used or left is the Usage page's toggle as much as Settings', set on its own
 			in.QuotaLeft = cur.QuotaLeft
-			in.QuotaReads = cur.QuotaReads         // set on its own (quota-reads below)
+			in.QuotaReads = cur.QuotaReads               // set on its own (quota-reads below)
 			in.UsageOrder = cur.UsageOrder               // the Usage page's, dragged there
 			in.PluginPagesFolded = cur.PluginPagesFolded // sidebar Plugins group folded (plugin-pages/fold)
 			in.NavFolded = cur.NavFolded                 // sidebar groups folded (nav/fold)

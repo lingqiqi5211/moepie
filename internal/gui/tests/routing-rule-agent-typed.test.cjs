@@ -66,6 +66,7 @@ function serve(lang, posts, asked) {
       return json(url.searchParams.get("period") === "30d" ? usage : { agents: [] });
     }
     if (url.pathname === "/api/groups") return json(groups());
+    if (url.pathname === "/api/groups/savings" || url.pathname === "/api/groups/saved" || url.pathname === "/api/groups/plan") return json({});
     if (url.pathname.startsWith("/api/groups/")) {
       posts.push({ path: url.pathname, body: JSON.parse(r.request().postData() || "{}") });
       return json(groups());

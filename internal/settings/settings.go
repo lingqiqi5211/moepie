@@ -76,9 +76,9 @@ type Settings struct {
 	// gone and the panel kept). Set by /api/settings/savings only, and
 	// on its own; Routing savings Off hides the line too, and On clears
 	// it with the others: On shows everything Off hid (OnurBennm on X).
-	NoGroupSavings bool `json:"noGroupSavings,omitempty"`
-	Lang          string `json:"lang,omitempty"` // system | en | zh
-	Tray          string `json:"tray,omitempty"` // what clicking the tray icon opens: panel | window
+	NoGroupSavings bool   `json:"noGroupSavings,omitempty"`
+	Lang           string `json:"lang,omitempty"` // system | en | zh
+	Tray           string `json:"tray,omitempty"` // what clicking the tray icon opens: panel | window
 	// PanelShortcut is the key combination that opens the tray's quick
 	// panel from any app (ben hanks on Discord), as Wails names it
 	// ("Cmd+Shift+M"); "" is none, the default, so nothing clashes until

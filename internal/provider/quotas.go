@@ -155,8 +155,8 @@ type QuotaSpan struct {
 	// Holds and HoldsWhy are the window's whole as the Usage page's card
 	// tells it (QuotaWindow.Holds, #2333): reckoned when ReckonHolds is
 	// set, else left out.
-	Holds    *WindowHolds  `json:"holds,omitempty"`
-	HoldsWhy string        `json:"holdsWhy,omitempty"`
+	Holds    *WindowHolds `json:"holds,omitempty"`
+	HoldsWhy string       `json:"holdsWhy,omitempty"`
 	// Spend and SpendWhy are its whole in money from magpie's spend
 	// against the share's fall (QuotaWindow.Spend)
 	Spend    *WindowSpend  `json:"spend,omitempty"`
