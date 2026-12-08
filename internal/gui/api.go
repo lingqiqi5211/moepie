@@ -1617,7 +1617,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			in.RequestArchiveLocal, in.RequestArchiveLocalMB = cur.RequestArchiveLocal, cur.RequestArchiveLocalMB
 			// used or left is the Usage page's toggle as much as Settings', set on its own
 			in.QuotaLeft = cur.QuotaLeft
-			in.QuotaReads = cur.QuotaReads // set on its own (quota-reads below)
+			in.QuotaReads = cur.QuotaReads         // set on its own (quota-reads below)
 			in.UsageOrder = cur.UsageOrder         // the Usage page's, dragged there
 			in.ProviderGroups = cur.ProviderGroups // the Providers page's own groups (providers/groups)
 			in.ProviderUngroupedAt, in.ProviderUngroupedFolded = cur.ProviderUngroupedAt, cur.ProviderUngroupedFolded

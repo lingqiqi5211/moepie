@@ -1177,6 +1177,7 @@ func marketSkillCandidate(ctx context.Context, source, id string) (*Probe, int, 
 	}
 	return p, i, nil
 }
+
 // ---- icons ------------------------------------------------------------------
 
 // Icon is a market icon, fetched once and kept on disk: only an icon the

@@ -1619,6 +1619,7 @@ func (l *Library) offered(p *Probe, path string, shown bool) {
 		}
 	}
 }
+
 // UpdateSkill fetches a skill from GitHub again, in place: the agents'
 // links go on pointing at it. One changed here since it was fetched is
 // an *EditedError unless replace is set, and then the changed version is

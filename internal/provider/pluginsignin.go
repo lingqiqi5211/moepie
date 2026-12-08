@@ -290,6 +290,7 @@ func PluginAccountKey(id, user string) string {
 // PluginUser is the account a plugin saved a sign-in under, as the
 // accounts list names it: empty when it isn't listed.
 func PluginUser(saved plugin.Saved) string { return pluginUser(saved) }
+
 // pluginUser is the account signed in to, as the accounts list names it.
 func pluginUser(saved plugin.Saved) string {
 	for _, pp := range plugin.Cached() {

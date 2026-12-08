@@ -1973,6 +1973,7 @@ func SetMCPTelemetry(on bool) error {
 	s.MCPTelemetry = on
 	return save(s, true)
 }
+
 // EditCheckinOff changes CheckinOff alone, as edit returns it from what the
 // file holds now, so a save elsewhere from an older snapshot isn't undone.
 // A settings file that can't be read is left as it is, with the error.
