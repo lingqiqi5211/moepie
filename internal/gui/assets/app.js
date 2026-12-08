@@ -13624,7 +13624,7 @@ function accountQuota(data, user, capFor = () => 0, settable = null) {
     line.classList.add("stale");
     line.append(el("span", "aq-asof", asOfText(q)));
   }
-  if (q?.resets?.count && !q.error) {
+  if (q?.resets?.count && !q.error && resetsShown()) {
     const words = resetsWords(q.resets);
     const resets = el("span", "aq-w aq-resets");
     resets.title = tipLines(words.textContent, words.title);
@@ -15652,6 +15652,10 @@ const dayOfKey = (k) => new Date(k + "T12:00:00");
 // count on the Usage page and in the panel, tokens or requests, says it
 // this one way
 let chineseUnits = false;
+// what allowance cards leave off a window's reset line ("pace", "whole", "cost")
+// and their resets row ("resets")
+let cardHide = [];
+const resetsShown = () => !cardHide.includes("resets");
 function fmtN(n) {
   if ((locale === "zh" || locale === "zh-TW") && chineseUnits) {
     const tw = locale === "zh-TW";
@@ -15850,7 +15854,7 @@ function renderQuotas(lazy) {
       // balance alone says it in its row)
       const read = sub.windows?.length && !sub.error && readWhen(shownSub, true);
       if (read) main.append(read);
-      if (!history && sub.resets?.count) {
+      if (!history && sub.resets?.count && resetsShown()) {
         const r = el("div", "quota-resets");
         r.append(resetsWords(sub.resets, sub));
         // only Codex's are spent from here: a GLM team's are spent on
@@ -17324,7 +17328,7 @@ function panelQuotaCard(q) {
   const spark = ws[0] && !ws[0].tiers ? quotaSpark(q, ws[0]) : null;
   if (spark) card.append(spark);
   if (q.asOf) card.append(el("span", "pq-sub pq-asof", asOfText(q, true)));
-  if (q.resets?.count) {
+  if (q.resets?.count && resetsShown()) {
     const r = el("div", "pq-resets");
     r.append(resetsWords(q.resets, q));
     if (!q.resets.byWindow && q.provider === "codex") { // as on the Usage page
@@ -17541,10 +17545,11 @@ function autoResetBrief(q) {
   if (!autoResetKept(q)) return null;
   const on = autoResetOn(q);
   const s = el("span", "acct-auto" + (on ? " on" : ""));
-  if (q.resets?.count) s.append(el("span", "acct-auto-n", "↺ " + q.resets.count + " ·"));
+  const n = resetsShown() && q.resets?.count;
+  if (n) s.append(el("span", "acct-auto-n", "↺ " + n + " ·"));
   s.append(el("span", "acct-auto-say", t("Auto-use")), autoResetButton(q));
   const w = autoResetWhen(q);
-  s.title = (q.resets?.count ? t(q.resets.count === 1 ? "1 reset" : "{n} resets", { n: q.resets.count }) + "\n" : "")
+  s.title = (n ? t(n === 1 ? "1 reset" : "{n} resets", { n }) + "\n" : "")
     + t("Auto-use resets:") + "\n" + AUTO_RESET_CASES.map((c) => "· " + t(c.say) + ": " + t(w[c.id] ? "On" : "Off")).join("\n");
   const used = resetsUsedLine(q);
   if (used) s.title += "\n" + used.textContent;
@@ -18163,8 +18168,9 @@ function familyQuota(sub) {
 function holdsLine(h) {
   const cost = (c) => fmtCost({ cost: c });
   const line = el("span", "quota-holds");
-  line.append(el("span", "", t("Whole ≈ {n} tokens", { n: fmtN(h.tokens) }) + (h.priced ? " ·" : "")));
-  if (h.priced) line.append(" ", el("span", "", "≈ " + cost(h.cost)));
+  const priced = h.priced && !cardHide.includes("cost");
+  line.append(el("span", "", t("Whole ≈ {n} tokens", { n: fmtN(h.tokens) }) + (priced ? " ·" : "")));
+  if (priced) line.append(" ", el("span", "", "≈ " + cost(h.cost)));
   if (h.delta) line.append(" ", el("span", "quota-holds-delta", t("delta est.")));
   const hr = h.routed || {};
   const directNote = hr.directCalls > 0 ? t(" (incl. {n} direct)", { n: hr.directCalls }) : "";
@@ -18314,7 +18320,7 @@ function quotaWindows(sub) {
     }
     // how far it is from an even pace through the window, as a number
     // (fflake33 on Discord), on the reset's line
-    const pace = !sub.history && r ? paceLine(w) : null;
+    const pace = !sub.history && r && !cardHide.includes("pace") ? paceLine(w) : null;
     if (pace) {
       r.lastChild.textContent += " ·";
       r.append(" ", pace);
@@ -18333,17 +18339,18 @@ function quotaWindows(sub) {
       if (!r) quota.append(r = el("div", "quota-reset"));
       r.append(routedLine(w.routed, w.holdsWhy, !!w.holds));
     }
-    if (w.holds) {
+    const whole = !cardHide.includes("whole");
+    if (whole && w.holds) {
       if (!r) quota.append(r = el("div", "quota-reset"));
       const line = holdsLine(w.holds);
       // a past cycle's whole is reckoned at its own last reading (#2009)
       if (sub.history) line.title = t("Estimated from the window that began {start}, read {at}", { start: quotaCycleDate(Date.parse(w.holds.since)), at: quotaCycleDate(w.recordedAt) }) + "\n" + line.title;
       r.append(line);
-    } else if (!(w.routed?.calls > 0) && w.holdsWhy && holdsWhy[w.holdsWhy]) {
+    } else if (whole && !(w.routed?.calls > 0) && w.holdsWhy && holdsWhy[w.holdsWhy]) {
       // and where it can't be told, so, and why in its tooltip (#2045)
       if (!r) quota.append(r = el("div", "quota-reset"));
       r.append(holdsUnknownLine(w.holdsWhy));
-    } else if (sub.history && w.holdsPending) {
+    } else if (whole && sub.history && w.holdsPending) {
       if (!r) quota.append(r = el("div", "quota-reset"));
       r.append(el("span", "quota-holds-why", t("Loading…")));
     }
@@ -19145,6 +19152,10 @@ function applyPrefs(s, rate) {
   if (currency !== (s.currency || "usd") || (moved && currency === "cny")) {
     currency = s.currency || "usd";
     if (applyPrefs.painted) magpie.call("usage", "costs");
+  }
+  if (cardHide + "" !== (s.cardHide || []) + "") {
+    cardHide = s.cardHide || [];
+    if (applyPrefs.painted && quotas) renderQuotas();
   }
   if (chineseUnits !== !!s.chineseUnits) {
     chineseUnits = !!s.chineseUnits;
@@ -20475,7 +20486,7 @@ function renderTrayUsage(s, keep) {
   $("#quotaReadsSegs").replaceChildren(segs([["", t("Automatic")], ["asked", t("When I ask")]], s.quotaReads || "", (v) =>
     writingPrefs(api("settings/quota-reads", { reads: v })).then((ns) => { prefs = state.settings = ns; renderSettings(); })
       .catch(settingsErr)));
-  $("#currencySegs").replaceChildren(segs(CURRENCIES.map(([id, name]) => [id, t(name)]), s.currency || "usd", (v) => savePrefs({ ...keep, currency: v })));
+  modDraw("currencyPrefs", () => import("./currencyprefs.js"), () => currencyPrefs(s, keep));
   // 万 and 亿 are Chinese's alone: in English a count is always K, M and B
   $("#unitsRow").hidden = locale !== "zh" && locale !== "zh-TW";
   $("#unitsSegs").replaceChildren(segs([[false, t("K / M / B")], [true, t("万 / 亿")]], !!s.chineseUnits,
@@ -20484,10 +20495,6 @@ function renderTrayUsage(s, keep) {
   $("#plainNamesSegs").replaceChildren(suffixSegs());
   renderAgentPrefs();
   renderAgentPrefLinks();
-  const rate = s.fx?.rate;
-  const currencySub = $("#currencySub");
-  currencySub.textContent = t("What a cost — the Usage page's, the tray panel's, the TUI's and the CLI's — is shown as; a vendor's own balance, already in its own currency, is never converted");
-  currencySub.title = rate ? t("1 USD = {rate} CNY{when}", { rate: rate.toFixed(2), when: s.fx.at ? " · " + (s.fx.stale ? t("last fetched {when}", { when: syncWhen(s.fx.at) }) : t("fetched {when}", { when: syncWhen(s.fx.at) })) : "" }) : "";
   $("#trayUsageRow").hidden = web;
   if (web) return;
   const mac = document.body.classList.contains("mac");
@@ -22408,7 +22415,7 @@ function prefsKeep(s) {
     memberModel: !!s.memberModel, noLoopGuard: !!s.noLoopGuard, claudeLeanPrompt: !!s.claudeLeanPrompt, claudePrintMode: !!s.claudePrintMode, claudeTUIOnly: !!s.claudeTUIOnly, refusalRetries: s.refusalRetries ?? null, retryAfterCap: s.retryAfterCap ?? null, defaultModelLimit: s.defaultModelLimit ?? null,
     noUpdatePill: !!s.noUpdatePill, noAutoUpdate: !!s.noAutoUpdate, updateEvery: s.updateEvery || 360, autoRestart: !!s.autoRestart, noAutoDownload: !!s.noAutoDownload, updateChannel: s.updateChannel || "",
     trayUsage: s.trayUsage || "", trayUsageEvery: s.trayUsageEvery || 3, trayNoLogos: !!s.trayNoLogos, trayNoBird: !!s.trayNoBird, trayPace: !!s.trayPace, trayNoCost: !!s.trayNoCost, trayWindows: s.trayWindows || {}, vision: s.vision || "", visionEffort: s.visionEffort || "", searcherEffort: s.searcherEffort || "", imageGen: s.imageGen || "", imageTimeout: s.imageTimeout || 0, classifyTimeout: s.classifyTimeout || 0, searcher: s.searcher || "", searchFirst: s.searchFirst || "", currency: s.currency || "usd",
-    chineseUnits: !!s.chineseUnits, usageAlert: s.usageAlert || 0, balanceAlert: s.balanceAlert || 0, resetReminder: s.resetReminder || 0,
+    chineseUnits: !!s.chineseUnits, cardHide: s.cardHide || [], usageAlert: s.usageAlert || 0, balanceAlert: s.balanceAlert || 0, resetReminder: s.resetReminder || 0,
     turnDoneAlert: s.turnDoneAlert || 0, maskAlert: !!s.maskAlert };
 }
 

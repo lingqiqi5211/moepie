@@ -1566,6 +1566,10 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			if _, sent := fields["conciseOutput"]; !sent {
 				in.ConciseOutput = cur.ConciseOutput
 			}
+			// nor what the allowance cards leave off
+			if _, sent := fields["cardHide"]; !sent {
+				in.CardHide = cur.CardHide
+			}
 			in.SearchAll = cur.SearchAll // set on its own (search-all below)
 			in.AgentOrder, in.AgentsHidden, in.AgentsShown = cur.AgentOrder, cur.AgentsHidden, cur.AgentsShown
 			in.Window, in.WindowMaximised, in.WindowAt = cur.Window, cur.WindowMaximised, cur.WindowAt // the window's own, as it was last resized and moved

@@ -76,6 +76,10 @@ type Settings struct {
 	// westernUnits, which asked for K/M/B: what that chose is now the
 	// default, so an old file's is left unread.
 	ChineseUnits bool `json:"chineseUnits,omitempty"`
+	// CardHide is what the allowance cards leave off a window's reset line
+	// ("pace", "whole", "cost") and their resets row ("resets").
+	// The reset time always stays. Empty, every part is shown.
+	CardHide []string `json:"cardHide,omitempty"`
 	// Dock keeps magpie in the Mac's Dock as well as the menu bar, for a
 	// menu bar too full to show its icon.
 	Dock bool `json:"dock,omitempty"`
@@ -2379,6 +2383,7 @@ func saveOwn(s Settings, recording, reads bool) error {
 	s.UsageCleared = usageCleared(s.UsageCleared)
 	s.TrayUsages = ids(s.TrayUsages)
 	s.TrayWindows = trayWindows(s.TrayWindows)
+	s.CardHide = cardHide(s.CardHide)
 	for i, u := range s.CodexAutoReset {
 		s.CodexAutoReset[i] = strings.ToLower(u)
 	}
@@ -2581,6 +2586,22 @@ func ids(in []string) []string {
 	for _, x := range in {
 		if x = strings.TrimSpace(x); x != "" && !slices.Contains(out, x) {
 			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// CardParts are what CardHide can leave off an allowance card, in the order
+// the card shows them.
+var CardParts = []string{"pace", "whole", "cost", "resets"}
+
+// cardHide is CardHide as kept: the parts it knows, once each, in the
+// card's order; nil when none, as every part is shown.
+func cardHide(in []string) []string {
+	var out []string
+	for _, p := range CardParts {
+		if slices.Contains(in, p) {
+			out = append(out, p)
 		}
 	}
 	return out
