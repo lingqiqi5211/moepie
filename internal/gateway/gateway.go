@@ -487,6 +487,7 @@ type Server struct {
 	// refused as signed for another conversation (thinking_bound.go)
 	refusedThinking map[string]bool
 	subscription    *subscriptionBridge
+	sessionsSaved   chan struct{} // closed after the predecessor has persisted its Claude sessions
 	// imageStore is the image MCP server's jobs and images (image_mcp.go)
 	imageStore imageMCPStore
 	// browser is the Magpie Browser extensions connected (browser.go)
@@ -569,11 +570,12 @@ func New() *Server {
 		// a request counted against a MaxRPM waits for room in its minute
 		// first (rpm.go); the ChatGPT backend is spoken to over HTTP/1.1
 		// (netproxy.HTTP1, which provider/codex_http1.go sets)
-		client:       &http.Client{Transport: rpmTransport{upstreamTransport()}},
-		unfit:        make(map[string]bool),
-		unfitUntil:   make(map[string]time.Time),
-		subscription: newSubscriptionBridge(),
-		debug:        os.Getenv("MAGPIE_DEBUG") != "",
+		client:        &http.Client{Transport: rpmTransport{upstreamTransport()}},
+		unfit:         make(map[string]bool),
+		unfitUntil:    make(map[string]time.Time),
+		subscription:  newSubscriptionBridge(),
+		sessionsSaved: make(chan struct{}),
+		debug:         os.Getenv("MAGPIE_DEBUG") != "",
 	}
 }
 
@@ -820,6 +822,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		srv.Shutdown(c)
 		<-sockets
 		s.subscription.abortAll()
+		close(s.sessionsSaved)
 		provider.FlushServed() // what answered last, kept for the next start and the CLI
 		flushSticks()          // who answered which conversation, for the next start or the magpie handed over to
 		redact.FlushSent()     // how each text sent was masked, so the next start sends it the same

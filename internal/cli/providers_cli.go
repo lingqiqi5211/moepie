@@ -1449,7 +1449,14 @@ func serve() error {
 			fmt.Println(amber.Render("!"), x.Agent+":", x.Why)
 		}
 	}
-	return s.ListenAndServe(context.Background())
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	drained := make(chan struct{})
+	finish := stopGatewayOnSignal(func() { stop(); <-drained })
+	err := s.ListenAndServe(ctx)
+	close(drained)
+	finish()
+	return err
 }
 
 // importCmd adds the provider a magpie://import link describes, after

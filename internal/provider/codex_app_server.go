@@ -107,6 +107,7 @@ func LastAsked() time.Time {
 
 // codexAppDeskWhy is what the log line says of an end for a list named.
 const codexAppDeskWhy = "magpie's model list was named for the Codex app after its app-server started"
+
 // CodexNoAccount is set by the agent package: whether the provider Codex's
 // config names takes no ChatGPT account at all (a [model_providers] table
 // without requires_openai_auth = true, such as magpie's with the user's
@@ -700,6 +701,7 @@ func codexAppDeskStep(ctx context.Context, now time.Time, takeover bool, home st
 	}
 	return true
 }
+
 // codexTurnOpen is whether a Codex session under home has a turn started
 // and not ended (task_started after its last task_complete or
 // turn_aborted) in a file written to within codexTurnWindow of now: the

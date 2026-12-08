@@ -211,6 +211,7 @@ func TestCodexDesktopListKeepsTheirs(t *testing.T) {
 		t.Fatalf("written beside theirs: %v", err)
 	}
 }
+
 // not_4O4 on X: the Windows app listed GPT alone, in a new window and a
 // new project too. Its app-server reads the list only as it starts, so
 // magpie keeps when it named the list (DeskAt), for one running from

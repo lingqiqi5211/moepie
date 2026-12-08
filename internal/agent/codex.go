@@ -2263,6 +2263,7 @@ func codexAPILogin(v string) bool { return v == "api" || v == codexGatewayLogin 
 // packedBudget bounds bringOver's move of the threads it rewrites: 128 MB
 // of them a call, newest first. A var for a test.
 var packedBudget int64 = 128 << 20
+
 // codexThreadTableOurs says whether config.toml's provider id, decoded as
 // v, is the table putThreadTables writes: name, base_url, wire_api
 // "responses" and magpie's key, and nothing else.

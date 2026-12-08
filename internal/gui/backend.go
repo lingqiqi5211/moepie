@@ -29,9 +29,16 @@ var serving sync.WaitGroup
 // stopServing stops this process's gateway taking requests and returns
 // once those in flight have finished.
 func stopServing() {
+	gatewayMu.Lock()
 	endBackend()
+	gatewayMu.Unlock()
 	serving.Wait()
 }
+
+// StopServing is stopServing, for a signal Wails doesn't handle (SIGHUP:
+// the terminal the app was started from closing), so the gateway drains and
+// saves its idle Claude sessions before magpie dies of it.
+func StopServing() { stopServing() }
 
 // startBackend starts what serves the page and the agents: the gateway,
 // unless another magpie has it (then that one serves and this one only
@@ -127,6 +134,9 @@ func serveGateway() *gateway.Server {
 }
 
 func serveGatewayLocked() *gateway.Server {
+	if backendCtx.Err() != nil {
+		return nil
+	}
 	// handing over, the one there is this one's predecessor, which lets go
 	// once this one listens beside it
 	// so is the one that handed this one its socket, still finishing its

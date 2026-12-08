@@ -342,6 +342,7 @@ func TestClaudeDesktopIsolatedClaudeDirOnlyOnAMac(t *testing.T) {
 		t.Fatal("folder made off a Mac")
 	}
 }
+
 // Claude Magpie runs Desktop from a copy of Claude.app of its own
 // (desktopiso.Copy), so that the user's Claude.app opens beside it
 // (baranwang on X). Its Restart finds it running there, and Claude.app,
