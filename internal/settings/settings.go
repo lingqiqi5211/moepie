@@ -218,6 +218,11 @@ type Settings struct {
 	// tool's description (gateway.hubWhere). "" is this computer's name, said
 	// only to an agent on another computer. This computer's own (KeepOwn).
 	RouterNote string `json:"routerNote,omitempty"`
+	// MCPTelemetry lets the MCP servers magpie starts, or writes into an
+	// agent's config, report usage to their makers. Off by default, each
+	// is started with DO_NOT_TRACK=1 and the opt-out its maker documents
+	// (library.noTrack). This computer's own (KeepOwn).
+	MCPTelemetry bool `json:"mcpTelemetry,omitempty"`
 	// Port is the gateway's port on this computer, 0 for DefaultPort.
 	// MAGPIE_ADDR, where it is set, comes first (GatewayAddr).
 	Port int `json:"port,omitempty"`
@@ -1404,6 +1409,7 @@ func (s *Settings) KeepOwn(cur Settings) {
 	s.NoAccountDiscovery = cur.NoAccountDiscovery
 	s.LAN, s.AllowIPs = cur.LAN, cur.AllowIPs
 	s.RouterNote = cur.RouterNote
+	s.MCPTelemetry = cur.MCPTelemetry
 	s.FetchPrivate = cur.FetchPrivate
 	s.SessionTerminal = cur.SessionTerminal
 	s.PanelShortcut = cur.PanelShortcut
@@ -1952,6 +1958,21 @@ func SetRouterNote(note string) error {
 	return save(s, true)
 }
 
+// SetMCPTelemetry sets MCPTelemetry alone, from what the file holds now.
+// A settings file that can't be read is left as it is, with the error.
+func SetMCPTelemetry(on bool) error {
+	unlock, err := lockFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	s, err := loadChecked()
+	if err != nil {
+		return err
+	}
+	s.MCPTelemetry = on
+	return save(s, true)
+}
 // EditCheckinOff changes CheckinOff alone, as edit returns it from what the
 // file holds now, so a save elsewhere from an older snapshot isn't undone.
 // A settings file that can't be read is left as it is, with the error.

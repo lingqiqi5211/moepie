@@ -765,6 +765,9 @@ func KeepLinked(interval time.Duration) {
 		}
 		// what was ticked for a stopped WSL distro's agents, once it runs
 		keepWoken()
+		// rtk's folder in Codex's sandbox, for a Codex RTK was switched
+		// on for before magpie gave it one (rtk_codex_roots.go)
+		keepCodexRTKRoot()
 		time.Sleep(interval)
 	}
 }

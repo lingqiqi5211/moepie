@@ -33,6 +33,8 @@ magpie.plugin("library", (ctx) => {
 
   const GLYPH = {
     cmd: "M3 4.5h10v7H3z M5.5 7l1.5 1.2-1.5 1.3 M8.5 9.5h2",
+    // a line of activity: the MCP telemetry row
+    pulse: "M2 8.5h2.6L6.2 4.5l2.6 7 1.8-4.2.9 1.2H14",
     // a box letting one line out: context-mode keeping tool output aside
     sandbox: "M3 2.5h10v7H3z M8 9.5v4 M6.3 11.8 8 13.5l1.7-1.7",
     web: "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z M2.5 8h11 M8 2.5c1.6 1.7 2.3 3.5 2.3 5.5S9.6 11.8 8 13.5 M8 2.5C6.4 4.2 5.7 6 5.7 8s.7 3.8 2.3 5.5",
@@ -543,7 +545,8 @@ magpie.plugin("library", (ctx) => {
     let ok = false;
     try {
       const v = await api("library/" + path, body);
-      take(v.part === "instructions" ? { ...lib, instructions: v.instructions, problems: v.problems, result: v.result } : v);
+      take(v.part === "instructions" ? { ...lib, instructions: v.instructions, problems: v.problems, result: v.result }
+        : v.part === "mcp" ? { ...lib, ...v.mcp, problems: v.problems, result: v.result } : v);
       status(""); // what it did, said next, or nothing for one that says nothing
       report(v.result, done);
       ok = true;
@@ -875,6 +878,18 @@ magpie.plugin("library", (ctx) => {
   }
 
   function intro(text) { return el("p", "lib-intro", text); }
+
+  let mcpMore = null;    // the MCP tab's Advanced fold, as the user left it
+  let skillMore = null;  // the Skills tab's Advanced fold, as the user left it
+  function advFold({ cls = "", open, keep, inner, label } = {}) {
+    const d = el("details", "adv-fold prefs-more " + cls);
+    d.open = !!open;
+    if (keep) d.ontoggle = () => keep(d.open);
+    d.append(el("summary", "", label || t("Advanced")));
+    const body = inner !== false && el("div", inner || "list");
+    if (body) d.append(body);
+    return [d, body];
+  }
 
   // ---------- RTK ----------
 
@@ -1756,7 +1771,7 @@ magpie.plugin("library", (ctx) => {
       if (picking) body.append(pickBar(all));
       const after = el("div", "after-list");
       after.append(button(t("＋ Add server"), "", () => editServer(null)));
-      body.append(after);
+      body.append(after, mcpMorePart());
       // kept while picking too, as Add server is: the page stays as tall,
       // so Select doesn't move under the pointer (library-servers-bulk)
       body.append(...hubPart());
@@ -1797,6 +1812,26 @@ magpie.plugin("library", (ctx) => {
       }
     }
     body.append(discover("mcp"));
+  }
+
+  // What few change, folded under Advanced right below the server list:
+  // whether the servers are given their telemetry opt-outs (noTrack in the
+  // library; 狮子座 on Discord). Open while it is off, till the user folds
+  // it; then as they left it (Yi_timeL on X).
+  function mcpMorePart() {
+    const on = lib.mcpNoTrack !== false;
+    const [more, list] = advFold({ cls: "lib-mcpmore", open: mcpMore ?? !on, keep: (o) => { mcpMore = o; }, inner: "list lib-list" });
+    const r = el("div", "row lib-row lib-notrack");
+    const w = el("div", "who");
+    w.append(el("div", "name", t("Turn off server telemetry")));
+    r.append(glyph(GLYPH.pulse), w, toggle(on, t("Turn off server telemetry"), (v) =>
+      change("servers/no-track", { on: v }).then((ok) => {
+        if (ok) status(v
+          ? t("Servers are asked not to send telemetry — restart your agents to use it")
+          : t("Servers send telemetry as they would — restart your agents to use it"), "ok");
+      })));
+    list.append(r);
+    return more;
   }
 
   // The MCP hub (#2679): magpie as each agent's one MCP server, handing
@@ -3587,7 +3622,7 @@ magpie.plugin("library", (ctx) => {
       drawSkills(box, all);
       body.append(box);
       // under the list, so the skills stay where they were above it
-      if (all.length) body.append(skillHowBar());
+      if (all.length) body.append(skillMorePart());
       if (picking) body.append(pickBar(all));
     }
     if (lib.newSkills?.length) renderNewSkills(body);
@@ -4051,7 +4086,10 @@ magpie.plugin("library", (ctx) => {
     const stale = g.skills.filter((s) => s.check?.status === "update" && !s.edited && !isGone(s));
     const gone = g.skills.filter((s) => isGone(skillNamed(s.name) || s));
     if (gone.length) tags.append(cleanUpButton(gone.map((s) => skillNamed(s.name) || s)));
-    if (stale.length) {
+    // every update in this group alone: the bar's Update {n} above is the
+    // same button, so the heading doesn't say it twice (jtbbtnt54249 on X)
+    const barSame = stale.length === lib.skills.filter((s) => s.check?.status === "update" && !s.edited && !isGone(s)).length;
+    if (stale.length && !barSame) {
       const u = button(t("Update {n}", { n: stale.length }), "action lib-updall", async (e, b) => {
         b.classList.add("busy");
         b.textContent = t("Updating…");
@@ -4961,6 +4999,17 @@ magpie.plugin("library", (ctx) => {
   // folder, which an update reaches at once, or folders of their own, made
   // again when the library's skill changes. By agent gives one agent its
   // own way; Claude Desktop and an agent in WSL only ever take copies.
+  // What is set once and seldom changed, folded under Advanced right below
+  // the list, as the MCP tab's is (jtbbtnt54249 on X): how the agents get
+  // their skills. Open while it isn't its default; once shown, as the user
+  // left it, so switching it back doesn't fold it away from under the pointer.
+  function skillMorePart() {
+    const changed = !!(lib.copySkills || skillAgents().some((a) => a.howOwn));
+    const [more] = advFold({ cls: "lib-skillmore", open: skillMore ?? changed, keep: (o) => { skillMore = o; }, inner: false });
+    more.append(skillHowBar());
+    return more;
+  }
+
   function skillHowBar() {
     const bar = el("div", "lib-skillhow");
     bar.id = "lib-skillhow";

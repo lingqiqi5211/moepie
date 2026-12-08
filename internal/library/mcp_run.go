@@ -61,6 +61,7 @@ func (r runSpec) key() string { b, _ := json.Marshal(r); return string(b) }
 // specOf is the command magpie runs s with, false for a server it doesn't
 // run: a remote one, or one with a variable magpie's environment hasn't.
 func specOf(s *Server) (runSpec, bool) {
+	s = noTrack(s)
 	if s.Remote() || s.Command == "" {
 		return runSpec{}, false
 	}

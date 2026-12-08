@@ -2,6 +2,9 @@
 // kernel adds them to i18n.js's (magpie.strings).
 magpie.strings({
   zh: {
+    "Turn off server telemetry": "关闭服务器遥测",
+    "Servers are asked not to send telemetry — restart your agents to use it": "已要求服务器不发送遥测数据 — 重启 Agent 后生效",
+    "Servers send telemetry as they would — restart your agents to use it": "服务器按各自的默认发送遥测数据 — 重启 Agent 后生效",
     "{name} is in the library now, for {agents}": "{name} 已加入资源库，给 {agents}",
     "{n} skills are in the library now, for {agents}": "{n} 个技能已加入资源库，给 {agents}",
     "context-mode runs an agent's commands and file reads in a sandbox and gives the model only the part it asks for, so tool output stays out of its context. Switch it on for an agent and magpie installs it with that agent's own plugin command.": "context-mode 在沙盒里替 Agent 运行命令、读取文件，只把模型要的那部分交给它，让工具输出不占上下文。为某个 Agent 打开后，magpie 用该 Agent 自己的插件命令安装它。",
@@ -804,6 +807,9 @@ magpie.strings({
     "{agents} can be changed once it runs.": "{agents} 要等它运行后才能修改。",
   },
   "zh-TW": {
+    "Turn off server telemetry": "關閉伺服器遙測",
+    "Servers are asked not to send telemetry — restart your agents to use it": "已要求伺服器不傳送遙測資料 — 重新啟動 Agent 後生效",
+    "Servers send telemetry as they would — restart your agents to use it": "伺服器依各自的預設傳送遙測資料 — 重新啟動 Agent 後生效",
     "{name} is in the library now, for {agents}": "{name} 已加入資源庫，給 {agents}",
     "{n} skills are in the library now, for {agents}": "{n} 個技能已加入資源庫，給 {agents}",
     "context-mode runs an agent's commands and file reads in a sandbox and gives the model only the part it asks for, so tool output stays out of its context. Switch it on for an agent and magpie installs it with that agent's own plugin command.": "context-mode 在沙盒裡替 Agent 執行命令、讀取檔案，只把模型要的那部分交給它，讓工具輸出不佔上下文。為某個 Agent 開啟後，magpie 用該 Agent 自己的外掛命令安裝它。",
@@ -1606,6 +1612,9 @@ magpie.strings({
     "{agents} can be changed once it runs.": "{agents} 要等它執行後才能修改。",
   },
   ja: {
+    "Turn off server telemetry": "サーバーのテレメトリーをオフ",
+    "Servers are asked not to send telemetry — restart your agents to use it": "サーバーにテレメトリーを送らないよう指定しました — 反映するにはエージェントを再起動してください",
+    "Servers send telemetry as they would — restart your agents to use it": "サーバーはそれぞれの既定どおりテレメトリーを送ります — 反映するにはエージェントを再起動してください",
     "{name} is in the library now, for {agents}": "{name} をライブラリに追加しました（{agents}）",
     "{n} skills are in the library now, for {agents}": "{n} 個のスキルをライブラリに追加しました（{agents}）",
     "context-mode runs an agent's commands and file reads in a sandbox and gives the model only the part it asks for, so tool output stays out of its context. Switch it on for an agent and magpie installs it with that agent's own plugin command.": "context-mode はエージェントのコマンド実行やファイル読み込みをサンドボックスで行い、モデルが求めた部分だけを渡すので、ツールの出力がコンテキストを占めません。エージェントでオンにすると、magpie がそのエージェント自身のプラグインコマンドでインストールします。",
@@ -2408,6 +2417,9 @@ magpie.strings({
     "{agents} can be changed once it runs.": "{agents} は起動後に変更できます。",
   },
   de: {
+    "Turn off server telemetry": "Telemetrie der Server ausschalten",
+    "Servers are asked not to send telemetry — restart your agents to use it": "Die Server werden gebeten, keine Telemetrie zu senden — starte deine Agents neu, damit es gilt",
+    "Servers send telemetry as they would — restart your agents to use it": "Die Server senden Telemetrie wie von ihnen vorgesehen — starte deine Agents neu, damit es gilt",
     "{name} is in the library now, for {agents}": "{name} ist jetzt in der Bibliothek, für {agents}",
     "{n} skills are in the library now, for {agents}": "{n} Skills sind jetzt in der Bibliothek, für {agents}",
     "context-mode runs an agent's commands and file reads in a sandbox and gives the model only the part it asks for, so tool output stays out of its context. Switch it on for an agent and magpie installs it with that agent's own plugin command.": "context-mode führt die Befehle und Dateizugriffe eines Agenten in einer Sandbox aus und gibt dem Modell nur den Teil, nach dem es fragt, damit Tool-Ausgaben nicht im Kontext landen. Schalte es für einen Agenten ein, und magpie installiert es mit dem eigenen Plugin-Befehl dieses Agenten.",

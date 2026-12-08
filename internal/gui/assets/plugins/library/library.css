@@ -835,3 +835,18 @@ body.window .lib-list .lib-row { --lib-indent: 38px; }
 .lib-browserask-pick { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px 0 6px; font-size: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--fg); }
 .lib-browserask-pick:hover { background: var(--accent-soft); }
 .lib-browserask-pick .ic { width: 14px; height: 14px; }
+
+/* Rarely changed Library settings folded under Advanced (MCP telemetry, Skills delivery) */
+details.adv-fold { display: block; }
+.adv-fold > summary { font-size: 12px; line-height: 18px; color: var(--fg-2); list-style: none; display: inline-flex; align-items: center; gap: 5px; padding: 3px 0; border-radius: 4px; cursor: pointer; transition: color .12s ease; }
+.adv-fold > summary::-webkit-details-marker { display: none; }
+.adv-fold > summary::after { content: ""; flex: none; width: 10px; height: 10px; background: var(--muted); transition: transform .2s var(--ease-out), background-color .12s ease;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M3.6 1.6 7 5 3.6 8.4' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M3.6 1.6 7 5 3.6 8.4' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat; }
+.adv-fold[open]:not(.closing) > summary::after { transform: rotate(90deg); }
+@media (hover: hover) and (pointer: fine) { .adv-fold > summary:hover { color: var(--fg); } .adv-fold > summary:hover::after { background: var(--fg-2); } }
+.adv-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .adv-fold > summary, .adv-fold > summary::after { transition: none; } }
+.prefs-more { margin: 10px 0 0; }
+.prefs-more > summary { margin-left: 2px; }
+.prefs-more > .list { margin-top: 6px; }

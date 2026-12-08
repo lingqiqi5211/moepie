@@ -546,6 +546,9 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			// what the router says of itself to the agents, this
 			// computer's own (settings.RouterNote)
 			err = settings.SetRouterNote(in.Note)
+		case "servers/no-track":
+			// the servers' telemetry turned off (settings.MCPTelemetry)
+			res, err = library.SetMCPNoTrack(in.On)
 		case "servers/hub-open":
 			// the hub added to another app through its install link,
 			// built here: the page names the app, never the link

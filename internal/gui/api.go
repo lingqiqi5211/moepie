@@ -1594,6 +1594,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			in.AllowIPs = cur.AllowIPs                         // set on its own (allowips below)
 			in.FetchPrivate = cur.FetchPrivate                 // in settings.json only
 			in.RouterNote = cur.RouterNote                     // set on its own (the Library's servers/hub-note)
+			in.MCPTelemetry = cur.MCPTelemetry                 // set on its own (the Library's servers/no-track)
 			in.GitHubToken = cur.GitHubToken                   // set on its own (github-token below), never sent to the page
 			in.ProxyCustom = cur.ProxyCustom                   // set by settings.Save from the proxy, never by the page
 			in.RequestArchive = cur.RequestArchive             // the Gateway page's, set on its own

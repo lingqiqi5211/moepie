@@ -214,6 +214,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.SearcherThen = []string{"fake/m1", "fake/m2"} // set in its own row
 	was.Fallback = []string{"fake/m2", "group/g"}     // Settings › Models › Routing's Fallback models, sent by that row alone
 	was.RouterNote = "Los Angeles"                    // the Library's servers/hub-note
+	was.MCPTelemetry = true                           // the Library's servers/no-track
 	was.BusyLoad = 150                                // the Routing page's busy-load
 	// the Routing groups page's defaults for every group (groups/defaults)
 	was.GroupSink, was.GroupFirstToken, was.GroupPatience = true, 30, 120
