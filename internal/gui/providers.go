@@ -594,6 +594,14 @@ type providersJSON struct {
 	// Movable are the built-in subscriptions a community plugin can run,
 	// deprecated in magpie itself: the add sheet marks them so
 	Movable []string `json:"movable,omitempty"`
+	// ProviderGroups are the user's own groups of this list (#7230,
+	// provgroups.go), for the page to draw it in them; nothing else here
+	// follows them
+	ProviderGroups []settings.ProviderGroup `json:"providerGroups,omitempty"`
+	// ProviderUngroupedAt and ProviderUngroupedFolded are where among them
+	// the page draws the providers in none, and that header folded
+	ProviderUngroupedAt     *int `json:"providerUngroupedAt,omitempty"`
+	ProviderUngroupedFolded bool `json:"providerUngroupedFolded,omitempty"`
 	// MovesTo is the plugin each of them goes to, for the add sheet's
 	// offer to install it before signing in
 	MovesTo map[string]string `json:"movesTo,omitempty"`
@@ -1118,7 +1126,9 @@ func providersState() providersJSON {
 	}
 	cat := provider.Catalog()
 	s.Gateway = gatewayJSON{URL: gateway.URL(), OnNetwork: gateway.OnNetwork(), Models: len(cat), Calls: []gateway.Call{}, Groups: []gwGroupJSON{}}
-	s.Gateway.LAN = settings.Load().LAN || s.Gateway.OnNetwork
+	cur := settings.Load()
+	s.Gateway.LAN = cur.LAN || s.Gateway.OnNetwork
+	s.ProviderGroups, s.ProviderUngroupedAt, s.ProviderUngroupedFolded = cur.ProviderGroups, cur.ProviderUngroupedAt, cur.ProviderUngroupedFolded
 	if s.Gateway.LAN {
 		s.Gateway.LANURLs = gateway.LANURLs()
 		if u := gateway.PublicURL(); slices.Contains(s.Gateway.LANURLs, u) {

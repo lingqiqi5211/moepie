@@ -20,6 +20,8 @@ func TestSettingsSaveKeepsCorruptFile(t *testing.T) {
 	for _, tc := range []struct{ path, body string }{
 		{"/api/settings", `{"theme":"light"}`},
 		{"/api/settings/quota-left", `{"on":true}`},
+		{"/api/providers/groups", `{"groups":[{"id":"g1","name":"Relays","members":["relay"]}]}`},
+		{"/api/providers/groups/fold", `{"id":"g1","folded":true}`},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			h := t.TempDir()
@@ -105,7 +107,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	if !sent["theme"] || !sent["proxy"] {
 		t.Fatalf("prefsKeep not read from app.js: %v", sent)
 	}
-	one, two := 1.0, 2.0
+	one, two, ungroupedAt := 1.0, 2.0, 1
 	was := settings.Settings{
 		AgentOrder:           []string{"codex"},
 		AgentsHidden:         []string{"goose"},
@@ -153,6 +155,9 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		GatewayConversations: true,
 		QuotaLeft:            true,
 		UsageOrder:           []string{"kimi", "codex"},
+		ProviderGroups: []settings.ProviderGroup{{ID: "g1", Name: "Relays", Members: []string{"relay"}, Folded: true}},
+		ProviderUngroupedAt: &ungroupedAt,
+		ProviderUngroupedFolded: true,
 		PanelUsageHidden:     []string{"deepseek"},
 		UsageAgentsHidden:    []string{"curl"},
 		UsageCardsHidden:     []string{"stepfun|balance"},

@@ -815,6 +815,20 @@ type Settings struct {
 	// own order. Only the page's: the order providers are tried in is the
 	// Providers page's.
 	UsageOrder []string `json:"usageOrder,omitempty"`
+	// ProviderGroups are the groups the user made on the Providers page to
+	// tidy a long list (#7230), each folded or open as it was left. They
+	// change how that page shows the list and nothing else: routing, the
+	// providers' ids and the order they are tried in never read them.
+	// Kept here, not in the browser, so every browser (Docker's GUI opened
+	// from several) and a new image on the same /config show them alike.
+	ProviderGroups []ProviderGroup `json:"providerGroups,omitempty"`
+	// ProviderUngroupedAt is where that page draws the providers in none
+	// of ProviderGroups, under their own Ungrouped header, while there are
+	// groups (chen on Discord): after this many groups, or after them all
+	// when unset, which is where it starts and where a new group goes
+	// above it. ProviderUngroupedFolded is that header folded.
+	ProviderUngroupedAt     *int `json:"providerUngroupedAt,omitempty"`
+	ProviderUngroupedFolded bool `json:"providerUngroupedFolded,omitempty"`
 	// PanelUsageHidden are the subscriptions, by provider id, that the tray
 	// panel's Allowances tab leaves out (H20 on Discord). It is what the
 	// panel shows, nothing more: routing, caps, the Usage page and the menu
@@ -1837,6 +1851,16 @@ func Save(s Settings) error {
 	}
 	defer unlock()
 	return save(s, false)
+}
+
+// ProviderGroup is one of the user's groups on the Providers page: a name,
+// the providers in it by id (one provider is in one group at most), and
+// whether it is folded under its heading.
+type ProviderGroup struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Members []string `json:"members,omitempty"`
+	Folded  bool     `json:"folded,omitempty"`
 }
 
 // SessionReads is the user's answer to which agents' session files magpie

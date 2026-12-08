@@ -1402,6 +1402,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		writeJSON(rw, state())
 	})
 	providerRoutes(mux, w)
+	providerGroupRoutes(mux)
 	importRoutes(mux)
 	usageRoutes(mux, w)
 	callerKeyRoutes(mux)
@@ -1616,7 +1617,9 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			// used or left is the Usage page's toggle as much as Settings', set on its own
 			in.QuotaLeft = cur.QuotaLeft
 			in.QuotaReads = cur.QuotaReads // set on its own (quota-reads below)
-			in.UsageOrder = cur.UsageOrder // the Usage page's, dragged there
+			in.UsageOrder = cur.UsageOrder         // the Usage page's, dragged there
+			in.ProviderGroups = cur.ProviderGroups // the Providers page's own groups (providers/groups)
+			in.ProviderUngroupedAt, in.ProviderUngroupedFolded = cur.ProviderUngroupedAt, cur.ProviderUngroupedFolded
 			// and what the tray panel's Allowances tab leaves out, set there
 			in.PanelUsageHidden = cur.PanelUsageHidden
 			// and the clients the Usage page's Agents list leaves out, set there
