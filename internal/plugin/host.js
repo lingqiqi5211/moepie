@@ -1107,29 +1107,64 @@ function renamedBy(now, was) {
 // replaces that one's and goes. It gives where it is kept. An account
 // named another way before keeps its account id, which the user's name
 // for it, its proxy and gateway keys are kept by.
-function settle(provider, key) {
+// A plugin that knows its vendor's own id for an account says which two
+// sign-ins are one account (magpie's own hook, which OpenCode ignores):
+//   auth.same(a, b) -> true (one account), false (two), or undefined (the
+//     rules above decide), a and b sign-ins as plugin-auth.json keeps them.
+// again is the account the sign-in was started for ("Sign in again" on its
+// row): of the accounts this one is, it is the one kept. A sign-in that
+// lands on another account never goes over it.
+function settle(provider, key, again = "") {
+  const sameHook = auths().get(provider)?.auth?.same
+  const same = (a, b) => {
+    if (typeof sameHook !== "function") return undefined
+    try {
+      const r = sameHook(a, b)
+      return typeof r === "boolean" ? r : undefined
+    } catch {
+      return undefined
+    }
+  }
+  let gone = []
   const k = changeAuth((all) => {
+    gone = []
     const now = all[key]
     if (!now) return false
     const who = whoOf(now)
     const secret = secretOf(now)
-    for (const k of accountsOf(all, provider)) {
-      if (k === key) continue
+    const keys = accountsOf(all, provider).filter((k) => k !== key)
+    if (again && keys.includes(again)) keys.sort((a, b) => (a === again ? -1 : b === again ? 1 : 0))
+    let into = ""
+    for (const k of keys) {
       const was = all[k]
+      const told = same(now, was)
+      if (into) {
+        // added twice before: the plugin says it is this account too
+        if (told === true) {
+          delete all[k]
+          gone.push(k)
+        }
+        continue
+      }
       const other = uidOf(now) && uidOf(was) && uidOf(now) !== uidOf(was)
       const renamed = renamedBy(now, was)
-      if ((who && whoOf(was) === who && !other) || renamed || (!who && !whoOf(was) && secret && secretOf(was) === secret)) {
-        all[k] = renamed && typeof was.accountId === "string" && was.accountId ? { ...now, accountId: was.accountId } : now
-        delete all[key]
-        return k
-      }
+      const match = told ?? ((who && whoOf(was) === who && !other) || renamed || (!who && !whoOf(was) && secret && secretOf(was) === secret))
+      if (!match) continue
+      const keepName = (renamed || told === true) && typeof was.accountId === "string" && was.accountId
+      all[k] = keepName ? { ...now, accountId: was.accountId } : now
+      delete all[key]
+      into = k
     }
-    return false
+    return into || false
   })
   if (k) {
     forgetAccount(k)
     forgetAccount(key)
     send({ event: "auth", provider, account: k })
+    for (const g of gone) {
+      forgetAccount(g)
+      send({ event: "auth", provider, account: g })
+    }
     return k
   }
   return key
@@ -1699,7 +1734,8 @@ function mdev() {
       const st = fs.statSync(modelsDevPath, { throwIfNoEntry: false })
       const mtime = st ? st.mtimeMs : 0
       if (modelsDev === undefined || (mtime > 0 && mtime !== modelsDevMtime) || (Object.keys(modelsDev).length === 0 && mtime > 0)) {
-        // a file caught half written (catalog.Sync writes it in place)
+        // a file caught half written (an older magpie's catalog.Sync wrote
+        // it in place; it goes through a rename now)
         // reads as unknown: keep what was read before, rather than list the
         // providers without models.dev, and read it again next time
         const md = readJSON(modelsDevPath)
@@ -2245,8 +2281,10 @@ function validate(provider, index, key, value) {
 
 // save keeps a successful sign-in as OpenCode's CLI does, at key (or, for
 // a sign-in the plugin says is another provider's, a new account of
-// that one). It gives the provider and where the account is kept.
-function save(provider, key, result, inputs, apiKey) {
+// that one). It gives the provider and where the account is kept. again is
+// the account the sign-in was started for, which settle keeps when the
+// sign-in is that account.
+function save(provider, key, result, inputs, apiKey, again = "") {
   const id = result.provider ?? provider
   if (id !== provider) key = freshKey(id)
   if ("refresh" in result) {
@@ -2256,7 +2294,13 @@ function save(provider, key, result, inputs, apiKey) {
     const md = { ...(inputs && Object.keys(inputs).length ? inputs : {}), ...(result.metadata ?? {}) }
     setAuth(key, { type: "api", key: result.key ?? apiKey, ...(Object.keys(md).length ? { metadata: md } : {}) })
   }
-  return { provider: id, account: settle(id, key) }
+  return { provider: id, account: settle(id, key, id === provider ? again : "") }
+}
+
+// againOf is the account of provider a sign-in was started for, "" for
+// none.
+function againOf(provider, again) {
+  return typeof again === "string" && again !== "new" && providerOf(again) === provider ? again : ""
 }
 
 // signInKey is where a sign-in goes: the account named, else a new one.
@@ -2271,7 +2315,11 @@ let nextSession = 1
 // as fetch's: "", "direct" or its URL), so the vendor sees the account
 // come from one place from its first request on (#1663): authorize and the
 // callback that trades the code are both run under it.
-async function authorize({ provider, method, inputs, account, proxy }) {
+// again is the account a sign-in is started for from its row ("Sign in
+// again", `magpie plugin login --account`): the sign-in still goes to a new
+// account (account "new"), and settle keeps it there only when it is that
+// account.
+async function authorize({ provider, method, inputs, account, again, proxy }) {
   const m = authOf(provider).methods[method]
   if (!m) throw new Error(`no sign-in method ${method} for ${provider}`)
   if (m.type !== "oauth") throw new Error("not an oauth method")
@@ -2283,7 +2331,7 @@ async function authorize({ provider, method, inputs, account, proxy }) {
   // "Project ID" prompt, the sign-in never starting)
   const a = await via.run(proxy ?? "", () => inScope(provider, key, () => m.authorize(m.prompts?.length ? inputs ?? {} : undefined)))
   const session = String(nextSession++)
-  sessions.set(session, { provider, key, a, inputs, proxy: proxy ?? "" })
+  sessions.set(session, { provider, key, a, inputs, proxy: proxy ?? "", again: againOf(provider, again) })
   // opened (not OpenCode's) is a page the plugin's own CLI opened already:
   // Grok Build's `grok login` opens it on macOS and Windows, and magpie's
   // opening it too showed it twice (andyfmyth on X)
@@ -2303,23 +2351,27 @@ async function callback({ session, code }) {
   sessions.delete(session)
   const r = await via.run(s.proxy, () => inScope(s.provider, s.key, () => (s.a.method === "code" ? s.a.callback(code ?? "") : s.a.callback())))
   if (!r || r.type !== "success") return failed(r)
-  return { ok: true, ...save(s.provider, s.key, r, undefined) }
+  const kept = keptAs(r)
+  if (!kept) return { ok: false, error: `${s.provider}'s sign-in gave nothing to keep` }
+  return { ok: true, ...save(s.provider, s.key, kept, undefined, undefined, s.again) }
 }
 
-async function apiKey({ provider, method, inputs, key, account, proxy }) {
+async function apiKey({ provider, method, inputs, key, account, again, proxy }) {
   const m = authOf(provider).methods[method]
   if (!m || m.type !== "api") throw new Error("not an API key method")
   const at = signInKey(provider, account)
+  const to = againOf(provider, again)
   if (typeof m.authorize !== "function") {
     const md = inputs && Object.keys(inputs).length ? { metadata: inputs } : {}
     setAuth(at, { type: "api", key, ...md })
-    return { ok: true, provider, account: settle(provider, at) }
+    return { ok: true, provider, account: settle(provider, at, to) }
   }
   const r = await via.run(proxy ?? "", () => inScope(provider, at, () => m.authorize(inputs ?? {})))
   if (!r || r.type !== "success") return failed(r)
-  return { ok: true, ...save(provider, at, r, inputs, key) }
+  return { ok: true, ...save(provider, at, r, inputs, key, to) }
 }
 
+// keptAs is an OAuth callback's success r as save keeps it.
 function keptAs(r) {
   if ("refresh" in r || "key" in r) return r
   if (typeof r.access === "string" && r.access) return { ...r, refresh: "" }
@@ -2384,6 +2436,7 @@ async function importFiles({ provider, texts, proxy }) {
   }
   return { results }
 }
+
 
 // ---- renewing a sign-in ------------------------------------------------------
 

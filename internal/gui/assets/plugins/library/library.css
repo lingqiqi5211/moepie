@@ -1,5 +1,10 @@
 /* Library: instructions, MCP servers and skills for every agent. */
 #view-library { gap: 0; }
+/* The page is drawn anew whole and put back where it was (render), and a
+   click holds what it pressed (app.js): the browser's own anchoring, which
+   WebKit lacks, picked a row of the new page and moved the view again when
+   the rows above it settled, 84px under a chip of the Select bar at 420px */
+#view-library { overflow-anchor: none; }
 /* The tabs stay at the top while the page scrolls under them, on a frosted
    strip as wide as the view; a hairline shows once something is beneath.
    The strip's own box keeps to the view's content box and its ::before
@@ -557,6 +562,36 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .mk-installs { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .mk-add { flex: none; height: 26px; }
 .mk-add.busy { color: var(--muted); }
+/* a skill's download (client.js download): a bar that fills as its files
+   come, or runs along while their size isn't known, and × to stop it; one
+   that failed says why in its place, with Try again */
+.lib-dl { display: flex; align-items: center; gap: 6px; min-width: 0; height: 26px; animation: lib-dl-in .18s cubic-bezier(.23, 1, .32, 1); }
+.lib-dl-track { position: relative; flex: 1; min-width: 48px; height: 4px; border-radius: 2px; background: var(--pill); overflow: hidden; }
+.lib-dl-fill { position: absolute; inset: 0; border-radius: inherit; background: var(--accent); transform-origin: left; transform: scaleX(0); transition: transform .25s linear; }
+.lib-dl-track.wait .lib-dl-fill { right: auto; width: 40%; transform: none; transition: none; animation: lib-dl-run 1.1s linear infinite; }
+.lib-dl-x { flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; transition: background .15s ease, color .15s ease; }
+.lib-dl-x:active { transform: scale(.97); }
+@media (hover: hover) and (pointer: fine) { .lib-dl-x:hover { background: var(--pill); color: var(--fg); } }
+.lib-dl-x[hidden] { display: none; }
+.lib-dl.failed { gap: 4px; }
+.lib-dl-err { flex: 1; min-width: 0; font-size: 11.5px; line-height: 1.35; color: var(--red); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lib-dl-again { flex: none; height: 24px; }
+.mk-addslot { flex: none; display: flex; justify-content: flex-end; min-width: 0; }
+.mk-addslot[data-dl="run"] { flex: 0 1 120px; }
+.mk-addslot[data-dl="failed"] { flex: 99 1 0; } /* the room the foot has, its spacer's too */
+.mk-addslot .lib-dl { flex: 1; }
+.lib-dlbox:not(:empty) { padding: 0 14px 8px 36px; }
+.lib-dlbox .lib-dl.failed .lib-dl-err { white-space: normal; overflow-wrap: anywhere; }
+.mk-scan .lib-dl, .mk-repowait .lib-dl { max-width: 320px; }
+.mk-repowait .lib-dlbox:not(:empty) { padding: 4px 0 0; }
+@keyframes lib-dl-in { from { opacity: 0; } }
+@keyframes lib-dl-run { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) {
+  .lib-dl-fill { transition: none; }
+  .lib-dl-track.wait .lib-dl-fill { width: 100%; animation: lib-dl-pulse 1.1s linear infinite alternate; }
+  .lib-dl-x:active { transform: none; }
+}
+@keyframes lib-dl-pulse { from { opacity: .25; } to { opacity: .7; } }
 .mk-have { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 4px; font-size: 12px; color: var(--muted); }
 .mk-card.have .mk-icon { opacity: .9; }
 .mk-msg { grid-column: 1 / -1; padding: 22px 12px; text-align: center; font-size: 12px; color: var(--muted); }
@@ -716,7 +751,7 @@ input.lib-setname:focus { border-color: var(--accent); box-shadow: 0 0 0 3px col
 .lib-pickbox { margin: 0; flex: none; }
 .lib-vl > .row.lib-skill.picked { background: var(--accent-soft); }
 .lib-list > .row.lib-server.picked { background: var(--accent-soft); }
-.lib-list > .row.lib-found.picked { background: var(--accent-soft); }
+.lib-list > .row.lib-found.picked, .lib-list > .row.lib-foundserver.picked { background: var(--accent-soft); }
 .lib-pickbar { position: sticky; bottom: 12px; z-index: 3; margin-top: 8px; min-height: 44px; flex-wrap: wrap; row-gap: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); box-shadow: var(--shadow); }
 .lib-pickall { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fg-2); white-space: nowrap; }
 .lib-pickn { font-size: 12px; font-weight: 500; color: var(--fg); white-space: nowrap; }
@@ -800,3 +835,18 @@ body.window .lib-list .lib-row { --lib-indent: 38px; }
 .lib-browserask-pick { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px 0 6px; font-size: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--fg); }
 .lib-browserask-pick:hover { background: var(--accent-soft); }
 .lib-browserask-pick .ic { width: 14px; height: 14px; }
+
+/* Rarely changed Library settings folded under Advanced (MCP telemetry, Skills delivery) */
+details.adv-fold { display: block; }
+.adv-fold > summary { font-size: 12px; line-height: 18px; color: var(--fg-2); list-style: none; display: inline-flex; align-items: center; gap: 5px; padding: 3px 0; border-radius: 4px; cursor: pointer; transition: color .12s ease; }
+.adv-fold > summary::-webkit-details-marker { display: none; }
+.adv-fold > summary::after { content: ""; flex: none; width: 10px; height: 10px; background: var(--muted); transition: transform .2s var(--ease-out), background-color .12s ease;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M3.6 1.6 7 5 3.6 8.4' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M3.6 1.6 7 5 3.6 8.4' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat; }
+.adv-fold[open]:not(.closing) > summary::after { transform: rotate(90deg); }
+@media (hover: hover) and (pointer: fine) { .adv-fold > summary:hover { color: var(--fg); } .adv-fold > summary:hover::after { background: var(--fg-2); } }
+.adv-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .adv-fold > summary, .adv-fold > summary::after { transition: none; } }
+.prefs-more { margin: 10px 0 0; }
+.prefs-more > summary { margin-left: 2px; }
+.prefs-more > .list { margin-top: 6px; }

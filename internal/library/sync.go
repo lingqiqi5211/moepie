@@ -27,8 +27,8 @@ type Result struct {
 	// Gone are, for an update of skills, the ones their sources no longer
 	// have: removed there, not failed (skill_gone.go)
 	Gone []string `json:"gone,omitempty"`
-	// Unimported are, for skills brought in together, the ones that
-	// couldn't be (What is skill:<name>)
+	// Unimported are, for skills or servers brought in together, the ones
+	// that couldn't be (What is skill:<name> or mcp:<name>)
 	Unimported []Problem `json:"unimported,omitempty"`
 	// Unremoved are, for skills or servers taken out together, the ones
 	// that couldn't be (What is skill:<name> or mcp:<name>)
@@ -302,6 +302,11 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 			res.fail(id, "mcp:"+s.Name, err)
 			continue
 		}
+		// before side, which names its variables for WSL; an app's own
+		// server (ChatGPT's node_repl) stays as its app writes it
+		if !appOwned(s, t.Agent) {
+			s = noTrack(s)
+		}
 		s, _ = t.MCP.side(s)
 		if !t.MCP.WSL {
 			s = npxDirect(s)
@@ -493,7 +498,10 @@ type View struct {
 	FoundSkills    []FoundSkill        `json:"foundSkills"`
 	// NewSkills are skills a check found its skills' repositories to have
 	// added beside them, to add or set aside
-	NewSkills    []NewSkill        `json:"newSkills"`
+	NewSkills []NewSkill `json:"newSkills"`
+	// CheckFolders is whether a check looks in folders the user added
+	// skills from, which the page then offers with no remote skill
+	CheckFolders bool              `json:"checkFolders,omitempty"`
 	Projects     []ProjectView     `json:"projects"`
 	Instructions *InstructionsView `json:"instructions"`
 	Dir          string            `json:"dir"`
@@ -509,6 +517,9 @@ type View struct {
 	// name, to an agent on another computer (gateway.hubWhere)
 	HubNote string `json:"hubNote"`
 	HubName string `json:"hubName"`
+	// MCPNoTrack: the servers are given their telemetry opt-outs
+	// (settings' MCPTelemetry, noTrack)
+	MCPNoTrack bool `json:"mcpNoTrack"`
 	// CheckDue is set when the skills from GitHub weren't checked for
 	// updates since magpie started, or not for a while: the page checks
 	// them as it shows them (#1449)
@@ -571,7 +582,7 @@ func readView(problems []Problem, glance bool) (*View, error) {
 	// the agents are found once for the whole read: finding them looks
 	// through every agent's folders, in WSL too (#1624)
 	targets, asleep := targetsAsleep(false)
-	v := &View{Agents: []AgentView{}, Servers: []ServerView{}, Skills: []SkillView{}, FoundSkills: []FoundSkill{}, Instructions: l.instructionsView(targets, asleep), Dir: Dir(), Backups: BackupDir(), CopySkills: l.CopySkills, MCPHub: l.MCPHub, HubPath: gateway.HubMCPPath, HubNote: settings.Shared().RouterNote, HubName: gateway.HostName(), Partial: glance}
+	v := &View{Agents: []AgentView{}, Servers: []ServerView{}, Skills: []SkillView{}, FoundSkills: []FoundSkill{}, Instructions: l.instructionsView(targets, asleep), Dir: Dir(), Backups: BackupDir(), CopySkills: l.CopySkills, MCPHub: l.MCPHub, HubPath: gateway.HubMCPPath, HubNote: settings.Shared().RouterNote, HubName: gateway.HostName(), MCPNoTrack: !settings.Shared().MCPTelemetry, Partial: glance}
 	for _, t := range targets {
 		av := AgentView{ID: t.Agent.ID, Name: t.Agent.Name, Icon: t.Agent.Icon, Instructions: t.Instructions, Skills: t.Skills,
 			SkillsAlso: t.SkillsAlso, Note: t.Note, MCPVia: t.MCPVia, ProjectSkills: ProjectSkillsDir(t.Agent.ID), ProjectMCP: ProjectMCPFile(t.Agent.ID),
@@ -708,6 +719,7 @@ func readView(problems []Problem, glance bool) (*View, error) {
 		v.FoundServers[i].Icon = serverIcon(l, v.FoundServers[i].Server)
 	}
 	v.NewSkills = newSkills(l)
+	v.CheckFolders = l.addedFromFolders()
 	v.Projects = projectViews(l, problems)
 	v.SkillGroups = l.skillGroups()
 	v.CheckDue = checkDue(l)
@@ -946,24 +958,56 @@ func removeServer(l *Library, name string) error {
 // ImportServer takes a server the agents have into the library: the agents
 // that have it as it is get the library's from then on, the same entry.
 func ImportServer(name string) (*Result, error) {
-	return change(func(l *Library) error {
-		for _, f := range foundServers(l) {
-			if f.Server.Name != name {
-				continue
+	return change(func(l *Library) error { return importServer(l, foundServers(l), name) })
+}
+
+// ImportServers is ImportServer for several servers at once, written to
+// the agents once: the found-items Select brings in the ones
+// picked. One that can't be brought in is said in Unimported, and the
+// others are brought in all the same.
+func ImportServers(names []string) (*Result, error) {
+	if len(names) == 0 {
+		return nil, fmt.Errorf("no servers to bring in")
+	}
+	var failed []Problem
+	res, err := change(func(l *Library) error {
+		found := foundServers(l)
+		for _, name := range names {
+			if err := importServer(l, found, name); err != nil {
+				failed = append(failed, Problem{What: "mcp:" + name, Error: err.Error()})
 			}
-			s := f.Server
-			s.Agents = slices.Sorted(slices.Values(s.Agents))
-			l.MCP = append(l.MCP, s)
-			for _, id := range s.Agents {
-				a := l.applied(id)
-				if !slices.Contains(a.MCP, name) {
-					a.MCP = append(a.MCP, name)
-				}
-			}
-			return nil
 		}
-		return fmt.Errorf("no agent has a server called %s that the library hasn't", name)
+		if len(failed) == len(names) {
+			return errors.New(failed[0].Error)
+		}
+		return nil
 	})
+	if res != nil {
+		res.Unimported = failed
+	}
+	return res, err
+}
+
+func importServer(l *Library, found []Found, name string) error {
+	if l.server(name) != nil { // named twice in one batch
+		return fmt.Errorf("the library has a server called %s already", name)
+	}
+	for _, f := range found {
+		if f.Server.Name != name {
+			continue
+		}
+		s := f.Server
+		s.Agents = slices.Sorted(slices.Values(s.Agents))
+		l.MCP = append(l.MCP, s)
+		for _, id := range s.Agents {
+			a := l.applied(id)
+			if !slices.Contains(a.MCP, name) {
+				a.MCP = append(a.MCP, name)
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("no agent has a server called %s that the library hasn't", name)
 }
 
 // RemoveFoundServer takes a server the agents have of their own out of

@@ -349,7 +349,8 @@ var hubPool = struct {
 // hubKey is the server as it is run: an edit, or a sign-in since, is
 // another to start.
 func hubKey(s *Server) string {
-	c := *s
+	// with the opt-outs it is started with: turning them off starts it again
+	c := *noTrack(s)
 	c.Agents, c.DisabledTools = nil, nil
 	b, _ := json.Marshal(c)
 	return fmt.Sprintf("%s|%v", b, s.Transport == "http" && mcpauth.SignedIn(s.Name, s.URL))

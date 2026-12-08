@@ -347,6 +347,23 @@ type Weighed struct {
 	// told, why: not read yet, the read failed, or too old near its cap
 	// (provider.Provider.CapCareful)
 	Unread string `json:"unread,omitempty"`
+	// SpendCap / Budget: held (Capped, at 100) as the provider has spent a
+	// budget set on it (#1410), in USD: Spent of it over SpendPeriod (day,
+	// week or month). SpendAmount and SpendCur are the cap as the user typed
+	// it and its currency, a budget set in yuan told in yuan; SpendRate is
+	// the yuan a dollar counted at. SpendFlight is what its requests under
+	// way are held at besides Spent; BudgetUnread that what it spent can't
+	// be read, so it is held rather than guessed.
+	SpendCap     float64    `json:"spendCap,omitempty"`
+	Spent        float64    `json:"spent,omitempty"`
+	SpendPeriod  string     `json:"spendPeriod,omitempty"`
+	SpendSince   *time.Time `json:"spendSince,omitempty"`
+	SpendAmount  float64    `json:"spendAmount,omitempty"`
+	SpendCur     string     `json:"spendCur,omitempty"`
+	SpendRate    float64    `json:"spendRate,omitempty"`
+	Budget       bool       `json:"budget,omitempty"`
+	BudgetUnread bool       `json:"budgetUnread,omitempty"`
+	SpendFlight  float64    `json:"spendFlight,omitempty"`
 	// Credits: a Codex account that goes on past its allowance on its
 	// credits, and is let spend them: all but used up, it still answers,
 	// and goes before those used up with nothing to go on with

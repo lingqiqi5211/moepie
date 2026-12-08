@@ -199,17 +199,39 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		rw.Write(b)
 	})
 	mux.HandleFunc("POST /api/library/skills/probe", func(rw http.ResponseWriter, r *http.Request) {
-		var in struct{ Source string }
+		var in struct{ Source, Job string }
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
 			return
 		}
-		p, err := library.ProbeSkills(in.Source)
+		ctx, done := library.WithDownload(r.Context(), in.Job)
+		defer done()
+		p, err := library.ProbeSkillsCtx(ctx, in.Source)
 		if err != nil {
 			fail(rw, err)
 			return
 		}
 		writeJSON(rw, p)
+	})
+	// how far a skill's download has come, by the job the page named
+	// when it asked for the install (download.go); 204 once it is over
+	mux.HandleFunc("GET /api/library/download", func(rw http.ResponseWriter, r *http.Request) {
+		st, ok := library.Download(r.URL.Query().Get("job"))
+		if !ok {
+			rw.WriteHeader(http.StatusNoContent)
+			return
+		}
+		writeJSON(rw, st)
+	})
+	// a skill's download stopped by the reader: nothing of it is kept
+	mux.HandleFunc("POST /api/library/download/cancel", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Job string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		library.CancelDownload(in.Job)
+		rw.WriteHeader(http.StatusNoContent)
 	})
 	// which skills GitHub has changed: the page as it is, each skill from
 	// there carrying what the check found of it
@@ -314,6 +336,27 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		} else {
 			v, err = library.InstallRTK()
 		}
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, v)
+	})
+	// context-mode: which agents have it, and switching one on or off with
+	// that agent's own install and uninstall
+	mux.HandleFunc("GET /api/library/ctxmode", func(rw http.ResponseWriter, r *http.Request) {
+		writeJSON(rw, library.ReadCtxMode())
+	})
+	mux.HandleFunc("POST /api/library/ctxmode", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Agent string
+			On    bool
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		v, err := library.SetCtxMode(in.Agent, in.On)
 		if err != nil {
 			fail(rw, err)
 			return
@@ -458,6 +501,7 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			Source string
 			Paths  []string
 			Names  []string // the skills to update, of those a check found changed; to bring in, of those found in the agents
+			New    []string // by ID, the new skills of a folder taken whole that an update of the skills named takes in with them
 			Server library.Server
 			Hook   library.Hook // a hook saved (#1790)
 			// a subagent saved (#2283)
@@ -466,6 +510,7 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			App      string            // the app the MCP hub is added to (servers/hub-open)
 			Note     string            // what the MCP router says of itself (servers/hub-note)
 			ID       string            // a market server's, or a market skill's in its repository
+			Job      string            // the page's name for an install's download, to watch and stop it (download.go)
 			Values   map[string]string // what a market server needs
 			Dir      string            // a project's folder
 			Copy     bool              // a project gets copies, not links
@@ -501,6 +546,9 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			// what the router says of itself to the agents, this
 			// computer's own (settings.RouterNote)
 			err = settings.SetRouterNote(in.Note)
+		case "servers/no-track":
+			// the servers' telemetry turned off (settings.MCPTelemetry)
+			res, err = library.SetMCPNoTrack(in.On)
 		case "servers/hub-open":
 			// the hub added to another app through its install link,
 			// built here: the page names the app, never the link
@@ -525,6 +573,8 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 			res, err = library.RemoveServers(in.Names)
 		case "servers/import":
 			res, err = library.ImportServer(in.Name)
+		case "servers/import-some":
+			res, err = library.ImportServers(in.Names)
 		case "servers/remove-found":
 			res, err = library.RemoveFoundServer(in.Name)
 		case "hooks/save":
@@ -544,7 +594,9 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		case "subagents/remove":
 			res, err = library.RemoveSubagents([]string{in.Name})
 		case "skills/install":
-			res, err = library.InstallSkills(in.Source, in.Paths, in.Agents)
+			ctx, done := library.WithDownload(r.Context(), in.Job)
+			res, err = library.InstallSkillsCtx(ctx, in.Source, in.Paths, in.Agents)
+			done()
 		case "skills/update":
 			res, err = library.UpdateSkill(in.Name, in.Replace)
 			var gone *library.GoneError
@@ -557,7 +609,7 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		case "skills/update-all":
 			res, err = library.UpdateSkills()
 		case "skills/update-some":
-			res, err = library.UpdateSomeSkills(in.Names)
+			res, err = library.UpdateSomeSkillsAdding(in.Names, in.New)
 		case "skills/agents":
 			res, err = library.SkillAgents(in.Name, in.Agents)
 		case "skills/here":
@@ -598,7 +650,9 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 		case "market/server":
 			res, err = library.InstallServer(in.ID, in.Values, in.Agents)
 		case "market/skill":
-			res, err = library.InstallMarketSkill(in.Source, in.ID, in.Agents)
+			ctx, done := library.WithDownload(r.Context(), in.Job)
+			res, err = library.InstallMarketSkillCtx(ctx, in.Source, in.ID, in.Agents)
+			done()
 		case "projects/add":
 			res, err = library.AddProject(in.Dir)
 		case "projects/remove":

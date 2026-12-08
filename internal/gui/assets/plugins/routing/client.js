@@ -5911,9 +5911,9 @@ function routingPage(part) {
   // Each account's own is on the Usage page.
   function groupQuota(g) {
     if (!Array.isArray(quotas)) return [];
-    const shown = shownMembers(g), seen = new Set(), lines = [];
+    const members = shownMembers(g), seen = new Set(), lines = [];
     for (const i of g.memberInfo || []) {
-      if (!shown.includes(i.id) || i.group || i.providerOff || !i.provider || seen.has(i.provider)) continue;
+      if (!members.includes(i.id) || i.group || i.providerOff || !i.provider || seen.has(i.provider)) continue;
       seen.add(i.provider);
       const pvQuotas = quotas.filter((q) => !q.from && q.provider === i.provider);
       const readWin = (q) => q.error || q.windows?.length;

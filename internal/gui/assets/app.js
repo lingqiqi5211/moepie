@@ -155,6 +155,7 @@ async function api(path, body, heads, signal) {
     }
     if (data?.why) err.why = data.why; // a failed move's reason, said in the reader's language
     if (data?.said) err.message = t(data.said, data); // an i18n.js key (api.go)
+    if (data?.code && !err.code) err.code = data.code;
     // an account the agent is signed in to, refused removal while it has
     // another: said in the reader's language
     if (data?.code === "signed_in" || data?.code === "signed_in_only") {
@@ -278,9 +279,11 @@ const PUZZLE = "M6.2 2.8h2.3a1.3 1.3 0 1 1 2.5 0h2.2V5a1.3 1.3 0 1 0 0 2.6v5.6H3
 // hands its icons to keptIcons first and the new rows take them back: a
 // logo made afresh loads its picture again and blinks out for a moment.
 let keptIcons = null;
+// every provider row on the page, in no group, in one, or turned off
+const PV_ROWS = ":is(#providers, #offProviders, .pv-glist) > .row.provider";
 function keepIcons(...roots) {
   keptIcons = new Map();
-  for (const r of roots) for (const e of r.querySelectorAll(".ic[data-icon]")) {
+  for (const r of roots) if (r) for (const e of r.querySelectorAll(".ic[data-icon]")) {
     if (!keptIcons.has(e.dataset.icon)) keptIcons.set(e.dataset.icon, []);
     keptIcons.get(e.dataset.icon).push(e);
   }
@@ -6104,7 +6107,7 @@ function markUpstream() {
     // a class, not :has(), which Safari 15.0 doesn't parse (#220)
     box.classList.add("with-upstream");
   };
-  for (const row of document.querySelectorAll("#providers .row.provider[data-id], #offProviders .row.provider[data-id]")) {
+  for (const row of document.querySelectorAll(PV_ROWS + "[data-id]")) {
     put(row.querySelector(".name"), upstreamOf(row.dataset.id));
   }
   for (const card of document.querySelectorAll("#subscriptionUsage > .subscription-card[data-provider]")) {
@@ -6150,13 +6153,18 @@ $("#foldOff").onclick = () => {
 // Everything else lives in the editor, a dialog over the page.
 let providersBehind = false, modelOrderMod;
 const ensureModelOrder = () => (modelOrderMod ||= import("./modelorder.js").catch(() => {}));
+// The user's own groups and the rows' right-click menu (pvgroups.js); a
+// list with groups waits for it, so its rows are drawn in their groups
+const pvg = () => (pvg.p ||= import("./pvgroups.js").catch(statusErr).finally(() => (pvg.done = 1)));
 function renderProviders(quiet) {
+  if (providers.providerGroups?.length && !pvg.done) return void pvg().then(() => renderProviders(quiet));
   if (accountArranging || providerArranging) { accountRenderPending = true; return; }
   ensureModelOrder();
   providersBehind = false;
   // a rebuild clamps the scroll to the top: put it back
   const view = $("#view-providers"), top = view.scrollTop;
-  keepIcons($("#providers"), $("#offProviders"), $("#addSheet"), $("#excluded"));
+  // with groups, the list of the ones in none is in #pvGroups: once, or two rows share a logo
+  keepIcons($("#pvGroups") || $("#providers"), $("#offProviders"), $("#addSheet"), $("#excluded"));
   view.classList.remove("loading");
   view.removeAttribute("aria-busy");
   closeProtoMenu();
@@ -6182,6 +6190,8 @@ function renderProviders(quiet) {
       const rate = "×" + (p.rateNow < 0.01 ? "<0.01" : +p.rateNow.toFixed(2));
       name.append(Object.assign(el("span", "badge rate-now", rate), { title: t("Bills at {rate} now: the price rate times this hour's window", { rate }) }));
     }
+    // its budgets' used/limit (#1410), red once one is spent
+    if (p.budgets) modDraw("budgetBadge", () => import("./budget.js"), () => name.append(budgetBadge(p)));
     // a provider that only draws images (Settings → Image generation) says so
     const models = n ? t(n === 1 ? "{n} model" : "{n} models", { n })
       : p.draws ? t(p.draws === 1 ? "{n} image model" : "{n} image models", { n: p.draws }) : t(p.noModels ? "usage only" : "no models exposed");
@@ -6231,8 +6241,9 @@ function renderProviders(quiet) {
     // a provider on is listed, and tried, in the order the user puts it in
     // (#499): its logo is the handle, as an agent row's is
     row.append(p.off ? icon(p.icon || "generic") : providerHandle(p, row), who, uses, key, providerSwitch(p), chev);
-    // right-click: Move to Top, Move Up, Move Down, Move to Bottom (#1614)
-    if (!p.off) row.oncontextmenu = (ev) => { ev.preventDefault(); openProviderMenu(row.querySelector(".pv-handle"), p); };
+    // right-click: Move to Top, Move Up, Move Down, Move to Bottom (#1614),
+    // Move to group (pvgroups.js)
+    row.oncontextmenu = (ev) => { ev.preventDefault(); pvg().then(() => self.pvMenu?.(row.querySelector(".pv-handle") || row.firstChild, p, { x: ev.clientX, y: ev.clientY })); };
     row.onclick = async () => {
       if (providerDirty() && !(await confirmDiscard())) return;
       // a list drawn before the fresh one is in (#1519) leaves out what the
@@ -6250,6 +6261,7 @@ function renderProviders(quiet) {
       else ensureModelOrder().then(() => editing === p.id && renderProviders(quiet));
     }
   }
+  self.pvGroups?.();
   findProviders();
   renderExcluded();
   renderFileError();
@@ -6290,10 +6302,9 @@ function providerHandle(p, row) {
   b.addEventListener("click", (e) => { if (b.dataset.dragged) { e.stopPropagation(); e.preventDefault(); } });
   b.onpointerdown = (e) => {
     if (providerArranging) return;
-    const list = $("#providers");
-    // while a search hides some, the row moves among the ones shown: it
-    // takes the place of the one it is dropped on (shownToOn)
-    const rows = [...list.children].filter((r) => r.classList.contains("provider") && !r.hidden);
+    // among the rows of its own list: no group's, or its group's
+    const list = row.parentElement;
+    const rows = [...list.children].filter((r) => r.matches(".provider:not([hidden], .off)"));
     providerArranging = dragRows(e, b, row, list, rows,
       (to) => arrangeProvider(p.id, shownToOn(rows[to]?.dataset.id)), () => { closeProtoMenu(); closeAgentMenu(); }, () => {
         providerArranging = false;
@@ -6303,48 +6314,19 @@ function providerHandle(p, row) {
   return b;
 }
 
-// The ids of the providers that are on, in their order, and of those a
-// search shows. While searching, a provider moves among the ones shown:
-// Alt+↑ puts it just above the one shown above it, a drop puts it where the
-// row dropped on was; the ones hidden keep their order among themselves.
-// Move to Top and Move to Bottom go to the top or the bottom of them all.
+// While searching, a row moves among those shown, in its own group.
 const onProviderIds = () => providers.providers.filter((x) => !x.off).map((x) => x.id);
-const shownProviderIds = () => [...$("#providers").children].filter((r) => r.classList.contains("provider") && !r.hidden).map((r) => r.dataset.id);
+const shownProviderIds = (id) => [...$(`.row.provider[data-id="${CSS.escape(id)}"]`)?.parentElement.children || []].filter((r) => r.matches(".provider:not([hidden], .off)")).map((r) => r.dataset.id);
 const shownToOn = (id) => (id ? onProviderIds().indexOf(id) : -1);
 function stepProvider(id, by, keyboard) {
-  const shown = shownProviderIds(), i = shown.indexOf(id);
+  const shown = shownProviderIds(id), i = shown.indexOf(id);
   if (i < 0 || i + by < 0 || i + by >= shown.length) return;
   arrangeProvider(id, shownToOn(shown[i + by]), keyboard);
 }
 
-// openProviderMenu: a provider row's right-click, the quick way through a
-// long list (#1614): Move to Top and Move to Bottom beside one step up or
-// down, each with its keys.
-function openProviderMenu(anchor, p) {
-  if (!anchor) return;
-  const again = agentMenu?.anchor === anchor;
-  closeAgentMenu();
-  if (again) return;
-  const on = onProviderIds(), shown = shownProviderIds();
-  const i = on.indexOf(p.id), k = shown.indexOf(p.id);
-  if (i < 0) return;
-  openRowMenu(anchor, [
-    { name: "Move to top", icon: MOVE_TOP, key: ALT + SHIFT + "↑", off: i === 0, run: () => arrangeProvider(p.id, 0) },
-    { name: "Move up", icon: MOVE_UP, key: ALT + "↑", off: k <= 0, run: () => stepProvider(p.id, -1) },
-    { name: "Move down", icon: MOVE_DOWN, key: ALT + "↓", off: k < 0 || k >= shown.length - 1, run: () => stepProvider(p.id, 1) },
-    { name: "Move to bottom", icon: MOVE_BOTTOM, key: ALT + SHIFT + "↓", off: i === on.length - 1, run: () => arrangeProvider(p.id, on.length - 1) },
-    ...magpie.actions?.("provider", { provider: { id: p.id, name: p.name } }) || [],
-  ]);
-}
-
-// Providers' search (#1614, ququdu: "供应商很多，然后经常需要翻找"): the
-// words typed keep the rows that say them all, on and off alike, matched on
-// the row's own text and on what it doesn't show: its id, preset, addresses,
-// each account's user and plan, and the keys' names. The words it doesn't
-// say are one model's it serves, separators aside ("opus 5.5" finds
-// claude-opus-5-5), named under the row (frankdeng, Neo). The ones turned
-// off show unfolded while searching. Escape or clearing the box brings back
-// every row, the fold as it was.
+// Providers' search (#1614): the rows saying every word, on and off, by their
+// text, ids, addresses, users and keys; a word they don't say is a model's
+// they serve, named under the row (frankdeng, Neo).
 let pvQuery = "";
 function providerText(p, row) {
   const a = p.account;
@@ -6360,8 +6342,8 @@ function findProviders() {
   $("#pvHead").hidden = !providers.providers.length;
   view.classList.toggle("pv-searching", !!pvQuery);
   const words = pvQuery.split(/\s+/).filter(Boolean), byId = new Map(providers.providers.map((p) => [p.id, p]));
-  let on = 0, off = 0;
-  for (const row of view.querySelectorAll("#providers > .row.provider, #offProviders > .row.provider")) {
+  let n = 0;
+  for (const row of view.querySelectorAll(PV_ROWS)) {
     const p = byId.get(row.dataset.id);
     row.querySelector(".pv-hits")?.remove();
     const own = p ? providerText(p, row) : "", rest = words.filter((w) => !own.includes(w));
@@ -6369,18 +6351,21 @@ function findProviders() {
     const hit = !p || !rest.length || hits.length;
     if (hits.length) row.querySelector(".who").append(el("div", "sub pv-hits", t("Serves {models}", { models: hits.join(", ") })));
     row.hidden = !hit;
-    if (hit) p?.off ? off++ : on++;
+    if (hit) n++;
   }
-  // while searching, the ones off that match show, whatever the fold says
-  const fold = $("#foldOff"), offs = pvQuery ? off : providers.providers.filter((p) => p.off).length;
+  // while searching, the ones off that match show, whatever the fold says;
+  // a list shows when a row of its own does (one in a group is its group's)
+  const shown = (l) => [...l.children].filter((r) => !r.hidden).length;
+  const fold = $("#foldOff"), offs = shown($("#offProviders"));
   fold.disabled = !!pvQuery;
   fold.setAttribute("aria-expanded", String(!!pvQuery || !offFolded));
-  $("#providers").hidden = pvQuery ? !on : offs === providers.providers.length;
+  $("#providers").hidden = !shown($("#providers"));
   $("#offHead").hidden = !offs;
   $("#offProviders").hidden = !offs || !pvQuery && offFolded;
   $("#offCount").textContent = offs || "";
-  none.hidden = !pvQuery || on + off > 0;
+  none.hidden = !pvQuery || n > 0;
   none.textContent = none.hidden ? "" : t("No provider matches “{q}”", { q: q.value.trim() });
+  self.pvGroupHeads?.();
 }
 {
   const q = $("#pvQ");
@@ -6409,7 +6394,7 @@ async function arrangeProvider(id, to, keyboard) {
   let k = 0;
   const order = prev.providers.map((p) => (p.off ? p.id : on[k++]));
   const byId = new Map(prev.providers.map((p) => [p.id, p]));
-  const handle = () => $(`#providers .row.provider[data-id="${CSS.escape(id)}"] .pv-handle`);
+  const handle = () => $(`.row.provider[data-id="${CSS.escape(id)}"] .pv-handle`);
   providers = { ...prev, providers: order.map((x) => byId.get(x)) };
   renderProviders();
   if (keyboard) handle()?.focus(NO_SCROLL);
@@ -6426,10 +6411,10 @@ async function arrangeProvider(id, to, keyboard) {
   if (seq !== providerArrangeSeq) return;
   // the handle the keyboard is on keeps it as the list is drawn again: this
   // one's, or another's taken up while this one was saved
-  const a = document.activeElement, held = a?.matches?.("#providers .pv-handle") ? a.closest(".row.provider").dataset.id : null;
+  const a = document.activeElement, held = a?.matches?.(".pv-handle") ? a.closest(".row.provider").dataset.id : null;
   providers = next;
   renderProviders();
-  if (held) $(`#providers .row.provider[data-id="${CSS.escape(held)}"] .pv-handle`)?.focus(NO_SCROLL);
+  if (held) $(`.row.provider[data-id="${CSS.escape(held)}"] .pv-handle`)?.focus(NO_SCROLL);
 }
 let providerArrangeSeq = 0;
 
@@ -6846,6 +6831,7 @@ function segs(items, current, onPick) {
   for (const [id, name] of items) {
     const b = el("button", "opt" + (id === current ? " on" : ""), name);
     b.type = "button";
+    b.dataset.seg = id;
     b.setAttribute("aria-pressed", String(id === current));
     b.onclick = () => {
       for (const x of box.querySelectorAll(".opt")) {
@@ -7622,6 +7608,18 @@ function proxyPicker() {
   return box;
 }
 
+// a provider of keys' budgets (#1410), in budget.js. The row is drawn
+// whole before budget.js is in, its hint and a pill in its place, so it
+// keeps its height as the pills come: Advanced, opening, grows to the
+// height it ends at
+function budgetRow(p) {
+  const b = el("div", "budgets"), row = p?.id && !p.account ? field(t("Budget"), b, t("A local estimate of what this computer sent the provider, at the Usage page's prices; the vendor's bill may differ. Past a budget, requests go to a group's other providers and the fallbacks; with none, they are refused until it renews")) : [];
+  if (row.length) {
+    b.append(el("button", "rt-cond", "…"));
+    modDraw("budgetFill", () => import("./budget.js"), () => budgetFill(p, b));
+  }
+  return row;
+}
 // concurrencyField: requests each key or account has out at once (Lemon:
 // Codex risk control past five); "" takes the plugin's, as its placeholder
 function concurrencyField(p) {
@@ -7814,7 +7812,7 @@ function advancedSet(d, p) {
     [d.concurrency, d.maxAccounts, d.queueLimit, d.queueWait, d.firstToken, d.maxRPM, d.priceRate, d.contexts, d.outputs, d.compacts].some((v) => String(v ?? "").trim()) ||
     !!d.rateWindows?.length ||
     !!(d.searches || d.authHeader || d.passUserAgent || d.unredacted || d.countFree || d.pinUpstream || d.nativeCompaction || d.balanceToken || d.limitRestOff) ||
-    !!d.fallback?.length || !!p?.balanceToken?.set;
+    !!d.fallback?.length || !!(p?.balanceToken?.set || p?.budgets);
 }
 function priceRateError(ed) {
   shown(ed.querySelector("input.price-rate"))?.focus(NO_SCROLL);
@@ -9453,7 +9451,7 @@ function drawEditor(p, presetID) {
   const perKey = keyProxyPicker(p);
   if (perKey) proxies.append(perKey);
   advIn.append(...field(t("Proxy"), proxies));
-  advIn.append(...concurrencyField(p));
+  advIn.append(...concurrencyField(p), ...budgetRow(p));
   advIn.append(...priceRateField(), ...countFreeField(), ...rateWindowsField());
 
   if (p?.cline || (isNew && pr?.id === "clinepass")) advIn.append(...upstreamField());
@@ -10190,7 +10188,7 @@ function renderProviderDiscovery() {
   if (hint.hidden) return;
   hint.classList.toggle("compact", compact);
   const parent = compact ? $("#addProvider").parentElement : $("#view-providers");
-  if (hint.parentElement !== parent) parent.insertBefore(hint, compact ? null : $("#providers"));
+  if (hint.parentElement !== parent) parent.insertBefore(hint, compact ? null : $("#pvGroups") || $("#providers"));
   $("#providerDiscoveryCount").textContent = t(count === 1 ? "Found 1 local provider configuration" : "Found {n} local provider configurations", { n: count });
   const sources = [...new Set(fresh.map((c) => c.source))].join(" · ");
   $("#providerDiscoverySources").textContent = sources;
@@ -14296,6 +14294,14 @@ function untilText(at) {
 function resetText(at, when = at <= Date.now() ? at.toLocaleString(intlLang()) : resetClock(at)) {
   return t(at <= Date.now() ? "Reset time passed {when}" : "Resets {when}", { when });
 }
+const resetTip = (at) => resetText(at, at.toLocaleString(intlLang()));
+let modDrawing = Promise.resolve();
+function modDraw(name, load, f, e = () => {}) {
+  if (typeof window[name] == "function") return f();
+  const p = load().then(f, e);
+  modDrawing = Promise.all([modDrawing, p]);
+  return p;
+}
 
 function resetInText(at) {
   return at <= Date.now() ? t("Reset time passed") : t("resets {in}", { in: untilText(at) });
@@ -14898,7 +14904,9 @@ function scrollCloses(box, e) {
 // ticked or unticked in turn with the menu kept open, choose given the
 // ticked ones, in the menu's order, once it closes (and only if they
 // changed). With live, choose runs after each tick instead; "" is none
-// of them and closes it, "\x00" a note to read.
+// of them and closes it, "\x00" a note to read. Several with an item of
+// go: true are chosen by that item alone, a click elsewhere choosing
+// nothing (the Library's Bring in, its agents ticked first).
 // placeMenu puts an app menu (box, already in the page) under its anchor,
 // or over it when the window runs out below. One that fits neither way goes
 // where there is more room, its height held to that room, and scrolls inside
@@ -14923,7 +14931,7 @@ function placeMenu(box, anchor, align = "left", dx = 0) {
 const bareTicks = (box, items) => box.classList.toggle("pm-bare", !items.some((b) => b.matches(".on, [role=menuitemcheckbox]")));
 function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key speaks", cls = "", align = "left", live = false, search = "") {
   closeProtoMenu();
-  const multi = Array.isArray(value);
+  const multi = Array.isArray(value), go = multi && opts.some((o) => o.go);
   let picked = multi ? [...value] : null;
   // an item with its own ticked (true or false) is a setting beside the pick
   const isOn = (v, o) => typeof o?.ticked === "boolean" ? o.ticked : !multi ? v === value : v === "" ? !picked.length : picked.includes(v);
@@ -14945,17 +14953,17 @@ function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key sp
     b.firstChild.replaceChildren(...(isOn(o.v, o) ? [svg(CHECK, 12, 1.9)] : []));
   };
   const items = opts.map((o) => {
-    const b = el("button", "pm-item");
+    const b = el("button", "pm-item" + (o.go ? " pm-go" : ""));
     b.type = "button";
     if (o.title) b.title = o.title;
-    b.setAttribute("role", multi && o.v && o.v !== "\x00" || typeof o.ticked === "boolean" ? "menuitemcheckbox" : "menuitemradio");
+    b.setAttribute("role", o.go ? "menuitem" : multi && o.v && o.v !== "\x00" || typeof o.ticked === "boolean" ? "menuitemcheckbox" : "menuitemradio");
     const words = el("span", "pm-words");
     words.append(el("span", "pm-name", o.literalName ? o.name : t(o.name)), el("span", "pm-note", t(o.note)));
     b.append(el("span", "pm-tick"), words);
     tick(b, o);
     b.onclick = (e) => {
       e.stopPropagation();
-      if (!multi) { closeProtoMenu(); choose(o.v); return; }
+      if (!multi || o.go) { closeProtoMenu(); choose(o.go ? opts.map((o) => o.v).filter((v) => picked.includes(v)) : o.v, e); return; }
       if (o.v === "\x00") return;
       if (!o.v) { picked = []; closeProtoMenu(); if (live) choose([]); return; }
       picked = picked.includes(o.v) ? picked.filter((v) => v !== o.v) : [...picked, o.v];
@@ -15005,7 +15013,7 @@ function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key sp
   document.addEventListener("keydown", keys, true);
   document.addEventListener("scroll", scroll, true);
   addEventListener("resize", closeProtoMenu);
-  const done = multi && !live ? () => {
+  const done = multi && !live && !go ? () => {
     if (picked.length === value.length && picked.every((v) => value.includes(v))) return;
     choose(opts.map((o) => o.v).filter((v) => picked.includes(v)));
   } : null;
@@ -17057,6 +17065,7 @@ function renderPanelQuota(lazy) {
     if (part.bals) { box.append(panelBalances(part.bals)); continue; }
     const { name, qs } = part;
     const g = el("div", "pq-group");
+    if (qs[0]?.provider) g.dataset.provider = qs[0].provider;
     const head = el("div", "pq-gh");
     head.append(icon(qs[0].icon), el("span", "pq-gn", name));
     // several accounts: how many, a quiet count by the name; one: its plan

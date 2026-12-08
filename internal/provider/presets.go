@@ -124,39 +124,43 @@ func bailianWorkspace(region string) string {
 
 // arkPlanModels are the text models of Volcengine Ark's Coding Plan and
 // Agent Plan, which list the same ones: the plans' /models doesn't give
-// them, so they are the docs' (套餐概览 docs/82379/1925114 and 2366394,
-// 快速开始 1928261), ark-code-latest first. doubao-seed-2.1-turbo and
-// kimi-k2.7-code are gone from the plans (xyenon, 10-29). minimax-m3 is
-// marked 即将下线 and stays until it goes (11-02, as reported), as the
-// accounts that have it are still served it.
+// them, so they are the docs' (套餐概览 docs/82379/1925114 and 2366394),
+// in their order, ark-code-latest first. doubao-seed-2.1-turbo and
+// kimi-k2.7-code went on 10-29 (xyenon). On 12-04 (XYenon) both tables
+// had glm-5.4 and no longer had minimax-m3, which had been marked 即将下线
+// since 11-02. glm-5.4 came in only once these pages named it: models.dev
+// listed it on 11-29, and a catalog is not a vendor's documentation
+// (#8169). kimi-k3 is marked 即将下线 and stays until it goes, as the
+// accounts that have it are still served it. The Agent Plan's table writes
+// glm-5.3 as "glm-5.3 (glm-latest)" and leaves kimi-k3 out of its Small
+// tier; neither makes its list differ.
 var arkPlanModels = []string{"ark-code-latest", "doubao-seed-evolving", "doubao-seed-2.1-pro", "doubao-seed-2.1-lite",
-	"doubao-seed-2.0-mini", "minimax-m3", "glm-5.3", "glm-5.3-flash", "deepseek-v4.1-flash", "deepseek-v4.1-flash-economy", "deepseek-v4-flash", "deepseek-v4-pro",
-	"kimi-k2.8-preview", "kimi-k3", "kimi-k3.1-pro"}
+	"doubao-seed-2.0-mini", "glm-5.4", "glm-5.3-flash", "glm-5.3", "deepseek-v4.1-flash", "deepseek-v4.1-flash-economy", "deepseek-v4-flash", "deepseek-v4-pro",
+	"kimi-k3.1-pro", "kimi-k3", "kimi-k2.8-preview"}
 
 // arkPlanImages are which of arkPlanModels take images, as Ark's plan
 // docs say (Coding Plan 套餐概览 docs/82379/1925114, Agent Plan 2366394,
-// read 10-29), never the plans' /models: its input_modalities aren't the
+// read 12-04), never the plans' /models: its input_modalities aren't the
 // plans' models (#1216), and 10c85e1fe took them from it and marked
 // glm-5.3-flash and deepseek-v4.1-flash(-economy) text-only, so their
-// images went to another model to be described (XYenon). The docs say
-// glm-5.3-flash "为原生多模态模型，支持图片输入", deepseek-v4.1-flash "原生
-// 具备多模态视觉理解能力", -economy "支持多模态输入", kimi-k3 "原生支持视觉
-// 理解", kimi-k2.8-preview "支持文本和图片输入" and minimax-m3 "支持多模态
-// 视觉理解". The Doubao Seed models and kimi-k3.1-pro aren't described
-// either way there and keep what tongzhenbao's fix gave them (they see);
-// deepseek-v4-flash and -pro are DeepSeek's text-only V4, which V4.1 Flash
-// added vision to. ark-code-latest and glm-5.3 are left to models.dev.
+// images went to another model to be described (XYenon). Both tables now
+// give each model's 输入模态: 图片 for the Doubao Seed models, glm-5.4,
+// glm-5.3-flash, deepseek-v4.1-flash and -economy, kimi-k3.1-pro, kimi-k3
+// and kimi-k2.8-preview; 文本 alone for glm-5.3, deepseek-v4-flash and
+// deepseek-v4-pro. ark-code-latest's is "以实际调用模型为准", so it is
+// left to models.dev.
 var arkPlanImages = map[string]bool{
-	"glm-5.3-flash": true, "deepseek-v4.1-flash": true, "deepseek-v4.1-flash-economy": true,
-	"kimi-k3": true, "kimi-k2.8-preview": true, "minimax-m3": true,
-	"doubao-seed-evolving": true, "doubao-seed-2.1-pro": true, "doubao-seed-2.1-lite": true, "doubao-seed-2.0-mini": true, "kimi-k3.1-pro": true,
-	"deepseek-v4-flash": false, "deepseek-v4-pro": false,
+	"doubao-seed-evolving": true, "doubao-seed-2.1-pro": true, "doubao-seed-2.1-lite": true, "doubao-seed-2.0-mini": true,
+	"glm-5.4": true, "glm-5.3-flash": true, "deepseek-v4.1-flash": true, "deepseek-v4.1-flash-economy": true,
+	"kimi-k3.1-pro": true, "kimi-k3": true, "kimi-k2.8-preview": true,
+	"glm-5.3": false, "deepseek-v4-flash": false, "deepseek-v4-pro": false,
 }
 
 // alibabaPlanModels are the text models of Alibaba's Token Plan, the same
-// on the Qwen AI platform's and on Bailian's, as their overviews list them.
+// on the Qwen AI platform's and on Bailian's, as their overviews list them
+// (glm-5.4 in the overviews on 12-06, plugins#2085).
 var alibabaPlanModels = []string{"auto", "qwen3.8-max", "qwen3.8-flash", "qwen3.7-max", "qwen3.7-plus", "qwen3.6-flash",
-	"deepseek-v4.1-flash", "deepseek-v4-pro", "deepseek-v4-pro-0813", "deepseek-v4-flash-0731", "glm-5.3", "glm-5.2"}
+	"deepseek-v4.1-flash", "deepseek-v4-pro", "deepseek-v4-pro-0813", "deepseek-v4-flash-0731", "glm-5.4", "glm-5.3", "glm-5.2"}
 
 // presets are ordered as they appear in the picker.
 var presets = []PresetDef{
@@ -200,6 +204,19 @@ var presets = []PresetDef{
 	{ID: "xai", Name: "xAI", Icon: "xai", Kind: KindVendor, Catalog: "xai",
 		Chat: "https://api.x.ai/v1", Responses: "https://api.x.ai/v1", Anthropic: "https://api.x.ai",
 		Website: "https://console.x.ai", KeysURL: "https://console.x.ai"},
+	// Meta's Model API (dev.meta.ai/docs, read 12-06): the Muse models at
+	// api.meta.ai/v1, a key from the dashboard (LLM_…) as a Bearer, its
+	// /v1/models listing them, Responses and Chat Completions both served.
+	// Its Messages API (/v1/messages at api.meta.ai) is left out: it turns
+	// away with a 400 any top-level field it doesn't know, stop_sequences,
+	// top_k, thinking disabled and a named tool_choice, and Claude Code's
+	// requests carry fields of their own, so they are translated instead
+	// of passed through. A Muse Code plan's credential is "for use with
+	// Muse Code only" (docs/muse-code/subscriptions), so this is the
+	// pay-as-you-go key alone.
+	{ID: "meta", Name: "Meta Model API", Short: "Meta", Icon: "meta-color", Kind: KindVendor, Catalog: "meta",
+		Chat: "https://api.meta.ai/v1", Responses: "https://api.meta.ai/v1",
+		Website: "https://dev.meta.ai/docs", KeysURL: "https://dev.meta.ai"},
 	// Kimi's key pages and sites carry its referral (aff=magpie), as its
 	// partner card's do: Kimi sponsors magpie
 	{ID: "moonshot", Name: "Kimi", Icon: "kimi", Kind: KindVendor, Catalog: "moonshotai",
@@ -276,6 +293,18 @@ var presets = []PresetDef{
 			{ID: "plan-ams", Name: "Plan · Europe", Chat: "https://token-plan-ams.xiaomimimo.com/v1", Responses: "https://token-plan-ams.xiaomimimo.com/v1", Anthropic: "https://token-plan-ams.xiaomimimo.com/anthropic", Catalog: "xiaomi-token-plan-ams, xiaomi"},
 			{ID: "api", Name: "Pay as you go", Chat: "https://api.xiaomimimo.com/v1", Responses: "https://api.xiaomimimo.com/v1", Anthropic: "https://api.xiaomimimo.com/anthropic", Catalog: "xiaomi"},
 		}},
+	// China Telecom's 星辰MaaS on 天翼AI开放平台 (qtwaiter on X): its own
+	// Xing and TeleChat models at api-maas.teleai.com.cn/v1, chat
+	// completions, Responses and Anthropic messages at one address, a key
+	// as a Bearer (首次调用 API, 标准模型接入文档, 兼容 Responses API, 接入
+	// Agent 工具, read 12-05). No doc names a /models list, so the models
+	// are the three its docs give, ids as written (they are case-sensitive).
+	{ID: "teleai", Name: "TeleAI", Icon: "teleai-color", Kind: KindVendor,
+		Chat: "https://api-maas.teleai.com.cn/v1", Responses: "https://api-maas.teleai.com.cn/v1", Anthropic: "https://api-maas.teleai.com.cn",
+		Note:    "星辰MaaS · 中国电信",
+		Website: "https://www.teleai.com.cn/docOverview", KeysURL: "https://console.teleai.com.cn/model-service-web/system-management/api-key",
+		NoList: true,
+		Models: []string{"Xing4.0-29B-A4B", "TeleChat3-438B-A24B", "Xing4.1-Preview"}},
 	// Baidu Qianfan: a personal and an enterprise Token Plan, each at its
 	// own endpoints under qianfan.baidubce.com on a key of its own; pay as
 	// you go is the v2 API at the host's root, which serves its model list
@@ -517,6 +546,18 @@ var presets = []PresetDef{
 		Website: "https://openrouter.ai", KeysURL: "https://openrouter.ai/keys",
 		// app attribution, for OpenRouter's rankings and analytics
 		HeaderHints: []string{"HTTP-Referer", "X-OpenRouter-Title"}},
+	// ai& (jwu323 on X; docs.aiand.com): open models of every maker, as
+	// vendor/model ids, on OpenAI's chat completions at api.aiand.com/v1
+	// and Anthropic's Messages at api.aiand.com (/v1/messages, translated
+	// to chat for the same models), the key as Bearer on both; the list
+	// at /v1/models, with each model's window and prices. Its
+	// /v1/responses keeps nothing (previous_response_id and item_reference
+	// are refused) and routes no video or audio, so Responses is left
+	// unset and a Responses client is translated to chat. Keys are made
+	// in the console's API Keys, per organization.
+	{ID: "aiand", Name: "ai&", Icon: "aiand", Kind: KindRelay, Catalog: "aiand",
+		Chat: "https://api.aiand.com/v1", Anthropic: "https://api.aiand.com",
+		Website: "https://docs.aiand.com", KeysURL: "https://console.aiand.com"},
 	{ID: "opencode-go", Name: "OpenCode Go", Icon: "opencode", Kind: KindRelay, Catalog: "opencode-go",
 		Chat: OpenCodeGoChat, Responses: OpenCodeGoChat, Anthropic: OpenCodeGoAnthropic,
 		Note:    "open coding models, $10/month",
@@ -675,6 +716,20 @@ var presets = []PresetDef{
 		Chat: "http://localhost:11234/v1", Responses: "http://localhost:11234/v1", Anthropic: "http://localhost:11234",
 		Decide: "http://localhost:11234/v1",
 		Note:   "local server, port 11234 by default", Website: "https://github.com/ddalcu/mlx-serve"},
+	// llama.cpp's llama-server (github.com/ggml-org/llama.cpp,
+	// tools/server): Chat at /v1, Anthropic Messages at /v1/messages (the
+	// root here), no key unless started with --api-key. Port 9931 since
+	// v0.7.0 (ggml-org/llama.cpp#30159); its Docker image and older builds
+	// listen on 8080, an address the user gives. Its /v1/responses is left
+	// out: it drops every tool that isn't a function (Codex's custom
+	// apply_patch and exec) with only a log line, so Codex goes through
+	// magpie's Chat translation, which offers them as functions. Its
+	// decision models, served at /v1/systemone, are marked by
+	// architecture.output_modalities in /v1/models (llamacpp_decide.go).
+	{ID: LlamaCppPreset, Name: "llama.cpp", Icon: "llamacpp", Kind: KindLocal, NoKey: true,
+		Chat: "http://localhost:9931/v1", Anthropic: "http://localhost:9931",
+		Decide: "http://localhost:9931/v1",
+		Note:   "local server, port 9931 by default", Website: "https://github.com/ggml-org/llama.cpp"},
 
 	// another computer's magpie, shared on its network (remote_magpie.go):
 	// its providers, routing groups and usage stay there, each request

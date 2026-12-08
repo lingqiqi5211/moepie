@@ -218,6 +218,11 @@ type Settings struct {
 	// tool's description (gateway.hubWhere). "" is this computer's name, said
 	// only to an agent on another computer. This computer's own (KeepOwn).
 	RouterNote string `json:"routerNote,omitempty"`
+	// MCPTelemetry lets the MCP servers magpie starts, or writes into an
+	// agent's config, report usage to their makers. Off by default, each
+	// is started with DO_NOT_TRACK=1 and the opt-out its maker documents
+	// (library.noTrack). This computer's own (KeepOwn).
+	MCPTelemetry bool `json:"mcpTelemetry,omitempty"`
 	// Port is the gateway's port on this computer, 0 for DefaultPort.
 	// MAGPIE_ADDR, where it is set, comes first (GatewayAddr).
 	Port int `json:"port,omitempty"`
@@ -815,6 +820,20 @@ type Settings struct {
 	// own order. Only the page's: the order providers are tried in is the
 	// Providers page's.
 	UsageOrder []string `json:"usageOrder,omitempty"`
+	// ProviderGroups are the groups the user made on the Providers page to
+	// tidy a long list (#7230), each folded or open as it was left. They
+	// change how that page shows the list and nothing else: routing, the
+	// providers' ids and the order they are tried in never read them.
+	// Kept here, not in the browser, so every browser (Docker's GUI opened
+	// from several) and a new image on the same /config show them alike.
+	ProviderGroups []ProviderGroup `json:"providerGroups,omitempty"`
+	// ProviderUngroupedAt is where that page draws the providers in none
+	// of ProviderGroups, under their own Ungrouped header, while there are
+	// groups (chen on Discord): after this many groups, or after them all
+	// when unset, which is where it starts and where a new group goes
+	// above it. ProviderUngroupedFolded is that header folded.
+	ProviderUngroupedAt     *int `json:"providerUngroupedAt,omitempty"`
+	ProviderUngroupedFolded bool `json:"providerUngroupedFolded,omitempty"`
 	// PanelUsageHidden are the subscriptions, by provider id, that the tray
 	// panel's Allowances tab leaves out (H20 on Discord). It is what the
 	// panel shows, nothing more: routing, caps, the Usage page and the menu
@@ -1390,6 +1409,7 @@ func (s *Settings) KeepOwn(cur Settings) {
 	s.NoAccountDiscovery = cur.NoAccountDiscovery
 	s.LAN, s.AllowIPs = cur.LAN, cur.AllowIPs
 	s.RouterNote = cur.RouterNote
+	s.MCPTelemetry = cur.MCPTelemetry
 	s.FetchPrivate = cur.FetchPrivate
 	s.SessionTerminal = cur.SessionTerminal
 	s.PanelShortcut = cur.PanelShortcut
@@ -1839,6 +1859,16 @@ func Save(s Settings) error {
 	return save(s, false)
 }
 
+// ProviderGroup is one of the user's groups on the Providers page: a name,
+// the providers in it by id (one provider is in one group at most), and
+// whether it is folded under its heading.
+type ProviderGroup struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Members []string `json:"members,omitempty"`
+	Folded  bool     `json:"folded,omitempty"`
+}
+
 // SessionReads is the user's answer to which agents' session files magpie
 // reads. Before it is asked (Asked false) no agent's are read. Then an
 // agent named in Agents is read as it says, and any other as All says:
@@ -1925,6 +1955,22 @@ func SetRouterNote(note string) error {
 		return err
 	}
 	s.RouterNote = CleanRouterNote(note)
+	return save(s, true)
+}
+
+// SetMCPTelemetry sets MCPTelemetry alone, from what the file holds now.
+// A settings file that can't be read is left as it is, with the error.
+func SetMCPTelemetry(on bool) error {
+	unlock, err := lockFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	s, err := loadChecked()
+	if err != nil {
+		return err
+	}
+	s.MCPTelemetry = on
 	return save(s, true)
 }
 

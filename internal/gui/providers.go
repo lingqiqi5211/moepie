@@ -23,6 +23,7 @@ import (
 	"github.com/yetone/magpie/internal/settings"
 	"github.com/yetone/magpie/internal/update"
 	"github.com/yetone/magpie/internal/upstream"
+	"github.com/yetone/magpie/internal/usage"
 )
 
 // The providers page: the vendors the user added, the presets they can add
@@ -342,6 +343,20 @@ type providerJSON struct {
 	// Move is where a built-in subscription stands with the community
 	// plugin that can run it (provider.Move): set for those that have one
 	Move *moveJSON `json:"move,omitempty"`
+	// Budgets are a provider of API keys' budgets (provider.Budgets,
+	// #1410), each with what magpie's usage says it spent in the period
+	Budgets []budgetJSON `json:"budgets,omitempty"`
+}
+
+// budgetJSON is a provider's budget, what was spent of it as the gateway
+// counts it (gateway.budgetHeld), and when it renews. Held: spent, or
+// Unknown: the usage log can't be read, which holds the provider too.
+type budgetJSON struct {
+	provider.SpendCap
+	Spent   float64   `json:"spent"`
+	Reset   time.Time `json:"reset"`
+	Held    bool      `json:"held,omitempty"`
+	Unknown bool      `json:"unknown,omitempty"`
 }
 
 type moveJSON struct {
@@ -594,6 +609,14 @@ type providersJSON struct {
 	// Movable are the built-in subscriptions a community plugin can run,
 	// deprecated in magpie itself: the add sheet marks them so
 	Movable []string `json:"movable,omitempty"`
+	// ProviderGroups are the user's own groups of this list (#7230,
+	// provgroups.go), for the page to draw it in them; nothing else here
+	// follows them
+	ProviderGroups []settings.ProviderGroup `json:"providerGroups,omitempty"`
+	// ProviderUngroupedAt and ProviderUngroupedFolded are where among them
+	// the page draws the providers in none, and that header folded
+	ProviderUngroupedAt     *int `json:"providerUngroupedAt,omitempty"`
+	ProviderUngroupedFolded bool `json:"providerUngroupedFolded,omitempty"`
 	// MovesTo is the plugin each of them goes to, for the add sheet's
 	// offer to install it before signing in
 	MovesTo map[string]string `json:"movesTo,omitempty"`
@@ -806,6 +829,13 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		if r, ok := keyRestOf(key); ok {
 			out.KeyList[i].Rest = &provider.KeyRest{Why: r.Why, Status: r.Status, Until: r.Until, Key: key, Probed: r.Probed}
 		}
+	}
+	// and its budgets, what it has spent of each (the gateway holds the
+	// provider at them by the same count, gateway.budgetHeld)
+	for _, b := range p.BudgetsOn() {
+		start, reset := b.Window(time.Now())
+		spent, _, ok := usage.ProviderSpent(p.ID, start)
+		out.Budgets = append(out.Budgets, budgetJSON{SpendCap: b, Spent: spent, Reset: reset, Held: !ok || spent >= b.USD, Unknown: !ok})
 	}
 	if !out.Key.Set && p.Ready() {
 		out.Key.Optional = true
@@ -1118,7 +1148,9 @@ func providersState() providersJSON {
 	}
 	cat := provider.Catalog()
 	s.Gateway = gatewayJSON{URL: gateway.URL(), OnNetwork: gateway.OnNetwork(), Models: len(cat), Calls: []gateway.Call{}, Groups: []gwGroupJSON{}}
-	s.Gateway.LAN = settings.Load().LAN || s.Gateway.OnNetwork
+	cur := settings.Load()
+	s.Gateway.LAN = cur.LAN || s.Gateway.OnNetwork
+	s.ProviderGroups, s.ProviderUngroupedAt, s.ProviderUngroupedFolded = cur.ProviderGroups, cur.ProviderUngroupedAt, cur.ProviderUngroupedFolded
 	if s.Gateway.LAN {
 		s.Gateway.LANURLs = gateway.LANURLs()
 		if u := gateway.PublicURL(); slices.Contains(s.Gateway.LANURLs, u) {
@@ -1519,6 +1551,10 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// Mode, for accountmode: per-account usage mode ("proxy",
 			// "direct", or "" to follow channel default)
 			Mode string `json:"mode"`
+			// Spend and Period, for budget: the budget's period (day, week
+			// or month) and amount; none (null) takes it off
+			Spend  *provider.SpendCap `json:"spend"`
+			Period string             `json:"period"`
 			// Alias, for accountname: the account's name of the user's
 			// own, "" to take it off (#1515)
 			Alias string `json:"alias"`
@@ -1890,6 +1926,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 					in.AccountWeights = old.AccountWeights
 					in.AccountModes = old.AccountModes
 					in.AccountNames = old.AccountNames // with accountname
+					in.Budgets = old.Budgets           // with budget
 				}
 				// the image models unticked in its editor likewise: []
 				// shows them all (321sssrt on X)
@@ -2118,6 +2155,17 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			}
 		case "accountweight":
 			if err := provider.SetAccountWeight(in.ID, req.Account, req.Weight); err != nil {
+				fail(rw, err)
+				return
+			}
+		case "budget":
+			var c *provider.SpendCap
+			// a spend given is a budget, checked: none (null) takes it
+			// off, an amount of 0 or below is refused, never taken for off
+			if req.Spend != nil {
+				c = &provider.SpendCap{USD: req.Spend.USD, CNY: req.Spend.CNY}
+			}
+			if err := provider.SetBudget(in.ID, req.Period, c); err != nil {
 				fail(rw, err)
 				return
 			}

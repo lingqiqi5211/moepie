@@ -112,6 +112,25 @@ func Rename(from, to string) error {
 			}
 		}
 	}
+	grouped := false
+	for _, g := range s.ProviderGroups {
+		grouped = grouped || slices.Contains(g.Members, to)
+	}
+	for i := range s.ProviderGroups {
+		g := &s.ProviderGroups[i]
+		for k := 0; k < len(g.Members); k++ {
+			if g.Members[k] != from {
+				continue
+			}
+			if grouped {
+				g.Members = slices.Delete(g.Members, k, k+1)
+				k--
+			} else {
+				g.Members[k], grouped = to, true
+			}
+			changed = true
+		}
+	}
 	if changed {
 		return settings.Save(s)
 	}

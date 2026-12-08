@@ -806,15 +806,16 @@ body.window .agent-fold-cap { padding: 10px 14px 3px; }
 #agents > .row.dragging { transition: none; }
 /* a provider on is moved as an agent is (#499): its logo is the handle,
    the grip in its margin drawn only with the pointer on the row */
-#providers > .row .pv-handle { position: relative; }
-#providers > .row .pv-handle::before { content: ""; position: absolute; left: -7px; top: 50%; width: 6px; height: 11px; margin-top: -5.5px; background: radial-gradient(circle, var(--muted) .9px, transparent 1.2px) 0 0 / 3px 3.75px; opacity: 0; transition: opacity .15s; }
-#providers > .row:is(:hover, .dragging) .pv-handle::before { opacity: 1; }
+#providers > .row .pv-handle, .pv-glist > .row .pv-handle { position: relative; }
+#providers > .row .pv-handle::before, .pv-glist > .row .pv-handle::before { content: ""; position: absolute; left: -7px; top: 50%; width: 6px; height: 11px; margin-top: -5.5px; background: radial-gradient(circle, var(--muted) .9px, transparent 1.2px) 0 0 / 3px 3.75px; opacity: 0; transition: opacity .15s; }
+#providers > .row:is(:hover, .dragging) .pv-handle::before, .pv-glist > .row:is(:hover, .dragging) .pv-handle::before { opacity: 1; }
 /* apart: Safari before 15.4 drops a whole selector list with :focus-visible in it */
 #providers > .row .pv-handle:focus-visible::before { opacity: 1; }
-#providers.sorting { user-select: none; -webkit-user-select: none; }
-#providers.sorting > .row { transition: transform .22s cubic-bezier(.22, 1, .36, 1); }
-#providers.sorting .pv-handle { cursor: var(--cur-grabbing); }
-#providers > .row.dragging { position: relative; z-index: 2; background: var(--card); box-shadow: 0 6px 18px rgba(20, 22, 30, .12), 0 0 0 1px var(--line); border-radius: 8px; transition: none; }
+.pv-glist > .row .pv-handle:focus-visible::before { opacity: 1; }
+#providers.sorting, .pv-glist.sorting { user-select: none; -webkit-user-select: none; }
+#providers.sorting > .row, .pv-glist.sorting > .row { transition: transform .22s cubic-bezier(.22, 1, .36, 1); }
+#providers.sorting .pv-handle, .pv-glist.sorting .pv-handle { cursor: var(--cur-grabbing); }
+#providers > .row.dragging, .pv-glist > .row.dragging { position: relative; z-index: 2; background: var(--card); box-shadow: 0 6px 18px rgba(20, 22, 30, .12), 0 0 0 1px var(--line); border-radius: 8px; transition: none; }
 
 .pop.row-menu { width: auto; min-width: 176px; max-height: none; overflow-y: auto; overscroll-behavior: contain; padding: 4px; border: 1px solid var(--line); display: grid; gap: 1px; }
 .row-menu .rm-item { display: flex; align-items: center; gap: 8px; width: 100%; height: 28px; padding: 0 8px; border: 0; border-radius: 7px; background: none; color: var(--fg); font: inherit; font-size: 12.5px; text-align: left; cursor: default; outline: none; }
@@ -2826,6 +2827,44 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 #view-providers .pv-q { flex: 0 1 220px; min-width: 120px; }
 #view-providers .pv-none { margin: 18px 2px; }
 #view-providers .off-head .fold:disabled { cursor: default; opacity: 1; }
+/* the user's own groups (#7230, pvgroups.js): each a header as Turned off's,
+   its name, how many, the chevron, and a ⋯ for Rename and Delete shown
+   with the pointer on it (always on a touch screen); its card under it */
+#pvGroups { display: contents; }
+#view-providers .pv-ghead { gap: 2px; }
+#view-providers .pv-ghead .fold { min-width: 0; }
+#view-providers .pv-ghead .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#view-providers .pv-ghead .fold svg { transition-timing-function: cubic-bezier(.23, 1, .32, 1); }
+#view-providers .pv-ghead .rename-in { flex: 0 1 220px; min-width: 0; height: 24px; padding: 0 7px; font-size: 12.5px; }
+#view-providers .pv-ghead .rename-in[aria-invalid="true"] { border-color: var(--red); }
+#view-providers .pv-gmore { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 22px; height: 22px; border-radius: 6px; color: var(--faint); transition: background .12s ease, color .12s ease, opacity .12s ease; }
+#view-providers .pv-gmore.open { background: var(--pill); color: var(--muted); }
+@media (hover: hover) and (pointer: fine) {
+  #view-providers .pv-gmore:hover { background: var(--pill); color: var(--muted); }
+  #view-providers .pv-ghead:not(:hover, :focus-within) .pv-gmore:not(.open) { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) { #view-providers .pv-ghead .fold svg { transition: none; } }
+/* the providers in no group under an Ungrouped header among the groups
+   (pv-gnone, chen on Discord). A group's grip, in the margin before its
+   name, is drawn as a row's is, with the pointer on the header (always on
+   a touch screen); held, the header stays under the pointer with its rows
+   tucked away, and a row can be taken into another group or onto a folded
+   one's header (pv-drop) */
+#view-providers .pv-ghead { position: relative; }
+#view-providers .pv-ggrip { position: absolute; left: -11px; top: 50%; width: 11px; height: 24px; margin-top: -12px; padding: 6.5px 2.5px; border: 0; border-radius: 4px; background: radial-gradient(circle, var(--muted) .9px, transparent 1.2px) 0 0 / 3px 3.75px content-box; background-origin: content-box; cursor: var(--grab); touch-action: none; transition: opacity .15s ease; }
+#view-providers .pv-ggrip:focus-visible { outline: 1.5px solid var(--fg-2); outline-offset: 0; }
+@media (hover: hover) and (pointer: fine) {
+  #view-providers .pv-ghead:not(:hover, .dragging) .pv-ggrip:not(:focus-visible) { opacity: 0; }
+}
+#view-providers.pv-picking .pv-ggrip { display: none; }
+#view-providers .pv-ghead.dragging { border-radius: 6px; background: var(--card); box-shadow: 0 0 0 6px var(--card), 0 0 0 7px var(--line), 0 8px 20px 4px rgba(20, 22, 30, .12); }
+#view-providers.pv-lifting, #view-providers.pv-lifting .pv-ggrip { cursor: var(--grabbing); user-select: none; -webkit-user-select: none; }
+#view-providers.pv-lifting .list { overflow: visible; }
+#view-providers.pv-lifting .list:not(:has(> :not(.dragging, [hidden]))) { border-color: transparent; background: none; }
+#view-providers.pv-lifting :is(#pvGroups > *, #providers, #offHead, #offProviders, .list > .row.provider) { transition: transform .2s cubic-bezier(.23, 1, .32, 1); }
+#view-providers .pv-ghead.pv-drop .fold { background: var(--pill); color: var(--muted); }
+#view-providers .pv-slot { min-height: 0; padding: 0; border: 0; box-sizing: border-box; background: none; box-shadow: none; pointer-events: none; }
+#view-providers .pv-sel .pv-move { flex: none; }
 @media (max-width: 520px) { #view-providers .pv-q { flex: 1 1 100%; } }
 /* the Models head folds the list away: a chevron, the label, how many */
 .fold { display: inline-flex; align-items: center; gap: 5px; margin-left: -4px; padding: 3px 6px 3px 4px; border-radius: 6px; color: var(--faint); transition: background .12s, color .12s; }
@@ -2971,6 +3010,13 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .badge.path.direct { background: var(--pill); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
 .badge.ctx { background: var(--pill); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); letter-spacing: .02em; }
 .badge.wsl { background: var(--pill); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); letter-spacing: .02em; text-transform: none; }
+/* a provider's budgets (#1410, budget.js): used/limit, red once one is spent */
+.badge.budget { background: var(--pill); color: var(--muted); letter-spacing: .02em; text-transform: none; font-variant-numeric: tabular-nums; }
+.badge.budget.held { background: var(--red-soft); color: var(--red); }
+.editor .budgets { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.editor .budgets > .rt-cond { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.editor .budgets > .budget-pill.held { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); background: var(--red-soft); }
+.editor .budgets > .budget-in { width: 12ch; }
 /* a model's credit rate (0.5×): grey, a fact to pick by; a discount's price before it struck through */
 .badge.rate { background: var(--pill); color: var(--muted); letter-spacing: .02em; text-transform: none; font-variant-numeric: tabular-nums; display: inline-flex; gap: 3px; }
 .badge.rate s { font-weight: 500; opacity: .75; }
@@ -3293,6 +3339,14 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 /* a font typed in a browser tab that it can't draw (webfonts.js) */
 .proto-menu .pm-item:disabled { background: none; }
 .proto-menu .pm-item:disabled .pm-name { color: var(--muted); }
+/* what a menu of ticks does with them, under them (openProtoMenu's go) */
+/* it stays at the menu's foot while the ticks scroll over it, so a long
+   list of agents never hides it (try2relax_top on X): opaque, as they
+   pass under it, and the focus stepped down the list stops above it */
+.proto-menu .pm-item.pm-go { position: sticky; bottom: -4px; z-index: 1; margin-top: 4px; box-shadow: 0 -1px 0 var(--line-2); border-radius: 0 0 7px 7px; background: linear-gradient(var(--pop-bg), var(--pop-bg)), var(--card); }
+.proto-menu .pm-item.pm-go:hover, .proto-menu .pm-item.pm-go:focus { background: var(--pill); }
+.pop.proto-menu:has(> .pm-go) { scroll-padding-bottom: 40px; }
+.proto-menu .pm-go .pm-name { color: var(--mark); font-weight: calc(600 + var(--ui-shift, 0)); }
 .proto-menu .pm-tick { width: 14px; height: 16px; flex: none; display: grid; place-items: center; color: var(--fg); }
 /* a menu of actions, where nothing is or can be ticked, keeps no room for
    a tick: its items line up with its heading */

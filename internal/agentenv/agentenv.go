@@ -130,6 +130,9 @@ var Vars = []string{
 	// Google Cloud's credentials file and gcloud's folder, which Vertex AI's
 	// tokens are minted from (and Gemini CLI's own, on Vertex AI)
 	"GOOGLE_APPLICATION_CREDENTIALS", "CLOUDSDK_CONFIG",
+	// context-mode's data folder (~/.context-mode without it), where
+	// Library › context-mode reads its token-savings stats
+	"CONTEXT_MODE_DATA_DIR",
 }
 
 // NotPaths are the Vars that name no folder or file under the working

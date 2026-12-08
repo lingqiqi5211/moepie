@@ -318,6 +318,7 @@ func Append(r Record) {
 		observeLedger(r)
 	}
 	defer codexUsedNew(r)
+	defer providerSpentNew(r)
 	b, err := json.Marshal(r)
 	if err != nil {
 		return

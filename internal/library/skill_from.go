@@ -374,10 +374,10 @@ func noUser(src Source) Source {
 // leaveUsersOut takes the user part out of every http(s) address the
 // library keeps (#8178): a skill's or subagent's source and the
 // repository it is grouped with, and the repositories
-// SeenSkills is keyed by. An address a version before this kept as typed
-// (https://ghp_…@host/…) is kept without it from the next load on, and
-// one that reaches the library another way (a sync from a computer on an
-// older version) is never written with it.
+// SeenSkills and WholeDirs are keyed by. An address a version before this
+// kept as typed (https://ghp_…@host/…) is kept without it from the next
+// load on, and one that reaches the library another way (a sync from a
+// computer on an older version) is never written with it.
 func (l *Library) leaveUsersOut() {
 	for _, s := range l.Skills {
 		if s.Source != nil {
@@ -391,6 +391,15 @@ func (l *Library) leaveUsersOut() {
 		if n := withoutUser(k); n != k {
 			delete(l.SeenSkills, k)
 			l.SeenSkills[n] = slices.Compact(slices.Sorted(slices.Values(append(l.SeenSkills[n], v...))))
+		}
+	}
+	for k, v := range l.WholeDirs {
+		if strings.HasPrefix(k, foldersKey) {
+			continue
+		}
+		if n := withoutUser(k); n != k {
+			delete(l.WholeDirs, k)
+			l.WholeDirs[n] = slices.Compact(slices.Sorted(slices.Values(append(l.WholeDirs[n], v...))))
 		}
 	}
 }
@@ -443,7 +452,7 @@ func noteFrom(src Source, root string, cands []Candidate) int {
 			if dir := skillDir(s.Name); s.Source == nil && !linked(dir) && sameTree(dir, filepath.Join(root, filepath.FromSlash(c.Path))) {
 				s.Source = &Source{Kind: "github", Repo: src.Repo, Ref: src.Ref, Path: c.Path}
 				s.Hash, s.Own, s.Commit, s.From = hashDir(dir), ownHash(dir), "", ""
-				l.seenAt(src.Repo, src.Ref, c.Path)
+				l.seenAt(repoKey(src.Repo, src.Ref), c.Path)
 				forgetCheck(s.Name)
 				bound++
 			}

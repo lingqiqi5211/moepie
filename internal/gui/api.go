@@ -1402,6 +1402,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		writeJSON(rw, state())
 	})
 	providerRoutes(mux, w)
+	providerGroupRoutes(mux)
 	importRoutes(mux)
 	usageRoutes(mux, w)
 	callerKeyRoutes(mux)
@@ -1593,6 +1594,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			in.AllowIPs = cur.AllowIPs                         // set on its own (allowips below)
 			in.FetchPrivate = cur.FetchPrivate                 // in settings.json only
 			in.RouterNote = cur.RouterNote                     // set on its own (the Library's servers/hub-note)
+			in.MCPTelemetry = cur.MCPTelemetry                 // set on its own (the Library's servers/no-track)
 			in.GitHubToken = cur.GitHubToken                   // set on its own (github-token below), never sent to the page
 			in.ProxyCustom = cur.ProxyCustom                   // set by settings.Save from the proxy, never by the page
 			in.RequestArchive = cur.RequestArchive             // the Gateway page's, set on its own
@@ -1615,8 +1617,10 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			in.RequestArchiveLocal, in.RequestArchiveLocalMB = cur.RequestArchiveLocal, cur.RequestArchiveLocalMB
 			// used or left is the Usage page's toggle as much as Settings', set on its own
 			in.QuotaLeft = cur.QuotaLeft
-			in.QuotaReads = cur.QuotaReads // set on its own (quota-reads below)
-			in.UsageOrder = cur.UsageOrder // the Usage page's, dragged there
+			in.QuotaReads = cur.QuotaReads         // set on its own (quota-reads below)
+			in.UsageOrder = cur.UsageOrder         // the Usage page's, dragged there
+			in.ProviderGroups = cur.ProviderGroups // the Providers page's own groups (providers/groups)
+			in.ProviderUngroupedAt, in.ProviderUngroupedFolded = cur.ProviderUngroupedAt, cur.ProviderUngroupedFolded
 			// and what the tray panel's Allowances tab leaves out, set there
 			in.PanelUsageHidden = cur.PanelUsageHidden
 			// and the clients the Usage page's Agents list leaves out, set there
@@ -3347,6 +3351,14 @@ func fail(rw http.ResponseWriter, err error) {
 		if signedIn.Only {
 			out["code"] = "signed_in_only"
 		}
+	}
+	// a skill's download that broke partway, or that the reader stopped
+	// (library/download.go), said in the reader's language
+	var partway *library.PartwayError
+	if errors.As(err, &partway) {
+		out["code"], out["said"], out["detail"] = "download_partway", library.PartwaySaid, partway.Err.Error()
+	} else if errors.Is(err, library.ErrCancelled) {
+		out["code"], out["said"] = "download_cancelled", "Download cancelled"
 	}
 	// a text that isn't a group to import (laincatx on X), said in the
 	// reader's language
