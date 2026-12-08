@@ -141,6 +141,9 @@ func agentHelp(a *agent.Agent) string {
 		fmt.Fprintf(&b, "  magpie %s run [args…]      start agy, on magpie while its model is magpie's (what your shell's agy runs)\n", id)
 		fmt.Fprintf(&b, "  magpie %s env              the variables and model it is started with\n", id)
 	}
+	if a.ID == "claude-desktop" {
+		fmt.Fprintf(&b, "  magpie %s launcher [add|remove]   Claude Magpie.app (macOS): Desktop on magpie in a folder of its own, your own Claude Desktop left signed in\n", id)
+	}
 	var keys []string
 	for _, f := range a.Fields {
 		keys = append(keys, f.Key)

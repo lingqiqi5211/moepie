@@ -51,6 +51,7 @@ import (
 type place struct {
 	home  string
 	id    string              // the agent's id when not its own: its stash keys go under it
+	dir   string              // explicit config dir when not default (e.g. CLAUDE_CONFIG_DIR)
 	spell func(string) string // a path under home as the agent names it; nil: as is
 	sys   func(string) string // a path of the agent's system (/etc/…) as magpie opens it; nil: as is
 	base  func() string       // the gateway's URL from the agent; nil: gateway.URL
@@ -121,6 +122,9 @@ func (p place) codexHome() string {
 // this machine (appdir.ClaudeDir), ~/.claude in a distro, whose variables
 // magpie can't read.
 func (p place) claudeDir() string {
+	if p.dir != "" {
+		return p.dir
+	}
 	if p.spell != nil {
 		return p.join(".claude")
 	}

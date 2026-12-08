@@ -186,6 +186,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		WindowAt:             []int{-1440, 120},
 		FullContext:          true,
 		DesktopLongest:       true,
+		DesktopIsolated:      true,
 		GuideHidden:          true,
 		GatewayMode:          "off",
 		QuotaReads:           "asked",
@@ -199,6 +200,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.RedactModelOff, was.RedactModelAuto = true, true
 	was.RedactModelDevice = "Vulkan1"
 	was.DesktopSubagentEffort = "high"
+	was.DesktopIsolatedClaude = true
 	was.CodexAsyncCompact, was.CodexAsyncCompactPercent = true, 70
 	was.ClaudeRunsMost = 3
 	was.RequestArchiveLocal, was.RequestArchiveLocalMB = true, 256

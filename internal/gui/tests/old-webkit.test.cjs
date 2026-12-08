@@ -152,9 +152,10 @@ test("compat.js is the first of the page's own scripts", async () => {
   // context window part is opened, claudemode.js when a Claude provider's
   // editor opens, quotaall.js when a provider has two accounts,
   // modelorder.js when the Providers page draws, modelfind.js when Model
-  // settings draws many models, modelsheet.js when Model settings opens;
+  // settings draws many models, modelsheet.js when Model settings opens,
+  // claudemagpie.js when Claude Desktop's twin button or Advanced fold first shows;
   // the checks above still read them
-  for (const f of await scripts()) if (!["webfonts.js", "cfgblocked.js", "signsheets.js", "ruleedit.js", "ratewindows.js", "traywindows.js", "autoresetown.js", "registry.js", "navlamp.js", "whatsnew.js", "resetask.js", "ctxtext.js", "claudemode.js", "quotaall.js", "modelorder.js", "modelfind.js", "modelsheet.js"].includes(f)) assert(all.includes(f), f + " is not loaded by index.html");
+  for (const f of await scripts()) if (!["webfonts.js", "cfgblocked.js", "signsheets.js", "ruleedit.js", "ratewindows.js", "traywindows.js", "autoresetown.js", "registry.js", "navlamp.js", "whatsnew.js", "resetask.js", "ctxtext.js", "claudemode.js", "quotaall.js", "modelorder.js", "modelfind.js", "modelsheet.js", "claudemagpie.js"].includes(f)) assert(all.includes(f), f + " is not loaded by index.html");
 });
 
 test("the styles hold up in Safari 15.0", async () => {

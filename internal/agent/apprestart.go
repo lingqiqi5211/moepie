@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,13 @@ type restartable struct {
 	mac    desktopApp
 	winExe string
 	win    func(image string) bool
+	// macCmd, when set, says a main process of the bundle is the copy
+	// magpie wires: Claude Desktop runs twice with the isolated one on
+	// (desktopInstance)
+	macCmd func(cmd string) bool
+	// macMore, when set, are more bundles the app runs from, looked at
+	// first: Claude Magpie's copy of Claude.app (desktopTwinBundles)
+	macMore func() []string
 }
 
 // claudeDesktopApp is Claude Desktop's bundle (Claude 2.7032's Info.plist:
@@ -52,7 +60,7 @@ var claudeDesktopApp = desktopApp{id: "com.anthropic.claudefordesktop", names: [
 // the Windows box). WorkBuddy AI's Windows build wasn't to hand, so it has
 // no Restart there. None of them ships a Linux app.
 var restartApps = map[string]restartable{
-	"claude-desktop": {mac: claudeDesktopApp, winExe: "claude.exe", win: func(image string) bool {
+	"claude-desktop": {mac: claudeDesktopApp, macCmd: desktopInstance, macMore: desktopTwinBundles, winExe: "claude.exe", win: func(image string) bool {
 		return winBase(image, "claude.exe") && (winHas(image, `\AnthropicClaude\`) || winHas(image, `\WindowsApps\Claude_`) || winHas(image, `\WindowsApps\AnthropicPBC.Claude_`))
 	}},
 	"workbuddy": {mac: workbuddyApp, winExe: "WorkBuddy.exe", win: func(image string) bool {
@@ -130,6 +138,7 @@ var (
 type appRunning struct {
 	since  time.Time
 	bundle string
+	exe    string
 	procs  []winProc
 	main   winProc
 }
@@ -170,12 +179,20 @@ func findRestartable(r restartable) (appRunning, bool) {
 	if !restartOnMac || r.mac.id == "" {
 		return appRunning{}, false
 	}
-	for _, b := range macBundles(r.mac) {
+	bundles := macBundles(r.mac)
+	if r.macMore != nil {
+		bundles = append(r.macMore(), bundles...)
+	}
+	for _, b := range bundles {
 		exe := bundleExecutable(b, r.mac.id)
 		if exe == "" {
 			continue
 		}
-		ps := running("^" + regexp.QuoteMeta(filepath.Join(b, "Contents", "MacOS", exe)) + "( |$)")
+		main := filepath.Join(b, "Contents", "MacOS", exe)
+		ps := running("^" + regexp.QuoteMeta(main) + "( |$)")
+		if r.macCmd != nil {
+			ps = slices.DeleteFunc(ps, func(p runningProc) bool { return !r.macCmd(p.cmd) })
+		}
 		if len(ps) == 0 {
 			continue
 		}
@@ -183,7 +200,7 @@ func findRestartable(r restartable) (appRunning, bool) {
 		for _, p := range ps[1:] {
 			up = max(up, p.up)
 		}
-		return appRunning{since: time.Now().Add(-up), bundle: b}, true
+		return appRunning{since: time.Now().Add(-up), bundle: b, exe: main}, true
 	}
 	return appRunning{}, false
 }
@@ -344,6 +361,9 @@ func (a *Agent) RestartApp(ctx context.Context) error {
 	c, ok := findRestartable(r)
 	if !ok {
 		return restartErr(noticeRestartCurrent, a)
+	}
+	if c.bundle != "" && a.ID == "claude-desktop" && desktopIsolatedOn() {
+		return reopenIsolated(ctx, a, r, c.exe)
 	}
 	if c.bundle != "" {
 		return reopenBundle(ctx, a, c.bundle)
