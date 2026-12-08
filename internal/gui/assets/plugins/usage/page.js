@@ -4010,17 +4010,24 @@ function ledGroupDraw(by, box, got) {
   const table = old?.dataset.lang === intlLang() ? old : ledTableEl();
   const env = ledRowEnv(), drawn = new Map(), nodes = [];
   for (const r of got.rows) {
-    const key = ledKey(r), sig = env + ledOpen.has(key) + JSON.stringify(r);
+    const key = ledKey(r), open = ledOpen.has(key), sig = env + JSON.stringify(r);
     const had = table === old && got.drawn?.get(key);
     const tr = had && had.sig === sig ? had.tr : ledRowEl(r, key);
+    tr.classList.toggle("open", open);
+    tr.setAttribute("aria-expanded", open ? "true" : "false");
     drawn.set(key, { sig, tr });
     nodes.push(tr);
-    if (ledOpen.has(key)) nodes.push(ledDetail(r, LED_COLS.length));
+    if (open) nodes.push(ledDetail(r, LED_COLS.length));
   }
   got.drawn = drawn;
   const kept = new Map([...table.querySelectorAll("tr.led-detail")].map((d) => [d.dataset.key, [...d.querySelectorAll("pre")].map((p) => p.scrollTop)]));
   const rows = table.tBodies[0];
-  nodes.forEach((n, i) => { if (rows.children[i] !== n) rows.insertBefore(n, rows.children[i] || null); });
+  nodes.forEach((n, i) => {
+    const cur = rows.children[i];
+    if (cur === n) return;
+    if (cur?.classList.contains("led-detail") && n.classList.contains("led-detail") && cur.dataset.key === n.dataset.key) cur.replaceWith(n);
+    else rows.insertBefore(n, cur || null);
+  });
   while (rows.children.length > nodes.length) rows.lastElementChild.remove();
   for (const d of table.querySelectorAll("tr.led-detail")) d.querySelectorAll("pre").forEach((p, i) => { const y = kept.get(d.dataset.key)?.[i]; if (y && p.scrollTop !== y) p.scrollTop = y; });
   const foot = el("div", "led-gfoot");
@@ -4314,12 +4321,15 @@ function renderLedger(quiet) {
   const drawn = new Map(), nodes = [];
   // (a row's details are drawn again: what couldn't be read is asked again)
   const put = (r, key, sig, tr) => {
+    const open = ledOpen.has(key);
+    tr.classList.toggle("open", open);
+    tr.setAttribute("aria-expanded", open ? "true" : "false");
     drawn.set(key, { sig, tr });
     nodes.push(tr);
-    if (ledOpen.has(key)) nodes.push(ledDetail(r, LED_COLS.length));
+    if (open) nodes.push(ledDetail(r, LED_COLS.length));
   };
   for (const r of l.rows) {
-    const key = ledKey(r), sig = env + ledOpen.has(key) + JSON.stringify(r);
+    const key = ledKey(r), sig = env + JSON.stringify(r);
     const had = !drawn.has(key) && ledRows.get(key);
     if (had && had.sig === sig) { put(r, key, sig, had.tr); continue; }
     const tr = ledRowEl(r, key);
@@ -4329,7 +4339,12 @@ function renderLedger(quiet) {
   // a body being read keeps its place as new requests come in
   const kept = new Map([...wrap.querySelectorAll("tr.led-detail")].map((d) => [d.dataset.key, [...d.querySelectorAll("pre")].map((p) => p.scrollTop)]));
   const body = table.tBodies[0];
-  nodes.forEach((n, i) => { if (body.children[i] !== n) body.insertBefore(n, body.children[i] || null); });
+  nodes.forEach((n, i) => {
+    const cur = body.children[i];
+    if (cur === n) return;
+    if (cur?.classList.contains("led-detail") && n.classList.contains("led-detail") && cur.dataset.key === n.dataset.key) cur.replaceWith(n);
+    else body.insertBefore(n, cur || null);
+  });
   while (body.children.length > nodes.length) body.lastElementChild.remove();
   if (table !== old) wrap.replaceChildren(table);
   ledPopKeep(table);
