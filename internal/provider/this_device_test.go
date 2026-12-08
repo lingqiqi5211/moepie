@@ -55,7 +55,7 @@ func TestOnThisDevice(t *testing.T) {
 			t.Errorf("local preset %s at %s isn't kept here", pr.ID, pr.Chat)
 		}
 	}
-	if n < 4 {
+	if n < 5 {
 		t.Errorf("only %d local presets looked at", n)
 	}
 }

@@ -14,7 +14,7 @@ import (
 func init() {
 	movers[MiMoID] = &mover{
 		pkg:    "@magpie-community/opencode-mimo-auth",
-		min:    "0.1.9", // an account with a Token Plan and no app membership is answered by its Token Plan
+		min:    "0.1.13", // 0.1.13: Xiaomi 5xx or cut-off reply no longer signs a moved account out
 		agents: []string{MiMoID},
 		out: func() ([]Moving, error) {
 			var out []Moving
