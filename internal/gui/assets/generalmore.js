@@ -11,6 +11,8 @@ window.sayNoNamesInSettings = function sayNoNamesInSettings() {
 
 window.drawGeneralMore = function drawGeneralMore(s) {
   sayNoNamesInSettings();
+  $("#savingsSegs")?.replaceChildren(segs([["off", t("Off")], ["on", t("On")]], !s.noSavings ? "on" : "off", (v) =>
+    savePrefs({ ...prefsKeep(s), noSavings: v !== "on" }).then(() => window.routingSavedShown?.())));
   // Model IDs as names (#8645): the agents' lists name each model by the
   // id it is asked for by, "openai/sol", a name the user gave as they
   // wrote it (provider.SuffixID). It is set over Provider in model names,
@@ -32,6 +34,16 @@ window.drawGeneralMore = function drawGeneralMore(s) {
     writingPrefs(api("settings/plain-names", { mode: v === "on" ? "first" : suffixMode({ ...s, idNames: false, providerFirst: false }) }))
       .then((ns) => { prefs = state.settings = ns; renderSettings(); redrawSuffix(); })
       .catch(settingsErr)));
-  $("#generalMore").hidden = gatewayMode;
-  if ((ids || first) && !gatewayMode) $("#generalMore").open = true;
+  // Savings on group cards: the line under each routing group's Tokens
+  // row, what its last 7 days saved, on its own, the page's panel and the
+  // small cards kept; the line's right-click Hide this line turns it off
+  // and says to come here. Routing savings Off hides it too
+  const hasGroups = !featuresOff.has("routing") && !featuresOff.has("groups");
+  const groupsOff = !!s.noGroupSavings && hasGroups;
+  $("#groupSavingsSegs")?.replaceChildren(segs([["off", t("Off")], ["on", t("On")]], !groupsOff ? "on" : "off", (v) =>
+    writingPrefs(api("settings/savings", { groups: v === "on" }))
+      .then((ns) => { prefs = state.settings = ns; renderSettings(); window.routingSavedShown?.(); })
+      .catch(settingsErr)));
+  $("#generalMore").hidden = gatewayMode && !hasGroups;
+  if (((ids || first) && !gatewayMode) || groupsOff) $("#generalMore").open = true;
 };

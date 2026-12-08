@@ -548,6 +548,14 @@ function routingPage(part) {
     return s;
   }
   const tokens = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(Math.round(n));
+  // usd is an estimate, read in US dollars and said in Settings' currency
+  // as a sum across providers is (costInYuan with none: a group's calls,
+  // or staying against moving, span providers): cents for a whole one or
+  // more, else to the tenth of a cent
+  const usd = (v) => {
+    const y = costInYuan(), n = y ? v * fx.rate : v;
+    return (y ? "¥" : "$") + (n >= 1 ? n.toFixed(2) : n.toFixed(3));
+  };
   const pct = (n) => Math.round(n) + "%";
   // an account's window as Settings' allowance display has it, how much is
   // used or how much is left, the bar filling with the same (#602)
@@ -4885,6 +4893,34 @@ function routingPage(part) {
 
   const flying = new Map(); // packet → { id: the row it is at, agent }
 
+  // coin: what a route of a routing group saved, floating up from its
+  // agent as the answer comes home: its cost against the same calls on the
+  // group's priciest member (r.alone, the gateway's routeAlone). Nothing
+  // for a route that saved nothing, or isn't priced whole.
+  function coin(r, A) {
+    const saved = r.priced && r.alone > 0 ? r.alone - (r.cost || 0) : 0;
+    if (!(saved >= 1e-4) || !A || !shown()) return null;
+    const at = tip(A.wire, false)();
+    if (!at) return null;
+    const g = document.createElementNS(NS, "g");
+    g.setAttribute("class", "rt-coin" + (still() ? " calm" : ""));
+    g.setAttribute("transform", `translate(${at.x.toFixed(1)} ${(at.y - 10).toFixed(1)})`);
+    const up = document.createElementNS(NS, "g");
+    up.setAttribute("class", "rt-coin-up");
+    const face = document.createElementNS(NS, "g");
+    face.setAttribute("class", "face");
+    face.innerHTML = '<circle r="7.5"/><circle class="rim" r="5.6"/><text class="sign" y="3.2">$</text>';
+    const say = document.createElementNS(NS, "text");
+    say.setAttribute("class", "amt");
+    say.setAttribute("x", 12);
+    say.setAttribute("y", 3.8);
+    say.textContent = t("Saved {cost}", { cost: fmtCost({ cost: saved, unpriced: 0 }, r.provider) });
+    up.append(face, say);
+    g.append(up);
+    sky.appendChild(g);
+    setTimeout(() => g.remove(), 1900);
+    return g;
+  }
   function packet() {
     const dot = document.createElementNS(NS, "circle");
     dot.setAttribute("cx", "0");
@@ -4975,6 +5011,7 @@ function routingPage(part) {
           await fly(dot, home(row, A), 1400);
           flying.delete(dot);
           tick(A.node);
+          if (g === gen) coin(rt(), agents.get(r.agent) || A);
           break;
         }
         rerun(row.li, "hit", "rthit"); row.li.classList.add("tagged");
@@ -5015,7 +5052,7 @@ function routingPage(part) {
   // clears up after itself
   function stopPlays() {
     gen++; flying.clear(); holds.clear(); playing.clear();
-    for (const p of sky.querySelectorAll(".pkt")) p.remove();
+    for (const p of sky.querySelectorAll(".pkt, .rt-coin")) p.remove();
     wake();
   }
 
@@ -5514,6 +5551,14 @@ function routingPage(part) {
     renderPanel();
   }
   new MutationObserver(words).observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
+  // a count follows Settings' number units, the panel's "today" with it;
+  // a group's week (savingLine) follows its currency, drawn again as
+  // askSavings draws it: not under an open editor or a field in use
+  document.addEventListener("magpie-costs-changed", () => {
+    steady(renderHist);
+    renderPanel();
+    if (!gEdit && !gsec.contains(document.activeElement)) renderGroups();
+  });
 
   // ---------- routing groups ----------
   // The groups agents can pick as one model (group/<id>): the user's, and
@@ -5569,7 +5614,9 @@ function routingPage(part) {
   const gSet = el("div", "list rt-gset");
   gSet.dataset.feature = "groups";
   gSet.append(gFound, gNames, ...gDefs);
-  gsec.append(gHead, gList, gOff, sHead, gSet, pHead, pList);
+  // what the groups saved, over them in large type (saved.js)
+  const savedHero = window.routingSavedHero?.();
+  gsec.append(gHead, ...(savedHero ? [savedHero] : []), gList, gOff, sHead, gSet, pHead, pList);
   // on the Routing groups page, a page of their own; Try again on it puts
   // them back in its markup made anew
   const gHome = () => $("#rtGroups");
@@ -5988,8 +6035,68 @@ function routingPage(part) {
     }
     return lines;
   }
+  // savingLine: what the group's calls of the last 7 days cost, and how
+  // much less than the same calls on its priciest member alone
+  // (/api/groups/savings: list prices, a plan's calls too), so routing's
+  // worth is seen where it is set (Ramp's router.com shows the same sum);
+  // none when it saved nothing
+  // savingsAway: what routing saved is put away on this page, by
+  // Settings › General's Routing savings Off (noSavings) or the page's
+  // panel's Hide (noSavingsPanel), or the lines alone by their own
+  // Hide this line (noGroupSavings); routing.css hides a line drawn before
+  const savingsAway = () => { const d = document.documentElement.dataset; return d.savings === "off" || d.savingsPanel === "off" || d.groupSavings === "off"; };
+  new MutationObserver(() => { if (!savingsAway()) askSavings(); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-savings", "data-savings-panel", "data-group-savings"] });
+  function savingLineMenu(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    const again = agentMenu?.anchor === e.currentTarget;
+    closeAgentMenu();
+    if (again) return;
+    openRowMenu(e.currentTarget, [{ name: "Hide this line", icon: EYE_OFF, run: hideSavingLines }], { x: e.clientX, y: e.clientY });
+  }
+  async function hideSavingLines() {
+    const root = document.documentElement.dataset;
+    root.groupSavings = "off";
+    try {
+      prefs = await writingPrefs(api("settings/savings", { groups: false }));
+      state.settings = prefs;
+    } catch (err) {
+      delete root.groupSavings;
+      status(err?.message || String(err), "err");
+      return;
+    }
+    window.routingSavedShown?.();
+    status(t("Line hidden; Savings on group cards in Settings › General › Advanced brings it back"), "ok", 6000);
+  }
+  function savingLine(g) {
+    const s = gSavings?.[g.id];
+    if (!s || !(s.calls > 0) || !(s.alone - s.cost >= 0.01)) return null;
+    const model = s.member ? memberLabel(g, s.member) : "";
+    const line = el("div", "mem rt-gsave", t("{cost} in 7 days, {saved} less than on {model} alone", { cost: usd(s.cost), saved: usd(s.alone - s.cost), model }));
+    line.title = t("What the group's calls of the last 7 days cost at list prices, a plan's calls too, against {alone} for the same calls on {model}, its priciest member.", { alone: usd(s.alone), model })
+      + (s.unpriced > 0 ? " " + t(s.unpriced === 1 ? "{n} call had no known price and is not counted" : "{n} calls had no known price and are not counted", { n: s.unpriced }) + "." : "");
+    line.oncontextmenu = savingLineMenu;
+    return line;
+  }
+  // askSavings: the groups' week, asked again at most once a minute as
+  // the groups are drawn; drawn again only when it changed, and, as new
+  // quotas are, not under an open editor or a field in use: kept for the
+  // next draw. The tray panel draws no cards, so never asks
+  let gSavings = null, gSavingsAt = 0, gSavingsSaid = "";
+  async function askSavings() {
+    if (!groups || savingsAway() || document.body.classList.contains("panel") || Date.now() - gSavingsAt < 60000) return;
+    gSavingsAt = Date.now();
+    let got;
+    try { got = await api("groups/savings"); } catch { return; }
+    const said = JSON.stringify(got || {});
+    if (said === gSavingsSaid) return;
+    gSavingsSaid = said;
+    gSavings = got && typeof got === "object" ? got : null;
+    if (!gEdit && !gsec.contains(document.activeElement)) renderGroups();
+  }
   function drawGroups() {
     groupsQuotas = typeof quotas === "undefined" ? undefined : quotas;
+    queueMicrotask(askSavings);
     const all = groups.groups.filter((g) => !g.hidden), hidden = groups.groups.filter((g) => g.hidden);
     const words = gQ.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
     // the group being changed stays, whatever the filter
@@ -7152,6 +7259,8 @@ function routingPage(part) {
     const mem = manual ? pickRow(g) : el("div", "mem", shownMembers(g).map((id) => memberLabel(g, id) + (g.off?.includes(id) ? ` (${t("off")})` : "")).join(sep));
     main.append(nm, mem);
     if (!g.decides) main.append(...groupQuota(g));
+    const saved = !g.decides && savingLine(g);
+    if (saved) main.append(saved);
     for (const p of g.patterns || []) {
       const line = el("div", "mem pat" + (p.models ? "" : " none"));
       line.append(el("code", "", p.pattern), document.createTextNode(" · " + patternWords(p.models)));

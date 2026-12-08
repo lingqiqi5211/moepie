@@ -54,6 +54,27 @@
 .rt-sky path.via { fill: none; stroke: none; }
 .rt-sky .pkt.held { animation: rtheld 1.2s ease-in-out infinite; }
 @keyframes rtheld { 50% { opacity: .45; } }
+/* what a route of a group saved, rising from its agent as the answer
+   comes home (coin in client.js): a coin that turns once as it comes up,
+   the amount beside it, gone in under two seconds; with motion reduced it
+   fades in and out where it is */
+.rt-coin { pointer-events: none; }
+.rt-coin-up { transform-box: fill-box; transform-origin: 0 50%; animation: rtcoin 1.8s cubic-bezier(.23, 1, .32, 1) both; }
+@keyframes rtcoin {
+  0% { opacity: 0; transform: translateY(6px) scale(.92); }
+  14% { opacity: 1; transform: translateY(-2px) scale(1); }
+  72% { opacity: 1; transform: translateY(-20px); }
+  100% { opacity: 0; transform: translateY(-28px); }
+}
+.rt-coin .face { transform-box: fill-box; transform-origin: center; animation: rtturn .52s cubic-bezier(.77, 0, .175, 1) .12s both; }
+@keyframes rtturn { 50% { transform: scaleX(.12); } }
+.rt-coin .face > circle { fill: var(--green); }
+.rt-coin .face > .rim { fill: none; stroke: rgba(255, 255, 255, .5); stroke-width: .8; }
+.rt-coin .sign { fill: #fff; font-size: 9.5px; font-weight: 700; text-anchor: middle; }
+.rt-coin .amt { fill: var(--green); font-size: 11.5px; font-weight: calc(600 + var(--ui-shift, 0)); font-variant-numeric: tabular-nums; paint-order: stroke; stroke: var(--card); stroke-width: 3px; stroke-linejoin: round; }
+.rt-coin.calm .rt-coin-up { animation-name: rtcoinfade; }
+.rt-coin.calm .face { animation: none; }
+@keyframes rtcoinfade { 0%, 100% { opacity: 0; } 12%, 78% { opacity: 1; } }
 .rt-srcs { position: relative; z-index: 1; min-width: 0; display: grid; gap: 10px; }
 .rt-srcs.many .rt-node { padding: 8px 8px 7px; }
 .rt-src b::before { content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 6px 1px 0; border-radius: 50%; background: var(--agent); vertical-align: middle; }
@@ -1253,3 +1274,172 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 .rt-gtpl-card .acts { display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 4px; }
 .rt-gtplbtn { display: inline-flex; align-items: center; gap: 4px; }
 .rt-log-head .mask-badge { margin-left: 8px; }
+/* ---- what the routing groups saved (saved.js) -------------------------- */
+/* one quiet figure in large type, green only where it says less: at the
+   top of the sidebar's foot, over the tray panel's tabs' lists, and over
+   the Routing groups page with its days drawn */
+.sv-side, .sv-strip, .sv-hero { font-variant-numeric: tabular-nums; }
+.sv-side[hidden], .sv-strip[hidden], .sv-hero[hidden] { display: none; }
+.sv-side, .sv-strip, .sv-hero:not([hidden]) { animation: sv-in .26s cubic-bezier(.23, 1, .32, 1) both; }
+@keyframes sv-in { from { opacity: 0; transform: translateY(3px); } }
+.sv-k { font-size: 11px; color: var(--muted); letter-spacing: .01em; }
+.sv-sub { font-size: 11.5px; color: var(--muted); }
+.sv-sub b { display: inline-block; color: var(--green); font-weight: calc(600 + var(--ui-shift, 0)); }
+
+/* the sidebar: over Settings, a card of its own */
+.side-foot > .sv-sidebox { order: -1; }
+/* a small card and its ×, which hides the small cards and leaves the
+   Routing groups page's panel (Settings › General's Routing savings,
+   On, brings them back); with Routing savings off, nothing of it is drawn;
+   the page's panel's Hide takes each group's saving line with it, and
+   the line's own Hide this line takes the lines alone */
+.sv-box { position: relative; }
+.sv-box[hidden], :root[data-savings-card="off"] .sv-box, :root[data-savings="off"] :is(.sv-box, .sv-hero, .rt-gsave), :root[data-savings-panel="off"] :is(.sv-hero, .rt-gsave), :root[data-group-savings="off"] .rt-gsave { display: none; }
+.sv-box > .sv-side { width: 100%; }
+/* .icon's 44px on a phone's page (app.css) would cover the card: drawn
+   small. Over the card's own layers */
+.sv-box > .icon.sv-x { position: absolute; z-index: 2; top: 5px; right: 5px; width: 22px; height: 22px; min-width: 0; min-height: 0; padding: 0; border-radius: 6px; color: var(--faint); transition: opacity .15s ease, color .15s ease, background-color .15s ease; }
+/* the sidebar's: a small round one on the card's corner, over neither of
+   its rows, so the fold's chevron and the figures keep their room in any
+   language (the side foot's padding holds what is past the card) */
+.sv-sidebox > .icon.sv-x { top: -7px; right: -8px; width: 18px; height: 18px; border-radius: 50%; color: var(--muted); background: var(--card); box-shadow: 0 0 0 .5px var(--line-2), 0 1px 2px rgba(0, 0, 0, .08); }
+.sv-sidebox > .icon.sv-x svg { width: 10px; height: 10px; }
+.sv-stripbox > .icon.sv-x { top: 7px; right: 16px; }
+.sv-stripbox > .sv-strip > svg { transition: opacity .15s ease; }
+/* with a mouse, there while the pointer is over the card or focus is in
+   it; on a touch screen, always */
+@media (hover: hover) and (pointer: fine) {
+  .sv-box:not(:hover, :focus-within) > .icon.sv-x { opacity: 0; pointer-events: none; }
+  .sv-box > .icon.sv-x:hover { color: var(--fg); background: var(--line); }
+  .sv-stripbox:is(:hover, :focus-within) > .sv-strip > svg { opacity: 0; }
+}
+@media (hover: none), (pointer: coarse), (pointer: none) {
+  .sv-stripbox > .sv-strip > svg { opacity: 0; }
+}
+.sv-side { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 1px; margin: 0 0 8px; padding: 6px 11px 8px; border-radius: 10px; background: var(--card); box-shadow: 0 0 0 .5px var(--line-2), 0 1px 2px rgba(0, 0, 0, .04); text-align: left; transition: background-color .15s ease, transform .12s cubic-bezier(.23, 1, .32, 1); }
+/* what folds and opens it: a button under it all, the card's size; what
+   is drawn over it lets a press through */
+.sv-side > .sv-go { position: absolute; inset: 0; z-index: 0; border-radius: inherit; }
+.sv-side > :not(.sv-go) { position: relative; z-index: 1; pointer-events: none; }
+.sv-side:has(> .sv-go:active) { transform: scale(.98); }
+@media (hover: hover) and (pointer: fine) { .sv-side:hover { background: var(--pill); } }
+.sv-head { display: flex; align-items: center; gap: 6px; min-height: 22px; }
+/* the chevron: which way a press goes, at the row's end */
+.sv-side .sv-fold { flex: none; display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin-left: auto; color: var(--faint); }
+.sv-side:not(.folded) .sv-fold svg { transform: rotate(180deg); }
+.sv-side .sv-k { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* folded: one row, the sum and the percent */
+.sv-side.folded { padding-top: 5px; padding-bottom: 5px; }
+.sv-head .sv-v { flex: none; white-space: nowrap; font-size: 14px; line-height: 1.2; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.01em; color: var(--fg); }
+.sv-head .sv-pct { flex: none; font-size: 11px; color: var(--green); font-weight: calc(600 + var(--ui-shift, 0)); white-space: nowrap; }
+/* a narrow sidebar: the percent's words give way, so the chevron stays
+   inside the card */
+.sv-side .sv-head .sv-pct { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sv-side > .sv-v { font-size: 22px; line-height: 1.2; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.02em; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sv-side .sv-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sv-spark { display: block; width: 100%; height: 20px; margin-top: 6px; overflow: visible; }
+.sv-spark .sv-area { fill: var(--green-soft); stroke: none; }
+.sv-spark .sv-line { fill: none; stroke: var(--green); stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+
+/* the tray panel: one line over the tab's list */
+.sv-strip { display: flex; align-items: center; gap: 8px; width: calc(100% - 24px); height: 36px; margin: 0 12px 8px; padding: 0 10px 0 12px; border-radius: 10px; background: var(--card); box-shadow: 0 0 0 .5px var(--line-2); color: var(--muted); text-align: left; white-space: nowrap; transition: background-color .15s ease; }
+@media (hover: hover) and (pointer: fine) { .sv-strip:hover { background: var(--pill); } }
+.sv-strip .sv-k { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: var(--fg-2); }
+.sv-strip .sv-v { font-size: 15px; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.01em; color: var(--fg); }
+.sv-strip .sv-pct { font-size: 11px; color: var(--green); font-weight: calc(600 + var(--ui-shift, 0)); }
+.sv-strip > svg { flex: none; color: var(--faint); }
+
+/* the Routing groups page: the figure, its days, and each group's */
+.sv-hero { display: flex; flex-direction: column; padding: 16px 18px 12px; border-radius: 14px; background: var(--card); border: 1px solid var(--line); }
+.sv-top { display: flex; align-items: center; gap: 8px; min-height: 26px; }
+.sv-top .sv-k { font-size: 12px; color: var(--fg-2); font-weight: calc(500 + var(--ui-shift, 0)); }
+.sv-top .sv-pers { align-self: center; flex: none; }
+.sv-top .sv-pers .opt { height: 20px; padding: 0 9px; font-size: 11px; }
+.sv-top :is(.sv-share, .sv-hide) { flex: none; font-size: 12px; }
+/* Share's sheet: the picture it copies, Save image and Copy image */
+.modal .editor.sv-sheet { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.sv-sheet .sv-pic { display: block; width: 100%; height: auto; border-radius: 10px; box-shadow: 0 0 0 .5px var(--line), 0 1px 3px rgba(0, 0, 0, .06); background: var(--bg); }
+.sv-sheet .sv-copy { min-width: 96px; }
+/* the fold: a chevron at the row's end, up while the card is open */
+.sv-top .sv-fold { flex: none; width: 24px; height: 24px; margin-right: -6px; }
+.sv-fold[aria-expanded="true"] svg { transform: rotate(180deg); }
+/* folding: what goes, under the row while the card closes over it */
+.sv-out { flex: none; pointer-events: none; }
+/* the row that was, where it stood, as its own parts fade */
+.sv-hero, .sv-side { position: relative; }
+.sv-ghost { pointer-events: none; }
+/* a phone's browser: drawn at the row's size, taken at 44 by its ::after,
+   so the folded card stays one short row */
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
+  body.web .sv-top .sv-fold { position: relative; width: 24px; height: 24px; }
+  body.web .sv-top .sv-fold::after { content: ""; position: absolute; inset: -9px -6px -9px -10px; }
+  body.web .sv-top .sv-hide { position: relative; min-height: 0; padding: 3px 7px; }
+  body.web .sv-top .sv-hide::after { content: ""; position: absolute; inset: -11px 0; }
+}
+/* folded, the card is its top row: the sum and the percent beside the label */
+.sv-hero.folded { padding-top: 9px; padding-bottom: 9px; }
+/* on a phone too: the label gives way first, the sum is said whole */
+.rt-gpage .sv-hero.folded .sv-top { gap: 10px; flex-wrap: nowrap; }
+.sv-hero.folded .sv-k { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sv-top .sv-v { flex: none; white-space: nowrap; font-size: 17px; line-height: 1.2; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.02em; color: var(--fg); }
+.sv-top .sv-pct { flex: none; font-size: 11.5px; color: var(--green); font-weight: calc(600 + var(--ui-shift, 0)); }
+.sv-top .sv-none { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; }
+.sv-big { margin-top: 4px; font-size: 40px; line-height: 1.1; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.03em; color: var(--fg); }
+.sv-hero .sv-sub { margin-top: 4px; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.sv-read { margin-top: 14px; font-size: 11px; color: var(--faint); min-height: 15px; }
+.sv-chart { position: relative; height: 88px; margin-top: 4px; touch-action: pan-y; }
+.sv-chart > svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.sv-chart .sv-gap { fill: var(--green-soft); stroke: none; }
+.sv-chart .sv-alone { fill: none; stroke: var(--faint); stroke-width: 1.2; stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
+.sv-chart .sv-cost { fill: none; stroke: var(--green); stroke-width: 1.6; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.sv-rule { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px solid var(--line-2); pointer-events: none; }
+.sv-axis { display: flex; justify-content: space-between; margin-top: 4px; font-size: 10.5px; color: var(--faint); }
+.sv-none { padding: 18px 0 10px; font-size: 12.5px; color: var(--muted); }
+.sv-groups { display: flex; flex-direction: column; margin-top: 10px; border-top: .5px solid var(--line-2); padding-top: 4px; }
+.sv-group { display: flex; align-items: center; gap: 10px; height: 28px; margin: 0 -6px; padding: 0 6px; border-radius: 6px; font-size: 12.5px; color: var(--fg-2); text-align: left; transition: background-color .15s ease; }
+@media (hover: hover) and (pointer: fine) { .sv-group:hover { background: var(--pill); } }
+.sv-gname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sv-group.on { background: var(--pill); color: var(--fg); }
+.sv-group .sv-gspark { flex: none; width: 72px; height: 16px; margin: 0; }
+.sv-gsaved { flex: none; min-width: 64px; text-align: right; color: var(--fg); font-weight: calc(550 + var(--ui-shift, 0)); }
+.sv-gpct { flex: none; min-width: 72px; text-align: right; font-size: 11.5px; color: var(--green); }
+/* how a group's figure was worked out, under its row when it is picked
+   (proof.js): quiet tables, figures in tabular digits, green only for
+   what was less; it glides open and shut from proof.js */
+/* its room is its children's margins, inside it (flow-root), so a glide
+   to 0px high leaves nothing */
+.sv-proof { display: flow-root; font-size: 11.5px; color: var(--muted); }
+.sv-proof .sv-plead, .sv-proof .sv-pnote { margin: 4px 0 6px; line-height: 1.45; }
+.sv-proof > :first-child { margin-top: 8px; }
+.sv-proof > :last-child { margin-bottom: 10px; }
+.sv-pscroll { overflow-x: auto; overscroll-behavior-x: contain; }
+.sv-ptbl { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sv-ptbl th { padding: 3px 6px; font-weight: calc(500 + var(--ui-shift, 0)); font-size: 10.5px; color: var(--faint); text-align: left; border-bottom: .5px solid var(--line-2); }
+.sv-ptbl td { padding: 3px 6px; color: var(--fg-2); }
+.sv-ptbl :is(th, td):first-child { padding-left: 0; }
+.sv-ptbl :is(th, td):last-child { padding-right: 0; }
+.sv-ptbl .num { text-align: right; }
+.sv-ptbl .sv-pname { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.sv-ptbl tr.unpriced td { color: var(--faint); }
+.sv-ptbl td.less { color: var(--green); }
+.sv-ptbl tfoot td { border-top: .5px solid var(--line-2); color: var(--fg); font-weight: calc(550 + var(--ui-shift, 0)); }
+.sv-proof .sv-pmore { margin: 6px 0 10px; font-size: 11.5px; }
+.sv-proof .sv-pcallsbox { margin-top: -4px; }
+/* a new period or group's days sweep in from the left, what was spent
+   and what it would have been drawn as the days go by; the rows come in
+   once, one after another (saved.js: sweep, enter) */
+.sv-chart.sweep > svg { animation: sv-sweep .56s cubic-bezier(.23, 1, .32, 1) both; }
+@keyframes sv-sweep { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+.sv-groups.enter > .sv-group { animation: sv-row .24s cubic-bezier(.23, 1, .32, 1) both; animation-delay: calc(min(var(--i, 0), 12) * 28ms + 120ms); }
+@keyframes sv-row { from { opacity: 0; transform: translateY(4px); } }
+.rt-gpage.max520 .sv-big { font-size: 32px; }
+.rt-gpage.max520 .sv-group .sv-gspark { width: 48px; }
+.rt-gpage.max520 .sv-top { flex-wrap: wrap; }
+/* a phone: the label and Share on a line, the periods under them */
+.rt-gpage.max520 .sv-top .sv-pers { order: 1; }
+/* motion reduced, by the system or in Settings: fades, nothing moves */
+@keyframes sv-fade { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .sv-side, .sv-strip, .sv-hero:not([hidden]), .sv-chart.sweep > svg, .sv-groups.enter > .sv-group { animation-name: sv-fade; }
+}
+:root[data-motion="reduce"] :is(.sv-side, .sv-strip, .sv-hero:not([hidden]), .sv-chart.sweep > svg, .sv-groups.enter > .sv-group) { animation-name: sv-fade; }

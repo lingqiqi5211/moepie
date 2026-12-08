@@ -3124,6 +3124,20 @@ func Served() []Entry {
 	})
 }
 
+// ShownNames maps "<provider>/<model>" to its display name.
+func ShownNames() map[string]string {
+	out := map[string]string{}
+	for _, e := range providerEntries() {
+		if e.Group != "" || e.Provider.ID == "" {
+			continue
+		}
+		if name := cmp.Or(e.Plain, e.Name); name != "" && name != e.Model {
+			out[e.ID] = name
+		}
+	}
+	return out
+}
+
 // Unlisted are the models Served has and agents aren't offered: those of
 // the providers kept for routing groups (Provider.Unlisted), and those a
 // group keeps out of the lists (Group.Unlists) but a signed-in

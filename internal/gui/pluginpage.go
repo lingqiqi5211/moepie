@@ -399,6 +399,8 @@ func apiFramed(r *http.Request) bool {
 // can 127.0.0.1 be another computer than this one.
 func pluginPageRoutes(mux *http.ServeMux, web bool) {
 	mux.HandleFunc(pluginPagePrefix, func(rw http.ResponseWriter, r *http.Request) { servePluginPage(rw, r, web) })
+	// a picture a page drew, to the clipboard or to Downloads (pageimage.go)
+	pageImageRoutes(mux)
 	mux.HandleFunc("GET /api/plugin-pages", func(rw http.ResponseWriter, r *http.Request) {
 		out := pluginPages()
 		if out == nil {

@@ -1020,6 +1020,18 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if s.ReduceMotion {
 			boot["reduceMotion"] = true
 		}
+		if s.NoSavings {
+			boot["noSavings"] = true
+		}
+		if s.NoSavingsCard {
+			boot["noSavingsCard"] = true
+		}
+		if s.NoSavingsPanel {
+			boot["noSavingsPanel"] = true
+		}
+		if s.NoGroupSavings {
+			boot["noGroupSavings"] = true
+		}
 		// a browser tab keeps its own font choice (fonts.js)
 		if !isWeb(w) {
 			boot["uiFont"], boot["codeFont"] = s.UIFont, s.CodeFont
@@ -1562,6 +1574,17 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			if _, sent := fields["reduceMotion"]; !sent {
 				in.ReduceMotion = cur.ReduceMotion
 			}
+			// nor whether what the routing groups saved is shown; and its small
+			// cards, which their × keeps away on their own (savings), come back
+			// when it is turned On
+			if _, sent := fields["noSavings"]; !sent {
+				in.NoSavings = cur.NoSavings
+			}
+			if _, sent := fields["noSavings"]; sent && !in.NoSavings {
+				in.NoSavingsCard, in.NoSavingsPanel, in.NoGroupSavings = false, false, false
+			} else {
+				in.NoSavingsCard, in.NoSavingsPanel, in.NoGroupSavings = cur.NoSavingsCard, cur.NoSavingsPanel, cur.NoGroupSavings
+			}
 			// nor whether a value masked for the first time is told (Must2333)
 			if _, sent := fields["maskAlert"]; !sent {
 				in.MaskAlert = cur.MaskAlert
@@ -1932,6 +1955,51 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			s.GuideHidden = in.Hidden
 			return nil
 		}); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
+	// what the routing groups saved, shown or not: {"on"} is Routing
+	// savings everywhere (NoSavings), and On brings the small cards back
+	// too; {"card"} is the small cards alone (NoSavingsCard), which their
+	// × turns off and leaves the Routing groups page's panel be;
+	// {"panel"} is that panel alone (NoSavingsPanel), its Hide,
+	// and On brings it back as well; {"groups"} is the line under each
+	// group's Tokens row (NoGroupSavings, chen, 12-07), with a row of its
+	// own, and On brings it back too: On shows everything Off hid
+	// (OnurBennm on X)
+	mux.HandleFunc("POST /api/settings/savings", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ On, Card, Panel, Groups *bool }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		if in.On == nil && in.Card == nil && in.Panel == nil && in.Groups == nil {
+			http.Error(rw, `send "on", "card", "panel" or "groups"`, http.StatusBadRequest)
+			return
+		}
+		s, err := settings.LoadChecked()
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		if in.On != nil {
+			s.NoSavings = !*in.On
+			if *in.On {
+				s.NoSavingsCard, s.NoSavingsPanel, s.NoGroupSavings = false, false, false
+			}
+		}
+		if in.Card != nil {
+			s.NoSavingsCard = !*in.Card
+		}
+		if in.Panel != nil {
+			s.NoSavingsPanel = !*in.Panel
+		}
+		if in.Groups != nil {
+			s.NoGroupSavings = !*in.Groups
+		}
+		if err := settings.Save(s); err != nil {
 			fail(rw, err)
 			return
 		}

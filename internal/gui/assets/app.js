@@ -4387,6 +4387,7 @@ async function load(again) {
     tintPanel();
     tintTitleBar();
     renderAgents();
+    window.routingSavedShown?.();
     redrawSuffix();
     redrawNoNames();
     // Update all's outcome stays until the agents are read again
@@ -15673,18 +15674,15 @@ function fmtN(n) {
   if (n >= 1e3) return (n / 1e3).toFixed(1) + "K";
   return String(n);
 }
-// currency is Settings' choice of what a cost shows as: usd (its own price)
-// or cny, converted with fx (the rate this session last got from magpie,
-// with when that was and whether it's stale — kept only for the tooltip;
-// see applyPrefs, which fills both from what /api/settings answers).
-let currency = "usd";
+let currency = "usd", totalCurrency = "usd";
 let fx = { rate: 0, at: null, stale: true };
+const costInYuan = () => (currency === "cny" || (currency === "provider" && totalCurrency === "cny")) && fx.rate > 0;
 function fmtCost(t) {
   // no cost read (null, or a reply without one) is unknown: nothing shown,
   // not $0 and not a throw that stops the page drawing (#3406)
   if (typeof t.cost !== "number" || (!t.cost && t.unpriced)) return "";
   let c = t.cost, sign = "$";
-  if (currency === "cny" && fx.rate > 0) { c = c * fx.rate; sign = "¥"; }
+  if (costInYuan()) { c = c * fx.rate; sign = "¥"; }
   const s = c >= 100 ? c.toFixed(0) : c >= 1 ? c.toFixed(2) : c.toFixed(3);
   return sign + s + (t.unpriced ? "+" : "");
 }
@@ -19148,17 +19146,13 @@ function applyPrefs(s, rate) {
     quotaLeft = !!s.quotaLeft;
     if (applyPrefs.painted) renderQuotas();
   }
-  // the rate comes in /api/settings' answer (s.fx) or, from /api/state,
-  // beside the settings rather than in them (rate): a cost drawn at start,
-  // before Settings is ever opened, needs it from there (#212: cny still
-  // picked after a restart, yet every cost back in $, the rate being 0).
-  // A rate of 0 is state's for usd, which never looks one up: kept out.
   const got = rate?.rate > 0 ? rate : s.fx?.rate > 0 ? s.fx : null;
   const moved = !!got && got.rate !== fx.rate;
   if (got) fx = got;
-  if (currency !== (s.currency || "usd") || (moved && currency === "cny")) {
+  if (currency !== (s.currency || "usd") || totalCurrency !== (s.totalCurrency || "usd") || (moved && costInYuan())) {
     currency = s.currency || "usd";
-    if (applyPrefs.painted) magpie.call("usage", "costs");
+    totalCurrency = s.totalCurrency || "usd";
+    if (applyPrefs.painted) { magpie.call("usage", "costs"); document.dispatchEvent(new Event("magpie-costs-changed")); }
   }
   if (cardHide + "" !== (s.cardHide || []) + "") {
     cardHide = s.cardHide || [];
@@ -19166,7 +19160,7 @@ function applyPrefs(s, rate) {
   }
   if (chineseUnits !== !!s.chineseUnits) {
     chineseUnits = !!s.chineseUnits;
-    if (applyPrefs.painted) { magpie.call("usage", "costs"); if (mode === "panel" && panelTab === "stats") renderPanelUse(); }
+    if (applyPrefs.painted) { magpie.call("usage", "costs"); document.dispatchEvent(new Event("magpie-costs-changed")); if (mode === "panel" && panelTab === "stats") renderPanelUse(); }
   }
   applyPrefs.painted = true;
   if (!prefsBusy && (s.textSize || 100) !== textSize) { textSize = s.textSize || 100; newTextSize(); applyZoom(textSize); }
