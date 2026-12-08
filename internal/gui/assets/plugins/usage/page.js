@@ -3,6 +3,15 @@
 // first page.
 let usageHidOpen = false; // the hidden agents shown under their line
 
+function ownWhy() {
+  return t("Requests magpie made by itself, not an agent: a routing group's classifier, a web search or an image description. They count against the key or account like any other request.");
+}
+function ownBadge() {
+  const b = el("span", "own-badge", t("magpie's own"));
+  b.title = ownWhy();
+  return b;
+}
+
 // What was read back from the archive, by "<date>/<id>": the archive's
 // copy, or {busy} while it is read, or {error}. The last 20 are kept: each
 // can hold two bodies of 256 KB.

@@ -15683,19 +15683,6 @@ function fmtCost(t) {
 }
 const tokensOf = (t) => t.input + t.output;
 
-// magpie's own requests (#1839): the ones it made by itself, not an agent —
-// a routing group's classifier, a web search, an image description — which
-// go to the same keys and accounts as the agents' and count against them,
-// told apart wherever usage is shown: a mark on magpie's rows, and how many
-// of a model's, a key's or an account's calls were its own
-function ownWhy() {
-  return t("Requests magpie made by itself, not an agent: a routing group's classifier, a web search or an image description. They count against the key or account like any other request.");
-}
-function ownBadge() {
-  const b = el("span", "own-badge", t("magpie's own"));
-  b.title = ownWhy();
-  return b;
-}
 // ownLine is an account card's line saying how many of the period's
 // requests to it magpie made by itself, from the Overview's summary: the
 // account's own, or for a card of no account the provider's
@@ -15718,6 +15705,10 @@ function renderQuotas(lazy) {
   // the tray panel never shows the Usage page: its cards and curves are
   // not drawn there unseen (#3192)
   if (mode === "panel") return;
+  // a card held in a drag keeps its list, which the drag measured: drawn
+  // once it is let go (usageHandle's idle). Emptied under it, the drag
+  // ended where it was, as quotas read again every few seconds
+  if (usageArranging) { usageRenderPending = true; return; }
   const subscriptions = $("#subscriptionUsage");
   const restoreFlash = keepQuotaFlash(subscriptions);
   const restoreRefresh = keepQuotaRefresh(subscriptions);
@@ -15751,7 +15742,6 @@ function renderQuotas(lazy) {
     restoreRefresh();
     return;
   }
-  if (usageArranging) { usageRenderPending = true; restoreRefresh(); return; }
   // less the ones hidden from it (overviewCards, the Usage page's)
   const shown = overviewCards(quotas);
   subscriptions.hidden = !shown.length;
@@ -18487,7 +18477,7 @@ function ledAxis(max) {
 function ledCategories(l, split, metric) {
   const list = (l.by?.[split] || []).slice().sort((a, b) => ledRankValue(metric, b) - ledRankValue(metric, a) || allTokens(b) - allTokens(a));
   const top = list.slice(0, LED_SHOWN).map((x, i) => ({ ...x, color: `var(--c${i + 1})` }));
-  return { top, rest: list.slice(LED_SHOWN), list };
+  return { top, list };
 }
 
 // when a point is: the hour, the day or the week it stands for
@@ -18668,6 +18658,8 @@ function drawLedColumns(box, l, split, metric, compact, chooseDay, focusDay) {
   g.onpointerleave = () => { hot.style.display = "none"; tip.hidden = true; };
   // the ranking asks for one thing to stand out
   box.emphasize = (key) => {
+    // one folded into Other has no colour of its own: Other stands out
+    if (key != null && !segs.some((r) => r.dataset.k === key)) key = "\0other";
     for (const r of segs) {
       const dimDay = l.day && r.dataset.day !== l.day;
       const color = dimDay ? "var(--faint)" : r.dataset.color;
@@ -18683,27 +18675,23 @@ function drawLedColumns(box, l, split, metric, compact, chooseDay, focusDay) {
 // the ranking: who the requests were of, by the metric, the most first —
 // each with its share, its other figures, and a click that lists only its
 // requests (a provider or an agent), or those of its model. picked is the
-// one the filter has picked, if any; the ones past the chart's colours are
-// left out of it and said in a line.
+// one the filter has picked, if any. Every one has a row of its own, those
+// past the chart's colours too, in the faint swatch of the chart's grey
+// Other they are counted in (no Other row to open).
 function drawLedRank(box, l, split, metric, picked, choose, compact) {
   // a redraw (a pick, a refresh) leaves the ranking scrolled where it was
   const kept = box.scrollTop;
   box.replaceChildren();
-  const { top, rest, list } = ledCategories(l, split, metric);
-  if (l.chartBy) {
-    const colors = ledCategories({ by: l.chartBy }, split, metric).top;
-    for (const x of top) x.color = colors.find((c) => c.id === x.id)?.color || "var(--faint)";
-  }
+  const { top, list } = ledCategories(l, split, metric);
+  const colors = l.chartBy ? ledCategories({ by: l.chartBy }, split, metric).top : top;
   if (!list.length) return;
   const traffic = metric === "traffic";
   const measured = traffic ? list.filter((x) => ledBytes(x) > 0) : list;
   const unmeasured = traffic ? list.filter((x) => !(ledBytes(x) > 0)) : [];
-  const shownTop = traffic ? top.filter((x) => ledBytes(x) > 0) : top;
-  const shownRest = traffic ? rest.filter((x) => ledBytes(x) > 0) : rest;
   const sum = measured.reduce((a, x) => a + ledValue(metric, x), 0) || 1;
-  const leader = Math.max(1, shownTop[0] ? ledRankValue(metric, shownTop[0]) : 1);
-  const one = (x, color, plain, uncounted) => {
-    const b = el("button", "rk" + (plain ? " plain" : "") + (uncounted ? " uncounted" : "") + (picked && picked === x.id ? " on" : ""));
+  const leader = Math.max(1, measured[0] ? ledRankValue(metric, measured[0]) : 1);
+  const one = (x, color, uncounted) => {
+    const b = el("button", "rk" + (uncounted ? " uncounted" : "") + (picked && picked === x.id ? " on" : ""));
     b.type = "button";
     const v = ledRankValue(metric, x), gs = ledGroupSpeed(x);
     const l1 = el("div", "rk-a");
@@ -18744,21 +18732,14 @@ function drawLedRank(box, l, split, metric, picked, choose, compact) {
     // of those, the replies magpie ended stuck in a loop (#1858)
     if (x.loops) l2.append(" · ", Object.assign(el("span", "rk-bad rk-loop"), { textContent: t("{n} looped", { n: ledNum(x.loops) }), title: t("Replies magpie ended because the model kept repeating itself") }));
     b.append(...(bar ? [l1, bar, l2] : [l1, l2]));
-    if (!plain) b.onclick = () => choose(x);
+    b.onclick = () => choose(x);
     if (!uncounted) {
       b.onpointerenter = () => box.chart?.emphasize?.(x.id);
       b.onpointerleave = () => box.chart?.emphasize?.(null);
     }
     return b;
   };
-  for (const x of shownTop) box.append(one(x, x.color));
-  if (shownRest.length) {
-    const tot = shownRest.reduce((acc, x) => {
-      for (const k of ["calls", "errors", "loops", "input", "output", "cache_read", "cache_write", "cache_unknown", "cache_unknown_calls", "cost", "credits", "credited", "timed", "ttft_ms", "decode_ms", "decode_out", "decode_n", "floor_out", "floor_ms", "floor_n", "up_bytes", "down_bytes"]) acc[k] = (acc[k] || 0) + (x[k] || 0);
-      return acc;
-    }, { id: "\0other", name: t("Other ({n})", { n: shownRest.length }) });
-    box.append(one(tot, "var(--faint)", true));
-  }
+  for (const x of measured) box.append(one(x, colors.find((c) => c.id === x.id)?.color || "var(--faint)", false));
   if (unmeasured.length && !compact) {
     const unCalls = unmeasured.reduce((a, x) => a + (+x.calls || 0), 0);
     const det = el("details", "rk-uncounted");
@@ -18767,7 +18748,7 @@ function drawLedRank(box, l, split, metric, picked, choose, compact) {
       n: ledNum(unmeasured.length),
       calls: t(unCalls === 1 ? "{n} request" : "{n} requests", { n: ledNum(unCalls) }),
     })));
-    for (const x of unmeasured) det.append(one(x, "var(--faint)", false, true));
+    for (const x of unmeasured) det.append(one(x, "var(--faint)", true));
     det.ontoggle = () => ledRankEdges(box);
     box.append(det);
   }
