@@ -1768,14 +1768,19 @@ magpie.plugin("library", (ctx) => {
     }
     // an agent's own servers (Codex's node_repl, added each time it starts)
     // aren't listed: magpie leaves them as they are
-    const found = lib.foundServers.filter((f) => !f.own);
+    const found = lib.foundServers.filter((f) => !f.own), fnames = found.map((f) => f.server.name);
+    if (pickFound === "servers" && fnames.length < 2) endFoundPick();
+    for (const n of foundPicked) if (!fnames.includes(n)) foundPicked.delete(n);
     if (found.length) {
-      const rh = el("div", "row-head");
+      const rh = el("div", "row-head lib-foundhead");
       rh.append(el("span", "label", t("In your agents")), el("span", "grow"), el("span", "note", t("not in the library — bring one in to manage it here")));
+      // several brought in at once, and given to the others from the bar
+      if (found.length > 1 && all.length) rh.append(foundPickButton("servers"));
       body.append(rh);
       const list = el("div", "list lib-list");
       for (const f of found) list.append(foundServerRow(f));
       body.append(list);
+      if (pickFound === "servers") body.append(foundPickBar("servers"));
     }
     if (lib.servers.length || lib.projects.length) renderProjects(body, "mcp");
     const skip = shownAgents().filter((a) => !a.mcp);
@@ -2184,7 +2189,7 @@ magpie.plugin("library", (ctx) => {
     if (picking) return pickRow(row, s.name);
     // a line of its own under the row, not in the name's column (tao0194)
     if (s.name === "magpie-browser" && !s.agents?.length) row.append(browserAsk(row));
-    row.onclick = () => editServer(s);
+    row.onclick = (e) => { if (!(lib.servers.length > 1 && mcpAgents().length && modPick(e, "servers", s.name))) editServer(s); };
     row.title = t("Edit {name}", { name: s.name });
     return row;
   }
@@ -2682,7 +2687,7 @@ magpie.plugin("library", (ctx) => {
 
   function foundServerRow(f) {
     const s = f.server;
-    const row = el("div", "row lib-row");
+    const row = el("div", "row lib-row lib-foundserver");
     const who = el("div", "who");
     const nm = el("div", "name mono", s.name);
     who.append(nm);
@@ -2693,16 +2698,24 @@ magpie.plugin("library", (ctx) => {
     for (const id of s.agents) { const a = agentOf(id); if (a) { const i = icon(a.icon); i.title = a.name; have.append(i); } }
     row.append(mark(f.icon, s.transport === "stdio" ? GLYPH.cmd : GLYPH.web), who, have);
     if (f.others?.length) row.append(tag(t("differs in {agents}", { agents: f.others.map(nameOf).join(", ") }), "warn", t("{agents} has another server by this name; bringing this one in leaves that one as it is", { agents: f.others.map(nameOf).join(", ") })));
-    const b = button(t("Bring in"), "action", () => change("servers/import", { name: s.name }, t("{name} is in the library now", { name: s.name })));
+    const b = button(t("Bring in"), "action", (e, b) => bringInMenu(b, "servers", [f]));
     b.title = t("Keeps it in the library: {agents} go on having it, and you can give it to the others", { agents: s.agents.map(nameOf).join(", ") });
     // gone from the agents' own MCP settings without bringing it in first
     // (#1618), as a skill of their own is (#1303)
     const rm = button("", "lib-icon danger", () => confirmRemoveFoundServer(f));
     rm.append(svg(GLYPH.trash, 13, 1.4));
     rm.title = t("Remove");
+    if (pickFound === "servers") return foundPickRow(row, s.name);
     row.append(b, rm);
+    row.onclick = (e) => { if (foundServersShown().length > 1 && mcpAgents().length) modPick(e, "servers", s.name, true); };
     return row;
   }
+
+  // the servers of the agents' own that are theirs to bring in: one the
+  // agent's app puts there itself (Codex's node_repl) is left as it is
+  const chosenOf = (list) => list;
+  const foundShown = () => lib.foundSkills || [];
+  function foundServersShown() { return lib.foundServers.filter((f) => !f.own); }
 
   function confirmRemoveFoundServer(f) {
     const s = f.server;
@@ -3577,7 +3590,7 @@ magpie.plugin("library", (ctx) => {
       body.append(rh);
     } else if (lib.foundSkills.length) {
       const fnames = lib.foundSkills.map((f) => f.name);
-      if (pickFound && fnames.length < 2) endFoundPick();
+      if (pickFound === "skills" && fnames.length < 2) endFoundPick();
       for (const n of foundPicked) if (!fnames.includes(n)) foundPicked.delete(n);
       for (const n of foundErrs.keys()) if (!fnames.includes(n)) foundErrs.delete(n);
       const rh = el("div", "row-head lib-foundhead");
@@ -3585,21 +3598,15 @@ magpie.plugin("library", (ctx) => {
       // every one at once, rather than a click for each
       if (lib.foundSkills.length > 1) {
         const names = lib.foundSkills.map((f) => f.name);
-        const all = button(t("Bring in all"), "action lib-updall lib-importall", async (e, b) => {
-          b.classList.add("busy");
-          b.textContent = t("Bringing in…");
-          await importAllSkills(names);
-          b.classList.remove("busy");
-          b.textContent = t("Bring in all");
-        });
+        const all = button(t("Bring in all"), "action lib-updall lib-importall", (e, b) => bringInMenu(b, "skills", lib.foundSkills));
         all.title = t("Brings the {n} skills into the library: the agents that have them go on having them, and you can give them to the others", { n: names.length });
-        rh.append(foundPickButton(), all);
+        rh.append(foundPickButton("skills"), all);
       }
       body.append(rh);
       const list = el("div", "list lib-list");
       for (const f of lib.foundSkills) list.append(foundSkillRow(f));
       body.append(list);
-      if (pickFound) body.append(foundPickBar());
+      if (pickFound === "skills") body.append(foundPickBar("skills"));
     }
     if (lib.skills.length || lib.projects.length) renderProjects(body, "skills");
     const skip = shownAgents().filter((a) => !a.skills);
@@ -3688,8 +3695,13 @@ magpie.plugin("library", (ctx) => {
   const picked = new Set();    // the names picked
   const pickErrs = new Map();  // name → why Remove left it, as the bar's Remove said (#1852)
   // the skills "In your agents" have a Select of their own, to take several
-  // out of the agents at once (wongxy on Discord): never with the library's
-  let pickFound = false;
+  // out of the agents at once (wongxy on Discord): never with the library's.
+  // It brings several in too, and the servers' has the same (@jtbbtnt54249
+  // on X: bringing in one agent's and giving them to the others was a
+  // click for each). "skills" or "servers", the list picking
+  let pickFound = "";
+  // the row a shift-click picks from: { set, name }
+  let pickAnchor = null;
   const foundPicked = new Set();
   const foundErrs = new Map();
   let skillQuery = "";         // what the filter over the skills holds
@@ -4175,6 +4187,7 @@ magpie.plugin("library", (ctx) => {
       picking = picking ? "" : kind;
       picked.clear();
       pickErrs.clear();
+      pickAnchor = null;
       render();
     });
     b.dataset.alt = picking ? t("Select") : t("Done"); // as wide as the other, see library.css
@@ -4183,9 +4196,9 @@ magpie.plugin("library", (ctx) => {
       : skills ? t("Pick some skills and turn them on or off together") : hooks ? t("Pick some hooks and turn them on or off together") : t("Pick some servers and turn them on or off together");
     // one Select at a time, the found skills' Select's other side: ending
     // it from here would take its bar away, scrolling the page
-    if (skills && pickFound && !picking) {
+    if (pickFound && pickFound === kind && !picking) {
       b.disabled = true;
-      b.title = t("Done picking the skills in your agents first");
+      b.title = skills ? t("Done picking the skills in your agents first") : t("Done picking the servers in your agents first");
     }
     return b;
   }
@@ -4194,7 +4207,7 @@ magpie.plugin("library", (ctx) => {
   // pick from, ends it, and a name no longer in the list isn't picked
   function pickingFor(kind, items) {
     if (picking && (picking !== kind || items.length < 2)) { picking = ""; picked.clear(); pickErrs.clear(); }
-    if (kind !== "skills") endFoundPick();
+    if (pickFound && pickFound !== kind) endFoundPick();
     for (const n of picked) if (!items.some((x) => x.name === n)) picked.delete(n);
     for (const n of pickErrs.keys()) if (!items.some((x) => x.name === n)) pickErrs.delete(n);
   }
@@ -4204,7 +4217,8 @@ magpie.plugin("library", (ctx) => {
     const box = pickBox([name]);
     row.prepend(box);
     row.classList.toggle("picked", picked.has(name));
-    row.onclick = () => box.click();
+    row.onclick = (e) => box.onclick(e);
+    row.onmousedown = noShiftSelect;
     row.title = t("Select {name}", { name });
     // one the bar's Remove couldn't take out says why, under its name, in
     // place of its line (a row's height is held, so it takes no more room)
@@ -4234,19 +4248,80 @@ magpie.plugin("library", (ctx) => {
     paintPick(box);
     box.onclick = (e) => {
       e.stopPropagation();
+      // one row's box: shift picks every row from the last one clicked
+      // to this, as a list in Finder does
+      const one = names.length === 1 ? names[0] : "";
+      if (one && e.shiftKey && pickRange(set, one)) return void sync();
       const every = names.length && names.every((n) => set.has(n));
       for (const n of names) if (every) set.delete(n); else set.add(n);
+      if (one) pickAnchor = { set, name: one };
       sync();
     };
     return box;
   }
   const pickAll = (skills) => pickBox(skills.map((s) => s.name));
+
+  // the rows from the anchor to this one, as they are in sight now, all
+  // picked; false with no anchor in this list, for a plain tick
+  function pickRange(set, name) {
+    if (pickAnchor?.set !== set || pickAnchor.name === name) return false;
+    const order = set === picked && picking === "skills" ? skillOrder()
+      : [...page.querySelectorAll(".lib-pickbox")].filter((b) => b._set === set && b._names.length === 1 && !b.closest(".lib-pickbar") && b.parentElement?.classList.contains("lib-row")).map((b) => b._names[0]);
+    const a = order.indexOf(pickAnchor.name), b = order.indexOf(name);
+    if (a < 0 || b < 0) return false;
+    for (const n of order.slice(Math.min(a, b), Math.max(a, b) + 1)) set.add(n);
+    pickAnchor = { set, name };
+    return true;
+  }
+  // a shift-click picks; it doesn't select the rows' text
+  const noShiftSelect = (e) => { if (e.shiftKey) e.preventDefault(); };
+
+  // the library's skills in the order they are drawn, in the groups and
+  // parts open now: the list draws only the rows in sight (windowed)
+  function skillOrder() {
+    const groups = skillGroups(), q = skillQuery.trim().toLowerCase(), narrow = !!(q || skillAgent), single = groups.length === 1, out = [];
+    for (const g of groups) {
+      const hits = skillHits(g, q);
+      if (!hits.length || (!single && groupFolded(g, narrow))) continue;
+      for (const it of groupItems(g, hits, [], narrow, null)) if (it.key.startsWith("s\n")) out.push(it.key.slice(2));
+    }
+    return out;
+  }
+
+  // ⌘-click (Ctrl-click elsewhere) on a row starts its list's Select with
+  // the row picked, as Finder's does: no Select to find first. Never for a
+  // click on a row's own button or chip, nor a list too short to pick from
+  function modPick(e, kind, name, found) {
+    if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.target.closest?.("button, a, input, label, .lib-agents")) return false;
+    e.preventDefault();
+    if (found) {
+      // one Select at a time: ending the library's would take its bar away
+      // above this row, moving it from under the pointer
+      if (picking === kind) {
+        status(kind === "skills" ? t("Done picking the library's skills first") : t("Done picking the library's servers first"), "warn", 4000);
+        return true;
+      }
+      endFoundPick();
+      pickFound = kind;
+      foundPicked.add(name);
+      pickAnchor = { set: foundPicked, name };
+    } else {
+      if (pickFound === kind) endFoundPick();
+      picking = kind;
+      picked.clear();
+      pickErrs.clear();
+      picked.add(name);
+      pickAnchor = { set: picked, name };
+    }
+    render();
+    return true;
+  }
   function paintPick(box) {
     const k = box._names.filter((n) => box._set.has(n)).length;
     box.checked = k > 0 && k === box._names.length;
     box.indeterminate = k > 0 && k < box._names.length;
     const row = box.parentElement;
-    if (row?.classList.contains("lib-skill") || row?.classList.contains("lib-server") || row?.classList.contains("lib-hook") || row?.classList.contains("lib-found")) row.classList.toggle("picked", box.checked);
+    if (row?.classList.contains("lib-skill") || row?.classList.contains("lib-server") || row?.classList.contains("lib-hook") || row?.classList.contains("lib-found") || row?.classList.contains("lib-foundserver")) row.classList.toggle("picked", box.checked);
   }
   // every box drawn, and the bar, as the picks are now
   function syncPicks() {
@@ -4853,23 +4928,6 @@ magpie.plugin("library", (ctx) => {
         if (up) parts.push(t("{n} up to date", { n: up }));
         status(parts.join(" · "), "warn", 10000);
       } else report(res, t("{n} skills up to date", { n: up }));
-      render();
-    } catch (e) {
-      status(e.message, "err", 6000);
-    }
-  }
-
-  // Every skill found in the agents brought in at once: one that couldn't be
-  // is said, and the others are brought in all the same.
-  async function importAllSkills(names) {
-    try {
-      const v = await api("library/skills/import-all", { names });
-      take(v);
-      const res = v.result || {}, no = res.unimported || [];
-      if (no.length) {
-        const p = no[0];
-        status(t("{name} wasn't brought in: {error}", { name: p.what.replace(/^skill:/, ""), error: p.error }) + (no.length > 1 ? " " + t("(and {n} more)", { n: no.length - 1 }) : ""), "warn", 8000);
-      } else report(res, t("{n} skills are in the library now", { n: names.length }));
       render();
     } catch (e) {
       status(e.message, "err", 6000);
@@ -5508,7 +5566,7 @@ magpie.plugin("library", (ctx) => {
     acts.append(rm);
     row.append(mark(s.icon, GLYPH.skill), who, acts, agentChips(withGone(all, s.agents), s.agents, chipsChange("skills/agents", s.name, "skills", (x) => skillRow(x, all)), { problems: s.problems, via: viaFor(s), all: true, always: alwaysFor(s) }));
     if (picking) return pickRow(row, s.name);
-    row.onclick = () => viewSkill(s);
+    row.onclick = (e) => { if (!(lib.skills.length > 1 && skillAgents().length && modPick(e, "skills", s.name))) viewSkill(s); };
     row.title = t("Read {name}'s SKILL.md", { name: s.name });
     return row;
   }
@@ -5729,7 +5787,7 @@ magpie.plugin("library", (ctx) => {
     for (const id of [...f.agents, ...(f.copies || [])]) { const a = agentOf(id); if (a) { const i = agentIcon(a.icon); i.title = f.agents.includes(id) ? a.name : a.name + " — " + t("{agents} has the very same files; bringing it in gives it the library's, its copy kept with the backups", { agents: a.name }); have.append(i); } }
     row.append(glyph(GLYPH.skill), who, have);
     if (f.others?.length) row.append(tag(t("differs in {agents}", { agents: f.others.map(nameOf).join(", ") }), "warn", t("{agents} has another skill by this name; bringing this one in leaves that one as it is", { agents: f.others.map(nameOf).join(", ") })));
-    const b = button(t("Bring in"), "action", () => change("skills/import", { name: f.name }, t("{name} is in the library now", { name: f.name })));
+    const b = button(t("Bring in"), "action", (e, b) => bringInMenu(b, "skills", [f]));
     b.title = f.library ? t("Lists it in the library where it is, nothing moved: you can give it to any agent")
       : f.shared ? t("Keeps it where it is in the shared skills folder and links to it: you can give it to any agent")
       : f.link ? t("Keeps a link to where it is: {agents} go on having it, and you can give it to the others", { agents: [...f.agents, ...(f.copies || [])].map(nameOf).join(", ") })
@@ -5740,29 +5798,31 @@ magpie.plugin("library", (ctx) => {
     rm.title = t("Remove");
     // picking, a row is its box, as Finder's are in a selection: its own
     // buttons give way to the bar's
-    if (pickFound) return foundPickRow(row, f.name);
+    if (pickFound === "skills") return foundPickRow(row, f.name);
     row.append(b, rm);
+    row.onclick = (e) => { if (foundShown().length > 1) modPick(e, "skills", f.name, true); };
     return row;
   }
 
   // ---------- some found skills, picked, out of the agents at once ----------
 
-  function endFoundPick() { pickFound = false; foundPicked.clear(); foundErrs.clear(); }
+  function endFoundPick() { pickFound = ""; foundPicked.clear(); foundErrs.clear(); if (pickAnchor?.set === foundPicked) pickAnchor = null; }
 
-  function foundPickButton() {
-    const b = button(pickFound ? t("Done") : t("Select"), "action lib-updall lib-select lib-foundselect", () => {
-      const on = !pickFound;
+  function foundPickButton(kind) {
+    const skills = kind === "skills", on = pickFound === kind;
+    const b = button(on ? t("Done") : t("Select"), "action lib-updall lib-select lib-foundselect", () => {
       endFoundPick();
-      pickFound = on;
+      pickFound = on ? "" : kind;
       render();
     });
-    b.dataset.alt = pickFound ? t("Select") : t("Done");
-    b.title = pickFound ? t("Stop picking skills") : t("Pick some of these skills to take them out of your agents together");
+    b.dataset.alt = on ? t("Select") : t("Done");
+    b.title = on ? (skills ? t("Stop picking skills") : t("Stop picking servers"))
+      : skills ? t("Pick some of these skills to bring them in or take them out of your agents together") : t("Pick some of these servers to bring them in together");
     // one Select at a time: ending the library's from here would take its
     // bar away above this button, moving it from under the pointer
-    if (picking === "skills" && !pickFound) {
+    if (picking === kind && !on) {
       b.disabled = true;
-      b.title = t("Done picking the library's skills first");
+      b.title = skills ? t("Done picking the library's skills first") : t("Done picking the library's servers first");
     }
     return b;
   }
@@ -5771,7 +5831,8 @@ magpie.plugin("library", (ctx) => {
     const box = pickBox([name], foundPicked, syncFoundPicks);
     row.prepend(box);
     row.classList.toggle("picked", foundPicked.has(name));
-    row.onclick = () => box.click();
+    row.onclick = (e) => box.onclick(e);
+    row.onmousedown = noShiftSelect;
     row.title = t("Select {name}", { name });
     const why = foundErrs.get(name), sub = why && row.querySelector(":scope > .who > .sub");
     if (sub) {
@@ -5783,28 +5844,111 @@ magpie.plugin("library", (ctx) => {
   }
 
   function syncFoundPicks() {
-    for (const b of page.querySelectorAll(".lib-found .lib-pickbox, .lib-foundbar .lib-pickbox")) paintPick(b);
+    for (const b of page.querySelectorAll(".lib-found .lib-pickbox, .lib-foundserver .lib-pickbox, .lib-foundbar .lib-pickbox")) paintPick(b);
     const bar = page.querySelector(".lib-foundbar");
     if (bar) bar.replaceWith(foundPickBar());
   }
 
-  // its bar: all of them, how many are picked, Remove…, Clear and Done
-  function foundPickBar() {
+  // its bar: all of them, how many are picked, Bring in, Remove… (the
+  // skills'), Clear and Done
+  function foundPickBar(kind = pickFound) {
+    const skills = kind === "skills";
     const bar = el("div", "row lib-row lib-pickbar lib-foundbar");
-    const all = lib.foundSkills, some = all.filter((f) => foundPicked.has(f.name)), n = some.length;
+    const all = skills ? lib.foundSkills.map((f) => f.name) : lib.foundServers.filter((f) => !f.own).map((f) => f.server.name);
+    const some = all.filter((x) => foundPicked.has(x)), n = some.length;
     const every = el("label", "lib-pickall");
-    every.append(pickBox(all.map((f) => f.name), foundPicked, syncFoundPicks), el("span", "", t("All {n}", { n: all.length })));
+    every.append(pickBox(all, foundPicked, syncFoundPicks), el("span", "", t("All {n}", { n: all.length })));
     every.onclick = (e) => e.stopPropagation();
-    bar.append(every, el("span", "lib-pickn" + (n ? "" : " none"), n ? t("{n} selected", { n }) : t("Pick skills to take them out of your agents together")), el("span", "grow"));
+    bar.append(every, el("span", "lib-pickn" + (n ? "" : " none"), n ? t("{n} selected", { n })
+      : skills ? t("Pick skills to bring them in or take them out of your agents together") : t("Pick servers to bring them in together")), el("span", "grow"));
     if (n) {
-      const rm = button(t("Remove…"), "action danger lib-updall lib-pickrm", () => confirmRemoveFoundSome(some));
-      rm.title = t("Take the skills picked out of your agents");
+      const bring = button(t("Bring in"), "action lib-updall lib-pickimport", () => bringInMenu(bring, kind, (skills ? foundShown() : foundServersShown()).filter((f) => foundPicked.has(skills ? f.name : f.server.name))));
+      bar.append(bring);
+      if (skills) {
+        const rm = button(t("Remove…"), "action danger lib-updall lib-pickrm", () => confirmRemoveFoundSome(foundShown().filter((f) => foundPicked.has(f.name))));
+        rm.title = t("Take the skills picked out of your agents");
+        bar.append(rm);
+      }
       const c = button(t("Clear"), "lib-updall lib-pickclear", () => { foundPicked.clear(); syncFoundPicks(); });
       c.title = t("Unpick them all");
-      bar.append(rm, c);
+      bar.append(c);
     }
     bar.append(button(t("Done"), "action lib-updall lib-pickdone", () => { endFoundPick(); render(); }));
     return bar;
+  }
+
+  // Bring in, the agents to give them to ticked in the same step
+  // (@jtbbtnt54249 on X: "导入资源库然后又给agent,太复杂", and they picked
+  // ticking them as they are brought in): the app menu of the agents that
+  // can take them, Bring in at its foot. One that has every one of them
+  // already is ticked and stays so: bringing in leaves it what it had, and
+  // nothing is taken from an agent here. The others start unticked, as a
+  // plain Bring in gave them nothing; a tick gives every one of them to it.
+  // Twins (one skills folder or MCP file) are one line, named as their
+  // chip is; an agent not chosen on the Agents page is listed only when
+  // it has them, or no agent is chosen. A click outside brings in nothing.
+  function bringInMenu(b, kind, found) {
+    if (changing || !found.length) return;
+    const skills = kind === "skills", items = skills ? found : found.map((f) => f.server);
+    const has = (it) => skills ? [...it.agents, ...(it.copies || [])] : it.agents || [];
+    const all = skills ? skillAgents() : mcpAgents(), seen = new Set(), opts = [], add = [];
+    for (const a of all) {
+      if (seen.has(a.id)) continue;
+      const ids = [a.id, ...(a.twins || []).filter((id) => all.some((x) => x.id === id))];
+      for (const id of ids) seen.add(id);
+      if (!skills && !items.some((s) => reaches(s)(a))) continue;
+      const name = ids.map(nameOf).reduce((m, x) => (x.length < m.length ? x : m));
+      if (items.every((it) => ids.some((id) => has(it).includes(id)))) opts.push({ v: "\x00", ticked: true, name, literalName: true, note: "" });
+      else add.push({ a, o: { v: a.id, ids, name, literalName: true, note: "" } });
+    }
+    const listed = chosenOf(add.map((x) => x.a));
+    opts.push(...add.filter((x) => listed.includes(x.a)).map((x) => x.o));
+    opts.push({ v: "\x02", go: true, always: true, name: t("Bring in"), literalName: true, note: "" });
+    openProtoMenu(b, opts, [], (ids) => bringIn(kind, items.map((x) => x.name), ids.flatMap((v) => opts.find((o) => o.v === v).ids), opts.filter((o) => o.ticked || ids.includes(o.v)).map((o) => o.name), b),
+      "Agents", "", "right", false, opts.length > 9 ? "Find an agent" : "");
+  }
+
+  // brought into the library, then given to the agents ticked, each agent
+  // the ones it can be (a skill it reads itself from ~/.agents/skills is
+  // left as it is). One that couldn't be brought in is said, stays in the
+  // agents' list, and isn't given.
+  async function bringIn(kind, names, agents, who, b) {
+    if (changing) return;
+    const skills = kind === "skills", one = names.length === 1;
+    changing = true;
+    b.disabled = true;
+    saving(b, t("Bringing in…"));
+    try {
+      let v = await api("library/" + kind + "/" + (one ? "import" : skills ? "import-all" : "import-some"), one ? { name: names[0] } : { names });
+      take(v);
+      const first = v.result || {}, no = first.unimported || [];
+      const what = (p) => p.what.replace(/^(skill|mcp):/, "");
+      const failed = new Set(no.map(what)), brought = names.filter((x) => !failed.has(x));
+      const by = new Map();
+      for (const id of agents) {
+        const ns = skills ? brought.filter((n) => !lib.skills.find((s) => s.name === n)?.always?.includes(id)) : brought;
+        const k = ns.join("\n");
+        if (!ns.length) continue;
+        if (!by.has(k)) by.set(k, { names: ns, agents: [] });
+        by.get(k).agents.push(id);
+      }
+      for (const g of by.values()) take(v = await api("library/" + kind + "/agents-some", { names: g.names, agents: g.agents, on: true }));
+      if (pickFound === kind) endFoundPick();
+      const n = brought.length, agentsSaid = who.join(", ");
+      const done = n === 1 ? (agents.length ? t("{name} is in the library now, for {agents}", { name: brought[0], agents: agentsSaid }) : t("{name} is in the library now", { name: brought[0] }))
+        : skills ? (agents.length ? t("{n} skills are in the library now, for {agents}", { n, agents: agentsSaid }) : t("{n} skills are in the library now", { n }))
+        : agents.length ? t("{n} servers are in the library now, for {agents}", { n, agents: agentsSaid }) : t("{n} servers are in the library now", { n });
+      if (no.length) status(done + " · " + t("{name} wasn't brought in: {error}", { name: what(no[0]), error: no[0].error }) + (no.length > 1 ? " " + t("(and {n} more)", { n: no.length - 1 }) : ""), "warn", 10000);
+      // what either step met (an agent's file it couldn't write) is said
+      else report(v.result === first ? first : { ...v.result, problems: [...first.problems || [], ...v.result?.problems || []] }, done);
+    } catch (e) {
+      status(e.message, "err", 6000);
+    } finally {
+      changing = false;
+      b.disabled = false;
+      doneSaving(b);
+    }
+    render();
   }
 
   // asked first, as a row's Remove asks: one alone is said as its row's
