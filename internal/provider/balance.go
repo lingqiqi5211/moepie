@@ -76,6 +76,8 @@ func balanceSourceOf(p Provider) (balanceSource, bool) {
 		case "ollama.com":
 			// the credits bought past the plan's allowance (#1888)
 			return balanceSource{ollamaBalanceURL, readOllamaCredits, "", nil, nil}, true
+		case "api.xiaomimimo.com":
+			return balanceSource{"https://api.xiaomimimo.com/v1/platform/balance", readXiaomiBalance, "", nil, nil}, true
 		case "aihubmix.com":
 			if p.BalanceToken != "" {
 				return balanceSource{"https://aihubmix.com/api/user/self", readAiHubMixAccount, p.BalanceToken, nil, nil}, true
@@ -370,6 +372,33 @@ func readDeepSeek(b []byte) (string, error) {
 	parts := make([]string, len(amts))
 	for i, a := range amts {
 		parts[i] = money(currencySign(a.code), a.total)
+	}
+	return strings.Join(parts, " · "), nil
+}
+
+// readXiaomiBalance reads a pay-as-you-go MiMo account's balance:
+//
+//	{"balance_infos":[{"currency":"CNY","total_available":"500.50"}]}
+func readXiaomiBalance(b []byte) (string, error) {
+	var r struct {
+		Infos []struct {
+			Currency string `json:"currency"`
+			Total    any    `json:"total_available"`
+		} `json:"balance_infos"`
+	}
+	if err := json.Unmarshal(b, &r); err != nil {
+		return "", err
+	}
+	parts := make([]string, 0, len(r.Infos))
+	for _, in := range r.Infos {
+		total, ok := number(in.Total)
+		if !ok {
+			continue
+		}
+		parts = append(parts, money(currencySign(in.Currency), total))
+	}
+	if len(parts) == 0 {
+		return "", errors.New("no balance in the reply")
 	}
 	return strings.Join(parts, " · "), nil
 }

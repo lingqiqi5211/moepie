@@ -17057,6 +17057,7 @@ function renderPanelQuota(lazy) {
     if (part.bals) { box.append(panelBalances(part.bals)); continue; }
     const { name, qs } = part;
     const g = el("div", "pq-group");
+    if (qs[0]?.provider) g.dataset.provider = qs[0].provider;
     const head = el("div", "pq-gh");
     head.append(icon(qs[0].icon), el("span", "pq-gn", name));
     // several accounts: how many, a quiet count by the name; one: its plan
