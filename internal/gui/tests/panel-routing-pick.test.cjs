@@ -57,6 +57,7 @@ function serve(lang, picks) {
       pick = body.pick;
       return json(groupsOf(pick));
     }
+    if (url.pathname === "/api/groups/savings" || url.pathname === "/api/groups/saved" || url.pathname === "/api/groups/plan") return json({});
     if (url.pathname.startsWith("/api/groups/")) { picks.push({ wrong: url.pathname }); return json(groupsOf(pick)); }
     if (url.pathname === "/api/groups") return json(groupsOf(pick));
     if (url.pathname === "/api/providers") return json({ providers: [], gateway: { running: true, window: true } });

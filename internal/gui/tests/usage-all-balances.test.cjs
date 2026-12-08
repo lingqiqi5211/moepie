@@ -155,7 +155,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await shot(page, `usage-${engine}-${lang}`);
 
       // a routing group's row: both accounts' credits, not the one with a window
-      await page.goto("http://magpie.test/?view=routing&tab=groups");
+      await page.goto("http://magpie.test/?view=groups");
       const line = page.locator('.rt-groups > .rt-group[data-id="mm"] .rt-gquota');
       await line.waitFor();
       const fig = await line.textContent();

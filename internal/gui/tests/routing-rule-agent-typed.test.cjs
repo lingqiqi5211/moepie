@@ -66,6 +66,7 @@ function serve(lang, posts, asked) {
       return json(url.searchParams.get("period") === "30d" ? usage : { agents: [] });
     }
     if (url.pathname === "/api/groups") return json(groups());
+    if (url.pathname === "/api/groups/savings" || url.pathname === "/api/groups/saved" || url.pathname === "/api/groups/plan") return json({});
     if (url.pathname.startsWith("/api/groups/")) {
       posts.push({ path: url.pathname, body: JSON.parse(r.request().postData() || "{}") });
       return json(groups());
@@ -81,13 +82,13 @@ function serve(lang, posts, asked) {
 async function open(t, engine, lang, width) {
   const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
   t.after(() => browser.close());
-  const page = await (await browser.newContext({ viewport: { width, height: 1400 } })).newPage();
+  const page = await (await browser.newContext({ viewport: { width, height: 1400 }, reducedMotion: "reduce" })).newPage();
   page.setDefaultTimeout(5000);
   page.setDefaultNavigationTimeout(60000);
   const errors = [], posts = [], asked = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.route("**/*", serve(lang, posts, asked));
-  await page.goto("http://magpie.test/?view=routing&tab=groups");
+  await page.goto("http://magpie.test/?view=groups");
   const group = page.locator(".rt-group").first();
   await group.waitFor();
   return { page, group, errors, posts, asked };

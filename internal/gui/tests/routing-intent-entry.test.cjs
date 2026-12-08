@@ -50,6 +50,7 @@ function serve(lang, posts) {
     }
     if (url.pathname === "/api/gateway/history") return json({ cut: false, days: [], routes: [] });
     if (url.pathname === "/api/groups") return json(groups());
+    if (url.pathname === "/api/groups/savings" || url.pathname === "/api/groups/saved" || url.pathname === "/api/groups/plan") return json({});
     if (url.pathname.startsWith("/api/groups/")) {
       posts.push({ path: url.pathname, body: JSON.parse(r.request().postData() || "{}") });
       return json(groups());
@@ -90,7 +91,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const errors = [], posts = [];
         page.on("pageerror", (e) => errors.push(e.message));
         await page.route("**/*", serve(lang, posts));
-        await page.goto("http://magpie.test/?view=routing&tab=groups");
+        await page.goto("http://magpie.test/?view=groups");
         const group = page.locator(".rt-group").first();
         await group.waitFor();
 

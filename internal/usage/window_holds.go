@@ -26,33 +26,66 @@ func init() { provider.ReckonHolds = WithWindowHolds }
 // WithWindowHolds is qs with each window's Holds and Routed reckoned from
 // the log (both gateway calls and deduplicated local direct session calls),
 // as it stood at now. qs itself, which the caller may share, is left as it is.
+//
+// A window whose whole Holds doesn't tell, where its vendor gives only a
+// share used, has its whole in money (Spend) from magpie's spend against
+// the share's fall instead, where the readings bear it out
+// (window_spend.go); the log is read once for both.
 func WithWindowHolds(qs []provider.SubscriptionQuota, now time.Time) []provider.SubscriptionQuota {
+	hist := func(prov string) []provider.QuotaHistory {
+		return provider.QuotaHistories(now.Add(-spendKept), prov, "")
+	}
 	since, ok := holdsSince(qs, now)
 	if !ok { // none can be reckoned: each one only says why
-		return windowHolds(qs, now, time.Time{}, nil, provider.Renames{}, nil, func(func(Record)) {})
+		spends := planSpends(qs, now, time.Time{}, hist)
+		out := windowHolds(qs, now, time.Time{}, nil, provider.Renames{}, nil, func(func(Record)) {})
+		from, wait := spends.since()
+		if !wait {
+			return spends.apply(out, time.Time{})
+		}
+		s := readLogSnapshot()
+		priceOf, renamed := apiPricer(), provider.UsageRenames()
+		s.visit(from, func(r Record) { spends.see(qs, r, priceOf, renamed, nil) })
+		return spends.apply(out, s.firstOwn)
 	}
 	s := readLogSnapshot()
-	hist := provider.QuotaHistories(since, "", "")
-	started := withRecordedWindowStarts(qs, hist, now)
-	dry := dryRuns(started, hist, now)
+	h := provider.QuotaHistories(since, "", "")
+	started := withRecordedWindowStarts(qs, h, now)
+	dry := dryRuns(started, h, now)
 	priceOf := apiPricer()
 	renames := provider.UsageRenames()
+	from := since
 	directRecs, earliestDirect := directQuotaRecords(started, directRowsSince(since, now, s))
 	first := s.firstOwn
 	if !earliestDirect.IsZero() && (first.IsZero() || earliestDirect.Before(first)) {
 		first = earliestDirect
 	}
-	visitAll := func(from time.Time, fn func(Record)) {
-		s.visit(from, fn)
+	spends := planSpends(started, now, first, hist)
+	if t, wait := spends.since(); wait && t.Before(from) {
+		from = t
+	}
+	visitAll := func(at time.Time, fn func(Record)) {
+		s.visit(at, fn)
 		for _, r := range directRecs {
-			if from.IsZero() || !r.Time.Before(from) {
+			if at.IsZero() || !r.Time.Before(at) {
 				fn(r)
 			}
 		}
 	}
-	out := windowHolds(started, now, first, priceOf, renames, dry, func(fn func(Record)) { visitAll(since, fn) })
-	out = fillDeltaHolds(out, started, hist, now, first, priceOf, renames, dry, visitAll)
-	return withSpansOf(out, qs)
+	out := windowHolds(started, now, first, priceOf, renames, dry, func(fn func(Record)) {
+		visitAll(from, func(r Record) {
+			spends.see(started, r, priceOf, renames, nil)
+			if !r.Time.Before(since) {
+				fn(r)
+			}
+		})
+	})
+	out = fillDeltaHolds(out, started, h, now, first, priceOf, renames, dry, visitAll)
+	return spends.apply(withSpansOf(out, qs), first)
+}
+
+func holdsPrice(_ string, r Record, priceOf func(Record) *catalog.Price) *catalog.Price {
+	return priceOf(r)
 }
 
 // directQuotaProvider maps a deduplicated direct session-file call to its
@@ -244,6 +277,9 @@ func holdsBounds(q provider.SubscriptionQuota, w provider.QuotaWindow, at time.T
 	}
 	start, end, ok := w.Bounds(at)
 	if !ok {
+		if w.ResetsAt != nil || w.ResetSecs > 0 {
+			return time.Time{}, time.Time{}, provider.HoldsNoSpan
+		}
 		return time.Time{}, time.Time{}, provider.HoldsNoClock
 	}
 	if !end.After(at) || !start.Before(at) {

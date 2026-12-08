@@ -39,6 +39,7 @@ function serve(lang, posts, st) {
     }
     if (url.pathname === "/api/gateway/history") return json({ cut: false, days: [], routes: [] });
     if (url.pathname === "/api/groups") return json(groups());
+    if (url.pathname === "/api/groups/savings" || url.pathname === "/api/groups/saved" || url.pathname === "/api/groups/plan") return json({});
     if (url.pathname.startsWith("/api/groups/")) {
       const body = JSON.parse(r.request().postData() || "{}");
       posts.push({ path: url.pathname, body });
@@ -71,7 +72,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const errors = [], posts = [], st = { defaults: { sink: false, firstToken: 0, patience: 0 }, group: {} };
       page.on("pageerror", (e) => errors.push(e.message));
       await page.route("**/*", serve(lang, posts, st));
-      await page.goto("http://magpie.test/?view=routing&tab=groups");
+      await page.goto("http://magpie.test/?view=groups");
       const card = page.locator(".rt-group", { hasText: "Sol" });
       await card.waitFor();
       const tr = (k, v) => page.evaluate(([k, v]) => t(k, v), [k, v]);

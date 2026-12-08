@@ -50,9 +50,35 @@ type Settings struct {
 	// ReduceMotion stills magpie's animations as the system's Reduce
 	// Motion does, for a computer or phone that the moving Routing page
 	// keeps busy (#3813).
-	ReduceMotion bool   `json:"reduceMotion,omitempty"`
-	Lang         string `json:"lang,omitempty"` // system | en | zh
-	Tray         string `json:"tray,omitempty"` // what clicking the tray icon opens: panel | window
+	ReduceMotion bool `json:"reduceMotion,omitempty"`
+	// NoSavings keeps what the routing groups saved off the window's
+	// sidebar, the tray panel and the Routing groups page (chen on
+	// Discord, 12-04, who runs the web GUI and found the cards in the
+	// way): Settings › General's Routing savings. Off means shown, as
+	// magpie opens (52346d8107). Turned off, then on, it brings back the
+	// small cards, the page's panel and the groups' lines too
+	// (NoSavingsCard, NoSavingsPanel, NoGroupSavings).
+	NoSavings bool `json:"noSavings,omitempty"`
+	// NoSavingsCard keeps the small cards of it, the sidebar's and the
+	// tray panel's line, away and leaves the Routing groups page's panel
+	// as it is: a small card's ×. Set by /api/settings/savings only;
+	// Routing savings turned On clears it.
+	NoSavingsCard bool `json:"noSavingsCard,omitempty"`
+	// NoSavingsPanel keeps the Routing groups page's panel of it away and
+	// leaves the small cards as they are: the panel's Hide. Set by
+	// /api/settings/savings only; Routing savings turned On clears it, as
+	// it does NoSavingsCard.
+	NoSavingsPanel bool `json:"noSavingsPanel,omitempty"`
+	// NoGroupSavings keeps the line under each routing group's Tokens row,
+	// what the group's last 7 days saved, away and leaves the panel and
+	// the small cards as they are: the line's right-click Hide this line,
+	// or Settings › General › Advanced (chen, 12-07, who wanted the line
+	// gone and the panel kept). Set by /api/settings/savings only, and
+	// on its own; Routing savings Off hides the line too, and On clears
+	// it with the others: On shows everything Off hid (OnurBennm on X).
+	NoGroupSavings bool   `json:"noGroupSavings,omitempty"`
+	Lang           string `json:"lang,omitempty"` // system | en | zh
+	Tray           string `json:"tray,omitempty"` // what clicking the tray icon opens: panel | window
 	// PanelShortcut is the key combination that opens the tray's quick
 	// panel from any app (ben hanks on Discord), as Wails names it
 	// ("Cmd+Shift+M"); "" is none, the default, so nothing clashes until
@@ -76,6 +102,10 @@ type Settings struct {
 	// westernUnits, which asked for K/M/B: what that chose is now the
 	// default, so an old file's is left unread.
 	ChineseUnits bool `json:"chineseUnits,omitempty"`
+	// CardHide is what the allowance cards leave off a window's reset line
+	// ("pace", "whole", "cost") and their resets row ("resets").
+	// The reset time always stays. Empty, every part is shown.
+	CardHide []string `json:"cardHide,omitempty"`
 	// Dock keeps magpie in the Mac's Dock as well as the menu bar, for a
 	// menu bar too full to show its icon.
 	Dock bool `json:"dock,omitempty"`
@@ -820,6 +850,15 @@ type Settings struct {
 	// own order. Only the page's: the order providers are tried in is the
 	// Providers page's.
 	UsageOrder []string `json:"usageOrder,omitempty"`
+	// PluginPagesFolded folds the sidebar's Plugins group, the plugins'
+	// own pages, under its heading (chen on Discord, 12-05). Kept here,
+	// not in the browser, so it holds over an update (a Docker image
+	// pulled again on the same /config) and in another browser.
+	PluginPagesFolded bool `json:"pluginPagesFolded,omitempty"`
+	// NavFolded lists the sidebar's built-in groups folded under their
+	// headings (work, models, insights, extend; chen in #help, 12-06),
+	// kept here for the same reason as PluginPagesFolded.
+	NavFolded []string `json:"navFolded,omitempty"`
 	// ProviderGroups are the groups the user made on the Providers page to
 	// tidy a long list (#7230), each folded or open as it was left. They
 	// change how that page shows the list and nothing else: routing, the
@@ -2379,6 +2418,7 @@ func saveOwn(s Settings, recording, reads bool) error {
 	s.UsageCleared = usageCleared(s.UsageCleared)
 	s.TrayUsages = ids(s.TrayUsages)
 	s.TrayWindows = trayWindows(s.TrayWindows)
+	s.CardHide = cardHide(s.CardHide)
 	for i, u := range s.CodexAutoReset {
 		s.CodexAutoReset[i] = strings.ToLower(u)
 	}
@@ -2581,6 +2621,22 @@ func ids(in []string) []string {
 	for _, x := range in {
 		if x = strings.TrimSpace(x); x != "" && !slices.Contains(out, x) {
 			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// CardParts are what CardHide can leave off an allowance card, in the order
+// the card shows them.
+var CardParts = []string{"pace", "whole", "cost", "resets"}
+
+// cardHide is CardHide as kept: the parts it knows, once each, in the
+// card's order; nil when none, as every part is shown.
+func cardHide(in []string) []string {
+	var out []string
+	for _, p := range CardParts {
+		if slices.Contains(in, p) {
+			out = append(out, p)
 		}
 	}
 	return out

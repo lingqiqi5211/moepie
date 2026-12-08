@@ -16,8 +16,8 @@
    field its size times the zoom. The wheel stays in it only while it
    overflows (app.js .holds): Chromium holds it even in a box that fits */
 .rt-pane { position: relative; }
-.rt-canvas { position: relative; height: max(360px, 70vh); overflow: auto; scrollbar-gutter: stable; cursor: var(--cur-grab); touch-action: none; }
-.rt-canvas.panning { cursor: var(--cur-grabbing); user-select: none; -webkit-user-select: none; }
+.rt-canvas { position: relative; height: max(360px, 70vh); overflow: auto; scrollbar-gutter: stable; cursor: var(--grab); touch-action: none; }
+.rt-canvas.panning { cursor: var(--grabbing); user-select: none; -webkit-user-select: none; }
 .rt-field { position: relative; overflow: clip; }
 .rt-view-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; }
 .rt-height { white-space: nowrap; font-size: 12px; }
@@ -54,6 +54,27 @@
 .rt-sky path.via { fill: none; stroke: none; }
 .rt-sky .pkt.held { animation: rtheld 1.2s ease-in-out infinite; }
 @keyframes rtheld { 50% { opacity: .45; } }
+/* what a route of a group saved, rising from its agent as the answer
+   comes home (coin in client.js): a coin that turns once as it comes up,
+   the amount beside it, gone in under two seconds; with motion reduced it
+   fades in and out where it is */
+.rt-coin { pointer-events: none; }
+.rt-coin-up { transform-box: fill-box; transform-origin: 0 50%; animation: rtcoin 1.8s cubic-bezier(.23, 1, .32, 1) both; }
+@keyframes rtcoin {
+  0% { opacity: 0; transform: translateY(6px) scale(.92); }
+  14% { opacity: 1; transform: translateY(-2px) scale(1); }
+  72% { opacity: 1; transform: translateY(-20px); }
+  100% { opacity: 0; transform: translateY(-28px); }
+}
+.rt-coin .face { transform-box: fill-box; transform-origin: center; animation: rtturn .52s cubic-bezier(.77, 0, .175, 1) .12s both; }
+@keyframes rtturn { 50% { transform: scaleX(.12); } }
+.rt-coin .face > circle { fill: var(--green); }
+.rt-coin .face > .rim { fill: none; stroke: rgba(255, 255, 255, .5); stroke-width: .8; }
+.rt-coin .sign { fill: #fff; font-size: 9.5px; font-weight: 700; text-anchor: middle; }
+.rt-coin .amt { fill: var(--green); font-size: 11.5px; font-weight: calc(600 + var(--ui-shift, 0)); font-variant-numeric: tabular-nums; paint-order: stroke; stroke: var(--card); stroke-width: 3px; stroke-linejoin: round; }
+.rt-coin.calm .rt-coin-up { animation-name: rtcoinfade; }
+.rt-coin.calm .face { animation: none; }
+@keyframes rtcoinfade { 0%, 100% { opacity: 0; } 12%, 78% { opacity: 1; } }
 .rt-srcs { position: relative; z-index: 1; min-width: 0; display: grid; gap: 10px; }
 .rt-srcs.many .rt-node { padding: 8px 8px 7px; }
 .rt-src b::before { content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 6px 1px 0; border-radius: 50%; background: var(--agent); vertical-align: middle; }
@@ -371,30 +392,60 @@
 .rt-accts:where(.max560) .bar { grid-column: 2; }
 :where(.rt.max560) .rt-stats { gap: 14px; }
 /* the Routing view */
-#view-routing .row-head { margin: 14px 0 6px; padding: 0 2px; gap: 0; }
-#view-routing .row-head .note { font-size: 11px; color: var(--faint); margin-left: 8px; }
+/* the Routing view, and the Routing groups view beside it */
+:is(#view-routing, #view-groups) .row-head { margin: 14px 0 6px; padding: 0 2px; gap: 0; }
+:is(#view-routing, #view-groups) .row-head .note { font-size: 11px; color: var(--faint); margin-left: 8px; }
 #view-routing .row-head .rt-livedot + .note { margin-left: 8px; }
 .rt-gnew { display: inline-flex; align-items: center; gap: 4px; }
 .rt-gsmartbtn { display: inline-flex; align-items: center; gap: 5px; }
 .rt-gsmartbtn svg { flex: none; }
-:where(.rt.max720) .rt-gsmartbtn > span { display: none; }
+:where(.rt-gpage.max720) .rt-gsmartbtn > span { display: none; }
 /* Smart edit, at the end of an open group's heading */
 .rt-gedit .ehead .rt-gsmartedit { margin-left: auto; flex: none; }
+/* the toolbar's Hide plans: every group's quota lines folded */
+.rt-groups.rt-noplans .rt-gquota, .rt-groups.rt-noplans .rt-gtok { display: none; }
+/* the groups page's toolbar: the filter first, then how many */
+.rt-gsec > .row-head:first-child .rt-gfilter { flex: 0 1 300px; width: auto; margin: 0; }
+.rt-gsec > .row-head:first-child .rt-gcount { margin-left: 10px; white-space: nowrap; }
+.rt-gsec > .row-head:first-child .rt-gfilter + .rt-gcount { margin-left: 10px; }
+/* its buttons on the right apart, so one's hover never meets the next,
+   and New group, the filled one, a little further */
+.rt-gacts { display: contents; }
+.rt-gacts > * { flex: none; }
+.rt-gacts > * + * { margin-left: 4px; }
+.rt-gacts > .rt-gnew { margin-left: 8px; }
+/* scrolled out of sight beside the sidebar, the buttons show in the title
+   bar's room between the page's name and its icons (client.js gActs, app.js tools) */
+body.side-nav #view-groups .rt-gacts.afloat {
+  display: flex; align-items: center; justify-content: flex-end;
+  position: fixed; z-index: 11; top: 0; left: var(--tools-l, 50%); right: var(--tools-r, 64px);
+  height: var(--top-h, 46px); margin: 0; pointer-events: none; --wails-draggable: drag;
+}
+body.side-nav.mac #view-groups .rt-gacts.afloat { padding-top: calc(2px / var(--zoom, 1)); }
+body.side-nav #view-groups .rt-gacts.afloat > * { pointer-events: auto; --wails-draggable: no-drag; }
+body.side-nav.tools-tight #view-groups .rt-gacts.afloat :is(.rt-togallery, .rt-gsmartbtn) > span { display: none; }
+/* a narrow window has no room in its bar: the toolbar stays at the top of
+   the page, frosted once the groups pass under it */
+body:not(.side-nav) #view-groups .rt-gsec > .row-head:first-child { position: sticky; top: 0; z-index: 5; }
+body.window:not(.side-nav) #view-groups .rt-gsec > .row-head:first-child { top: -2px; }
+body:not(.side-nav) #view-groups .rt-gsec > .row-head:first-child::before {
+  content: ""; position: absolute; z-index: -1; pointer-events: none;
+  top: -6px; bottom: -6px; left: 0; right: 0; border-radius: 0 0 13px 13px;
+  background: var(--frost, color-mix(in srgb, var(--bg) 92%, transparent));
+  -webkit-backdrop-filter: saturate(1.6) blur(16px); backdrop-filter: saturate(1.6) blur(16px);
+  box-shadow: 0 1px 0 transparent; opacity: 0; transition: opacity .18s var(--ease-out), box-shadow .18s var(--ease);
+}
+body:not(.side-nav) #view-groups .rt-gsec > .row-head.stuck:first-child::before { opacity: 1; box-shadow: 0 1px 0 var(--line-2); }
+body.linux:not(.side-nav) #view-groups .rt-gsec > .row-head:first-child::before { -webkit-backdrop-filter: none; backdrop-filter: none; }
+/* the settings for every group, a card under the list */
+.rt-gset > :is(.rt-gfound, .rt-gnames, .rt-gdef) { padding: 12px 14px; }
+.rt-gset > :is(.rt-gfound, .rt-gnames, .rt-gdef) + :is(.rt-gfound, .rt-gnames, .rt-gdef) { border-top: 1px solid var(--line-2); }
 /* an email, hidden: stand-in letters of its shape, softly blurred —
    coming in out of focus when asked for */
 .pii { filter: blur(2.2px); opacity: .5; user-select: none; }
 .masking .pii { animation: rtpii .35s ease-out backwards; }
 @keyframes rtpii { from { filter: blur(0); opacity: 1; } }
 #view-routing .rt { margin: 0; }
-/* the page's two parts: the live view (the stage, the requests, the accounts
-   and keys) and the routing groups with their settings. The tabs are the
-   Usage page's strip, in the head where the page's name is; in the sidebar's
-   layout app.js lists both under Routing there (NAV_SUBS) and the strip goes */
-#view-routing > .row-head > #rtTabs { margin: 0 2px 0 12px; flex: none; }
-#view-routing > .row-head > #rtTabs .opt { white-space: nowrap; }
-body.side-nav #rtTabs { display: none !important; }
-#rtPanes { display: block; }
-#rtPaneGroups > .rt-gsec { margin-top: 14px; }
 .rt-gsec:focus { outline: none; }
 .rt-more { padding-bottom: 12px; }
 .rt-cols { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 16px; }
@@ -610,7 +661,7 @@ button.rt-session { cursor: pointer; }
 .rt-livedot.on::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--fg); pointer-events: none; animation: rtlive-ring 1.8s ease-out infinite; }
 @media (prefers-reduced-motion: reduce) { .rt-livedot.on, .rt-livedot.on::after { animation: none; } .rt-livedot.on::after { opacity: 0; } }
 /* routing groups, and the providers routing over several of their own */
-.rt-gsec { display: grid; gap: 6px; margin-top: 16px; }
+.rt-gsec { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .rt-gsec .row-head .note { margin-right: 6px; }
 /* the groups filtered by name and model, beside Select and New group */
 .rt-gsec .rt-gfilter { width: 190px; min-width: 0; flex: 0 1 190px; height: 24px; margin: 0 6px 0 4px; }
@@ -641,7 +692,7 @@ button.rt-session { cursor: pointer; }
 /* while a row is dragged the others slide out of its way */
 .rt-groups.sorting { user-select: none; -webkit-user-select: none; }
 .rt-groups.sorting > .rt-group { transition: transform .22s cubic-bezier(.22, 1, .36, 1); }
-.rt-groups.sorting .rt-ghandle { cursor: var(--cur-grabbing); }
+.rt-groups.sorting .rt-ghandle { cursor: var(--grabbing); }
 .rt-groups > .rt-group.dragging { position: relative; z-index: 2; background: var(--card); box-shadow: 0 6px 18px rgba(20, 22, 30, .12), 0 0 0 1px var(--line); border-radius: 8px; transition: none; }
 @media (prefers-reduced-motion: reduce) { .rt-groups.sorting > .rt-group { transition: none; } }
 .rt-group .main { flex: 1; min-width: 0; }
@@ -656,6 +707,26 @@ button.rt-session { cursor: pointer; }
 .rt-gedit button.primary.busy::before { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 1.6px solid currentColor; border-right-color: transparent; animation: spin .7s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .rt-gedit button.primary.busy::before { animation-duration: 2s !important; animation-iteration-count: infinite !important; } }
 .rt-group .mem { margin-top: 2px; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* (shown only: display grid would undo Hide plans' display none) */
+.rt-groups:not(.rt-noplans) .rt-group .mem.rt-gplan { display: grid; grid-template-columns: minmax(0, 11em) minmax(0, 112px) minmax(0, 1fr); align-items: center; column-gap: 8px; }
+.rt-gplan .pv { display: flex; align-items: center; min-width: 0; }
+.rt-gplan .pv .n { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-gplan .pv::after { content: ""; flex: 1 1 0; min-width: 6px; margin-left: 6px; border-bottom: 1px dotted var(--line-2); transform: translateY(2px); }
+.rt-gplan .rt-pbar { display: block; height: var(--px6); border-radius: 3px; box-shadow: inset 0 0 0 1px var(--line-2); overflow: hidden; }
+.rt-gplan .rt-pbar i { display: block; height: 100%; border-radius: inherit; background: var(--fg-2); opacity: .5; }
+.rt-gplan .rt-pbar.none { visibility: hidden; }
+.rt-gplan .fig { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* a group's tokens (tokenLine): the figure, then its 14 days as small
+   bars, the last 7 darker; the change on the week before in the line's
+   own grey, more use being neither good nor bad */
+.rt-gtok .fig { display: flex; align-items: center; gap: 8px; }
+.rt-gtok .fig .say { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-gtok .fig .trend, .rt-gtok .fig .of { color: var(--muted); }
+.rt-gtok .fig .part { white-space: nowrap; }
+.rt-gtok .fig .part + .part { margin-inline-start: .4em; }
+.rt-gspark { flex: none; width: 76px; height: 12px; overflow: visible; }
+.rt-gspark rect { fill: var(--fg-2); opacity: .22; }
+.rt-gspark rect.now { opacity: .5; }
 /* a pattern the group finds models by, and how many it matches now */
 .rt-group .mem.pat code, .rt-pats code { font: var(--code-style, normal) 500 11px/1.5 var(--code-font, var(--code)); font-stretch: var(--code-stretch, 100%); color: var(--fg-2); }
 .rt-group .mem.pat.none, .rt-pats .fbrow.none small { color: var(--amber); }
@@ -711,6 +782,12 @@ button.rt-session { cursor: pointer; }
 .rt-ghidden .rt-gremoved { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--faint); }
 .rt-ghidden .rt-gremoved:hover, .rt-ghidden .rt-gremoved.open { color: var(--fg-2); }
 .rt-gsel { display: flex; align-items: center; gap: 10px; padding: 8px 12px 8px 14px; }
+/* Select picked far down the page (from the title bar): Remove and Done
+   stay in sight over the groups being picked, under the held toolbar in a
+   narrow window */
+#view-groups .rt-gsel { position: sticky; top: 0; z-index: 4; background: var(--card); box-shadow: 0 1px 0 var(--line-2); }
+body:not(.side-nav) #view-groups .rt-gsel { top: calc(var(--rt-ghead, 26px) + 4px); }
+.list.rt-groups { overflow: hidden; overflow: clip; }
 .rt-group.rt-gpick { cursor: default; }
 .rt-group.rt-gpick.on { background: var(--card-2); }
 .rt-gedit { cursor: default; scroll-margin-top: 12px; }
@@ -738,6 +815,23 @@ button.rt-session { cursor: pointer; }
 .rt-pool .lab small { font-size: 11px; color: var(--muted); }
 /* narrow, a row keeps only its routing, which switches from here */
 @media (max-width: 560px) { body:not(.web) .rt-group .tags > :not(.rt-groute) { display: none; } }
+.list.rt-groups { container: rt-groups / inline-size; }
+@container rt-groups (max-width: 1000px) {
+  .rt-groups > .rt-group { display: grid; grid-template-columns: auto minmax(0, 1fr) auto 32px; column-gap: 12px; row-gap: 6px; }
+  .rt-groups > .rt-group > .tags { grid-column: 2 / -1; grid-row: 2; justify-content: flex-start; max-width: none; }
+  .rt-groups > .rt-group > button.text { grid-column: 3; grid-row: 1; }
+  .rt-groups > .rt-group > button.text:last-child { margin-right: 0; }
+  .rt-groups > .rt-group > .rt-gon { grid-column: 4; grid-row: 1; }
+  .rt-groups > .rt-group .nm { flex-wrap: wrap; }
+}
+@container rt-groups (max-width: 640px) {
+  .rt-groups:not(.rt-noplans) .rt-group .mem.rt-gplan { grid-template-columns: minmax(min(7em, 45%), 1fr) minmax(0, auto); grid-template-areas: "pv fig" "bar bar"; gap: 3px 6px; margin-top: 6px; }
+  .rt-groups .rt-gplan .pv { grid-area: pv; }
+  .rt-groups .rt-gplan .rt-pbar { grid-area: bar; }
+  .rt-groups .rt-gplan .fig { grid-area: fig; text-align: end; }
+  .rt-groups .rt-gtok .fig { justify-content: flex-end; flex-wrap: wrap; row-gap: 3px; }
+  .rt-groups .rt-gtok .fig .say { min-width: auto; }
+}
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
   body.web .rt-group {
     display: grid; grid-template-columns: auto minmax(0, 1fr) auto; /* the logos as wide as they are */
@@ -747,6 +841,12 @@ button.rt-session { cursor: pointer; }
   body.web .rt-group > .text { grid-column: 3; grid-row: 1; }
   body.web .rt-group .nm { flex-wrap: wrap; }
   body.web .rt-group .mem { white-space: normal; overflow-wrap: anywhere; }
+  body.web .rt-groups:not(.rt-noplans) .rt-group .mem.rt-gplan { grid-template-columns: minmax(min(7em, 45%), 1fr) minmax(0, auto); grid-template-areas: "pv fig" "bar bar"; gap: 3px 6px; margin-top: 6px; }
+  body.web .rt-gplan .pv { grid-area: pv; }
+  body.web .rt-gplan .rt-pbar { grid-area: bar; }
+  body.web .rt-gplan .fig { grid-area: fig; text-align: end; white-space: normal; overflow-wrap: normal; }
+  body.web .rt-gtok .fig { justify-content: flex-end; flex-wrap: wrap; row-gap: 3px; }
+  body.web .rt-gtok .fig .say { min-width: auto; text-align: end; white-space: normal; }
   body.web .rt-pick { height: auto; min-height: 44px; padding: 8px; font-size: 12.5px; }
   body.web .rt-pick { flex-wrap: wrap; }
   body.web .rt-gedit { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 12px; }
@@ -771,11 +871,11 @@ button.rt-session { cursor: pointer; }
 }
 .rt-gsec .segs .opt { white-space: nowrap; }
 /* the groups, in a page 520px wide or less */
-:where(.rt-more.max520) .rt-gsec .row-head .note { display: none; }
-:where(.rt-more.max520) .rt-gsec .rt-gfilter { flex: 1 1 auto; width: auto; }
-:where(.rt-more.max520) .rt-gedit { grid-template-columns: minmax(0, 1fr); gap: 4px; }
-:where(.rt-more.max520) .rt-gedit label { text-align: left; padding-top: 8px; }
-:where(.rt-more.max520) .rt-gedit .segs .opt { padding-left: 9px; padding-right: 9px; }
+:where(.rt-gpage.max520) .rt-gsec .row-head .note { display: none; }
+:where(.rt-gpage.max520) .rt-gsec .rt-gfilter { flex: 1 1 auto; width: auto; }
+:where(.rt-gpage.max520) .rt-gedit { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+:where(.rt-gpage.max520) .rt-gedit label { text-align: left; padding-top: 8px; }
+:where(.rt-gpage.max520) .rt-gedit .segs .opt { padding-left: 9px; padding-right: 9px; }
 /* the models and patterns take the column's width and no more: a grid's
    auto track grows to its widest row's content, so a long model name with
    its chips pushed the rows past the editor's edge, cut off there, and
@@ -802,7 +902,7 @@ button.rt-session { cursor: pointer; }
 .rt-gedit .fbrow .rt-mhandle:focus-visible::before { opacity: 1; }
 .rt-gedit .fbl.sorting { user-select: none; -webkit-user-select: none; }
 .rt-gedit .fbl.sorting > .fbrow { transition: transform .22s cubic-bezier(.22, 1, .36, 1); }
-.rt-gedit .fbl.sorting .rt-mhandle { cursor: var(--cur-grabbing); }
+.rt-gedit .fbl.sorting .rt-mhandle { cursor: var(--grabbing); }
 .rt-gedit .fbl > .fbrow.dragging { position: relative; z-index: 2; background: var(--card); box-shadow: 0 6px 18px rgba(20, 22, 30, .12), 0 0 0 1px var(--line); border-radius: 8px; transition: none; }
 @media (prefers-reduced-motion: reduce) { .rt-gedit .fbl.sorting > .fbrow { transition: none; } }
 .rt-gedit .fbrow.muted > :not(.rt-mon):not(.text) { opacity: .45; }
@@ -856,7 +956,7 @@ button.rt-session { cursor: pointer; }
 .rt-rule > .rt-rhandle:focus-visible::before { opacity: 1; }
 .rt-rules > .fbl.sorting { user-select: none; -webkit-user-select: none; }
 .rt-rules > .fbl.sorting > .rt-rule { transition: transform .22s cubic-bezier(.22, 1, .36, 1); }
-.rt-rules > .fbl.sorting .rt-rhandle { cursor: var(--cur-grabbing); }
+.rt-rules > .fbl.sorting .rt-rhandle { cursor: var(--grabbing); }
 .rt-rules > .fbl > .rt-rule.dragging { position: relative; z-index: 2; background: var(--card); box-shadow: 0 6px 18px rgba(20, 22, 30, .12), 0 0 0 1px var(--line); border-radius: 8px; transition: none; }
 @media (prefers-reduced-motion: reduce) { .rt-rules > .fbl.sorting > .rt-rule { transition: none; } }
 .rt-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
@@ -880,6 +980,23 @@ button.rt-session { cursor: pointer; }
 .rt-cx:hover { color: var(--fg); border-color: var(--muted); }
 .rt-c:hover > .rt-cx, .rt-c:focus-within > .rt-cx { opacity: 1; pointer-events: auto; }
 @media (hover: none) { .rt-cx { opacity: 1; pointer-events: auto; } }
+/* a rule's models are dragged into order by their chips (dragCards): the
+   grip in the gap before a chip shows on hover, dragged or from the
+   keyboard only; the others make room, a slot shows where it lands */
+.rt-uses > .rt-ud > .rt-model { touch-action: none; }
+.rt-uses > .rt-ud::before { content: ""; position: absolute; left: -6px; top: 50%; width: 5px; height: 11px; margin-top: -5.5px; background: radial-gradient(circle, var(--muted) .9px, transparent 1.2px) 0 0 / 3.5px 3.75px; opacity: 0; pointer-events: none; transition: opacity .15s ease; }
+@media (hover: hover) and (pointer: fine) { .rt-uses:not(.sorting) > .rt-ud:hover::before { opacity: 1; } }
+.rt-uses > .rt-ud.dragging::before { opacity: 1; }
+/* apart: Safari before 15.4 drops a whole selector list with :focus-visible in it */
+.rt-uses > .rt-ud:has(> .rt-model:focus-visible)::before { opacity: 1; }
+.rt-uses.sorting { position: relative; user-select: none; -webkit-user-select: none; }
+.rt-uses.sorting > .rt-ud { transition: transform .15s cubic-bezier(.23, 1, .32, 1); }
+.rt-uses.sorting .rt-model { cursor: var(--grabbing); }
+.rt-uses.sorting .rt-cx { opacity: 0; pointer-events: none; }
+.rt-uses > .rt-ud.dragging { z-index: 2; transition: none; }
+.rt-uses > .rt-ud.dragging > .rt-model { box-shadow: 0 4px 12px rgba(20, 22, 30, .14), 0 0 0 1px var(--line); }
+.rt-uses > .drag-slot { border-radius: 999px; transition-duration: .15s; }
+@media (prefers-reduced-motion: reduce) { .rt-uses.sorting > .rt-ud, .rt-uses > .drag-slot { transition: none; } }
 /* the quiet + that adds a condition (in words while the rule has none),
    and the one that adds the rule's next model */
 .rt-addc, .rt-adduse {
@@ -1149,6 +1266,27 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 .rt-gsmart-unmet { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 12px; line-height: 1.45; color: var(--muted); }
 .rt-gsmart-unmet li { display: flex; gap: 8px; overflow-wrap: anywhere; }
 .rt-gsmart-unmet li::before { content: ""; flex: none; width: 6px; height: 6px; margin-top: 6px; border-radius: 50%; background: var(--warn, #d9a43a); }
+/* a group editor's routing preview (groupPlanBox): the keys and accounts
+   in the order the routing picked tries them now, as the homepage's
+   routing diagram lists them */
+.rt-gplan { margin: 8px 0 2px; }
+.rt-gplan-list { list-style: none; margin: 0; padding: 6px 10px; display: grid; gap: 1px; border: 1px solid var(--line); border-radius: 10px; background: var(--card-2); font-size: 12.5px; }
+.rt-gplan-list li { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 24px; }
+.rt-gplan-list li > :not(.mn, em) { flex: none; }
+.rt-gplan-list .dot { width: 6px; height: 6px; border-radius: 50%; border: 1.5px solid var(--faint); box-sizing: border-box; }
+.rt-gplan-list li.on .dot { border-color: var(--fg); background: var(--fg); }
+.rt-gplan-list .mn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+.rt-gplan-list li.off .mn { color: var(--muted); }
+.rt-gplan-list li.off > :is(.dot, img, svg, .stack) { opacity: .5; }
+.rt-gplan-list .bar { margin-left: auto; width: 36px; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.rt-gplan-list .bar > i { display: block; height: 100%; background: var(--muted); }
+.rt-gplan-list em { font-style: normal; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; margin-left: auto; padding-left: 8px; font-variant-numeric: tabular-nums; flex-shrink: 1; }
+.rt-gplan-list .bar + em { margin-left: 0; }
+.rt-gplan > .hint { margin-top: 6px; }
+@media (max-width: 520px) {
+  .rt-gplan-list .bar { display: none; }
+  .rt-gplan-list .bar + em { margin-left: auto; }
+}
 .rt-gsmart-change { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .rt-gsmart-more { flex: 1; min-width: 0; height: 26px; box-sizing: border-box; padding: 0 9px; border-radius: 7px; border: 1px solid var(--line); background: var(--card); color: var(--fg); font: inherit; font-size: 12.5px; outline: none; }
 .rt-gsmart-more:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
@@ -1181,3 +1319,172 @@ li.rt-gsmart-ghost { position: absolute; box-sizing: border-box; margin: 0; list
 .rt-gtpl-card .acts { display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 4px; }
 .rt-gtplbtn { display: inline-flex; align-items: center; gap: 4px; }
 .rt-log-head .mask-badge { margin-left: 8px; }
+/* ---- what the routing groups saved (saved.js) -------------------------- */
+/* one quiet figure in large type, green only where it says less: at the
+   top of the sidebar's foot, over the tray panel's tabs' lists, and over
+   the Routing groups page with its days drawn */
+.sv-side, .sv-strip, .sv-hero { font-variant-numeric: tabular-nums; }
+.sv-side[hidden], .sv-strip[hidden], .sv-hero[hidden] { display: none; }
+.sv-side, .sv-strip, .sv-hero:not([hidden]) { animation: sv-in .26s cubic-bezier(.23, 1, .32, 1) both; }
+@keyframes sv-in { from { opacity: 0; transform: translateY(3px); } }
+.sv-k { font-size: 11px; color: var(--muted); letter-spacing: .01em; }
+.sv-sub { font-size: 11.5px; color: var(--muted); }
+.sv-sub b { display: inline-block; color: var(--green); font-weight: calc(600 + var(--ui-shift, 0)); }
+
+/* the sidebar: over Settings, a card of its own */
+.side-foot > .sv-sidebox { order: -1; }
+/* a small card and its ×, which hides the small cards and leaves the
+   Routing groups page's panel (Settings › General's Routing savings,
+   On, brings them back); with Routing savings off, nothing of it is drawn;
+   the page's panel's Hide takes each group's saving line with it, and
+   the line's own Hide this line takes the lines alone */
+.sv-box { position: relative; }
+.sv-box[hidden], :root[data-savings-card="off"] .sv-box, :root[data-savings="off"] :is(.sv-box, .sv-hero, .rt-gsave), :root[data-savings-panel="off"] :is(.sv-hero, .rt-gsave), :root[data-group-savings="off"] .rt-gsave { display: none; }
+.sv-box > .sv-side { width: 100%; }
+/* .icon's 44px on a phone's page (app.css) would cover the card: drawn
+   small. Over the card's own layers */
+.sv-box > .icon.sv-x { position: absolute; z-index: 2; top: 5px; right: 5px; width: 22px; height: 22px; min-width: 0; min-height: 0; padding: 0; border-radius: 6px; color: var(--faint); transition: opacity .15s ease, color .15s ease, background-color .15s ease; }
+/* the sidebar's: a small round one on the card's corner, over neither of
+   its rows, so the fold's chevron and the figures keep their room in any
+   language (the side foot's padding holds what is past the card) */
+.sv-sidebox > .icon.sv-x { top: -7px; right: -8px; width: 18px; height: 18px; border-radius: 50%; color: var(--muted); background: var(--card); box-shadow: 0 0 0 .5px var(--line-2), 0 1px 2px rgba(0, 0, 0, .08); }
+.sv-sidebox > .icon.sv-x svg { width: 10px; height: 10px; }
+.sv-stripbox > .icon.sv-x { top: 7px; right: 16px; }
+.sv-stripbox > .sv-strip > svg { transition: opacity .15s ease; }
+/* with a mouse, there while the pointer is over the card or focus is in
+   it; on a touch screen, always */
+@media (hover: hover) and (pointer: fine) {
+  .sv-box:not(:hover, :focus-within) > .icon.sv-x { opacity: 0; pointer-events: none; }
+  .sv-box > .icon.sv-x:hover { color: var(--fg); background: var(--line); }
+  .sv-stripbox:is(:hover, :focus-within) > .sv-strip > svg { opacity: 0; }
+}
+@media (hover: none), (pointer: coarse), (pointer: none) {
+  .sv-stripbox > .sv-strip > svg { opacity: 0; }
+}
+.sv-side { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 1px; margin: 0 0 8px; padding: 6px 11px 8px; border-radius: 10px; background: var(--card); box-shadow: 0 0 0 .5px var(--line-2), 0 1px 2px rgba(0, 0, 0, .04); text-align: left; transition: background-color .15s ease, transform .12s cubic-bezier(.23, 1, .32, 1); }
+/* what folds and opens it: a button under it all, the card's size; what
+   is drawn over it lets a press through */
+.sv-side > .sv-go { position: absolute; inset: 0; z-index: 0; border-radius: inherit; }
+.sv-side > :not(.sv-go) { position: relative; z-index: 1; pointer-events: none; }
+.sv-side:has(> .sv-go:active) { transform: scale(.98); }
+@media (hover: hover) and (pointer: fine) { .sv-side:hover { background: var(--pill); } }
+.sv-head { display: flex; align-items: center; gap: 6px; min-height: 22px; }
+/* the chevron: which way a press goes, at the row's end */
+.sv-side .sv-fold { flex: none; display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin-left: auto; color: var(--faint); }
+.sv-side:not(.folded) .sv-fold svg { transform: rotate(180deg); }
+.sv-side .sv-k { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* folded: one row, the sum and the percent */
+.sv-side.folded { padding-top: 5px; padding-bottom: 5px; }
+.sv-head .sv-v { flex: none; white-space: nowrap; font-size: 14px; line-height: 1.2; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.01em; color: var(--fg); }
+.sv-head .sv-pct { flex: none; font-size: 11px; color: var(--green); font-weight: calc(600 + var(--ui-shift, 0)); white-space: nowrap; }
+/* a narrow sidebar: the percent's words give way, so the chevron stays
+   inside the card */
+.sv-side .sv-head .sv-pct { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sv-side > .sv-v { font-size: 22px; line-height: 1.2; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.02em; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sv-side .sv-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sv-spark { display: block; width: 100%; height: 20px; margin-top: 6px; overflow: visible; }
+.sv-spark .sv-area { fill: var(--green-soft); stroke: none; }
+.sv-spark .sv-line { fill: none; stroke: var(--green); stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+
+/* the tray panel: one line over the tab's list */
+.sv-strip { display: flex; align-items: center; gap: 8px; width: calc(100% - 24px); height: 36px; margin: 0 12px 8px; padding: 0 10px 0 12px; border-radius: 10px; background: var(--card); box-shadow: 0 0 0 .5px var(--line-2); color: var(--muted); text-align: left; white-space: nowrap; transition: background-color .15s ease; }
+@media (hover: hover) and (pointer: fine) { .sv-strip:hover { background: var(--pill); } }
+.sv-strip .sv-k { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: var(--fg-2); }
+.sv-strip .sv-v { font-size: 15px; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.01em; color: var(--fg); }
+.sv-strip .sv-pct { font-size: 11px; color: var(--green); font-weight: calc(600 + var(--ui-shift, 0)); }
+.sv-strip > svg { flex: none; color: var(--faint); }
+
+/* the Routing groups page: the figure, its days, and each group's */
+.sv-hero { display: flex; flex-direction: column; padding: 16px 18px 12px; border-radius: 14px; background: var(--card); border: 1px solid var(--line); }
+.sv-top { display: flex; align-items: center; gap: 8px; min-height: 26px; }
+.sv-top .sv-k { font-size: 12px; color: var(--fg-2); font-weight: calc(500 + var(--ui-shift, 0)); }
+.sv-top .sv-pers { align-self: center; flex: none; }
+.sv-top .sv-pers .opt { height: 20px; padding: 0 9px; font-size: 11px; }
+.sv-top :is(.sv-share, .sv-hide) { flex: none; font-size: 12px; }
+/* Share's sheet: the picture it copies, Save image and Copy image */
+.modal .editor.sv-sheet { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.sv-sheet .sv-pic { display: block; width: 100%; height: auto; border-radius: 10px; box-shadow: 0 0 0 .5px var(--line), 0 1px 3px rgba(0, 0, 0, .06); background: var(--bg); }
+.sv-sheet .sv-copy { min-width: 96px; }
+/* the fold: a chevron at the row's end, up while the card is open */
+.sv-top .sv-fold { flex: none; width: 24px; height: 24px; margin-right: -6px; }
+.sv-fold[aria-expanded="true"] svg { transform: rotate(180deg); }
+/* folding: what goes, under the row while the card closes over it */
+.sv-out { flex: none; pointer-events: none; }
+/* the row that was, where it stood, as its own parts fade */
+.sv-hero, .sv-side { position: relative; }
+.sv-ghost { pointer-events: none; }
+/* a phone's browser: drawn at the row's size, taken at 44 by its ::after,
+   so the folded card stays one short row */
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
+  body.web .sv-top .sv-fold { position: relative; width: 24px; height: 24px; }
+  body.web .sv-top .sv-fold::after { content: ""; position: absolute; inset: -9px -6px -9px -10px; }
+  body.web .sv-top .sv-hide { position: relative; min-height: 0; padding: 3px 7px; }
+  body.web .sv-top .sv-hide::after { content: ""; position: absolute; inset: -11px 0; }
+}
+/* folded, the card is its top row: the sum and the percent beside the label */
+.sv-hero.folded { padding-top: 9px; padding-bottom: 9px; }
+/* on a phone too: the label gives way first, the sum is said whole */
+.rt-gpage .sv-hero.folded .sv-top { gap: 10px; flex-wrap: nowrap; }
+.sv-hero.folded .sv-k { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sv-top .sv-v { flex: none; white-space: nowrap; font-size: 17px; line-height: 1.2; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.02em; color: var(--fg); }
+.sv-top .sv-pct { flex: none; font-size: 11.5px; color: var(--green); font-weight: calc(600 + var(--ui-shift, 0)); }
+.sv-top .sv-none { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; }
+.sv-big { margin-top: 4px; font-size: 40px; line-height: 1.1; font-weight: calc(600 + var(--ui-shift, 0)); letter-spacing: -.03em; color: var(--fg); }
+.sv-hero .sv-sub { margin-top: 4px; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.sv-read { margin-top: 14px; font-size: 11px; color: var(--faint); min-height: 15px; }
+.sv-chart { position: relative; height: 88px; margin-top: 4px; touch-action: pan-y; }
+.sv-chart > svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.sv-chart .sv-gap { fill: var(--green-soft); stroke: none; }
+.sv-chart .sv-alone { fill: none; stroke: var(--faint); stroke-width: 1.2; stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
+.sv-chart .sv-cost { fill: none; stroke: var(--green); stroke-width: 1.6; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.sv-rule { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px solid var(--line-2); pointer-events: none; }
+.sv-axis { display: flex; justify-content: space-between; margin-top: 4px; font-size: 10.5px; color: var(--faint); }
+.sv-none { padding: 18px 0 10px; font-size: 12.5px; color: var(--muted); }
+.sv-groups { display: flex; flex-direction: column; margin-top: 10px; border-top: .5px solid var(--line-2); padding-top: 4px; }
+.sv-group { display: flex; align-items: center; gap: 10px; height: 28px; margin: 0 -6px; padding: 0 6px; border-radius: 6px; font-size: 12.5px; color: var(--fg-2); text-align: left; transition: background-color .15s ease; }
+@media (hover: hover) and (pointer: fine) { .sv-group:hover { background: var(--pill); } }
+.sv-gname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sv-group.on { background: var(--pill); color: var(--fg); }
+.sv-group .sv-gspark { flex: none; width: 72px; height: 16px; margin: 0; }
+.sv-gsaved { flex: none; min-width: 64px; text-align: right; color: var(--fg); font-weight: calc(550 + var(--ui-shift, 0)); }
+.sv-gpct { flex: none; min-width: 72px; text-align: right; font-size: 11.5px; color: var(--green); }
+/* how a group's figure was worked out, under its row when it is picked
+   (proof.js): quiet tables, figures in tabular digits, green only for
+   what was less; it glides open and shut from proof.js */
+/* its room is its children's margins, inside it (flow-root), so a glide
+   to 0px high leaves nothing */
+.sv-proof { display: flow-root; font-size: 11.5px; color: var(--muted); }
+.sv-proof .sv-plead, .sv-proof .sv-pnote { margin: 4px 0 6px; line-height: 1.45; }
+.sv-proof > :first-child { margin-top: 8px; }
+.sv-proof > :last-child { margin-bottom: 10px; }
+.sv-pscroll { overflow-x: auto; overscroll-behavior-x: contain; }
+.sv-ptbl { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sv-ptbl th { padding: 3px 6px; font-weight: calc(500 + var(--ui-shift, 0)); font-size: 10.5px; color: var(--faint); text-align: left; border-bottom: .5px solid var(--line-2); }
+.sv-ptbl td { padding: 3px 6px; color: var(--fg-2); }
+.sv-ptbl :is(th, td):first-child { padding-left: 0; }
+.sv-ptbl :is(th, td):last-child { padding-right: 0; }
+.sv-ptbl .num { text-align: right; }
+.sv-ptbl .sv-pname { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.sv-ptbl tr.unpriced td { color: var(--faint); }
+.sv-ptbl td.less { color: var(--green); }
+.sv-ptbl tfoot td { border-top: .5px solid var(--line-2); color: var(--fg); font-weight: calc(550 + var(--ui-shift, 0)); }
+.sv-proof .sv-pmore { margin: 6px 0 10px; font-size: 11.5px; }
+.sv-proof .sv-pcallsbox { margin-top: -4px; }
+/* a new period or group's days sweep in from the left, what was spent
+   and what it would have been drawn as the days go by; the rows come in
+   once, one after another (saved.js: sweep, enter) */
+.sv-chart.sweep > svg { animation: sv-sweep .56s cubic-bezier(.23, 1, .32, 1) both; }
+@keyframes sv-sweep { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+.sv-groups.enter > .sv-group { animation: sv-row .24s cubic-bezier(.23, 1, .32, 1) both; animation-delay: calc(min(var(--i, 0), 12) * 28ms + 120ms); }
+@keyframes sv-row { from { opacity: 0; transform: translateY(4px); } }
+.rt-gpage.max520 .sv-big { font-size: 32px; }
+.rt-gpage.max520 .sv-group .sv-gspark { width: 48px; }
+.rt-gpage.max520 .sv-top { flex-wrap: wrap; }
+/* a phone: the label and Share on a line, the periods under them */
+.rt-gpage.max520 .sv-top .sv-pers { order: 1; }
+/* motion reduced, by the system or in Settings: fades, nothing moves */
+@keyframes sv-fade { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .sv-side, .sv-strip, .sv-hero:not([hidden]), .sv-chart.sweep > svg, .sv-groups.enter > .sv-group { animation-name: sv-fade; }
+}
+:root[data-motion="reduce"] :is(.sv-side, .sv-strip, .sv-hero:not([hidden]), .sv-chart.sweep > svg, .sv-groups.enter > .sv-group) { animation-name: sv-fade; }

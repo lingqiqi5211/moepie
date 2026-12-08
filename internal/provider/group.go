@@ -1041,6 +1041,15 @@ func GroupFinder() func(id string) (Group, []Member, bool) {
 	}
 }
 
+// MembersOf are g's models ready now, in its order, for a draft not saved yet
+// as well: g itself replaces any saved group of its id among the groups.
+func MembersOf(g Group) []Member {
+	entries := providerEntries()
+	all := slices.DeleteFunc(slices.Clone(groupsIn(entries)), func(x Group) bool { return x.ID == g.ID })
+	g = withMatches(entries, cloneGroups([]Group{g})[0])
+	return membersIn(entries, append(all, g), g)
+}
+
 // groupOf is the group of an id among all, unless it was removed.
 func groupOf(all []Group, id string) (Group, bool) {
 	for _, g := range all {

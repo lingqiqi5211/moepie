@@ -51,6 +51,7 @@ function serve(lang, posts, members) {
     }
     if (url.pathname === "/api/gateway/history") return json({ cut: false, days: [], routes: [] });
     if (url.pathname === "/api/groups") return json(groups(members));
+    if (url.pathname === "/api/groups/savings" || url.pathname === "/api/groups/saved" || url.pathname === "/api/groups/plan") return json({});
     if (url.pathname.startsWith("/api/groups/")) {
       posts.push({ path: url.pathname, body: JSON.parse(r.request().postData() || "{}") });
       return json(groups(members));
@@ -78,7 +79,7 @@ async function open(engine, lang, width, members, t) {
   const errors = [], posts = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.route("**/*", serve(lang, posts, members));
-  await page.goto("http://magpie.test/?view=routing&tab=groups");
+  await page.goto("http://magpie.test/?view=groups");
   const card = page.locator(".rt-group", { hasText: "Sol" });
   await card.waitFor();
   return { page, card, errors, posts };

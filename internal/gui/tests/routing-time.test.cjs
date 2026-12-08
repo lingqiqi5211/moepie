@@ -58,6 +58,7 @@ function serve(lang, posts) {
     if (url.pathname === "/api/gateway/history") return json({ cut: false, days: [], routes: [] });
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
     if (url.pathname === "/api/groups") return json(groups());
+    if (url.pathname === "/api/groups/savings" || url.pathname === "/api/groups/saved" || url.pathname === "/api/groups/plan") return json({});
     if (url.pathname.startsWith("/api/groups/")) {
       posts.push({ path: url.pathname, body: JSON.parse(r.request().postData() || "{}") });
       return json(groups());
@@ -82,14 +83,19 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const errors = [], posts = [];
       page.on("pageerror", (e) => errors.push(e.message));
       await page.route("**/*", serve(lang, posts));
-      // the trace sits on the live tab: the rule that matched, told by its hours
-      await page.goto("http://magpie.test/?view=routing&tab=view");
+      await page.goto("http://magpie.test/?view=routing");
+      const group = page.locator(".rt-group").first();
+      await group.waitFor({ state: "attached" });
+
+      // the trace: the rule that matched, told by its hours
       await page.waitForFunction((s) => document.documentElement.innerText.includes(s), w.cond);
       const said = await page.evaluate(() => document.documentElement.innerText);
       assert(said.includes(w.story), `the rule that matched is told: ${said.slice(0, 400)}`);
+      await page.evaluate(() => window.show("groups"));
+      await group.waitFor();
 
       // then the groups' pane (picked from the sidebar's Routing submenu)
-      await page.goto("http://magpie.test/?view=routing&tab=groups");
+      await page.goto("http://magpie.test/?view=groups");
       const group = page.locator(".rt-group").first();
       await group.waitFor();
 
@@ -113,7 +119,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       // reader wheels Add a rule into view first: the editor runs past the
       // fold since the hints under Routing (a click's scroll is put back)
       const wheelTo = async (x) => {
-        const d = await x.evaluate((e) => { const v = document.querySelector("#view-routing");
+        const d = await x.evaluate((e) => { const v = document.querySelector("#view-groups");
           return Math.round(e.getBoundingClientRect().top - v.getBoundingClientRect().top - v.clientHeight / 2); });
         await page.mouse.move(550, 400);
         await page.mouse.wheel(0, d);

@@ -20,8 +20,11 @@ func TestSettingsSaveKeepsCorruptFile(t *testing.T) {
 	for _, tc := range []struct{ path, body string }{
 		{"/api/settings", `{"theme":"light"}`},
 		{"/api/settings/quota-left", `{"on":true}`},
+		{"/api/plugin-pages/fold", `{"folded":true}`},
+		{"/api/nav/fold", `{"group":"models","folded":true}`},
 		{"/api/providers/groups", `{"groups":[{"id":"g1","name":"Relays","members":["relay"]}]}`},
 		{"/api/providers/groups/fold", `{"id":"g1","folded":true}`},
+		{"/api/settings/savings", `{"on":false}`},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			h := t.TempDir()
@@ -154,7 +157,10 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		RequestArchiveMaxMB:     64,
 		GatewayConversations:    true,
 		QuotaLeft:               true,
+		NoSavings:               true,
 		UsageOrder:              []string{"kimi", "codex"},
+		PluginPagesFolded:       true,
+		NavFolded:               []string{"insights", "work"},
 		ProviderGroups:          []settings.ProviderGroup{{ID: "g1", Name: "Relays", Members: []string{"relay"}, Folded: true}},
 		ProviderUngroupedAt:     &ungroupedAt,
 		ProviderUngroupedFolded: true,
@@ -219,8 +225,11 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	// the Routing groups page's defaults for every group (groups/defaults)
 	was.GroupSink, was.GroupFirstToken, was.GroupPatience = true, 30, 120
 	cap := 60
-	was.RetryAfterCap = &cap // the Models page's RetryAfterCap row
-	was.ConciseOutput = true // Settings › Models › Replies' Concise output, drawn by the gateway settings plugin, sent by its own row alone
+	was.RetryAfterCap = &cap  // the Models page's RetryAfterCap row
+	was.ConciseOutput = true  // Settings › Models › Replies' Concise output, drawn by the gateway settings plugin, sent by its own row alone
+	was.NoSavingsCard = true  // a small savings card's ×, settings/savings
+	was.NoSavingsPanel = true // the Routing groups page's panel's Hide, settings/savings
+	was.NoGroupSavings = true // a group's saving line's Hide this line, settings/savings
 	if err := settings.Save(was); err != nil {
 		t.Fatal(err)
 	}
