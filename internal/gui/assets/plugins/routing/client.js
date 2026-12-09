@@ -5928,6 +5928,16 @@ function routingPage(part) {
   // 4 of 22 accounts when none it sends through could be)
   const routedMembers = (g) => g.routing === "manual" ? [g.members.includes(g.pick) ? g.pick : g.members[0]].filter(Boolean)
     : g.members.filter((id) => !(g.off || []).includes(id));
+  // barMember: whether i, a member of g, is one whose plan the group
+  // can use: one it sends to (routedMembers), not a group, its provider
+  // known and on and the member not switched off in the group. The
+  // Tokens row (planTokens) and the plan bars (groupQuota) both count
+  // these, so the bars say no provider the row leaves out (chen on
+  // Discord, v0.1.6001: DeepSeek V4.1 Flash cc's bars listed Opencode,
+  // Command Code, WorkBuddy and WorkBuddy AI, each switched off in the
+  // group, as what it can use, over a Tokens row of 0/9)
+  const barMember = (g, i, routed = routedMembers(g)) => g.members.includes(i.id) && !i.group && !!i.provider && !i.providerOff
+    && !(g.off || []).includes(i.id) && routed.includes(i.id);
   // newestFirst: a copy of models as a picker offers them (elis_pina on
   // X: 根据模型的推出时间进行排序), each provider's together where its first
   // stands, the newest release first, the undated after in the provider's
@@ -6032,17 +6042,18 @@ function routingPage(part) {
   // the accounts the group can send it through, together (CryptoSarom on
   // X): "WorkBuddy AI, 3 accounts: Credits 1,145 / 1,500 credits · 76%
   // left". From the Usage page's readings (mergeQuotas), nothing read
-  // for it; a member that is a group, or whose provider is off, has none.
+  // for it; a member that is a group, whose provider is off, or that the
+  // group doesn't send to (barMember: switched off in it, not a manual
+  // group's pick) has none, as the Tokens row counts none of its accounts.
   // Each account's own is on the Usage page.
   function groupQuota(g) {
     if (!Array.isArray(quotas)) return [];
-    const members = shownMembers(g), seen = new Set(), lines = [];
+    const routed = routedMembers(g), seen = new Set(), lines = [];
     for (const i of g.memberInfo || []) {
-      if (!members.includes(i.id) || i.group || i.providerOff || !i.provider || seen.has(i.provider)) continue;
-      seen.add(i.provider);
-      const pvQuotas = quotas.filter((q) => !q.from && q.provider === i.provider);
-      const readWin = (q) => q.error || q.windows?.length;
-      const subs = pvQuotas.some(readWin) ? pvQuotas.filter((q) => readWin(q) || q.balance) : [];
+      if (!barMember(g, i, routed)) continue;
+      const { key, subs } = memberCards(i);
+      if (seen.has(key)) continue;
+      seen.add(key);
       if (!subs.length) continue;
       // mergeQuotas is quotaall.js's: once it is in, the groups are drawn again
       if (!window.mergeQuotas) { quotaAllJS().then(() => { groupsQuotas = null; if (shown()) groupsReadAgain(); }); return []; }
@@ -6248,7 +6259,7 @@ function routingPage(part) {
     for (const i of g.memberInfo || []) {
       if (!g.members.includes(i.id) || i.group || !i.provider) continue;
       if (i.providerOff || (g.off || []).includes(i.id)) { if (g.routing !== "manual") out.off.push(i); continue; }
-      if (!routed.includes(i.id)) continue;
+      if (!barMember(g, i, routed)) continue;
       const { key, subs } = memberCards(i);
       if (seen.has(key) || !subs.length) continue;
       seen.add(key);
