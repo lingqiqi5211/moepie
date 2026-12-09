@@ -1032,6 +1032,9 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if s.NoGroupSavings {
 			boot["noGroupSavings"] = true
 		}
+		if s.NoGroupTokens {
+			boot["noGroupTokens"] = true
+		}
 		// a browser tab keeps its own font choice (fonts.js)
 		if !isWeb(w) {
 			boot["uiFont"], boot["codeFont"] = s.UIFont, s.CodeFont
@@ -1585,6 +1588,8 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			} else {
 				in.NoSavingsCard, in.NoSavingsPanel, in.NoGroupSavings = cur.NoSavingsCard, cur.NoSavingsPanel, cur.NoGroupSavings
 			}
+			// nor whether every routing group's Tokens row is hidden (settings/group-tokens)
+			in.NoGroupTokens = cur.NoGroupTokens
 			// nor whether a value masked for the first time is told (Must2333)
 			if _, sent := fields["maskAlert"]; !sent {
 				in.MaskAlert = cur.MaskAlert
@@ -1999,6 +2004,31 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if in.Groups != nil {
 			s.NoGroupSavings = !*in.Groups
 		}
+		if err := settings.Save(s); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
+	// whether every routing group's Tokens row is shown (NoGroupTokens,
+	// chen on Discord, 12-09): the row's right-click Hide this line and
+	// Settings › General › Advanced's Tokens on group cards
+	mux.HandleFunc("POST /api/settings/group-tokens", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ On *bool }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		if in.On == nil {
+			http.Error(rw, `send "on"`, http.StatusBadRequest)
+			return
+		}
+		s, err := settings.LoadChecked()
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		s.NoGroupTokens = !*in.On
 		if err := settings.Save(s); err != nil {
 			fail(rw, err)
 			return

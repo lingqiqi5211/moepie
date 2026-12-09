@@ -44,6 +44,14 @@ window.drawGeneralMore = function drawGeneralMore(s) {
     writingPrefs(api("settings/savings", { groups: v === "on" }))
       .then((ns) => { prefs = state.settings = ns; renderSettings(); window.routingSavedShown?.(); })
       .catch(settingsErr)));
+  // Tokens on group cards: every routing group's Tokens row (chen on
+  // Discord, 12-09); the row's right-click Hide this line turns it off
+  // and says to come here
+  const tokensOff = !!s.noGroupTokens && hasGroups;
+  $("#groupTokensSegs")?.replaceChildren(segs([["off", t("Off")], ["on", t("On")]], !tokensOff ? "on" : "off", (v) =>
+    writingPrefs(api("settings/group-tokens", { on: v === "on" }))
+      .then((ns) => { prefs = state.settings = ns; renderSettings(); window.routingSavedShown?.(); })
+      .catch(settingsErr)));
   $("#generalMore").hidden = gatewayMode && !hasGroups;
-  if (((ids || first) && !gatewayMode) || groupsOff) $("#generalMore").open = true;
+  if (((ids || first) && !gatewayMode) || groupsOff || tokensOff) $("#generalMore").open = true;
 };
