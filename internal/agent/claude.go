@@ -2917,13 +2917,24 @@ func claudeStandInAt(at place, path, model string) string {
 		return main
 	}
 	m := strings.ToLower(model)
+	tier := func(k string) string {
+		if v := env(k); v != "" && bare(v) != bare(model) {
+			// nor does one on a provider deleted or turned off: the
+			// tier is left as set, for when the provider is back (#9089)
+			if ref := bare(v); strings.Contains(ref, "/") && !isMagpie(ref) {
+				return ""
+			}
+			return v
+		}
+		return ""
+	}
 	for _, t := range claudeTiers {
 		if strings.Contains(m, t) {
-			if v := env(tierEnv(t)); v != "" {
+			if v := tier(tierEnv(t)); v != "" {
 				return v
 			}
 			if t == "haiku" {
-				if v := env("ANTHROPIC_SMALL_FAST_MODEL"); v != "" {
+				if v := tier("ANTHROPIC_SMALL_FAST_MODEL"); v != "" {
 					return v
 				}
 			}
