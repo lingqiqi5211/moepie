@@ -8664,7 +8664,9 @@ func requestModel(body []byte) ([]byte, string, error) {
 		return nil, "", err
 	}
 	if model != q.Model {
-		body = withModel(body, model)
+		// only the model changes: a map written again sorted the agent's
+		// fields, escaped its <, > and &, and copied the body twice over
+		body = rewriteModel(body, model)
 	}
 	return body, model, nil
 }
