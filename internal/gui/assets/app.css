@@ -5580,6 +5580,29 @@ body .row.agent .ag-prefs .row.pref .who { display: block; }
   padding: 11px 13px 13px;
   border-top: 1px dashed var(--line);
 }
+#subscriptionUsage.wide .subscription-card.wide-full .v4-acct-row.open > .subscription-error {
+  margin: 0;
+  padding: 6px 13px 10px;
+}
+#subscriptionUsage.wide .subscription-card.wide-full .v4-acct-row.brief:not(.v4-row-grid) {
+  padding: 9px 13px 10px;
+}
+#subscriptionUsage.wide .subscription-card.wide-full .v4-acct-row.brief:not(.v4-row-grid) > .subscription-account.brief {
+  margin: 0 0 6px;
+  padding: 0;
+}
+#subscriptionUsage.wide .subscription-card.wide-full .v4-acct-row.brief:not(.v4-row-grid) > .subscription-account.brief:last-child {
+  margin-bottom: 0;
+}
+#subscriptionUsage.wide .subscription-card.wide-full .v4-acct-row.brief:not(.v4-row-grid) > .quota-windows.brief {
+  margin: 0;
+}
+#subscriptionUsage.wide .subscription-card.wide-full .v4-acct-row.brief:not(.v4-row-grid) > .quota-balance {
+  margin: 6px 0 0;
+}
+#subscriptionUsage.wide .subscription-card.wide-full .v4-acct-row.brief:not(.v4-row-grid) > .subscription-error {
+  margin: 4px 0 0;
+}
 #subscriptionUsage.wide .subscription-card.wide-full .quota-accts-more,
 #subscriptionUsage.wide .subscription-card.wide-full .quota-keys-more {
   display: block;
@@ -5648,8 +5671,39 @@ body .row.agent .ag-prefs .row.pref .who { display: block; }
   font-size: 10.5px;
 }
 #subscriptionUsage.wide .subscription-card.wide-full .v4-row-grid > .quota-windows.brief {
+  grid-column: 2;
+  grid-row: 1 / span 4;
+  align-self: start;
   margin: 0;
   min-width: 0;
+}
+#subscriptionUsage.wide .subscription-card.wide-full .v4-row-grid > .quota-balance {
+  grid-column: 1;
+  margin: -2px 0 0 14px;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--ctl-fg);
+}
+#subscriptionUsage.wide .subscription-card.wide-full .v4-row-grid > .quota-balance b {
+  margin-left: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg-2);
+}
+#subscriptionUsage.wide .subscription-card.wide-full .v4-row-grid > .quota-balance.parts {
+  gap: 3px;
+}
+#subscriptionUsage.wide .subscription-card.wide-full .v4-row-grid > .quota-balance.parts .bal-part {
+  display: flex;
+  gap: 5px;
+}
+#subscriptionUsage.wide .subscription-card.wide-full .v4-row-grid > .quota-balance.parts .bal-part b {
+  margin-left: 0;
+  font-size: 11px;
+}
+#subscriptionUsage.wide .subscription-card.wide-full .v4-row-grid > .wb-checkin {
+  grid-column: 1 / -1;
+  margin: 2px 0 0;
 }
 #subscriptionUsage.wide .subscription-card.wide-full .v4-row-grid > .subscription-account.brief > .quota-acct-fold {
   position: absolute;
@@ -5662,6 +5716,13 @@ body .row.agent .ag-prefs .row.pref .who { display: block; }
   grid-template-columns: minmax(0, 1.15fr) minmax(0, 1.25fr);
   gap: 8px 12px;
   min-width: 0;
+}
+#subscriptionUsage.wide .subscription-card.wide-full .v4-win-extra {
+  grid-column: 1 / -1;
+}
+#subscriptionUsage .v4-win-exlbl {
+  font-size: 10px;
+  color: var(--ctl-fg);
 }
 #subscriptionUsage.wide .subscription-card.wide-full .v4-pool-cols {
   display: grid;
@@ -6055,10 +6116,6 @@ body .row.agent .ag-prefs .row.pref .who { display: block; }
 #subscriptionUsage.wide .subscription-card:is(.wide-half, .wide-third):not(.several):has(> .q-body.has-viz > .q-viz > .balance-curve) > .q-body.has-viz > .q-viz > .balance-curve > .qv {
   margin-top: auto;
 }
-#subscriptionUsage.wide .subscription-card.wide-third .quota-balance .bal-n {
-  font-size: 18px;
-  font-weight: 700;
-}
 
 /* Readable wrapped check-in status notes (flat tint, no nested card border) */
 #subscriptionUsage .wb-checkin {
@@ -6424,6 +6481,14 @@ body .row.agent .ag-prefs .row.pref .who { display: block; }
 #subscriptionUsage.wide.v4-narrow .subscription-card.wide-full .v4-row-grid > .subscription-account.brief {
   padding-right: 30px;
 }
+#subscriptionUsage.wide.v4-narrow .subscription-card.wide-full .v4-row-grid > .quota-windows.brief,
+#subscriptionUsage.wide.v4-narrow .subscription-card.wide-full .v4-row-grid > .quota-balance {
+  grid-column: auto;
+  grid-row: auto;
+}
+#subscriptionUsage.wide.v4-narrow .subscription-card.wide-full .v4-win-empty {
+  display: none;
+}
 #subscriptionUsage.wide.v4-narrow .subscription-card.wide-full .v4-2win-cols,
 #subscriptionUsage.wide.v4-narrow .subscription-card.wide-full .v4-pool-cols {
   grid-template-columns: minmax(0, 1fr);
@@ -6448,6 +6513,14 @@ body .row.agent .ag-prefs .row.pref .who { display: block; }
   }
   #subscriptionUsage.wide .subscription-card.wide-full .v4-row-grid > .subscription-account.brief {
     padding-right: 30px;
+  }
+  #subscriptionUsage.wide .subscription-card.wide-full .v4-row-grid > .quota-windows.brief,
+  #subscriptionUsage.wide .subscription-card.wide-full .v4-row-grid > .quota-balance {
+    grid-column: auto;
+    grid-row: auto;
+  }
+  #subscriptionUsage.wide .subscription-card.wide-full .v4-win-empty {
+    display: none;
   }
   #subscriptionUsage.wide .subscription-card.wide-full .v4-2win-cols,
   #subscriptionUsage.wide .subscription-card.wide-full .v4-pool-cols {
