@@ -15,6 +15,13 @@ on:
         description: 'Publish after checks (off builds artifacts only)'
         type: boolean
         default: false
+      mac_runner:
+        description: 'macOS build backend: auto (GitHub first, Codemagic fallback) or codemagic (skip GitHub Mac runners)'
+        type: choice
+        default: auto
+        options:
+          - auto
+          - codemagic
 
 permissions:
   contents: read
@@ -50,7 +57,7 @@ jobs:
 
   mac:
     needs: prepare
-    if: needs.prepare.outputs.skip != 'true'
+    if: needs.prepare.outputs.skip != 'true' && inputs.mac_runner != 'codemagic'
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     strategy:
@@ -224,6 +231,63 @@ jobs:
           path: |
             moepie-darwin-*.dmg
             moepie-darwin-*.zip
+          if-no-files-found: error
+
+  # Automatic fallback when GitHub-hosted macOS runners time out, fail, or are
+  # explicitly bypassed (mac_runner=codemagic). Builds only the missing Darwin
+  # architecture(s) on Codemagic M2 and uploads them under the same artifact
+  # names so downstream publish and release-assets.mjs stay unchanged.
+  mac-fallback:
+    needs: [prepare, mac]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.skip != 'true' &&
+      needs.mac.result != 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout workflow scripts
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build missing macOS artifacts via Codemagic
+        id: fallback
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          CODEMAGIC_APP_ID: ${{ secrets.CODEMAGIC_APP_ID }}
+          CODEMAGIC_API_TOKEN: ${{ secrets.CODEMAGIC_API_TOKEN }}
+          CODEMAGIC_BRANCH: main
+          OUT_DIR: dist-fallback
+        run: node .github/scripts/codemagic-mac-fallback.mjs
+
+      - name: Upload fallback darwin/arm64 artifacts
+        if: steps.fallback.outputs.built_arm64 == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: build-darwin-arm64
+          path: |
+            dist-fallback/arm64/moepie-darwin-arm64.dmg
+            dist-fallback/arm64/moepie-darwin-arm64.zip
+          if-no-files-found: error
+
+      - name: Upload fallback darwin/amd64 artifacts
+        if: steps.fallback.outputs.built_amd64 == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: build-darwin-amd64
+          path: |
+            dist-fallback/amd64/moepie-darwin-amd64.dmg
+            dist-fallback/amd64/moepie-darwin-amd64.zip
           if-no-files-found: error
 
   # The terminal-only moepie (no GUI, no cgo) and the Windows app (WebView2,
@@ -537,7 +601,16 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [prepare, mac, cli, windows-check, linux, arch]
+    needs: [prepare, mac, mac-fallback, cli, windows-check, linux, arch]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.skip != 'true' &&
+      needs.cli.result == 'success' &&
+      needs.windows-check.result == 'success' &&
+      needs.linux.result == 'success' &&
+      needs.arch.result == 'success' &&
+      (needs.mac.result == 'success' || needs.mac-fallback.result == 'success')
     runs-on: ubuntu-latest
     permissions:
       contents: write
