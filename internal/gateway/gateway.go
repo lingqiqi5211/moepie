@@ -2021,7 +2021,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	// the log has the body as it went: masked, or as written where it
 	// went so
 	logBody := func(b []byte) {
-		call.RequestBody, call.RequestTruncated = captureRequestBody(b)
+		call.RequestBody, call.RequestTruncated = keptRequestBody(b)
 		if wholeBodies {
 			call.wholeIn = b
 		}
@@ -6390,7 +6390,9 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		}
 		return b
 	}
-	buf := make([]byte, 32<<10)
+	bufp := passBufs.Get().(*[]byte)
+	defer putPassBuf(bufp)
+	buf := *bufp
 	var rerr error
 	// atLine says whether what the client has ends a line, so what is
 	// appended below begins one of its own: appended after a line still
