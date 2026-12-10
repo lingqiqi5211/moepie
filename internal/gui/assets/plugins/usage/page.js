@@ -6911,6 +6911,8 @@ function decorateQuotaUI() {
         }
         const isPoolTable = poolOrder.length === 2 && rowInfos.length >= 2;
         const isTwoWinTable = !isPoolTable && poolOrder.length < 2 && rowInfos.length >= 2 && rowInfos.some((r) => r.pools.length === 1 && r.pools[0].order?.length === 2);
+        const sample2 = isTwoWinTable ? (rowInfos.find((r) => r.pools.length === 1 && r.pools[0].order?.length === 2)?.pools[0].order || []) : [];
+        const twoWinCols = sample2.length === 2 ? sample2.map((w) => w.name) : [t("5 hours"), t("7 days")];
 
         // Build brief row contents first so .v4-tbl-head only renders directly above
         // the first folded table row (never floating awkwardly over an expanded row).
@@ -6929,15 +6931,40 @@ function decorateQuotaUI() {
             info.qw.dataset.rgStyle = quotaStyle;
             info.row.classList.add("v4-row-grid", "tbl-pools");
             changed = true;
-          } else if (isTwoWinTable && info.pools.length === 1 && info.pools[0].order?.length === 2) {
-            const [w0, w1] = info.pools[0].order;
-            const cells = el("div", "v4-2win-cols");
-            for (const it of [w0, w1]) {
+          } else if (isTwoWinTable && info.items.length) {
+            const slots = [null, null], extraItems = [];
+            for (const it of info.items) {
+              let idx = twoWinCols.findIndex((c, ci) => !slots[ci] && c === it.name);
+              if (idx < 0 && twoWinCols.length === 2 && rgIsShort(twoWinCols[0]) !== rgIsShort(twoWinCols[1])) {
+                idx = twoWinCols.findIndex((c, ci) => !slots[ci] && rgIsShort(c) === rgIsShort(it.name));
+              }
+              if (idx >= 0) slots[idx] = it;
+              else extraItems.push(it);
+            }
+            if (!slots[0] && !slots[1] && info.pools.length === 1 && info.pools[0].order?.length === 2) {
+              slots[0] = info.pools[0].order[0];
+              slots[1] = info.pools[0].order[1];
+              extraItems.length = 0;
+            }
+            const buildCell = (it) => {
+              if (!it) {
+                const empty = el("div", "v4-win-cell v4-win-empty");
+                empty.setAttribute("aria-hidden", "true");
+                return empty;
+              }
               const cell = el("div", "v4-win-cell");
               cell.append(rgGaugeEl(it, { tag: rgShortWin(it.name) }));
               const metaEl = rgWinMetaEl(it);
               if (metaEl) cell.append(metaEl);
               cell.title = [it.name, it.q.querySelector(".quota-n")?.textContent.trim(), it.meta?.fullReset].filter(Boolean).join(" · ");
+              return cell;
+            };
+            const cells = el("div", "v4-2win-cols");
+            cells.append(buildCell(slots[0]), buildCell(slots[1]));
+            for (const ex of extraItems) {
+              const cell = buildCell(ex);
+              cell.classList.add("v4-win-extra");
+              cell.prepend(el("span", "v4-win-exlbl", ex.name));
               cells.append(cell);
             }
             info.qw.replaceChildren(cells);
@@ -6958,11 +6985,10 @@ function decorateQuotaUI() {
             tblHead.append(el("span", "", t("Account & plan")));
             for (const pn of poolOrder) tblHead.append(el("span", "", pn));
           } else {
-            const sample = rowInfos.find((r) => r.pools[0]?.order?.length === 2)?.pools[0].order || [];
             tblHead.append(
               el("span", "", t("Account · Suffix")),
-              el("span", "", sample[0]?.name || t("5 hours")),
-              el("span", "", sample[1]?.name || t("7 days"))
+              el("span", "", twoWinCols[0]),
+              el("span", "", twoWinCols[1])
             );
           }
           firstBrief.row.before(tblHead);
