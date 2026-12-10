@@ -116,3 +116,16 @@ test("windows keep their family and pool, apart by them", () => {
   ], now);
   assert.deepEqual(r.windows.map((w) => [w.pool, w.used]), [["Gemini", 20], ["Claude & GPT", 80]]);
 });
+
+test("includeSinglePlan keeps 1-account plans alongside multi-account plans; combinePlans averages all", () => {
+  const subs = [
+    acct("p1", [{ name: "5 hours", pool: "Gemini", used: 0 }], { plan: "Google AI Pro" }),
+    acct("p2", [{ name: "5 hours", pool: "Gemini", used: 0 }], { plan: "Google AI Pro" }),
+    acct("u1", [{ name: "5 hours", pool: "Gemini", used: 6 }], { plan: "Google AI Ultra" }),
+  ];
+  const byPlan = JSON.parse(JSON.stringify(ctx.mergeQuotas(subs, now, { includeSinglePlan: true })));
+  assert.deepEqual(byPlan.windows.map((w) => [w.plan, w.accounts, w.used]), [["Google AI Pro", 2, 0], ["Google AI Ultra", 1, 6]]);
+  assert.deepEqual(byPlan.planTotals, { "Google AI Pro": 2, "Google AI Ultra": 1 });
+  const combined = JSON.parse(JSON.stringify(ctx.mergeQuotas(subs, now, { combinePlans: true })));
+  assert.deepEqual(combined.windows.map((w) => [w.accounts, w.used]), [[3, 2]]);
+});

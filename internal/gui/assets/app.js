@@ -3258,9 +3258,11 @@ function dragCards(e, handle, card, list, cards, commit, idle = () => {}, layout
   const place = layout?.(rects) || ((order) => { const at = []; order.forEach((i, k) => { at[i] = { left: rects[k].left, top: rects[k].top }; }); return at; });
   const orderTo = (to) => { const o = cards.map((_, i) => i); o.splice(to, 0, ...o.splice(from, 1)); return o; };
   const { scroll, scroll0, speedAt } = dragScroll(list);
-  let dragging = false, ended = false, to = from, x = e.clientX, y = e.clientY, frame = 0, lastTime = 0, slot = null;
+  let dragging = false, ended = false, to = from, last = -1, x = e.clientX, y = e.clientY, frame = 0, lastTime = 0, slot = null;
   const x0 = x, y0 = y, t0 = performance.now(), pointer = e.pointerId;
   const r0 = rects[from], box = list.getBoundingClientRect();
+  const pl = [], plan = (i) => pl[i] || (pl[i] = place(orderTo(i)));
+  const t3 = (a, b) => `translate3d(${a}px,${b}px,0)`;
   const paint = (time) => {
     frame = 0;
     if (!card.isConnected) return finish(false);
@@ -3270,28 +3272,30 @@ function dragCards(e, handle, card, list, cards, commit, idle = () => {}, layout
     const speed = speedAt(y);
     if (speed) scroll.scrollTop += speed * dt * .6;
     const dx = x - x0, dy = y - y0 + scroll.scrollTop - scroll0;
-    card.style.transform = `translate(${dx}px, ${dy}px)`;
+    card.style.transform = t3(dx, dy);
     const fx = r0.left + dx, fy = r0.top + dy, far = (at) => Math.hypot(at[from].left - fx, at[from].top - fy);
-    let at = place(orderTo(to)), best = far(at) - 8;
+    let at = plan(to), best = far(at) - 8;
     for (let i = 0; i < cards.length; i++) {
       if (i === to) continue;
-      const a = place(orderTo(i)), d = far(a);
+      const a = plan(i), d = far(a);
       if (d < best) { best = d; to = i; at = a; }
     }
-    cards.forEach((c, i) => {
-      if (i === from) return;
-      const mx = at[i].left - rects[i].left, my = at[i].top - rects[i].top;
-      c.style.transform = Math.abs(mx) > .5 || Math.abs(my) > .5 ? `translate(${mx}px, ${my}px)` : "";
-    });
-    const fresh = !slot;
-    if (fresh) {
-      slot = el("div", "drag-slot");
-      slot.setAttribute("aria-hidden", "true");
-      slot.style.width = r0.width + "px";
-      slot.style.height = r0.height + "px";
+    if (!slot || to !== last) {
+      last = to;
+      cards.forEach((c, i) => {
+        if (i === from) return;
+        const mx = at[i].left - rects[i].left, my = at[i].top - rects[i].top;
+        c.style.transform = Math.abs(mx) > .5 || Math.abs(my) > .5 ? t3(mx, my) : "";
+      });
+      const fr = !slot;
+      if (fr) {
+        slot = el("div", "drag-slot");
+        slot.setAttribute("aria-hidden", "true");
+        slot.style.cssText = `width:${r0.width}px;height:${r0.height}px`;
+      }
+      slot.style.transform = t3(at[from].left - box.left - list.clientLeft, at[from].top - box.top - list.clientTop);
+      if (fr) list.prepend(slot);
     }
-    slot.style.transform = `translate(${at[from].left - box.left - list.clientLeft}px, ${at[from].top - box.top - list.clientTop}px)`;
-    if (fresh) list.prepend(slot);
     if (speed) frame = requestAnimationFrame(paint);
   };
   const move = (ev) => {
@@ -16212,11 +16216,11 @@ function usageHandle(sub, card) {
   };
   b.onpointerdown = (e) => {
     if (usageArranging) return;
-    const list = $("#subscriptionUsage");
-    usageArranging = dragCards(e, b, card, list, [...list.children], (to) => moveUsage(sub.provider, to), () => {
+    const list = $("#subscriptionUsage"), cards = [...list.children];
+    usageArranging = dragCards(e, b, card, list, cards, (to) => moveUsage(sub.provider, to), () => {
       usageArranging = false;
       if (usageRenderPending) { usageRenderPending = false; renderQuotas(); }
-    });
+    }, window.usageDragLayout?.(list, cards));
   };
   return b;
 }
@@ -16596,12 +16600,15 @@ function sparkGap(points, start, reset, now, w, h) {
 // either (the vendor doesn't say which), as short as a panel row needs.
 function planTerm(q) {
   if (!q.until) return "";
-  const date = new Date(q.until).toLocaleDateString(intlLang(), { month: "short", day: "numeric" });
+  const d = new Date(q.until);
+  if (!(d.getUTCFullYear() < 2100)) return "";
+  const date = d.toLocaleDateString(intlLang(), { month: "short", day: "numeric" });
   return t(q.renew === "auto" ? "Renews {date}" : q.renew === "off" ? "Expires {date}" : "Until {date}", { date });
 }
 function planSpan(q) {
-  const s = el("span", "plan", [q.plan, planTerm(q)].filter(Boolean).join(" · "));
-  if (q.until) s.title = t(q.renew === "auto" ? "Renews {date}" : q.renew === "off" ? "Expires {date}" : "Until {date}", { date: new Date(q.until).toLocaleString(intlLang()) });
+  const term = planTerm(q);
+  const s = el("span", "plan", [q.plan, term].filter(Boolean).join(" · "));
+  if (term) s.title = t(q.renew === "auto" ? "Renews {date}" : q.renew === "off" ? "Expires {date}" : "Until {date}", { date: new Date(q.until).toLocaleString(intlLang()) });
   return s;
 }
 
@@ -18298,6 +18305,7 @@ function quotaWindows(sub) {
     if (w.historyMissing) track.style.visibility = "hidden";
     track.append(fill);
     quota.append(labels);
+    if (w.unlimited) quota.dataset.unlimited = "1";
     if (!w.unlimited && !quotaNoShare(w) && w.used != null) {
       quota.append(track);
       // the tightest of an account's windows is the one with least left
@@ -18305,7 +18313,7 @@ function quotaWindows(sub) {
       if (to100(w.used) > 90) quota.classList.add("low");
       // where an even pace through the window would be by now
       const s = Date.parse(w.startsAt), e = Date.parse(w.resetsAt), f = (Date.now() - s) / (e - s);
-      if (!sub.history && f > 0 && f < 1) {
+      if (!sub.history && f > 0 && f < 1 && !cardHide.includes("pace")) {
         const tick = el("b", "quota-tick");
         tick.style.left = ((quotaLeft ? 1 - f : f) * 100).toFixed(1) + "%";
         track.classList.add("paced");
@@ -24227,7 +24235,9 @@ window.noteAccounts = noteAccounts;
     for (const p of providers?.plugins || []) for (const n of [p.id, p.pid, p.name]) if (n) not.add(String(n).toLowerCase());
     for (const q of quotas || []) {
       for (const n of [q.provider, q.name, q.plan]) if (n) not.add(String(n).toLowerCase());
-      all.add((q.user || "").trim());
+      const u = (q.user || "").trim();
+      all.add(u);
+      for (const s of u.split(" · ")) all.add(s.trim());
       if (q.alias && !q.named && q.alias !== q.seat) all.add(q.alias.trim());
     }
     for (const a of state?.agents || []) for (const n of [a.id, a.name]) if (n) not.add(String(n).toLowerCase());
@@ -24389,10 +24399,11 @@ window.noteAccounts = noteAccounts;
     clearTimeout(btn._t);
     btn._t = setTimeout(() => document.body.classList.remove("masking"), 450);
   };
+  const seg = (s) => String(s || "").split(" · ").map((x) => x.trim());
   const kin = (u, pid) => {
-    const k = [u];
+    const k = [u, ...seg(u)];
     for (const p of providers?.providers || []) if (p.id === pid) for (const m of [p.accountNames, p.accountUsers]) for (const [a, n] of Object.entries(m || {})) if (a === low(u) || n === u) k.push(a, n);
-    for (const q of quotas || []) if (q.provider === pid && (q.user === u || q.alias === u)) k.push(q.user, q.alias);
+    for (const q of quotas || []) if (q.provider === pid && (q.user === u || q.alias === u)) k.push(q.user, q.alias, ...seg(q.user));
     return k.filter(Boolean).map((x) => sk(pid, x));
   };
   const paintEye = (b) => {
