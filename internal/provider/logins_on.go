@@ -60,6 +60,12 @@ func setLoginOn(agent, user string, on bool) error {
 		if u := claudeStandIn(ls); u != "" {
 			live, ok = savedLogin{Agent: agent, User: u}, true
 		}
+	} else if !ok && agent == "codex" {
+		// Codex signed out, so is the account kept access token only
+		// served in its place (codexStandIn)
+		if l, found := codexStandIn(ls); found {
+			live, ok = l, true
+		}
 	}
 	if ok && strings.EqualFold(live.User, user) {
 		// the account the agent is signed in to stays so: off, it is
@@ -289,6 +295,10 @@ func renewSaved(ctx context.Context, agent, user string, force bool, stale strin
 		accountID = a.Tokens.AccountID
 		if accountID == "" {
 			accountID = claimString(jwtClaims(a.Tokens.IDToken), "https://api.openai.com/auth", "chatgpt_account_id")
+		}
+		if l.AccessOnly {
+			// never refreshed: that would sign out where it came from
+			return accessOnlyToken(user, l.Lapsed, a, accountID, force, stale)
 		}
 		if stale != "" {
 			if a.Tokens.AccessToken != stale {
