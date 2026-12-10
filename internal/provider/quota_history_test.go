@@ -277,3 +277,148 @@ func TestQuotaHistoryKeepsAPoolsWhole(t *testing.T) {
 		t.Errorf("a window with a reset kept its whole: %+v", month[0])
 	}
 }
+
+// A vendor transiently returning 100% with reset = now + span (or dropping
+// resetsAt for one poll) and then immediately returning to the exact prior
+// fixed-deadline cycle must not split the real cycle into phantom 2-3 minute
+// segments, both while recording live and when reading/merging existing files.
+func TestQuotaHistoryTransientGlitchDebouncedAndCleaned(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t0 := time.Date(2026, 12, 6, 5, 12, 54, 0, time.UTC)
+	realReset := t0.Add(7 * 24 * time.Hour)
+	day3 := t0.Add(3 * 24 * time.Hour)
+
+	agCard := func(used float64, reset *time.Time) []SubscriptionQuota {
+		return []SubscriptionQuota{{Provider: "antigravity", Name: "Antigravity", User: "u@x.com", Windows: []QuotaWindow{
+			{Name: "7 days", Pool: "Gemini", Span: 7 * 24 * time.Hour, Aside: true, Used: used, ResetsAt: reset},
+		}}}
+	}
+
+	// 1) Write-time debounce via noteQuotaHistory/addPoint:
+	//    64.28% left -> transient 100% (reset = now + 7d) -> back to 64.28% on realReset.
+	noteQuotaHistory(agCard(10, &realReset), t0.Add(time.Hour))
+	noteQuotaHistory(agCard(35.72, &realReset), day3)
+	glitchReset := day3.Add(2*time.Minute + 7*24*time.Hour)
+	noteQuotaHistory(agCard(0, &glitchReset), day3.Add(2*time.Minute))
+	noteQuotaHistory(agCard(35.72, &realReset), day3.Add(5*time.Minute))
+	// Also test a 1-poll nil-resetsAt dropout returning to realReset.
+	noteQuotaHistory(agCard(35.72, nil), day3.Add(20*time.Minute))
+	noteQuotaHistory(agCard(36.50, &realReset), day3.Add(23*time.Minute))
+
+	pts := lineOf(t, QuotaHistories(time.Time{}, "antigravity", "u@x.com"), "u@x.com", "Gemini · 7 days")
+	for i := 1; i < len(pts); i++ {
+		if newCycle(pts[i-1], pts[i]) {
+			t.Fatalf("unexpected cycle break at index %d: %+v -> %+v", i, pts[i-1], pts[i])
+		}
+	}
+	if len(pts) < 3 || pts[0].Left != 90 || pts[len(pts)-1].Left != 63.5 {
+		t.Fatalf("unexpected points after live debounce: %+v", pts)
+	}
+
+	// 2) Read-time cleaning (parseQuotaHist) on an already-written file with
+	//    back-to-back repeated glitches (A -> G1 -> A2 -> G2 -> A3) must preserve
+	//    A, A2, A3 and drop only G1 and G2.
+	realStart := t0
+	g1At := day3.Add(2 * time.Minute)
+	g1Reset := g1At.Add(7 * 24 * time.Hour)
+	g2At := day3.Add(8 * time.Minute)
+	g2Reset := g2At.Add(7 * 24 * time.Hour)
+	dirty := quotaHist{
+		"antigravity|dirty@x.com": {
+			"Gemini · 7 days": {
+				{At: t0.Add(time.Hour), Left: 90, Start: &realStart, ResetsAt: &realReset},
+				{At: day3, Left: 64.28, Start: &realStart, ResetsAt: &realReset},
+				{At: g1At, Left: 100, Start: &g1At, ResetsAt: &g1Reset},
+				{At: day3.Add(5 * time.Minute), Left: 64.28, Start: &realStart, ResetsAt: &realReset},
+				{At: g2At, Left: 100, Start: &g2At, ResetsAt: &g2Reset},
+				{At: day3.Add(11 * time.Minute), Left: 63.20, Start: &realStart, ResetsAt: &realReset},
+			},
+		},
+	}
+	raw, err := json.Marshal(dirty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := parseQuotaHist(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleaned := parsed["antigravity|dirty@x.com"]["Gemini · 7 days"]
+	if len(cleaned) != 4 {
+		t.Fatalf("cleaned len = %d, want 4 (A0, A1, A2, A3): %+v", len(cleaned), cleaned)
+	}
+	for i := 1; i < len(cleaned); i++ {
+		if newCycle(cleaned[i-1], cleaned[i]) {
+			t.Fatalf("cleaned history still has cycle break at %d: %+v -> %+v", i, cleaned[i-1], cleaned[i])
+		}
+	}
+	if !cleaned[2].At.Equal(day3.Add(5 * time.Minute)) {
+		t.Fatalf("intermediate real point A2 was dropped: %+v", cleaned)
+	}
+
+	// 3) MergeQuotaHistory cleans glitches coming from another device and stays idempotent.
+	if err := MergeQuotaHistory(raw, day3.Add(12*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	merged := lineOf(t, QuotaHistories(time.Time{}, "antigravity", "dirty@x.com"), "dirty@x.com", "Gemini · 7 days")
+	if len(merged) != 4 {
+		t.Fatalf("merged len = %d, want 4: %+v", len(merged), merged)
+	}
+	before := string(QuotaHistoryData())
+	if err := MergeQuotaHistory(raw, day3.Add(12*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if string(QuotaHistoryData()) != before {
+		t.Error("re-merging same dirty payload modified the cleaned history file")
+	}
+}
+
+// Negative checks: real short active sessions between idle (nil-deadline)
+// readings, real refills on an unchanged deadline, permanent deadline resets,
+// and long excursions (> quotaGlitchMaxSpan) must never be dropped.
+func TestQuotaHistoryGlitchCleanerPreservesRealCycles(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+
+	// 1) Short real Claude 5-hour session (2 points, 10m) sandwiched between two idle nil-reset readings.
+	r5 := t0.Add(5 * time.Hour)
+	claudePts := []QuotaPoint{
+		{At: t0, Left: 100},
+		{At: t0.Add(time.Hour), Left: 96, ResetsAt: &r5},
+		{At: t0.Add(time.Hour + 10*time.Minute), Left: 92, ResetsAt: &r5},
+		{At: t0.Add(7 * time.Hour), Left: 100},
+	}
+	if got := cleanQuotaGlitches(claudePts); len(got) != 4 {
+		t.Fatalf("short active session between nil-reset points was dropped: %+v", got)
+	}
+	live := []QuotaPoint{claudePts[0]}
+	for _, p := range claudePts[1:] {
+		live = addPoint(live, p)
+	}
+	if len(live) != 4 {
+		t.Fatalf("addPoint dropped short active session between nil-reset points: %+v", live)
+	}
+
+	// 2) Real refill with unchanged deadline (20% -> 100% -> 95%): must keep cycle break.
+	r7 := t0.Add(7 * 24 * time.Hour)
+	refillPts := []QuotaPoint{
+		{At: t0, Left: 20, ResetsAt: &r7},
+		{At: t0.Add(5 * time.Minute), Left: 100, ResetsAt: &r7},
+		{At: t0.Add(12 * time.Minute), Left: 95, ResetsAt: &r7},
+	}
+	if got := cleanQuotaGlitches(refillPts); len(got) != 3 || !newCycle(got[0], got[1]) {
+		t.Fatalf("real refill with unchanged deadline lost break: %+v", got)
+	}
+
+	// 3) Excursion lasting longer than quotaGlitchMaxSpan (>30m) is preserved.
+	otherReset := t0.Add(10 * 24 * time.Hour)
+	longPts := []QuotaPoint{
+		{At: t0, Left: 60, ResetsAt: &r7},
+		{At: t0.Add(5 * time.Minute), Left: 100, ResetsAt: &otherReset},
+		{At: t0.Add(45 * time.Minute), Left: 100, ResetsAt: &otherReset},
+		{At: t0.Add(50 * time.Minute), Left: 60, ResetsAt: &r7},
+	}
+	if got := cleanQuotaGlitches(longPts); len(got) != 4 {
+		t.Fatalf("excursion longer than quotaGlitchMaxSpan was dropped: %+v", got)
+	}
+}
