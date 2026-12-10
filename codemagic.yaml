@@ -1,0 +1,98 @@
+workflows:
+  # Triggered on demand via Codemagic REST API by .github/workflows/release.yml
+  # when GitHub-hosted macOS runners time out or fail. No automatic triggers are
+  # defined so normal pushes and PRs never consume Codemagic build minutes.
+  release-darwin:
+    name: Moepie macOS Release Fallback
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      vars:
+        RELEASE_ARCH: arm64
+    scripts:
+      - name: Checkout target commit
+        script: |
+          set -euo pipefail
+          if [ -n "${RELEASE_SHA:-}" ]; then
+            git fetch --depth=1 origin "$RELEASE_SHA" || git fetch origin
+            git checkout --detach "$RELEASE_SHA"
+            GOT=$(git rev-parse HEAD)
+            if [ "$GOT" != "$RELEASE_SHA" ]; then
+              echo "Checked out $GOT, want $RELEASE_SHA" >&2
+              exit 1
+            fi
+          fi
+          echo "Building commit: $(git rev-parse HEAD)"
+
+      - name: Install Go matching go.mod
+        script: |
+          set -euo pipefail
+          GO_VER=$(awk '/^go / {print $2; exit}' go.mod)
+          if [ -z "$GO_VER" ]; then
+            echo "Could not determine Go version from go.mod" >&2
+            exit 1
+          fi
+          if [ ! -x "$HOME/.local/go/bin/go" ] || [ "$("$HOME/.local/go/bin/go" env GOVERSION 2>/dev/null || true)" != "go$GO_VER" ]; then
+            echo "Downloading Go $GO_VER for darwin/arm64..."
+            curl -fsSL "https://go.dev/dl/go${GO_VER}.darwin-arm64.tar.gz" -o /tmp/go.tar.gz
+            rm -rf "$HOME/.local/go"
+            mkdir -p "$HOME/.local"
+            tar -C "$HOME/.local" -xzf /tmp/go.tar.gz
+            rm -f /tmp/go.tar.gz
+          fi
+          "$HOME/.local/go/bin/go" version
+
+      - name: Build, sign, and package moepie.app
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.local/go/bin:$PATH"
+          ARCH="${RELEASE_ARCH:-arm64}"
+          case "$ARCH" in
+            arm64) LIPO_ARCH="arm64" ;;
+            amd64) LIPO_ARCH="x86_64" ;;
+            *) echo "Unsupported RELEASE_ARCH: $ARCH" >&2; exit 1 ;;
+          esac
+          VERSION="${RELEASE_VERSION:-$(git describe --tags --always --dirty 2>/dev/null | tr -cd 'A-Za-z0-9._+-')}"
+          if [ -z "$VERSION" ]; then
+            VERSION="dev"
+          fi
+          echo "Building moepie darwin/$ARCH version=$VERSION"
+
+          # Command-line CGO_CFLAGS/CGO_LDFLAGS override Makefile assignments so
+          # cross-compiling amd64 on Apple Silicon works even for older commits.
+          GOOS=darwin GOARCH="$ARCH" CGO_ENABLED=1 \
+            make app VERSION="$VERSION" \
+              CGO_CFLAGS="-arch $LIPO_ARCH -mmacosx-version-min=12.0" \
+              CGO_LDFLAGS="-arch $LIPO_ARCH -mmacosx-version-min=12.0"
+
+          BUILT_ARCH=$(lipo -archs moepie.app/Contents/MacOS/moepie)
+          echo "Built binary arch: $BUILT_ARCH"
+          if [ "$BUILT_ARCH" != "$LIPO_ARCH" ]; then
+            echo "Expected binary arch $LIPO_ARCH, got $BUILT_ARCH" >&2
+            exit 1
+          fi
+
+          codesign --force --sign - moepie.app
+          codesign --verify --strict --verbose=2 moepie.app
+
+          DMG="moepie-darwin-${ARCH}.dmg"
+          DMG_STAGE=$(mktemp -d)
+          trap 'rm -rf "$DMG_STAGE"' EXIT
+          cp -R moepie.app "$DMG_STAGE/"
+          ln -s /Applications "$DMG_STAGE/Applications"
+          SIZE=$(( $(du -sm "$DMG_STAGE" | cut -f1) * 5 / 4 + 32 ))m
+          for try in 1 2 3 4 5; do
+            hdiutil create -volname moepie -srcfolder "$DMG_STAGE" -size "$SIZE" -ov -format UDZO "$DMG" && break
+            [ "$try" = 5 ] && exit 1
+            echo "hdiutil create failed (try $try), trying again"
+            rm -f "$DMG"
+            sleep $((try * 10))
+          done
+
+          ZIP="moepie-darwin-${ARCH}.zip"
+          ditto -c -k --keepParent moepie.app "$ZIP"
+          ls -lh "$DMG" "$ZIP"
+
+    artifacts:
+      - moepie-darwin-*.dmg
+      - moepie-darwin-*.zip

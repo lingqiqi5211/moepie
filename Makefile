@@ -18,8 +18,10 @@ TARGETS  = darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64 windo
 # `nogui` builds the terminal-only magpie, which cross-compiles anywhere.
 # macOS 12 is the oldest Go (1.25 and later) runs on; Info.plist says so too.
 ifeq ($(shell uname -s),Darwin)
-  export CGO_CFLAGS  = -mmacosx-version-min=12.0
-  export CGO_LDFLAGS = -mmacosx-version-min=12.0
+  DARWIN_ARCH := $(if $(filter amd64,$(GOARCH)),x86_64,$(if $(filter arm64,$(GOARCH)),arm64,))
+  DARWIN_ARCH_FLAG := $(if $(DARWIN_ARCH),-arch $(DARWIN_ARCH))
+  export CGO_CFLAGS  = $(strip $(DARWIN_ARCH_FLAG) -mmacosx-version-min=12.0)
+  export CGO_LDFLAGS = $(strip $(DARWIN_ARCH_FLAG) -mmacosx-version-min=12.0)
 endif
 # On Linux, GTK 3 and WebKitGTK 4.1: older distributions have them, where
 # Wails' default GTK 4 and WebKitGTK 6 would leave them out.
