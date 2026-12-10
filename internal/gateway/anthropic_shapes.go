@@ -121,8 +121,9 @@ func knownDisplay(d string) bool { return d == "summarized" || d == "omitted" }
 // refuseShapes notes what of body the provider turned away in errBody, a
 // 400's; true when body has something to leave out on the next try.
 func (s *Server) refuseShapes(p provider.Provider, errBody, body []byte) bool {
-	fresh := false
+	fresh, named := false, false
 	mark := func(key string) {
+		named = true
 		if s.fits(p.ID, key, provider.Anthropic) {
 			s.markUnfit(p.ID, key, provider.Anthropic)
 			fresh = true
@@ -142,8 +143,8 @@ func (s *Server) refuseShapes(p provider.Provider, errBody, body []byte) bool {
 	// shape that explains the refusal (a display's own words, a turn's
 	// effort) keeps it.
 	if !named && thinkingRefused.Match(errBody) {
-		sent := s.withoutRefusedShapes(p, s.thinkingAsTaken(p, body))
-		if th := topGet(sent, "thinking"); th.Exists() {
+		sent := s.withoutRefusedShapes(p, adaptiveThinking(body))
+		if th := gjson.GetBytes(sent, "thinking"); th.Exists() {
 			if d := th.Get("display"); d.Exists() && !knownDisplay(d.String()) && s.fits(p.ID, shapeDisplayNew, provider.Anthropic) {
 				mark(shapeDisplayNew)
 			} else {

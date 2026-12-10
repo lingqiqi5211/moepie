@@ -2,11 +2,48 @@ package gateway
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/yetone/magpie/internal/provider"
 )
+
+func chatHistory(turns int) []byte {
+	type fn struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	}
+	type tc struct {
+		ID       string `json:"id"`
+		Type     string `json:"type"`
+		Function fn     `json:"function"`
+	}
+	type msg struct {
+		Role       string `json:"role"`
+		ToolCallID string `json:"tool_call_id,omitempty"`
+		Content    string `json:"content"`
+		ToolCalls  []tc   `json:"tool_calls,omitempty"`
+	}
+	msgs := make([]msg, 0, turns*3+1)
+	msgs = append(msgs, msg{Role: "system", Content: strings.Repeat("Follow repository rules.\n", 80)})
+	toolOut := strings.Repeat("line é sample output text for test\n", 40)
+	for i := range turns {
+		id := fmt.Sprintf("call_%d", i)
+		msgs = append(msgs,
+			msg{Role: "user", Content: fmt.Sprintf("turn %d", i)},
+			msg{Role: "assistant", Content: "ok", ToolCalls: []tc{{ID: id, Type: "function", Function: fn{Name: "read", Arguments: `{}`}}}},
+			msg{Role: "tool", ToolCallID: id, Content: toolOut},
+		)
+	}
+	b, _ := json.Marshal(struct {
+		Model    string `json:"model"`
+		Messages []msg  `json:"messages"`
+	}{Model: "m", Messages: msgs})
+	return b
+}
 
 // maskedHistory is chatHistory(turns) with a placeholder first met in a
 // tool's output late in the conversation, where a value masking finds

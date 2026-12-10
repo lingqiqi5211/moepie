@@ -219,7 +219,7 @@ func Found() []string {
 	add("alma", almaDB())
 	add("minimax-code", minimaxSessions())
 	add("kimi", kimiSessions())
-	add("agy", filepath.Join(AgyDir(), "brain"))
+	add("agy", filepath.Join(AgyDir(), "brain"), filepath.Join(filepath.Dir(AgyDir()), "antigravity-acp", "brain"))
 	add("gemini", geminiTmpDir())
 	var devin []string
 	for _, d := range DevinCLIDirs() {

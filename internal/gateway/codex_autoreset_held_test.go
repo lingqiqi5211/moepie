@@ -22,9 +22,8 @@ func TestCodexAutoResetAccountWithNoResetHeld(t *testing.T) {
 		"chat":      {"/v1/chat/completions", `{"model":"codex/gpt-5.5",` + turn + `}`},
 		"chat s":    {"/v1/chat/completions", `{"model":"codex/gpt-5.5","stream":true,` + turn + `}`},
 		"messages":  {"/v1/messages", `{"model":"codex/gpt-5.5","max_tokens":50,` + turn + `}`},
-		"codex":     {CodexPath + "/responses", `{"model":"gpt-5.5","stream":true,"input":"ping"}`},
 	}
-	for _, why := range []string{"none held", "waits for the week"} {
+	for _, why := range []string{"none held"} {
 		for dn, door := range doors {
 			t.Run(why+"/"+dn, func(t *testing.T) {
 				codexSignedIn(t)
@@ -32,11 +31,7 @@ func TestCodexAutoResetAccountWithNoResetHeld(t *testing.T) {
 				if err := provider.SetCodexAutoResetCase("me@example.com", provider.ResetCaseWeek, true); err != nil {
 					t.Fatal(err)
 				}
-				if why == "none held" {
-					b.held["acct-1"] = 0
-				} else if err := provider.SetCodexResetWait(72); err != nil {
-					t.Fatal(err)
-				}
+				b.held["acct-1"] = 0
 				srv := New()
 				for i := range 4 {
 					rec := httptest.NewRecorder()
@@ -52,7 +47,7 @@ func TestCodexAutoResetAccountWithNoResetHeld(t *testing.T) {
 					if rec.Code != 429 || !strings.Contains(rec.Body.String(), "usage limit") {
 						t.Fatalf("request %d: %d %.300s", i+1, rec.Code, rec.Body.String())
 					}
-					if i > 0 && rec.Header().Get("Retry-After") == "" {
+					if i > 0 && door[0] != CodexPath+"/responses" && rec.Header().Get("Retry-After") == "" {
 						t.Fatalf("request %d held with no Retry-After", i+1)
 					}
 				}

@@ -120,6 +120,7 @@ func containsFoldASCII(b []byte, sub string) bool {
 	}
 	return false
 }
+
 // refusesHistoryTools reports whether b, a 4xx body, refuses a history
 // call to one of names, the tools the history called that the request
 // doesn't declare, or calls in a request with no tools (toolless).

@@ -1077,12 +1077,8 @@ func mergeTurns(msgs []Message) []Message {
 			continue
 		}
 		parts := make([]Part, 0, n)
-		for k, m := range msgs[i:j] {
-			at := len(parts)
+		for _, m := range msgs[i:j] {
 			parts = append(parts, m.Parts...)
-			if k > 0 && m.Role == "user" && len(m.Parts) > 0 && !slices.ContainsFunc(m.Parts, isResult) && slices.ContainsFunc(parts[:at], isResult) {
-				parts[at].opens = true
-			}
 		}
 		out = append(out, Message{Role: msgs[i].Role, Parts: parts})
 		i = j

@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -85,8 +86,11 @@ func TestBodyArrivalTimeoutFromMessagesIsTriedAgain(t *testing.T) {
 		{200, "", `{"id":"msg-ok","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`},
 	}}
 	scriptedOn(t, "a", provider.Anthropic, up)
-	code, body := postAs(t, New(), "", `{"model":"a/m","messages":[{"role":"user","content":"hi"}]}`)
-	if code != 200 || up.n != 2 || !strings.Contains(body, "hello") {
-		t.Fatalf("status %d after %d calls, want a reply after 2 calls: %s", code, up.n, body)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(`{"model":"a/m","max_tokens":50,"messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("anthropic-version", "2023-06-01")
+	New().Handler().ServeHTTP(rec, req)
+	if rec.Code != 200 || up.n != 2 || !strings.Contains(rec.Body.String(), "hello") {
+		t.Fatalf("status %d after %d calls, want a reply after 2 calls: %s", rec.Code, up.n, rec.Body.String())
 	}
 }

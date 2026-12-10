@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+	"unsafe"
 
 	"github.com/tidwall/gjson"
 
@@ -88,18 +89,42 @@ func withPlaceholderNote(from provider.Protocol, body []byte) []byte {
 	return body
 }
 
+// bytesStr views b as a string without copying; callers must not keep
+// slices of the result past a mutation of b.
+func bytesStr(b []byte) string {
+	return unsafe.String(unsafe.SliceData(b), len(b))
+}
+
+// topView reads top-level key from JSON object b without copying b.
+func topView(b []byte, key string) gjson.Result {
+	return gjson.Get(bytesStr(b), key)
+}
+
 // holds says whether r's text has a placeholder.
 func holdsPlaceholder(r gjson.Result) bool { return r.Exists() && redact.HasPlaceholder(r.Raw) }
 
 // earliest is the index of the first element of the array r with a
 // placeholder, -1 for none.
 func earliest(r gjson.Result) int {
-	for i, e := range r.Array() {
+	i, _ := earliestElem(r)
+	return i
+}
+
+// earliestElem returns the index and element of the first array item holding
+// a placeholder without allocating a slice of every element.
+func earliestElem(r gjson.Result) (int, gjson.Result) {
+	found := -1
+	var elem gjson.Result
+	idx := 0
+	r.ForEach(func(_, e gjson.Result) bool {
 		if holdsPlaceholder(e) {
-			return i
+			found, elem = idx, e
+			return false
 		}
-	}
-	return -1
+		idx++
+		return true
+	})
+	return found, elem
 }
 
 func withNoteAnthropic(body []byte) []byte {
@@ -121,7 +146,7 @@ func withNoteAnthropic(body []byte) []byte {
 	if i < 0 {
 		return body
 	}
-	c := gjson.GetBytes(body, "messages."+strconv.Itoa(i)+".content")
+	c := gjson.Get(bytesStr(body), "messages."+strconv.Itoa(i)+".content")
 	switch {
 	case c.Type == gjson.String:
 		blocks := noteJSON([]any{map[string]any{"type": "text", "text": c.String()}, map[string]any{"type": "text", "text": noteBlock}})
@@ -137,16 +162,19 @@ func withNoteChat(body []byte) []byte {
 	if !msgs.IsArray() {
 		return body
 	}
-	i := earliest(msgs)
-	if holdsPlaceholder(topView(body, "tools")) || i >= 0 && isSystemRole(msgs.Array()[i]) {
+	i, elem := earliestElem(msgs)
+	if holdsPlaceholder(topView(body, "tools")) || i >= 0 && isSystemRole(elem) {
 		// the instructions: the first system message, or one of their own
 		i = -1
-		for j, m := range msgs.Array() {
+		idx := 0
+		msgs.ForEach(func(_, m gjson.Result) bool {
 			if isSystemRole(m) {
-				i = j
-				break
+				i = idx
+				return false
 			}
-		}
+			idx++
+			return true
+		})
 		if i < 0 {
 			return prepended(body, msgs, noteJSON(map[string]any{"role": "system", "content": placeholderNote}))
 		}
@@ -154,7 +182,7 @@ func withNoteChat(body []byte) []byte {
 	if i < 0 {
 		return body
 	}
-	c := gjson.GetBytes(body, "messages."+strconv.Itoa(i)+".content")
+	c := gjson.Get(bytesStr(body), "messages."+strconv.Itoa(i)+".content")
 	switch {
 	case c.Type == gjson.String:
 		return spliced(body, c, noteQuoted(withLine(c.String(), placeholderNote)))
@@ -191,7 +219,7 @@ func withNoteResponses(body []byte) []byte {
 	for i+1 < len(items) && strings.HasSuffix(items[i+1].Get("type").String(), "_call_output") {
 		i++
 	}
-	last := gjson.GetBytes(body, "input."+strconv.Itoa(i))
+	last := gjson.Get(bytesStr(body), "input."+strconv.Itoa(i))
 	if !at(body, last) {
 		return body
 	}
@@ -207,7 +235,7 @@ func withNoteGemini(body []byte) []byte {
 		if !holdsPlaceholder(si) && !holdsPlaceholder(topView(body, "tools")) {
 			break
 		}
-		if parts := gjson.GetBytes(body, key+".parts"); parts.IsArray() {
+		if parts := gjson.Get(bytesStr(body), key+".parts"); parts.IsArray() {
 			return appended(body, parts, noteJSON(map[string]any{"text": noteBlock}))
 		}
 		return body
@@ -220,7 +248,7 @@ func withNoteGemini(body []byte) []byte {
 	if i < 0 {
 		return body
 	}
-	if parts := gjson.GetBytes(body, "contents."+strconv.Itoa(i)+".parts"); parts.IsArray() {
+	if parts := gjson.Get(bytesStr(body), "contents."+strconv.Itoa(i)+".parts"); parts.IsArray() {
 		return appended(body, parts, text)
 	}
 	return body

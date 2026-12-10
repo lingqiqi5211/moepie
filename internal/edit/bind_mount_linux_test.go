@@ -49,11 +49,9 @@ func TestWriteAtomicBindMount(t *testing.T) {
 	if err := os.Symlink(p, link); err != nil {
 		t.Fatal(err)
 	}
-	var batch Batch
-	if err := batch.WriteAtomic(link, []byte("{\"mcpServers\":{}}\n")); err != nil {
+	if err := WriteAtomic(link, []byte("{\"mcpServers\":{}}\n")); err != nil {
 		t.Fatal(err)
 	}
-	batch.Reap()
 	want := append(bytes.Clone(bom), []byte("{\"mcpServers\":{}}\n")...)
 	if got, err := os.ReadFile(p); err != nil || !bytes.Equal(got, want) {
 		t.Fatalf("mounted BOM config holds %q, %v, want %q", got, err, want)

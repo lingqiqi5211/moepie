@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"reflect"
-	"slices"
 	"testing"
 	"unsafe"
 )
@@ -15,11 +14,7 @@ func mergeTurnsAppended(msgs []Message) []Message {
 	var out []Message
 	for _, m := range msgs {
 		if n := len(out); n > 0 && out[n-1].Role == m.Role && (m.Role == "user" || m.Role == "assistant") {
-			at := len(out[n-1].Parts)
 			out[n-1].Parts = append(out[n-1].Parts, m.Parts...)
-			if m.Role == "user" && len(m.Parts) > 0 && !slices.ContainsFunc(m.Parts, isResult) && slices.ContainsFunc(out[n-1].Parts[:at], isResult) {
-				out[n-1].Parts[at].opens = true
-			}
 			continue
 		}
 		out = append(out, m)
@@ -70,7 +65,7 @@ func TestMergeTurnsAsAppended(t *testing.T) {
 				m.Parts = []Part{}
 			default:
 				for k := range rng.IntN(4) + 1 {
-					m.Parts = append(m.Parts, Part{Kind: kinds[rng.IntN(len(kinds))], Text: fmt.Sprint(k), opens: rng.IntN(9) == 0})
+					m.Parts = append(m.Parts, Part{Kind: kinds[rng.IntN(len(kinds))], Text: fmt.Sprint(k)})
 				}
 			}
 			msgs = append(msgs, m)
