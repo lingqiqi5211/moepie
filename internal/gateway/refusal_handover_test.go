@@ -283,15 +283,13 @@ func TestSensitiveContentRefusals(t *testing.T) {
 
 // The hyphenated finish code xiaomi's mimo ends its filter stops with
 // (through Command Code, #8610) is OpenAI's content_filter all the same:
-// once the canned refusal line has gone out, the group's next member
-// answers, as it does for the underscored one (#5075)
-// Before, the code read as a normal stop, and the try stood as a success — the group
-// ended at the refusal line
+// once reasoning has gone out and the stream ends with content-filter,
+// the group's next member answers, as it does for content_filter/sensitive.
+// Before, the code read as a normal stop, and the try stood as a success.
 func TestHyphenatedFilterFinishFailsOver(t *testing.T) {
 	fresh(t)
 	late := sse(
-		`data: {"id":"c1","choices":[{"index":0,"delta":{"role":"assistant"}}]}`,
-		`data: {"id":"c1","choices":[{"index":0,"delta":{"content":"The request was rejected because it was considered high risk"}}]}`,
+		`data: {"id":"c1","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"first thought"}}]}`,
 		`data: {"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"content-filter"}]}`,
 		`data: [DONE]`)
 	a := &scripted{replies: []reply{{200, "text/event-stream", late}}}
@@ -301,7 +299,7 @@ func TestHyphenatedFilterFinishFailsOver(t *testing.T) {
 	refusalGroup(t, "a/m", "b/m")
 	s := New()
 	code, body := sendTo(s, "/v1/chat/completions", chatStreamAsk)
-	if code != 200 || a.n != 1 || b.n != 1 || !strings.Contains(body, "rejected") || !strings.Contains(body, "from b") || strings.Contains(body, "content-filter") {
+	if code != 200 || a.n != 1 || b.n != 1 || !strings.Contains(body, "first thought") || !strings.Contains(body, "from b") || strings.Contains(body, "content-filter") {
 		t.Fatalf("%d (a %d, b %d): %s", code, a.n, b.n, body)
 	}
 	checkChatSpliced(t, body)
