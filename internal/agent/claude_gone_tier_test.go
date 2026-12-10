@@ -14,6 +14,13 @@ import (
 	"github.com/yetone/magpie/internal/provider"
 )
 
+func mustSave(t *testing.T, p provider.Provider) {
+	t.Helper()
+	if err := provider.Save(p); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A full Claude id reaches its tier before ordinary unknown-model fallback
 // A deleted tier provider must still let that request reach the main model
 func TestClaudeGoneTierFallsBackThroughGateway(t *testing.T) {

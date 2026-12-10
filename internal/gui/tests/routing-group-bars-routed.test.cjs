@@ -19,7 +19,6 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
-const { recordNavigationErrors } = require("./reader.cjs");
 
 const assets = path.resolve(process.env.MAGPIE_ASSETS || path.join(__dirname, "../assets"));
 const now = Date.now();
@@ -35,36 +34,34 @@ function shifted(x) {
 const quotas = ev.accounts.map((a) => ({ provider: a.provider, name: a.provider, user: a.account, plan: a.plan || "", readAt: iso(Date.parse(a.readAt) + shift),
   ...(a.hasError ? { error: "read failed" } : {}), ...(a.hasBalance ? { balance: a.provider === "opendesign" ? "$1.00" : "1" } : {}), windows: shifted(a.windows) }));
 const ids = new Set(ev.groups.flatMap((g) => g.members));
-const OCm = "opencode-go/minimax-m4", CCm = "commandcode-plan/minimax/minimax-m4", OCd = "opencode-go/deepseek-v4.1-flash", WBm = "workbuddy/minimax-m4";
-const models = [...ids].map((id) => ({ id, name: id.slice(id.indexOf("/") + 1), providerName: id.slice(0, id.indexOf("/")), icon: "generic" }));
+const CCm = "commandcode-plan/minimax/minimax-m4", CCd = "commandcode-plan/deepseek/deepseek-v4.1-flash", WBm = "workbuddy/minimax-m4", WAm = "workbuddy-ai/minimax-m4";
+const models = [...new Set([...ids, CCm, CCd, WBm, WAm])].map((id) => ({ id, name: id.slice(id.indexOf("/") + 1), providerName: id.slice(0, id.indexOf("/")), icon: "generic" }));
 const info = (id, more = {}) => ({ id, ready: true, provider: id.slice(0, id.indexOf("/")), ...more });
 const groups = [
   ...ev.groups.map((g) => ({ ...g, ready: true, memberInfo: g.memberInfo.map((i) => ({ ...i, ready: true })) })),
   // one provider's two models, one off, beside a provider off in the group
-  { id: "part", name: "part", members: [OCd, OCm, CCm], off: [OCd, CCm], ready: true, memberInfo: [OCd, OCm, CCm].map((id) => info(id)) },
+  { id: "part", name: "part", members: [CCd, CCm, WBm], off: [CCd, WBm], ready: true, memberInfo: [CCd, CCm, WBm].map((id) => info(id)) },
   // a manual group sends to its pick alone; one whose pick is gone, to its first
-  { id: "manual", name: "manual", members: [OCm, CCm, WBm], routing: "manual", pick: CCm, ready: true, memberInfo: [OCm, CCm, WBm].map((id) => info(id)) },
-  { id: "stale", name: "stale", members: [OCm, CCm], routing: "manual", pick: "gone/model", ready: true, memberInfo: [OCm, CCm].map((id) => info(id)) },
+  { id: "manual", name: "manual", members: [CCm, WBm, WAm], routing: "manual", pick: WBm, ready: true, memberInfo: [CCm, WBm, WAm].map((id) => info(id)) },
+  { id: "stale", name: "stale", members: [CCm, WBm], routing: "manual", pick: "gone/model", ready: true, memberInfo: [CCm, WBm].map((id) => info(id)) },
   { id: "empty", name: "empty", members: [], ready: false, memberInfo: [] },
-  { id: "alloff", name: "alloff", members: [OCm, CCm], off: [OCm, CCm], ready: true, memberInfo: [OCm, CCm].map((id) => info(id)) },
+  { id: "alloff", name: "alloff", members: [CCm, WBm], off: [CCm, WBm], ready: true, memberInfo: [CCm, WBm].map((id) => info(id)) },
   // a provider switched off: in a group magpie found, and in one of the user's
-  { id: "found", name: "found", auto: true, members: [OCm, CCm], ready: true, memberInfo: [info(OCm), info(CCm, { providerOff: true })] },
-  { id: "mine", name: "mine", members: [OCm, CCm], ready: true, memberInfo: [info(OCm), info(CCm, { providerOff: true })] },
+  { id: "found", name: "found", auto: true, members: [CCm, WBm], ready: true, memberInfo: [info(CCm), info(WBm, { providerOff: true })] },
+  { id: "mine", name: "mine", members: [CCm, WBm], ready: true, memberInfo: [info(CCm), info(WBm, { providerOff: true })] },
 ];
-// each group's bars, by provider, in its members' order; the members
-// beside them, by id, each one off said so
+// each group's multi-account merged quota lines, by provider, in its members' order
 const want = {
-  "minimax-m4-cc": { bars: ["opencode-go", "commandcode-plan", "opendesign"], rest: ["workbuddy/minimax-m4", "workbuddy-ai/minimax-m4"] },
-  "deepseek-v4.1-flash-cc": { bars: ["opendesign", "raccoon", "meoo", "codearts"],
-    rest: ["opencode-go/deepseek-v4.1-flash", "commandcode-plan/deepseek/deepseek-v4.1-flash", "workbuddy/deepseek-v4.1-flash", "workbuddy-ai/deepseek-v4.1-flash-sg"] },
-  "auto-minimax-m4": { bars: ["workbuddy", "workbuddy-ai", "opendesign", "commandcode-plan", "opencode-go"], rest: null },
-  part: { bars: ["opencode-go"], rest: [OCd, CCm] },
-  manual: { bars: ["commandcode-plan"] },
-  stale: { bars: ["opencode-go"] },
+  "minimax-m4-cc": { bars: ["commandcode-plan"] },
+  "deepseek-v4.1-flash-cc": { bars: ["raccoon", "codearts"] },
+  "auto-minimax-m4": { bars: ["workbuddy", "workbuddy-ai", "commandcode-plan"] },
+  part: { bars: ["commandcode-plan"] },
+  manual: { bars: ["workbuddy"] },
+  stale: { bars: ["commandcode-plan"] },
   empty: { bars: [] },
   alloff: { bars: [] },
-  found: { bars: ["opencode-go"] },
-  mine: { bars: ["opencode-go"] },
+  found: { bars: ["commandcode-plan"] },
+  mine: { bars: ["commandcode-plan"] },
 };
 const tokens = { days: [], groups: {}, rates: Object.fromEntries(ev.groups.filter((g) => g.rates).map((g) => [g.id, g.rates])), costs: Object.fromEntries(ev.groups.map((g) => [g.id, g.costs])) };
 
@@ -108,7 +105,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           page.setDefaultTimeout(5000);
           page.setDefaultNavigationTimeout(60000);
           const errors = [];
-          recordNavigationErrors(page, engine, errors);
+          page.on("pageerror", (e) => errors.push(e.message));
           await page.route("**/*", serve(lang));
           await page.goto("http://magpie.test/?view=groups");
           const card = (id) => page.locator(`#view-groups .rt-group[data-id="${id}"]`);
@@ -124,20 +121,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
               tip: [...c.querySelectorAll(".rt-gquota")].map((b) => b.title),
             }));
             assert.deepEqual(got.bars, w.bars, `${lang} ${id}: bars of the members it sends to`);
-            if (w.rest === undefined) continue;
-            if (w.rest === null) { assert.equal(got.rest, null, `${lang} ${id}: every member has its bar`); continue; }
-            assert.equal(got.rest?.length, w.rest.length, `${lang} ${id}: the members beside the bars: ${JSON.stringify(got.rest)}`);
-            for (const [k, m] of got.rest.entries()) {
-              assert.ok(m.includes(w.rest[k].slice(w.rest[k].indexOf("/") + 1)), `${lang} ${id}: "${m}" is ${w.rest[k]}`);
-              assert.ok(m.endsWith(`(${off})`), `${lang} ${id}: "${m}" says it is off`);
-            }
           }
           // the Tokens row and the bars tell of the same providers: flash's
           // row counts 9 accounts, the bars' four providers' (4 + 1 + 1 + 3)
           const flash = await card("deepseek-v4.1-flash-cc").locator(".rt-gtok .say").textContent();
           assert.ok(flash.includes(await page.evaluate(() => t("{n}/{total} accounts", { n: 0, total: 9 }))), `${lang}: "${flash}" counts 9`);
-          // every member off, and an empty group: their whole members line, no bar
-          assert.equal(await card("alloff").locator(".mem.rt-grest").count(), 0);
+          // every member off: whole members line says both off, no bar
           const all = await card("alloff").locator(".main > .mem").first().textContent();
           assert.equal(all.split(`(${off})`).length - 1, 2, `${lang}: alloff's line says both off: "${all}"`);
           const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);

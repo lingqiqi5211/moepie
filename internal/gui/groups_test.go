@@ -120,6 +120,7 @@ func TestGroupsShowSeveralKeyPools(t *testing.T) {
 		t.Fatalf("key pools %v, want two one-key pools", pools)
 	}
 }
+
 // groups/skip keeps providers out of the groups magpie finds
 // (chenxiang0010 on Discord): the state names them, and lists every
 // provider that can be, one kept out that is gone too.

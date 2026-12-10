@@ -54,11 +54,11 @@ function serve(lang, feed) {
   };
 }
 
-// what the stage lists, top to bottom, and where each stands: a heading
-// ("§" its group) or a row (its model), with its top
-const stage = () => [...document.querySelectorAll(".rt-accts > li")].map((li) => (li.classList.contains("rt-sub")
+// what the stage lists, top to bottom, and (on wide viewports) where each
+// stands: a heading ("§" its group) or a row (its model), with its top
+const stage = (withTop) => [...document.querySelectorAll(".rt-accts > li")].map((li) => (li.classList.contains("rt-sub")
   ? "§" + li.querySelector("code").textContent
-  : li.querySelector("code.mdl")?.textContent) + "@" + Math.round(li.getBoundingClientRect().top));
+  : li.querySelector("code.mdl")?.textContent) + (withTop ? "@" + Math.round(li.getBoundingClientRect().top) : ""));
 
 const spills = (page, sel) => page.locator(sel).evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth + 1 || e.getBoundingClientRect().right > document.documentElement.clientWidth)
   .map((e) => e.className + ": " + e.textContent.trim().slice(0, 60)));
@@ -94,17 +94,18 @@ for (const engine of engines) {
         await page.waitForFunction(() => document.querySelectorAll(".rt-accts > li.rt-sub").length === 2);
         // the long-poll is waiting, so what is sent next lands at once
         await new Promise((r) => setTimeout(r, 300));
-        const before = await page.evaluate(stage);
+        const withTop = width >= 800;
+        const before = await page.evaluate(stage, withTop);
         assert.deepEqual(before.map((s) => s.replace(/@-?\d+$/, "")), ["§group/flash", "deepseek-v4.1-flash", "§group/main", "deepseek-v4.1-pro"]);
 
         // every frame from Flash's reply ending until its next request,
         // 1.2s later, as agents send the next request of a turn
-        await page.evaluate((stageSrc) => {
+        await page.evaluate(([stageSrc, wt]) => {
           const f = eval(stageSrc);
           window.__frames = [];
-          const tick = () => { window.__frames.push(f().join("|")); window.__raf = requestAnimationFrame(tick); };
+          const tick = () => { window.__frames.push(f(wt).join("|")); window.__raf = requestAnimationFrame(tick); };
           tick();
-        }, `(${stage})`);
+        }, [`(${stage})`, withTop]);
         send(done(f1, feed.seq + 1), m2);
         await new Promise((r) => setTimeout(r, 1200));
         send(live(3, quick, flash), m2);
@@ -114,7 +115,7 @@ for (const engine of engines) {
         const want = before.join("|");
         const off = [...new Set(frames.filter((f) => f !== want))];
         assert.deepEqual(off, [], "the stage changed between Flash's requests");
-        assert.equal((await page.evaluate(stage)).join("|"), want);
+        assert.equal((await page.evaluate(stage, withTop)).join("|"), want);
 
         assert.deepEqual(await spills(page, ".rt-accts > li"), []);
         assert.deepEqual(errors, []);

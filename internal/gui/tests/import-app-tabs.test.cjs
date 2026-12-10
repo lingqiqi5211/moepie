@@ -59,7 +59,7 @@ for (const engine of engines) {
           catch { await route.fulfill({ status: 404, body: "" }); }
         });
         await page.goto("http://magpie.test/?view=providers");
-        await page.locator("#addSheet .add-tools").waitFor({ timeout: 60000 });
+        await page.locator("#addSheet .row-head").waitFor({ timeout: 60000 });
         const importName = await page.evaluate(() => t("Import…"));
         await page.getByRole("button", { name: importName, exact: true }).click();
         const picker = page.locator("#modal .importapps"), tabs = picker.getByRole("tablist");

@@ -13,9 +13,9 @@ const { chromium, webkit } = require("playwright");
 
 const assets = path.resolve(process.env.MAGPIE_ASSETS || path.join(__dirname, "../assets"));
 const iso = (ms) => new Date(ms).toISOString();
-// four subscriptions of five accounts each, members of one smart group
+// four subscriptions of six accounts each, members of one smart group
 const provs = Array.from({ length: 4 }, (_, p) => ({ id: `p${p}`, name: `Plan ${p}`, model: `model-${p}` }));
-const accts = provs.flatMap((p, pi) => Array.from({ length: 5 }, (_, i) => ({ id: `${p.id}#a${i}`, provider: p.id, name: p.name, who: `user${pi}-${i}@example.com`, kind: "account", model: p.model, known: true, used: (i * 7 + pi * 13) % 90, plan: "Pro" })));
+const accts = provs.flatMap((p, pi) => Array.from({ length: 6 }, (_, i) => ({ id: `${p.id}#a${i}`, provider: p.id, name: p.name, who: `user${pi}-${i}@example.com`, kind: "account", model: p.model, known: true, used: (i * 7 + pi * 13) % 90, plan: "Pro" })));
 const group = { id: "smart", name: "Smart", routing: "", members: provs.map((p) => `${p.id}/${p.model}`) };
 const agents = ["claude-code", "codex", "opencode", "hermes", "pi"];
 

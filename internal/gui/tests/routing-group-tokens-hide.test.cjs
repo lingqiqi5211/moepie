@@ -28,10 +28,14 @@ const groups = [
   { id: "mix", name: "Mix", members: ["a/cheap", "b/dear"], ready: true, memberInfo: info(["a/cheap", "b/dear"]) },
   { id: "duo", name: "Duo", members: ["b/dear", "a/cheap"], ready: true, memberInfo: info(["b/dear", "a/cheap"]) },
 ];
-// a key A's vendor counts in tokens, so each group has a plan bar and a
-// Tokens row over it
-const quotas = [{ provider: "a", name: "A", user: "", plan: "Pro", readAt: iso(now),
-  windows: [{ name: "Monthly", used: 40, amount: 4_000_000, limit: 10_000_000, unit: "token", resetsAt: iso(now + 20 * 864e5) }] }];
+// two accounts A's vendor counts in tokens, so each group has a merged plan
+// line and a Tokens row over it
+const quotas = [
+  { provider: "a", name: "A", user: "a1@example.com", plan: "Pro", readAt: iso(now),
+    windows: [{ name: "Monthly", used: 40, amount: 4_000_000, limit: 10_000_000, unit: "token", resetsAt: iso(now + 20 * 864e5) }] },
+  { provider: "a", name: "A", user: "a2@example.com", plan: "Pro", readAt: iso(now),
+    windows: [{ name: "Monthly", used: 40, amount: 4_000_000, limit: 10_000_000, unit: "token", resetsAt: iso(now + 20 * 864e5) }] },
+];
 const day = (k) => { const d = new Date(now); d.setDate(d.getDate() - 13 + k); return d.toLocaleDateString("sv"); };
 const tokens = { days: [...Array(14)].map((_, k) => day(k)), groups: { mix: [...Array(14)].map(() => 1_000_000), duo: [...Array(14)].map(() => 500_000) } };
 

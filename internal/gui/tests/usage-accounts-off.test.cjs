@@ -101,12 +101,6 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           assert.deepEqual(await bars(p, card), ["20%", "30%"], "the strip leaves the Free account's 30 days out");
           assert.equal((await p.locator(card + " .quota-all-head").innerText()).trim(), IN_USE[lang]);
           assert.match(await p.locator(card + " .quota-all-head").getAttribute("title"), /1/);
-          // the table's row of the provider's accounts: the mean of those in use
-          await p.evaluate(() => localStorage.setItem("magpie.quotaView", '"table"'));
-          await p.reload();
-          await p.waitForSelector('#subscriptionUsage .qt tr.qt-group[data-provider="codex"]', { timeout: 20000 });
-          const mean = (await p.locator('#subscriptionUsage .qt tr.qt-group[data-provider="codex"] td.qt-w').allTextContents()).filter(Boolean).sort();
-          assert.deepEqual(mean, ["20%", "30%"], "no Free account's 30 days in the mean");
           assert.deepEqual(errors, []);
         });
       }

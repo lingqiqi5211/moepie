@@ -44,8 +44,9 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/yetone/magpie/internal/lazyre"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -55,6 +56,7 @@ import (
 	"github.com/tidwall/jsonc"
 
 	"github.com/yetone/magpie/internal/edit"
+	"github.com/yetone/magpie/internal/lazyre"
 )
 
 // what OpenClaw says after a change (notice.go)

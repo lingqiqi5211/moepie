@@ -117,7 +117,7 @@ function quotaAll(cards, cls = "", max = Infinity) {
   const box = el("div", "quota-all" + (cls ? " " + cls : ""));
   const head = el("span", "quota-all-head");
   const lead = el("span", "", t(offs ? "{n} accounts in use" : "All {n} accounts", { n: subs.length }));
-  lead.title = [
+  head.title = lead.title = [
     t("These accounts' windows together: amounts of one unit are added up; a window said only as a share is the mean of the accounts on one plan, which have the same allowance. Each account is below."),
     offs && t("{n} turned off: left out", { n: offs }),
   ].filter(Boolean).join("\n");

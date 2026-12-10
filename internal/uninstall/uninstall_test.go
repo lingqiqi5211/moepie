@@ -174,6 +174,7 @@ func TestRunTakesClaudeMagpie(t *testing.T) {
 		}
 	})
 }
+
 // Skills and servers the user's agents use from the Library stay; the
 // rest of magpie's folder goes.
 func TestDataKeepsLibraryInUse(t *testing.T) {

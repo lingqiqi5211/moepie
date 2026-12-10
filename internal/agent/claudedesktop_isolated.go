@@ -364,7 +364,6 @@ func desktopTwinLeave(home string) error {
 			return err
 		}
 	}
-	forget(desktopIsolatedFrom)
 	if _, err := desktopIsoRemove(home); err != nil {
 		return err
 	}
