@@ -1920,9 +1920,10 @@ type ProviderGroup struct {
 // "allow all" is All with no Agents, so an agent installed later is read
 // too, and "allow selected" names each agent found then.
 type SessionReads struct {
-	Asked  bool            `json:"asked"`
-	All    bool            `json:"all,omitempty"`
-	Agents map[string]bool `json:"agents,omitempty"`
+	Asked     bool                `json:"asked"`
+	All       bool                `json:"all,omitempty"`
+	Agents    map[string]bool     `json:"agents,omitempty"`
+	ExtraDirs map[string][]string `json:"extraDirs,omitempty"`
 }
 
 // Reads says whether agent's session files may be read.

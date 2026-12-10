@@ -158,7 +158,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.waitForFunction(() => document.querySelector("#subscriptionUsage").classList.contains("wide"));
       assert.equal(await page.evaluate(() => localStorage.getItem("magpie.quotaLayout")), "wide");
       assert.equal(await page.locator("#view-usage").evaluate((v) => v.scrollTop), y, "the picks don't scroll");
-      await page.waitForFunction(() => { const l = document.querySelector("#subscriptionUsage"); return [...l.children].every((c) => Math.abs(c.getBoundingClientRect().width - l.clientWidth) < 2); });
+      // wide cards: large pools & curve cards fill the row with charts beside meters; compact cards pack cleanly in columns
+      await page.waitForFunction(() => {
+        const l = document.querySelector("#subscriptionUsage"), c = l?.querySelector('.subscription-card[data-key="codex"]');
+        return !!(l && c && Math.abs(c.getBoundingClientRect().width - l.clientWidth) < 2);
+      });
       const wm = await codex.locator(".q-main").first().boundingBox(), wv = await codex.locator(".q-viz").first().boundingBox();
       assert.ok(wv.x >= wm.x + wm.width && Math.abs(wv.y - wm.y) < 2, `beside the meters: ${JSON.stringify([wm, wv])}`);
       assert.ok(Math.abs(wv.width - 380) < 30, "the charts' column about 380px: " + wv.width);

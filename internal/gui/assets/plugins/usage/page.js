@@ -514,21 +514,33 @@ function keysSumTip(subs) {
 // gave it, the account beside it, else the account; and the key plan it
 // stands in for (seat) when that isn't already its name. A team's GLM
 // seats read as the user tells them apart, not as 31****36@qq.com.
+// Keep an account's distinguishing workspace/org suffix (" · team · 1f81")
+// visible as a non-shrinking badge when the leading email overflows.
+function splitUserNode(cls, text, plan = "") {
+  const s = el("span", cls);
+  const parts = text.split(" · ");
+  if (parts.length > 1) {
+    const pLow = plan.trim().toLowerCase();
+    const kept = pLow ? parts.slice(1).filter((seg) => seg.trim().toLowerCase() !== pLow) : parts.slice(1);
+    if (kept.length) {
+      s.classList.add("user-split");
+      s.append(el("span", "user-base", parts[0]), el("span", "user-tail ws-pill", kept.join(" · ")));
+    } else {
+      s.textContent = parts[0];
+    }
+  } else s.textContent = text;
+  s.title = text;
+  return s;
+}
 function quotaWho(q) {
   const out = [];
   if (q.alias) {
     const a = el("span", "user quota-alias" + (q.named ? " own-name" : ""), q.alias);
     a.title = q.user ? q.alias + " · " + q.user : q.alias;
     out.push(a);
-    if (q.user) {
-      const u = el("span", "quota-of", q.user);
-      u.title = q.user;
-      out.push(u);
-    }
+    if (q.user) out.push(splitUserNode("quota-of", q.user, q.plan || ""));
   } else if (q.user) {
-    const u = el("span", "user", q.user);
-    u.title = q.user;
-    out.push(u);
+    out.push(splitUserNode("user", q.user, q.plan || ""));
   }
   if (q.seat && q.seat !== q.alias) {
     const s = el("span", "quota-seat", "≡ " + q.seat);
@@ -547,14 +559,203 @@ function ownCalls(n) {
 // a provider a row with its charts beside the meters, or columns. A card's
 // accounts are upstream's: "All N accounts" under its head (quotaall.js),
 // one in full and the others in brief where they are in the list.
+const QUOTA_STYLES = [
+  ["water", "Watermark fill", "22px fill + pace tick"],
+  ["ring", "Crisp ring", "28px crisp SVG ring"],
+  ["segs", "10-tick gauge", "10 vertical ticks"],
+  ["slim", "Slim track", "Figure + 4px track"],
+];
+const QUOTA_CARD_PARTS = [
+  ["pace", "Pace number"],
+  ["whole", "Whole-window estimate"],
+  ["cost", "Whole-window API price"],
+  ["resets", "Resets"],
+];
 let quotaLayout = "multi";
+let quotaStyle = "water";
+let quotaDisplayPop = null;
+let quotaAnimReason = "";
+const quotaFilters = new Map(); // provider -> "all" | "active" | "standby"
 try {
   if (localStorage.getItem("magpie.quotaLayout") === "wide") quotaLayout = "wide";
+  const st = localStorage.getItem("magpie.quotaStyle");
+  if (QUOTA_STYLES.some(([k]) => k === st)) quotaStyle = st;
 } catch {}
+function markQuotaAnim(reason) {
+  quotaAnimReason = reason || "user";
+}
+window.markQuotaAnim = markQuotaAnim;
+function setQuotaStyle(v) {
+  if (!QUOTA_STYLES.some(([k]) => k === v) || v === quotaStyle) return;
+  quotaStyle = v;
+  try { localStorage.setItem("magpie.quotaStyle", v); } catch {}
+  markQuotaAnim("style");
+  renderQuotas();
+}
+addEventListener("storage", (e) => {
+  if (e.key === "magpie.quotaStyle" && QUOTA_STYLES.some(([k]) => k === e.newValue) && e.newValue !== quotaStyle) {
+    quotaStyle = e.newValue;
+    markQuotaAnim("style");
+    renderQuotas();
+  }
+});
+let quotaPopGuardUntil = 0;
+function closeQuotaDisplayPop(restoreFocus = false) {
+  if (!quotaDisplayPop) return;
+  const { box, anchor, off } = quotaDisplayPop;
+  quotaDisplayPop = null;
+  off();
+  box.removeAttribute("id");
+  anchor?.classList.remove("open");
+  anchor?.setAttribute("aria-expanded", "false");
+  if (restoreFocus) anchor?.focus?.({ preventScroll: true });
+  if (!calm() && box.animate) {
+    const a = box.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(-4px) scale(.97)" }], { duration: 120, easing: "ease-out" });
+    a.onfinish = a.oncancel = () => box.remove();
+  } else box.remove();
+}
+function syncQuotaDisplayChecks() {
+  const pop = quotaDisplayPop?.box;
+  if (!pop) return;
+  const hidden = new Set(cardHide || []);
+  for (const cb of pop.querySelectorAll("input[data-card-part]")) {
+    cb.checked = !hidden.has(cb.dataset.cardPart);
+  }
+}
+let cardHideSaveQ = Promise.resolve();
+function toggleCardHidePart(part, show) {
+  const prev = [...(cardHide || [])];
+  const cur = new Set(prev);
+  if (show) cur.delete(part); else cur.add(part);
+  const next = QUOTA_CARD_PARTS.map(([v]) => v).filter((v) => cur.has(v));
+  cardHide = next;
+  if (state?.settings) state.settings = { ...state.settings, cardHide: next };
+  quotaPopGuardUntil = performance.now() + 300;
+  markQuotaAnim("details");
+  renderQuotas();
+  if (typeof savePrefs !== "function" || typeof prefsKeep !== "function") return;
+  cardHideSaveQ = cardHideSaveQ.then(async () => {
+    const latest = [...(cardHide || [])];
+    if (!prefs) {
+      // Never fall back to partial state.settings: posting prefsKeep on partial
+      // settings would overwrite unrelated user preferences with empty defaults.
+      prefs = await api("settings");
+    }
+    if (!prefs) throw new Error("Unable to load settings");
+    await savePrefs({ ...prefsKeep(prefs), cardHide: latest });
+  }).catch((err) => {
+    const fallback = Array.isArray(prefs?.cardHide) ? [...prefs.cardHide] : prev;
+    cardHide = fallback;
+    if (state?.settings) state.settings = { ...state.settings, cardHide: fallback };
+    syncQuotaDisplayChecks();
+    renderQuotas();
+    if (typeof status === "function" && err?.message) status(t(err.message), "err");
+  });
+}
+function openQuotaDisplayPop(anchor) {
+  closeProtoMenu?.();
+  if (quotaDisplayPop) {
+    const same = quotaDisplayPop.anchor === anchor;
+    closeQuotaDisplayPop();
+    if (same) return;
+  }
+  const r = anchor.getBoundingClientRect();
+  if (r.bottom < 0 || r.top > window.innerHeight || !r.width) return;
+  const box = el("div", "quota-display-pop");
+  box.id = "quotaDisplayPop";
+  box.setAttribute("role", "dialog");
+  box.setAttribute("aria-label", t("Allowance meter style"));
+
+  // Section 1: Meter style picker
+  const sec1 = el("div", "qdp-sec");
+  const head1 = el("div", "qdp-head");
+  head1.append(el("b", "", t("Allowance meter style")));
+  const grid = el("div", "qdp-styles");
+  for (const [key, name, note] of QUOTA_STYLES) {
+    const b = el("button", "qdp-style" + (quotaStyle === key ? " on" : ""));
+    b.type = "button";
+    b.dataset.style = key;
+    b.setAttribute("aria-pressed", String(quotaStyle === key));
+    b.append(el("b", "", t(name)), el("small", "", t(note)));
+    b.onclick = (e) => {
+      e.stopPropagation();
+      for (const x of grid.querySelectorAll(".qdp-style")) {
+        x.classList.toggle("on", x === b);
+        x.setAttribute("aria-pressed", String(x === b));
+      }
+      quotaPopGuardUntil = performance.now() + 300;
+      setQuotaStyle(key);
+    };
+    grid.append(b);
+  }
+  sec1.append(head1, grid);
+
+  // Section 2: Upstream Theme 7A CardHide details
+  const sec2 = el("div", "qdp-sec");
+  const head2 = el("div", "qdp-head");
+  head2.append(el("b", "", t("Shown on the cards")));
+  const checks = el("div", "qdp-checks");
+  for (const [part, label] of QUOTA_CARD_PARTS) {
+    const lbl = el("label", "qdp-chk");
+    const cb = el("input");
+    cb.type = "checkbox";
+    cb.dataset.cardPart = part;
+    cb.checked = !(cardHide || []).includes(part);
+    cb.onchange = () => toggleCardHidePart(part, cb.checked);
+    lbl.append(cb, el("span", "", t(label)));
+    checks.append(lbl);
+  }
+  sec2.append(head2, checks);
+  box.append(sec1, sec2);
+
+  document.body.append(box);
+  const bw = Math.min(308, Math.max(240, window.innerWidth - 24));
+  box.style.width = bw + "px";
+  const left = Math.max(12, Math.min(r.right - bw, window.innerWidth - bw - 12));
+  const top = Math.min(r.bottom + 6, Math.max(12, window.innerHeight - box.offsetHeight - 12));
+  box.style.left = Math.round(left) + "px";
+  box.style.top = Math.round(top) + "px";
+  anchor.classList.add("open");
+  anchor.setAttribute("aria-expanded", "true");
+  if (!calm() && box.animate) {
+    box.animate([{ opacity: 0, transform: "translateY(-6px) scale(.96)" }, { opacity: 1, transform: "none" }], { duration: 170, easing: "cubic-bezier(.22, 1, .36, 1)" });
+  }
+  (box.querySelector(".qdp-style.on") || box.querySelector("button, input"))?.focus({ preventScroll: true });
+  const onDown = (ev) => {
+    if (box.contains(ev.target) || anchor.contains(ev.target)) return;
+    closeQuotaDisplayPop();
+  };
+  const onKey = (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeQuotaDisplayPop(true);
+    }
+  };
+  const onResize = () => closeQuotaDisplayPop();
+  const onScroll = (ev) => {
+    if (box.contains(ev.target) || performance.now() < quotaPopGuardUntil) return;
+    closeQuotaDisplayPop();
+  };
+  addEventListener("pointerdown", onDown, true);
+  addEventListener("keydown", onKey);
+  addEventListener("resize", onResize);
+  addEventListener("scroll", onScroll, true);
+  quotaDisplayPop = {
+    box, anchor,
+    off: () => {
+      removeEventListener("pointerdown", onDown, true);
+      removeEventListener("keydown", onKey);
+      removeEventListener("resize", onResize);
+      removeEventListener("scroll", onScroll, true);
+    },
+  };
+}
 function renderQuotaLook() {
   const list = $("#subscriptionUsage");
   list.classList.toggle("wide", quotaLayout === "wide");
   list.classList.toggle("multi", quotaLayout !== "wide");
+  for (const [k] of QUOTA_STYLES) list.classList.toggle("qs-" + k, quotaStyle === k);
   const segs = (id, shown, opts, cur, set) => {
     const box = $("#" + id);
     box.hidden = !shown;
@@ -564,14 +765,47 @@ function renderQuotaLook() {
       b.type = "button";
       b.title = t(tip);
       b.setAttribute("aria-pressed", String(v === cur));
-      b.onclick = () => { if (v !== cur) set(v); };
+      b.onclick = () => {
+        if (v === cur) return;
+        for (const x of box.querySelectorAll(".opt")) {
+          x.classList.toggle("on", x === b);
+          x.setAttribute("aria-pressed", String(x === b));
+        }
+        slide(box, id);
+        set(v);
+      };
       return b;
     }));
     slide(box, id);
   };
-  const pick = (key, v) => { try { localStorage.setItem("magpie." + key, v); } catch {} renderQuotas(); };
   segs("quotaLayout", !!quotas?.length, [["wide", "Wide cards", "A card a row, its charts beside the meters"], ["multi", "Columns", "Cards in columns, the charts under the meters"]],
-    quotaLayout, (v) => { quotaLayout = v; pick("quotaLayout", v); });
+    quotaLayout, (v) => {
+      quotaLayout = v;
+      try { localStorage.setItem("magpie.quotaLayout", v); } catch {}
+      markQuotaAnim("layout");
+      requestAnimationFrame(() => renderQuotas());
+    });
+  const sb = $("#quotaStyle");
+  if (sb) {
+    const hasWin = !!quotas?.some((q) => !q.error && q.windows?.length);
+    sb.hidden = !hasWin;
+    if (!hasWin && quotaDisplayPop) closeQuotaDisplayPop();
+    if (hasWin) {
+      const cur = QUOTA_STYLES.find(([k]) => k === quotaStyle) || QUOTA_STYLES[0];
+      const hasHiddenParts = (cardHide || []).length > 0;
+      sb.classList.toggle("set", quotaStyle !== "water" || hasHiddenParts);
+      sb.classList.toggle("open", quotaDisplayPop?.anchor === sb);
+      sb.setAttribute("aria-haspopup", "dialog");
+      sb.setAttribute("aria-expanded", String(quotaDisplayPop?.anchor === sb));
+      const badge = hasHiddenParts ? ` (${4 - (cardHide || []).length}/4)` : "";
+      sb.replaceChildren(el("span", "", t("Display · {style}", { style: t(cur[1]) }) + badge), svg(CHEV, 11, 1.6));
+      sb.title = t("Choose how allowance progress meters look on Usage");
+      sb.onclick = (e) => {
+        e.stopPropagation();
+        openQuotaDisplayPop(sb);
+      };
+    }
+  }
 }
 
 // The allowances' charts, a 360×116 box each: the plot from y 10 to 96,
@@ -722,6 +956,7 @@ function quotaChart(sub) {
     const L = picked ? shown.find((l) => l.name === past.line.name) || shown[0]
       : two ? shown.reduce((a, b) => (len(b) < len(a) ? b : a))
       : shown.reduce((a, b) => ((cyc(b).reset ?? 0) > (cyc(a).reset ?? 0) ? b : a));
+    box.dataset.activeLine = L.name;
     const c = cyc(L);
     let [x0, x1] = picked ? [picked.start, picked.end] : two ? [now - 48 * H, now] : [c.start, c.reset ?? now];
     if (!(x1 > x0)) x0 = x1 - H;
@@ -1026,21 +1261,55 @@ try {
   if (["models", "agents", "accounts", "keys"].includes(d)) usageDim = d;
   usageAnalyticsFolded = localStorage.getItem("magpie.usageAnalyticsFolded") === "1";
 } catch {}
-function applyUsageAnalyticsFold() {
+let uaFoldAnim = null;
+function applyUsageAnalyticsFold(animate = false) {
   const host = $("#usageAnalytics"), body = $("#uaBody"), btn = $("#uaToggle");
   if (host) host.classList.toggle("folded", usageAnalyticsFolded);
-  if (body) body.hidden = usageAnalyticsFolded;
   if (btn) {
     btn.setAttribute("aria-expanded", String(!usageAnalyticsFolded));
     btn.title = t(usageAnalyticsFolded ? "Unfold" : "Collapse");
-    btn.replaceChildren(el("span", "", t(usageAnalyticsFolded ? "Unfold" : "Collapse")), svg(CHEV, 11, 1.8));
+    const lbl = btn.querySelector(":scope > span");
+    if (lbl) lbl.textContent = t(usageAnalyticsFolded ? "Unfold" : "Collapse");
+    else btn.replaceChildren(el("span", "", t(usageAnalyticsFolded ? "Unfold" : "Collapse")), svg(CHEV, 11, 1.8));
     btn.onclick = () => setUsageAnalyticsFolded(!usageAnalyticsFolded);
+  }
+  if (!body) return;
+  uaFoldAnim = null;
+  for (const a of body.getAnimations?.() || []) if (a.id === "ua-fold") a.cancel();
+  if (!animate || calm() || !body.animate) {
+    body.hidden = usageAnalyticsFolded;
+    body.style.overflow = "";
+    return;
+  }
+  if (!usageAnalyticsFolded) {
+    body.hidden = false;
+    const h = body.scrollHeight;
+    if (h > 0) {
+      body.style.overflow = "hidden";
+      const a = uaFoldAnim = body.animate([
+        { height: "0px", opacity: 0, transform: "translateY(-6px)" },
+        { height: h + "px", opacity: 1, transform: "none" },
+      ], { duration: 240, easing: "cubic-bezier(.22, 1, .36, 1)", id: "ua-fold" });
+      a.onfinish = a.oncancel = () => { if (uaFoldAnim === a) { uaFoldAnim = null; body.style.overflow = ""; } };
+    }
+  } else {
+    const h = body.offsetHeight;
+    if (h > 0) {
+      body.style.overflow = "hidden";
+      const a = uaFoldAnim = body.animate([
+        { height: h + "px", opacity: 1, transform: "none" },
+        { height: "0px", opacity: 0, transform: "translateY(-6px)" },
+      ], { duration: 200, easing: "cubic-bezier(.4, 0, .2, 1)", id: "ua-fold" });
+      a.onfinish = () => { if (uaFoldAnim === a) { uaFoldAnim = null; if (usageAnalyticsFolded) body.hidden = true; body.style.overflow = ""; } };
+      a.oncancel = () => { if (uaFoldAnim === a) { uaFoldAnim = null; body.style.overflow = ""; } };
+    } else body.hidden = true;
   }
 }
 function setUsageAnalyticsFolded(folded) {
+  const changed = usageAnalyticsFolded !== !!folded;
   usageAnalyticsFolded = !!folded;
   try { localStorage.setItem("magpie.usageAnalyticsFolded", usageAnalyticsFolded ? "1" : "0"); } catch {}
-  applyUsageAnalyticsFold();
+  applyUsageAnalyticsFold(changed);
 }
 function setUsageMetric(m) {
   if (!["cost", "tokens", "cache", "speed"].includes(m)) return;
@@ -4507,7 +4776,7 @@ let quotasStale = true, quotasStaleFrame = 0, quotasDrawnSig = "";
 // what the cards were drawn from: the same on coming back (a read while away
 // that brought nothing new, a minute not yet past) is no reason to draw them
 // again, as upstream's read that changed nothing draws nothing
-const quotasSig = () => JSON.stringify([quotas, quotaHistV, quotaLeft, quotaRange, locale, state?.settings, Math.floor(Date.now() / 60e3)]);
+const quotasSig = () => JSON.stringify([quotas, quotaHistV, quotaLeft, quotaRange, quotaLayout, quotaStyle, window.quotaAllMode || "all", locale, state?.settings, Math.floor(Date.now() / 60e3)]);
 try { const k = localStorage.getItem("magpie.usageTab"); if (USAGE_TABS.some(([id]) => id === k)) usageTab = k; } catch {}
 let sessAgent = "all";
 let sessQuery = "";
@@ -6179,58 +6448,146 @@ function rgFill(q, track, fill) {
   if (q.classList.contains("eta") || track?.classList.contains("full")) return "var(--amber)";
   return "";
 }
+function rgExtractMeta(q) {
+  const r = q.querySelector(".quota-reset");
+  const etaEl = q.querySelector(".quota-eta");
+  let resetShort = "", paceText = "", routedText = "", holdsText = "";
+  if (r) {
+    const spans = [...r.children];
+    const baseParts = [];
+    for (const ch of spans) {
+      const txt = ch.textContent.trim();
+      if (!txt) continue;
+      if (ch.classList.contains("quota-pace")) paceText = txt;
+      else if (ch.classList.contains("quota-holds-routed")) routedText = txt;
+      else if (ch.classList.contains("quota-holds") || ch.classList.contains("quota-holds-why")) holdsText = txt;
+      else baseParts.push(txt.replace(/\s*·\s*$/, ""));
+    }
+    resetShort = baseParts.join(" · ");
+  }
+  const etaText = etaEl?.textContent.trim() || "";
+  const fullReset = r?.textContent.trim() || "";
+  // Short clock/date for compact Antigravity pair rows ("15:29" / "12/13" / "12月15日" / "15. Dez.")
+  const mTime = resetShort.match(/\b(\d{1,2}:\d{2})\b/);
+  const mDate = resetShort.match(/(\d{1,2}月\d{1,2}日|\d{1,2}\/\d{1,2}|\d{1,2}\.\s*[A-ZÄÖÜa-zäöü]{3}\.?|[A-Z][a-z]{2}\s+\d{1,2})/);
+  const inlineReset = mDate ? mDate[1] : (mTime ? mTime[1] : "");
+  const expired = /past|已过|已過|過去|vergangen|ended|已结束|已結束|終了|beendet/i.test(fullReset);
+  return { resetShort, inlineReset, paceText, routedText, holdsText, etaText, fullReset, expired };
+}
 function rgItem(q) {
   const track = q.querySelector(".quota-track");
   const fill = track?.querySelector("i");
   const tick = q.querySelector(".quota-tick");
   const name = q.querySelector(".quota-name")?.textContent.trim() || "";
   const n = q.querySelector(".quota-n");
+  const unlimited = q.dataset.unlimited === "1";
   let v = null;
   const bar = fill?.style.width ? parseFloat(fill.style.width) : NaN;
   if (track && track.style.visibility !== "hidden" && Number.isFinite(bar)) v = bar;
-  else {
+  else if (!unlimited) {
     const m = (n?.textContent || "").match(/(\d+(?:\.\d+)?)\s*%/);
     if (m) v = parseFloat(m[1]);
   }
-  return { q, name, v, tick: tick ? parseFloat(tick.style.left) : null, ca: rgFill(q, track, fill), tr: track?.style.backgroundColor || "" };
+  const used = q.dataset.used != null ? parseFloat(q.dataset.used) : null;
+  const meta = rgExtractMeta(q);
+  const hidePace = typeof cardHide !== "undefined" && cardHide.includes("pace");
+  return {
+    q, name, v, used, unlimited,
+    low: q.classList.contains("low"),
+    eta: q.classList.contains("eta"),
+    warn: !q.classList.contains("low") && (q.classList.contains("eta") || (used != null && used >= 75)),
+    full: !!(quotaLeft && used === 0),
+    tick: !hidePace && tick ? parseFloat(tick.style.left) : null,
+    ca: rgFill(q, track, fill),
+    tr: track?.style.backgroundColor || "",
+    meta,
+  };
 }
-// the windows in pools: a 5-hour window is the one inside the ring of the
-// 7-day window beside it, whichever of the two comes first
+// the windows in pools: a 5-hour window is the inner ring (b) of the 7-day
+// window (a) for concentric SVG rings, while `order` preserves natural
+// display order (5 hours left, 7 days right) matching the aggregate strip.
 function rgPools(items) {
   const pools = [];
   for (const it of items) {
     const last = pools.at(-1);
     if (rgIsShort(it.name)) {
-      if (last && last.a && !last.b) last.b = it;
-      else pools.push({ a: null, b: it });
-    } else if (last && !last.a && last.b) last.a = it;
-    else pools.push({ a: it, b: null });
+      if (last && last.a && !last.b) { last.b = it; last.order.push(it); }
+      else pools.push({ a: null, b: it, order: [it] });
+    } else if (last && !last.a && last.b) { last.a = it; last.order.push(it); }
+    else pools.push({ a: it, b: null, order: [it] });
   }
-  for (const p of pools) if (!p.a && p.b) p.a = p.b, p.b = null;
+  for (const p of pools) {
+    if (!p.a && p.b) { p.a = p.b; p.b = null; }
+    if (p.order.length === 2 && !rgIsShort(p.order[0].name) && rgIsShort(p.order[1].name)) {
+      p.order.reverse();
+    }
+  }
   return pools;
 }
-function rgPace(deg, cls) {
-  const i = el("i", "rg-pace " + cls);
-  i.style.setProperty("--deg", (deg * 3.6).toFixed(1) + "deg");
-  return i;
+function rgRingColor(it) {
+  if (it.ca) return it.ca;
+  if (it.low) return "var(--red)";
+  if (it.eta || it.warn) return "var(--amber)";
+  return "var(--accent)";
 }
-function rgDial(p) {
+// Crisp SVG ring (single or concentric dual ring) with clean radial pace tick
+function rgSvgRing(p, size = 28) {
   const o = p.a;
-  const d = el("div", "rg-dial");
-  if (!o) return d;
-  d.style.setProperty("--p", String(o.v == null ? 0 : Math.min(100, Math.max(0, o.v))));
-  if (o.tr) d.style.setProperty("--tr", o.tr);
-  if (o.ca) d.style.setProperty("--ca", o.ca);
-  if (o.tick != null) d.append(rgPace(o.tick, "outer"));
-  if (p.b) {
-    const inner = el("span", "rg-in");
-    inner.style.setProperty("--p", String(p.b.v == null ? 0 : Math.min(100, Math.max(0, p.b.v))));
-    if (p.b.tr) inner.style.setProperty("--tr", p.b.tr);
-    if (p.b.ca) inner.style.setProperty("--ca", p.b.ca);
-    d.append(inner);
-    if (p.b.tick != null) d.append(rgPace(p.b.tick, "inner"));
-  } else d.classList.add("one");
-  return d;
+  const wrap = el("span", "rg-svg-wrap");
+  if (!o) return wrap;
+  const cx = size / 2, cy = size / 2;
+  const dual = !!p.b;
+  const rO = dual ? size * 0.405 : size * 0.38;
+  const swO = dual ? 2.6 : 3.0;
+  const g = sv("svg", { width: String(size), height: String(size), viewBox: `0 0 ${size} ${size}`, class: "rg-svg", "aria-hidden": "true" });
+  const addArc = (it, r, sw) => {
+    const pct = it.v == null ? 0 : Math.min(100, Math.max(0, it.v));
+    const c = 2 * Math.PI * r;
+    g.append(sv("circle", { cx: cx.toFixed(1), cy: cy.toFixed(1), r: r.toFixed(2), fill: "none", stroke: it.tr || "var(--pill)", "stroke-width": sw.toFixed(1) }));
+    if (pct > 0) {
+      g.append(sv("circle", {
+        cx: cx.toFixed(1), cy: cy.toFixed(1), r: r.toFixed(2), fill: "none",
+        stroke: rgRingColor(it), "stroke-width": sw.toFixed(1),
+        "stroke-linecap": "round",
+        "stroke-dasharray": c.toFixed(2),
+        "stroke-dashoffset": (c * (1 - pct / 100)).toFixed(2),
+        transform: `rotate(-90 ${cx} ${cy})`,
+        opacity: it.full ? ".62" : "1",
+      }));
+    }
+    if (it.tick != null && it.tick > 0 && it.tick < 100) {
+      const ang = (it.tick / 100) * 2 * Math.PI - Math.PI / 2;
+      const x1 = cx + Math.cos(ang) * (r - sw * 0.62), y1 = cy + Math.sin(ang) * (r - sw * 0.62);
+      const x2 = cx + Math.cos(ang) * (r + sw * 0.62), y2 = cy + Math.sin(ang) * (r + sw * 0.62);
+      g.append(sv("line", { x1: x1.toFixed(1), y1: y1.toFixed(1), x2: x2.toFixed(1), y2: y2.toFixed(1), stroke: "var(--fg-2)", "stroke-width": "1.4", "stroke-linecap": "round", opacity: ".72" }));
+    }
+  };
+  addArc(o, rO, swO);
+  if (p.b) addArc(p.b, size * 0.245, 2.5);
+  wrap.append(g);
+  return wrap;
+}
+function rgSegsBar(pct, tick, cls) {
+  const wrap = el("span", "q-segs-wrap" + (cls ? " " + cls : ""));
+  const bars = el("span", "q-segs-bars");
+  const exact = Math.min(100, Math.max(0, pct || 0)) / 10;
+  for (let i = 0; i < 10; i++) {
+    const h = Math.max(0, Math.min(1, exact - i));
+    const pip = el("span", "q-seg-pip");
+    if (h > 0) {
+      const fill = el("i");
+      fill.style.height = Math.round(h * 100) + "%";
+      pip.append(fill);
+    }
+    bars.append(pip);
+  }
+  wrap.append(bars);
+  if (tick != null && tick > 0 && tick < 100) {
+    const tk = el("span", "q-seg-tick");
+    tk.style.left = tick.toFixed(1) + "%";
+    wrap.append(tk);
+  }
+  return wrap;
 }
 // a window's name split in its pool and its length ("Gemini · 7 days")
 function rgSplit(name) {
@@ -6243,75 +6600,1005 @@ function rgFigure(it) {
   const m = text.match(/(\d+(?:\.\d+)?)\s*%/);
   return m ? m[1] + "%" : text;
 }
-// the pool's name over each window's length and figure, outer ring first:
-// "Gemini" over "7 days 91% · 5 hours 100%"
-function rgSmall(p) {
-  const r = el("div", "rg rg-sm");
-  const d = rgDial(p);
-  d.classList.add("small");
-  const t2 = el("div", "rg-txt");
-  const ws = [p.a, p.b].filter(Boolean);
-  const pool = rgSplit(p.a?.name || "").pool;
-  if (pool) t2.append(el("span", "rg-name", pool));
-  const nums = el("span", "rg-nums");
-  ws.forEach((it, i) => {
-    if (i) nums.append(el("span", "rg-sep", " · "));
-    const part = el("span", "rg-part");
-    part.append(el("span", "rg-win", rgSplit(it.name).win), " ", el("span", "rg-fig", rgFigure(it)));
-    if (it.v != null && it.v < 10) part.classList.add("low");
-    nums.append(part);
+// Build a single v4 gauge widget in the active quotaStyle (water/ring/segs/slim)
+function rgGaugeEl(it, opts = {}) {
+  const { mini = false, tag = "" } = opts;
+  const sev = it.low ? "low" : (it.eta || it.warn) ? "eta" : "";
+  const cls = (sev ? " " + sev : "") + (it.full ? " is-full" : "");
+  const fig = rgFigure(it);
+  if (it.unlimited) {
+    const ch = el("span", "v4-unlim-chip");
+    ch.append(el("b", "", "∞ " + t("Unlimited")), el("span", "", rgSplit(it.name).win || it.name));
+    return ch;
+  }
+  if (it.v == null) {
+    const plain = el("span", "v4-plain-fig" + cls, fig);
+    return plain;
+  }
+  if (quotaStyle === "water") {
+    const bar = el("div", "rg-water" + (mini ? " mini" : "") + (it.v === 0 ? " zero" : "") + cls);
+    const fill = el("span", "rg-water-fill");
+    fill.style.width = Math.min(100, Math.max(0, it.v)) + "%";
+    if (it.ca) fill.style.setProperty("--ca", it.ca);
+    bar.append(fill);
+    if (it.tick != null && it.tick > 0 && it.tick < 100) {
+      const tk = el("span", "rg-water-tick");
+      tk.style.left = it.tick.toFixed(1) + "%";
+      bar.append(tk);
+    }
+    bar.append(el("span", "rg-fig", fig));
+    if (tag) bar.append(el("span", "rg-wtag", tag));
+    return bar;
+  }
+  if (quotaStyle === "ring") {
+    const wrap = el("div", "v4-ring-cell" + cls);
+    wrap.append(rgSvgRing({ a: it, b: null }, mini ? 22 : 28));
+    const txt = el("span", "v4-ring-txt");
+    txt.append(el("span", "rg-fig", fig));
+    if (tag) txt.append(el("span", "rg-wtag", tag));
+    wrap.append(txt);
+    return wrap;
+  }
+  if (quotaStyle === "segs") {
+    const wrap = el("div", "v4-segs-cell" + cls);
+    wrap.append(rgSegsBar(it.v, it.tick, cls.trim()), el("span", "rg-fig", fig));
+    if (tag) wrap.append(el("span", "rg-wtag", tag));
+    return wrap;
+  }
+  const slim = el("div", "v4-slim-cell" + cls);
+  const top = el("div", "rg-slim-top");
+  top.append(el("span", "rg-fig", fig));
+  if (tag) top.append(el("span", "rg-wtag", tag));
+  const tr = el("div", "rg-slim-track");
+  const fi = el("i");
+  fi.style.width = Math.min(100, Math.max(0, it.v)) + "%";
+  if (it.ca) fi.style.background = it.ca;
+  tr.append(fi);
+  if (it.tick != null && it.tick > 0 && it.tick < 100) {
+    const tk = el("span", "rg-slim-tick");
+    tk.style.left = it.tick.toFixed(1) + "%";
+    tr.append(tk);
+  }
+  slim.append(top, tr);
+  return slim;
+}
+// Outer v4 metadata line beneath a 2-window brief gauge (already filtered by app.js quotaWindows per cardHide)
+function rgWinMetaEl(it) {
+  const m = it.meta;
+  if (!m) return null;
+  const parts = [];
+  if (m.resetShort) parts.push(el("span", "v4-wm-reset", m.resetShort));
+  if (m.etaText) parts.push(el("span", "v4-wm-pace" + (it.low ? " low" : ""), m.etaText));
+  else if (m.paceText) {
+    parts.push(el("span", "v4-wm-pace" + (it.low ? " low" : it.eta ? " warn" : ""), m.paceText));
+  }
+  if (m.routedText) parts.push(el("span", "v4-wm-spend", m.routedText));
+  if (m.holdsText) parts.push(el("span", "v4-wm-whole", m.holdsText));
+  if (!parts.length) return null;
+  const line = el("div", "v4-win-meta");
+  parts.forEach((p, idx) => {
+    if (idx) line.append(el("span", "v4-wm-sep", "·"));
+    line.append(p);
   });
-  t2.append(nums);
-  r.append(d, t2);
-  r.title = ws.map((it) => [it.name, it.q.querySelector(".quota-n")?.textContent.trim(), it.q.querySelector(".quota-reset")?.textContent.trim()].filter(Boolean).join(" · ")).join("\n");
+  return line;
+}
+// Build a compact folded account pool summary (used in multi/half/narrow cards)
+function rgSmall(p) {
+  const ws = p.order?.length ? p.order : [p.b, p.a].filter(Boolean);
+  const pool = rgSplit(ws[0]?.name || p.a?.name || "").pool;
+  const tip = ws.map((it) => [it.name, it.q.querySelector(".quota-n")?.textContent.trim(), it.meta?.fullReset].filter(Boolean).join(" · ")).join("\n");
+  if (quotaStyle === "ring") {
+    const r = el("div", "rg rg-sm rg-sm-ring");
+    const d = rgSvgRing(p, 30);
+    const t2 = el("div", "rg-txt");
+    if (pool) t2.append(el("span", "rg-name", pool));
+    const nums = el("span", "rg-nums");
+    ws.forEach((it, i) => {
+      if (i) nums.append(el("span", "rg-sep", " · "));
+      const part = el("span", "rg-part" + (it.low ? " low" : it.eta ? " eta" : ""));
+      part.append(el("span", "rg-win", rgSplit(it.name).win), " ", el("span", "rg-fig", rgFigure(it)));
+      nums.append(part);
+    });
+    t2.append(nums);
+    r.append(d, t2);
+    r.title = tip;
+    return r;
+  }
+  const r = el("div", "rg rg-sm rg-sm-" + quotaStyle);
+  if (pool) r.append(el("span", "rg-name", pool));
+  const lanes = el("div", "rg-lanes");
+  for (const it of ws) {
+    const cls = (it.low ? "low" : (it.eta || it.warn) ? "eta" : "") + (it.full ? " is-full" : "");
+    const win = rgSplit(it.name).win;
+    const part = el("div", "rg-part rg-lane" + (cls ? " " + cls : ""));
+    if (it.v == null) {
+      part.append(el("span", "rg-win", win), el("span", "rg-fig", rgFigure(it)));
+    } else if (quotaStyle === "water") {
+      part.append(el("span", "rg-win", win), rgGaugeEl(it, { mini: true }));
+    } else if (quotaStyle === "segs") {
+      part.append(el("span", "rg-win", win), rgSegsBar(it.v, it.tick, cls), el("span", "rg-fig", rgFigure(it)));
+    } else {
+      const top = el("div", "rg-slim-top");
+      top.append(el("span", "rg-win", win), el("span", "rg-fig", rgFigure(it)));
+      const tr = el("div", "rg-slim-track");
+      const fi = el("i");
+      fi.style.width = Math.min(100, Math.max(0, it.v)) + "%";
+      if (it.ca) fi.style.background = it.ca;
+      tr.append(fi);
+      if (it.tick != null && it.tick > 0 && it.tick < 100) {
+        const tk = el("span", "rg-slim-tick");
+        tk.style.left = it.tick.toFixed(1) + "%";
+        tr.append(tk);
+      }
+      part.append(top, tr);
+    }
+    lanes.append(part);
+  }
+  r.append(lanes);
+  r.title = tip;
   return r;
 }
-// the curve's own pick has no line beside a ring to mark: an opened account
-// shows the source's bars
-function rgMark() {}
-// decorateQuotaRings: after renderQuotas, a folded account's windows as
-// small rings; an opened one is left as the source drew it
-function decorateQuotaRings() {
+function rgShortWin(name) {
+  if (rgIsShort(name)) return "5h";
+  const win = rgSplit(name).win || name;
+  if (/^7\s*(days?|天|日|Tage)$/i.test(win.trim())) return "7d";
+  return win;
+}
+// Build a v4 wide-full aligned pool cell (Antigravity Gemini / Claude & GPT pair)
+function rgV4PoolCell(poolName, p) {
+  const cell = el("div", "v4-pool-col" + (p ? "" : " v4-pool-empty"));
+  if (!p) {
+    cell.setAttribute("aria-hidden", "true");
+    return cell;
+  }
+  cell.append(el("span", "v4-pair-lbl-mob", poolName));
+  const ws = p.order?.length ? p.order : [p.b, p.a].filter(Boolean);
+  const tip = ws.map((it) => [it.name, it.q.querySelector(".quota-n")?.textContent.trim(), it.meta?.fullReset].filter(Boolean).join(" · ")).join("\n");
+  cell.title = tip;
+  if (quotaStyle === "ring") {
+    const r = el("div", "rg rg-sm rg-sm-ring v4-pool-ring");
+    r.append(rgSvgRing(p, 30));
+    const tx = el("div", "rg-txt");
+    for (const it of ws) {
+      const sub = el("span", "v4-ring-pair-line" + (it.low ? " low" : it.eta ? " eta" : ""));
+      sub.append(el("span", "rg-win", rgShortWin(it.name)), " ", el("b", "rg-fig", rgFigure(it)));
+      if (it.meta?.inlineReset) sub.append(el("span", "v4-pair-reset", " · " + it.meta.inlineReset));
+      tx.append(sub);
+    }
+    r.append(tx);
+    cell.append(r);
+    return cell;
+  }
+  const stack = el("div", "v4-pair-stack");
+  for (const it of ws) {
+    const line = el("div", "v4-pair-line");
+    line.append(el("span", "v4-pair-k", rgShortWin(it.name)), rgGaugeEl(it, { mini: true }));
+    if (it.meta?.inlineReset) line.append(el("span", "v4-pair-reset", it.meta.inlineReset));
+    stack.append(line);
+  }
+  cell.append(stack);
+  return cell;
+}
+
+// Classify card width tier in v4 "wide" mode:
+//   wideIsLargePool: large pools >= 3 accounts with windows, or skeleton -> full-bleed table (6 cols)
+//   wideHasQuotaChart: 1-2 account card carrying a quota cycle trend chart -> full row with chart beside meters (6 cols, .wide-solo-full)
+//   3 = half width (2-account groups, single-account subscription/credit/checkin cards without cycle chart)
+//   2 = third width (pure balance / wallet / error-only cards)
+function wideIsLargePool(c) {
+  if (c.classList.contains("skeleton-card")) return true;
+  const hasWin = !!c.querySelector(".quota-windows");
+  return hasWin && c.querySelectorAll(".subscription-account").length >= 3;
+}
+function wideHasQuotaChart(c) {
+  return !!c.querySelector(".quota-curve:not(.balance-curve):not(.credit-curve)");
+}
+function wideTier(c) {
+  if (wideIsLargePool(c) || wideHasQuotaChart(c)) return 6;
+  const hasWin = !!c.querySelector(".quota-windows");
+  if (!hasWin) return 2;
+  return 3;
+}
+
+// Compute account status dot class from its windows/errors
+function acctStatusOf(items, errEl) {
+  if (errEl) return "bad";
+  if (!items.length) return "ok";
+  if (items.some((it) => it.meta?.expired)) return "expired";
+  if (items.some((it) => it.low)) return "bad";
+  if (items.some((it) => it.eta || it.warn)) return "warn";
+  if (items.some((it) => it.used != null && it.used > 0)) return "active";
+  return "ok";
+}
+
+// Enhance opened & folded accounts, v4 horizontal tables on wide-full pools,
+// unlimited chips, filters, and full-row click folding. Scoped strictly to
+// #subscriptionUsage so the tray panel (.pq-card) is completely untouched.
+function decorateQuotaUI() {
   const root = $("#subscriptionUsage");
   if (!root) return false;
+  const isWide = root.classList.contains("wide");
   let changed = false;
+
+  // 0) Assign v4 width tier classes ahead of decoration so wide-full structure
+  //    is built once in-place before packUsage measures card heights.
+  for (const b of root.querySelectorAll(".quota-acct-fold")) {
+    if (b.title && !b.getAttribute("aria-label")) b.setAttribute("aria-label", b.title);
+  }
+  for (const card of root.querySelectorAll(":scope > .subscription-card")) {
+    const isPool = isWide && wideIsLargePool(card);
+    const tier = isWide ? wideTier(card) : 0;
+    card.classList.toggle("wide-full", isPool);
+    card.classList.toggle("wide-solo-full", isWide && !isPool && tier === 6);
+    card.classList.toggle("wide-half", tier === 3);
+    card.classList.toggle("wide-third", tier === 2);
+  }
+
+  // 1) Multi-account cards:
+  //    - Always add count badge and wire clickable account headers (keeping direct
+  //      children untouched in multi mode so upstream DOM contracts like quota-look
+  //      stay 100% intact).
+  //    - Only wrap into .v4-acct-row and build aligned tables on wide-full large pools.
+  for (const card of root.querySelectorAll(":scope > .subscription-card.several")) {
+    const isWideFull = isWide && card.classList.contains("wide-full");
+    const head = card.querySelector(":scope > .subscription-head");
+    const directAccts = [...card.querySelectorAll(":scope > .subscription-account")];
+
+    if (card.dataset.v4Built !== (isWide ? "w:" : "m:") + quotaStyle) {
+      // Add subtle account count badge to multi-account card heads
+      if (head && directAccts.length >= 2 && !head.querySelector(".v4-card-tag")) {
+        const prov = card.dataset.provider || card.dataset.key;
+        const totalForProv = (quotas || []).filter((q) => q.provider === prov && q.user).length || directAccts.length;
+        const titleEl = head.querySelector(":scope > b");
+        if (titleEl && totalForProv >= 2) {
+          titleEl.after(el("span", "v4-card-tag", t("{n} accounts", { n: totalForProv })));
+        }
+      }
+
+      // Wire full-row click to expand/collapse in all modes without altering DOM hierarchy
+      for (const acct of directAccts) {
+        const fold = acct.querySelector(".quota-acct-fold");
+        if (fold && !acct.dataset.rowWired) {
+          acct.dataset.rowWired = "1";
+          acct.classList.add("acct-clickable");
+          acct.addEventListener("click", (e) => {
+            if (e.target.closest("button, input, a, label, .acct-auto, .acct-eye")) return;
+            fold.click();
+          });
+        }
+      }
+
+      if (isWideFull) {
+        // Group each account header + its associated meters/body/checkin/balance into .v4-acct-row
+        const rowInfos = [];
+        for (const acct of directAccts) {
+          const brief = acct.classList.contains("brief");
+          const row = el("div", "v4-acct-row" + (brief ? " brief" : " open"));
+          if (acct.dataset.card) row.dataset.card = acct.dataset.card;
+          const extras = [];
+          let cur = acct.nextElementSibling;
+          while (cur && !cur.classList.contains("subscription-account") && !cur.classList.contains("quota-keys-more") && !cur.classList.contains("quota-accts-more")) {
+            const next = cur.nextElementSibling;
+            extras.push(cur);
+            cur = next;
+          }
+          acct.before(row);
+          row.append(acct, ...extras);
+
+          const qw = brief ? extras.find((e) => e.classList.contains("quota-windows")) : row.querySelector(".q-body .quota-windows");
+          const errEl = row.querySelector(".subscription-error");
+          const rawItems = qw ? [...qw.children].filter((q) => q.classList.contains("quota")).map(rgItem) : [];
+          const pools = rgPools(rawItems).filter((p) => p.a);
+          const status = acctStatusOf(rawItems, errEl);
+          const isStandby = !errEl && rawItems.length > 0 && rawItems.every((it) => it.unlimited || it.used === 0);
+          row.dataset.status = status;
+          row.dataset.standby = isStandby ? "1" : "0";
+
+          if (!acct.querySelector(":scope > .v4-dot")) {
+            acct.prepend(el("span", "v4-dot " + status));
+          }
+          rowInfos.push({ row, acct, brief, qw, extras, items: rawItems, pools, status, isStandby });
+        }
+
+        // Use aligned 2-pool table only when there are exactly 2 pools (3+ pools stay
+        // in compact multi-pool flow so no pool is ever silently truncated).
+        const poolOrder = [];
+        for (const info of rowInfos) {
+          for (const p of info.pools) {
+            const pn = rgSplit(p.order?.[0]?.name || p.a?.name || "").pool;
+            if (pn && !poolOrder.includes(pn)) poolOrder.push(pn);
+          }
+        }
+        const isPoolTable = poolOrder.length === 2 && rowInfos.length >= 2;
+        const isTwoWinTable = !isPoolTable && poolOrder.length < 2 && rowInfos.length >= 2 && rowInfos.some((r) => r.pools.length === 1 && r.pools[0].order?.length === 2);
+
+        // Build brief row contents first so .v4-tbl-head only renders directly above
+        // the first folded table row (never floating awkwardly over an expanded row).
+        for (const info of rowInfos) {
+          if (!info.brief || !info.qw) continue;
+          if (isPoolTable && info.pools.length) {
+            const byPool = new Map();
+            for (const p of info.pools) {
+              const pn = rgSplit(p.order?.[0]?.name || p.a?.name || "").pool;
+              if (pn) byPool.set(pn, p);
+            }
+            const colsWrap = el("div", "v4-pool-cols");
+            for (const pn of poolOrder) colsWrap.append(rgV4PoolCell(pn, byPool.get(pn) || null));
+            info.qw.replaceChildren(colsWrap);
+            info.qw.classList.add("rg-brief", "v4-brief-pools");
+            info.qw.dataset.rgStyle = quotaStyle;
+            info.row.classList.add("v4-row-grid", "tbl-pools");
+            changed = true;
+          } else if (isTwoWinTable && info.pools.length === 1 && info.pools[0].order?.length === 2) {
+            const [w0, w1] = info.pools[0].order;
+            const cells = el("div", "v4-2win-cols");
+            for (const it of [w0, w1]) {
+              const cell = el("div", "v4-win-cell");
+              cell.append(rgGaugeEl(it, { tag: rgShortWin(it.name) }));
+              const metaEl = rgWinMetaEl(it);
+              if (metaEl) cell.append(metaEl);
+              cell.title = [it.name, it.q.querySelector(".quota-n")?.textContent.trim(), it.meta?.fullReset].filter(Boolean).join(" · ");
+              cells.append(cell);
+            }
+            info.qw.replaceChildren(cells);
+            info.qw.classList.add("rg-brief", "v4-brief-2win");
+            info.qw.dataset.rgStyle = quotaStyle;
+            info.row.classList.add("v4-row-grid", "tbl-2win");
+            changed = true;
+          }
+        }
+
+        let tblHead = null;
+        const firstBrief = rowInfos.find((r) => r.row.classList.contains("v4-row-grid"));
+        if ((isPoolTable || isTwoWinTable) && firstBrief) {
+          card.classList.add(isPoolTable ? "v4-tbl-pools" : "v4-tbl-2win");
+          if (isPoolTable) card.dataset.v4Pools = JSON.stringify(poolOrder);
+          tblHead = el("div", "v4-tbl-head " + (isPoolTable ? "tbl-pools" : "tbl-2win"));
+          if (isPoolTable) {
+            tblHead.append(el("span", "", t("Account & plan")));
+            for (const pn of poolOrder) tblHead.append(el("span", "", pn));
+          } else {
+            const sample = rowInfos.find((r) => r.pools[0]?.order?.length === 2)?.pools[0].order || [];
+            tblHead.append(
+              el("span", "", t("Account · Suffix")),
+              el("span", "", sample[0]?.name || t("5 hours")),
+              el("span", "", sample[1]?.name || t("7 days"))
+            );
+          }
+          firstBrief.row.before(tblHead);
+        }
+
+        // Add v4 status filter pills (All / Active / Standby) on wide-full large pools
+        if (head && rowInfos.length >= 4 && !head.querySelector(".v4-filters")) {
+          const prov = card.dataset.provider || card.dataset.key || "";
+          const provSubs = (quotas || []).filter((q) => q.provider === prov && q.user);
+          const totalStandby = provSubs.filter((q) => !q.error && q.windows?.length && q.windows.every((w) => w.unlimited || (w.used != null && to100(w.used) === 0))).length;
+          const totalActive = provSubs.length - totalStandby;
+          const activeCnt = provSubs.length ? totalActive : rowInfos.filter((r) => !r.isStandby).length;
+          const standbyCnt = provSubs.length ? totalStandby : rowInfos.filter((r) => r.isStandby).length;
+          const totalCnt = provSubs.length || rowInfos.length;
+          if (activeCnt > 0 && standbyCnt > 0) {
+            const curF = quotaFilters.get(prov) || "all";
+            const fbox = el("div", "v4-filters");
+            const applyFilter = (mode, animate) => {
+              quotaFilters.set(prov, mode);
+              // When filtering a folded pool to Active or Standby, expand all accounts so
+              // the visible count matches the pill badge instead of hiding matches behind "more".
+              if (mode !== "all" && rowInfos.length < totalCnt && !usageAcctsAll.has(prov)) {
+                usageAcctsAll.add(prov);
+                keep("usageAcctsAll", [...usageAcctsAll]);
+                markQuotaAnim("filter");
+                renderQuotas();
+                return;
+              }
+              for (const b of fbox.querySelectorAll("button")) {
+                const on = b.dataset.f === mode;
+                b.classList.toggle("on", on);
+                b.setAttribute("aria-pressed", String(on));
+              }
+              for (const r of rowInfos) {
+                const hide = (mode === "active" && r.isStandby) || (mode === "standby" && !r.isStandby);
+                r.row.hidden = hide;
+              }
+              if (tblHead) {
+                const firstVisBrief = rowInfos.find((r) => !r.row.hidden && r.row.classList.contains("v4-row-grid"));
+                tblHead.hidden = !firstVisBrief;
+                if (firstVisBrief) firstVisBrief.row.before(tblHead);
+              }
+              if (animate) {
+                const before = new Map();
+                if (!calm()) {
+                  for (const c of root.querySelectorAll(":scope > .subscription-card[data-key]")) {
+                    before.set(c.dataset.key, c.getBoundingClientRect());
+                  }
+                }
+                widePackedSig = "";
+                packUsage();
+                animateQuotaTransition(root, "filter", before, new Set(), new Map());
+              }
+            };
+            for (const [fk, lbl] of [
+              ["all", t("All {n}", { n: totalCnt })],
+              ["active", t("Active {n}", { n: activeCnt })],
+              ["standby", t("Standby {n}", { n: standbyCnt })],
+            ]) {
+              const fb = el("button", "v4-fbtn" + (curF === fk ? " on" : ""), lbl);
+              fb.type = "button";
+              fb.dataset.f = fk;
+              fb.setAttribute("aria-pressed", String(curF === fk));
+              fb.onclick = (e) => { e.stopPropagation(); applyFilter(fk, true); };
+              fbox.append(fb);
+            }
+            const tag = head.querySelector(".v4-card-tag") || head.querySelector(":scope > b");
+            tag?.after(fbox);
+            if (curF !== "all") applyFilter(curF, false);
+          } else {
+            quotaFilters.delete(prov);
+          }
+        }
+      }
+      card.dataset.v4Built = (isWide ? "w:" : "m:") + quotaStyle;
+    } else if (isWideFull && card.classList.contains("v4-tbl-pools") && card.dataset.v4Pools) {
+      // Re-decorate any brief row whose .quota-windows was replaced in-place by familyQuota ("By group" / "Every model")
+      const poolOrder = JSON.parse(card.dataset.v4Pools);
+      for (const qw of card.querySelectorAll(".v4-acct-row.v4-row-grid > .quota-windows.brief:not(.rg-brief)")) {
+        const items = [...qw.children].filter((q) => q.classList.contains("quota")).map(rgItem);
+        const pools = rgPools(items).filter((p) => p.a);
+        const pNames = pools.map((p) => rgSplit(p.order?.[0]?.name || p.a?.name || "").pool);
+        if (pools.length && pNames.every((pn) => poolOrder.includes(pn))) {
+          const byPool = new Map();
+          pools.forEach((p, idx) => byPool.set(pNames[idx], p));
+          const colsWrap = el("div", "v4-pool-cols");
+          for (const pn of poolOrder) colsWrap.append(rgV4PoolCell(pn, byPool.get(pn) || null));
+          qw.replaceChildren(colsWrap);
+          qw.classList.add("rg-brief", "v4-brief-pools");
+          qw.dataset.rgStyle = quotaStyle;
+          changed = true;
+        }
+      }
+    }
+  }
+
+  // 2) Remaining folded accounts' brief rows (multi mode / 2-account cards / fallback)
   for (const qw of root.querySelectorAll(".quota-windows.brief")) {
+    if (qw.dataset.rgStyle === quotaStyle && qw.classList.contains("rg-brief")) continue;
     const items = [...qw.children].filter((q) => q.classList.contains("quota")).map(rgItem);
     if (!items.length) continue;
     const pools = rgPools(items).filter((p) => p.a);
     if (!pools.length) continue;
-    const row = el("div", "rg-row rg-brief");
+    const row = el("div", "rg-row rg-brief rg-style-" + quotaStyle);
     for (const p of pools) row.append(rgSmall(p));
     qw.replaceChildren(row);
     qw.classList.add("rg-brief");
+    qw.dataset.rgStyle = quotaStyle;
     changed = true;
   }
+
+  // 3) Opened accounts' meters & single-account cards (progressive enhancement
+  //    keeping .quota-labels/.quota-reset/.quota-eta intact for all tests)
+  for (const qw of root.querySelectorAll(".quota-windows:not(.brief)")) {
+    const qs = [...qw.querySelectorAll(".quota")];
+    const metered = qs.filter((q) => q.dataset.unlimited !== "1");
+    const unlims = qs.filter((q) => q.dataset.unlimited === "1");
+    qw.classList.toggle("v4-win-1", metered.length === 1);
+    qw.classList.toggle("v4-win-2", metered.length === 2);
+    qw.classList.toggle("v4-win-3", metered.length === 3);
+    if (unlims.length && !qw.dataset.unlimStyled) {
+      qw.dataset.unlimStyled = "1";
+      const urow = el("div", "v4-unlim-row");
+      unlims[0].before(urow);
+      for (const uq of unlims) {
+        uq.classList.add("v4-unlim");
+        urow.append(uq);
+      }
+    }
+    for (const q of qs) {
+      if (q.dataset.qStyle === quotaStyle) continue;
+      const track = q.querySelector(":scope > .quota-track");
+      if (!track || track.style.visibility === "hidden" || q.dataset.unlimited === "1") {
+        q.dataset.qStyle = quotaStyle;
+        continue;
+      }
+      const it = rgItem(q);
+      const nText = q.querySelector(".quota-n")?.textContent.trim() || "";
+      const isSimplePct = !nText.includes("/") && /\d+(?:\.\d+)?\s*%/.test(nText);
+      q.classList.toggle("is-full", it.full);
+      q.classList.toggle("is-zero", it.v === 0);
+      q.dataset.qSimple = isSimplePct ? "1" : "0";
+      q.querySelectorAll(":scope > .q-ring-row, :scope > .q-segs-row").forEach((n) => n.remove());
+      track.querySelectorAll(":scope > .qw-num").forEach((n) => n.remove());
+      if (quotaStyle === "water") {
+        const num = el("span", "qw-num", rgFigure(it));
+        track.append(num);
+      } else if (quotaStyle === "ring") {
+        const row = el("div", "q-ring-row");
+        const ring = rgSvgRing({ a: it, b: null }, 28);
+        const fig = el("span", "q-ring-fig" + (it.low ? " low" : it.eta ? " eta" : ""), rgFigure(it));
+        row.append(ring, fig);
+        track.after(row);
+      } else if (quotaStyle === "segs") {
+        const row = el("div", "q-segs-row");
+        const cls = (it.low ? "low" : it.eta ? "eta" : "") + (it.full ? " is-full" : "");
+        const fig = el("span", "q-segs-fig" + (it.low ? " low" : it.eta ? " eta" : ""), rgFigure(it));
+        row.append(rgSegsBar(it.v, it.tick, cls), fig);
+        track.after(row);
+      }
+      q.dataset.qStyle = quotaStyle;
+      changed = true;
+    }
+  }
+
+  // 4) Group expanded account controls (.quota-resets / .quota-autoreset / .quota-credits)
+  //    into a crisp v4 inset policy panel inside .q-main while keeping every switch and
+  //    action button directly visible & clickable.
+  for (const main of root.querySelectorAll(".q-main")) {
+    if (main.querySelector(":scope > .v4-policy-box")) continue;
+    const parts = [...main.children].filter((node) =>
+      node.classList.contains("quota-resets") ||
+      node.classList.contains("quota-autoreset") ||
+      node.classList.contains("quota-credits"));
+    if (!parts.length) continue;
+    const pbox = el("div", "v4-policy-box");
+    parts[0].before(pbox);
+    pbox.append(...parts);
+    changed = true;
+  }
+
   return changed;
 }
+
+// Compute balanced column spans for v4 wide mode:
+// - Promote a solo non-full card sandwiched between two full-width pools to full
+//   width so it never leaves an awkward empty half-row beside it.
+function computeWideSpans(tiers, cols) {
+  const raw = tiers.map((t) => (cols === 6 ? t : cols === 2 ? (t === 6 ? 2 : 1) : 1));
+  if (cols <= 1) return raw;
+  const out = [...raw];
+  let i = 0;
+  while (i < out.length) {
+    if (out[i] >= cols) { i++; continue; }
+    let j = i;
+    while (j < out.length && out[j] < cols) j++;
+    // Solo non-full card bounded by full-width cards (or alone in a run of 1): fill row
+    if (j - i === 1 && j < out.length) out[i] = cols;
+    i = j;
+  }
+  return out;
+}
+
+// Compute 6-column / 2-column packed placement for v4 wide mode. Shared by
+// packUsage() and window.usageDragLayout() so drag previews match real landing!
+function packWideSpans(spans, hs, cols, gap) {
+  const ends = Array(cols).fill(0);
+  const placed = [];
+  for (let i = 0; i < spans.length; i++) {
+    let sp = Math.min(cols, spans[i]);
+    const h = Math.max(1, hs[i]);
+    const rowFlat = Math.max(...ends) - Math.min(...ends) <= 1;
+    // Never leave a single non-full card stranded alone on a fresh row before a
+    // full-width card or at the end of the grid: expand it to fill the row cleanly.
+    if (sp < cols && rowFlat && (i === spans.length - 1 || spans[i + 1] >= cols)) {
+      sp = cols;
+    }
+    if (sp >= cols) {
+      const top = Math.max(...ends);
+      placed.push({ i, col: 0, span: cols, top, h });
+      ends.fill(top + h + gap);
+    } else {
+      // In 6-column mode, prevent an unusable 1-col orphan gap when a 2-col balance
+      // card pairs with a 3-col half card (either after or right before it).
+      if (cols === 6 && sp === 2) {
+        const leftMax = Math.max(ends[0], ends[1], ends[2]);
+        const rightMax = Math.max(ends[3], ends[4], ends[5]);
+        const leftFlat = ends[0] === ends[1] && ends[1] === ends[2];
+        const rightFlat = ends[3] === ends[4] && ends[4] === ends[5];
+        const pairedWithSoloHalf = rowFlat && spans[i + 1] === 3 && (i + 2 >= spans.length || spans[i + 2] >= cols);
+        if (pairedWithSoloHalf
+          || (leftFlat && rightFlat && Math.abs(leftMax - rightMax) > 1)
+          || (ends[2] !== ends[3] && (leftFlat || rightFlat))) {
+          sp = 3;
+        }
+      }
+      let bestCol = 0, bestTop = Infinity;
+      for (let c = 0; c <= cols - sp; c += sp) {
+        const t = Math.max(...ends.slice(c, c + sp));
+        if (t < bestTop - 1) { bestTop = t; bestCol = c; }
+      }
+      placed.push({ i, col: bestCol, span: sp, top: bestTop, h });
+      for (let c = bestCol; c < bestCol + sp; c++) ends[c] = bestTop + h + gap;
+      // When cards starting on the same top line fill the full width with close heights
+      // (e.g., 3 side-by-side balance cards where one shows a "Runs out in N days" line),
+      // equalize their row height so their bottoms and charts align cleanly.
+      const rowItems = placed.filter((p) => p.span < cols && Math.abs(p.top - bestTop) <= 1);
+      if (rowItems.length > 1 && rowItems.reduce((s, p) => s + p.span, 0) === cols) {
+        const minH = Math.min(...rowItems.map((p) => p.h));
+        const maxH = Math.max(...rowItems.map((p) => p.h));
+        if (maxH > minH && maxH - minH <= 72) {
+          for (const p of rowItems) p.h = maxH;
+          ends.fill(bestTop + maxH + gap);
+        }
+      }
+    }
+  }
+  return placed;
+}
+
+window.usageDragLayout = function (list, cards) {
+  if (!list?.classList.contains("packed")) return null;
+  // Multi-column masonry mode: preview exact greedy shortest-column slots so
+  // swapped cards slide straight to their real masonry positions without jumping.
+  if (!list.classList.contains("wide")) {
+    const n = usagePacked?.n || 0;
+    if (n <= 1) return null;
+    return (rects) => {
+      const box = list.getBoundingClientRect();
+      const colW = (list.clientWidth - (n - 1) * USAGE_GAP) / n;
+      const originL = box.left + list.clientLeft;
+      const originT = box.top + list.clientTop;
+      const stepX = colW + USAGE_GAP;
+      const hs = rects.map((r) => Math.ceil(r.height));
+      return (order) => {
+        const ends = Array(n).fill(0), at = new Array(order.length);
+        for (const origIdx of order) {
+          const low = Math.min(...ends), c = ends.findIndex((e) => e <= low + 1);
+          at[origIdx] = { left: originL + c * stepX, top: originT + ends[c] };
+          ends[c] += hs[origIdx] + USAGE_GAP;
+        }
+        return at;
+      };
+    };
+  }
+  const cols = parseInt(list.dataset.wideCols || "0", 10);
+  if (cols <= 1) return null;
+  const tiers = cards.map(wideTier);
+  return (rects) => {
+    const box = list.getBoundingClientRect();
+    const colW = (list.clientWidth - (cols - 1) * USAGE_GAP) / cols;
+    const originL = box.left + list.clientLeft;
+    const originT = box.top + list.clientTop;
+    const stepX = colW + USAGE_GAP;
+    const heights = rects.map((r) => Math.ceil(r.height));
+    return (order) => {
+      const ordTiers = order.map((idx) => tiers[idx]);
+      const ordSpans = computeWideSpans(ordTiers, cols);
+      const ordHs = order.map((idx) => heights[idx]);
+      const placed = packWideSpans(ordSpans, ordHs, cols, USAGE_GAP);
+      const at = new Array(order.length);
+      for (const p of placed) {
+        const origIdx = order[p.i];
+        at[origIdx] = { left: originL + p.col * stepX, top: originT + p.top };
+      }
+      return at;
+    };
+  };
+};
+
+// Enhance packUsage: decorate meters BEFORE measuring heights so there is no
+// double-layout flash or scroll jump; in "wide" mode pack 3 v4 tiers onto a
+// 6-column masonry grid (full 6/6, half 3/6, third 2/6), memoized cleanly.
+const packUsageBase = packUsage;
+let widePackedSig = "", multiPackedSig = "";
+const cardContentBottom = (c) => {
+  let last = c.lastElementChild;
+  while (last && (last.hidden || last.offsetParent === null)) last = last.previousElementSibling;
+  return last ? Math.ceil(last.getBoundingClientRect().bottom - c.getBoundingClientRect().top) : 0;
+};
+function clearWidePack(list, cards) {
+  list.classList.remove("packed");
+  list.style.gridTemplateColumns = "";
+  delete list.dataset.wideCols;
+  for (const c of cards) {
+    c.style.gridArea = "";
+    c.style.gridColumn = "";
+    c.style.minHeight = "";
+    c.classList.remove("wide-solo-full");
+  }
+}
+// Re-decorate immediately when familyQuota ("Every model" / "By group") replaces
+// .quota-windows in place without going through renderQuotas().
+$("#subscriptionUsage")?.addEventListener("click", (e) => {
+  if (!e.target.closest?.(".quota-every")) return;
+  queueMicrotask(() => {
+    decorateQuotaUI();
+    widePackedSig = "";
+    multiPackedSig = "";
+    packUsage();
+  });
+});
+packUsage = function () {
+  const list = $("#subscriptionUsage");
+  if (usagePackFrame) { cancelAnimationFrame(usagePackFrame); usagePackFrame = 0; }
+  if (!list || list.classList.contains("sorting")) return;
+  decorateQuotaUI();
+  list.dataset.qDecorated = quotaStyle;
+  const width = list.clientWidth;
+  list.classList.toggle("v4-narrow", width > 0 && width < 700);
+  if (!list.classList.contains("wide")) {
+    const wasWide = !!widePackedSig || !!list.dataset.wideCols;
+    widePackedSig = "";
+    const cards = [...list.children].filter((c) => !c.classList.contains("drag-slot"));
+    for (const c of cards) c.classList.remove("wide-full", "wide-half", "wide-third", "wide-solo-full");
+    if (wasWide) clearWidePack(list, cards);
+    const mSig = `${width}|${cards.map((c) => c.dataset.key || "").join()}`;
+    if (width && cards.length && list.classList.contains("packed") && multiPackedSig === mSig) {
+      const unchanged = cards.every((c) => {
+        const ph = parseInt(c.dataset.packH || "0", 10);
+        const pb = parseInt(c.dataset.packB || "0", 10);
+        return ph > 0 && Math.abs(Math.ceil(c.getBoundingClientRect().height) - ph) <= 1 && Math.abs(cardContentBottom(c) - pb) <= 1;
+      });
+      if (unchanged) return;
+    }
+    packUsageBase();
+    if (width && cards.length && list.classList.contains("packed")) {
+      multiPackedSig = mSig;
+      for (const c of cards) {
+        c.dataset.packH = String(Math.ceil(c.getBoundingClientRect().height));
+        c.dataset.packB = String(cardContentBottom(c));
+      }
+    } else {
+      multiPackedSig = "";
+    }
+    return;
+  }
+  multiPackedSig = "";
+  const cards = [...list.children].filter((c) => !c.classList.contains("drag-slot"));
+  if (!width || !cards.length) { widePackedSig = ""; clearWidePack(list, cards); return packUsageBase(); }
+  const tiers = cards.map(wideTier);
+  const effW = Math.min(width, document.documentElement.clientWidth || width);
+  const cols = effW >= 860 ? 6 : effW >= 560 ? 2 : 1;
+  const spans = computeWideSpans(tiers, cols);
+  const hasSplit = spans.some((s) => s < cols);
+  if (cols <= 1 || !hasSplit) {
+    widePackedSig = "";
+    clearWidePack(list, cards);
+    list.style.gridTemplateColumns = "minmax(0, 1fr)";
+    fitQuotaAll(list.querySelectorAll(".quota-windows"));
+    return;
+  }
+
+  const keys = cards.map((c, i) => (c.dataset.key || "") + ":" + spans[i]).join();
+  const baseSig = `${width}|${cols}|${keys}`;
+  if (list.classList.contains("packed") && widePackedSig === baseSig) {
+    const unchanged = cards.every((c) => {
+      const prev = parseInt(c.dataset.wideH || "0", 10);
+      const pb = parseInt(c.dataset.wideB || "0", 10);
+      return prev > 0 && Math.abs(Math.ceil(c.getBoundingClientRect().height) - prev) <= 1 && Math.abs(cardContentBottom(c) - pb) <= 1;
+    });
+    if (unchanged) return;
+  }
+
+  list.classList.remove("packed");
+  list.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+  const measureFor = (spArr) => {
+    for (let i = 0; i < cards.length; i++) {
+      cards[i].style.gridArea = "";
+      cards[i].style.minHeight = "";
+      cards[i].classList.toggle("wide-solo-full", !wideIsLargePool(cards[i]) && spArr[i] >= cols);
+      cards[i].style.gridColumn = spArr[i] >= cols ? "1 / -1" : `span ${spArr[i]}`;
+    }
+    fitQuotaAll(list.querySelectorAll(".quota-windows"));
+    const out = cards.map((c) => Math.ceil(c.getBoundingClientRect().height));
+    for (const c of cards) c.style.gridColumn = "";
+    return out;
+  };
+  let hs = measureFor(spans);
+  let placed = packWideSpans(spans, hs, cols, USAGE_GAP);
+  // If any orphan card expanded from half/third to full or third to half, re-measure
+  // heights at the final column width so curves & wrapping align with zero dead gap.
+  if (placed.some((p) => p.span !== spans[p.i])) {
+    const finalSpans = spans.slice();
+    for (const p of placed) finalSpans[p.i] = p.span;
+    hs = measureFor(finalSpans);
+    placed = packWideSpans(finalSpans, hs, cols, USAGE_GAP);
+  }
+  // Align bottoms of cards ending a horizontal band (before a full-width card or
+  // at the end of the grid) when close in height, matching upstream packUsage's polish.
+  const displayH = new Map();
+  let band = [];
+  const flushBand = () => {
+    if (band.length >= 2) {
+      const bandEnd = Math.max(...band.map((p) => p.top + p.h));
+      const lastInCol = Array(cols).fill(null);
+      for (const p of band) for (let c = p.col; c < p.col + p.span; c++) lastInCol[c] = p;
+      for (const p of band) {
+        let bottomMost = true;
+        for (let c = p.col; c < p.col + p.span; c++) if (lastInCol[c] !== p) { bottomMost = false; break; }
+        const targetH = bandEnd - p.top;
+        if (bottomMost && targetH > p.h && targetH - p.h <= 140) displayH.set(p.i, targetH);
+      }
+    }
+    band = [];
+  };
+  for (const p of placed) {
+    if (p.span >= cols) flushBand();
+    else band.push(p);
+  }
+  flushBand();
+
+  widePackedSig = baseSig;
+  list.dataset.wideCols = String(cols);
+  list.classList.add("packed");
+  for (const p of placed) {
+    const dh = displayH.get(p.i) || p.h;
+    const area = `${p.top + 1} / ${p.col + 1} / span ${dh} / span ${p.span}`;
+    if (cards[p.i].style.gridArea !== area) cards[p.i].style.gridArea = area;
+    const min = dh > hs[p.i] ? `${dh}px` : "";
+    if (cards[p.i].style.minHeight !== min) cards[p.i].style.minHeight = min;
+  }
+  for (const p of placed) {
+    const dh = displayH.get(p.i) || p.h;
+    cards[p.i].dataset.wideH = String(dh);
+    cards[p.i].dataset.wideB = String(cardContentBottom(cards[p.i]));
+  }
+};
+
+// Wrap user-triggered quota mutations so FLIP / drawer / chevron / meter animations run
+// smoothly on user actions while background polling stays completely quiet.
+const setQuotaLeftOrig = setQuotaLeft;
+setQuotaLeft = function (on) {
+  markQuotaAnim("mode");
+  const pick = $("#quotaMode");
+  if (pick && !pick.hidden) {
+    const opts = [...pick.querySelectorAll(".opt")];
+    opts.forEach((b, i) => b.classList.toggle("on", (i === 1) === !!on));
+    slide(pick, "quotaMode");
+  }
+  return setQuotaLeftOrig(on);
+};
+const setUsageAcctsOrig = setUsageAccts;
+setUsageAccts = function (list, open, byMore) {
+  markQuotaAnim("fold");
+  return setUsageAcctsOrig(list, open, byMore);
+};
+const moveUsageOrig = moveUsage;
+moveUsage = async function (key, to) {
+  const list = mode === "panel" ? null : $("#subscriptionUsage");
+  if (!list || !list.children.length) return moveUsageOrig(key, to);
+  const cards = [...list.children].filter((c) => !c.classList.contains("drag-slot"));
+  const keys = cards.map((c) => c.dataset.key);
+  const from = keys.indexOf(key);
+  if (from < 0 || to < 0 || to >= keys.length || to === from) return;
+  const byDrag = !!list.querySelector('.us-handle[data-dragged="1"]');
+  const before = new Map();
+  if (!byDrag && !calm()) {
+    for (const c of cards) before.set(c.dataset.key, c.getBoundingClientRect());
+  }
+  keys.splice(to, 0, ...keys.splice(from, 1));
+  const prev = state.settings;
+  const order = [...keys, ...(prev.usageOrder || []).filter((k) => !keys.includes(k))];
+  state.settings = { ...prev, usageOrder: order };
+
+  // Reorder the live card DOM node in place instead of destroying and rebuilding
+  // all cards & SVG curves on drop — instant landing with zero rebuild jank, while
+  // keeping smooth FLIP for Alt+Arrow keyboard reorders.
+  const moved = cards[from];
+  const ref = to > from ? cards[to].nextSibling : cards[to];
+  const scroller = $("#view-usage");
+  const prevTop = scroller ? scroller.scrollTop : 0;
+  list.insertBefore(moved, ref);
+  widePackedSig = "";
+  multiPackedSig = "";
+  packUsageNow(list);
+  quotasDrawnSig = quotasSig();
+  if (scroller && prevTop > 0 && scroller.scrollTop !== prevTop) scroller.scrollTop = prevTop;
+  if (!byDrag) animateQuotaTransition(list, "order", before, new Set(), new Map());
+  renderPanelQuota(true);
+
+  try {
+    const s = await api("usage/arrange", { order });
+    state.settings = { ...state.settings, usageOrder: s.usageOrder || [] };
+    quotasDrawnSig = quotasSig();
+  } catch (e) {
+    state.settings = prev;
+    renderQuotas();
+    statusErr(e);
+  }
+};
+
+function animateQuotaTransition(list, reason, beforeRects, beforeOpen, beforeFolds) {
+  if (!list || !reason || calm()) return;
+  const ease = "cubic-bezier(.22, 1, .36, 1)";
+  // 1) FLIP reposition animation for cards that moved
+  if (beforeRects.size) {
+    for (const card of list.querySelectorAll(":scope > .subscription-card[data-key]")) {
+      const prev = beforeRects.get(card.dataset.key);
+      if (!prev) continue;
+      const now = card.getBoundingClientRect();
+      const dx = prev.left - now.left, dy = prev.top - now.top;
+      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+        card.animate([
+          { transform: `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)` },
+          { transform: "none" },
+        ], { duration: 260, easing: ease });
+      }
+    }
+  }
+  // 2) Newly opened account drawers & toggled fold chevrons (works in both wide & multi)
+  if (reason === "fold") {
+    for (const acct of list.querySelectorAll(".subscription-account:not(.brief)[data-card]")) {
+      if (!beforeOpen.has(acct.dataset.card)) {
+        const body = acct.nextElementSibling?.classList.contains("q-body") ? acct.nextElementSibling : null;
+        body?.animate([
+          { opacity: 0, transform: "translateY(-6px)" },
+          { opacity: 1, transform: "none" },
+        ], { duration: 220, easing: ease });
+      }
+    }
+    for (const acct of list.querySelectorAll(".subscription-account[data-card]")) {
+      const prevExp = beforeFolds.get(acct.dataset.card);
+      const fold = acct.querySelector(".quota-acct-fold");
+      const nowExp = fold?.getAttribute("aria-expanded");
+      const ic = fold?.querySelector("svg");
+      if (ic && prevExp && nowExp && prevExp !== nowExp) {
+        ic.animate([
+          { transform: prevExp === "true" ? "rotate(180deg)" : "rotate(0deg)" },
+          { transform: nowExp === "true" ? "rotate(180deg)" : "rotate(0deg)" },
+        ], { duration: 190, easing: ease });
+      }
+    }
+  }
+  // 3) Subtle gauge fill motion when switching Used/Left, style A-D, or aggregate mode
+  if (reason === "mode" || reason === "style" || reason === "allmode" || reason === "details") {
+    for (const fill of list.querySelectorAll(".quota-track > i, .rg-water-fill, .quota-all-bar > i")) {
+      fill.animate([
+        { opacity: 0.45, transform: "scaleX(.86)", transformOrigin: "left center" },
+        { opacity: 1, transform: "none", transformOrigin: "left center" },
+      ], { duration: 220, easing: ease });
+    }
+  }
+}
+
 const renderQuotasDrawn = renderQuotas;
 renderQuotas = function (lazy) {
-  if (mode === "window" && (view !== "usage" || usageTab !== "usage")) { quotasStale = true; return; }
+  if (mode === "window" && (view !== "usage" || usageTab !== "usage")) {
+    closeQuotaDisplayPop();
+    quotasStale = true;
+    return;
+  }
+  // Never clear layout memoization or DOM metadata if a background poll fires mid-drag.
+  if (mode !== "panel" && usageArranging) return renderQuotasDrawn(lazy);
+  const sig = quotasSig();
+  const list = $("#subscriptionUsage");
+  if (lazy && sig === quotasDrawnSig && list?.hasChildNodes()) {
+    renderPanelQuota(true);
+    return;
+  }
+  const reason = lazy ? "" : quotaAnimReason;
+  quotaAnimReason = "";
+  const beforeRects = new Map(), beforeOpen = new Set(), beforeFolds = new Map();
+  if (reason && list && !calm()) {
+    for (const c of list.querySelectorAll(":scope > .subscription-card[data-key]")) {
+      beforeRects.set(c.dataset.key, c.getBoundingClientRect());
+    }
+    if (reason === "fold") {
+      for (const a of list.querySelectorAll(".subscription-account:not(.brief)[data-card]")) beforeOpen.add(a.dataset.card);
+      for (const a of list.querySelectorAll(".subscription-account[data-card]")) {
+        const f = a.querySelector(".quota-acct-fold");
+        if (f) beforeFolds.set(a.dataset.card, f.getAttribute("aria-expanded"));
+      }
+    }
+  }
   quotasStale = false;
-  quotasDrawnSig = quotasSig();
-  renderQuotasDrawn(lazy);
-  // packed (packUsageNow) on the source's bars: measured again now the rings
-  // stand in for them, so the next frame has nothing to move
-  if (decorateQuotaRings()) packUsage();
+  quotasDrawnSig = sig;
+  widePackedSig = "";
+  multiPackedSig = "";
+  if (list) delete list.dataset.qDecorated;
+  const scroller = $("#view-usage");
+  const prevTop = scroller ? scroller.scrollTop : 0;
+  // Hold the list's height across replaceChildren() + slide() so the browser
+  // never clamps #view-usage.scrollTop or fires a spurious scroll jump.
+  const prevH = list ? list.offsetHeight : 0;
+  if (list && prevH > 0) list.style.minHeight = prevH + "px";
+  try {
+    renderQuotasDrawn(lazy);
+  } finally {
+    if (list && prevH > 0) list.style.minHeight = "";
+  }
+  if (scroller && prevTop > 0 && scroller.scrollTop !== prevTop) {
+    scroller.scrollTop = prevTop;
+  }
+  animateQuotaTransition(list, reason, beforeRects, beforeOpen, beforeFolds);
 };
-// the page draws an account's windows more than once (opening it, fitting the
-// list, a refresh): the rings follow whatever was drawn last, before the page
-// paints. A frame later, the bars showed for a frame first: the card jumped
-// in height and flashed. The callback runs as a microtask after the drawing,
-// and the swap it makes itself is taken out of its records.
-const rgRoot = $("#subscriptionUsage");
-if (rgRoot) {
-  const rgSee = new MutationObserver((recs) => {
-    if (!recs.some((r) => [...r.addedNodes].some((n) => n.nodeType === 1 && (n.matches(".quota-windows.brief, .quota") || n.querySelector?.(".quota-windows.brief"))))) return;
-    decorateQuotaRings();
-    rgSee.takeRecords();
-  });
-  rgSee.observe(rgRoot, { childList: true, subtree: true });
-}
 
 // ---- the curve's window ------------------------------------------------------
 // Every window an account has can be the one the curve draws, the 5-hour one
@@ -6328,14 +7615,16 @@ quotaChart = function (sub) {
     const line = name ? lines.find((l) => l.name === name) : null;
     const box = quotaChartDrawn(line ? { ...sub, windows: [line.window] } : sub);
     if (!box) return null;
-    box.dataset.picked = line ? line.name : "";
+    const activeName = line ? line.name : (box.dataset.activeLine || lines[0]?.name || "");
+    box.dataset.picked = activeName;
     const chips = el("div", "rg-chips");
     chips.setAttribute("role", "group");
     chips.setAttribute("aria-label", t("Pick the window this curve draws"));
     for (const l of lines) {
-      const b = el("button", "rg-chip" + (line && line.name === l.name ? " on" : ""), l.label);
+      const on = activeName === l.name;
+      const b = el("button", "rg-chip" + (on ? " on" : ""), l.label);
       b.type = "button";
-      b.setAttribute("aria-pressed", line && line.name === l.name ? "true" : "false");
+      b.setAttribute("aria-pressed", on ? "true" : "false");
       b.onclick = () => box.rgPick(l.name);
       chips.append(b);
     }
@@ -6346,9 +7635,7 @@ quotaChart = function (sub) {
       quotaPicks.set(key, l.name);
       const next = draw(l.name);
       if (!next) return;
-      const card = box.closest?.(".subscription-card");
       box.replaceWith(next);
-      if (card) rgMark(card, l.name);
     };
     box.prepend(chips);
     return box;

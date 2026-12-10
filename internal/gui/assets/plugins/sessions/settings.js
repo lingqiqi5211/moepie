@@ -45,11 +45,18 @@ function renderSessionTerminal(s, keep) {
 // read, and drawn from the settings at once; each agent found on this
 // computer has a row of its own, read from /api/sessions/reads when the
 // Privacy part is shown (loadSessionReads).
+const EXTRA_DIR_AGENTS = [
+  ["agy", "Antigravity CLI"],
+  ["claude", "Claude Code"],
+  ["codex", "Codex"],
+];
+let extraDirAgent = "agy";
+
 let sessionReads = null; // /api/sessions/reads, as last read
 let sessionReadsSeq = 0;
 function renderSessionReads(s) {
   const box = $("#sessionReadsList");
-  const r = sessionReads || { asked: !!s?.sessionReads?.asked, all: !!s?.sessionReads?.all, found: [] };
+  const r = sessionReads || { asked: !!s?.sessionReads?.asked, all: !!s?.sessionReads?.all, found: [], extraDirs: s?.sessionReads?.extraDirs || {}, autoDirs: {} };
   const save = (body) => {
     const n = ++sessionReadsSeq;
     writingPrefs(api("sessions/reads", body))
@@ -76,10 +83,92 @@ function renderSessionReads(s) {
       save(Object.keys(agents).length ? { all: on, agents } : { all: on });
     })];
   for (const a of r.found || []) {
-    const rw = row(a.name, "", a.on, (on) => save({ agents: { [a.agent]: on } }));
+    const auto = r.autoDirs?.[a.agent] || [];
+    const sub = auto.length ? t("Auto-discovered {n} extra folders from running processes", { n: auto.length }) : "";
+    const rw = row(a.name, sub, a.on, (on) => save({ agents: { [a.agent]: on } }));
+    if (auto.length) rw.querySelector(".sub").title = auto.join("\n");
     rw.dataset.agent = a.agent;
     rows.push(rw);
   }
+  const extraMap = r.extraDirs || {};
+  const saveExtra = (aid, mutate, onFail) => {
+    const cur = (sessionReads?.extraDirs || s?.sessionReads?.extraDirs || {})[aid] || [];
+    const next = mutate(cur);
+    if (!next) return;
+    if (!sessionReads) sessionReads = { ...r, extraDirs: { ...extraMap } };
+    sessionReads.extraDirs = { ...(sessionReads.extraDirs || {}), [aid]: next };
+    if (!next.length) delete sessionReads.extraDirs[aid];
+    const n = ++sessionReadsSeq;
+    renderSessionReads(prefs);
+    writingPrefs(api("sessions/reads", { extraDirs: { [aid]: next } }))
+      .then((got) => { if (n === sessionReadsSeq) { sessionReads = got; renderSessionReads(prefs); } })
+      .catch((e) => {
+        status(t(e.message), "err");
+        onFail?.();
+        loadSessionReads();
+      });
+  };
+  const extraRow = el("div", "row pref session-extra-dirs");
+  const extraWho = el("div", "who");
+  extraWho.append(
+    el("div", "name", t("Extra session folders")),
+    el("div", "sub", t("Additional folders or glob patterns to scan when another tool isolates an agent's sessions")),
+  );
+  const items = el("div", "sed-list");
+  for (const [aid, alabel] of EXTRA_DIR_AGENTS) {
+    for (const dir of extraMap[aid] || []) {
+      const chip = el("div", "sed-item");
+      const pathEl = el("code", "sed-path", dir);
+      pathEl.title = dir;
+      chip.append(el("span", "sed-agent", alabel), pathEl);
+      const rm = el("button", "text sed-rm", "×");
+      rm.type = "button";
+      rm.title = t("Remove");
+      rm.setAttribute("aria-label", t("Remove"));
+      rm.onclick = () => saveExtra(aid, (cur) => cur.filter((x) => x !== dir));
+      chip.append(rm);
+      items.append(chip);
+    }
+  }
+  if (items.childElementCount) extraWho.append(items);
+  const addBar = el("div", "sed-add");
+  const curLabel = () => (EXTRA_DIR_AGENTS.find(([id]) => id === extraDirAgent) || EXTRA_DIR_AGENTS[0])[1];
+  const pick = el("button", "proto pick sed-pick");
+  pick.type = "button";
+  pick.append(el("span", "", curLabel()), svg(CHEV, 11, 1.6));
+  pick.onclick = (e) => {
+    e.stopPropagation();
+    if (pick.classList.contains("open")) return closeProtoMenu();
+    openProtoMenu(pick, EXTRA_DIR_AGENTS.map(([v, name]) => ({ v, name, note: "", literalName: true })), extraDirAgent, (v) => {
+      extraDirAgent = v;
+      pick.firstChild.textContent = curLabel();
+    }, "Agent", "sess-menu");
+  };
+  const inp = el("input", "sed-input");
+  inp.type = "text";
+  inp.placeholder = t("Folder path or glob (e.g. ~/sessions/*)");
+  inp.setAttribute("aria-label", t("Extra session folders"));
+  const addBtn = el("button", "text sed-btn", t("Add"));
+  addBtn.type = "button";
+  const submit = () => {
+    const v = inp.value.trim();
+    if (!v) return;
+    const aid = extraDirAgent;
+    saveExtra(aid, (cur) => {
+      if (cur.includes(v)) { inp.value = ""; return null; }
+      inp.value = "";
+      return [...cur, v];
+    }, () => {
+      const curInp = $("#sessionReadsList .sed-input");
+      if (curInp && !curInp.value) curInp.value = v;
+    });
+  };
+  addBtn.onclick = submit;
+  inp.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } };
+  addBar.append(pick, inp, addBtn);
+  extraWho.append(addBar);
+  extraRow.append(extraWho);
+  rows.push(extraRow);
   box.replaceChildren(...rows);
 }
 function loadSessionReads() {

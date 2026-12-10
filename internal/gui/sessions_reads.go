@@ -30,6 +30,10 @@ type readsJSON struct {
 	// Found: the agents with session history on this computer, and those
 	// the user named
 	Found []readAgentJSON `json:"found"`
+	// ExtraDirs: user-configured extra session directories per agent
+	ExtraDirs map[string][]string `json:"extraDirs,omitempty"`
+	// AutoDirs: directories discovered automatically from running agents
+	AutoDirs map[string][]string `json:"autoDirs,omitempty"`
 }
 
 func readsNow() readsJSON {
@@ -40,6 +44,14 @@ func readsNow() readsJSON {
 	out := readsJSON{Found: []readAgentJSON{}}
 	if r != nil {
 		out.Asked, out.All = r.Asked, r.All
+		if len(r.ExtraDirs) > 0 {
+			out.ExtraDirs = r.ExtraDirs
+		}
+	}
+	if r.Reads("agy") {
+		if auto := sessions.AgyAutoDirs(); len(auto) > 0 {
+			out.AutoDirs = map[string][]string{"agy": auto}
+		}
 	}
 	agents := sessions.Found()
 	if r != nil {
@@ -70,16 +82,25 @@ func sessionReadsRoutes(mux *http.ServeMux) {
 	// agent named is read or not; either way the choice is made (asked).
 	mux.HandleFunc("POST /api/sessions/reads", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
-			All    *bool           `json:"all"`
-			Agents map[string]bool `json:"agents"`
+			All       *bool               `json:"all"`
+			Agents    map[string]bool     `json:"agents"`
+			ExtraDirs map[string][]string `json:"extraDirs"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 16384)).Decode(&in); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 32768)).Decode(&in); err != nil {
 			fail(rw, err)
 			return
 		}
-		if err := sessions.SetReads(in.All, in.Agents); err != nil {
-			fail(rw, err)
-			return
+		if in.All != nil || len(in.Agents) > 0 {
+			if err := sessions.SetReads(in.All, in.Agents); err != nil {
+				fail(rw, err)
+				return
+			}
+		}
+		if in.ExtraDirs != nil {
+			if err := sessions.SetExtraDirs(in.ExtraDirs); err != nil {
+				fail(rw, err)
+				return
+			}
 		}
 		forgetStats()
 		writeJSON(rw, readsNow())

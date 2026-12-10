@@ -139,7 +139,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     }
   });
 
-  test(engine + ": Settings › Usage › Advanced › Allowance card details", async (t) => {
+  test(engine + ": Usage › Display popover › Shown on the cards (and kept across other settings)", async (t) => {
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
     t.after(() => browser.close());
     for (const lang of Object.keys(want)) {
@@ -147,55 +147,38 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       for (const width of [1100, 390]) {
         const where = `${lang} ${width}px`;
         const posts = [];
-        const { context, page, errors } = await open(browser, lang, width, {}, posts, "settings");
-        await openPart(page, "usage");
-        const row = page.locator("#cardDetailsRow");
-        await row.waitFor({ state: "attached" });
-        await page.locator("#cardDetailsPick button").waitFor({ state: "attached" });
-        assert.equal(await page.locator("#usageMore").evaluate((d) => d.open), false, `${where}: Advanced is closed while every part shows`);
-        assert.equal(await row.evaluate((r) => !!r.closest("#usageMore")), true, `${where}: the row is under Advanced`);
-        await reach(page, page.locator("#usageMore > summary"));
-        await page.locator("#usageMore > summary").click();
-        await row.waitFor();
-        assert.equal((await row.locator(".name").textContent()).trim(), w.row, where);
-        assert.equal(await row.locator(".sub").count(), 0, `${where}: no line under its name`);
-        const pick = page.locator("#cardDetailsPick button");
-        await reach(page, pick);
-        assert.equal((await pick.textContent()).trim(), w.all, where);
-        assert.equal(await row.evaluate((r) => r.scrollWidth <= r.clientWidth + 1 && r.getBoundingClientRect().right <= innerWidth), true, `${where}: the row is cut`);
-        assert.equal(await page.locator("#cardDetailsRow select").count(), 0, `${where}: the app's menu, not a native select`);
-
-        // the menu: its heading, a ticked item per part; Pace off, closed: saved
+        const { context, page, errors } = await open(browser, lang, width, {}, posts, "usage");
+        const pick = page.locator("#quotaStyle");
+        await pick.waitFor();
         await pick.click();
-        const menu = page.locator(".proto-menu");
-        await menu.waitFor();
-        assert.equal((await menu.locator(".pm-head").textContent()).trim(), w.head, where);
-        const items = menu.locator(".pm-item");
-        assert.deepEqual((await items.locator(".pm-name").allTextContents()).map((s) => s.trim()), w.parts, where);
-        assert.deepEqual(await items.evaluateAll((bs) => bs.map((b) => b.getAttribute("aria-checked"))), ["true", "true", "true", "true"], `${where}: every part is shown unless taken off`);
-        assert.equal(await menu.evaluate((m) => { const b = m.getBoundingClientRect(); return b.left >= 0 && b.right <= innerWidth; }), true, `${where}: the menu is past the window`);
-        await items.nth(0).click();
-        assert.equal(posts.length, 0, `${where}: nothing is saved while the menu is open`);
-        await page.keyboard.press("Escape");
+        const pop = page.locator("#quotaDisplayPop");
+        await pop.waitFor();
+        assert.equal(await pop.evaluate((m) => { const b = m.getBoundingClientRect(); return b.left >= 0 && b.right <= innerWidth; }), true, `${where}: the popover is past the window`);
+        const heads = (await pop.locator(".qdp-head b").allTextContents()).map((s) => s.trim());
+        assert.equal(heads.at(-1), w.head, where);
+        const labels = (await pop.locator(".qdp-chk span").allTextContents()).map((s) => s.trim());
+        assert.deepEqual(labels, w.parts, where);
+        assert.deepEqual(await pop.locator(".qdp-chk input").evaluateAll((bs) => bs.map((b) => b.checked)), [true, true, true, true], `${where}: every part is shown unless taken off`);
+
+        // Uncheck Pace: immediately posts cardHide and updates badge (3/4)
+        await pop.locator('.qdp-chk input[data-card-part="pace"]').click();
         for (let i = 0; i < 50 && !posts.length; i++) await page.waitForTimeout(50);
         assert.deepEqual(posts.at(-1)?.cardHide, ["pace"], `${where}: Pace off posts cardHide`);
-        await page.waitForFunction((s) => document.querySelector("#cardDetailsPick button")?.textContent.trim() === s, `${w.parts[1]} · ${w.parts[2]} · ${w.parts[3]}`);
-        // three parts named: the pick ends in … rather than running past the row
-        assert.equal(await row.evaluate((r) => r.scrollWidth <= r.clientWidth + 1 && r.closest(".list").scrollWidth <= r.closest(".list").clientWidth + 1), true, `${where}: three parts run past the row`);
-        assert.equal(await pick.getAttribute("title"), `${w.parts[1]} · ${w.parts[2]} · ${w.parts[3]}`, `${where}: the whole list in its title`);
+        assert.match((await pick.textContent()).trim(), /\(3\/4\)$/, where);
 
-        // every part off: the reset time alone
-        await page.locator("#cardDetailsPick button").click();
-        await menu.waitFor();
-        await items.nth(1).click();
-        await items.nth(2).click();
-        await items.nth(3).click();
-        await page.keyboard.press("Escape");
-        for (let i = 0; i < 50 && posts.length < 2; i++) await page.waitForTimeout(50);
+        // Uncheck the rest -> all 4 hidden (0/4)
+        await pop.locator('.qdp-chk input[data-card-part="whole"]').click();
+        await pop.locator('.qdp-chk input[data-card-part="cost"]').click();
+        await pop.locator('.qdp-chk input[data-card-part="resets"]').click();
+        for (let i = 0; i < 50 && posts.length < 4; i++) await page.waitForTimeout(50);
         assert.deepEqual(posts.at(-1).cardHide, ["pace", "whole", "cost", "resets"], where);
-        await page.waitForFunction((s) => document.querySelector("#cardDetailsPick button")?.textContent.trim() === s, w.only);
+        assert.match((await pick.textContent()).trim(), /\(0\/4\)$/, where);
+        await page.keyboard.press("Escape");
 
-        // another setting saved keeps it
+        // Another setting saved in Settings keeps cardHide, and Settings › Usage has no duplicate #usageMore
+        await page.locator('[data-view="settings"]').click();
+        await openPart(page, "usage");
+        assert.equal(await page.locator("#usageMore, #cardDetailsRow").count(), 0, `${where}: no duplicate Advanced card details in Settings`);
         const sent = posts.length;
         await page.locator("#currencySegs .opt").nth(1).evaluate((b) => b.click());
         for (let i = 0; i < 50 && posts.length === sent; i++) await page.waitForTimeout(50);
@@ -204,12 +187,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.deepEqual(errors, [], where);
         await context.close();
 
-        // opened again with a part off: Advanced is open, the pick says what shows
-        const again = await open(browser, lang, width, { cardHide: ["whole"] }, [], "settings");
-        await openPart(again.page, "usage");
-        await again.page.waitForFunction(() => document.querySelector("#usageMore")?.open);
-        await again.page.locator("#cardDetailsPick button").waitFor();
-        assert.equal((await again.page.locator("#cardDetailsPick button").textContent()).trim(), `${w.parts[0]} · ${w.parts[2]} · ${w.parts[3]}`, where);
+        // Reopened with a part off: Usage popover reflects saved state
+        const again = await open(browser, lang, width, { cardHide: ["whole"] }, [], "usage");
+        await again.page.locator("#quotaStyle").waitFor();
+        assert.match((await again.page.locator("#quotaStyle").textContent()).trim(), /\(3\/4\)$/, where);
+        await again.page.locator("#quotaStyle").click();
+        await again.page.locator("#quotaDisplayPop").waitFor();
+        assert.deepEqual(await again.page.locator("#quotaDisplayPop .qdp-chk input").evaluateAll((bs) => bs.map((b) => b.checked)), [true, false, true, true], where);
         assert.deepEqual(again.errors, [], where);
         await again.context.close();
       }
