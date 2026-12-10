@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+
+	"github.com/tidwall/gjson"
 )
 
 // chatTidy mends a Chat Completions stream relayed as it is. WorkBuddy's
@@ -79,6 +81,13 @@ import (
 // is; a name of another kind on a later fragment is left out, the first
 // one's kept.
 //
+// And on Copilot's stream (object), a chunk with a choices array and no
+// top-level object (#7115, #8298, yhdhaidong) is given
+// "object":"chat.completion.chunk": a strict Chat client refuses it
+// without. An object it has, a null too, goes as it came, and a line
+// given one and nothing else keeps the rest of its bytes. Other
+// vendors' streams go byte for byte, as they came.
+//
 // Lines pass whole, as they came, unless one has any of them.
 type chatTidy struct {
 	buf     []byte
@@ -88,6 +97,7 @@ type chatTidy struct {
 	named   map[int]bool    // the choices with a call whose name a client reads
 	seen    map[[2]int]bool // the streamed calls, to know a first fragment
 	bad     map[[2]int]bool // the calls naming no function, with their later fragments
+	object  bool            // a chunk with no object is given one: Copilot's stream
 }
 
 var (
@@ -149,10 +159,36 @@ func needsTidy(line []byte) bool {
 		bytes.Contains(line, toolCallsField)
 }
 
-// needs is needsTidy, a finish_reason once a choice made a call, and a
-// usage that may tell its cache in names OpenAI's clients don't read.
+// needs is needsTidy, a finish_reason once a choice made a call, a
+// usage that may tell its cache in names OpenAI's clients don't read, and
+// on Copilot's stream a chunk with no object, read last as it parses each
+// line.
 func (t *chatTidy) needs(b []byte) bool {
-	return needsTidy(b) || len(t.called) > 0 && bytes.Contains(b, finishReasonField) || mayMendUsage(b)
+	return needsTidy(b) || len(t.called) > 0 && bytes.Contains(b, finishReasonField) || mayMendUsage(b) || t.object && missingChatObject(b)
+}
+
+var choicesField = []byte(`"choices"`)
+
+// missingChatObject is whether any data line of b is a chunk with a
+// choices array and no top-level object: each line is read, so one with
+// its object in the same read doesn't hide a neighbour without (#8298).
+func missingChatObject(b []byte) bool {
+	if !bytes.Contains(b, choicesField) {
+		return false
+	}
+	for len(b) > 0 {
+		line, rest, _ := bytes.Cut(b, []byte("\n"))
+		b = rest
+		data, ok := bytes.CutPrefix(line, []byte("data:"))
+		if !ok || !bytes.Contains(data, choicesField) {
+			continue
+		}
+		chunk := gjson.ParseBytes(data)
+		if !chunk.Get("object").Exists() && chunk.Get("choices").IsArray() {
+			return true
+		}
+	}
+	return false
 }
 
 var (
@@ -248,6 +284,12 @@ func (t *chatTidy) line(line []byte) []byte {
 	if decodeJSON(data, &chunk) != nil || chunk == nil {
 		return line
 	}
+	objectMended := false
+	if _, ok := chunk["object"]; !ok && t.object {
+		if cs := bytes.TrimSpace(chunk["choices"]); len(cs) > 0 && cs[0] == '[' {
+			chunk["object"], objectMended = json.RawMessage(`"chat.completion.chunk"`), true
+		}
+	}
 	usageMended := false
 	if raw, ok := chunk["usage"]; ok {
 		chunk["usage"], usageMended = openAIUsage(raw)
@@ -255,7 +297,7 @@ func (t *chatTidy) line(line []byte) []byte {
 	var choices []map[string]json.RawMessage
 	if decodeJSON(chunk["choices"], &choices) != nil {
 		choices = nil
-		if !usageMended {
+		if !usageMended && !objectMended {
 			return line
 		}
 	}
@@ -339,6 +381,11 @@ func (t *chatTidy) line(line []byte) []byte {
 		}
 	}
 	if !changed && !usageMended {
+		if objectMended {
+			// the object goes in first, the rest of the line as it came
+			i := bytes.IndexByte(line, '{')
+			return slices.Concat(line[:i+1], []byte(`"object":"chat.completion.chunk",`), line[i+1:])
+		}
 		return line
 	}
 	if changed {

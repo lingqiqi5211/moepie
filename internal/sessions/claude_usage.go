@@ -3,6 +3,7 @@ package sessions
 import (
 	"container/list"
 	"encoding/json"
+	"sync/atomic"
 	"time"
 )
 
@@ -13,6 +14,12 @@ type claudeUsageState struct {
 	Messages map[string]map[string]*claudeContribution `json:"messages,omitempty"`
 	recent   list.List
 	entries  int
+	// weighed is weight()+1 once asked, 0 after a change: a usage build
+	// trimmed the kept windows after every file it read, and walked each
+	// window's maps again each time (0.86s of ~14s rebuilding the request
+	// cache after an upgrade). message and finish, the only ways a line
+	// changes the window, reset it.
+	weighed atomic.Int64
 }
 
 // Each active file keeps a recent window even when the whole source exceeds
@@ -124,6 +131,7 @@ func (r *claudeUsageState) message(id, request string) *claudeContribution {
 	if id == "" && request == "" {
 		return &claudeContribution{Call: -1}
 	}
+	r.weighed.Store(0)
 	key := "message:" + id
 	if id == "" {
 		key = "request:" + request
@@ -161,6 +169,7 @@ func (r *claudeUsageState) message(id, request string) *claudeContribution {
 // used contributions. It never throws away the file's append offset or the
 // current message's usage. Weight includes nested revision, block and tool IDs.
 func (r *claudeUsageState) finish(m *claudeContribution) {
+	r.weighed.Store(0)
 	if m.node == nil {
 		return
 	}

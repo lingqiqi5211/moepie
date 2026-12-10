@@ -46,7 +46,7 @@ func notesPlaceholders(p provider.Provider, from provider.Protocol, body []byte)
 	if p.Account != nil && (p.Account.Agent == "claude" || p.Account.Agent == "codex") {
 		return false
 	}
-	if from == provider.Responses && gjson.GetBytes(body, "previous_response_id").String() != "" {
+	if from == provider.Responses && topView(body, "previous_response_id").String() != "" {
 		return false
 	}
 	return true
@@ -70,7 +70,9 @@ func notesPlaceholders(p provider.Provider, from provider.Protocol, body []byte)
 // or with no placeholder or no place for it, is returned as it is; the
 // edit is made in place in the bytes, the rest as the client wrote it.
 func withPlaceholderNote(from provider.Protocol, body []byte) []byte {
-	if !gjson.ValidBytes(body) || !gjson.ParseBytes(body).IsObject() || !redact.HasPlaceholder(string(body)) {
+	// read where it lies: gjson.ParseBytes and string(body) each copied
+	// the whole conversation, on every request of a masked one
+	if !gjson.ValidBytes(body) || firstByte(body) != '{' || !redact.HasPlaceholder(bytesStr(body)) {
 		return body
 	}
 	switch from {
@@ -101,8 +103,8 @@ func earliest(r gjson.Result) int {
 }
 
 func withNoteAnthropic(body []byte) []byte {
-	s := gjson.GetBytes(body, "system")
-	if holdsPlaceholder(s) || holdsPlaceholder(gjson.GetBytes(body, "tools")) {
+	s := topView(body, "system")
+	if holdsPlaceholder(s) || holdsPlaceholder(topView(body, "tools")) {
 		switch {
 		case !s.Exists():
 			return withTopField(body, "system", noteQuoted(placeholderNote))
@@ -115,7 +117,7 @@ func withNoteAnthropic(body []byte) []byte {
 		}
 		return body
 	}
-	i := earliest(gjson.GetBytes(body, "messages"))
+	i := earliest(topView(body, "messages"))
 	if i < 0 {
 		return body
 	}
@@ -131,12 +133,12 @@ func withNoteAnthropic(body []byte) []byte {
 }
 
 func withNoteChat(body []byte) []byte {
-	msgs := gjson.GetBytes(body, "messages")
+	msgs := topView(body, "messages")
 	if !msgs.IsArray() {
 		return body
 	}
 	i := earliest(msgs)
-	if holdsPlaceholder(gjson.GetBytes(body, "tools")) || i >= 0 && isSystemRole(msgs.Array()[i]) {
+	if holdsPlaceholder(topView(body, "tools")) || i >= 0 && isSystemRole(msgs.Array()[i]) {
 		// the instructions: the first system message, or one of their own
 		i = -1
 		for j, m := range msgs.Array() {
@@ -168,7 +170,7 @@ func isSystemRole(m gjson.Result) bool {
 }
 
 func withNoteResponses(body []byte) []byte {
-	in := gjson.GetBytes(body, "input")
+	in := topView(body, "input")
 	dev := noteJSON(map[string]any{"type": "message", "role": "developer", "content": []any{map[string]any{"type": "input_text", "text": placeholderNote}}})
 	if in.Type == gjson.String {
 		user := noteJSON(map[string]any{"role": "user", "content": in.String()})
@@ -177,7 +179,7 @@ func withNoteResponses(body []byte) []byte {
 	if !in.IsArray() {
 		return body
 	}
-	if holdsPlaceholder(gjson.GetBytes(body, "instructions")) || holdsPlaceholder(gjson.GetBytes(body, "tools")) {
+	if holdsPlaceholder(topView(body, "instructions")) || holdsPlaceholder(topView(body, "tools")) {
 		return prepended(body, in, dev)
 	}
 	items := in.Array()
@@ -198,11 +200,11 @@ func withNoteResponses(body []byte) []byte {
 
 func withNoteGemini(body []byte) []byte {
 	for _, key := range []string{"systemInstruction", "system_instruction"} {
-		si := gjson.GetBytes(body, key)
+		si := topView(body, key)
 		if !si.Exists() || si.Type == gjson.Null {
 			continue
 		}
-		if !holdsPlaceholder(si) && !holdsPlaceholder(gjson.GetBytes(body, "tools")) {
+		if !holdsPlaceholder(si) && !holdsPlaceholder(topView(body, "tools")) {
 			break
 		}
 		if parts := gjson.GetBytes(body, key+".parts"); parts.IsArray() {
@@ -211,10 +213,10 @@ func withNoteGemini(body []byte) []byte {
 		return body
 	}
 	text := noteJSON(map[string]any{"text": noteBlock})
-	if holdsPlaceholder(gjson.GetBytes(body, "tools")) {
+	if holdsPlaceholder(topView(body, "tools")) {
 		return withTopField(body, "systemInstruction", noteJSON(map[string]any{"parts": []any{map[string]any{"text": placeholderNote}}}))
 	}
-	i := earliest(gjson.GetBytes(body, "contents"))
+	i := earliest(topView(body, "contents"))
 	if i < 0 {
 		return body
 	}
@@ -290,10 +292,22 @@ func withTopField(body []byte, key string, v []byte) []byte {
 		return body
 	}
 	sep := ","
-	if len(gjson.ParseBytes(body).Map()) == 0 {
+	if firstByte(body[i+1:]) == '}' {
 		sep = ""
 	}
 	return insertAt(body, i+1, string(noteQuoted(key))+":"+string(v)+sep)
+}
+
+// firstByte is b's first byte that isn't JSON's white space, 0 for none.
+func firstByte(b []byte) byte {
+	for _, c := range b {
+		switch c {
+		case ' ', '\t', '\n', '\r':
+		default:
+			return c
+		}
+	}
+	return 0
 }
 
 func insertAt(body []byte, i int, s string) []byte {
