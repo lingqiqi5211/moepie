@@ -35,7 +35,7 @@ var kept = map[string]bool{
 // Lark grammar's rule name ("pd" in update_hunk) left a grammar the vendor
 // turned away with 400 "Invalid lark grammar" (#1911).
 func keepIn(path, key, s string, args, defs []string) bool {
-	if strings.HasPrefix(s, "data:") {
+	if dataURL(s) {
 		return true
 	}
 	if under(path, args) {
@@ -45,6 +45,47 @@ func keepIn(path, key, s string, args, defs []string) bool {
 		return key != "description"
 	}
 	return kept[key] || isID(key)
+}
+
+// dataURL says s is a file's encoded data, a base64 data: URL
+// (data:image/png;base64,iVBOR…), which goes as written. Only that: a
+// string that merely starts with "data:", a tool's output of a stream's
+// events ("data: {…}") or a line the user wrote, is masked like any other
+// (it went out as written before).
+func dataURL[T string | []byte](s T) bool {
+	const pre = "data:"
+	if len(s) < len(pre) || string(s[:len(pre)]) != pre {
+		return false
+	}
+	comma := -1
+	for i := len(pre); i < len(s); i++ {
+		c := s[i]
+		if c == ',' {
+			comma = i
+			break
+		}
+		if !mediaTypeByte(c) {
+			return false
+		}
+	}
+	if comma < 0 || !strings.HasSuffix(string(s[len(pre):comma]), ";base64") {
+		return false
+	}
+	for i := comma + 1; i < len(s); i++ {
+		if !base64Byte(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func mediaTypeByte(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || strings.IndexByte("!#$&^_.+-/;=", c) >= 0
+}
+
+// base64Byte is a byte of standard or URL-safe base64, padding too.
+func base64Byte(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '+' || c == '/' || c == '=' || c == '-' || c == '_'
 }
 
 // isID says a key holds an identifier the vendor matches against another:
@@ -469,7 +510,7 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
 	// the definitions after the rest, so a value the model found in what
 	// is said is masked in them too, as known
 	out, ok := walk(body, func(path, key, s string) string {
-		if strings.HasPrefix(s, "data:") || signed != nil && under(path, signed) {
+		if dataURL(s) || signed != nil && under(path, signed) {
 			return s
 		}
 		if o.Secrets && under(path, args) && namedSecret(key, s) {

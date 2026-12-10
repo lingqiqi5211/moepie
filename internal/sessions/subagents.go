@@ -118,26 +118,38 @@ type ccSubMeta struct {
 // One read is kept: Claude Code writes it as it starts the subagent. One
 // not there yet is read again.
 func ccMeta(p string) ccSubMeta {
-	meta := strings.TrimSuffix(p, ".jsonl") + ".meta.json"
-	if v, ok := ccMetas.Load(meta); ok {
+	// kept by p, the subagent file's own path, which the session listing
+	// holds already: the meta file's name, made again for every look-up,
+	// was one more ~200-byte string kept for each of ~5k subagents
+	if v, ok := ccMetas.Load(p); ok {
 		return v.(ccSubMeta)
 	}
-	b, err := os.ReadFile(meta)
-	if err != nil {
+	m, ok := readCCMeta(p)
+	if !ok {
 		return ccSubMeta{}
+	}
+	ccMetas.Store(p, m)
+	return m
+}
+
+// readCCMeta reads the meta file beside the subagent file p; false when
+// it isn't there or isn't JSON.
+func readCCMeta(p string) (ccSubMeta, bool) {
+	b, err := os.ReadFile(strings.TrimSuffix(p, ".jsonl") + ".meta.json")
+	if err != nil {
+		return ccSubMeta{}, false
 	}
 	var m ccSubMeta
 	if json.Unmarshal(b, &m) != nil {
-		return ccSubMeta{}
+		return ccSubMeta{}, false
 	}
 	m.AgentType = m.AgentType[:min(len(m.AgentType), 128)]
 	m.ParentAgentID = m.ParentAgentID[:min(len(m.ParentAgentID), 128)]
 	m.Description = title(m.Description)
-	ccMetas.Store(meta, m)
-	return m
+	return m, true
 }
 
-var ccMetas sync.Map
+var ccMetas sync.Map // subagent file path → ccSubMeta
 
 // ccTask is what a Claude Code subagent was asked: its file's first user
 // line, which Claude Code writes as it starts it, among its first 16. What

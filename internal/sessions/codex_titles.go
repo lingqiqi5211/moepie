@@ -132,9 +132,12 @@ func loadCodexTitles(path string) bool {
 	appendOnly := codexTitles.path == path && codexTitles.file != nil && os.SameFile(codexTitles.file, info) && info.Size() > codexTitles.size
 	if !appendOnly {
 		codexTitles.offset = 0
-		codexTitles.names = map[string]string{}
-		codexTitles.last = map[string]TitleApplication{}
-		codexTitles.recipients = map[string][]titleRecipient{}
+		codexTitles.names = make(map[string]string)
+		// only renames from the last 31 days go in these two, often a
+		// fifth of the chats or less: sized for every chat they held
+		// ~5 MB of empty room for 16k chats
+		codexTitles.last = make(map[string]TitleApplication)
+		codexTitles.recipients = make(map[string][]titleRecipient)
 		codexTitles.writes, codexTitles.overflow = 0, false
 	}
 	if _, err := file.Seek(codexTitles.offset, 0); err != nil {

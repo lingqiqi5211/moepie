@@ -2021,7 +2021,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	// the log has the body as it went: masked, or as written where it
 	// went so
 	logBody := func(b []byte) {
-		call.RequestBody, call.RequestTruncated = captureRequestBody(b)
+		call.RequestBody, call.RequestTruncated = keptRequestBody(b)
 		if wholeBodies {
 			call.wholeIn = b
 		}
@@ -2425,6 +2425,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	// whatever its list or models.dev says, with a model to describe the
 	// image: the model picked is given the description, not left to fail
 	// over to the same model at another provider that sees (xyenon)
+	//
+	// The image is looked for first: most requests have none, and a look
+	// for one is a scan of the body, while blindTo's look at the model
+	// built its provider's whole exposed list (~28 KB on every request to
+	// a provider of 20 picks it doesn't list).
 	unknownSight := false
 	if !isGroup && (imageInput == nil || *imageInput) && hasImage(from, body) && s.blindTo(p.ID, model, imageInput) {
 		if _, ok := seeing(); ok {
@@ -4156,9 +4161,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			}
 			break
 		}
-		if !last && hw.failed() && codexReset(hw.code(), hw.errBody()) {
+		if !last && hw.failed() && (codexReset(hw.code(), hw.errBody()) || bodyArrivalTimeout(hw.code(), hw.errBody())) {
 			// ChatGPT closed the connection before answering a large
-			// request (#1628): it may on any account, it often passes, and
+			// request (#1628), or Command Code didn't receive its body in
+			// time (#8848): it may on any account, it often passes, and
 			// no account is at fault for it, so the next is asked and this
 			// one doesn't rest (ylorn on Discord: acct-1 had rested for it).
 			// The last one left is asked again after a moment, as for any
@@ -6299,7 +6305,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	defer func() { u.add(sniff.usage()) }()
 	var tidy *chatTidy
 	if proto == provider.Chat && sse {
-		tidy = &chatTidy{}
+		tidy = &chatTidy{object: p.Account != nil && p.Account.Agent == "copilot"}
 	}
 	// calls a model wrote into its text are made calls (textcalls.go)
 	var written interface {
@@ -6389,7 +6395,9 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		}
 		return b
 	}
-	buf := make([]byte, 32<<10)
+	bufp := passBufs.Get().(*[]byte)
+	defer putPassBuf(bufp)
+	buf := *bufp
 	var rerr error
 	// atLine says whether what the client has ends a line, so what is
 	// appended below begins one of its own: appended after a line still
@@ -8663,7 +8671,9 @@ func requestModel(body []byte) ([]byte, string, error) {
 		return nil, "", err
 	}
 	if model != q.Model {
-		body = withModel(body, model)
+		// only the model changes: a map written again sorted the agent's
+		// fields, escaped its <, > and &, and copied the body twice over
+		body = rewriteModel(body, model)
 	}
 	return body, model, nil
 }

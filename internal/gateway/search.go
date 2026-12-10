@@ -274,8 +274,8 @@ func searchAsked(proto provider.Protocol, body []byte) bool {
 	if !bytes.Contains(body, []byte("web_search")) && !bytes.Contains(body, []byte("oogle_search")) && !bytes.Contains(body, []byte("googleSearch")) {
 		return false
 	}
-	req, err := parse(proto, body)
-	return err == nil && req.WebSearch
+	f := parsedOf(proto, body, false)
+	return f.ok && f.search
 }
 
 // searchedForIt is whether a relayed request's web search is done by magpie

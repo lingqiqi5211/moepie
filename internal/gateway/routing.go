@@ -16,10 +16,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/yetone/magpie/internal/lazyre"
 	"math"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/catalog"
+	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/routes"
 	"github.com/yetone/magpie/internal/settings"
@@ -1508,10 +1509,11 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		// none is set aside and the failure counts nowhere
 		return Rest{Why: why, Status: status, By: "off", Until: now}
 	}
-	if status == http.StatusBadRequest || status == http.StatusForbidden {
+	if status == http.StatusBadRequest || status == http.StatusForbidden || status == http.StatusUnprocessableEntity {
 		// a 403 too: Factory's usage policy check refuses at 403
 		// (content_policy_rejected), which failureOf alone reads as the
-		// account's
+		// account's; and a 422, NVIDIA NIM's content safety screening
+		// (nimScreened)
 		if _, ok := policyRefusal(body); ok {
 			// the safety filter refused the request's content (#3274:
 			// Codex's 400 cyber_policy), read from the vendor's error
@@ -2749,6 +2751,15 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 	out := make([]candidate, 0, len(cs))
 	for _, i := range order {
 		out = append(out, cs[i])
+	}
+	if st.BySpeed && !dry {
+		// a request Speed first counted toward its next probe: each
+		// candidate says so, for affinity to take it back (speedKept)
+		if counted, probed := routes.Probing(seats, order); counted {
+			for i := range out {
+				out[i].probes = append(slices.Clip(out[i].probes), speedProbe{pool: pool, probed: probed})
+			}
+		}
 	}
 	cs = out
 	if st.Exact {

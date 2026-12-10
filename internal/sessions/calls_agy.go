@@ -44,8 +44,13 @@ func AgyDir() string {
 	return filepath.Join(home, ".gemini", "antigravity-cli")
 }
 
-// agyCallFiles are each conversation's transcript_full.jsonl.
-func agyCallFiles() []file { return agyTranscripts(AgyDir()) }
+// agyCallFiles are each conversation's transcript_full.jsonl, including the
+// default ACP server's folder (#8355).
+func agyCallFiles() []file {
+	out := agyTranscripts(AgyDir())
+	out = append(out, agyTranscripts(filepath.Join(filepath.Dir(AgyDir()), "antigravity-acp"))...)
+	return out
+}
 
 type agyStep struct {
 	Step      *int   `json:"step_index"`

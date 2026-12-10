@@ -231,9 +231,10 @@ func withoutRefusedCarry(ctx context.Context, p provider.Provider, req *Request)
 }
 
 // refuseCarried remembers the reasoning body's calls carry, in a request
-// from a client of from, as refused by who in the conversation key; true
-// when any of it wasn't already, so that asking again leaves something
-// out.
+// from a client of from, as refused by who in the conversation key.
+// True when the body carries any of it, recorded before or not: a request
+// sent while another of the conversation was being refused carried it
+// still, and gets its own retry, which serve bounds (resealed; #8664).
 func refuseCarried(key, who string, from provider.Protocol, body []byte) bool {
 	if from == provider.Responses || !bytes.Contains(body, []byte(reasonTail)) {
 		return false
@@ -261,7 +262,7 @@ func refuseCarried(key, who string, from provider.Protocol, body []byte) bool {
 	}
 	refusedSeals.Unlock()
 	if !fresh {
-		return false
+		return len(ss) > 0
 	}
 	noteRefused(key, who, ss)
 	return true

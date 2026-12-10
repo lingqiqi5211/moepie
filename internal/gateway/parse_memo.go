@@ -1,6 +1,10 @@
 package gateway
 
 import (
+	"hash/maphash"
+	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"unsafe"
 
@@ -29,7 +33,7 @@ type bodyFacts struct {
 // conversation for the request's life.
 func factsOf(proto provider.Protocol, body []byte) bodyFacts {
 	if len(body) < validMemoMin {
-		return readFacts(proto, body)
+		return shortFactsOf(proto, body)
 	}
 	key := unsafe.SliceData(body)
 	heldBodies.Lock()
@@ -58,6 +62,49 @@ func factsOf(proto provider.Protocol, body []byte) bodyFacts {
 	return f
 }
 
+// shortFacts is the last short bodies' bodyFacts, each body known by its
+// length and a hash under parsedSeed. A body under validMemoMin is never
+// held, so it was parsed again for each reader: three times for every
+// request a short conversation makes (a 25 KB one: ~51 KB and two parses
+// a request more than one).
+var shortFacts struct {
+	sync.Mutex
+	ring [16]shortFactsEntry
+	next int
+}
+
+type shortFactsEntry struct {
+	n     int
+	sum   uint64
+	proto provider.Protocol
+	f     bodyFacts
+}
+
+// shortFactsOf is factsOf for a body too short to be held: one under
+// parsedMemoMin is parsed again sooner than it is summed.
+func shortFactsOf(proto provider.Protocol, body []byte) bodyFacts {
+	if len(body) < parsedMemoMin {
+		return readFacts(proto, body)
+	}
+	n, sum := len(body), maphash.Bytes(parsedSeed, body)
+	same := func(e shortFactsEntry) bool { return e.n == n && e.sum == sum && e.proto == proto }
+	shortFacts.Lock()
+	if i := slices.IndexFunc(shortFacts.ring[:], same); i >= 0 {
+		f := shortFacts.ring[i].f
+		shortFacts.Unlock()
+		return f
+	}
+	shortFacts.Unlock()
+	f := readFacts(proto, body)
+	shortFacts.Lock()
+	if !slices.ContainsFunc(shortFacts.ring[:], same) {
+		shortFacts.ring[shortFacts.next] = shortFactsEntry{n: n, sum: sum, proto: proto, f: f}
+		shortFacts.next = (shortFacts.next + 1) % len(shortFacts.ring)
+	}
+	shortFacts.Unlock()
+	return f
+}
+
 // readFacts parses body for its bodyFacts.
 func readFacts(proto provider.Protocol, body []byte) bodyFacts {
 	if f := factsParsed.Load(); f != nil {
@@ -82,3 +129,91 @@ type heldFacts struct {
 
 // factsParsed, when set (tests), is told of each body readFacts parses.
 var factsParsed atomic.Pointer[func(body []byte)]
+
+// parsedFacts is what the readers that parse a client's whole request for
+// one answer each take from it: whether its last user message holds a
+// video (hasCurrentVideo), whether it offers web search (searchAsked), its
+// size in tokens as estimated (roomy) and, for the gateway hooks
+// (gatewayHooks), its work folder and the user's last words. ok is
+// whether the body parsed at all.
+type parsedFacts struct {
+	ok, video, search bool
+	tokens            int
+	hooked            bool // cwd and query were read
+	cwd, query        string
+}
+
+// parsedEntry is a body's parsedFacts in parsedMemo, the body known by its
+// length and a hash under a seed of this process's own.
+type parsedEntry struct {
+	n     int
+	sum   uint64
+	proto provider.Protocol
+	f     parsedFacts
+}
+
+// parsedMemo is the last bodies' parsedFacts. Each of those readers
+// parsed the whole conversation again, every message and tool output
+// decoded into strings of its own, one after the other on the same body:
+// a third of the memory a user's gateway allocated parsing requests, 9.5
+// of 110 GB in 10 hours, went to them. A few words are kept of each, not
+// the parse.
+var parsedMemo struct {
+	sync.Mutex
+	ring [16]parsedEntry
+	next int
+}
+
+// parsedMemoMin is the shortest body parsedMemo keeps: one shorter is
+// parsed again sooner than it is summed.
+const parsedMemoMin = 4 << 10
+
+var parsedSeed = maphash.MakeSeed()
+
+// parsedRead, when set (tests), is told of each body parsedOf parses.
+var parsedRead atomic.Pointer[func(body []byte)]
+
+// parsedOf is body's parsedFacts in protocol proto, parsed once for all
+// of their readers; hooked asks for cwd and query too.
+func parsedOf(proto provider.Protocol, body []byte, hooked bool) parsedFacts {
+	if len(body) < parsedMemoMin {
+		return readParsed(proto, body, hooked)
+	}
+	n, sum := len(body), maphash.Bytes(parsedSeed, body)
+	same := func(e parsedEntry) bool { return e.n == n && e.sum == sum && e.proto == proto }
+	parsedMemo.Lock()
+	if i := slices.IndexFunc(parsedMemo.ring[:], same); i >= 0 && (parsedMemo.ring[i].f.hooked || !hooked) {
+		f := parsedMemo.ring[i].f
+		parsedMemo.Unlock()
+		return f
+	}
+	parsedMemo.Unlock()
+	f := readParsed(proto, body, hooked)
+	parsedMemo.Lock()
+	if i := slices.IndexFunc(parsedMemo.ring[:], same); i >= 0 {
+		parsedMemo.ring[i].f = f
+	} else {
+		parsedMemo.ring[parsedMemo.next] = parsedEntry{n: n, sum: sum, proto: proto, f: f}
+		parsedMemo.next = (parsedMemo.next + 1) % len(parsedMemo.ring)
+	}
+	parsedMemo.Unlock()
+	return f
+}
+
+// readParsed parses body for its parsedFacts.
+func readParsed(proto provider.Protocol, body []byte, hooked bool) parsedFacts {
+	if f := parsedRead.Load(); f != nil {
+		(*f)(body)
+	}
+	req, err := parse(proto, body)
+	if err != nil {
+		return parsedFacts{}
+	}
+	f := parsedFacts{ok: true, search: req.WebSearch, tokens: estimate(req), hooked: hooked}
+	if hooked {
+		// kept past the parse: their own, not a view of the body
+		f.cwd = strings.Clone(workDir(req))
+		f.query = strings.Clone(gatewayQuery(req))
+	}
+	return f
+}
