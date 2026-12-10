@@ -88,6 +88,18 @@ func TestSessionReadsRoutes(t *testing.T) {
 		t.Fatalf("claude turned off: manage = %+v", m)
 	}
 
+	// Settings adds and removes extra session folders without altering agent toggles
+	r = readsJSON{}
+	json.Unmarshal(call("POST", "/api/sessions/reads", `{"extraDirs":{"agy":["~/extra-agy/*"]}}`), &r)
+	if len(r.ExtraDirs["agy"]) != 1 || r.ExtraDirs["agy"][0] != "~/extra-agy/*" || !r.Asked || r.Found[0].On {
+		t.Fatalf("after adding extraDirs: %+v", r)
+	}
+	r = readsJSON{}
+	json.Unmarshal(call("POST", "/api/sessions/reads", `{"extraDirs":{"agy":[]}}`), &r)
+	if len(r.ExtraDirs["agy"]) != 0 {
+		t.Fatalf("after clearing extraDirs: %+v", r)
+	}
+
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/sessions/reads", strings.NewReader("{")))
 	if w.Code == 200 {

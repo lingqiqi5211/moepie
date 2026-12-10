@@ -482,8 +482,11 @@ func byKey(files []file, keep func(*file) bool) map[string][]file {
 func ClaudeDir() string { return appdir.ClaudeDir() }
 
 // ClaudeDirs are every Claude Code folder of the user's, ClaudeDir first:
-// one Claude account is one CLAUDE_CONFIG_DIR (appdir.ClaudeHomes).
-func ClaudeDirs() []string { return appdir.ClaudeHomes() }
+// one Claude account is one CLAUDE_CONFIG_DIR (appdir.ClaudeHomes), plus any
+// user-configured SessionReads.ExtraDirs["claude"].
+func ClaudeDirs() []string {
+	return appendUniqueDirs(appdir.ClaudeHomes(), extraDirsFor("claude", isClaudeStore))
+}
 
 // claudeFiles are the Claude Code session files of every folder
 // (ClaudeDirs), a session once: the same id kept in two folders (one
@@ -806,7 +809,6 @@ func Dirs() []string {
 		{AlmaDir(), almaDB()},
 		{MiniMaxDir(), minimaxSessions()},
 		{KimiCodeDir(), kimiSessions()},
-		{AgyDir(), filepath.Join(AgyDir(), "brain")},
 	} {
 		if _, err := os.Stat(d.sessions); err != nil {
 			continue
@@ -820,6 +822,18 @@ func Dirs() []string {
 			named = append(named, fi)
 		}
 		out = append(out, d.dir)
+	}
+	for _, d := range AgyDirs() {
+		if _, err := os.Stat(filepath.Join(d, "brain")); err != nil {
+			continue
+		}
+		if fi, err := os.Stat(d); err == nil {
+			if slices.ContainsFunc(named, func(o os.FileInfo) bool { return os.SameFile(o, fi) }) {
+				continue
+			}
+			named = append(named, fi)
+		}
+		out = append(out, d)
 	}
 	// Devin CLI's, where either of its stores is
 	for _, d := range DevinCLIDirs() {
@@ -906,7 +920,28 @@ func listCodexFiles() []file {
 }
 
 // CodexDirs are every Codex folder of the user's, CodexDir first.
-func CodexDirs() []string { return appdir.CodexHomes() }
+func CodexDirs() []string {
+	return appendUniqueDirs(appdir.CodexHomes(), extraDirsFor("codex", isCodexStore))
+}
+
+func appendUniqueDirs(base, extra []string) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	out := slices.Clone(base)
+	seen := map[string]bool{}
+	for _, d := range out {
+		seen[pathKey(d)] = true
+	}
+	for _, d := range extra {
+		k := pathKey(d)
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, d)
+		}
+	}
+	return out
+}
 
 // walkLinked is filepath.WalkDir over root, which can be a link to the
 // folder: the Codex CLI keeps .codex on another drive by making
@@ -1642,6 +1677,7 @@ func Reset() {
 	wslReset()
 	forgetHermesPrints()
 	forgetAgySummaries()
+	resetAgyDirs()
 	forgetBehind()
 	mu.Lock()
 	defer mu.Unlock()

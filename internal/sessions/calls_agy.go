@@ -44,11 +44,28 @@ func AgyDir() string {
 	return filepath.Join(home, ".gemini", "antigravity-cli")
 }
 
-// agyCallFiles are each conversation's transcript_full.jsonl, including the
-// default ACP server's folder (#8355).
+// agyCallFiles are each conversation's transcript_full.jsonl across all
+// discovered agy app-data folders (AgyDirs, including the default ACP server
+// folder #8355), deduplicated by conversation id.
 func agyCallFiles() []file {
-	out := agyTranscripts(AgyDir())
-	out = append(out, agyTranscripts(filepath.Join(filepath.Dir(AgyDir()), "antigravity-acp"))...)
+	if !Reads("agy") {
+		return nil
+	}
+	dirs := AgyDirs()
+	if len(dirs) == 1 {
+		return agyTranscripts(dirs[0])
+	}
+	var out []file
+	seen := map[string]bool{}
+	for _, dir := range dirs {
+		for _, f := range agyTranscripts(dir) {
+			if seen[f.key] {
+				continue
+			}
+			seen[f.key] = true
+			out = append(out, f)
+		}
+	}
 	return out
 }
 

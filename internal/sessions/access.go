@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -125,6 +126,15 @@ func SetReads(all *bool, agents map[string]bool) error {
 				}
 				r.Agents[a] = on
 			}
+			for a, ds := range cur.ExtraDirs {
+				if len(ds) == 0 {
+					continue
+				}
+				if r.ExtraDirs == nil {
+					r.ExtraDirs = map[string][]string{}
+				}
+				r.ExtraDirs[a] = slices.Clone(ds)
+			}
 		}
 		if all != nil {
 			r.All = *all
@@ -134,6 +144,72 @@ func SetReads(all *bool, agents map[string]bool) error {
 				r.Agents = map[string]bool{}
 			}
 			r.Agents[a] = on
+		}
+		return r
+	})
+	if err != nil {
+		return err
+	}
+	settled.Lock()
+	settled.r, settled.done = nil, false
+	settled.Unlock()
+	Reset()
+	return nil
+}
+
+// SetExtraDirs updates user-configured extra session directories per agent
+// (empty slice removes an agent's override) without altering consent flags.
+func SetExtraDirs(extra map[string][]string) error {
+	// Ensure legacy installs settle their prior consent before writing ExtraDirs
+	// so SessionReads never gets initialized as {Asked: false, All: false}.
+	SettleReads()
+	err := settings.SetSessionReads(func(cur *settings.SessionReads) *settings.SessionReads {
+		r := &settings.SessionReads{}
+		if cur != nil {
+			r.Asked = cur.Asked
+			r.All = cur.All
+			for a, on := range cur.Agents {
+				if r.Agents == nil {
+					r.Agents = map[string]bool{}
+				}
+				r.Agents[a] = on
+			}
+			for a, ds := range cur.ExtraDirs {
+				if len(ds) == 0 {
+					continue
+				}
+				if r.ExtraDirs == nil {
+					r.ExtraDirs = map[string][]string{}
+				}
+				r.ExtraDirs[a] = slices.Clone(ds)
+			}
+		}
+		for a, raw := range extra {
+			a = strings.TrimSpace(a)
+			if a != "agy" && a != "claude" && a != "codex" {
+				continue
+			}
+			var clean []string
+			seen := map[string]bool{}
+			for _, d := range raw {
+				d = strings.TrimSpace(d)
+				if d == "" || seen[d] {
+					continue
+				}
+				seen[d] = true
+				clean = append(clean, d)
+			}
+			if len(clean) == 0 {
+				delete(r.ExtraDirs, a)
+			} else {
+				if r.ExtraDirs == nil {
+					r.ExtraDirs = map[string][]string{}
+				}
+				r.ExtraDirs[a] = clean
+			}
+		}
+		if len(r.ExtraDirs) == 0 {
+			r.ExtraDirs = nil
 		}
 		return r
 	})
@@ -219,7 +295,11 @@ func Found() []string {
 	add("alma", almaDB())
 	add("minimax-code", minimaxSessions())
 	add("kimi", kimiSessions())
-	add("agy", filepath.Join(AgyDir(), "brain"), filepath.Join(filepath.Dir(AgyDir()), "antigravity-acp", "brain"))
+	var agy []string
+	for _, d := range AgyDirs() {
+		agy = append(agy, filepath.Join(d, "brain"))
+	}
+	add("agy", agy...)
 	add("gemini", geminiTmpDir())
 	var devin []string
 	for _, d := range DevinCLIDirs() {

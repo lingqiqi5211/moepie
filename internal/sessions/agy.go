@@ -56,14 +56,17 @@ type agySummary struct {
 	Last time.Time
 }
 
-// agySummaries is conversation_summaries.db's rows, read again only when
-// the database (or its write-ahead log) changed. A read that fails keeps
-// the rows read before.
-var agySummaries struct {
-	sync.Mutex
-	path string
+// agySummaries caches conversation_summaries.db rows per path, re-reading
+// only when the database (or its write-ahead log) changed. A read that fails
+// keeps the rows read before.
+type agySummaryEntry struct {
 	rev  string
 	rows map[string]agySummary
+}
+
+var agySummaries struct {
+	sync.Mutex
+	by map[string]agySummaryEntry
 }
 
 // agySummariesOf are the rows of the conversation_summaries.db in dir.
@@ -79,17 +82,20 @@ func agySummariesOf(dir string) map[string]agySummary {
 	}
 	agySummaries.Lock()
 	defer agySummaries.Unlock()
-	if agySummaries.path == path && agySummaries.rev == rev {
-		return agySummaries.rows
+	if cur, ok := agySummaries.by[path]; ok && cur.rev == rev {
+		return cur.rows
 	}
 	rows, ok := readAgySummaries(path)
 	if !ok {
-		if agySummaries.path == path {
-			return agySummaries.rows
+		if cur, ok := agySummaries.by[path]; ok {
+			return cur.rows
 		}
 		return nil
 	}
-	agySummaries.path, agySummaries.rev, agySummaries.rows = path, rev, rows
+	if agySummaries.by == nil {
+		agySummaries.by = map[string]agySummaryEntry{}
+	}
+	agySummaries.by[path] = agySummaryEntry{rev: rev, rows: rows}
 	return rows
 }
 
@@ -195,10 +201,33 @@ func agyTranscripts(dir string) []file {
 	return out
 }
 
-// agyFiles are agy's conversations on this computer, each with its row of
-// conversation_summaries.db: rev is that row, so a title agy writes after
-// the transcript reads the conversation again, and only that one.
-func agyFiles() []file { return agyFilesIn(AgyDir()) }
+// agyFiles are agy's conversations across every discovered agy app-data folder
+// (AgyDirs), deduplicated by conversation id (preferring a transcript over a
+// row-only .db entry).
+func agyFiles() []file {
+	if !Reads("agy") {
+		return nil
+	}
+	dirs := AgyDirs()
+	if len(dirs) == 1 {
+		return agyFilesIn(dirs[0])
+	}
+	var out []file
+	index := map[string]int{}
+	for _, dir := range dirs {
+		for _, f := range agyFilesIn(dir) {
+			if idx, ok := index[f.key]; ok {
+				if agyRowOnly(out[idx].path) && !agyRowOnly(f.path) {
+					out[idx] = f
+				}
+				continue
+			}
+			index[f.key] = len(out)
+			out = append(out, f)
+		}
+	}
+	return out
+}
 
 // agyFilesIn is agyFiles of the agy data folder dir. A conversation with a
 // row and no transcript (#1718: agy keeps each one's
@@ -481,6 +510,6 @@ func agyParts(l agyLine) []Part {
 // forgetAgySummaries forgets the rows read of conversation_summaries.db.
 func forgetAgySummaries() {
 	agySummaries.Lock()
-	agySummaries.path, agySummaries.rev, agySummaries.rows = "", "", nil
+	agySummaries.by = nil
 	agySummaries.Unlock()
 }
