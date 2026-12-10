@@ -22,8 +22,10 @@ package agent
 // the fallbacks, and adds the ref to agents.defaults.models
 // (src/commands/models/shared.ts), which a config from before 2026.8.1
 // still reads as the models allowed. A non-empty
-// agents.defaults.modelPolicy.allow is the models allowed: magpie adds
-// "magpie/*" to it when nothing of magpie's is in it.
+// agents.defaults.modelPolicy.allow is the models allowed, and an agent's
+// own agents.entries.<id>.modelPolicy.allow replaces it for that agent:
+// magpie adds "magpie/*" to one that doesn't let all of magpie's models
+// through (openClawWiden).
 //
 // magpie adds itself as the provider "magpie", the gateway's /v1 with a key
 // naming OpenClaw and one model entry per catalog model, and makes the model
@@ -42,8 +44,9 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/yetone/magpie/internal/lazyre"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -53,6 +56,7 @@ import (
 	"github.com/tidwall/jsonc"
 
 	"github.com/yetone/magpie/internal/edit"
+	"github.com/yetone/magpie/internal/lazyre"
 )
 
 // what OpenClaw says after a change (notice.go)
@@ -98,12 +102,20 @@ func openClawTilde(p, home string) string {
 	return p
 }
 
-// openClawPaths are OpenClaw's state folder and its openclaw.json.
+// openClawPaths are OpenClaw's state folder and its openclaw.json. In a
+// WSL distro, whose variables magpie can't read, they are ~/.openclaw's,
+// opened where a link there leads (place.join).
 func openClawPaths(at place) (dir, path string) {
 	home := openClawHome(at)
-	dir = filepath.Join(home, ".openclaw")
+	under := func(name string) string {
+		if home == at.home {
+			return at.join(name)
+		}
+		return filepath.Join(home, name)
+	}
+	dir = under(".openclaw")
 	if p := strings.TrimSpace(at.getenv("OPENCLAW_PROFILE")); p != "" && !strings.EqualFold(p, "default") && openClawProfile.MatchString(p) {
-		dir = filepath.Join(home, ".openclaw-"+p)
+		dir = under(".openclaw-" + p)
 	}
 	if d := strings.TrimSpace(at.getenv("OPENCLAW_STATE_DIR")); d != "" {
 		dir = openClawTilde(d, home)
@@ -135,6 +147,58 @@ func openClawRead(path string) ([]byte, error) {
 
 // openClawKey is a key as one part of a key path.
 func openClawKey(k string) string { return strings.ReplaceAll(k, ".", `\.`) }
+
+// openClawAllows are the key paths of c's model allow lists: the default
+// one, and each agent's own (agents.entries.<id>.modelPolicy.allow),
+// which replaces the default for that agent.
+func openClawAllows(c gjson.Result) []string {
+	paths := []string{openClawAllow}
+	c.Get("agents.entries").ForEach(func(k, v gjson.Result) bool {
+		if v.IsObject() {
+			paths = append(paths, "agents.entries."+openClawKey(k.String())+".modelPolicy.allow")
+		}
+		return true
+	})
+	return paths
+}
+
+// openClawWiden adds magpie/* to each allow list in c that doesn't let all
+// of magpie's models through. A list of exact refs, or a wildcard
+// narrower than magpie's (magpie/group/*), hides every model magpie lists
+// later: OpenClaw's own migration copies agents.defaults.models into the
+// default list as exact refs, and Doctor offers to turn those into
+// <provider>/<namespace>/* wildcards (docs/gateway/doctor/
+// config-migrations.md). EKvan's OpenClaw showed group/group and
+// group/glm-5.4-free and no auto/ group at all. Which of magpie's models
+// OpenClaw gets is picked in magpie (the Agents page), so magpie's
+// provider goes in whole. The default list gets it on a pick in magpie
+// (picked) when it isn't empty. An agent's own list gets it only where
+// something of magpie's is in it already: one that names nothing of
+// magpie's keeps that agent off it. A sync adds it too, but not where
+// magpie added it before and it was taken out since (made), which was
+// someone's choice.
+func openClawWiden(c gjson.Result, made []string, picked bool) []edit.KV {
+	var set []edit.KV
+	for _, path := range openClawAllows(c) {
+		allow := c.Get(path)
+		if !allow.IsArray() || len(allow.Array()) == 0 {
+			continue
+		}
+		var all, mine bool
+		for _, a := range allow.Array() {
+			s := a.String()
+			all = all || s == "*" || s == openClawAll
+			mine = mine || prefixed(s)
+		}
+		if all || path != openClawAllow && !mine || !picked && slices.Contains(made, path+"[]") {
+			continue
+		}
+		var list []any
+		json.Unmarshal([]byte(allow.Raw), &list)
+		set = append(set, edit.KV{Path: path, Value: append(list, openClawAll)})
+	}
+	return set
+}
 
 // openClawEntry is one of magpie's models as OpenClaw is told it.
 type openClawEntry struct {
@@ -202,10 +266,23 @@ func openClawPrimary(r gjson.Result) string {
 type openClawWas struct {
 	Had   bool            `json:"had,omitempty"`
 	Model json.RawMessage `json:"model,omitempty"`
-	// Made are the key paths of objects that weren't there before magpie
+	// Made are the key paths of objects that weren't there before magpie,
+	// and, ending in [], of the allow lists magpie added magpie/* to
 	Made []string `json:"made,omitempty"`
 	// File: the file wasn't there before magpie
 	File bool `json:"file,omitempty"`
+}
+
+// madeAllows records the allow lists set widens (openClawWiden) as made
+// by magpie, and reports whether any is new.
+func (w *openClawWas) madeAllows(set []edit.KV) bool {
+	added := false
+	for _, kv := range set {
+		if k := kv.Path + "[]"; strings.HasSuffix(kv.Path, ".modelPolicy.allow") && !slices.Contains(w.Made, k) {
+			w.Made, added = append(w.Made, k), true
+		}
+	}
+	return added
 }
 
 // openClawProviderAt is magpie's provider entry for a gateway at gw, as
@@ -234,9 +311,12 @@ func openClawAt(at place) *Agent {
 		if err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
+		made := false
 		if raw == nil {
 			// OpenClaw keeps its folder to its user (io.write.ts), and the
 			// file holds keys
+			_, err := os.Stat(filepath.Dir(path))
+			made = errors.Is(err, fs.ErrNotExist)
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				return err
 			}
@@ -244,12 +324,27 @@ func openClawAt(at place) *Agent {
 				return err
 			}
 		}
-		return edit.WriteAtomic(path, out)
+		if err := edit.WriteAtomic(path, out); err != nil {
+			return err
+		}
+		// in a distro a file written through \\wsl.localhost comes out
+		// 0644, a folder 0755, whatever magpie asks for; OpenClaw writes
+		// them 0600 and 0700, and its security audit calls a config others
+		// can read critical
+		if at.chmod != nil {
+			if made {
+				at.chmod(filepath.Dir(path))
+			}
+			return at.chmod(path)
+		}
+		return nil
 	}
 	// wire writes magpie's provider and its models, the user's own keys in
 	// it left as they are, and with model, if given, makes it the primary;
-	// it writes nothing when the file has it all already
-	wire := func(c gjson.Result, model string) ([]edit.KV, []string) {
+	// it writes nothing when the file has it all already. made is what
+	// magpie made before (openClawWas.Made), for the allow lists
+	// (openClawWiden).
+	wire := func(c gjson.Result, model string, made []string) ([]edit.KV, []string) {
 		var set []edit.KV
 		var del []string
 		p := c.Get(openClawProvider)
@@ -262,6 +357,7 @@ func openClawAt(at place) *Agent {
 		if !sameJSON(p.Get("models").Raw, want) {
 			set = append(set, edit.KV{Path: openClawProvider + ".models", Value: want})
 		}
+		set = append(set, openClawWiden(c, made, model != "")...)
 		if model == "" {
 			return set, del
 		}
@@ -286,14 +382,6 @@ func openClawAt(at place) *Agent {
 			if !ms.Get(openClawKey(ref)).Exists() {
 				set = append(set, edit.KV{Path: openClawModels + "." + openClawKey(ref), Value: map[string]any{}})
 			}
-		}
-		if allow := c.Get(openClawAllow); allow.IsArray() && len(allow.Array()) > 0 && !slices.ContainsFunc(allow.Array(), func(a gjson.Result) bool {
-			s := a.String()
-			return s == "*" || s == ref || s == openClawAll || s == magpieID+"/"+strings.SplitN(model, "/", 2)[0]+"/*"
-		}) {
-			var list []any
-			json.Unmarshal([]byte(allow.Raw), &list)
-			set = append(set, edit.KV{Path: openClawAllow, Value: append(list, openClawAll)})
 		}
 		return set, del
 	}
@@ -342,7 +430,11 @@ func openClawAt(at place) *Agent {
 				return true
 			})
 		}
-		if allow := c.Get(openClawAllow); allow.IsArray() && slices.Contains(was.Made, openClawAllow+"[]") {
+		for _, path := range openClawAllows(c) {
+			allow := c.Get(path)
+			if !allow.IsArray() || !slices.Contains(was.Made, path+"[]") {
+				continue
+			}
 			var list []any
 			for _, a := range allow.Array() {
 				if a.String() != openClawAll {
@@ -353,7 +445,7 @@ func openClawAt(at place) *Agent {
 				if list == nil {
 					list = []any{}
 				}
-				set = append(set, edit.KV{Path: openClawAllow, Value: list})
+				set = append(set, edit.KV{Path: path, Value: list})
 			}
 		}
 		if err := patch(set, del); err != nil {
@@ -362,6 +454,7 @@ func openClawAt(at place) *Agent {
 		// the objects magpie made, where nothing else is in them now,
 		// deepest first; and the file, where magpie made it and it is
 		// left empty
+		trimmed := false
 		for i := len(was.Made) - 1; i >= 0; i-- {
 			k := was.Made[i]
 			if strings.HasSuffix(k, "[]") {
@@ -371,12 +464,17 @@ func openClawAt(at place) *Agent {
 				if err := edit.DelJSON(path, k); err != nil {
 					return err
 				}
+				trimmed = true
 			}
 		}
 		if was.File {
 			if r := read(); r.IsObject() && len(r.Map()) == 0 {
 				return os.Remove(path)
 			}
+		}
+		// written again through \\wsl.localhost, 0644 like patch's
+		if trimmed && at.chmod != nil {
+			return at.chmod(path)
 		}
 		return nil
 	}
@@ -403,12 +501,8 @@ func openClawAt(at place) *Agent {
 				was.Made = append(was.Made, k)
 			}
 		}
-		set, del := wire(c, model)
-		for _, kv := range set {
-			if kv.Path == openClawAllow && !slices.Contains(was.Made, openClawAllow+"[]") {
-				was.Made = append(was.Made, openClawAllow+"[]")
-			}
-		}
+		set, del := wire(c, model, was.Made)
+		was.madeAllows(set)
 		b, _ := json.Marshal(was)
 		stash(map[string]string{keyWas: string(b)})
 		return patch(set, del)
@@ -427,7 +521,18 @@ func openClawAt(at place) *Agent {
 			if !c.Get(openClawProvider).Exists() {
 				return nil
 			}
-			set, del := wire(c, "")
+			// the allow lists widened where magpie knows what it made, so
+			// that Disconnect takes magpie/* out again
+			b := stashShared()[keyWas]
+			var was openClawWas
+			json.Unmarshal([]byte(b), &was)
+			set, del := wire(c, "", was.Made)
+			if b == "" {
+				set = slices.DeleteFunc(set, func(kv edit.KV) bool { return strings.HasSuffix(kv.Path, ".modelPolicy.allow") })
+			} else if was.madeAllows(set) {
+				b, _ := json.Marshal(was)
+				stash(map[string]string{keyWas: string(b)})
+			}
 			if len(set) == 0 && len(del) == 0 {
 				return nil
 			}

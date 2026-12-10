@@ -1598,7 +1598,14 @@ function routingPage(part) {
   let day = "", days = [], past = [], pastCut = false; // a kept day looked at ("" for live), the days kept, its routes
   let tallies = null; // today's counts per account or key, from the history read (#3351); live only
   const src = () => rp ? rp.routes : routes; // the routes the stage plays from
-  const LINGER = 12e3;      // how long an agent's last request stays on the stage
+  // LINGER is how long an agent's last request on a route stays on the
+  // stage once it ends. Agents send the next request of a turn as soon as
+  // its tools have run: over a week of one machine's 21k model calls, the
+  // gap from one request's end to the same agent's next on the same model
+  // was under 1s for 37%, under 5s for 57% and under 12s for 65%, against
+  // 72% under a minute; past 12s the gaps are thin (a long tool run, or
+  // the person's own turn), so a route idle longer is no longer in use
+  const LINGER = 12e3;
   let gen = 0, trips = [], waiters = [];
   // a dot let go at an account waits there while it answers: it stays at
   // the end of the wire to it as the stage is laid out again, the window
@@ -2230,14 +2237,22 @@ function routingPage(part) {
   }
 
   // staged: the routes the stage shows — a picked one alone; else those
-  // playing, and each agent's latest while it lingers, a few agents at most
+  // playing, and each agent's latest on each route (wayOf) while it
+  // lingers, a few agents at most. Each route, not only the agent's
+  // newest: an agent on two groups at once (its main model and a small
+  // one) had the group whose reply ended first leave the stage at once,
+  // its request no longer playing nor the agent's newest, and come back
+  // with its next request a second later, dozens of times in half an
+  // hour (chen on Discord). Now it stays LINGER after its last request
+  // ends, as an agent's last route always did.
   function staged() {
     if (pinned) return [pinned];
     if (day && !rp) return [];
     const n = now(), last = new Map(), map = src();
     const rs = [...map.values()].filter(matchesPurpose).sort((a, b) => a.id - b.id);
-    for (const r of rs) last.set(r.agent, r);
-    const out = rs.filter((r) => playing.has(r.id) || (last.get(r.agent) === r && (!r.done || at(r.time) + (r.ms || 0) > n - LINGER)));
+    const lastKey = (r) => r.agent + "\u0005" + wayOf(r);
+    for (const r of rs) last.set(lastKey(r), r);
+    const out = rs.filter((r) => playing.has(r.id) || (last.get(lastKey(r)) === r && (!r.done || at(r.time) + (r.ms || 0) > n - LINGER)));
     const c = cur && map.get(cur.id);
     if (c && !out.includes(c)) out.push(c);
     const ags = [...new Set(out.map((r) => r.agent))].slice(-4);
@@ -5905,6 +5920,24 @@ function routingPage(part) {
   // has them, greyed with why. A group of the user's lists what they put in.
   const offIn = (g) => g.auto ? (g.memberInfo || []).filter((i) => i.providerOff && g.members.includes(i.id)) : [];
   const shownMembers = (g) => { const off = offIn(g).map((i) => i.id); const left = g.members.filter((id) => !off.includes(id)); return left.length ? left : g.members; };
+  // routedMembers: the members the gateway sends the group's requests to
+  // (provider.Group.routes): a manual group's pick alone, else every one
+  // the group hasn't switched off, none when every one is. What a group's
+  // plans hold is told over these, as /api/usage/groups prices them (chen
+  // on Discord, v0.1.5987: a group's members switched off were counted,
+  // 4 of 22 accounts when none it sends through could be)
+  const routedMembers = (g) => g.routing === "manual" ? [g.members.includes(g.pick) ? g.pick : g.members[0]].filter(Boolean)
+    : g.members.filter((id) => !(g.off || []).includes(id));
+  // barMember: whether i, a member of g, is one whose plan the group
+  // can use: one it sends to (routedMembers), not a group, its provider
+  // known and on and the member not switched off in the group. The
+  // Tokens row (planTokens) and the plan bars (groupQuota) both count
+  // these, so the bars say no provider the row leaves out (chen on
+  // Discord, v0.1.6001: DeepSeek V4.1 Flash cc's bars listed Opencode,
+  // Command Code, WorkBuddy and WorkBuddy AI, each switched off in the
+  // group, as what it can use, over a Tokens row of 0/9)
+  const barMember = (g, i, routed = routedMembers(g)) => g.members.includes(i.id) && !i.group && !!i.provider && !i.providerOff
+    && !(g.off || []).includes(i.id) && routed.includes(i.id);
   // newestFirst: a copy of models as a picker offers them (elis_pina on
   // X: 根据模型的推出时间进行排序), each provider's together where its first
   // stands, the newest release first, the undated after in the provider's
@@ -6009,17 +6042,18 @@ function routingPage(part) {
   // the accounts the group can send it through, together (CryptoSarom on
   // X): "WorkBuddy AI, 3 accounts: Credits 1,145 / 1,500 credits · 76%
   // left". From the Usage page's readings (mergeQuotas), nothing read
-  // for it; a member that is a group, or whose provider is off, has none.
+  // for it; a member that is a group, whose provider is off, or that the
+  // group doesn't send to (barMember: switched off in it, not a manual
+  // group's pick) has none, as the Tokens row counts none of its accounts.
   // Each account's own is on the Usage page.
   function groupQuota(g) {
     if (!Array.isArray(quotas)) return [];
-    const members = shownMembers(g), seen = new Set(), lines = [];
+    const routed = routedMembers(g), seen = new Set(), lines = [];
     for (const i of g.memberInfo || []) {
-      if (!members.includes(i.id) || i.group || i.providerOff || !i.provider || seen.has(i.provider)) continue;
-      seen.add(i.provider);
-      const pvQuotas = quotas.filter((q) => !q.from && q.provider === i.provider);
-      const readWin = (q) => q.error || q.windows?.length;
-      const subs = pvQuotas.some(readWin) ? pvQuotas.filter((q) => readWin(q) || q.balance) : [];
+      if (!barMember(g, i, routed)) continue;
+      const { key, subs } = memberCards(i);
+      if (seen.has(key)) continue;
+      seen.add(key);
       if (!subs.length) continue;
       // mergeQuotas is quotaall.js's: once it is in, the groups are drawn again
       if (!window.mergeQuotas) { quotaAllJS().then(() => { groupsQuotas = null; if (shown()) groupsReadAgain(); }); return []; }
@@ -6083,7 +6117,7 @@ function routingPage(part) {
   }
   function memberCards(i) {
     const read = (q) => q.error || q.windows?.length;
-    const of = (list) => list.some(read) ? list.filter((q) => read(q) || q.balance) : [];
+    const of = (list) => list.some(read) ? list.filter((q) => !q.off && (read(q) || q.balance)) : [];
     if (!i.cards) return { key: i.provider, subs: of(quotas.filter((q) => !q.from && q.provider === i.provider)) };
     for (let k = i.cards; k.length > i.provider.length && k.includes("/"); k = k.slice(0, k.lastIndexOf("/"))) {
       const subs = of(quotas.filter((q) => q.from && q.provider === k));
@@ -6151,7 +6185,10 @@ function routingPage(part) {
   }
   // notCounted: why an account's window holds no figure, in a few words,
   // each of the Usage page's reasons (holdsWhy) its own, and first why
-  // its spend against its share used (spendWhy) bore none out
+  // its spend against its share used (spendWhy) bore none out. A balance
+  // beside its plan (paidApart in usage) is said as what it is: which of
+  // the two paid magpie's calls isn't known, not that the balance did
+  // (chen on Discord, v0.1.5987)
   function notCounted(q, w, rate) {
     if (q.error) return t("magpie couldn't read its usage");
     if (!w) return t("its vendor tells no share used");
@@ -6165,17 +6202,18 @@ function routingPage(part) {
       unsteady: t("its share used doesn't follow magpie's spend closely enough"),
       unpriced: t("some of magpie's calls through it have no known price"),
       none: t("magpie sent nothing through it in this window"),
-      balance: t("its calls may have been paid from its balance"),
+      balance: t("it has a balance beside its plan, so which of them paid for magpie's calls isn't known"),
     }[w.spendWhy];
-    if (spendWhy) return spendWhy;
-    return {
+    const holdsWhy = {
       low: t("under 5% used, too little to reckon from"),
       clock: t("its vendor tells no reset time"),
       log: t("its window began before magpie's log"),
       none: t("magpie sent nothing through it in this window"),
       credits: t("its calls may have been paid from credits"),
-      balance: t("its calls may have been paid from its balance"),
-    }[w.holdsWhy] || (q.from ? t("its calls go through another magpie, whose log this one doesn't have")
+      balance: t("it has a balance beside its plan, so which of them paid for magpie's calls isn't known"),
+    }[w.holdsWhy];
+    if (spendWhy) return spendWhy;
+    return holdsWhy || (q.from ? t("its calls go through another magpie, whose log this one doesn't have")
       : w.family ? t("its window counts only some models' calls")
       : w.pool ? t("the models sharing its window aren't known")
       : w.aside ? t("using its window up doesn't stop the account")
@@ -6207,16 +6245,21 @@ function routingPage(part) {
   // long, and its bar says so in red. One of those used up and telling
   // no figure leaves the account at none left, out of the count with
   // when it is back. Added up over the accounts the group can send
-  // through, a provider once (as groupQuota's bars).
+  // through (routedMembers: a member switched off in the group, or whose
+  // provider is, is none of them, an account of its provider counted only
+  // through a member on), a provider once (as groupQuota's bars).
   // Pay-as-you-go members hold no figure. Each provider keeps how many
   // of its accounts were counted (n of all), each one left out with why
-  // (out), the windows counted (ws) and how they were told (how)
+  // (out), the windows counted (ws) and how they were told (how); off
+  // names the members switched off, said apart
   function planTokens(g) {
-    const out = { whole: 0, left: 0, n: 0, all: 0, by: [], keys: [] };
+    const out = { whole: 0, left: 0, n: 0, all: 0, by: [], keys: [], off: [] };
     if (!Array.isArray(quotas) || g.decides) return out;
-    const shown = shownMembers(g), seen = new Set();
+    const routed = routedMembers(g), seen = new Set();
     for (const i of g.memberInfo || []) {
-      if (!shown.includes(i.id) || i.group || i.providerOff || !i.provider) continue;
+      if (!g.members.includes(i.id) || i.group || !i.provider) continue;
+      if (i.providerOff || (g.off || []).includes(i.id)) { if (g.routing !== "manual") out.off.push(i); continue; }
+      if (!barMember(g, i, routed)) continue;
       const { key, subs } = memberCards(i);
       if (seen.has(key) || !subs.length) continue;
       seen.add(key);
@@ -6271,11 +6314,12 @@ function routingPage(part) {
     return Number.isFinite(at) ? dateFmt({ month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", ...hourClock() }).format(new Date(at)) : "";
   }
   // sharedWith: how many other groups send through the accounts this
-  // one counts: what is left is theirs as much as its own
+  // one counts, by the members each sends to (routedMembers): what is
+  // left is theirs as much as its own
   function sharedWith(g, keys) {
     if (!keys.length) return 0;
-    return (groups?.groups || []).filter((x) => x.id !== g.id && !x.hidden && !x.decides
-      && (x.memberInfo || []).some((i) => !i.group && !i.providerOff && i.provider && keys.includes(memberCards(i).key))).length;
+    return (groups?.groups || []).filter((x) => x.id !== g.id && !x.hidden && !x.decides && !x.disabled
+      && (x.memberInfo || []).some((i) => !i.group && !i.providerOff && i.provider && routedMembers(x).includes(i.id) && keys.includes(memberCards(i).key))).length;
   }
   // tokenTip: the row's tooltip. What is left comes first and alone:
   // plan accounts only, for each provider its window, the figure, n of
@@ -6287,6 +6331,7 @@ function routingPage(part) {
     const lines = [], week7 = [];
     if (est.all) {
       lines.push(t("Left now in its members' plans, pay-as-you-go aside: {n} of {total} accounts counted", { n: est.n, total: est.all }));
+      if (!est.whole) lines.push(t("None of them can be reckoned yet, so the total isn't known. That doesn't mean none is left."));
       for (const p of est.by) {
         const names = [...new Set(p.ws.map((w) => winName(w)))].join(", ");
         const soon = p.ws.map((w) => w.resetsAt && new Date(w.resetsAt)).filter((d) => d > Date.now()).sort((a, b) => a - b)[0];
@@ -6341,6 +6386,11 @@ function routingPage(part) {
       const others = sharedWith(g, est.keys);
       if (others) lines.push(t(others === 1 ? "Another group sends through these accounts too, so what is left is shared with it." : "{n} other groups send through these accounts too, so what is left is shared with them.", { n: others }));
     }
+    // the members switched off, by name: their accounts are in no count above
+    if (est.off.length && (est.all || week)) {
+      const names = [...new Set(est.off.map((i) => i.name || (groups?.models || []).find((m) => m.id === i.id)?.providerName || i.provider))];
+      lines.push(t("Switched off in this group, so not counted: {names}", { names: names.join(", ") }));
+    }
     if (week) {
       week7.push(prev ? t("The group's calls took {n} tokens in the last 7 days, {prev} in the 7 before", { n: fmtN(week), prev: fmtN(prev) })
         : t("The group's calls took {n} tokens in the last 7 days", { n: fmtN(week) }));
@@ -6362,7 +6412,7 @@ function routingPage(part) {
     const daily = Array.isArray(use) && Array.isArray(days) && use.length === days.length && use.length >= 14 ? use : null;
     const sum = (xs) => xs.reduce((a, b) => a + (Number(b) || 0), 0);
     const week = daily ? sum(daily.slice(-7)) : 0, prev = daily ? sum(daily.slice(-14, -7)) : 0;
-    if (!est.whole && !week) return null;
+    if (!est.whole && !est.all && !week) return null;
     const line = el("div", "mem rt-gplan rt-gtok");
     const name = el("span", "pv");
     name.append(el("span", "n", t("Tokens")));
@@ -6378,6 +6428,10 @@ function routingPage(part) {
       // accounts left out are not dropped without a word: a part of its
       // own, in the line's grey, so a narrow card wraps it whole
       if (est.n < est.all) say.append(" ", el("span", "part of", t("{n}/{total} accounts", { n: est.n, total: est.all })));
+    } else if (est.all) {
+      // plan accounts, none reckoned: the total isn't known, which is not
+      // none left (chen on Discord: a row of 0 of 9 said nothing at all)
+      say.append(el("span", "part left unknown", t("total unknown")), " ", el("span", "part of", t("{n}/{total} accounts", { n: 0, total: est.all })));
     }
     if (week) {
       const part = el("span", "part week", t("{n} in 7 days", { n: fmtN(week) }));
@@ -6390,7 +6444,33 @@ function routingPage(part) {
     if (daily && sum(daily) > 0) fig.append(tokenChart(daily.slice(-14), days.slice(-14)));
     line.append(name, bar, fig);
     line.title = tokenTip(g, est, week, prev);
+    line.oncontextmenu = tokenLineMenu;
     return line;
+  }
+  // tokenLineMenu: a Tokens row's right-click menu, Hide this line, puts
+  // every group's row away (settings.NoGroupTokens; chen on Discord,
+  // 12-09), the plan bars kept; the status line says where it comes
+  // back. Not the card's own menu: the row is what is pointed at
+  function tokenLineMenu(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    const again = agentMenu?.anchor === e.currentTarget;
+    closeAgentMenu();
+    if (again) return;
+    openRowMenu(e.currentTarget, [{ name: "Hide this line", icon: EYE_OFF, run: hideTokenLines }], { x: e.clientX, y: e.clientY });
+  }
+  async function hideTokenLines() {
+    const root = document.documentElement.dataset;
+    root.groupTokens = "off";
+    try {
+      prefs = await writingPrefs(api("settings/group-tokens", { on: false }));
+      state.settings = prefs;
+    } catch (err) {
+      delete root.groupTokens;
+      statusTErr(err);
+      return;
+    }
+    status(t("Tokens hidden; Tokens on group cards in Settings › General › Advanced brings them back"), "ok", 5000);
   }
   // tokenChart: a group's tokens a day, a bar each, the last 7 days
   // darker than the 7 before; each day's figure on hover

@@ -75,6 +75,7 @@ func (r *Report) Failed() bool {
 var (
 	agents          = agent.All
 	endFailover     = agent.EndCodexFailover
+	leaveTwin       = agent.LeaveClaudeMagpie
 	portRollouts    = agent.PortCodexRollouts
 	restartCodexApp = provider.RestartCodexAppWhenIdle
 	removeService   = func() error {
@@ -125,6 +126,15 @@ func Agents(ctx context.Context, r *Report) {
 		r.Agents = append(r.Agents, d)
 		codex = codex || a.ID == "codex"
 	}
+	// Claude Magpie.app, which Claude Desktop's Disconnect took away if it
+	// was on magpie, and which stayed in Applications otherwise
+	if was, err := leaveTwin(); was || err != nil {
+		d := Done{What: "Claude Magpie"}
+		if err != nil {
+			d.Err = err.Error()
+		}
+		r.System = append(r.System, d)
+	}
 	// the threads Codex ran on magpie's models open without magpie
 	portRollouts(10 * time.Second)
 	if codex {
@@ -138,7 +148,7 @@ func Agents(ctx context.Context, r *Report) {
 // disconnect is the Agents page's Disconnect, and for an app whose
 // settings can't be read while it is closed, its offline disconnect.
 func disconnect(a *agent.Agent) error {
-	err := a.Disconnect()
+	err := a.Leave()
 	var off *agent.RuntimeUnavailableError
 	if errors.As(err, &off) && off.Offline == agent.OfflineDisconnect && a.Native != nil && a.Native.ExecuteOffline != nil {
 		plan, perr := a.Native.Disconnect()

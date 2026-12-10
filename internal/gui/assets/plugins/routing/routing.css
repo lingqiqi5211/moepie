@@ -37,6 +37,11 @@
 /* a flowing wire is drawn by its copy in .rt-flows, a layer of its own, so
    the wires that don't move aren't drawn again each frame (#3164) */
 .rt-wires path.flown { visibility: hidden; animation: none; }
+/* a live wire with no d (one of its ends isn't laid out: a key folded
+   away or out of the list) draws nothing, and its dashes moving still
+   had Chromium paint the wires every frame: in Edge, with five requests
+   in flight, 3 or 4 such wires repainted .rt-wires 546 times in 10s */
+.rt-wires path.live:not([d]), .rt-wires path.live[d=""] { animation: none; }
 /* the layer pulses, not its dashes: an opacity the compositor changes,
    where moving dashes were stroked again each frame */
 .rt-flows { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; will-change: transform; }
@@ -404,6 +409,9 @@
 .rt-gedit .ehead .rt-gsmartedit { margin-left: auto; flex: none; }
 /* the toolbar's Hide plans: every group's quota lines folded */
 .rt-groups.rt-noplans .rt-gquota, .rt-groups.rt-noplans .rt-gtok { display: none; }
+/* every group's Tokens row put away by its Hide this line (Settings ›
+   General › Advanced brings it back), over the row's grid below */
+:root[data-group-tokens="off"] .rt-groups .rt-group .mem.rt-gplan.rt-gtok { display: none; }
 /* the groups page's toolbar: the filter first, then how many */
 .rt-gsec > .row-head:first-child .rt-gfilter { flex: 0 1 300px; width: auto; margin: 0; }
 .rt-gsec > .row-head:first-child .rt-gcount { margin-left: 10px; white-space: nowrap; }
@@ -448,6 +456,9 @@ body.linux:not(.side-nav) #view-groups .rt-gsec > .row-head:first-child::before 
 #view-routing .rt { margin: 0; }
 .rt-gsec:focus { outline: none; }
 .rt-more { padding-bottom: 12px; }
+/* Keep the requests and accounts out of the stage's layout work (#9157)
+   No paint containment: overflow stays visible, and row menus live on body */
+#rtMore { contain: layout style; }
 .rt-cols { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 16px; }
 /* side by side, the accounts end where the requests do and scroll like
    them, not run on down the page beside an empty column: of no height of
@@ -721,7 +732,7 @@ button.rt-session { cursor: pointer; }
    own grey, more use being neither good nor bad */
 .rt-gtok .fig { display: flex; align-items: center; gap: 8px; }
 .rt-gtok .fig .say { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rt-gtok .fig .trend, .rt-gtok .fig .of { color: var(--muted); }
+.rt-gtok .fig .trend, .rt-gtok .fig .of, .rt-gtok .fig .unknown { color: var(--muted); }
 .rt-gtok .fig .part { white-space: nowrap; }
 .rt-gtok .fig .part + .part { margin-inline-start: .4em; }
 .rt-gspark { flex: none; width: 76px; height: 12px; overflow: visible; }

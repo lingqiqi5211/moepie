@@ -22,8 +22,10 @@
 //
 // quotaAll: the strip of them under a Usage card's or the tray panel's
 // head: "All 3 accounts", each window's figure and a thin bar, and how many
-// couldn't be read. Nothing when fewer than two accounts read, or nothing
-// of theirs adds up. No account is named in it (Hide accounts).
+// couldn't be read. An account turned off or paused (off) is left out, and
+// the head then says "2 accounts in use". Nothing when fewer than two
+// accounts read, or nothing of theirs adds up. No account is named in it
+// (Hide accounts).
 const ONE_BALANCE = /^([^\d-]*)(-?\d[\d,]*(?:\.\d+)?)(\D*)$/;
 function mergeQuotas(subs, now = Date.now()) {
   const read = subs.filter((q) => !q.error && (q.windows?.length || q.balance));
@@ -105,14 +107,20 @@ function mergeQuotas(subs, now = Date.now()) {
   return { accounts: read.length, unknown, windows };
 }
 // quotaAll: the strip (above)
-function quotaAll(subs, cls = "", max = Infinity) {
+function quotaAll(cards, cls = "", max = Infinity) {
+  // an account turned off or paused (off, provider.WithAccountsOff) is
+  // none of what is left: the strip is of the others (蛋仔 on Discord)
+  const subs = cards.filter((q) => !q.off), offs = cards.length - subs.length;
   if (subs.length < 2) return null;
   const all = mergeQuotas(subs);
   if (all.accounts < 2 || !all.windows.length) return null;
   const box = el("div", "quota-all" + (cls ? " " + cls : ""));
   const head = el("span", "quota-all-head");
-  const lead = el("span", "", t("All {n} accounts", { n: subs.length }));
-  lead.title = t("These accounts' windows together: amounts of one unit are added up; a window said only as a share is the mean of the accounts on one plan, which have the same allowance. Each account is below.");
+  const lead = el("span", "", t(offs ? "{n} accounts in use" : "All {n} accounts", { n: subs.length }));
+  head.title = lead.title = [
+    t("These accounts' windows together: amounts of one unit are added up; a window said only as a share is the mean of the accounts on one plan, which have the same allowance. Each account is below."),
+    offs && t("{n} turned off: left out", { n: offs }),
+  ].filter(Boolean).join("\n");
   head.append(lead);
   const ws = familyWindows(all.windows), sums = ws.filter((w) => w.sum);
   const shown = [...ws.filter((w) => !w.sum).slice(0, Math.max(0, max - sums.length)), ...sums.slice(0, max)];
