@@ -20,7 +20,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/yetone/magpie/internal/lazyre"
 	"io"
 	"log"
 	"net/http"
@@ -31,6 +30,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tidwall/gjson"
+
+	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/settings"
@@ -4168,6 +4170,9 @@ var flaggedWords = lazyre.New(`(?i)flagged|usage polic`)
 // not the request at fault, as another 400 is: another account or model
 // may answer it (#248).
 func policyRefusal(raw []byte) (string, bool) {
+	if said, ok := nimScreened(raw); ok {
+		return refusedNote("content_safety") + " — " + said, true
+	}
 	var e struct {
 		Code    any    `json:"code"`
 		Type    string `json:"type"`
@@ -4213,6 +4218,40 @@ func policyRefusal(raw []byte) (string, bool) {
 		return note(c)
 	case strings.TrimSpace(msg) == highRiskRefusal:
 		return note("high risk")
+	}
+	return "", false
+}
+
+// nimScreenedWords are NVIDIA NIM's whole message when its content safety
+// screening turns the request's input away, with HTTP 422: "input
+// rejected by content safety screening" (till on Discord, a speed group's
+// thinkingmachines/finkling-2-small member). The input is refused, not the
+// key: another member's model may answer it.
+var nimScreenedWords = lazyre.New(`(?i)^input rejected by content safety screening\.?$`)
+
+// nimScreened is NVIDIA NIM's screening refusal (nimScreenedWords) and its
+// words, read from the error's own message only: NVIDIA's problem+json
+// detail ({"type":"about:blank","title":…,"status":422,"detail":…}, as its
+// gateway answers), FastAPI's detail, an OpenAI error object's message or
+// a bare error string. Only that message, whole: a 422 with other words,
+// or a body that quotes them elsewhere (an input echo, an answer), is not
+// one.
+func nimScreened(raw []byte) (string, bool) {
+	if !gjson.ValidBytes(raw) {
+		return "", false
+	}
+	v := gjson.ParseBytes(raw)
+	if !v.IsObject() {
+		return "", false
+	}
+	for _, k := range []string{"detail", "message", "error.message", "error"} {
+		m := v.Get(k)
+		if m.Type != gjson.String {
+			continue
+		}
+		if said := strings.TrimSpace(m.String()); nimScreenedWords.MatchString(said) {
+			return said, true
+		}
 	}
 	return "", false
 }
