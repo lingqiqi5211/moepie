@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -34,8 +33,9 @@ import (
 // (agy_switch.go), and only in place: macOS' item is updated
 // (add-generic-password -U, which keeps its access list, so agy still
 // reads it without asking), never deleted and added again; Windows'
-// credential is written over by CredWriteW; Linux' item is stored over by
-// secret-tool, the file replaced by a rename.
+// credential is written over by CredWriteW. On Linux it uses go-keyring
+// (the same Secret Service client agy uses), and the fallback file is
+// replaced by a rename.
 const (
 	agyKeyService = "gemini"
 	agyKeyUser    = "antigravity"
@@ -81,11 +81,7 @@ func agySystemKeyring() (agyKeyring, error) {
 		if agyLinuxUsesFile() {
 			return agyFileStore{path: agyTokenFile(home)}, nil
 		}
-		p, err := exec.LookPath("secret-tool")
-		if err != nil {
-			return nil, errors.New("magpie needs secret-tool (libsecret-tools) to switch agy's account here")
-		}
-		return agySecretTool{path: p}, nil
+		return newAgySecretService()
 	}
 	return nil, fmt.Errorf("magpie doesn't switch agy's account on %s", runtime.GOOS)
 }
@@ -124,7 +120,7 @@ func agyDecode(raw string) string {
 	return v
 }
 
-// agyKeyWait bounds one run of the tool that reads or writes the keyring.
+// agyKeyWait bounds a keyring operation, including any unlock prompt.
 var agyKeyWait = 15 * time.Second
 
 // agyMacKeychain is the login keychain's generic password, through
@@ -184,43 +180,6 @@ func (f agyFileStore) Read() (string, error) {
 
 func (f agyFileStore) Write(value string) error {
 	return writePrivate(f.path, []byte(value))
-}
-
-// agySecretTool is the Secret Service's item go-keyring keeps, by its
-// attributes service and username.
-type agySecretTool struct{ path string }
-
-func (agySecretTool) Where() string { return "the Secret Service" }
-
-func (s agySecretTool) Read() (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), agyKeyWait)
-	defer cancel()
-	cmd := proc.CommandContext(ctx, s.path, "lookup", "service", agyKeyService, "username", agyKeyUser)
-	var errOut bytes.Buffer
-	cmd.Stderr = &errOut
-	out, err := cmd.Output()
-	var exit *exec.ExitError
-	switch {
-	case err == nil && len(bytes.TrimSpace(out)) > 0:
-		return agyDecode(string(out)), nil
-	// secret-tool exits 1 saying nothing when no item matches; a keyring
-	// it couldn't reach it says so
-	case errors.As(err, &exit) && exit.ExitCode() == 1 && strings.TrimSpace(errOut.String()) == "" && ctx.Err() == nil:
-		return "", errAgyNoEntry
-	}
-	return "", errors.New("the Secret Service didn't give agy's sign-in to magpie")
-}
-
-func (s agySecretTool) Write(value string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), agyKeyWait)
-	defer cancel()
-	cmd := proc.CommandContext(ctx, s.path, "store", "--label=Password for '"+agyKeyUser+"' on '"+agyKeyService+"'",
-		"service", agyKeyService, "username", agyKeyUser)
-	cmd.Stdin = strings.NewReader(value)
-	if err := cmd.Run(); err != nil {
-		return errors.New("the Secret Service didn't take agy's sign-in")
-	}
-	return nil
 }
 
 // agyWinCredential is Credential Manager's generic credential

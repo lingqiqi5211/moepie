@@ -44,6 +44,7 @@ func TestIsolate(t *testing.T) {
 	}
 	os.Setenv("CODEX_HOME", filepath.Join(t.TempDir(), "codex"))
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:9") // the machine's own, which net/http would freeze into its first read
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")
 	home, err := Isolate()
 	if err != nil {
 		t.Fatal(err)
@@ -53,6 +54,9 @@ func TestIsolate(t *testing.T) {
 		if _, ok := os.LookupEnv(k); ok {
 			t.Errorf("%s is still set", k)
 		}
+	}
+	if _, ok := os.LookupEnv("DBUS_SESSION_BUS_ADDRESS"); ok {
+		t.Error("DBUS_SESSION_BUS_ADDRESS is still set")
 	}
 	for _, f := range []func() (string, error){os.UserHomeDir, os.UserConfigDir, os.UserCacheDir} {
 		if p, err := f(); err != nil || !within(p, home) {
