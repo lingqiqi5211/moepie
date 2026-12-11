@@ -121,11 +121,15 @@ jobs:
 
       - name: macOS app smoke
         if: matrix.check == 'smoke'
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: |
           make app VERSION=ci
           plutil -lint moepie.app/Contents/Info.plist
           moepie.app/Contents/MacOS/moepie --version
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=1 make app VERSION=ci
+          test "$(lipo -archs moepie.app/Contents/MacOS/moepie)" = "arm64"
+          codesign --force --sign - moepie.app
+          codesign --verify --strict moepie.app
 
       # Windows skips the Test step above, so the two plugin stderr tests run
       # here. The end-to-end one needs bun on PATH; without it it skips.

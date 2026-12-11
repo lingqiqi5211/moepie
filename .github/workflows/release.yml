@@ -64,7 +64,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          # Cross-compile arm64 on macos-15-intel via Xcode's universal macOS
+          # SDK (Makefile sets -arch arm64) to avoid macos-latest queue stalls.
+          - os: macos-15-intel
             arch: arm64
           - os: macos-15-intel
             arch: amd64
@@ -123,7 +125,16 @@ jobs:
           echo "IDENTITY=$IDENTITY" >> $GITHUB_ENV
 
       - name: Build moepie.app
-        run: make app VERSION="$VERSION"
+        env:
+          GOOS: darwin
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: '1'
+        run: |
+          make app VERSION="$VERSION"
+          WANT_ARCH=$([ "${{ matrix.arch }}" = "arm64" ] && echo "arm64" || echo "x86_64")
+          GOT_ARCH=$(lipo -archs moepie.app/Contents/MacOS/moepie)
+          echo "Built moepie binary arch: $GOT_ARCH (want: $WANT_ARCH)"
+          test "$GOT_ARCH" = "$WANT_ARCH"
 
       - name: Sign moepie.app
         run: |
