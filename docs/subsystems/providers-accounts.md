@@ -320,6 +320,16 @@ the price is the own id's first (`ListPrice`). `TestModelIDListedAndAskedForByOw
 
 ## Constraints and failure behavior
 
+On Linux desktops, switching Antigravity CLI's Google login uses
+`zalando/go-keyring` (the same Secret Service client `agy` uses): it reads
+and writes `gemini` / `antigravity` in the `login` collection when present
+and otherwise falls back to the `default` alias, so a duplicate item in
+another collection does not mislead the switch, verification, rollback or
+anti-overwrite guard. An unreadable or locked collection stops the switch.
+WSL and Linux without a D-Bus session use `agy`'s token file.
+[`agy_keyring_secret.go`](../../internal/provider/agy_keyring_secret.go),
+[`agy_switch.go`](../../internal/provider/agy_switch.go).
+
 An allowance deliberately not requested (a saved Claude account outside
 its card refresh, or allowances set to *When I ask*) can use the last
 reading with `readDeferred: true`. `AsOf` and `ReadAt` still date that
@@ -446,6 +456,7 @@ and `TestHistoricalWindowHoldsUsesEachWindowsOwnReading`.
 ## Verification
 
 ```sh
+go test -tags nogui ./internal/provider -run 'TestAntigravitySwitchUsesAgySecretCollection|TestAntigravityAutoSwitchWhenSpent'
 go test -tags nogui ./internal/provider -run 'GoesThroughItsProxy'
 go test -tags nogui ./internal/provider -run 'TestClaudeSwitchTakesTheAccountsProxy|TestClaudeAccountProxy'
 go test -tags nogui ./internal/plugin -run TestPluginSignInProxy

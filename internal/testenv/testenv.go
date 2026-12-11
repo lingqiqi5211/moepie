@@ -131,6 +131,10 @@ func Isolate() (string, error) {
 		}
 	}
 	ClearProxy()
+	// Unset the desktop session bus so tests never reach the host's Secret Service.
+	if err := os.Unsetenv("DBUS_SESSION_BUS_ADDRESS"); err != nil {
+		return "", err
+	}
 	if err := inertTools(home); err != nil {
 		return "", err
 	}
