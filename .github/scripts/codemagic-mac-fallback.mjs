@@ -1,6 +1,9 @@
-import { appendFileSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inflateRawSync } from 'node:zlib';
 
 const CODEMAGIC_BASE = (process.env.CODEMAGIC_API_BASE || 'https://codemagic.io').replace(/\/+$/, '');
 const GITHUB_BASE = (process.env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
@@ -58,6 +61,108 @@ export async function listExistingDarwinArtifacts({ repo, runId, ghToken, github
 
 export function missingDarwinArches(existingArtifactNames) {
   return ['arm64', 'amd64'].filter((arch) => !existingArtifactNames.has(`build-darwin-${arch}`));
+}
+
+async function downloadCodemagicArtifact(art, label, apiToken) {
+  if (!art?.short_lived_download_url) {
+    throw new Error(`Codemagic artifact ${label} has no download URL`);
+  }
+  let dlRes = await fetch(art.short_lived_download_url);
+  if (dlRes.status === 401 || dlRes.status === 403) {
+    dlRes = await fetch(art.short_lived_download_url, {
+      headers: { 'x-auth-token': apiToken },
+    });
+  }
+  if (!dlRes.ok) {
+    throw new Error(`Failed downloading ${label} from Codemagic: HTTP ${dlRes.status}`);
+  }
+  const buf = Buffer.from(await dlRes.arrayBuffer());
+  if (buf.length === 0) {
+    throw new Error(`Downloaded empty artifact ${label}`);
+  }
+  if (typeof art.size_in_bytes === 'number' && art.size_in_bytes > 0 && buf.length !== art.size_in_bytes) {
+    throw new Error(`Artifact ${label} size mismatch: downloaded ${buf.length} bytes, expected ${art.size_in_bytes}`);
+  }
+  return buf;
+}
+
+// Extract a file matching `wanted` (by basename) from a Codemagic *_artifacts.zip
+// bundle. Codemagic exposes standard formats like .zip individually, but packs
+// non-standard formats such as .dmg into `<project>_<build>_artifacts.zip`.
+export function extractFileFromZipBuffer(zipBuf, wanted) {
+  const minEocd = Math.max(0, zipBuf.length - 65557);
+  let eocd = -1;
+  for (let i = zipBuf.length - 22; i >= minEocd; i--) {
+    if (zipBuf.readUInt32LE(i) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) return null;
+
+  const cdSize = zipBuf.readUInt32LE(eocd + 12);
+  const cdOffset = zipBuf.readUInt32LE(eocd + 16);
+  if (cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    return extractViaUnzipCli(zipBuf, wanted);
+  }
+
+  let pos = cdOffset;
+  const cdEnd = cdOffset + cdSize;
+  while (pos + 46 <= cdEnd && pos + 46 <= zipBuf.length) {
+    if (zipBuf.readUInt32LE(pos) !== 0x02014b50) break;
+    const method = zipBuf.readUInt16LE(pos + 10);
+    const compSize = zipBuf.readUInt32LE(pos + 20);
+    const uncompSize = zipBuf.readUInt32LE(pos + 24);
+    const nameLen = zipBuf.readUInt16LE(pos + 28);
+    const extraLen = zipBuf.readUInt16LE(pos + 30);
+    const commentLen = zipBuf.readUInt16LE(pos + 32);
+    const localOff = zipBuf.readUInt32LE(pos + 42);
+    const entryName = zipBuf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
+    pos += 46 + nameLen + extraLen + commentLen;
+
+    if (posix.basename(entryName.replaceAll('\\', '/')) !== wanted) continue;
+    if (compSize === 0xffffffff || uncompSize === 0xffffffff || localOff === 0xffffffff) {
+      return extractViaUnzipCli(zipBuf, wanted);
+    }
+    if (localOff + 30 > zipBuf.length || zipBuf.readUInt32LE(localOff) !== 0x04034b50) {
+      throw new Error(`Corrupt local header for ${entryName} in Codemagic artifacts bundle`);
+    }
+    const lNameLen = zipBuf.readUInt16LE(localOff + 26);
+    const lExtraLen = zipBuf.readUInt16LE(localOff + 28);
+    const dataStart = localOff + 30 + lNameLen + lExtraLen;
+    const compressed = zipBuf.subarray(dataStart, dataStart + compSize);
+    let out;
+    if (method === 0) {
+      out = Buffer.from(compressed);
+    } else if (method === 8) {
+      out = inflateRawSync(compressed);
+    } else {
+      return extractViaUnzipCli(zipBuf, wanted);
+    }
+    if (out.length !== uncompSize) {
+      throw new Error(`Extracted ${wanted} size mismatch: got ${out.length} bytes, expected ${uncompSize}`);
+    }
+    return { entryName, data: out };
+  }
+  return null;
+}
+
+function extractViaUnzipCli(zipBuf, wanted) {
+  const dir = mkdtempSync(join(tmpdir(), 'cm-bundle-'));
+  try {
+    const zipPath = join(dir, 'bundle.zip');
+    writeFileSync(zipPath, zipBuf);
+    const entries = execFileSync('unzip', ['-Z1', zipPath], { encoding: 'utf8' })
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const entryName = entries.find((e) => posix.basename(e.replaceAll('\\', '/')) === wanted);
+    if (!entryName) return null;
+    const data = execFileSync('unzip', ['-p', zipPath, entryName], { maxBuffer: 512 * 1024 * 1024 });
+    return { entryName, data };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 export async function triggerAndDownloadCodemagic({
@@ -156,27 +261,31 @@ export async function triggerAndDownloadCodemagic({
   const archDir = join(outDir, arch);
   mkdirSync(archDir, { recursive: true });
 
+  let bundleCache = null;
+  const loadBundle = async () => {
+    if (bundleCache) return bundleCache;
+    const bundleArt = artifacts.find((a) => /_artifacts\.zip$/i.test(a.name || ''));
+    if (!bundleArt) return null;
+    console.log(`Downloading Codemagic artifact bundle ${bundleArt.name}...`);
+    const zipBuf = await downloadCodemagicArtifact(bundleArt, bundleArt.name, apiToken);
+    bundleCache = { name: bundleArt.name, zipBuf };
+    return bundleCache;
+  };
+
   for (const wanted of wantedNames) {
-    const art = artifacts.find((a) => a.name === wanted);
-    if (!art?.short_lived_download_url) {
-      const got = artifacts.map((a) => a.name).join(', ') || '(none)';
-      throw new Error(`Codemagic build ${buildId} missing artifact ${wanted}; found: ${got}`);
-    }
-    let dlRes = await fetch(art.short_lived_download_url);
-    if (dlRes.status === 401 || dlRes.status === 403) {
-      dlRes = await fetch(art.short_lived_download_url, {
-        headers: { 'x-auth-token': apiToken },
-      });
-    }
-    if (!dlRes.ok) {
-      throw new Error(`Failed downloading ${wanted} from Codemagic: HTTP ${dlRes.status}`);
-    }
-    const buf = Buffer.from(await dlRes.arrayBuffer());
-    if (buf.length === 0) {
-      throw new Error(`Downloaded empty artifact ${wanted}`);
-    }
-    if (typeof art.size_in_bytes === 'number' && art.size_in_bytes > 0 && buf.length !== art.size_in_bytes) {
-      throw new Error(`Artifact ${wanted} size mismatch: downloaded ${buf.length} bytes, expected ${art.size_in_bytes}`);
+    const art = artifacts.find((a) => a.name === wanted || basename(a.name || '') === wanted);
+    let buf;
+    if (art) {
+      buf = await downloadCodemagicArtifact(art, wanted, apiToken);
+    } else {
+      const bundle = await loadBundle();
+      const extracted = bundle ? extractFileFromZipBuffer(bundle.zipBuf, wanted) : null;
+      if (!extracted || extracted.data.length === 0) {
+        const got = artifacts.map((a) => a.name).join(', ') || '(none)';
+        throw new Error(`Codemagic build ${buildId} missing artifact ${wanted}; found: ${got}`);
+      }
+      buf = extracted.data;
+      console.log(`Extracted ${wanted} (${extracted.entryName}) from ${bundle.name}`);
     }
     const dest = join(archDir, wanted);
     writeFileSync(dest, buf);
