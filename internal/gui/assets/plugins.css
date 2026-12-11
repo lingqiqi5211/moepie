@@ -102,7 +102,8 @@ button.pm-chip:disabled { cursor: default; opacity: .6; }
 .pm-tools > .copy { flex: none; width: 20px; height: 20px; }
 .pm-chip.bad { background: var(--red-soft); color: var(--red); }
 .pm-chip.moved { gap: 4px; background: var(--accent-soft); color: var(--accent); }
-.pm-chip.moved .dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.pm-chip.moved .dot { flex: none; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.pm-chip.moved > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pm-row .sub.ask { color: var(--fg); }
 /* unofficial: a hairline and a small amber dot, quiet beside the rest
    of the line (yetone: 这些配色有点丑，一点都不优雅精致) */
@@ -141,6 +142,7 @@ button.pm-chip:disabled { cursor: default; opacity: .6; }
 /* an update out: Install's size, green for its own (#1587) */
 .pm-act.pm-up { background: var(--green-soft); color: var(--green); }
 .pm-act.pm-up:hover:not(:disabled) { background: var(--green); color: var(--card); }
+.pm-act.pm-up.busy { background: var(--pill); color: var(--fg-2); font-weight: 500; opacity: 1; }
 /* Sign in, in a list of cards or rows, is Install's tinted capsule: one
    style for a row's action, so no card shouts over its neighbours (HIG's
    one filled button is a sheet's own); a plugin's page fills it */
@@ -219,12 +221,21 @@ body.window .pm-manual { --bleed-l: 16px; }
 .pm-browse:disabled { opacity: .5; cursor: default; }
 
 /* Installed */
-.pm-listhead { margin: 0 0 -10px; padding: 0 2px; }
-/* the plugins with an update, above the list: the sidebar's dot, named */
-.pm-updates { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; padding: 9px 10px 9px 12px; border-radius: 10px; background: var(--accent-soft); font-size: 12px; line-height: 1.35; }
+.pm-listhead { gap: 8px; margin: 0 0 -10px; padding: 0 2px; }
+/* the plugins with an update, attached to the top of the installed card: the sidebar's dot, named */
+.pm-updates {
+  display: flex; align-items: center; gap: 10px; padding: 9px 10px 9px 12px;
+  background: var(--accent-soft); background: color-mix(in srgb, var(--accent-soft) 82%, var(--card));
+  border-bottom: 1px solid var(--line-2); font-size: 12px; line-height: 1.35;
+}
 .pm-updates .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .pm-updates .pm-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-.pm-updates .pm-up { flex: none; }
+.pm-updates .pm-up { flex: none; background: var(--accent); color: var(--accent-fg); }
+.pm-updates .pm-up:hover:not(:disabled) { background: var(--accent); color: var(--accent-fg); filter: brightness(1.08); }
+.pm-updates .pm-up.busy {
+  background: var(--card); color: var(--accent); font-weight: 500; opacity: 1;
+  box-shadow: inset 0 0 0 1px var(--line); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
+}
 .pm-list .row { min-height: 54px; padding: 8px 10px 8px 12px; gap: 11px; cursor: default; transition: background .14s var(--ease); }
 .pm-list .row:hover { background: var(--card-2); }
 .pm-list .row + .row { border-top: 1px solid var(--line-2); }
@@ -232,6 +243,8 @@ body.window .pm-manual { --bleed-l: 16px; }
 .pm-row .pm-logo .ic { width: 18px; height: 18px; }
 .pm-row .who { flex: 1; min-width: 0; }
 .pm-row .name { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 500; }
+.pm-row .name > * { flex: none; }
+.pm-row .name > .pm-chip.moved { flex: 0 1 auto; min-width: 0; overflow: hidden; }
 .pm-row .sub { display: flex; align-items: center; flex-wrap: wrap; gap: 0 2px; margin-top: 2px; font-size: 11.5px; color: var(--muted); }
 .pm-row .sub.bad { color: var(--red); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pm-row .sub .sep { color: var(--faint); }

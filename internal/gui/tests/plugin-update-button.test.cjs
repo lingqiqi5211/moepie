@@ -68,7 +68,7 @@ function sameSize(got, want, what) {
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   test(engine + ": a plugin's Update is the size of Install, in a colour of its own", async (t) => {
-    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || "chromium" }));
     t.after(() => browser.close());
     for (const lang of Object.keys(L)) {
       await t.test(lang, async () => {
@@ -112,7 +112,22 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal((await all.textContent()).trim(), w.all);
         const a = await look(all);
         sameSize(a, install, "Update all");
-        assert.equal(a.bg, card.bg, "Update all looks as the card's Update does");
+        // Update all sits on the attached accent-tinted header strip inside the
+        // installed card, so it uses the accent fill instead of green-on-purple
+        const bannerColors = await all.evaluate((e) => {
+          const probe = (v) => {
+            const p = document.createElement("i");
+            p.style.backgroundColor = `var(${v})`;
+            document.body.append(p);
+            const c = getComputedStyle(p).backgroundColor;
+            p.remove();
+            return c;
+          };
+          return { accent: probe("--accent"), accentFg: probe("--accent-fg"), barBg: getComputedStyle(e.closest(".pm-updates")).backgroundColor };
+        });
+        assert.equal(a.bg, bannerColors.accent, "Update all uses the banner's accent fill");
+        assert.equal(a.color, bannerColors.accentFg, "Update all uses accent-fg text");
+        assert.notEqual(a.bg, bannerColors.barBg, "Update all stands off its banner background");
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "no sideways scroll");
         assert.deepEqual(errors, []);
       });

@@ -445,6 +445,12 @@
   // A plugin's Update, wherever it is offered: npm has a newer version, or
   // a git one's repository a newer commit. Makes b that button and says
   // whether there is one.
+  const setUpBtn = (b, on, text) => {
+    b.type = "button";
+    b.classList.toggle("busy", on);
+    b.replaceChildren(...(on ? [el("span", "spin")] : []), el("span", "", on ? t("Updating…") : text));
+    b.disabled = busy.size > 0 || checking;
+  };
   function updateButton(b, e) {
     if (!e || e.off) return false;
     const npm = e.latest && e.version && newer(e.latest, e.version);
@@ -452,9 +458,7 @@
     const pkg = name(e.spec);
     const l = (listings || []).find((x) => x.package === pkg);
     b.classList.add("pm-act", "pm-up");
-    b.type = "button";
-    b.textContent = busy.get(pkg) === "upgrade" || busy.get(e.spec) === "upgrade" ? t("Updating…") : t("Update");
-    b.disabled = busy.size > 0 || checking;
+    setUpBtn(b, busy.get(pkg) === "upgrade" || busy.get(e.spec) === "upgrade" || busy.has("*"), t("Update"));
     if (npm) {
       b.title = t("Update to {v}", { v: "v" + e.latest });
       // one magpie updates by itself would come within the hour: Update
@@ -1121,8 +1125,13 @@
       body.append(none);
       return;
     }
-    // what the sidebar's dot is about, said where it's acted on: which
-    // plugins have a newer version, and one press to update them all
+    // sorted by name (#481); one head over the card, any updates at its top
+    const card = el("div", "list pm-installed"), list = el("div", "pm-list");
+    const fill = () => list.replaceChildren(...[...es].sort(byName(sortOf("plugins"), shownName)).map(installedRow));
+    const h = el("div", "row-head pm-listhead");
+    h.append(el("span", "label", t("Installed") + " · " + es.length));
+    if (es.length > 1) h.append(el("span", "grow"), sortBy("plugins", NAME_SORTS, fill));
+    body.append(h);
     const outdated = es.filter((e) => (e.latest && e.version && newer(e.latest, e.version)) || (gitBehind(e) && !e.off));
     if (outdated.length) {
       const bar = el("div", "pm-updates");
@@ -1130,24 +1139,15 @@
       bar.append(el("span", "pm-dot"), el("span", "grow", outdated.length === 1
         ? t("A newer version of {name} is out", { name: names })
         : t("Newer versions of {n} plugins are out: {names}", { n: outdated.length, names })));
-      const up = el("button", "pm-act pm-up", busy.has("*") ? t("Updating…") : t("Update all ({n})", { n: outdated.length }));
-      up.type = "button";
-      up.disabled = busy.size > 0 || checking;
+      const up = el("button", "pm-act pm-up");
+      setUpBtn(up, busy.has("*"), t("Update all ({n})", { n: outdated.length }));
       up.onclick = () => act("*", "update", {}, () => status(t("Plugins updated"), "ok"));
       bar.append(up);
-      body.append(bar);
-    }
-    // by name, in the order the reader picked (#481), not the order they
-    // were installed in
-    const list = el("div", "list pm-list");
-    const fill = () => list.replaceChildren(...[...es].sort(byName(sortOf("plugins"), shownName)).map(installedRow));
-    if (es.length > 1) {
-      const h = el("div", "row-head pm-listhead");
-      h.append(el("span", "grow"), sortBy("plugins", NAME_SORTS, fill));
-      body.append(h);
+      card.append(bar);
     }
     fill();
-    body.append(list);
+    card.append(list);
+    body.append(card);
     const foot = el("div", "pm-foot");
     foot.append(el("span", "", mine.bun ? t("Plugins run on Bun {v}", { v: mine.bunVersion }) : ""), el("span", "grow"));
     // npm has versions to ask for, and a git one's repository commits; a
