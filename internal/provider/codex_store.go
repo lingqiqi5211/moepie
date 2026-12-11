@@ -93,8 +93,15 @@ var (
 type securityKeychain struct{}
 
 func (securityKeychain) Find(service, account string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), keychainAsk)
-	defer cancel()
+	return (securityKeychain{}).findContext(context.Background(), service, account)
+}
+
+func (securityKeychain) findContext(ctx context.Context, service, account string) ([]byte, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, keychainAsk)
+		defer cancel()
+	}
 	out, err := proc.CommandContext(ctx, "security", "find-generic-password", "-s", service, "-a", account, "-w").Output()
 	if err != nil {
 		return nil, keychainError(ctx, err)
@@ -107,8 +114,15 @@ func (securityKeychain) Find(service, account string) ([]byte, error) {
 // macOS doesn't ask. Its "mdat" line is the modification date, to the
 // second.
 func (securityKeychain) Stat(service, account string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), keychainWait)
-	defer cancel()
+	return (securityKeychain{}).statContext(context.Background(), service, account)
+}
+
+func (securityKeychain) statContext(ctx context.Context, service, account string) (string, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, keychainWait)
+		defer cancel()
+	}
 	out, err := proc.CommandContext(ctx, "security", "find-generic-password", "-s", service, "-a", account).Output()
 	if err != nil {
 		return "", keychainError(ctx, err)
@@ -153,6 +167,8 @@ func keychainError(ctx context.Context, err error) error {
 	switch {
 	case keychainItemMissing(err):
 		return fs.ErrNotExist
+	case errors.Is(ctx.Err(), context.Canceled):
+		return context.Canceled
 	case ctx.Err() != nil:
 		return errKeychainNoAnswer
 	case errors.As(err, &exit) && (exit.ExitCode() == 51 || exit.ExitCode() == 128):

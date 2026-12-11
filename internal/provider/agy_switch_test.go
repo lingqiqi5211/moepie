@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -28,7 +29,10 @@ type agyFakeKeyring struct {
 
 func (k *agyFakeKeyring) Where() string { return "the test's keyring" }
 
-func (k *agyFakeKeyring) Read() (string, error) {
+func (k *agyFakeKeyring) Read(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.readErr != nil {
@@ -40,7 +44,10 @@ func (k *agyFakeKeyring) Read() (string, error) {
 	return k.value, nil
 }
 
-func (k *agyFakeKeyring) Write(v string) error {
+func (k *agyFakeKeyring) Write(ctx context.Context, v string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.writes = append(k.writes, v)
@@ -110,14 +117,14 @@ func agyWorld(t *testing.T) *agyWorldT {
 	delete(googleState.tokens, "rc")
 	googleState.Unlock()
 
-	oldKR, oldFam, oldEnv, oldEvery := agyKeyringHere, agyFamily, agyEnvOf, agyGuardEvery
+	oldKR, oldFam, oldEnv, oldEvery, oldBackoff := agyKeyringHere, agyFamily, agyEnvOf, agyGuardEvery, agyGuardBackoff
 	agyKeyringHere = func() (agyKeyring, error) { return w.kr, nil }
 	agyFamily = func(context.Context) ([]proc.Kin, error) { return nil, nil }
 	agyEnvOf = func(context.Context, int, ...string) (map[string]string, error) { return nil, proc.ErrNoEnv }
 	agyGuardEvery = 15 * time.Millisecond
 	t.Cleanup(func() {
 		stopAgyGuard()
-		agyKeyringHere, agyFamily, agyEnvOf, agyGuardEvery = oldKR, oldFam, oldEnv, oldEvery
+		agyKeyringHere, agyFamily, agyEnvOf, agyGuardEvery, agyGuardBackoff = oldKR, oldFam, oldEnv, oldEvery, oldBackoff
 	})
 
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
@@ -521,17 +528,302 @@ func TestAntigravityAutoSwitchWhenSpent(t *testing.T) {
 
 func TestAgyDecodeAndFileStore(t *testing.T) {
 	raw := `{"token":{"refresh_token":"r1"},"id_token_email":"a@x.com"}`
-	if got := agyDecode("go-keyring-base64:" + base64.StdEncoding.EncodeToString([]byte(raw))); got != raw {
+	b64 := "go-keyring-base64:" + base64.StdEncoding.EncodeToString([]byte(raw))
+	if got := agyDecode(b64); got != raw {
 		t.Fatalf("base64 decode = %q", got)
 	}
+	// macOS `security find-generic-password -w` hex-encodes items with newlines
+	// or non-printable bytes; agyDecode must unwrap hex -> go-keyring-base64: -> JSON.
+	if got := agyDecode(hex.EncodeToString([]byte(b64 + "\n"))); got != raw {
+		t.Fatalf("hex(base64) decode = %q", got)
+	}
+	oldEnc := "go-keyring-encoded:" + hex.EncodeToString([]byte(raw))
+	if got := agyDecode(hex.EncodeToString([]byte(oldEnc + "\n"))); got != raw {
+		t.Fatalf("hex(encoded) decode = %q", got)
+	}
+	if got := agyDecode(hex.EncodeToString([]byte(raw + "\n"))); got != raw {
+		t.Fatalf("hex(json) decode = %q", got)
+	}
+	if got := agyDecode("abcd"); got != "abcd" {
+		t.Fatalf("non-payload hex altered: %q", got)
+	}
+
+	ctx := context.Background()
 	f := agyFileStore{path: filepath.Join(t.TempDir(), "token")}
-	if _, err := f.Read(); !errors.Is(err, errAgyNoEntry) {
+	if _, err := f.Stat(ctx); !errors.Is(err, errAgyNoEntry) {
+		t.Fatalf("missing file stat err = %v", err)
+	}
+	if _, err := f.Read(ctx); !errors.Is(err, errAgyNoEntry) {
 		t.Fatalf("missing file err = %v", err)
 	}
-	if err := f.Write(raw); err != nil {
+	if err := f.Write(ctx, raw); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := f.Read(); err != nil || got != raw {
+	s1, err := f.Stat(ctx)
+	if err != nil || s1 == "" {
+		t.Fatalf("stat after write = %q, %v", s1, err)
+	}
+	if got, err := f.Read(ctx); err != nil || got != raw {
 		t.Fatalf("round-trip = %q, %v", got, err)
 	}
+	if err := f.Write(ctx, raw+" "); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := f.Stat(ctx)
+	if err != nil || s2 == s1 {
+		t.Fatalf("stat did not change after rewrite: s1=%q s2=%q (%v)", s1, s2, err)
+	}
+}
+
+func TestAgyProcKind(t *testing.T) {
+	cases := []struct {
+		args string
+		want string
+	}{
+		{"/Applications/Antigravity.app/Contents/MacOS/Antigravity", "app"},
+		{"/Users/Foo Bar/Applications/Antigravity.app/Contents/MacOS/Antigravity --enable-features=foo", "app"},
+		{"/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper (Renderer).app/Contents/MacOS/Antigravity Helper (Renderer) --type=renderer", ""},
+		{"/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper", ""},
+		{"/Applications/Antigravity.app/Contents/MacOS/Antigravity --type=gpu-process", ""},
+		{"/usr/bin/grep /Applications/Antigravity.app/Contents/MacOS/Antigravity", ""},
+		{`C:\Users\me\AppData\Local\Programs\antigravity\Antigravity.exe`, "app"},
+		{`"C:\Program Files\antigravity\Antigravity.exe" --type=utility`, ""},
+		{"/opt/antigravity/antigravity", "app"},
+		{"/Users/me/.local/bin/agy acp", "agy"},
+		{`C:\Users\me\AppData\Local\agy\bin\agy.exe --bg-updater --app_data_dir=antigravity-cli`, ""},
+		{"/Users/me/.local/bin/agy --bg-updater=true", ""},
+		{"/Users/me/.local/bin/agy --bg-updater-check", "agy"},
+	}
+	for _, tc := range cases {
+		if got := agyProcKind(tc.args); got != tc.want {
+			t.Errorf("agyProcKind(%q) = %q, want %q", tc.args, got, tc.want)
+		}
+	}
+}
+
+func TestAgyParseIDTokenFallback(t *testing.T) {
+	w := agyWorld(t)
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256"}`))
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"email":"a@x.com","sub":"123"}`))
+	idTok := hdr + "." + payload + ".sig"
+	nativeEntry, _ := json.Marshal(map[string]any{
+		"auth_method": "consumer",
+		"id_token":    idTok,
+		"token": map[string]any{
+			"access_token":  "acc-a",
+			"refresh_token": "ra",
+			"expiry":        time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano),
+		},
+	})
+	got, err := agyParse(string(nativeEntry))
+	if err != nil {
+		t.Fatalf("agyParse: %v", err)
+	}
+	if got.Email != "a@x.com" {
+		t.Fatalf("agyParse Email = %q, want a@x.com", got.Email)
+	}
+	// Already on a@x.com via id_token-only native entry -> no rewrite needed.
+	w.kr.setRaw(string(nativeEntry))
+	if err := SwitchAgyLogin("a@x.com"); err != nil {
+		t.Fatalf("SwitchAgyLogin: %v", err)
+	}
+	if w.kr.writeCount() != 0 {
+		t.Fatalf("expected 0 writes when native id_token already matches target, got %d", w.kr.writeCount())
+	}
+}
+
+type agyStatFakeKeyring struct {
+	mu        sync.Mutex
+	value     string
+	stamp     string
+	statCount int
+	readCount int
+	readErr   error
+	blockRead chan struct{}
+	readIn    chan struct{}
+}
+
+func (k *agyStatFakeKeyring) Where() string { return "the stat fake keyring" }
+
+func (k *agyStatFakeKeyring) Stat(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.statCount++
+	if k.value == "" {
+		return "", errAgyNoEntry
+	}
+	return k.stamp, nil
+}
+
+func (k *agyStatFakeKeyring) Read(ctx context.Context) (string, error) {
+	k.mu.Lock()
+	k.readCount++
+	block, in, rerr, val := k.blockRead, k.readIn, k.readErr, k.value
+	k.mu.Unlock()
+	if in != nil {
+		select {
+		case in <- struct{}{}:
+		default:
+		}
+	}
+	if block != nil {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if rerr != nil {
+		return "", rerr
+	}
+	if val == "" {
+		return "", errAgyNoEntry
+	}
+	return val, nil
+}
+
+func (k *agyStatFakeKeyring) Write(ctx context.Context, v string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.value = v
+	k.stamp += "w"
+	return nil
+}
+
+func (k *agyStatFakeKeyring) overwrite(v, stamp string) {
+	k.mu.Lock()
+	k.value = v
+	k.stamp = stamp
+	k.mu.Unlock()
+}
+
+func (k *agyStatFakeKeyring) counts() (stats, reads int) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.statCount, k.readCount
+}
+
+func (k *agyStatFakeKeyring) getRaw() string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.value
+}
+
+func TestAgyGuardStatZeroPromptBackoffAndCancel(t *testing.T) {
+	t.Run("skips Read while Stat stamp is unchanged and restores on stamp change", func(t *testing.T) {
+		_ = agyWorld(t)
+		skr := &agyStatFakeKeyring{
+			value: agyValue("a@x.com", "ra", "acc-a", time.Now().Add(time.Hour)),
+			stamp: "t0",
+		}
+		agyKeyringHere = func() (agyKeyring, error) { return skr, nil }
+		agyFamily = func(context.Context) ([]proc.Kin, error) {
+			return []proc.Kin{{PID: 20, PPID: 1, Args: "/Applications/Antigravity.app/Contents/MacOS/Antigravity"}}, nil
+		}
+
+		if err := SwitchAgyLogin("b@x.com"); err != nil {
+			t.Fatalf("SwitchAgyLogin: %v", err)
+		}
+		_, readsAfterSwitch := skr.counts()
+		// Wait for several guard ticks; Stat should run repeatedly while Read stays 0.
+		waitForCondition(t, 2*time.Second, func() bool {
+			s, _ := skr.counts()
+			return s >= 5
+		}, "multiple Stat ticks")
+		_, readsWhileUnchanged := skr.counts()
+		if readsWhileUnchanged != readsAfterSwitch {
+			t.Fatalf("guard called Read %d extra times despite unchanged Stat stamp", readsWhileUnchanged-readsAfterSwitch)
+		}
+
+		// Old process overwrites keyring and bumps stamp -> guard reads once and restores b@x.com.
+		skr.overwrite(agyValue("a@x.com", "ra", "renewed-a", time.Now().Add(time.Hour)), "t1")
+		waitForCondition(t, 2*time.Second, func() bool {
+			got, err := agyParse(skr.getRaw())
+			return err == nil && got.Email == "b@x.com" && got.refreshToken() == "rb"
+		}, "guard to restore b@x.com after stamp change")
+
+		// After restore refreshes stamp, subsequent ticks must again skip Read.
+		sAfterRestore, rAfterRestore := skr.counts()
+		waitForCondition(t, 2*time.Second, func() bool {
+			s, _ := skr.counts()
+			return s >= sAfterRestore+4
+		}, "post-restore Stat ticks")
+		_, rLater := skr.counts()
+		if rLater != rAfterRestore {
+			t.Fatalf("guard kept calling Read (%d -> %d) after restore refreshed stamp", rAfterRestore, rLater)
+		}
+	})
+
+	t.Run("backs off after errKeychainRefused instead of re-prompting every tick", func(t *testing.T) {
+		_ = agyWorld(t)
+		agyGuardBackoff = 5 * time.Second
+		skr := &agyStatFakeKeyring{
+			value: agyValue("a@x.com", "ra", "acc-a", time.Now().Add(time.Hour)),
+			stamp: "t0",
+		}
+		agyKeyringHere = func() (agyKeyring, error) { return skr, nil }
+		agyFamily = func(context.Context) ([]proc.Kin, error) {
+			return []proc.Kin{{PID: 20, PPID: 1, Args: "/Users/me/.local/bin/agy acp"}}, nil
+		}
+		if err := SwitchAgyLogin("b@x.com"); err != nil {
+			t.Fatal(err)
+		}
+		_, baseReads := skr.counts()
+		skr.mu.Lock()
+		skr.stamp = "t1"
+		skr.readErr = errKeychainRefused
+		skr.mu.Unlock()
+
+		waitForCondition(t, 2*time.Second, func() bool {
+			s, r := skr.counts()
+			return r >= baseReads+1 && s >= 6
+		}, "single refused read followed by backed-off ticks")
+		_, finalReads := skr.counts()
+		if finalReads != baseReads+1 {
+			t.Fatalf("guard called Read %d times during backoff, want 1", finalReads-baseReads)
+		}
+	})
+
+	t.Run("stopAgyGuard cancels in-flight Read immediately", func(t *testing.T) {
+		_ = agyWorld(t)
+		skr := &agyStatFakeKeyring{
+			value: agyValue("a@x.com", "ra", "acc-a", time.Now().Add(time.Hour)),
+			stamp: "t0",
+		}
+		agyKeyringHere = func() (agyKeyring, error) { return skr, nil }
+		agyFamily = func(context.Context) ([]proc.Kin, error) {
+			return []proc.Kin{{PID: 20, PPID: 1, Args: "/Users/me/.local/bin/agy acp"}}, nil
+		}
+		if err := SwitchAgyLogin("b@x.com"); err != nil {
+			t.Fatal(err)
+		}
+		block := make(chan struct{})
+		entered := make(chan struct{}, 1)
+		skr.mu.Lock()
+		skr.blockRead = block
+		skr.readIn = entered
+		skr.stamp = "t1"
+		skr.mu.Unlock()
+
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("guard never entered Read")
+		}
+		start := time.Now()
+		stopAgyGuard()
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("stopAgyGuard took %v waiting on blocked Read", elapsed)
+		}
+		close(block)
+	})
 }
