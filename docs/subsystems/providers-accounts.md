@@ -325,8 +325,21 @@ On Linux desktops, switching Antigravity CLI's Google login uses
 and writes `gemini` / `antigravity` in the `login` collection when present
 and otherwise falls back to the `default` alias, so a duplicate item in
 another collection does not mislead the switch, verification, rollback or
-anti-overwrite guard. An unreadable or locked collection stops the switch.
-WSL and Linux without a D-Bus session use `agy`'s token file.
+anti-overwrite guard. Secret Service operations are bounded by context
+timeouts (preventing unanswered unlock prompts from hanging switches or
+guard shutdown) and fall back to `agy`'s token file when no
+`org.freedesktop.secrets` service is available on the session bus; an
+unreadable or locked collection stops the switch. WSL and Linux without a
+D-Bus session use `agy`'s token file.
+
+On macOS, `agyMacKeychain` reads and updates `gemini` / `antigravity` via
+`/usr/bin/security`, unwrapping hex-encoded `go-keyring-base64:` payloads
+and falling back to direct argv invocation if a rollback payload exceeds
+`security -i`'s 4095-byte line limit. The anti-overwrite guard checks
+non-interactive `Stat` (`mdat` without `-w` on macOS, `mtime`+size for
+file stores) before reading the secret, backs off after denied/locked
+keychain prompts, and cancels in-flight reads when stopped.
+[`agy_keyring.go`](../../internal/provider/agy_keyring.go),
 [`agy_keyring_secret.go`](../../internal/provider/agy_keyring_secret.go),
 [`agy_switch.go`](../../internal/provider/agy_switch.go).
 

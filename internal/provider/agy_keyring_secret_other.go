@@ -7,6 +7,6 @@ import (
 	"runtime"
 )
 
-func newAgySecretService() (agyKeyring, error) {
+func newAgySecretService(string) (agyKeyring, error) {
 	return nil, fmt.Errorf("magpie doesn't use the Secret Service on %s", runtime.GOOS)
 }

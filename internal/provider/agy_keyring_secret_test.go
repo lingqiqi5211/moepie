@@ -4,6 +4,7 @@ package provider
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -196,4 +197,64 @@ func agyTestSecretBus(t *testing.T) *dbus.Conn {
 		t.Fatalf("claim private Secret Service: %v %v", reply, err)
 	}
 	return conn
+}
+
+func TestAgySecretKeyringTimeoutCancelAndBusy(t *testing.T) {
+	oldGet := agySecretGet
+	t.Cleanup(func() { agySecretGet = oldGet })
+
+	unblock := make(chan struct{})
+	started := make(chan struct{}, 1)
+	agySecretGet = func(_, _ string) (string, error) {
+		started <- struct{}{}
+		<-unblock
+		return "", nil
+	}
+
+	kr := agySecretKeyring{}
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, err := kr.Read(ctx)
+	if !errors.Is(err, errSecretServiceTimeout) {
+		t.Fatalf("timed-out Read err = %v, want errSecretServiceTimeout", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("timed-out Read took %v", elapsed)
+	}
+	<-started
+
+	// While the earlier call is still stuck in the background, a new Read must
+	// fail fast with errSecretServiceBusy instead of piling up goroutines.
+	if _, err := kr.Read(context.Background()); !errors.Is(err, errSecretServiceBusy) {
+		t.Fatalf("concurrent Read err = %v, want errSecretServiceBusy", err)
+	}
+
+	close(unblock)
+	waitForCondition(t, 2*time.Second, func() bool {
+		return !agySecretInFlight.Load()
+	}, "in-flight secret op to clear")
+}
+
+func TestAgyLinuxFallsBackToFileWithoutSecretService(t *testing.T) {
+	home := signIn(t)
+	oldUsesFile, oldAvail := agyLinuxUsesFile, agySecretServiceAvailable
+	agyLinuxUsesFile = func() bool { return false }
+	agySecretServiceAvailable = func() bool { return false }
+	t.Cleanup(func() {
+		agyLinuxUsesFile, agySecretServiceAvailable = oldUsesFile, oldAvail
+	})
+
+	kr, err := agySystemKeyring()
+	if err != nil {
+		t.Fatalf("agySystemKeyring: %v", err)
+	}
+	fs, ok := kr.(agyFileStore)
+	if !ok {
+		t.Fatalf("got %T, want agyFileStore fallback when Secret Service is unavailable", kr)
+	}
+	if fs.path != agyTokenFile(home) {
+		t.Fatalf("path = %q, want %q", fs.path, agyTokenFile(home))
+	}
 }

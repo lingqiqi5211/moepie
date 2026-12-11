@@ -5,9 +5,10 @@ package proc
 import "context"
 
 // list asks ps, in its POSIX form, which macOS, Linux and the BSDs all
-// take: every process, its id and its whole command line.
+// take: every process, its id and its whole command line (-ww avoids
+// 80-column truncation on macOS/BSD when stdout is not a TTY).
 func list(ctx context.Context, _ string) ([]Process, error) {
-	out, err := CommandContext(ctx, "ps", "-A", "-o", "pid=", "-o", "args=").Output()
+	out, err := Ask(ctx, "ps", "-A", "-ww", "-o", "pid=", "-o", "args=")
 	if err != nil {
 		return nil, err
 	}
@@ -16,7 +17,7 @@ func list(ctx context.Context, _ string) ([]Process, error) {
 
 // family is ps with each process's parent too.
 func family(ctx context.Context) ([]Kin, error) {
-	out, err := CommandContext(ctx, "ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "args=").Output()
+	out, err := Ask(ctx, "ps", "-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "args=")
 	if err != nil {
 		return nil, err
 	}
