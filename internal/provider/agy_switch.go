@@ -643,6 +643,9 @@ func runAgyGuard(ctx context.Context, done chan struct{}, kr agyKeyring, targetU
 		}
 		if !replacedRTs[curRT] {
 			clearIfMine()
+			if cur.Email != "" {
+				NoteAgyActive(targetUser, cur.Email, time.Now().UTC())
+			}
 			log.Printf("agy: keyring changed to %s outside magpie; stopping keyring guard", firstNonEmpty(cur.Email, "another account"))
 			return
 		}
@@ -757,7 +760,11 @@ func switchAntigravityAgyKeyring(user string) error {
 			return fmt.Errorf("agy's sign-in in %s isn't one magpie can read; nothing was changed", kr.Where())
 		}
 		if strings.EqualFold(old.Email, target.User) && old.refreshToken() == target.acct.auth.RefreshToken {
-			return switchSideLogin("antigravity", target.User, ls)
+			if err := switchSideLogin("antigravity", target.User, ls); err != nil {
+				return err
+			}
+			NoteAgyActive("", target.User, time.Now().UTC())
+			return nil
 		}
 	}
 	// Snapshot running agy / Antigravity processes so the anti-overwrite guard
@@ -827,7 +834,9 @@ func switchAntigravityAgyKeyring(user string) error {
 		putBack()
 		return err
 	}
-	_ = writePrivate(agySwitchedPath(), []byte(time.Now().UTC().Format(time.RFC3339Nano)))
+	switchedAt := time.Now().UTC()
+	_ = writePrivate(agySwitchedPath(), []byte(switchedAt.Format(time.RFC3339Nano)))
+	NoteAgyActive(old.Email, want.Email, switchedAt)
 	if (old.refreshToken() != "" && old.refreshToken() != want.refreshToken() && !running.none()) || (prevGuard.active && (prevGuard.watchApp || len(prevGuard.watchPIDs) > 0)) {
 		var initialStamp string
 		var hasStamp bool
