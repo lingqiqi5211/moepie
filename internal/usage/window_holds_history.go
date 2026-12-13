@@ -121,7 +121,14 @@ func withRecordedWindowStarts(cards []provider.SubscriptionQuota, hist []provide
 							// began it no earlier than that reset
 							prev := l.Points[k-1]
 							if (prev.ResetsAt == nil || prev.ResetsAt.After(p.At)) && !(observed.After(prev.At) && !observed.After(p.At)) {
-								observed = p.At
+								if prev.ResetsAt == nil && prev.Left >= 100-quotaDropEps && p.Left < 100-quotaDropEps {
+									// Account was idle at 100% at prev.At and already spent
+									// quota by p.At (e.g. vendor rounded Start slightly before
+									// prev.At): keep calls between prev.At and p.At.
+									observed = prev.At
+								} else {
+									observed = p.At
+								}
 							}
 							if prev.ResetsAt != nil && !prev.ResetsAt.After(p.At) && observed.Before(*prev.ResetsAt) {
 								observed = *prev.ResetsAt

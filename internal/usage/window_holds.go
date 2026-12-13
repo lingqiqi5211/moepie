@@ -49,13 +49,21 @@ func WithWindowHolds(qs []provider.SubscriptionQuota, now time.Time) []provider.
 		return spends.apply(out, s.firstOwn)
 	}
 	s := readLogSnapshot()
-	h := provider.QuotaHistories(since, "", "")
+	histSince := since
+	if s.firstOwn.IsZero() || s.firstOwn.After(since) {
+		// Direct-only users (no older gateway log) may have local session logs
+		// predating since; look back 24h so earliestDirect can confirm full
+		// coverage before the window began without scanning unbounded history.
+		histSince = since.Add(-24 * time.Hour)
+	}
+	h := provider.QuotaHistories(histSince, "", "")
+	agyTimeline := provider.AgyActiveTimeline(histSince)
 	started := withRecordedWindowStarts(qs, h, now)
 	dry := dryRuns(started, h, now)
 	priceOf := apiPricer()
 	renames := provider.UsageRenames()
 	from := since
-	directRecs, earliestDirect := directQuotaRecords(started, directRowsSince(since, now, s))
+	directRecs, earliestDirect := directQuotaRecords(started, h, agyTimeline, now, directRowsSince(histSince, now, s))
 	first := s.firstOwn
 	if !earliestDirect.IsZero() && (first.IsZero() || earliestDirect.Before(first)) {
 		first = earliestDirect
@@ -127,11 +135,14 @@ func directQuotaProvider(r Row) string {
 // Records attributed to matching subscription accounts in qs:
 //   - exact account match via r.SessionAccount (e.g. Codex, Claude Desktop),
 //   - sole-account fallback when qs has exactly one non-error account for that
-//     provider (e.g. a single Claude Code CLI account), or
+//     provider (e.g. a single Claude Code CLI account),
 //   - sole-active-usage fallback when multiple accounts exist for that provider
-//     (e.g. 4 Antigravity accounts) but exactly one of them has Used > 0 on a
-//     window that counts r.Model (the others sitting at 100% left / 0% used).
-func directQuotaRecords(qs []provider.SubscriptionQuota, rows []Row) ([]Record, time.Time) {
+//     (e.g. 5 Antigravity accounts) but exactly one of them has Used > 0 on a
+//     window that counts r.Model (the others sitting at 100% left / 0% used), or
+//   - time-based attribution via per-account quota-history drop brackets and
+//     (for Antigravity) the persisted agy keyring switch timeline when two or
+//     more accounts have Used > 0.
+func directQuotaRecords(qs []provider.SubscriptionQuota, hist []provider.QuotaHistory, agyTimeline []provider.AgyActiveEvent, now time.Time, rows []Row) ([]Record, time.Time) {
 	if len(rows) == 0 {
 		return nil, time.Time{}
 	}
@@ -178,6 +189,9 @@ func directQuotaRecords(qs []provider.SubscriptionQuota, rows []Row) ([]Record, 
 		}
 		return matched
 	}
+	var drops quotaDropIndex
+	dropsBuilt := false
+	agyTL := newAgyTimelineIndex(agyTimeline)
 	var out []Record
 	var earliest time.Time
 	for _, r := range rows {
@@ -198,6 +212,13 @@ func directQuotaRecords(qs []provider.SubscriptionQuota, rows []Row) ([]Record, 
 			who = soleUser[prov]
 			if who == "" {
 				who = soleUsedFor(prov, r.Model)
+			}
+			if who == "" {
+				if !dropsBuilt {
+					drops = buildQuotaDropIndex(qs, hist, now)
+					dropsBuilt = true
+				}
+				who = attributeDirectByTime(prov, r.Model, r.Time, r.Millis, drops, agyTL, provCards, provUsers)
 			}
 		}
 		if who == "" {
