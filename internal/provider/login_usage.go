@@ -436,10 +436,19 @@ func loginQuota(ctx context.Context, l Login) SubscriptionQuota {
 			if q.Windows, err = claudeWindows(ctx, l.User, true); err == nil {
 				q.ReadAt = claudeReadAt(l.User)
 			}
+			if l.Active {
+				if _, statusPlan, signedOut := claudeIdentity(); !signedOut && statusPlan != "" {
+					q.Plan = statusPlan
+					noteSavedLoginPlan("claude", l.User, statusPlan)
+				}
+			}
 		} else {
 			var plan string
 			if plan, q.Windows, q.Resets, q.Balance, q.Held, err = codexWindowsRenewing(ctx, tok, accountID, renew); plan != "" {
 				q.Plan = plan
+				if err == nil {
+					noteSavedLoginPlan("codex", l.User, plan)
+				}
 			}
 			q.Until = codexUntil(codexLoginAuth(l), time.Now())
 		}

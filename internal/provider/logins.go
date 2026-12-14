@@ -382,6 +382,11 @@ func upsertLogin(ls []savedLogin, l savedLogin) []savedLogin {
 			if l.Lapsed == "" && strings.HasPrefix(ls[i].Refused, revokedPrefix) && sameAuth(l.Auth, ls[i].Auth) && l.Home == ls[i].Home {
 				l.Lapsed, l.Refused = ls[i].Lapsed, ls[i].Refused
 			}
+			// an unchanged Codex token carries an older JWT than what /wham/usage
+			// already wrote back via noteSavedLoginPlan
+			if l.Agent == "codex" && sameAuth(l.Auth, ls[i].Auth) && ls[i].Plan != "" {
+				l.Plan = ls[i].Plan
+			}
 			l.On = l.On || ls[i].On
 			l.Paused = l.Paused || ls[i].Paused
 			// and so does a stop for a while (login_off_until.go)
@@ -745,9 +750,9 @@ func liveLogin(agent string) (savedLogin, bool) {
 		if signedOut {
 			return savedLogin{}, false
 		}
-		l := savedLogin{Agent: agent, Plan: c.OAuth.SubscriptionType, Auth: b}
+		l := savedLogin{Agent: agent, Plan: firstNonEmpty(plan, c.OAuth.SubscriptionType), Auth: b}
 		var acct map[string]any
-		if l.User, acct = claudeSignedInUser(l.Plan, plan, user); acct != nil {
+		if l.User, acct = claudeSignedInUser(c.OAuth.SubscriptionType, plan, user); acct != nil {
 			l.Profile, _ = json.Marshal(acct)
 		}
 		if l.User == "" {
@@ -790,10 +795,53 @@ func codexLoginIn(home string) (savedLogin, bool) {
 	if user == "" {
 		return savedLogin{}, false
 	}
-	l := savedLogin{Agent: "codex", User: user, Plan: claimString(id, "https://api.openai.com/auth", "chatgpt_plan_type"),
-		Auth: json.RawMessage(bytes.TrimSpace(b))}
+	raw := json.RawMessage(bytes.TrimSpace(b))
+	l := savedLogin{Agent: "codex", User: user, Plan: firstNonEmpty(codexSavedPlan(raw), codexAuthPlan(a)), Auth: raw}
 	l.User = codexLiveName(user, l.Auth)
 	return l, true
+}
+
+// codexAuthPlan reads the ChatGPT plan from a Codex credential's tokens,
+// preferring the freshly refreshed access token over an older ID token.
+func codexAuthPlan(a codexAuth) string {
+	for _, tok := range []string{a.Tokens.AccessToken, a.Tokens.IDToken} {
+		if p := claimString(jwtClaims(tok), "https://api.openai.com/auth", "chatgpt_plan_type"); p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+// codexSavedPlan returns the plan already learned from /wham/usage when a
+// Codex credential's tokens have not changed since it was saved.
+func codexSavedPlan(auth json.RawMessage) string {
+	for _, l := range readLogins() {
+		if l.Agent == "codex" && sameAuth(l.Auth, auth) && l.Plan != "" {
+			return l.Plan
+		}
+	}
+	return ""
+}
+
+// noteSavedLoginPlan persists a newly observed subscription plan for a saved
+// login when it differs from what logins.json holds.
+func noteSavedLoginPlan(agent, user, plan string) {
+	if agent == "" || user == "" || settings.AccountDiscoveryOff() {
+		return
+	}
+	loginsMu.Lock()
+	defer loginsMu.Unlock()
+	ls := readLogins()
+	changed := false
+	for i := range ls {
+		if ls[i].Agent == agent && strings.EqualFold(ls[i].User, user) && ls[i].Plan != plan {
+			ls[i].Plan = plan
+			changed = true
+		}
+	}
+	if changed {
+		_ = writeLogins(ls)
+	}
 }
 
 // codexOtherHomes are the user's Codex folders but the one magpie and

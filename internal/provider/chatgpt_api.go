@@ -291,7 +291,7 @@ func siwcCheckID(id map[string]any, clientID, nonce string) error {
 
 // siwcPlan is the ChatGPT plan a token names, "" when none does.
 func siwcPlan(c siwcCreds) string {
-	for _, t := range []string{c.IDToken, c.Access} {
+	for _, t := range []string{c.Access, c.IDToken} {
 		if p := claimString(jwtClaims(t), "https://api.openai.com/auth", "chatgpt_plan_type"); p != "" {
 			return p
 		}

@@ -846,6 +846,7 @@ func AskUsage() {
 		l.m[k] = e
 	}
 	l.Unlock()
+	forgetGoogleProjects("", "")
 }
 
 // claudeWindows is the allowance of the Claude account user, read by
@@ -1063,6 +1064,11 @@ func codexSubscriptionUsage(ctx context.Context, dir string) SubscriptionQuota {
 		return codexTokenRenewing(ctx, dir, stale)
 	}
 	q.Plan, q.Windows, q.Resets, q.Balance, q.Held, err = codexWindowsRenewing(ctx, token, accountID, renew)
+	if err == nil && q.Plan != "" {
+		if l, ok := codexLoginIn(dir); ok {
+			noteSavedLoginPlan("codex", l.User, q.Plan)
+		}
+	}
 	if b, _, rerr := readCodexLogin(dir, false); rerr == nil {
 		q.Until = codexUntil(b, time.Now())
 	}

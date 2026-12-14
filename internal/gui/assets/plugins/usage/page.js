@@ -6781,12 +6781,12 @@ function rgV4PoolCell(poolName, p) {
 }
 
 // Classify card width tier in v4 "wide" mode:
-//   wideIsLargePool: large pools >= 3 accounts with windows, or skeleton -> full-bleed table (6 cols)
+//   wideIsLargePool: large pools >= 3 accounts with windows -> full-bleed table (6 cols)
 //   wideHasQuotaChart: 1-2 account card carrying a quota cycle trend chart -> full row with chart beside meters (6 cols, .wide-solo-full)
+//   skeleton-card: full row (6 cols, .wide-solo-full) keeping standard card padding
 //   3 = half width (2-account groups, single-account subscription/credit/checkin cards without cycle chart)
 //   2 = third width (pure balance / wallet / error-only cards)
 function wideIsLargePool(c) {
-  if (c.classList.contains("skeleton-card")) return true;
   const hasWin = !!c.querySelector(".quota-windows");
   return hasWin && c.querySelectorAll(".subscription-account").length >= 3;
 }
@@ -6794,7 +6794,7 @@ function wideHasQuotaChart(c) {
   return !!c.querySelector(".quota-curve:not(.balance-curve):not(.credit-curve)");
 }
 function wideTier(c) {
-  if (wideIsLargePool(c) || wideHasQuotaChart(c)) return 6;
+  if (c.classList.contains("skeleton-card") || wideIsLargePool(c) || wideHasQuotaChart(c)) return 6;
   const hasWin = !!c.querySelector(".quota-windows");
   if (!hasWin) return 2;
   return 3;
@@ -6894,7 +6894,7 @@ function decorateQuotaUI() {
           row.dataset.status = status;
           row.dataset.standby = isStandby ? "1" : "0";
 
-          if (!acct.querySelector(":scope > .v4-dot")) {
+          if (!acct.querySelector(".v4-dot")) {
             acct.prepend(el("span", "v4-dot " + status));
           }
           rowInfos.push({ row, acct, brief, qw, extras, items: rawItems, pools, status, isStandby });
@@ -6972,6 +6972,15 @@ function decorateQuotaUI() {
             info.qw.dataset.rgStyle = quotaStyle;
             info.row.classList.add("v4-row-grid", "tbl-2win");
             changed = true;
+          }
+          if (info.row.classList.contains("v4-row-grid") && !info.acct.querySelector(":scope > .v4-acct-head")) {
+            const head = el("div", "v4-acct-head");
+            for (const ch of [...info.acct.children]) {
+              if (!ch.classList.contains("quota-every") && !ch.classList.contains("acct-auto") && !ch.classList.contains("quota-acct-fold")) {
+                head.append(ch);
+              }
+            }
+            info.acct.prepend(head);
           }
         }
 

@@ -322,12 +322,22 @@ func renewSaved(ctx context.Context, agent, user string, force bool, stale strin
 	default:
 		return "", "", fmt.Errorf("%s accounts can't be used side by side", agent)
 	}
+	var refreshedPlan string
+	if agent == "codex" {
+		var refreshed codexAuth
+		if json.Unmarshal(auth, &refreshed) == nil {
+			refreshedPlan = codexAuthPlan(refreshed)
+		}
+	}
 	loginsMu.Lock()
 	defer loginsMu.Unlock()
 	ls := readLogins()
 	for i := range ls {
 		if ls[i].Agent == agent && strings.EqualFold(ls[i].User, user) {
 			ls[i].Auth = auth
+			if refreshedPlan != "" {
+				ls[i].Plan = refreshedPlan
+			}
 			ls[i].Renewed = time.Now().UTC().Truncate(time.Second)
 			ls[i].Lapsed = ""
 		}

@@ -1041,14 +1041,15 @@ func codexAccount(home string) (Provider, bool) {
 		return codexStandInAccount()
 	}
 	id := jwtClaims(a.Tokens.IDToken)
+	raw := bytes.TrimSpace(b)
 	acct := &Account{Agent: "codex", Stream: true,
-		User: codexUser(id), Plan: claimString(id, "https://api.openai.com/auth", "chatgpt_plan_type")}
+		User: codexUser(id), Plan: firstNonEmpty(codexSavedPlan(raw), codexAuthPlan(a))}
 	if acct.User == "" {
 		acct.User = "ChatGPT"
 	} else {
 		// as it is saved, as liveLogin names it: a second Team seat of
 		// the email is "email · Team · <workspace>" (#1424)
-		acct.User = codexLiveName(acct.User, bytes.TrimSpace(b))
+		acct.User = codexLiveName(acct.User, raw)
 	}
 	acct.sign = codexSign(func(ctx context.Context) (string, string, error) { return codexToken(ctx, dir) })
 	acct.renew = func(ctx context.Context, stale string) (string, string, error) {

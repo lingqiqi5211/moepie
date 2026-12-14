@@ -300,13 +300,7 @@ func SetGoogleProject(agent, user, project string) error {
 	if !found {
 		return fmt.Errorf("no %s account %q", agent, user)
 	}
-	googleState.Lock()
-	for k := range googleState.projects {
-		if strings.HasPrefix(k, agent+"\x00") {
-			delete(googleState.projects, k)
-		}
-	}
-	googleState.Unlock()
+	forgetGoogleProjects(agent, "")
 	return editSideLogin(agent, user, func(ls []savedLogin, i int) ([]savedLogin, error) {
 		ls[i].Project = strings.TrimSpace(project)
 		return ls, nil
@@ -389,6 +383,32 @@ type googleProject struct {
 	// is on ("free-tier", "standard-tier") and the Google One plan it pays
 	// for ("g1-pro-tier"), "" when not known
 	tier, paid string
+	user       string
+	known      bool
+	at         time.Time
+}
+
+const googleProjectTTL = 30 * time.Minute
+
+// forgetGoogleProjects drops cached Code Assist project/plan info so the
+// next read queries loadCodeAssist again (agent=="" drops all; user==""
+// drops every account of agent).
+func forgetGoogleProjects(agent, user string) {
+	googleState.Lock()
+	defer googleState.Unlock()
+	if agent == "" {
+		clear(googleState.projects)
+		return
+	}
+	prefix := agent + "\x00"
+	for k, p := range googleState.projects {
+		if !strings.HasPrefix(k, prefix) {
+			continue
+		}
+		if user == "" || strings.EqualFold(p.user, user) {
+			delete(googleState.projects, k)
+		}
+	}
 }
 
 // entitlements are the tiers to name in fetchAvailableModels'
@@ -568,7 +588,7 @@ func (g googleAccount) project(ctx context.Context) (googleProject, error) {
 	googleState.Lock()
 	p, ok := googleState.projects[key]
 	googleState.Unlock()
-	if ok {
+	if ok && time.Since(p.at) < googleProjectTTL {
 		return p, nil
 	}
 	var err error
@@ -580,9 +600,13 @@ func (g googleAccount) project(ctx context.Context) (googleProject, error) {
 	if err != nil {
 		return googleProject{}, err
 	}
-	googleState.Lock()
-	googleState.projects[key] = p
-	googleState.Unlock()
+	if p.known {
+		p.user = g.user
+		p.at = time.Now()
+		googleState.Lock()
+		googleState.projects[key] = p
+		googleState.Unlock()
+	}
 	return p, nil
 }
 
@@ -677,10 +701,10 @@ func (g googleAccount) geminiProject(ctx context.Context) (googleProject, error)
 	}
 	if load.CurrentTier != nil {
 		if load.CloudaicompanionProject != "" {
-			return googleProject{id: string(load.CloudaicompanionProject), plan: load.plan()}, nil
+			return googleProject{id: string(load.CloudaicompanionProject), plan: load.plan(), known: true}, nil
 		}
 		if want != "" {
-			return googleProject{id: want, plan: load.plan()}, nil
+			return googleProject{id: want, plan: load.plan(), known: true}, nil
 		}
 		return googleProject{}, g.needsProject("")
 	}
@@ -709,7 +733,7 @@ func (g googleAccount) geminiProject(ctx context.Context) (googleProject, error)
 	if id == "" {
 		return googleProject{}, g.needsProject("")
 	}
-	return googleProject{id: id, plan: tier.Name}, nil
+	return googleProject{id: id, plan: tier.Name, known: true}, nil
 }
 
 // needsProject says a Code Assist Standard or Enterprise account needs a
@@ -742,13 +766,13 @@ func (g googleAccount) antigravityProject(ctx context.Context) (googleProject, e
 			log.Printf("antigravity %s: loadCodeAssist: %v; using the project kept with the sign-in, its tier not known", g.user, err)
 			return googleProject{id: g.auth.Project}, nil
 		}
-		return googleProject{id: g.auth.Project, plan: load.plan(), tier: cur, paid: paid}, nil
+		return googleProject{id: g.auth.Project, plan: load.plan(), tier: cur, paid: paid, known: true}, nil
 	}
 	if err != nil {
 		return googleProject{}, err
 	}
 	if load.CloudaicompanionProject != "" {
-		return googleProject{id: string(load.CloudaicompanionProject), plan: load.plan(), tier: cur, paid: paid}, nil
+		return googleProject{id: string(load.CloudaicompanionProject), plan: load.plan(), tier: cur, paid: paid, known: true}, nil
 	}
 	tier := load.defaultTier()
 	if tier.ID == "" || tier.ID == "legacy-tier" {
@@ -776,7 +800,7 @@ func (g googleAccount) antigravityProject(ctx context.Context) (googleProject, e
 		}
 		return googleProject{}, errors.New(msg)
 	}
-	return googleProject{id: id, plan: tier.Name, tier: tier.ID, paid: paid}, nil
+	return googleProject{id: id, plan: tier.Name, tier: tier.ID, paid: paid, known: true}, nil
 }
 
 // onboardPoll is how long onboarding waits between asks; a var for tests.
@@ -1284,8 +1308,11 @@ func (g googleAccount) quota(ctx context.Context, plan string) SubscriptionQuota
 	if g.app.agent == "antigravity" {
 		q.Windows = append(q.Windows, g.pools(ctx, q.Windows)...)
 	}
-	if p, err := g.project(ctx); err == nil && q.Plan == "" {
+	if p, err := g.project(ctx); err == nil && p.known {
 		q.Plan = p.plan
+		if g.user != "" {
+			noteSavedLoginPlan(g.app.agent, g.user, p.plan)
+		}
 	}
 	return q
 }

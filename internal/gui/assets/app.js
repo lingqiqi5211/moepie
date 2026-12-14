@@ -13447,7 +13447,16 @@ function loginUsageOf(agent) {
   const u = (loginUsage[agent] ||= {});
   if (!u.loading && !(Date.now() - (u.at || 0) < 60000)) {
     u.loading = api("login/usage?agent=" + agent)
-      .then((d) => { u.data = d || {}; }, () => { u.data = u.data || {}; })
+      .then((d) => {
+        u.data = d || {};
+        for (const p of providers?.providers || []) {
+          const a = p.account;
+          if (a?.agent !== agent) continue;
+          const sync = (x) => { const q = u.data[x.user]; if (q && !q.error && (q.plan || agent === "antigravity" || agent === "gemini")) x.plan = q.plan || ""; };
+          sync(a);
+          for (const l of a.logins || []) sync(l);
+        }
+      }, () => { u.data = u.data || {}; })
       .finally(() => {
         u.at = Date.now(); u.loading = null;
         if (providers?.providers.find((p) => p.id === editing)?.account?.agent === agent && !document.querySelector(".editor .rename-in, .editor input:focus, .signing.import textarea:focus")) renderProviders(true);
