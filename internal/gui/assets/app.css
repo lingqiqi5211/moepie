@@ -5346,7 +5346,7 @@ body .row.agent .ag-prefs .row.pref .who { display: block; }
   transition: border-color .16s ease;
 }
 #subscriptionUsage .subscription-card:hover { border-color: var(--line-2); }
-#subscriptionUsage.wide .subscription-card.wide-full { padding: 0; }
+#subscriptionUsage.wide .subscription-card.wide-full:not(.skeleton-card) { padding: 0; }
 #subscriptionUsage.wide .subscription-card.wide-half { padding: 11px 13px 12px; }
 #subscriptionUsage.wide .subscription-card.wide-third { padding: 10px 12px 11px; }
 
