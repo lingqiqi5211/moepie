@@ -79,6 +79,9 @@ func refreshLogins(ctx context.Context, ls []Login) []Login {
 // forgetLoginReading has l's next reading asked for, keeping what it was
 // for a hiccup (as AskUsage does for every account).
 func forgetLoginReading(l Login) {
+	if l.Agent == "gemini" || l.Agent == "antigravity" {
+		forgetGoogleProjects(l.Agent, l.User)
+	}
 	key := l.Agent + "/" + strings.ToLower(l.User)
 	c := &loginUsageCache
 	c.Lock()

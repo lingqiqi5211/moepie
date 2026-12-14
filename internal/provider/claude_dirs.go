@@ -347,7 +347,14 @@ func syncClaudeDir(l *savedLogin) (has, changed bool, err error) {
 func takeClaudeDir(l *savedLogin, c claudeCredentials) (bool, error) {
 	if old, ok := parseClaudeCredentials(l.Auth); ok && old.OAuth.AccessToken == c.OAuth.AccessToken &&
 		old.OAuth.RefreshToken == c.OAuth.RefreshToken {
-		return false, nil
+		if c.OAuth.SubscriptionType == "" || c.OAuth.SubscriptionType == l.Plan {
+			return false, nil
+		}
+		if b, err := c.marshal(); err == nil {
+			l.Auth = b
+		}
+		l.Plan = c.OAuth.SubscriptionType
+		return true, nil
 	}
 	b, err := c.marshal()
 	if err != nil {

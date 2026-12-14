@@ -5656,17 +5656,34 @@ body .row.agent .ag-prefs .row.pref .who { display: block; }
 #subscriptionUsage.wide .subscription-card.wide-full .v4-row-grid > .subscription-account.brief {
   margin: 0;
   padding: 1px 0 0;
-  flex-wrap: wrap;
-  row-gap: 4px;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
   border-radius: 0;
+  min-width: 0;
 }
 #subscriptionUsage.wide .subscription-card.wide-full .v4-row-grid > .subscription-account.brief:hover {
   background: transparent;
 }
+#subscriptionUsage.wide .subscription-card.wide-full .v4-row-grid > .subscription-account.brief > .v4-acct-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+#subscriptionUsage.wide .subscription-card.wide-full .v4-row-grid > .subscription-account.brief > .v4-acct-head > .plan {
+  white-space: nowrap;
+}
+#subscriptionUsage.wide .subscription-card.wide-full .v4-row-grid > .subscription-account.brief > .quota-every {
+  align-self: flex-start;
+  margin: 0 0 0 7px;
+}
+body.masked #subscriptionUsage .v4-row-grid > .subscription-account.brief:hover .acct-eye {
+  opacity: 1;
+}
 #subscriptionUsage.wide .subscription-card.wide-full .v4-row-grid > .subscription-account.brief .acct-auto {
+  align-self: flex-start;
   order: 5;
-  flex-basis: 100%;
   margin-left: 14px;
   font-size: 10.5px;
 }

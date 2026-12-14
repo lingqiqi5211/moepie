@@ -6894,7 +6894,7 @@ function decorateQuotaUI() {
           row.dataset.status = status;
           row.dataset.standby = isStandby ? "1" : "0";
 
-          if (!acct.querySelector(":scope > .v4-dot")) {
+          if (!acct.querySelector(".v4-dot")) {
             acct.prepend(el("span", "v4-dot " + status));
           }
           rowInfos.push({ row, acct, brief, qw, extras, items: rawItems, pools, status, isStandby });
@@ -6972,6 +6972,15 @@ function decorateQuotaUI() {
             info.qw.dataset.rgStyle = quotaStyle;
             info.row.classList.add("v4-row-grid", "tbl-2win");
             changed = true;
+          }
+          if (info.row.classList.contains("v4-row-grid") && !info.acct.querySelector(":scope > .v4-acct-head")) {
+            const head = el("div", "v4-acct-head");
+            for (const ch of [...info.acct.children]) {
+              if (!ch.classList.contains("quota-every") && !ch.classList.contains("acct-auto") && !ch.classList.contains("quota-acct-fold")) {
+                head.append(ch);
+              }
+            }
+            info.acct.prepend(head);
           }
         }
 
