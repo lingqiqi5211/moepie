@@ -2,11 +2,13 @@ package contextops
 
 import (
 	"fmt"
-	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
+
+	"gopkg.in/yaml.v3"
 )
 
 // MemoryBrief is a decoupled projection of a Memory used for cross-asset
@@ -76,12 +78,16 @@ func BuildPromotions(ms []MemoryBrief, declined map[string]bool) []PromotionSugg
 			projectMems = append(projectMems, m)
 		}
 	}
+	wordSets := make([]map[string]struct{}, len(projectMems))
+	for i, m := range projectMems {
+		wordSets[i] = promoteWords(m.Title + " " + m.Body)
+	}
 	usedInCluster := map[string]bool{}
 	for i := 0; i < len(projectMems); i++ {
 		if usedInCluster[projectMems[i].ID] {
 			continue
 		}
-		wsI := promoteWords(projectMems[i].Title + " " + projectMems[i].Body)
+		wsI := wordSets[i]
 		if len(wsI) < 3 {
 			continue
 		}
@@ -91,8 +97,7 @@ func BuildPromotions(ms []MemoryBrief, declined map[string]bool) []PromotionSugg
 			if usedInCluster[projectMems[j].ID] || projectMems[j].Space == projectMems[i].Space {
 				continue
 			}
-			wsJ := promoteWords(projectMems[j].Title + " " + projectMems[j].Body)
-			if promoteJaccard(wsI, wsJ) >= 0.55 {
+			if promoteJaccard(wsI, wordSets[j]) >= 0.55 {
 				cluster = append(cluster, projectMems[j])
 				spaces[projectMems[j].Space] = true
 			}
@@ -159,14 +164,35 @@ func BuildPromotions(ms []MemoryBrief, declined map[string]bool) []PromotionSugg
 	return out
 }
 
+const maxSkillSlugLen = 64
+
+type skillDraftFrontmatter struct {
+	Name        string `yaml:"name"`
+	Description string `yaml:"description"`
+}
+
+func cleanSingleLine(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	return strings.TrimSpace(s)
+}
+
 // RenderSkillDraft formats a valid SKILL.md document from a procedure memory.
 func RenderSkillDraft(slug, title, body string) string {
-	desc := strings.TrimSpace(title)
+	name := cleanSingleLine(slug)
+	desc := cleanSingleLine(title)
 	if desc == "" {
-		desc = slug
+		desc = name
 	}
-	return fmt.Sprintf("---\nname: %s\ndescription: %s\n---\n\n# %s\n\n%s\n",
-		slug, strings.ReplaceAll(desc, "\n", " "), title, strings.TrimSpace(body))
+	var frontmatter string
+	if fm, err := yaml.Marshal(skillDraftFrontmatter{Name: name, Description: desc}); err == nil {
+		frontmatter = strings.TrimRight(string(fm), "\n")
+	} else {
+		frontmatter = fmt.Sprintf("name: %s\ndescription: %s", strconv.Quote(name), strconv.Quote(desc))
+	}
+	return fmt.Sprintf("---\n%s\n---\n\n# %s\n\n%s\n",
+		frontmatter, desc, strings.TrimSpace(body))
 }
 
 func skillSlug(title, id string) string {
@@ -187,13 +213,32 @@ func skillSlug(title, id string) string {
 		if len(parts) > 4 {
 			parts = parts[:4]
 		}
-		return strings.Join(parts, "-")
+		slug := strings.Join(parts, "-")
+		if len(slug) > maxSkillSlugLen {
+			slug = strings.TrimRight(slug[:maxSkillSlugLen], "-_")
+		}
+		if slug != "" {
+			return slug
+		}
 	}
-	short := id
+	var cleanID strings.Builder
+	for _, r := range strings.ToLower(id) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			cleanID.WriteRune(r)
+		}
+	}
+	short := strings.Trim(cleanID.String(), "-_")
 	if len(short) > 8 {
 		short = short[:8]
 	}
-	return "skill-" + short
+	if short == "" {
+		short = "draft"
+	}
+	slug := "skill-" + short
+	if len(slug) > maxSkillSlugLen {
+		slug = slug[:maxSkillSlugLen]
+	}
+	return slug
 }
 
 func promoteWords(s string) map[string]struct{} {
@@ -250,6 +295,3 @@ func promoteJaccard(a, b map[string]struct{}) float64 {
 	}
 	return float64(inter) / float64(union)
 }
-
-// Keep slices import used even if extended later.
-var _ = slices.Contains[[]string, string]

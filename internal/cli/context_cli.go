@@ -11,12 +11,13 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/contextops"
+	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/library"
 	"github.com/yetone/magpie/internal/memgraph"
 	"github.com/yetone/magpie/internal/sessions"
 )
 
-const memUsage = `moepie mem — lightweight local memory & knowledge-graph CLI (0 MB resident)
+const memUsage = `usage: moepie mem — lightweight local memory & knowledge-graph CLI (0 MB resident)
 
   moepie mem search <query> [--space <s>] [--with-links] [--limit 10] [--json]
   moepie mem context [--cwd <dir>] [--limit 12] [--json]
@@ -33,7 +34,7 @@ const memUsage = `moepie mem — lightweight local memory & knowledge-graph CLI 
   moepie mem reindex
 `
 
-const contextCLIUsage = `moepie context — cross-asset context review & dry-run cleanup CLI
+const contextCLIUsage = `usage: moepie context — cross-asset context review & dry-run cleanup CLI
 
   moepie context review [--days 7] [--agent <id>] [--markdown] [--json]
   moepie context clean --dry-run [--json]
@@ -149,6 +150,9 @@ func memContextCmd(args []string) error {
 	dir := strings.TrimSpace(*cwd)
 	if dir == "" {
 		dir, _ = os.Getwd()
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
 	}
 	space := memgraph.NormalizeSpace(filepath.Base(dir))
 	lim := *limit
@@ -414,7 +418,7 @@ func contextCmd(args []string) error {
 		fs := flag.NewFlagSet("context review", flag.ContinueOnError)
 		days := fs.Int("days", 7, "days to review (1..30)")
 		agentFilter := fs.String("agent", "", "filter by agent")
-		_ = fs.Bool("markdown", true, "emit Markdown (default)")
+		markdown := fs.Bool("markdown", true, "emit Markdown (default)")
 		asJSON := fs.Bool("json", false, "emit JSON")
 		if err := parseFlexible(fs, rest); err != nil {
 			return err
@@ -425,13 +429,16 @@ func contextCmd(args []string) error {
 		} else if d > 30 {
 			d = 30
 		}
-		since := time.Now().Add(-time.Duration(d) * 24 * time.Hour)
+		now := time.Now()
+		since := now.Add(-time.Duration(d) * 24 * time.Hour)
+		routes := cliReviewRoutes(now, d)
 		libView, _ := library.Read(nil)
 		instrView, _ := library.ReadInstructions()
 		rep := contextops.BuildReview(contextops.ReviewInput{
 			Days:           d,
 			AgentFilter:    *agentFilter,
-			Now:            time.Now(),
+			Now:            now,
+			Routes:         routes,
 			Sessions:       sessions.List(400),
 			Calls:          sessions.Calls(since),
 			Library:        libView,
@@ -440,6 +447,10 @@ func contextCmd(args []string) error {
 		})
 		if *asJSON {
 			return writeCLIJSON(rep)
+		}
+		if !*markdown {
+			printReviewSummary(rep)
+			return nil
 		}
 		fmt.Print(contextops.RenderReviewMarkdown(rep))
 		return nil
@@ -489,6 +500,50 @@ func contextCmd(args []string) error {
 	}
 }
 
+func cliReviewRoutes(now time.Time, days int) []gateway.Route {
+	seen := map[int64]bool{}
+	var out []gateway.Route
+	for i := days - 1; i >= 0; i-- {
+		day := now.AddDate(0, 0, -i).Format("2006-01-02")
+		_, rs, _ := gateway.History(day)
+		for _, x := range rs {
+			if x.ID != 0 {
+				if seen[x.ID] {
+					continue
+				}
+				seen[x.ID] = true
+			}
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func printReviewSummary(rep contextops.ReviewReport) {
+	scope := "all agents"
+	if rep.Agent != "" {
+		scope = "agent=" + rep.Agent
+	}
+	fmt.Printf("Context review (%dd, %s):\n", rep.Days, scope)
+	fmt.Printf("  sessions=%d requests=%d cache=%.1f%% baseline=%.1f%% compacts=%d errors=%d anomalies=%d pending_distill=%d\n",
+		rep.Summary.Sessions, rep.Summary.GatewayRequests,
+		rep.Summary.CacheHitRate*100, rep.Summary.BaselineShare*100,
+		rep.Summary.Compacts, rep.Summary.Errors,
+		rep.Summary.AnomalyCount, rep.Summary.PendingDistill)
+	for _, sig := range rep.Signals {
+		fmt.Printf("  agent %s: score=%d reqs=%d sessions=%d p90=%d cache=%.1f%% err=%.1f%%\n",
+			sig.Agent, sig.Score, sig.Requests, sig.Sessions, sig.WindowPeakP90,
+			sig.CacheHitRate*100, sig.ErrorRate*100)
+	}
+	if len(rep.Anomalies) > 0 {
+		fmt.Printf("  top anomalies (%d):\n", len(rep.Anomalies))
+		for _, a := range rep.Anomalies[:min(5, len(rep.Anomalies))] {
+			fmt.Printf("    [%s] %s (%s) peak=%d/%d reasons=%s\n",
+				a.Agent, a.Title, a.SessionID, a.PeakTokens, a.Window, strings.Join(a.Reasons, ","))
+		}
+	}
+}
+
 type isBoolFlag interface {
 	IsBoolFlag() bool
 }
@@ -512,8 +567,8 @@ func parseFlexible(fs *flag.FlagSet, args []string) error {
 		}
 		if strings.HasPrefix(a, "-") && len(a) > 1 {
 			flags = append(flags, a)
-			name := strings.TrimLeft(a, "-")
-			if !strings.Contains(name, "=") && !boolFlags[name] && i+1 < len(args) {
+			name := strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-")
+			if !strings.Contains(name, "=") && fs.Lookup(name) != nil && !boolFlags[name] && i+1 < len(args) {
 				i++
 				flags = append(flags, args[i])
 			}
@@ -521,7 +576,13 @@ func parseFlexible(fs *flag.FlagSet, args []string) error {
 		}
 		pos = append(pos, a)
 	}
-	return fs.Parse(append(flags, pos...))
+	reordered := make([]string, 0, len(flags)+len(pos)+1)
+	reordered = append(reordered, flags...)
+	if len(pos) > 0 {
+		reordered = append(reordered, "--")
+		reordered = append(reordered, pos...)
+	}
+	return fs.Parse(reordered)
 }
 
 func writeCLIJSON(v any) error {

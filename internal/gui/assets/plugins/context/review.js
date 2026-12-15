@@ -8,6 +8,9 @@
   let assetTab = "tools"; // tools | skills | instructions
   let anomalyFilter = "all"; // all | anomaly | pending
   let exportMd = "";
+  let cachedRep = null;
+  let cachedKey = "";
+  hub.registerLeave?.(() => { cachedRep = null; cachedKey = ""; });
 
   const REASON_LABEL = {
     giant: ["Giant window", "warn"],
@@ -17,6 +20,27 @@
     distill_pending: ["Pending distill", "accent"],
   };
 
+  const PART_NAMES = {
+    system: "System prompt",
+    tools: "Tools",
+    skills: "Skills",
+    memory: "Memory",
+    files: "Files",
+    results: "Tool results",
+    chat: "Conversation",
+  };
+  const partLabel = (k) => t(PART_NAMES[k] || k || "");
+
+  const FLAG_NAMES = {
+    empty: "Empty",
+    oversized: "Oversized",
+    unused: "Unused",
+    missing: "missing",
+    gone: "Upstream removed",
+    drift: "Out of sync",
+  };
+  const flagLabel = (f) => t(FLAG_NAMES[f] || f || "");
+
   hub.renderers.review = async function renderReview(body, acts, opts) {
     // Range selector + export button in header actions.
     const rangeSeg = segs(
@@ -24,28 +48,36 @@
       hub.days,
       (d) => {
         hub.days = Number(d);
+        exportMd = "";
+        cachedRep = null;
+        cachedKey = "";
         try { localStorage.setItem("magpie.contextHubDays", String(hub.days)); } catch {}
         hub.loadActive();
       }
     );
-    const expBtn = hub.btn(t("Export review"), "pri", async () => {
-      expBtn.disabled = true;
+    const expBtn = hub.btn(t("Export review"), "pri", () => hub.busy(expBtn, async () => {
       try {
         const res = await api("context/review/export", { days: hub.days, agent: agentFilter });
         exportMd = res.markdown || "";
-        hub.loadActive();
+        if (!opts?.stale?.() && hub.isActive()) hub.loadActive();
       } catch (e) {
         status?.(e.message, "err");
-      } finally {
-        expBtn.disabled = false;
       }
-    });
+    }));
     acts.replaceChildren(rangeSeg, expBtn);
 
-    body.replaceChildren(el("div", "ch-empty", t("Reading context and session history…")));
-    const q = `context/review?days=${hub.days}` + (agentFilter ? `&agent=${encodeURIComponent(agentFilter)}` : "");
-    const rep = await api(q);
-    if (opts?.stale?.()) return;
+    const cacheKey = `${hub.days}:${agentFilter}`;
+    let rep = cachedKey === cacheKey ? cachedRep : null;
+    if (!rep || opts?.force) {
+      if (!rep) {
+        body.replaceChildren(el("div", "ch-empty", t("Reading context and session history…")));
+      }
+      const q = `context/review?days=${hub.days}` + (agentFilter ? `&agent=${encodeURIComponent(agentFilter)}` : "");
+      rep = await api(q);
+      if (opts?.stale?.()) return;
+      cachedRep = rep;
+      cachedKey = cacheKey;
+    }
 
     const frag = document.createDocumentFragment();
 
@@ -57,15 +89,11 @@
         el("span", "ch-sec-title", t("Periodic review report")),
         el("div", "ch-row-r")
       );
+      const copyBtn = hub.btn(t("Copy Markdown"), "pri", () => {
+        if (typeof copy === "function") copy(exportMd, "", copyBtn, t("Review report copied"));
+      });
       top.lastChild.append(
-        hub.btn(t("Copy Markdown"), "pri", () => {
-          const p = navigator.clipboard?.writeText?.(exportMd);
-          if (p && typeof p.then === "function") {
-            p.then(() => status?.(t("Review report copied"), "ok"), (e) => status?.(e?.message || String(e), "err"));
-          } else {
-            status?.(t("Review report copied"), "ok");
-          }
-        }),
+        copyBtn,
         hub.btn(t("Close"), "", () => { exportMd = ""; hub.loadActive(); })
       );
       card.append(top, el("pre", "ch-pre", exportMd));
@@ -96,16 +124,17 @@
       const leg = el("div", "ch-legend");
       for (const p of parts) {
         if (!p.share || p.share <= 0) continue;
+        const pName = partLabel(p.kind);
         const seg = el("div");
         seg.style.width = Math.max(1, p.share * 100) + "%";
         seg.style.background = hub.PART_COLORS[p.kind] || "var(--muted)";
-        seg.title = `${p.kind}: ${hub.fmtK(p.avgTokens)} (${hub.fmtPct(p.share)})`;
+        seg.title = `${pName}: ${hub.fmtK(p.avgTokens)} (${hub.fmtPct(p.share)})`;
         bar.append(seg);
 
         const sp = el("span");
         const dot = el("i", "ch-dot");
         dot.style.background = hub.PART_COLORS[p.kind] || "var(--muted)";
-        sp.append(dot, `${p.kind} ${hub.fmtK(p.avgTokens)} (${hub.fmtPct(p.share)})`);
+        sp.append(dot, `${pName} ${hub.fmtK(p.avgTokens)} (${hub.fmtPct(p.share)})`);
         leg.append(sp);
       }
       card.append(bar, leg);
@@ -114,35 +143,51 @@
 
     // 4. Agent health signals
     const signals = rep.signals || [];
-    if (signals.length) {
+    const rawAgents = rep.availableAgents?.length
+      ? [...rep.availableAgents]
+      : signals.map((x) => x.agent);
+    if (agentFilter && !rawAgents.includes(agentFilter)) rawAgents.push(agentFilter);
+    const allAgents = [...new Set(rawAgents.filter(Boolean))];
+    const showAgentBar = !!(agentFilter || (rep.availableAgents?.length > 1) || signals.length > 1);
+    if (signals.length || showAgentBar) {
       const sec = el("div", "ch-sec");
       const sh = el("div", "ch-sec-head");
       sh.append(el("span", "ch-sec-title", t("Agent health signals")));
-      if (signals.length > 1 || agentFilter) {
-        const opts = [["", t("All")]].concat(signals.map((x) => [x.agent, x.agent]));
-        sh.append(segs(opts, agentFilter, (v) => { agentFilter = v; hub.loadActive(); }));
+      if (showAgentBar) {
+        const filterOpts = [["", t("All")]].concat(allAgents.map((a) => [a, a]));
+        sh.append(segs(filterOpts, agentFilter, (v) => {
+          agentFilter = v;
+          exportMd = "";
+          cachedRep = null;
+          cachedKey = "";
+          hub.loadActive();
+        }));
       }
       sec.append(sh);
-      const list = el("div", "ch-list");
-      for (const sig of signals) {
-        const row = el("div", "ch-row");
-        const l = el("div", "ch-row-l");
-        const tone = sig.score >= 80 ? "good" : sig.score >= 55 ? "warn" : "bad";
-        const title = el("div", "ch-row-t");
-        title.append(el("span", "", sig.agent), hub.tag(`${sig.score}/100`, tone));
-        if (sig.heavyTools?.length) {
-          title.append(hub.tag(`${t("Heavy tools")}: ${sig.heavyTools.slice(0, 2).join(", ")}`, "warn"));
+      if (!signals.length) {
+        sec.append(el("div", "ch-empty", t("No agent signals in this range.")));
+      } else {
+        const list = el("div", "ch-list");
+        for (const sig of signals) {
+          const row = el("div", "ch-row");
+          const l = el("div", "ch-row-l");
+          const tone = sig.score >= 80 ? "good" : sig.score >= 55 ? "warn" : "bad";
+          const title = el("div", "ch-row-t");
+          title.append(el("span", "", sig.agent), hub.tag(`${sig.score}/100`, tone));
+          if (sig.heavyTools?.length) {
+            title.append(hub.tag(`${t("Heavy tools")}: ${sig.heavyTools.slice(0, 2).join(", ")}`, "warn"));
+          }
+          const meta = el("div", "ch-row-m",
+            `${t("{n} sessions", { n: sig.sessions })} · P90 ${hub.fmtK(sig.windowPeakP90)}/${hub.fmtK(sig.window)} · ` +
+            `${t("Fixed baseline")} ${hub.fmtK(sig.baselineTokens)} (${hub.fmtPct(sig.baselineShare)}) · ` +
+            `${t("Cache")} ${hub.fmtPct(sig.cacheHitRate)} · ${t("Errors")} ${hub.fmtPct(sig.errorRate)}`
+          );
+          l.append(title, meta);
+          row.append(l);
+          list.append(row);
         }
-        const meta = el("div", "ch-row-m",
-          `${sig.sessions} ${t("sessions")} · P90 ${hub.fmtK(sig.windowPeakP90)}/${hub.fmtK(sig.window)} · ` +
-          `${t("Fixed baseline")} ${hub.fmtK(sig.baselineTokens)} (${hub.fmtPct(sig.baselineShare)}) · ` +
-          `${t("Cache")} ${hub.fmtPct(sig.cacheHitRate)} · ${t("Errors")} ${hub.fmtPct(sig.errorRate)}`
-        );
-        l.append(title, meta);
-        row.append(l);
-        list.append(row);
+        sec.append(list);
       }
-      sec.append(list);
       frag.append(sec);
     }
 
@@ -178,7 +223,7 @@
           title.append(hub.tag(t(lbl), tone));
         }
         if (a.memoriesCount > 0) {
-          title.append(hub.tag(`+${a.memoriesCount} ${t("memories")}`, "good"));
+          title.append(hub.tag(t("+{n} memories", { n: a.memoriesCount }), "good"));
         }
         const meta = el("div", "ch-row-m",
           `${t("Peak")} ${hub.fmtK(a.peakTokens)}/${hub.fmtK(a.window)} (${hub.fmtPct(a.peakFill)}) · ` +
@@ -188,15 +233,23 @@
         l.append(title, meta);
         const r = el("div", "ch-row-r");
         if (a.distillStatus === "pending") {
-          r.append(hub.btn(t("Distill session"), "", async () => {
+          const dBtn = hub.btn(t("Distill session"), "", () => hub.busy(dBtn, async () => {
             try {
-              await api("context/organize/distill", { sessionRef: `${a.agent}:${a.sessionId}` });
-              status?.(t("Distillation started for this session"), "ok");
-              hub.setTab("organize");
+              const res = await api("context/organize/distill", { sessionRef: `${a.agent}:${a.sessionId}` });
+              if (res?.started) {
+                status?.(t("Distillation started for this session"), "ok");
+                if (hub.isActive()) hub.setTab("organize");
+              } else if (res?.running) {
+                status?.(t("Session distillation is already running"), "warn");
+                if (hub.isActive()) hub.setTab("organize");
+              } else {
+                status?.(t("No readable turns found for this session"), "warn");
+              }
             } catch (e) {
               status?.(e.message, "err");
             }
           }));
+          r.append(dBtn);
         }
         row.append(l, r);
         list.append(row);
@@ -268,7 +321,7 @@
           const tdSig = el("td");
           for (const f of (x.flags || [])) {
             const tone = f === "missing" || f === "gone" ? "bad" : "warn";
-            tdSig.append(hub.tag(f, tone), " ");
+            tdSig.append(hub.tag(flagLabel(f), tone), " ");
           }
           tr.append(tdSig);
           tb.append(tr);
@@ -294,7 +347,7 @@
             el("td", "num", hub.fmtK(x.estTokens))
           );
           const tdSig = el("td");
-          for (const f of (x.flags || [])) tdSig.append(hub.tag(f, "warn"), " ");
+          for (const f of (x.flags || [])) tdSig.append(hub.tag(flagLabel(f), "warn"), " ");
           tr.append(tdSig);
           tb.append(tr);
         }

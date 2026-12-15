@@ -6,15 +6,37 @@
 
   let kindFilter = "all";
   const selected = new Set();
+  let cachedData = null;
+  hub.registerLeave?.(() => { cachedData = null; });
+
+  const LEVEL_NAMES = { low: "low", medium: "medium", high: "high" };
+  const ASSET_KIND_NAMES = {
+    session: "Sessions",
+    memory: "Memory",
+    skill: "Skill",
+    instruction: "Instruction",
+    tool: "Tool",
+  };
+  const levelLabel = (v) => t(LEVEL_NAMES[v] || v || "");
+  const assetKindLabel = (v) => t(ASSET_KIND_NAMES[v] || v || "");
 
   hub.renderers.clean = async function renderClean(body, acts, opts) {
-    acts.replaceChildren(
-      hub.btn(t("Rescan dry-run"), "", () => hub.loadActive())
-    );
+    const rescanBtn = hub.btn(t("Rescan dry-run"), "", () => hub.busy(rescanBtn, async () => {
+      cachedData = null;
+      await hub.loadActive({ force: true });
+    }));
+    acts.replaceChildren(rescanBtn);
 
-    body.replaceChildren(el("div", "ch-empty", t("Scanning sessions, memories, skills and tools…")));
-    const data = await api("context/clean/preview");
-    if (opts?.stale?.()) return;
+    let data = cachedData;
+    if (!data || opts?.force) {
+      if (!data) {
+        body.replaceChildren(el("div", "ch-empty", t("Scanning sessions, memories, skills and tools…")));
+      }
+      data = await api("context/clean/preview");
+      if (opts?.stale?.()) return;
+      cachedData = data;
+    }
+
     const prev = data.preview || { items: [], findings: [], counts: {} };
     const items = prev.items || [];
     const findings = prev.findings || [];
@@ -54,7 +76,7 @@
         const l = el("div", "ch-row-l");
         const title = el("div", "ch-row-t");
         title.append(
-          hub.tag(f.severity, f.severity === "high" ? "bad" : f.severity === "medium" ? "warn" : ""),
+          hub.tag(levelLabel(f.severity), f.severity === "high" ? "bad" : f.severity === "medium" ? "warn" : ""),
           el("span", "ch-mono", `${f.targetKind}:${f.targetName}`),
           el("span", "", f.message)
         );
@@ -64,6 +86,9 @@
         list.append(row);
       }
       card.append(list);
+      if (findings.length > 20) {
+        card.append(el("p", "ch-note", t("+{n} more", { n: findings.length - 20 })));
+      }
       frag.append(card);
     }
 
@@ -83,45 +108,58 @@
     const shown = items.filter((x) => kindFilter === "all" || x.assetKind === kindFilter);
     const actRight = el("div", "ch-row-r");
 
-    const applyBtn = hub.btn("", "pri", async () => {
-      const ids = shown.filter((x) => selected.has(x.id)).map((x) => x.id);
-      if (!ids.length) return;
-      applyBtn.disabled = true;
+    const applyBtn = hub.btn("", "pri", () => hub.busy(applyBtn, async () => {
+      const picked = shown.filter((x) => selected.has(x.id));
+      if (!picked.length) return;
+      const revCount = picked.filter((x) => x.canUndo).length;
+      const irrevCount = picked.length - revCount;
+      const ok = await confirmAction(
+        irrevCount > 0 ? t("Apply irreversible cleanup?") : t("Apply selected cleanup?"),
+        irrevCount > 0
+          ? t("Selected: {rev} reversible, {irrev} irreversible. Irreversible deletions cannot be undone.", { rev: revCount, irrev: irrevCount })
+          : t("Selected: {rev} reversible, 0 irreversible. You can undo this run from this page.", { rev: revCount }),
+        t("Clean selected")
+      );
+      if (!ok) return;
       try {
-        await api("context/clean/apply", { ids });
+        await api("context/clean/apply", { ids: picked.map((x) => x.id) });
         selected.clear();
+        cachedData = null;
         status?.(t("Selected cleanup items processed"), "ok");
-        hub.loadActive();
+        if (!opts?.stale?.() && hub.isActive()) hub.loadActive({ force: true });
       } catch (e) {
         status?.(e.message, "err");
-      } finally {
-        applyBtn.disabled = false;
       }
-    });
+    }));
 
     const refreshBtn = () => {
-      const n = shown.filter((x) => selected.has(x.id)).length;
+      const picked = shown.filter((x) => selected.has(x.id));
+      const n = picked.length;
+      const hasIrrev = picked.some((x) => !x.canUndo);
       applyBtn.textContent = n ? `${t("Clean selected")} (${n})` : t("Select safe items to clean");
       applyBtn.disabled = n === 0;
+      applyBtn.classList.toggle("danger", hasIrrev);
     };
 
     actRight.append(
       hub.btn(t("Select all low-risk"), "", () => {
         for (const it of shown) {
-          if (it.canAutoApply && it.risk === "low") selected.add(it.id);
+          if (it.canAutoApply && it.risk === "low" && it.canUndo !== false) selected.add(it.id);
         }
         hub.loadActive();
       })
     );
     const activeUndo = undos.find((u) => !u.undone);
     if (activeUndo) {
-      actRight.append(hub.btn(t("Undo last cleanup"), "", async () => {
+      const undoBtn = hub.btn(t("Undo last cleanup"), "", () => hub.busy(undoBtn, async () => {
         try {
           await api("context/clean/undo", { id: activeUndo.id });
+          cachedData = null;
           status?.(t("Cleanup reverted"), "ok");
-          hub.loadActive();
+          if (!opts?.stale?.() && hub.isActive()) hub.loadActive({ force: true });
         } catch (e) { status?.(e.message, "err"); }
       }));
+      actRight.append(undoBtn);
     }
     actRight.append(applyBtn);
     fBar.append(actRight);
@@ -149,10 +187,12 @@
         const title = el("div", "ch-row-t");
         const riskTone = it.risk === "high" ? "bad" : it.risk === "medium" ? "warn" : "good";
         title.append(
-          hub.tag(it.assetKind, "accent"),
-          hub.tag(it.risk, riskTone),
+          hub.tag(assetKindLabel(it.assetKind), "accent"),
+          hub.tag(levelLabel(it.risk), riskTone),
           el("span", "", it.title),
-          it.canUndo ? hub.tag(t("Reversible"), "") : el("span")
+          it.canUndo
+            ? hub.tag(t("Reversible"), "")
+            : (it.canAutoApply ? hub.tag(t("Irreversible"), "bad") : hub.tag(t("Advisory"), "warn"))
         );
         l.append(title, el("div", "ch-row-m", it.reason));
         row.append(cb, l);

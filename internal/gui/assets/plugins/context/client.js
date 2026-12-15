@@ -52,6 +52,18 @@
     registerLeave(fn) {
       if (typeof fn === "function") hub.leaveHooks.push(fn);
     },
+    isActive() {
+      return !!(hub.page && !hub.page.hidden);
+    },
+    async busy(button, fn) {
+      if (button?.disabled) return;
+      if (button) button.disabled = true;
+      try {
+        return await fn();
+      } finally {
+        if (button) button.disabled = false;
+      }
+    },
     fmtK,
     fmtPct,
     btn,
@@ -63,17 +75,20 @@
       hub.tab = id;
       try { localStorage.setItem("magpie.contextHubTab", id); } catch {}
       hub.drawTabs();
-      hub.loadActive(opts);
+      if (hub.isActive()) hub.loadActive(opts);
     },
     drawTabs() {
       if (!hub.page) return;
       const strip = hub.page.querySelector(".lib-tabs");
       if (!strip) return;
+      strip.setAttribute("aria-label", t("Context"));
       strip.replaceChildren();
       for (const [id, label] of TABS) {
         const b = el("button", "opt" + (id === hub.tab ? " on" : ""), t(label));
         b.type = "button";
         b.dataset.tab = id;
+        b.setAttribute("role", "tab");
+        b.setAttribute("aria-selected", String(id === hub.tab));
         b.onclick = () => {
           if (hub.tab === id) return;
           hub.setTab(id);
@@ -84,10 +99,10 @@
       if (typeof navSubs === "function") navSubs();
     },
     async loadActive(opts) {
-      if (!hub.body) return;
+      if (!hub.body || !hub.isActive()) return;
       const seq = ++hub.loadSeq;
-      const stale = () => seq !== hub.loadSeq;
-      if (hub.headActs) hub.headActs.replaceChildren();
+      const stale = () => seq !== hub.loadSeq || !hub.isActive();
+      if (!opts?.quiet && hub.headActs) hub.headActs.replaceChildren();
       const fn = hub.renderers[hub.tab];
       if (!fn) {
         hub.body.replaceChildren(el("div", "ch-empty", t("Loading…")));

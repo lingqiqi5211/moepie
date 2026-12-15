@@ -220,6 +220,14 @@ type StatsView struct {
 	Daily           []DayStat    `json:"daily"`
 }
 
+var windowsReservedSpaceNames = map[string]bool{
+	"con": true, "prn": true, "aux": true, "nul": true,
+	"com1": true, "com2": true, "com3": true, "com4": true, "com5": true,
+	"com6": true, "com7": true, "com8": true, "com9": true,
+	"lpt1": true, "lpt2": true, "lpt3": true, "lpt4": true, "lpt5": true,
+	"lpt6": true, "lpt7": true, "lpt8": true, "lpt9": true,
+}
+
 // NormalizeSpace cleans a space identifier into a safe directory segment.
 func NormalizeSpace(raw string) string {
 	s := strings.TrimSpace(strings.ToLower(raw))
@@ -236,11 +244,15 @@ func NormalizeSpace(raw string) string {
 		}
 	}
 	out := strings.Trim(b.String(), "-_")
+	runes := []rune(out)
+	if len(runes) > 48 {
+		out = strings.TrimRight(string(runes[:48]), "-_")
+	}
 	if out == "" {
 		return GlobalSpace
 	}
-	if len(out) > 48 {
-		out = out[:48]
+	if windowsReservedSpaceNames[out] {
+		out += "-space"
 	}
 	return out
 }

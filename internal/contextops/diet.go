@@ -2,7 +2,9 @@ package contextops
 
 import (
 	"fmt"
+	"slices"
 	"sort"
+	"strings"
 
 	"github.com/yetone/magpie/internal/library"
 )
@@ -56,15 +58,22 @@ func BuildPromptDiet(report ReviewReport, lib *library.View) []DietAdvice {
 
 	// 2. Oversized shared or per-agent instructions (>= 3000 estimated tokens).
 	for _, ins := range report.Assets.Instructions {
+		if len(ins.Agents) == 0 {
+			continue
+		}
 		if ins.EstTokens >= 3000 {
+			name := strings.TrimSpace(ins.Name)
+			if name == "" {
+				name = "Default"
+			}
 			out = append(out, DietAdvice{
-				ID:                  "diet:instruction:" + ins.Name,
+				ID:                  "diet:instruction:" + name,
 				AssetKind:           "instruction",
-				Name:                ins.Name,
+				Name:                name,
 				CurrentTokens:       ins.EstTokens,
 				EstimatedSaveTokens: ins.EstTokens / 3,
 				Severity:            "warn",
-				Title:               fmt.Sprintf("Instruction \"%s\" adds ~%d tokens to every conversation", ins.Name, ins.EstTokens),
+				Title:               fmt.Sprintf("Instruction \"%s\" adds ~%d tokens to every conversation", name, ins.EstTokens),
 				Reason:              "Long always-loaded instructions reduce cacheable room and dilute task focus.",
 				ActionHint:          "Move infrequent workflows into on-demand skills or project-scoped files.",
 			})
@@ -72,9 +81,23 @@ func BuildPromptDiet(report ReviewReport, lib *library.View) []DietAdvice {
 	}
 
 	// 3. Idle enabled skills or skills with bloated trigger descriptions.
+	skillOffHere := map[string]bool{}
+	if lib != nil {
+		for _, lsk := range lib.Skills {
+			if lsk.OffHere {
+				skillOffHere[lsk.Name] = true
+			}
+		}
+	}
+	hasSkillHits := slices.ContainsFunc(report.Assets.Skills, func(sk AssetStat) bool {
+		return sk.Hits > 0
+	})
 	var unusedSkills []AssetStat
 	unusedTokens := 0
 	for _, sk := range report.Assets.Skills {
+		if len(sk.Agents) == 0 || skillOffHere[sk.Name] {
+			continue
+		}
 		if sk.DescChars >= 260 {
 			out = append(out, DietAdvice{
 				ID:                  "diet:skill-desc:" + sk.Name,
@@ -88,11 +111,13 @@ func BuildPromptDiet(report ReviewReport, lib *library.View) []DietAdvice {
 				ActionHint:          "Tighten the frontmatter description to 1-2 crisp sentences.",
 			})
 		}
-		for _, f := range sk.Flags {
-			if f == "unused" {
-				unusedSkills = append(unusedSkills, sk)
-				unusedTokens += sk.EstTokens
-				break
+		if hasSkillHits {
+			for _, f := range sk.Flags {
+				if f == "unused" {
+					unusedSkills = append(unusedSkills, sk)
+					unusedTokens += sk.EstTokens
+					break
+				}
 			}
 		}
 	}
@@ -110,11 +135,17 @@ func BuildPromptDiet(report ReviewReport, lib *library.View) []DietAdvice {
 		})
 	}
 
-	// 4. Heavy MCP tool definition footprint when MCP Router is off.
-	mcpDefTotal := 0
+	// 4. Heavy MCP tool definition footprint when MCP Router is off (measured per agent, max across agents).
+	mcpDefByAgent := map[string]int{}
 	for _, ts := range report.Assets.Tools {
 		if ts.IsMCP {
-			mcpDefTotal += ts.AvgDefTokens
+			mcpDefByAgent[ts.Agent] += ts.AvgDefTokens
+		}
+	}
+	mcpDefTotal := 0
+	for _, tok := range mcpDefByAgent {
+		if tok > mcpDefTotal {
+			mcpDefTotal = tok
 		}
 	}
 	if mcpDefTotal >= 6000 && (lib == nil || !lib.MCPHub) {

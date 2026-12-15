@@ -27,21 +27,40 @@
     depends: "var(--c6)",
   };
 
+  const KIND_NAMES = {
+    fact: "Fact",
+    rule: "Rule",
+    preference: "Preference",
+    procedure: "Procedure",
+    reference: "Reference",
+    profile: "Profile",
+    episode: "Episode",
+  };
+  const kindLabel = (k) => t(KIND_NAMES[k] || k || "");
+
+  const STATUS_NAMES = {
+    active: "Active",
+    superseded: "Superseded",
+    archived: "Archived",
+  };
+  const statusLabel = (s) => t(STATUS_NAMES[s] || s || "");
+
   hub.renderers.memory = async function renderMemory(body, acts, opts) {
     clearTimeout(searchTimer);
     searchTimer = 0;
+    const reindexBtn = hub.btn(t("Rebuild index"), "", () => hub.busy(reindexBtn, async () => {
+      try {
+        const st = await api("memory/reindex", {});
+        status?.(`${t("Index rebuilt")}: ${st.total || 0}`, "ok");
+        if (hub.isActive()) hub.loadActive();
+      } catch (e) {
+        status?.(e.message, "err");
+      }
+    }));
     acts.replaceChildren(
       hub.btn(t("Add memory"), "pri", () => { showAddForm = !showAddForm; showImportForm = false; hub.loadActive(); }),
       hub.btn(t("Import external"), "", () => { showImportForm = !showImportForm; showAddForm = false; hub.loadActive(); }),
-      hub.btn(t("Rebuild index"), "", async () => {
-        try {
-          const st = await api("memory/reindex", {});
-          status?.(`${t("Index rebuilt")}: ${st.total || 0}`, "ok");
-          hub.loadActive();
-        } catch (e) {
-          status?.(e.message, "err");
-        }
-      })
+      reindexBtn
     );
 
     const [stats, inboxRes] = await Promise.all([
@@ -110,6 +129,8 @@
       ctrls.append(magpie.ui.menu(spaceOpts, spaceFilter, "All spaces", (v) => {
         spaceFilter = v;
         shownLimit = 100;
+        graphRoot = "";
+        selectedNode = null;
         hub.loadActive();
       }));
 
@@ -128,6 +149,7 @@
 
         const qIn = el("input", "ch-input");
         qIn.placeholder = t("Search memories (EN / CJK FTS5)…");
+        qIn.setAttribute("aria-label", t("Search memories (EN / CJK FTS5)…"));
         qIn.value = query;
         let composing = false;
         const scheduleSearch = () => {
@@ -148,12 +170,46 @@
     if (mode === "inbox") {
       frag.append(buildInboxView(inboxItems));
     } else if (mode === "graph") {
-      const gq = `memory/graph?depth=2` +
+      const buildGQ = () => `memory/graph?depth=2` +
         (graphRoot ? `&id=${encodeURIComponent(graphRoot)}` : "") +
         (spaceFilter !== "all" ? `&space=${encodeURIComponent(spaceFilter)}` : "");
-      const graph = await api(gq);
+      let graph = null;
+      let graphErr = null;
+      try {
+        graph = await api(buildGQ());
+      } catch (e) {
+        if (opts?.stale?.()) return;
+        if (graphRoot) {
+          const missingId = graphRoot;
+          graphRoot = "";
+          selectedNode = null;
+          try {
+            graph = await api(buildGQ());
+            if (opts?.stale?.()) return;
+            status?.(t("Graph root {id} is no longer available; showing whole space", { id: missingId }), "warn");
+          } catch (e2) {
+            graphErr = e2;
+          }
+        } else {
+          graphErr = e;
+        }
+      }
       if (opts?.stale?.()) return;
-      frag.append(buildGraphView(graph));
+      if (graphErr) {
+        const errSec = el("div", "ch-sec");
+        errSec.append(el("div", "ch-empty", String(graphErr?.message || graphErr)));
+        const rec = el("div", "ch-row-r");
+        rec.append(hub.btn(t("Show whole space"), "", () => {
+          graphRoot = "";
+          selectedNode = null;
+          spaceFilter = "all";
+          hub.loadActive();
+        }));
+        errSec.append(rec);
+        frag.append(errSec);
+      } else {
+        frag.append(buildGraphView(graph));
+      }
     } else {
       const sq = `memory?limit=${shownLimit}&offset=0&status=${encodeURIComponent(statusFilter)}` +
         (spaceFilter !== "all" ? `&space=${encodeURIComponent(spaceFilter)}` : "") +
@@ -174,42 +230,47 @@
     const form = el("div", "ch-form");
     const titleIn = el("input", "ch-input");
     titleIn.placeholder = t("Title");
+    titleIn.setAttribute("aria-label", t("Title"));
     const spaceIn = el("input", "ch-input");
     spaceIn.placeholder = t("Space (default: global)");
+    spaceIn.setAttribute("aria-label", t("Space (default: global)"));
     spaceIn.value = spaceFilter !== "all" ? spaceFilter : "global";
     let pickedKind = "fact";
     const kindMenu = magpie.ui.menu(
-      ["fact", "rule", "preference", "procedure", "reference", "profile", "episode"].map((k) => ({ v: k, name: k })),
+      ["fact", "rule", "preference", "procedure", "reference", "profile", "episode"].map((k) => ({ v: k, name: kindLabel(k) })),
       pickedKind,
       "Kind",
       (v) => { pickedKind = v; }
     );
     const tagsIn = el("input", "ch-input");
     tagsIn.placeholder = t("Tags (comma separated)");
+    tagsIn.setAttribute("aria-label", t("Tags (comma separated)"));
     const bodyIn = el("textarea", "ch-textarea ch-form-full");
     bodyIn.placeholder = t("Memory content in Markdown…");
+    bodyIn.setAttribute("aria-label", t("Memory content in Markdown…"));
     form.append(titleIn, spaceIn, kindMenu, tagsIn, bodyIn);
 
     const foot = el("div", "ch-row-r");
+    const saveBtn = hub.btn(t("Save"), "pri", () => hub.busy(saveBtn, async () => {
+      try {
+        const tags = tagsIn.value.split(",").map((x) => x.trim()).filter(Boolean);
+        await api("memory", {
+          title: titleIn.value,
+          body: bodyIn.value,
+          space: spaceIn.value || "global",
+          kind: pickedKind,
+          tags,
+          importance: 0.75,
+        });
+        showAddForm = false;
+        status?.(t("Memory saved"), "ok");
+        if (hub.isActive()) hub.loadActive();
+      } catch (e) {
+        status?.(e.message, "err");
+      }
+    }));
     foot.append(
-      hub.btn(t("Save"), "pri", async () => {
-        try {
-          const tags = tagsIn.value.split(",").map((x) => x.trim()).filter(Boolean);
-          await api("memory", {
-            title: titleIn.value,
-            body: bodyIn.value,
-            space: spaceIn.value || "global",
-            kind: pickedKind,
-            tags,
-            importance: 0.75,
-          });
-          showAddForm = false;
-          status?.(t("Memory saved"), "ok");
-          hub.loadActive();
-        } catch (e) {
-          status?.(e.message, "err");
-        }
-      }),
+      saveBtn,
       hub.btn(t("Cancel"), "", () => { showAddForm = false; hub.loadActive(); })
     );
     card.append(form, foot);
@@ -224,25 +285,29 @@
     );
     const controls = el("div", "ch-controls");
     let importKind = "claude-mem";
+    const placeholderFor = (k) => k === "markdown"
+      ? t("Path to a folder containing .md files")
+      : t("Optional path (empty auto-detects ~/.claude-mem/claude-mem.db)");
+    const pathIn = el("input", "ch-input");
+    pathIn.placeholder = placeholderFor(importKind);
+    pathIn.setAttribute("aria-label", t("Import path"));
     const kindSeg = segs([
       ["claude-mem", "claude-mem SQLite"],
       ["markdown", "Markdown"],
-    ], importKind, (v) => { importKind = v; });
-    const pathIn = el("input", "ch-input");
-    pathIn.placeholder = t("Optional path (empty auto-detects ~/.claude-mem/claude-mem.db)");
-    const goBtn = hub.btn(t("Import now"), "pri", async () => {
-      goBtn.disabled = true;
+    ], importKind, (v) => {
+      importKind = v;
+      pathIn.placeholder = placeholderFor(v);
+    });
+    const goBtn = hub.btn(t("Import now"), "pri", () => hub.busy(goBtn, async () => {
       try {
         const rep = await api("memory/import", { kind: importKind, path: pathIn.value.trim() });
         status?.(`${t("Imported")}: ${rep.imported}, ${t("Skipped")}: ${rep.skipped}`, "ok");
         showImportForm = false;
-        hub.loadActive();
+        if (hub.isActive()) hub.loadActive();
       } catch (e) {
         status?.(e.message, "err");
-      } finally {
-        goBtn.disabled = false;
       }
-    });
+    }));
     controls.append(kindSeg, pathIn, goBtn, hub.btn(t("Cancel"), "", () => { showImportForm = false; hub.loadActive(); }));
     card.append(controls);
     return card;
@@ -265,10 +330,10 @@
         el("span", "ch-mono", m.id),
         el("span", "", m.title),
         hub.tag(m.space, "accent"),
-        hub.tag(m.kind, "")
+        hub.tag(kindLabel(m.kind), "")
       );
       if (m.fixed) title.append(hub.tag(t("Fixed"), "good"));
-      if (m.status !== "active") title.append(hub.tag(m.status, "warn"));
+      if (m.status !== "active") title.append(hub.tag(statusLabel(m.status), "warn"));
 
       const bodyPreview = (m.body || "").length > 220 ? m.body.slice(0, 220) + "…" : (m.body || "");
       const meta = el("div", "ch-row-m", bodyPreview);
@@ -290,19 +355,31 @@
         hub.loadActive();
       }));
       if (m.status === "archived") {
-        r.append(hub.btn(t("Restore"), "", async () => {
+        const restBtn = hub.btn(t("Restore"), "", () => hub.busy(restBtn, async () => {
           try {
             await api("memory/status", { ids: [m.id], status: "active" });
-            hub.loadActive();
+            status?.(t("Memory restored"), "ok");
+            if (hub.isActive()) hub.loadActive();
           } catch (e) { status?.(e.message, "err"); }
         }));
+        r.append(restBtn);
       } else {
-        r.append(hub.btn(t("Archive"), "", async () => {
+        const archBtn = hub.btn(t("Archive"), "", () => hub.busy(archBtn, async () => {
+          if (m.fixed) {
+            const ok = await confirmAction(
+              t("Archive fixed memory?"),
+              t("This memory is pinned/fixed. Archiving hides it from active recall until restored."),
+              t("Archive")
+            );
+            if (!ok) return;
+          }
           try {
             await api("memory/status", { ids: [m.id], status: "archived" });
-            hub.loadActive();
+            status?.(t("Memory archived"), "ok");
+            if (hub.isActive()) hub.loadActive();
           } catch (e) { status?.(e.message, "err"); }
         }));
+        r.append(archBtn);
       }
       row.append(l, r);
       list.append(row);
@@ -344,6 +421,8 @@
     const svg = document.createElementNS(svgNS, "svg");
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
     svg.setAttribute("class", "ch-graph-svg");
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", t("Knowledge graph"));
 
     const defs = document.createElementNS(svgNS, "defs");
     const marker = document.createElementNS(svgNS, "marker");
@@ -424,6 +503,9 @@
       const p = pos[n.id];
       const g = document.createElementNS(svgNS, "g");
       g.setAttribute("class", "ch-node");
+      g.setAttribute("tabindex", "0");
+      g.setAttribute("role", "button");
+      g.setAttribute("aria-label", `${n.title || n.id} (${kindLabel(n.kind)}, ${n.space})`);
       const rect = document.createElementNS(svgNS, "rect");
       rect.setAttribute("x", p.x - 69);
       rect.setAttribute("y", p.y - 16);
@@ -445,19 +527,26 @@
       txt.textContent = label.length > 16 ? label.slice(0, 16) + "…" : label;
 
       g.append(rect, txt);
-      g.onclick = () => {
+      const activate = () => {
         selectedNode = n;
         graphRoot = n.id;
         hub.loadActive();
+      };
+      g.onclick = activate;
+      g.onkeydown = (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          activate();
+        }
       };
       svg.append(g);
     }
 
     const detail = el("div", "ch-card");
-    const cur = selectedNode || shown[0];
+    const cur = nodes.find((x) => x.id === selectedNode?.id) || shown[0];
     detail.append(
       el("span", "ch-sec-title", cur.title || cur.id),
-      el("div", "ch-row-m", `ID: ${cur.id} · ${cur.space} · ${cur.kind} · ${cur.status}`),
+      el("div", "ch-row-m", `ID: ${cur.id} · ${cur.space} · ${kindLabel(cur.kind)} · ${statusLabel(cur.status)}`),
       cur.sourceThread ? el("div", "ch-row-m", `${t("Source session")}: ${cur.sourceThread}`) : el("div", "ch-row-m", t("Click any node to center its 2-hop evolution subgraph."))
     );
     const relEdges = edges.filter((e) => e.srcId === cur.id || e.dstId === cur.id);
@@ -484,13 +573,13 @@
       const card = el("div", "ch-card");
       const head = el("div", "ch-sec-head");
       const left = el("div", "ch-row-t");
-      left.append(hub.tag("CONFLICT", "warn"), el("span", "", it.conflictTitle || it.conflictId));
+      left.append(hub.tag(t("Memory conflict"), "warn"), el("span", "", it.conflictTitle || it.conflictId));
       head.append(left, el("span", "ch-note", it.reason || ""));
 
       const diff = el("div", "ch-diff");
       const oldBox = el("div", "ch-diff-box");
       oldBox.append(
-        el("strong", "", `${t("Existing")} (${it.conflictFixed ? t("Fixed") : `imp ${it.conflictImportance}`})`),
+        el("strong", "", `${t("Existing")} (${it.conflictFixed ? t("Fixed") : t("Importance {n}", { n: it.conflictImportance })})`),
         el("div", "", it.conflictBody || "")
       );
       const newBox = el("div", "ch-diff-box");
@@ -511,7 +600,7 @@
         try {
           await api("memory/inbox/resolve", { id: it.id, action });
           status?.(t("Conflict resolved"), "ok");
-          hub.loadActive();
+          if (hub.isActive()) hub.loadActive();
         } catch (e) {
           busy = false;
           for (const b of btns) b.disabled = false;

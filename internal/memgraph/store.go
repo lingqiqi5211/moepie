@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -54,6 +55,13 @@ func metaPath() string    { return filepath.Join(MemoryDir(), "meta.json") }
 func journalPath() string { return filepath.Join(MemoryDir(), "journal.json") }
 
 func loadMetaUnlocked() (*storeMeta, error) {
+	if _, err := replayJournalUnlocked(); err != nil {
+		return nil, err
+	}
+	return readMetaFileUnlocked()
+}
+
+func readMetaFileUnlocked() (*storeMeta, error) {
 	m := &storeMeta{
 		FileHashes: map[string]string{},
 		Uses:       map[string]*useMeta{},
@@ -89,7 +97,7 @@ func loadMetaUnlocked() (*storeMeta, error) {
 	return m, nil
 }
 
-func saveMetaUnlocked(m *storeMeta) error {
+func encodeMeta(m *storeMeta) ([]byte, error) {
 	// Trim daily stats older than 400 days and tombstones older than 180 days.
 	cutDay := time.Now().AddDate(0, 0, -400).Format("2006-01-02")
 	for d := range m.Daily {
@@ -103,14 +111,21 @@ func saveMetaUnlocked(m *storeMeta) error {
 			delete(m.Removed, id)
 		}
 	}
+	b, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
+func saveMetaUnlocked(m *storeMeta) error {
 	if err := os.MkdirAll(MemoryDir(), 0o700); err != nil {
 		return err
 	}
-	b, err := json.MarshalIndent(m, "", "  ")
+	b, err := encodeMeta(m)
 	if err != nil {
 		return err
 	}
-	b = append(b, '\n')
 	return edit.WriteAtomic(metaPath(), b)
 }
 
@@ -138,33 +153,52 @@ func addReinforceDay(days []string, day string) []string {
 	return days
 }
 
+func removeWithRetry(path string) error {
+	var err error
+	for i := 0; i < 10; i++ {
+		err = os.Remove(path)
+		if err == nil || errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if runtime.GOOS != "windows" {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return err
+}
+
 // replayJournalUnlocked finishes any interrupted multi-file write before reads/writes.
-func replayJournalUnlocked() error {
+func replayJournalUnlocked() (bool, error) {
 	b, err := os.ReadFile(journalPath())
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return fmt.Errorf("read memory journal: %w", err)
+		return false, fmt.Errorf("read memory journal: %w", err)
 	}
 	var jf journalFile
 	if err := json.Unmarshal(b, &jf); err != nil {
-		return fmt.Errorf("parse memory journal: %w", err)
+		return false, fmt.Errorf("parse memory journal: %w", err)
 	}
 	for _, op := range jf.Ops {
 		if op.Delete {
-			_ = os.Remove(op.Path)
+			if err := removeWithRetry(op.Path); err != nil {
+				return false, fmt.Errorf("replay delete %s: %w", op.Path, err)
+			}
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(op.Path), 0o700); err != nil {
-			return err
+			return false, err
 		}
 		if err := edit.WriteAtomic(op.Path, []byte(op.Content)); err != nil {
-			return err
+			return false, err
 		}
 	}
-	_ = os.Remove(journalPath())
-	return nil
+	if err := removeWithRetry(journalPath()); err != nil {
+		return true, fmt.Errorf("remove memory journal: %w", err)
+	}
+	return true, nil
 }
 
 func commitOpsUnlocked(ops []journalOp) error {
@@ -185,7 +219,9 @@ func commitOpsUnlocked(ops []journalOp) error {
 	}
 	for _, op := range ops {
 		if op.Delete {
-			_ = os.Remove(op.Path)
+			if err := removeWithRetry(op.Path); err != nil {
+				return fmt.Errorf("delete %s: %w", op.Path, err)
+			}
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(op.Path), 0o700); err != nil {
@@ -196,9 +232,26 @@ func commitOpsUnlocked(ops []journalOp) error {
 		}
 	}
 	if len(ops) > 1 {
-		_ = os.Remove(journalPath())
+		if err := removeWithRetry(journalPath()); err != nil {
+			return fmt.Errorf("remove memory journal: %w", err)
+		}
 	}
 	return nil
+}
+
+func commitOpsWithMetaUnlocked(ops []journalOp, meta *storeMeta) error {
+	if len(ops) == 0 {
+		return nil
+	}
+	metaBytes, err := encodeMeta(meta)
+	if err != nil {
+		return err
+	}
+	fullOps := append(slices.Clone(ops), journalOp{
+		Path:    metaPath(),
+		Content: string(metaBytes),
+	})
+	return commitOpsUnlocked(fullOps)
 }
 
 type frontMatter struct {
@@ -271,14 +324,32 @@ func EncodeMarkdown(m *Memory) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+func isFrontmatterFence(line string) bool {
+	return strings.TrimRight(line, " \t") == "---"
+}
+
+func deriveFileID(defaultSpace, path string) string {
+	key := filepath.ToSlash(filepath.Clean(path))
+	if root := MemoryDir(); root != "" {
+		if rel, err := filepath.Rel(root, path); err == nil && rel != "" && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			key = filepath.ToSlash(rel)
+		}
+	}
+	if key == "" || key == "." || !strings.Contains(key, "/") {
+		key = NormalizeSpace(defaultSpace) + "/" + filepath.Base(path)
+	}
+	return "file-" + sha256Hex([]byte(key))[:8]
+}
+
 // DecodeMarkdown parses a Markdown memory file, gracefully supporting hand-added
 // plain Markdown files without frontmatter while rejecting malformed YAML.
 func DecodeMarkdown(defaultSpace string, archived bool, path string, data []byte, mod time.Time) (*Memory, error) {
+	data = edit.TrimBOM(data)
 	text := strings.ReplaceAll(string(data), "\r\n", "\n")
-	base := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	base := strings.TrimSpace(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))
 
 	m := &Memory{
-		ID:          base,
+		ID:          deriveFileID(defaultSpace, path),
 		Space:       NormalizeSpace(defaultSpace),
 		Kind:        KindFact,
 		Importance:  0.5,
@@ -293,19 +364,39 @@ func DecodeMarkdown(defaultSpace string, archived bool, path string, data []byte
 		m.Status = StatusArchived
 	}
 
-	if strings.HasPrefix(text, "---\n") {
-		rest := text[4:]
-		idx := strings.Index(rest, "\n---\n")
-		endLen := 5
-		if idx < 0 && strings.HasSuffix(rest, "\n---") {
-			idx = len(rest) - 4
-			endLen = 4
+	firstNL := strings.IndexByte(text, '\n')
+	if firstNL >= 0 && isFrontmatterFence(text[:firstNL]) {
+		rest := text[firstNL+1:]
+		pos := 0
+		foundClose := false
+		var fmRaw, bodyRaw string
+		for pos <= len(rest) {
+			nl := strings.IndexByte(rest[pos:], '\n')
+			var line string
+			var nextPos int
+			if nl < 0 {
+				line = rest[pos:]
+				nextPos = len(rest)
+			} else {
+				line = rest[pos : pos+nl]
+				nextPos = pos + nl + 1
+			}
+			if isFrontmatterFence(line) {
+				fmRaw = rest[:pos]
+				bodyRaw = rest[nextPos:]
+				foundClose = true
+				break
+			}
+			if nl < 0 {
+				break
+			}
+			pos = nextPos
 		}
-		if idx < 0 {
+		if !foundClose {
 			return nil, fmt.Errorf("%s: unterminated YAML frontmatter", path)
 		}
 		var fm frontMatter
-		if err := yaml.Unmarshal([]byte(rest[:idx]), &fm); err != nil {
+		if err := yaml.Unmarshal([]byte(fmRaw), &fm); err != nil {
 			return nil, fmt.Errorf("%s: invalid YAML frontmatter: %w", path, err)
 		}
 		if id := strings.TrimSpace(fm.ID); id != "" && IsValidID(id) {
@@ -352,7 +443,7 @@ func DecodeMarkdown(defaultSpace string, archived bool, path string, data []byte
 				Note:   strings.TrimSpace(lk.Note),
 			})
 		}
-		m.Body = strings.TrimSpace(rest[idx+endLen:])
+		m.Body = strings.TrimSpace(bodyRaw)
 	} else {
 		// Hand-added plain Markdown file: mark as user-owned & fixed so machine tidy never overwrites it.
 		m.Fixed = true
@@ -374,7 +465,11 @@ func DecodeMarkdown(defaultSpace string, archived bool, path string, data []byte
 			}
 		}
 		if m.Title == "" {
-			m.Title = m.ID
+			if base != "" {
+				m.Title = base
+			} else {
+				m.Title = m.ID
+			}
 		}
 	}
 	return m, nil
@@ -438,8 +533,16 @@ type scannedFile struct {
 // scanAllUnlocked walks MemoryDir() and ArchiveDir(), parsing every readable
 // .md file while skipping (never overwriting) corrupted files.
 func scanAllUnlocked(meta *storeMeta) ([]scannedFile, []string, error) {
-	if err := replayJournalUnlocked(); err != nil {
+	replayed, err := replayJournalUnlocked()
+	if err != nil {
 		return nil, nil, err
+	}
+	if replayed && meta != nil {
+		fresh, err := readMetaFileUnlocked()
+		if err != nil {
+			return nil, nil, err
+		}
+		*meta = *fresh
 	}
 	root := MemoryDir()
 	if _, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
@@ -544,57 +647,39 @@ type SaveInput struct {
 
 func newID() string { return strings.ReplaceAll(uuid.NewString(), "-", "")[:12] }
 
-// Save creates a new memory or updates an existing one atomically.
-// Machine saves (ByUser == false) never overwrite a user-fixed memory.
-func Save(in SaveInput) (*Memory, bool, error) {
-	storeMu.Lock()
-	defer storeMu.Unlock()
-
-	meta, err := loadMetaUnlocked()
-	if err != nil {
-		return nil, false, err
+func deriveTitle(title, body string) string {
+	title = strings.TrimSpace(title)
+	if title != "" {
+		return title
 	}
-	scanned, _, err := scanAllUnlocked(meta)
-	if err != nil {
-		return nil, false, err
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return ""
 	}
-
-	now := time.Now()
-	var existing *scannedFile
-	if reqID := strings.TrimSpace(in.ID); reqID != "" {
-		if !IsValidID(reqID) {
-			return nil, false, fmt.Errorf("invalid memory id %q", reqID)
-		}
-		sc, rerr := resolveMemoryLocked(scanned, reqID)
-		if rerr != nil && !errors.Is(rerr, ErrNotFound) {
-			return nil, false, rerr
-		}
-		existing = sc
+	runes := []rune(strings.Split(body, "\n")[0])
+	if len(runes) > 72 {
+		runes = runes[:72]
 	}
+	return strings.TrimSpace(string(runes))
+}
 
-	title := strings.TrimSpace(in.Title)
+func prepareMemoryForSave(existing *Memory, in SaveInput, now time.Time) (*Memory, bool, string, error) {
+	title := deriveTitle(in.Title, in.Body)
 	body := strings.TrimSpace(in.Body)
 	if title == "" && body == "" {
-		return nil, false, errors.New("memory title or body is required")
-	}
-	if title == "" {
-		runes := []rune(strings.Split(body, "\n")[0])
-		if len(runes) > 72 {
-			runes = runes[:72]
-		}
-		title = strings.TrimSpace(string(runes))
+		return nil, false, "", errors.New("memory title or body is required")
 	}
 
 	var m *Memory
 	added := false
 	var oldPath string
 	if existing != nil {
-		if existing.mem.Fixed && !in.ByUser {
-			return nil, false, fmt.Errorf("memory %s is user-fixed and cannot be overwritten automatically", existing.mem.ID)
+		if existing.Fixed && !in.ByUser {
+			return nil, false, "", fmt.Errorf("memory %s is user-fixed and cannot be overwritten automatically", existing.ID)
 		}
-		cp := *existing.mem
+		cp := *existing
 		m = &cp
-		oldPath = existing.mem.FilePath
+		oldPath = existing.FilePath
 		m.Title = title
 		m.Body = body
 		if in.Space != "" {
@@ -679,6 +764,42 @@ func Save(in SaveInput) (*Memory, bool, error) {
 			Links:        in.Links,
 		}
 	}
+	return m, added, oldPath, nil
+}
+
+// Save creates a new memory or updates an existing one atomically.
+// Machine saves (ByUser == false) never overwrite a user-fixed memory.
+func Save(in SaveInput) (*Memory, bool, error) {
+	storeMu.Lock()
+	defer storeMu.Unlock()
+
+	meta, err := loadMetaUnlocked()
+	if err != nil {
+		return nil, false, err
+	}
+	scanned, _, err := scanAllUnlocked(meta)
+	if err != nil {
+		return nil, false, err
+	}
+
+	now := time.Now()
+	var existing *Memory
+	if reqID := strings.TrimSpace(in.ID); reqID != "" {
+		if !IsValidID(reqID) {
+			return nil, false, fmt.Errorf("invalid memory id %q", reqID)
+		}
+		for i := range scanned {
+			if scanned[i].mem.ID == reqID {
+				existing = scanned[i].mem
+				break
+			}
+		}
+	}
+
+	m, added, oldPath, err := prepareMemoryForSave(existing, in, now)
+	if err != nil {
+		return nil, false, err
+	}
 
 	raw, err := EncodeMarkdown(m)
 	if err != nil {
@@ -691,9 +812,6 @@ func Save(in SaveInput) (*Memory, bool, error) {
 	ops := []journalOp{{Path: dst, Content: string(raw)}}
 	if oldPath != "" {
 		ops = append(ops, journalOp{Path: oldPath, Delete: true})
-	}
-	if err := commitOpsUnlocked(ops); err != nil {
-		return nil, false, err
 	}
 
 	m.FilePath = dst
@@ -711,11 +829,121 @@ func Save(in SaveInput) (*Memory, bool, error) {
 		meta.Uses[m.ID] = u
 	}
 	u.Reinforced = addReinforceDay(u.Reinforced, now.In(time.Local).Format("2006-01-02"))
-	if err := saveMetaUnlocked(meta); err != nil {
+	if err := commitOpsWithMetaUnlocked(ops, meta); err != nil {
 		return nil, false, err
 	}
 	_ = syncIndexAfterWrite()
 	return m, added, nil
+}
+
+type batchSaveResult struct {
+	Added   int
+	Skipped int
+	Errors  []string
+}
+
+// saveBatch saves multiple memories under one lock, one disk scan, chunked
+// journal commits, and a single trailing index sync to avoid O(N^2) rescans.
+func saveBatch(inputs []SaveInput) (batchSaveResult, error) {
+	var res batchSaveResult
+	if len(inputs) == 0 {
+		return res, nil
+	}
+
+	storeMu.Lock()
+	defer storeMu.Unlock()
+
+	meta, err := loadMetaUnlocked()
+	if err != nil {
+		return res, err
+	}
+	scanned, _, err := scanAllUnlocked(meta)
+	if err != nil {
+		return res, err
+	}
+	byID := make(map[string]*Memory, len(scanned)+len(inputs))
+	for i := range scanned {
+		byID[scanned[i].mem.ID] = scanned[i].mem
+	}
+
+	const chunkLimit = 64
+	now := time.Now()
+	day := now.In(time.Local).Format("2006-01-02")
+	var ops []journalOp
+	anyCommitted := false
+
+	flush := func() error {
+		if len(ops) == 0 {
+			return nil
+		}
+		if err := commitOpsWithMetaUnlocked(ops, meta); err != nil {
+			return err
+		}
+		ops = ops[:0]
+		anyCommitted = true
+		return nil
+	}
+
+	for _, in := range inputs {
+		var existing *Memory
+		if reqID := strings.TrimSpace(in.ID); reqID != "" {
+			if !IsValidID(reqID) {
+				res.Errors = append(res.Errors, fmt.Sprintf("invalid memory id %q", reqID))
+				continue
+			}
+			existing = byID[reqID]
+		}
+		m, added, oldPath, err := prepareMemoryForSave(existing, in, now)
+		if err != nil {
+			res.Errors = append(res.Errors, err.Error())
+			continue
+		}
+		raw, err := EncodeMarkdown(m)
+		if err != nil {
+			res.Errors = append(res.Errors, err.Error())
+			continue
+		}
+		dst := targetPathFor(m)
+		if oldPath != "" && filepath.Clean(oldPath) == filepath.Clean(dst) {
+			oldPath = ""
+		}
+		ops = append(ops, journalOp{Path: dst, Content: string(raw)})
+		if oldPath != "" {
+			ops = append(ops, journalOp{Path: oldPath, Delete: true})
+		}
+
+		m.FilePath = dst
+		byID[m.ID] = m
+		meta.FileHashes[m.ID] = sha256Hex(raw)
+		delete(meta.Removed, m.ID)
+		ds := dayStatOf(meta, now)
+		if added {
+			ds.Created++
+			res.Added++
+		} else {
+			ds.Updated++
+			res.Skipped++
+		}
+		u := meta.Uses[m.ID]
+		if u == nil {
+			u = &useMeta{}
+			meta.Uses[m.ID] = u
+		}
+		u.Reinforced = addReinforceDay(u.Reinforced, day)
+
+		if len(ops) >= chunkLimit {
+			if err := flush(); err != nil {
+				return res, err
+			}
+		}
+	}
+	if err := flush(); err != nil {
+		return res, err
+	}
+	if anyCommitted {
+		_ = syncIndexAfterWrite()
+	}
+	return res, nil
 }
 
 // Get fetches a single memory by exact ID or unique prefix.
@@ -792,6 +1020,11 @@ func Evolve(oldID string, next SaveInput, note string) (*Memory, *Memory, error)
 	} else if !IsValidID(newIDVal) {
 		return nil, nil, fmt.Errorf("invalid memory id %q", newIDVal)
 	}
+	for i := range scanned {
+		if scanned[i].mem.ID == newIDVal {
+			return nil, nil, fmt.Errorf("memory id %q already exists", newIDVal)
+		}
+	}
 	space := next.Space
 	if space == "" {
 		space = oldMem.Space
@@ -860,13 +1093,11 @@ func Evolve(oldID string, next SaveInput, note string) (*Memory, *Memory, error)
 		{Path: oldPath, Content: string(oldRaw)},
 		{Path: newPath, Content: string(newRaw)},
 	}
-	if err := commitOpsUnlocked(ops); err != nil {
-		return nil, nil, err
-	}
 	oldMem.FilePath = oldPath
 	newMem.FilePath = newPath
 	meta.FileHashes[oldMem.ID] = sha256Hex(oldRaw)
 	meta.FileHashes[newMem.ID] = sha256Hex(newRaw)
+	delete(meta.Removed, newMem.ID)
 	ds := dayStatOf(meta, now)
 	ds.Updated++
 	u := meta.Uses[newMem.ID]
@@ -875,7 +1106,7 @@ func Evolve(oldID string, next SaveInput, note string) (*Memory, *Memory, error)
 		meta.Uses[newMem.ID] = u
 	}
 	u.Reinforced = addReinforceDay(u.Reinforced, now.In(time.Local).Format("2006-01-02"))
-	if err := saveMetaUnlocked(meta); err != nil {
+	if err := commitOpsWithMetaUnlocked(ops, meta); err != nil {
 		return nil, nil, err
 	}
 	_ = syncIndexAfterWrite()
@@ -884,34 +1115,42 @@ func Evolve(oldID string, next SaveInput, note string) (*Memory, *Memory, error)
 
 // AddLink appends a typed directed edge from srcID to dstID.
 func AddLink(srcID, dstID, rel, note string) (*Memory, error) {
+	m, _, err := addLink(srcID, dstID, rel, note, true)
+	return m, err
+}
+
+func addLink(srcID, dstID, rel, note string, byUser bool) (*Memory, bool, error) {
 	storeMu.Lock()
 	defer storeMu.Unlock()
 
 	meta, err := loadMetaUnlocked()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	scanned, _, err := scanAllUnlocked(meta)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	srcSc, err := resolveMemoryLocked(scanned, srcID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	dstSc, err := resolveMemoryLocked(scanned, dstID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if srcSc.mem.ID == dstSc.mem.ID {
-		return nil, errors.New("cannot link a memory to itself")
+		return nil, false, errors.New("cannot link a memory to itself")
+	}
+	if srcSc.mem.Fixed && !byUser {
+		return nil, false, fmt.Errorf("memory %s is user-fixed and cannot be linked automatically", srcSc.mem.ID)
 	}
 
 	m := *srcSc.mem
 	relNorm := NormalizeRel(rel)
 	for _, lk := range m.Links {
-		if lk.Target == dstSc.mem.ID && lk.Rel == relNorm {
-			return &m, nil
+		if lk.Target == dstSc.mem.ID && NormalizeRel(lk.Rel) == relNorm {
+			return &m, false, nil
 		}
 	}
 	m.Links = append(m.Links, Link{Target: dstSc.mem.ID, Rel: relNorm, Note: strings.TrimSpace(note)})
@@ -919,18 +1158,15 @@ func AddLink(srcID, dstID, rel, note string) (*Memory, error) {
 
 	raw, err := EncodeMarkdown(&m)
 	if err != nil {
-		return nil, err
-	}
-	if err := commitOpsUnlocked([]journalOp{{Path: srcSc.mem.FilePath, Content: string(raw)}}); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	meta.FileHashes[m.ID] = sha256Hex(raw)
 	dayStatOf(meta, m.Updated).Updated++
-	if err := saveMetaUnlocked(meta); err != nil {
-		return nil, err
+	if err := commitOpsWithMetaUnlocked([]journalOp{{Path: srcSc.mem.FilePath, Content: string(raw)}}, meta); err != nil {
+		return nil, false, err
 	}
 	_ = syncIndexAfterWrite()
-	return &m, nil
+	return &m, true, nil
 }
 
 // RemoveLink removes a specific directed edge from srcID to dstID with relation rel.
@@ -974,11 +1210,8 @@ func RemoveLink(srcID, dstID, rel string, byUser bool) error {
 	if err != nil {
 		return err
 	}
-	if err := commitOpsUnlocked([]journalOp{{Path: srcSc.mem.FilePath, Content: string(raw)}}); err != nil {
-		return err
-	}
 	meta.FileHashes[m.ID] = sha256Hex(raw)
-	if err := saveMetaUnlocked(meta); err != nil {
+	if err := commitOpsWithMetaUnlocked([]journalOp{{Path: srcSc.mem.FilePath, Content: string(raw)}}, meta); err != nil {
 		return err
 	}
 	_ = syncIndexAfterWrite()
@@ -1049,10 +1282,7 @@ func SetStatus(ids []string, status string, byUser bool) (int, error) {
 	if len(ops) == 0 {
 		return 0, nil
 	}
-	if err := commitOpsUnlocked(ops); err != nil {
-		return 0, err
-	}
-	if err := saveMetaUnlocked(meta); err != nil {
+	if err := commitOpsWithMetaUnlocked(ops, meta); err != nil {
 		return 0, err
 	}
 	_ = syncIndexAfterWrite()
@@ -1106,10 +1336,7 @@ func Remove(ids []string, byUser bool) (int, error) {
 	if len(ops) == 0 {
 		return 0, nil
 	}
-	if err := commitOpsUnlocked(ops); err != nil {
-		return 0, err
-	}
-	if err := saveMetaUnlocked(meta); err != nil {
+	if err := commitOpsWithMetaUnlocked(ops, meta); err != nil {
 		return 0, err
 	}
 	_ = syncIndexAfterWrite()

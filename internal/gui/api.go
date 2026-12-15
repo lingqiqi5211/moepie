@@ -1426,7 +1426,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	providerGroupRoutes(mux)
 	importRoutes(mux)
 	usageRoutes(mux, w)
-	contextHubRoutes(mux)
+	contextHubRoutes(mux, w)
 	callerKeyRoutes(mux)
 	sessionRoutes(mux, w)
 	sessionManageRoutes(mux, w)
@@ -3022,7 +3022,7 @@ func held(h http.Handler) http.Handler {
 			// and the files read, not looked at again for each look-up
 			defer filememo.Hold()()
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/sessions") || strings.HasPrefix(r.URL.Path, "/api/usage") {
+		if p := r.URL.Path; strings.HasPrefix(p, "/api/sessions") || strings.HasPrefix(p, "/api/usage") || strings.HasPrefix(p, "/api/context/") {
 			// a page waits on the session files: the warm-up reading
 			// them reads at full speed meanwhile
 			defer sessions.Ask()()

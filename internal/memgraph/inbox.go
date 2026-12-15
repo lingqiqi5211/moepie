@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -127,23 +128,30 @@ type ResolveResult struct {
 	Updated *Memory `json:"updated,omitempty"`
 }
 
-var inFlightInbox = map[string]bool{}
+var inboxResolveMu sync.Mutex
 
 // ResolveInbox executes a human decision on one queued conflict item:
 //   - "evolve": supersede the old memory with the candidate (optionally edited)
 //   - "coexist": save candidate as active and add a `relates` link to existing
 //   - "keep" / "dismiss": leave existing untouched and dismiss the candidate text
+//
+// Lock ordering is strictly inboxResolveMu -> .inbox.lock -> (inboxMu | storeMu).
 func ResolveInbox(inboxID, action string, edited *SaveInput) (ResolveResult, error) {
 	action = strings.ToLower(strings.TrimSpace(action))
 	if action != "evolve" && action != "keep" && action != "coexist" && action != "dismiss" {
 		return ResolveResult{}, fmt.Errorf("invalid inbox action %q", action)
 	}
 
-	inboxMu.Lock()
-	if inFlightInbox[inboxID] {
-		inboxMu.Unlock()
-		return ResolveResult{}, fmt.Errorf("inbox item %q is already being resolved", inboxID)
+	inboxResolveMu.Lock()
+	defer inboxResolveMu.Unlock()
+
+	unlockInbox, err := filelock.Take(filepath.Join(MemoryDir(), ".inbox.lock"), filelock.Wait)
+	if err != nil {
+		return ResolveResult{}, fmt.Errorf("lock inbox resolve: %w", err)
 	}
+	defer unlockInbox()
+
+	inboxMu.Lock()
 	items, err := loadInboxUnlocked()
 	if err != nil {
 		inboxMu.Unlock()
@@ -155,13 +163,7 @@ func ResolveInbox(inboxID, action string, edited *SaveInput) (ResolveResult, err
 		return ResolveResult{}, fmt.Errorf("inbox item %q not found", inboxID)
 	}
 	item := items[idx]
-	inFlightInbox[inboxID] = true
 	inboxMu.Unlock()
-	defer func() {
-		inboxMu.Lock()
-		delete(inFlightInbox, inboxID)
-		inboxMu.Unlock()
-	}()
 
 	cand := item.Candidate
 	if edited != nil {
@@ -206,11 +208,15 @@ func ResolveInbox(inboxID, action string, edited *SaveInput) (ResolveResult, err
 	case "keep", "dismiss":
 		// Record dismissed signature so distiller never re-proposes the same rejected text.
 		storeMu.Lock()
-		if meta, err := loadMetaUnlocked(); err == nil {
+		meta, merr := loadMetaUnlocked()
+		if merr == nil {
 			meta.Dismissed[textSignature(cand.Title, cand.Body)] = time.Now().Unix()
-			_ = saveMetaUnlocked(meta)
+			merr = saveMetaUnlocked(meta)
 		}
 		storeMu.Unlock()
+		if merr != nil {
+			return res, merr
+		}
 	}
 
 	inboxMu.Lock()

@@ -64,7 +64,12 @@ func (DefaultPrivacyGate) Sanitize(_ context.Context, text string, level Sensiti
 	if level == SensitivityLocalOnly && remote {
 		return "", nil, ErrLocalOnlyBlocked
 	}
-	clean := redact.Scrub(text)
+	var clean string
+	if level == SensitivityMasked {
+		clean = redact.Preview(text, redact.Options{Secrets: true, Personal: true})
+	} else {
+		clean = redact.Scrub(text)
+	}
 	return clean, func(s string) string { return s }, nil
 }
 
@@ -184,7 +189,7 @@ func SaveConfig(cfg Config) error {
 	return edit.WriteAtomic(configPath(), b)
 }
 
-// UndoStep captures one reversible mutation made by Tune or Clean.
+// UndoStep captures one reversible mutation made by Tune, Clean, or Organize.
 type UndoStep struct {
 	Kind       string   `json:"kind"` // "mcp_tools_off" | "mcp_hub" | "ctxmode" | "rtk" | "skill_agents" | "session_trash" | "memory_status"
 	Target     string   `json:"target"`
@@ -193,8 +198,11 @@ type UndoStep struct {
 	PrevList   []string `json:"prevList,omitempty"`
 	NewList    []string `json:"newList,omitempty"`
 	PrevStatus string   `json:"prevStatus,omitempty"`
+	PrevTitle  string   `json:"prevTitle,omitempty"`
+	PrevBody   string   `json:"prevBody,omitempty"`
 	TrashKey   string   `json:"trashKey,omitempty"`
 	Summary    string   `json:"summary,omitempty"`
+	Undone     bool     `json:"undone,omitempty"`
 }
 
 // UndoRecord groups steps applied in a single user action.
@@ -226,8 +234,28 @@ func loadUndoUnlocked() ([]UndoRecord, error) {
 }
 
 func saveUndoUnlocked(recs []UndoRecord) error {
+	// Cap retention at maxUndoRecords per Scope while preserving chronological order.
 	if len(recs) > maxUndoRecords {
-		recs = recs[len(recs)-maxUndoRecords:]
+		keep := make([]bool, len(recs))
+		counts := map[string]int{}
+		kept := 0
+		for i := len(recs) - 1; i >= 0; i-- {
+			sc := recs[i].Scope
+			if counts[sc] < maxUndoRecords {
+				counts[sc]++
+				keep[i] = true
+				kept++
+			}
+		}
+		if kept < len(recs) {
+			trimmed := make([]UndoRecord, 0, kept)
+			for i, r := range recs {
+				if keep[i] {
+					trimmed = append(trimmed, r)
+				}
+			}
+			recs = trimmed
+		}
 	}
 	if err := os.MkdirAll(ConfigDir(), 0o700); err != nil {
 		return err
@@ -276,6 +304,22 @@ func RecordUndo(rec UndoRecord) (UndoRecord, error) {
 		return rec, err
 	}
 	return rec, nil
+}
+
+// UpdateUndo replaces an existing undo record matching rec.ID in undo.json.
+func UpdateUndo(rec UndoRecord) error {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	all, err := loadUndoUnlocked()
+	if err != nil {
+		return err
+	}
+	idx := slices.IndexFunc(all, func(r UndoRecord) bool { return r.ID == rec.ID })
+	if idx < 0 {
+		return fmt.Errorf("undo record %q not found", rec.ID)
+	}
+	all[idx] = rec
+	return saveUndoUnlocked(all)
 }
 
 // MarkUndone marks an undo record as undone so it cannot be replayed twice.

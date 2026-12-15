@@ -6,11 +6,14 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yetone/magpie/internal/library"
 	"github.com/yetone/magpie/internal/sessions"
 )
+
+var undoCleanMu sync.Mutex
 
 const activeSessionGuard = 5 * time.Minute
 
@@ -142,7 +145,7 @@ func PreviewClean(in CleanInput) CleanPreview {
 		if m.Fixed {
 			continue
 		}
-		if !m.Updated.IsZero() && m.Updated.After(memCutoff) {
+		if m.Updated.IsZero() || m.Updated.After(memCutoff) {
 			continue
 		}
 		prev.Items = append(prev.Items, CleanItem{
@@ -173,23 +176,36 @@ func PreviewClean(in CleanInput) CleanPreview {
 		}
 
 		for _, sk := range in.Library.Skills {
-			if sk.Missing || sk.Gone != "" {
-				why := "Skill directory is missing on disk (broken link)."
-				if sk.Gone != "" {
-					why = fmt.Sprintf("Upstream source no longer contains this skill (%s).", sk.Gone)
-				}
+			if sk.Missing {
 				prev.Items = append(prev.Items, CleanItem{
 					ID:           "clean:skill:missing:" + sk.Name,
 					AssetKind:    "skill",
 					Risk:         "low",
 					Action:       "remove_skill",
-					Title:        fmt.Sprintf("Broken or upstream-removed skill \"%s\"", sk.Name),
-					Reason:       why,
+					Title:        fmt.Sprintf("Broken skill \"%s\" (missing on disk)", sk.Name),
+					Reason:       "Skill directory is missing on disk (broken link); removing cannot be undone.",
 					Target:       sk.Name,
 					CanAutoApply: true,
 					CanUndo:      false,
 				})
 				continue
+			}
+			if sk.Gone != "" {
+				why := fmt.Sprintf("Upstream source no longer contains this skill (%s), but local files still exist on disk; review before removing.", sk.Gone)
+				if sk.Edited {
+					why = fmt.Sprintf("Upstream source no longer contains this skill (%s), and local edits exist on disk; review carefully before removing.", sk.Gone)
+				}
+				prev.Items = append(prev.Items, CleanItem{
+					ID:           "clean:skill:gone:" + sk.Name,
+					AssetKind:    "skill",
+					Risk:         "medium",
+					Action:       "advisory",
+					Title:        fmt.Sprintf("Upstream-removed skill \"%s\"", sk.Name),
+					Reason:       why,
+					Target:       sk.Name,
+					CanAutoApply: false,
+					CanUndo:      false,
+				})
 			}
 
 			var goneAgents []string
@@ -303,6 +319,22 @@ func PreviewClean(in CleanInput) CleanPreview {
 	return prev
 }
 
+func cleanUndoTitle(undoable, nonUndoable int, partial bool) string {
+	var base string
+	switch {
+	case undoable > 0 && nonUndoable > 0:
+		base = fmt.Sprintf("Cleaned %d reversible item(s) (+%d irreversible)", undoable, nonUndoable)
+	case undoable > 0:
+		base = fmt.Sprintf("Cleaned %d item(s)", undoable)
+	default:
+		base = fmt.Sprintf("Cleaned %d irreversible item(s)", nonUndoable)
+	}
+	if partial {
+		return base + " (partial)"
+	}
+	return base
+}
+
 // ApplyClean executes only selected auto-applicable cleanup items and logs
 // reversible steps for one-click Undo.
 func ApplyClean(ids []string, items []CleanItem, exec CleanExecutor) (UndoRecord, error) {
@@ -318,19 +350,24 @@ func ApplyClean(ids []string, items []CleanItem, exec CleanExecutor) (UndoRecord
 	}
 
 	var steps []UndoStep
-	applied := 0
+	nonUndoable := 0
 	failBatch := func(err error) (UndoRecord, error) {
 		if len(steps) > 0 {
-			rec, _ := RecordUndo(UndoRecord{
+			rec, undoErr := RecordUndo(UndoRecord{
 				Scope: "clean",
-				Title: fmt.Sprintf("Cleaned %d item(s) (partial)", applied),
+				Title: cleanUndoTitle(len(steps), nonUndoable, true),
 				Steps: steps,
 			})
-			return rec, err
+			return rec, errors.Join(err, undoErr)
 		}
 		return UndoRecord{}, err
 	}
+	seenIDs := map[string]bool{}
 	for _, id := range ids {
+		if seenIDs[id] {
+			continue
+		}
+		seenIDs[id] = true
 		it, ok := byID[id]
 		if !ok {
 			return failBatch(fmt.Errorf("cleanup item %q not found", id))
@@ -350,7 +387,6 @@ func ApplyClean(ids []string, items []CleanItem, exec CleanExecutor) (UndoRecord
 				TrashKey: key,
 				Summary:  it.Title,
 			})
-			applied++
 		case "archive_memory":
 			prevStatus, err := exec.ArchiveMemory(it.Target)
 			if err != nil {
@@ -362,12 +398,11 @@ func ApplyClean(ids []string, items []CleanItem, exec CleanExecutor) (UndoRecord
 				PrevStatus: prevStatus,
 				Summary:    it.Title,
 			})
-			applied++
 		case "remove_skill":
 			if err := exec.RemoveSkill(it.Target); err != nil {
 				return failBatch(err)
 			}
-			applied++
+			nonUndoable++
 		case "detach_gone_skill":
 			cur, ok := exec.GetSkillAgents(it.Target)
 			if !ok {
@@ -389,24 +424,26 @@ func ApplyClean(ids []string, items []CleanItem, exec CleanExecutor) (UndoRecord
 				NewList:  next,
 				Summary:  it.Title,
 			})
-			applied++
 		default:
 			return failBatch(fmt.Errorf("unsupported cleanup action %q", it.Action))
 		}
 	}
 
 	if len(steps) == 0 {
-		return UndoRecord{Scope: "clean", Title: fmt.Sprintf("Cleaned %d item(s)", applied)}, nil
+		return UndoRecord{Scope: "clean", Title: cleanUndoTitle(0, nonUndoable, false)}, nil
 	}
 	return RecordUndo(UndoRecord{
 		Scope: "clean",
-		Title: fmt.Sprintf("Cleaned %d item(s)", applied),
+		Title: cleanUndoTitle(len(steps), nonUndoable, false),
 		Steps: steps,
 	})
 }
 
 // UndoClean reverts reversible steps from a recorded cleanup run.
 func UndoClean(undoID string, exec CleanExecutor) (UndoRecord, error) {
+	undoCleanMu.Lock()
+	defer undoCleanMu.Unlock()
+
 	if exec == nil {
 		return UndoRecord{}, errors.New("cleanup executor is required")
 	}
@@ -419,6 +456,9 @@ func UndoClean(undoID string, exec CleanExecutor) (UndoRecord, error) {
 	}
 	for i := len(rec.Steps) - 1; i >= 0; i-- {
 		st := rec.Steps[i]
+		if st.Undone {
+			continue
+		}
 		switch st.Kind {
 		case "session_trash":
 			if st.TrashKey != "" {
@@ -433,19 +473,22 @@ func UndoClean(undoID string, exec CleanExecutor) (UndoRecord, error) {
 		case "skill_agents":
 			// Diff PrevList vs NewList so manual user agent edits made after clean stay intact.
 			cur, ok := exec.GetSkillAgents(st.Target)
-			if !ok {
-				continue
-			}
-			restored := slices.Clone(cur)
-			for _, prevAg := range st.PrevList {
-				if !slices.Contains(st.NewList, prevAg) && !slices.Contains(restored, prevAg) {
-					restored = append(restored, prevAg)
+			if ok {
+				restored := slices.Clone(cur)
+				for _, prevAg := range st.PrevList {
+					if !slices.Contains(st.NewList, prevAg) && !slices.Contains(restored, prevAg) {
+						restored = append(restored, prevAg)
+					}
+				}
+				sort.Strings(restored)
+				if err := exec.SetSkillAgents(st.Target, restored); err != nil {
+					return rec, err
 				}
 			}
-			sort.Strings(restored)
-			if err := exec.SetSkillAgents(st.Target, restored); err != nil {
-				return rec, err
-			}
+		}
+		rec.Steps[i].Undone = true
+		if err := UpdateUndo(rec); err != nil {
+			return rec, err
 		}
 	}
 	if err := MarkUndone(rec.ID); err != nil {

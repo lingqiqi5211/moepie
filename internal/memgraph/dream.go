@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -20,7 +21,10 @@ const (
 	dreamMinSharedWords = 4
 )
 
-var dreamBusy atomic.Bool
+var (
+	dreamBusy   atomic.Bool
+	dreamUndoMu sync.Mutex
+)
 
 // DreamResult reports what one Dreaming/Tidy pass changed and its Undo ID.
 type DreamResult struct {
@@ -202,19 +206,30 @@ func RunDream(
 	res := DreamResult{BucketsScanned: len(buckets)}
 	var undoSteps []contextops.UndoStep
 
-	byID := map[string]*Memory{}
-	for _, m := range all {
-		byID[m.ID] = m
-	}
-
 	for _, bucket := range buckets {
 		if ctx.Err() != nil {
 			break
 		}
 		var actions []dreamAction
+		eligible := bucket
 		if complete != nil {
-			var sb strings.Builder
+			remoteBucket := make([]*Memory, 0, len(bucket))
+			maxSens := contextops.SensitivityNormal
 			for _, m := range bucket {
+				if m.Sensitivity == contextops.SensitivityLocalOnly {
+					continue
+				}
+				if m.Sensitivity == contextops.SensitivityMasked {
+					maxSens = contextops.SensitivityMasked
+				}
+				remoteBucket = append(remoteBucket, m)
+			}
+			if len(remoteBucket) < 2 {
+				continue
+			}
+			eligible = remoteBucket
+			var sb strings.Builder
+			for _, m := range remoteBucket {
 				tag := ""
 				if m.Fixed {
 					tag = " [FIXED]"
@@ -222,13 +237,15 @@ func RunDream(
 				fmt.Fprintf(&sb, "- %s | %s | imp=%.2f | uses=%d%s | %s: %s\n",
 					m.ID, m.Kind, m.Importance, m.Uses, tag, m.Title, strings.Join(strings.Fields(m.Body), " "))
 			}
-			cleanPrompt, restore, err := gate.Sanitize(ctx, sb.String(), contextops.SensitivityNormal, true)
+			cleanPrompt, restore, err := gate.Sanitize(ctx, sb.String(), maxSens, true)
 			if err != nil {
 				res.Errors = append(res.Errors, "privacy gate: "+err.Error())
 			} else if reply, err := complete(ctx, modelOrGroup, effort, dreamSystemPrompt, cleanPrompt); err != nil {
 				res.Errors = append(res.Errors, "model tidy: "+err.Error())
 			} else {
-				reply = restore(reply)
+				if restore != nil {
+					reply = restore(reply)
+				}
 				s := strings.TrimSpace(reply)
 				if a := strings.IndexByte(s, '['); a >= 0 {
 					if b := strings.LastIndexByte(s, ']'); b > a {
@@ -270,9 +287,14 @@ func RunDream(
 			}
 		}
 
+		bucketByID := make(map[string]*Memory, len(eligible))
+		for _, m := range eligible {
+			bucketByID[m.ID] = m
+		}
+
 		for _, act := range actions {
 			if act.ArchiveID != "" {
-				m := byID[act.ArchiveID]
+				m := bucketByID[act.ArchiveID]
 				if m == nil || m.Status != StatusActive {
 					continue
 				}
@@ -280,7 +302,11 @@ func RunDream(
 					res.SkippedFixed++
 					continue
 				}
-				if n, err := SetStatus([]string{m.ID}, StatusArchived, false); err == nil && n > 0 {
+				if n, err := SetStatus([]string{m.ID}, StatusArchived, false); err != nil {
+					res.Errors = append(res.Errors, "archive "+m.ID+": "+err.Error())
+				} else if n > 0 {
+					m.Status = StatusArchived
+					m.Updated = time.Now()
 					res.Archived += n
 					undoSteps = append(undoSteps, contextops.UndoStep{
 						Kind:       "memory_status",
@@ -291,15 +317,16 @@ func RunDream(
 				}
 				continue
 			}
-			keeper := byID[act.KeepID]
-			if keeper == nil || len(act.MergeIDs) == 0 {
+			keeper := bucketByID[act.KeepID]
+			if keeper == nil || keeper.Status != StatusActive || len(act.MergeIDs) == 0 {
 				continue
 			}
+			mergedAny := false
 			for _, dupID := range act.MergeIDs {
 				if dupID == keeper.ID {
 					continue
 				}
-				dup := byID[dupID]
+				dup := bucketByID[dupID]
 				if dup == nil || dup.Status != StatusActive {
 					continue
 				}
@@ -310,7 +337,9 @@ func RunDream(
 				// Never mutate a user-fixed keeper file on disk; only add a supersedes link
 				// when keeper itself is machine-managed, and record it for full Undo.
 				if !keeper.Fixed {
-					if _, lerr := AddLink(keeper.ID, dup.ID, RelSupersedes, act.Reason); lerr == nil {
+					if _, added, lerr := addLink(keeper.ID, dup.ID, RelSupersedes, act.Reason, false); lerr != nil {
+						res.Errors = append(res.Errors, "link "+keeper.ID+"->"+dup.ID+": "+lerr.Error())
+					} else if added {
 						undoSteps = append(undoSteps, contextops.UndoStep{
 							Kind:       "memory_link",
 							Target:     keeper.ID,
@@ -320,7 +349,12 @@ func RunDream(
 						})
 					}
 				}
-				if n, err := SetStatus([]string{dup.ID}, StatusSuperseded, false); err == nil && n > 0 {
+				if n, err := SetStatus([]string{dup.ID}, StatusSuperseded, false); err != nil {
+					res.Errors = append(res.Errors, "supersede "+dup.ID+": "+err.Error())
+				} else if n > 0 {
+					dup.Status = StatusSuperseded
+					dup.Updated = time.Now()
+					mergedAny = true
 					res.Merged += n
 					undoSteps = append(undoSteps, contextops.UndoStep{
 						Kind:       "memory_status",
@@ -330,24 +364,68 @@ func RunDream(
 					})
 				}
 			}
+			if mergedAny && !keeper.Fixed {
+				newTitle := strings.TrimSpace(act.NewTitle)
+				newBody := strings.TrimSpace(act.NewBody)
+				if newTitle == "" {
+					newTitle = keeper.Title
+				}
+				if newBody == "" {
+					newBody = keeper.Body
+				}
+				if newTitle != keeper.Title || newBody != keeper.Body {
+					prevTitle, prevBody := keeper.Title, keeper.Body
+					fixedFalse := false
+					updated, _, serr := Save(SaveInput{
+						ID:     keeper.ID,
+						Title:  newTitle,
+						Body:   newBody,
+						Fixed:  &fixedFalse,
+						ByUser: false,
+					})
+					if serr != nil {
+						res.Errors = append(res.Errors, "update keeper "+keeper.ID+": "+serr.Error())
+					} else if updated != nil {
+						keeper.Title = updated.Title
+						keeper.Body = updated.Body
+						keeper.FilePath = updated.FilePath
+						keeper.Updated = updated.Updated
+						undoSteps = append(undoSteps, contextops.UndoStep{
+							Kind:      "memory_content",
+							Target:    keeper.ID,
+							PrevTitle: prevTitle,
+							PrevBody:  prevBody,
+							Summary:   fmt.Sprintf("updated merged keeper %s", keeper.ID),
+						})
+					}
+				}
+			}
 		}
 	}
 
 	// Retention pass: archive old non-fixed superseded memories past retentionDays.
-	cutoff := time.Now().Add(-time.Duration(retentionDays) * 24 * time.Hour)
-	for _, m := range all {
-		if m.Status != StatusSuperseded || m.Fixed {
-			continue
-		}
-		if !m.Updated.IsZero() && m.Updated.Before(cutoff) {
-			if n, err := SetStatus([]string{m.ID}, StatusArchived, false); err == nil && n > 0 {
-				res.Archived += n
-				undoSteps = append(undoSteps, contextops.UndoStep{
-					Kind:       "memory_status",
-					Target:     m.ID,
-					PrevStatus: StatusSuperseded,
-					Summary:    "retention archive: " + m.Title,
-				})
+	if ctx.Err() == nil {
+		cutoff := time.Now().Add(-time.Duration(retentionDays) * 24 * time.Hour)
+		for _, m := range all {
+			if ctx.Err() != nil {
+				break
+			}
+			if m.Status != StatusSuperseded || m.Fixed {
+				continue
+			}
+			if !m.Updated.IsZero() && m.Updated.Before(cutoff) {
+				if n, err := SetStatus([]string{m.ID}, StatusArchived, false); err != nil {
+					res.Errors = append(res.Errors, "retention archive "+m.ID+": "+err.Error())
+				} else if n > 0 {
+					m.Status = StatusArchived
+					res.Archived += n
+					undoSteps = append(undoSteps, contextops.UndoStep{
+						Kind:       "memory_status",
+						Target:     m.ID,
+						PrevStatus: StatusSuperseded,
+						Summary:    "retention archive: " + m.Title,
+					})
+				}
 			}
 		}
 	}
@@ -366,9 +444,14 @@ func RunDream(
 	return res, nil
 }
 
-// UndoDream restores every memory status changed in the referenced (or latest)
-// Dream tidy run, leaving memories that the user edited since intact.
+// UndoDream restores every memory status, link, and merged content changed in
+// the referenced (or latest) Dream tidy run, leaving memories that the user
+// edited since intact. Partial failures persist completed steps and leave the
+// record retryable instead of marking it fully undone.
 func UndoDream(undoID string) (contextops.UndoRecord, error) {
+	dreamUndoMu.Lock()
+	defer dreamUndoMu.Unlock()
+
 	rec, err := contextops.FindUndo(undoID, "organize")
 	if err != nil {
 		return contextops.UndoRecord{}, err
@@ -376,27 +459,70 @@ func UndoDream(undoID string) (contextops.UndoRecord, error) {
 	if rec.Undone {
 		return rec, errors.New("that tidy run was already undone")
 	}
+	var stepErrs []error
+	changed := false
 	for i := len(rec.Steps) - 1; i >= 0; i-- {
+		if rec.Steps[i].Undone {
+			continue
+		}
 		st := rec.Steps[i]
+		var serr error
 		switch st.Kind {
 		case "memory_link":
-			if st.Target != "" && st.TrashKey != "" && st.PrevStatus != "" {
-				_ = RemoveLink(st.Target, st.TrashKey, st.PrevStatus, false)
+			if st.Target == "" || st.TrashKey == "" || st.PrevStatus == "" {
+				serr = fmt.Errorf("undo link step %d: incomplete target metadata", i)
+			} else if err := RemoveLink(st.Target, st.TrashKey, st.PrevStatus, false); err != nil {
+				serr = fmt.Errorf("undo link %s->%s: %w", st.Target, st.TrashKey, err)
+			}
+		case "memory_content":
+			if st.Target == "" {
+				serr = fmt.Errorf("undo content step %d: missing target", i)
+			} else {
+				m, err := Get(st.Target)
+				if err != nil {
+					serr = fmt.Errorf("undo content %s: %w", st.Target, err)
+				} else if !m.Fixed {
+					fixedFalse := false
+					if _, _, err := Save(SaveInput{
+						ID:     m.ID,
+						Title:  st.PrevTitle,
+						Body:   st.PrevBody,
+						Fixed:  &fixedFalse,
+						ByUser: false,
+					}); err != nil {
+						serr = fmt.Errorf("undo content %s: %w", st.Target, err)
+					}
+				}
 			}
 		case "memory_status":
 			if !slices.Contains(ValidStatuses, st.PrevStatus) {
-				continue
+				serr = fmt.Errorf("undo status %s: invalid status %q", st.Target, st.PrevStatus)
+			} else {
+				m, err := Get(st.Target)
+				if err != nil {
+					serr = fmt.Errorf("undo status %s: %w", st.Target, err)
+				} else if !m.Fixed {
+					// Never overwrite a user-fixed / hand-edited memory on Dream undo.
+					if _, err := SetStatus([]string{m.ID}, st.PrevStatus, false); err != nil {
+						serr = fmt.Errorf("undo status %s: %w", st.Target, err)
+					}
+				}
 			}
-			m, err := Get(st.Target)
-			if err != nil {
-				continue
-			}
-			// Never overwrite a user-fixed / hand-edited memory on Dream undo.
-			if m.Fixed {
-				continue
-			}
-			_, _ = SetStatus([]string{m.ID}, st.PrevStatus, false)
 		}
+		if serr != nil {
+			stepErrs = append(stepErrs, serr)
+			continue
+		}
+		rec.Steps[i].Undone = true
+		changed = true
+	}
+	if changed {
+		if err := contextops.UpdateUndo(rec); err != nil {
+			stepErrs = append(stepErrs, fmt.Errorf("update undo progress: %w", err))
+		}
+	}
+	if len(stepErrs) > 0 {
+		return rec, errors.Join(stepErrs...)
 	}
 	if err := contextops.MarkUndone(rec.ID); err != nil {
 		return rec, err

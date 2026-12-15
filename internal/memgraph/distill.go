@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -283,6 +284,7 @@ func DistillSession(
 	existingByID := map[string]*Memory{}
 	var existingList []*Memory
 	var contextBuf strings.Builder
+	maxExistingSens := contextops.SensitivityNormal
 	for _, h := range append(existingRes.Hits, existingGlobal.Hits...) {
 		m := h.Memory
 		if _, seen := existingByID[m.ID]; seen {
@@ -291,17 +293,40 @@ func DistillSession(
 		cp := m
 		existingByID[m.ID] = &cp
 		existingList = append(existingList, &cp)
+		// Never leak local-only memories into remote curator prompts.
+		if m.Sensitivity == contextops.SensitivityLocalOnly {
+			continue
+		}
+		if m.Sensitivity == contextops.SensitivityMasked {
+			maxExistingSens = contextops.SensitivityMasked
+		}
 		fmt.Fprintf(&contextBuf, "- [%s | %s | imp=%.2f | fixed=%v] %s: %s\n", m.ID, m.Kind, m.Importance, m.Fixed, m.Title, strings.Join(strings.Fields(m.Body), " "))
 	}
 
-	userMsg := fmt.Sprintf("Space: %s\n\nExisting memories:\n%s\n\nConversation:\n%s", space, contextBuf.String(), cleanTranscript)
+	cleanExisting := ""
+	var restoreExisting func(string) string
+	if contextBuf.Len() > 0 {
+		cleanExisting, restoreExisting, err = gate.Sanitize(ctx, contextBuf.String(), maxExistingSens, true)
+		if err != nil {
+			out.Errors++
+			out.LastError = err.Error()
+			return out, err
+		}
+	}
+
+	userMsg := fmt.Sprintf("Space: %s\n\nExisting memories:\n%s\n\nConversation:\n%s", space, cleanExisting, cleanTranscript)
 	reply, err := complete(ctx, modelOrGroup, effort, distillSystemPrompt, userMsg)
 	if err != nil {
 		out.Errors++
 		out.LastError = err.Error()
 		return out, err
 	}
-	reply = restore(reply)
+	if restore != nil {
+		reply = restore(reply)
+	}
+	if restoreExisting != nil {
+		reply = restoreExisting(reply)
+	}
 
 	cands, err := extractJSONArray(reply)
 	if err != nil {
@@ -318,6 +343,7 @@ func DistillSession(
 	storeMu.Unlock()
 
 	out.Scanned = 1
+	evolvedTo := map[string]*Memory{}
 	for _, c := range cands {
 		act := strings.ToUpper(strings.TrimSpace(c.Action))
 		if act == "SKIP" || (strings.TrimSpace(c.Title) == "" && strings.TrimSpace(c.Body) == "") {
@@ -366,10 +392,18 @@ func DistillSession(
 			SourceQuote:  strings.TrimSpace(c.SourceQuote),
 		}
 
-		// Find exact target or high-overlap existing memory for 4-way adjudication.
+		// Find exact target (following intra-session evolutions) or high-overlap existing memory.
 		var match *Memory
 		if c.TargetID != "" {
-			match = existingByID[c.TargetID]
+			targetID := c.TargetID
+			for steps := 0; steps < len(evolvedTo); steps++ {
+				next, ok := evolvedTo[targetID]
+				if !ok {
+					break
+				}
+				targetID = next.ID
+			}
+			match = existingByID[targetID]
 		}
 		candWords := WordSet(saveIn.Title + " " + saveIn.Body)
 		bestSim := 0.0
@@ -390,15 +424,20 @@ func DistillSession(
 			bestSim = Jaccard(candWords, WordSet(match.Title+" "+match.Body))
 		}
 
-		// Decision 1: Near-identical duplicate -> SKIP (reinforce existing instead).
-		if match != nil && bestSim >= 0.80 && act != "EVOLVE" {
+		exactDup := match != nil && textSignature(saveIn.Title, saveIn.Body) == textSignature(match.Title, match.Body)
+		highWeight := match != nil && (match.Fixed || match.Importance >= conflictImportanceFloor)
+
+		// Decision 1: Exact duplicate, or near-identical duplicate of a mutable low-weight memory -> SKIP (reinforce).
+		// Non-identical overlaps with user-fixed or high-importance memories must NOT be silently dropped,
+		// so a 1-word contradiction ("always" -> "never") still reaches the conflict inbox.
+		if exactDup || (match != nil && !highWeight && bestSim >= 0.80 && act != "EVOLVE") {
 			recordRecall([]string{match.ID})
 			out.Skipped++
 			continue
 		}
 
 		// Decision 2: Conflict with user-fixed or high-importance memory -> CONFLICT (Inbox).
-		if match != nil && (match.Fixed || match.Importance >= conflictImportanceFloor) {
+		if highWeight {
 			reason := c.Reason
 			if reason == "" {
 				reason = fmt.Sprintf("Overlaps high-weight/fixed memory %s (similarity %.0f%%)", match.ID, bestSim*100)
@@ -417,21 +456,35 @@ func DistillSession(
 
 		// Decision 3: Clear evolution of non-fixed memory -> EVOLVE.
 		if match != nil && (act == "EVOLVE" || bestSim >= 0.50) {
-			if _, _, err := Evolve(match.ID, saveIn, c.Reason); err != nil {
+			if newMem, _, err := Evolve(match.ID, saveIn, c.Reason); err != nil {
 				out.Errors++
 				out.LastError = err.Error()
 			} else {
 				out.Evolved++
+				oldID := match.ID
+				delete(existingByID, oldID)
+				existingList = slices.DeleteFunc(existingList, func(m *Memory) bool { return m.ID == oldID })
+				if newMem != nil {
+					cp := *newMem
+					existingByID[cp.ID] = &cp
+					existingList = append(existingList, &cp)
+					evolvedTo[oldID] = &cp
+				}
 			}
 			continue
 		}
 
 		// Decision 4: Net new low-risk memory -> ADD silently.
-		if _, _, err := Save(saveIn); err != nil {
+		if newMem, _, err := Save(saveIn); err != nil {
 			out.Errors++
 			out.LastError = err.Error()
 		} else {
 			out.Added++
+			if newMem != nil {
+				cp := *newMem
+				existingByID[cp.ID] = &cp
+				existingList = append(existingList, &cp)
+			}
 		}
 	}
 
@@ -448,6 +501,41 @@ func DistillSession(
 	return out, nil
 }
 
+// StartDistillBatch atomically claims the batch distillation lock, initializes
+// progress and cancellation state derived from parent, launches distillation in
+// a background goroutine, and immediately returns (true, len(inputs)).
+// Returns (false, 0) when inputs is empty or a batch is already running.
+func StartDistillBatch(
+	parent context.Context,
+	inputs []DistillSessionInput,
+	modelOrGroup string,
+	effort string,
+	complete contextops.SideJobComplete,
+	gate contextops.PrivacyGate,
+) (started bool, queued int) {
+	if len(inputs) == 0 {
+		return false, 0
+	}
+	if !distillBusy.CompareAndSwap(false, true) {
+		return false, 0
+	}
+	if parent == nil {
+		parent = context.Background()
+	}
+	runCtx, cancel := context.WithCancel(parent)
+	distillDone.Store(0)
+	distillTotal.Store(int64(len(inputs)))
+	distillRunMu.Lock()
+	distillStop = cancel
+	distillRunMu.Unlock()
+
+	batch := slices.Clone(inputs)
+	go func() {
+		runDistillBatchClaimed(runCtx, cancel, batch, modelOrGroup, effort, complete, gate)
+	}()
+	return true, len(batch)
+}
+
 // DistillBatch runs sequential distillation across a list of sessions with
 // progress tracking and Stop() support.
 func DistillBatch(
@@ -461,11 +549,28 @@ func DistillBatch(
 	if !distillBusy.CompareAndSwap(false, true) {
 		return DistillOutcome{}, errors.New("distillation is already running")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	runCtx, cancel := context.WithCancel(ctx)
+	distillDone.Store(0)
+	distillTotal.Store(int64(len(inputs)))
 	distillRunMu.Lock()
 	distillStop = cancel
 	distillRunMu.Unlock()
 
+	return runDistillBatchClaimed(runCtx, cancel, inputs, modelOrGroup, effort, complete, gate), nil
+}
+
+func runDistillBatchClaimed(
+	runCtx context.Context,
+	cancel context.CancelFunc,
+	inputs []DistillSessionInput,
+	modelOrGroup string,
+	effort string,
+	complete contextops.SideJobComplete,
+	gate contextops.PrivacyGate,
+) DistillOutcome {
 	defer func() {
 		cancel()
 		distillRunMu.Lock()
@@ -473,9 +578,6 @@ func DistillBatch(
 		distillRunMu.Unlock()
 		distillBusy.Store(false)
 	}()
-
-	distillDone.Store(0)
-	distillTotal.Store(int64(len(inputs)))
 
 	var total DistillOutcome
 	for _, in := range inputs {
@@ -503,5 +605,5 @@ func DistillBatch(
 		_ = saveCursorsUnlocked(st)
 	}
 	cursorsMu.Unlock()
-	return total, nil
+	return total
 }

@@ -2893,6 +2893,39 @@ func SkillText(name string) (string, error) {
 // SkillPath is where a library skill's folder is.
 func SkillPath(name string) string { return skillDir(name) }
 
+// isWindowsReservedName reports whether name is a Windows reserved DOS device
+// name (case-insensitive exact match).
+func isWindowsReservedName(name string) bool {
+	switch strings.ToUpper(name) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	}
+	return false
+}
+
+// knownSkillTargets returns every known skill-capable agent ID (detected
+// targets, including running WSL targets, plus non-WSL built-in/plugin agents
+// that support skills).
+func knownSkillTargets() map[string]bool {
+	known := map[string]bool{}
+	for _, t := range Targets() {
+		if (t.Skills != "" || len(t.Desktop) > 0) && t.Agent != nil {
+			known[t.Agent.ID] = true
+		}
+	}
+	for _, a := range append(detectAgents(), apps()...) {
+		if a == nil || a.WSL != "" || known[a.ID] {
+			continue
+		}
+		if t := targetOf(a); t != nil && (t.Skills != "" || len(t.Desktop) > 0) {
+			known[a.ID] = true
+		}
+	}
+	return known
+}
+
 // CreateSkill writes a local SKILL.md into the library under name, registers
 // it in library.json, and syncs it to agents (or every detected skill-capable
 // agent when agents is empty). Returns an error if a skill with name exists.
@@ -2900,36 +2933,82 @@ func CreateSkill(name, markdown string, agents []string) (*Result, error) {
 	if err := checkName("skill", name); err != nil {
 		return nil, err
 	}
+	if isWindowsReservedName(name) {
+		return nil, fmt.Errorf("skill name %q is a reserved device name", name)
+	}
 	if strings.TrimSpace(markdown) == "" {
 		return nil, errors.New("skill markdown cannot be empty")
 	}
-	return change(func(l *Library) error {
+	for _, ag := range agents {
+		if err := checkAgent(ag); err != nil {
+			return nil, err
+		}
+	}
+	var createdDir string
+	res, err := change(func(l *Library) error {
 		for _, s := range l.Skills {
-			if s.Name == name {
+			if strings.EqualFold(s.Name, name) {
 				return fmt.Errorf("skill %q already exists in library", name)
 			}
 		}
 		dir := skillDir(name)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+		if _, err := os.Lstat(dir); err == nil {
+			return fmt.Errorf("skill directory %q already exists on disk", name)
+		} else if !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(markdown), 0o600); err != nil {
-			return err
+		if entries, err := os.ReadDir(filepath.Dir(dir)); err == nil {
+			for _, e := range entries {
+				if strings.EqualFold(e.Name(), name) {
+					return fmt.Errorf("skill directory %q already exists on disk", name)
+				}
+			}
 		}
-		chosen := slices.Clone(agents)
-		if len(chosen) == 0 {
+		var chosen []string
+		if len(agents) == 0 {
 			for _, t := range Targets() {
-				if t.Skills != "" && t.Agent != nil {
+				if (t.Skills != "" || len(t.Desktop) > 0) && t.Agent != nil {
 					chosen = append(chosen, t.Agent.ID)
 				}
+			}
+		} else {
+			known := knownSkillTargets()
+			chosen = make([]string, 0, len(agents))
+			for _, ag := range agents {
+				if !known[ag] {
+					return fmt.Errorf("agent %q is not a known skill-capable target", ag)
+				}
+				chosen = append(chosen, ag)
 			}
 		}
 		slices.Sort(chosen)
 		chosen = slices.Compact(chosen)
+
+		if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+			return err
+		}
+		tmp, err := os.MkdirTemp(filepath.Dir(dir), ".create-skill-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(tmp)
+		if err := os.WriteFile(filepath.Join(tmp, "SKILL.md"), []byte(markdown), 0o600); err != nil {
+			return err
+		}
+		if err := os.Rename(tmp, dir); err != nil {
+			return err
+		}
+		createdDir = dir
 		l.Skills = append(l.Skills, &Skill{
 			Name:   name,
 			Agents: chosen,
 		})
 		return nil
 	})
+	if err != nil && createdDir != "" {
+		if l, lerr := load(); lerr != nil || l.skill(name) == nil {
+			_ = os.RemoveAll(createdDir)
+		}
+	}
+	return res, err
 }

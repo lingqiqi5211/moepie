@@ -7,10 +7,13 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/library"
+	"github.com/yetone/magpie/internal/redact"
 	"github.com/yetone/magpie/internal/sessions"
+	"github.com/yetone/magpie/internal/usage"
 )
 
 const (
@@ -115,14 +118,15 @@ type AssetOverview struct {
 
 // ReviewReport is the complete payload returned by GET /api/context/review.
 type ReviewReport struct {
-	Days        int              `json:"days"`
-	Agent       string           `json:"agent,omitempty"`
-	GeneratedAt time.Time        `json:"generatedAt"`
-	Summary     ReviewSummary    `json:"summary"`
-	Parts       []PartSummary    `json:"parts"`
-	Signals     []ContextSignal  `json:"signals"`
-	Anomalies   []SessionAnomaly `json:"anomalies"`
-	Assets      AssetOverview    `json:"assets"`
+	Days            int              `json:"days"`
+	Agent           string           `json:"agent,omitempty"`
+	AvailableAgents []string         `json:"availableAgents,omitempty"`
+	GeneratedAt     time.Time        `json:"generatedAt"`
+	Summary         ReviewSummary    `json:"summary"`
+	Parts           []PartSummary    `json:"parts"`
+	Signals         []ContextSignal  `json:"signals"`
+	Anomalies       []SessionAnomaly `json:"anomalies"`
+	Assets          AssetOverview    `json:"assets"`
 }
 
 var reviewPartOrder = []string{
@@ -148,6 +152,17 @@ func partTokensOf(p *gateway.Prompt, kinds ...string) int {
 	return total
 }
 
+func normalizeAgent(a string) string {
+	if a == "" {
+		return "other"
+	}
+	return a
+}
+
+func routeHasTools(p *gateway.Prompt) bool {
+	return partTokensOf(p, gateway.PartTools) > 0
+}
+
 func routeSessionKey(r gateway.Route) string {
 	if r.Session != "" {
 		return r.Session
@@ -155,11 +170,34 @@ func routeSessionKey(r gateway.Route) string {
 	return r.Conv
 }
 
-func routeCacheRead(r gateway.Route) int {
+// routeCacheTelemetry extracts vendor-reported cache read tokens and prompt denominator
+// only when the route carries real, non-unknown cache telemetry.
+func routeCacheTelemetry(r gateway.Route) (cacheRead, denom int, ok bool) {
 	if len(r.Usage) == 0 {
-		return 0
+		return 0, 0, false
 	}
-	return r.Usage[len(r.Usage)-1].CacheRead
+	u := r.Usage[len(r.Usage)-1]
+	if u.CacheUnknown {
+		return 0, 0, false
+	}
+	if u.CacheRead+u.CacheWrite == 0 && usage.CountsNoCache(u.Provider) {
+		return 0, 0, false
+	}
+	if u.Input <= 0 && u.CacheRead <= 0 {
+		return 0, 0, false
+	}
+	d := 0
+	if r.Prompt != nil && r.Prompt.Tokens > 0 {
+		d = r.Prompt.Tokens
+	}
+	if sum := u.Input + u.CacheRead + u.CacheWrite; sum > d {
+		d = sum
+	}
+	if d <= 0 {
+		return 0, 0, false
+	}
+	cr := max(0, u.CacheRead)
+	return min(cr, d), d, true
 }
 
 func isCompacted(prev, next int) bool {
@@ -291,23 +329,24 @@ func BuildReview(in ReviewInput) ReviewReport {
 	partSums := map[string]int64{}
 	var totalPromptTokens int64
 	var totalBaselineTokens int64
-	var totalCacheRead int64
-	var totalCacheDenom int64
 	var totalPromptReqs int
 
 	skillHits := map[string]int{}
 	skillPromptAppear := map[string]int{}
 	instrPromptAppear := map[string]int{}
+	availAgents := map[string]bool{}
 
 	// 1. Seed native sessions within the range.
 	for _, s := range in.Sessions {
-		if filterAgent != "" && s.Agent != filterAgent {
-			continue
-		}
 		if !s.Last.IsZero() && s.Last.Before(cutoff) {
 			continue
 		}
-		acc := getSess(s.Agent, s.ID)
+		ag := normalizeAgent(s.Agent)
+		availAgents[ag] = true
+		if filterAgent != "" && ag != filterAgent {
+			continue
+		}
+		acc := getSess(ag, s.ID)
 		if acc.title == "" {
 			acc.title = s.Title
 		}
@@ -317,35 +356,38 @@ func BuildReview(in ReviewInput) ReviewReport {
 		if s.Last.After(acc.last) {
 			acc.last = s.Last
 		}
-		if s.Output > 0 && acc.turns < 2 {
-			acc.turns = 2
-		}
 		if s.ParentSession != "" {
 			acc.isSubagent = true
 		}
-		getAgent(s.Agent).sessions[s.ID] = true
+		getAgent(ag).sessions[s.ID] = true
 	}
 
 	// 2. Fold native calls (gives accurate compaction & error counts even when bypassing gateway).
 	seenCallSess := map[string]bool{}
+	seenCallPromptSess := map[string]bool{}
+	seenCallCacheSess := map[string]bool{}
 	callsSorted := slices.Clone(in.Calls)
 	sort.Slice(callsSorted, func(i, j int) bool { return callsSorted[i].Time.Before(callsSorted[j].Time) })
 	for _, c := range callsSorted {
 		if c.Time.Before(cutoff) {
 			continue
 		}
-		if filterAgent != "" && c.Agent != filterAgent {
+		ag := normalizeAgent(c.Agent)
+		availAgents[ag] = true
+		if filterAgent != "" && ag != filterAgent {
 			continue
 		}
-		a := getAgent(c.Agent)
+		a := getAgent(ag)
 		a.calls++
 		sid := c.Session
 		if sid == "" {
 			sid = c.ThreadID
 		}
+		sessKey := ""
 		if sid != "" {
+			sessKey = ag + ":" + sid
 			a.sessions[sid] = true
-			seenCallSess[c.Agent+":"+sid] = true
+			seenCallSess[sessKey] = true
 		}
 		if c.Error != "" {
 			a.errors++
@@ -353,15 +395,21 @@ func BuildReview(in ReviewInput) ReviewReport {
 		promptTok := c.Input + c.CacheRead + c.CacheWrite
 		if promptTok > 0 {
 			a.prompts = append(a.prompts, promptTok)
+			if sessKey != "" {
+				seenCallPromptSess[sessKey] = true
+			}
 			if c.CacheRead > 0 || c.CacheWrite > 0 {
-				a.cacheHitSum += int64(c.CacheRead)
+				a.cacheHitSum += int64(min(max(0, c.CacheRead), promptTok))
 				a.cacheTokSum += int64(promptTok)
+				if sessKey != "" {
+					seenCallCacheSess[sessKey] = true
+				}
 			}
 		}
 		if sid == "" {
 			continue
 		}
-		s := getSess(c.Agent, sid)
+		s := getSess(ag, sid)
 		s.requests++
 		if c.Model != "" {
 			s.model = c.Model
@@ -388,22 +436,52 @@ func BuildReview(in ReviewInput) ReviewReport {
 	}
 
 	// 3. Fold gateway routes (gives rich 7-part Prompt breakdown and tool exposure/result metrics).
-	// Reset prevPrompt before scanning routes and skip request/error/compaction double-counting
-	// for sessions already accounted for by native Calls in step 2.
+	// Reset prevPrompt before scanning routes and skip request/error/compaction/prompt/cache
+	// double-counting for sessions already accounted for by native Calls in step 2.
 	for _, sa := range sessMap {
 		sa.prevPrompt = 0
 	}
 	routesSorted := slices.Clone(in.Routes)
-	sort.Slice(routesSorted, func(i, j int) bool { return routesSorted[i].Time.Before(routesSorted[j].Time) })
+	sort.SliceStable(routesSorted, func(i, j int) bool { return routesSorted[i].Time.Before(routesSorted[j].Time) })
 
+	// Identify tool-bearing sessions so toolless side/classifier calls under the same
+	// session ID don't trigger phantom compactions or skew prompt/cache metrics.
+	tooledSess := map[string]bool{}
 	for _, r := range routesSorted {
+		if !r.Done || r.Kind != "" || r.Sub != "" || r.Prompt == nil {
+			continue
+		}
 		if !r.Time.IsZero() && r.Time.Before(cutoff) {
 			continue
 		}
-		ag := r.Agent
-		if ag == "" {
-			ag = "other"
+		if routeHasTools(r.Prompt) {
+			ag := normalizeAgent(r.Agent)
+			if sid := routeSessionKey(r); sid != "" {
+				tooledSess[ag+":"+sid] = true
+			}
 		}
+	}
+
+	type toolResultMax struct {
+		calls  int
+		tokens int
+	}
+	type sessToolKey struct {
+		agent string
+		sess  string
+		tool  string
+	}
+	sessToolMax := map[sessToolKey]toolResultMax{}
+
+	for routeIdx, r := range routesSorted {
+		if !r.Time.IsZero() && r.Time.Before(cutoff) {
+			continue
+		}
+		if !r.Done || r.Kind != "" || r.Sub != "" {
+			continue
+		}
+		ag := normalizeAgent(r.Agent)
+		availAgents[ag] = true
 		if filterAgent != "" && ag != filterAgent {
 			continue
 		}
@@ -411,17 +489,18 @@ func BuildReview(in ReviewInput) ReviewReport {
 		report.Summary.GatewayRequests++
 
 		sid := routeSessionKey(r)
-		alreadyCounted := sid != "" && seenCallSess[ag+":"+sid]
+		sessKey := ""
+		if sid != "" {
+			sessKey = ag + ":" + sid
+		}
+		alreadyCounted := sessKey != "" && seenCallSess[sessKey]
 		if !alreadyCounted {
 			a.calls++
 		}
 
 		failed := r.Status >= 400 || r.Error != ""
-		if failed {
-			if !alreadyCounted {
-				a.errors++
-			}
-			report.Summary.Errors++
+		if failed && !alreadyCounted {
+			a.errors++
 		}
 
 		var sa *sessAcc
@@ -429,9 +508,6 @@ func BuildReview(in ReviewInput) ReviewReport {
 			a.sessions[sid] = true
 			sa = getSess(ag, sid)
 			sa.hasGateway = true
-			if !alreadyCounted {
-				sa.requests++
-			}
 			if r.Model != "" {
 				sa.model = r.Model
 			}
@@ -439,17 +515,35 @@ func BuildReview(in ReviewInput) ReviewReport {
 				sa.last = r.Time
 			}
 			if failed && !alreadyCounted {
+				sa.requests++
 				sa.errors++
 			}
 		}
 
-		p := r.Prompt
-		if p == nil || p.Tokens <= 0 {
+		// Failed routes and toolless classifier calls in tool-bearing sessions do not
+		// represent conversation turns and must not skew compaction, cache, or tool stats.
+		if failed {
 			continue
 		}
+		p := r.Prompt
+		if p == nil || p.Tokens <= 0 {
+			if sa != nil && !alreadyCounted {
+				sa.requests++
+			}
+			continue
+		}
+		if !routeHasTools(p) && sessKey != "" && tooledSess[sessKey] {
+			continue
+		}
+		if sa != nil && !alreadyCounted {
+			sa.requests++
+		}
+
 		totalPromptReqs++
 		a.reqs++
-		a.prompts = append(a.prompts, p.Tokens)
+		if sessKey == "" || !seenCallPromptSess[sessKey] {
+			a.prompts = append(a.prompts, p.Tokens)
+		}
 		totalPromptTokens += int64(p.Tokens)
 		a.promptTokSum += int64(p.Tokens)
 
@@ -466,12 +560,9 @@ func BuildReview(in ReviewInput) ReviewReport {
 		resTok := partTokensOf(p, gateway.PartResults)
 		a.resultsTokSum += int64(resTok)
 
-		cr := routeCacheRead(r)
-		if cr >= 0 && p.Tokens > 0 {
+		if cr, denom, ok := routeCacheTelemetry(r); ok && (sessKey == "" || !seenCallCacheSess[sessKey]) {
 			a.cacheHitSum += int64(cr)
-			a.cacheTokSum += int64(p.Tokens)
-			totalCacheRead += int64(cr)
-			totalCacheDenom += int64(p.Tokens)
+			a.cacheTokSum += int64(denom)
 		}
 
 		if sa != nil {
@@ -521,6 +612,12 @@ func BuildReview(in ReviewInput) ReviewReport {
 					}
 				}
 			case gateway.PartResults:
+				// PartResults is cumulative per session across turns; keep per-session max
+				// and correlate into toolMap after all PartTools definitions are known.
+				skey := sid
+				if skey == "" {
+					skey = fmt.Sprintf("__route__%d", routeIdx)
+				}
 				for _, it := range pt.Items {
 					name := strings.TrimSpace(it.Name)
 					if name == "" {
@@ -530,22 +627,26 @@ func BuildReview(in ReviewInput) ReviewReport {
 					if n <= 0 {
 						n = 1
 					}
-					ta := getTool(ag, name)
-					ta.resultCalls += n
-					ta.resultTokens += it.Tokens
-					a.toolCalls[name] += n
-					if failed {
-						a.toolErrs[name]++
+					k := sessToolKey{agent: ag, sess: skey, tool: name}
+					cur := sessToolMax[k]
+					if n > cur.calls {
+						cur.calls = n
 					}
+					if it.Tokens > cur.tokens {
+						cur.tokens = it.Tokens
+					}
+					sessToolMax[k] = cur
 				}
 			case gateway.PartSkills:
 				for _, it := range pt.Items {
 					nm := strings.TrimSpace(it.Name)
-					if nm != "" {
-						skillPromptAppear[nm]++
-						if it.Tag == "loaded" || it.Tokens >= 300 {
-							skillHits[nm]++
-						}
+					// Skip aggregate skill catalog entries emitted by gateway.Prompt.
+					if nm == "" || nm == "skills" || it.Tag == "skills" {
+						continue
+					}
+					skillPromptAppear[nm]++
+					if it.Tag == "loaded" || it.Tokens >= 300 {
+						skillHits[nm]++
 					}
 				}
 			case gateway.PartMemory:
@@ -559,11 +660,33 @@ func BuildReview(in ReviewInput) ReviewReport {
 		}
 	}
 
+	// Fold per-session max PartResults into toolMap, correlating full MCP tool names
+	// back to matching server-level MCP PartTools entries when present.
+	for k, rm := range sessToolMax {
+		ta := correlateResultTool(toolMap, k.agent, k.tool)
+		if ta == nil {
+			ta = getTool(k.agent, k.tool)
+			low := strings.ToLower(k.tool)
+			if strings.HasPrefix(low, "mcp__") || strings.HasPrefix(low, "mcp:") {
+				ta.isMCP = true
+				ta.server = inferMCPServer(k.tool)
+			}
+		}
+		ta.resultCalls += rm.calls
+		ta.resultTokens += rm.tokens
+		getAgent(k.agent).toolCalls[ta.name] += rm.calls
+	}
+
+	if len(availAgents) > 0 {
+		report.AvailableAgents = make([]string, 0, len(availAgents))
+		for ag := range availAgents {
+			report.AvailableAgents = append(report.AvailableAgents, ag)
+		}
+		sort.Strings(report.AvailableAgents)
+	}
+
 	// 4. Build summary & 7-part breakdown.
 	report.Summary.Sessions = len(sessMap)
-	if totalCacheDenom > 0 {
-		report.Summary.CacheHitRate = round4(float64(totalCacheRead) / float64(totalCacheDenom))
-	}
 	if totalPromptTokens > 0 {
 		report.Summary.BaselineShare = round4(float64(totalBaselineTokens) / float64(totalPromptTokens))
 	}
@@ -584,16 +707,21 @@ func BuildReview(in ReviewInput) ReviewReport {
 		})
 	}
 
-	// 5. Build per-agent ContextSignals.
+	// 5. Build per-agent ContextSignals and aggregate cross-source Summary metrics.
 	agentNames := make([]string, 0, len(agents))
 	for k := range agents {
 		agentNames = append(agentNames, k)
 	}
 	sort.Strings(agentNames)
 
+	var totalCacheRead int64
+	var totalCacheDenom int64
 	for _, name := range agentNames {
 		a := agents[name]
 		report.Summary.Compacts += a.compacts
+		report.Summary.Errors += a.errors
+		totalCacheRead += a.cacheHitSum
+		totalCacheDenom += a.cacheTokSum
 		win := defaultCtxWindow
 		if len(a.windows) > 0 {
 			win = intPercentile(a.windows, 0.5)
@@ -669,6 +797,9 @@ func BuildReview(in ReviewInput) ReviewReport {
 			ToolErrorRates: toolErrRates,
 			HeavyTools:     heavy,
 		})
+	}
+	if totalCacheDenom > 0 {
+		report.Summary.CacheHitRate = round4(float64(totalCacheRead) / float64(totalCacheDenom))
 	}
 
 	// 6. Cluster anomalous and distill-pending sessions.
@@ -802,13 +933,21 @@ func buildInstructionStats(iv *library.InstructionsView, appearances map[string]
 		if s.File != "" {
 			src = s.File
 		}
+		name := strings.TrimSpace(s.Name)
+		if name == "" {
+			if s.ID == "" || s.ID == "default" {
+				name = "Default"
+			} else {
+				name = s.ID
+			}
+		}
 		out = append(out, AssetStat{
 			Kind:         "instruction",
-			Name:         s.Name,
+			Name:         name,
 			Source:       src,
 			Agents:       agents,
 			EstTokens:    tok,
-			PromptAppear: appearances[s.Name],
+			PromptAppear: appearances[name],
 			Flags:        flags,
 		})
 	}
@@ -853,9 +992,11 @@ func buildSkillStats(lib *library.View, hits, appearances map[string]int) []Asse
 			goneSet[ag.ID] = true
 		}
 	}
+	hasPerSkillHits := len(hits) > 0
 	out := make([]AssetStat, 0, len(lib.Skills))
 	for _, sk := range lib.Skills {
 		descTok := EstimateTokens(sk.Name + " " + sk.Description)
+		descChars := utf8.RuneCountInString(sk.Description)
 		h := hits[sk.Name]
 		app := appearances[sk.Name]
 		var flags []string
@@ -871,10 +1012,10 @@ func buildSkillStats(lib *library.View, hits, appearances map[string]int) []Asse
 		if sk.Gone != "" {
 			flags = append(flags, "gone")
 		}
-		if len(sk.Description) >= 260 {
+		if descChars >= 260 {
 			flags = append(flags, "oversized")
 		}
-		if len(sk.Agents) > 0 && h == 0 && !sk.OffHere {
+		if hasPerSkillHits && len(sk.Agents) > 0 && h == 0 && !sk.OffHere {
 			flags = append(flags, "unused")
 		}
 		out = append(out, AssetStat{
@@ -883,7 +1024,7 @@ func buildSkillStats(lib *library.View, hits, appearances map[string]int) []Asse
 			Source:       sk.Source,
 			Agents:       slices.Clone(sk.Agents),
 			EstTokens:    descTok,
-			DescChars:    len([]rune(sk.Description)),
+			DescChars:    descChars,
 			Hits:         h,
 			PromptAppear: app,
 			Flags:        flags,
@@ -973,6 +1114,50 @@ func buildToolStats(toolMap map[string]*toolAcc) []ToolStat {
 	return out
 }
 
+func correlateResultTool(toolMap map[string]*toolAcc, ag, rawName string) *toolAcc {
+	if ta, ok := toolMap[ag+"\x00"+rawName]; ok {
+		return ta
+	}
+	lowRaw := strings.ToLower(rawName)
+	if strings.HasPrefix(lowRaw, "mcp__") || strings.HasPrefix(lowRaw, "mcp:") || strings.Contains(rawName, "__") {
+		if srv := inferMCPServer(rawName); srv != "" {
+			if ta, ok := toolMap[ag+"\x00"+srv]; ok && ta.isMCP {
+				return ta
+			}
+			normSrv := strings.ReplaceAll(strings.ToLower(srv), "_", "-")
+			for _, ta := range toolMap {
+				if ta.agent == ag && ta.isMCP && ta.name == ta.server {
+					if strings.EqualFold(ta.server, srv) || strings.ReplaceAll(strings.ToLower(ta.server), "_", "-") == normSrv {
+						return ta
+					}
+				}
+			}
+		}
+	}
+	var best *toolAcc
+	bestLen := 0
+	for _, ta := range toolMap {
+		if ta.agent != ag || !ta.isMCP || ta.server == "" || ta.name != ta.server {
+			continue
+		}
+		srvLow := strings.ToLower(ta.server)
+		srvUnder := strings.ReplaceAll(srvLow, "-", "_")
+		for _, cand := range []string{srvLow, srvUnder} {
+			if len(cand) <= bestLen {
+				continue
+			}
+			for _, sep := range []string{"__", "_", ":", "/", "."} {
+				if strings.HasPrefix(lowRaw, cand+sep) && len(lowRaw) > len(cand)+len(sep) {
+					best = ta
+					bestLen = len(cand)
+					break
+				}
+			}
+		}
+	}
+	return best
+}
+
 func inferMCPServer(name string) string {
 	n := strings.TrimSpace(name)
 	if after, ok := strings.CutPrefix(n, "mcp__"); ok {
@@ -1002,6 +1187,15 @@ func clamp01(x float64) float64 {
 
 func round4(x float64) float64 {
 	return math.Round(x*10000) / 10000
+}
+
+func sanitizeMarkdownCell(s string) string {
+	s = redact.Scrub(s)
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "|", "\\|")
+	return strings.TrimSpace(s)
 }
 
 // RenderReviewMarkdown renders a clean periodic review summary in Markdown.
@@ -1039,7 +1233,7 @@ func RenderReviewMarkdown(r ReviewReport) string {
 		limit := min(20, len(r.Anomalies))
 		for _, a := range r.Anomalies[:limit] {
 			fmt.Fprintf(&b, "| %s | %s | %d / %d (%.0f%%) | %d | %d | %s | %s |\n",
-				a.Agent, strings.ReplaceAll(a.Title, "|", "\\|"), a.PeakTokens, a.Window, a.PeakFill*100, a.Compacts, a.Errors, strings.Join(a.Reasons, ", "), a.DistillStatus)
+				a.Agent, sanitizeMarkdownCell(a.Title), a.PeakTokens, a.Window, a.PeakFill*100, a.Compacts, a.Errors, strings.Join(a.Reasons, ", "), a.DistillStatus)
 		}
 		b.WriteString("\n")
 	}

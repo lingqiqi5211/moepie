@@ -3,6 +3,7 @@ package memgraph
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,7 +13,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/contextops"
-	_ "modernc.org/sqlite"
+	_ "github.com/yetone/magpie/internal/sqlitedb"
 )
 
 const schemaSQL = `
@@ -69,7 +70,7 @@ func openIndexDB() (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", p+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	db, err := sql.Open("sqlite", p+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
 	if err != nil {
 		return nil, err
 	}
@@ -110,19 +111,19 @@ func syncIndexLocked(force bool) (SyncStats, error) {
 	if err != nil {
 		return SyncStats{}, err
 	}
-	if force {
-		_ = os.Remove(IndexPath())
-		_ = os.Remove(IndexPath() + "-wal")
-		_ = os.Remove(IndexPath() + "-shm")
-	}
-
 	db, err := openIndexDB()
+	if err != nil && force {
+		_ = removeWithRetry(IndexPath())
+		_ = removeWithRetry(IndexPath() + "-wal")
+		_ = removeWithRetry(IndexPath() + "-shm")
+		db, err = openIndexDB()
+	}
 	if err != nil {
 		return SyncStats{}, err
 	}
 	defer db.Close()
 
-	// Load existing mtime/size/hash map to skip unchanged files.
+	// Load existing mtime/size/hash map to skip unchanged files on incremental sync.
 	type prevInfo struct {
 		path  string
 		mtime int64
@@ -131,14 +132,23 @@ func syncIndexLocked(force bool) (SyncStats, error) {
 		uses  int
 	}
 	prev := map[string]prevInfo{}
-	rows, err := db.Query(`SELECT id, file_path, mtime, size, content_hash, uses FROM memories`)
-	if err == nil {
+	if !force {
+		rows, err := db.Query(`SELECT id, file_path, mtime, size, content_hash, uses FROM memories`)
+		if err != nil {
+			return SyncStats{}, err
+		}
 		for rows.Next() {
 			var id string
 			var pi prevInfo
-			if rows.Scan(&id, &pi.path, &pi.mtime, &pi.size, &pi.hash, &pi.uses) == nil {
-				prev[id] = pi
+			if err := rows.Scan(&id, &pi.path, &pi.mtime, &pi.size, &pi.hash, &pi.uses); err != nil {
+				rows.Close()
+				return SyncStats{}, err
 			}
+			prev[id] = pi
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return SyncStats{}, err
 		}
 		rows.Close()
 	}
@@ -148,6 +158,18 @@ func syncIndexLocked(force bool) (SyncStats, error) {
 		return SyncStats{}, err
 	}
 	defer tx.Rollback()
+
+	if force {
+		for _, stmt := range []string{
+			`DELETE FROM memories`,
+			`DELETE FROM memories_fts`,
+			`DELETE FROM edges`,
+		} {
+			if _, err := tx.Exec(stmt); err != nil {
+				return SyncStats{}, err
+			}
+		}
+	}
 
 	seen := map[string]bool{}
 	stats := SyncStats{Total: len(scanned), Broken: broken}
@@ -160,7 +182,11 @@ func syncIndexLocked(force bool) (SyncStats, error) {
 			continue
 		}
 		stats.Updated++
-		tagsJSON, _ := json.Marshal(m.Tags)
+		tags := m.Tags
+		if tags == nil {
+			tags = []string{}
+		}
+		tagsJSON, _ := json.Marshal(tags)
 		fixedInt := 0
 		if m.Fixed {
 			fixedInt = 1
@@ -205,9 +231,15 @@ func syncIndexLocked(force bool) (SyncStats, error) {
 	for id := range prev {
 		if !seen[id] {
 			stats.Removed++
-			_, _ = tx.Exec(`DELETE FROM memories WHERE id = ?`, id)
-			_, _ = tx.Exec(`DELETE FROM memories_fts WHERE mem_id = ?`, id)
-			_, _ = tx.Exec(`DELETE FROM edges WHERE src_id = ? OR dst_id = ?`, id, id)
+			if _, err := tx.Exec(`DELETE FROM memories WHERE id = ?`, id); err != nil {
+				return SyncStats{}, err
+			}
+			if _, err := tx.Exec(`DELETE FROM memories_fts WHERE mem_id = ?`, id); err != nil {
+				return SyncStats{}, err
+			}
+			if _, err := tx.Exec(`DELETE FROM edges WHERE src_id = ? OR dst_id = ?`, id, id); err != nil {
+				return SyncStats{}, err
+			}
 		}
 	}
 
@@ -220,6 +252,8 @@ func syncIndexLocked(force bool) (SyncStats, error) {
 // Reindex deletes and fully reconstructs index.sqlite from Markdown files.
 func Reindex() (SyncStats, error) { return SyncIndex(true) }
 
+const maxFTSTerms = 64
+
 func buildFTSQuery(raw string) string {
 	var parts []string
 	for _, tok := range strings.Fields(raw) {
@@ -227,6 +261,16 @@ func buildFTSQuery(raw string) string {
 			return !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || isCJK(r) || r == '_' || r == '-')
 		})
 		if tok == "" {
+			continue
+		}
+		hasSearchRune := false
+		for _, r := range tok {
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || isCJK(r) {
+				hasSearchRune = true
+				break
+			}
+		}
+		if !hasSearchRune {
 			continue
 		}
 		escaped := strings.ReplaceAll(tok, `"`, `""`)
@@ -240,13 +284,16 @@ func buildFTSQuery(raw string) string {
 	if len(parts) == 0 {
 		return ""
 	}
-	// Deduplicate
+	// Deduplicate and cap terms to keep SQLite FTS5 parser depth bounded.
 	seen := map[string]bool{}
-	uniq := make([]string, 0, len(parts))
+	uniq := make([]string, 0, min(len(parts), maxFTSTerms))
 	for _, p := range parts {
 		if !seen[p] {
 			seen[p] = true
 			uniq = append(uniq, p)
+			if len(uniq) >= maxFTSTerms {
+				break
+			}
 		}
 	}
 	return strings.Join(uniq, " OR ")
@@ -316,11 +363,23 @@ func Search(q SearchQuery) (SearchResult, error) {
 		args = append(args, q.Status)
 	}
 	for _, tg := range CleanTags(q.Tags) {
-		where = append(where, "m.tags LIKE ?")
-		args = append(args, `%"`+tg+`"%`)
+		where = append(where, "EXISTS (SELECT 1 FROM json_each(m.tags) WHERE json_each.value = ?)")
+		args = append(args, tg)
 	}
 
-	fts := buildFTSQuery(strings.TrimSpace(q.Text))
+	queryText := strings.TrimSpace(q.Text)
+	fts := buildFTSQuery(queryText)
+	if queryText != "" && fts == "" {
+		inboxItems, _ := ListInbox()
+		return SearchResult{
+			Hits:         []SearchHit{},
+			Total:        0,
+			Offset:       q.Offset,
+			Limit:        q.Limit,
+			HasMore:      false,
+			PendingInbox: len(inboxItems),
+		}, nil
+	}
 	var hits []SearchHit
 	var total int
 
@@ -337,7 +396,9 @@ func Search(q SearchQuery) (SearchResult, error) {
 			countSQL += " WHERE memories_fts MATCH ?"
 		}
 		countArgs := append(slices.Clone(args), fts)
-		_ = db.QueryRow(countSQL, countArgs...).Scan(&total)
+		if err := db.QueryRow(countSQL, countArgs...).Scan(&total); err != nil {
+			return SearchResult{}, err
+		}
 
 		selSQL := `
 			SELECT m.id, m.title, m.body, m.space, m.kind, m.tags, m.importance,
@@ -381,8 +442,13 @@ func Search(q SearchQuery) (SearchResult, error) {
 			}
 			hits = append(hits, SearchHit{Memory: m, Score: score})
 		}
+		if err := rows.Err(); err != nil {
+			return SearchResult{}, err
+		}
 	} else {
-		_ = db.QueryRow(`SELECT COUNT(*) FROM memories m`+whereSQL, args...).Scan(&total)
+		if err := db.QueryRow(`SELECT COUNT(*) FROM memories m`+whereSQL, args...).Scan(&total); err != nil {
+			return SearchResult{}, err
+		}
 		selSQL := `
 			SELECT m.id, m.title, m.body, m.space, m.kind, m.tags, m.importance,
 			       m.status, m.origin, m.fixed, m.sensitivity, m.source_thread, m.source_quote,
@@ -400,6 +466,9 @@ func Search(q SearchQuery) (SearchResult, error) {
 				return SearchResult{}, err
 			}
 			hits = append(hits, SearchHit{Memory: m, Score: m.Strength})
+		}
+		if err := rows.Err(); err != nil {
+			return SearchResult{}, err
 		}
 	}
 
@@ -502,14 +571,43 @@ func TraverseGraph(rootID, space string, depth int) (GraphResult, error) {
 	defer db.Close()
 
 	nodeIDs := map[string]bool{}
+	rootID = strings.TrimSpace(rootID)
 	if rootID != "" {
-		// Resolve prefix.
+		// Resolve exact match first, then unique case-sensitive prefix without LIKE wildcards.
 		var resolved string
-		_ = db.QueryRow(`SELECT id FROM memories WHERE id = ? OR id LIKE ? ORDER BY length(id) ASC LIMIT 1`, rootID, rootID+"%").Scan(&resolved)
-		if resolved == "" {
-			return GraphResult{}, ErrNotFound
+		err := db.QueryRow(`SELECT id FROM memories WHERE id = ?`, rootID).Scan(&resolved)
+		if err == nil {
+			rootID = resolved
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return GraphResult{}, err
+		} else {
+			pRows, err := db.Query(`SELECT id FROM memories WHERE substr(id, 1, length(?)) = ? LIMIT 2`, rootID, rootID)
+			if err != nil {
+				return GraphResult{}, err
+			}
+			var matches []string
+			for pRows.Next() {
+				var id string
+				if err := pRows.Scan(&id); err != nil {
+					pRows.Close()
+					return GraphResult{}, err
+				}
+				matches = append(matches, id)
+			}
+			if err := pRows.Err(); err != nil {
+				pRows.Close()
+				return GraphResult{}, err
+			}
+			pRows.Close()
+			switch len(matches) {
+			case 0:
+				return GraphResult{}, ErrNotFound
+			case 1:
+				rootID = matches[0]
+			default:
+				return GraphResult{}, fmt.Errorf("ambiguous memory id prefix %q", rootID)
+			}
 		}
-		rootID = resolved
 		rows, err := db.Query(`
 			WITH RECURSIVE walk(id, d) AS (
 				SELECT ?, 0
@@ -525,9 +623,15 @@ func TraverseGraph(rootID, space string, depth int) (GraphResult, error) {
 		}
 		for rows.Next() {
 			var id string
-			if rows.Scan(&id) == nil {
-				nodeIDs[id] = true
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return GraphResult{}, err
 			}
+			nodeIDs[id] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return GraphResult{}, err
 		}
 		rows.Close()
 	} else {
@@ -554,9 +658,15 @@ func TraverseGraph(rootID, space string, depth int) (GraphResult, error) {
 		}
 		for rows.Next() {
 			var id string
-			if rows.Scan(&id) == nil {
-				nodeIDs[id] = true
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return GraphResult{}, err
 			}
+			nodeIDs[id] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return GraphResult{}, err
 		}
 		rows.Close()
 	}
@@ -572,39 +682,58 @@ func TraverseGraph(rootID, space string, depth int) (GraphResult, error) {
 		return res, nil
 	}
 
-	// Fetch edges connecting selected nodes.
+	// Fetch existing node metadata first so edges referencing missing/deleted targets are omitted.
+	presentNodes := map[string]bool{}
+	memRows, err := db.Query(`SELECT id, title, space, kind, status, importance, fixed, source_thread FROM memories`)
+	if err != nil {
+		return GraphResult{}, err
+	}
+	for memRows.Next() {
+		var gn GraphNode
+		var fixedInt int
+		if err := memRows.Scan(&gn.ID, &gn.Title, &gn.Space, &gn.Kind, &gn.Status, &gn.Importance, &fixedInt, &gn.SourceThread); err != nil {
+			memRows.Close()
+			return GraphResult{}, err
+		}
+		if !nodeIDs[gn.ID] {
+			continue
+		}
+		gn.Fixed = fixedInt != 0
+		presentNodes[gn.ID] = true
+		res.Nodes = append(res.Nodes, gn)
+	}
+	if err := memRows.Err(); err != nil {
+		memRows.Close()
+		return GraphResult{}, err
+	}
+	memRows.Close()
+
+	// Fetch only edges whose both endpoints exist in res.Nodes (no dangling edges).
 	degree := map[string]int{}
 	edgeRows, err := db.Query(`SELECT src_id, dst_id, rel, note FROM edges`)
-	if err == nil {
-		for edgeRows.Next() {
-			var e Edge
-			if edgeRows.Scan(&e.SrcID, &e.DstID, &e.Rel, &e.Note) == nil {
-				if nodeIDs[e.SrcID] && nodeIDs[e.DstID] {
-					res.Edges = append(res.Edges, e)
-					degree[e.SrcID]++
-					degree[e.DstID]++
-				}
-			}
-		}
-		edgeRows.Close()
+	if err != nil {
+		return GraphResult{}, err
 	}
-
-	// Fetch node metadata.
-	memRows, err := db.Query(`SELECT id, title, space, kind, status, importance, fixed, source_thread FROM memories`)
-	if err == nil {
-		for memRows.Next() {
-			var gn GraphNode
-			var fixedInt int
-			if memRows.Scan(&gn.ID, &gn.Title, &gn.Space, &gn.Kind, &gn.Status, &gn.Importance, &fixedInt, &gn.SourceThread) == nil {
-				if !nodeIDs[gn.ID] {
-					continue
-				}
-				gn.Fixed = fixedInt != 0
-				gn.Degree = degree[gn.ID]
-				res.Nodes = append(res.Nodes, gn)
-			}
+	for edgeRows.Next() {
+		var e Edge
+		if err := edgeRows.Scan(&e.SrcID, &e.DstID, &e.Rel, &e.Note); err != nil {
+			edgeRows.Close()
+			return GraphResult{}, err
 		}
-		memRows.Close()
+		if presentNodes[e.SrcID] && presentNodes[e.DstID] {
+			res.Edges = append(res.Edges, e)
+			degree[e.SrcID]++
+			degree[e.DstID]++
+		}
+	}
+	if err := edgeRows.Err(); err != nil {
+		edgeRows.Close()
+		return GraphResult{}, err
+	}
+	edgeRows.Close()
+
+	for i := range res.Nodes {
+		res.Nodes[i].Degree = degree[res.Nodes[i].ID]
 	}
 	sort.Slice(res.Nodes, func(i, j int) bool {
 		if res.Nodes[i].ID == rootID {
@@ -643,31 +772,38 @@ func Stats(days int) (StatsView, error) {
 
 	spaceMap := map[string]*SpaceCount{}
 	rows, err := db.Query(`SELECT space, status, COUNT(*) FROM memories GROUP BY space, status`)
-	if err == nil {
-		for rows.Next() {
-			var sp, st string
-			var n int
-			if rows.Scan(&sp, &st, &n) == nil {
-				sc := spaceMap[sp]
-				if sc == nil {
-					sc = &SpaceCount{Space: sp}
-					spaceMap[sp] = sc
-				}
-				switch st {
-				case StatusActive:
-					sc.Active += n
-					sv.TotalActive += n
-				case StatusSuperseded:
-					sc.Superseded += n
-					sv.TotalSuperseded += n
-				case StatusArchived:
-					sc.Archived += n
-					sv.TotalArchived += n
-				}
-			}
-		}
-		rows.Close()
+	if err != nil {
+		return StatsView{}, err
 	}
+	for rows.Next() {
+		var sp, st string
+		var n int
+		if err := rows.Scan(&sp, &st, &n); err != nil {
+			rows.Close()
+			return StatsView{}, err
+		}
+		sc := spaceMap[sp]
+		if sc == nil {
+			sc = &SpaceCount{Space: sp}
+			spaceMap[sp] = sc
+		}
+		switch st {
+		case StatusActive:
+			sc.Active += n
+			sv.TotalActive += n
+		case StatusSuperseded:
+			sc.Superseded += n
+			sv.TotalSuperseded += n
+		case StatusArchived:
+			sc.Archived += n
+			sv.TotalArchived += n
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return StatsView{}, err
+	}
+	rows.Close()
 	for _, sc := range spaceMap {
 		sv.Spaces = append(sv.Spaces, *sc)
 	}
@@ -677,7 +813,9 @@ func Stats(days int) (StatsView, error) {
 		}
 		return sv.Spaces[i].Space < sv.Spaces[j].Space
 	})
-	_ = db.QueryRow(`SELECT COUNT(*) FROM edges`).Scan(&sv.TotalEdges)
+	if err := db.QueryRow(`SELECT COUNT(*) FROM edges`).Scan(&sv.TotalEdges); err != nil {
+		return StatsView{}, err
+	}
 
 	inboxItems, _ := ListInbox()
 	sv.PendingInbox = len(inboxItems)
@@ -704,14 +842,36 @@ func RenderDigest(space string, charBudget int) (string, error) {
 	if charBudget <= 0 {
 		charBudget = 8000
 	}
-	res, err := Search(SearchQuery{Status: StatusActive, Limit: 500})
-	if err != nil {
-		return "", err
-	}
 	var pool []Memory
-	for _, h := range res.Hits {
-		if space == "" || h.Memory.Space == GlobalSpace || h.Memory.Space == NormalizeSpace(space) {
+	seen := map[string]bool{}
+	addHits := func(hits []SearchHit) {
+		for _, h := range hits {
+			if seen[h.Memory.ID] {
+				continue
+			}
+			seen[h.Memory.ID] = true
 			pool = append(pool, h.Memory)
+		}
+	}
+	if strings.TrimSpace(space) == "" {
+		res, err := Search(SearchQuery{Status: StatusActive, Limit: 200})
+		if err != nil {
+			return "", err
+		}
+		addHits(res.Hits)
+	} else {
+		normSpace := NormalizeSpace(space)
+		res, err := Search(SearchQuery{Space: normSpace, Status: StatusActive, Limit: 200})
+		if err != nil {
+			return "", err
+		}
+		addHits(res.Hits)
+		if normSpace != GlobalSpace {
+			globRes, err := Search(SearchQuery{Space: GlobalSpace, Status: StatusActive, Limit: 200})
+			if err != nil {
+				return "", err
+			}
+			addHits(globRes.Hits)
 		}
 	}
 	sort.SliceStable(pool, func(i, j int) bool {

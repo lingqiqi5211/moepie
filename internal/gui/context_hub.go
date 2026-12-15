@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yetone/magpie/internal/contextops"
@@ -27,28 +29,176 @@ func init() {
 // memory counts to Review without creating circular dependencies.
 var distilledCountHook func() map[string]int
 
-// hubRoutes gathers full gateway routes (with Prompt.Parts items) for the past
-// N days plus live finished routes from the running gateway.
+const maxHubBodyBytes = 2 << 20 // 2 MiB
+
+var (
+	promoteInstrMu  sync.Mutex
+	hubGatewayReady = func() bool { return served.Load() != nil }
+)
+
+func decodeHubJSON(rw http.ResponseWriter, r *http.Request, dst any, allowEmpty bool) bool {
+	if r.Body == nil {
+		if allowEmpty {
+			return true
+		}
+		fail(rw, errors.New("request body is required"))
+		return false
+	}
+	r.Body = http.MaxBytesReader(rw, r.Body, maxHubBodyBytes)
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(dst); err != nil {
+		if allowEmpty && errors.Is(err, io.EOF) {
+			return true
+		}
+		fail(rw, err)
+		return false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != nil {
+		if errors.Is(err, io.EOF) {
+			return true
+		}
+		fail(rw, err)
+		return false
+	}
+	fail(rw, errors.New("unexpected trailing JSON data"))
+	return false
+}
+
+func failForbidden(rw http.ResponseWriter, msg string) {
+	rw.Header().Set("Content-Type", "application/json")
+	rw.WriteHeader(http.StatusForbidden)
+	_ = json.NewEncoder(rw).Encode(map[string]string{"error": msg})
+}
+
+func validateMemoryDir(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if part == ".." {
+			return "", errors.New("memory directory cannot contain '..' path traversal")
+		}
+	}
+	clean := filepath.Clean(raw)
+	if !filepath.IsAbs(clean) {
+		return "", errors.New("memory directory must be an absolute path")
+	}
+	if filepath.Dir(clean) == clean {
+		return "", errors.New("memory directory cannot be a filesystem root")
+	}
+	return clean, nil
+}
+
+type hubRouteDay struct {
+	key    string
+	routes []gateway.Route
+}
+
+var hubRouteCache = struct {
+	sync.Mutex
+	days map[string]hubRouteDay
+}{days: map[string]hubRouteDay{}}
+
+// slimHubRoute retains only the fields contextops.BuildReview inspects,
+// dropping Tries/Order/Left/Group/Nested and heavy non-telemetry prompt items
+// so multi-day reviews stay bounded in RAM.
+func slimHubRoute(x gateway.Route) gateway.Route {
+	s := gateway.Route{
+		ID:            x.ID,
+		Time:          x.Time,
+		Agent:         x.Agent,
+		Session:       x.Session,
+		ParentSession: x.ParentSession,
+		Conv:          x.Conv,
+		Model:         x.Model,
+		Status:        x.Status,
+		Error:         x.Error,
+		Done:          x.Done,
+		Kind:          x.Kind,
+		Sub:           x.Sub,
+	}
+	if n := len(x.Usage); n > 0 {
+		s.Usage = []gateway.RouteUsage{x.Usage[n-1]}
+	}
+	if p := x.Prompt; p != nil {
+		parts := make([]gateway.PromptPart, len(p.Parts))
+		for i, pt := range p.Parts {
+			cp := gateway.PromptPart{Kind: pt.Kind, Tokens: pt.Tokens}
+			switch pt.Kind {
+			case gateway.PartTools, gateway.PartResults, gateway.PartSkills, gateway.PartMemory:
+				cp.Items = pt.Items
+			}
+			parts[i] = cp
+		}
+		s.Prompt = &gateway.Prompt{
+			Tokens:  p.Tokens,
+			Window:  p.Window,
+			Turns:   p.Turns,
+			Counted: p.Counted,
+			Parts:   parts,
+		}
+	}
+	return s
+}
+
+// hubRoutes gathers slimmed gateway routes (preserving Prompt.Parts telemetry)
+// for the past N days from a per-day mtime/size cache, plus live finished routes
+// from the running gateway.
 func hubRoutes(r *http.Request, days int) []gateway.Route {
+	if days <= 0 || days > 30 {
+		days = 7
+	}
+	hubRouteCache.Lock()
 	seen := map[int64]bool{}
 	var out []gateway.Route
 	now := time.Now()
+	histDir := gateway.HistoryDir()
+	asked := make(map[string]bool, days)
 	for i := days - 1; i >= 0; i-- {
 		day := now.AddDate(0, 0, -i).Format("2006-01-02")
-		_, rs, _ := gateway.History(day)
-		for _, x := range rs {
-			if !seen[x.ID] {
-				seen[x.ID] = true
-				out = append(out, x)
+		asked[day] = true
+		st := histDir + "|" + dayStamp(day)
+		d, ok := hubRouteCache.days[day]
+		if !ok || d.key != st {
+			_, rs, _ := gateway.History(day)
+			slim := make([]gateway.Route, len(rs))
+			for j, x := range rs {
+				slim[j] = slimHubRoute(x)
 			}
+			d = hubRouteDay{key: st, routes: slim}
+			hubRouteCache.days[day] = d
+		}
+		for _, x := range d.routes {
+			if x.ID != 0 {
+				if seen[x.ID] {
+					continue
+				}
+				seen[x.ID] = true
+			}
+			out = append(out, x)
 		}
 	}
+	for day := range hubRouteCache.days {
+		if !asked[day] {
+			delete(hubRouteCache.days, day)
+		}
+	}
+	hubRouteCache.Unlock()
+
 	if gw := served.Load(); gw != nil {
 		for _, x := range gw.Trace(r.Context(), 0, 0).Routes {
-			if x.Done && !seen[x.ID] {
-				seen[x.ID] = true
-				out = append(out, x)
+			if !x.Done {
+				continue
 			}
+			if x.ID != 0 {
+				if seen[x.ID] {
+					continue
+				}
+				seen[x.ID] = true
+			}
+			out = append(out, slimHubRoute(x))
 		}
 	}
 	return out
@@ -95,12 +245,10 @@ type hubTuneResponse struct {
 	Undo       []contextops.UndoRecord         `json:"undo"`
 }
 
-func buildHubTune(r *http.Request, days int) hubTuneResponse {
-	if days <= 0 || days > 30 {
-		days = 7
+func buildHubTuneWithReport(days int, cfg contextops.Config, report contextops.ReviewReport, libView *library.View, replay tuneState) hubTuneResponse {
+	if libView == nil {
+		libView, _ = library.Read(nil)
 	}
-	cfg, _ := contextops.LoadConfig()
-	report, libView, _ := buildHubReview(r, days, "")
 	diet := contextops.BuildPromptDiet(report, libView)
 	if diet == nil {
 		diet = []contextops.DietAdvice{}
@@ -124,11 +272,26 @@ func buildHubTune(r *http.Request, days int) hubTuneResponse {
 	return hubTuneResponse{
 		Days:       days,
 		ToolTuneOn: cfg.ToolTuneOn,
-		Replay:     tuneFor(days),
+		Replay:     replay,
 		Diet:       diet,
 		Tools:      toolRecs,
 		Undo:       undoList,
 	}
+}
+
+func buildHubTuneSnapshot(r *http.Request, days int) (hubTuneResponse, contextops.ReviewReport, contextops.Config) {
+	if days <= 0 || days > 30 {
+		days = 7
+	}
+	cfg, _ := contextops.LoadConfig()
+	report, libView, _ := buildHubReview(r, days, "")
+	replay := tuneFor(days)
+	return buildHubTuneWithReport(days, cfg, report, libView, replay), report, cfg
+}
+
+func buildHubTune(r *http.Request, days int) hubTuneResponse {
+	res, _, _ := buildHubTuneSnapshot(r, days)
+	return res
 }
 
 func memoryBriefs() []contextops.MemoryBrief {
@@ -179,17 +342,29 @@ func collectDistillInputs(days int, sessionRef string) []memgraph.DistillSession
 	}
 	list := sessions.List(400)
 	marks := memgraph.CursorMarks()
-	var out []memgraph.DistillSessionInput
-	for _, s := range list {
-		if s.ParentSession != "" || s.Agent == "memory" {
-			continue
-		}
-		ref := sessions.SessionRef(s)
-		if sessionRef != "" {
-			if ref != sessionRef && s.ID != sessionRef {
+	var candidates []sessions.Session
+	if sessionRef != "" {
+		for _, s := range list {
+			if s.ParentSession != "" || s.Agent == "memory" {
 				continue
 			}
-		} else {
+			if sessions.SessionRef(s) == sessionRef || s.ID == sessionRef {
+				candidates = append(candidates, s)
+				break
+			}
+		}
+		if len(candidates) == 0 {
+			if ag, id, ok := strings.Cut(sessionRef, ":"); ok && ag != "" && id != "" {
+				if s, found := sessions.Find(ag, id); found && s.ParentSession == "" && s.Agent != "memory" {
+					candidates = append(candidates, s)
+				}
+			}
+		}
+	} else {
+		for _, s := range list {
+			if s.ParentSession != "" || s.Agent == "memory" {
+				continue
+			}
 			if !cutoff.IsZero() && !s.Last.IsZero() && s.Last.Before(cutoff) {
 				continue
 			}
@@ -197,10 +372,17 @@ func collectDistillInputs(days int, sessionRef string) []memgraph.DistillSession
 			if !s.Last.IsZero() && now.Sub(s.Last) < 30*time.Minute {
 				continue
 			}
+			ref := sessions.SessionRef(s)
 			if prev, ok := marks[ref]; ok && prev >= s.Last.Unix() {
 				continue
 			}
+			candidates = append(candidates, s)
 		}
+	}
+
+	var out []memgraph.DistillSessionInput
+	for _, s := range candidates {
+		ref := sessions.SessionRef(s)
 
 		var tr sessions.Transcript
 		var err error
@@ -295,15 +477,28 @@ func (realCleanExecutor) ArchiveMemory(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if m.Fixed {
+		return "", fmt.Errorf("memory %s is fixed and cannot be auto-archived", m.ID)
+	}
 	prev := m.Status
-	if _, err := memgraph.SetStatus([]string{m.ID}, memgraph.StatusArchived, true); err != nil {
+	if _, err := memgraph.SetStatus([]string{m.ID}, memgraph.StatusArchived, false); err != nil {
 		return "", err
 	}
 	return prev, nil
 }
 
 func (realCleanExecutor) RestoreMemory(id, prevStatus string) error {
-	_, err := memgraph.SetStatus([]string{id}, prevStatus, true)
+	m, err := memgraph.Get(id)
+	if err != nil {
+		if errors.Is(err, memgraph.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	if m.Fixed || m.Status != memgraph.StatusArchived {
+		return nil
+	}
+	_, err = memgraph.SetStatus([]string{m.ID}, prevStatus, false)
 	return err
 }
 
@@ -334,7 +529,7 @@ func buildCleanPreview() contextops.CleanPreview {
 	})
 }
 
-func contextHubRoutes(mux *http.ServeMux) {
+func contextHubRoutes(mux *http.ServeMux, w Windows) {
 	// ---- Config ----
 	mux.HandleFunc("GET /api/context/hub/config", func(rw http.ResponseWriter, r *http.Request) {
 		cfg, err := contextops.LoadConfig()
@@ -347,9 +542,24 @@ func contextHubRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("POST /api/context/hub/config", func(rw http.ResponseWriter, r *http.Request) {
 		var cfg contextops.Config
-		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-			fail(rw, err)
+		if !decodeHubJSON(rw, r, &cfg, false) {
 			return
+		}
+		oldCfg, _ := contextops.LoadConfig()
+		newMemDir := strings.TrimSpace(cfg.MemoryDir)
+		if newMemDir != strings.TrimSpace(oldCfg.MemoryDir) {
+			if isWeb(w) {
+				failForbidden(rw, "memory directory cannot be changed from the web UI")
+				return
+			}
+			cleanDir, err := validateMemoryDir(newMemDir)
+			if err != nil {
+				fail(rw, err)
+				return
+			}
+			cfg.MemoryDir = cleanDir
+		} else {
+			cfg.MemoryDir = strings.TrimSpace(oldCfg.MemoryDir)
 		}
 		if err := contextops.SaveConfig(cfg); err != nil {
 			fail(rw, err)
@@ -372,7 +582,9 @@ func contextHubRoutes(mux *http.ServeMux) {
 			Days  int    `json:"days"`
 			Agent string `json:"agent"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&in)
+		if !decodeHubJSON(rw, r, &in, true) {
+			return
+		}
 		report, _, _ := buildHubReview(r, in.Days, in.Agent)
 		writeJSON(rw, map[string]any{
 			"markdown": contextops.RenderReviewMarkdown(report),
@@ -432,8 +644,7 @@ func contextHubRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("POST /api/memory", func(rw http.ResponseWriter, r *http.Request) {
 		var in memgraph.SaveInput
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			fail(rw, err)
+		if !decodeHubJSON(rw, r, &in, false) {
 			return
 		}
 		in.ByUser = true
@@ -451,8 +662,7 @@ func contextHubRoutes(mux *http.ServeMux) {
 			Note  string             `json:"note"`
 			Next  memgraph.SaveInput `json:"next"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			fail(rw, err)
+		if !decodeHubJSON(rw, r, &in, false) {
 			return
 		}
 		in.Next.ByUser = true
@@ -471,8 +681,7 @@ func contextHubRoutes(mux *http.ServeMux) {
 			Rel   string `json:"rel"`
 			Note  string `json:"note"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			fail(rw, err)
+		if !decodeHubJSON(rw, r, &in, false) {
 			return
 		}
 		m, err := memgraph.AddLink(in.SrcID, in.DstID, in.Rel, in.Note)
@@ -488,8 +697,7 @@ func contextHubRoutes(mux *http.ServeMux) {
 			IDs    []string `json:"ids"`
 			Status string   `json:"status"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			fail(rw, err)
+		if !decodeHubJSON(rw, r, &in, false) {
 			return
 		}
 		n, err := memgraph.SetStatus(in.IDs, in.Status, true)
@@ -504,8 +712,7 @@ func contextHubRoutes(mux *http.ServeMux) {
 		var in struct {
 			IDs []string `json:"ids"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			fail(rw, err)
+		if !decodeHubJSON(rw, r, &in, false) {
 			return
 		}
 		n, err := memgraph.Remove(in.IDs, true)
@@ -540,8 +747,7 @@ func contextHubRoutes(mux *http.ServeMux) {
 			Action string              `json:"action"`
 			Edited *memgraph.SaveInput `json:"edited,omitempty"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			fail(rw, err)
+		if !decodeHubJSON(rw, r, &in, false) {
 			return
 		}
 		res, err := memgraph.ResolveInbox(in.ID, in.Action, in.Edited)
@@ -557,8 +763,12 @@ func contextHubRoutes(mux *http.ServeMux) {
 			Kind string `json:"kind"` // claude-mem | markdown
 			Path string `json:"path"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			fail(rw, err)
+		if !decodeHubJSON(rw, r, &in, false) {
+			return
+		}
+		in.Path = strings.TrimSpace(in.Path)
+		if isWeb(w) && in.Path != "" {
+			failForbidden(rw, "importing from a custom host path is not allowed from the web UI")
 			return
 		}
 		var rep memgraph.ImportReport
@@ -609,7 +819,17 @@ func contextHubRoutes(mux *http.ServeMux) {
 			Model      string `json:"model"`
 			SessionRef string `json:"sessionRef"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&in)
+		if !decodeHubJSON(rw, r, &in, true) {
+			return
+		}
+		if memgraph.Distilling() {
+			writeJSON(rw, map[string]any{"started": false, "queued": 0, "running": true, "distill": memgraph.GetDistillProgress()})
+			return
+		}
+		if !hubGatewayReady() {
+			fail(rw, errors.New("local gateway is not running in this process; start the gateway before running distillation"))
+			return
+		}
 		cfg, _ := contextops.LoadConfig()
 		days := in.Days
 		if days == 0 {
@@ -619,19 +839,21 @@ func contextHubRoutes(mux *http.ServeMux) {
 		if model == "" {
 			model = cfg.DistillModel
 		}
-		if memgraph.Distilling() {
-			writeJSON(rw, map[string]any{"started": false, "queued": 0, "running": true, "distill": memgraph.GetDistillProgress()})
-			return
-		}
 		inputs := collectDistillInputs(days, strings.TrimSpace(in.SessionRef))
 		if len(inputs) == 0 {
 			writeJSON(rw, map[string]any{"started": false, "queued": 0, "distill": memgraph.GetDistillProgress()})
 			return
 		}
-		go func() {
-			_, _ = memgraph.DistillBatch(context.Background(), inputs, model, cfg.DistillEffort, hubSideComplete, contextops.DefaultPrivacyGate{})
-		}()
-		writeJSON(rw, map[string]any{"started": true, "queued": len(inputs)})
+		parentCtx := backendCtx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		started, queued := memgraph.StartDistillBatch(parentCtx, inputs, model, cfg.DistillEffort, hubSideComplete, contextops.DefaultPrivacyGate{})
+		if !started {
+			writeJSON(rw, map[string]any{"started": false, "queued": 0, "running": memgraph.Distilling(), "distill": memgraph.GetDistillProgress()})
+			return
+		}
+		writeJSON(rw, map[string]any{"started": true, "queued": queued, "distill": memgraph.GetDistillProgress()})
 	})
 
 	mux.HandleFunc("POST /api/context/organize/distill/stop", func(rw http.ResponseWriter, r *http.Request) {
@@ -644,7 +866,9 @@ func contextHubRoutes(mux *http.ServeMux) {
 			UseModel bool   `json:"useModel"`
 			Model    string `json:"model"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&in)
+		if !decodeHubJSON(rw, r, &in, true) {
+			return
+		}
 		cfg, _ := contextops.LoadConfig()
 		var comp contextops.SideJobComplete
 		model := strings.TrimSpace(in.Model)
@@ -652,6 +876,10 @@ func contextHubRoutes(mux *http.ServeMux) {
 			model = cfg.DistillModel
 		}
 		if in.UseModel {
+			if !hubGatewayReady() {
+				fail(rw, errors.New("local gateway is not running in this process; start the gateway before running model-assisted dream tidying"))
+				return
+			}
 			comp = hubSideComplete
 		}
 		res, err := memgraph.RunDream(r.Context(), model, cfg.DistillEffort, comp, contextops.DefaultPrivacyGate{}, cfg.CleanMemoryDays)
@@ -666,7 +894,9 @@ func contextHubRoutes(mux *http.ServeMux) {
 		var in struct {
 			ID string `json:"id"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&in)
+		if !decodeHubJSON(rw, r, &in, true) {
+			return
+		}
 		rec, err := memgraph.UndoDream(in.ID)
 		if err != nil {
 			fail(rw, err)
@@ -682,8 +912,7 @@ func contextHubRoutes(mux *http.ServeMux) {
 			SkillName string   `json:"skillName"`
 			Agents    []string `json:"agents"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			fail(rw, err)
+		if !decodeHubJSON(rw, r, &in, false) {
 			return
 		}
 		if len(in.MemoryIDs) == 0 {
@@ -711,19 +940,40 @@ func contextHubRoutes(mux *http.ServeMux) {
 				return
 			}
 			for _, id := range in.MemoryIDs {
-				_, _ = memgraph.AddLink(m.ID, id, memgraph.RelSupersedes, "promoted to global")
+				if _, err := memgraph.AddLink(m.ID, id, memgraph.RelSupersedes, "promoted to global"); err != nil {
+					fail(rw, err)
+					return
+				}
 			}
-			_, _ = memgraph.SetStatus(in.MemoryIDs, memgraph.StatusSuperseded, true)
+			if _, err := memgraph.SetStatus(in.MemoryIDs, memgraph.StatusSuperseded, false); err != nil {
+				fail(rw, err)
+				return
+			}
 			writeJSON(rw, map[string]any{"promoted": m})
 
 		case "to_instruction":
+			promoteInstrMu.Lock()
+			defer promoteInstrMu.Unlock()
 			iv, err := library.ReadInstructions()
 			if err != nil {
 				fail(rw, err)
 				return
 			}
-			line := fmt.Sprintf("\n- **%s**: %s\n", primary.Title, strings.TrimSpace(primary.Body))
-			updated := strings.TrimRight(iv.Shared, "\n") + "\n" + line
+			bullet := fmt.Sprintf("- **%s**: %s", strings.TrimSpace(primary.Title), strings.TrimSpace(primary.Body))
+			normShared := strings.ReplaceAll(iv.Shared, "\r\n", "\n")
+			normBullet := strings.ReplaceAll(bullet, "\r\n", "\n")
+			if strings.Contains(normShared, normBullet) {
+				writeJSON(rw, map[string]any{
+					"duplicate": true,
+					"result":    &library.Result{Changed: []string{}, Problems: []library.Problem{}},
+				})
+				return
+			}
+			base := strings.TrimRight(iv.Shared, "\r\n")
+			updated := bullet + "\n"
+			if base != "" {
+				updated = base + "\n\n" + bullet + "\n"
+			}
 			res, err := library.SaveInstructions(library.InstructionsChange{Shared: &updated})
 			if err != nil {
 				fail(rw, err)
@@ -743,14 +993,17 @@ func contextHubRoutes(mux *http.ServeMux) {
 				return
 			}
 			// Mark original procedure memory with created skill name and archive it.
-			_, _, _ = memgraph.Save(memgraph.SaveInput{
+			if _, _, err := memgraph.Save(memgraph.SaveInput{
 				ID:     primary.ID,
 				Title:  primary.Title,
 				Body:   primary.Body,
 				Skill:  slug,
 				Status: memgraph.StatusArchived,
 				ByUser: true,
-			})
+			}); err != nil {
+				fail(rw, err)
+				return
+			}
 			writeJSON(rw, map[string]any{"skill": slug, "result": res})
 
 		default:
@@ -769,17 +1022,16 @@ func contextHubRoutes(mux *http.ServeMux) {
 			Days int      `json:"days"`
 			IDs  []string `json:"ids"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			fail(rw, err)
+		if !decodeHubJSON(rw, r, &in, false) {
 			return
 		}
-		cur := buildHubTune(r, in.Days)
+		cur, report, cfg := buildHubTuneSnapshot(r, in.Days)
 		rec, err := contextops.ApplyToolRecommendations(in.IDs, cur.Tools, contextops.LibraryToolApplier{})
 		if err != nil {
 			fail(rw, err)
 			return
 		}
-		next := buildHubTune(r, in.Days)
+		next := buildHubTuneWithReport(cur.Days, cfg, report, nil, cur.Replay)
 		writeJSON(rw, map[string]any{
 			"applied": rec,
 			"tune":    next,
@@ -791,7 +1043,9 @@ func contextHubRoutes(mux *http.ServeMux) {
 			ID   string `json:"id"`
 			Days int    `json:"days"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&in)
+		if !decodeHubJSON(rw, r, &in, true) {
+			return
+		}
 		rec, err := contextops.UndoToolAdjustment(in.ID, contextops.LibraryToolApplier{})
 		if err != nil {
 			fail(rw, err)
@@ -821,8 +1075,7 @@ func contextHubRoutes(mux *http.ServeMux) {
 		var in struct {
 			IDs []string `json:"ids"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			fail(rw, err)
+		if !decodeHubJSON(rw, r, &in, false) {
 			return
 		}
 		prev := buildCleanPreview()
@@ -833,6 +1086,9 @@ func contextHubRoutes(mux *http.ServeMux) {
 		}
 		next := buildCleanPreview()
 		undos, _ := contextops.ListUndo("clean")
+		if undos == nil {
+			undos = []contextops.UndoRecord{}
+		}
 		writeJSON(rw, map[string]any{
 			"applied": rec,
 			"preview": next,
@@ -844,7 +1100,9 @@ func contextHubRoutes(mux *http.ServeMux) {
 		var in struct {
 			ID string `json:"id"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&in)
+		if !decodeHubJSON(rw, r, &in, true) {
+			return
+		}
 		rec, err := contextops.UndoClean(in.ID, realCleanExecutor{})
 		if err != nil {
 			fail(rw, err)
@@ -852,6 +1110,9 @@ func contextHubRoutes(mux *http.ServeMux) {
 		}
 		next := buildCleanPreview()
 		undos, _ := contextops.ListUndo("clean")
+		if undos == nil {
+			undos = []contextops.UndoRecord{}
+		}
 		writeJSON(rw, map[string]any{
 			"undone":  rec,
 			"preview": next,

@@ -32,9 +32,45 @@ func TestCreateSkillWritesAndSyncs(t *testing.T) {
 		t.Fatalf("expected skill synced to claude: %v", err)
 	}
 
-	// Duplicate name must fail.
+	// Duplicate name (exact and case-insensitive) must fail.
 	if _, err := CreateSkill("release-checklist", md, []string{"claude"}); err == nil {
 		t.Fatal("expected duplicate CreateSkill to fail")
+	}
+	if _, err := CreateSkill("Release-Checklist", md, []string{"claude"}); err == nil {
+		t.Fatal("expected case-insensitive duplicate CreateSkill to fail")
+	}
+
+	// Untracked existing directory on disk must not be overwritten.
+	untrackedDir := SkillPath("untracked-skill")
+	if err := os.MkdirAll(untrackedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(untrackedDir, "SKILL.md")
+	if err := os.WriteFile(sentinel, []byte("original user content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateSkill("untracked-skill", md, []string{"claude"}); err == nil {
+		t.Fatal("expected untracked existing directory to be rejected")
+	}
+	if b, err := os.ReadFile(sentinel); err != nil || string(b) != "original user content" {
+		t.Fatalf("untracked directory content was modified: %q err=%v", string(b), err)
+	}
+
+	// Windows reserved device names must be rejected (case-insensitive).
+	for _, reserved := range []string{"CON", "con", "NUL", "PRN", "AUX", "COM1", "lpt9"} {
+		if _, err := CreateSkill(reserved, md, []string{"claude"}); err == nil {
+			t.Fatalf("expected Windows reserved name %q to fail", reserved)
+		}
+	}
+
+	// Invalid and unknown agent IDs must be rejected without creating files on disk.
+	for _, badAgent := range []string{"../evil", "unknown-agent"} {
+		if _, err := CreateSkill("agent-check", md, []string{badAgent}); err == nil {
+			t.Fatalf("expected invalid agent %q to fail", badAgent)
+		}
+		if _, err := os.Lstat(SkillPath("agent-check")); !os.IsNotExist(err) {
+			t.Fatalf("expected no skill dir left behind for rejected agent %q, err=%v", badAgent, err)
+		}
 	}
 
 	// Invalid name or empty markdown must fail.
