@@ -1426,6 +1426,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	providerGroupRoutes(mux)
 	importRoutes(mux)
 	usageRoutes(mux, w)
+	contextHubRoutes(mux)
 	callerKeyRoutes(mux)
 	sessionRoutes(mux, w)
 	sessionManageRoutes(mux, w)

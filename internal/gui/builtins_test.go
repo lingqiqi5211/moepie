@@ -67,7 +67,7 @@ func TestBuiltinSwitch(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 			t.Fatal(err)
 		}
-		if len(out) != 15 { // and settings-fixture
+		if len(out) != 16 { // and settings-fixture
 			t.Fatalf("the built-ins: %+v", out)
 		}
 		for _, b := range out {
@@ -146,7 +146,7 @@ func TestBootSaysBuiltinsOff(t *testing.T) {
 	if err := pluginrt.Set("library", true); err != nil {
 		t.Fatal(err)
 	}
-	if b := boot(); !strings.Contains(b, `"featuresOff":["groups","otel","sessions","warmups"]`) {
+	if b := boot(); !strings.Contains(b, `"featuresOff":["context","groups","otel","sessions","warmups"]`) {
 		t.Fatalf("Essentials picked: %s", b)
 	}
 }
@@ -376,7 +376,7 @@ func TestBuiltinsGrouped(t *testing.T) {
 		order int
 	}
 	want := map[string]at{
-		"sessions": {pluginrt.GroupPages, 1}, "library": {pluginrt.GroupPages, 2}, "routing": {pluginrt.GroupPages, 3}, "gateway": {pluginrt.GroupPages, 4}, "usage": {pluginrt.GroupPages, 5},
+		"sessions": {pluginrt.GroupPages, 1}, "library": {pluginrt.GroupPages, 2}, "routing": {pluginrt.GroupPages, 3}, "gateway": {pluginrt.GroupPages, 4}, "usage": {pluginrt.GroupPages, 5}, "context": {pluginrt.GroupPages, 6},
 		"redact": {pluginrt.GroupGateway, 1}, "rotation": {pluginrt.GroupGateway, 2}, "groups": {pluginrt.GroupGateway, 3}, "budget": {pluginrt.GroupGateway, 4},
 		"search": {pluginrt.GroupGateway, 5}, "middleware": {pluginrt.GroupGateway, 6}, "tools": {pluginrt.GroupGateway, 7},
 		"otel": {pluginrt.GroupIntegrations, 1}, "warmups": {pluginrt.GroupIntegrations, 2},
