@@ -2892,3 +2892,44 @@ func SkillText(name string) (string, error) {
 
 // SkillPath is where a library skill's folder is.
 func SkillPath(name string) string { return skillDir(name) }
+
+// CreateSkill writes a local SKILL.md into the library under name, registers
+// it in library.json, and syncs it to agents (or every detected skill-capable
+// agent when agents is empty). Returns an error if a skill with name exists.
+func CreateSkill(name, markdown string, agents []string) (*Result, error) {
+	if err := checkName("skill", name); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(markdown) == "" {
+		return nil, errors.New("skill markdown cannot be empty")
+	}
+	return change(func(l *Library) error {
+		for _, s := range l.Skills {
+			if s.Name == name {
+				return fmt.Errorf("skill %q already exists in library", name)
+			}
+		}
+		dir := skillDir(name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(markdown), 0o600); err != nil {
+			return err
+		}
+		chosen := slices.Clone(agents)
+		if len(chosen) == 0 {
+			for _, t := range Targets() {
+				if t.Skills != "" && t.Agent != nil {
+					chosen = append(chosen, t.Agent.ID)
+				}
+			}
+		}
+		slices.Sort(chosen)
+		chosen = slices.Compact(chosen)
+		l.Skills = append(l.Skills, &Skill{
+			Name:   name,
+			Agents: chosen,
+		})
+		return nil
+	})
+}
