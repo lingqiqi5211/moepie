@@ -4766,7 +4766,9 @@ function ledSaid(p, model) {
   return part;
 }
 
-const USAGE_TABS = [["usage", "Overview"], ["requests", "Requests"], ["sessions", "Sessions"], ["context", "Context"]];
+// Usage › Context moved out: the top-level Context page (plugins/context)
+// is where a window's make-up is reviewed now, so Usage keeps three tabs
+const USAGE_TABS = [["usage", "Overview"], ["requests", "Requests"], ["sessions", "Sessions"]];
 let usageTab = "usage";
 // the allowance cards drawn while the Overview is out of sight: none. A read
 // of the quotas, a refresh or a page's summary asked for them on every page
