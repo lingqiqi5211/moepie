@@ -74,7 +74,7 @@ func hintsOf(chunks []*rowChunk, rows *chunkRows) []*chunkHints {
 				continue
 			}
 			session := open.Strings[open.text(p, 13)]
-			if open.Strings[open.text(p, 0)] == "agy" {
+			if agyLocal(open.Strings[open.text(p, 0)]) {
 				session = agyMatchSession
 			}
 			if s := matchHash(session); len(h.sessions) == 0 || h.sessions[len(h.sessions)-1] != s {

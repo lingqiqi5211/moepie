@@ -591,7 +591,7 @@ func Pricer() func(Record) *catalog.Price {
 		}
 		id := r.priceID()
 		sp := r.SessionProvider
-		if sp == "" && r.Provider == UnknownProvider && r.Agent == "agy" {
+		if sp == "" && r.Provider == UnknownProvider && agyLocal(r.Agent) {
 			sp = "antigravity"
 		}
 		k := [4]string{id, r.Model, served, sp}
@@ -608,7 +608,7 @@ func Pricer() func(Record) *catalog.Price {
 				v, ok, ws = provider.BasePriceIn(s, id, fam)
 			}
 		}
-		if !ok && r.Provider == UnknownProvider && r.Agent == "agy" {
+		if !ok && r.Provider == UnknownProvider && agyLocal(r.Agent) {
 			v, ok, ws = provider.BasePriceIn(s, "antigravity", r.Model)
 			if !ok {
 				if fam := provider.EffortFamily(r.Model); fam != "" && fam != r.Model {

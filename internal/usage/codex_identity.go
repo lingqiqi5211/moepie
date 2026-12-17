@@ -707,8 +707,8 @@ func codexEffortRows(p Period, now time.Time, reader func(time.Time) []sessions.
 
 // matchingRecords are the gateway's calls from since on that can be matched
 // to one of logs, in the log's order: the ones with a response id, a request
-// id or a session one of them has (an agy call by its agent: agy names no
-// session). Any other gateway call leaves gatewayMatchesDetails' answer for
+// id or a session one of them has (an agy or Antigravity app call by its agent:
+// neither names its session). Any other gateway call leaves gatewayMatchesDetails' answer for
 // logs as it is.
 func matchingRecords(since time.Time, logs []sessions.Call) []Record {
 	responses, requests, sessionIDs := map[string]bool{}, map[string]bool{}, map[string]bool{}
@@ -717,7 +717,7 @@ func matchingRecords(since time.Time, logs []sessions.Call) []Record {
 		responses[c.ResponseID] = true
 		requests[c.RequestID] = true
 		sessionIDs[c.Session] = true
-		agy = agy || c.Agent == "agy"
+		agy = agy || agyLocal(c.Agent)
 	}
 	delete(responses, "")
 	delete(requests, "")
@@ -725,7 +725,7 @@ func matchingRecords(since time.Time, logs []sessions.Call) []Record {
 	var out []Record
 	Visit(since, func(r Record) {
 		if responses[r.ResponseID] || requests[r.RequestID] || sessionIDs[r.NativeSession] || sessionIDs[r.Session] ||
-			agy && ReportedAs(r.Agent) == "agy" {
+			agy && agyGateway(ReportedAs(r.Agent)) {
 			out = append(out, r)
 		}
 	})
