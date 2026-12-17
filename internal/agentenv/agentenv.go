@@ -40,6 +40,8 @@ var Vars = []string{
 	"GEMINI_CLI_HOME", "GEMINI_HOME",
 	// the gateway Antigravity's app takes ahead of its settings file
 	"AGY_LLM_GATEWAY_URL",
+	// the WSL distro Antigravity's app on Windows runs its server in
+	"ANTIGRAVITY_WSL_DISTRO",
 	// Cline: its folder, its data, its sessions and its MCP settings file
 	"CLINE_DIR", "CLINE_DATA_DIR", "CLINE_SESSION_DATA_DIR", "CLINE_MCP_SETTINGS_PATH",
 	// Pi and its forks (OmO, Senpi), whose profile and config are apart
@@ -148,8 +150,9 @@ var NotPaths = map[string]bool{
 	"PI_CONFIG_DIR": true, "OPENCODE_DB": true,
 	"STEPCODE_CONFIG_DIR": true,
 	"MAGPIE_ZED_BIN":      true, "MAGPIE_ZED_PROCESS_NAMES": true,
-	"PENGUIN_PROJECT_ID": true,
-	"OPENCLAW_PROFILE":   true,
+	"PENGUIN_PROJECT_ID":  true,
+	"OPENCLAW_PROFILE":    true,
+	"AGY_LLM_GATEWAY_URL": true, "ANTIGRAVITY_WSL_DISTRO": true,
 }
 
 // ClaudeProviders are Claude Code's switches that send its requests to a

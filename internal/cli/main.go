@@ -446,6 +446,9 @@ func run(args []string) error {
 	// and Claude Science's daemon, which a restart of the computer ends,
 	// started on the gateway again while it is connected
 	gateway.WhileServing = append(gateway.WhileServing, agent.KeepClaudeScience)
+	// and Antigravity's app on Windows followed into the WSL distro its
+	// language server runs in, which reads its gateway from there
+	gateway.WhileServing = append(gateway.WhileServing, agent.KeepAntigravityWSLFollowed)
 	// and Claude Magpie.app made again when an older magpie made it: it
 	// ran Desktop from the user's Claude.app, which then wouldn't open
 	// beside it (baranwang on X)

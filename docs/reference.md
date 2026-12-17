@@ -2567,7 +2567,10 @@ or later, reads its gateway from `~/.antigravity/settings.json`, and from
 it into both and leaves every other key as it is, and stepping out puts
 back what you had. Restart the app to take it up. On a gateway the app
 uses no Google sign-in. agy reads `config.json` too, so it goes onto
-magpie with the app, connected on its own row or not.
+magpie with the app, connected on its own row or not. Connected to a WSL
+distro, the app on Windows reads the distro's `config.json`, which magpie
+writes as this row is. Under NAT it also runs a small relay in the distro
+(`socat`, else `perl`), since the app takes plain http only at 127.0.0.1.
 
 agy installed in a WSL distro is listed as Antigravity CLI · WSL
 <distro>, found by `~/.gemini/antigravity-cli` or the `agy` command there.
