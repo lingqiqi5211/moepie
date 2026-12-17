@@ -36,6 +36,29 @@ import (
 // what a search found.
 const searchRounds = 6
 
+// heldSearchRounds is searchRounds for a provider that hands its model's
+// calls on one a round (oneCallARound). Its rounds are searches, not
+// replies: a batch of six parallel searches took all six rounds, where
+// another model's six rounds hold six batches, and a research turn that
+// planned a second batch ended with no answer (#7264). Five searches a
+// round, the batches seen there.
+const heldSearchRounds = 5 * searchRounds
+
+// searchLimitNote answers a search asked for past the rounds.
+const searchLimitNote = "No more searches: answer with what was found."
+
+// searchSpentLine is added to the instructions of a provider that hands
+// its calls on one a round (oneCallARound) once its searches are spent.
+const searchSpentLine = "The web searches for this turn are spent. Answer the request from what they found, and cite the pages you use."
+
+// oneCallARound says p holds its model's turn live across the calls it
+// asks for and hands them on one a round, the rest of a batch held until
+// each is answered: agy-cli, whose agy runs a reply's parallel calls one
+// by one through its MCP server (#7264).
+func oneCallARound(p provider.Provider) bool {
+	return p.PluginProvider() == "agy-cli"
+}
+
 // searchTimeout is how long a search's vendor has to answer; a model's
 // search (modelSearch) has it from when its request went out, each try's
 // own, and searchWaitMost in all, its waits for a slot or a resting
@@ -1126,14 +1149,13 @@ type round func(ctx context.Context, req *Request) (<-chan Event, int, string)
 // route's every round passes here, whatever protocol the client asked
 // on, and a model that writes its calls out had them reach the client
 // as the text they were (#4562).
-func textCallRound(tools []Tool, ask round) round {
-	names := textCallNames(tools)
-	if names == nil {
-		return ask
-	}
+// The names are each round's own: a round can offer fewer tools than the
+// first (searchRounds).
+func textCallRound(ask round) round {
 	return func(ctx context.Context, req *Request) (<-chan Event, int, string) {
+		names := textCallNames(req.Tools)
 		in, status, msg := ask(ctx, req)
-		if in == nil {
+		if in == nil || names == nil {
 			return in, status, msg
 		}
 		out := make(chan Event, 16)
@@ -1165,7 +1187,7 @@ func textCallRound(tools []Tool, ask round) round {
 // asks for and asking it again with what they found; the client sees one
 // reply. The first round's failure is a status, as another provider may
 // take over.
-func (s *Server) searchReply(w http.ResponseWriter, r *http.Request, from provider.Protocol, name string, req *Request, usage *Usage, ask round) (int, string) {
+func (s *Server) searchReply(w http.ResponseWriter, r *http.Request, from provider.Protocol, p provider.Provider, req *Request, usage *Usage, ask round) (int, string) {
 	ctx, cancel := context.WithCancel(context.WithValue(r.Context(), searchForKey{}, &CallFor{Agent: callerOf(r).agent, Model: unprefixed(req.Model)}))
 	defer cancel()
 	q := *req
@@ -1173,7 +1195,7 @@ func (s *Server) searchReply(w http.ResponseWriter, r *http.Request, from provid
 	tool := searchTool(q.Tools)
 	q.Tools = append(slices.Clone(q.Tools), tool)
 	q.Messages = slices.Clone(q.Messages)
-	ask = textCallRound(q.Tools, ask)
+	ask = textCallRound(ask)
 	first, status, msg := ask(ctx, &q)
 	if first == nil {
 		return writeError(w, from, status, msg), msg
@@ -1181,12 +1203,32 @@ func (s *Server) searchReply(w http.ResponseWriter, r *http.Request, from provid
 	events := make(chan Event, 16)
 	go func() {
 		defer close(events)
-		s.searchRounds(ctx, &q, tool.Name, first, ask, events)
+		s.searchRounds(ctx, &q, tool.Name, oneCallARound(p), first, ask, events)
 	}()
-	return relay(w, r, from, name, req, events, usage, cancel, nil, func(string, string, bool) {})
+	return relay(w, r, from, p.Name, req, events, usage, cancel, nil, func(string, string, bool) {})
 }
 
-func (s *Server) searchRounds(ctx context.Context, q *Request, tool string, in <-chan Event, ask round, out chan<- Event) {
+// searchRounds hands on the reply in, answering the searches it asks for
+// and asking the model again, for at most searchRounds rounds; a search
+// asked for after them is answered searchLimitNote, and a reply that still
+// asks ends the stream.
+//
+// A provider that hands its model's calls on one a round (held,
+// oneCallARound) has heldSearchRounds. At the last, magpie's search tool
+// is taken out, the note goes with that round's result, and the
+// instructions gain searchSpentLine. Answered with the note alone, agy-cli
+// held the rest of the batch: the next call was answered the note, the
+// one after ended the stream, and the client had a turn with no text
+// (#7264). With the tool gone alone, agy refused the held calls and the
+// turn went quiet. Changed instructions end the held turn: the plugin
+// starts a session with the history, every search beside its result, and
+// the model answers from them. A model that asks once more is answered the
+// note; asked again, the reply ends with an error, not with nothing.
+func (s *Server) searchRounds(ctx context.Context, q *Request, tool string, held bool, in <-chan Event, ask round, out chan<- Event) {
+	rounds := searchRounds
+	if held {
+		rounds = heldSearchRounds
+	}
 	send := func(ev Event) bool {
 		select {
 		case out <- ev:
@@ -1262,7 +1304,11 @@ func (s *Server) searchRounds(ctx context.Context, q *Request, tool string, in <
 		}
 		// a reply that calls the client's tools goes to the client: it
 		// can't answer a search, and doesn't see the ones left out
-		if len(calls) == 0 || theirs || n > searchRounds+1 {
+		if len(calls) == 0 || theirs || n > rounds+1 {
+			if held && !theirs && n > rounds+1 && slices.ContainsFunc(calls, func(c Part) bool { return c.Name == tool }) {
+				send(Event{Kind: KError, Text: fmt.Sprintf("the model asked to search the web again after its %d searches were spent", rounds)})
+				return
+			}
 			if stop == "" || (len(calls) > 0 && !theirs) {
 				stop = "stop"
 			}
@@ -1277,8 +1323,8 @@ func (s *Server) searchRounds(ctx context.Context, q *Request, tool string, in <
 			go func() {
 				defer wg.Done()
 				results[i] = Part{Kind: ToolResult, CallID: c.ID}
-				if n > searchRounds {
-					results[i].Text, results[i].IsError = "No more searches: answer with what was found.", true
+				if n > rounds {
+					results[i].Text, results[i].IsError = searchLimitNote, true
 					return
 				}
 				var a struct {
@@ -1306,6 +1352,18 @@ func (s *Server) searchRounds(ctx context.Context, q *Request, tool string, in <
 		for _, ev := range searches {
 			if ev.Kind == KSearch && !send(ev) {
 				return
+			}
+		}
+		if held && n == rounds {
+			if i := slices.IndexFunc(calls, func(c Part) bool { return c.Name == tool }); i >= 0 {
+				q.Tools = slices.DeleteFunc(slices.Clone(q.Tools), func(t Tool) bool { return t.Name == tool })
+				if len(q.Tools) == 0 {
+					q.ToolChoice = "none"
+				} else if q.ToolChoice == "name:"+tool {
+					q.ToolChoice = "auto"
+				}
+				results[i].Text += "\n\n" + searchLimitNote
+				q.System = withLine(q.System, searchSpentLine)
 			}
 		}
 		q.Messages = append(q.Messages, Message{Role: "assistant", Parts: res.Parts}, Message{Role: "user", Parts: results})
