@@ -322,6 +322,13 @@ covers them), and `sessions/manage` carries the same as `reads`. While
 `asked` is false the Sessions page shows the consent (`consentCard` in
 the sessions plugin): each agent found with a switch, off; Allow selected
 saves `all: false` with each agent picked or not, Allow all `all: true`.
+A choice with `all` false reads no agent it doesn't name, so an agent
+found here that it never named is `new` in `found`, and the page asks
+about those once (`laterCard`): Show their sessions sends each `true`,
+Keep off `false`, and an agent named either way isn't asked about again
+(the Antigravity app installed beside agy: baysonfox on X;
+`TestSessionReadsNewAgent`, `TestSessionReadsNewOnlyWhenNamed`,
+`sessions-reads.test.cjs`).
 Settings › Privacy, *Agents' session history* (`renderSessionReads` in
 the sessions plugin's `settings.js`), has *Agents found later* (`all`, sent with each listed agent
 at the value its row shows) and a row per agent.
@@ -709,7 +716,14 @@ Discord): one per `brain/<conversation id>/` of `~/.gemini/antigravity-cli`,
 read from the same `transcript_full.jsonl` its calls are (`agyFiles`,
 [`agy.go`](../../internal/sessions/agy.go)). The steps give the times, the
 first prompt (out of agy's `<USER_REQUEST>` wrapper), the tool calls and the
-tokens, counted under the model `agy` since no step names one; a step agy
+tokens, counted under the model the conversation's own database
+(`conversations/<id>.db`) names for the step (`agyStepsOf`), else the one
+the step names, else `agy`. The model is found by the step's generator, then
+by the generator's `last_step_index`; the same read gives the call's times.
+The database and its `-wal` are part of the call source's size and time, so
+a model written after the step reads the calls again. The skills a prompt
+calls up and those read from a `SKILL.md` are counted (`agyAskedSkills`,
+`agyTools`). A step agy
 writes again replaces its tokens, read on or read whole. Its title and
 folder are its row of `conversation_summaries.db` (`title`, and the first
 local `workspace_uris` entry, `agyFolder` turning `file:///C:/…` into
@@ -717,16 +731,56 @@ local `workspace_uris` entry, `agyFolder` turning `file:///C:/…` into
 is the file's `rev` and a new title reads the conversation again; the
 database is read again only when it or its `-wal` changed, and a failed
 read keeps the rows read before. A row whose conversation has its
-`conversations/<id>.db` and no transcript (#1718; that database is protobuf,
-not read) is listed from the row alone: title, folder, `last_modified_time`,
+`conversations/<id>.db` and no transcript (#1718) is listed from the row alone: title, folder, `last_modified_time`,
 no tokens and no conversation to open (`readable`). Resume is `agy --conversation <id>`, which
 picks it up from any folder; when agy is set to use magpie it is the
 agent's launch command (the gateway's variables and `--model`) with
 `--conversation` after it (`sessions.AgyStart`, set by package agent).
-Subagents (`parent_conversation_id`) and agy in WSL are not read.
-Verification: `TestAgySessions`, `TestAgyTitleLater`, `TestAgyGrows`,
+A subagent's conversation (`parent_conversation_id`) is filed under the one
+that started it (`agyFold`), its calls counted there and itself among the
+session's subagents; deleting the session deletes it too, each from the data
+folder it is in, and is refused while agy holds either's presence lock
+(`agyConversations`). On Windows, agy's conversations in a WSL distro's
+`~/.gemini/antigravity-cli` are read with the distro's other sessions.
+Verification: `TestAgySubagentFolded`, `TestAgyDeleteTakesSubagents`,
+`TestAgySkills`, `TestAgyModelWrittenLater`, `TestAgySessions`, `TestAgyTitleLater`, `TestAgyGrows`,
 `TestAgyTranscript`, `TestAgyFolder`, `TestAgyRowOnly`, on conversations agy 1.3.5 and 1.4.7
 wrote in a sandbox.
+
+The Antigravity desktop app's stable and Insiders stores are read by
+[`antigravity_app.go`](../../internal/sessions/antigravity_app.go):
+`~/.gemini/antigravity/conversations/*.db` and
+`~/.gemini/antigravity-insiders/conversations/*.db`, here and in WSL
+distros, both as the agent `antigravity`. Each conversation takes its title
+and workspace from the `conversation_summaries.db` beside its own store,
+including later title updates. Insiders session ids have an `insiders-`
+prefix, so equal ids in the two stores share no session or call.
+Sessions are read only with no resume command, and nothing of the app's is
+moved or deleted: `isAntigravityAppDir` keeps its folder from being taken
+for one of agy's when `~/.gemini` is given as an extra folder
+(`TestAntigravityAppNeverDeleted`).
+A call counts once by the vendor's response id its step names
+(`antigravityCallID`), since a subagent's call is written in its database
+and its parent's; a step with none counts by its conversation and step. The
+earliest database by modification time, then path, keeps a shared call, on
+the Sessions page as in Usage: `antigravityUsage` gives a later one's
+listing a copy without it and leaves the cached parse whole.
+The database's step text is encrypted and not read; what was said is read
+from `brain/<id>/.system_generated/logs/transcript_full.jsonl` in the same
+store (`antigravityTranscript`) through agy's reader, for the viewer, search
+and the Markdown export. A conversation without one is `ErrNoTranscript`.
+The app's calls name no session the gateway was sent, so one that went
+through magpie is paired with the gateway's record by its tokens and time,
+as agy's are (`agyLocal`); an agy not connected on its own row follows the
+app's gateway, so a session-less record of either agent may be either's
+step (`agyGateway`). A call made straight to Google is priced as the
+`antigravity` subscription's.
+Verification: `TestAntigravityInsidersSessions`,
+`TestAntigravityAppSubagentCallOnce`, `TestAntigravityAppTranscript`,
+`TestSessionAntigravityConversation`, `TestWSLAntigravityApp`,
+`TestAgyStepThroughTheAppsGatewayCountedOnce`,
+`TestAntigravityAppCallThroughMagpieCountedOnce`,
+`TestDirectAntigravityCallsPricedAsTheSubscription`.
 
 A read of every call decodes each file's cached shard, and over a long
 history that is tens of thousands of files (#2278: 68k shards, 415 MB).
