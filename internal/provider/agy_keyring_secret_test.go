@@ -70,7 +70,7 @@ func TestAntigravitySwitchUsesAgySecretCollection(t *testing.T) {
 			"SearchItems": func(attributes map[string]string) ([]dbus.ObjectPath, *dbus.Error) {
 				mu.Lock()
 				defer mu.Unlock()
-				if values[collection] == "" {
+				if values[collection] == "" || attributes["username"] != agyKeyUser {
 					return nil, nil
 				}
 				return []dbus.ObjectPath{item}, nil
@@ -211,7 +211,7 @@ func TestAgySecretKeyringTimeoutCancelAndBusy(t *testing.T) {
 		return "", nil
 	}
 
-	kr := agySecretKeyring{}
+	kr := agySecretKeyring{user: agyKeyUser}
 	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
 	defer cancel()
 
@@ -250,11 +250,23 @@ func TestAgyLinuxFallsBackToFileWithoutSecretService(t *testing.T) {
 	if err != nil {
 		t.Fatalf("agySystemKeyring: %v", err)
 	}
-	fs, ok := kr.(agyFileStore)
-	if !ok {
-		t.Fatalf("got %T, want agyFileStore fallback when Secret Service is unavailable", kr)
+	if kr != agyKeyring(agyFileSlots(home)) {
+		t.Fatalf("got %+v, want agy's files when the Secret Service is unavailable", kr)
 	}
-	if fs.path != agyTokenFile(home) {
-		t.Fatalf("path = %q, want %q", fs.path, agyTokenFile(home))
+}
+
+func TestAgySecretKeyringNamesItsEntry(t *testing.T) {
+	oldGet, oldSet := agySecretGet, agySecretSet
+	t.Cleanup(func() { agySecretGet, agySecretSet = oldGet, oldSet })
+	var asked []string
+	agySecretGet = func(service, user string) (string, error) { asked = append(asked, service+"/"+user); return "{}", nil }
+	agySecretSet = func(service, user, _ string) error { asked = append(asked, service+"/"+user); return nil }
+	kr, err := agySystemEntry("linux", agyKeyUnified)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rerr := kr.Read(context.Background())
+	if err := errors.Join(rerr, kr.Write(context.Background(), "{}")); err != nil || strings.Join(asked, " ") != "gemini/antigravity-unified gemini/antigravity-unified" {
+		t.Fatalf("asked for %v (%v)", asked, err)
 	}
 }

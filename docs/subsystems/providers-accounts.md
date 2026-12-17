@@ -320,6 +320,21 @@ the price is the own id's first (`ListPrice`). `TestModelIDListedAndAskedForByOw
 
 ## Constraints and failure behavior
 
+agy 1.5.30 and later keep a second, *unified* sign-in beside the one from
+before (`agySlots`): user `antigravity-unified` instead of `antigravity`,
+read while `~/.gemini/antigravity-unified-session` exists, on Windows,
+macOS and Linux alike. Where agy uses files, the same names end in
+`-unified` and `-unified-session` beside `antigravity-oauth-token`. magpie
+reads the entry agy reads, or the other when that one is empty; an entry or
+flag it can't read is an error, never "signed out". Its own accounts come
+from Antigravity's OAuth client, so a switch writes the older entry and
+takes the flag away; the unified entry is left as it is. Before the write,
+what agy was reading goes to `agy-keyring-backup.json` and another sign-in
+about to be written over to `agy-keyring-backup-other.json`; a failed
+switch puts both entries and the flag back. The guard watches both, so a
+sign-in to either outside magpie ends it. Picking an account agy is on
+already through its unified sign-in writes nothing.
+
 On Linux desktops, switching Antigravity CLI's Google login uses
 `zalando/go-keyring` (the same Secret Service client `agy` uses): it reads
 and writes `gemini` / `antigravity` in the `login` collection when present
@@ -469,7 +484,7 @@ and `TestHistoricalWindowHoldsUsesEachWindowsOwnReading`.
 ## Verification
 
 ```sh
-go test -tags nogui ./internal/provider -run 'TestAntigravitySwitchUsesAgySecretCollection|TestAntigravityAutoSwitchWhenSpent'
+go test -tags nogui ./internal/provider -run 'TestAntigravitySwitchUsesAgySecretCollection|TestAntigravityAutoSwitchWhenSpent|TestAgy'
 go test -tags nogui ./internal/provider -run 'GoesThroughItsProxy'
 go test -tags nogui ./internal/provider -run 'TestClaudeSwitchTakesTheAccountsProxy|TestClaudeAccountProxy'
 go test -tags nogui ./internal/plugin -run TestPluginSignInProxy

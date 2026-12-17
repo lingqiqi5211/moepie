@@ -24,7 +24,10 @@ import (
 // row's agy account picker (SwitchAgyLogin), picking it writes its Google
 // sign-in into agy's keyring entry (service "gemini", user "antigravity"),
 // which both agy CLI (including Orca's native agy chat sessions) and the
-// Antigravity 2.x desktop app read at start.
+// Antigravity 2.x desktop app read at start. magpie's own sign-ins are
+// Antigravity's OAuth client's, so they go there, and the flag that has
+// agy 1.5.30+ read its unified entry is taken away (agySlots); the unified
+// entry itself is left as it is.
 //
 // Switching is allowed while older agy CLI / Antigravity sessions are still
 // running: already-open sessions keep their old account in memory until they
@@ -38,11 +41,14 @@ import (
 //
 // Step by step, refused at the first failure:
 //  1. read the live keyring value (an unreadable keyring is unknown, refused);
-//  2. if agy already holds this exact account and refresh token, only update
+//  2. if agy already holds this exact account and refresh token, or its own
+//     unified sign-in to this account, write nothing and only update
 //     logins.json's order;
 //  3. renew the picked account's access token with Google first using
 //     antigravityApp's OAuth client (the same client agy uses);
-//  4. back up what the keyring currently holds to 0600 agy-keyring-backup.json;
+//  4. back up what agy reads now to 0600 agy-keyring-backup.json, and another
+//     sign-in the write would replace in the other entry to
+//     agy-keyring-backup-other.json;
 //  5. write the keyring in place and read it back to verify id_token_email and
 //     refresh_token, rolling back to the backup on mismatch or logins.json
 //     update failure;
@@ -234,7 +240,10 @@ func (s agyStored) expiry() time.Time {
 // refresh token, through Antigravity's OAuth client: the sign-in with
 // the new token in it. Google turning the refresh token away means the
 // account is signed out; failing to reach Google, the sign-in is taken
-// as it is while its access token has a while to run.
+// as it is while its access token has a while to run. A sign-in of agy
+// 1.5.30's unified track is taken as it is: it was given to another client
+// than Antigravity's, which Google won't renew it through, and agy renews
+// it itself.
 func agyRenew(ctx context.Context, raw string) (string, error) {
 	var m map[string]any
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
@@ -243,6 +252,9 @@ func agyRenew(ctx context.Context, raw string) (string, error) {
 	s, err := agyParse(raw)
 	if err != nil || s.refreshToken() == "" {
 		return "", errors.New("its sign-in can't be renewed: sign in to it again")
+	}
+	if agyUnified(raw) {
+		return raw, nil
 	}
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
@@ -287,6 +299,13 @@ func agyRenew(ctx context.Context, raw string) (string, error) {
 // agyBackupPath keeps what the keyring held before magpie last switched
 // agy's account: the JSON as agy stores it, readable by the user alone.
 func agyBackupPath() string { return filepath.Join(settings.Dir(), "agy-keyring-backup.json") }
+
+// agyBackupOtherPath keeps the sign-in the last switch that replaced one
+// agy wasn't reading wrote over: with agy on its unified sign-in, what its
+// entry from before 1.5.30 held.
+func agyBackupOtherPath() string {
+	return filepath.Join(settings.Dir(), "agy-keyring-backup-other.json")
+}
 
 // agySwitchedPath has the time magpie last switched agy's account.
 func agySwitchedPath() string { return filepath.Join(settings.Dir(), "agy-switched-at") }
@@ -717,6 +736,28 @@ func SwitchAgyLogin(user string) error {
 	return nil
 }
 
+// agyOnAlready makes user, whom agy is signed in to already with old (live,
+// as stored), magpie's pick, and writes nothing to the keyring. A guard
+// still holding agy to another account, whose older process put this one
+// back, holds it to this one from now on.
+func agyOnAlready(kr agyKeyring, user, live string, old agyStored, ls []sideLogin) error {
+	if err := switchSideLogin("antigravity", user, ls); err != nil {
+		return err
+	}
+	prev := pauseAgyGuard()
+	if prev.active && prev.targetRT != old.refreshToken() {
+		lc, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		running, _ := agyRunningNow(lc)
+		cancel()
+		startAgyGuard(kr, user, old.refreshToken(), live, prev.targetRT, "", false, running, prev)
+		NoteAgyActive(prev.targetUser, user, time.Now())
+	} else {
+		resumeAgyGuard(prev)
+		NoteAgyActive("", user, time.Now())
+	}
+	return nil
+}
+
 // switchAntigravityAgyKeyring signs agy (and the Antigravity desktop app)
 // in to user, one of magpie's built-in Antigravity accounts. Running agy
 // processes are allowed to continue undisturbed on their old account while
@@ -759,12 +800,10 @@ func switchAntigravityAgyKeyring(user string) error {
 		if old, err = agyParse(live); err != nil {
 			return fmt.Errorf("agy's sign-in in %s isn't one magpie can read; nothing was changed", kr.Where())
 		}
-		if strings.EqualFold(old.Email, target.User) && old.refreshToken() == target.acct.auth.RefreshToken {
-			if err := switchSideLogin("antigravity", target.User, ls); err != nil {
-				return err
-			}
-			NoteAgyActive("", target.User, time.Now().UTC())
-			return nil
+		// its own unified sign-in stays: magpie's is another client's, and
+		// agy would be put back on the track from before 1.5.30 for nothing
+		if rt := old.refreshToken(); strings.EqualFold(old.Email, target.User) && rt != "" && (rt == target.acct.auth.RefreshToken || agyUnified(live)) {
+			return agyOnAlready(kr, target.User, live, old, ls)
 		}
 	}
 	// Snapshot running agy / Antigravity processes so the anti-overwrite guard
@@ -798,20 +837,27 @@ func switchAntigravityAgyKeyring(user string) error {
 			googleState.Unlock()
 		}
 	}
-	if live != "" {
-		if err := writePrivate(agyBackupPath(), []byte(live)); err != nil {
+	hctx, hcancel := context.WithTimeout(context.Background(), keychainAsk)
+	held, err := agyHold(hctx, kr, live, fresh)
+	hcancel()
+	if err != nil {
+		return fmt.Errorf("magpie couldn't read the sign-in in %s it would write over; nothing was changed (%v)", kr.Where(), err)
+	}
+	for _, b := range []struct{ path, value string }{{agyBackupPath(), held.live}, {agyBackupOtherPath(), held.over}} {
+		if b.value == "" {
+			continue
+		}
+		if err := writePrivate(b.path, []byte(b.value)); err != nil {
 			return fmt.Errorf("magpie couldn't keep a copy of agy's sign-in first; nothing was changed (%v)", err)
 		}
 	}
 	prevGuard := pauseAgyGuard()
 	putBack := func() {
-		if live != "" {
-			pctx, pcancel := context.WithTimeout(context.Background(), keychainAsk)
-			err := kr.Write(pctx, live)
-			pcancel()
-			if err != nil {
-				log.Printf("agy: putting back the sign-in agy had: %v (a copy is in %s)", err, agyBackupPath())
-			}
+		pctx, pcancel := context.WithTimeout(context.Background(), keychainAsk)
+		err := held.putBack(pctx, kr, fresh)
+		pcancel()
+		if err != nil {
+			log.Printf("agy: putting back the sign-in agy had: %v (a copy is in %s)", err, agyBackupPath())
 		}
 		resumeAgyGuard(prevGuard)
 	}

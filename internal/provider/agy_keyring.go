@@ -19,17 +19,23 @@ import (
 	"github.com/yetone/magpie/internal/proc"
 )
 
-// agy keeps its own Google sign-in where go-keyring puts it: one entry,
-// service "gemini" and user "antigravity", in the system's keyring. The
-// Antigravity app (2.x) reads the same entry, so whichever account is in
-// it is the account both are signed in to. The value is JSON
+// agy keeps its own Google sign-in where go-keyring puts it: an entry of
+// service "gemini" in the system's keyring. Up to agy 1.5.29 that is user
+// "antigravity", which the Antigravity app (2.x) reads too, so whichever
+// account is in it is the account both are signed in to. agy 1.5.30 and
+// later sign in on a "unified" track: user "antigravity-unified", read
+// while the empty flag file .gemini/antigravity-unified-session is in
+// agy's home, the old entry while it isn't (agySlots, as agy's own
+// slottedTokenStorage chooses). The value is JSON
 // ({"token":{access_token,refresh_token,expiry,…},"auth_method":"consumer",
-// "id_token_email":…}); on macOS go-keyring writes it behind
+// "id_token_email":…, and "unified":true on the new track}); on macOS go-keyring writes it behind
 // "go-keyring-base64:" (an older one hex-encoded it behind
 // "go-keyring-encoded:"), on Windows as the credential's bytes, on Linux
 // to the Secret Service as it is. Where agy has no keyring to use (WSL, a
 // Linux with no D-Bus session) it keeps the same JSON in a file instead,
-// .gemini/antigravity-cli/antigravity-oauth-token under its home.
+// .gemini/antigravity-cli/antigravity-oauth-token under its home, the
+// unified track's in that name + "-unified" with the flag that name +
+// "-unified-session" (agyFileSlots).
 //
 // magpie writes it only to switch agy to another of its accounts
 // (agy_switch.go), and only in place: macOS' item is updated
@@ -41,6 +47,8 @@ import (
 const (
 	agyKeyService = "gemini"
 	agyKeyUser    = "antigravity"
+	// agyKeyUnified is agy 1.5.30's entry for the unified track.
+	agyKeyUnified = "antigravity-unified"
 )
 
 // agyKeyring is agy's own sign-in where this computer keeps it. Read
@@ -78,25 +86,262 @@ func agySystemKeyring() (agyKeyring, error) {
 			return nil, fmt.Errorf("agy signs in with %s here, not with an account in the keyring", k)
 		}
 	}
-	switch runtime.GOOS {
-	case "darwin":
-		if home, err := os.UserHomeDir(); err == nil && agyMacUsesFile(home) {
-			return agyFileStore{path: agyTokenFile(home)}, nil
-		}
-		return agyMacKeychain{}, nil
-	case "windows":
-		return agyWinCredential{}, nil
-	case "linux":
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, err
-		}
-		if agyLinuxUsesFile() {
-			return agyFileStore{path: agyTokenFile(home)}, nil
-		}
-		return newAgySecretService(home)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("magpie doesn't switch agy's account on %s", runtime.GOOS)
+	if agyUsesFile(runtime.GOOS, home) {
+		return agyFileSlots(home), nil
+	}
+	legacy, err := agyEntryHere(agyKeyUser)
+	if err != nil {
+		return nil, err
+	}
+	unified, err := agyEntryHere(agyKeyUnified)
+	if err != nil {
+		return nil, err
+	}
+	return agySlots{legacy: legacy, unified: unified, flag: agyUnifiedFlag(home)}, nil
+}
+
+// agyUsesFile says agy whose home is home keeps its sign-in in files on
+// the system goos, not in a keyring.
+func agyUsesFile(goos, home string) bool {
+	switch goos {
+	case "darwin":
+		return agyMacUsesFile(home)
+	case "linux":
+		return agyLinuxUsesFile() || !agySecretServiceAvailable()
+	}
+	return false
+}
+
+// agyEntryHere is the system keyring's entry of service "gemini" and user
+// user; a var so tests put stand-ins in its place and never reach the
+// real one.
+var agyEntryHere = func(user string) (agyKeyring, error) { return agySystemEntry(runtime.GOOS, user) }
+
+func agySystemEntry(goos, user string) (agyKeyring, error) {
+	switch goos {
+	case "darwin":
+		return agyMacKeychain{user: user}, nil
+	case "windows":
+		return agyWinCredential{user: user}, nil
+	case "linux":
+		return newAgySecretService(user)
+	}
+	return nil, fmt.Errorf("magpie doesn't switch agy's account on %s", goos)
+}
+
+// agyUnifiedFlag is the file whose being there has an agy whose home is
+// home read its keyring's unified entry.
+func agyUnifiedFlag(home string) string {
+	return filepath.Join(home, ".gemini", agyKeyUnified+"-session")
+}
+
+// agySlots is agy's sign-in as agy 1.5.30 and later keep it: the entry
+// from before (legacy) and the unified one, with flag the file that says
+// which agy reads. Saving a unified sign-in agy writes the unified entry,
+// then the flag; saving one that isn't, the legacy entry, then takes the
+// flag away (and the unified entry with it, which magpie leaves).
+type agySlots struct {
+	legacy, unified agyKeyring
+	flag            string
+}
+
+func (s agySlots) Where() string { return s.legacy.Where() }
+
+// onUnified is whether agy reads the unified entry. A flag that can't be
+// looked at says nothing of which: agy itself refuses to go on then.
+func (s agySlots) onUnified() (bool, error) {
+	_, err := os.Stat(s.flag)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	}
+	return false, fmt.Errorf("magpie can't tell which of agy's sign-ins agy reads (%w)", err)
+}
+
+// Read is the entry agy reads, or the other when that one holds none: a
+// unified entry with its flag gone, or a legacy one beside a flag agy
+// left, is still the sign-in there is. An entry that can't be read is
+// that error, never "none" with the other read in its place.
+func (s agySlots) Read(ctx context.Context) (string, error) {
+	uni, err := s.onUnified()
+	if err != nil {
+		return "", err
+	}
+	first, second := s.legacy, s.unified
+	if uni {
+		first, second = s.unified, s.legacy
+	}
+	v, err := first.Read(ctx)
+	if !errors.Is(err, errAgyNoEntry) {
+		return v, err
+	}
+	return second.Read(ctx)
+}
+
+// slotFor is the entry value goes into, on its own track.
+func (s agySlots) slotFor(value string) agyKeyring {
+	if agyUnified(value) {
+		return s.unified
+	}
+	return s.legacy
+}
+
+// Write puts value where agy reads it, on its own track as agy saves it:
+// a unified sign-in into the unified entry, then the flag made; one from
+// before into the legacy entry, then the flag taken away. The other entry
+// is left as it is, so a switch never deletes a sign-in.
+func (s agySlots) Write(ctx context.Context, value string) error {
+	if err := s.slotFor(value).Write(ctx, value); err != nil {
+		return err
+	}
+	return s.setFlag(agyUnified(value))
+}
+
+// setFlag makes the flag, empty and the user's alone as agy does, or
+// takes it away.
+func (s agySlots) setFlag(on bool) error {
+	if !on {
+		if err := os.Remove(s.flag); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("agy would still read its unified sign-in: %w", err)
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(s.flag), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(s.flag, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+// Stat stamps both entries and the flag, so the guard sees an older
+// process writing to either. errAgyNoEntry when neither holds one; an
+// entry that can't be stamped is an error, and the guard reads.
+func (s agySlots) Stat(ctx context.Context) (string, error) {
+	uni, err := s.onUnified()
+	if err != nil {
+		return "", err
+	}
+	stamps, none := [2]string{}, 0
+	for i, k := range []agyKeyring{s.legacy, s.unified} {
+		st, ok := k.(agyKeyringStatter)
+		if !ok {
+			return "", errAgyNoStamp
+		}
+		stamps[i], err = st.Stat(ctx)
+		if errors.Is(err, errAgyNoEntry) {
+			none++
+		} else if err != nil {
+			return "", err
+		}
+	}
+	if none == 2 {
+		return "", errAgyNoEntry
+	}
+	return fmt.Sprintf("%v|%s|%s", uni, stamps[0], stamps[1]), nil
+}
+
+// errAgyNoStamp is a keyring that gives no change stamp (Windows', the
+// Secret Service): it is read instead.
+var errAgyNoStamp = errors.New("this keyring has no change stamp")
+
+// agyHeld is what agy's sign-in store held before magpie writes to it:
+// live, the sign-in agy reads, and over, another one in the entry the
+// write goes to ("" for none). Both are backed up, and put back if the
+// switch fails.
+type agyHeld struct {
+	live, over string
+	uni        bool
+}
+
+// agyHold looks at what writing value to kr would write over. An entry
+// that can't be read can't be kept, so the write isn't made.
+func agyHold(ctx context.Context, kr agyKeyring, live, value string) (agyHeld, error) {
+	h := agyHeld{live: live}
+	s, ok := kr.(agySlots)
+	if !ok {
+		return h, nil
+	}
+	var err error
+	if h.uni, err = s.onUnified(); err != nil {
+		return h, err
+	}
+	v, err := s.slotFor(value).Read(ctx)
+	switch {
+	case errors.Is(err, errAgyNoEntry):
+	case err != nil:
+		return h, err
+	case v != live:
+		h.over = v
+	}
+	return h, nil
+}
+
+// putBack undoes a write of value to kr: the entry written has what it
+// had, and agy reads the entry it read.
+func (h agyHeld) putBack(ctx context.Context, kr agyKeyring, value string) error {
+	s, ok := kr.(agySlots)
+	if !ok {
+		if h.live == "" {
+			return nil
+		}
+		return kr.Write(ctx, h.live)
+	}
+	uni, slot := h.uni, s.slotFor(value)
+	switch {
+	case h.over != "":
+		if err := slot.Write(ctx, h.over); err != nil {
+			return err
+		}
+	case h.live != "" && s.slotFor(h.live) == slot:
+		if err := slot.Write(ctx, h.live); err != nil {
+			return err
+		}
+	case h.live != "":
+		// the entry was empty, and can't be emptied again: agy is kept on
+		// the one live is in
+		uni = agyUnified(h.live)
+	}
+	return s.setFlag(uni)
+}
+
+// agyUnified is whether a stored sign-in is of agy's unified track
+// ("unified": true), which agy keeps in the unified entry.
+func agyUnified(value string) bool {
+	var v struct {
+		Unified bool `json:"unified"`
+	}
+	return json.Unmarshal([]byte(value), &v) == nil && v.Unified
+}
+
+// agyFileSlots is the sign-in agy whose home is home keeps in files, where
+// it uses no keyring: agyTokenFile and its unified track's beside it.
+func agyFileSlots(home string) agySlots {
+	f := agyTokenFile(home)
+	return agySlots{legacy: agyFileStore{path: f}, unified: agyFileStore{path: f + "-unified"}, flag: f + "-unified-session"}
+}
+
+// agySignedInAt says an agy whose home is home keeps a sign-in in a file,
+// on either track.
+func agySignedInAt(home string) bool {
+	f := agyTokenFile(home)
+	for _, p := range []string{f, f + "-unified"} {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // agyMacUsesFile reports whether an SSH session on macOS is using agy's
@@ -107,8 +352,7 @@ var agyMacUsesFile = func(home string) bool {
 	if os.Getenv("SSH_CONNECTION") == "" {
 		return false
 	}
-	_, err := os.Stat(agyTokenFile(home))
-	return err == nil
+	return agySignedInAt(home)
 }
 
 // agyLinuxUsesFile says agy keeps its sign-in in its file rather than the
@@ -124,7 +368,8 @@ var agyLinuxUsesFile = func() bool {
 }
 
 // agyTokenFile is where an agy whose home is home keeps its sign-in when
-// it uses no keyring.
+// it uses no keyring, on the track from before 1.5.30 (agyFileSlots has
+// both).
 func agyTokenFile(home string) string {
 	return filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
 }
@@ -174,20 +419,20 @@ const agyMacInteractiveLineMax = 4095
 // `security` as go-keyring runs it: the item's access list names
 // `security`, so agy, which reads it through `security` too, still reads
 // it without a prompt after magpie wrote it.
-type agyMacKeychain struct{}
+type agyMacKeychain struct{ user string }
 
 func (agyMacKeychain) Where() string { return "macOS' keychain" }
 
-func (agyMacKeychain) Stat(ctx context.Context) (string, error) {
-	stamp, err := (securityKeychain{}).statContext(ctx, agyKeyService, agyKeyUser)
+func (k agyMacKeychain) Stat(ctx context.Context) (string, error) {
+	stamp, err := (securityKeychain{}).statContext(ctx, agyKeyService, k.user)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", errAgyNoEntry
 	}
 	return stamp, err
 }
 
-func (agyMacKeychain) Read(ctx context.Context) (string, error) {
-	b, err := (securityKeychain{}).findContext(ctx, agyKeyService, agyKeyUser)
+func (k agyMacKeychain) Read(ctx context.Context) (string, error) {
+	b, err := (securityKeychain{}).findContext(ctx, agyKeyService, k.user)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", errAgyNoEntry
 	}
@@ -203,7 +448,7 @@ func (agyMacKeychain) Read(ctx context.Context) (string, error) {
 // go-keyring's prefix, which agy decodes. When a rollback payload would
 // exceed `security -i`'s 4095-byte line limit, it falls back to direct
 // argv invocation so the original sign-in is not truncated.
-func (agyMacKeychain) Write(ctx context.Context, value string) error {
+func (k agyMacKeychain) Write(ctx context.Context, value string) error {
 	enc := "go-keyring-base64:" + base64.StdEncoding.EncodeToString([]byte(value))
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
@@ -212,13 +457,13 @@ func (agyMacKeychain) Write(ctx context.Context, value string) error {
 	}
 	// service, user and the base64 text hold only [A-Za-z0-9+/=:-], so
 	// bare tokens match go-keyring's shellescape.Quote output cleanly.
-	line := fmt.Sprintf("add-generic-password -U -s %s -a %s -w %s\n", agyKeyService, agyKeyUser, enc)
+	line := fmt.Sprintf("add-generic-password -U -s %s -a %s -w %s\n", agyKeyService, k.user, enc)
 	var cmd *exec.Cmd
 	if len(line) <= agyMacInteractiveLineMax {
 		cmd = proc.CommandContext(ctx, "security", "-i")
 		cmd.Stdin = strings.NewReader(line)
 	} else {
-		cmd = proc.CommandContext(ctx, "security", "add-generic-password", "-U", "-s", agyKeyService, "-a", agyKeyUser, "-w", enc)
+		cmd = proc.CommandContext(ctx, "security", "add-generic-password", "-U", "-s", agyKeyService, "-a", k.user, "-w", enc)
 	}
 	var errOut bytes.Buffer
 	cmd.Stderr = &errOut
@@ -311,19 +556,27 @@ func (f agyFileStore) Write(_ context.Context, value string) error {
 }
 
 // agyWinCredential is Credential Manager's generic credential
-// "gemini:antigravity", its blob the value's bytes as they are.
-type agyWinCredential struct{}
+// "gemini:<user>" (go-keyring's service:username), its blob the value's
+// bytes as they are.
+type agyWinCredential struct{ user string }
 
 func (agyWinCredential) Where() string { return "Windows' Credential Manager" }
 
-func (agyWinCredential) Read(context.Context) (string, error) {
-	b, err := agyCredRead(agyKeyService + ":" + agyKeyUser)
+func (c agyWinCredential) Read(context.Context) (string, error) {
+	b, err := agyCredReadHere(agyKeyService + ":" + c.user)
 	if err != nil {
 		return "", err
 	}
 	return agyDecode(string(b)), nil
 }
 
-func (agyWinCredential) Write(_ context.Context, value string) error {
-	return agyCredWrite(agyKeyService+":"+agyKeyUser, agyKeyUser, []byte(value))
+func (c agyWinCredential) Write(_ context.Context, value string) error {
+	return agyCredWriteHere(agyKeyService+":"+c.user, c.user, []byte(value))
 }
+
+// agyCredReadHere and agyCredWriteHere are Credential Manager; a test
+// stands in for them, on any system.
+var (
+	agyCredReadHere  = agyCredRead
+	agyCredWriteHere = agyCredWrite
+)

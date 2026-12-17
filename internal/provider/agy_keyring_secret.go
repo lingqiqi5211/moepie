@@ -52,13 +52,10 @@ func detectAgySecretService() bool {
 
 // agySecretKeyring uses go-keyring directly so Linux reads and writes the
 // exact Secret Service collection agy uses (login when present, else default).
-type agySecretKeyring struct{}
+type agySecretKeyring struct{ user string }
 
-func newAgySecretService(home string) (agyKeyring, error) {
-	if !agySecretServiceAvailable() {
-		return agyFileStore{path: agyTokenFile(home)}, nil
-	}
-	return agySecretKeyring{}, nil
+func newAgySecretService(user string) (agyKeyring, error) {
+	return agySecretKeyring{user: user}, nil
 }
 
 func (agySecretKeyring) Where() string { return "the Secret Service" }
@@ -101,9 +98,9 @@ func agyRunSecretOp[T any](ctx context.Context, fn func() (T, error)) (T, error)
 	}
 }
 
-func (agySecretKeyring) Read(ctx context.Context) (string, error) {
+func (k agySecretKeyring) Read(ctx context.Context) (string, error) {
 	v, err := agyRunSecretOp(ctx, func() (string, error) {
-		return agySecretGet(agyKeyService, agyKeyUser)
+		return agySecretGet(agyKeyService, k.user)
 	})
 	if errors.Is(err, keyring.ErrNotFound) {
 		return "", errAgyNoEntry
@@ -118,9 +115,9 @@ func (agySecretKeyring) Read(ctx context.Context) (string, error) {
 	return v, nil
 }
 
-func (agySecretKeyring) Write(ctx context.Context, value string) error {
+func (k agySecretKeyring) Write(ctx context.Context, value string) error {
 	_, err := agyRunSecretOp(ctx, func() (struct{}, error) {
-		return struct{}{}, agySecretSet(agyKeyService, agyKeyUser, value)
+		return struct{}{}, agySecretSet(agyKeyService, k.user, value)
 	})
 	return err
 }

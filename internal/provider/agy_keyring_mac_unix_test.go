@@ -42,7 +42,7 @@ echo '    "mdat"<timedate>=0x32303236313231313038313530305A00  "20261211081500Z\
 	testenv.Program(t, filepath.Join(bin, "security"), script)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	k := agyMacKeychain{}
+	k := agyMacKeychain{user: agyKeyUser}
 	ctx := context.Background()
 
 	stamp, err := k.Stat(ctx)
@@ -117,7 +117,7 @@ exit 0
 	testenv.Program(t, filepath.Join(bin, "security"), script)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	k := agyMacKeychain{}
+	k := agyMacKeychain{user: agyKeyUser}
 	ctx := context.Background()
 	secretPayload := `{"token":{"refresh_token":"SUPER-SECRET-RT-999"},"auth_method":"consumer","id_token_email":"a@x.com"}`
 
@@ -161,5 +161,27 @@ exit 0
 	logged, err = os.ReadFile(logPath)
 	if err != nil || !strings.Contains(string(logged), "MODE=direct") {
 		t.Fatalf("oversized payload did not use direct mode fallback: %q (%v)", string(logged), err)
+	}
+}
+
+// Both of agy's entries are told apart by user, in what is read, stamped and
+// written; a fake `security`, never the real one.
+func TestAgyMacKeychainNamesItsEntry(t *testing.T) {
+	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "args")
+	testenv.Program(t, filepath.Join(bin, "security"), `#!/bin/sh
+[ "$1" = "-i" ] && read -r line
+echo "$* $line" | cut -d' ' -f1-7 >> "`+log+`"
+echo '    "mdat"<timedate>=0x00  "20261211081500Z\000"'
+`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	k, ctx := agyMacKeychain{user: agyKeyUnified}, context.Background()
+	_, serr := k.Stat(ctx)
+	_, rerr := k.Read(ctx)
+	if err := errors.Join(serr, rerr, k.Write(ctx, "{}")); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(log)
+	if n := strings.Count(string(b), "-s gemini -a antigravity-unified"); n != 3 {
+		t.Fatalf("asked security for:\n%s", b)
 	}
 }
