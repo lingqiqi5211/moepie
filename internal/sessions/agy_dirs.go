@@ -429,8 +429,23 @@ func isWindowsAbs(p string) bool {
 	return len(p) >= 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '\\' || p[2] == '/')
 }
 
+// isAntigravityAppDir says whether dir is the Antigravity desktop app's data
+// folder, stable's or Insiders', on this computer or in another's ~/.gemini
+// (a WSL distro's). The app keeps it as agy keeps its own, so ~/.gemini given
+// as one of agy's folders would take it for agy's, whose sessions can be
+// deleted; the app's are read as its own, and never deleted
+// (antigravity_app.go).
+func isAntigravityAppDir(dir string) bool {
+	if sameDir(dir, AntigravityAppDir()) || sameDir(dir, AntigravityInsidersDir()) {
+		return true
+	}
+	dir = filepath.Clean(dir)
+	base := strings.ToLower(filepath.Base(dir))
+	return (base == "antigravity" || base == "antigravity-insiders") && strings.EqualFold(filepath.Base(filepath.Dir(dir)), ".gemini")
+}
+
 func isAgyDataDir(dir string) bool {
-	if dir == "" {
+	if dir == "" || isAntigravityAppDir(dir) {
 		return false
 	}
 	if fi, err := os.Stat(filepath.Join(dir, "brain")); err == nil && fi.IsDir() {
@@ -450,7 +465,7 @@ func isAgyDataDir(dir string) bool {
 // up unrelated folders.
 func isAgySlotSibling(dir string) bool {
 	fi, err := os.Stat(filepath.Join(dir, "brain"))
-	if err != nil || !fi.IsDir() {
+	if err != nil || !fi.IsDir() || isAntigravityAppDir(dir) {
 		return false
 	}
 	if ci, err := os.Stat(filepath.Join(dir, "conversations")); err == nil && ci.IsDir() {

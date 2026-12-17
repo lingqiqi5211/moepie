@@ -3,6 +3,8 @@ package sessions
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,8 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/yetone/magpie/internal/provider"
 )
 
 // Antigravity CLI's (agy's) calls (#2097, parkavenue9639: a call agy made
@@ -32,11 +32,24 @@ import (
 // began, to the second. A transcript an older agy wrote has the same lines
 // without the token fields; they are left out, not counted as zero.
 //
-// The step names no model (a custom model's isn't anywhere in agy's files,
-// and settings.json's is only the one picked now), nor the account, so the
-// call is agy's with the model and provider unknown. A step agy sent through
-// magpie is the gateway's to count: usage's matcher pairs it with the
-// gateway's record by its tokens and time (agy sends no session header).
+// The step seldom names its model, and never the account. The model is in the
+// conversation's database, conversations/<conversation id>.db beside
+// brain/, the layout the Antigravity app keeps (antigravity_app.go: agy's
+// language server is the app's): a step's metadata field 20.3 is its
+// generator's gen_metadata idx, and the generator's field 1.19 the served
+// model's id ("gemini-4-argon"; agy 1.5.6's real rows on #3147 and #4805).
+// A generator also names the step it answered in its field 1.20, a list of
+// {1 key, 2 value}: "last_step_index" n is step n+1, which stands when the
+// step's own row can't be read. A call whose model can't be read keeps
+// the step's own, else none (DvnT662 on X: Usage → Requests showed agy's own calls with no
+// model). The provider stays unknown. A step agy sent through magpie is
+// the gateway's to count: usage's matcher pairs it with the gateway's
+// record by its tokens and time (agy sends no session header).
+//
+// How long a step's call took, and how long to its first token, are its
+// steps row's too (stepTimesOf; guyng35955 on X: Usage → Requests had no
+// first-token time, duration or speed for agy's own calls). The
+// transcript's created_at is to the second only.
 
 // AgyDir is agy's data folder, ~/.gemini/antigravity-cli.
 func AgyDir() string {
@@ -46,27 +59,168 @@ func AgyDir() string {
 
 // agyCallFiles are each conversation's transcript_full.jsonl across all
 // discovered agy app-data folders (AgyDirs, including the default ACP server
-// folder #8355), deduplicated by conversation id.
+// folder #8355), deduplicated by conversation id. A file's size and time take
+// in its conversation's database and write-ahead log, so a model agy writes
+// there after the step is read still reads the calls again.
 func agyCallFiles() []file {
 	if !Reads("agy") {
 		return nil
 	}
-	dirs := AgyDirs()
-	if len(dirs) == 1 {
-		return agyTranscripts(dirs[0])
-	}
 	var out []file
 	seen := map[string]bool{}
-	for _, dir := range dirs {
+	for _, dir := range AgyDirs() {
 		for _, f := range agyTranscripts(dir) {
 			if seen[f.key] {
 				continue
 			}
 			seen[f.key] = true
+			agyCallStat(&f)
 			out = append(out, f)
 		}
 	}
 	return out
+}
+
+// agyCallStat adds the transcript f's conversation database and its
+// write-ahead log to f's size and time, as a call source.
+func agyCallStat(f *file) {
+	for _, p := range agyDBFiles(f.path) {
+		if fi, err := os.Stat(p); err == nil {
+			f.size += fi.Size()
+			if fi.ModTime().After(f.mod) {
+				f.mod = fi.ModTime()
+			}
+		}
+	}
+}
+
+// agyConversationDB is the database of the conversation whose transcript
+// is at transcript: <data folder>/conversations/<id>.db for
+// <data folder>/brain/<id>/.system_generated/logs/transcript_full.jsonl.
+func agyConversationDB(transcript string) string {
+	conv := filepath.Dir(filepath.Dir(filepath.Dir(transcript)))
+	return filepath.Join(filepath.Dir(filepath.Dir(conv)), "conversations", filepath.Base(conv)+".db")
+}
+
+// agyDBFiles are the database of transcript's conversation and its
+// write-ahead log.
+func agyDBFiles(transcript string) []string {
+	db := agyConversationDB(transcript)
+	return []string{db, db + "-wal"}
+}
+
+// agyStepModels is the model of each step of a conversation's database,
+// by the step's index; nil when the database can't be read.
+func agyStepModels(path string) map[int]string {
+	models, _ := agyStepsOf(path)
+	return models
+}
+
+// agyStepsOf is the model of each step of a conversation's database, and
+// how long each step's model call took (stepTimesOf), by the step's index;
+// nil when the database can't be read.
+func agyStepsOf(path string) (map[int]string, map[int]stepTimes) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, nil
+	}
+	db, done, err := openAppStore(path)
+	if err != nil {
+		return nil, nil
+	}
+	defer done()
+	tx, err := db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, nil
+	}
+	defer tx.Rollback()
+	out := map[int]string{}
+	times := map[int]stepTimes{}
+	gens := map[int64]string{}
+	rows, err := tx.Query("SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL")
+	if err != nil {
+		return nil, nil
+	}
+	for rows.Next() {
+		var idx int64
+		var b []byte
+		if rows.Scan(&idx, &b) != nil {
+			continue
+		}
+		m := agAppModel(b)
+		if m == "" {
+			continue
+		}
+		gens[idx] = m
+		if step, ok := agyGenStep(b); ok {
+			out[step] = m
+		}
+	}
+	rows.Close()
+	rows, err = tx.Query("SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL")
+	if err != nil {
+		return out, times
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var idx int64
+		var b []byte
+		if rows.Scan(&idx, &b) != nil {
+			continue
+		}
+		// a step's place names its generator, generator 0 by leaving it
+		// out (as antigravityRead reads it)
+		var gen int64
+		if pbWalk(b, func(num int, v uint64, d []byte) {
+			if num == 20 && d != nil {
+				_ = pbWalk(d, func(n int, v uint64, d []byte) {
+					if n == 3 && d == nil {
+						gen = int64(v)
+					}
+				})
+			}
+		}) != nil {
+			continue
+		}
+		if m, ok := gens[gen]; ok {
+			out[int(idx)] = m
+		}
+		if t := stepTimesOf(b); t.millis > 0 {
+			times[int(idx)] = t
+		}
+	}
+	return out, times
+}
+
+// agyGenStep is the step a generator answered: its "last_step_index" n,
+// in field 1.20, is step n+1.
+func agyGenStep(b []byte) (int, bool) {
+	step, ok := 0, false
+	_ = pbWalk(b, func(num int, v uint64, d []byte) {
+		if num != 1 || d == nil {
+			return
+		}
+		_ = pbWalk(d, func(n int, v uint64, d []byte) {
+			if n != 20 || d == nil {
+				return
+			}
+			var key, val string
+			_ = pbWalk(d, func(n int, v uint64, d []byte) {
+				switch {
+				case d == nil:
+				case n == 1:
+					key = string(d)
+				case n == 2:
+					val = string(d)
+				}
+			})
+			if key == "last_step_index" {
+				if i, err := strconv.Atoi(strings.TrimSpace(val)); err == nil && i >= 0 {
+					step, ok = i+1, true
+				}
+			}
+		})
+	})
+	return step, ok
 }
 
 type agyStep struct {
@@ -115,296 +269,23 @@ func readAgyCalls(f file) (*callFile, bool) {
 			break
 		}
 	}
-	if len(st.Calls) > 0 {
-		if timings, served := agyStepDB(f.path, st.Session); len(timings) > 0 || len(served) > 0 {
-			for step, idx := range at {
-				if tm, ok := timings[step]; ok {
-					if tm[0] > 0 {
-						st.Calls[idx].TTFT = tm[0]
-					}
-					if tm[1] > 0 {
-						st.Calls[idx].Millis = tm[1]
-					}
+	if len(at) > 0 {
+		served, times := agyStepsOf(agyConversationDB(f.path))
+		for step, i := range at {
+			c := &st.Calls[i]
+			t := times[step]
+			c.TTFT, c.Millis = t.ttft, t.millis
+			// the model the database names is the one that answered; what
+			// the step names, when it names one, is the one asked for
+			if m := st.str(served[step]); m != "" {
+				if c.Requested = c.Model; c.Requested == "" {
+					c.Requested = m
 				}
-				if srv := served[step]; srv != "" {
-					srv = st.str(srv)
-					if st.Calls[idx].Model != "" {
-						st.Calls[idx].Requested = st.Calls[idx].Model
-					} else {
-						st.Calls[idx].Requested = srv
-					}
-					st.Calls[idx].Model = srv
-				}
+				c.Model = m
 			}
 		}
 	}
 	return st, true
-}
-
-// agyStepDB reads per-step (ttft_ms, duration_ms) from steps and per-step
-// backend served model (gen_metadata f1.f19 keyed by last_step_index + 1)
-// from agy's sibling conversations/<session>.db when present. Missing or
-// unreadable databases or tables return nil quietly so transcript-only
-// environments still work.
-func agyStepDB(transcriptPath, session string) (map[int][2]int64, map[int]string) {
-	if session == "" || !safeID.MatchString(session) {
-		return nil, nil
-	}
-	// <dir>/brain/<session>/.system_generated/logs/transcript_full.jsonl -> <dir>/conversations/<session>.db
-	base := filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(transcriptPath)))))
-	dbPath := filepath.Join(base, "conversations", session+".db")
-	if _, err := os.Stat(dbPath); err != nil {
-		return nil, nil
-	}
-	db, err := provider.OpenReadOnly(dbPath)
-	if err != nil {
-		return nil, nil
-	}
-	defer db.Close()
-	var timings map[int][2]int64
-	if rows, err := db.Query("SELECT idx, metadata FROM steps WHERE step_type = 15"); err == nil {
-		timings = map[int][2]int64{}
-		for rows.Next() {
-			var idx int
-			var meta []byte
-			if rows.Scan(&idx, &meta) != nil || len(meta) == 0 {
-				continue
-			}
-			ttft, dur := agyStepTiming(meta)
-			if ttft > 0 || dur > 0 {
-				timings[idx] = [2]int64{ttft, dur}
-			}
-		}
-		rows.Close()
-	}
-	var served map[int]string
-	if rows, err := db.Query("SELECT data FROM gen_metadata"); err == nil {
-		served = map[int]string{}
-		for rows.Next() {
-			var data []byte
-			if rows.Scan(&data) != nil || len(data) == 0 {
-				continue
-			}
-			if step, model := agyGenModel(data); step >= 0 && model != "" {
-				served[step] = model
-			}
-		}
-		rows.Close()
-	}
-	return timings, served
-}
-
-// agyGenModel extracts the PLANNER_RESPONSE step index (last_step_index + 1)
-// and the server-returned backend model (field 19, e.g. "gemini-4-neon") from
-// a gen_metadata protobuf row's field 1 message.
-func agyGenModel(buf []byte) (step int, model string) {
-	step = -1
-	var f1 []byte
-	for i := 0; i < len(buf); {
-		key, n := agyPBVarint(buf[i:])
-		if n == 0 {
-			break
-		}
-		i += n
-		fn, wt := key>>3, key&7
-		switch wt {
-		case 0:
-			_, vn := agyPBVarint(buf[i:])
-			if vn == 0 {
-				return -1, ""
-			}
-			i += vn
-		case 1:
-			i += 8
-		case 5:
-			i += 4
-		case 2:
-			ln, lnN := agyPBVarint(buf[i:])
-			if lnN == 0 || i+lnN+int(ln) > len(buf) {
-				return -1, ""
-			}
-			if fn == 1 {
-				f1 = buf[i+lnN : i+lnN+int(ln)]
-			}
-			i += lnN + int(ln)
-		default:
-			return -1, ""
-		}
-	}
-	if len(f1) == 0 {
-		return -1, ""
-	}
-	for i := 0; i < len(f1); {
-		key, n := agyPBVarint(f1[i:])
-		if n == 0 {
-			break
-		}
-		i += n
-		fn, wt := key>>3, key&7
-		switch wt {
-		case 0:
-			_, vn := agyPBVarint(f1[i:])
-			if vn == 0 {
-				return step, model
-			}
-			i += vn
-		case 1:
-			i += 8
-		case 5:
-			i += 4
-		case 2:
-			ln, lnN := agyPBVarint(f1[i:])
-			if lnN == 0 || i+lnN+int(ln) > len(f1) {
-				return step, model
-			}
-			sub := f1[i+lnN : i+lnN+int(ln)]
-			i += lnN + int(ln)
-			switch fn {
-			case 19:
-				model = strings.TrimSpace(string(sub))
-			case 20:
-				if k, v := agyPBMapEntry(sub); k == "last_step_index" {
-					if idx, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && idx >= 0 {
-						step = idx + 1
-					}
-				}
-			}
-		default:
-			return step, model
-		}
-	}
-	return step, model
-}
-
-// agyPBMapEntry decodes a string→string protobuf map entry ({1: key, 2: val}).
-func agyPBMapEntry(buf []byte) (k, v string) {
-	for i := 0; i < len(buf); {
-		key, n := agyPBVarint(buf[i:])
-		if n == 0 {
-			break
-		}
-		i += n
-		fn, wt := key>>3, key&7
-		switch wt {
-		case 0:
-			_, vn := agyPBVarint(buf[i:])
-			if vn == 0 {
-				return k, v
-			}
-			i += vn
-		case 1:
-			i += 8
-		case 5:
-			i += 4
-		case 2:
-			ln, lnN := agyPBVarint(buf[i:])
-			if lnN == 0 || i+lnN+int(ln) > len(buf) {
-				return k, v
-			}
-			sub := buf[i+lnN : i+lnN+int(ln)]
-			i += lnN + int(ln)
-			switch fn {
-			case 1:
-				k = string(sub)
-			case 2:
-				v = string(sub)
-			}
-		default:
-			return k, v
-		}
-	}
-	return k, v
-}
-
-// agyStepTiming extracts (ttft_ms, duration_ms) from a PLANNER_RESPONSE step's
-// protobuf metadata: field 1 = created_at, field 6 = first token / viewable_at,
-// field 7 = completed_at (google.protobuf.Timestamp {1: seconds, 2: nanos}).
-func agyStepTiming(buf []byte) (ttftMs, durMs int64) {
-	var t1, t6, t7 int64 // unix milliseconds
-	for i := 0; i < len(buf); {
-		key, n := agyPBVarint(buf[i:])
-		if n == 0 {
-			break
-		}
-		i += n
-		fn, wt := key>>3, key&7
-		switch wt {
-		case 0:
-			_, vn := agyPBVarint(buf[i:])
-			if vn == 0 {
-				return
-			}
-			i += vn
-		case 1:
-			i += 8
-		case 5:
-			i += 4
-		case 2:
-			ln, lnN := agyPBVarint(buf[i:])
-			if lnN == 0 || i+lnN+int(ln) > len(buf) {
-				return
-			}
-			sub := buf[i+lnN : i+lnN+int(ln)]
-			i += lnN + int(ln)
-			switch fn {
-			case 1:
-				t1 = agyPBTimestampMs(sub)
-			case 6:
-				t6 = agyPBTimestampMs(sub)
-			case 7:
-				t7 = agyPBTimestampMs(sub)
-			}
-		default:
-			return
-		}
-	}
-	if t1 > 0 && t7 > t1 {
-		durMs = t7 - t1
-		if t6 > t1 && t6 < t7 {
-			ttftMs = t6 - t1
-		}
-	}
-	return ttftMs, durMs
-}
-
-func agyPBTimestampMs(sub []byte) int64 {
-	var sec, nanos uint64
-	for i := 0; i < len(sub); {
-		key, n := agyPBVarint(sub[i:])
-		if n == 0 {
-			return 0
-		}
-		i += n
-		if key&7 != 0 {
-			return 0
-		}
-		val, vn := agyPBVarint(sub[i:])
-		if vn == 0 {
-			return 0
-		}
-		i += vn
-		switch key >> 3 {
-		case 1:
-			sec = val
-		case 2:
-			nanos = val
-		}
-	}
-	if sec < 1_000_000_000 {
-		return 0
-	}
-	return int64(sec)*1000 + int64(nanos)/1_000_000
-}
-
-func agyPBVarint(b []byte) (uint64, int) {
-	var v uint64
-	for i := 0; i < len(b) && i < 10; i++ {
-		v |= uint64(b[i]&0x7f) << (7 * i)
-		if b[i]&0x80 == 0 {
-			return v, i + 1
-		}
-	}
-	return 0, 0
 }
 
 // agyCall is a model's step as a call.

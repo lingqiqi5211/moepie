@@ -97,9 +97,8 @@ func TestAgyStepTimingProtobuf(t *testing.T) {
 	meta = append(meta, tsField(1, 1795745036, 829000000)...) // created_at
 	meta = append(meta, tsField(6, 1795745041, 346000000)...) // first token (+4517ms)
 	meta = append(meta, tsField(7, 1795745044, 101000000)...) // completed_at (+7272ms)
-	ttft, dur := agyStepTiming(meta)
-	if ttft != 4517 || dur != 7272 {
-		t.Fatalf("got ttft=%d dur=%d, want 4517 7272", ttft, dur)
+	if got := stepTimesOf(meta); got != (stepTimes{ttft: 4517, millis: 7272}) {
+		t.Fatalf("got %+v, want 4517 7272", got)
 	}
 }
 
@@ -123,8 +122,8 @@ func TestAgyCallsReadsGenMetadataServedModel(t *testing.T) {
 	// f1: {19: "gemini-4-neon", 20: {"last_step_index": "0"}} -> step 1
 	f1 := append(lenField(19, []byte("gemini-4-neon")), lenField(20, mapEntry("last_step_index", "0"))...)
 	genBlob := lenField(1, f1)
-	if step, model := agyGenModel(genBlob); step != 1 || model != "gemini-4-neon" {
-		t.Fatalf("agyGenModel = (%d, %q), want (1, gemini-4-neon)", step, model)
+	if step, ok := agyGenStep(genBlob); !ok || step != 1 || agAppModel(genBlob) != "gemini-4-neon" {
+		t.Fatalf("generator = (%d, %v, %q), want (1, true, gemini-4-neon)", step, ok, agAppModel(genBlob))
 	}
 
 	claude, _ := setup(t)

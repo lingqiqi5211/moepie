@@ -248,7 +248,6 @@ func listAgent(agent string, all []file) []Managed {
 }
 
 func listAgentWith(agent string, all []file, quick bool) []Managed {
-	groups := byKey(all, func(f *file) bool { return f.agent == agent })
 	var mine []file
 	for _, f := range all {
 		if f.agent == agent {
@@ -257,6 +256,10 @@ func listAgentWith(agent string, all []file, quick bool) []Managed {
 	}
 	pending, done := readFor(mine, all, quick)
 	defer done()
+	if agent == "antigravity" {
+		mine = antigravityUsage(mine)
+	}
+	groups := byKey(mine, nil)
 	identities := map[string]CodexIdentity(nil)
 	taskTitles := map[codexTaskTitle]string(nil)
 	if agent == "codex" {
@@ -418,8 +421,13 @@ func Delete(agent, id string) (Trashed, error) {
 	}
 	// agy holds a conversation's presence lock while it has it open, idle
 	// for longer than a minute too
-	if agent == "agy" && agyHeld(filepath.Join(agyDataDir(fs), "presence", id+".lock")) {
-		return Trashed{}, ErrActive
+	if agent == "agy" {
+		// and its subagents' conversations theirs (agyFold)
+		for _, c := range agyConversations(id, fs) {
+			if agyHeld(filepath.Join(c.dir, "presence", c.id+".lock")) {
+				return Trashed{}, ErrActive
+			}
+		}
 	}
 	t := Trashed{Agent: agent, ID: id, Title: s.Title, Cwd: s.Cwd, Last: s.Last, Deleted: now}
 	name := now.UTC().Format("20060102T150405.000000000") + "-" + id
@@ -495,17 +503,16 @@ func sessionPaths(agent, id string, fs []file) []string {
 	if agent == "agy" {
 		// what agy's own delete (its /resume picker) removes: the
 		// conversation's brain folder, its trajectory database with the
-		// journal files SQLite keeps beside it, and its annotations
-		dir := agyDataDir(fs)
-		if dir == "" {
-			return nil
+		// journal files SQLite keeps beside it, and its annotations; and
+		// the same of each subagent's conversation filed under it
+		for _, c := range agyConversations(id, fs) {
+			add(filepath.Join(c.dir, "brain", c.id))
+			db := filepath.Join(c.dir, "conversations", c.id+".db")
+			for _, p := range []string{db, db + "-wal", db + "-shm", db + "-journal"} {
+				add(p)
+			}
+			add(filepath.Join(c.dir, "annotations", c.id+".pbtxt"))
 		}
-		add(filepath.Join(dir, "brain", id))
-		db := filepath.Join(dir, "conversations", id+".db")
-		for _, p := range []string{db, db + "-wal", db + "-shm", db + "-journal"} {
-			add(p)
-		}
-		add(filepath.Join(dir, "annotations", id+".pbtxt"))
 		return out
 	}
 	if agent == "dsh" {

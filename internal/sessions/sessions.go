@@ -260,6 +260,10 @@ type state struct {
 	// agy: where its transcript was read to, and what the read carries on
 	// with
 	Agy *agyCarry `json:"agy,omitempty"`
+	// The Antigravity app: the calls it names by the vendor's response id,
+	// which a subagent's database and its parent's may both hold
+	// (antigravityUsage)
+	AntigravityCalls []agAppUsage `json:"antigravity_calls,omitempty"`
 	// dsh: where its file was read to, and its header
 	Dsh *dshCarry `json:"dsh,omitempty"`
 	// Cline: the messages file its counts were read from
@@ -377,6 +381,7 @@ func (s *state) clone() *state {
 		c.Total = &t
 	}
 	c.Convs = slices.Clone(s.Convs)
+	c.AntigravityCalls = slices.Clone(s.AntigravityCalls)
 	c.CodexSpawnNames = maps.Clone(s.CodexSpawnNames)
 	c.CodexSpawnConflicts = maps.Clone(s.CodexSpawnConflicts)
 	c.CodexAgentIDs = maps.Clone(s.CodexAgentIDs)
@@ -427,9 +432,13 @@ type fileMore struct {
 	// Alma: its database, and what tells the chat's rows changed
 	alma *almaStore
 	rev  string
-	// agy: what conversation_summaries.db says of the conversation
-	agy    *agySummary
-	editor *cursorEditorMeta
+	// agy and the Antigravity app: what conversation_summaries.db says of
+	// the conversation
+	agy *agySummary
+	// Antigravity: the file's parse without the calls an earlier
+	// conversation's database already counts, nil when it shares none
+	antigravityUsage *state
+	editor           *cursorEditorMeta
 	// wsl: the WSL distro whose home it is in
 	wsl string
 }
@@ -712,8 +721,9 @@ func allFiles() []file {
 	// each lister asked Reads already; a file listed under another
 	// agent's name is held to that agent too
 	return allowed(distinctOf(append(callFileLists(codexFiles()), openCodeFiles(), piFiles(), raftFiles(), cindyFiles(),
-		wslFiles("pi", "raft", "omp", "kimi"), zcodeFiles(), dshFiles(), clineFiles(), ccFiles("qoder", QoderDir("qoder")), ccFiles("qoder-cn", QoderDir("qoder-cn")),
-		grokFiles(), workbuddyFiles(), codebuddyFiles(), droidFiles(), ompFiles(), cursorFiles(), hermesFiles(), almaFiles(), kimiFiles(), agyFiles(), devinFiles())...))
+		agyFold(wslFiles("pi", "raft", "omp", "kimi", "antigravity", "agy")), zcodeFiles(), dshFiles(), clineFiles(), ccFiles("qoder", QoderDir("qoder")), ccFiles("qoder-cn", QoderDir("qoder-cn")),
+		grokFiles(), workbuddyFiles(), codebuddyFiles(), droidFiles(), ompFiles(), cursorFiles(), hermesFiles(), almaFiles(), kimiFiles(), agyFiles(), devinFiles(),
+		antigravityFiles())...)) // #2190
 }
 
 // distinctOf is lists one after another with each path kept once, the
@@ -809,6 +819,8 @@ func Dirs() []string {
 		{AlmaDir(), almaDB()},
 		{MiniMaxDir(), minimaxSessions()},
 		{KimiCodeDir(), kimiSessions()},
+		{AntigravityAppDir(), antigravityConversations()},
+		{AntigravityInsidersDir(), filepath.Join(AntigravityInsidersDir(), "conversations")},
 	} {
 		if _, err := os.Stat(d.sessions); err != nil {
 			continue
@@ -1171,7 +1183,10 @@ const cacheVersion = 29
 // raised, the parses of that agent's files kept by an older magpie are read
 // again, and the rest stand.
 // claude 1: a fork subagent's copy of its parent's reply (ForkHead).
-var parseVersions = map[string]int{"agy": 1, "claude": 1}
+// agy 2: each step's tokens under the model its conversation's database
+// names, and the skills it calls up.
+// antigravity 2: the first version read here; upstream's 1 had no folder.
+var parseVersions = map[string]int{"agy": 2, "antigravity": 2, "claude": 1}
 
 type cacheFile struct {
 	Version int    `json:"version"`
@@ -1382,7 +1397,7 @@ func refresh(want, all []file) {
 		if f.cold {
 			continue // in a stopped WSL distro: what was read of it stands
 		}
-		if s := parsed(f.path); s == nil || s.Size != f.size || s.Mod != f.mod.UnixNano() || (f.agent == "hermes" && (f.m().hermes == nil || f.m().rev == "" || s.DBRevision != f.m().rev)) || ((f.agent == "alma" || f.agent == "cursor" || f.agent == "agy") && s.DBRevision != f.m().rev) {
+		if s := parsed(f.path); s == nil || s.Size != f.size || s.Mod != f.mod.UnixNano() || (f.agent == "hermes" && (f.m().hermes == nil || f.m().rev == "" || s.DBRevision != f.m().rev)) || ((f.agent == "alma" || f.agent == "cursor" || f.agent == "agy" || f.agent == "antigravity") && s.DBRevision != f.m().rev) {
 			if parsing[f.path] != nil {
 				// a refresh is reading it, another or this one (a path
 				// listed twice): its last parse stands until that one is
@@ -1744,6 +1759,7 @@ func listing(limit, made int) ([]Session, int, bool) {
 		return slices.Clone(out), keptList.made, false
 	}
 	price, titles = keepListing(files, limit, price, titles)
+	files = antigravityUsage(files)
 	groups := byKey(files, nil)
 	latest := make(map[string]time.Time, len(groups))
 	for _, f := range files {
@@ -1866,9 +1882,12 @@ func assembleListed(fs []file, price func(string) *catalog.Price, codexTitle fun
 	s.ID = sessionID(fs)
 	s.Subs = subIDs(fs, s.ID)
 	var custom, named, first string
+	var sharedUsage bool // its calls are counted in another conversation
 	models := map[string]*Model{}
 	for _, f := range fs {
-		st := cache[f.path]
+		adjusted := f.m().antigravityUsage
+		sharedUsage = sharedUsage || adjusted != nil
+		st := cmp.Or(adjusted, cache[f.path])
 		if st == nil {
 			continue
 		}
@@ -1946,7 +1965,7 @@ func assembleListed(fs []file, price func(string) *catalog.Price, codexTitle fun
 	if s.Last.IsZero() {
 		s.Last = fs[0].mod
 	}
-	if s.Title == "" && s.Tokens.zero() {
+	if s.Title == "" && s.Tokens.zero() && !sharedUsage {
 		return s, false // nothing was said in it
 	}
 	return s, true
@@ -1985,6 +2004,8 @@ func parserFor(agent string) sessionParser {
 		return sessionParser{grow: parseDroid}
 	case "agy":
 		return sessionParser{grow: parseAgy}
+	case "antigravity":
+		return sessionParser{whole: parseAntigravity}
 	case "cursor":
 		return sessionParser{whole: parseCursor}
 	case "codex":
@@ -2868,6 +2889,17 @@ func get(key string) (s Session, ok, found bool) {
 		refresh(codexFiles, files)
 		identities = codexIdentitySnapshot(codexFiles)
 		taskTitles = codexSubagentTaskTitles(codexFiles)
+	} else if fs[0].agent == "antigravity" {
+		// a call two databases hold is counted in one of them, told with
+		// every one of them read (antigravityUsage)
+		var databases []file
+		for _, f := range files {
+			if f.agent == "antigravity" {
+				databases = append(databases, f)
+			}
+		}
+		refresh(databases, files)
+		fs = slices.DeleteFunc(slices.Clone(antigravityUsage(databases)), func(f file) bool { return f.key != key })
 	} else {
 		refresh(fs, files)
 	}

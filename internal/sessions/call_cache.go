@@ -57,7 +57,10 @@ const callCacheVersion = "calls-v15"
 // for one agent read every agent's history again, every call shard of a
 // long history (~16,000 files, minutes of CPU) after an update. An agent
 // not named here is at 0, as every shard written before this was.
-var callParseVersions = map[string]int{"agy": 3}
+// agy 4: the model by the step's own generator, its deployment's suffix
+// dropped. antigravity 3: a call by its response id, in whichever
+// conversation's database it is (antigravityCallID).
+var callParseVersions = map[string]int{"agy": 4, "antigravity": 3}
 
 // CallCacheVersion is callCacheVersion and callParseVersions, for a cache
 // of what is made of the calls (usage's requests-v1.bin and heatmap): a
@@ -237,8 +240,9 @@ var wholeCallReaders = map[string]func(file) (*callFile, bool){
 	"zcode":    readZCodeCalls,
 	// #1605
 	"minimax-code": readMiniMaxCalls,
-	"agy":          readAgyCalls,   // #2097
-	"devin":        readDevinCalls, // aohan0905 on X
+	"agy":          readAgyCalls,         // #2097
+	"antigravity":  readAntigravityCalls, // #2190
+	"devin":        readDevinCalls,       // aohan0905 on X
 }
 
 // resumeCallReaders read an agent's calls from a file only appended to that

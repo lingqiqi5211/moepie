@@ -2,23 +2,37 @@ package sessions
 
 import "path/filepath"
 
-// agyDataDir is the agy data folder a conversation's files are in: a
-// transcript is brain/<id>/.system_generated/logs/transcript_full.jsonl in
-// it, a conversation listed from its row alone conversations/<id>.db.
-func agyDataDir(fs []file) string {
+// agyConvAt is one of agy's conversations and the data folder it is in.
+type agyConvAt struct{ id, dir string }
+
+// agyConversations are the conversations in the files fs of the session id:
+// its own, and those of the subagents agyFold filed under it, each with its
+// own folder (Orca's slots are folders of their own, and a subagent's may be
+// in another than its parent's).
+func agyConversations(id string, fs []file) []agyConvAt {
+	var out []agyConvAt
 	for _, f := range fs {
+		c := agyConvAt{id: id, dir: agyDataDir(f.path)}
 		if !f.main {
-			continue
+			if c.id = f.m().sid; !safeID.MatchString(c.id) {
+				continue
+			}
 		}
-		up := 5
-		if agyRowOnly(f.path) {
-			up = 2
-		}
-		d := f.path
-		for range up {
-			d = filepath.Dir(d)
-		}
-		return d
+		out = append(out, c)
 	}
-	return ""
+	return out
+}
+
+// agyDataDir is the agy data folder the file at path is in: a transcript is
+// brain/<id>/.system_generated/logs/transcript_full.jsonl in it, a
+// conversation listed from its row alone conversations/<id>.db.
+func agyDataDir(path string) string {
+	up := 5
+	if agyRowOnly(path) {
+		up = 2
+	}
+	for range up {
+		path = filepath.Dir(path)
+	}
+	return path
 }
