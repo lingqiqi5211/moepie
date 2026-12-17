@@ -537,8 +537,8 @@ type Server struct {
 	sights     map[string]*sight
 	sightOrder []string
 	// blind are the models that turned an image away while this server
-	// ran, by "<provider>/<model>" (refuseSight): kept for the run alone,
-	// so a vendor that adds sight is asked again after a restart
+	// ran, by "<provider>/<model>" (refuseSight), each a sightRefusal:
+	// gone once the model answers a request with an image (sightTaken)
 	blind sync.Map
 	// the requests out at each key or account with a MaxConcurrency, and
 	// those waiting their turn (concurrency.go)
@@ -2415,13 +2415,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		if describing(r.Context()) {
 			return "", false
 		}
-		return seer()
+		return s.seer()
 	})
 	// a model its list says nothing of is text-only to a describer, as
 	// agents are told: while one describes images they are told every
 	// model takes them, and send the images on to be described
 	//
-	// One that turned an image away since magpie started is text-only
+	// One that turned an image away lately is text-only
 	// whatever its list or models.dev says, with a model to describe the
 	// image: the model picked is given the description, not left to fail
 	// over to the same model at another provider that sees (xyenon)
@@ -2727,13 +2727,19 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	// Described only when such a member is tried: a rule that sends the
 	// images to a model that sees asks for no description.
 	var seenGroup func() ([]byte, error)
+	groupSeer := "" // the model that describes them
 	// groupUnknown is whether the member the images are first described
 	// for is counted text-only for knowing nothing of it (CallFor.Unknown)
 	groupUnknown := false
 	if isGroup && hasImage(from, body) {
 		if see, ok := seeing(); ok {
+			groupSeer = see
 			seenGroup = sync.OnceValues(func() ([]byte, error) {
-				return s.seenBody(withDescribeFor(r.Context(), call.Agent, call.Model, sessionOf(r.Header), groupUnknown), from, body, see)
+				// it may be the member that turned the image away since
+				if m, ok := s.seer(); ok {
+					groupSeer = m
+				}
+				return s.seenBody(withDescribeFor(r.Context(), call.Agent, call.Model, sessionOf(r.Header), groupUnknown), from, body, groupSeer)
 			})
 		}
 	}
@@ -2744,8 +2750,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// sent it. With one, the members keep their order, a text-only
 		// one given it described.
 		if _, currentImage := textOnlyBody(from, body); currentImage {
-			var sees, unknown []candidate
-			var seesAt, unknownAt []Weighed
+			var sees, unknown, refused []candidate
+			var seesAt, unknownAt, refusedAt []Weighed
 			for i, c := range cands {
 				in := membersImageInput([]provider.Member{{Provider: c.p, Model: c.model}})
 				switch {
@@ -2755,11 +2761,22 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 					// one that has turned an image away is known not
 					// to see, whatever its list says (aaron0x10 on X)
 					unknown, unknownAt = append(unknown, c), append(unknownAt, pl.order[i])
+				case in == nil || *in:
+					// blind only for having turned one away lately
+					refused, refusedAt = append(refused, c), append(refusedAt, pl.order[i])
 				}
 			}
 			cands, pl.order = sees, seesAt
-			if len(sees) == 0 {
+			if len(cands) == 0 {
 				cands, pl.order = unknown, unknownAt
+			}
+			if len(cands) == 0 && len(refused) > 0 {
+				// nothing describes the image only because each model that
+				// sees turned one away lately, and it may take one again
+				// (#42): asked, not left until its time is up
+				if _, ok := seer(); ok && !describing(r.Context()) {
+					cands, pl.order = refused, refusedAt
+				}
 			}
 			if len(cands) == 0 {
 				call.Status, call.Error = 400, "model does not support image input"
@@ -3176,12 +3193,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 						skipped = append(skipped, c.label()+": "+call.Error)
 						continue
 					}
-					see, _ := seeing()
 					call.Status = 502
 					if r.Context().Err() != nil {
 						call.Status, call.Error = canceled(r.Context())
 					}
-					failTo(w, kept, from, call.Status, fmt.Sprintf("model %q can't see images, and %s couldn't describe the image for it: %v%s%s", c.p.ID+"/"+c.model, see, err, missingSeerNote(), autoSeerNote(see)))
+					failTo(w, kept, from, call.Status, fmt.Sprintf("model %q can't see images, and %s couldn't describe the image for it: %v%s%s", c.p.ID+"/"+c.model, groupSeer, err, missingSeerNote(), autoSeerNote(groupSeer)))
 					break
 				}
 				attemptBody = b
@@ -3791,9 +3807,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		if plainFor == c.who()+"|"+c.model && call.Status > 0 && call.Status < 400 {
 			effortUpdatesRefused(c.who(), c.model)
 		}
+		if call.Status > 0 && call.Status < 400 && hw.failure == 0 {
+			s.sightTaken(c.p.ID, c.model, func() bool { return hasImage(from, attemptBody) })
+		}
 		if !hw.passing && !s.sightRefused(c.p.ID, c.model) && imageRefused(hw.code(), hw.errBody()) && hasImage(from, attemptBody) {
 			// the model turned the image away, its list or models.dev
-			// having said it sees: it is text-only from now on (blindTo),
+			// having said it sees: it is text-only for a while (blindTo),
 			// and with a model to describe images it is asked again with
 			// them described, before any other candidate — the user picked
 			// this one, and the Image recognition model is what they set

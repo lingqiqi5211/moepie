@@ -1327,8 +1327,12 @@ A 400, 415 or 422 whose words say images aren't taken (`imageRefused`:
 unknown variant image_url/input_image/image, OpenAI's "only supported by
 certain models", OpenRouter's "no endpoints found that support image",
 vLLM's "not a multimodal model", 不支持图片 and the like) now marks the
-model blind for the server's run (`refuseSight`, `Server.blind`;
-`blindTo` checks it first). With a describer (`seer`), the same candidate
+model blind for a while (`refuseSight`, `Server.blind`; `blindTo` checks
+it first): ten minutes (`sightRest`), doubled at each further refusal up to
+a day, since a vendor's passing fault is worded the same (OpenCode Go's
+"multimodal input is not supported by this chat renderer", gone in four
+minutes, #42). The mark goes as soon as the model answers a request that
+holds an image (`sightTaken`). With a describer (`Server.seer`), the same candidate
 is asked again at once with the images described (`seenBody`, or the
 group's `seenGroup`; the try's failure is `failSight`), before any
 fallback or other member, and later requests are described up front, for
@@ -1339,10 +1343,18 @@ With no describer (Image recognition off, or nothing that sees), going on
 to a candidate whose copy sees is the only way to answer, so that is kept
 on purpose (`TestRefusedImageWithNoDescriberGoesToOneThatSees`).
 
+A describer magpie picks is never a model marked this way, which would be
+describing the images kept from itself; one picked in Settings is asked as
+picked. When every model that sees is marked, there is no describer and the
+image goes to the model asked for, or to a group's marked members, since it
+may take one again.
+
 Covered by `TestPickedModelThatRefusesAnImageIsGivenItDescribed` (direct,
 user group and auto group, over Chat, Responses and Messages) and
 `TestImageRefused`
-([`vision_refused_test.go`](../../internal/gateway/vision_refused_test.go)).
+([`vision_refused_test.go`](../../internal/gateway/vision_refused_test.go)),
+and for the mark's end by
+[`vision_refused_passing_test.go`](../../internal/gateway/vision_refused_passing_test.go).
 
 ## An image the describer can't describe
 

@@ -97,7 +97,7 @@ func describedFor(ctx context.Context) *CallFor {
 // text-only — as agents were told before Vision had them told every model
 // takes images (provider.Described): models.dev doesn't say it sees either.
 //
-// One that turned an image away since magpie started (sightRefused) is
+// One that turned an image away lately (sightRefused) is
 // blind whatever its list or models.dev says: models.dev's DeepSeek-V4.1-
 // Flash takes images, and a relay serving it with text only refused the
 // image with a 400 that sent the request on to the same model at another
@@ -131,6 +131,28 @@ func seer() (string, bool) {
 	}
 	m := AutoVision()
 	return m, m != ""
+}
+
+// seer is the model a request's images are described with: seer's, unless
+// magpie picks it and it turned an image away lately (sightRefused), when
+// the next that sees is. A model that a transient 400 had marked text-only
+// was itself picked to describe the images kept from it (#42). None when
+// nothing else sees: the image goes to the model, which may take it again.
+func (s *Server) seer() (string, bool) {
+	m, ok := seer()
+	if !ok || !autoDescribes() || !s.refusedSeer(m) {
+		return m, ok
+	}
+	if r := seersRanked(s.refusedSeer); len(r) > 0 {
+		return r[0].model, true
+	}
+	return "", false
+}
+
+// refusedSeer is sightRefused of a "<provider>/<model>".
+func (s *Server) refusedSeer(ref string) bool {
+	pid, id, _ := strings.Cut(ref, "/")
+	return s.sightRefused(pid, id)
 }
 
 // VisionMissing is the model Settings › Models › Image recognition names
@@ -564,11 +586,7 @@ func (s *Server) describeWith(ctx context.Context, model, src, system, text stri
 		// those with allowance go first, so the first is out of it only
 		// when every one is
 		r := seersRanked(func(m string) bool {
-			if slices.Contains(tried, m) {
-				return true
-			}
-			pid, id, _ := strings.Cut(m, "/")
-			return s.sightRefused(pid, id)
+			return slices.Contains(tried, m) || s.refusedSeer(m)
 		})
 		if len(r) == 0 || !r[0].ready {
 			break
@@ -816,13 +834,42 @@ func imageRefused(status int, body []byte) bool {
 	return imageRefusedWords.Match(wordsOf(body))
 }
 
-// refuseSight records that pid's model turned an image away (Server.blind):
-// each later image to it is described (blindTo) or, with nothing to
-// describe it, sent only to a model that sees.
-func (s *Server) refuseSight(pid, model string) { s.blind.Store(pid+"/"+model, true) }
+// sightRest is how long a model that turned an image away is taken for
+// text-only, doubled each time it does again up to sightRestMost: the same
+// words come from a model that takes text only and from a vendor's passing
+// fault (OpenCode Go's "multimodal input is not supported by this chat
+// renderer", gone four minutes later), and only asking again tells them
+// apart (#42).
+const sightRest, sightRestMost = 10 * time.Minute, 24 * time.Hour
 
-// sightRefused is whether pid's model turned an image away (refuseSight).
+// sightRefusal is a model having turned an image away (Server.blind).
+type sightRefusal struct {
+	until time.Time
+	rest  time.Duration
+}
+
+// refuseSight records that pid's model turned an image away (Server.blind):
+// for a while (sightRest) each later image to it is described (blindTo) or,
+// with nothing to describe it, sent only to a model that sees.
+func (s *Server) refuseSight(pid, model string) {
+	rest := sightRest
+	if was, ok := s.blind.Load(pid + "/" + model); ok {
+		rest = min(2*was.(sightRefusal).rest, sightRestMost)
+	}
+	s.blind.Store(pid+"/"+model, sightRefusal{time.Now().Add(rest), rest})
+}
+
+// sightRefused is whether pid's model turned an image away (refuseSight)
+// and isn't to be sent another yet.
 func (s *Server) sightRefused(pid, model string) bool {
-	_, ok := s.blind.Load(pid + "/" + model)
-	return ok
+	r, ok := s.blind.Load(pid + "/" + model)
+	return ok && time.Now().Before(r.(sightRefusal).until)
+}
+
+// sightTaken forgets that pid's model turned an image away: it answered a
+// request that holds one.
+func (s *Server) sightTaken(pid, model string, holdsImage func() bool) {
+	if _, ok := s.blind.Load(pid + "/" + model); ok && holdsImage() {
+		s.blind.Delete(pid + "/" + model)
+	}
 }

@@ -116,7 +116,12 @@ func (s *Server) visionMCPRun(r *http.Request, image, prompt string) (string, er
 	if err != nil {
 		return "", err
 	}
-	model, ok := seer()
+	model, ok := s.seer()
+	if !ok {
+		// the only one that sees turned an image away lately: asked all
+		// the same, as it may take one again
+		model, ok = seer()
+	}
 	if !ok {
 		if provider.HeldSettings().Vision == "off" {
 			return "", searchMCPError("Image recognition is off in magpie: pick a model for it in Settings → Models → Image recognition")
