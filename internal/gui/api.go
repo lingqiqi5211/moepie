@@ -245,6 +245,9 @@ type agentJSON struct {
 	// Failover: not connected, yet its requests go through magpie for
 	// account failover alone (agent.Agent.FailingOver, #1385)
 	Failover bool `json:"failover,omitempty"`
+	// Through: not connected, yet on magpie through the app it names,
+	// whose gateway it reads (agent.Agent.ThroughApp: agy and Antigravity)
+	Through string `json:"through,omitempty"`
 	// CLIMissing: its settings are here, its CLI isn't (#843), which
 	// the row says with none of its settings offered (#2177), and Install
 	// another agent offers it again where magpie knows how
@@ -3106,6 +3109,9 @@ func state() stateJSON {
 		} else {
 			aj.Source = a.Source()
 			aj.Failover = a.FailingOver != nil && a.FailingOver()
+			if a.ThroughApp != nil {
+				aj.Through = a.ThroughApp()
+			}
 		}
 		aj.AppRestart = a.AppBehind()
 		if a.ID == "claude-desktop" && a.WSL == "" {

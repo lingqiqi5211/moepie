@@ -1069,7 +1069,8 @@ function driftFix(a, label = "Apply again") {
   const fix = el("button", "ag-fix");
   fix.type = "button";
   fix.title = `${t(DRIFT_WHY[d.kind] || DRIFT_WHY.unwired, { agent: a.name, model: want })}\n${tNotice(d.detail)}`;
-  const deaf = d.kind === "unreachable" || d.kind === "proxied";
+  // "outside": something past its config, which setting it again can't change
+  const deaf = d.kind === "unreachable" || d.kind === "proxied" || d.kind === "outside";
   if (deaf && d.move) label = t("Use {url}", { url: d.move.replace(/^https?:\/\//, "") });
   else if (deaf) label = "How to fix";
   fix.setAttribute("aria-label", t(label));
@@ -1116,6 +1117,7 @@ const DRIFT_WHY = {
   bypassed: "{agent} was used without going through magpie — restart it after applying",
   unreachable: "{agent} is set up, but nothing answers at the address it reaches magpie by",
   proxied: "{agent} reaches magpie through a proxy that doesn't pass its requests on",
+  outside: "{agent} is set up, but a setting outside its config takes it past magpie",
 };
 
 // an i in a circle: the pill that explains rather than acts
@@ -1392,7 +1394,10 @@ function connectLine(a, kind) {
   if (!a.wired) {
     const src = a.source || "";
     const sw = switchEntry(a);
-    if (sw?.p.switchOnly) say(t("Not connected · switching accounts only"));
+    // on magpie through another app's gateway, which it reads and can't
+    // stay off alone (agent.ThroughApp: agy and the Antigravity app)
+    if (a.through) say(t("On magpie through the {app} app · goes off only with it", { app: a.through }), "on");
+    else if (sw?.p.switchOnly) say(t("Not connected · switching accounts only"));
     else if (kindOf(a) === "agy") say(t("Not connected · once connected, start it with magpie's command"));
     // not connected, yet through magpie for account failover (#1385): it
     // read as Codex on its own while magpie served every request, so the
@@ -2257,13 +2262,9 @@ function connectPanel(a, { fields, fieldBtn }) {
     holdAgentModels(a, pick);
     chips.append(pick);
     const v = kv(t("Model list"), chips);
-    // the Codex app's menu reaches only so many of them (#1262)
-    if (a.id === "codex" && a.models.shown > CODEX_APP_MENU) {
-      const w = line();
-      w.classList.add("ag-warn", "ag-menu-cap");
-      w.append(el("span", "ag-dot"), el("span", "", t("The Codex app's model menu shows only the first {max}: the last {n} models can't be picked there (the Codex CLI's /model lists them all). In Pick, turn off the ones you don't use, or drag the ones you use to the front under Order.", { max: CODEX_APP_MENU, n: a.models.shown - CODEX_APP_MENU })));
-      v.append(w);
-    }
+    // its app's menu takes only so many of them, or has no effort to pick
+    // for some (modelCountJSON.Menu, .Unleveled): menucap.js
+    if (a.models.shown > a.models.menu || a.models.unleveled) modDraw("menuCaps", () => import("./menucap.js"), () => v.append(...menuCaps(a)));
     if (a.id === "claude-desktop") v.append(desktopLongestLine());
   }
   // what a new session starts on: optional, the agent's own last pick
@@ -3342,12 +3343,6 @@ function dragCards(e, handle, card, list, cards, commit, idle = () => {}, layout
 }
 
 // ---------- an agent's model list ----------
-
-// CODEX_APP_MENU is how many models the Codex app's model menu reaches: it
-// asks Codex's app-server for model/list with limit 100 and never for the
-// next page (ChatGPT.app 26.930), so a model past them can't be picked
-// there; the Codex CLI's /model asks for every one (#1262).
-const CODEX_APP_MENU = 100;
 
 // modelsEntry: the line under an agent's name counting the models its
 // lists show ("All 41 models", or "Showing 5 / 32 models"); it opens the

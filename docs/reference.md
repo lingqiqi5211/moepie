@@ -2561,6 +2561,14 @@ it starts agy untouched. A terminal open already takes the command the
 Launch row copies. Stepping out (`magpie agy default`) takes the block out
 again. `magpie agy env` prints what `agy run` adds.
 
+**Antigravity** (`magpie antigravity <model>`), Google's desktop app 2.15
+or later, reads its gateway from `~/.antigravity/settings.json`, and from
+2.30 on from `~/.gemini/config/config.json`; picking a catalog model writes
+it into both and leaves every other key as it is, and stepping out puts
+back what you had. Restart the app to take it up. On a gateway the app
+uses no Google sign-in. agy reads `config.json` too, so it goes onto
+magpie with the app, connected on its own row or not.
+
 agy installed in a WSL distro is listed as Antigravity CLI · WSL
 <distro>, found by `~/.gemini/antigravity-cli` or the `agy` command there.
 A catalog model puts the same marked `agy` function in the distro's

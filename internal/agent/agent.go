@@ -237,6 +237,12 @@ type Agent struct {
 	// no longer answers, and retry till magpie is open again (Leon920717
 	// on X). The next start's Sync writes it again.
 	EndFailover func() error
+	// ThroughApp names the app whose settings put the agent on magpie's
+	// gateway while it isn't connected on its own row: agy reads the
+	// Antigravity app's gateway and has no setting of its own to stay off
+	// it (agyThroughApp; KorwinTeo on X). "" when no app does. Only a row
+	// not connected reads it.
+	ThroughApp func() string
 	// Follow, for an agent whose own picker moves its main model where
 	// magpie keeps other settings following it (Claude Code's /model and
 	// its tiers), brings those along to the model picked there. Run as the
@@ -252,6 +258,15 @@ type Agent struct {
 	// something else rewrote the config — or "" when it is all there
 	// (see Drift).
 	Check func() string
+	// Outside, for an agent something beyond the config magpie writes can
+	// take past magpie (an Antigravity whose file magpie leaves for agy's
+	// sake, antigravityIn's held), says what does, or "" when nothing
+	// does. Setting the agent again by itself doesn't change that, so it
+	// is drift of its own kind, "outside", told how to fix rather than
+	// offered a Reconnect. Check is asked first: a config gone off is
+	// "unwired", which Rewire sets again on a port change whatever else
+	// holds.
+	Outside func() string
 	// LastUsed, for an agent that keeps a log of its own prompts, is when
 	// it was last used — each prompt a request the gateway should have
 	// seen, so one it didn't went round magpie (see Drift). Zero if unknown.

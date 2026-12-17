@@ -1324,6 +1324,11 @@ func catalogFor(r *http.Request) []provider.Entry {
 }
 
 func (s *Server) models(w http.ResponseWriter, r *http.Request) {
+	// Antigravity's app's catalog, each model with its window (antigravity_models.go)
+	if r.URL.Query().Get("format") == AntigravityFormat {
+		antigravityModels(w, r)
+		return
+	}
 	data := []map[string]any{}
 	shown := catalogFor(r)
 	if agent := agentOf(r); agent == "claude-desktop" {
@@ -1770,6 +1775,12 @@ func (s *Server) handle(from provider.Protocol) http.HandlerFunc {
 			return
 		}
 		noteAsked(r.Context(), model)
+		// agy's silent fallback to another model when the one it saved
+		// isn't in its catalog (agy_fallback.go): refused, never served
+		if why := agyFellBack(r, model); why != "" {
+			writeError(w, from, 400, why)
+			return
+		}
 		// a Claude Code Message Thread magpie keeps no history for: sent
 		// again whole, without it (message_threads.go, #2480)
 		if from == provider.Anthropic && namesThread(body) {

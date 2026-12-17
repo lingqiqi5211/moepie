@@ -256,6 +256,36 @@ func agyCustom(path string) map[string]json.RawMessage {
 
 func agy(home string) *Agent { return agyIn(here(home)) }
 
+// agyThroughApp is agy's Agent.ThroughApp: agy takes its gateway from
+// the Antigravity app's ~/.gemini/config/config.json, the file magpie
+// wires the app in, and has no setting of its own to stay off it. Tried
+// with agy 1.5.20: a gateway turned off or emptied in its settings.json is
+// ignored, --settings refuses the key, an empty AGY_LLM_GATEWAY_URL is
+// read as unset, and admin_settings.json turns the app off too. The
+// legacy ~/.antigravity/settings.json goes unread. So with the app on
+// magpie, agy is too, connected here or not (KorwinTeo on X). An
+// organisation's gateway or AGY_LLM_GATEWAY_URL naming another one wins
+// over the file, and then neither is on magpie.
+func agyThroughApp(at place) func() string {
+	f := newAgyFile(at.open(antigravityFiles(at.home)[0]))
+	return func() string {
+		if !f.wired() {
+			return ""
+		}
+		// a distro's agy reads its own system's admin file, and reaches
+		// the gateway as the distro does (antigravityAdminAt)
+		if p := antigravityAdminAt(at); p != "" {
+			if u, ok := edit.GetJSON(p, "gateway.url"); ok && u != "" && u != at.gw() {
+				return ""
+			}
+		}
+		if u := antigravityEnvURL(at); u != "" && u != gateway.URL() {
+			return ""
+		}
+		return "Antigravity"
+	}
+}
+
 // agyIn is agy at a place: this machine's home, or a WSL distro's, whose
 // shells get a function of their own (agyDistroFunction).
 func agyIn(at place) *Agent {
@@ -371,6 +401,7 @@ func agyIn(at place) *Agent {
 	return &Agent{
 		ID: "agy", Name: "Antigravity CLI", Icon: "antigravity-color", Aliases: []string{"antigravity-cli"}, Spelled: prefixed, NoNames: true,
 		Bin: "agy", Dir: dir, Path: basePath,
+		ThroughApp: agyThroughApp(at),
 		Launch: func() string {
 			if v := get(); usesMagpie(v) {
 				return launch(v)

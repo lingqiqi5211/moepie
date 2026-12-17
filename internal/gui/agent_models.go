@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/agent"
+	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/provider"
 )
 
@@ -29,6 +30,43 @@ type modelCountJSON struct {
 	// Names are the first few models shown by name, for a row that says
 	// which it lists rather than how many (Claude Desktop's)
 	Names []string `json:"names,omitempty"`
+	// Menu is how many of them the agent's app's model menu takes at most,
+	// those before the rest in this order, so a row with more shown can
+	// say the rest can't be picked there (agentMenus)
+	Menu int `json:"menu,omitempty"`
+	// Unleveled are the models the app's menu lists with no effort to
+	// pick though they have efforts (agentUnleveled), by the names it
+	// shows; Entries is how many entries the menu takes, one an effort
+	Unleveled []string `json:"unleveled,omitempty"`
+	Entries   int      `json:"entries,omitempty"`
+}
+
+// agentMenus is how many models an agent's app's menu takes. The Codex
+// app asks Codex's app-server for model/list with limit 100 and never for
+// the next page, so a model past them can't be picked there (the Codex
+// CLI's /model asks for every one, #1262). Antigravity's language server
+// keeps the first 32 of a gateway's catalog entries
+// (gateway.AntigravityMenuMax), so the rest were missing from its menu
+// with nothing to say so (0xBCD18E on X); the levels of the model it
+// starts on take some of them (gateway.AntigravityMenuModels).
+var agentMenus = map[string]func() int{
+	"codex":       func() int { return 100 },
+	"antigravity": gateway.AntigravityMenuModels,
+}
+
+// withMenu sets c's Menu, and its Unleveled while every model fits the
+// menu (past it, the row says first that the menu leaves models out).
+// Antigravity's picker gave efforts to the first models and none to the
+// later ones, with the same efforts on (Neo on Discord).
+func (c *modelCountJSON) withMenu(id string) {
+	if n := agentMenus[id]; n != nil {
+		c.Menu = n()
+	}
+	if id == "antigravity" && c.Shown <= c.Menu {
+		if c.Unleveled = gateway.AntigravityUnleveled(); len(c.Unleveled) > 0 {
+			c.Entries = gateway.AntigravityMenuMax
+		}
+	}
 }
 
 // countNames is how many models' names modelCount gives.
@@ -160,6 +198,9 @@ func modelCount(id string) *modelCountJSON {
 	}
 	c := k.c
 	c.By, c.Names = slices.Clone(c.By), slices.Clone(c.Names)
+	// read each time: the model Antigravity starts on, whose levels take
+	// some of its menu, is in the app's own file, which the stamp leaves out
+	c.withMenu(id)
 	return &c
 }
 
