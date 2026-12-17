@@ -184,6 +184,7 @@ body.window .row.sm-sub-row { min-height: 42px; padding-left: calc(14px + var(--
 .sm-consent-row .lib-switch { flex: none; cursor: pointer; padding: 0; border: 0; }
 .sm-consent-row .lib-switch:disabled { opacity: .5; cursor: default; }
 .sm-consent-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.sm-later .sm-consent-row { cursor: default; }
 
 /* the rest of a long session, read when asked */
 .sess-talk > .sess-rest { display: block; margin: 12px 0 4px; }
