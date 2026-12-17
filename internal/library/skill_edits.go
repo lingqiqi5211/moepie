@@ -73,6 +73,38 @@ func (l *Library) takeEdits(targets []*Target, res *Result) {
 			}
 			edits = append(edits, edit{t.Agent.ID, p, at})
 		}
+		// a project's copies: of a project that takes copies, and those of
+		// an agent that skips magpie's link there (projectCopies), where an
+		// edit in the copy would be made again from the library's by the
+		// next sync. A copy that can't be read is said by the project's own
+		// sync.
+		for _, pr := range l.Projects {
+			for _, e := range pr.Placed {
+				if filepath.Base(filepath.FromSlash(e)) != s.Name {
+					continue
+				}
+				p := filepath.Join(pr.Dir, filepath.FromSlash(e))
+				if seen[realDir(p)] || !ours(p, s.Name) || linked(p) {
+					continue
+				}
+				seen[realDir(p)] = true
+				made, ok := copiedAt(p)
+				if !ok {
+					continue
+				}
+				at, err := changedAt(p)
+				switch {
+				case err != nil:
+				case !at.After(made):
+					if l.untouched == nil {
+						l.untouched = map[string]bool{}
+					}
+					l.untouched[p] = true
+				case !sameTree(p, lib):
+					edits = append(edits, edit{"project", p, at})
+				}
+			}
+		}
 		if len(edits) == 0 {
 			continue
 		}

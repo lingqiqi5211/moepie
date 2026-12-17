@@ -143,6 +143,17 @@ func TestSyncRelinksBrokenSkillLinksAfterDataDirMove(t *testing.T) {
 	// Every release-check link (4 agents + project) must now point to portable data/library/skills/release-check.
 	wantTarget := filepath.Join(portData, "library", "skills", "release-check")
 	for _, p := range append(agentLinks, projLink) {
+		// agy is given copies, not links (linkBlind): the dangling link
+		// is replaced by magpie's marked copy of the moved skill
+		if p == agentLinks[2] {
+			if isLink(t, p) || !ours(p, "release-check") {
+				t.Fatalf("%s isn't magpie's copy after Sync", p)
+			}
+			if _, err := os.Stat(filepath.Join(p, "SKILL.md")); err != nil {
+				t.Fatalf("%s copy unreadable after Sync: %v", p, err)
+			}
+			continue
+		}
 		to, ok := linkAbsTarget(p)
 		if !ok {
 			t.Fatalf("%s is not a link after Sync", p)
@@ -213,6 +224,12 @@ func TestSyncRelinksBrokenSkillLinksAfterDataDirMove(t *testing.T) {
 
 	wantTarget2 := filepath.Join(portData2, "library", "skills", "release-check")
 	for _, p := range append(agentLinks, projLink) {
+		if p == agentLinks[2] { // agy's copy (linkBlind), as above
+			if isLink(t, p) || !ours(p, "release-check") {
+				t.Fatalf("%s isn't magpie's copy after the second move", p)
+			}
+			continue
+		}
 		to, ok := linkAbsTarget(p)
 		if !ok || !sameLinkPath(to, wantTarget2) {
 			t.Fatalf("after second move %s -> %q (ok=%v), want %q", p, to, ok, wantTarget2)

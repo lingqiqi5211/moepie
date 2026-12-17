@@ -576,7 +576,9 @@ func (l *Library) syncSkills(t *Target, res *Result, all []*Target) {
 			sharers = append(sharers, o.Agent.ID)
 		}
 	}
-	cp := l.copies(t, sharers)
+	// ~/.agents/skills itself, read by an agent that can't use a link
+	// there (sharedCopies): its entries are copies, whoever's they are
+	cp := l.copies(t, sharers) || realDir(t.Skills) == realDir(sharedSkillsDir()) && sharedCopies(all)
 	wanted := func(s *Skill) bool {
 		if s == nil {
 			return false
@@ -590,6 +592,12 @@ func (l *Library) syncSkills(t *Target, res *Result, all []*Target) {
 	isShared := realDir(t.Skills) == shared
 	inShared := func(s *Skill) bool {
 		if s == nil || !t.readsSharedDir() || realDir(t.Skills) == shared {
+			return false
+		}
+		// a link there is no skill to an agent that skips a junction
+		// (skipsJunctions) or can't use a link (linkBlind): it gets its
+		// own copy
+		if skipsLinks(id) && linked(filepath.Join(sharedSkillsDir(), s.Name)) {
 			return false
 		}
 		// the library's skill is kept in the shared folder itself (brought
@@ -2061,6 +2069,9 @@ func skillsAgents(names, agents []string, on bool) (*Result, error) {
 			if l.skill(name) == nil {
 				return fmt.Errorf("no skill called %s", name)
 			}
+		}
+		if !on {
+			agents = withTwins(agents, "skills") // twins.go
 		}
 		for _, s := range l.Skills {
 			if names != nil && !slices.Contains(names, s.Name) {

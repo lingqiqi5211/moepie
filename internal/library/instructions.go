@@ -251,8 +251,10 @@ func (l *Library) instructionsLost() bool {
 // them, and the parts out there are then the only copy left (#5709, where
 // a start-up apply with an empty Library wiped nine agents' files). It is
 // a write of the page — a take-back, made with the library as the user
-// left it — that takes a part out.
-func (l *Library) syncInstructions(t *Target, b *backups, res *Result, auto bool) {
+// left it — that takes a part out. A file other agents in all read too is
+// written for the one of them switched on (instrOwner), never emptied by
+// another switched off.
+func (l *Library) syncInstructions(t *Target, all []*Target, b *backups, res *Result, auto bool) {
 	if res.unreached(t) {
 		return
 	}
@@ -261,6 +263,14 @@ func (l *Library) syncInstructions(t *Target, b *backups, res *Result, auto bool
 	}
 	id := t.Agent.ID
 	a := l.applied(id)
+	if o := l.instrOwner(t, all); o != "" && o != id {
+		// the file is the part of another agent that reads it, switched
+		// on: Antigravity's app, switched off, took agy's part out of
+		// ~/.gemini/config/GEMINI.md they both read, as soon as agy's
+		// was written (vizmoe42 on X)
+		a.Instructions, a.InstrHash = false, ""
+		return
+	}
 	if slices.Contains(l.Instructions.Agents, id) {
 		// a text that can't be read is unknown, not empty: writing what
 		// is left would take the agent's part out or cut it down (#5709)
@@ -356,6 +366,30 @@ func (l *Library) syncInstructions(t *Target, b *backups, res *Result, auto bool
 	res.changed(id)
 }
 
+// instrOwner is the agent whose part the file t's instructions are in
+// holds when it is also the file of other agents in all: the first of
+// them switched on, "" when none is. Antigravity's app and agy both read
+// ~/.gemini/config/GEMINI.md; one switched off takes nothing out of the
+// file the other is switched on for.
+func (l *Library) instrOwner(t *Target, all []*Target) string {
+	p := filepath.Clean(t.Instructions)
+	for _, o := range all {
+		if o.Instructions != "" && filepath.Clean(o.Instructions) == p && slices.Contains(l.Instructions.Agents, o.Agent.ID) {
+			return o.Agent.ID
+		}
+	}
+	return ""
+}
+
+// wantedIn is what the file t's instructions are in is to hold: the part
+// of the agent switched on for it (instrOwner), else t's agent's own.
+func (l *Library) wantedIn(t *Target, all []*Target) string {
+	if o := l.instrOwner(t, all); o != "" {
+		return l.wanted(o)
+	}
+	return l.wanted(t.Agent.ID)
+}
+
 // AgentInstructions is one agent's instructions file as the page shows it.
 type AgentInstructions struct {
 	Agent    string `json:"agent"`
@@ -374,6 +408,11 @@ type AgentInstructions struct {
 	// Unseen: magpie never saw where it keeps its instructions
 	Asleep string `json:"asleep,omitempty"`
 	Unseen bool   `json:"unseen,omitempty"`
+	// Same are the other agents reading this very file (oneRowAFile):
+	// Antigravity's app and agy. The row is theirs too, named for all of
+	// them; Agent is the one whose part the file holds (instrOwner), else
+	// the first.
+	Same []string `json:"same,omitempty"`
 }
 
 // InstructionsView is the Instructions page.
@@ -412,10 +451,12 @@ func (l *Library) instructionsView(targets []*Target, asleep []*agent.Agent) *In
 	for _, s := range l.sets() {
 		v.Sets = append(v.Sets, SetView{ID: s.ID, Name: s.Name, Text: setText(l.textPath(s.ID)), Active: s.ID == l.active(), File: s.File})
 	}
+	var keys []string
 	for _, t := range targets {
 		if t.Instructions == "" {
 			continue
 		}
+		keys = append(keys, filepath.Clean(t.Instructions))
 		id := t.Agent.ID
 		ai := AgentInstructions{Agent: id, Name: t.Agent.Name, Icon: t.Agent.Icon, Path: t.Instructions,
 			On: slices.Contains(l.Instructions.Agents, id), Extra: readText(extraPath(id)), Profile: t.Profile}
@@ -423,7 +464,7 @@ func (l *Library) instructionsView(targets []*Target, asleep []*agent.Agent) *In
 		if o := own(file); o != "" {
 			ai.Own = strings.Count(o, "\n") + 1
 		}
-		if _, have, _, ok := split(file); ok && have != l.wanted(id) && !l.isSetFile(t.Instructions) {
+		if _, have, _, ok := split(file); ok && have != l.wantedIn(t, targets) && !l.isSetFile(t.Instructions) {
 			ai.Edited = true
 		}
 		if t.Override != "" && readText(t.Override) != "" {
@@ -436,9 +477,66 @@ func (l *Library) instructionsView(targets []*Target, asleep []*agent.Agent) *In
 	for _, a := range asleep {
 		if ai, ok := l.asleepInstructions(a); ok {
 			v.Agents = append(v.Agents, ai)
+			keys = append(keys, "asleep\x00"+ai.Asleep+"\x00"+ai.Path)
 		}
 	}
+	v.Agents = oneRowAFile(v.Agents, keys)
 	return v
+}
+
+// oneRowAFile folds the rows of agents that read one file, keyed alike in
+// keys, into one row named for all of them (ggbr on Discord: Antigravity
+// and Antigravity CLI were two rows of ~/.gemini/config/GEMINI.md). The
+// file holds one part, the first agent's switched on (instrOwner, whose
+// order rows have), so the row is that one's, with the others in Same;
+// none on, the first's. Switching the row off takes them all off, and on
+// switches its agent on, so the file is written once. A row whose file
+// magpie never saw (Unseen, no path) is its own.
+func oneRowAFile(rows []AgentInstructions, keys []string) []AgentInstructions {
+	type folded struct {
+		row     AgentInstructions
+		members []AgentInstructions
+	}
+	var out []*folded
+	at := map[string]*folded{}
+	for i, r := range rows {
+		k := keys[i]
+		f := at[k]
+		if f == nil || r.Path == "" {
+			f = &folded{row: r, members: []AgentInstructions{r}}
+			out = append(out, f)
+			if r.Path != "" {
+				at[k] = f
+			}
+			continue
+		}
+		f.members = append(f.members, r)
+		if r.On && !f.row.On {
+			f.row = r
+		}
+	}
+	res := make([]AgentInstructions, 0, len(out))
+	for _, f := range out {
+		r := f.row
+		if len(f.members) > 1 {
+			ms := slices.Clone(f.members)
+			// named shortest first, as the twins' chip is (Antigravity,
+			// then Antigravity CLI), and drawn with its icon
+			slices.SortStableFunc(ms, func(a, b AgentInstructions) int { return len(a.Name) - len(b.Name) })
+			names := make([]string, len(ms))
+			for i, m := range ms {
+				names[i] = m.Name
+			}
+			r.Name, r.Icon = strings.Join(names, " · "), ms[0].Icon
+			for _, m := range f.members {
+				if m.Agent != r.Agent {
+					r.Same = append(r.Same, m.Agent)
+				}
+			}
+		}
+		res = append(res, r)
+	}
+	return res
 }
 
 // InstructionsChange is what the page saves: the shared text, which agents
@@ -483,8 +581,9 @@ func changeInstructions(f func(l *Library) error) (*Result, error) {
 	if b == nil {
 		b = newBackups()
 	}
-	for _, t := range Targets() {
-		l.syncInstructions(t, b, res, false)
+	all := Targets()
+	for _, t := range all {
+		l.syncInstructions(t, all, b, res, false)
 	}
 	res.Backup = b.dir
 	if b.dir != "" {

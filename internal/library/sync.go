@@ -96,11 +96,14 @@ func (l *Library) sync() *Result {
 func syncSteps(all, gone []*Target, b *backups, res *Result) []func(*Library) {
 	// a skill whose app moved it is followed first, for every agent to
 	// get the moved one (skill_moved.go)
-	steps := []func(*Library){func(l *Library) { l.followMovedSkills() }}
+	steps := []func(*Library){func(l *Library) {
+		l.twinsWhole(all) // agents reading one folder or file (twins.go)
+		l.followMovedSkills()
+	}}
 	for _, t := range all {
 		steps = append(steps, func(l *Library) {
-			l.syncInstructions(t, b, res, true)
-			l.syncMCP(t, b, res)
+			l.syncInstructions(t, all, b, res, true)
+			l.syncMCP(t, all, b, res)
 			l.syncHooks(t, b, res)
 			l.syncSubagents(t, b, res)
 		})
@@ -111,7 +114,7 @@ func syncSteps(all, gone []*Target, b *backups, res *Result) []func(*Library) {
 	steps = append(steps, func(l *Library) { l.takeEdits(append(slices.Clone(all), gone...), res) })
 	for _, t := range gone {
 		steps = append(steps, func(l *Library) {
-			l.syncMCP(t, b, res)
+			l.syncMCP(t, all, b, res)
 			l.syncHooks(t, b, res)
 			l.syncSkills(t, res, all)
 		})
@@ -196,7 +199,7 @@ func Sync() (*Result, error) {
 	return res, nil
 }
 
-func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
+func (l *Library) syncMCP(t *Target, all []*Target, b *backups, res *Result) {
 	if res.unreached(t) {
 		return
 	}
@@ -261,6 +264,13 @@ func (l *Library) syncMCP(t *Target, b *backups, res *Result) {
 			continue
 		}
 		if name == HubEntry && hub != nil {
+			continue
+		}
+		// an agent gone from here (Antigravity's app, uninstalled) takes
+		// nothing out of a file that another still here, reading it, has
+		// the server ticked in: the entry is not the gone one's any more
+		// but is the other's (twins.go)
+		if t.Gone && l.sharerKeeps(t, name, all) {
 			continue
 		}
 		e, ok := entries[name]
@@ -396,9 +406,14 @@ type AgentView struct {
 	// ProjectNoSSE: its project file can't take a server over SSE
 	ProjectNoSSE bool     `json:"projectNoSSE,omitempty"`
 	SkillsAlso   []string `json:"skillsAlso,omitempty"`
-	Note         string   `json:"note,omitempty"`
-	NoSSE        bool     `json:"noSSE,omitempty"`
-	NoRemote     bool     `json:"noRemote,omitempty"`
+	// SameSkills and SameMCP are its twins (twins.go): the agents reading
+	// its very skills folder, or MCP file, which the page shows with it as
+	// one choice
+	SameSkills []string `json:"sameSkills,omitempty"`
+	SameMCP    []string `json:"sameMCP,omitempty"`
+	Note       string   `json:"note,omitempty"`
+	NoSSE      bool     `json:"noSSE,omitempty"`
+	NoRemote   bool     `json:"noRemote,omitempty"`
 	// NoEnvRefs: it reads no ${NAME} from its MCP config, so a server
 	// whose headers or environment have one isn't given to it (envref.go)
 	NoEnvRefs bool `json:"noEnvRefs,omitempty"`
@@ -585,7 +600,7 @@ func readView(problems []Problem, glance bool) (*View, error) {
 	v := &View{Agents: []AgentView{}, Servers: []ServerView{}, Skills: []SkillView{}, FoundSkills: []FoundSkill{}, Instructions: l.instructionsView(targets, asleep), Dir: Dir(), Backups: BackupDir(), CopySkills: l.CopySkills, MCPHub: l.MCPHub, HubPath: gateway.HubMCPPath, HubNote: settings.Shared().RouterNote, HubName: gateway.HostName(), MCPNoTrack: !settings.Shared().MCPTelemetry, Partial: glance}
 	for _, t := range targets {
 		av := AgentView{ID: t.Agent.ID, Name: t.Agent.Name, Icon: t.Agent.Icon, Instructions: t.Instructions, Skills: t.Skills,
-			SkillsAlso: t.SkillsAlso, Note: t.Note, MCPVia: t.MCPVia, ProjectSkills: ProjectSkillsDir(t.Agent.ID), ProjectMCP: ProjectMCPFile(t.Agent.ID),
+			SkillsAlso: t.SkillsAlso, SameSkills: t.SameSkills, SameMCP: t.SameMCP, Note: t.Note, MCPVia: t.MCPVia, ProjectSkills: ProjectSkillsDir(t.Agent.ID), ProjectMCP: ProjectMCPFile(t.Agent.ID),
 			ProjectNoSSE: ProjectNoSSE(t.Agent.ID)}
 		if t.Skills != "" {
 			_, av.HowOwn = l.SkillHow[t.Agent.ID]
@@ -835,6 +850,8 @@ func serversAgents(names, agents []string, on bool) (*Result, error) {
 		var r reach
 		if on {
 			r = reachNow()
+		} else {
+			agents = withTwins(agents, "mcp") // twins.go
 		}
 		for _, s := range l.MCP {
 			if names != nil && !slices.Contains(names, s.Name) {

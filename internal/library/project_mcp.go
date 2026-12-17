@@ -36,7 +36,14 @@ import (
 // @tencent-ai/codebuddy-code 2.164.0), and Droid .factory/mcp.json
 // (docs.factory.com/cli/configuration/mcp). Qoder and CodeBuddy, like
 // Claude Code, ask the user to approve a project's server before using
-// it. Each is written in the shape the agent's user-wide file has.
+// it. Antigravity — the app and agy alike — reads .agents/mcp_config.json,
+// its workspace customization root's mcp_config.json, in the shape of its
+// user-wide ~/.gemini/config one (agy 1.5.15's embedded docs:
+// "Customization Roots" lists ".agents" relative to the workspace root, and
+// "MCP Servers (mcp_config.json)" among what any root holds; agy 1.5.15
+// started a server from it, at the project's root and from a folder inside
+// it, jiangnan_ on X). Each is written in the shape the agent's user-wide
+// file has.
 var projectMCPFiles = map[string]struct {
 	rel    string
 	format mcpFormat
@@ -52,6 +59,9 @@ var projectMCPFiles = map[string]struct {
 	"qoder-cn":  {".qoder/settings.json", fmtOmp},
 	"codebuddy": {".mcp.json", fmtClaude},
 	"droid":     {".factory/mcp.json", fmtClaude},
+	// one file for both, as their user-wide one is
+	"agy":         {".agents/mcp_config.json", fmtAntigravity},
+	"antigravity": {".agents/mcp_config.json", fmtAntigravity},
 }
 
 // ProjectMCPFile is the file, in a project, an agent reads the project's

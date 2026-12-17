@@ -230,13 +230,16 @@ func RelinkMovedSkills(force bool) {
 			continue
 		}
 		want := map[string]string{}
+		copies := map[string]bool{}
 		for name, agents := range pr.Skills {
 			if l.skill(name) == nil {
 				continue
 			}
 			for _, id := range agents {
 				if d := ProjectSkillsDir(id); d != "" {
-					want[d+"/"+name] = name
+					e := d + "/" + name
+					want[e] = name
+					copies[e] = copies[e] || pr.Copy || projectCopies(id)
 				}
 			}
 		}
@@ -256,7 +259,7 @@ func RelinkMovedSkills(force bool) {
 			if !l.movedLink(abs, name) {
 				continue
 			}
-			if err := pr.place(l, e, name); err != nil {
+			if err := pr.place(l, e, name, copies[e]); err != nil {
 				log.Printf("library: relink project %s/%s: %v", pr.Dir, e, err)
 				continue
 			}
