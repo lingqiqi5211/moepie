@@ -4904,6 +4904,11 @@ func (s *Server) attempt(w http.ResponseWriter, r *http.Request, from provider.P
 		// translation and a plugin's fetch alike
 		body = chatCallIDs(body)
 	}
+	if from == provider.Gemini {
+		// a functionResponse with no name, which Google turns the
+		// whole request away for (#9765)
+		body = geminiResultNamesOut(body)
+	}
 	// a response the request named that magpie doesn't hold goes only to
 	// a provider it is relayed to as written (prev_response.go): Claude's
 	// and the ChatGPT backend's accounts drop it, as a translation does
@@ -5797,6 +5802,11 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		// body has no such field, and Factory ignores it.
 		geminiWhole = !streamOf(body)
 		body = withoutFields(body, "stream")
+		if p.IsVertex() {
+			// contents ending with the model's turn, which Vertex AI
+			// turns away (#8872, prefill.go)
+			body, _ = geminiUserLastBody(body)
+		}
 	case provider.Anthropic:
 		// a call no result answers, or a result answering no call, which
 		// Anthropic turns the whole request away for, and every later

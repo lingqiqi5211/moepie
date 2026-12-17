@@ -569,7 +569,7 @@ func buildCodeAssistSent(r *Request, sent, agent string) []byte {
 				}
 			case ToolCall:
 				names[p.ID] = p.Name
-				call := map[string]any{"name": geminiFuncName(p.Name), "args": json.RawMessage(argsOf(p))}
+				call := map[string]any{"name": geminiCallName(p.Name), "args": json.RawMessage(argsOf(p))}
 				if id := toolID(p.ID); id != "" {
 					call["id"] = id
 				}
@@ -585,10 +585,9 @@ func buildCodeAssistSent(r *Request, sent, agent string) []byte {
 				}
 				parts = append(parts, part)
 			case ToolResult:
-				name := geminiFuncName(names[p.CallID])
-				if name == "" {
-					name = "tool"
-				}
+				// the name of the call it answers, else the one the
+				// result carries itself (a Gemini client's), never none
+				name := geminiCallName(names[p.CallID], p.Name)
 				key := "output"
 				switch {
 				case ag:
@@ -627,6 +626,17 @@ func buildCodeAssistSent(r *Request, sent, agent string) []byte {
 					for _, im := range ims {
 						toolImage[len(parts)] = true
 						parts = append(parts, im)
+					}
+				}
+				// the recordings it returned follow as its images do; a
+				// Claude model on Antigravity hears none, and has the
+				// note toolOutput ended the text with
+				if !(ag && claude) {
+					for _, a := range p.Audio {
+						if a.Data != "" {
+							toolImage[len(parts)] = true
+							parts = append(parts, map[string]any{"inlineData": map[string]any{"mimeType": a.MediaType, "data": a.Data}})
+						}
 					}
 				}
 			}
@@ -728,10 +738,18 @@ func buildCodeAssistSent(r *Request, sent, agent string) []byte {
 		}
 		fc["mode"] = mode
 		req["toolConfig"] = map[string]any{"functionCallingConfig": fc}
-	} else if r.WebSearch {
+	} else if google := googleToolsFor(r, sent); r.WebSearch || len(google) > 0 {
 		// Google's own search, which Code Assist runs on Gemini as long as
-		// no function is declared beside it (codeAssistSearches)
-		req["tools"] = []map[string]any{{"googleSearch": map[string]any{}}}
+		// no function is declared beside it (codeAssistSearches), and the
+		// client's other Google tools (URL context, code execution)
+		var tools []any
+		if r.WebSearch {
+			tools = append(tools, map[string]any{"googleSearch": map[string]any{}})
+		}
+		for _, t := range google {
+			tools = append(tools, t)
+		}
+		req["tools"] = tools
 	}
 
 	gen := map[string]any{}
@@ -780,6 +798,16 @@ func buildCodeAssistSent(r *Request, sent, agent string) []byte {
 	}
 	b, _ := json.Marshal(map[string]any{"model": sent, "request": req})
 	return b
+}
+
+// googleToolsFor are the client's Google tools (GoogleTools) the model
+// sent is given: Gemini's, not Claude's or GPT-OSS's on Antigravity nor an
+// image model's, which turn Google's tools away (searchModel).
+func googleToolsFor(r *Request, sent string) []json.RawMessage {
+	if len(r.GoogleTools) == 0 || !searchModel(sent) {
+		return nil
+	}
+	return r.GoogleTools
 }
 
 // dropSecondAnswers leaves out a tool result whose call an earlier result
@@ -893,7 +921,7 @@ func pairFunctionTurns(contents []map[string]any, ag, agClaude bool) []map[strin
 			if id != "" && answered[id] || id == "" && answeredName[name] {
 				continue
 			}
-			res := map[string]any{"name": name, "response": map[string]any{key: interruptedToolNote}}
+			res := map[string]any{"name": geminiCallName(name), "response": map[string]any{key: interruptedToolNote}}
 			if id != "" {
 				res["id"] = id
 			}
@@ -1632,6 +1660,11 @@ func (d *codeAssistDecoder) decode(data string, emit func(Event)) error {
 				// reasoning above (#620)
 				d.flush(emit)
 				emit(Event{Kind: KImage, Name: p.InlineData.MimeType, Text: p.InlineData.Data})
+			case p.ExecutableCode != nil || p.CodeExecutionResult != nil:
+				// what Google's codeExecution ran and gave back, as text
+				// in the answer: no other API has a part for code Google
+				// ran, and left out the answer read as if it had none
+				d.text(ranCode(p), emit)
 			case p.Text != "" || p.Signature != "":
 				d.text(p.Text, emit)
 				if p.Signature != "" {
@@ -1712,6 +1745,25 @@ func geminiFuncName(n string) string {
 		return nameLead + n
 	}
 	return n
+}
+
+// unnamedTool is the name a functionCall or functionResponse goes with
+// when nothing names its function.
+const unnamedTool = "tool"
+
+// geminiCallName is the first of names that names something, as Google
+// takes a function's name (geminiFuncName), and unnamedTool when none
+// does: Google turns a functionCall or functionResponse with no name
+// away, and the whole request with it ("contents[2].parts[0].
+// function_response.name: Name cannot be empty", #9765). Every
+// functionCall and functionResponse magpie writes takes its name here.
+func geminiCallName(names ...string) string {
+	for _, n := range names {
+		if n != "" {
+			return geminiFuncName(n)
+		}
+	}
+	return unnamedTool
 }
 
 // toolOfCall is a call's tool name without Gemini's namespace.
