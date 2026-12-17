@@ -27,11 +27,13 @@ package agent
 // from the row.
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -40,6 +42,7 @@ import (
 
 	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/gateway"
+	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/update"
 )
 
@@ -310,6 +313,21 @@ func agyIn(at place) *Agent {
 		}
 		return edit.SetJSON(target, edit.KV{Path: key, Value: v})
 	}
+	// takePick is the model agy is on. While magpie-settings.json is on one
+	// of magpie's, a model of magpie's in settings.json is no older magpie's
+	// wiring: it is the pick made in agy's /model, which writes it there,
+	// --settings or not. That pick is what agy starts on next, and
+	// settings.json's model goes back to what it was when magpie was
+	// switched on. Taken for old wiring, the stash of an older magpie, or
+	// none, was put there instead, and the user's own model and provider
+	// were lost (LolingVerse on X).
+	takePick := func() (string, error) {
+		m := getBase()
+		if !usesMagpie(m) || !usesMagpie(getMagpie()) {
+			return get(), nil
+		}
+		return m, put(basePath, "model", agyConnectWas(cmp.Or(at.id, "agy")))
+	}
 	// cleanLegacy removes any magpie/* wiring written into settings.json by
 	// an older magpie so the user's own settings.json and Google sign-in stay
 	// untouched.
@@ -358,6 +376,12 @@ func agyIn(at place) *Agent {
 		}
 		for _, m := range sharedModels("agy") {
 			ms[magpieID+"/"+m.ID] = map[string]string{"apiProvider": "API_PROVIDER_GOOGLE_GEMINI", "modelName": m.ID}
+			for _, l := range agyLevels(m.Efforts) {
+				ms[agyLevelKey(magpieID+"/"+m.ID, l)] = map[string]string{"apiProvider": "API_PROVIDER_GOOGLE_GEMINI", "modelName": m.ID, "thinkingLevel": l}
+			}
+		}
+		if ms[model] == nil && ms[agyLevelOf(model)] != nil {
+			model = agyLevelOf(model) // a level its model no longer has
 		}
 		return edit.SetJSON(magpiePath,
 			edit.KV{Path: "model", Value: model},
@@ -415,7 +439,10 @@ func agyIn(at place) *Agent {
 			return "agy"
 		},
 		Sync: func() error {
-			v := get()
+			v, err := takePick()
+			if err != nil {
+				return err
+			}
 			on := usesMagpie(v)
 			shell(on)
 			if !on {
@@ -471,10 +498,14 @@ func agyIn(at place) *Agent {
 		},
 		Fields: []Field{{
 			Key: "model", Label: "model",
-			Get: get,
+			// a level's custom model is its model's, the level agy's
+			Get: func() string { return agyLevelOf(get()) },
 			Set: func(v string) error {
-				cur := get()
-				if ref, ok := strings.CutPrefix(v, magpieID+"/"); ok && isMagpie(ref) {
+				cur, err := takePick()
+				if err != nil {
+					return err
+				}
+				if ref, ok := strings.CutPrefix(agyLevelOf(v), magpieID+"/"); ok && isMagpie(ref) {
 					if err := writeMagpieSettings(v); err != nil {
 						return err
 					}
@@ -526,7 +557,84 @@ func agyIn(at place) *Agent {
 				}
 				return withVia(group("Antigravity CLI", own), "agy", magpieID+"/")
 			},
-		}},
+		}, agyEffortField(func() bool { return !at.cold && usesMagpie(get()) })},
+	}
+}
+
+// agyLevelNames are the levels a custom model of agy's takes as its
+// thinkingLevel, weakest first: agy 1.5.20 takes low, medium, high, xhigh
+// and max ("customModels %q: ignoring thinkingLevel %q (want low, medium,
+// high, xhigh, or max)"; 1.5.9 took the first three) and asks the model
+// at it (generationConfig.thinkingConfig.thinkingLevel), which the gateway
+// asks for over the row's (agyLevelAsked). With low, medium and high
+// alone, a model of high and max (DeepSeek V4, GLM-5.3) had no level to
+// pick in agy's /model (Neo on Discord). An older agy ignores the level
+// it doesn't take and asks the model's own (thinkingBudget -1).
+var agyLevelNames = []string{"low", "medium", "high", "xhigh", "max"}
+
+// agyLevels are the levels of efforts agy's custom models can ask, weakest
+// first: none unless two or more, as one is no choice.
+func agyLevels(efforts []string) []string {
+	var out []string
+	for _, l := range agyLevelNames {
+		if slices.ContainsFunc(efforts, func(e string) bool { return strings.EqualFold(e, l) }) {
+			out = append(out, l)
+		}
+	}
+	if len(out) < 2 {
+		return nil
+	}
+	return out
+}
+
+// agyLevelKey is the key of the custom model that asks key's model at
+// level. agy's /effort is turned away for every custom model, one with a
+// thinkingLevel too ("Effort isn't adjustable for …", agy 1.5.9), and its
+// /model lists custom models by key, so each level is one of its own
+// there (LolingVerse on X: no thinking depth in agy).
+func agyLevelKey(key, level string) string { return key + ":" + level }
+
+// agyLevelOf is the key of the model a level's custom model asks: key
+// without its level; key as it is otherwise.
+func agyLevelOf(key string) string {
+	i := strings.LastIndex(key, ":")
+	if i < 0 || !slices.Contains(agyLevelNames, key[i+1:]) || !usesMagpie(key) {
+		return key
+	}
+	return key[:i]
+}
+
+// agyConnectWas is the model the agy of id (agy, or a distro's) was on
+// when magpie was switched on for it, when it was the user's own; "" otherwise.
+func agyConnectWas(id string) string {
+	var was map[string]string
+	json.Unmarshal([]byte(unstashPeek(id+".connect.was")), &was)
+	if m := was["model"]; !usesMagpie(m) {
+		return m
+	}
+	return ""
+}
+
+// agyEffortField is how hard agy's models reason, picked in its row. agy
+// 1.5 has --effort (low, medium, high) and /effort for one session only;
+// /effort is turned away for magpie's models ("not adjustable", xyenon on
+// Discord) and works on the Google names agy knows, and either one's level
+// goes over the row's (gateway.agyLevelAsked). settings.json has no key for
+// it. Its request asks thinkingBudget -1, the model's own choice; the
+// gateway asks it for the level picked here (provider.AgentEffort), as the
+// model takes it. Offered only while agy is on magpie's models, and never
+// read at a stopped distro (#3896).
+func agyEffortField(on func() bool) Field {
+	return Field{
+		Key: "effort", Label: "effort",
+		Get: func() string { return provider.AgentEffort("agy") },
+		Set: func(v string) error { return provider.SetAgentEffort("agy", v) },
+		Options: func(map[string]string) []Option {
+			if !on() {
+				return nil
+			}
+			return pickedEfforts("agy")
+		},
 	}
 }
 
