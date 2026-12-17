@@ -181,6 +181,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		CodexAutoReview:         "fake/m1",
 		CodexSubagentModel:      "codex/gpt-6-astra",
 		DesktopSubagentModel:    "fake/m2",
+		AgySubagentModel:        "fake/m2",
 		ChinaMirror:             true,
 		NPMRegistry:             "https://npm.corp.example",
 		CodexAutoReset:          []string{"me@example.com"},

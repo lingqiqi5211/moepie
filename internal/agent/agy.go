@@ -557,7 +557,7 @@ func agyIn(at place) *Agent {
 				}
 				return withVia(group("Antigravity CLI", own), "agy", magpieID+"/")
 			},
-		}, agyEffortField(func() bool { return !at.cold && usesMagpie(get()) })},
+		}, agyEffortField(func() bool { return !at.cold && usesMagpie(get()) }), agySubagentField(func() bool { return !at.cold && usesMagpie(get()) })},
 	}
 }
 
@@ -613,6 +613,28 @@ func agyConnectWas(id string) string {
 		return m
 	}
 	return ""
+}
+
+// agySubagentField picks the model agy's subagents and swarm workers run
+// on. They name only agy's own Gemini models (invoke_subagent's flash,
+// pro and flash_lite, a swarm worker's gemini-4-hydrogen-high …), never
+// a custom one, and agy has no setting that maps them: its Orchestrator's
+// planner and executor are for a Google sign-in only, not the API key
+// magpie starts it with (agy 1.5.19). So it is magpie's setting
+// (settings.AgySubagentModel), which the gateway reads on each request
+// (gateway agySubagentPick): Live, no restart of agy.
+func agySubagentField(on func() bool) Field {
+	return Field{
+		Key: "subagent", Label: "subagent model", Quiet: true, Live: true,
+		Get: gateway.AgySubagentModel,
+		Set: gateway.SetAgySubagentModel,
+		Options: func(map[string]string) []Option {
+			if !on() {
+				return nil
+			}
+			return viaMagpie("agy", "")
+		},
+	}
 }
 
 // agyEffortField is how hard agy's models reason, picked in its row. agy

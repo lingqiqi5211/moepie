@@ -773,6 +773,11 @@ type Settings struct {
 	// subagent tool turns on. "" leaves them on the model their lead asks
 	// for; tool-less helpers and the lead's own turns are never moved.
 	DesktopSubagentModel string `json:"desktopSubagentModel,omitempty"`
+	// AgySubagentModel is the model the gateway puts Antigravity CLI's
+	// requests for its own Gemini models on: its subagents' tiers (flash,
+	// pro, flash_lite) and swarm workers, which name only agy's built-in
+	// models. "" leaves them on the model they ask for.
+	AgySubagentModel string `json:"agySubagentModel,omitempty"`
 	// DesktopSubagentEffort fixes Desktop's subagent tool turns at this
 	// reasoning level. Empty keeps the effort each request asks for.
 	DesktopSubagentEffort string `json:"desktopSubagentEffort,omitempty"`
@@ -2364,6 +2369,10 @@ func saveOwn(s Settings, recording, reads bool) error {
 	s.RedactRouteTo = strings.TrimSpace(s.RedactRouteTo)
 	if s.RedactRouteTo != "" && !strings.Contains(s.RedactRouteTo, "/") {
 		return fmt.Errorf("the model for requests masking would change must be a model's id such as ollama/qwen3, not %q", s.RedactRouteTo)
+	}
+	s.AgySubagentModel = strings.TrimSpace(s.AgySubagentModel)
+	if s.AgySubagentModel != "" && !strings.Contains(s.AgySubagentModel, "/") {
+		return fmt.Errorf("the model for Antigravity CLI's subagents must be a model's id such as deepseek/deepseek-v4, not %q", s.AgySubagentModel)
 	}
 	s.DesktopSubagentModel = strings.TrimSpace(s.DesktopSubagentModel)
 	if s.DesktopSubagentModel != "" && !strings.Contains(s.DesktopSubagentModel, "/") {

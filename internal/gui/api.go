@@ -1702,10 +1702,11 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			in.CodexPredictions = cur.CodexPredictions   // and codex-predictions
 			// and so is the model Codex's auto-review runs on (codex-auto-review)
 			in.CodexAutoReview = cur.CodexAutoReview
-			// and the models Codex's and Desktop's subagents are put on, set
-			// in their Agents rows
+			// and the models Codex's, Desktop's and agy's subagents are put
+			// on, set in their Agents rows
 			in.CodexSubagentModel = cur.CodexSubagentModel
 			in.DesktopSubagentModel = cur.DesktopSubagentModel
+			in.AgySubagentModel = cur.AgySubagentModel
 			in.DesktopSubagentEffort = cur.DesktopSubagentEffort
 			in.ChinaMirror = cur.ChinaMirror // the Plugins page's, set on its own
 			in.NPMRegistry = cur.NPMRegistry // and its npm registry

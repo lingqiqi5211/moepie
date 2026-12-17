@@ -2188,6 +2188,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		desktopPick = desktopSubagentPick(r, agent, call.Model, asked, body)
 		subagent = desktopPick
 	}
+	if subagent == nil {
+		// Antigravity CLI's on one of its own Gemini models
+		subagent = agySubagentPick(r, agent, from, call.Model, asked)
+	}
 	if subagent.Moved() {
 		call.Model, asked = subagent.Asked, subagent.To
 	}
