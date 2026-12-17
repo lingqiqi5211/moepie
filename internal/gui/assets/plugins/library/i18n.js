@@ -2,6 +2,7 @@
 // kernel adds them to i18n.js's (magpie.strings).
 magpie.strings({
   zh: {
+    "{agents} read the same files: this one switch is for all of them": "{agents} 读的是同一处文件：这一个开关管它们全部",
     "Turn off server telemetry": "关闭服务器遥测",
     "Servers are asked not to send telemetry — restart your agents to use it": "已要求服务器不发送遥测数据 — 重启 Agent 后生效",
     "Servers send telemetry as they would — restart your agents to use it": "服务器按各自的默认发送遥测数据 — 重启 Agent 后生效",
@@ -807,6 +808,7 @@ magpie.strings({
     "{agents} can be changed once it runs.": "{agents} 要等它运行后才能修改。",
   },
   "zh-TW": {
+    "{agents} read the same files: this one switch is for all of them": "{agents} 讀的是同一處檔案：這一個開關管它們全部",
     "Turn off server telemetry": "關閉伺服器遙測",
     "Servers are asked not to send telemetry — restart your agents to use it": "已要求伺服器不傳送遙測資料 — 重新啟動 Agent 後生效",
     "Servers send telemetry as they would — restart your agents to use it": "伺服器依各自的預設傳送遙測資料 — 重新啟動 Agent 後生效",
@@ -1612,6 +1614,7 @@ magpie.strings({
     "{agents} can be changed once it runs.": "{agents} 要等它執行後才能修改。",
   },
   ja: {
+    "{agents} read the same files: this one switch is for all of them": "{agents} は同じファイルを読みます：このスイッチ 1 つでまとめて切り替わります",
     "Turn off server telemetry": "サーバーのテレメトリーをオフ",
     "Servers are asked not to send telemetry — restart your agents to use it": "サーバーにテレメトリーを送らないよう指定しました — 反映するにはエージェントを再起動してください",
     "Servers send telemetry as they would — restart your agents to use it": "サーバーはそれぞれの既定どおりテレメトリーを送ります — 反映するにはエージェントを再起動してください",
@@ -2417,6 +2420,7 @@ magpie.strings({
     "{agents} can be changed once it runs.": "{agents} は起動後に変更できます。",
   },
   de: {
+    "{agents} read the same files: this one switch is for all of them": "{agents} lesen dieselben Dateien: Dieser eine Schalter gilt für alle",
     "Turn off server telemetry": "Telemetrie der Server ausschalten",
     "Servers are asked not to send telemetry — restart your agents to use it": "Die Server werden gebeten, keine Telemetrie zu senden — starte deine Agents neu, damit es gilt",
     "Servers send telemetry as they would — restart your agents to use it": "Die Server senden Telemetrie wie von ihnen vorgesehen — starte deine Agents neu, damit es gilt",

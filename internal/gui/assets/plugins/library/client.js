@@ -75,9 +75,13 @@ magpie.plugin("library", (ctx) => {
   // (#3896, cybercaius on Discord).
   const shownAgents = () => lib.agents.filter((a) => !a.gone && !a.unseen && !isHidden(a));
   const withGone = (all, on) => [...all, ...lib.agents.filter((a) => (a.gone || a.unseen && !isHidden(a)) && (on || []).includes(a.id) && !all.some((x) => x.id === a.id))];
-  const mcpAgents = () => shownAgents().filter((a) => a.mcp)
+  // Twins read the very same MCP file, or skills folder (Antigravity's
+  // app and agy, both in ~/.gemini/config): one can't have a server or a
+  // skill without the other, so they are one chip (ggbr on Discord).
+  const twinned = (list, key) => list.map((a) => a[key]?.length ? { ...a, twins: a[key] } : a);
+  const mcpAgents = () => twinned(shownAgents().filter((a) => a.mcp), "sameMCP")
     .map((a) => a.mcpVia ? { ...a, aside: t("{agent} reads MCP servers through the {ext} extension", { agent: a.name, ext: a.mcpVia }) } : a);
-  const skillAgents = () => shownAgents().filter((a) => a.skills);
+  const skillAgents = () => twinned(shownAgents().filter((a) => a.skills), "sameSkills");
   // the MCP hub's agents: not a stopped distro's, whose files say what it
   // has of the hub, and can't be read without starting it
   const hubAgents = () => mcpAgents().filter((a) => !a.asleep);
@@ -274,22 +278,28 @@ magpie.plugin("library", (ctx) => {
   function agentChips(all, on, onChange, opts = {}) {
     on ||= [];
     const box = el("div", "lib-agents");
-    box.style.setProperty("--lib-agent-count", all.length);
+    const groups = chipGroups(all);
+    box.style.setProperty("--lib-agent-count", groups.length);
     // the row it is put in says so (.with-agents), for its name's room:
     // Safari before 15.4 has no :has(). Every caller appends it at once.
     queueMicrotask(() => box.parentElement?.classList.contains("lib-row") && box.parentElement.classList.add("with-agents"));
-    for (const [i, a] of all.entries()) {
-      const always = opts.always?.(a) || "";
-      const has = on.includes(a.id) || !!always;
-      const c = el("button", "lib-ag" + (has ? " on" : "") + (always ? " always" : ""));
+    for (const [i, ms] of groups.entries()) {
+      // twins are one chip, named for the shortest of their names
+      // (Antigravity, not Antigravity CLI): a click is for all of them
+      const a = ms.reduce((m, x) => (x.name.length < m.name.length ? x : m));
+      const ids = ms.map((x) => x.id);
+      const always = ms.map((x) => opts.always?.(x)).find(Boolean) || "";
+      const has = ids.some((id) => on.includes(id)) || !!always;
+      const c = el("button", "lib-ag" + (has ? " on" : "") + (always ? " always" : "") + (ms.length > 1 ? " twins" : ""));
       c.dataset.agent = a.id;
+      if (ms.length > 1) c.dataset.twins = ids.join(" ");
       // how many chips are to its right, how far it slides into the hand
-      c.style.setProperty("--k", all.length - 1 - i);
+      c.style.setProperty("--k", groups.length - 1 - i);
       c.append(agentIcon(a.icon));
       if (opts.names) c.append(el("span", "n", a.name));
-      const problem = !always && opts.problems?.[a.id];
-      const blocked = always || opts.blocked?.(a);
-      const via = !has && opts.via?.(a);
+      const problem = !always && ms.map((x) => opts.problems?.[x.id]).find(Boolean);
+      const blocked = always || ms.map((x) => opts.blocked?.(x)).find(Boolean);
+      const via = !has && ms.length === 1 && opts.via?.(a);
       let tip = has ? t("{agent} has it — click to take it away", { agent: a.name }) : t("Give it to {agent}", { agent: a.name });
       if (via) { c.classList.add("via"); tip = t("{agent} reads it through {other} — click to give it its own", { agent: a.name, other: via }); }
       if (problem) { c.classList.add("warn"); tip = a.name + ": " + problem; }
@@ -305,6 +315,7 @@ magpie.plugin("library", (ctx) => {
         if (!problem && !blocked) tip = has ? t("WSL {distro} isn't running: {agent} has it — click to take it away, and magpie writes the change there the next time it runs", v) : t("WSL {distro} isn't running: a click gives it to {agent} the next time the distro runs", v);
       }
       c.title = a.aside && !problem && !blocked ? tip + "\n" + a.aside : tip;
+      if (ms.length > 1) c.title += "\n" + t("{agents} read the same files: this one switch is for all of them", { agents: ms.map((x) => x.name).join(", ") });
       c.setAttribute("aria-pressed", has ? "true" : "false");
       // What's lit is read off the chips clicked, not the list they were
       // drawn with: a row's chips change in place, several clicks before
@@ -316,13 +327,35 @@ magpie.plugin("library", (ctx) => {
         if (cannot(me)) { status(me.title, "warn", 8000); return; }
         const lit = litOf(me.parentElement);
         const kept = keptOf(me.parentElement, all, on);
-        onChange([...kept, ...(lit.includes(a.id) ? lit.filter((x) => x !== a.id) : [...lit, a.id])], me);
+        onChange([...kept, ...(ids.some((id) => lit.includes(id)) ? lit.filter((x) => !ids.includes(x)) : [...new Set([...lit, ...ids])])], me);
       };
       box.append(c);
     }
     if (opts.all) allChip(box, all, on, onChange);
     return box;
   }
+
+  // The chips a row draws: each agent's own, and its twins together.
+  // Not a twin that is gone, asleep or unseen, whose chip says so itself.
+  function chipGroups(all) {
+    const made = new Set(), out = [];
+    const plain = (x) => x && !x.gone && !x.unseen && !x.asleep;
+    for (const a of all) {
+      if (made.has(a.id)) continue;
+      const ms = [a];
+      if (a.twins?.length && plain(a)) {
+        for (const id of a.twins) {
+          const x = all.find((y) => y.id === id);
+          if (plain(x) && !made.has(x.id)) ms.push(x);
+        }
+      }
+      for (const m of ms) made.add(m.id);
+      out.push(ms);
+    }
+    return out;
+  }
+  // the agents a chip stands for: its own, and its twins
+  const idsOf = (c) => c.dataset.agent ? [c.dataset.agent, ...(c.dataset.twins ? c.dataset.twins.split(" ").filter((x) => x !== c.dataset.agent) : [])] : [];
 
   // cannot says a chip's agent can't be given the item, or has it whatever
   // is ticked: a click says why rather than switching it
@@ -331,13 +364,13 @@ magpie.plugin("library", (ctx) => {
   // The agents a row's chips have lit by a click: not one lit because it
   // has the item whatever is ticked.
   function litOf(box) {
-    return [...box.children].filter((x) => x.dataset.agent && !x.classList.contains("always") && !x.classList.contains("unseen") && x.getAttribute("aria-pressed") === "true").map((x) => x.dataset.agent);
+    return [...box.children].filter((x) => x.dataset.agent && !x.classList.contains("always") && !x.classList.contains("unseen") && x.getAttribute("aria-pressed") === "true").flatMap(idsOf);
   }
   // What a click leaves as it was: an agent not shown, one that has the
   // item whatever is ticked, whose chip can't be clicked, and one in a
   // stopped distro magpie can't show the ticks of (unseen).
   function keptOf(box, all, on) {
-    const fixed = [...box.children].filter((x) => x.classList.contains("always") || x.classList.contains("unseen")).map((x) => x.dataset.agent);
+    const fixed = [...box.children].filter((x) => x.classList.contains("always") || x.classList.contains("unseen")).flatMap(idsOf);
     return on.filter((id) => !all.some((x) => x.id === id) || fixed.includes(id));
   }
 
@@ -349,8 +382,8 @@ magpie.plugin("library", (ctx) => {
   // bringing in servers) have it too (#1531): most start with every agent
   // lit, and one agent alone was a click on each of the others.
   function allChip(box, all, on, onChange) {
-    const can = [...box.children].filter((c) => !cannot(c) && !c.classList.contains("gone")).map((c) => c.dataset.agent);
-    if (can.length < 2) return;
+    const can = [...box.children].filter((c) => !cannot(c) && !c.classList.contains("gone")).flatMap(idsOf);
+    if ([...box.children].filter((c) => !cannot(c) && !c.classList.contains("gone")).length < 2) return;
     const c = el("button", "lib-ag all", t("All"));
     c.dataset.all = "1";
     c.onclick = (e) => {
@@ -432,7 +465,7 @@ magpie.plugin("library", (ctx) => {
   // to, and which of them couldn't be given it, and why.
   function reportAll(v, me) {
     const what = ({ servers: "mcp:", hooks: "hook:", subagents: "subagent:" }[me.list] || "skill:") + me.name;
-    const shown = [...me.box.children].filter((x) => x.dataset.agent && !cannot(x)).map((x) => x.dataset.agent);
+    const shown = [...me.box.children].filter((x) => x.dataset.agent && !cannot(x)).flatMap(idsOf);
     const n = shown.filter((id) => me.want.includes(id)).length;
     const bad = (v.result?.problems || []).filter((p) => p.what === what && shown.includes(p.agent));
     if (!bad.length) {
@@ -1480,7 +1513,8 @@ magpie.plugin("library", (ctx) => {
     body.append(rh);
     const list = el("div", "list lib-list");
     // a hidden agent still reading them is listed, to switch it off (#475)
-    const rows = iv.agents.filter((a) => !isHidden({ id: a.agent }) || a.on);
+    // a row of agents reading one file (same) is hidden with all of them
+    const rows = iv.agents.filter((a) => !rowHidden(a) || a.on);
     for (const a of rows) list.append(...instructionsRow(a));
     if (!rows.length) list.append(el("div", "lib-none", t("None of your agents reads a user-wide instructions file magpie knows.")));
     body.append(list);
@@ -1621,6 +1655,10 @@ magpie.plugin("library", (ctx) => {
   // which would start WSL (#3896), and a switch is written there the next
   // time it runs. One whose file magpie never saw (unseen) is listed only
   // while it is on, its switch kept as it is (#4182).
+  // the agents an instructions row is for: its own, and those reading the
+  // same file (Antigravity's app and agy), shown as one row
+  const rowAgents = (a) => [a.agent, ...(a.same || [])];
+  const rowHidden = (a) => rowAgents(a).every((id) => isHidden({ id }));
   function instructionsRow(a) {
     const isOpen = open.has(a.agent);
     const row = el("div", "row lib-row click" + (isOpen ? " open" : "") + (a.asleep ? " asleep" : ""));
@@ -1633,7 +1671,7 @@ magpie.plugin("library", (ctx) => {
     who.append(sub);
     const tags = el("div", "lib-tags");
     const extra = extras[a.agent] ?? a.extra;
-    if (isHidden({ id: a.agent })) tags.append(tag(t("Hidden"), "", t("Hidden on the Agents page: switch it off here to take the shared instructions out of its file")));
+    if (rowHidden(a)) tags.append(tag(t("Hidden"), "", t("Hidden on the Agents page: switch it off here to take the shared instructions out of its file")));
     if (a.on && extra) tags.append(tag(t("+ its own"), "", t("{agent} gets something of its own after the shared text", { agent: a.name })));
     if (a.edited) tags.append(tag(t("edited in the file"), "warn", t("magpie's part of this file was changed there; magpie leaves it until the library's text changes")));
     if (a.own) tags.append(tag(a.own === 1 ? t("1 line of its own") : t("{n} lines of its own", { n: a.own }), "", t("The file has instructions besides magpie's part — they stay, and the agent reads both")));
@@ -1668,7 +1706,7 @@ magpie.plugin("library", (ctx) => {
       det.append(w);
     }
     if (a.agent === "opencode" || a.agent === "mimocode" || a.agent === "deveco") det.append(el("p", "lib-aside", t("{agent} reads Claude Code's CLAUDE.md when it has no AGENTS.md of its own.", { agent: a.name })));
-    if (a.agent === "agy") det.append(el("p", "lib-aside", t("Antigravity reads Gemini CLI's ~/.gemini/GEMINI.md as well as this file, so text given to both is read twice.")));
+    if (rowAgents(a).includes("agy")) det.append(el("p", "lib-aside", t("Antigravity reads Gemini CLI's ~/.gemini/GEMINI.md as well as this file, so text given to both is read twice.")));
     if (a.profile) det.append(el("p", "lib-aside", t("This file is {agent}'s profile of you: magpie adds its part after yours and leaves your own lines in it. A USER.md in a workspace is read instead of this one.", { agent: a.name })));
     const lab = el("label", "lib-lab", t("Only for {agent}, after the shared text", { agent: a.name }));
     const ta = el("textarea", "lib-text small");
@@ -4714,10 +4752,18 @@ magpie.plugin("library", (ctx) => {
   // MCP tab lists the same projects with the servers.
   let addingProject = null;       // the folder being added: { dir, error, busy }
   const openProjects = new Set(); // projects whose skills (or servers) are shown
-  const projectAgents = () => shownAgents().filter((a) => a.projectSkills);
+  const projectAgents = () => projectTwinned(shownAgents().filter((a) => a.projectSkills), "sameSkills", "projectSkills");
+  // twins in a project too when they read one folder or file there
+  function projectTwinned(list, key, where) {
+    return twinned(list, key).map((a) => {
+      if (!a.twins) return a;
+      const twins = a.twins.filter((id) => list.find((x) => x.id === id)?.[where] === a[where]);
+      return twins.length ? { ...a, twins } : { ...a, twins: undefined };
+    });
+  }
   // a project's file may take less than the agent's own: Pi's .pi/mcp.json
   // no SSE, whatever extension its user-wide file is for
-  const projectMCPAgents = () => shownAgents().filter((a) => a.projectMCP).map((a) => (a.projectNoSSE ? { ...a, noSSE: true } : a));
+  const projectMCPAgents = () => projectTwinned(shownAgents().filter((a) => a.projectMCP), "sameMCP", "projectMCP").map((a) => (a.projectNoSSE ? { ...a, noSSE: true } : a));
   const projectFiles = () => [...new Set(projectMCPAgents().map((a) => a.projectMCP))].join(", ");
 
   function renderProjects(body, kind) {
