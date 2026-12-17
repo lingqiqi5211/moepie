@@ -47,6 +47,7 @@ package agent
 // the AGY_LLM_GATEWAY_* variables win over this file, field by field.
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -158,8 +159,9 @@ type agyFile struct {
 	// tried again at once for a pick; nil: nothing to do
 	ready func(pick bool)
 	// unready takes away what ready left in place, as the file leaves
-	// magpie (the relay's start in a distro); nil: nothing to do
-	unready func()
+	// magpie (the relay's start in a distro, and the relay itself when the
+	// file was magpie's: mine); nil: nothing to do
+	unready func(mine bool)
 }
 
 func newAgyFile(path string) agyFile {
@@ -186,7 +188,12 @@ func newAgyFileAt(at place, path string) agyFile {
 				antigravityRelay(dd, pick)
 			}
 		}
-		f.unready = func() { antigravityUnhook(dd) }
+		f.unready = func(mine bool) {
+			antigravityUnhook(dd)
+			if mine && dd.live() {
+				antigravityRelayStop(dd)
+			}
+		}
 	} else if d != nil {
 		// one moved to mirrored networking reaches the gateway at
 		// 127.0.0.1 itself: the relay's start left there under NAT goes
@@ -224,11 +231,17 @@ func (f agyFile) catalog() string { return antigravityCatalogAt(f.url()) }
 
 func (f agyFile) model() string { return jsonGet(f.path, antigravityModel)() }
 
-// wired: the file's gateway is on and carries a key magpie gave it
+// ours: the file's gateway carries a key magpie gave it, on or off, so
+// what the user had there is in the stash and not in the file
+func (f agyFile) ours() bool {
+	key, _ := edit.GetJSON(f.path, "gateway.apiKey")
+	return gatewayKey(key)
+}
+
+// wired: the file's gateway is magpie's and on
 func (f agyFile) wired() bool {
 	on, _ := edit.GetJSON(f.path, "gateway.enabled")
-	key, _ := edit.GetJSON(f.path, "gateway.apiKey")
-	return on == "true" && gatewayKey(key)
+	return on == "true" && f.ours()
 }
 
 // keepSource stashes a catalog of the user's that a file wired before
@@ -279,13 +292,23 @@ func (f agyFile) connect(ref string) error {
 	if f.ready != nil {
 		f.ready(true)
 	}
-	on := f.wired()
+	// a file that can't be read, or is half written, looks like one with
+	// nothing in it: stashing that would drop what is stashed already
+	if err := edit.CheckJSON(f.path); err != nil {
+		return err
+	}
+	// one turned off ({"enabled": false}) still holds what magpie wrote,
+	// which isn't the user's to stash
+	on := f.ours()
 	if !on {
 		g, _ := edit.GetJSONRaw(f.path, "gateway")
 		m, _ := edit.GetJSONRaw(f.path, antigravityModel)
 		l, _ := edit.GetJSONRaw(f.path, antigravityList)
 		c, _ := edit.GetJSONRaw(f.path, antigravitySource)
-		stash(map[string]string{f.stashGateway: g, f.stashModel: m, f.stashList: l, f.stashSrc: c})
+		// nor is an empty one, as the app truncates it to write it
+		if raw, _ := edit.Read(f.path); len(bytes.TrimSpace(raw)) > 0 || !isFile(f.path) {
+			stash(map[string]string{f.stashGateway: g, f.stashModel: m, f.stashList: l, f.stashSrc: c})
+		}
 	}
 	// a list of the user's would hide magpie's models from the picker,
 	// and it is read ahead of the catalog that gives each its window; it
@@ -314,28 +337,35 @@ func (f agyFile) connect(ref string) error {
 // leave takes the file off magpie onto v, a model of the user's own, or
 // what they had (""); a file not there is made for v only when always
 func (f agyFile) leave(v string, always bool) error {
+	mine := f.ours()
 	if f.unready != nil {
-		f.unready()
+		f.unready(mine)
 	}
-	if f.wired() {
-		// back to what the user had
-		if err := f.putRaw("gateway", unstash(f.stashGateway)); err != nil {
+	if mine {
+		// back to what the user had, the gateway last and the stash dropped
+		// after it: a write that fails leaves the file magpie's and the
+		// user's values stashed, for the next try
+		was := peek(f.stashGateway, f.stashModel, f.stashList, f.stashSrc)
+		if err := f.putRaw(antigravityList, was[f.stashList]); err != nil {
 			return err
 		}
-		if err := f.putRaw(antigravityList, unstash(f.stashList)); err != nil {
-			return err
-		}
-		if err := f.putRaw(antigravitySource, unstash(f.stashSrc)); err != nil {
+		if err := f.putRaw(antigravitySource, was[f.stashSrc]); err != nil {
 			return err
 		}
 		if v == "" {
-			if err := f.putRaw(antigravityModel, unstash(f.stashModel)); err != nil {
+			if err := f.putRaw(antigravityModel, was[f.stashModel]); err != nil {
 				return err
 			}
-			return antigravityTidy(f.path)
+		} else if err := edit.SetJSON(f.path, edit.KV{Path: antigravityModel, Value: v}); err != nil {
+			return err
 		}
-		forget(f.stashModel)
-	} else if !always && !isFile(f.path) {
+		if err := f.putRaw("gateway", was[f.stashGateway]); err != nil {
+			return err
+		}
+		forgetValues(was)
+		return antigravityTidy(f.path)
+	}
+	if !always && !isFile(f.path) {
 		// nothing of the user's to change, and no file to make for it
 		return nil
 	}
@@ -548,7 +578,13 @@ func antigravityIn(at place) *Agent {
 						}
 					}
 				} else {
+					// turned off, the file magpie isn't in (held) keeps the
+					// user's own model
+					off := v == "" && slices.ContainsFunc(files, agyFile.ours)
 					for _, f := range files {
+						if off && !f.ours() {
+							continue
+						}
 						if err := f.leave(v, f.path == legacy.path); err != nil {
 							return err
 						}

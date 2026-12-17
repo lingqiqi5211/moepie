@@ -104,6 +104,42 @@ func antigravityWSLDistro() string {
 // itself, so what the user does on that row after is theirs.
 const antigravityFollowedKey = ".followed"
 
+// antigravityPendingKey, after a distro row's id, keeps in the stash a pick
+// made on this machine's row while a distro magpie followed couldn't be
+// written (stopped: the app was closed and WSL went idle), as "=" and the
+// pick: the watch makes it once the distro runs again. Without it the row
+// said off while the app, opened in WSL again, still went through magpie.
+// A distro not followed yet is the watch's as before, which leaves one
+// whose agy isn't on magpie alone.
+const antigravityPendingKey = ".pending"
+
+// antigravityWSLKey is the id of the row of the distro named, as the
+// distro spells its name.
+func antigravityWSLKey(name string) string {
+	for _, d := range wslKnown() {
+		if strings.EqualFold(d.Name, name) {
+			name = d.Name
+		}
+	}
+	return "antigravity@wsl:" + name
+}
+
+// antigravityWSLPend keeps the pick v for the distro named, when magpie
+// followed the app into it.
+func antigravityWSLPend(name, v string) {
+	if id := antigravityWSLKey(name); stashShared()[id+antigravityFollowedKey] == "1" {
+		stash(map[string]string{id + antigravityPendingKey: "=" + v})
+	}
+}
+
+// antigravityWSLPending is the pick waiting for the distro named.
+func antigravityWSLPending(name string) (v string, ok bool) {
+	if name == "" {
+		return "", false
+	}
+	return strings.CutPrefix(stashShared()[antigravityWSLKey(name)+antigravityPendingKey], "=")
+}
+
 var antigravityFollowMu sync.Mutex
 
 // antigravityFollowWSL wires the distro the Windows app's WSL mode is on
@@ -122,11 +158,24 @@ func antigravityFollowWSL(picked bool, v string) (done bool, err error) {
 	defer antigravityFollowMu.Unlock()
 	d, ok := antigravityWSLDistroNamed(name)
 	if !ok {
+		if picked {
+			antigravityWSLPend(name, v)
+		}
 		return false, nil
 	}
 	a := wslAgent(wslKindOf("antigravity"), d)
 	if a.Unreached() != nil {
+		if picked {
+			antigravityWSLPend(name, v)
+		}
 		return true, nil
+	}
+	if w, ok := antigravityWSLPending(name); ok {
+		if !picked {
+			picked, v = true, w
+			log.Printf("antigravity: WSL %s runs again; the pick made while it was stopped is made there", name)
+		}
+		forget(a.ID + antigravityPendingKey)
 	}
 	key := a.ID + antigravityFollowedKey
 	followed := stashShared()[key] == "1"
@@ -254,7 +303,8 @@ func KeepAntigravityWSLFollowed(ctx context.Context) {
 		if s := antigravityWSLStamp(); s != seen {
 			seen, since, done = s, time.Now(), false
 		}
-		if !done && time.Since(since) < antigravityWSLFor {
+		_, waits := antigravityWSLPending(antigravityWSLDistro())
+		if waits || !done && time.Since(since) < antigravityWSLFor {
 			done = antigravityWSLTick(&probed)
 		}
 		if time.Since(relayed) >= antigravityRelayEvery {

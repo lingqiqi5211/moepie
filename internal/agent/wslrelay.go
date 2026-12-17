@@ -139,6 +139,17 @@ func antigravityRelay(d distro, pick bool) {
 	antigravityRelays.Unlock()
 }
 
+// antigravityRelayStop stops the Antigravity app's relay in distro d, its
+// file off magpie: nothing there goes to the gateway by it any more.
+func antigravityRelayStop(d distro) {
+	if err := wslRelay(d.Name, gateway.Port(), "", antigravityRelayFile); err != nil {
+		log.Printf("antigravity: %v", err)
+	}
+	antigravityRelays.Lock()
+	delete(antigravityRelays.m, d.Name)
+	antigravityRelays.Unlock()
+}
+
 // antigravityRelayErr is what went wrong the last time the Antigravity
 // app's relay was started in distro d, or that it leads where Windows'
 // address was before WSL restarted; "" when it runs, or wasn't started

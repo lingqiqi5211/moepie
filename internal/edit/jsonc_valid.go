@@ -4,7 +4,29 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+
+	"github.com/tidwall/jsonc"
 )
+
+// CheckJSON says why the JSON/JSONC file at path can't be edited: it can't
+// be read, or isn't JSON (an app is writing it). Nil for one that isn't
+// there or is empty. GetJSON answers "not set" for all of these, so a caller
+// that keeps what a file has before changing it asks here first.
+func CheckJSON(path string) error {
+	raw, err := Read(path)
+	if err != nil {
+		return err
+	}
+	raw = bytes.TrimPrefix(raw, bom)
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	if !json.Valid(jsonc.ToJSONInPlace(append([]byte(nil), dropLoneCommas(raw)...))) {
+		return fmt.Errorf("%s: invalid JSON/JSONC", path)
+	}
+	return nil
+}
 
 // errEditInvalid is an edit refused because the file it would leave is one
 // the app reading it calls invalid.
