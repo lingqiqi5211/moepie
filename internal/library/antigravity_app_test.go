@@ -13,19 +13,13 @@ import (
 	"github.com/yetone/magpie/internal/agent"
 )
 
-// theApp makes the Antigravity app an agent found here, beside agy, as
-// internal/agent registers it: the app keeps no CLI, and its folder is
-// ~/.gemini/antigravity. It returns the file whose removal is the app's
-// uninstall.
+// theApp makes the Antigravity app an agent found here, beside agy, by the
+// file only its own backend writes. It returns that file, whose removal is
+// the app's uninstall.
 func theApp(t *testing.T, h string) string {
 	t.Helper()
 	p := filepath.Join(h, ".gemini/antigravity/agyhub_summaries_proto.pb")
 	write(t, p, "x")
-	detect := detectAgents
-	t.Cleanup(func() { detectAgents = detect })
-	detectAgents = func() []*agent.Agent {
-		return append(detect(), &agent.Agent{ID: "antigravity", Name: "Antigravity", Icon: "antigravity-color", Dir: filepath.Dir(p), Path: p})
-	}
 	return p
 }
 
@@ -184,6 +178,29 @@ func TestAntigravityGoneAppLeavesWhatAgyReads(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(cfg, "skills", "pdf")); !os.IsNotExist(err) {
 		t.Errorf("the skill stays: %v", err)
+	}
+}
+
+// The same with the router on, whose one entry is for the servers behind it:
+// the gone app taken off its last one leaves the entry agy goes through.
+func TestAntigravityGoneAppLeavesTheRoutersEntry(t *testing.T) {
+	h, cfg := antigravity(t)
+	app := theApp(t, h)
+	p := filepath.Join(cfg, "mcp_config.json")
+	ok(t)(SaveServer("", Server{Name: "fs", Transport: "stdio", Command: "npx", Args: []string{"-y", "@mcp/fs"}, Agents: []string{"agy", "antigravity"}}))
+	t.Cleanup(hubStopAll)
+	ok(t)(SetMCPHub(true))
+	if got := mcpNames(t, p); !got[HubEntry] {
+		t.Fatalf("before: %v", got)
+	}
+	os.RemoveAll(filepath.Dir(app))
+	ok(t)(ServerAgents("fs", []string{"agy"}))
+	if got := mcpNames(t, p); !got[HubEntry] {
+		t.Errorf("the app's go took the router's entry agy reads: %v\n%s", got, read(t, p))
+	}
+	ok(t)(ServerAgents("fs", nil))
+	if got := mcpNames(t, p); got[HubEntry] {
+		t.Errorf("the entry stays with no server behind it: %v", got)
 	}
 }
 

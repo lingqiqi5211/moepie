@@ -192,14 +192,23 @@ func (l *Library) sharerKeeps(t *Target, name string, all []*Target) bool {
 		return false
 	}
 	s := l.server(name)
-	if s == nil {
+	// the router's entry is no server of the library's: an agent keeps it
+	// while it has a server behind it
+	router := s == nil && name == HubEntry && l.MCPHub
+	if s == nil && !router {
 		return false
+	}
+	has := func(id string) bool {
+		if router {
+			return slices.ContainsFunc(l.MCP, func(s *Server) bool { return slices.Contains(s.Agents, id) && inHub(s, id) })
+		}
+		return slices.Contains(s.Agents, id)
 	}
 	for _, o := range all {
 		if o == t || o.Gone || o.Agent.ID == t.Agent.ID || o.MCP == nil || o.MCP.Format != t.MCP.Format || filepath.Clean(o.MCP.Path) != filepath.Clean(t.MCP.Path) {
 			continue
 		}
-		if slices.Contains(s.Agents, o.Agent.ID) {
+		if has(o.Agent.ID) {
 			return true
 		}
 	}
