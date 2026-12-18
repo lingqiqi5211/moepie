@@ -208,6 +208,10 @@ func usageAliasOf(m map[string]string) func(string) string {
 		if v, ok := memo.Load(model); ok {
 			return v.(string)
 		}
+		// a usage row's model can be lent over a decode buffer that is
+		// reused for the next row; a memo key or value held past this call
+		// must own its bytes, or a later row rewrites a hashed key (#10533)
+		model = strings.Clone(model)
 		out := model
 		if name := resolved[sameModel(model)]; name != "" {
 			out = name
