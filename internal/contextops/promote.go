@@ -131,7 +131,7 @@ func BuildPromotions(ms []MemoryBrief, declined map[string]bool) []PromotionSugg
 		})
 	}
 
-	// 3. High-importance fixed global rules frequently recalled -> to_instruction.
+	// 3. High-importance global rules explicitly adopted -> to_instruction.
 	for _, m := range ms {
 		if m.Status != "active" || m.Space != "global" || m.Kind != "rule" {
 			continue
@@ -147,7 +147,7 @@ func BuildPromotions(ms []MemoryBrief, declined map[string]bool) []PromotionSugg
 			ID:          key,
 			Kind:        "to_instruction",
 			Title:       fmt.Sprintf("Add high-weight rule \"%s\" to shared preset instructions", m.Title),
-			Reason:      fmt.Sprintf("Global rule (importance %.2f, recalled %d times) is worth holding in shared instructions.", m.Importance, m.Uses),
+			Reason:      fmt.Sprintf("Global rule (importance %.2f, adopted %d times) is worth holding in shared instructions.", m.Importance, m.Uses),
 			MemoryIDs:   []string{m.ID},
 			Spaces:      []string{m.Space},
 			SuggestedAs: m.Title,

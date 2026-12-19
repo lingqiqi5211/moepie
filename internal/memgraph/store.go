@@ -28,17 +28,20 @@ var storeMu = filelock.Mutex{
 }
 
 type useMeta struct {
+	RecallUsage
 	Uses       int       `json:"uses,omitempty"`
 	LastUsed   time.Time `json:"lastUsed,omitempty"`
 	Reinforced []string  `json:"reinforced,omitempty"`
 }
 
 type storeMeta struct {
-	FileHashes map[string]string   `json:"fileHashes,omitempty"` // id -> sha256 written by moepie
-	Uses       map[string]*useMeta `json:"uses,omitempty"`       // id -> reinforcement & search hits
-	Dismissed  map[string]int64    `json:"dismissed,omitempty"`  // textSig -> unix timestamp
-	Removed    map[string]int64    `json:"removed,omitempty"`    // id -> deletion tombstone unix timestamp
-	Daily      map[string]*DayStat `json:"daily,omitempty"`      // YYYY-MM-DD -> counts
+	FileHashes  map[string]string           `json:"fileHashes,omitempty"` // id -> sha256 written by moepie
+	Uses        map[string]*useMeta         `json:"uses,omitempty"`       // id -> reinforcement & search hits
+	Dismissed   map[string]int64            `json:"dismissed,omitempty"`  // textSig -> unix timestamp
+	Removed     map[string]int64            `json:"removed,omitempty"`    // id -> deletion tombstone unix timestamp
+	Daily       map[string]*DayStat         `json:"daily,omitempty"`      // YYYY-MM-DD -> counts
+	Recall      map[string]RecallUsage      `json:"recall,omitempty"`     // connection id -> counts
+	Corrections map[string]RecallCorrection `json:"corrections,omitempty"`
 }
 
 type journalOp struct {
@@ -267,6 +270,9 @@ type frontMatter struct {
 	Sensitivity  contextops.Sensitivity `yaml:"sensitivity,omitempty"`
 	SourceThread string                 `yaml:"source_thread,omitempty"`
 	SourceQuote  string                 `yaml:"source_quote,omitempty"`
+	Evidence     *RecallEvidence        `yaml:"evidence,omitempty"`
+	Version      int                    `yaml:"version,omitempty"`
+	Shared       bool                   `yaml:"shared,omitempty"`
 	Skill        string                 `yaml:"skill,omitempty"`
 	Created      string                 `yaml:"created"`
 	Updated      string                 `yaml:"updated"`
@@ -291,6 +297,9 @@ func EncodeMarkdown(m *Memory) ([]byte, error) {
 		Sensitivity:  m.Sensitivity,
 		SourceThread: m.SourceThread,
 		SourceQuote:  m.SourceQuote,
+		Evidence:     m.Evidence,
+		Version:      m.Version,
+		Shared:       m.Shared,
 		Skill:        m.Skill,
 		Created:      m.Created.Format(time.RFC3339),
 		Updated:      m.Updated.Format(time.RFC3339),
@@ -426,6 +435,9 @@ func DecodeMarkdown(defaultSpace string, archived bool, path string, data []byte
 		}
 		m.SourceThread = fm.SourceThread
 		m.SourceQuote = fm.SourceQuote
+		m.Evidence = fm.Evidence
+		m.Version = max(1, fm.Version)
+		m.Shared = fm.Shared
 		m.Skill = fm.Skill
 		if t, err := time.Parse(time.RFC3339, fm.Created); err == nil {
 			m.Created = t
@@ -600,7 +612,9 @@ func scanAllUnlocked(meta *storeMeta) ([]scannedFile, []string, error) {
 				m.Fixed = true
 				m.Origin = OriginUser
 			}
-			if u, ok := meta.Uses[m.ID]; ok {
+			m.Version = max(1, m.Version)
+			if u, ok := meta.Uses[m.ID]; ok && u != nil {
+				m.Usage = u.RecallUsage
 				m.Uses = u.Uses
 				m.LastUsed = u.LastUsed
 				m.Reinforced = slices.Clone(u.Reinforced)
@@ -627,22 +641,25 @@ func scanAllUnlocked(meta *storeMeta) ([]scannedFile, []string, error) {
 
 // SaveInput defines fields for creating or editing a memory.
 type SaveInput struct {
-	ID           string                 `json:"id,omitempty"`
-	Title        string                 `json:"title"`
-	Body         string                 `json:"body"`
-	Space        string                 `json:"space,omitempty"`
-	Kind         string                 `json:"kind,omitempty"`
-	Tags         []string               `json:"tags,omitempty"`
-	Importance   float64                `json:"importance,omitempty"`
-	Status       string                 `json:"status,omitempty"`
-	Origin       string                 `json:"origin,omitempty"`
-	Fixed        *bool                  `json:"fixed,omitempty"`
-	Sensitivity  contextops.Sensitivity `json:"sensitivity,omitempty"`
-	SourceThread string                 `json:"sourceThread,omitempty"`
-	SourceQuote  string                 `json:"sourceQuote,omitempty"`
-	Links        []Link                 `json:"links,omitempty"`
-	Skill        string                 `json:"skill,omitempty"`
-	ByUser       bool                   `json:"-"`
+	ID              string                 `json:"id,omitempty"`
+	Title           string                 `json:"title"`
+	Body            string                 `json:"body"`
+	Space           string                 `json:"space,omitempty"`
+	Kind            string                 `json:"kind,omitempty"`
+	Tags            []string               `json:"tags,omitempty"`
+	Importance      float64                `json:"importance,omitempty"`
+	Status          string                 `json:"status,omitempty"`
+	Origin          string                 `json:"origin,omitempty"`
+	Fixed           *bool                  `json:"fixed,omitempty"`
+	Sensitivity     contextops.Sensitivity `json:"sensitivity,omitempty"`
+	SourceThread    string                 `json:"sourceThread,omitempty"`
+	SourceQuote     string                 `json:"sourceQuote,omitempty"`
+	Evidence        *RecallEvidence        `json:"evidence,omitempty"`
+	Shared          *bool                  `json:"shared,omitempty"`
+	ExpectedVersion int                    `json:"expectedVersion,omitempty"`
+	Links           []Link                 `json:"links,omitempty"`
+	Skill           string                 `json:"skill,omitempty"`
+	ByUser          bool                   `json:"-"`
 }
 
 func newID() string { return strings.ReplaceAll(uuid.NewString(), "-", "")[:12] }
@@ -670,12 +687,18 @@ func prepareMemoryForSave(existing *Memory, in SaveInput, now time.Time) (*Memor
 		return nil, false, "", errors.New("memory title or body is required")
 	}
 
+	if in.Shared != nil && !in.ByUser {
+		return nil, false, "", errors.New("sharing requires user confirmation")
+	}
 	var m *Memory
 	added := false
 	var oldPath string
 	if existing != nil {
 		if existing.Fixed && !in.ByUser {
 			return nil, false, "", fmt.Errorf("memory %s is user-fixed and cannot be overwritten automatically", existing.ID)
+		}
+		if in.ExpectedVersion > 0 && existing.Version != in.ExpectedVersion {
+			return nil, false, "", ErrRecallChanged
 		}
 		cp := *existing
 		m = &cp
@@ -714,6 +737,10 @@ func prepareMemoryForSave(existing *Memory, in SaveInput, now time.Time) (*Memor
 			m.Fixed = *in.Fixed
 		}
 		m.Updated = now
+		if m.Title != existing.Title || m.Body != existing.Body || m.Space != existing.Space ||
+			m.Sensitivity != existing.Sensitivity || in.Evidence != nil {
+			m.Version++
+		}
 	} else {
 		added = true
 		id := strings.TrimSpace(in.ID)
@@ -745,26 +772,52 @@ func prepareMemoryForSave(existing *Memory, in SaveInput, now time.Time) (*Memor
 			sens = contextops.SensitivityNormal
 		}
 		m = &Memory{
-			ID:           id,
-			Title:        title,
-			Body:         body,
-			Space:        NormalizeSpace(in.Space),
-			Kind:         NormalizeKind(in.Kind),
-			Tags:         CleanTags(in.Tags),
-			Importance:   imp,
-			Status:       st,
-			Origin:       origin,
-			Fixed:        fixed,
-			Sensitivity:  sens,
-			SourceThread: in.SourceThread,
-			SourceQuote:  in.SourceQuote,
-			Skill:        in.Skill,
-			Created:      now,
-			Updated:      now,
-			Links:        in.Links,
+			ID:          id,
+			Title:       title,
+			Body:        body,
+			Space:       NormalizeSpace(in.Space),
+			Kind:        NormalizeKind(in.Kind),
+			Tags:        CleanTags(in.Tags),
+			Importance:  imp,
+			Status:      st,
+			Origin:      origin,
+			Fixed:       fixed,
+			Sensitivity: sens,
+			Version:     1,
+			Skill:       in.Skill,
+			Created:     now,
+			Updated:     now,
+			Links:       in.Links,
 		}
 	}
+	if in.Evidence != nil {
+		m.Evidence = in.Evidence
+		m.SourceThread = in.Evidence.SessionKey
+		m.SourceQuote = in.Evidence.Quote
+	} else if added {
+		m.SourceThread = in.SourceThread
+		m.SourceQuote = in.SourceQuote
+	}
+	if in.Shared != nil && m.Shared != *in.Shared {
+		m.Shared = *in.Shared
+		if !added && m.Version == existing.Version {
+			m.Version++
+		}
+	}
+	if m.Space != GlobalSpace {
+		m.Shared = false
+	}
 	return m, added, oldPath, nil
+}
+
+// One turn may justify several decisions. Replaying the same decision must
+// neither create duplicates nor resurrect a superseded or archived version.
+func sameReviewDecision(m *Memory, in SaveInput) bool {
+	e := in.Evidence
+	return e != nil && e.SessionKey != "" && e.MessageID != "" && m.Evidence != nil &&
+		m.Evidence.SessionKey == e.SessionKey && m.Evidence.MessageID == e.MessageID &&
+		m.Space == NormalizeSpace(in.Space) && m.Title == deriveTitle(in.Title, in.Body) &&
+		strings.TrimSpace(m.Body) == strings.TrimSpace(in.Body)
 }
 
 // Save creates a new memory or updates an existing one atomically.
@@ -796,6 +849,16 @@ func Save(in SaveInput) (*Memory, bool, error) {
 		}
 	}
 
+	if strings.TrimSpace(in.ID) == "" && in.Evidence != nil {
+		for _, sc := range scanned {
+			if sameReviewDecision(sc.mem, in) {
+				if sc.mem.Status != StatusActive {
+					return nil, false, ErrRecallChanged
+				}
+				return sc.mem, false, nil
+			}
+		}
+	}
 	m, added, oldPath, err := prepareMemoryForSave(existing, in, now)
 	if err != nil {
 		return nil, false, err
@@ -1008,9 +1071,18 @@ func Evolve(oldID string, next SaveInput, note string) (*Memory, *Memory, error)
 	if oldSc.mem.Fixed && !next.ByUser {
 		return nil, nil, fmt.Errorf("memory %s is fixed; conflict must go to inbox", oldSc.mem.ID)
 	}
+	if oldSc.mem.Status != StatusActive || (next.ExpectedVersion > 0 && oldSc.mem.Version != next.ExpectedVersion) {
+		return nil, nil, ErrRecallChanged
+	}
+	if (next.Space != "" && NormalizeSpace(next.Space) != oldSc.mem.Space) || (next.Shared != nil && !next.ByUser) {
+		return nil, nil, errors.New("a replacement must stay in the same memory space and sharing requires user confirmation")
+	}
 
 	now := time.Now()
 	oldMem := *oldSc.mem
+	if sameReviewDecision(&oldMem, next) {
+		return nil, nil, errors.New("this decision already cites that turn")
+	}
 	oldMem.Status = StatusSuperseded
 	oldMem.Updated = now
 
@@ -1071,9 +1143,19 @@ func Evolve(oldID string, next SaveInput, note string) (*Memory, *Memory, error)
 		Sensitivity:  sens,
 		SourceThread: next.SourceThread,
 		SourceQuote:  next.SourceQuote,
+		Evidence:     next.Evidence,
+		Version:      oldMem.Version + 1,
+		Shared:       oldMem.Shared && next.ByUser,
 		Created:      now,
 		Updated:      now,
 		Links:        links,
+	}
+	if newMem.Evidence != nil {
+		newMem.SourceThread = newMem.Evidence.SessionKey
+		newMem.SourceQuote = newMem.Evidence.Quote
+	}
+	if next.Shared != nil {
+		newMem.Shared = *next.Shared && newMem.Space == GlobalSpace
 	}
 	if newMem.Title == "" {
 		newMem.Title = oldMem.Title

@@ -34,7 +34,7 @@ const context = (days) => ({
 });
 
 function serve(lang) {
-  const state = { agents: [{ id: "codex", name: "Codex", path: "/test/codex", fields: [] }], profiles: [], settings: { lang, theme: "light" } };
+  const state = { agents: [{ id: "codex", name: "Codex", path: "/test/codex", fields: [] }], profiles: [], settings: { lang, theme: "light", builtins: [{ id: "context", on: true }] } };
   return async (r) => {
     const url = new URL(r.request().url());
     const json = (data) => r.fulfill({ json: data });
@@ -66,15 +66,15 @@ async function open(browser, lang, width, reduced) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.route("**/*", serve(lang));
-  await page.addInitScript(() => { try { localStorage.clear(); localStorage.setItem("magpie.usageTab", "context"); } catch {} });
-  await page.goto("http://magpie.test/?view=usage");
+  await page.addInitScript(() => { try { localStorage.clear(); localStorage.setItem("magpie.contextHubTab", "window"); } catch {} });
+  await page.goto("http://magpie.test/?view=context");
   const row = page.locator(".ctx-sess-row", { hasText: "Fix checkout" });
   await row.waitFor();
   await row.click();
-  const card = page.locator(".ctx-sess.open .ctx-card");
+  const card = page.locator(".ctx-window-detail .ctx-card");
   await card.locator(".ctx-segbar .ctx-seg").first().waitFor();
   // the parts in and the card open before anything is pointed at
-  await page.waitForFunction(() => !document.getAnimations().some((a) => a.playState === "running" && a.effect?.target?.closest?.(".ctx-sess.open")));
+  await page.waitForFunction(() => !document.getAnimations().some((a) => a.playState === "running" && a.effect?.target?.closest?.(".ctx-window-detail")));
   return { page, card, errors };
 }
 
@@ -93,7 +93,7 @@ const still = (loc) => loc.evaluate((n) => new Promise((done) => {
 
 // grow draws the same request further on, live: payment.ts read again
 const grow = (page, by) => page.evaluate((by) => {
-  const c = document.querySelector(".ctx-sess.open .ctx-card");
+  const c = document.querySelector(".ctx-window-detail .ctx-card");
   window.__seen = [];
   const b = c.querySelector(".ctx-big b");
   const look = () => { window.__seen.push(b.textContent); if (window.__seen.length < 90) requestAnimationFrame(look); };

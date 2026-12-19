@@ -14,9 +14,11 @@
   let selectedNode = null;
   let showAddForm = false;
   let showImportForm = false;
+  let projects = [];
+  let draft;
   let searchTimer = 0;
   let searchSeq = 0;
-  hub.registerLeave?.(() => { clearTimeout(searchTimer); searchTimer = 0; searchSeq++; });
+  hub.registerLeave?.(() => { clearTimeout(searchTimer); searchTimer = 0; searchSeq++; draft = null; showAddForm = false; });
 
   const REL_COLORS = {
     evolves: "var(--c1)",
@@ -57,13 +59,33 @@
         status?.(e.message, "err");
       }
     }));
+    if (hub.projectSpace) {
+      spaceFilter = hub.projectSpace;
+      hub.projectSpace = null;
+      shownLimit = 100;
+      graphRoot = "";
+      selectedNode = null;
+      mode = "list";
+    }
+    if (opts?.draft) {
+      draft = opts.draft;
+      showAddForm = true;
+      showImportForm = false;
+      spaceFilter = draft.space;
+      statusFilter = "active";
+      kindFilter = "all";
+      query = "";
+      mode = "list";
+    }
     acts.replaceChildren(
-      hub.btn(t("Add memory"), "pri", () => { showAddForm = !showAddForm; showImportForm = false; hub.loadActive(); }),
-      hub.btn(t("Import external"), "", () => { showImportForm = !showImportForm; showAddForm = false; hub.loadActive(); }),
+      hub.btn(t("Organize"), "", () => hub.setTab("organize")),
+      hub.btn(t("Add memory"), "pri", () => { draft = null; showAddForm = !showAddForm; showImportForm = false; hub.loadActive(); }),
+      hub.btn(t("Import external"), "", () => { draft = null; showImportForm = !showImportForm; showAddForm = false; hub.loadActive(); }),
       reindexBtn
     );
 
-    const [stats, inboxRes] = await Promise.all([
+    const [access, stats, inboxRes] = await Promise.all([
+      api("memory/connections"),
       api("memory/stats?days=7"),
       api("memory/inbox"),
     ]);
@@ -83,11 +105,12 @@
     addKPI(t("Superseded / Archived"), `${stats.totalSuperseded || 0} / ${stats.totalArchived || 0}`, t("Markdown source of truth"));
     addKPI(t("Graph edges"), String(stats.totalEdges || 0), t("Directed evolution links"));
     addKPI(t("Conflict inbox"), String(inboxItems.length), inboxItems.length ? t("Awaiting your decision") : t("No pending conflicts"));
-    frag.append(kpis);
+    projects = access.projects || [];
+    frag.append(kpis, hub.connections(access, opts));
 
     // Optional Add Memory form
     if (showAddForm) {
-      frag.append(buildAddForm());
+      frag.append(buildAddForm(access.readOnly));
     }
     if (showImportForm) {
       frag.append(buildImportForm());
@@ -124,9 +147,14 @@
       const ctrls = el("div", "ch-controls");
       const spaceOpts = [{ v: "all", name: t("All spaces") }];
       for (const sp of (stats.spaces || [])) {
-        spaceOpts.push({ v: sp.space, name: `${sp.space} (${sp.active})` });
+        spaceOpts.push({ v: sp.space, name: `${projects.find(p => p.space === sp.space)?.dir || sp.space} (${sp.active})` });
+      }
+      if (!spaceOpts.some(item => item.v === spaceFilter)) {
+        spaceOpts.push({ v: spaceFilter, name: projects.find(p => p.space === spaceFilter)?.dir || spaceFilter });
       }
       ctrls.append(magpie.ui.menu(spaceOpts, spaceFilter, "All spaces", (v) => {
+        draft = null;
+        showAddForm = false;
         spaceFilter = v;
         shownLimit = 100;
         graphRoot = "";
@@ -224,7 +252,8 @@
     body.replaceChildren(frag);
   };
 
-  function buildAddForm() {
+  function buildAddForm(readOnly) {
+    const source = draft;
     const card = el("div", "ch-card");
     card.append(el("span", "ch-sec-title", t("New memory")));
     const form = el("div", "ch-form");
@@ -248,22 +277,44 @@
     const bodyIn = el("textarea", "ch-textarea ch-form-full");
     bodyIn.placeholder = t("Memory content in Markdown…");
     bodyIn.setAttribute("aria-label", t("Memory content in Markdown…"));
-    form.append(titleIn, spaceIn, kindMenu, tagsIn, bodyIn);
+    const makePicker = () => hub.projectPicker(projects, spaceIn.value, (space) => { spaceIn.value = space; updateShare(); });
+    let picker = makePicker();
+    const share = hub.shareOption();
+    const updateShare = () => { share.wrap.hidden = readOnly || spaceIn.value !== "global"; };
+    spaceIn.onchange = () => {
+      const next = makePicker();
+      picker.replaceWith(next);
+      picker = next;
+      updateShare();
+    };
+    spaceIn.oninput = updateShare;
+    if (draft) { spaceIn.readOnly = true; picker.disabled = true; }
+    updateShare();
+    form.append(titleIn, picker, kindMenu, tagsIn, spaceIn, share.wrap, bodyIn);
+    if (source) card.append(
+      el("p", "ch-note", source.evidence.sessionKey + " · #" + source.evidence.messageId),
+      el("div", "ch-evidence", source.ask),
+      el("p", "ch-note", t("Check the project entries below before saving. You can update an existing decision using this turn."))
+    );
 
     const foot = el("div", "ch-row-r");
     const saveBtn = hub.btn(t("Save"), "pri", () => hub.busy(saveBtn, async () => {
       try {
         const tags = tagsIn.value.split(",").map((x) => x.trim()).filter(Boolean);
-        await api("memory", {
+        const result = await api("memory", {
           title: titleIn.value,
           body: bodyIn.value,
           space: spaceIn.value || "global",
           kind: pickedKind,
           tags,
           importance: 0.75,
+          shared: spaceIn.value === "global" && share.box.checked,
+          evidence: source?.evidence,
         });
+        if (!card.isConnected) return;
         showAddForm = false;
-        status?.(t("Memory saved"), "ok");
+        draft = null;
+        status?.(source && result.added === false ? t("Already saved from this turn") : t("Memory saved"), "ok");
         if (hub.isActive()) hub.loadActive();
       } catch (e) {
         status?.(e.message, "err");
@@ -271,7 +322,7 @@
     }));
     foot.append(
       saveBtn,
-      hub.btn(t("Cancel"), "", () => { showAddForm = false; hub.loadActive(); })
+      hub.btn(t("Cancel"), "", () => { draft = null; showAddForm = false; hub.loadActive(); })
     );
     card.append(form, foot);
     return card;
@@ -329,7 +380,8 @@
       title.append(
         el("span", "ch-mono", m.id),
         el("span", "", m.title),
-        hub.tag(m.space, "accent"),
+        hub.tag(projects.find(p => p.space === m.space)?.dir || m.space, "accent"),
+        hub.tag("v" + m.version),
         hub.tag(kindLabel(m.kind), "")
       );
       if (m.fixed) title.append(hub.tag(t("Fixed"), "good"));
@@ -338,6 +390,14 @@
       const bodyPreview = (m.body || "").length > 220 ? m.body.slice(0, 220) + "…" : (m.body || "");
       const meta = el("div", "ch-row-m", bodyPreview);
       l.append(title, meta);
+      if (m.evidence?.sessionKey) {
+        const ref = m.evidence.sessionKey, cut = ref.indexOf(":");
+        const turn = m.evidence.messageId;
+        if (cut > 0 && cut < ref.length - 1 && !featuresOff.has("sessions")) {
+          const source = t("Open in Sessions") + " · " + ref.slice(0, cut) + (turn ? " #" + turn : "");
+          l.append(hub.btn(source, "ch-task-link", (e) => magpie.call("sessions", "reveal", { agent: ref.slice(0, cut), id: ref.slice(cut + 1) }, e)));
+        }
+      }
 
       if (h.directLinks?.length) {
         const lkRow = el("div", "ch-row-m");
@@ -348,6 +408,10 @@
       }
 
       const r = el("div", "ch-row-r");
+      if (m.status === "active") {
+        const source = draft?.space === m.space ? draft : null;
+        r.append(hub.btn(source ? t("Update from this turn") : t("Evolve & replace"), "", () => hub.revisionForm(m, l, source)));
+      }
       r.append(hub.btn(t("Graph"), "", () => {
         graphRoot = m.id;
         selectedNode = m;

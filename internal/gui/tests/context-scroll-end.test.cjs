@@ -1,5 +1,5 @@
 // Run with Node's test runner and Playwright on the module path; see README.md.
-// Usage's Context tab scrolls to its end as it refreshes (#1249, the Routing
+// Window diagnostics scrolls to its end as it refreshes (#1249, the Routing
 // page's sibling): in WebKit a session's card drawn again, while the page
 // was at its end, pulled the page back up by up to the card's height, by
 // the container queries its narrow layouts went by. Wheeled on at its end
@@ -49,7 +49,7 @@ const context = (days) => ({
 });
 
 function serve(lang, onRead = () => {}) {
-  const state = { agents: [{ id: "claude", name: "Claude Code", path: "/test/claude", fields: [] }, { id: "codex", name: "Codex", path: "/test/codex", fields: [] }], profiles: [], settings: { lang, theme: "light" } };
+  const state = { agents: [{ id: "claude", name: "Claude Code", path: "/test/claude", fields: [] }, { id: "codex", name: "Codex", path: "/test/codex", fields: [] }], profiles: [], settings: { lang, theme: "light", builtins: [{ id: "context", on: true }] } };
   let reads = 0;
   return async (r) => {
     const url = new URL(r.request().url());
@@ -93,31 +93,31 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     for (const lang of ["en", "zh"]) for (const [width, height] of [[420, 620], [700, 620], [1100, 620]]) {
       await t.test(`${lang}, ${width}x${height}`, async () => {
         const ctx = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce" });
-        await ctx.addInitScript(() => { try { if (!sessionStorage.getItem("set")) { localStorage.clear(); localStorage.setItem("magpie.usageTab", "context"); sessionStorage.setItem("set", "1"); } } catch {} });
+        await ctx.addInitScript(() => { try { if (!sessionStorage.getItem("set")) { localStorage.clear(); localStorage.setItem("magpie.contextHubTab", "window"); sessionStorage.setItem("set", "1"); } } catch {} });
         const page = await ctx.newPage();
         page.setDefaultTimeout(5000);
         page.setDefaultNavigationTimeout(60000);
         page.on("pageerror", (e) => errors.push(e.message));
         let reads = 0;
         await page.route("**/*", serve(lang, () => reads++));
-        await page.goto("http://magpie.test/?view=usage");
+        await page.goto("http://magpie.test/?view=context");
         await page.locator(".ctx-sess-row").first().waitFor();
         // the session opened draws its card
         await page.locator(".ctx-sess-row").first().evaluate((b) => b.click());
         await page.locator(".ctx-card").first().waitFor();
         await page.waitForTimeout(500);
 
-        const view = page.locator("#view-usage");
+        const view = page.locator("#view-context");
         const box = await view.boundingBox();
         await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
         for (let i = 0; i < 30; i++) { await page.mouse.wheel(0, 300); await page.waitForTimeout(40); }
         await page.waitForTimeout(300);
         // on at the end until the page has read the sessions again by
-        // itself (every 5 s), so the open card is drawn afresh: each turn of
+        // itself (every 15 s), so the open card is drawn afresh: each turn of
         // the wheel there leaves the view at its end, not pulled back from it
         const read = reads;
         const short = [];
-        for (let i = 0, after = 0; i < 100 && after < 6; i++) {
+        for (let i = 0, after = 0; i < 200 && after < 6; i++) {
           if (reads > read) after++;
           await page.mouse.wheel(0, 300);
           await page.waitForTimeout(100);

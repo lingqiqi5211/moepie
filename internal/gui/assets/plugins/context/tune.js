@@ -30,10 +30,9 @@
       [[1, t("Today")], [7, t("7 days")], [30, t("30 days")]],
       hub.days,
       (d) => {
-        hub.days = Number(d);
+        hub.rememberDays(d);
         cachedData = null;
         cachedDays = 0;
-        try { localStorage.setItem("magpie.contextHubDays", String(hub.days)); } catch {}
         hub.loadActive();
       }
     );

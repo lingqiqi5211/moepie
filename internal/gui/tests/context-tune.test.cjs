@@ -1,5 +1,5 @@
 // Run with Node's test runner and Playwright on the module path; see README.md.
-// Usage's Context tab tells each user, for each agent, the settings that
+// Window diagnostics tells each user, for each agent, the settings that
 // would have spent the fewest tokens on their own calls (/api/tune), and
 // puts one in on a click: Claude Code's auto-compact window for a model and
 // its two cache lifetimes, Codex's compact limit. A setting already the
@@ -44,7 +44,7 @@ function tune(set) {
 }
 
 function serve(lang, posts) {
-  const state = { agents: [{ id: "claude", name: "Claude Code", path: "/test/claude", fields: [] }, { id: "codex", name: "Codex", path: "/test/codex", fields: [] }], profiles: [], settings: { lang, theme: "light" } };
+  const state = { agents: [{ id: "claude", name: "Claude Code", path: "/test/claude", fields: [] }, { id: "codex", name: "Codex", path: "/test/codex", fields: [] }], profiles: [], settings: { lang, theme: "light", builtins: [{ id: "context", on: true }] } };
   const set = {};
   return async (r) => {
     const url = new URL(r.request().url());
@@ -99,14 +99,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     for (const lang of Object.keys(heading)) for (const [width, height] of [[360, 760], [1100, 760]]) {
       await t.test(`${lang}, ${width}x${height}`, async () => {
         const ctx = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce" });
-        await ctx.addInitScript(() => { try { localStorage.setItem("magpie.usageTab", "context"); } catch {} });
+        await ctx.addInitScript(() => { try { localStorage.setItem("magpie.contextHubTab", "window"); } catch {} });
         const page = await ctx.newPage();
         page.setDefaultTimeout(5000);
         page.setDefaultNavigationTimeout(60000);
         page.on("pageerror", (e) => errors.push(e.message));
         const posts = [];
         await page.route("**/*", serve(lang, posts));
-        await page.goto("http://magpie.test/?view=usage");
+        await page.goto("http://magpie.test/?view=context");
+        await page.locator(".ctx-window-replay > summary").click();
         const rows = page.locator(".ctx-tune-row");
         await rows.first().waitFor();
         assert.equal(await page.getByText(heading[lang], { exact: true }).count(), 1, "the heading in " + lang);
@@ -141,7 +142,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // nothing wider than the page, nor than its card
         const over = await page.evaluate(() => {
           const out = [];
-          const view = document.querySelector("#view-usage");
+          const view = document.querySelector("#view-context");
           if (view.scrollWidth > view.clientWidth + 1) out.push("page " + view.scrollWidth + ">" + view.clientWidth);
           for (const c of document.querySelectorAll(".ctx-tune")) {
             const b = c.getBoundingClientRect();
@@ -177,7 +178,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     t.after(() => browser.close());
     const ctx = await browser.newContext({ viewport: { width: 1100, height: 900 } });
     await ctx.addInitScript(() => {
-      try { localStorage.setItem("magpie.usageTab", "context"); } catch {}
+      try { localStorage.setItem("magpie.contextHubTab", "window"); } catch {}
       window.drawn = 0;
       document.addEventListener("animationstart", (e) => { if (e.animationName === "ctx-draw") window.drawn++; }, true);
     });
@@ -197,11 +198,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await base(r);
       if (p === "/api/tune") tuned();
     });
-    await page.goto("http://magpie.test/?view=usage");
+    await page.goto("http://magpie.test/?view=context");
+    await page.locator(".ctx-window-replay > summary").click();
     await page.locator(".ctx-tune-chart svg").first().waitFor();
     const charts = await page.locator(".ctx-tune-chart svg").count();
     assert.ok(charts > 0);
-    await page.locator(".ctx-none").waitFor(); // the history has answered and the pane is redrawn
+    await page.locator(".ctx-window-list .usage-note").waitFor(); // the history has answered and the pane is redrawn
     await page.waitForTimeout(300);
     assert.equal(await page.evaluate(() => window.drawn), charts, "after the history answered");
     await page.locator(".ctx-tune-row button.primary").first().evaluate((b) => b.click());
@@ -229,17 +231,18 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     for (const lang of Object.keys(heading)) for (const [width, height] of [[360, 760], [1100, 760]]) {
       await t.test(`${lang}, ${width}x${height}`, async () => {
         const ctx = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce" });
-        await ctx.addInitScript(() => { try { localStorage.setItem("magpie.usageTab", "context"); } catch {} });
+        await ctx.addInitScript(() => { try { localStorage.setItem("magpie.contextHubTab", "window"); } catch {} });
         const page = await ctx.newPage();
         page.setDefaultTimeout(5000);
         page.setDefaultNavigationTimeout(60000);
         page.on("pageerror", (e) => errors.push(e.message));
         const posts = [];
         await page.route("**/*", serve(lang, posts));
-        await page.goto("http://magpie.test/?view=usage");
+        await page.goto("http://magpie.test/?view=context");
+        await page.locator(".ctx-window-replay > summary").click();
         const row = page.locator(".ctx-tune-row").nth(0);
         await row.locator(".ctx-tune-pick").waitFor();
-        await page.locator(".ctx-none").waitFor(); // the history has answered: the pane is its full length
+        await page.locator(".ctx-window-list .usage-note").waitFor(); // the history has answered: the pane is its full length
         // the reader scrolls to the picker, as a wheel does
         await page.mouse.move(width / 2, 300);
         // the row can re-render under the wheel, and a picker being replaced has no box
@@ -258,7 +261,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         }
         await page.waitForTimeout(200);
         assert.equal(await page.locator("select").count(), 0, "no native select");
-        const y = await page.evaluate(() => document.querySelector("#view-usage").scrollTop + scrollY);
+        const y = await page.evaluate(() => document.querySelector("#view-context").scrollTop + scrollY);
         await row.locator(".ctx-tune-pick").click();
         const menu = page.locator(".proto-menu.ctx-tune-menu");
         await menu.waitFor();
@@ -274,7 +277,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await item("250K").click();
         await page.locator(".ctx-tune-row").nth(0).locator("button", { hasText: { en: "Undo", zh: "撤销", "zh-TW": "復原", ja: "取り消す", de: "Rückgängig" }[lang] }).waitFor();
         assert.deepEqual(posts, [{ path: "/api/tune/apply", agent: "claude", knob: "compact", model: "claude-opus-5-5", value: "250000" }]);
-        assert.equal(await page.evaluate(() => document.querySelector("#view-usage").scrollTop + scrollY), y, "no click scrolled the page");
+        assert.equal(await page.evaluate(() => document.querySelector("#view-context").scrollTop + scrollY), y, "no click scrolled the page");
         // now 250K: the advice and its Use button stand beside it, the
         // picker ticks 250K
         assert.match(await page.locator(".ctx-tune-row").nth(0).locator(".ctx-tune-val.now b").innerText(), /250K/);
@@ -315,7 +318,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     // German's "Sparsamste" is the widest "Leanest"
     for (const lang of ["en", "de"]) for (const [width, height] of [[360, 760], [1100, 760]]) {
       const ctx = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce" });
-      await ctx.addInitScript(() => { try { localStorage.setItem("magpie.usageTab", "context"); } catch {} });
+      await ctx.addInitScript(() => { try { localStorage.setItem("magpie.contextHubTab", "window"); } catch {} });
       const page = await ctx.newPage();
       page.setDefaultTimeout(5000);
       page.setDefaultNavigationTimeout(60000);
@@ -323,7 +326,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       page.on("pageerror", (e) => errors.push(e.message));
       const base = serve(lang, []);
       await page.route("**/*", (r) => new URL(r.request().url()).pathname === "/api/tune" ? r.fulfill({ json: close }) : base(r));
-      await page.goto("http://magpie.test/?view=usage");
+      await page.goto("http://magpie.test/?view=context");
+      await page.locator(".ctx-window-replay > summary").click();
       await page.locator(".ctx-tune-chart").nth(2).waitFor();
       const axes = await page.locator(".ctx-tc-x").evaluateAll((all) => all.map((a) => [...a.children].map((s) => {
         const r = s.getBoundingClientRect();
@@ -413,17 +417,18 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     for (const lang of Object.keys(heading)) for (const [width, height] of [[360, 760], [1100, 760]]) {
       await t.test(`${lang}, ${width}x${height}`, async () => {
         const ctx = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce" });
-        await ctx.addInitScript(() => { try { localStorage.setItem("magpie.usageTab", "context"); } catch {} });
+        await ctx.addInitScript(() => { try { localStorage.setItem("magpie.contextHubTab", "window"); } catch {} });
         const page = await ctx.newPage();
         page.setDefaultTimeout(5000);
         page.setDefaultNavigationTimeout(60000);
         page.on("pageerror", (e) => errors.push(e.message));
         const base = serve(lang, []);
         await page.route("**/*", (r) => new URL(r.request().url()).pathname === "/api/tune" ? r.fulfill({ json: timedTune }) : base(r));
-        await page.goto("http://magpie.test/?view=usage");
+        await page.goto("http://magpie.test/?view=context");
+        await page.locator(".ctx-window-replay > summary").click();
         const row = page.locator(".ctx-tune-row").nth(0);
         await row.locator(".ctx-tune-pick").waitFor();
-        await page.locator(".ctx-none").waitFor();
+        await page.locator(".ctx-window-list .usage-note").waitFor();
         assert.equal(await row.locator(".ctx-tune-val.best .ctx-k").textContent(), waitBest[lang]);
         assert.equal(await row.locator(".ctx-tc-dot.best .ctx-tc-tag").innerText(), waitBest[lang]);
         assert.equal(await row.locator(".ctx-tc-dot.best").getAttribute("data-tt"), waitTip[lang]);
@@ -432,7 +437,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await row.locator(".ctx-tune-caveat").innerText(), waitCaveat[lang]);
         const over = await page.evaluate(() => {
           const out = [];
-          const view = document.querySelector("#view-usage");
+          const view = document.querySelector("#view-context");
           if (view.scrollWidth > view.clientWidth + 1) out.push("page " + view.scrollWidth + ">" + view.clientWidth);
           for (const c of document.querySelectorAll(".ctx-tune")) {
             const b = c.getBoundingClientRect();
@@ -503,7 +508,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     for (const lang of Object.keys(heading)) for (const [width, height] of [[360, 760], [1100, 760]]) {
       await t.test(`${lang}, ${width}x${height}`, async () => {
         const ctx = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce" });
-        await ctx.addInitScript(() => { try { localStorage.setItem("magpie.usageTab", "context"); } catch {} });
+        await ctx.addInitScript(() => { try { localStorage.setItem("magpie.contextHubTab", "window"); } catch {} });
         const page = await ctx.newPage();
         page.setDefaultTimeout(5000);
         page.setDefaultNavigationTimeout(60000);
@@ -522,7 +527,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           }
           return base(r);
         });
-        await page.goto("http://magpie.test/?view=usage");
+        await page.goto("http://magpie.test/?view=context");
+        await page.locator(".ctx-window-replay > summary").click();
         const row = page.locator(".ctx-tune-row").nth(0);
         await row.locator(".ctx-tune-pick").waitFor();
         const chip = row.locator(".ctx-tune-foot .ctx-chip");
@@ -532,7 +538,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await use.count(), 1);
         assert.equal(await use.innerText(), use270[lang]);
         const over = await page.evaluate(() => {
-          const view = document.querySelector("#view-usage");
+          const view = document.querySelector("#view-context");
           const out = view.scrollWidth > view.clientWidth + 1 ? ["page " + view.scrollWidth + ">" + view.clientWidth] : [];
           const b = document.querySelector(".ctx-tune").getBoundingClientRect();
           for (const e of document.querySelectorAll(".ctx-tune-foot *")) {
@@ -587,7 +593,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     for (const lang of Object.keys(heading)) for (const [width, height] of [[360, 760], [1100, 760]]) {
       await t.test(`${lang}, ${width}x${height}`, async () => {
         const ctx = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce" });
-        await ctx.addInitScript(() => { try { localStorage.setItem("magpie.usageTab", "context"); } catch {} });
+        await ctx.addInitScript(() => { try { localStorage.setItem("magpie.contextHubTab", "window"); } catch {} });
         const page = await ctx.newPage();
         page.setDefaultTimeout(5000);
         page.setDefaultNavigationTimeout(60000);
@@ -595,7 +601,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         let own = true;
         const base = serve(lang, []);
         await page.route("**/*", (r) => new URL(r.request().url()).pathname === "/api/tune" ? r.fulfill({ json: ownTune(own) }) : base(r));
-        await page.goto("http://magpie.test/?view=usage");
+        await page.goto("http://magpie.test/?view=context");
+        await page.locator(".ctx-window-replay > summary").click();
         const row = page.locator(".ctx-tune-row").nth(0);
         await row.locator(".ctx-tune-foot .ctx-chip").waitFor();
         assert.equal(await row.locator(".ctx-tune-src").innerText(), ownNote[lang]);
@@ -606,7 +613,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await row.locator(".ctx-tune-pick").count(), 0);
         assert.equal(await row.locator(".ctx-tune-foot button.text:not(.primary)").count(), 1, "Undo stays");
         const over = await page.evaluate(() => {
-          const view = document.querySelector("#view-usage");
+          const view = document.querySelector("#view-context");
           const out = view.scrollWidth > view.clientWidth + 1 ? ["page " + view.scrollWidth + ">" + view.clientWidth] : [];
           const b = document.querySelector(".ctx-tune").getBoundingClientRect();
           for (const e of document.querySelectorAll(".ctx-tune *")) {
@@ -618,7 +625,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.deepEqual(over, []);
         // Long conversations is where Codex runs: it runs at the advice
         own = false;
-        await page.evaluate(() => window.loadContext());
+        await page.evaluate(() => window.ContextHub.loadActive({ force: true }));
         await page.locator(".ctx-tune-row.done .ctx-chip.good").waitFor();
         assert.equal(await page.locator(".ctx-tune-row .ctx-tune-foot .ctx-chip").innerText(), leanest[lang]);
         await ctx.close();
@@ -666,7 +673,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     for (const lang of Object.keys(heading)) for (const [width, height] of [[360, 760], [1100, 760]]) {
       await t.test(`${lang}, ${width}x${height}`, async () => {
         const ctx = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce" });
-        await ctx.addInitScript(() => { try { localStorage.setItem("magpie.usageTab", "context"); } catch {} });
+        await ctx.addInitScript(() => { try { localStorage.setItem("magpie.contextHubTab", "window"); } catch {} });
         const page = await ctx.newPage();
         page.setDefaultTimeout(5000);
         page.setDefaultNavigationTimeout(60000);
@@ -685,7 +692,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           }
           return base(r);
         });
-        await page.goto("http://magpie.test/?view=usage");
+        await page.goto("http://magpie.test/?view=context");
+        await page.locator(".ctx-window-replay > summary").click();
         const row = page.locator(".ctx-tune-row").nth(0);
         const go = row.locator(".ctx-tune-foot button.ctx-tune-async");
         await go.waitFor();
@@ -695,7 +703,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await row.locator(".ctx-tune-foot button.primary").count(), 0);
         assert.equal(await page.locator(".ctx-tune select, .ctx-tune-row .ctx-chip.ctx-tune-async").count(), 0);
         const over = () => page.evaluate(() => {
-          const view = document.querySelector("#view-usage");
+          const view = document.querySelector("#view-context");
           const out = view.scrollWidth > view.clientWidth + 1 ? ["page " + view.scrollWidth + ">" + view.clientWidth] : [];
           const b = document.querySelector(".ctx-tune").getBoundingClientRect();
           for (const e of document.querySelectorAll(".ctx-tune *")) {
@@ -721,12 +729,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // the user's own in config.toml, then a Codex too old for a share:
         // each says why, and there's nothing to click
         as = { setting: { locked: "features.async_compaction.enabled" } };
-        await page.evaluate(() => window.loadContext());
+        await page.evaluate(() => window.ContextHub.loadActive({ force: true }));
         await row.locator(".ctx-tune-caveat.ctx-tune-async").waitFor();
         assert.equal(await row.locator(".ctx-tune-caveat.ctx-tune-async").innerText(), asyncLocked[lang]);
         assert.equal(await go.count(), 0);
         as = { setting: {}, held: [{ kind: "cli", version: "0.162.1" }] };
-        await page.evaluate(() => window.loadContext());
+        await page.evaluate(() => window.ContextHub.loadActive({ force: true }));
         await row.locator(".ctx-tune-caveat.ctx-tune-async", { hasText: "0.162.1" }).waitFor();
         assert.equal(await go.count(), 0);
         assert.deepEqual(await over(), []);
@@ -768,7 +776,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     for (const days of ["7", "30"]) for (const lang of Object.keys(heading)) for (const [width, height] of [[360, 760], [1100, 760]]) {
       await t.test(`${days} days, ${lang}, ${width}x${height}`, async () => {
         const ctx = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce" });
-        await ctx.addInitScript((d) => { try { localStorage.setItem("magpie.usageTab", "context"); localStorage.setItem("magpie.ctxDays", d); } catch {} }, days);
+        await ctx.addInitScript((d) => { try { localStorage.setItem("magpie.contextHubTab", "window"); localStorage.setItem("magpie.ctxDays", d); } catch {} }, days);
         const page = await ctx.newPage();
         page.setDefaultTimeout(5000);
         page.setDefaultNavigationTimeout(60000);
@@ -785,7 +793,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           if (url.pathname === "/api/tune/apply") at = +JSON.parse(r.request().postData()).value;
           return base(r);
         });
-        await page.goto("http://magpie.test/?view=usage");
+        await page.goto("http://magpie.test/?view=context");
+        await page.locator(".ctx-window-replay > summary").click();
         const row = page.locator(".ctx-tune-row").nth(0);
         await row.locator(".ctx-tune-foot .ctx-chip").waitFor();
         assert.deepEqual([...new Set(asked)], [days]);

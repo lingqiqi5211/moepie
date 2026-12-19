@@ -1,12 +1,22 @@
-// Context Hub end-to-end GUI test: verifies all 5 sub-tabs (Review, Memory,
-// Organize, Tune with opt-in Harness Tools checkboxes & Replay contract, and
-// Clean with reversible-only bulk select, confirm dialog & security findings),
+// Context workbench, three entries and their secondary tools.
+// Review, diagnostics, project memory, reversible actions,
+// confirmation and security findings,
 // accessibility attributes, zero page errors, and zero overflow at 1200px & 380px.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
+
+function testHub(name, run) {
+  for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+    test(`${engine}: ${name}`, async (t) => {
+      const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: process.env.CHROMIUM_CHANNEL || "chromium" }));
+      t.after(() => browser.close());
+      await run(browser);
+    });
+  }
+}
 
 const assets = path.resolve(__dirname, "../assets");
 
@@ -45,6 +55,10 @@ function makeServer(lang, calls) {
         settings: { lang, theme: "light", builtins: [{ id: "context", on: true }] },
       });
     }
+    if (url.pathname === "/api/context/experience") return json({ projects: [], counts: { states: { pending: 1, unknown: 2 }, total: 4, rated: 1, miss: 1, failed: 0 } });
+    if (url.pathname === "/api/context/changes") return json({ changes: [] });
+    if (url.pathname === "/api/memory/connections") return json({ projects: [] });
+    if (url.pathname === "/api/context") return json({ agents: [], sessions: [] });
     if (url.pathname === "/api/context/hub/config") {
       if (route.request().method() === "POST") {
         const b = JSON.parse(route.request().postData() || "{}");
@@ -237,10 +251,7 @@ function makeServer(lang, calls) {
   };
 }
 
-test("Context Hub 5-tab workflow in Chromium (en & zh)", async (t) => {
-  const browser = await chromium.launch({ channel: process.env.CHROMIUM_CHANNEL || "chromium" });
-  t.after(() => browser.close());
-
+testHub("Context Hub 3-tab workflow (en & zh)", async (browser) => {
   for (const lang of ["zh", "en"]) {
     const calls = [];
     const context = await browser.newContext({ viewport: { width: 1200, height: 800 }, reducedMotion: "reduce" });
@@ -265,9 +276,12 @@ test("Context Hub 5-tab workflow in Chromium (en & zh)", async (t) => {
       };
     });
     assert.ok(tabMeta.listLabel, `${lang}: tablist must have aria-label`);
-    assert.deepEqual(tabMeta.roles, ["tab", "tab", "tab", "tab", "tab"], `${lang}: all 5 buttons need role=tab`);
+    assert.deepEqual(tabMeta.roles, ["tab", "tab", "tab"], `${lang}: all 3 buttons need role=tab`);
     assert.equal(tabMeta.selected.filter((x) => x === "true").length, 1, `${lang}: exactly one tab aria-selected=true`);
 
+    assert.equal(await page.locator(".ch-review-summary .ch-kpi-v").first().innerText(), "1 / 4");
+    await page.locator("#ctxHubActs .ch-btn").first().click();
+    await page.waitForSelector("#view-context .ch-sec .ch-row");
     // 1. Review tab: +N memories i18n check, agent filter non-trap, and Markdown export
     const reviewText = await page.locator("#view-context").innerText();
     assert.ok(!reviewText.includes("记忆整理模型"), `${lang}: +N memories must not use Codex memories model label`);
@@ -298,12 +312,12 @@ test("Context Hub 5-tab workflow in Chromium (en & zh)", async (t) => {
     await page.waitForSelector("#view-context pre.ch-pre");
     assert.ok(calls.some((c) => c.path === "/api/context/review/export"), `${lang}: export called`);
 
-    // Verify sidebar rendered all 5 sub-nav items under Context
+    // Verify sidebar rendered all 3 sub-nav items under Context
     const subCount = await page.locator(".nav-sub:not(.leaving) .nav-s").count();
-    assert.equal(subCount, 5, `${lang}: expected 5 sidebar sub-tabs under Context`);
+    assert.equal(subCount, 3, `${lang}: expected 3 sidebar sub-tabs under Context`);
 
     // 2. Memory tab -> Graph (a11y, space switch clears graphRoot, 404 recovery) -> Conflict Inbox
-    await page.locator(".nav-sub:not(.leaving) .nav-s").nth(1).click();
+    await page.locator(".nav-sub:not(.leaving) .nav-s").nth(2).click();
     await page.waitForSelector("#view-context .ch-row");
     // Switch to Graph
     await Promise.all([
@@ -340,7 +354,7 @@ test("Context Hub 5-tab workflow in Chromium (en & zh)", async (t) => {
       page.waitForResponse((r) => r.url().includes("/api/memory/graph") && r.url().includes("id=mem-2")),
       page.locator("#view-context svg.ch-graph-svg g.ch-node").nth(1).click(),
     ]);
-    await page.locator("#view-context .ch-controls button").first().click();
+    await page.locator("#view-context .ch-controls button:visible").first().click();
     await Promise.all([
       page.waitForResponse((r) => r.url().includes("/api/memory/graph") && r.url().includes("space=moepie")),
       page.locator(".proto-menu button, .menu button").filter({ hasText: "moepie" }).first().click(),
@@ -370,7 +384,7 @@ test("Context Hub 5-tab workflow in Chromium (en & zh)", async (t) => {
     // 3. Organize tab -> Promote
     await Promise.all([
       page.waitForResponse((r) => r.url().includes("/api/context/organize")),
-      page.locator(".nav-sub:not(.leaving) .nav-s").nth(2).click(),
+      page.locator("#ctxHubActs .ch-btn").first().click(),
     ]);
     await page.waitForSelector("#view-context details");
     await Promise.all([
@@ -379,10 +393,12 @@ test("Context Hub 5-tab workflow in Chromium (en & zh)", async (t) => {
     ]);
     assert.ok(calls.some((c) => c.path === "/api/context/organize/promote" && c.body.kind === "to_skill"), `${lang}: promoted to skill`);
 
+    await page.locator(".nav-sub:not(.leaving) .nav-s").first().click();
+    await page.locator(".ch-review-summary").waitFor();
     // 4. Tune tab -> adv.own hides Apply, setting.ours + updated best shows Undo + Apply, Harness Tools Apply -> Undo
     await Promise.all([
       page.waitForResponse((r) => r.url().includes("/api/context/tune")),
-      page.locator(".nav-sub:not(.leaving) .nav-s").nth(3).click(),
+      page.locator("#ctxHubActs .ch-btn").nth(1).click(),
     ]);
     await page.waitForSelector("#view-context input.ch-check:not([disabled])");
 
@@ -407,10 +423,12 @@ test("Context Hub 5-tab workflow in Chromium (en & zh)", async (t) => {
     ]);
     assert.ok(calls.some((c) => c.path === "/api/context/tune/undo"), `${lang}: tool tune undone`);
 
+    await page.locator(".ch-back .ch-btn").click();
+    await page.locator(".ch-review-summary").waitFor();
     // 5. Clean tab -> Select all low-risk excludes irreversible -> Confirmation dialog gates apply
     await Promise.all([
       page.waitForResponse((r) => r.url().includes("/api/context/clean/preview")),
-      page.locator(".nav-sub:not(.leaving) .nav-s").nth(4).click(),
+      page.locator("#ctxHubActs .ch-btn").last().click(),
     ]);
     await page.waitForSelector("#view-context .ch-kpi");
 
@@ -460,10 +478,7 @@ test("Context Hub 5-tab workflow in Chromium (en & zh)", async (t) => {
   }
 });
 
-test("Context Hub zero horizontal overflow on narrow viewport (380x720)", async (t) => {
-  const browser = await chromium.launch({ channel: process.env.CHROMIUM_CHANNEL || "chromium" });
-  t.after(() => browser.close());
-
+testHub("Context Hub zero horizontal overflow on narrow viewport (380x720)", async (browser) => {
   const calls = [];
   const context = await browser.newContext({ viewport: { width: 380, height: 720 }, reducedMotion: "reduce" });
   const page = await context.newPage();
@@ -476,7 +491,7 @@ test("Context Hub zero horizontal overflow on narrow viewport (380x720)", async 
   await page.waitForSelector("#view-context:not([hidden])");
   await page.waitForSelector("#view-context .ch-kpi");
 
-  const tabIds = ["review", "memory", "organize", "tune", "clean"];
+  const tabIds = ["review", "window", "analysis", "memory", "organize", "tune", "clean"];
   for (const id of tabIds) {
     const tabBtn = page.locator(`#view-context .lib-tabs button[data-tab="${id}"]`);
     if (await tabBtn.isVisible()) {

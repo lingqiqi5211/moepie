@@ -4,13 +4,12 @@
   const hub = window.ContextHub;
   if (!hub) return;
 
-  let agentFilter = "";
   let assetTab = "tools"; // tools | skills | instructions
   let anomalyFilter = "all"; // all | anomaly | pending
   let exportMd = "";
   let cachedRep = null;
   let cachedKey = "";
-  hub.registerLeave?.(() => { cachedRep = null; cachedKey = ""; });
+  hub.registerLeave?.(() => { cachedRep = null; cachedKey = ""; exportMd = ""; });
 
   const REASON_LABEL = {
     giant: ["Giant window", "warn"],
@@ -41,17 +40,17 @@
   };
   const flagLabel = (f) => t(FLAG_NAMES[f] || f || "");
 
-  hub.renderers.review = async function renderReview(body, acts, opts) {
+  hub.renderers.analysis = async function renderReview(body, acts, opts) {
+    const agentFilter = hub.agent;
     // Range selector + export button in header actions.
     const rangeSeg = segs(
       [[1, t("Today")], [7, t("7 days")], [30, t("30 days")]],
       hub.days,
       (d) => {
-        hub.days = Number(d);
+        hub.rememberDays(d);
         exportMd = "";
         cachedRep = null;
         cachedKey = "";
-        try { localStorage.setItem("magpie.contextHubDays", String(hub.days)); } catch {}
         hub.loadActive();
       }
     );
@@ -156,7 +155,7 @@
       if (showAgentBar) {
         const filterOpts = [["", t("All")]].concat(allAgents.map((a) => [a, a]));
         sh.append(segs(filterOpts, agentFilter, (v) => {
-          agentFilter = v;
+          hub.agent = v;
           exportMd = "";
           cachedRep = null;
           cachedKey = "";

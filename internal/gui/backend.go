@@ -49,6 +49,7 @@ func startBackend() (gw *gateway.Server) {
 	gateway.Window = true // the routing this process serves is shown on its page
 	gw = serveGateway()
 	go watchGateway(backendCtx, gatewayWatch)
+	go reviewWhenIdle(backendCtx)
 	// the usage log parsed now, not when the tray panel first asks for
 	// today's calls (CyberCaius)
 	go func() {

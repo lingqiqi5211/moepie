@@ -79,7 +79,7 @@ function text(url, r) {
 }
 
 function serve(lang, asked, latest) {
-  const state = { agents: [{ id: "claude", name: "Claude Code", path: "/test/claude", fields: [] }, { id: "codex", name: "Codex", path: "/test/codex", fields: [] }], profiles: [], settings: { lang, theme: "light" } };
+  const state = { agents: [{ id: "claude", name: "Claude Code", path: "/test/claude", fields: [] }, { id: "codex", name: "Codex", path: "/test/codex", fields: [] }], profiles: [], settings: { lang, theme: "light", builtins: [{ id: "context", on: true }] } };
   return async (r) => {
     const url = new URL(r.request().url());
     const json = (data) => r.fulfill({ json: data });
@@ -112,7 +112,7 @@ function serve(lang, asked, latest) {
 // the app puts back a scroll that isn't the reader's, a test's own included
 async function wheelTo(page, l) {
   // over the page, not the sidebar beside it
-  const v = await page.locator("#view-usage").boundingBox();
+  const v = await page.locator("#view-context").boundingBox();
   await page.mouse.move(v.x + v.width / 2, 300);
   for (let i = 0; i < 40 && await l.evaluate((b) => b.getBoundingClientRect().bottom > innerHeight - 70); i++) {
     await page.mouse.wheel(0, 120);
@@ -126,7 +126,7 @@ async function wheelTo(page, l) {
   // target has to hold still for three looks in a row.
   for (let last = null, same = 0, i = 0; i < 60 && same < 2; i++) {
     await page.waitForTimeout(100);
-    const now = await l.evaluate((b) => { const r = b.getBoundingClientRect(); return r.x + "," + r.y + "," + document.querySelector("#view-usage")?.scrollTop; });
+    const now = await l.evaluate((b) => { const r = b.getBoundingClientRect(); return r.x + "," + r.y + "," + document.querySelector("#view-context")?.scrollTop; });
     same = now === last ? same + 1 : 0;
     last = now;
   }
@@ -145,8 +145,8 @@ async function open(page, lang, width, latest) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.route("**/*", serve(lang, [], latest));
-  await page.addInitScript(() => { try { if (!sessionStorage.getItem("set")) { localStorage.clear(); localStorage.setItem("magpie.usageTab", "context"); sessionStorage.setItem("set", "1"); } } catch {} });
-  await page.goto("http://magpie.test/?view=usage");
+  await page.addInitScript(() => { try { if (!sessionStorage.getItem("set")) { localStorage.clear(); localStorage.setItem("magpie.contextHubTab", "window"); sessionStorage.setItem("set", "1"); } } catch {} });
+  await page.goto("http://magpie.test/?view=context");
   const card = await openSession(page);
   return { errors, card };
 }
@@ -155,7 +155,7 @@ async function openSession(page) {
   await row.waitFor();
   await wheelTo(page, row);
   await row.click();
-  const card = page.locator(".ctx-sess.open .ctx-card");
+  const card = page.locator(".ctx-window-detail .ctx-card");
   await card.waitFor();
   return card;
 }
@@ -191,7 +191,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await tags.count(), 8);
         assert.equal(await tags.first().getAttribute("aria-pressed"), "true");
         assert.match(await tags.first().textContent(), new RegExp(w.all));
-        await page.waitForFunction(() => !document.getAnimations().some((a) => a.playState === "running" && a.effect?.target?.closest?.(".ctx-sess.open")));
+        await page.waitForFunction(() => !document.getAnimations().some((a) => a.playState === "running" && a.effect?.target?.closest?.(".ctx-window-detail")));
 
         // a part pointed at tells what it holds
         const tools = bar.locator(".ctx-seg.k-tools");
@@ -242,7 +242,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
         // a refresh with the same window keeps the parts where they are
         const kept = await tools.elementHandle();
-        await page.evaluate(() => window.loadContext());
+        await page.evaluate(() => window.ContextHub.loadActive({ force: true }));
         await page.waitForTimeout(300);
         assert.ok(await kept.evaluate((n) => n.isConnected), "the refresh drew the bar again");
 
@@ -298,7 +298,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         // the blocks a switch away, and still the pick after a reload
         await wheelTo(page, card.locator(".ctx-sec"));
         await card.locator(".ctx-sec .segs .opt", { hasText: w.blocks }).click();
-        await page.waitForFunction(() => document.querySelector(".ctx-sess.open .ctx-viz")?.dataset.look === "blocks");
+        await page.waitForFunction(() => document.querySelector(".ctx-window-detail .ctx-viz")?.dataset.look === "blocks");
         assert.ok(await bar.isHidden());
         assert.equal(await card.locator(".ctx-blocks .ctx-block").count(), 7);
         assert.equal(await page.evaluate(() => localStorage.getItem("magpie.ctxLook")), "blocks");
@@ -338,7 +338,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const prompt = { window: 200000, tokens: 50000, counted: true, parts: [{ kind: "chat", tokens: 50000, items: [{ name: "turn", tag: "turn", n: 4, tokens: 50000 }] }] };
         const c = window.ctxCard({ id: 54, agent: "codex", done: true, prompt }, { series, place: "test" });
         c.id = "cutCard";
-        document.querySelector("#view-usage").prepend(c);
+        document.querySelector("#view-context").prepend(c);
       });
       const card = page.locator("#cutCard");
       assert.equal(await card.locator(".ctx-cv-cut").count(), 1);
@@ -368,7 +368,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
           const series = [180000, 200000, 220000, 240000].map((tokens, i) => ({ id: 60 + i, time: new Date(Date.now() - (4 - i) * 60000).toISOString(), tokens }));
           const prompt = { window: 272000, tokens: 240000, counted: true, parts: [{ kind: "chat", tokens: 240000, items: [{ name: "turn", tag: "turn", n: 4, tokens: 240000 }] }] };
           box.append(window.ctxCard({ id: 63, agent: "codex", done: true, prompt }, { series, cache: { read: 230000, total: 240000 }, place: "stats" + width }));
-          document.querySelector("#view-usage").prepend(box);
+          document.querySelector("#view-context").prepend(box);
         }, width);
         await page.waitForFunction((narrow) => document.querySelector("#statBox .ctx-card")?.classList.contains("max720") === narrow, width <= 720);
         const cells = page.locator("#statBox .ctx-top > .ctx-stat");
@@ -408,7 +408,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       if (had) return had.ctxUpdate(r, o);
       const c = window.ctxCard(r, o);
       c.id = "tickCard";
-      document.querySelector("#view-usage").prepend(c);
+      // Exercise the live card in the actual detail pane. Inserting a second
+      // card above the toolbar moves the plot when scroll anchoring kicks in.
+      const previous = document.querySelector(".ctx-window-detail .ctx-card");
+      previous.ctxDispose();
+      previous.replaceWith(c);
     };
     window.__draw(60000);
   });

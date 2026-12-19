@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -19,19 +18,25 @@ import (
 
 const memUsage = `usage: moepie mem — lightweight local memory & knowledge-graph CLI (0 MB resident)
 
-  moepie mem search <query> [--space <s>] [--with-links] [--limit 10] [--json]
+  moepie mem search <query> [--cwd <dir>] [--space <s>] [--with-links] [--limit 10] [--json]
   moepie mem context [--cwd <dir>] [--limit 12] [--json]
-  moepie mem show <id> [--json]
-  moepie mem graph <id> [--depth 2] [--json]
-  moepie mem add --title <t> --body <b> [--space <s>] [--kind <k>] [--tags a,b] [--importance 0.7]
-  moepie mem evolve <old-id> --title <t> --body <b> [--note <n>]
-  moepie mem link <src-id> <dst-id> <rel> [--note <n>]
-  moepie mem archive <id> [--unarchive]
-  moepie mem inbox [--json]
-  moepie mem review <inbox-id> <evolve|keep|coexist|dismiss>
-  moepie mem import <claude-mem|markdown> [path]
-  moepie mem status [--json]
-  moepie mem reindex
+  moepie mem show <id> [--cwd <dir>] [--json]
+  moepie mem graph [id] [--cwd <dir>] [--depth 2] [--json]
+  moepie mem adopt <id> --version <n> [--cwd <dir>]
+  moepie mem correct <id> --version <n> --reason <text> [--cwd <dir>]
+
+Set MOEPIE_MEMORY_TOKEN from Memory → Harness access. Add --preview to reads to skip usage tracking.
+Use moepie mem manage <command> with a separate MOEPIE_MEMORY_ADMIN_TOKEN for trusted management.
+
+  moepie mem manage add --title <t> --body <b> [--project <dir>] [--shared] [--space <s>] [--kind <k>] [--tags a,b] [--importance 0.7]
+  moepie mem manage evolve <old-id> --title <t> --body <b> [--note <n>]
+  moepie mem manage link <src-id> <dst-id> <rel> [--note <n>]
+  moepie mem manage archive <id> [--unarchive]
+  moepie mem manage inbox [--json]
+  moepie mem manage review <inbox-id> <evolve|keep|coexist|dismiss>
+  moepie mem manage import <claude-mem|markdown> [path]
+  moepie mem manage status [--json]
+  moepie mem manage reindex
 `
 
 const contextCLIUsage = `usage: moepie context — cross-asset context review & dry-run cleanup CLI
@@ -46,16 +51,39 @@ func memCmd(args []string) error {
 		fmt.Print(memUsage)
 		return nil
 	}
+	trusted := args[0] == "manage"
+	if trusted {
+		if len(args) == 1 || args[1] == "--help" || args[1] == "-h" {
+			fmt.Print(memUsage)
+			return nil
+		}
+		if os.Getenv(memgraph.RecallTokenEnv) != "" {
+			return memgraph.ErrRecallDenied
+		}
+		if err := memgraph.AuthorizeRecallManagement(os.Getenv(memgraph.RecallAdminTokenEnv)); err != nil {
+			return err
+		}
+		args = args[1:]
+	}
 	sub, rest := args[0], args[1:]
+	if !trusted {
+		switch sub {
+		case "search", "s", "context", "ctx", "show", "graph", "g", "adopt", "correct":
+		default:
+			return errors.New("use `moepie mem manage` with a trusted management token to manage memories")
+		}
+	}
 	switch sub {
 	case "search", "s":
-		return memSearchCmd(rest)
+		return memSearchCmd(rest, trusted)
 	case "context", "ctx":
-		return memContextCmd(rest)
+		return memContextCmd(rest, trusted)
 	case "show":
-		return memShowCmd(rest)
+		return memShowCmd(rest, trusted)
 	case "graph", "g":
-		return memGraphCmd(rest)
+		return memGraphCmd(rest, trusted)
+	case "adopt", "correct":
+		return memFeedbackCmd(sub, rest)
 	case "add":
 		return memAddCmd(rest)
 	case "evolve":
@@ -84,8 +112,9 @@ func memCmd(args []string) error {
 	}
 }
 
-func memSearchCmd(args []string) error {
+func memSearchCmd(args []string, trusted bool) error {
 	fs := flag.NewFlagSet("mem search", flag.ContinueOnError)
+	access := addMemoryReadFlags(fs)
 	space := fs.String("space", "", "filter by space")
 	kind := fs.String("kind", "", "filter by kind")
 	status := fs.String("status", memgraph.StatusActive, "active|superseded|archived|all")
@@ -95,25 +124,46 @@ func memSearchCmd(args []string) error {
 	if err := parseFlexible(fs, args); err != nil {
 		return err
 	}
-	q := strings.TrimSpace(strings.Join(fs.Args(), " "))
-	res, err := memgraph.Search(memgraph.SearchQuery{
-		Text:      q,
+	q := memgraph.SearchQuery{
+		Text:      strings.TrimSpace(strings.Join(fs.Args(), " ")),
 		Space:     *space,
 		Kind:      *kind,
 		Status:    *status,
 		Limit:     *limit,
 		WithLinks: *withLinks,
-		TrackUse:  q != "",
-	})
+	}
+	var res memgraph.SearchResult
+	var scope memgraph.RecallScope
+	var err error
+	if trusted {
+		res, err = memgraph.Search(q)
+	} else {
+		scope, err = access.scope()
+		if err == nil {
+			res, err = scope.Search(q)
+		}
+	}
 	if err != nil {
 		return err
 	}
 	if *asJSON {
-		return writeCLIJSON(res)
+		if err := writeCLIJSON(res); err != nil {
+			return err
+		}
+	} else if err := printMemSearch(res); err != nil {
+		return err
 	}
+	if !trusted && !access.preview && q.Text != "" && os.Getenv(memgraph.RecallTokenEnv) != "" {
+		return scope.RecordReturns(res.Hits)
+	}
+	return nil
+}
+
+func printMemSearch(res memgraph.SearchResult) error {
+	var out strings.Builder
 	if len(res.Hits) == 0 {
-		fmt.Println("No matching memories.")
-		return nil
+		_, err := fmt.Fprintln(os.Stdout, "No matching memories.")
+		return err
 	}
 	for _, h := range res.Hits {
 		m := h.Memory
@@ -121,69 +171,83 @@ func memSearchCmd(args []string) error {
 		if len(m.Tags) > 0 {
 			tags = " [" + strings.Join(m.Tags, ", ") + "]"
 		}
-		fmt.Printf("%s | %s | %s | %s%s\n", m.ID, m.Space, m.Kind, m.Title, tags)
+		fmt.Fprintf(&out, "%s | %s | %s | %s%s | v%d\n", m.ID, m.Space, m.Kind, m.Title, tags, m.Version)
 		if body := strings.Join(strings.Fields(m.Body), " "); body != "" {
-			if len([]rune(body)) > 140 {
-				body = string([]rune(body)[:140]) + "…"
+			if runes := []rune(body); len(runes) > 140 {
+				body = string(runes[:140]) + "…"
 			}
-			fmt.Printf("    %s\n", body)
+			fmt.Fprintf(&out, "    %s\n", body)
+		}
+		if m.SourceThread != "" {
+			fmt.Fprintf(&out, "    Source: %s\n", m.SourceThread)
 		}
 		for _, lk := range h.DirectLinks {
 			if lk.SrcID == m.ID {
-				fmt.Printf("    -> [%s] %s %s\n", lk.Rel, lk.DstID, lk.DstTitle)
+				fmt.Fprintf(&out, "    -> [%s] %s %s\n", lk.Rel, lk.DstID, lk.DstTitle)
 			} else {
-				fmt.Printf("    <- [%s] %s %s\n", lk.Rel, lk.SrcID, lk.SrcTitle)
+				fmt.Fprintf(&out, "    <- [%s] %s %s\n", lk.Rel, lk.SrcID, lk.SrcTitle)
 			}
 		}
 	}
-	return nil
+	_, err := fmt.Fprint(os.Stdout, out.String())
+	return err
 }
 
-func memContextCmd(args []string) error {
+func memContextCmd(args []string, trusted bool) error {
 	fs := flag.NewFlagSet("mem context", flag.ContinueOnError)
-	cwd := fs.String("cwd", "", "workspace directory")
+	access := addMemoryReadFlags(fs)
 	limit := fs.Int("limit", 12, "max items")
 	asJSON := fs.Bool("json", false, "emit JSON")
 	if err := parseFlexible(fs, args); err != nil {
 		return err
 	}
-	dir := strings.TrimSpace(*cwd)
-	if dir == "" {
-		dir, _ = os.Getwd()
-	}
-	if abs, err := filepath.Abs(dir); err == nil {
-		dir = abs
-	}
-	space := memgraph.NormalizeSpace(filepath.Base(dir))
 	lim := *limit
 	if lim <= 0 {
 		lim = 12
 	}
-	resProj, err := memgraph.Search(memgraph.SearchQuery{Space: space, Status: memgraph.StatusActive, Limit: lim, WithLinks: true})
+	q := memgraph.SearchQuery{Status: memgraph.StatusActive, Limit: min(lim, 50), WithLinks: true}
+	var scope memgraph.RecallScope
+	var res memgraph.SearchResult
+	var err error
+	space := ""
+	if trusted {
+		project, e := memgraph.ResolveRecallProject(access.directory())
+		if e != nil {
+			return e
+		}
+		space = project.Space
+		q.Space = space
+		if q.Space == "" {
+			q.Space = memgraph.GlobalSpace
+		}
+		res, err = memgraph.Search(q)
+	} else {
+		scope, err = access.scope()
+		if err == nil {
+			space = scope.Space()
+			res, err = scope.Search(q)
+		}
+	}
 	if err != nil {
 		return err
 	}
-	hits := resProj.Hits
-	if space != memgraph.GlobalSpace {
-		globLim := max(1, lim/2)
-		resGlob, err := memgraph.Search(memgraph.SearchQuery{Space: memgraph.GlobalSpace, Status: memgraph.StatusActive, Limit: globLim, WithLinks: true})
-		if err != nil {
-			return err
-		}
-		hits = append(hits, resGlob.Hits...)
-	}
 	if *asJSON {
-		return writeCLIJSON(map[string]any{"space": space, "hits": hits})
+		err = writeCLIJSON(map[string]any{"space": space, "hits": res.Hits})
+	} else {
+		err = printMemSearch(res)
 	}
-	fmt.Printf("Context memories (space=%s + global):\n", space)
-	for _, h := range hits {
-		fmt.Printf("- [%s/%s] %s (%s): %s\n", h.Memory.Space, h.Memory.Kind, h.Memory.Title, h.Memory.ID, strings.Join(strings.Fields(h.Memory.Body), " "))
+	if err != nil {
+		return err
+	}
+	if !trusted && !access.preview && os.Getenv(memgraph.RecallTokenEnv) != "" {
+		return scope.RecordReturns(res.Hits)
 	}
 	return nil
 }
 
-func memShowCmd(args []string) error {
+func memShowCmd(args []string, trusted bool) error {
 	fs := flag.NewFlagSet("mem show", flag.ContinueOnError)
+	access := addMemoryReadFlags(fs)
 	asJSON := fs.Bool("json", false, "emit JSON")
 	if err := parseFlexible(fs, args); err != nil {
 		return err
@@ -191,23 +255,50 @@ func memShowCmd(args []string) error {
 	if fs.NArg() == 0 {
 		return errors.New("memory id is required")
 	}
-	m, err := memgraph.Get(fs.Arg(0))
+	var scope memgraph.RecallScope
+	var m *memgraph.Memory
+	var err error
+	if trusted {
+		m, err = memgraph.Get(fs.Arg(0))
+	} else {
+		scope, err = access.scope()
+		if err == nil {
+			m, err = scope.Show(fs.Arg(0))
+		}
+	}
 	if err != nil {
 		return err
 	}
 	if *asJSON {
-		return writeCLIJSON(m)
+		err = writeCLIJSON(m)
+	} else {
+		var out strings.Builder
+		fmt.Fprintf(&out, "# %s\nID: %s | Space: %s | Kind: %s | Status: %s | Imp: %.2f | Fixed: %v | Version: %d\n",
+			m.Title, m.ID, m.Space, m.Kind, m.Status, m.Importance, m.Fixed, m.Version)
+		if m.FilePath != "" {
+			fmt.Fprintf(&out, "File: %s\n", m.FilePath)
+		}
+		if m.SourceThread != "" {
+			fmt.Fprintf(&out, "Source: %s\n%s\n", m.SourceThread, m.SourceQuote)
+		}
+		fmt.Fprintf(&out, "\n%s\n", m.Body)
+		for _, lk := range m.Links {
+			fmt.Fprintf(&out, "  -> [%s] %s %s\n", lk.Rel, lk.Target, lk.Note)
+		}
+		_, err = fmt.Fprint(os.Stdout, out.String())
 	}
-	fmt.Printf("# %s\nID: %s | Space: %s | Kind: %s | Status: %s | Imp: %.2f | Fixed: %v\nFile: %s\n\n%s\n",
-		m.Title, m.ID, m.Space, m.Kind, m.Status, m.Importance, m.Fixed, m.FilePath, m.Body)
-	for _, lk := range m.Links {
-		fmt.Printf("  -> [%s] %s %s\n", lk.Rel, lk.Target, lk.Note)
+	if err != nil {
+		return err
+	}
+	if !trusted && !access.preview {
+		return scope.RecordDetail(m.ID)
 	}
 	return nil
 }
 
-func memGraphCmd(args []string) error {
+func memGraphCmd(args []string, trusted bool) error {
 	fs := flag.NewFlagSet("mem graph", flag.ContinueOnError)
+	access := addMemoryReadFlags(fs)
 	depth := fs.Int("depth", 2, "traversal depth")
 	space := fs.String("space", "", "space filter when no root id")
 	asJSON := fs.Bool("json", false, "emit JSON")
@@ -218,7 +309,17 @@ func memGraphCmd(args []string) error {
 	if fs.NArg() > 0 {
 		root = fs.Arg(0)
 	}
-	gr, err := memgraph.TraverseGraph(root, *space, *depth)
+	var gr memgraph.GraphResult
+	var err error
+	if trusted {
+		gr, err = memgraph.TraverseGraph(root, *space, *depth)
+	} else {
+		var scope memgraph.RecallScope
+		scope, err = access.scope()
+		if err == nil {
+			gr, err = scope.Filter(*space).Graph(root, *depth)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -240,6 +341,8 @@ func memAddCmd(args []string) error {
 	title := fs.String("title", "", "memory title")
 	body := fs.String("body", "", "memory body")
 	space := fs.String("space", memgraph.GlobalSpace, "space name")
+	projectDir := fs.String("project", "", "registered project directory")
+	shared := fs.Bool("shared", false, "explicitly share a global memory with connected Harnesses")
 	kind := fs.String("kind", memgraph.KindFact, "memory kind")
 	tags := fs.String("tags", "", "comma-separated tags")
 	imp := fs.Float64("importance", 0.65, "importance 0..1")
@@ -250,8 +353,22 @@ func memAddCmd(args []string) error {
 	if strings.TrimSpace(*tags) != "" {
 		tagList = strings.Split(*tags, ",")
 	}
+	if *projectDir != "" {
+		p, err := memgraph.ResolveRecallProject(*projectDir)
+		if err != nil {
+			return err
+		}
+		if p.Space == "" {
+			return errors.New("select a registered project")
+		}
+		*space = p.Space
+	}
+	if *shared && memgraph.NormalizeSpace(*space) != memgraph.GlobalSpace {
+		return errors.New("only global memories can be shared globally")
+	}
 	m, _, err := memgraph.Save(memgraph.SaveInput{
 		Title:      *title,
+		Shared:     shared,
 		Body:       *body,
 		Space:      *space,
 		Kind:       *kind,

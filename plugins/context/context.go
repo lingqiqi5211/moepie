@@ -15,6 +15,6 @@ func init() {
 		Order:    6,
 		Where:    []string{"Insights › Context"},
 		Parts:    []pluginrt.Part{{Slot: "nav.page", Key: "context"}},
-		Client:   []string{"i18n.js", "context.css", "client.js", "review.js", "memory.js", "organize.js", "tune.js", "clean.js"},
+		Client:   []string{"i18n.js", "context.css", "client.js", "window.js", "changes.js", "experience.js", "connections.js", "review.js", "memory.js", "organize.js", "tune.js", "clean.js"},
 	})
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/yetone/magpie/internal/contextops"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/memgraph"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 func isolateContextCLI(t *testing.T) string {
@@ -34,12 +35,21 @@ func isolateContextCLI(t *testing.T) string {
 
 func TestMemCLIFlow(t *testing.T) {
 	isolateContextCLI(t)
+	t.Setenv(memgraph.RecallTokenEnv, "")
+	_, token, err := memgraph.GrantRecallManagement()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(memgraph.RecallAdminTokenEnv, token)
+	if err := memCmd([]string{"add", "--body", "unprivileged"}); err == nil {
+		t.Fatal("unprivileged mutation")
+	}
 
-	if err := memCmd([]string{"add", "--title", "CLI memory test", "--body", "Verify fast path zero resident CLI.", "--space", "moepie", "--kind", "rule"}); err != nil {
+	if err := memCmd([]string{"manage", "add", "--title", "CLI memory test", "--body", "Verify fast path zero resident CLI.", "--space", "moepie", "--kind", "rule"}); err != nil {
 		t.Fatalf("mem add: %v", err)
 	}
 	// Trailing flags after positional query must be parsed cleanly.
-	if err := memCmd([]string{"search", "fast path", "--with-links", "--json"}); err != nil {
+	if err := memCmd([]string{"manage", "search", "fast path", "--with-links", "--json"}); err != nil {
 		t.Fatalf("mem search trailing flags: %v", err)
 	}
 	all, err := memgraph.All()
@@ -47,22 +57,22 @@ func TestMemCLIFlow(t *testing.T) {
 		t.Fatalf("expected 1 saved memory, got %d err=%v", len(all), err)
 	}
 	// Trailing flags after positional id for evolve & graph & show.
-	if err := memCmd([]string{"evolve", all[0].ID, "--title", "CLI memory test v2", "--body", "Updated fast path rule.", "--note", "cli evolve"}); err != nil {
+	if err := memCmd([]string{"manage", "evolve", all[0].ID, "--title", "CLI memory test v2", "--body", "Updated fast path rule.", "--note", "cli evolve"}); err != nil {
 		t.Fatalf("mem evolve trailing flags: %v", err)
 	}
-	if err := memCmd([]string{"graph", all[0].ID, "--depth", "2", "--json"}); err != nil {
+	if err := memCmd([]string{"manage", "graph", all[0].ID, "--depth", "2", "--json"}); err != nil {
 		t.Fatalf("mem graph trailing flags: %v", err)
 	}
-	if err := memCmd([]string{"show", all[0].ID, "--json"}); err != nil {
+	if err := memCmd([]string{"manage", "show", all[0].ID, "--json"}); err != nil {
 		t.Fatalf("mem show trailing flags: %v", err)
 	}
-	if err := memCmd([]string{"status", "--json"}); err != nil {
+	if err := memCmd([]string{"manage", "status", "--json"}); err != nil {
 		t.Fatalf("mem status: %v", err)
 	}
-	if err := memCmd([]string{"reindex"}); err != nil {
+	if err := memCmd([]string{"manage", "reindex"}); err != nil {
 		t.Fatalf("mem reindex: %v", err)
 	}
-	if err := memCmd([]string{"inbox"}); err != nil {
+	if err := memCmd([]string{"manage", "inbox"}); err != nil {
 		t.Fatalf("mem inbox: %v", err)
 	}
 }
@@ -74,10 +84,22 @@ func TestMemContextRelativeCwd(t *testing.T) {
 	if err := os.MkdirAll(subDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	data, _ := json.Marshal(map[string]any{"projects": []map[string]string{{"dir": projDir}}})
+	if err := os.MkdirAll(settings.Dir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(settings.Dir(), "library.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	grant, token, err := memgraph.GrantRecall("pi", projDir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(memgraph.RecallTokenEnv, token)
 	if _, _, err := memgraph.Save(memgraph.SaveInput{
 		Title:  "Project alpha build note",
 		Body:   "Always run targeted unit tests first.",
-		Space:  "proj-alpha",
+		Space:  grant.ProjectSpace,
 		Kind:   memgraph.KindRule,
 		ByUser: true,
 	}); err != nil {
@@ -106,8 +128,8 @@ func TestMemContextRelativeCwd(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &payload); err != nil {
 		t.Fatalf("decode context json: %v\n%s", err, out)
 	}
-	if payload.Space != "proj-alpha" {
-		t.Fatalf("expected space=proj-alpha for --cwd ., got %q", payload.Space)
+	if payload.Space != grant.ProjectSpace {
+		t.Fatalf("expected registered project for --cwd ., got %q", payload.Space)
 	}
 	if len(payload.Hits) == 0 {
 		t.Fatalf("expected memory hit for space proj-alpha, got none")
@@ -130,8 +152,8 @@ func TestMemContextRelativeCwd(t *testing.T) {
 	if err := json.Unmarshal([]byte(outParent), &payload); err != nil {
 		t.Fatalf("decode parent context json: %v\n%s", err, outParent)
 	}
-	if payload.Space != "proj-alpha" {
-		t.Fatalf("expected space=proj-alpha for --cwd .., got %q", payload.Space)
+	if payload.Space != grant.ProjectSpace {
+		t.Fatalf("expected registered project for --cwd .., got %q", payload.Space)
 	}
 }
 

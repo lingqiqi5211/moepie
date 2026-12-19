@@ -35,7 +35,7 @@ const context = {
 };
 
 function serve(lang) {
-  const state = { agents: [{ id: "codex", name: "Codex", path: "/test/codex", fields: [] }], profiles: [], settings: { lang, theme: "light" } };
+  const state = { agents: [{ id: "codex", name: "Codex", path: "/test/codex", fields: [] }], profiles: [], settings: { lang, theme: "light", builtins: [{ id: "context", on: true }] } };
   return async (r) => {
     const url = new URL(r.request().url());
     const json = (data) => r.fulfill({ json: data });
@@ -79,13 +79,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     for (const lang of Object.keys(name)) for (const [width, height] of [[360, 760], [1100, 760]]) {
       await t.test(`${lang}, ${width}x${height}`, async () => {
         const ctx = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce" });
-        await ctx.addInitScript(() => { try { localStorage.setItem("magpie.usageTab", "context"); } catch {} });
+        await ctx.addInitScript(() => { try { localStorage.setItem("magpie.contextHubTab", "window"); } catch {} });
         const page = await ctx.newPage();
         page.setDefaultTimeout(5000);
         page.setDefaultNavigationTimeout(60000);
         page.on("pageerror", (e) => errors.push(e.message));
         await page.route("**/*", serve(lang));
-        await page.goto("http://magpie.test/?view=usage");
+        await page.goto("http://magpie.test/?view=context");
         const cards = page.locator(".ctx-agents:not(.ctx-tunes) .ctx-agent");
         await cards.nth(1).waitFor();
         assert.equal(await cards.count(), 2);
@@ -98,11 +98,13 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await cards.nth(1).locator(".ctx-who b", { hasText: /^Codex$/ }).waitFor();
         assert.doesNotMatch(await cards.nth(1).locator(".ctx-who-sub").textContent(), /,/);
         // the Sessions filter names the scripts' sessions as the card does
-        assert.equal(await page.locator(".ctx-sess-head button.opt").filter({ hasText: name[lang] }).count(), 1);
+        await page.locator(".ctx-window-list .ch-picker").click();
+        assert.equal(await page.locator(".proto-menu .pm-name").filter({ hasText: name[lang] }).count(), 1);
+        await page.keyboard.press("Escape");
 
         const over = await page.evaluate(() => {
           const out = [];
-          const view = document.querySelector("#view-usage");
+          const view = document.querySelector("#view-context");
           if (view.scrollWidth > view.clientWidth + 1) out.push("page " + view.scrollWidth + ">" + view.clientWidth);
           const c = document.querySelector(".ctx-agent");
           const b = c.getBoundingClientRect();

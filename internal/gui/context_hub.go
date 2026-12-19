@@ -311,7 +311,7 @@ func memoryBriefs() []contextops.MemoryBrief {
 			Importance: m.Importance,
 			Status:     m.Status,
 			Fixed:      m.Fixed,
-			Uses:       m.Uses,
+			Uses:       m.Usage.Adopted,
 			Skill:      m.Skill,
 			Updated:    m.Updated,
 		})
@@ -421,7 +421,14 @@ func collectDistillInputs(days int, sessionRef string) []memgraph.DistillSession
 		}
 		space := memgraph.GlobalSpace
 		if strings.TrimSpace(s.Cwd) != "" {
-			space = memgraph.NormalizeSpace(filepath.Base(s.Cwd))
+			p, err := memgraph.ResolveRecallProject(s.Cwd)
+			if err != nil {
+				continue
+			}
+			space = p.Space
+			if space == "" {
+				space = memgraph.NormalizeSpace(filepath.Base(s.Cwd))
+			}
 		}
 		out = append(out, memgraph.DistillSessionInput{
 			SessionRef: ref,
@@ -530,6 +537,9 @@ func buildCleanPreview() contextops.CleanPreview {
 }
 
 func contextHubRoutes(mux *http.ServeMux, w Windows) {
+	contextExperienceRoutes(mux, w)
+	contextChangeRoutes(mux, w)
+	contextRecallRoutes(mux, w)
 	// ---- Config ----
 	mux.HandleFunc("GET /api/context/hub/config", func(rw http.ResponseWriter, r *http.Request) {
 		cfg, err := contextops.LoadConfig()
@@ -647,6 +657,14 @@ func contextHubRoutes(mux *http.ServeMux, w Windows) {
 		if !decodeHubJSON(rw, r, &in, false) {
 			return
 		}
+		if isWeb(w) && (in.Evidence != nil || in.Shared != nil && *in.Shared) {
+			failForbidden(rw, "sharing or saving review evidence requires the desktop app")
+			return
+		}
+		if err := checkReviewMemory(&in); err != nil {
+			fail(rw, err)
+			return
+		}
 		in.ByUser = true
 		m, added, err := memgraph.Save(in)
 		if err != nil {
@@ -663,6 +681,14 @@ func contextHubRoutes(mux *http.ServeMux, w Windows) {
 			Next  memgraph.SaveInput `json:"next"`
 		}
 		if !decodeHubJSON(rw, r, &in, false) {
+			return
+		}
+		if isWeb(w) && (in.Next.Evidence != nil || in.Next.Shared != nil && *in.Next.Shared) {
+			failForbidden(rw, "sharing or saving review evidence requires the desktop app")
+			return
+		}
+		if err := checkReviewMemory(&in.Next); err != nil {
+			fail(rw, err)
 			return
 		}
 		in.Next.ByUser = true

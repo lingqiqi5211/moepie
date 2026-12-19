@@ -45,6 +45,13 @@ CREATE INDEX IF NOT EXISTS idx_mem_space_status ON memories(space, status);
 CREATE INDEX IF NOT EXISTS idx_mem_updated ON memories(updated DESC);
 CREATE INDEX IF NOT EXISTS idx_mem_source ON memories(source_thread);
 
+CREATE TABLE IF NOT EXISTS memory_recall_meta (
+	id TEXT PRIMARY KEY,
+	version INTEGER NOT NULL,
+	shared INTEGER NOT NULL,
+	evidence TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS edges (
 	src_id TEXT NOT NULL,
 	dst_id TEXT NOT NULL,
@@ -125,22 +132,23 @@ func syncIndexLocked(force bool) (SyncStats, error) {
 
 	// Load existing mtime/size/hash map to skip unchanged files on incremental sync.
 	type prevInfo struct {
-		path  string
-		mtime int64
-		size  int64
-		hash  string
-		uses  int
+		path    string
+		mtime   int64
+		size    int64
+		hash    string
+		uses    int
+		indexed bool
 	}
 	prev := map[string]prevInfo{}
 	if !force {
-		rows, err := db.Query(`SELECT id, file_path, mtime, size, content_hash, uses FROM memories`)
+		rows, err := db.Query(`SELECT m.id, m.file_path, m.mtime, m.size, m.content_hash, m.uses, rm.id IS NOT NULL FROM memories m LEFT JOIN memory_recall_meta rm ON rm.id = m.id`)
 		if err != nil {
 			return SyncStats{}, err
 		}
 		for rows.Next() {
 			var id string
 			var pi prevInfo
-			if err := rows.Scan(&id, &pi.path, &pi.mtime, &pi.size, &pi.hash, &pi.uses); err != nil {
+			if err := rows.Scan(&id, &pi.path, &pi.mtime, &pi.size, &pi.hash, &pi.uses, &pi.indexed); err != nil {
 				rows.Close()
 				return SyncStats{}, err
 			}
@@ -162,6 +170,7 @@ func syncIndexLocked(force bool) (SyncStats, error) {
 	if force {
 		for _, stmt := range []string{
 			`DELETE FROM memories`,
+			`DELETE FROM memory_recall_meta`,
 			`DELETE FROM memories_fts`,
 			`DELETE FROM edges`,
 		} {
@@ -178,7 +187,7 @@ func syncIndexLocked(force bool) (SyncStats, error) {
 		m := sc.mem
 		seen[m.ID] = true
 		mtime := sc.mod.UnixNano()
-		if pi, ok := prev[m.ID]; !force && ok && pi.path == m.FilePath && pi.mtime == mtime && pi.size == sc.size && pi.hash == sc.hash && pi.uses == m.Uses {
+		if pi, ok := prev[m.ID]; !force && ok && pi.indexed && pi.path == m.FilePath && pi.mtime == mtime && pi.size == sc.size && pi.hash == sc.hash && pi.uses == m.Uses {
 			continue
 		}
 		stats.Updated++
@@ -209,6 +218,13 @@ func syncIndexLocked(force bool) (SyncStats, error) {
 		if err != nil {
 			return SyncStats{}, err
 		}
+		evidence, err := json.Marshal(m.Evidence)
+		if err != nil {
+			return SyncStats{}, err
+		}
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO memory_recall_meta(id, version, shared, evidence) VALUES(?, ?, ?, ?)`, m.ID, m.Version, m.Shared, string(evidence)); err != nil {
+			return SyncStats{}, err
+		}
 		if _, err := tx.Exec(`DELETE FROM memories_fts WHERE mem_id = ?`, m.ID); err != nil {
 			return SyncStats{}, err
 		}
@@ -235,6 +251,9 @@ func syncIndexLocked(force bool) (SyncStats, error) {
 				return SyncStats{}, err
 			}
 			if _, err := tx.Exec(`DELETE FROM memories_fts WHERE mem_id = ?`, id); err != nil {
+				return SyncStats{}, err
+			}
+			if _, err := tx.Exec(`DELETE FROM memory_recall_meta WHERE id = ?`, id); err != nil {
 				return SyncStats{}, err
 			}
 			if _, err := tx.Exec(`DELETE FROM edges WHERE src_id = ? OR dst_id = ?`, id, id); err != nil {
@@ -299,16 +318,19 @@ func buildFTSQuery(raw string) string {
 	return strings.Join(uniq, " OR ")
 }
 
-func scanMemoryRow(rows *sql.Rows) (Memory, error) {
+func scanMemoryRow(rows *sql.Rows, score *float64) (Memory, error) {
 	var m Memory
-	var tagsJSON, sens, created, updated string
+	var tagsJSON, evidence, sens, created, updated string
 	var fixedInt int
 	err := rows.Scan(
 		&m.ID, &m.Title, &m.Body, &m.Space, &m.Kind, &tagsJSON, &m.Importance,
 		&m.Status, &m.Origin, &fixedInt, &sens, &m.SourceThread, &m.SourceQuote,
-		&m.Skill, &created, &updated, &m.FilePath, &m.Strength, &m.Uses,
+		&m.Skill, &created, &updated, &m.FilePath, &m.Strength, &m.Uses, &m.Version, &m.Shared, &evidence, score,
 	)
 	if err != nil {
+		return m, err
+	}
+	if err := json.Unmarshal([]byte(evidence), &m.Evidence); err != nil {
 		return m, err
 	}
 	m.Fixed = fixedInt != 0
@@ -350,6 +372,10 @@ func Search(q SearchQuery) (SearchResult, error) {
 
 	var where []string
 	var args []any
+	if q.scope != nil {
+		policy, params := q.scope.sql("m")
+		where, args = append(where, policy), params
+	}
 	if q.Space != "" && q.Space != "all" {
 		where = append(where, "m.space = ?")
 		args = append(args, NormalizeSpace(q.Space))
@@ -370,15 +396,7 @@ func Search(q SearchQuery) (SearchResult, error) {
 	queryText := strings.TrimSpace(q.Text)
 	fts := buildFTSQuery(queryText)
 	if queryText != "" && fts == "" {
-		inboxItems, _ := ListInbox()
-		return SearchResult{
-			Hits:         []SearchHit{},
-			Total:        0,
-			Offset:       q.Offset,
-			Limit:        q.Limit,
-			HasMore:      false,
-			PendingInbox: len(inboxItems),
-		}, nil
+		return SearchResult{Hits: []SearchHit{}, Offset: q.Offset, Limit: q.Limit, PendingInbox: searchInboxCount(q)}, nil
 	}
 	var hits []SearchHit
 	var total int
@@ -403,10 +421,10 @@ func Search(q SearchQuery) (SearchResult, error) {
 		selSQL := `
 			SELECT m.id, m.title, m.body, m.space, m.kind, m.tags, m.importance,
 			       m.status, m.origin, m.fixed, m.sensitivity, m.source_thread, m.source_quote,
-			       m.skill, m.created, m.updated, m.file_path, m.strength, m.uses,
+			       m.skill, m.created, m.updated, m.file_path, m.strength, m.uses, rm.version, rm.shared, rm.evidence,
 			       (-bm25(memories_fts) + m.strength * 0.35 + m.importance * 0.5) AS score
 			FROM memories_fts f
-			JOIN memories m ON m.id = f.mem_id` + whereSQL
+			JOIN memories m ON m.id = f.mem_id JOIN memory_recall_meta rm ON rm.id = m.id` + whereSQL
 		if len(where) > 0 {
 			selSQL += " AND memories_fts MATCH ?"
 		} else {
@@ -420,25 +438,10 @@ func Search(q SearchQuery) (SearchResult, error) {
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var m Memory
-			var tagsJSON, sens, created, updated string
-			var fixedInt int
 			var score float64
-			if err := rows.Scan(
-				&m.ID, &m.Title, &m.Body, &m.Space, &m.Kind, &tagsJSON, &m.Importance,
-				&m.Status, &m.Origin, &fixedInt, &sens, &m.SourceThread, &m.SourceQuote,
-				&m.Skill, &created, &updated, &m.FilePath, &m.Strength, &m.Uses, &score,
-			); err != nil {
+			m, err := scanMemoryRow(rows, &score)
+			if err != nil {
 				return SearchResult{}, err
-			}
-			m.Fixed = fixedInt != 0
-			m.Sensitivity = contextops.Sensitivity(sens)
-			_ = json.Unmarshal([]byte(tagsJSON), &m.Tags)
-			if t, err := time.Parse(time.RFC3339, created); err == nil {
-				m.Created = t
-			}
-			if t, err := time.Parse(time.RFC3339, updated); err == nil {
-				m.Updated = t
 			}
 			hits = append(hits, SearchHit{Memory: m, Score: score})
 		}
@@ -452,8 +455,8 @@ func Search(q SearchQuery) (SearchResult, error) {
 		selSQL := `
 			SELECT m.id, m.title, m.body, m.space, m.kind, m.tags, m.importance,
 			       m.status, m.origin, m.fixed, m.sensitivity, m.source_thread, m.source_quote,
-			       m.skill, m.created, m.updated, m.file_path, m.strength, m.uses
-			FROM memories m` + whereSQL + ` ORDER BY m.fixed DESC, m.strength DESC, m.updated DESC LIMIT ? OFFSET ?`
+			       m.skill, m.created, m.updated, m.file_path, m.strength, m.uses, rm.version, rm.shared, rm.evidence, m.strength
+			FROM memories m JOIN memory_recall_meta rm ON rm.id = m.id` + whereSQL + ` ORDER BY m.fixed DESC, m.strength DESC, m.updated DESC LIMIT ? OFFSET ?`
 		selArgs := append(slices.Clone(args), q.Limit, q.Offset)
 		rows, err := db.Query(selSQL, selArgs...)
 		if err != nil {
@@ -461,11 +464,12 @@ func Search(q SearchQuery) (SearchResult, error) {
 		}
 		defer rows.Close()
 		for rows.Next() {
-			m, err := scanMemoryRow(rows)
+			var score float64
+			m, err := scanMemoryRow(rows, &score)
 			if err != nil {
 				return SearchResult{}, err
 			}
-			hits = append(hits, SearchHit{Memory: m, Score: m.Strength})
+			hits = append(hits, SearchHit{Memory: m, Score: score})
 		}
 		if err := rows.Err(); err != nil {
 			return SearchResult{}, err
@@ -474,69 +478,46 @@ func Search(q SearchQuery) (SearchResult, error) {
 
 	if q.WithLinks && len(hits) > 0 {
 		for i := range hits {
-			hits[i].DirectLinks = directLinksDB(db, hits[i].Memory.ID)
+			hits[i].DirectLinks = directLinksDB(db, hits[i].Memory.ID, q.scope)
 		}
 	}
 	if hits == nil {
 		hits = []SearchHit{}
 	}
 
-	// Track reinforcement & recall metrics for agent searches without touching .md files.
-	if q.TrackUse && strings.TrimSpace(q.Text) != "" {
-		ids := make([]string, 0, len(hits))
-		for _, h := range hits {
-			ids = append(ids, h.Memory.ID)
-		}
-		recordRecall(ids)
+	// Legacy clients can request return counts without strengthening memories.
+	if q.TrackUse && q.scope == nil && queryText != "" {
+		_ = (RecallScope{}).RecordReturns(hits)
 	}
-
-	inboxItems, _ := ListInbox()
 	return SearchResult{
 		Hits:         hits,
 		Total:        total,
 		Offset:       q.Offset,
 		Limit:        q.Limit,
 		HasMore:      q.Offset+len(hits) < total,
-		PendingInbox: len(inboxItems),
+		PendingInbox: searchInboxCount(q),
 	}, nil
 }
 
-func recordRecall(hitIDs []string) {
-	storeMu.Lock()
-	defer storeMu.Unlock()
-	meta, err := loadMetaUnlocked()
-	if err != nil {
-		return
+func searchInboxCount(q SearchQuery) int {
+	if q.scope != nil {
+		return 0
 	}
-	now := time.Now()
-	day := now.In(time.Local).Format("2006-01-02")
-	ds := dayStatOf(meta, now)
-	ds.Searches++
-	if len(hitIDs) > 0 {
-		ds.Found++
-		ds.Recalled += len(hitIDs)
-	}
-	for _, id := range hitIDs {
-		u := meta.Uses[id]
-		if u == nil {
-			u = &useMeta{}
-			meta.Uses[id] = u
-		}
-		u.Uses++
-		u.LastUsed = now
-		u.Reinforced = addReinforceDay(u.Reinforced, day)
-	}
-	_ = saveMetaUnlocked(meta)
+	items, _ := ListInbox()
+	return len(items)
 }
 
-func directLinksDB(db *sql.DB, memID string) []Edge {
+func directLinksDB(db *sql.DB, memID string, scope *RecallScope) []Edge {
+	src, srcArgs := scope.sql("ms")
+	dst, dstArgs := scope.sql("md")
+	args := append(append([]any{memID, memID}, srcArgs...), dstArgs...)
 	rows, err := db.Query(`
 		SELECT e.src_id, e.dst_id, e.rel, e.note,
 		       COALESCE(ms.title, e.src_id), COALESCE(md.title, e.dst_id)
 		FROM edges e
 		LEFT JOIN memories ms ON ms.id = e.src_id
 		LEFT JOIN memories md ON md.id = e.dst_id
-		WHERE e.src_id = ? OR e.dst_id = ?`, memID, memID)
+		WHERE (e.src_id = ? OR e.dst_id = ?) AND `+src+` AND `+dst+` LIMIT 100`, args...)
 	if err != nil {
 		return nil
 	}

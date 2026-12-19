@@ -42,7 +42,7 @@ function serve(lang, posts) {
     const json = (data) => route.fulfill({ json: data });
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:${JSON.stringify(lang)},theme:"light",web:true};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
-    if (url.pathname === "/api/state") return json({ agents: [agentRow("codex", "Codex")], profiles: [], settings: { lang, theme: "light" } });
+    if (url.pathname === "/api/state") return json({ agents: [agentRow("codex", "Codex")], profiles: [], settings: { lang, theme: "light", builtins: [{ id: "context", on: true }] } });
     if (url.pathname === "/api/tune") return json(tune());
     if (url.pathname === "/api/tune/apply" || url.pathname === "/api/tune/undo") {
       const b = req.postDataJSON();
@@ -94,7 +94,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     for (const [lang, w] of Object.entries(words)) {
       await t.test(lang, async () => {
         const ctx = await browser.newContext({ viewport: { width: 1100, height: 760 }, reducedMotion: "reduce" });
-        await ctx.addInitScript(() => { try { localStorage.setItem("magpie.usageTab", "context"); } catch {} });
+        await ctx.addInitScript(() => { try { localStorage.setItem("magpie.contextHubTab", "window"); } catch {} });
         const page = await ctx.newPage();
         page.setDefaultTimeout(5000);
         page.setDefaultNavigationTimeout(60000);
@@ -102,7 +102,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         page.on("pageerror", (e) => errors.push(e.message));
         await page.route("**/*", serve(lang, posts));
         await watchSettingsReads(page);
-        await page.goto("http://magpie.test/?view=usage");
+        await page.goto("http://magpie.test/?view=context");
+        await page.locator(".ctx-window-replay > summary").click();
         const row = page.locator(".ctx-tune-row").first();
         await row.waitFor();
         // the card says where its window is kept
@@ -125,7 +126,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await num.press("Enter");
         await page.waitForFunction(() => document.querySelector("#fullContextSegs input.compact-num")?.value === "300k");
         assert.deepEqual(posts.at(-1), { path: "/api/settings/full-context", body: { on: false, at: 300000 } });
-        await page.locator('#nav button[data-view="usage"]').click();
+        await page.locator('#nav button[data-view="context"]').click();
+        await page.locator(".ctx-window-replay > summary").click();
         await page.locator(".ctx-tune-row .ctx-tune-val.now b").filter({ hasText: "300K" }).waitFor();
         // no longer the window tune put in: no Undo, and still the one value
         assert.equal(await page.locator(".ctx-tune-row").first().getByRole("button", { name: w.undo, exact: true }).count(), 0);

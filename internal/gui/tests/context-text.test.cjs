@@ -70,7 +70,7 @@ function text(url, r) {
 }
 
 function serve(lang, asked) {
-  const state = { agents: [{ id: "claude", name: "Claude Code", path: "/test/claude", fields: [] }, { id: "codex", name: "Codex", path: "/test/codex", fields: [] }], profiles: [], settings: { lang, theme: "light" } };
+  const state = { agents: [{ id: "claude", name: "Claude Code", path: "/test/claude", fields: [] }, { id: "codex", name: "Codex", path: "/test/codex", fields: [] }], profiles: [], settings: { lang, theme: "light", builtins: [{ id: "context", on: true }] } };
   return async (r) => {
     const url = new URL(r.request().url());
     const json = (data) => r.fulfill({ json: data });
@@ -103,7 +103,7 @@ function serve(lang, asked) {
 // the app puts back a scroll that isn't the reader's, a test's own included
 async function wheelTo(page, l) {
   // over the page, not the sidebar beside it
-  const v = await page.locator("#view-usage").boundingBox();
+  const v = await page.locator("#view-context").boundingBox();
   await page.mouse.move(v.x + v.width / 2, 300);
   for (let i = 0; i < 40 && await l.evaluate((b) => b.getBoundingClientRect().bottom > innerHeight - 70); i++) {
     await page.mouse.wheel(0, 120);
@@ -117,7 +117,7 @@ async function wheelTo(page, l) {
   // target has to hold still for three looks in a row.
   for (let last = null, same = 0, i = 0; i < 60 && same < 2; i++) {
     await page.waitForTimeout(100);
-    const now = await l.evaluate((b) => { const r = b.getBoundingClientRect(); return r.x + "," + r.y + "," + document.querySelector("#view-usage")?.scrollTop; });
+    const now = await l.evaluate((b) => { const r = b.getBoundingClientRect(); return r.x + "," + r.y + "," + document.querySelector("#view-context")?.scrollTop; });
     same = now === last ? same + 1 : 0;
     last = now;
   }
@@ -144,15 +144,15 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const errors = [], asked = [];
         page.on("pageerror", (e) => errors.push(e.message));
         await page.route("**/*", serve(lang, asked));
-        await page.addInitScript(() => { try { if (!sessionStorage.getItem("set")) { localStorage.clear(); localStorage.setItem("magpie.usageTab", "context"); sessionStorage.setItem("set", "1"); } } catch {} });
-        await page.goto("http://magpie.test/?view=usage");
+        await page.addInitScript(() => { try { if (!sessionStorage.getItem("set")) { localStorage.clear(); localStorage.setItem("magpie.contextHubTab", "window"); sessionStorage.setItem("set", "1"); } } catch {} });
+        await page.goto("http://magpie.test/?view=context");
         const row = page.locator(".ctx-sess-row", { hasText: "Port the parser" });
         await row.waitFor();
         await wheelTo(page, row);
         await row.click();
-        const card = page.locator(".ctx-sess.open .ctx-card");
+        const card = page.locator(".ctx-window-detail .ctx-card");
         await card.waitFor();
-        const top = () => page.evaluate(() => document.querySelector("#view-usage").scrollTop);
+        const top = () => page.evaluate(() => document.querySelector("#view-context").scrollTop);
         const modal = page.locator("#modal");
         const view = modal.locator(".ctx-view");
         const close = async () => {

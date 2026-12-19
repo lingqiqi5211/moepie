@@ -1,5 +1,5 @@
 // Run with Node's test runner and Playwright on the module path; see README.md.
-// Usage's Context tab: each agent's prompts as the gateway read them, a
+// Window diagnostics: each agent's prompts as the gateway read them, a
 // score out of 100 with its grade, tags with what they are told by, and
 // its sessions' fill; a session opened draws its latest request's context
 // window — its parts as a bar, a part hovered telling what is largest in
@@ -78,7 +78,7 @@ const words = {
 };
 
 function serve(lang, asked) {
-  const state = { agents: [{ id: "claude", name: "Claude Code", path: "/test/claude", fields: [] }, { id: "codex", name: "Codex", path: "/test/codex", fields: [] }], profiles: [], settings: { lang, theme: "light" } };
+  const state = { agents: [{ id: "claude", name: "Claude Code", path: "/test/claude", fields: [] }, { id: "codex", name: "Codex", path: "/test/codex", fields: [] }], profiles: [], settings: { lang, theme: "light", builtins: [{ id: "context", on: true }] } };
   return async (r) => {
     const url = new URL(r.request().url());
     const json = (data) => r.fulfill({ json: data });
@@ -117,9 +117,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const errors = [], asked = [];
         page.on("pageerror", (e) => errors.push(e.message));
         await page.route("**/*", serve(lang, asked));
-        await page.addInitScript(() => { try { if (!sessionStorage.getItem("set")) { localStorage.clear(); localStorage.setItem("magpie.usageTab", "context"); sessionStorage.setItem("set", "1"); } } catch {} });
-        await page.goto("http://magpie.test/?view=usage");
-        assert.equal(await page.locator("#usageTab button.on").innerText(), w.tab);
+        await page.addInitScript(() => { try { if (!sessionStorage.getItem("set")) { localStorage.clear(); localStorage.setItem("magpie.contextHubTab", "window"); sessionStorage.setItem("set", "1"); } } catch {} });
+        await page.goto("http://magpie.test/?view=context");
+        await page.locator('.lib-tabs [data-tab="window"][aria-selected="true"]').waitFor({ state: "attached" });
 
         // each agent: its score, grade and tags; one session or more
         const codex = page.locator(".ctx-agent", { hasText: "Codex" });
@@ -140,17 +140,17 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 
         // the refresh that brings the same answer keeps the pane
         const before = await page.locator(".ctx-agent").first().elementHandle();
-        await page.evaluate(() => window.loadContext());
+        await page.evaluate(() => window.ContextHub.loadActive({ force: true }));
         assert.ok(await before.evaluate((e) => e.isConnected), "the same answer redrew the pane");
 
         // a session opened draws its latest request's window
         const row = page.locator(".ctx-sess-row", { hasText: "Port the parser" });
         await wheelTo(page, row);
-        const y = await page.evaluate(() => document.querySelector("#view-usage").scrollTop);
+        const y = await page.evaluate(() => document.querySelector("#view-context").scrollTop);
         await row.click();
-        const card = page.locator(".ctx-sess.open .ctx-card");
+        const card = page.locator(".ctx-window-detail .ctx-card");
         await card.waitFor();
-        assert.equal(await page.evaluate(() => document.querySelector("#view-usage").scrollTop), y, "a click doesn't move the page");
+        assert.equal(await page.evaluate(() => document.querySelector("#view-context").scrollTop), y, "a click doesn't move the page");
         assert.equal(await row.getAttribute("aria-expanded"), "true");
         assert.match(await card.locator(".ctx-head").innerText(), new RegExp(w.card));
         assert.equal(await card.locator(".ctx-segbar .ctx-seg").count(), 6);
@@ -187,6 +187,55 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 // first tick. start.js, which does both, now comes after it: a slow context.js
 // holds the first read back, and the tab loads as soon as it is in
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(`${engine}: old links, Usage and Sessions open the requested window`, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1100, height: 1200 } });
+    page.setDefaultTimeout(6000);
+    page.setDefaultNavigationTimeout(60000);
+    const errors = [], asked = [], base = serve("en", asked);
+    const [codex, claude] = context(7).sessions;
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.route("**/*", async (r) => {
+      const url = new URL(r.request().url());
+      const json = (data) => r.fulfill({ json: data });
+      if (url.pathname === "/api/gateway/route") return json({ id: +url.searchParams.get("id"), agent: "codex", session: codex.key, prompt: { ...latest, tokens: 17700 }, done: true });
+      if (url.pathname === "/api/usage/requests") {
+        const row = { agent: "codex", agentName: "Codex", t: ago(8), model: "m", route_id: 18, session: codex.key, provider: "test", providerName: "Test", req: "m", served: "m", in: 17700, out: 100, status: 200, ms: 900, cost: 0, priced: false };
+        return json({ rows: [row, { ...row, computer: "remote", computerName: "Desk" }], total: 2, calls: 2, offset: 0, agents: [{ id: "codex", name: "Codex" }], errors: 0, input: 35400, output: 200, cache_read: 0, cache_write: 0, reasoning: 0, cost: 0, unpriced: 2 });
+      }
+      if (url.pathname === "/api/sessions/manage") {
+        const s = { id: claude.key, title: "Other task", agent: "claude", start: ago(30), last: ago(9), cwd: "/work/app", models: [], size: 512, messages: 2 };
+        return json({ agents: [{ agent: "claude", count: 1, name: "Claude Code" }], agent: "claude", sessions: [s], trash: [] });
+      }
+      await base(r);
+    });
+    const check = async (id, session) => {
+      await page.locator('#view-context:not([hidden]) [data-tab="window"][aria-selected="true"]').waitFor({ state: "attached" });
+      await page.locator(".ctx-window-detail .ctx-card").waitFor();
+      const picked = page.locator('.ctx-sess-row[aria-expanded="true"]');
+      assert.ok((await picked.getAttribute("data-session")).includes(session));
+      assert.equal(await page.locator(".ctx-window-request-pick .ch-picker").evaluate(b => b.value), String(id));
+      assert.equal(await page.getByRole("button", { name: "Flag for review" }).count(), 0, "web cannot flag a request");
+    };
+    await page.goto("http://magpie.test/?view=usage&tab=context&request=18");
+    await check(18, codex.key);
+    // Pin a single agent, so the Requests page shows individual rows even
+    // with its default grouping and restored preferences.
+    await page.goto("http://magpie.test/?view=usage&tab=requests&agent=codex");
+    const rows = page.locator("#ledWrap .led tbody tr.led-row");
+    await rows.nth(1).click();
+    assert.equal(await page.locator(".led-detail .led-context-link").count(), 0);
+    await rows.first().click();
+    await page.locator(".led-context-link").click();
+    await check(18, codex.key);
+    await page.goto("http://magpie.test/?view=sessions");
+    await page.locator(`.sm-sess[data-id="${claude.key}"] .who`).click();
+    await page.locator(".sess-context-link").click();
+    await check(30, claude.key);
+    assert.deepEqual(errors, []);
+  });
+
   test(`${engine}: the Context tab loads at once though context.js is slow`, async (t) => {
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
     t.after(() => browser.close());
@@ -200,8 +249,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       if (p === "/context.js" || p === "/api/state") order.push(p);
       await base(r);
     });
-    await page.addInitScript(() => { try { localStorage.clear(); localStorage.setItem("magpie.usageTab", "context"); } catch {} });
-    await page.goto("http://magpie.test/?view=usage");
+    await page.addInitScript(() => { try { localStorage.clear(); localStorage.setItem("magpie.contextHubTab", "window"); } catch {} });
+    await page.goto("http://magpie.test/?view=context");
     await page.locator(".ctx-agent", { hasText: "Codex" }).waitFor({ timeout: 2500 });
     assert.equal(asked[0], "7");
     assert.deepEqual(order.slice(0, 2), ["/context.js", "/api/state"], "the state is read once context.js is in");
@@ -229,8 +278,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       if (new URL(r.request().url()).pathname === "/api/state") await historyDrawn;
       await base(r);
     });
-    await page.addInitScript(() => { try { localStorage.clear(); localStorage.setItem("magpie.usageTab", "context"); } catch {} });
-    await page.goto("http://magpie.test/?view=usage");
+    await page.addInitScript(() => { try { localStorage.clear(); localStorage.setItem("magpie.contextHubTab", "window"); } catch {} });
+    await page.goto("http://magpie.test/?view=context");
     await page.waitForFunction(() => document.querySelectorAll(".ctx-agent").length === 2);
     drawn();
     await page.waitForFunction(() => [...document.querySelectorAll(".ctx-agent .ctx-who b")].map((b) => b.textContent).join() === "Codex,Claude Code");

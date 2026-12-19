@@ -114,6 +114,10 @@ type Memory struct {
 	Sensitivity  contextops.Sensitivity `yaml:"sensitivity,omitempty" json:"sensitivity,omitempty"`
 	SourceThread string                 `yaml:"source_thread,omitempty" json:"sourceThread,omitempty"`
 	SourceQuote  string                 `yaml:"source_quote,omitempty" json:"sourceQuote,omitempty"`
+	Evidence     *RecallEvidence        `yaml:"evidence,omitempty" json:"evidence,omitempty"`
+	Version      int                    `yaml:"version,omitempty" json:"version"`
+	Shared       bool                   `yaml:"shared,omitempty" json:"shared,omitempty"`
+	Usage        RecallUsage            `yaml:"-" json:"recallUsage,omitempty"`
 	Created      time.Time              `yaml:"created" json:"created"`
 	Updated      time.Time              `yaml:"updated" json:"updated"`
 	Links        []Link                 `yaml:"links,omitempty" json:"links,omitempty"`
@@ -147,7 +151,8 @@ type SearchQuery struct {
 	Offset    int      `json:"offset"`
 	Limit     int      `json:"limit"`
 	WithLinks bool     `json:"withLinks"`
-	TrackUse  bool     `json:"-"` // true for agent queries; false for UI browsing
+	TrackUse  bool     `json:"-"` // legacy trusted callers; only records returns
+	scope     *RecallScope
 }
 
 // SearchHit pairs a matched Memory with its composite score and direct links.

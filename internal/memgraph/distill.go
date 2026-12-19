@@ -431,7 +431,7 @@ func DistillSession(
 		// Non-identical overlaps with user-fixed or high-importance memories must NOT be silently dropped,
 		// so a 1-word contradiction ("always" -> "never") still reaches the conflict inbox.
 		if exactDup || (match != nil && !highWeight && bestSim >= 0.80 && act != "EVOLVE") {
-			recordRecall([]string{match.ID})
+			// A duplicate extraction is not a retrieval or an adoption.
 			out.Skipped++
 			continue
 		}
