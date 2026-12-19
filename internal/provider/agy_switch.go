@@ -663,10 +663,12 @@ func runAgyGuard(ctx context.Context, done chan struct{}, kr agyKeyring, targetU
 			continue
 		}
 		if !replacedRTs[curRT] {
-			clearIfMine()
+			// the user's own sign-in is on the timeline before the guard
+			// says it stopped, so whoever waits on that reads it there
 			if cur.Email != "" {
 				NoteAgyActive(targetUser, cur.Email, time.Now().UTC())
 			}
+			clearIfMine()
 			log.Printf("agy: keyring changed to %s outside magpie; stopping keyring guard", firstNonEmpty(cur.Email, "another account"))
 			return
 		}
