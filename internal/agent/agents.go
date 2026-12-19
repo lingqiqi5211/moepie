@@ -56,6 +56,12 @@ func init() {
 	}
 	// a Copilot CLI signed in inside a running distro (#723)
 	provider.CopilotWSLDirs = copilotWSLDirs
+	// a switch of agy's sign-in leaves the unified one the Antigravity app
+	// reads where the app is installed
+	provider.AgyDesktopInstalled = func() bool {
+		home, _ := homes()
+		return antigravityAppHere(home)
+	}
 	// the Codex app's app-server is restarted when magpie becomes Codex's
 	// provider for its used-up ChatGPT account, and when it stops being it;
 	// and when Codex is connected or disconnected, or its route otherwise

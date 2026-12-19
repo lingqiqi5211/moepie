@@ -117,14 +117,16 @@ func agyWorld(t *testing.T) *agyWorldT {
 	delete(googleState.tokens, "rc")
 	googleState.Unlock()
 
-	oldKR, oldFam, oldEnv, oldEvery, oldBackoff := agyKeyringHere, agyFamily, agyEnvOf, agyGuardEvery, agyGuardBackoff
+	oldKR, oldFam, oldEnv, oldEvery, oldBackoff, oldDesk := agyKeyringHere, agyFamily, agyEnvOf, agyGuardEvery, agyGuardBackoff, AgyDesktopInstalled
 	agyKeyringHere = func() (agyKeyring, error) { return w.kr, nil }
+	AgyDesktopInstalled = nil // can't be told: as installed
+	noteAgyUnifiedMissing("", false)
 	agyFamily = func(context.Context) ([]proc.Kin, error) { return nil, nil }
 	agyEnvOf = func(context.Context, int, ...string) (map[string]string, error) { return nil, proc.ErrNoEnv }
 	agyGuardEvery = 15 * time.Millisecond
 	t.Cleanup(func() {
 		stopAgyGuard()
-		agyKeyringHere, agyFamily, agyEnvOf, agyGuardEvery, agyGuardBackoff = oldKR, oldFam, oldEnv, oldEvery, oldBackoff
+		agyKeyringHere, agyFamily, agyEnvOf, agyGuardEvery, agyGuardBackoff, AgyDesktopInstalled = oldKR, oldFam, oldEnv, oldEvery, oldBackoff, oldDesk
 	})
 
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {

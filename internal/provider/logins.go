@@ -112,6 +112,13 @@ type savedLogin struct {
 	// Project is the Google Cloud project a Gemini CLI or Antigravity
 	// account's requests go to, when the user named one (google.go).
 	Project string `json:"project,omitempty"`
+	// AgyUnified is an Antigravity account's unified sign-in as agy keeps
+	// it (agy 1.5.30's track, which the Antigravity app reads), the JSON
+	// as agy stored it: taken when magpie finds agy or the app signed in
+	// to the account, or imported (agy_unified.go). Another OAuth client's
+	// than magpie's, so it is never renewed or served with, only put back
+	// in agy's unified entry when agy is switched to the account.
+	AgyUnified string `json:"agyUnified,omitempty"`
 	// Renewed is when magpie last refreshed a saved account's sign-in (a
 	// Claude one: when Claude Code last refreshed it, or ran on it for the
 	// keep-alive), and Lapsed why the vendor last refused to (logins_on.go,

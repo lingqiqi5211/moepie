@@ -257,17 +257,18 @@ func (s agySlots) Stat(ctx context.Context) (string, error) {
 var errAgyNoStamp = errors.New("this keyring has no change stamp")
 
 // agyHeld is what agy's sign-in store held before magpie writes to it:
-// live, the sign-in agy reads, and over, another one in the entry the
-// write goes to ("" for none). Both are backed up, and put back if the
-// switch fails.
+// live, the sign-in agy reads; legacy and unified, what each entry the
+// write goes to held ("" for none, or an entry it leaves); uni, whether
+// the flag was there. Backed up, and put back if the switch fails.
 type agyHeld struct {
-	live, over string
-	uni        bool
+	live, legacy, unified string
+	uni                   bool
 }
 
-// agyHold looks at what writing value to kr would write over. An entry
-// that can't be read can't be kept, so the write isn't made.
-func agyHold(ctx context.Context, kr agyKeyring, live, value string) (agyHeld, error) {
+// agyHold looks at what writing t to kr would write over. An entry that
+// can't be read can't be kept, so the write isn't made; one t leaves
+// isn't read.
+func agyHold(ctx context.Context, kr agyKeyring, live string, t agyTarget) (agyHeld, error) {
 	h := agyHeld{live: live}
 	s, ok := kr.(agySlots)
 	if !ok {
@@ -277,20 +278,41 @@ func agyHold(ctx context.Context, kr agyKeyring, live, value string) (agyHeld, e
 	if h.uni, err = s.onUnified(); err != nil {
 		return h, err
 	}
-	v, err := s.slotFor(value).Read(ctx)
-	switch {
-	case errors.Is(err, errAgyNoEntry):
-	case err != nil:
-		return h, err
-	case v != live:
-		h.over = v
+	read := func(k agyKeyring) (string, error) {
+		v, err := k.Read(ctx)
+		if errors.Is(err, errAgyNoEntry) {
+			return "", nil
+		}
+		return v, err
+	}
+	if t.legacy != "" {
+		if h.legacy, err = read(s.legacy); err != nil {
+			return h, err
+		}
+	}
+	if t.unified != "" {
+		if h.unified, err = read(s.unified); err != nil {
+			return h, err
+		}
 	}
 	return h, nil
 }
 
-// putBack undoes a write of value to kr: the entry written has what it
-// had, and agy reads the entry it read.
-func (h agyHeld) putBack(ctx context.Context, kr agyKeyring, value string) error {
+// other is a sign-in the write replaces besides the one agy reads: with
+// agy on its unified sign-in, what its older entry held.
+func (h agyHeld) other() string {
+	for _, v := range []string{h.legacy, h.unified} {
+		if v != "" && v != h.live {
+			return v
+		}
+	}
+	return ""
+}
+
+// putBack undoes a write of t to kr: each entry written has what it had,
+// and agy reads the entry it read. An entry that was empty can't be
+// emptied again: the flag then points agy at the other, which live is in.
+func (h agyHeld) putBack(ctx context.Context, kr agyKeyring, t agyTarget) error {
 	s, ok := kr.(agySlots)
 	if !ok {
 		if h.live == "" {
@@ -298,22 +320,21 @@ func (h agyHeld) putBack(ctx context.Context, kr agyKeyring, value string) error
 		}
 		return kr.Write(ctx, h.live)
 	}
-	uni, slot := h.uni, s.slotFor(value)
-	switch {
-	case h.over != "":
-		if err := slot.Write(ctx, h.over); err != nil {
-			return err
-		}
-	case h.live != "" && s.slotFor(h.live) == slot:
-		if err := slot.Write(ctx, h.live); err != nil {
-			return err
-		}
-	case h.live != "":
-		// the entry was empty, and can't be emptied again: agy is kept on
-		// the one live is in
-		uni = agyUnified(h.live)
+	var errs []error
+	if t.legacy != "" && h.legacy != "" {
+		errs = append(errs, s.legacy.Write(ctx, h.legacy))
 	}
-	return s.setFlag(uni)
+	if t.unified != "" && h.unified != "" {
+		errs = append(errs, s.unified.Write(ctx, h.unified))
+	}
+	uni := h.uni
+	stuckLegacy := t.legacy != "" && h.legacy == ""
+	stuckUnified := t.unified != "" && h.unified == ""
+	if h.live != "" && (uni && stuckUnified || !uni && stuckLegacy) {
+		uni = !uni
+	}
+	errs = append(errs, s.setFlag(uni))
+	return errors.Join(errs...)
 }
 
 // agyUnified is whether a stored sign-in is of agy's unified track

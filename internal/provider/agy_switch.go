@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,12 +23,15 @@ import (
 // when an Antigravity account is in switch-only mode (Provider.SwitchOnly or
 // per-account AccountModeSwitch), or when switched explicitly from the Agents
 // row's agy account picker (SwitchAgyLogin), picking it writes its Google
-// sign-in into agy's keyring entry (service "gemini", user "antigravity"),
-// which both agy CLI (including Orca's native agy chat sessions) and the
-// Antigravity 2.x desktop app read at start. magpie's own sign-ins are
-// Antigravity's OAuth client's, so they go there, and the flag that has
-// agy 1.5.30+ read its unified entry is taken away (agySlots); the unified
-// entry itself is left as it is.
+// sign-in into agy's keyring (service "gemini"), which agy CLI (including
+// Orca's native agy chat sessions) and the Antigravity desktop app read at
+// start. magpie's own sign-ins are Antigravity's OAuth client's, so they go
+// in the entry from before 1.5.30 (user "antigravity"), which every agy
+// reads; the account's unified sign-in, when magpie keeps one
+// (agy_unified.go), goes in the unified entry with the flag that has agy
+// 1.5.30+ and the app read it. Without one, the flag is taken away where
+// the app isn't installed, and left (newer agy and the app staying on the
+// account they had, AgyUnifiedMissing) where it is or may be.
 //
 // Switching is allowed while older agy CLI / Antigravity sessions are still
 // running: already-open sessions keep their old account in memory until they
@@ -40,18 +44,19 @@ import (
 // magpie), the guard stops automatically.
 //
 // Step by step, refused at the first failure:
-//  1. read the live keyring value (an unreadable keyring is unknown, refused);
-//  2. if agy already holds this exact account and refresh token, or its own
-//     unified sign-in to this account, write nothing and only update
-//     logins.json's order;
+//  1. read the live keyring value (an unreadable keyring is unknown, refused),
+//     and keep it with its magpie account when it is a unified sign-in;
+//  2. if agy already reads this account (its own unified sign-in to it, or
+//     this exact refresh token with no unified sign-in to put in place),
+//     write nothing and only update logins.json's order;
 //  3. renew the picked account's access token with Google first using
 //     antigravityApp's OAuth client (the same client agy uses);
 //  4. back up what agy reads now to 0600 agy-keyring-backup.json, and another
 //     sign-in the write would replace in the other entry to
 //     agy-keyring-backup-other.json;
-//  5. write the keyring in place and read it back to verify id_token_email and
-//     refresh_token, rolling back to the backup on mismatch or logins.json
-//     update failure;
+//  5. write the entries and the flag and read them back to verify
+//     id_token_email and refresh_token, putting back what was there on
+//     mismatch or logins.json update failure;
 //  6. if older agy / Antigravity processes were running at switch time, start
 //     (or update) the anti-overwrite keyring guard until they exit.
 
@@ -381,8 +386,7 @@ type agyGuardSnapshot struct {
 	active      bool
 	kr          agyKeyring
 	targetUser  string
-	targetRT    string
-	targetRaw   string
+	target      agyTarget
 	watchApp    bool
 	watchPIDs   map[int]bool
 	replacedRTs map[string]bool
@@ -397,20 +401,13 @@ func pauseAgyGuard() agyGuardSnapshot {
 		active:      agyGuardState.active,
 		kr:          agyGuardState.kr,
 		targetUser:  agyGuardState.targetUser,
-		targetRT:    agyGuardState.targetRT,
-		targetRaw:   agyGuardState.targetRaw,
+		target:      agyGuardState.target,
 		watchApp:    agyGuardState.watchApp,
 		watchPIDs:   maps.Clone(agyGuardState.watchPIDs),
 		replacedRTs: maps.Clone(agyGuardState.replacedRTs),
 	}
 	cancel, done := agyGuardState.cancel, agyGuardState.done
-	agyGuardState.active = false
-	agyGuardState.kr = nil
-	agyGuardState.targetUser, agyGuardState.targetRT, agyGuardState.targetRaw = "", "", ""
-	agyGuardState.watchApp = false
-	agyGuardState.watchPIDs = nil
-	agyGuardState.replacedRTs = nil
-	agyGuardState.cancel, agyGuardState.done = nil, nil
+	clearAgyGuardLocked()
 	agyGuardState.Unlock()
 	if cancel != nil {
 		cancel()
@@ -425,16 +422,20 @@ func resumeAgyGuard(snap agyGuardSnapshot) {
 	if !snap.active || snap.kr == nil {
 		return
 	}
-	var initialStamp string
-	var hasStamp bool
-	if st, ok := snap.kr.(agyKeyringStatter); ok {
-		sctx, scancel := context.WithTimeout(context.Background(), keychainWait)
-		if stamp, serr := st.Stat(sctx); serr == nil {
-			initialStamp, hasStamp = stamp, true
-		}
-		scancel()
+	initialStamp, hasStamp := agyStampOf(snap.kr)
+	startAgyGuard(snap.kr, snap.targetUser, snap.target, nil, initialStamp, hasStamp, AgyRunning{}, snap)
+}
+
+// agyStampOf is kr's change stamp now, when it gives one.
+func agyStampOf(kr agyKeyring) (string, bool) {
+	st, ok := kr.(agyKeyringStatter)
+	if !ok {
+		return "", false
 	}
-	startAgyGuard(snap.kr, snap.targetUser, snap.targetRT, snap.targetRaw, nil, initialStamp, hasStamp, AgyRunning{}, snap)
+	sctx, scancel := context.WithTimeout(context.Background(), keychainWait)
+	defer scancel()
+	stamp, err := st.Stat(sctx)
+	return stamp, err == nil
 }
 
 var agyGuardState struct {
@@ -442,13 +443,23 @@ var agyGuardState struct {
 	active      bool
 	kr          agyKeyring
 	targetUser  string
-	targetRT    string
-	targetRaw   string
+	target      agyTarget
 	watchApp    bool
 	watchPIDs   map[int]bool
 	replacedRTs map[string]bool
 	cancel      context.CancelFunc
 	done        chan struct{}
+}
+
+// clearAgyGuardLocked empties the guard's state; its lock is held.
+func clearAgyGuardLocked() {
+	agyGuardState.active = false
+	agyGuardState.kr = nil
+	agyGuardState.targetUser, agyGuardState.target = "", agyTarget{}
+	agyGuardState.watchApp = false
+	agyGuardState.watchPIDs = nil
+	agyGuardState.replacedRTs = nil
+	agyGuardState.cancel, agyGuardState.done = nil, nil
 }
 
 func agyGuardActive() bool {
@@ -470,7 +481,10 @@ func stopAgyGuardIfUser(user string) {
 	}
 }
 
-func startAgyGuard(kr agyKeyring, targetUser, targetRT, targetRaw string, oldRTs []string, initialStamp string, hasStamp bool, running AgyRunning, prev agyGuardSnapshot) {
+// startAgyGuard holds kr to target, user's, against the sign-ins oldRTs
+// (and those a guard still running held it against) written back while
+// the processes running watches run.
+func startAgyGuard(kr agyKeyring, targetUser string, target agyTarget, oldRTs []string, initialStamp string, hasStamp bool, running AgyRunning, prev agyGuardSnapshot) {
 	agyGuardState.Lock()
 	oldCancel, oldDone := agyGuardState.cancel, agyGuardState.done
 	watchApp := running.App
@@ -497,11 +511,11 @@ func startAgyGuard(kr agyKeyring, targetUser, targetRT, targetRaw string, oldRTs
 			replacedRTs[rt] = true
 		}
 	}
-	delete(replacedRTs, targetRT)
+	for rt := range target.rts() {
+		delete(replacedRTs, rt)
+	}
 	if (!watchApp && len(watchPIDs) == 0) || len(replacedRTs) == 0 {
-		agyGuardState.active = false
-		agyGuardState.kr = nil
-		agyGuardState.cancel, agyGuardState.done = nil, nil
+		clearAgyGuardLocked()
 		agyGuardState.Unlock()
 		if oldCancel != nil {
 			oldCancel()
@@ -516,8 +530,7 @@ func startAgyGuard(kr agyKeyring, targetUser, targetRT, targetRaw string, oldRTs
 	agyGuardState.active = true
 	agyGuardState.kr = kr
 	agyGuardState.targetUser = targetUser
-	agyGuardState.targetRT = targetRT
-	agyGuardState.targetRaw = targetRaw
+	agyGuardState.target = target
 	agyGuardState.watchApp = watchApp
 	agyGuardState.watchPIDs = watchPIDs
 	agyGuardState.replacedRTs = replacedRTs
@@ -538,7 +551,7 @@ func startAgyGuard(kr agyKeyring, targetUser, targetRT, targetRaw string, oldRTs
 		<-oldDone
 	}
 
-	go runAgyGuard(ctx, done, kr, targetUser, targetRT, targetRaw, initialStamp, hasStamp, wApp, wPIDs, rRTs, interval, backoff)
+	go runAgyGuard(ctx, done, kr, targetUser, target, initialStamp, hasStamp, wApp, wPIDs, rRTs, interval, backoff)
 }
 
 // agyKeyringShouldBackoff reports whether err looks like a denied, cancelled,
@@ -563,7 +576,7 @@ func agyKeyringShouldBackoff(err error) bool {
 	return false
 }
 
-func runAgyGuard(ctx context.Context, done chan struct{}, kr agyKeyring, targetUser, targetRT, targetRaw, initialStamp string, hasStamp, watchApp bool, watchPIDs map[int]bool, replacedRTs map[string]bool, interval, backoff time.Duration) {
+func runAgyGuard(ctx context.Context, done chan struct{}, kr agyKeyring, targetUser string, target agyTarget, initialStamp string, hasStamp, watchApp bool, watchPIDs map[int]bool, replacedRTs map[string]bool, interval, backoff time.Duration) {
 	defer close(done)
 	if interval <= 0 {
 		interval = 30 * time.Second
@@ -571,13 +584,7 @@ func runAgyGuard(ctx context.Context, done chan struct{}, kr agyKeyring, targetU
 	clearIfMine := func() {
 		agyGuardState.Lock()
 		if agyGuardState.done == done {
-			agyGuardState.active = false
-			agyGuardState.kr = nil
-			agyGuardState.targetUser, agyGuardState.targetRT, agyGuardState.targetRaw = "", "", ""
-			agyGuardState.watchApp = false
-			agyGuardState.watchPIDs = nil
-			agyGuardState.replacedRTs = nil
-			agyGuardState.cancel, agyGuardState.done = nil, nil
+			clearAgyGuardLocked()
 		}
 		agyGuardState.Unlock()
 	}
@@ -636,7 +643,7 @@ func runAgyGuard(ctx context.Context, done chan struct{}, kr agyKeyring, targetU
 			continue
 		}
 		rctx, rcancel := context.WithTimeout(ctx, agyKeyWait)
-		live, err := kr.Read(rctx)
+		found, cur, err := target.look(rctx, kr, replacedRTs)
 		rcancel()
 		if ctx.Err() != nil {
 			return
@@ -649,20 +656,15 @@ func runAgyGuard(ctx context.Context, done chan struct{}, kr agyKeyring, targetU
 			continue
 		}
 		backoffUntil = time.Time{}
-		cur, err := agyParse(live)
-		if err != nil {
-			continue
-		}
-		curRT := cur.refreshToken()
-		if curRT == targetRT {
+		switch found {
+		case agyLookHeld:
 			if observedOK {
 				lastStamp, haveStamp = observedStamp, true
 			} else {
 				refreshStamp()
 			}
 			continue
-		}
-		if !replacedRTs[curRT] {
+		case agyLookOutside:
 			// the user's own sign-in is on the timeline before the guard
 			// says it stopped, so whoever waits on that reads it there
 			if cur.Email != "" {
@@ -672,20 +674,19 @@ func runAgyGuard(ctx context.Context, done chan struct{}, kr agyKeyring, targetU
 			log.Printf("agy: keyring changed to %s outside magpie; stopping keyring guard", firstNonEmpty(cur.Email, "another account"))
 			return
 		}
-		// An older process overwrote the keyring back to a replaced account: restore target.
-		toWrite := targetRaw
-		if s, err := agyParse(targetRaw); err == nil {
+		// An older process overwrote the keyring back to a replaced account:
+		// restore all the target, both entries and the flag as the switch left them.
+		if s, err := agyParse(target.legacy); err == nil {
 			if exp := s.expiry(); exp.IsZero() || time.Until(exp) <= 5*time.Minute {
 				rctx, rcancel := context.WithTimeout(ViaLogin(ctx, "antigravity", targetUser), 20*time.Second)
-				if fresh, rerr := agyRenew(rctx, targetRaw); rerr == nil {
-					toWrite = fresh
-					targetRaw = fresh
+				if fresh, rerr := agyRenew(rctx, target.legacy); rerr == nil {
+					target.legacy = fresh
 				}
 				rcancel()
 			}
 		}
 		wctx, wcancel := context.WithTimeout(ctx, agyKeyWait)
-		err = kr.Write(wctx, toWrite)
+		err = target.apply(wctx, kr)
 		wcancel()
 		if ctx.Err() != nil {
 			return
@@ -749,11 +750,17 @@ func agyOnAlready(kr agyKeyring, user, live string, old agyStored, ls []sideLogi
 		return err
 	}
 	prev := pauseAgyGuard()
-	if prev.active && prev.targetRT != old.refreshToken() {
+	if prev.active && !prev.target.rts()[old.refreshToken()] {
+		// what agy reads is held: its unified entry with the flag, or the
+		// entry from before
+		target := agyTarget{legacy: live}
+		if _, ok := kr.(agySlots); ok && agyUnified(live) {
+			target = agyTarget{unified: live, flag: agyFlagOn}
+		}
 		lc, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		running, _ := agyRunningNow(lc)
 		cancel()
-		startAgyGuard(kr, user, old.refreshToken(), live, []string{prev.targetRT}, "", false, running, prev)
+		startAgyGuard(kr, user, target, slices.Collect(maps.Keys(prev.target.rts())), "", false, running, prev)
 		NoteAgyActive(prev.targetUser, user, time.Now())
 	} else {
 		resumeAgyGuard(prev)
@@ -770,6 +777,7 @@ func agyOnAlready(kr agyKeyring, user, live string, old agyStored, ls []sideLogi
 func switchAntigravityAgyKeyring(user string) error {
 	agySwitchMu.Lock()
 	defer agySwitchMu.Unlock()
+	noteAgyUnifiedMissing("", false)
 
 	gs := googleLogins("antigravity")
 	var target *googleLogin
@@ -799,14 +807,24 @@ func switchAntigravityAgyKeyring(user string) error {
 	case err != nil:
 		return fmt.Errorf("magpie couldn't read agy's sign-in in %s, so it doesn't know who agy is signed in to; nothing was changed (%v)", kr.Where(), err)
 	}
+	_, slotted := kr.(agySlots)
 	var old agyStored
 	if live != "" {
 		if old, err = agyParse(live); err != nil {
 			return fmt.Errorf("agy's sign-in in %s isn't one magpie can read; nothing was changed", kr.Where())
 		}
-		// its own unified sign-in stays: magpie's is another client's, and
-		// agy would be put back on the track from before 1.5.30 for nothing
-		if rt := old.refreshToken(); strings.EqualFold(old.Email, target.User) && rt != "" && (rt == target.acct.auth.RefreshToken || agyUnified(live)) {
+		// a unified sign-in agy or the app made is kept with its account,
+		// to be put back when agy is switched to it again
+		keepAgyUnified(live)
+	}
+	uni := ""
+	if slotted {
+		uni = agyUnifiedSaved(target.User)
+	}
+	if live != "" {
+		// its own unified sign-in to this account stays; its sign-in from
+		// before stays too unless there is a unified one to put beside it
+		if rt := old.refreshToken(); strings.EqualFold(old.Email, target.User) && rt != "" && (agyUnified(live) || rt == target.acct.auth.RefreshToken && uni == "") {
 			return agyOnAlready(kr, target.User, live, old, ls)
 		}
 	}
@@ -841,13 +859,28 @@ func switchAntigravityAgyKeyring(user string) error {
 			googleState.Unlock()
 		}
 	}
+	// what goes where: the sign-in from before always, for agy 1.5.29 and
+	// earlier; the unified one with its flag when magpie keeps one; else
+	// the flag taken away only where the app, which reads unified sign-ins
+	// alone, isn't installed
+	t := agyTarget{legacy: fresh}
+	missing := false
+	switch {
+	case !slotted:
+	case uni != "":
+		t.unified, t.flag = uni, agyFlagOn
+	case agyDesktopNotThere():
+		t.flag = agyFlagOff
+	default:
+		missing = true
+	}
 	hctx, hcancel := context.WithTimeout(context.Background(), keychainAsk)
-	held, err := agyHold(hctx, kr, live, fresh)
+	held, err := agyHold(hctx, kr, live, t)
 	hcancel()
 	if err != nil {
 		return fmt.Errorf("magpie couldn't read the sign-in in %s it would write over; nothing was changed (%v)", kr.Where(), err)
 	}
-	for _, b := range []struct{ path, value string }{{agyBackupPath(), held.live}, {agyBackupOtherPath(), held.over}} {
+	for _, b := range []struct{ path, value string }{{agyBackupPath(), held.live}, {agyBackupOtherPath(), held.other()}} {
 		if b.value == "" {
 			continue
 		}
@@ -858,7 +891,7 @@ func switchAntigravityAgyKeyring(user string) error {
 	prevGuard := pauseAgyGuard()
 	putBack := func() {
 		pctx, pcancel := context.WithTimeout(context.Background(), keychainAsk)
-		err := held.putBack(pctx, kr, fresh)
+		err := held.putBack(pctx, kr, t)
 		pcancel()
 		if err != nil {
 			log.Printf("agy: putting back the sign-in agy had: %v (a copy is in %s)", err, agyBackupPath())
@@ -866,17 +899,16 @@ func switchAntigravityAgyKeyring(user string) error {
 		resumeAgyGuard(prevGuard)
 	}
 	wctx, wcancel := context.WithTimeout(context.Background(), keychainAsk)
-	err = kr.Write(wctx, fresh)
+	err = t.apply(wctx, kr)
 	wcancel()
 	if err != nil {
 		putBack()
 		return fmt.Errorf("%s didn't take %s's sign-in: %w", kr.Where(), target.User, err)
 	}
 	vctx, vcancel := context.WithTimeout(context.Background(), keychainAsk)
-	back, err := kr.Read(vctx)
+	err = t.holds(vctx, kr)
 	vcancel()
-	got, perr := agyParse(back)
-	if err != nil || perr != nil || !strings.EqualFold(got.Email, want.Email) || got.refreshToken() != want.refreshToken() {
+	if err != nil {
 		putBack()
 		return fmt.Errorf("%s didn't keep %s's sign-in; agy is left on the account it had", kr.Where(), target.User)
 	}
@@ -887,27 +919,36 @@ func switchAntigravityAgyKeyring(user string) error {
 	switchedAt := time.Now().UTC()
 	_ = writePrivate(agySwitchedPath(), []byte(switchedAt.Format(time.RFC3339Nano)))
 	NoteAgyActive(old.Email, want.Email, switchedAt)
-	// the sign-ins written over: the one agy read, and another one in the
-	// entry written (the app's, while agy was on its unified one), which the
-	// app running on it would write back when it renews
+	if missing {
+		// newer agy reads the entry written too when the flag is gone or
+		// the unified entry was empty (agy read the older one then); the
+		// app stays on its own either way. Nothing more is read for it.
+		newAgy := held.uni && live != "" && live != held.legacy
+		noteAgyUnifiedMissing(target.User, newAgy)
+		stay := "the Antigravity app stays"
+		if newAgy {
+			stay = "newer agy and the Antigravity app stay"
+		}
+		log.Printf("agy: %s has no unified sign-in in magpie: agy 1.5.29 and earlier use it; %s on the account they had until it is signed in once in agy or the app", target.User, stay)
+	}
+	// the sign-ins written over, in either entry, and the one agy read when
+	// it reads another now: an older process on one writes it back when it
+	// renews. With the unified entry and the flag left, the sign-in there
+	// isn't written over.
+	mine := t.rts()
+	over := []string{held.legacy, held.unified}
+	if !missing || live == held.legacy {
+		over = append(over, live)
+	}
 	var replaced []string
-	over, _ := agyParse(held.over)
-	for _, rt := range []string{old.refreshToken(), over.refreshToken()} {
-		if rt != "" && rt != want.refreshToken() {
-			replaced = append(replaced, rt)
+	for _, v := range over {
+		if p, err := agyParse(v); err == nil && p.refreshToken() != "" && !mine[p.refreshToken()] {
+			replaced = append(replaced, p.refreshToken())
 		}
 	}
 	if (len(replaced) > 0 && !running.none()) || (prevGuard.active && (prevGuard.watchApp || len(prevGuard.watchPIDs) > 0)) {
-		var initialStamp string
-		var hasStamp bool
-		if st, ok := kr.(agyKeyringStatter); ok {
-			sctx, scancel := context.WithTimeout(context.Background(), keychainWait)
-			if stamp, serr := st.Stat(sctx); serr == nil {
-				initialStamp, hasStamp = stamp, true
-			}
-			scancel()
-		}
-		startAgyGuard(kr, want.Email, want.refreshToken(), fresh, replaced, initialStamp, hasStamp, running, prevGuard)
+		initialStamp, hasStamp := agyStampOf(kr)
+		startAgyGuard(kr, want.Email, t, replaced, initialStamp, hasStamp, running, prevGuard)
 		log.Printf("agy: signed in to %s (was %s; guarding keyring while %s runs)", want.Email, firstNonEmpty(old.Email, "no one"), firstNonEmpty(strings.Join(running.names(), ", "), "older processes"))
 	} else {
 		stopAgyGuard()
