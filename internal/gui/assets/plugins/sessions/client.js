@@ -1241,6 +1241,12 @@ magpie.plugin("sessions", (ctx) => {
     if (s.wsl) line("WSL", s.wsl);
     if (s.cwd) line(t("Folder"), s.cwd);
     line(t("Session ID"), s.id, copyBtn(s.id, t("Session id")));
+    if (s.id && !featuresOff.has("context") && magpie.page("context")?.diagnose) {
+      const go = el("button", "text sess-context-link", t("Window diagnostics"));
+      go.type = "button";
+      go.onclick = () => magpie.call("context", "diagnose", { agent: s.agent, session: s.id });
+      line(t("Context"), go);
+    }
     if (s.resume) line(t("Resume"), el("code", "", s.resume), copyBtn(s.resume, t("Resume command")));
     for (const c of s.carry || []) {
       const agent = agentOf(c.agent).name;

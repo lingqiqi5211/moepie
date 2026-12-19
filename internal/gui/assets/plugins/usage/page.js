@@ -150,7 +150,6 @@ async function loadUsage(asked) {
   if (asked && usageTab === "usage") quotasOpened();
   if (usageTab === "sessions") return loadSessions();
   if (usageTab === "requests") return loadLedger(asked && ledger && ledgerWant === ledParams({ offset: ledOffset, limit: LED_PAGE }) ? "open" : false);
-  if (usageTab === "context") return window.loadContext?.();
   // the figures on hand are this period's: opened again (its tab pressed
   // while on it, the Overview's tab) they stay, and are read again behind
   // them as the timer reads them, so the page neither empties nor moves
@@ -226,14 +225,14 @@ function renderPeriod(loading) {
   slide(seg, "period");
 }
 
-// On a phone the head's period, Sessions' range and Context's days are
+// On a phone the head's period and Sessions' range are
 // one menu, "7 days ⌄", over whichever of them the tab shows, so the tabs
 // are the head's one strip there (app.css hides the strips). It follows
 // that strip as each tab redraws its own, and a pick clicks the strip's
 // option, so every choice keeps the one handler it has.
 {
   const b = $("#usageRangeMenu");
-  const strips = ["#period", "#sessRange", "#ctxRange"].map((q) => $(q));
+  const strips = [$("#period"), $("#sessRange")];
   const shown = () => {
     const box = strips.find((x) => !x.hidden);
     const seg = box && (box.matches(".segs") ? box : box.querySelector(".segs"));
@@ -2605,6 +2604,17 @@ function ledDetail(r, cols) {
     dd.append(go);
     dl.append(el("dt", "", t("Routing")), dd);
   }
+  if (r.route_id && !r.computer && !featuresOff.has("context") && magpie.page("context")?.diagnose) {
+    const go = el("button", "text led-context-link", t("Window diagnostics"));
+    go.type = "button";
+    go.onclick = (e) => {
+      e.stopPropagation();
+      magpie.call("context", "diagnose", { requestID: r.route_id, time: r.t });
+    };
+    const dd = el("dd");
+    dd.append(go);
+    dl.append(el("dt", "", t("Context")), dd);
+  }
   if (r.computerName) add("Computer", r.computerName);
   // the client's own name, for one the user counts as an agent (#1958)
   add("Client", r.client);
@@ -4766,7 +4776,9 @@ function ledSaid(p, model) {
   return part;
 }
 
-const USAGE_TABS = [["usage", "Overview"], ["requests", "Requests"], ["sessions", "Sessions"], ["context", "Context"]];
+// Usage › Context moved out: the top-level Context page (plugins/context)
+// is where a window's make-up is reviewed now, so Usage keeps three tabs
+const USAGE_TABS = [["usage", "Overview"], ["requests", "Requests"], ["sessions", "Sessions"]];
 let usageTab = "usage";
 // the allowance cards drawn while the Overview is out of sight: none. A read
 // of the quotas, a refresh or a page's summary asked for them on every page
@@ -4917,16 +4929,13 @@ function renderUsageTab() {
   }
   slide(seg, "usageTab");
   const on = usageTab === "sessions";
-  // the Context tab has its own range, in its pane
-  $("#period").hidden = on || usageTab === "context";
+  $("#period").hidden = on;
   const srcEl = $("#usageSource");
   if (srcEl) srcEl.hidden = usageTab !== "usage";
   $("#sessRange").hidden = !on;
-  $("#ctxRange").hidden = usageTab !== "context";
   $("#usagePane").hidden = usageTab !== "usage";
   $("#ledgerPane").hidden = usageTab !== "requests";
   $("#sessionsPane").hidden = !on;
-  $("#contextPane").hidden = usageTab !== "context";
   if (quotasStale && quotas && view === "usage" && usageTab === "usage" && !quotasStaleFrame) {
     // the page shows first, with the cards as they were; they are drawn
     // anew on the next frame, outside the click that opened it
@@ -6250,7 +6259,6 @@ let usageFlight = null, usageQueued = false, usageQueuedNow = false;
 function usageDrawn() {
   if (usageTab === "sessions") return !!(sessions && sessStats);
   if (usageTab === "requests") return !!ledger;
-  if (usageTab === "context") return true; // loadContext keeps what it drew when nothing changed
   return !!usage && !$("#view-usage").classList.contains("loading");
 }
 function refreshUsage(now = false) {
@@ -6267,8 +6275,6 @@ function refreshUsage(now = false) {
       } else if (usageTab === "requests") {
         // the newest page takes the requests as they come; an older one stays put
         if (ledger && (want || !ledOffset)) await loadLedger(true);
-      } else if (usageTab === "context") {
-        await window.loadContext?.();
       } else {
         // the reader asking reads the allowances afresh, a Claude account's by
         // running Claude Code's own /usage (the backend runs it at most once in 30s)
@@ -6324,7 +6330,7 @@ document.addEventListener("visibilitychange", usageTicks);
 window.addEventListener("focus", usageTicks);
 usageTicks();
 // opened from the tray panel's Usage tab: on the Requests of one provider or agent
-if (mode === "window" && params.get("view") === "usage") {
+if (mode === "window" && params.get("view") === "usage" && params.get("tab") !== "context") {
   // An explicit destination takes precedence over the remembered tab.
   const tab = params.get("tab");
   if (tab === "requests" || tab === "usage") usageTab = tab;

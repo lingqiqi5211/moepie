@@ -1,5 +1,5 @@
 // The Usage page: the allowances, what was spent and on what, the
-// sessions, each request, and what filled the context window.
+// sessions and each request. Window diagnostics belongs to Context.
 //
 // A page the Usage plugin adds to the window (kernel.js), its words in
 // i18n.js beside this file. This file registers the page and its markup,
@@ -21,7 +21,6 @@ magpie.plugin("usage", (ctx) => {
     <div class="segs" id="period"></div>
     <div class="segs" id="usageSource" hidden></div>
     <div class="segs" id="sessRange" hidden></div>
-    <span class="ctx-range" id="ctxRange" hidden></span>
     <button class="usage-range-menu" id="usageRangeMenu" type="button" aria-haspopup="menu" hidden></button>
     <span class="grow"></span>
     <span class="usage-refresh" id="usageRefresh">
@@ -132,7 +131,6 @@ magpie.plugin("usage", (ctx) => {
     <p class="usage-note" id="ledScope" data-t>Gateway and session-log calls; local rejections excluded from totals.</p>
     <p class="usage-note" id="ledNote"></p>
   </div>
-  <div class="usage-pane ctx-pane" id="contextPane" hidden></div>
   <div class="usage-pane sess-pane" id="sessionsPane" hidden>
     <div class="sess-tools">
       <button class="sess-pick" id="sessAgent" type="button" hidden></button>

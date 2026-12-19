@@ -78,6 +78,8 @@ const usage = `magpie — one place to pick every agent's model
   magpie azure [on https://<account>.blob.core.windows.net/<container>|set k=v…|now|off]   the same in an Azure Blob Storage container (magpie azure help)
 
   magpie library [sync|instructions|mcp|skill]   the instructions, MCP servers and skills written into every agent (magpie library help)
+  magpie mem [search|context|graph|add|evolve|inbox|status]   local Markdown memory & knowledge graph CLI (0 MB resident)
+  magpie context [review|clean --dry-run]        cross-asset context review & dry-run cleanup preview
 
   magpie providers                list your providers: host, key, models, who uses them
   magpie presets                  the vendors magpie knows: add one with just a key
@@ -392,6 +394,8 @@ func run(args []string) error {
 			return toolsCmd(args[1:])
 		case "tool":
 			return toolCmd(args[1:])
+		case "mem", "memory":
+			return memCmd(args[1:])
 		case "uninstall":
 			// what the app starts as it quits from Settings › Uninstall
 			// magpie: nothing is made again before its folders go
@@ -547,6 +551,8 @@ func run(args []string) error {
 		return visibleCmd(args[1:])
 	case "search":
 		return searchCmd(args[1:])
+	case "context":
+		return contextCmd(args[1:])
 	case "groups":
 		return groups()
 	case "group":

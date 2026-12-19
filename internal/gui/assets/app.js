@@ -4409,6 +4409,7 @@ async function load(again) {
     // does: drawn again only on a change, with no skeleton between; on the
     // Overview, where the allowances are, that is opening them (#1588)
     if (view === "usage") await magpie.call("usage", "refresh", again);
+    if (view === "context") await magpie.call("context", "refresh", again);
     // the Masking page names agents and providers from what came back
     if (view === "masking") await magpie.call("masking", "refresh", again);
     // so is an open sync form (WebDAV, export, import): its passwords are

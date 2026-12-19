@@ -23,6 +23,7 @@ const assets = path.resolve(__dirname, "../assets");
 // each in its group of the tab, its place there, and saying where it shows
 const PLUGINS = [
   { id: "budget", group: "gateway", order: 4, where: ["Models › Gateway"], name: "Key limits", sub: "Hold each gateway key to the tokens or estimated cost you set for it", one: "1 key with a limit", many: "{n} keys with a limit" },
+  { id: "context", group: "pages", order: 6, where: ["Insights › Context"], name: "Context", sub: "Review, organize, clean and tune your agents' context, memory, skills and tools" },
   { id: "gateway", group: "pages", order: 4, where: ["Models › Gateway"], name: "Gateway page", sub: "The gateway's state, keys and settings, how to connect a client and its models", one: "1 gateway key", many: "{n} gateway keys" },
   { id: "groups", group: "gateway", order: 3, where: ["Models › Routing"], name: "Routing groups", sub: "Several models agents pick as one: each request goes to the right one, and to the next when one fails", one: "1 group in use", many: "{n} groups in use" },
   { id: "library", group: "pages", order: 2, where: ["Work › Library"], name: "Library", sub: "Instructions, MCP servers, skills and hooks, kept once and given to every agent", one: "1 item given to agents", many: "{n} items given to agents" },
@@ -41,7 +42,7 @@ const PLUGINS = [
 // and Usage pages, the routing strategies, the gateway middleware, privacy
 // masking, web search, key limits and plugin tools, which are essential,
 // and two routing groups the user made
-const START = { budget: [true, 0], gateway: [true, 0], groups: [false, 2], library: [false, 0], middleware: [true, 0], otel: [false, 0], redact: [true, 0], rotation: [true, 0], routing: [true, 0], search: [true, 0], sessions: [false, 0], tools: [true, 0], usage: [true, 0], warmups: [false, 0] };
+const START = { budget: [true, 0], context: [false, 0], gateway: [true, 0], groups: [false, 2], library: [false, 0], middleware: [true, 0], otel: [false, 0], redact: [true, 0], rotation: [true, 0], routing: [true, 0], search: [true, 0], sessions: [false, 0], tools: [true, 0], usage: [true, 0], warmups: [false, 0] };
 
 // no built-in has settings now (the Gateway page's callsPage is gone): a
 // fixture's on the Gateway page's row, as pluginrt.SchemaOf makes them
@@ -166,9 +167,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await pluginTabs(page, side).first().waitFor();
         // Built-in first, in the page's language
         // with how many, once they are read
-        await page.waitForFunction((side) => /14$/.test(document.querySelector(side ? ".nav-sub:not(.leaving) .nav-s" : "#view-plugins .lib-tabs .opt").textContent.trim()), side);
+        await page.waitForFunction((side) => /15$/.test(document.querySelector(side ? ".nav-sub:not(.leaving) .nav-s" : "#view-plugins .lib-tabs .opt").textContent.trim()), side);
         const first = (await pluginTabs(page, side).first().textContent()).trim();
-        assert.equal(first, await page.evaluate((side) => t("Built-in") + (side ? "14" : " · 14"), side), where);
+        assert.equal(first, await page.evaluate((side) => t("Built-in") + (side ? "15" : " · 15"), side), where);
         if (lang !== "en") assert.notEqual(first, "Built-in", `${where}: Built-in translated`);
         await builtinTab(page, side);
         assert.ok(await page.locator("#view-plugins .pm-find").isHidden(), `${where}: no search on Built-in`);

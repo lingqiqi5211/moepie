@@ -4,8 +4,8 @@
 // much the vendor read from its cache and where the session is; the parts
 // that fill it as a bar or as blocks, with tags to pick one; its contents,
 // largest first; and the session's prompts request by request. Routing
-// shows the card for the request it tells of; the Usage page's Context tab
-// scores each agent's use of its window, tags it, and lists its sessions.
+// shows the card for the request it tells of. Window diagnostics uses it
+// with the gateway's history, live trace and parameter replay.
 (() => {
   const PARTS = ["system", "tools", "skills", "memory", "files", "results", "chat"];
   const PART_NAMES = {
@@ -616,7 +616,12 @@
         b.onpointerenter = () => show(i);
         b.onfocus = () => { rove(i); show(i); };
         b.onblur = hide;
-        b.onclick = (e) => { e.stopPropagation(); cvPin = S[i].id; rove(i); mark(i); };
+        b.onclick = (e) => {
+          e.stopPropagation();
+          cvPin = S[i].id;
+          rove(i);
+          mark(i);
+        };
         b.onkeydown = (e) => {
           // Escape unpins, back on the request drawn
           if (e.key === "Escape") {
@@ -711,6 +716,7 @@
     const fill = (r, o) => {
       opts = o;
       onTab = o.onTab;
+      card.classList.toggle("ctx-point-only", !!o.pointOnly);
       const p = r.prompt;
       if (!p) {
         card.replaceChildren();
@@ -918,6 +924,7 @@
       for (const key of ["head", "top", "foot"]) parts[key] = morph(parts[key], { head, top, foot }[key]);
     };
     card.ctxUpdate = fill;
+    card.ctxDispose = () => cardSizes.unobserve(card);
     fill(r, opts);
     return card;
   }
@@ -950,16 +957,7 @@
   window.openCtxText = openCtxText;
   window.ctxFmt = fmtK;
 
-  // ---------- the Usage page's Context tab ----------
-
-  const CTX_RANGES = [["1", "Today"], ["7", "7 days"], ["30", "30 days"]];
-  let ctxDays = "7";
-  try { const d = localStorage.getItem("magpie.ctxDays"); if (CTX_RANGES.some(([id]) => id === d)) ctxDays = d; } catch {}
-  let ctxData = null, ctxJSON = "", ctxRead = 0, ctxOpen = "", ctxAgent = "all";
-  // the days the pane shows "Reading…" for: a second read before the history
-  // answers (the page opened, then the first state's refresh) leaves it be,
-  // so the advice drawn meanwhile keeps its entrance
-  let ctxWaiting = "";
+  // ---------- the Context page’s Window diagnostics ----------
 
   const SCORE_NAMES = { cache: "Cache", lean: "Lean start", pace: "Pace", reliable: "Reliability" };
   const SCORE_NOTES = {
@@ -1009,7 +1007,7 @@
     return bar;
   }
 
-  function agentCard(a) {
+  function agentCard(a, onRequest) {
     const card = el("div", "ctx-agent");
     const head = el("div", "ctx-agent-head");
     const who = el("div", "ctx-who");
@@ -1085,16 +1083,14 @@
     if (a.latestId) {
       const go = el("button", "text", t("Latest request"));
       go.type = "button";
-      go.dataset.feature = "routing"; // it opens on the Routing page
-      go.onclick = () => window.openRoute(a.latestId, a.latestTime, { context: true }).catch(statusErr);
+      go.onclick = () => onRequest(a.latestId, a.latestTime);
       foot.append(go);
     }
     card.append(head, scores, tags, facts, mix, foot);
     return card;
   }
 
-  function sessionRow(s) {
-    const open = ctxOpen === s.agent + "\x00" + s.key;
+  function sessionRow(s, open, selectedID, onPick) {
     const box = el("div", "ctx-sess" + (open ? " open" : ""));
     const row = el("button", "ctx-sess-row");
     row.type = "button";
@@ -1108,34 +1104,13 @@
     const peak = el("span", "ctx-sess-peak " + tone, s.window ? pct(fill) : fmtK(s.peak));
     peak.dataset.tt = t("Its largest prompt: {tokens} of {window}", { tokens: fmtK(s.peak), window: fmtK(s.window) });
     const meta = el("span", "ctx-sess-meta", count(s.requests, "1 request", "{n} requests") + (s.compacts ? " · " + count(s.compacts, "1 compaction", "{n} compactions") : ""));
-    row.append(agentIcon(s.agent), name, spark(s.points, s.latestId, s.window), peak, meta, el("span", "ctx-sess-when", ago(s.last)));
-    row.onclick = () => {
-      ctxOpen = open ? "" : s.agent + "\x00" + s.key;
-      renderContext();
-    };
+    row.append(agentIcon(s.agent), name, spark(s.points, selectedID || s.latestId, s.window), peak, meta, el("span", "ctx-sess-when", ago(s.last)));
+    row.onclick = onPick;
     box.append(row);
-    if (open && s.latest) {
-      const last = s.points[s.points.length - 1];
-      const r = { id: s.latestId, time: s.last, done: true, agent: s.agent, model: s.model, prompt: s.latest };
-      const cache = last && s.latest.counted && last.tokens && !last.cache_unknown ? { read: last.cache || 0, total: last.tokens } : null;
-      box.append(ctxCard(r, {
-        cache, place: "session",
-        series: s.points,
-        crumbs: [agentLabel(s.agent), s.title || s.key.slice(0, 12), t("latest request")],
-        onPoint: (pt) => { if (!featuresOff.has("routing")) window.openRoute(pt.id, pt.time, { context: true }).catch(statusErr); },
-      }));
-    }
     return box;
   }
 
-
-  // ---------- tuned for you: the settings that would have spent the fewest tokens ----------
-
-  let tuneData = null, tuneJSON = "", tuneRead = 0, tuneBusy = "";
-  // whether the last draw showed the history and the advice: what was on
-  // the pane already doesn't play its entrance again when the pane is
-  // redrawn (the other answering, the state, a filter, a click)
-  let ctxDrawn = false, tuneDrawn = false;
+  // ---------- replay of settings over the selected range ----------
 
   const KNOBS = {
     compact: "Auto-compact",
@@ -1245,11 +1220,11 @@
     return box;
   }
 
-  function adviceRow(agent, a) {
+  function adviceRow(agent, a, controls) {
     const r = a.compact || a.ttl;
     const ttl = !!a.ttl;
     const show = (v) => ttl ? ttlName(v) : fmtK(+v);
-    const cur = ttl ? r.current : r.current, best = r.best;
+    const cur = r.current, best = r.best;
     const same = String(cur) === String(best);
     const saves = r.cost > 0 ? (r.cost - r.low) / r.cost : 0;
     const set = a.setting || {};
@@ -1342,28 +1317,26 @@
     else note.textContent = t("The agent's default");
     const key = [agent, a.knob, a.model || ""].join("\x00");
     const send = async (path, value, knob = a.knob) => {
-      tuneBusy = key;
-      renderContext();
+      if (!controls.begin(key)) return;
       try {
         await api("tune/" + path, { agent, knob, model: a.model || "", value: String(value ?? "") });
         status(path === "apply" ? t("Saved: {agent} reads it from its next session", { agent: agentLabel(agent) }) : t("Put back"), "ok");
       } catch (e) {
         statusErr(e);
       }
-      tuneBusy = "";
-      await loadTune(true);
+      await controls.finish();
     };
     if (set.ours) {
       const undo = el("button", "text", t("Undo"));
       undo.type = "button";
-      undo.disabled = tuneBusy === key;
+      undo.disabled = !!controls.busy;
       undo.onclick = () => send("undo");
       foot.append(undo);
     }
     if (!same && !applied && !held) {
       const go = el("button", "text primary", t("Use {value}", { value: show(best) }));
       go.type = "button";
-      go.disabled = tuneBusy === key;
+      go.disabled = !!controls.busy;
       if (set.value && !set.ours) go.dataset.tt = t("Replaces your {value}; Undo puts it back", { value: show(set.value) });
       go.onclick = () => send("apply", best);
       foot.append(go);
@@ -1371,7 +1344,7 @@
     if (lean && !held) {
       const go = el("button", "text primary", t("Use {value}", { value: show(lean.value) }));
       go.type = "button";
-      go.disabled = tuneBusy === key;
+      go.disabled = !!controls.busy;
       go.dataset.tt = set.value && !set.ours
         ? t("Replaces your {value}; Undo puts it back", { value: show(set.value) })
         : t("Fewer tokens, but more compactions to wait on");
@@ -1384,7 +1357,7 @@
     if (pts.length > 1 && !held) {
       const other = el("button", "text ctx-tune-pick", t("Other window…"));
       other.type = "button";
-      other.disabled = tuneBusy === key;
+      other.disabled = !!controls.busy;
       other.setAttribute("aria-haspopup", "menu");
       other.setAttribute("aria-expanded", "false");
       other.onclick = (e) => {
@@ -1415,7 +1388,7 @@
     const btn = (label, go, c = "") => {
       const b = el("button", "text" + c, label);
       b.type = "button";
-      b.disabled = tuneBusy === key;
+      b.disabled = !!controls.busy;
       b.onclick = go;
       return foot.appendChild(b);
     };
@@ -1430,7 +1403,7 @@
     return row;
   }
 
-  function tuneCard(ag) {
+  function tuneCard(ag, controls) {
     const card = el("div", "ctx-tune");
     const head = el("div", "ctx-agent-head");
     const who = el("div", "ctx-who");
@@ -1443,107 +1416,24 @@
     // a share that rounds to nothing is no promise
     if (all > 0 && total / all >= 0.01) head.append(el("span", "ctx-tune-total", t("Up to {pct} fewer", { pct: pct(total / all) })));
     card.append(head);
-    for (const a of ag.advice) card.append(adviceRow(ag.agent, a));
+    for (const a of ag.advice) card.append(adviceRow(ag.agent, a, controls));
     if (!ag.advice.length) card.append(el("p", "usage-note", t("Not enough calls in this range to tune on")));
     return card;
   }
 
-  function renderTune(pane) {
-    const head = el("div", "row-head ctx-sess-head");
-    head.append(el("span", "label", t("Tuned for you")), el("span", "grow"));
-    pane.append(head);
+  function renderTune(pane, data, agent, range, controls) {
+    pane.append(el("h3", "ctx-tune-title", t("Tuned for you")));
     pane.append(el("p", "usage-note ctx-tune-note", t("Your own calls of the range, replayed setting by setting from your agents' session files: the settings that would have spent the fewest tokens, for how you work. Tokens are weighed as the vendor charges them: a cache read is a tenth of one.")));
-    if (!tuneData) {
-      pane.append(el("p", "usage-note", t("Working it out from your sessions…")));
-      return;
-    }
-    const shown = tuneData.agents.filter((a) => a.advice.length);
+    pane.append(el("p", "usage-note", t("Sample range: {range}", { range })));
+    const shown = (data.agents || []).filter((a) => (agent === "all" || agent === a.agent) && a.advice?.length);
     if (!shown.length) {
       pane.append(el("p", "usage-note", t("Not enough calls in this range to tune on")));
       return;
     }
     const grid = el("div", "ctx-agents ctx-tunes");
-    for (const a of shown) grid.append(tuneCard(a));
+    for (const a of shown) grid.append(tuneCard(a, controls));
     pane.append(grid);
   }
 
-  async function loadTune(force) {
-    const read = ++tuneRead, days = ctxDays;
-    if (tuneData && tuneData.days !== +days) tuneData = null;
-    const data = await api("tune?days=" + days);
-    if (read !== tuneRead) return;
-    const json = JSON.stringify(data);
-    if (!force && tuneData && json === tuneJSON) return;
-    tuneData = { days: +data.days || +days, agents: (data.agents || []).map((a) => ({ ...a, advice: a.advice || [] })) }, tuneJSON = json;
-    renderContext();
-  }
-
-  function renderContext() {
-    const pane = $("#contextPane");
-    if (!pane) return;
-    // the range sits in the Usage page's own head, where the other tabs keep
-    // theirs, so no row of its own stands empty above the pane
-    $("#ctxRange")?.replaceChildren(segs(CTX_RANGES.map(([id, n]) => [id, t(n)]), ctxDays, (id) => {
-      ctxDays = id;
-      try { localStorage.setItem("magpie.ctxDays", id); } catch {}
-      loadContext();
-    }));
-    pane.replaceChildren();
-    pane.classList.toggle("still", ctxDrawn && !!ctxData);
-    pane.classList.toggle("tune-still", tuneDrawn && !!tuneData);
-    ctxDrawn = !!ctxData, tuneDrawn = !!tuneData;
-    renderTune(pane);
-    if (!ctxData) {
-      pane.append(el("p", "usage-note", t("Reading the routing history…")));
-      return;
-    }
-    const seen = el("div", "row-head ctx-sess-head");
-    seen.append(el("span", "label", t("Through magpie")), el("span", "grow"));
-    pane.append(seen);
-    pane.append(el("p", "usage-note", t("What each agent's prompts hold, as magpie's gateway read them: the score and tags are worked out from the requests of the range.")));
-    if (!ctxData.agents.length) {
-      const empty = el("div", "ctx-none");
-      empty.append(el("b", "", t("No prompts read yet")), el("span", "", t("Requests your agents send through magpie show here.")));
-      pane.append(empty);
-      return;
-    }
-    const grid = el("div", "ctx-agents");
-    for (const a of ctxData.agents) grid.append(agentCard(a));
-    pane.append(grid);
-
-    const agents = [...new Set(ctxData.sessions.map((s) => s.agent))];
-    const head = el("div", "row-head ctx-sess-head");
-    head.append(el("span", "label", t("Sessions")), el("span", "grow"));
-    if (agents.length > 1) {
-      if (ctxAgent !== "all" && !agents.includes(ctxAgent)) ctxAgent = "all";
-      head.append(segs([["all", t("All")], ...agents.map((id) => [id, agentLabel(id)])], ctxAgent, (id) => { ctxAgent = id; renderContext(); }));
-    }
-    pane.append(head);
-    const list = el("div", "ctx-sess-list");
-    const shown = ctxData.sessions.filter((s) => ctxAgent === "all" || s.agent === ctxAgent);
-    for (const s of shown) list.append(sessionRow(s));
-    if (!shown.length) list.append(el("p", "usage-note", t("No sessions in this range")));
-    pane.append(list);
-  }
-
-  async function loadContext() {
-    const read = ++ctxRead, days = ctxDays;
-    if (tuneData && tuneData.days !== +days) tuneData = null;
-    if (ctxData && ctxData.days !== +days) ctxData = null;
-    if (!ctxData && (ctxWaiting !== days || !$("#contextPane")?.childElementCount)) { ctxWaiting = days; renderContext(); }
-    loadTune().catch(statusErr);
-    const data = await api("context?days=" + days);
-    if (read !== ctxRead) return;
-    // the auto refresh redraws only what changed: the same answer keeps the
-    // pane (and what the pointer is on), and a new one comes in without its
-    // entrance animations. What it is drawn with counts too: the agents'
-    // names and icons come with the state, which can answer after a first
-    // history, drawn by the agents' ids until then
-    const json = JSON.stringify([data, (state.clients || state.agents || []).map((a) => [a.id, a.name, a.icon])]);
-    if (ctxData && json === ctxJSON) return;
-    ctxData = data, ctxJSON = json;
-    renderContext();
-  }
-  window.loadContext = loadContext;
-  window.renderContext = renderContext;
+  window.ContextWindow = { agentCard, sessionRow, renderTune, agentLabel, cacheOf, compacted };
 })();

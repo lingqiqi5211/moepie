@@ -48,6 +48,10 @@ func helpFor(args []string) string {
 		return groupUsage
 	case "library", "lib":
 		return "  " + libraryUsage
+	case "mem", "memory":
+		return memUsage
+	case "context":
+		return contextCLIUsage
 	case "plugin", "plugins":
 		return pluginUsage
 	case "quota", "quotas":
