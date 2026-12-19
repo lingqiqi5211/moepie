@@ -404,6 +404,15 @@ func (f agyFile) sync() error {
 
 func antigravity(home string) *Agent { return antigravityIn(here(home)) }
 
+// antigravityAppHere says the Antigravity app is installed for this home:
+// its bundle or executable (HasApp, any version), or the file only its
+// backend writes, which is all there is to find of Linux's unpacked
+// tarball. One removed but for that file still counts: a switch then
+// leaves the app's unified sign-in as it is, which loses nothing.
+func antigravityAppHere(home string) bool {
+	return (&Agent{ID: "antigravity"}).HasApp() || isFile(filepath.Join(home, ".gemini", "antigravity", "agyhub_summaries_proto.pb"))
+}
+
 // antigravityIn is the app's wiring at a place: this machine's home, or a
 // WSL distro's the app is connected to. In WSL mode (2.30 on, its
 // dist/wsl.js) the Windows app starts its language server in the distro

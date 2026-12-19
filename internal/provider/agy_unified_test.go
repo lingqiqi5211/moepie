@@ -304,12 +304,16 @@ func agyUnifiedWorld(t *testing.T, old string) (w *agyWorldT, s agySlots, legacy
 	return w, s, legacy, unified
 }
 
-// A switch away from a unified sign-in is one agy sees, and loses none: the
-// unified entry stays, and both it and the sign-in the old entry held are
-// in the backups.
+// agyDesktop says the Antigravity app is installed here, or isn't.
+func agyDesktop(installed bool) { AgyDesktopInstalled = func() bool { return installed } }
+
+// A switch away from a unified sign-in, the app not installed, is one agy
+// sees, and loses none: the unified entry stays, and both it and the
+// sign-in the old entry held are in the backups.
 func TestAgySwitchFromAUnifiedSignInKeepsBoth(t *testing.T) {
 	old := agyValue("old@x.com", "ro", "acc-o", time.Now().Add(time.Hour))
 	_, s, legacy, unified := agyUnifiedWorld(t, old)
+	agyDesktop(false)
 	uv := unified.value
 	if err := SwitchAgyLogin("b@x.com"); err != nil {
 		t.Fatal(err)
@@ -388,6 +392,10 @@ func TestAgySwitchToItsOwnUnifiedAccountWritesNothing(t *testing.T) {
 	if ls := Logins("antigravity"); !ls[0].Active || ls[0].User != "b@x.com" {
 		t.Fatalf("first login = %+v", ls)
 	}
+	// and the sign-in is kept with b@x.com, for a switch back to it
+	if got := agyUnifiedSaved("b@x.com"); got != unified.value {
+		t.Fatalf("kept %q", got)
+	}
 }
 
 // An older agy on the unified track renews its token into the unified entry
@@ -396,6 +404,7 @@ func TestAgySwitchToItsOwnUnifiedAccountWritesNothing(t *testing.T) {
 // and ends the guard.
 func TestAgyGuardWatchesTheUnifiedEntry(t *testing.T) {
 	_, s, _, unified := agyUnifiedWorld(t, "")
+	agyDesktop(false)
 	agyFamily = func(context.Context) ([]proc.Kin, error) {
 		return []proc.Kin{{PID: 20, PPID: 1, Args: `C:\Users\me\AppData\Local\agy\bin\agy.exe`}}, nil
 	}
@@ -431,6 +440,7 @@ func TestAgyGuardWatchesTheUnifiedEntry(t *testing.T) {
 // user's own sign-in.
 func TestAgyGuardKnowsTheOtherEntrysSignIn(t *testing.T) {
 	_, s, legacy, _ := agyUnifiedWorld(t, agyValue("old@x.com", "ro", "acc-o", time.Now().Add(time.Hour)))
+	agyDesktop(false)
 	agyFamily = func(context.Context) ([]proc.Kin, error) {
 		return []proc.Kin{{PID: 20, PPID: 1, Args: `C:\Users\me\AppData\Local\agy\bin\agy.exe`}}, nil
 	}
