@@ -425,3 +425,25 @@ func TestAgyGuardWatchesTheUnifiedEntry(t *testing.T) {
 		t.Fatalf("timeline: %+v", tl)
 	}
 }
+
+// The app signed in to another account in the entry from before, which the
+// switch writes over: its renewal there is put back too, not taken for the
+// user's own sign-in.
+func TestAgyGuardKnowsTheOtherEntrysSignIn(t *testing.T) {
+	_, s, legacy, _ := agyUnifiedWorld(t, agyValue("old@x.com", "ro", "acc-o", time.Now().Add(time.Hour)))
+	agyFamily = func(context.Context) ([]proc.Kin, error) {
+		return []proc.Kin{{PID: 20, PPID: 1, Args: `C:\Users\me\AppData\Local\agy\bin\agy.exe`}}, nil
+	}
+	if err := SwitchAgyLogin("b@x.com"); err != nil {
+		t.Fatal(err)
+	}
+	legacy.setRaw(agyValue("old@x.com", "ro", "renewed-o", time.Now().Add(time.Hour)))
+	waitForCondition(t, 2*time.Second, func() bool {
+		v, _ := s.Read(context.Background())
+		p, _ := agyParse(v)
+		return p.Email == "b@x.com"
+	}, "the guard to put b@x.com back")
+	if !agyGuardActive() {
+		t.Fatal("the guard took the renewal for the user's own sign-in and stopped")
+	}
+}

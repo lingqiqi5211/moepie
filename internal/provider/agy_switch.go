@@ -434,7 +434,7 @@ func resumeAgyGuard(snap agyGuardSnapshot) {
 		}
 		scancel()
 	}
-	startAgyGuard(snap.kr, snap.targetUser, snap.targetRT, snap.targetRaw, "", initialStamp, hasStamp, AgyRunning{}, snap)
+	startAgyGuard(snap.kr, snap.targetUser, snap.targetRT, snap.targetRaw, nil, initialStamp, hasStamp, AgyRunning{}, snap)
 }
 
 var agyGuardState struct {
@@ -470,7 +470,7 @@ func stopAgyGuardIfUser(user string) {
 	}
 }
 
-func startAgyGuard(kr agyKeyring, targetUser, targetRT, targetRaw, oldRT, initialStamp string, hasStamp bool, running AgyRunning, prev agyGuardSnapshot) {
+func startAgyGuard(kr agyKeyring, targetUser, targetRT, targetRaw string, oldRTs []string, initialStamp string, hasStamp bool, running AgyRunning, prev agyGuardSnapshot) {
 	agyGuardState.Lock()
 	oldCancel, oldDone := agyGuardState.cancel, agyGuardState.done
 	watchApp := running.App
@@ -492,8 +492,10 @@ func startAgyGuard(kr agyKeyring, targetUser, targetRT, targetRaw, oldRT, initia
 	for _, pid := range running.Plugin {
 		watchPIDs[pid] = true
 	}
-	if oldRT != "" {
-		replacedRTs[oldRT] = true
+	for _, rt := range oldRTs {
+		if rt != "" {
+			replacedRTs[rt] = true
+		}
 	}
 	delete(replacedRTs, targetRT)
 	if (!watchApp && len(watchPIDs) == 0) || len(replacedRTs) == 0 {
@@ -749,7 +751,7 @@ func agyOnAlready(kr agyKeyring, user, live string, old agyStored, ls []sideLogi
 		lc, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		running, _ := agyRunningNow(lc)
 		cancel()
-		startAgyGuard(kr, user, old.refreshToken(), live, prev.targetRT, "", false, running, prev)
+		startAgyGuard(kr, user, old.refreshToken(), live, []string{prev.targetRT}, "", false, running, prev)
 		NoteAgyActive(prev.targetUser, user, time.Now())
 	} else {
 		resumeAgyGuard(prev)
@@ -883,7 +885,17 @@ func switchAntigravityAgyKeyring(user string) error {
 	switchedAt := time.Now().UTC()
 	_ = writePrivate(agySwitchedPath(), []byte(switchedAt.Format(time.RFC3339Nano)))
 	NoteAgyActive(old.Email, want.Email, switchedAt)
-	if (old.refreshToken() != "" && old.refreshToken() != want.refreshToken() && !running.none()) || (prevGuard.active && (prevGuard.watchApp || len(prevGuard.watchPIDs) > 0)) {
+	// the sign-ins written over: the one agy read, and another one in the
+	// entry written (the app's, while agy was on its unified one), which the
+	// app running on it would write back when it renews
+	var replaced []string
+	over, _ := agyParse(held.over)
+	for _, rt := range []string{old.refreshToken(), over.refreshToken()} {
+		if rt != "" && rt != want.refreshToken() {
+			replaced = append(replaced, rt)
+		}
+	}
+	if (len(replaced) > 0 && !running.none()) || (prevGuard.active && (prevGuard.watchApp || len(prevGuard.watchPIDs) > 0)) {
 		var initialStamp string
 		var hasStamp bool
 		if st, ok := kr.(agyKeyringStatter); ok {
@@ -893,7 +905,7 @@ func switchAntigravityAgyKeyring(user string) error {
 			}
 			scancel()
 		}
-		startAgyGuard(kr, want.Email, want.refreshToken(), fresh, old.refreshToken(), initialStamp, hasStamp, running, prevGuard)
+		startAgyGuard(kr, want.Email, want.refreshToken(), fresh, replaced, initialStamp, hasStamp, running, prevGuard)
 		log.Printf("agy: signed in to %s (was %s; guarding keyring while %s runs)", want.Email, firstNonEmpty(old.Email, "no one"), firstNonEmpty(strings.Join(running.names(), ", "), "older processes"))
 	} else {
 		stopAgyGuard()
