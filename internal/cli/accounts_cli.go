@@ -215,11 +215,19 @@ func accountsCmd(args []string) error {
 			printMoved(moved)
 			return nil
 		}
+		began := time.Now()
 		if err := provider.SwitchLogin(id, args[3]); err != nil {
 			return err
 		}
 		if _, plug := provider.PluginOf(id); plug || id == "gemini" || id == "antigravity" || id == "copilot" {
 			fmt.Println(green.Render("✓"), "magpie now uses", args[3], "for", id)
+			if newAgy, ok := provider.AgyUnifiedMissing(args[3], began); ok && id == "antigravity" {
+				stays := "the Antigravity app stays"
+				if newAgy {
+					stays = "agy 1.5.30 and later and the Antigravity app stay"
+				}
+				fmt.Println(" ", muted.Render(args[3]+" has no unified sign-in in magpie: "+stays+" on the account they had until you sign in to "+args[3]+" once in agy or the Antigravity app, and magpie keeps it"))
+			}
 			return nil
 		}
 		if id == "codex" && provider.CodexNoAccount != nil && provider.CodexNoAccount() {
