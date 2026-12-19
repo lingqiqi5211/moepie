@@ -88,6 +88,17 @@ func TestDarwinSkillRelinkThroughAppBundle(t *testing.T) {
 
 	want := filepath.Join(appdir.PortableData(exe), "library", "skills", "release-check")
 	for _, p := range links {
+		// agy is given copies, not links (linkBlind): the dangling link
+		// is replaced by magpie's marked copy of the moved skill
+		if p == links[2] {
+			if isLink(t, p) || !ours(p, "release-check") {
+				t.Fatalf("%s isn't magpie's copy after Sync", p)
+			}
+			if _, err := os.Stat(filepath.Join(p, "SKILL.md")); err != nil {
+				t.Fatalf("%s copy unreadable after Sync: %v", p, err)
+			}
+			continue
+		}
 		to, ok := linkAbsTarget(p)
 		if !ok || (!sameLinkPath(to, want) && !sameLinkPath(realBelow(to), realBelow(want))) {
 			t.Fatalf("%s -> %q (ok=%v), want %q", p, to, ok, want)
