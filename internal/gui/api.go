@@ -3389,6 +3389,29 @@ func writeJSONRows[T any](rw http.ResponseWriter, r *http.Request, key string, r
 	return tag
 }
 
+// switchNotice is what a done switch left undone: said, an i18n.js key,
+// with its {user}.
+type switchNotice struct {
+	Said string `json:"said"`
+	User string `json:"user"`
+}
+
+// agyStaysSaid is an agy switch to an account with no unified sign-in in
+// magpie (provider.AgyUnifiedMissing): by whether newer agy, too, stays on
+// the account it had, or the Antigravity app alone.
+var agyStaysSaid = map[bool]string{
+	true:  "agy 1.5.29 and earlier now use {user}. Newer agy and the Antigravity app stay on the account they had until you sign in to {user} once in agy or the Antigravity app; magpie keeps that sign-in for the next switch.",
+	false: "agy now uses {user}. The Antigravity app stays on the account it had until you sign in to {user} once in agy or the Antigravity app; magpie keeps that sign-in for the next switch.",
+}
+
+// agySwitchNotice is what an agy switch says it left undone, nil for nothing.
+func agySwitchNotice(newAgy, ok bool) *switchNotice {
+	if !ok {
+		return nil
+	}
+	return &switchNotice{Said: agyStaysSaid[newAgy]}
+}
+
 // agyUnlistedSaid is an agy switch refused because processes couldn't be
 // listed, in an i18n.js key.
 const agyUnlistedSaid = "magpie couldn't tell whether agy or the Antigravity app is running, so nothing was changed. Try again"

@@ -13367,7 +13367,7 @@ function renderLoginImport(sub) {
       // a file that held no account is named, not passed over
       const who = r.user || (r.file && signing.names?.[r.file - 1]) || "";
       row.append(el("span", "u", who), el("span", "st", t(importStatus[r.status] || r.status)));
-      if (r.error) { row.title = r.error; row.append(el("span", "why", r.error)); }
+      if (r.error) { row.title = r.error; row.append(el("span", "why", t(r.error))); }
       rs.append(row);
     }
     tt.append(rs);
@@ -14335,7 +14335,8 @@ async function accountAction(path, body, okMsg, confirmed = false, say = (m) => 
     renderProviders();
     state = await api("state");
     renderAgents();
-    saidMoved(okMsg);
+    const n = providers.notice; // what an agy switch left undone
+    saidMoved(n ? t(n.said, n) : okMsg, undefined, n);
     return true;
   } catch (e) {
     if (!editorError(say(e.message), "err")) status(say(e.message), "err");
@@ -15306,10 +15307,10 @@ function doneSaving(b) {
 // saidMoved says what was done, and which agents it moved off models it
 // took away (a provider switched off or removed, the last account signed
 // out: #200), each to the same model elsewhere or back to its default.
-function saidMoved(okMsg, list = providers?.moved) {
+function saidMoved(okMsg, list = providers?.moved, warn) {
   // one magpie couldn't move (its file unwritable) is still on the model
   // gone, and the change made all the same
-  let stuck = false;
+  let stuck = !!warn;
   const moved = (list || []).map((m) => {
     const who = m.field === "model" ? m.agent : m.agent + " " + m.field;
     if (m.error) { stuck = true; return t("{agent} is still on {model}, which magpie no longer serves: {error}", { agent: who, model: m.from, error: m.error }); }

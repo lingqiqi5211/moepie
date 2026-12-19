@@ -601,6 +601,9 @@ type providersJSON struct {
 	// after Codex was switched to another, until it is quit and opened
 	// again (provider.CodexAppStale)
 	CodexApp string `json:"codexApp,omitempty"`
+	// Notice is what a switch of agy's sign-in left undone, said in place
+	// of its done line: only in that switch's answer, never the kept list
+	Notice *switchNotice `json:"notice,omitempty"`
 	// Plugins are the providers the plugins sign in to, for the add sheet
 	Plugins []pluginSubJSON `json:"plugins"`
 	// OnPlugins are the built-in subscriptions moved onto their plugins,
@@ -2512,6 +2515,7 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 		}
 		// the last account signed out or off takes the sign-in's models
 		// away: the agents on them are moved to others
+		began := time.Now()
 		moved, err := agent.Reseat(change)
 		if err != nil {
 			fail(rw, err)
@@ -2522,7 +2526,14 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 		agent.SyncCatalogSoon()
 		st := providersState()
 		st.Moved = moved
-		writeJSON(rw, st)
+		said := st
+		if r.PathValue("action") == "switch" && in.Agent == "antigravity" {
+			said.Notice = agySwitchNotice(provider.AgyUnifiedMissing(in.User, began))
+			if said.Notice != nil {
+				said.Notice.User = in.User
+			}
+		}
+		writeJSON(rw, said)
 		keepProviders(st) // as a provider action's: the panel's switch draws it
 	})
 	// whether a Claude subscription's runs are Claude Code's interactive
