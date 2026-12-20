@@ -114,10 +114,10 @@ type savedLogin struct {
 	Project string `json:"project,omitempty"`
 	// AgyUnified is an Antigravity account's unified sign-in as agy keeps
 	// it (agy 1.5.30's track, which the Antigravity app reads), the JSON
-	// as agy stored it: taken when magpie finds agy or the app signed in
-	// to the account, or imported (agy_unified.go). Another OAuth client's
-	// than magpie's, so it is never renewed or served with, only put back
-	// in agy's unified entry when agy is switched to the account.
+	// as agy stored it: obtained via the local `agy` CLI (agy_cli_signin.go),
+	// captured when magpie finds agy or the app signed in to the account, or
+	// imported (agy_unified.go). Renewed via `agy login --status` in an
+	// isolated home and written to agy's unified entry on a switch.
 	AgyUnified string `json:"agyUnified,omitempty"`
 	// Renewed is when magpie last refreshed a saved account's sign-in (a
 	// Claude one: when Claude Code last refreshed it, or ran on it for the

@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -284,13 +285,46 @@ func TestAgyFileSlotsUnified(t *testing.T) {
 	}
 }
 
-// Google won't renew a unified sign-in through Antigravity's client: it is
-// taken as it is, and Google isn't asked.
-func TestAgyRenewLeavesUnifiedSignInsToAgy(t *testing.T) {
+// A unified sign-in is renewed through agy's unified client, its id and
+// secret, never Antigravity's: its new expiry in local time as agy writes
+// it, with no expires_in, and the id_token's email held to the sign-in's.
+func TestAgyRenewRenewsUnifiedSignInsThroughTheirClient(t *testing.T) {
 	w := agyWorld(t)
 	uv := agyUnifiedValue("u@x.com", "ru", "acc-u", time.Now().Add(-time.Hour))
-	if got, err := agyRenew(context.Background(), uv); err != nil || got != uv || w.google.Load() != 0 {
-		t.Fatalf("agyRenew = %q, %v; Google asked %d times", got, err, w.google.Load())
+	got, err := agyRenew(context.Background(), uv)
+	if err != nil || w.uni.Load() != 1 || w.google.Load() != 1 {
+		t.Fatalf("agyRenew = %q, %v; unified client asked %d of %d", got, err, w.uni.Load(), w.google.Load())
+	}
+	s, err := agyParse(got)
+	if err != nil || !agyUnified(got) || s.Email != "u@x.com" || s.refreshToken() != "ru" || s.accessToken() != "fresh-ru" {
+		t.Fatalf("renewed to %q", got)
+	}
+	var m struct {
+		Token map[string]any `json:"token"`
+	}
+	_ = json.Unmarshal([]byte(got), &m)
+	exp, _ := m.Token["expiry"].(string)
+	at, err := time.Parse(time.RFC3339Nano, exp)
+	if err != nil || time.Until(at) < 50*time.Minute || exp != at.Local().Format(time.RFC3339Nano) {
+		t.Errorf("expiry %q (%v)", exp, err)
+	}
+	if _, ok := m.Token["expires_in"]; ok {
+		t.Errorf("expires_in written: %v", m.Token)
+	}
+	// Google renewing it as another account's: refused
+	if _, err := agyRenew(context.Background(), agyUnifiedValue("b@x.com", "ru", "acc", time.Now())); err == nil || !strings.Contains(err.Error(), "u@x.com's, not b@x.com's") {
+		t.Errorf("another's = %v", err)
+	}
+	// Google refusing it: sign in again
+	w.refuse.Store(true)
+	if _, err := agyRenew(context.Background(), uv); err == nil || !strings.Contains(err.Error(), "Google no longer takes") {
+		t.Errorf("refused = %v", err)
+	}
+	// Google out of reach: taken as it is, agy renewing it itself
+	w.refuse.Store(false)
+	w.googleUp.Store(false)
+	if got, err := agyRenew(context.Background(), uv); err != nil || got != uv {
+		t.Errorf("Google down = %q, %v", got, err)
 	}
 }
 

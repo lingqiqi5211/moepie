@@ -27,6 +27,14 @@ func agyBoth(t *testing.T, s agySlots) (old, newer agyStored) {
 	return old, newer
 }
 
+// isRenewed says raw is want, a unified sign-in, as agyWorld's Google
+// renews it through agy's unified client.
+func isRenewed(raw, want string) bool {
+	n, ok := agyUnifiedOf(raw)
+	w, _ := agyParse(want)
+	return ok && sameAgySignIn(raw, want) && n.accessToken() == "fresh-"+w.refreshToken()
+}
+
 // keepUnified keeps v as its account's unified sign-in, as a capture or an
 // import would.
 func keepUnified(t *testing.T, v string) {
@@ -61,7 +69,7 @@ func TestAgySwitchWritesTheUnifiedSignInItKeeps(t *testing.T) {
 			if err := SwitchAgyLogin("b@x.com"); err != nil {
 				t.Fatal(err)
 			}
-			if unified.getRaw() != ub || !agyFlagged(s.flag) {
+			if !isRenewed(unified.getRaw(), ub) || !agyFlagged(s.flag) {
 				t.Fatalf("unified entry %q, flag %v", unified.getRaw(), agyFlagged(s.flag))
 			}
 			o, n := agyBoth(t, s)
@@ -185,7 +193,7 @@ func TestAgySwitchKeepsTheUnifiedSignInItFinds(t *testing.T) {
 	if agyUnifiedSaved("c@x.com") != uc {
 		t.Fatal("c's unified sign-in wasn't kept")
 	}
-	if unified.getRaw() != ub || !agyFlagged(s.flag) {
+	if !isRenewed(unified.getRaw(), ub) || !agyFlagged(s.flag) {
 		t.Fatalf("unified entry %q, flag %v", unified.getRaw(), agyFlagged(s.flag))
 	}
 	if o, _ := agyParse(legacy.getRaw()); o.Email != "b@x.com" || o.refreshToken() != "rb" {
@@ -195,7 +203,7 @@ func TestAgySwitchKeepsTheUnifiedSignInItFinds(t *testing.T) {
 	if err := SwitchAgyLogin("c@x.com"); err != nil {
 		t.Fatal(err)
 	}
-	if unified.getRaw() != uc || agyUnifiedSaved("b@x.com") != ub {
+	if !isRenewed(unified.getRaw(), uc) || !isRenewed(agyUnifiedSaved("b@x.com"), ub) {
 		t.Fatalf("unified entry %q", unified.getRaw())
 	}
 }
@@ -212,7 +220,7 @@ func TestAgySwitchPutsTheUnifiedSignInBesideTheOneAgyReads(t *testing.T) {
 	if err := SwitchAgyLogin("b@x.com"); err != nil {
 		t.Fatal(err)
 	}
-	if unified.getRaw() != ub || !agyFlagged(s.flag) {
+	if !isRenewed(unified.getRaw(), ub) || !agyFlagged(s.flag) {
 		t.Fatalf("unified %q, flag %v", unified.getRaw(), agyFlagged(s.flag))
 	}
 }
@@ -313,7 +321,7 @@ func TestAgyGuardPutsBackBothEntriesAndTheFlag(t *testing.T) {
 	}
 	whole := func() bool {
 		o, n := agyBoth(t, s)
-		return o.Email == "b@x.com" && o.refreshToken() == "rb" && unified.getRaw() == ub && n.refreshToken() == "ru-b" && agyFlagged(s.flag)
+		return o.Email == "b@x.com" && o.refreshToken() == "rb" && isRenewed(unified.getRaw(), ub) && n.refreshToken() == "ru-b" && agyFlagged(s.flag)
 	}
 	// old agy renews its sign-in from before, newer agy saving one from
 	// before takes the flag with it
@@ -331,7 +339,7 @@ func TestAgyGuardPutsBackBothEntriesAndTheFlag(t *testing.T) {
 	// a sign-in to another account in either entry is the user's own
 	unified.setRaw(agyUnifiedValue("d@x.com", "rd", "acc-d", time.Now().Add(time.Hour)))
 	waitForCondition(t, 2*time.Second, func() bool { return !agyGuardActive() }, "the guard to stop for the user's own sign-in")
-	if unified.getRaw() == ub {
+	if isRenewed(unified.getRaw(), ub) {
 		t.Fatal("the guard wrote over the user's own sign-in")
 	}
 }
