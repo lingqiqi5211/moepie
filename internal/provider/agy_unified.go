@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
 	"strings"
@@ -11,17 +12,18 @@ import (
 
 // agy 1.5.30 and later, and the Antigravity desktop app, read a unified
 // sign-in (agySlots): agy CLI of any version still takes the entry from
-// before, which magpie's own sign-ins (Antigravity's OAuth client's) go
-// in, but the new desktop app takes unified sign-ins alone, and they were
-// given to another client, which Google won't renew them through. So
-// magpie keeps each account's unified sign-in as agy or the app made it
-// (savedLogin.AgyUnified): taken whenever a switch finds agy signed in to
-// one of its accounts that way, or imported from agy's keyring JSON. A
-// switch to an account then writes both entries: the older one for agy
-// 1.5.29 and before, the unified one, with its flag, for newer agy and the
-// app.
+// before (Antigravity's own OAuth client), while the new desktop app takes
+// unified sign-ins alone. magpie delegates Antigravity unified sign-in and
+// token renewal to the locally installed `agy` CLI (agy_cli_signin.go,
+// carrying no unified client secret of its own), keeps each account's
+// unified sign-in in agy's shape (savedLogin.AgyUnified, also captured when
+// a switch finds agy signed in to one of its accounts that way, or imported
+// from agy's keyring JSON), and serves unified-only accounts through AI
+// Code (agy_aicode.go). A switch writes the unified entry with its flag
+// (and the older entry too when the account has a sign-in on Antigravity's
+// own client, leaving it alone otherwise).
 //
-// A switch to an account magpie holds no unified sign-in for writes the
+// A switch to an older account magpie holds no unified sign-in for writes the
 // older entry alone. Where the app isn't installed the flag is taken away,
 // so newer agy reads that entry too; where it is, or that can't be told,
 // the flag and the unified entry stay, and newer agy and the app stay on
@@ -319,4 +321,90 @@ func (t agyTarget) look(ctx context.Context, kr agyKeyring, replaced map[string]
 		found = agyLookBack
 	}
 	return found, back, nil
+}
+
+// agyUnifiedJSON is a unified sign-in as agy 1.6.1 stores it (its
+// antigravity-oauth-token-unified, keyring entry antigravity-unified), the
+// fields in its order. tier_display_name is the plan's name ("Google AI
+// Pro"), left out when not known.
+type agyUnifiedJSON struct {
+	Token struct {
+		AccessToken  string `json:"access_token"`
+		TokenType    string `json:"token_type"`
+		RefreshToken string `json:"refresh_token"`
+		Expiry       string `json:"expiry,omitempty"`
+	} `json:"token"`
+	AuthMethod string `json:"auth_method"`
+	Unified    bool   `json:"unified"`
+	Email      string `json:"id_token_email"`
+	Tier       string `json:"tier_display_name,omitempty"`
+}
+
+// agyUnifiedPayload is a's sign-in, of agy's unified client, for user on
+// plan, in agy's own shape: the expiry in local time, as agy writes it.
+func agyUnifiedPayload(user, plan string, a googleAuth) (string, error) {
+	if a.RefreshToken == "" {
+		return "", errors.New("its sign-in can't be renewed: sign in to it again")
+	}
+	var v agyUnifiedJSON
+	v.Token.AccessToken, v.Token.TokenType, v.Token.RefreshToken = a.AccessToken, "Bearer", a.RefreshToken
+	if a.Expiry > 0 {
+		v.Token.Expiry = time.UnixMilli(a.Expiry).Local().Format(time.RFC3339Nano)
+	}
+	v.AuthMethod, v.Unified, v.Email, v.Tier = "consumer", true, user, plan
+	b, err := json.Marshal(v)
+	return string(b), err
+}
+
+// addAgyUnifiedLogin keeps a sign-in of agy's unified client, a, for the
+// Antigravity account user: raw, in agy's shape, as its unified sign-in. A
+// new account serves on it; one magpie has keeps the sign-in it serves on
+// when that is Antigravity's own client's (the temporary legacy choice's,
+// or one from before) and Google hasn't refused it, and takes a in place of
+// an older unified one or a refused one.
+func addAgyUnifiedLogin(user, plan string, a googleAuth, raw string) error {
+	auth, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+	loginsMu.Lock()
+	ls := readLogins()
+	i := pickSaved(ls, func(l savedLogin) bool {
+		return l.Agent == "antigravity" && strings.EqualFold(l.User, user) && !l.own()
+	})
+	if i < 0 {
+		loginsMu.Unlock()
+		return addSideLogin(savedLogin{Agent: "antigravity", User: user, Plan: plan, Auth: auth, AgyUnified: raw}, "", func(savedLogin) {})
+	}
+	var old googleAuth
+	_ = json.Unmarshal(ls[i].Auth, &old)
+	serves := old.RefreshToken == "" || old.Client == agyClientUnified || strings.HasPrefix(ls[i].Refused, revokedPrefix)
+	ls[i].AgyUnified, ls[i].Seen = raw, time.Now().UTC().Truncate(time.Second)
+	if serves {
+		ls[i].Auth = auth
+		if plan != "" {
+			ls[i].Plan = plan
+		}
+		if strings.HasPrefix(ls[i].Refused, revokedPrefix) {
+			ls[i].Lapsed, ls[i].Refused = "", ""
+		}
+	}
+	err = writeLogins(ls)
+	loginsMu.Unlock()
+	if err == nil && serves {
+		StaleAllowance("antigravity", user)
+	}
+	return err
+}
+
+// agyUnifiedOwner is the name magpie's Antigravity account of email goes
+// by, "" for none.
+func agyUnifiedOwner(email string) string {
+	loginsMu.Lock()
+	defer loginsMu.Unlock()
+	ls := sharedLogins()
+	if i := pickSaved(ls, func(l savedLogin) bool { return l.Agent == "antigravity" && strings.EqualFold(l.User, email) }); i >= 0 {
+		return ls[i].User
+	}
+	return ""
 }

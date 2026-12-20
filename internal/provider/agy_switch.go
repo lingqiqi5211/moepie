@@ -25,13 +25,15 @@ import (
 // row's agy account picker (SwitchAgyLogin), picking it writes its Google
 // sign-in into agy's keyring (service "gemini"), which agy CLI (including
 // Orca's native agy chat sessions) and the Antigravity desktop app read at
-// start. magpie's own sign-ins are Antigravity's OAuth client's, so they go
+// start. An account's sign-in on Antigravity's own OAuth client, when it
+// has one (from before, or with the temporary AgyLegacySignIn choice), goes
 // in the entry from before 1.5.30 (user "antigravity"), which every agy
-// reads; the account's unified sign-in, when magpie keeps one
-// (agy_unified.go), goes in the unified entry with the flag that has agy
-// 1.5.30+ and the app read it. Without one, the flag is taken away where
-// the app isn't installed, and left (newer agy and the app staying on the
-// account they had, AgyUnifiedMissing) where it is or may be.
+// reads; an account signed in on agy's unified client alone leaves that
+// entry as it is. Its unified sign-in (agy_unified.go) goes in the unified
+// entry with the flag that has agy 1.5.30+ and the app read it. Without
+// one, the flag is taken away where the app isn't installed, and left
+// (newer agy and the app staying on the account they had,
+// AgyUnifiedMissing) where it is or may be.
 //
 // Switching is allowed while older agy CLI / Antigravity sessions are still
 // running: already-open sessions keep their old account in memory until they
@@ -49,8 +51,8 @@ import (
 //  2. if agy already reads this account (its own unified sign-in to it, or
 //     this exact refresh token with no unified sign-in to put in place),
 //     write nothing and only update logins.json's order;
-//  3. renew the picked account's access token with Google first using
-//     antigravityApp's OAuth client (the same client agy uses);
+//  3. renew the picked account's access token(s) first (antigravityApp for
+//     legacy, local `agy` CLI for unified when installed);
 //  4. back up what agy reads now to 0600 agy-keyring-backup.json, and another
 //     sign-in the write would replace in the other entry to
 //     agy-keyring-backup-other.json;
@@ -241,14 +243,13 @@ func (s agyStored) expiry() time.Time {
 	return t
 }
 
-// agyRenew has Google renew a sign-in's access token with its own
-// refresh token, through Antigravity's OAuth client: the sign-in with
-// the new token in it. Google turning the refresh token away means the
-// account is signed out; failing to reach Google, the sign-in is taken
-// as it is while its access token has a while to run. A sign-in of agy
-// 1.5.30's unified track is taken as it is: it was given to another client
-// than Antigravity's, which Google won't renew it through, and agy renews
-// it itself.
+// agyRenew renews a sign-in's access token: through Antigravity's own OAuth
+// client for a pre-1.5.30 sign-in, and through the local `agy` CLI
+// (agyRefreshUnified) for a unified sign-in. Google turning the refresh
+// token away means the account is signed out; if `agy` is not installed or
+// Google can't be reached, a unified sign-in is returned as-is (agy and the
+// desktop app renew it on start), and a legacy one while its access token
+// still has >5m left.
 func agyRenew(ctx context.Context, raw string) (string, error) {
 	var m map[string]any
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
@@ -259,7 +260,19 @@ func agyRenew(ctx context.Context, raw string) (string, error) {
 		return "", errors.New("its sign-in can't be renewed: sign in to it again")
 	}
 	if agyUnified(raw) {
-		return raw, nil
+		refreshed, err := agyRefreshUnified(ctx, raw)
+		var refused *tokenRefused
+		switch {
+		case err == nil:
+			if fresh, perr := agyParse(refreshed); perr == nil && fresh.Email != "" && s.Email != "" && !strings.EqualFold(fresh.Email, s.Email) {
+				return "", fmt.Errorf("Google renewed it as %s's, not %s's", fresh.Email, s.Email)
+			}
+			return refreshed, nil
+		case errors.As(err, &refused) && refused.status >= 400 && refused.status < 500:
+			return "", fmt.Errorf("Google no longer takes its sign-in (%s): sign in to it again", refused.msg)
+		default:
+			return raw, nil
+		}
 	}
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
@@ -271,6 +284,7 @@ func agyRenew(ctx context.Context, raw string) (string, error) {
 		AccessToken string `json:"access_token"`
 		ExpiresIn   int64  `json:"expires_in"`
 		TokenType   string `json:"token_type"`
+		IDToken     string `json:"id_token"`
 	}
 	err = postToken(ctx, googleTokenURL, "application/x-www-form-urlencoded", []byte(form.Encode()), &fresh)
 	var refused *tokenRefused
@@ -283,6 +297,9 @@ func agyRenew(ctx context.Context, raw string) (string, error) {
 		}
 		return "", errors.New("magpie couldn't renew its sign-in with Google, and it has run out; try again")
 	}
+	if who := claimString(jwtClaims(fresh.IDToken), "email"); who != "" && s.Email != "" && !strings.EqualFold(who, s.Email) {
+		return "", fmt.Errorf("Google renewed it as %s's, not %s's", who, s.Email)
+	}
 	tok, _ := m["token"].(map[string]any)
 	tok["access_token"] = fresh.AccessToken
 	if fresh.TokenType != "" {
@@ -291,8 +308,9 @@ func agyRenew(ctx context.Context, raw string) (string, error) {
 		tok["token_type"] = "Bearer"
 	}
 	if fresh.ExpiresIn > 0 {
+		exp := time.Now().Add(time.Duration(fresh.ExpiresIn) * time.Second)
 		tok["expires_in"] = fresh.ExpiresIn
-		tok["expiry"] = time.Now().UTC().Add(time.Duration(fresh.ExpiresIn) * time.Second).Format(time.RFC3339Nano)
+		tok["expiry"] = exp.UTC().Format(time.RFC3339Nano)
 	}
 	b, err := json.Marshal(m)
 	if err != nil {
@@ -676,15 +694,23 @@ func runAgyGuard(ctx context.Context, done chan struct{}, kr agyKeyring, targetU
 		}
 		// An older process overwrote the keyring back to a replaced account:
 		// restore all the target, both entries and the flag as the switch left them.
-		if s, err := agyParse(target.legacy); err == nil {
-			if exp := s.expiry(); exp.IsZero() || time.Until(exp) <= 5*time.Minute {
-				rctx, rcancel := context.WithTimeout(ViaLogin(ctx, "antigravity", targetUser), 20*time.Second)
-				if fresh, rerr := agyRenew(rctx, target.legacy); rerr == nil {
-					target.legacy = fresh
-				}
-				rcancel()
+		renewEntry := func(raw string) string {
+			s, err := agyParse(raw)
+			if err != nil {
+				return raw
 			}
+			if exp := s.expiry(); !exp.IsZero() && time.Until(exp) > 5*time.Minute {
+				return raw
+			}
+			rctx, rcancel := context.WithTimeout(ViaLogin(ctx, "antigravity", targetUser), 20*time.Second)
+			defer rcancel()
+			if fresh, rerr := agyRenew(rctx, raw); rerr == nil {
+				return fresh
+			}
+			return raw
 		}
+		target.legacy = renewEntry(target.legacy)
+		target.unified = renewEntry(target.unified)
 		wctx, wcancel := context.WithTimeout(ctx, agyKeyWait)
 		err = target.apply(wctx, kr)
 		wcancel()
@@ -817,14 +843,23 @@ func switchAntigravityAgyKeyring(user string) error {
 		// to be put back when agy is switched to it again
 		keepAgyUnified(live)
 	}
+	// an account signed in on agy's unified client alone (the temporary
+	// legacy choice off) has no sign-in for the entry from before: that
+	// entry is left as it is, never emptied
+	legacy := target.acct.auth.Client != agyClientUnified
 	uni := ""
-	if slotted {
+	if slotted || !legacy {
 		uni = agyUnifiedSaved(target.User)
+	}
+	if uni == "" && !legacy {
+		if uni, err = agyUnifiedPayload(target.User, target.Plan, target.acct.auth); err != nil {
+			return fmt.Errorf("%s: %w", target.User, err)
+		}
 	}
 	if live != "" {
 		// its own unified sign-in to this account stays; its sign-in from
 		// before stays too unless there is a unified one to put beside it
-		if rt := old.refreshToken(); strings.EqualFold(old.Email, target.User) && rt != "" && (agyUnified(live) || rt == target.acct.auth.RefreshToken && uni == "") {
+		if rt := old.refreshToken(); strings.EqualFold(old.Email, target.User) && rt != "" && (agyUnified(live) || legacy && rt == target.acct.auth.RefreshToken && uni == "") {
 			return agyOnAlready(kr, target.User, live, old, ls)
 		}
 	}
@@ -834,21 +869,38 @@ func switchAntigravityAgyKeyring(user string) error {
 	running, _ := agyRunningNow(lc)
 	lcancel()
 
-	raw, err := agyPayloadFor(target.acct)
-	if err != nil {
-		return fmt.Errorf("%s: %w", target.User, err)
-	}
 	ctx, cancel := context.WithTimeout(ViaLogin(context.Background(), "antigravity", target.User), 30*time.Second)
 	defer cancel()
-	fresh, err := agyRenew(ctx, raw)
-	if err != nil {
-		return fmt.Errorf("%s: %w", target.User, err)
+	fresh := ""
+	if legacy {
+		raw, err := agyPayloadFor(target.acct)
+		if err != nil {
+			return fmt.Errorf("%s: %w", target.User, err)
+		}
+		if fresh, err = agyRenew(ctx, raw); err != nil {
+			return fmt.Errorf("%s: %w", target.User, err)
+		}
 	}
-	want, _ := agyParse(fresh)
+	if uni != "" {
+		// the unified sign-in renewed through agy's unified client; one
+		// Google won't renew any more is left out where the account has one
+		// from before to switch to
+		renewed, err := agyRenew(ctx, uni)
+		switch {
+		case err == nil:
+			uni = renewed
+		case legacy:
+			log.Printf("agy: %s's unified sign-in: %v; switching agy's older entry alone", target.User, err)
+			uni = ""
+		default:
+			return fmt.Errorf("%s: %w", target.User, err)
+		}
+	}
+	want, _ := agyParse(firstNonEmpty(fresh, uni))
 	if want.Email == "" {
 		want.Email = target.User
 	}
-	if acc := want.accessToken(); acc != "" {
+	if acc := want.accessToken(); acc != "" && want.refreshToken() == target.acct.auth.RefreshToken {
 		if exp := want.expiry(); !exp.IsZero() {
 			googleState.Lock()
 			googleState.tokens[target.acct.auth.RefreshToken] = googleAuth{
@@ -859,14 +911,15 @@ func switchAntigravityAgyKeyring(user string) error {
 			googleState.Unlock()
 		}
 	}
-	// what goes where: the sign-in from before always, for agy 1.5.29 and
-	// earlier; the unified one with its flag when magpie keeps one; else
-	// the flag taken away only where the app, which reads unified sign-ins
-	// alone, isn't installed
+	// what goes where: the sign-in from before, for agy 1.5.29 and earlier,
+	// when the account has one; the unified one with its flag when magpie
+	// keeps one; else the flag taken away only where the app, which reads
+	// unified sign-ins alone, isn't installed
 	t := agyTarget{legacy: fresh}
 	missing := false
 	switch {
 	case !slotted:
+		t.legacy = firstNonEmpty(fresh, uni) // the one entry there is
 	case uni != "":
 		t.unified, t.flag = uni, agyFlagOn
 	case agyDesktopNotThere():
@@ -915,6 +968,12 @@ func switchAntigravityAgyKeyring(user string) error {
 	if err := switchSideLogin("antigravity", target.User, ls); err != nil {
 		putBack()
 		return err
+	}
+	if t.unified != "" {
+		// kept as renewed, for the next switch to start from
+		if _, _, err := setAgyUnified(t.unified); err != nil {
+			log.Printf("agy: couldn't keep %s's renewed unified sign-in: %v", target.User, err)
+		}
 	}
 	switchedAt := time.Now().UTC()
 	_ = writePrivate(agySwitchedPath(), []byte(switchedAt.Format(time.RFC3339Nano)))

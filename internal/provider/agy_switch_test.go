@@ -97,6 +97,9 @@ type agyWorldT struct {
 	google   *atomic.Int32
 	refuse   atomic.Bool
 	googleUp atomic.Bool
+	// renewals through agy's unified client: its refresh tokens are ru
+	// (u@x.com's) and ru-<name>[-...] (<name>@x.com's)
+	uni atomic.Int32
 }
 
 func agyWorld(t *testing.T) *agyWorldT {
@@ -117,16 +120,36 @@ func agyWorld(t *testing.T) *agyWorldT {
 	delete(googleState.tokens, "rc")
 	googleState.Unlock()
 
-	oldKR, oldFam, oldEnv, oldEvery, oldBackoff, oldDesk := agyKeyringHere, agyFamily, agyEnvOf, agyGuardEvery, agyGuardBackoff, AgyDesktopInstalled
+	oldKR, oldFam, oldEnv, oldEvery, oldBackoff, oldDesk, oldRefresh := agyKeyringHere, agyFamily, agyEnvOf, agyGuardEvery, agyGuardBackoff, AgyDesktopInstalled, agyRefreshUnified
 	agyKeyringHere = func() (agyKeyring, error) { return w.kr, nil }
 	AgyDesktopInstalled = nil // can't be told: as installed
 	noteAgyUnifiedMissing("", false)
 	agyFamily = func(context.Context) ([]proc.Kin, error) { return nil, nil }
 	agyEnvOf = func(context.Context, int, ...string) (map[string]string, error) { return nil, proc.ErrNoEnv }
 	agyGuardEvery = 15 * time.Millisecond
+	agyRefreshUnified = func(_ context.Context, raw string) (string, error) {
+		w.google.Add(1)
+		w.uni.Add(1)
+		if !w.googleUp.Load() {
+			return "", errors.New("network unreachable")
+		}
+		s, err := agyParse(raw)
+		if err != nil {
+			return "", err
+		}
+		rt := s.refreshToken()
+		if w.refuse.Load() || !strings.HasPrefix(rt, "ru") {
+			return "", &tokenRefused{status: http.StatusBadRequest, msg: "saved credentials are expired or revoked"}
+		}
+		who := "u"
+		if strings.HasPrefix(rt, "ru-") {
+			who = strings.SplitN(rt[3:], "-", 2)[0]
+		}
+		return agyUnifiedValue(who+"@x.com", rt, "fresh-"+rt, time.Now().Add(time.Hour)), nil
+	}
 	t.Cleanup(func() {
 		stopAgyGuard()
-		agyKeyringHere, agyFamily, agyEnvOf, agyGuardEvery, agyGuardBackoff, AgyDesktopInstalled = oldKR, oldFam, oldEnv, oldEvery, oldBackoff, oldDesk
+		agyKeyringHere, agyFamily, agyEnvOf, agyGuardEvery, agyGuardBackoff, AgyDesktopInstalled, agyRefreshUnified = oldKR, oldFam, oldEnv, oldEvery, oldBackoff, oldDesk, oldRefresh
 	})
 
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {

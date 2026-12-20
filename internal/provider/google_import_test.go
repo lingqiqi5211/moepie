@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -251,20 +252,35 @@ func TestParseGoogleImportAgyKeyring(t *testing.T) {
 	}
 }
 
-// A unified sign-in of agy's is kept beside the magpie account of its
-// email, never refreshed through magpie's client (another client's, it
-// can't be): its account checked with Google while its access token runs,
-// taken on its id_token_email once run out. One of an email magpie has no
-// account of is refused, saying to sign it in with magpie first.
+// A unified sign-in of agy's is checked by renewing it through the local
+// `agy` CLI (agyRefreshUnified) and verifying its email against userinfo:
+// kept beside the magpie account of its email, or added as an account of
+// its own serving on the unified track.
 func TestImportAgyUnifiedSignIn(t *testing.T) {
 	googleSandbox(t, &fakeGoogle{})
-	f := &fakeGoogleImport{users: map[string]string{"1//a": "a@x.com", "1//b": "b@x.com", "u-live": "b@x.com", "u-other": "a@x.com"}}
+	f := &fakeGoogleImport{users: map[string]string{"1//a": "a@x.com", "1//b": "b@x.com", "1//ub": "b@x.com", "1//ux": "a@x.com", "1//un": "new@x.com"}}
 	srv := httptest.NewServer(f)
 	defer srv.Close()
-	oldToken, oldProd, oldDaily, oldWho := googleTokenURL, codeAssistProd, codeAssistDaily, googleUserInfoURL
+	oldToken, oldProd, oldDaily, oldWho, oldRefresh := googleTokenURL, codeAssistProd, codeAssistDaily, googleUserInfoURL, agyRefreshUnified
 	googleTokenURL, codeAssistProd, codeAssistDaily, googleUserInfoURL = srv.URL+"/token", srv.URL+"/prod", srv.URL+"/daily", srv.URL+"/userinfo"
+	var uniRefreshed []string
+	var uniMu sync.Mutex
+	agyRefreshUnified = func(_ context.Context, raw string) (string, error) {
+		s, ok := agyUnifiedOf(raw)
+		if !ok {
+			return "", errors.New("bad unified json")
+		}
+		rt := s.refreshToken()
+		uniMu.Lock()
+		uniRefreshed = append(uniRefreshed, rt)
+		uniMu.Unlock()
+		if f.users[rt] == "" {
+			return "", &tokenRefused{status: http.StatusBadRequest, msg: "saved credentials are expired or revoked"}
+		}
+		return agyUnifiedValue(s.Email, rt, "at-"+rt, time.Now().Add(time.Hour)), nil
+	}
 	t.Cleanup(func() {
-		googleTokenURL, codeAssistProd, codeAssistDaily, googleUserInfoURL = oldToken, oldProd, oldDaily, oldWho
+		googleTokenURL, codeAssistProd, codeAssistDaily, googleUserInfoURL, agyRefreshUnified = oldToken, oldProd, oldDaily, oldWho, oldRefresh
 	})
 	if err := addGoogleLogin("antigravity", "b@x.com", "", googleAuth{RefreshToken: "1//b"}); err != nil {
 		t.Fatal(err)
@@ -285,45 +301,69 @@ func TestImportAgyUnifiedSignIn(t *testing.T) {
 		return res
 	}
 
-	// running: Google says whose; the same email is kept with b
 	live := agyJSON("b@x.com", "1//ub", "at-u-live", soon, true)
 	res := run(live)
 	if len(res) != 1 || res[0].User != "b@x.com" || res[0].Status != "updated" {
 		t.Fatalf("live = %+v", res)
 	}
-	if got := agyUnifiedSaved("b@x.com"); !sameAgySignIn(got, live) || !agyUnified(got) {
+	got := agyUnifiedSaved("b@x.com")
+	if s, ok := agyUnifiedOf(got); !ok || s.refreshToken() != "1//ub" || s.accessToken() != "at-1//ub" || !agyUnified(got) {
 		t.Fatalf("kept %q", got)
+	}
+	// b's own sign-in of magpie's client stays its renewal
+	if l := findLogin(t, "b@x.com"); googleAuthOf(t, l).RefreshToken != "1//b" || googleAuthOf(t, l).Client != "" {
+		t.Fatalf("b's sign-in became %+v", googleAuthOf(t, l))
 	}
 	// the very one again is in magpie already
 	if res := run(live); res[0].Status != "exists" {
 		t.Fatalf("again = %+v", res)
 	}
-	// Google saying it is another account's: refused, b's kept one stays
+	// Google userinfo saying it is another account's: refused, b's kept one stays
 	res = run(agyJSON("b@x.com", "1//ux", "at-u-other", soon, true))
 	if res[0].Status != "failed" || !strings.Contains(res[0].Error, "a@x.com's, not b@x.com's") {
 		t.Fatalf("another's = %+v", res)
 	}
-	// run out: taken on its id_token_email, Google not asked who
-	expired := agyJSON("B@x.com", "1//ub2", "at-nobody", gone, true)
-	if res := run(expired); res[0].Status != "updated" || res[0].User != "b@x.com" {
-		t.Fatalf("expired = %+v", res)
+	// one agy/Google no longer renews: refused, however long its access token runs
+	res = run(agyJSON("b@x.com", "1//ub2", "at-nobody", soon, true))
+	if res[0].Status != "failed" || !strings.Contains(res[0].Error, "Google didn't renew") {
+		t.Fatalf("refused = %+v", res)
 	}
-	if !sameAgySignIn(agyUnifiedSaved("b@x.com"), expired) {
-		t.Fatal("the newer import wasn't kept")
+	if s, _ := agyUnifiedOf(agyUnifiedSaved("b@x.com")); s.refreshToken() != "1//ub" {
+		t.Fatal("a failed import replaced b's kept sign-in")
 	}
-	// an email magpie has no account of: refused with what to do
-	res = run(agyJSON("new@x.com", "1//un", "at-u-live", soon, true))
-	if res[0].Status != "failed" || res[0].Error != AgyUnifiedNoAccount || res[0].User != "new@x.com" {
+	// an email magpie has no account of becomes a unified account
+	res = run(agyJSON("new@x.com", "1//un", "at-u-new", gone, true))
+	if res[0].Status != "added" || res[0].User != "new@x.com" {
 		t.Fatalf("unknown = %+v", res)
 	}
-	// none of them was refreshed through magpie's client, nor became an account
+	if a := googleAuthOf(t, findLogin(t, "new@x.com")); a.Client != agyClientUnified || a.RefreshToken != "1//un" {
+		t.Fatalf("new@x.com's sign-in = %+v", a)
+	}
+	if !agyUnified(agyUnifiedSaved("new@x.com")) {
+		t.Fatal("new@x.com has no unified sign-in kept")
+	}
+	// unified tokens renewed through agyRefreshUnified, never through antigravityApp
+	if len(uniRefreshed) == 0 {
+		t.Fatal("agyRefreshUnified wasn't called")
+	}
 	for _, rt := range f.refreshed {
 		if strings.HasPrefix(rt, "1//u") {
-			t.Errorf("unified refresh token %q sent to Google", rt)
+			t.Errorf("unified refresh token %q sent to legacy OAuth token endpoint", rt)
 		}
 	}
-	if n := len(googleLogins("antigravity")); n != 1 {
+	if n := len(googleLogins("antigravity")); n != 2 {
 		t.Fatalf("%d accounts", n)
+	}
+	// without agy CLI, a live access token verified by userinfo still attaches
+	// to an existing account, while an unknown account asks for agy CLI
+	agyRefreshUnified = func(context.Context, string) (string, error) { return "", errNoAgyCLI }
+	res = run(agyJSON("b@x.com", "1//ub", "at-1//ub", soon, true))
+	if res[0].Status != "updated" && res[0].Status != "exists" {
+		t.Fatalf("no-agy existing account = %+v", res)
+	}
+	res = run(agyJSON("unknown@x.com", "1//ub", "at-1//ub", soon, true))
+	if res[0].Status != "failed" || !strings.Contains(res[0].Error, "b@x.com's, not unknown@x.com's") {
+		t.Fatalf("no-agy wrong email = %+v", res)
 	}
 	// agy's sign-in from before imports as a refresh token does
 	res = run(agyJSON("a@x.com", "1//a", "ya29.x", gone, false))

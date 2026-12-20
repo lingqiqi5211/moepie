@@ -44,6 +44,8 @@ var notAnAgent = map[string]string{
 	"WSL_INTEROP":              "the same",
 	"DBUS_SESSION_BUS_ADDRESS": "the desktop's D-Bus session; with none agy keeps its sign-in in its file (#1908), not a folder",
 	"SSH_CONNECTION":           "set in an SSH session, where agy on macOS may keep its sign-in in its file instead of the login keychain, not a folder",
+	"DISPLAY":                  "X11 display on Linux; with none (nor WAYLAND_DISPLAY) agy login runs with --no-browser, not a folder",
+	"WAYLAND_DISPLAY":          "the same, for Wayland",
 }
 
 // TestFolderVarsAreListed says every variable the packages that find an
