@@ -12152,7 +12152,7 @@ async function startSignIn(agent, risky, site, o = {}) {
     if (o.user) body.user = o.user;
     if (o.proxy != null) body.proxy = o.proxy;
     signing = { ...(await api("signin", body)), ...keep };
-    if (web && signing.url && !signing.linkOnly) {
+    if (web && signing.url && !signing.opened && !signing.linkOnly) {
       const id = signing.id;
       openSignInPage(signing.url).catch((e) => {
         if (signing?.id === id) { signing = { ...signing, openError: e.message }; renderProviders(); }
@@ -12911,11 +12911,8 @@ function arrangeAccountRows(list, p) {
   }
 }
 
-// renderAccounts: every account of an agent magpie has, the one the agent
-// is signed in to first, and a way to add another. Like keys, any number
-// can be ticked: the gateway moves to the next ticked account when the
-// first is out of quota. Each shows how much of its allowance is used, so
-// which one to go to next is plain to see.
+// renderAccounts: an agent's accounts, the signed-in one first, any number
+// ticked for the gateway to move along, and a way to add another
 // forgetOwnTitle: what Remove does to the agent's own sign-in, which magpie
 // only reads — it is hidden, and shows again when the agent signs in anew.
 function forgetOwnTitle(a) {
@@ -13018,10 +13015,8 @@ function renderAccounts(a, p) {
     if (amPill) pill(amPill);
     // its usage cap: the share of each window it is used to at most
     const cap = accountCapOf(p, l.user);
-    // Claude Code or Codex signed in to it asks its vendor itself, not
-    // through magpie: with no other account to sign it in to, the cap
-    // holds back only what goes through magpie (𝕏 on Discord: a 90% cap
-    // and the five hours run to 100%)
+    // Claude Code or Codex on it alone asks its vendor itself: the cap
+    // holds back only what goes through magpie (𝕏 on Discord)
     const direct = l.active && !several && (a.agent === "claude" || a.agent === "codex") ? a.agentName : "";
     if (p) pill(accountCapPill(p, l.user, cap, direct));
     // and each window's own, set on its meter (willz on Discord)
@@ -13236,6 +13231,8 @@ function renderAccounts(a, p) {
   if (signing?.agent === a.agent) list.append(renderSigning(sub));
   else {
     list.append(addRow(t(sub.single && sub.plugin ? "Sign in again" : sub.single ? "Sign in to another {name} account" : "Add another {name} account", { name: sub.name }), () => startSignIn(a.agent)));
+    // TEMPORARY: agy 1.5.29 and older (agy_legacy_signin.go)
+    if (a.agent === "antigravity") { const [l, c] = tick(t("Also sign in for agy 1.5.29 and older"), !!providers?.agyLegacy); c.onchange = () => accountAction("signin/agylegacy", { on: c.checked }, t("Saved")); list.append(el("div", "pool-ends", l)); }
     if (sub.importable) {
       const imp = addRow(importSay(a.agent).row || t("Import accounts from a file…"), () => startImport(a.agent));
       imp.title = importSay(a.agent).from;

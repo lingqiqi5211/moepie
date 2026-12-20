@@ -604,6 +604,10 @@ type providersJSON struct {
 	// Notice is what a switch of agy's sign-in left undone, said in place
 	// of its done line: only in that switch's answer, never the kept list
 	Notice *switchNotice `json:"notice,omitempty"`
+	// AgyLegacy is the TEMPORARY choice to sign Antigravity accounts in for
+	// agy 1.5.29 and older too (provider.AgyLegacySignIn), the checkbox
+	// under Add another Antigravity account
+	AgyLegacy bool `json:"agyLegacy,omitempty"`
 	// Plugins are the providers the plugins sign in to, for the add sheet
 	Plugins []pluginSubJSON `json:"plugins"`
 	// OnPlugins are the built-in subscriptions moved onto their plugins,
@@ -1205,6 +1209,7 @@ func providersState() providersJSON {
 	s.Gateway.Archive = archiveState()
 	s.CodexDaemon = provider.CodexDaemonStale()
 	s.CodexApp = provider.CodexAppStale()
+	s.AgyLegacy = provider.AgyLegacySignIn() // TEMPORARY
 	s.Plugins = pluginSubs()
 	s.Fetching = provider.FetchingNew()
 	return s
@@ -2712,6 +2717,20 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			return
 		}
 		rw.WriteHeader(http.StatusNoContent)
+	})
+	// TEMPORARY: the choice to sign Antigravity accounts in for agy 1.5.29
+	// and older too, kept for the next sign-ins (agy_legacy_signin.go)
+	mux.HandleFunc("POST /api/signin/agylegacy", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ On bool }
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		if err := provider.SetAgyLegacySignIn(in.On); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, providersState())
 	})
 	// A Claude account from a setup-token (`claude setup-token`), which
 	// Claude Code takes in CLAUDE_CODE_OAUTH_TOKEN: nothing is asked of
