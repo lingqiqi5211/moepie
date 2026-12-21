@@ -164,6 +164,25 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     });
   }
 
+  test(`${engine}: the phone's Requests filter stays open when the keyboard changes the height`, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const page = await browser.newPage({ ...phone, viewport: { width: 390, height: 760 }, reducedMotion: "reduce" });
+    await page.addInitScript(() => localStorage.setItem("magpie.usageTab", "requests"));
+    await page.route("**/*", serve("en", true));
+    await page.goto("http://magpie.test/?view=usage");
+    await page.locator("#ledGroup").tap();
+    const search = page.locator(".proto-menu .sc-q");
+    await search.waitFor({ state: "visible" });
+    assert.equal(await search.evaluate((e) => e === document.activeElement), false, "a tap opens the menu without bringing up the keyboard");
+    await search.tap();
+    await page.setViewportSize({ width: 390, height: 480 });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.ok(await search.isVisible(), "the keyboard leaves the menu open");
+    await page.setViewportSize({ width: 455, height: 480 });
+    await search.waitFor({ state: "hidden", timeout: 3000 });
+  });
+
   test(`${engine}: a desktop window keeps the days' strip`, async (t) => {
     const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
     t.after(() => browser.close());

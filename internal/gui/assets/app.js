@@ -14873,15 +14873,23 @@ function hoverFocus(b) {
   b.onmouseenter = (e) => { if (e.screenX + "," + e.screenY !== pointerAt) b.focus(NO_SCROLL); };
 }
 let protoMenu = null;
-// menuResize closes the app menu when the window's width changes. A phone's
-// soft keyboard, opened by the menu's search, changes only its height: that
-// closed the menu the moment it opened (the Requests page's filters).
-let menuWidth = 0;
-function menuResize() { if (innerWidth !== menuWidth) closeProtoMenu(); }
-function listenMenuResize() { menuWidth = innerWidth; addEventListener("resize", menuResize); }
-// menuFocus puts focus in a menu's search, but not on a touch screen, where
-// it opens the soft keyboard over the menu the reader is about to tap
-const menuFocus = (q) => { if (!matchMedia("(pointer: coarse)").matches) q.focus(NO_SCROLL); };
+// Touch menus leave the keyboard down and survive its height-only resize.
+function bindMenu(box, anchor, keys, { search, live, done } = {}) {
+  const touch = matchMedia("(pointer: coarse)").matches, width = innerWidth;
+  const resize = () => { if (!touch || innerWidth !== width) closeProtoMenu(); };
+  const outside = (e) => { if (!box.contains(e.target) && !anchor.contains(e.target)) closeProtoMenu(); };
+  // A live pick can wrap the heading or shrink the list and clamp the scroll.
+  const scroll = (e) => {
+    if (live && performance.now() >= purposeUntil) return;
+    if (scrollCloses(box, e)) closeProtoMenu();
+  };
+  protoMenu = { box, anchor, outside, keys, scroll, resize, done };
+  document.addEventListener("mousedown", outside, true);
+  document.addEventListener("keydown", keys, true);
+  document.addEventListener("scroll", scroll, true);
+  addEventListener("resize", resize);
+  if (search && !touch) search.focus(NO_SCROLL);
+}
 function closeProtoMenu() {
   if (!protoMenu) return;
   protoMenu.anchor.classList.remove("open");
@@ -14890,20 +14898,14 @@ function closeProtoMenu() {
   document.removeEventListener("mousedown", protoMenu.outside, true);
   document.removeEventListener("keydown", protoMenu.keys, true);
   document.removeEventListener("scroll", protoMenu.scroll, true);
-  removeEventListener("resize", menuResize);
+  removeEventListener("resize", protoMenu.resize);
   const done = protoMenu.done;
   protoMenu = null;
   done?.();
 }
-// scrollCloses says whether a scroll closes the app menu in box: one of the
-// reader's outside it does. A view scrolled by anything else (code, the
-// browser bringing what was clicked into sight, a scroll whose event comes
-// in the frame after the click) is put back by the click guard, which holds
-// the menu's anchor where it was, so the menu stays beside it. So is the
-// guard's own scroll that brings the clicked anchor back into sight before
-// the menu opens (guardUntil). At phone width a menu low on a page opened
-// shut again at once: the Gateway page's Connect address in magpie web,
-// whose header takes two rows.
+// A scroll inside the menu or a click guard restoring the anchor must leave
+// it open. On phones even the browser bringing a low anchor into view can
+// otherwise close the menu on the frame after the tap.
 function scrollCloses(box, e) {
   if (box.contains(e.target)) return false;
   // a box scrolling its own text (a long one goes back to its start as it
@@ -14999,13 +15001,6 @@ function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key sp
   placeMenu(box, anchor, align);
   anchor.classList.add("open");
   if (anchor.hasAttribute("aria-expanded")) anchor.setAttribute("aria-expanded", "true");
-  const outside = (e) => { if (!box.contains(e.target) && !anchor.contains(e.target)) closeProtoMenu(); };
-  // A live pick can shrink the list or wrap its heading and clamp the scroll.
-  // Only the reader's scroll dismisses it; the click guard holds its anchor.
-  const scroll = (e) => {
-    if (box.contains(e.target) || live && performance.now() >= purposeUntil) return;
-    if (scrollCloses(box, e)) closeProtoMenu();
-  };
   const keys = (e) => {
     const shown = filter ? items.filter((b) => !b.hidden) : items;
     const i = shown.indexOf(document.activeElement);
@@ -15022,17 +15017,12 @@ function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key sp
       shown[e.key === "Home" ? 0 : shown.length - 1]?.focus();
     }
   };
-  document.addEventListener("mousedown", outside, true);
-  document.addEventListener("keydown", keys, true);
-  document.addEventListener("scroll", scroll, true);
-  listenMenuResize();
   const done = multi && !live && !go ? () => {
     if (picked.length === value.length && picked.every((v) => value.includes(v))) return;
     choose(opts.map((o) => o.v).filter((v) => picked.includes(v)));
   } : null;
-  protoMenu = { box, anchor, outside, keys, scroll, done };
-  if (filter) menuFocus(filter);
-  else (items.find((b) => b.classList.contains("on")) || items[0]).focus(NO_SCROLL);
+  bindMenu(box, anchor, keys, { search: filter, live, done });
+  if (!filter) (items.find((b) => b.classList.contains("on")) || items[0]).focus(NO_SCROLL);
 }
 
 // keyPill is a key provider's row badge: the key in use, or how many are.
@@ -18895,8 +18885,6 @@ function openSessCombo(anchor, all, opts, value, choose, head) {
   document.body.append(box);
   placeMenu(box, anchor);
   anchor.classList.add("open");
-  const outside = (e) => { if (!box.contains(e.target) && !anchor.contains(e.target)) closeProtoMenu(); };
-  const scroll = (e) => { if (scrollCloses(box, e)) closeProtoMenu(); };
   const keys = (e) => {
     const live = items.filter((b) => !b.disabled), i = live.indexOf(document.activeElement);
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeProtoMenu(); anchor.focus(); }
@@ -18913,12 +18901,7 @@ function openSessCombo(anchor, all, opts, value, choose, head) {
       q.focus(NO_SCROLL);
     }
   };
-  document.addEventListener("mousedown", outside, true);
-  document.addEventListener("keydown", keys, true);
-  document.addEventListener("scroll", scroll, true);
-  listenMenuResize();
-  protoMenu = { box, anchor, outside, keys, scroll };
-  menuFocus(q);
+  bindMenu(box, anchor, keys, { search: q });
 }
 
 const THEMES = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
