@@ -373,23 +373,23 @@ printf '{"token":{"access_token":"at-other","token_type":"Bearer","refresh_token
 	}
 }
 
-// agyRefreshUnifiedCLI runs `agy login --status` in an isolated temp home
-// with AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1, forces expiry into the past,
-// reads back the refreshed token, and classifies revoked credentials as 400.
+// agy 1.6.1 can report a signed-in account without renewing it. The
+// authenticated usage request must leave a fresh token in the isolated home.
 func TestAgyRefreshUnifiedCLI(t *testing.T) {
 	f := &fakeAgySignIn{}
 	agySignInWorld(t, f)
 	future := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 	fakeAgyCLI(t, `
-if [ "$1" != "login" ] || [ "$2" != "--status" ]; then
-  echo "unexpected args: $*" >&2
-  exit 2
+set -eu
+if [ "$*" = "login --status" ]; then
+  echo 'Signed in as u@x.com'
+  exit 0
 fi
-if [ "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" != "1" ]; then
-  echo "missing AGY_CLI_FORCE_FILE_TOKEN_STORAGE" >&2
-  exit 2
-fi
+[ "$*" = "usage --json" ]
+[ . -ef "$HOME" ]
+[ "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = 1 ]
 tok="$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified"
+[ -f "$tok-session" ]
 if grep -q '"1//revoked"' "$tok"; then
   echo "Error: not signed in (saved credentials are expired or revoked); run 'agy login' to sign in" >&2
   exit 1
@@ -399,7 +399,7 @@ if ! grep -q '"2000-01-01T00:00:00Z"' "$tok"; then
   exit 2
 fi
 printf '{"token":{"access_token":"at-refreshed","token_type":"Bearer","refresh_token":"1//uni","expiry":"`+future+`"},"auth_method":"consumer","unified":true,"id_token_email":"u@x.com"}' > "$tok"
-echo "Signed in as u@x.com"
+echo '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}'
 `)
 	in := agyUnifiedValue("u@x.com", "1//uni", "at-old", time.Now().Add(time.Hour))
 	got, err := agyRefreshUnifiedCLI(context.Background(), in)
@@ -416,6 +416,17 @@ echo "Signed in as u@x.com"
 	var refused *tokenRefused
 	if !errors.As(err, &refused) || refused.status != http.StatusBadRequest {
 		t.Fatalf("revoked err = %v, want 400 tokenRefused", err)
+	}
+	// A status-only success that leaves the forced expiry behind cannot
+	// prove a renewal, nor can a fresh sign-in for a different account.
+	for _, tc := range []struct{ name, script string }{
+		{"unchanged", `exit 0`},
+		{"another account", `printf '%s' '` + agyUnifiedValue("other@x.com", "1//other", "at-other", time.Now().Add(time.Hour)) + `' > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified"`},
+	} {
+		fakeAgyCLI(t, tc.script)
+		if _, err := agyRefreshUnifiedCLI(context.Background(), in); err == nil {
+			t.Errorf("accepted %s on renewal", tc.name)
+		}
 	}
 }
 
@@ -509,8 +520,8 @@ func TestAgyUnifiedOnlyAccountSignsRequests(t *testing.T) {
 	}
 }
 
-// A unified Antigravity account reads its models from aicode's fetchConfig
-// and its pooled 5h/weekly quotas from fetchQuotaStatus (refreshWindowLabel),
+// Without the CLI a unified Antigravity account reads its models from
+// aicode's fetchConfig and its pooled quotas from fetchQuotaStatus (refreshWindowLabel),
 // without hitting Code Assist's "All Models" fallback; and poolsFromGroups
 // drops an untimed "All Models" catch-all group so it never overflows one row.
 func TestAgyUnifiedModelsAndQuotaFromAicode(t *testing.T) {

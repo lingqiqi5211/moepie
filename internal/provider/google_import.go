@@ -5,12 +5,10 @@ package provider
 // Antigravity Manager export [{email, refresh_token}], Antigravity Manager
 // keeps each account as {email, token: {refresh_token, project_id, …}},
 // CLIProxyAPI as {type: "antigravity", email, refresh_token, project_id, …},
-// and Cockpit also takes bare refresh tokens, one a line. They all sign in
-// with Antigravity's own OAuth client, the one magpie uses, so a refresh
-// token from any of them works here. Each is checked the way a sign-in is
-// finished: the token refreshed with Google, whose account it is asked,
-// the Code Assist project found; only then is it kept, as a signed-in
-// account is. Tokens are never logged or sent back.
+// and Cockpit also takes bare refresh tokens, one a line. An export may
+// omit which Antigravity client issued its refresh token. Try the older
+// client first in that case. Only a 401 client refusal leads to a retry
+// with agy. Tokens are never logged or sent back.
 //
 // agy's own keyring value ({"token":{access_token, refresh_token, expiry,
 // …}, "id_token_email", …}), one or an array, is read too. One from before
@@ -28,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -177,6 +176,8 @@ func googleEntry(agent string, x map[string]any) googleImport {
 		if _, ok := x["token"].(map[string]any); ok {
 			b, _ := json.Marshal(x)
 			e.unified = string(b)
+		} else if e.refreshToken != "" {
+			e.unified, _ = agyUnifiedPayload(e.email, "", googleAuth{RefreshToken: e.refreshToken})
 		}
 	}
 	// CLIProxyAPI names the app its auth file is for
@@ -300,10 +301,19 @@ func importGoogleAccount(ctx context.Context, app googleApp, e googleImport, nam
 		ExpiresIn   int64  `json:"expires_in"`
 	}
 	if err := postToken(ctx, googleTokenURL, "application/x-www-form-urlencoded", []byte(form), &tok); err != nil {
+		var refused *tokenRefused
+		if errors.As(err, &refused) && refused.status == http.StatusUnauthorized &&
+			(strings.EqualFold(refused.msg, "Unauthorized") || strings.EqualFold(refused.msg, "unauthorized_client")) {
+			// The legacy client cannot renew a unified refresh token. Let agy
+			// discover its owner, then check it against Google and the export.
+			e.unified, err = agyUnifiedPayload("", "", googleAuth{RefreshToken: e.refreshToken})
+			if err != nil {
+				return fail(err.Error())
+			}
+			return importAgyUnified(ctx, e, name)
+		}
 		msg := err.Error()
-		if strings.Contains(msg, "(401)") || strings.Contains(strings.ToLower(msg), "unauthorized") {
-			msg += " — this sign-in was made for another app, not " + app.name
-		} else if strings.Contains(msg, "(400)") && !strings.Contains(msg, "revoked") {
+		if errors.As(err, &refused) && refused.status == http.StatusBadRequest && !strings.Contains(msg, "revoked") {
 			// Google says only "Bad Request" for a token it doesn't know
 			msg += " — it has expired or been revoked, or isn't a refresh token"
 		}
@@ -348,25 +358,26 @@ func importGoogleAccount(ctx context.Context, app googleApp, e googleImport, nam
 }
 
 // importAgyUnified checks a unified sign-in of agy's by renewing it through
-// the local `agy` CLI (agyRefreshUnified) and verifying its email against
-// Google userinfo (or the renewed token's id_token_email when userinfo is
-// unreachable), then keeps it with the account of that email: one magpie
-// has, or a new one serving on it. Without `agy` installed, a live access
-// token verified by userinfo can still be attached to an existing account.
+// the local agy CLI and verifying the renewed account against Google
+// userinfo. Without agy, a live access token verified by userinfo can
+// still be attached to an existing account.
 func importAgyUnified(ctx context.Context, e googleImport, name string) ImportedAccount {
 	fail := func(msg string) ImportedAccount {
 		return ImportedAccount{User: name, Status: "failed", Error: msg}
 	}
-	s, ok := agyUnifiedOf(e.unified)
-	if !ok {
-		return fail("no account or refresh token in this sign-in")
+	s, err := agyParse(e.unified)
+	if err != nil || !agyUnified(e.unified) || s.refreshToken() == "" {
+		return fail("no unified refresh token in this sign-in")
+	}
+	if s.Email != "" && e.email != "" && !strings.EqualFold(s.Email, e.email) {
+		return fail("the export names two different accounts")
 	}
 	refreshed, err := agyRefreshUnified(ctx, e.unified)
 	if err != nil {
 		if errors.Is(err, errNoAgyCLI) {
 			// Without agy CLI, verify the live access token directly if it
 			// belongs to an account magpie already holds.
-			if s.accessToken() == "" {
+			if s.accessToken() == "" || s.Email == "" {
 				return fail("install the agy CLI to renew and import unified Antigravity sign-ins")
 			}
 			who, werr := googleWho(ctx, s.accessToken())
@@ -393,11 +404,13 @@ func importAgyUnified(ctx context.Context, e googleImport, name string) Imported
 		return fail("agy didn't return a valid unified sign-in")
 	}
 	who, werr := googleWho(ctx, fresh.accessToken())
-	if werr == nil && !strings.EqualFold(who, s.Email) {
-		return fail(fmt.Sprintf("this sign-in is %s's, not %s's", who, s.Email))
-	}
-	if werr != nil && !strings.EqualFold(fresh.Email, s.Email) {
+	if werr != nil {
 		return fail(werr.Error())
+	}
+	for _, email := range []string{e.email, s.Email, fresh.Email} {
+		if email != "" && !strings.EqualFold(who, email) {
+			return fail(fmt.Sprintf("this sign-in is %s's, not %s's", who, email))
+		}
 	}
 	var was agyUnifiedJSON
 	_ = json.Unmarshal([]byte(refreshed), &was)
@@ -405,27 +418,25 @@ func importAgyUnified(ctx context.Context, e googleImport, name string) Imported
 	if exp := fresh.expiry(); !exp.IsZero() {
 		expMs = exp.UnixMilli()
 	}
-	app, _ := googleAppOf("antigravity")
-	app = app.onClient(agyClientUnified)
-	g := googleAccount{app: app, user: s.Email, auth: googleAuth{
+	auth := googleAuth{
 		AccessToken: fresh.accessToken(), RefreshToken: fresh.refreshToken(),
 		Expiry: expMs, Client: agyClientUnified,
-	}}
-	owner := agyUnifiedOwner(s.Email)
+	}
+	owner := agyUnifiedOwner(who)
 	status, plan := "added", was.Tier
 	if owner != "" {
-		g.user, status = owner, "updated"
+		who, status = owner, "updated"
 		if sameAgySignIn(agyUnifiedSaved(owner), refreshed) {
 			status = "exists"
 		}
 	}
-	if err := addAgyUnifiedLogin(g.user, plan, g.auth, refreshed); err != nil {
+	if err := addAgyUnifiedLogin(who, plan, auth, refreshed); err != nil {
 		return fail(err.Error())
 	}
 	googleState.Lock()
-	googleState.tokens[g.auth.RefreshToken] = g.auth
+	googleState.tokens[auth.RefreshToken] = auth
 	googleState.Unlock()
-	r := ImportedAccount{User: g.user, Status: status}
+	r := ImportedAccount{User: who, Status: status}
 	if status == "added" {
 		r.Plan = plan
 	}

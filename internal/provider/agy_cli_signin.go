@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -201,6 +202,7 @@ func startAgyCLISignIn(s *signInFlow, expectUser string) error {
 	cmd := cli.command(ctx, args...)
 	cmd.Dir = dir
 	cmd.Env = netproxy.EnvWith(s.proxy, cli.env(os.Environ(), dir))
+	opensItself := !noBrowser && cli.wsl == nil && agyBrowserShim(dir, cmd)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
@@ -275,6 +277,13 @@ func startAgyCLISignIn(s *signInFlow, expectUser string) error {
 		ac.mu.Lock()
 		ac.port = port
 		ac.mu.Unlock()
+		if opensItself {
+			// agy's own launcher got the temp home: on Linux that opened a
+			// fresh browser profile at its first-run terms, not the reader's
+			if err := proc.OpenBrowser(u); err != nil {
+				log.Printf("agy: opening the sign-in page: %v", err)
+			}
+		}
 		s.mu.Lock()
 		s.st.URL = u
 		s.st.Opened = !noBrowser
@@ -291,6 +300,41 @@ func startAgyCLISignIn(s *signInFlow, expectUser string) error {
 		}
 		return fmt.Errorf("agy login gave no link to open in %s", linkWait)
 	}
+}
+
+// agyBrowserShim puts launchers that open nothing in front of agy's PATH
+// on Linux and macOS. agy opens its sign-in page with xdg-open (open on a
+// Mac) and its own environment, whose HOME and XDG_* are the temp home
+// magpie gives it: Chrome on Linux then started on a profile of its own,
+// at its first-run terms, signed in to nothing. agy prints the link as it
+// does, and magpie opens it with the reader's own environment instead.
+// It says whether the shims are in place.
+func agyBrowserShim(dir string, cmd *exec.Cmd) bool {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		return false
+	}
+	bin := filepath.Join(dir, ".moepie-bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		return false
+	}
+	for _, name := range []string{"xdg-open", "open", "sensible-browser", "x-www-browser", "gio", "wslview"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			return false
+		}
+	}
+	path := ""
+	for i, kv := range cmd.Env {
+		if k, v, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, "PATH") {
+			path = v
+			cmd.Env = append(cmd.Env[:i:i], cmd.Env[i+1:]...)
+			break
+		}
+	}
+	if path == "" {
+		path = os.Getenv("PATH")
+	}
+	cmd.Env = append(cmd.Env, "PATH="+bin+string(os.PathListSeparator)+path, "BROWSER=true")
+	return true
 }
 
 // agyCLISignedIn reads the token file `agy login` wrote in isolated home
@@ -394,130 +438,135 @@ func (s *signInFlow) agyPaste(raw string) error {
 	return errors.New("the sign-in was canceled")
 }
 
-// agyRefreshUnified refreshes an agy unified sign-in JSON using the locally
-// installed `agy` CLI (`agy login --status` in an isolated temp home with
-// AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1). A var so unit tests can stand in for
-// it without spawning a real agy binary; tests of agyRefreshUnifiedCLI
-// exercise the real subprocess path with a fake script.
-var agyRefreshUnified = agyRefreshUnifiedDedupe
+// agyRefreshUnified is the renewal hook shared by import, switching and
+// gateway requests. The CLI status command can succeed with an expired token.
+var agyRefreshUnified = agyRefreshUnifiedCLI
+
+func agyRefreshUnifiedCLI(ctx context.Context, raw string) (string, error) {
+	result, err := agyUsage(ctx, raw, true)
+	return result.signIn, err
+}
+
+type agyUsageResult struct {
+	signIn string
+	output []byte
+}
+
+type agyUsageKey struct {
+	refresh string
+	renew   bool
+}
 
 type agyRefreshCall struct {
 	done chan struct{}
-	out  string
+	out  agyUsageResult
 	err  error
 }
 
 var agyRefreshing = struct {
 	sync.Mutex
-	m map[string]*agyRefreshCall
-}{m: map[string]*agyRefreshCall{}}
+	m map[agyUsageKey]*agyRefreshCall
+}{m: map[agyUsageKey]*agyRefreshCall{}}
 
-// agyRefreshUnifiedDedupe deduplicates concurrent refreshes for the same
-// unified refresh token so parallel quota/model reads spawn one subprocess.
-func agyRefreshUnifiedDedupe(ctx context.Context, raw string) (string, error) {
-	s, ok := agyUnifiedOf(raw)
-	if !ok {
-		return "", errors.New("its sign-in can't be renewed: sign in to it again")
+// Share simultaneous reads of the same sign-in. Reading a live token
+// cannot stand in for proving a refresh token works during import.
+func agyUsage(ctx context.Context, raw string, renew bool) (agyUsageResult, error) {
+	s, err := agyParse(raw)
+	if err != nil || !agyUnified(raw) || s.refreshToken() == "" {
+		return agyUsageResult{}, errors.New("its sign-in can't be renewed: sign in to it again")
 	}
-	rt := s.refreshToken()
+	key := agyUsageKey{s.refreshToken(), renew}
 	agyRefreshing.Lock()
-	if c, busy := agyRefreshing.m[rt]; busy {
-		agyRefreshing.Unlock()
+	c, busy := agyRefreshing.m[key]
+	if !busy {
+		c = &agyRefreshCall{done: make(chan struct{})}
+		agyRefreshing.m[key] = c
+	}
+	agyRefreshing.Unlock()
+	if busy {
 		select {
 		case <-c.done:
-			return c.out, c.err
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return agyUsageResult{}, ctx.Err()
 		}
+	} else {
+		c.out, c.err = agyUsageCLI(ctx, raw, renew)
+		agyRefreshing.Lock()
+		close(c.done)
+		delete(agyRefreshing.m, key)
+		agyRefreshing.Unlock()
 	}
-	c := &agyRefreshCall{done: make(chan struct{})}
-	agyRefreshing.m[rt] = c
-	agyRefreshing.Unlock()
-
-	out, err := agyRefreshUnifiedCLI(ctx, raw)
-	agyRefreshing.Lock()
-	c.out, c.err = out, err
-	close(c.done)
-	delete(agyRefreshing.m, rt)
-	agyRefreshing.Unlock()
-	return out, err
+	if c.err != nil {
+		return agyUsageResult{}, c.err
+	}
+	fresh, ok := agyUnifiedOf(c.out.signIn)
+	if !ok || fresh.accessToken() == "" || !fresh.expiry().After(time.Now()) {
+		return agyUsageResult{}, errors.New("agy didn't return a live unified sign-in")
+	}
+	if s.Email != "" && !strings.EqualFold(fresh.Email, s.Email) {
+		return agyUsageResult{}, errors.New("agy returned a different account")
+	}
+	return c.out, nil
 }
 
-// agyRefreshUnifiedCLI writes raw into an isolated temp home with its
-// expiry forced into the past, runs `agy login --status` so agy refreshes
-// it through its own OAuth client, and returns the updated unified JSON.
-func agyRefreshUnifiedCLI(ctx context.Context, raw string) (string, error) {
+// agy usage makes an authenticated request and writes any renewed token
+// back into the isolated home. Keep stderr separate from its JSON reply.
+func agyUsageCLI(ctx context.Context, raw string, renew bool) (agyUsageResult, error) {
 	cli, ok := findAgyCLI()
 	if !ok {
-		return "", errNoAgyCLI
+		return agyUsageResult{}, errNoAgyCLI
 	}
-	var m map[string]any
-	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		return "", errors.New("its sign-in can't be read")
+	if renew {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(raw), &m); err != nil {
+			return agyUsageResult{}, errors.New("its sign-in can't be read")
+		}
+		tok, _ := m["token"].(map[string]any)
+		if tok == nil {
+			return agyUsageResult{}, errors.New("its sign-in can't be read")
+		}
+		tok["expiry"] = "2000-01-01T00:00:00Z"
+		seeded, err := json.Marshal(m)
+		if err != nil {
+			return agyUsageResult{}, err
+		}
+		raw = string(seeded)
 	}
-	oldParsed, err := agyParse(raw)
-	if err != nil || oldParsed.refreshToken() == "" {
-		return "", errors.New("its sign-in can't be renewed: sign in to it again")
-	}
-	tokMap, _ := m["token"].(map[string]any)
-	if tokMap == nil {
-		return "", errors.New("its sign-in can't be read")
-	}
-	// Force expiry into the past so `agy login --status` always refreshes
-	// instead of returning early on a cached token.
-	tokMap["expiry"] = "2000-01-01T00:00:00Z"
-	seeded, err := json.Marshal(m)
-	if err != nil {
-		return "", err
-	}
-
 	dir, err := os.MkdirTemp("", "moepie-agy-refresh-")
 	if err != nil {
-		return "", err
+		return agyUsageResult{}, err
 	}
 	defer os.RemoveAll(dir)
 	for _, sub := range []string{".config", ".cache", filepath.Join(".local", "share"), filepath.Join("AppData", "Roaming"), filepath.Join("AppData", "Local")} {
 		_ = os.MkdirAll(filepath.Join(dir, sub), 0o700)
 	}
 	slots := agyFileSlots(dir)
-	if err := slots.Write(ctx, string(seeded)); err != nil {
-		return "", err
+	if err := slots.Write(ctx, raw); err != nil {
+		return agyUsageResult{}, err
 	}
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 25*time.Second)
-		defer cancel()
-	}
-	cmd := cli.probe(ctx, "login", "--status")
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	cmd := cli.probe(ctx, "usage", "--json")
 	cmd.Dir = dir
 	cmd.Env = netproxy.EnvWith(netproxy.Choice(ctx), cli.env(os.Environ(), dir))
-	out, runErr := cmd.CombinedOutput()
-	if runErr != nil {
-		low := strings.ToLower(string(out))
-		if strings.Contains(low, "expired or revoked") || strings.Contains(low, "invalid_grant") || strings.Contains(low, "revoked") {
-			return "", &tokenRefused{status: http.StatusBadRequest, msg: "saved credentials are expired or revoked"}
+	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return agyUsageResult{}, ctx.Err()
+	}
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			msg := strings.ToLower(string(exit.Stderr) + string(out))
+			if strings.Contains(msg, "expired or revoked") || strings.Contains(msg, "invalid_grant") {
+				return agyUsageResult{}, &tokenRefused{status: http.StatusBadRequest, msg: "saved credentials are expired or revoked"}
+			}
 		}
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		msg := strings.TrimSpace(string(out))
-		if msg == "" {
-			msg = runErr.Error()
-		}
-		return "", fmt.Errorf("agy couldn't renew its sign-in: %s", msg)
+		// Diagnostics may contain the sign-in. Only report the process error.
+		return agyUsageResult{}, fmt.Errorf("agy usage --json failed: %w", err)
 	}
 	refreshed, err := slots.unified.Read(ctx)
 	if err != nil {
-		return "", fmt.Errorf("agy didn't keep the renewed sign-in: %w", err)
+		return agyUsageResult{}, fmt.Errorf("agy didn't keep the sign-in: %w", err)
 	}
-	fresh, err := agyParse(refreshed)
-	if err != nil || fresh.accessToken() == "" {
-		return "", errors.New("agy didn't return a renewed access token")
-	}
-	if fresh.expiry().IsZero() || !fresh.expiry().After(time.Now()) {
-		if fresh.accessToken() == oldParsed.accessToken() {
-			return "", errors.New("agy didn't renew the expired access token")
-		}
-	}
-	return refreshed, nil
+	return agyUsageResult{signIn: refreshed, output: out}, nil
 }

@@ -393,8 +393,6 @@ function openRangeMenu(anchor, current, choose) {
   placeMenu(box, anchor);
   anchor.classList.add("open");
   anchor.setAttribute("aria-expanded", "true");
-  const outside = (e) => { if (!box.contains(e.target) && !anchor.contains(e.target)) closeProtoMenu(); };
-  const scroll = (e) => { if (scrollCloses(box, e)) closeProtoMenu(); };
   // Escape closes; arrows walk the days, a week up or down
   const keys = (e) => {
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeProtoMenu(); anchor.focus({ preventScroll: true }); return; }
@@ -409,11 +407,7 @@ function openRangeMenu(anchor, current, choose) {
     if (d.getMonth() !== shown.getMonth() || d.getFullYear() !== shown.getFullYear()) shown = new Date(d.getFullYear(), d.getMonth(), 1, 12);
     draw(k);
   };
-  document.addEventListener("mousedown", outside, true);
-  document.addEventListener("keydown", keys, true);
-  document.addEventListener("scroll", scroll, true);
-  addEventListener("resize", closeProtoMenu);
-  protoMenu = { box, anchor, outside, keys, scroll, done: null };
+  bindMenu(box, anchor, keys);
   (grid.querySelector(".rm-day.end") || grid.querySelector(".rm-day.today") || quick.firstChild).focus({ preventScroll: true });
 }
 
@@ -6506,14 +6500,18 @@ function rgItem(q) {
 // the windows in pools: a 5-hour window is the inner ring (b) of the 7-day
 // window (a) for concentric SVG rings, while `order` preserves natural
 // display order (5 hours left, 7 days right) matching the aggregate strip.
+// Windows pair only within one pool: a pool read without its 5 hours (a
+// used-up Gemini week) must not take the next pool's 5 hours, or the pair
+// is filed under that pool and the first pool's cell reads empty.
 function rgPools(items) {
   const pools = [];
   for (const it of items) {
     const last = pools.at(-1);
+    const same = !!last && rgSplit(last.order[0].name).pool === rgSplit(it.name).pool;
     if (rgIsShort(it.name)) {
-      if (last && last.a && !last.b) { last.b = it; last.order.push(it); }
+      if (same && last.a && !last.b) { last.b = it; last.order.push(it); }
       else pools.push({ a: null, b: it, order: [it] });
-    } else if (last && !last.a && last.b) { last.a = it; last.order.push(it); }
+    } else if (same && !last.a && last.b) { last.a = it; last.order.push(it); }
     else pools.push({ a: it, b: null, order: [it] });
   }
   for (const p of pools) {
@@ -6748,7 +6746,10 @@ function rgShortWin(name) {
 function rgV4PoolCell(poolName, p) {
   const cell = el("div", "v4-pool-col" + (p ? "" : " v4-pool-empty"));
   if (!p) {
-    cell.setAttribute("aria-hidden", "true");
+    // this account has no such pool (a trial or starter plan without
+    // Claude & GPT): say so, an empty cell read as a missing reading
+    cell.append(el("span", "v4-pair-lbl-mob", poolName), el("span", "v4-pool-none", "—"));
+    cell.title = t("This account has no {pool} quota", { pool: poolName });
     return cell;
   }
   cell.append(el("span", "v4-pair-lbl-mob", poolName));

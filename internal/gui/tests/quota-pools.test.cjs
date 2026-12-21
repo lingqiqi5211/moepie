@@ -40,8 +40,6 @@ const quotas = [
 ];
 // each account's meters: Gemini 5h, 7d, then Claude & GPT 5h, 7d
 const figures = { "ada@example.com": [5, 25, 30, 60], "bob@example.com": [0, 10, 100, 100] };
-// the rings read a pool's windows outside in: its 7 days, then its 5 hours
-const weekFirst = (a) => [a[1], a[0], a[3], a[2]];
 const logins = quotas.slice(1).map((q, i) => ({ user: q.user, plan: q.plan, active: i === 0, on: true }));
 const antigravity = {
   id: "antigravity", name: "Antigravity", icon: "antigravity-color", chat: "", responses: "", anthropic: "", catalog: "",
@@ -49,8 +47,8 @@ const antigravity = {
   account: { agent: "antigravity", agentName: "Antigravity", user: logins[0].user, plan: logins[0].plan, logins },
 };
 
-function serve(lang, panel) {
-  const settings = { theme: "light", lang, tray: "panel", quotaLeft: false, currency: "usd" };
+function serve(lang, panel, readings = quotas, left = false) {
+  const settings = { theme: "light", lang, tray: "panel", quotaLeft: left, currency: "usd" };
   return async (route) => {
     const url = new URL(route.request().url());
     const json = (data) => route.fulfill({ json: data });
@@ -59,7 +57,7 @@ function serve(lang, panel) {
     if (url.pathname === "/api/state") return json({ agents: [], profiles: [], settings });
     if (url.pathname === "/api/settings") return json(settings);
     if (url.pathname === "/api/providers") return json({ providers: [antigravity], presets: [], excluded: [], gateway: { running: true, window: true } });
-    if (url.pathname === "/api/usage/quotas") return json(quotas);
+    if (url.pathname === "/api/usage/quotas") return json(readings);
     if (url.pathname === "/api/login/usage") return json(Object.fromEntries(quotas.slice(1).map((q) => [q.user, q])));
     if (url.pathname === "/api/groups") return json({ groups: [], models: [] });
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
@@ -78,6 +76,30 @@ const words = {
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   for (const lang of ["en", "zh"]) {
     const w = words[lang];
+    test(`${engine} ${lang}: a used-up Gemini week stays beside both Claude windows in the wide table`, async (t) => {
+      const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+      t.after(() => browser.close());
+      const page = await browser.newPage({ viewport: { width: 1280, height: 820 }, reducedMotion: "reduce" });
+      page.setDefaultTimeout(8000);
+      const empty = ag("empty@example.com", [100, 100, 5, 27.5]);
+      empty.windows = empty.windows.filter((x) => !(x.pool === "Gemini" && x.name === "5 hours"));
+      const trial = ag("trial@example.com", [0, 0, 0, 0]);
+      trial.windows = trial.windows.filter((x) => x.pool === "Gemini");
+      await page.addInitScript(() => localStorage.setItem("magpie.quotaLayout", "wide"));
+      await page.route("**/*", serve(lang, false, [quotas[1], empty, trial], true));
+      await page.goto("http://magpie.test/?view=usage");
+      const row = (user) => page.locator(".v4-acct-row", { hasText: user });
+      const cells = row(empty.user).locator(".v4-pool-col");
+      await cells.first().waitFor();
+      assert.deepEqual(await cells.first().locator(".v4-pair-k").allTextContents(), ["7d"]);
+      assert.deepEqual(await cells.first().locator(".rg-fig").allTextContents(), ["0%"]);
+      assert.deepEqual(await cells.nth(1).locator(".v4-pair-k").allTextContents(), ["5h", "7d"]);
+      assert.deepEqual(await cells.nth(1).locator(".rg-fig").allTextContents(), ["95%", "72.5%"]);
+      const absent = row(trial.user).locator(".v4-pool-col").nth(1);
+      assert.equal(await absent.locator(".v4-pool-none").textContent(), "—");
+      assert.match(await absent.getAttribute("title"), /Claude & GPT/);
+    });
+
     test(`${engine} ${lang}: Antigravity's allowance a row a pool, 5 hours and 7 days`, async (t) => {
       const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
       const pages = [];
@@ -103,8 +125,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         return page;
       };
       const fill = (loc) => loc.evaluateAll((es) => es.map((e) => Math.round(parseFloat(e.style.width))));
-      // the rings put the 7-day window outside, the 5-hour one inside it
-      const names = [`Gemini · ${w.week}`, `Gemini · ${w.five}`, `Claude & GPT · ${w.week}`, `Claude & GPT · ${w.five}`];
+      const names = [`Gemini · ${w.five}`, `Gemini · ${w.week}`, `Claude & GPT · ${w.five}`, `Claude & GPT · ${w.week}`];
 
       // the Usage page: each pool's 5 hours then its 7 days, Gemini first
       const page = await open("usage", "http://magpie.test/?view=usage", { width: 900, height: 700 });
@@ -115,7 +136,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       for (const [i, user] of ["ada@example.com", "bob@example.com"].entries()) {
         const box = boxes.nth(i);
         assert.deepEqual(await box.locator(".quota-labels > span:first-child").allTextContents(), names, `${user}: a pool's two windows`);
-        assert.deepEqual(await fill(box.locator(".quota-track i")), weekFirst(figures[user]), `${user}: each window's own figure`);
+        assert.deepEqual(await fill(box.locator(".quota-track i")), figures[user], `${user}: each window's own figure`);
       }
       const tip = await boxes.first().locator(".quota").nth(1).getAttribute("title");
       assert(tip.includes(w.shared), "the pool says its models share it: " + tip);
@@ -123,9 +144,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert(!tip.includes("Claude"), "only its own pool's models");
       const other = await boxes.first().locator(".quota").nth(2).getAttribute("title");
       for (const m of ["Claude Opus 4.6 (Thinking)", "Claude Sonnet 4.6", "GPT-OSS 120B (Medium)"]) assert(other.includes(m), `Claude & GPT names ${m}`);
-      // Claude Code's windows name no pool: one ring, the week outside
+      // Claude Code's windows name no pool and keep their original order.
       const cc = page.locator(".subscription-card", { hasText: "Claude Code" });
-      assert.deepEqual(await cc.locator(".quota-labels > span:first-child").allTextContents(), [w.week, w.five]);
+      assert.deepEqual(await cc.locator(".quota-labels > span:first-child").allTextContents(), [w.five, w.week]);
       assert.equal(await cc.locator(".quota-every").count(), 0);
 
       // Every model: the five models' windows, not the pools' again; and back
