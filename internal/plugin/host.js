@@ -1335,7 +1335,13 @@ async function loadPlugins(list) {
   const pis = pi ? list.filter((p) => pi.isPi(p.target)) : []
   if (pis.length) {
     const h = { readAuth: authCopy, changeAuth, keyFor, send, directory }
-    const got = await pi.load(h, pis).catch((e) => pis.map((p) => ({ spec: p.spec, error: String(e?.stack ?? e) })))
+    // pi loads its packages one after another, so they share a deadline
+    // that grows with them, short of magpie's own for the whole init: a
+    // package stuck in its load held the host, and every call to it, till
+    // then (the plugin page and the tray hung behind it)
+    const piWait = loadWait * Math.min(pis.length, 2)
+    const got = await inTime(() => pi.load(h, pis), piWait, "pi's packages' load")
+      .catch((e) => pis.map((p) => ({ spec: p.spec, error: e?.plain ? e.message : String(e?.stack ?? e) })))
     for (const r of got) {
       for (const x of r.hooks ?? []) hooks.push(x)
       loaded.push(r.error ? { spec: r.spec, error: r.error } : { spec: r.spec })
@@ -1386,11 +1392,19 @@ async function loadPlugins(list) {
     if (!isPi) loaded.push({ spec: p.spec })
   }
   config = { provider: {}, ...structuredClone(userConfig) }
+  // the config hooks together have loadWait twice over: one each, many
+  // slow ones in a row outlasted magpie's deadline for the whole init
+  const configBy = Date.now() + loadWait * 2
   for (const h of hooks) {
     if (typeof h.hooks.config !== "function") continue
+    const left = configBy - Date.now()
+    if (left <= 0) {
+      send({ event: "log", level: "error", message: `${h.spec}: config hook skipped: the config hooks before it took ${Math.round(loadWait * 2 / 1000)}s` })
+      continue
+    }
     try {
       // one at a time, as each may build on the last, but none for long
-      await inTime(() => h.hooks.config(config), loadWait, "config hook")
+      await inTime(() => h.hooks.config(config), Math.min(loadWait, left), "config hook")
     } catch (e) {
       send({ event: "log", level: "error", message: `${h.spec}: config hook: ${e?.message ?? e}` })
     }
