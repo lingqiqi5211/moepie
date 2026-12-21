@@ -65,10 +65,13 @@ function routingPage(part) {
   // scroll anchoring, and a part emptied and filled again, measured between,
   // pulls the page up to what was left of it for that moment
   function steady(fn, v = $("#view-routing")) {
-    const top = v.scrollTop, isRt = v === $("#view-routing"), inner = isRt ? canvas.scrollTop : 0;
+    // the canvas is held only once it has been placed: before, its scroll
+    // is the 0 it starts at, and holding that put the first view back in
+    // the field's blank top-left corner
+    const top = v.scrollTop, isRt = v === $("#view-routing") && panReady, inner = isRt ? canvas.scrollTop : 0;
     try { return fn(); } finally {
       if (v.scrollTop !== top) v.scrollTop = top;
-      if (isRt && canvas.scrollTop !== inner) canvas.scrollTop = inner;
+      if (isRt && panReady && canvas.scrollTop !== inner) canvas.scrollTop = inner;
     }
   }
 
@@ -9848,12 +9851,14 @@ function routingPage(part) {
     clearTimeout(viewTimer);
     viewTimer = 0;
     if (!viewTouched || !panReady || !stageW || !canvas.clientWidth || !canvas.clientHeight) return;
-    savedView = { v: 1, x: (canvas.scrollLeft + canvas.clientWidth / 2 - panPadX) / (scale * stageW),
-      y: (canvas.scrollTop + canvas.clientHeight / 2 - panPadY) / scale };
+    // the middle kept is on the stage: a view panned off it into the blank
+    // field came back blank on every visit after
+    savedView = { v: 1, x: Math.min(1, Math.max(0, (canvas.scrollLeft + canvas.clientWidth / 2 - panPadX) / (scale * stageW))),
+      y: Math.min(stageH, Math.max(0, (canvas.scrollTop + canvas.clientHeight / 2 - panPadY) / scale)) };
     try { localStorage.setItem("magpie.routingStageView", JSON.stringify(savedView)); } catch {}
   }
   canvas.addEventListener("scroll", () => {
-    if (!panReady || !canvas.clientWidth || !canvas.clientHeight) return;
+    if (!panReady || !canvas.clientWidth || !canvas.clientHeight || revealing) return;
     clearTimeout(viewTimer);
     viewTimer = setTimeout(saveView, 150);
   }, { passive: true });
@@ -9987,7 +9992,20 @@ function routingPage(part) {
   function atLabel() { setAttr(zAt, "aria-label", zAt.textContent + " · " + zAt.title); }
   zoomed();
   // a window grown (fitWindow, the view's width) gives back blank room at its foot
-  new ResizeObserver(() => { zoomed(); roomBack(); }).observe(canvas, { box: "border-box" });
+  // A view hidden (another page) and shown again has its scroll reset to
+  // 0, 0 by the browser: the field's blank top-left corner, which the
+  // scroll's save then kept. Shown again, it goes back to the view kept.
+  let wasShown = false, revealing = false;
+  new ResizeObserver(() => {
+    const on = !!(canvas.clientWidth && canvas.clientHeight);
+    zoomed(); roomBack();
+    if (on && !wasShown && panReady) {
+      revealing = true;
+      positionView(savedView ?? initialView);
+      requestAnimationFrame(() => { revealing = false; });
+    }
+    wasShown = on;
+  }).observe(canvas, { box: "border-box" });
   // the list is as tall as leaves the stage in sight above it: the reader
   // scrolls the list, not the page, and a request picked plays in view.
   // Its top stays where it is as it is sized, so a row just clicked does too

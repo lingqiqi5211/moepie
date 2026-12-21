@@ -358,8 +358,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ['chromium',
     const first=await view();assert(Math.abs(first.x+first.w/2-first.cw/2)<2,'scene starts horizontally centered at saved zoom');
     assert(first.h<first.ch);assert(Math.abs(first.y+first.h/2-first.ch/2)<2,'small scene starts vertically centered');
     const c=await p.locator('.rt-canvas').boundingBox();await p.mouse.move(c.x+c.width-20,c.y+c.height-20);await p.mouse.down();await p.mouse.move(c.x+c.width-100,c.y+c.height-70,{steps:8});await p.mouse.up();await p.waitForTimeout(250);
-    const moved=await view();assert(Math.abs(moved.x-first.x+80)<2&&Math.abs(moved.y-first.y+50)<2,'reader pans the whole diagram');
+    const moved=await view();assert(Math.abs(moved.x-first.x+80)<2&&Math.abs(moved.y-first.y+50)<2,'reader pans the whole diagram '+JSON.stringify([first,moved]));
     await p.reload();await ready();const restored=await view();assert.equal(restored.label,'75%');assert(Math.abs(restored.x-moved.x)<2&&Math.abs(restored.y-moved.y)<2,'refresh restores both pan and zoom');
+    // another page and back: the hidden view's scroll went to 0, 0, the
+    // field's blank corner, and the save kept it there for good
+    await p.evaluate(()=>{const v=document.querySelector('#view-routing');v.hidden=true;v.querySelector('.rt-canvas').scrollTo(0,0);});await p.waitForTimeout(300);
+    await p.evaluate(()=>{document.querySelector('#view-routing').hidden=false;});await p.waitForTimeout(400);
+    const back=await view();assert(Math.abs(back.x-moved.x)<2&&Math.abs(back.y-moved.y)<2,`shown again where it was: ${JSON.stringify(back)} vs ${JSON.stringify(moved)}`);
+    const kept=await p.evaluate(()=>JSON.parse(localStorage.getItem('magpie.routingStageView')));assert(kept.x>=0&&kept.x<=1&&kept.y>=0,'the view kept is on the stage');
     await p.locator('.rt-zoom-at').click();await frames(p);const reset=await view();assert.equal(reset.label,'100%');assert(Math.abs(reset.x+reset.w/2-reset.cw/2)<2&&Math.abs(reset.y+reset.h/2-reset.ch/2)<2,'reset recenters the diagram');
   });
 }
