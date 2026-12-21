@@ -454,15 +454,25 @@ func (p googleProject) entitlements() []string {
 	return out
 }
 
-// token is a live access token for the account.
-func (g googleAccount) token(ctx context.Context) (string, error) {
+// currentAuth includes any token renewed since this account was loaded.
+func (g googleAccount) currentAuth() googleAuth {
 	googleState.Lock()
 	t, ok := googleState.tokens[g.auth.RefreshToken]
 	googleState.Unlock()
 	if !ok {
-		t = g.auth
+		return g.auth
 	}
-	if t.AccessToken != "" && time.Until(time.UnixMilli(t.Expiry)) > 2*time.Minute {
+	return t
+}
+
+func (a googleAuth) live() bool {
+	return a.AccessToken != "" && time.Until(time.UnixMilli(a.Expiry)) > 2*time.Minute
+}
+
+// token is a live access token for the account.
+func (g googleAccount) token(ctx context.Context) (string, error) {
+	t := g.currentAuth()
+	if t.live() {
 		return t.AccessToken, nil
 	}
 	if g.app.unified() {
@@ -493,17 +503,21 @@ func (g googleAccount) token(ctx context.Context) (string, error) {
 	return t.AccessToken, nil
 }
 
-// renewUnifiedToken renews a unified Antigravity sign-in through the local
-// `agy` CLI (`agyRefreshUnified`), caches the fresh access token in memory
-// and best-effort updates savedLogin.AgyUnified so the next restart starts
-// with it.
-func (g googleAccount) renewUnifiedToken(ctx context.Context) (string, error) {
+// unifiedForRenewal keeps agy's original metadata only for the sign-in
+// being renewed. A later sign-in may belong to another refresh token.
+func (g googleAccount) unifiedForRenewal() (string, error) {
 	raw := agyUnifiedSaved(g.user)
-	if s, ok := agyUnifiedOf(raw); !ok || s.refreshToken() != g.auth.RefreshToken {
-		var err error
-		if raw, err = agyUnifiedPayload(g.user, "", g.auth); err != nil {
-			return "", fmt.Errorf("%s is signed out (%v); sign in again from magpie", g.app.name, err)
-		}
+	if s, ok := agyUnifiedOf(raw); ok && s.refreshToken() == g.auth.RefreshToken {
+		return raw, nil
+	}
+	return agyUnifiedPayload(g.user, "", g.auth)
+}
+
+// renewUnifiedToken asks the local agy CLI for a new access token.
+func (g googleAccount) renewUnifiedToken(ctx context.Context) (string, error) {
+	raw, err := g.unifiedForRenewal()
+	if err != nil {
+		return "", fmt.Errorf("%s is signed out (%v); sign in again from magpie", g.app.name, err)
 	}
 	refreshed, err := agyRefreshUnified(ctx, raw)
 	if err != nil {
@@ -512,24 +526,26 @@ func (g googleAccount) renewUnifiedToken(ctx context.Context) (string, error) {
 		}
 		return "", fmt.Errorf("%s is signed out (%v); sign in again from magpie", g.app.name, err)
 	}
-	fresh, err := agyParse(refreshed)
-	if err != nil || fresh.accessToken() == "" {
-		return "", fmt.Errorf("%s is signed out (no renewed token); sign in again from magpie", g.app.name)
-	}
-	exp := fresh.expiry()
-	if exp.IsZero() {
-		exp = time.Now().Add(50 * time.Minute)
+	return g.keepUnifiedToken(refreshed)
+}
+
+// keepUnifiedToken also lets a quota read supply the renewal needed to
+// list models, so one refresh never has to launch agy twice.
+func (g googleAccount) keepUnifiedToken(refreshed string) (string, error) {
+	fresh, ok := agyUnifiedOf(refreshed)
+	if !ok || fresh.accessToken() == "" || !fresh.expiry().After(time.Now()) || !strings.EqualFold(fresh.Email, g.user) {
+		return "", fmt.Errorf("%s returned no renewed token for this account", g.app.name)
 	}
 	t := googleAuth{
 		AccessToken:  fresh.accessToken(),
 		RefreshToken: g.auth.RefreshToken,
-		Expiry:       exp.UnixMilli(),
+		Expiry:       fresh.expiry().UnixMilli(),
 		Client:       agyClientUnified,
 	}
 	googleState.Lock()
 	googleState.tokens[g.auth.RefreshToken] = t
 	googleState.Unlock()
-	_, _, _ = setAgyUnified(refreshed)
+	_, _, _ = storeAgyUnified(refreshed, g.auth.RefreshToken)
 	return t.AccessToken, nil
 }
 
@@ -1356,11 +1372,21 @@ func (g googleAccount) quota(ctx context.Context, plan string) SubscriptionQuota
 	q := SubscriptionQuota{Provider: g.app.agent, Name: g.app.name, Icon: g.app.icon, Plan: plan, User: g.user, Windows: []QuotaWindow{}}
 	var (
 		infos        []googleModelInfo
+		cliPools     []QuotaWindow
 		aicodeGroups []quotaSummaryGroup
 		err          error
 	)
 	if g.app.unified() {
-		infos, aicodeGroups, err = g.aicodeModelsAndQuota(ctx, true)
+		cliPools, err = g.agyUsageQuota(ctx)
+		switch {
+		case errors.Is(err, errNoAgyCLI):
+			// A live unified token on a machine without agy can still
+			// read AI Code. Never mask a failed CLI read with that result.
+			infos, aicodeGroups, err = g.aicodeModelsAndQuota(ctx, true)
+		case err == nil:
+			// Model discovery is optional once usage supplied the pools.
+			infos, _ = g.modelInfo(ctx)
+		}
 	} else {
 		infos, err = g.modelInfo(ctx)
 	}
@@ -1374,6 +1400,10 @@ func (g googleAccount) quota(ctx context.Context, plan string) SubscriptionQuota
 		// subscription's, for the picker, routing and its bar, without a
 		// probe or a sync (01huadalang on Discord)
 		noteAntigravityList(g.user, g.app.base, g.antigravityList(infos))
+	}
+	if len(cliPools) != 0 {
+		q.Windows = append(agyModelWindows(infos, cliPools), cliPools...)
+		return q
 	}
 	for _, mi := range infos {
 		if mi.remaining < 0 {

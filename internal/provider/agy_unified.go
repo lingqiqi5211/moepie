@@ -113,6 +113,12 @@ var errAgyUnifiedNoAccount = errors.New("no Antigravity account for it")
 // it is of: "updated", or "exists" when that account has this very one
 // already. errAgyUnifiedNoAccount when magpie has no account of its email.
 func setAgyUnified(raw string) (user, status string, err error) {
+	return storeAgyUnified(raw, "")
+}
+
+// A background renewal can finish after an import or a new sign-in.
+// Check its original refresh token under the lock that protects the write.
+func storeAgyUnified(raw, renewing string) (user, status string, err error) {
 	s, ok := agyUnifiedOf(raw)
 	if !ok {
 		return "", "", errors.New("not a unified sign-in of agy's")
@@ -125,6 +131,18 @@ func setAgyUnified(raw string) (user, status string, err error) {
 	})
 	if i < 0 {
 		return "", "", errAgyUnifiedNoAccount
+	}
+	if renewing != "" {
+		current, _ := agyUnifiedOf(ls[i].AgyUnified)
+		active := current.refreshToken()
+		if ls[i].AgyUnified == "" {
+			if g, ok := googleSaved("antigravity", ls[i]); ok && g.app.unified() {
+				active = g.auth.RefreshToken
+			}
+		}
+		if active != renewing {
+			return ls[i].User, "skipped", nil
+		}
 	}
 	if ls[i].AgyUnified == raw {
 		return ls[i].User, "exists", nil

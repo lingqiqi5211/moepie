@@ -116,7 +116,7 @@ type savedLogin struct {
 	// it (agy 1.5.30's track, which the Antigravity app reads), the JSON
 	// as agy stored it: obtained via the local `agy` CLI (agy_cli_signin.go),
 	// captured when magpie finds agy or the app signed in to the account, or
-	// imported (agy_unified.go). Renewed via `agy login --status` in an
+	// imported (agy_unified.go). Renewed via `agy usage --json` in an
 	// isolated home and written to agy's unified entry on a switch.
 	AgyUnified string `json:"agyUnified,omitempty"`
 	// Renewed is when magpie last refreshed a saved account's sign-in (a
