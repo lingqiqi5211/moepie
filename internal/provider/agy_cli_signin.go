@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -201,6 +202,7 @@ func startAgyCLISignIn(s *signInFlow, expectUser string) error {
 	cmd := cli.command(ctx, args...)
 	cmd.Dir = dir
 	cmd.Env = netproxy.EnvWith(s.proxy, cli.env(os.Environ(), dir))
+	opensItself := !noBrowser && cli.wsl == nil && agyBrowserShim(dir, cmd)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
@@ -275,6 +277,13 @@ func startAgyCLISignIn(s *signInFlow, expectUser string) error {
 		ac.mu.Lock()
 		ac.port = port
 		ac.mu.Unlock()
+		if opensItself {
+			// agy's own launcher got the temp home: on Linux that opened a
+			// fresh browser profile at its first-run terms, not the reader's
+			if err := proc.OpenBrowser(u); err != nil {
+				log.Printf("agy: opening the sign-in page: %v", err)
+			}
+		}
 		s.mu.Lock()
 		s.st.URL = u
 		s.st.Opened = !noBrowser
@@ -291,6 +300,41 @@ func startAgyCLISignIn(s *signInFlow, expectUser string) error {
 		}
 		return fmt.Errorf("agy login gave no link to open in %s", linkWait)
 	}
+}
+
+// agyBrowserShim puts launchers that open nothing in front of agy's PATH
+// on Linux and macOS. agy opens its sign-in page with xdg-open (open on a
+// Mac) and its own environment, whose HOME and XDG_* are the temp home
+// magpie gives it: Chrome on Linux then started on a profile of its own,
+// at its first-run terms, signed in to nothing. agy prints the link as it
+// does, and magpie opens it with the reader's own environment instead.
+// It says whether the shims are in place.
+func agyBrowserShim(dir string, cmd *exec.Cmd) bool {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		return false
+	}
+	bin := filepath.Join(dir, ".moepie-bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		return false
+	}
+	for _, name := range []string{"xdg-open", "open", "sensible-browser", "x-www-browser", "gio", "wslview"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			return false
+		}
+	}
+	path := ""
+	for i, kv := range cmd.Env {
+		if k, v, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, "PATH") {
+			path = v
+			cmd.Env = append(cmd.Env[:i:i], cmd.Env[i+1:]...)
+			break
+		}
+	}
+	if path == "" {
+		path = os.Getenv("PATH")
+	}
+	cmd.Env = append(cmd.Env, "PATH="+bin+string(os.PathListSeparator)+path, "BROWSER=true")
+	return true
 }
 
 // agyCLISignedIn reads the token file `agy login` wrote in isolated home

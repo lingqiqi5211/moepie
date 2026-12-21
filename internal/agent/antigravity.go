@@ -410,7 +410,37 @@ func antigravity(home string) *Agent { return antigravityIn(here(home)) }
 // tarball. One removed but for that file still counts: a switch then
 // leaves the app's unified sign-in as it is, which loses nothing.
 func antigravityAppHere(home string) bool {
-	return (&Agent{ID: "antigravity"}).HasApp() || isFile(filepath.Join(home, ".gemini", "antigravity", "agyhub_summaries_proto.pb"))
+	if (&Agent{ID: "antigravity"}).HasApp() || isFile(filepath.Join(home, ".gemini", "antigravity", "agyhub_summaries_proto.pb")) {
+		return true
+	}
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	// where Linux's tarball is unpacked by the guides and installers that
+	// go round (an app not yet opened has written no file of its own):
+	// with it unfound a switch took the unified flag away, and the app,
+	// which reads the unified sign-in alone, was signed out
+	for _, p := range antigravityLinuxApps(home) {
+		if isFile(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// antigravityLinuxApps are the places the Antigravity app's executable is
+// put on Linux.
+func antigravityLinuxApps(home string) []string {
+	return []string{
+		filepath.Join(home, ".local", "share", "antigravity-hub", "bin", "antigravity"),
+		filepath.Join(home, ".local", "share", "Antigravity", "antigravity"),
+		filepath.Join(home, "Applications", "Antigravity", "antigravity"),
+		"/opt/Antigravity/antigravity",
+		"/opt/antigravity/antigravity",
+		"/usr/share/antigravity/antigravity",
+		"/usr/local/bin/antigravity",
+		"/usr/bin/antigravity",
+	}
 }
 
 // antigravityIn is the app's wiring at a place: this machine's home, or a
