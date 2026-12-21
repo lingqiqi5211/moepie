@@ -14873,6 +14873,15 @@ function hoverFocus(b) {
   b.onmouseenter = (e) => { if (e.screenX + "," + e.screenY !== pointerAt) b.focus(NO_SCROLL); };
 }
 let protoMenu = null;
+// menuResize closes the app menu when the window's width changes. A phone's
+// soft keyboard, opened by the menu's search, changes only its height: that
+// closed the menu the moment it opened (the Requests page's filters).
+let menuWidth = 0;
+function menuResize() { if (innerWidth !== menuWidth) closeProtoMenu(); }
+function listenMenuResize() { menuWidth = innerWidth; addEventListener("resize", menuResize); }
+// menuFocus puts focus in a menu's search, but not on a touch screen, where
+// it opens the soft keyboard over the menu the reader is about to tap
+const menuFocus = (q) => { if (!matchMedia("(pointer: coarse)").matches) q.focus(NO_SCROLL); };
 function closeProtoMenu() {
   if (!protoMenu) return;
   protoMenu.anchor.classList.remove("open");
@@ -14881,7 +14890,7 @@ function closeProtoMenu() {
   document.removeEventListener("mousedown", protoMenu.outside, true);
   document.removeEventListener("keydown", protoMenu.keys, true);
   document.removeEventListener("scroll", protoMenu.scroll, true);
-  removeEventListener("resize", closeProtoMenu);
+  removeEventListener("resize", menuResize);
   const done = protoMenu.done;
   protoMenu = null;
   done?.();
@@ -15016,13 +15025,14 @@ function openProtoMenu(anchor, opts, value, choose, head = "Protocol this key sp
   document.addEventListener("mousedown", outside, true);
   document.addEventListener("keydown", keys, true);
   document.addEventListener("scroll", scroll, true);
-  addEventListener("resize", closeProtoMenu);
+  listenMenuResize();
   const done = multi && !live && !go ? () => {
     if (picked.length === value.length && picked.every((v) => value.includes(v))) return;
     choose(opts.map((o) => o.v).filter((v) => picked.includes(v)));
   } : null;
   protoMenu = { box, anchor, outside, keys, scroll, done };
-  (filter || items.find((b) => b.classList.contains("on")) || items[0]).focus(NO_SCROLL);
+  if (filter) menuFocus(filter);
+  else (items.find((b) => b.classList.contains("on")) || items[0]).focus(NO_SCROLL);
 }
 
 // keyPill is a key provider's row badge: the key in use, or how many are.
@@ -18906,9 +18916,9 @@ function openSessCombo(anchor, all, opts, value, choose, head) {
   document.addEventListener("mousedown", outside, true);
   document.addEventListener("keydown", keys, true);
   document.addEventListener("scroll", scroll, true);
-  addEventListener("resize", closeProtoMenu);
+  listenMenuResize();
   protoMenu = { box, anchor, outside, keys, scroll };
-  q.focus(NO_SCROLL);
+  menuFocus(q);
 }
 
 const THEMES = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];

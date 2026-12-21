@@ -5813,6 +5813,7 @@ body.masked #subscriptionUsage .v4-row-grid > .subscription-account.brief:hover 
 #subscriptionUsage .v4-ring-pair-line.low b { color: var(--red); }
 #subscriptionUsage .v4-pool-col > .v4-pool-ring { flex: none; }
 #subscriptionUsage .v4-pool-col.v4-pool-empty { min-height: 0; }
+#subscriptionUsage .v4-pool-none { color: var(--muted); padding-inline-start: 8px; }
 
 /* Status dot, clickable header, fold target & non-shrinking .ws-pill suffix */
 #subscriptionUsage .v4-dot {
