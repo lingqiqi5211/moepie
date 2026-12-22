@@ -1,0 +1,1 @@
+{"id":"resp_A","object":"response","model":"m1","status":"completed","output":[{"type":"message","id":"msg_01","role":"assistant","status":"completed","content":[{"type":"output_text","text":"hello!","annotations":[]}]}],"usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9}}

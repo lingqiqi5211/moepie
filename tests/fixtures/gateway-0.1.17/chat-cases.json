@@ -1,0 +1,47 @@
+{
+  "mock_upstream_response": {"id":"c1","model":"m1","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]},
+  "cases": [
+    {
+      "name": "qualified model",
+      "path": "/v1/chat/completions",
+      "request": {"model":"fake/m1","messages":[{"role":"user","content":"hi"}]},
+      "expected_upstream": {"model":"m1","messages":[{"role":"user","content":"hi"}]},
+      "expected_client_response": "chat.json"
+    },
+    {
+      "name": "short path and bare name",
+      "path": "/chat/completions",
+      "request": {"model":"m1","messages":[{"role":"user","content":"hi"}]},
+      "expected_upstream": {"model":"m1","messages":[{"role":"user","content":"hi"}]},
+      "expected_client_response": "unchanged"
+    },
+    {
+      "name": "space around the model",
+      "path": "/v1/chat/completions",
+      "request": {"model":"  fake/m1  ","messages":[{"role":"user","content":"hi"}]},
+      "expected_upstream": {"model":"m1","messages":[{"role":"user","content":"hi"}]},
+      "expected_client_response": "chat.json"
+    },
+    {
+      "name": "developer role and user text",
+      "path": "/v1/chat/completions",
+      "request": {"messages":[{"content":"be brief","role":"developer"},{"content":"a developer asks","role":"user"}],"model":"m1"},
+      "expected_upstream": {"messages":[{"content":"be brief","role":"system"},{"content":"a developer asks","role":"user"}],"model":"m1"},
+      "expected_client_response": "unchanged"
+    },
+    {
+      "name": "opaque fields, whitespace and number spelling",
+      "path": "/v1/chat/completions",
+      "request": { "messages":[{"role":"user","content":"<keep> magpie 中文"}], "model":"fake/m1", "temperature":0.50, "metadata":{"model":"x"} },
+      "expected_upstream": { "messages":[{"role":"user","content":"<keep> magpie 中文"}], "model":"m1", "temperature":0.50, "metadata":{"model":"x"} },
+      "expected_client_response": "chat.json"
+    },
+    {
+      "name": "model in a tool argument and a tool result",
+      "path": "/v1/chat/completions",
+      "request": {"model":"fake/m1","messages":[{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"look","arguments":"{\"model\":\"fake/m1\"}"}}]},{"role":"tool","tool_call_id":"c","content":"fake/m1"}]},
+      "expected_upstream": {"model":"m1","messages":[{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"look","arguments":"{\"model\":\"fake/m1\"}"}}]},{"role":"tool","tool_call_id":"c","content":"fake/m1"}]},
+      "expected_client_response": "chat.json"
+    }
+  ]
+}

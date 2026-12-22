@@ -1,0 +1,1 @@
+{"candidates":[{"content":{"parts":[{"text":"hello!"}],"role":"model"},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":2,"totalTokenCount":9},"modelVersion":"m1"}

@@ -1,0 +1,15 @@
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_A","object":"response","model":"responses/m1","status":"in_progress","output":[],"usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9}}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_01","role":"assistant","status":"in_progress","content":[]}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_01","output_index":0,"content_index":0,"delta":"hello!"}
+
+event: response.output_item.done
+data: {"item":{"content":[{"annotations":[],"text":"hello!","type":"output_text"}],"id":"msg_01","phase":"final_answer","role":"assistant","status":"completed","type":"message"},"output_index":0,"type":"response.output_item.done"}
+
+event: response.completed
+data: {"response":{"id":"resp_A","model":"responses/m1","object":"response","output":[{"content":[{"annotations":[],"text":"hello!","type":"output_text"}],"id":"msg_01","phase":"final_answer","role":"assistant","status":"completed","type":"message"}],"status":"completed","usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9}},"type":"response.completed"}
+

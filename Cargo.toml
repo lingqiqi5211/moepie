@@ -28,6 +28,8 @@ serde_json = { version = "1.0", features = ["raw_value"] }
 tempfile = "3.27"
 thiserror = "2.0"
 tokio = "1.55"
+tokio-stream = "0.1"
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect"] }
 url = "2.5"
 utoipa = "5"
 

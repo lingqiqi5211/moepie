@@ -13,3 +13,15 @@ doctest = false
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+futures-util = { workspace = true, features = ["sink"] }
+process-wrap = { workspace = true, features = ["std"] }
+tokio-tungstenite.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-stream.workspace = true

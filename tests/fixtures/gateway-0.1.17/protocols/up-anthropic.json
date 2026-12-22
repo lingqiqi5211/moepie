@@ -1,0 +1,1 @@
+{"id":"msg_01","type":"message","role":"assistant","content":[{"type":"text","text":"hello!"}],"model":"m1","stop_reason":"end_turn","usage":{"input_tokens":7,"output_tokens":2}}

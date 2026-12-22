@@ -1,0 +1,6 @@
+data: {"id":"c1","model":"fake/m1","choices":[{"index":0,"delta":{"content":"hi"}}]}
+
+data: {"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]
+

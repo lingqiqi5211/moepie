@@ -1,0 +1,100 @@
+# Gateway contract tests
+
+The runner launches a real CLI and a loopback HTTP upstream. It exercises
+HTTP, SSE and WebSocket clients without linking the crates under test. Run
+from the workspace root. `cargo fetch --locked` prepares a fresh checkout for
+the runner's offline CLI build. The runner builds a native CLI with `--release`
+when debug assertions are off. It does not forward a command-line `--target` to
+the nested build. Use `--nocapture` to see each passing scenario.
+
+```sh
+# Workspace CLI, including the local-only checks
+cargo test --locked -p moepie-conformance --test gateway -- --nocapture
+
+# Reference CLI built from main at 53919f2f82, version 0.1.17
+MOEPIE_BASELINE=/absolute/path/to/moepie-cli cargo test --locked -p moepie-conformance --test gateway -- --nocapture
+```
+
+On Windows, set `MOEPIE_BASELINE` to the full path of the reference `.exe` for
+the second command only. Use a trusted **CLI** binary for the host OS. The
+runner checks its version and PID on the chosen ephemeral port. A clean home,
+empty program search path, fake key and local provider prevent dependence on
+installed agents or live accounts. Proxy settings alone cannot block all
+network access. Keep every test upstream on loopback.
+
+The reference runs from a private copy without portable data beside it. It reads
+`$XDG_CONFIG_HOME/moepie/providers.json`. The new CLI gets a separate file via
+`serve --config`. `Target::launch` creates a fresh home and writes the catalog
+and any test caller keys before each start. Starting again resets budgets,
+route selection and learned headers. Only scenarios that test state across
+requests share that state. Unexpected upstream requests fail the suite. The
+runner stops the CLI's process group or Windows job and waits for exit before
+removing its home. Two `healthcheck` probes bracket the first process. A
+separate runner test checks that 256 KiB of diagnostics cannot block exit.
+
+## What the test counts
+
+`gateway_contract` is **one** Rust integration test. The reference runs 176
+scenarios (46 shared and 130 reference only). The workspace CLI runs the same
+46 and 18 local checks. Each scenario is recorded once after its assertions.
+Readiness polls, retries, individual stream frames and assertions do not count
+as additional scenarios. Paths in the tables refer to `internal/gateway/` at
+the pinned revision unless noted.
+
+| Shared checks | Variants | Reference |
+| --- | ---: | --- |
+| Healthy and stopped process | 2 | `internal/cli/` |
+| Identity, catalog, single model and missing routes | 10 | `gateway_test.go` (`TestModelsList`, `TestErrorsAndUnknownModel`) |
+| Invalid payloads, origins, host, forwarding headers and guard order | 27 | `cors_test.go`, `lan_rebind_test.go`, `lan_proxy_test.go`, `lan_test.go` |
+| Chat requests, credentials, opaque arguments and model names | 6 | `gateway_test.go` (`TestPassthroughRewritesModel`, `TestChatPassthroughSendsDeveloperAsSystem`) |
+| Streaming Chat, first event before completion and final bytes | 1 | `gateway.go` passthrough |
+
+The workspace CLI has 18 further checks for unavailable management paths,
+malformed or repeated origins, missing, repeated or non-JSON Content-Type
+headers, upstream failures, cancellation and invalid
+configuration. They express the limits of the current listener. Do not treat
+them as requirements on the old binary.
+
+[`chat-cases.json`](../fixtures/gateway-0.1.17/chat-cases.json) holds the
+request, expected upstream bytes and mock reply. The runner borrows each JSON
+value directly from the file. Reformatting it can change the test input.
+`unchanged` expects the original upstream reply. `chat.json` and `chat.sse`
+are raw client replies captured from the reference with the local upstream.
+Keep the final blank line of the SSE stream and the lack of a trailing newline
+in `chat.json`. The streaming check withholds the last event until the first
+has arrived. A proxy that buffers the entire reply fails this check.
+
+## Reference-only behavior
+
+The [reference suite](tests/baseline/mod.rs) exercises routes still to port.
+Promote a group to the shared run when its implementation lands. Preserve the
+reference expectations and extend the target setup when a new configuration
+format is needed.
+
+| Additional checks | Variants | Reference |
+| --- | ---: | --- |
+| Catalogs, quota and usage views, session routing, `/me` | 21 | `gateway.go`, `ollama_test.go`, `caller_usage_test.go` |
+| Method, body, protocol errors and local token counts | 27 | `gateway_test.go`, `count_tokens_test.go` |
+| Chat, Responses, Messages and Gemini in both directions, JSON and SSE | 32 | `translate_stream_test.go`, `chat_from_anthropic_test.go` |
+| Ollama chat and generation, JSON and streaming | 4 | `ollama_chat_test.go` |
+| Responses WebSocket origins, warmup, per-connection history, errors and alias | 9 | `responses_ws_test.go` |
+| Held and restricted keys, charging, budgets and provider RPM | 15 | `key_limit_test.go`, `key_limits_test.go`, `rpm_test.go` |
+| Fallback for ten HTTP statuses and a follow-up during cooldown | 11 | `fallback_test.go` |
+| A relay rejects dual credentials and the next call reuses the learned header | 2 | `authheader_test.go` (`TestOneAuthHeaderRelay`) |
+| Web cookie exchange, provider list and three login actions before and after sign-in | 9 | `internal/gui/web_test.go`, `internal/gui/web.go` |
+
+[Protocol fixtures](../fixtures/gateway-0.1.17/protocols/) pair synthetic
+`up-*` replies with raw `client-*` bytes captured from 0.1.17 for stable native
+responses. `tests/baseline/protocols.rs` checks the path, credentials and
+translated request at the upstream boundary. It checks the client text,
+reported model, event order and completion marker separately. Translated
+responses can contain dynamic IDs. Non-streaming Gemini also uses an upstream
+stream, so that case checks the assembled JSON instead of a byte snapshot.
+Keep the fixtures' exact line endings.
+
+The WebSocket tests use real upgrades on both `/v1/responses` and `/responses`
+with a local HTTP/SSE provider. The web cases exchange a synthetic key and
+check that disabled accounts reject writes. They do not switch a live login.
+See [public compatibility](../../docs/contracts/public-compat.md) for the
+external clients and [management](../../docs/contracts/management.md) for the
+planned versioned routes.

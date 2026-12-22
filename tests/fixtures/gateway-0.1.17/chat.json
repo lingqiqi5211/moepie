@@ -1,0 +1,1 @@
+{"id":"c1","model":"fake/m1","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}

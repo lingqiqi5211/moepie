@@ -4,3 +4,6 @@
 # checkout with autocrlf on gave them CRLF and four went red (#1827).
 # internal/agent/testdata/.gitattributes keeps its real CRLF bytes.
 * text=auto eol=lf
+
+# The empty line after [DONE] terminates the last event on the wire.
+tests/fixtures/gateway-0.1.17/**/*.sse -text whitespace=-blank-at-eof
