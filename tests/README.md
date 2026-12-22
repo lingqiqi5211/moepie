@@ -10,6 +10,11 @@ All tests are here; source directories hold none (R-ARCH-01).
 | `guards` | tests of `scripts/guard.ts` | `bun test tests/guards` |
 | `fixtures` | captured requests, streams and files | — |
 
+`cargo test --locked -p moepie-unit-tests --test openapi` checks the published
+OpenAPI file against the Rust contracts, including unmounted operations.
+`bun run contracts:check` verifies the generated TypeScript. See the
+[generator instructions](../docs/integrating.md#generate-and-check-the-contracts).
+
 `plugin-host` and `e2e-web` are added with the first code they test.
 
 A Rust test that touches files or starts programs does it in a `TestSandbox`: a

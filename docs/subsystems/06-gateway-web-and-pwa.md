@@ -15,5 +15,10 @@ Provider requests use a shared HTTP client with redirects and system proxy
 lookup disabled, a 10-second connection timeout and a 120-second read timeout.
 The gateway relays JSON and [event streams](../contracts/sse-events.md).
 
+`moepie-server` also publishes the [management contract](../contracts/management.md)
+for the gateway and local backends. The two [management event streams](../contracts/sse-events.md#management-events)
+carry change notifications. The [legacy web sign-in and login operations](../contracts/public-compat.md#web-sign-in-and-paseo-moepie)
+have separate compatibility checks against 0.1.17.
+
 LAN sharing, gateway keys, `/me`, the management listener, the web UI and phone
 pairing are pending. Page components belong in `web`.

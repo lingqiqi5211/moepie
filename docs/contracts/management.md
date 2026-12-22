@@ -1,0 +1,115 @@
+# Management API contract
+
+The [OpenAPI document](openapi.json) defines 42 management operations including
+two [event streams](sse-events.md#management-events). All 42 currently have
+`x-moepie-implemented: false`. The development CLI does not listen on port 3430.
+See [the integration guide](../integrating.md) for the nine operations it serves.
+
+## Choosing the backend
+
+Use `x-moepie-listener` to choose the service and `x-moepie-scope` to choose the
+machine. The management service uses port 3430 by default. Of its operations,
+31 use `/api/v2/gateway` on the selected gateway's management service and 11 use
+`/api/v2/local` on the user's machine. Changing gateways must leave the local
+client, its credentials and its subscriptions alone. Use separate caches per
+origin, scope and signed-in session. Never copy a local cookie to a remote host.
+
+| Scope | Resources | Operations |
+| --- | --- | ---: |
+| Gateway | Status and restart | 2 |
+| Gateway | Keys and policies | 4 |
+| Gateway | Providers, options, probe, account changes and allowances | 10 |
+| Gateway | Routing groups and attempts | 7 |
+| Gateway | Usage, requests and request details | 3 |
+| Gateway | Settings, modules and events | 5 |
+| Local | Settings, modules and events | 5 |
+| Local | Agents and library | 4 |
+| Local | Sessions and messages | 2 |
+
+The `webSession` cookie comes from the [web sign-in flow](public-compat.md#web-sign-in-and-paseo-moepie).
+Authorize each request on its destination, including a reconnect. Check browser
+origins on writes. A provider API key is never a management credential. Keep
+legacy web routes and payloads separate from these versioned paths.
+
+## Requests and replies
+
+Use the operation ID and request and response types in the generated
+[TypeScript definitions](../../web/src/api/openapi.ts). Encode each path ID as
+one component. Use `application/json` for bodies except for event streams.
+Successful reads and writes return 200 with the documented result. Deletion
+returns 204 with no body. Collection reads take `limit` (1 to 200, default 50)
+and an optional opaque `cursor`. Pass the previous page's `nextCursor` back to
+the same collection. Stop on a missing or null cursor.
+
+Errors carry `code`, `message`, `requestId` and an optional `field`. Handle
+`invalid_input` (400), `unauthorized` (401), `forbidden` (403), `not_found`
+(404), `conflict` (409), `rate_limited` (429), `internal` (500) and
+`unavailable` (503) by code. Never log a secret or echo a submitted value in
+an error. Do not retry a write on an ambiguous transport failure.
+
+Only key creation returns `IssuedKey.secret`. Omit `ProviderInput.keys` on an
+edit to retain credentials. An empty array clears them. List results and events
+exclude keys and recorded prompts. Request details may include bodies only when
+both recording and access have been enabled. Local message reads require the
+session reader's permission even when a session appears in a list.
+
+## Settings and provider forms
+
+`SettingsForm` carries a revision, a flat JSON Schema 2020-12 object, current
+non-secret values and the names of configured secrets. For example
+
+```json
+{
+  "revision": "r1",
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["enabled"],
+    "x-moepie-order": ["enabled", "token"],
+    "properties": {
+      "enabled": {"type": "boolean", "title": "proxy.enabled", "default": false},
+      "token": {"type": "string", "title": "proxy.token", "writeOnly": true, "maxLength": 256}
+    }
+  },
+  "values": {"enabled": true},
+  "configuredSecrets": ["token"]
+}
+```
+
+`x-moepie-order` lists every property once. `required` contains only property
+names. Titles are translation keys. Boolean fields may have a default, strings
+may have an `enum`, `maxLength` or `writeOnly`, and integers and numbers have
+inclusive `minimum` and `maximum` bounds. Render no scripts, markup, remote
+schemas or executable instructions. A write-only field is always blank on read.
+
+For either settings scope, send a `SettingsPatch` such as
+`{"revision":"r1","set":{"enabled":false},"clear":["token"]}`. Keep omitted
+fields, including secrets. Reject unknown fields, overlapping edits and results
+that fail the schema. A schema or value change advances the revision. A stale
+revision returns 409, requiring a fresh form before resubmission. Provider
+options use the same form vocabulary with `ProviderInput.options` on write.
+
+## Built-in module switches
+
+`PUT /api/v2/{scope}/modules` replaces the preference for the addressed scope.
+The wire format is `ModuleConfig`. A new installation starts with
+`{"preset":"all","overrides":{}}`. An example with explicit overrides is
+
+```json
+{"preset":"essentials","overrides":{"usage":false,"sessions":true}}
+```
+
+The 14 IDs and the `Essential` flags come from `plugins/*/*.go` at `53919f2f82`.
+
+| Enabled in `all` | Enabled in `essentials` |
+| --- | --- |
+| `budget`, `gateway`, `middleware`, `redact`, `rotation`, `routing`, `search`, `tools`, `usage` | Yes |
+| `groups`, `library`, `otel`, `sessions`, `warmups` | No |
+
+Apply the preset first. An omitted or null entry inherits it. A boolean overrides
+it, including explicit `false`. Reject unknown IDs and presets. Both reads and
+writes return `ModuleState` with `config` and `heldOn`. An in-use module listed
+in `heldOn` stays active until released, without changing the saved preference.
+A module switch grants no permissions. The local and gateway stores are
+independent. The runner for third-party packages has a separate [plugin host
+contract](plugin-host-rpc.md).

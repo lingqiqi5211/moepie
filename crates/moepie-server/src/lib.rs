@@ -1,6 +1,8 @@
 //! Server assembly shared by the CLI and future desktop shell. The gateway
 //! listener serves only data-plane routes. No management methods are mounted.
 
+pub mod management;
+
 use std::{future::Future, io, net::SocketAddr, path::PathBuf, time::Duration};
 
 use moepie_core::providers::Catalog;
@@ -20,6 +22,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
             extensions.insert("x-moepie-implemented".into(), serde_json::json!(true));
         }
     }
+    management::describe(&mut api);
     api
 }
 

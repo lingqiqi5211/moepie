@@ -1,0 +1,73 @@
+//! Version 2 management contract. No handlers are mounted here. Use the
+//! operation's scope to select a backend before resolving its path.
+pub mod events;
+mod registry;
+pub mod settings;
+pub mod types;
+
+use registry::Registry;
+use settings::*;
+use types::*;
+use utoipa::openapi::{HttpMethod::*, OpenApi};
+
+pub(crate) fn describe(doc: &mut OpenApi) {
+    let mut gateway = Registry::gateway(doc);
+    gateway.get::<GatewayStatus>("gatewayStatus", "/gateway");
+    gateway.action::<GatewayStatus>("restartGateway", "/gateway/restart");
+    gateway.list::<GatewayKey>("listKeys", "/keys");
+    gateway.write::<KeyPolicy, IssuedKey>(Post, "createKey", "/keys");
+    gateway.write::<KeyPolicy, GatewayKey>(Put, "replaceKeyPolicy", "/keys/{keyId}");
+    gateway.delete("deleteKey", "/keys/{keyId}");
+
+    gateway.list::<Provider>("listProviders", "/providers");
+    gateway.write::<ProviderInput, Provider>(Post, "createProvider", "/providers");
+    gateway.get::<Provider>("getProvider", "/providers/{providerId}");
+    gateway.write::<ProviderInput, Provider>(Put, "replaceProvider", "/providers/{providerId}");
+    gateway.delete("deleteProvider", "/providers/{providerId}");
+    gateway.write::<ProbeInput, ProbeResult>(
+        Post,
+        "probeProvider",
+        "/providers/{providerId}/probe",
+    );
+    gateway.get::<SettingsForm>("providerOptions", "/providers/{providerId}/options");
+    gateway.write::<AccountChange, Account>(
+        Patch,
+        "changeAccount",
+        "/providers/{providerId}/accounts/{accountId}",
+    );
+    gateway.list::<Allowance>("listAllowances", "/allowances");
+    gateway.action::<Allowance>(
+        "refreshAllowance",
+        "/providers/{providerId}/accounts/{accountId}/allowance",
+    );
+
+    gateway.list::<RouteGroup>("listGroups", "/groups");
+    gateway.write::<GroupInput, RouteGroup>(Post, "createGroup", "/groups");
+    gateway.get::<RouteGroup>("getGroup", "/groups/{groupId}");
+    gateway.write::<GroupInput, RouteGroup>(Put, "replaceGroup", "/groups/{groupId}");
+    gateway.delete("deleteGroup", "/groups/{groupId}");
+    gateway.list::<RouteAttempt>("listAttempts", "/routing/attempts");
+    gateway.get::<RouteAttempt>("getAttempt", "/routing/attempts/{attemptId}");
+    gateway.get::<UsageTotals>("usageTotals", "/usage");
+    gateway.list::<RequestRow>("listRequests", "/usage/requests");
+    gateway.get::<RequestDetail>("getRequest", "/usage/requests/{requestId}");
+
+    gateway.get::<SettingsForm>("gatewaySettings", "/settings");
+    gateway.write::<SettingsPatch, SettingsForm>(Patch, "editGatewaySettings", "/settings");
+    gateway.get::<ModuleState>("gatewayModules", "/modules");
+    gateway.write::<ModuleConfig, ModuleState>(Put, "setGatewayModules", "/modules");
+    gateway.stream::<events::GatewayEvent>("gatewayEvents");
+
+    let mut local = Registry::local(doc);
+    local.get::<SettingsForm>("localSettings", "/settings");
+    local.write::<SettingsPatch, SettingsForm>(Patch, "editLocalSettings", "/settings");
+    local.get::<ModuleState>("localModules", "/modules");
+    local.write::<ModuleConfig, ModuleState>(Put, "setLocalModules", "/modules");
+    local.list::<AgentSummary>("listAgents", "/agents");
+    local.get::<AgentSummary>("getAgent", "/agents/{agentId}");
+    local.list::<LibraryEntry>("listLibrary", "/library");
+    local.get::<LibraryEntry>("getLibraryEntry", "/library/{entryId}");
+    local.list::<SessionSummary>("listSessions", "/sessions");
+    local.list::<SessionMessage>("listMessages", "/sessions/{sessionId}/messages");
+    local.stream::<events::LocalEvent>("localEvents");
+}

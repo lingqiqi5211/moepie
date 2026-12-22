@@ -19,6 +19,7 @@ axum.workspace = true
 moepie-core.workspace = true
 moepie-gateway.workspace = true
 reqwest.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["net", "time"] }
 utoipa.workspace = true

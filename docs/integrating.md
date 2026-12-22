@@ -23,3 +23,32 @@ internal headers stay local. An upstream HTTP error keeps its 4xx or 5xx
 status and gets a local JSON error body. Redirects are disabled. Unexpected
 response types and connection failures return 502. A provider timeout before
 the response starts returns 504.
+
+## Listener and ownership
+
+The [OpenAPI document](contracts/openapi.json) records `x-moepie-listener`
+for the HTTP listener and `x-moepie-scope` for the backend the client should
+address. Both are `gateway` for every operation above. `/api/hello` is a
+discovery probe even though it has an `/api` prefix.
+
+The [management contract](contracts/management.md) defines the planned
+operations on port 3430. In a remote setup provider and usage operations target
+the selected gateway, while agent wiring and sessions stay on the user's
+machine. Check `x-moepie-implemented` before relying on an operation. The
+management routes and [event streams](contracts/sse-events.md#management-events)
+are not mounted in the development CLI.
+
+## Generate and check the contracts
+
+From the workspace root, install the locked dependencies with
+`bun install --frozen-lockfile`. After a change to the Rust types or registry,
+run `bun run contracts:generate`. This exports `utoipa`'s document to
+`docs/contracts/openapi.json` and runs `openapi-typescript` to write
+`web/src/api/openapi.ts`. The generator uses its own compatible TypeScript
+version in the `scripts` workspace. Check in both outputs together.
+
+`cargo test --locked -p moepie-unit-tests --test openapi` verifies the Rust
+export, references, ownership, credential boundaries and wire examples.
+`bun run contracts:check` compares the TypeScript output without writing it.
+It also runs under `bun run check`. Use the [black-box tests](../tests/conformance/README.md)
+for runtime behavior.

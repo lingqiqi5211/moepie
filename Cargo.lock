@@ -904,6 +904,7 @@ dependencies = [
  "moepie-core",
  "moepie-gateway",
  "reqwest",
+ "serde",
  "serde_json",
  "tokio",
  "utoipa",
