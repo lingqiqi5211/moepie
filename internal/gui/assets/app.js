@@ -13227,6 +13227,7 @@ function renderAccounts(a, p) {
   if (signing?.agent === a.agent) list.append(renderSigning(sub));
   else {
     list.append(addRow(t(sub.single && sub.plugin ? "Sign in again" : sub.single ? "Sign in to another {name} account" : "Add another {name} account", { name: sub.name }), () => startSignIn(a.agent)));
+    if (cx && !sub.plugin) list.append(addRow(t("Sign in with a device code"), () => startSignIn(a.agent, false, "device")));
     // TEMPORARY: agy 1.5.29 and older (agy_legacy_signin.go)
     if (a.agent === "antigravity") { const [l, c] = tick(t("Also sign in for agy 1.5.29 and older"), !!providers?.agyLegacy); c.onchange = () => accountAction("signin/agylegacy", { on: c.checked }, t("Saved")); list.append(el("div", "pool-ends", l)); }
     if (sub.importable) {

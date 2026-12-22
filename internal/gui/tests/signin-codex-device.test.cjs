@@ -18,7 +18,11 @@ const assets = path.resolve(__dirname, "../assets");
 const LINK = "https://auth.openai.com/oauth/authorize?client_id=app&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=st1";
 const DEVICE = "https://auth.openai.com/codex/device";
 
-function server(lang, started, refuseDevice) {
+function server(lang, started, refuseDevice, editor) {
+  const provider = editor ? {
+    id: "codex", name: "Codex", icon: "codex-color", models: [], agents: [], keyList: [],
+    account: { agent: "codex", agentName: "Codex", user: "first@example.com", logins: [{ user: "first@example.com", plan: "TEAM", active: true, on: true }] },
+  } : { id: "openai", name: "OpenAI", icon: "openai", preset: "openai", models: [], agents: [], key: { set: true, masked: "sk-…ab12" } };
   let signing = null, polls = 0;
   return async (route) => {
     const url = new URL(route.request().url());
@@ -26,7 +30,8 @@ function server(lang, started, refuseDevice) {
     if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:true};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     if (url.pathname === "/api/state") return json({ agents: [], profiles: [], settings: { lang, theme: "light" } });
-    if (url.pathname === "/api/providers") return json({ providers: [{ id: "openai", name: "OpenAI", icon: "openai", preset: "openai", models: [], agents: [], key: { set: true, masked: "sk-…ab12" } }], presets: [], excluded: [], gateway: { running: true, window: true } });
+    if (url.pathname === "/api/providers") return json({ providers: [provider], presets: [], excluded: [], gateway: { running: true, window: true } });
+    if (url.pathname === "/api/usage/quotas") return json([]);
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
     if (url.pathname === "/api/groups") return json({ groups: [], pools: [] });
     if (url.pathname === "/api/gateway/trace") return json({ routes: [] });
@@ -57,15 +62,17 @@ function server(lang, started, refuseDevice) {
 const W = {
   en: {
     say: "magpie opened ChatGPT's device page. Enter this code there; the account shows up here as soon as you're done.",
+    add: "Add another ChatGPT account", device: "Sign in with a device code", imp: "Import accounts from a file…",
     browser: "Sign in in the browser instead", code: "Sign in with a code instead", field: "Callback URL",
   },
   zh: {
     say: "已打开 ChatGPT 设备登录页，请在其中输入下方验证码；完成后账号会出现在这里。",
+    add: "添加另一个 ChatGPT 账号", device: "使用设备码登录", imp: "从文件导入账号…",
     browser: "改在浏览器中登录", code: "改用验证码登录", field: "回调 URL",
   },
 };
 
-async function open(t, engine, lang, host, name, { refuseDevice = false } = {}) {
+async function open(t, engine, lang, host, name, { refuseDevice = false, editor = false } = {}) {
   const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
   const page = await (await browser.newContext({ viewport: { width: 420, height: 800 }, reducedMotion: "reduce" })).newPage();
   t.after(async () => {
@@ -79,10 +86,14 @@ async function open(t, engine, lang, host, name, { refuseDevice = false } = {}) 
   page.setDefaultNavigationTimeout(60000);
   const errors = [], started = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  await page.route("**/*", server(lang, started, refuseDevice));
+  await page.route("**/*", server(lang, started, refuseDevice, editor));
   // the vendor's pages, opened in a new window, get an empty page
   await page.context().route((url) => url.hostname !== host, (route) => route.fulfill({ contentType: "text/html", body: "" }));
   await page.goto(`http://${host}/?view=providers`);
+  if (editor) {
+    await page.locator(".row.provider", { hasText: "Codex" }).click();
+    return { page, box: page.locator(".editor .accts .signing"), errors, started };
+  }
   await page.locator("#addProvider").click();
   const sheet = page.locator("#addSheet");
   await sheet.locator('.tile[data-pick="ChatGPT"]').click();
@@ -92,6 +103,18 @@ async function open(t, engine, lang, host, name, { refuseDevice = false } = {}) 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
   for (const lang of ["en", "zh"]) {
     const w = W[lang];
+    test(`${engine} ${lang}: the Codex account list starts device sign-in directly`, async (t) => {
+      const { page, box, errors, started } = await open(t, engine, lang, "localhost", "signin-codex-editor", { editor: true });
+      const list = page.locator(".editor .accts");
+      await list.getByRole("button", { name: w.add }).waitFor();
+      assert.deepEqual(await list.locator(".acc.add .n").allTextContents(), [w.add, w.device, w.imp]);
+      await list.getByRole("button", { name: w.device, exact: true }).click();
+      await box.getByText("WG0E-J29UL", { exact: true }).waitFor();
+      assert.deepEqual(started, [{ agent: "codex", site: "device" }]);
+      assert(await box.getByRole("button", { name: w.browser }).isVisible());
+      assert.deepEqual(errors, []);
+    });
+
     test(`${engine} ${lang}: opened from another computer, ChatGPT signs in by a device code`, async (t) => {
       const { page, box, errors, started } = await open(t, engine, lang, "vps.example", "signin-codex-device");
       await box.getByText(w.say).waitFor();

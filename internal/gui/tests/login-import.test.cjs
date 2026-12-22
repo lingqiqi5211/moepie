@@ -85,8 +85,8 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       });
       await page.goto("http://magpie.test/?view=providers");
       await page.locator(".row.provider", { hasText: "ChatGPT" }).click();
-      const adds = page.locator(".editor .accts .acc.add");
-      await adds.nth(1).waitFor();
+      const accounts = page.locator(".editor .accts");
+      await accounts.waitFor();
       const T = async (s, v) => page.evaluate(([s, v]) => t(s, v), [s, v || {}]);
       if (lang === "zh") {
         // every new string has its Chinese
@@ -108,7 +108,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       };
 
       // from a browser sign-in under way, the file is one click away
-      await adds.nth(0).click();
+      await accounts.getByRole("button", { name: await T("Add another {name} account", { name: "ChatGPT" }), exact: true }).click();
       const instead = page.locator(".signing .acts button", { hasText: say.instead });
       await instead.waitFor();
       assert.match(await instead.getAttribute("title"), /Cockpit Tools/);
@@ -122,7 +122,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await box.getByRole("button", { name: lang === "en" ? "Cancel" : await T("Cancel") }).click();
 
       // and from the accounts list
-      await adds.nth(1).click();
+      await accounts.getByRole("button", { name: say.imp, exact: true }).click();
       const area = page.locator(".signing.import textarea");
       await area.fill(cpa);
       await page.locator(".signing.import button.primary").click();

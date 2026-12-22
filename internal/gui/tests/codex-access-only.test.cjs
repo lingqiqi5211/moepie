@@ -84,7 +84,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       const missing = await page.evaluate((ks) => ks.flatMap((k) => ["zh", "zh-TW", "ja", "de"].filter((l) => !I18N[l][k]).map((l) => l + ": " + k)), strings);
       assert.deepEqual(missing, [], "every string in every language");
 
-      await page.locator(".editor .accts .acc.add").nth(1).click();
+      await page.locator(".editor .accts").getByRole("button", { name: await T("Import accounts from a file…"), exact: true }).click();
       const box = page.locator(".signing.import");
       await box.waitFor();
       const tick = box.locator("label.import-access-only");
