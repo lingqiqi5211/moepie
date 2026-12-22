@@ -23,6 +23,9 @@ tempfile = "3.27"
 thiserror = "2.0"
 tokio = "1.55"
 
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
 [workspace.lints.clippy]
 await_holding_lock = "deny"
 await_holding_refcell_ref = "deny"

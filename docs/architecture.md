@@ -9,6 +9,7 @@ moepie-protocol <- moepie-core <- moepie-gateway <- moepie-server <- moepie-cli
                               <- moepie-agent   <-               <- moepie-desktop
 ```
 
+The Rust workspace forbids `unsafe` code, including in tests and examples.
 `scripts/guard.ts` holds the allowed dependencies and fails the build on others.
 A dependency is declared when it is first used. `moepie-gateway` and
 `moepie-agent` don't know each other: the gateway also runs where there are no
