@@ -100,7 +100,7 @@ and test compilation, tests declared in Darwin test files, process-tree and
 file/update/session/cache checks, and building and starting the app with
 `--version`. This catches native integration failures without repeating the
 full gateway suite and race detector on every push. The smoke job has a
-20-minute execution limit; runner queue time is outside that limit. It does
+30-minute execution limit; runner queue time is outside that limit. It does
 not prove full macOS business-suite or race coverage. For that, run Test
 manually with `full_macos` enabled; the full suite and race detector share one
 Mac runner in a separate workflow queue.

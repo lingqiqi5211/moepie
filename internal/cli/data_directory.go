@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/datamove"
 	"github.com/yetone/magpie/internal/update"
 )
@@ -18,6 +19,9 @@ import (
 var processDataLease func()
 
 func needsData(args []string) bool {
+	if len(args) > 1 && (args[0] == "agy" || args[0] == "antigravity-cli") && args[1] == "run" {
+		return true // a --help after it is agy's (agyCmd)
+	}
 	for _, a := range args {
 		if a == "-h" || a == "--help" {
 			return false
@@ -62,6 +66,12 @@ func windowEntry(args []string) bool {
 	return false
 }
 
+// dataUpgraded is whether a newer moepie has upgraded this one's data.
+func dataUpgraded() bool {
+	exe, err := os.Executable()
+	return err == nil && appdir.CheckUpgraded(exe) != nil
+}
+
 const dataDirectoryUsage = "usage: magpie data-directory status|cancel"
 
 // dataStartup runs before anything reads or writes magpie's data: it
@@ -72,6 +82,14 @@ func dataStartup(args []string) error {
 	}
 	exe, err := os.Executable()
 	if err != nil {
+		return err
+	}
+	// before a move is settled, which writes: a folder a newer moepie has
+	// upgraded is left as it is, by every command
+	if err := appdir.CheckUpgraded(exe); err != nil {
+		if windowEntry(args) {
+			notice("moepie", err.Error())
+		}
 		return err
 	}
 	if len(args) > 0 && args[0] == "data-directory" {

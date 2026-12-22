@@ -38,6 +38,21 @@ Windows browser cache, crash/metrics files and lock files are omitted from the c
 
 An unreadable/malformed transaction or mode pointer is an error, not permission to guess a root or start a new migration. A source or destination layout that fails validation must be corrected before retry. A cleanup retry cannot delete a newly changed file just because it occupies a former source name.
 
+## Data upgraded by a newer moepie
+
+moepie 0.2.0 upgrades the data folder in place, to a format 0.1.x can't read. It then leaves `moepie-upgraded.json` in that folder (`~/.config/moepie`, `$XDG_CONFIG_HOME/moepie` or the portable `data/`). No 0.1.x writes this file.
+
+From 0.1.18 on, a 0.1.x that would open such a folder says so and exits with status 1. It reads and writes nothing there, takes no lease and settles no unfinished move. This covers every command except the ones that need no data (`version`, `licenses` and help). The window and tray entries show the message in a dialog. A data directory move onto an upgraded folder is refused too, since it would put the newer version's data aside.
+
+| Field | Use |
+| --- | --- |
+| `version` | Optional. The version that upgraded the folder, shown in the message. |
+| `rollback` | Optional. The command that goes back to 0.1.x, shown in the message and never run. |
+
+The file being there is what counts. An empty, damaged or unreadable one stops 0.1.x as well, and unknown fields are ignored. A field is shown only when it is one printable line of at most 200 bytes without `"`, `\`, `<`, `>` or `&`. Going back must restore the 0.1.x files first and remove `moepie-upgraded.json` last.
+
+Versions before 0.1.18 don't know the file. The newer version must stop them, and their autostart and service entries, before it upgrades.
+
 ## Implementation and validation
 
 `internal/appdir` resolves the fixed roots. `internal/datamove` owns path validation, leases, manifests, publication, mode switching and resumable cleanup. `internal/gui/datadir.go` coordinates confirmation, admission/draining, process shutdown and helper handoff. `internal/cli/data_directory.go` provides the internal `data-directory migrate` entry used by the helper; this is not a general-purpose directory relocation command.
