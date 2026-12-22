@@ -1,0 +1,225 @@
+//! The only place that starts processes (R-IO-07).
+//!
+//! A command runs in a group of its own: a session on Unix, a job on Windows.
+//! When it ends, is stopped, or its [`Child`] is dropped, everything it started
+//! ends with it. It has no terminal, and no window on Windows.
+
+use std::{
+    ffi::OsStr,
+    io::{self, ErrorKind},
+    path::Path,
+    process::{ExitStatus, Output, Stdio},
+    time::Duration,
+};
+
+use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    process::{ChildStderr, ChildStdin, ChildStdout},
+    time::timeout,
+};
+
+/// How long the rest of a killed group may take to be gone.
+const SWEEP: Duration = Duration::from_secs(10);
+
+/// A command to run. It reads nothing and its output goes nowhere unless a
+/// stream is set: the desktop app has no console to share with it.
+#[derive(Debug)]
+pub struct Command(tokio::process::Command);
+
+impl Command {
+    pub fn new(program: impl AsRef<OsStr>) -> Self {
+        let mut command = tokio::process::Command::new(program);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        Self(command)
+    }
+
+    pub fn arg(mut self, arg: impl AsRef<OsStr>) -> Self {
+        self.0.arg(arg);
+        self
+    }
+
+    pub fn args(mut self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Self {
+        self.0.args(args);
+        self
+    }
+
+    pub fn env(mut self, name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
+        self.0.env(name, value);
+        self
+    }
+
+    pub fn env_remove(mut self, name: impl AsRef<OsStr>) -> Self {
+        self.0.env_remove(name);
+        self
+    }
+
+    /// Starts it with none of moepie's own environment.
+    pub fn env_clear(mut self) -> Self {
+        self.0.env_clear();
+        self
+    }
+
+    pub fn current_dir(mut self, dir: impl AsRef<Path>) -> Self {
+        self.0.current_dir(dir);
+        self
+    }
+
+    pub fn stdin(mut self, stream: impl Into<Stdio>) -> Self {
+        self.0.stdin(stream);
+        self
+    }
+
+    pub fn stdout(mut self, stream: impl Into<Stdio>) -> Self {
+        self.0.stdout(stream);
+        self
+    }
+
+    pub fn stderr(mut self, stream: impl Into<Stdio>) -> Self {
+        self.0.stderr(stream);
+        self
+    }
+
+    /// Starts it. Needs a tokio runtime.
+    pub fn spawn(self) -> io::Result<Child> {
+        let mut command = CommandWrap::from(self.0);
+        command.wrap(KillOnDrop);
+        #[cfg(unix)]
+        command.wrap(process_wrap::tokio::ProcessSession);
+        #[cfg(windows)]
+        {
+            use process_wrap::tokio::{CreationFlags, JobObject};
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command
+                .wrap(CreationFlags(CREATE_NO_WINDOW))
+                .wrap(JobObject);
+        }
+        let mut group = command.spawn()?;
+        Ok(Child {
+            stdin: group.stdin().take(),
+            stdout: group.stdout().take(),
+            stderr: group.stderr().take(),
+            group,
+            ended: None,
+        })
+    }
+
+    /// Runs it to its end and gives what it printed. After `limit` it is killed
+    /// and the error is `TimedOut`.
+    pub async fn output(self, limit: Duration) -> io::Result<Output> {
+        let mut child = self.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        let run = async {
+            // Waiting also ends what the command left running, which would hold
+            // the pipes open past its own end.
+            let (status, stdout, stderr) =
+                tokio::try_join!(child.wait(), read_all(stdout), read_all(stderr))?;
+            Ok(Output {
+                status,
+                stdout,
+                stderr,
+            })
+        };
+        match timeout(limit, run).await {
+            Ok(result) => result,
+            Err(_) => {
+                child.kill().await?;
+                Err(ErrorKind::TimedOut.into())
+            }
+        }
+    }
+}
+
+async fn read_all(stream: Option<impl AsyncRead + Unpin>) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if let Some(mut stream) = stream {
+        stream.read_to_end(&mut bytes).await?;
+    }
+    Ok(bytes)
+}
+
+/// A running command and all it has started. Dropping it kills them.
+#[derive(Debug)]
+pub struct Child {
+    pub stdin: Option<ChildStdin>,
+    pub stdout: Option<ChildStdout>,
+    pub stderr: Option<ChildStderr>,
+    group: Box<dyn ChildWrapper>,
+    /// Set once nothing of the group is left. Its id may be another's after.
+    ended: Option<ExitStatus>,
+}
+
+impl Child {
+    /// The command's process id, until it has ended.
+    pub fn id(&self) -> Option<u32> {
+        self.group.id()
+    }
+
+    /// Waits for the command itself to end, then ends what it left running.
+    pub async fn wait(&mut self) -> io::Result<ExitStatus> {
+        if let Some(status) = self.ended {
+            return Ok(status);
+        }
+        let status = self.group.inner_mut().wait().await?;
+        self.sweep().await?;
+        self.ended = Some(status);
+        Ok(status)
+    }
+
+    /// Asks the command to end so it can clean up, and kills it and all it
+    /// started after `grace`. Windows has nothing to ask with: it is killed.
+    pub async fn stop(&mut self, grace: Duration) -> io::Result<ExitStatus> {
+        #[cfg(unix)]
+        if self.ended.is_none()
+            && self.group.inner().signal(libc::SIGTERM).is_ok()
+            && let Ok(result) = timeout(grace, self.wait()).await
+        {
+            return result;
+        }
+        #[cfg(windows)]
+        let _ = grace;
+        self.kill().await
+    }
+
+    /// Kills the command and all it started, and waits until they are gone.
+    pub async fn kill(&mut self) -> io::Result<ExitStatus> {
+        if self.ended.is_none() {
+            // fails when it has just ended by itself
+            let _ = self.group.start_kill();
+        }
+        self.wait().await
+    }
+
+    async fn sweep(&mut self) -> io::Result<()> {
+        let _ = self.group.start_kill();
+        let gone = async {
+            // Waits for a Windows job to be empty. On Unix it collects what was
+            // handed to this process as init, in a container.
+            self.group.wait().await?;
+            // A signal to a Unix group misses a process being forked as it is
+            // sent, so it is sent until it finds nobody.
+            #[cfg(unix)]
+            while self.group.start_kill().is_ok() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Ok(())
+        };
+        timeout(SWEEP, gone).await.unwrap_or_else(|_| {
+            Err(io::Error::new(
+                ErrorKind::TimedOut,
+                "part of the process tree won't end",
+            ))
+        })
+    }
+}
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        if self.ended.is_none() {
+            let _ = self.group.start_kill();
+        }
+    }
+}

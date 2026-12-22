@@ -11,8 +11,17 @@ repository = "https://github.com/lingqiqi5211/moepie"
 publish = false
 
 [workspace.dependencies]
+moepie-core = { path = "crates/moepie-core" }
 moepie-cli = { path = "crates/moepie-cli" }
 clap = { version = "4.6", features = ["derive"] }
+jiff = "1.1"
+libc = "0.2"
+process-wrap = { version = "11.1", default-features = false, features = ["creation-flags", "job-object", "kill-on-drop", "process-session", "tokio1"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tempfile = "3.27"
+thiserror = "2.0"
+tokio = "1.55"
 
 [workspace.lints.clippy]
 await_holding_lock = "deny"

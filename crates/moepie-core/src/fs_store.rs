@@ -1,0 +1,13 @@
+//! The only place that writes files (R-IO-02).
+//!
+//! [`write_atomic`] replaces one file whole. [`StateFile`] keeps a JSON value on
+//! top of it and never takes a file it can't read for an empty one (R-IO-01).
+//! Everything here blocks: async code calls it through `spawn_blocking`.
+
+mod atomic;
+mod lock;
+mod state;
+
+pub use atomic::{Access, read, write_atomic};
+pub use lock::FileLock;
+pub use state::{Loaded, StateFile, StoreError};

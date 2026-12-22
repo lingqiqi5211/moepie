@@ -10,3 +10,8 @@ All tests are here; source directories hold none (R-ARCH-01).
 | `fixtures` | captured requests, streams and files | — |
 
 `plugin-host` and `e2e-web` are added with the first code they test.
+
+A Rust test that touches files or starts programs does it in a `TestSandbox`: a
+temporary home, with none of the user's environment and proxies that lead
+nowhere. Code under test takes its paths and its `Clock` as arguments. The proxies
+stop only programs that follow them, so a test must not name an outside address.

@@ -1,0 +1,223 @@
+use std::{
+    ffi::OsString,
+    fs::OpenOptions,
+    io::{self, ErrorKind, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
+
+use serde::{Serialize, de::DeserializeOwned};
+
+use super::{Access, FileLock, read, write_atomic};
+use crate::clock::Clock;
+
+/// One JSON value in one private file, shared with other moepie processes.
+///
+/// `<file>.bak` is a second copy of what moepie last wrote. A file that can't be
+/// parsed is set aside as `<file>.bad-<time>` before it is written over, and
+/// what it held comes from the `.bak`, or from memory. With neither, reading
+/// and changing it both fail and the file is left as it is.
+pub struct StateFile<T> {
+    path: PathBuf,
+    clock: Arc<dyn Clock>,
+    /// What the file was last known to hold.
+    last: Mutex<Option<Arc<T>>>,
+    /// Held through a change, disk included: one writer at a time is its point.
+    writing: Mutex<()>,
+}
+
+/// What a [`StateFile`] holds.
+#[derive(Debug)]
+pub struct Loaded<T> {
+    pub value: Arc<T>,
+    /// Why the file itself could not be used, for the user to be told, when
+    /// `value` is the last one known instead.
+    pub problem: Option<StoreError>,
+}
+
+/// None of these messages quotes the file, which may hold credentials.
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("{}: {source}", path.display())]
+    Io { path: PathBuf, source: io::Error },
+    #[error("{} can't be read: {why}", path.display())]
+    Unreadable { path: PathBuf, why: String },
+    #[error("{} is being changed by another moepie; try again", path.display())]
+    Busy { path: PathBuf },
+}
+
+struct Found<T> {
+    value: Option<Arc<T>>,
+    bad: Option<Bad>,
+}
+
+struct Bad {
+    bytes: Vec<u8>,
+    why: String,
+}
+
+impl<T: Serialize + DeserializeOwned> StateFile<T> {
+    pub fn new(path: impl Into<PathBuf>, clock: Arc<dyn Clock>) -> Self {
+        Self {
+            path: path.into(),
+            clock,
+            last: Mutex::new(None),
+            writing: Mutex::new(()),
+        }
+    }
+
+    /// What the file holds now, or `None` when there is no file.
+    pub fn read(&self) -> Result<Option<Loaded<T>>, StoreError> {
+        let found = match self.find() {
+            Ok(found) => found,
+            Err(problem) => {
+                let Some(value) = locked(&self.last).clone() else {
+                    return Err(problem);
+                };
+                return Ok(Some(Loaded {
+                    value,
+                    problem: Some(problem),
+                }));
+            }
+        };
+        let problem = found.bad.map(|bad| self.unreadable(bad.why));
+        locked(&self.last).clone_from(&found.value);
+        Ok(found.value.map(|value| Loaded { value, problem }))
+    }
+
+    /// Reads the file afresh, changes the value and writes it, with every other
+    /// moepie held off meanwhile. When it fails, the file is as it was. `change`
+    /// must not touch this file itself.
+    pub fn update<R>(&self, change: impl FnOnce(&mut T) -> R) -> Result<R, StoreError>
+    where
+        T: Clone + Default,
+    {
+        const WAIT: Duration = Duration::from_secs(10);
+        let _one = locked(&self.writing);
+        let _lock = FileLock::take(&self.beside(".lock"), WAIT).map_err(|e| match e.kind() {
+            ErrorKind::TimedOut => StoreError::Busy {
+                path: self.path.clone(),
+            },
+            _ => self.io(e),
+        })?;
+
+        let found = self.find()?;
+        let mut value = found.value.as_deref().cloned().unwrap_or_default();
+        let result = change(&mut value);
+        let mut bytes = serde_json::to_vec_pretty(&value).map_err(|e| self.io(e.into()))?;
+        bytes.push(b'\n');
+
+        if let Some(bad) = found.bad {
+            self.set_aside(&bad.bytes).map_err(|e| self.io(e))?;
+        }
+        // The copy goes first: if the machine goes down during the second write
+        // and ruins the file, the copy already holds the change.
+        write_atomic(&self.beside(".bak"), &bytes, Access::Private).map_err(|e| self.io(e))?;
+        write_atomic(&self.path, &bytes, Access::Private).map_err(|e| self.io(e))?;
+        *locked(&self.last) = Some(Arc::new(value));
+        Ok(result)
+    }
+
+    fn find(&self) -> Result<Found<T>, StoreError> {
+        let Some(bytes) = read(&self.path).map_err(|e| self.io(e))? else {
+            // Replacing a file never removes it, so one that is gone was taken
+            // away on purpose, and its copy is not brought back.
+            return Ok(Found {
+                value: None,
+                bad: None,
+            });
+        };
+        let why = match parse(&bytes) {
+            Ok(value) => {
+                return Ok(Found {
+                    value: Some(Arc::new(value)),
+                    bad: None,
+                });
+            }
+            Err(why) => why,
+        };
+        // the copy before memory: another process may have written since
+        let copy = read(&self.beside(".bak")).ok().flatten();
+        let good = copy
+            .and_then(|bytes| parse(&bytes).ok())
+            .map(Arc::new)
+            .or_else(|| locked(&self.last).clone());
+        match good {
+            Some(value) => Ok(Found {
+                value: Some(value),
+                bad: Some(Bad { bytes, why }),
+            }),
+            None => Err(self.unreadable(why)),
+        }
+    }
+
+    fn set_aside(&self, bytes: &[u8]) -> io::Result<()> {
+        let stamp = self.clock.now().strftime("%Y%m%d-%H%M%S").to_string();
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        for n in 1..1000 {
+            let suffix = match n {
+                1 => format!(".bad-{stamp}"),
+                n => format!(".bad-{stamp}-{n}"),
+            };
+            match options.open(self.beside(&suffix)) {
+                Ok(mut file) => {
+                    file.write_all(bytes)?;
+                    return file.sync_all();
+                }
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::Error::other("no free name to keep the bad file under"))
+    }
+
+    fn beside(&self, suffix: &str) -> PathBuf {
+        let mut path = OsString::from(&self.path);
+        path.push(suffix);
+        path.into()
+    }
+
+    fn io(&self, source: io::Error) -> StoreError {
+        StoreError::Io {
+            path: self.path.clone(),
+            source,
+        }
+    }
+
+    fn unreadable(&self, why: String) -> StoreError {
+        StoreError::Unreadable {
+            path: self.path.clone(),
+            why,
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
+    let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    if text.trim_ascii().is_empty() {
+        return Err("it is empty".into());
+    }
+    if text.iter().all(|&b| b == 0) {
+        return Err(format!("{} bytes, every one zero", text.len()));
+    }
+    // serde's own message quotes the value it stopped at
+    serde_json::from_slice(text).map_err(|e| {
+        format!(
+            "not what it should hold at line {}, column {}",
+            e.line(),
+            e.column()
+        )
+    })
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}

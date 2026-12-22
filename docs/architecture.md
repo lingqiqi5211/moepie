@@ -29,6 +29,19 @@ that already serves it, and starts its own otherwise.
 Synchronous middleware runs in an embedded JavaScript engine rather than in Bun,
 so one hook that hangs can be stopped alone and middleware needs no Bun.
 
+## Files and child processes
+
+Both go through `moepie-core`, and `scripts/guard.ts` fails the build on code
+that goes around it.
+
+- `fs_store::write_atomic` replaces a file whole. `fs_store::StateFile` keeps one
+  JSON value: writers in several processes take turns, and a file that can't be
+  parsed is kept as `<file>.bad-<time>` and read from `<file>.bak`. With no good
+  copy, reading and writing both fail and the file stays as it is.
+- `proc::Command` runs a program in a process group of its own, without a console
+  window. When it ends or its handle is dropped, whatever it started ends too.
+  A process that must outlive moepie can't be started this way.
+
 ## Local and remote
 
 With a remote gateway selected, pages about providers, routing, groups, usage
