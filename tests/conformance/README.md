@@ -36,7 +36,8 @@ separate runner test checks that 256 KiB of diagnostics cannot block exit.
 
 `gateway_contract` is **one** Rust integration test. The reference runs 200
 scenarios (46 shared and 154 reference only). The workspace CLI runs the same
-46 and 18 local checks. Each scenario is recorded once after its assertions.
+46 and 18 local checks, plus one SIGTERM check on Unix. Each scenario is
+recorded once after its assertions.
 Readiness polls, retries, individual stream frames and assertions do not count
 as additional scenarios. Paths in the tables refer to `internal/gateway/` at
 the pinned revision unless noted.
@@ -53,7 +54,9 @@ The workspace CLI has 18 further checks for unavailable management paths,
 malformed or repeated origins, missing, repeated or non-JSON Content-Type
 headers, upstream failures, cancellation and invalid
 configuration. They express the limits of the current listener. Do not treat
-them as requirements on the old binary.
+them as requirements on the old binary. On Unix the runner also sends
+SIGTERM while an upstream event stream is open, waits for a successful exit
+and checks that the upstream connection closed.
 
 [`chat-cases.json`](../fixtures/gateway-0.1.17/chat-cases.json) holds the
 request, expected upstream bytes and mock reply. The runner borrows each JSON

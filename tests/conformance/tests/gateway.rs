@@ -349,6 +349,23 @@ async fn gateway_contract() {
         target.check_invalid_config().await;
         local.record("reject invalid catalog".into());
     }
+    #[cfg(unix)]
+    if !target.legacy {
+        let mut gateway = gateway;
+        let (response, events) = upstream::stream_reply();
+        let (_, mut reply) = upstream
+            .exchange(gateway.post(CHAT, STREAM_REQUEST), response)
+            .await;
+        assert!(reply.chunk().await.unwrap().is_some());
+        gateway.terminate().await;
+        tokio::time::timeout(std::time::Duration::from_secs(2), events.closed())
+            .await
+            .expect("upstream connection survived shutdown");
+        local.record("SIGTERM with unfinished SSE".into());
+    } else {
+        drop(gateway);
+    }
+    #[cfg(not(unix))]
     drop(gateway);
     target.check_health(&address, false).await;
     cases.record("healthcheck after shutdown".into());

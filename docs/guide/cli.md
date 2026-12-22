@@ -43,7 +43,9 @@ curl -N http://127.0.0.1:3425/v1/chat/completions \
 
 ## `serve [--config PATH]`
 
-Runs in the foreground until Ctrl+C or, on Unix, SIGTERM. `MAGPIE_ADDR`
+Runs in the foreground until Ctrl+C or, on Unix, SIGTERM. The CLI stops
+accepting connections, gives active requests up to two seconds to finish and
+closes any remaining streams on exit. `MAGPIE_ADDR`
 defaults to `127.0.0.1:3425`. Use a loopback IP and port, for example
 `127.0.0.1:13425` for an isolated test. Port `0` lets the OS choose a free
 port. The startup message reports the bound address.

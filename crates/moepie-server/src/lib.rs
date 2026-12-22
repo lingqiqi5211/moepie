@@ -3,11 +3,17 @@
 
 pub mod management;
 
-use std::{future::Future, io, net::SocketAddr, path::PathBuf, time::Duration};
+use std::{
+    future::{Future, IntoFuture},
+    io,
+    net::SocketAddr,
+    path::PathBuf,
+    time::Duration,
+};
 
 use moepie_core::providers::Catalog;
 use reqwest::{Client, redirect};
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::oneshot, time::timeout};
 
 /// The model listener is the only one mounted today. Scope names the backend
 /// a client should address, independently of which port serves the operation.
@@ -73,12 +79,25 @@ pub async fn serve(
         .map_err(|_| io::Error::other("cannot initialize HTTP client"))?;
     let listener = TcpListener::bind(addr).await?;
     eprintln!("gateway listening on http://{}", listener.local_addr()?);
-    axum::serve(
+    let (stop, stopped) = oneshot::channel();
+    let server = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown)
-    .await
+    .with_graceful_shutdown(async {
+        let _ = stopped.await;
+    })
+    .into_future();
+    tokio::pin!(server);
+    tokio::select! {
+        result = &mut server => result,
+        () = shutdown => {
+            // Stop accepting immediately. Match 0.1.17's ordinary shortDrain.
+            // Returning from the CLI's runtime cancels any remaining connections.
+            let _ = stop.send(());
+            timeout(Duration::from_secs(2), server).await.unwrap_or(Ok(()))
+        }
+    }
 }
 
 pub async fn healthcheck(addr: SocketAddr) -> io::Result<()> {

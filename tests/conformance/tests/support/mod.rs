@@ -321,6 +321,23 @@ pub struct Gateway {
 }
 
 impl Gateway {
+    #[cfg(unix)]
+    pub async fn terminate(&mut self) {
+        self.child.0.signal(libc::SIGTERM).unwrap();
+        timeout(Duration::from_secs(4), async {
+            let mut tick = interval(Duration::from_millis(20));
+            loop {
+                if let Some(exit) = self.child.0.try_wait().unwrap() {
+                    assert!(exit.success(), "shutdown failed: {exit}");
+                    break;
+                }
+                tick.tick().await;
+            }
+        })
+        .await
+        .expect("SIGTERM did not end the gateway with an open stream");
+    }
+
     pub fn address(&self) -> &str {
         self.base.strip_prefix("http://").unwrap()
     }

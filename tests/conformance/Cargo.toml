@@ -25,3 +25,6 @@ serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-stream.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true
