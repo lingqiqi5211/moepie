@@ -159,6 +159,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/gateway/keys/{keyId}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["rotateKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/gateway/modules": {
         parameters: {
             query?: never;
@@ -207,6 +223,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/gateway/providers/{providerId}/accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["addAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/gateway/providers/{providerId}/accounts/{accountId}": {
         parameters: {
             query?: never;
@@ -217,7 +249,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        delete?: never;
+        delete: operations["deleteAccount"];
         options?: never;
         head?: never;
         patch: operations["changeAccount"];
@@ -234,6 +266,54 @@ export interface paths {
         put?: never;
         post: operations["refreshAllowance"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/gateway/providers/{providerId}/accounts/{accountId}/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["loginAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/gateway/providers/{providerId}/credentials": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["addCredential"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/gateway/providers/{providerId}/credentials/{credentialId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["deleteCredential"];
         options?: never;
         head?: never;
         patch?: never;
@@ -633,10 +713,27 @@ export interface components {
             /** @description Stable provider account ID. Labels are for display only. */
             id: string;
             label: string;
+            login?: null | components["schemas"]["LoginState"];
         };
         AccountChange: {
             activate?: boolean | null;
             enabled?: boolean | null;
+        };
+        AccountInput: {
+            /** @description Optional enterprise login host for the selected preset. */
+            host?: string | null;
+            label: string;
+        };
+        AccountLogin: {
+            accountId: string;
+            expiresAt?: string | null;
+            /** @description Single-use sign-in URL. Never persist this in a list or event. */
+            signInUrl?: string | null;
+            state: components["schemas"]["LoginState"];
+        };
+        AccountScope: {
+            accountId: string;
+            providerId: string;
         };
         AgentSummary: {
             connected: boolean;
@@ -664,6 +761,15 @@ export interface components {
             messages?: unknown[] | null;
             model: string;
             stream?: boolean | null;
+        };
+        CredentialInput: {
+            label?: string | null;
+            secret: string;
+        };
+        CredentialRef: {
+            /** @description Opaque, stable identifier unrelated to the secret. */
+            id: string;
+            label?: string | null;
         };
         Endpoints: {
             anthropic?: string | null;
@@ -750,6 +856,7 @@ export interface components {
         GatewayKey: {
             id: string;
             policy: components["schemas"]["KeyPolicy"];
+            revision: string;
         };
         /** @enum {string} */
         GatewayResource: "gateway" | "keys" | "providers" | "allowances" | "groups" | "attempts" | "usage" | "settings" | "modules";
@@ -761,9 +868,26 @@ export interface components {
             version: string;
         };
         GroupInput: {
+            classifier?: string | null;
             fallback: boolean;
+            /**
+             * Format: int32
+             * @description -1 waits indefinitely, 0 inherits the default.
+             */
+            firstTokenSeconds: number;
             members: components["schemas"]["GroupMember"][];
             name: string;
+            /**
+             * Format: int32
+             * @description -1 disables waiting, 0 inherits the default.
+             */
+            patienceSeconds: number;
+            pick?: string | null;
+            rules: components["schemas"]["GroupRule"][];
+            /** @description Null inherits the default. Explicit false overrides it. */
+            sink?: boolean | null;
+            stays: components["schemas"]["Stays"];
+            strategy: components["schemas"]["GroupStrategy"];
         };
         GroupMember: {
             /** @description A qualified model name or group ID. */
@@ -771,21 +895,54 @@ export interface components {
             /** Format: int32 */
             weight: number;
         };
+        GroupRule: {
+            agents?: string[] | null;
+            compact?: boolean | null;
+            effort?: string | null;
+            exceptFolders?: string[] | null;
+            folders?: string[] | null;
+            images?: boolean | null;
+            intent?: string | null;
+            pause?: boolean | null;
+            /** @description First target, followed by any additional choices in order. */
+            targets: string[];
+            time?: null | components["schemas"]["TimeWindow"];
+            /** Format: int64 */
+            tokens?: number | null;
+            useEffort?: string | null;
+        };
+        /** @enum {string} */
+        GroupStrategy: "smart" | "order" | "rotate" | "usage" | "pace" | "weight" | "free" | "fast" | "cheap" | "drain" | "manual";
         Hello: {
             name: string;
             version: string;
         };
+        IssueKey: {
+            policy: components["schemas"]["KeyPolicy"];
+            /**
+             * Format: int32
+             * @description Relative to issuance. Mutually exclusive with policy.expiresAt.
+             */
+            ttlSeconds?: number | null;
+        };
         IssuedKey: {
             key: components["schemas"]["GatewayKey"];
-            /** @description Only returned by creation. Never available on list, update or events. */
+            /** @description Only returned by creation or rotation. Never available on list, update or events. */
             secret: string;
         };
         KeyPolicy: {
+            accounts: components["schemas"]["AccountScope"][];
             /** Format: double */
             dailyUsd?: number | null;
             enabled: boolean;
+            /**
+             * Format: date-time
+             * @description Absolute UTC expiration. Null means no expiry.
+             */
+            expiresAt?: string | null;
             label: string;
             models: string[];
+            readOnly: boolean;
             /** Format: int32 */
             requestsPerMinute?: number | null;
         };
@@ -806,6 +963,8 @@ export interface components {
         };
         /** @enum {string} */
         LocalResource: "agents" | "library" | "sessions" | "settings" | "modules";
+        /** @enum {string} */
+        LoginState: "pending" | "connected" | "failed" | "expired";
         ModelInfo: {
             /** Format: int64 */
             created: number;
@@ -860,6 +1019,7 @@ export interface components {
             config: components["schemas"]["ModuleConfig"];
             /** @description IDs whose requested off state is deferred until no longer in use. */
             heldOn: string[];
+            revision: string;
         };
         Page_AgentSummary: {
             items: components["schemas"]["AgentSummary"][];
@@ -912,14 +1072,22 @@ export interface components {
             status?: number | null;
         };
         /** @enum {string} */
-        ProblemCode: "invalid_input" | "unauthorized" | "forbidden" | "not_found" | "conflict" | "rate_limited" | "unavailable" | "internal";
+        ProblemCode: "invalid_input" | "unauthorized" | "forbidden" | "not_found" | "conflict" | "precondition_failed" | "rate_limited" | "unavailable" | "internal";
         Provider: {
             accounts: components["schemas"]["Account"][];
+            credentials: components["schemas"]["CredentialRef"][];
             enabled: boolean;
+            endpoints: components["schemas"]["Endpoints"];
             id: string;
             models: string[];
             name: string;
+            /** @description Only non-secret settings from the provider's form. */
+            options?: {
+                [key: string]: unknown;
+            } | null;
+            preset?: string | null;
             ready: boolean;
+            revision: string;
         };
         ProviderInput: {
             enabled: boolean;
@@ -928,6 +1096,7 @@ export interface components {
             keys?: string[] | null;
             models: string[];
             name: string;
+            /** @description Only non-secret settings from the provider's form. */
             options?: {
                 [key: string]: unknown;
             } | null;
@@ -950,12 +1119,19 @@ export interface components {
             summary: components["schemas"]["RequestRow"];
         };
         RequestRow: {
+            accountId?: string | null;
+            agent?: string | null;
+            app?: string | null;
+            cacheUnknown: boolean;
             id: string;
+            keyId?: string | null;
             model: string;
             providerId: string;
             startedAt: string;
             /** Format: int32 */
             status: number;
+            /** Format: int64 */
+            ttftMs?: number | null;
             usage: components["schemas"]["UsageTotals"];
         };
         RouteAttempt: {
@@ -972,6 +1148,7 @@ export interface components {
         RouteGroup: {
             config: components["schemas"]["GroupInput"];
             id: string;
+            revision: string;
         };
         SessionMessage: {
             role: string;
@@ -1006,7 +1183,45 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** @enum {string} */
+        Stays: "auto" | "session" | "turn" | "off" | "strict";
+        TimeWindow: {
+            days?: string[] | null;
+            /** @description Local HH:MM. A window that crosses midnight belongs to its starting day. */
+            from: string;
+            to: string;
+            zone?: string | null;
+        };
+        UsageBucket: {
+            totals: components["schemas"]["UsageTotals"];
+            /** @description Null groups rows with missing attribution. */
+            value?: string | null;
+        };
+        /** @enum {string} */
+        UsageDimension: "app" | "agent" | "accountId" | "keyId" | "providerId" | "model";
+        UsageReport: {
+            groupBy?: null | components["schemas"]["UsageDimension"];
+            groups: components["schemas"]["UsageBucket"][];
+            nextCursor?: string | null;
+            totals: components["schemas"]["UsageTotals"];
+        };
         UsageTotals: {
+            /** Format: int64 */
+            cacheRead: number;
+            /**
+             * Format: int64
+             * @description Prompt tokens excluded from the cache hit denominator.
+             */
+            cacheUnknown: number;
+            /** Format: int64 */
+            cacheUnknownCalls: number;
+            /** Format: int64 */
+            cacheWrite: number;
+            /**
+             * Format: int64
+             * @description Subset of cacheWrite with a one-hour TTL.
+             */
+            cacheWrite1h: number;
             /** Format: double */
             costUsd?: number | null;
             /** Format: int64 */
@@ -1018,7 +1233,7 @@ export interface components {
         };
     };
     responses: {
-        /** @description Conflict or stale revision */
+        /** @description Conflict or stale settings revision */
         Conflict: {
             headers: {
                 [name: string]: unknown;
@@ -1056,6 +1271,15 @@ export interface components {
         };
         /** @description Unknown resource */
         NotFound: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ApiProblem"];
+            };
+        };
+        /** @description Resource changed. Reload before editing */
+        PreconditionFailed: {
             headers: {
                 [name: string]: unknown;
             };
@@ -1374,7 +1598,10 @@ export interface operations {
     replaceGroup: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description Strong, quoted revision of the resource. For accounts and credentials use the provider revision. */
+                "If-Match": string;
+            };
             path: {
                 groupId: string;
             };
@@ -1400,6 +1627,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            412: components["responses"]["PreconditionFailed"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
@@ -1408,7 +1636,10 @@ export interface operations {
     deleteGroup: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description Strong, quoted revision of the resource. For accounts and credentials use the provider revision. */
+                "If-Match": string;
+            };
             path: {
                 groupId: string;
             };
@@ -1428,6 +1659,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            412: components["responses"]["PreconditionFailed"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
@@ -1475,7 +1707,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["KeyPolicy"];
+                "application/json": components["schemas"]["IssueKey"];
             };
         };
         responses: {
@@ -1501,7 +1733,10 @@ export interface operations {
     replaceKeyPolicy: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description Strong, quoted revision of the resource. For accounts and credentials use the provider revision. */
+                "If-Match": string;
+            };
             path: {
                 keyId: string;
             };
@@ -1527,6 +1762,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            412: components["responses"]["PreconditionFailed"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
@@ -1535,7 +1771,10 @@ export interface operations {
     deleteKey: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description Strong, quoted revision of the resource. For accounts and credentials use the provider revision. */
+                "If-Match": string;
+            };
             path: {
                 keyId: string;
             };
@@ -1555,6 +1794,41 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            412: components["responses"]["PreconditionFailed"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    rotateKey: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Strong, quoted revision of the resource. For accounts and credentials use the provider revision. */
+                "If-Match": string;
+            };
+            path: {
+                keyId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssuedKey"];
+                };
+            };
+            400: components["responses"]["InvalidInput"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["PreconditionFailed"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
@@ -1591,7 +1865,10 @@ export interface operations {
     setGatewayModules: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description Strong, quoted revision of the resource. For accounts and credentials use the provider revision. */
+                "If-Match": string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -1615,6 +1892,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            412: components["responses"]["PreconditionFailed"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
@@ -1718,7 +1996,10 @@ export interface operations {
     replaceProvider: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description Strong, quoted revision of the resource. For accounts and credentials use the provider revision. */
+                "If-Match": string;
+            };
             path: {
                 providerId: string;
             };
@@ -1744,6 +2025,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            412: components["responses"]["PreconditionFailed"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
@@ -1752,7 +2034,10 @@ export interface operations {
     deleteProvider: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description Strong, quoted revision of the resource. For accounts and credentials use the provider revision. */
+                "If-Match": string;
+            };
             path: {
                 providerId: string;
             };
@@ -1772,6 +2057,78 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            412: components["responses"]["PreconditionFailed"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    addAccount: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Strong, quoted revision of the resource. For accounts and credentials use the provider revision. */
+                "If-Match": string;
+            };
+            path: {
+                providerId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountInput"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Account"];
+                };
+            };
+            400: components["responses"]["InvalidInput"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["PreconditionFailed"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteAccount: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Strong, quoted revision of the resource. For accounts and credentials use the provider revision. */
+                "If-Match": string;
+            };
+            path: {
+                providerId: string;
+                accountId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["InvalidInput"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["PreconditionFailed"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
@@ -1780,7 +2137,10 @@ export interface operations {
     changeAccount: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description Strong, quoted revision of the resource. For accounts and credentials use the provider revision. */
+                "If-Match": string;
+            };
             path: {
                 providerId: string;
                 accountId: string;
@@ -1807,6 +2167,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            412: components["responses"]["PreconditionFailed"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
@@ -1838,6 +2199,112 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    loginAccount: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Strong, quoted revision of the resource. For accounts and credentials use the provider revision. */
+                "If-Match": string;
+            };
+            path: {
+                providerId: string;
+                accountId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountLogin"];
+                };
+            };
+            400: components["responses"]["InvalidInput"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["PreconditionFailed"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    addCredential: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Strong, quoted revision of the resource. For accounts and credentials use the provider revision. */
+                "If-Match": string;
+            };
+            path: {
+                providerId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CredentialInput"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Provider"];
+                };
+            };
+            400: components["responses"]["InvalidInput"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["PreconditionFailed"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteCredential: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Strong, quoted revision of the resource. For accounts and credentials use the provider revision. */
+                "If-Match": string;
+            };
+            path: {
+                providerId: string;
+                credentialId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["InvalidInput"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["PreconditionFailed"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
@@ -2032,7 +2499,22 @@ export interface operations {
     };
     usageTotals: {
         parameters: {
-            query?: never;
+            query?: {
+                from?: string;
+                to?: string;
+                providerId?: string;
+                model?: string;
+                app?: string;
+                agent?: string;
+                accountId?: string;
+                keyId?: string;
+                /** @description Opaque nextCursor from the preceding page of this collection */
+                cursor?: string;
+                /** @description Maximum rows per page */
+                limit?: number;
+                /** @description Group the filtered totals by one dimension. The time range is [from, to). */
+                groupBy?: components["schemas"]["UsageDimension"];
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2045,7 +2527,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UsageTotals"];
+                    "application/json": components["schemas"]["UsageReport"];
                 };
             };
             400: components["responses"]["InvalidInput"];
@@ -2061,6 +2543,14 @@ export interface operations {
     listRequests: {
         parameters: {
             query?: {
+                from?: string;
+                to?: string;
+                providerId?: string;
+                model?: string;
+                app?: string;
+                agent?: string;
+                accountId?: string;
+                keyId?: string;
                 /** @description Opaque nextCursor from the preceding page of this collection */
                 cursor?: string;
                 /** @description Maximum rows per page */
@@ -2309,7 +2799,10 @@ export interface operations {
     setLocalModules: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description Strong, quoted revision of the resource. For accounts and credentials use the provider revision. */
+                "If-Match": string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2333,6 +2826,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            412: components["responses"]["PreconditionFailed"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];

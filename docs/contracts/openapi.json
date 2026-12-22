@@ -9,7 +9,7 @@
             }
           }
         },
-        "description": "Conflict or stale revision"
+        "description": "Conflict or stale settings revision"
       },
       "Forbidden": {
         "content": {
@@ -50,6 +50,16 @@
           }
         },
         "description": "Unknown resource"
+      },
+      "PreconditionFailed": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiProblem"
+            }
+          }
+        },
+        "description": "Resource changed. Reload before editing"
       },
       "RateLimited": {
         "content": {
@@ -97,6 +107,16 @@
           },
           "label": {
             "type": "string"
+          },
+          "login": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LoginState"
+              }
+            ]
           }
         },
         "required": [
@@ -123,6 +143,69 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "AccountInput": {
+        "additionalProperties": false,
+        "properties": {
+          "host": {
+            "description": "Optional enterprise login host for the selected preset.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "type": "object"
+      },
+      "AccountLogin": {
+        "properties": {
+          "accountId": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "signInUrl": {
+            "description": "Single-use sign-in URL. Never persist this in a list or event.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/LoginState"
+          }
+        },
+        "required": [
+          "accountId",
+          "state"
+        ],
+        "type": "object"
+      },
+      "AccountScope": {
+        "additionalProperties": false,
+        "properties": {
+          "accountId": {
+            "type": "string"
+          },
+          "providerId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "providerId",
+          "accountId"
+        ],
         "type": "object"
       },
       "AgentSummary": {
@@ -221,6 +304,44 @@
         },
         "required": [
           "model"
+        ],
+        "type": "object"
+      },
+      "CredentialInput": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "secret": {
+            "minLength": 1,
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "secret"
+        ],
+        "type": "object"
+      },
+      "CredentialRef": {
+        "properties": {
+          "id": {
+            "description": "Opaque, stable identifier unrelated to the secret.",
+            "type": "string"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
         ],
         "type": "object"
       },
@@ -556,10 +677,14 @@
           },
           "policy": {
             "$ref": "#/components/schemas/KeyPolicy"
+          },
+          "revision": {
+            "type": "string"
           }
         },
         "required": [
           "id",
+          "revision",
           "policy"
         ],
         "type": "object"
@@ -606,8 +731,21 @@
       "GroupInput": {
         "additionalProperties": false,
         "properties": {
+          "classifier": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "fallback": {
             "type": "boolean"
+          },
+          "firstTokenSeconds": {
+            "description": "-1 waits indefinitely, 0 inherits the default.",
+            "format": "int32",
+            "maximum": 600,
+            "minimum": -1,
+            "type": "integer"
           },
           "members": {
             "items": {
@@ -617,12 +755,49 @@
           },
           "name": {
             "type": "string"
+          },
+          "patienceSeconds": {
+            "description": "-1 disables waiting, 0 inherits the default.",
+            "format": "int32",
+            "maximum": 240,
+            "minimum": -1,
+            "type": "integer"
+          },
+          "pick": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/GroupRule"
+            },
+            "type": "array"
+          },
+          "sink": {
+            "description": "Null inherits the default. Explicit false overrides it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "stays": {
+            "$ref": "#/components/schemas/Stays"
+          },
+          "strategy": {
+            "$ref": "#/components/schemas/GroupStrategy"
           }
         },
         "required": [
           "name",
           "members",
-          "fallback"
+          "fallback",
+          "strategy",
+          "rules",
+          "stays",
+          "firstTokenSeconds",
+          "patienceSeconds"
         ],
         "type": "object"
       },
@@ -645,6 +820,120 @@
         ],
         "type": "object"
       },
+      "GroupRule": {
+        "additionalProperties": false,
+        "properties": {
+          "agents": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "compact": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "effort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exceptFolders": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "folders": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "images": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "intent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pause": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "targets": {
+            "description": "First target, followed by any additional choices in order.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "time": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TimeWindow"
+              }
+            ]
+          },
+          "tokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "useEffort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "targets"
+        ],
+        "type": "object"
+      },
+      "GroupStrategy": {
+        "enum": [
+          "smart",
+          "order",
+          "rotate",
+          "usage",
+          "pace",
+          "weight",
+          "free",
+          "fast",
+          "cheap",
+          "drain",
+          "manual"
+        ],
+        "type": "string"
+      },
       "Hello": {
         "properties": {
           "name": {
@@ -660,13 +949,34 @@
         ],
         "type": "object"
       },
+      "IssueKey": {
+        "additionalProperties": false,
+        "properties": {
+          "policy": {
+            "$ref": "#/components/schemas/KeyPolicy"
+          },
+          "ttlSeconds": {
+            "description": "Relative to issuance. Mutually exclusive with policy.expiresAt.",
+            "format": "int32",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "policy"
+        ],
+        "type": "object"
+      },
       "IssuedKey": {
         "properties": {
           "key": {
             "$ref": "#/components/schemas/GatewayKey"
           },
           "secret": {
-            "description": "Only returned by creation. Never available on list, update or events.",
+            "description": "Only returned by creation or rotation. Never available on list, update or events.",
             "type": "string"
           }
         },
@@ -679,6 +989,12 @@
       "KeyPolicy": {
         "additionalProperties": false,
         "properties": {
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/AccountScope"
+            },
+            "type": "array"
+          },
           "dailyUsd": {
             "format": "double",
             "type": [
@@ -689,6 +1005,14 @@
           "enabled": {
             "type": "boolean"
           },
+          "expiresAt": {
+            "description": "Absolute UTC expiration. Null means no expiry.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "label": {
             "type": "string"
           },
@@ -697,6 +1021,9 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "readOnly": {
+            "type": "boolean"
           },
           "requestsPerMinute": {
             "format": "int32",
@@ -710,7 +1037,9 @@
         "required": [
           "label",
           "enabled",
-          "models"
+          "models",
+          "accounts",
+          "readOnly"
         ],
         "type": "object"
       },
@@ -786,6 +1115,15 @@
           "sessions",
           "settings",
           "modules"
+        ],
+        "type": "string"
+      },
+      "LoginState": {
+        "enum": [
+          "pending",
+          "connected",
+          "failed",
+          "expired"
         ],
         "type": "string"
       },
@@ -1027,9 +1365,13 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "revision": {
+            "type": "string"
           }
         },
         "required": [
+          "revision",
           "config",
           "heldOn"
         ],
@@ -1279,6 +1621,7 @@
           "forbidden",
           "not_found",
           "conflict",
+          "precondition_failed",
           "rate_limited",
           "unavailable",
           "internal"
@@ -1293,8 +1636,17 @@
             },
             "type": "array"
           },
+          "credentials": {
+            "items": {
+              "$ref": "#/components/schemas/CredentialRef"
+            },
+            "type": "array"
+          },
           "enabled": {
             "type": "boolean"
+          },
+          "endpoints": {
+            "$ref": "#/components/schemas/Endpoints"
           },
           "id": {
             "type": "string"
@@ -1308,12 +1660,35 @@
           "name": {
             "type": "string"
           },
+          "options": {
+            "additionalProperties": {},
+            "description": "Only non-secret settings from the provider's form.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "preset": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "ready": {
             "type": "boolean"
+          },
+          "revision": {
+            "type": "string"
           }
         },
         "required": [
           "id",
+          "revision",
+          "endpoints",
+          "credentials",
           "name",
           "enabled",
           "ready",
@@ -1353,6 +1728,7 @@
           },
           "options": {
             "additionalProperties": {},
+            "description": "Only non-secret settings from the provider's form.",
             "propertyNames": {
               "type": "string"
             },
@@ -1444,8 +1820,35 @@
       },
       "RequestRow": {
         "properties": {
+          "accountId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "app": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cacheUnknown": {
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
+          },
+          "keyId": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "model": {
             "type": "string"
@@ -1461,12 +1864,21 @@
             "minimum": 0,
             "type": "integer"
           },
+          "ttftMs": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "usage": {
             "$ref": "#/components/schemas/UsageTotals"
           }
         },
         "required": [
           "id",
+          "cacheUnknown",
           "startedAt",
           "model",
           "providerId",
@@ -1523,10 +1935,14 @@
           },
           "id": {
             "type": "string"
+          },
+          "revision": {
+            "type": "string"
           }
         },
         "required": [
           "id",
+          "revision",
           "config"
         ],
         "type": "object"
@@ -1630,8 +2046,140 @@
         ],
         "type": "object"
       },
+      "Stays": {
+        "enum": [
+          "auto",
+          "session",
+          "turn",
+          "off",
+          "strict"
+        ],
+        "type": "string"
+      },
+      "TimeWindow": {
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "from": {
+            "description": "Local HH:MM. A window that crosses midnight belongs to its starting day.",
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "zone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ],
+        "type": "object"
+      },
+      "UsageBucket": {
+        "properties": {
+          "totals": {
+            "$ref": "#/components/schemas/UsageTotals"
+          },
+          "value": {
+            "description": "Null groups rows with missing attribution.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "totals"
+        ],
+        "type": "object"
+      },
+      "UsageDimension": {
+        "enum": [
+          "app",
+          "agent",
+          "accountId",
+          "keyId",
+          "providerId",
+          "model"
+        ],
+        "type": "string"
+      },
+      "UsageReport": {
+        "properties": {
+          "groupBy": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UsageDimension"
+              }
+            ]
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/UsageBucket"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "totals": {
+            "$ref": "#/components/schemas/UsageTotals"
+          }
+        },
+        "required": [
+          "totals",
+          "groups"
+        ],
+        "type": "object"
+      },
       "UsageTotals": {
         "properties": {
+          "cacheRead": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cacheUnknown": {
+            "description": "Prompt tokens excluded from the cache hit denominator.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cacheUnknownCalls": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cacheWrite": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cacheWrite1h": {
+            "description": "Subset of cacheWrite with a one-hour TTL.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "costUsd": {
             "format": "double",
             "type": [
@@ -1658,7 +2206,12 @@
         "required": [
           "requests",
           "inputTokens",
-          "outputTokens"
+          "outputTokens",
+          "cacheRead",
+          "cacheWrite",
+          "cacheWrite1h",
+          "cacheUnknown",
+          "cacheUnknownCalls"
         ],
         "type": "object"
       }
@@ -2137,6 +2690,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Strong, quoted revision of the resource. For accounts and credentials use the provider revision.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2157,6 +2719,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
@@ -2250,6 +2815,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Strong, quoted revision of the resource. For accounts and credentials use the provider revision.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -2287,6 +2861,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
@@ -2391,7 +2968,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/KeyPolicy"
+                "$ref": "#/components/schemas/IssueKey"
               }
             }
           },
@@ -2457,6 +3034,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Strong, quoted revision of the resource. For accounts and credentials use the provider revision.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2477,6 +3063,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
@@ -2506,6 +3095,15 @@
           {
             "in": "path",
             "name": "keyId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Strong, quoted revision of the resource. For accounts and credentials use the provider revision.",
+            "in": "header",
+            "name": "If-Match",
             "required": true,
             "schema": {
               "type": "string"
@@ -2547,6 +3145,83 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "webSession": []
+          }
+        ],
+        "tags": [
+          "gateway"
+        ],
+        "x-moepie-implemented": false,
+        "x-moepie-listener": "management",
+        "x-moepie-scope": "gateway"
+      }
+    },
+    "/api/v2/gateway/keys/{keyId}/rotate": {
+      "post": {
+        "operationId": "rotateKey",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "keyId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Strong, quoted revision of the resource. For accounts and credentials use the provider revision.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuedKey"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
@@ -2624,6 +3299,17 @@
       },
       "put": {
         "operationId": "setGatewayModules",
+        "parameters": [
+          {
+            "description": "Strong, quoted revision of the resource. For accounts and credentials use the provider revision.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -2659,6 +3345,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
@@ -2829,6 +3518,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Strong, quoted revision of the resource. For accounts and credentials use the provider revision.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2849,6 +3547,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
@@ -2942,6 +3643,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Strong, quoted revision of the resource. For accounts and credentials use the provider revision.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -2980,6 +3690,93 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "webSession": []
+          }
+        ],
+        "tags": [
+          "gateway"
+        ],
+        "x-moepie-implemented": false,
+        "x-moepie-listener": "management",
+        "x-moepie-scope": "gateway"
+      }
+    },
+    "/api/v2/gateway/providers/{providerId}/accounts": {
+      "post": {
+        "operationId": "addAccount",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "providerId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Strong, quoted revision of the resource. For accounts and credentials use the provider revision.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Account"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
           "429": {
             "$ref": "#/components/responses/RateLimited"
           },
@@ -3004,6 +3801,79 @@
       }
     },
     "/api/v2/gateway/providers/{providerId}/accounts/{accountId}": {
+      "delete": {
+        "operationId": "deleteAccount",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "providerId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "accountId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Strong, quoted revision of the resource. For accounts and credentials use the provider revision.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "webSession": []
+          }
+        ],
+        "tags": [
+          "gateway"
+        ],
+        "x-moepie-implemented": false,
+        "x-moepie-listener": "management",
+        "x-moepie-scope": "gateway"
+      },
       "patch": {
         "operationId": "changeAccount",
         "parameters": [
@@ -3018,6 +3888,15 @@
           {
             "in": "path",
             "name": "accountId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Strong, quoted revision of the resource. For accounts and credentials use the provider revision.",
+            "in": "header",
+            "name": "If-Match",
             "required": true,
             "schema": {
               "type": "string"
@@ -3059,6 +3938,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
@@ -3129,6 +4011,247 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "webSession": []
+          }
+        ],
+        "tags": [
+          "gateway"
+        ],
+        "x-moepie-implemented": false,
+        "x-moepie-listener": "management",
+        "x-moepie-scope": "gateway"
+      }
+    },
+    "/api/v2/gateway/providers/{providerId}/accounts/{accountId}/login": {
+      "post": {
+        "operationId": "loginAccount",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "providerId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "accountId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Strong, quoted revision of the resource. For accounts and credentials use the provider revision.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountLogin"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "webSession": []
+          }
+        ],
+        "tags": [
+          "gateway"
+        ],
+        "x-moepie-implemented": false,
+        "x-moepie-listener": "management",
+        "x-moepie-scope": "gateway"
+      }
+    },
+    "/api/v2/gateway/providers/{providerId}/credentials": {
+      "post": {
+        "operationId": "addCredential",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "providerId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Strong, quoted revision of the resource. For accounts and credentials use the provider revision.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Provider"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "webSession": []
+          }
+        ],
+        "tags": [
+          "gateway"
+        ],
+        "x-moepie-implemented": false,
+        "x-moepie-listener": "management",
+        "x-moepie-scope": "gateway"
+      }
+    },
+    "/api/v2/gateway/providers/{providerId}/credentials/{credentialId}": {
+      "delete": {
+        "operationId": "deleteCredential",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "providerId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "credentialId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Strong, quoted revision of the resource. For accounts and credentials use the provider revision.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
@@ -3539,12 +4662,110 @@
     "/api/v2/gateway/usage": {
       "get": {
         "operationId": "usageTotals",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "providerId",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "app",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "agent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "accountId",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "keyId",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque nextCursor from the preceding page of this collection",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum rows per page",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Group the filtered totals by one dimension. The time range is [from, to).",
+            "in": "query",
+            "name": "groupBy",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/UsageDimension"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UsageTotals"
+                  "$ref": "#/components/schemas/UsageReport"
                 }
               }
             },
@@ -3592,6 +4813,72 @@
       "get": {
         "operationId": "listRequests",
         "parameters": [
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "providerId",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "app",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "agent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "accountId",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "keyId",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "description": "Opaque nextCursor from the preceding page of this collection",
             "in": "query",
@@ -4115,6 +5402,17 @@
       },
       "put": {
         "operationId": "setLocalModules",
+        "parameters": [
+          {
+            "description": "Strong, quoted revision of the resource. For accounts and credentials use the provider revision.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -4150,6 +5448,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"

@@ -1,7 +1,7 @@
 # Management API contract
 
-The [OpenAPI document](openapi.json) defines 42 management operations including
-two [event streams](sse-events.md#management-events). All 42 currently have
+The [OpenAPI document](openapi.json) defines 48 management operations including
+two [event streams](sse-events.md#management-events). All 48 currently have
 `x-moepie-implemented: false`. The development CLI does not listen on port 3430.
 See [the integration guide](../integrating.md) for the nine operations it serves.
 
@@ -9,7 +9,7 @@ See [the integration guide](../integrating.md) for the nine operations it serves
 
 Use `x-moepie-listener` to choose the service and `x-moepie-scope` to choose the
 machine. The management service uses port 3430 by default. Of its operations,
-31 use `/api/v2/gateway` on the selected gateway's management service and 11 use
+37 use `/api/v2/gateway` on the selected gateway's management service and 11 use
 `/api/v2/local` on the user's machine. Changing gateways must leave the local
 client, its credentials and its subscriptions alone. Use separate caches per
 origin, scope and signed-in session. Never copy a local cookie to a remote host.
@@ -17,8 +17,8 @@ origin, scope and signed-in session. Never copy a local cookie to a remote host.
 | Scope | Resources | Operations |
 | --- | --- | ---: |
 | Gateway | Status and restart | 2 |
-| Gateway | Keys and policies | 4 |
-| Gateway | Providers, options, probe, account changes and allowances | 10 |
+| Gateway | Keys, policies and rotation | 5 |
+| Gateway | Providers, credentials, options, probe, accounts and allowances | 15 |
 | Gateway | Routing groups and attempts | 7 |
 | Gateway | Usage, requests and request details | 3 |
 | Gateway | Settings, modules and events | 5 |
@@ -43,15 +43,55 @@ the same collection. Stop on a missing or null cursor.
 
 Errors carry `code`, `message`, `requestId` and an optional `field`. Handle
 `invalid_input` (400), `unauthorized` (401), `forbidden` (403), `not_found`
-(404), `conflict` (409), `rate_limited` (429), `internal` (500) and
+(404), `conflict` (409), `precondition_failed` (412), `rate_limited` (429), `internal` (500) and
 `unavailable` (503) by code. Never log a secret or echo a submitted value in
 an error. Do not retry a write on an ambiguous transport failure.
 
-Only key creation returns `IssuedKey.secret`. Omit `ProviderInput.keys` on an
-edit to retain credentials. An empty array clears them. List results and events
+## Editing a resource
+
+Read `revision` from the provider, group, key or module state. Send that value
+as a strong, quoted `If-Match` tag (e.g. `"r27"`) on replacement and deletion.
+The same rule covers rotation, account changes, login and credential changes,
+using the parent provider's revision for accounts and credentials. Compare and
+write under one lock. Reject missing, wildcard or weak tags as invalid input.
+Return 412 on mismatch. Reload the resource before editing again, including
+after a change that returns no new revision. Never automatically overwrite a
+concurrent edit. Settings patches use the body revision described below.
+
+Copy `name`, `enabled`, `models`, `endpoints`, `preset` and non-secret `options`
+from `Provider` into `ProviderInput`. Preserve unmanaged settings. A missing or
+null `keys` retains credentials. An empty array clears them. To edit one key,
+use `addCredential` with a write-only secret or `deleteCredential` with the
+opaque ID from `credentials`. The same key value cannot be recovered by GET.
+Use `addAccount` before `loginAccount`. Display the one-time sign-in URL only
+to the caller. Reload the provider for login state and stable account IDs.
+
+Only creation and rotation return `IssuedKey.secret`. Rotation invalidates the
+old secret and retains the key ID, policy and usage. `ttlSeconds` on creation
+sets `expiresAt` relative to issuance. Reject both together. Empty model or
+account lists impose no extra scope restriction. Enforce both lists when set.
+List results and events
 exclude keys and recorded prompts. Request details may include bodies only when
 both recording and access have been enabled. Local message reads require the
 session reader's permission even when a session appears in a list.
+
+## Routing and usage
+
+`RouteGroup.config` is a complete `GroupInput`. `strategy` includes `manual`
+with `pick` as well as the ten automatic modes. Retain ordered rules and
+members, `stays`, the three states of `sink` and the signed timeout values.
+Zero inherits the default. A value of -1 disables the first-token deadline or
+turns off the patience wait, respectively.
+
+`usageTotals` and `listRequests` accept an inclusive `from` and exclusive `to`
+(RFC 3339), plus exact filters for `providerId`, `model`, `app`, `agent`,
+`accountId` and `keyId`. Combine filters with AND. With no bounds include all
+retained rows. `groupBy` on `usageTotals` partitions the filtered totals by one
+of those dimensions. Totals cover the whole selection. Pagination applies to
+buckets or individual request rows. A null bucket value means unattributed.
+`cacheWrite1h` is a subset of `cacheWrite`. Keep unknown cache tokens and calls
+separate from misses. See the [parity checklist](management-coverage.md) for
+which operations are defined and where later work belongs.
 
 ## Settings and provider forms
 
@@ -108,7 +148,7 @@ The 14 IDs and the `Essential` flags come from `plugins/*/*.go` at `53919f2f82`.
 
 Apply the preset first. An omitted or null entry inherits it. A boolean overrides
 it, including explicit `false`. Reject unknown IDs and presets. Both reads and
-writes return `ModuleState` with `config` and `heldOn`. An in-use module listed
+writes return `ModuleState` with `revision`, `config` and `heldOn`. An in-use module listed
 in `heldOn` stays active until released, without changing the saved preference.
 A module switch grants no permissions. The local and gateway stores are
 independent. The runner for third-party packages has a separate [plugin host

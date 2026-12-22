@@ -15,14 +15,15 @@ pub(crate) fn describe(doc: &mut OpenApi) {
     gateway.get::<GatewayStatus>("gatewayStatus", "/gateway");
     gateway.action::<GatewayStatus>("restartGateway", "/gateway/restart");
     gateway.list::<GatewayKey>("listKeys", "/keys");
-    gateway.write::<KeyPolicy, IssuedKey>(Post, "createKey", "/keys");
-    gateway.write::<KeyPolicy, GatewayKey>(Put, "replaceKeyPolicy", "/keys/{keyId}");
+    gateway.write::<IssueKey, IssuedKey>(Post, "createKey", "/keys");
+    gateway.checked_action::<IssuedKey>("rotateKey", "/keys/{keyId}/rotate");
+    gateway.edit::<KeyPolicy, GatewayKey>(Put, "replaceKeyPolicy", "/keys/{keyId}");
     gateway.delete("deleteKey", "/keys/{keyId}");
 
     gateway.list::<Provider>("listProviders", "/providers");
     gateway.write::<ProviderInput, Provider>(Post, "createProvider", "/providers");
     gateway.get::<Provider>("getProvider", "/providers/{providerId}");
-    gateway.write::<ProviderInput, Provider>(Put, "replaceProvider", "/providers/{providerId}");
+    gateway.edit::<ProviderInput, Provider>(Put, "replaceProvider", "/providers/{providerId}");
     gateway.delete("deleteProvider", "/providers/{providerId}");
     gateway.write::<ProbeInput, ProbeResult>(
         Post,
@@ -30,7 +31,25 @@ pub(crate) fn describe(doc: &mut OpenApi) {
         "/providers/{providerId}/probe",
     );
     gateway.get::<SettingsForm>("providerOptions", "/providers/{providerId}/options");
-    gateway.write::<AccountChange, Account>(
+    gateway.edit::<CredentialInput, Provider>(
+        Post,
+        "addCredential",
+        "/providers/{providerId}/credentials",
+    );
+    gateway.delete(
+        "deleteCredential",
+        "/providers/{providerId}/credentials/{credentialId}",
+    );
+    gateway.edit::<AccountInput, Account>(Post, "addAccount", "/providers/{providerId}/accounts");
+    gateway.checked_action::<AccountLogin>(
+        "loginAccount",
+        "/providers/{providerId}/accounts/{accountId}/login",
+    );
+    gateway.delete(
+        "deleteAccount",
+        "/providers/{providerId}/accounts/{accountId}",
+    );
+    gateway.edit::<AccountChange, Account>(
         Patch,
         "changeAccount",
         "/providers/{providerId}/accounts/{accountId}",
@@ -44,25 +63,25 @@ pub(crate) fn describe(doc: &mut OpenApi) {
     gateway.list::<RouteGroup>("listGroups", "/groups");
     gateway.write::<GroupInput, RouteGroup>(Post, "createGroup", "/groups");
     gateway.get::<RouteGroup>("getGroup", "/groups/{groupId}");
-    gateway.write::<GroupInput, RouteGroup>(Put, "replaceGroup", "/groups/{groupId}");
+    gateway.edit::<GroupInput, RouteGroup>(Put, "replaceGroup", "/groups/{groupId}");
     gateway.delete("deleteGroup", "/groups/{groupId}");
     gateway.list::<RouteAttempt>("listAttempts", "/routing/attempts");
     gateway.get::<RouteAttempt>("getAttempt", "/routing/attempts/{attemptId}");
-    gateway.get::<UsageTotals>("usageTotals", "/usage");
+    gateway.usage::<UsageReport>();
     gateway.list::<RequestRow>("listRequests", "/usage/requests");
     gateway.get::<RequestDetail>("getRequest", "/usage/requests/{requestId}");
 
     gateway.get::<SettingsForm>("gatewaySettings", "/settings");
     gateway.write::<SettingsPatch, SettingsForm>(Patch, "editGatewaySettings", "/settings");
     gateway.get::<ModuleState>("gatewayModules", "/modules");
-    gateway.write::<ModuleConfig, ModuleState>(Put, "setGatewayModules", "/modules");
+    gateway.edit::<ModuleConfig, ModuleState>(Put, "setGatewayModules", "/modules");
     gateway.stream::<events::GatewayEvent>("gatewayEvents");
 
     let mut local = Registry::local(doc);
     local.get::<SettingsForm>("localSettings", "/settings");
     local.write::<SettingsPatch, SettingsForm>(Patch, "editLocalSettings", "/settings");
     local.get::<ModuleState>("localModules", "/modules");
-    local.write::<ModuleConfig, ModuleState>(Put, "setLocalModules", "/modules");
+    local.edit::<ModuleConfig, ModuleState>(Put, "setLocalModules", "/modules");
     local.list::<AgentSummary>("listAgents", "/agents");
     local.get::<AgentSummary>("getAgent", "/agents/{agentId}");
     local.list::<LibraryEntry>("listLibrary", "/library");

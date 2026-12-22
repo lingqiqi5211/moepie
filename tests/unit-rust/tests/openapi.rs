@@ -60,7 +60,7 @@ fn every_operation_identifies_its_backend_and_listener() {
             }
         }
     }
-    assert_eq!(counts, [9, 31, 11]);
+    assert_eq!(counts, [9, 37, 11]);
     assert_eq!(
         api["components"]["securitySchemes"]["webSession"]["in"],
         "cookie"

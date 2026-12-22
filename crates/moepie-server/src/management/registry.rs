@@ -12,16 +12,21 @@ use utoipa::{
     },
 };
 
-use super::types::{ApiProblem, Page};
+use super::types::{ApiProblem, Page, UsageDimension};
 
 const JSON: &str = "application/json";
 const SESSION: &str = "webSession";
-const ERRORS: [(&str, &str, &str); 8] = [
+const ERRORS: [(&str, &str, &str); 9] = [
     ("400", "InvalidInput", "Invalid input"),
     ("401", "Unauthorized", "Session required"),
     ("403", "Forbidden", "Access denied"),
     ("404", "NotFound", "Unknown resource"),
-    ("409", "Conflict", "Conflict or stale revision"),
+    ("409", "Conflict", "Conflict or stale settings revision"),
+    (
+        "412",
+        "PreconditionFailed",
+        "Resource changed. Reload before editing",
+    ),
     ("429", "RateLimited", "Rate limited"),
     ("500", "Internal", "Internal error"),
     ("503", "Unavailable", "Temporarily unavailable"),
@@ -90,9 +95,46 @@ impl<'a> Registry<'a> {
             );
         }
         for (code, name, _) in ERRORS {
+            if code == "412" {
+                continue;
+            }
             op = op.response(code, Ref::from_response_name(name));
         }
+        if matches!(path, "/usage" | "/usage/requests") {
+            for name in [
+                "from",
+                "to",
+                "providerId",
+                "model",
+                "app",
+                "agent",
+                "accountId",
+                "keyId",
+            ] {
+                let mut schema = ObjectBuilder::new().schema_type(Type::String);
+                if matches!(name, "from" | "to") {
+                    use utoipa::openapi::{KnownFormat, SchemaFormat};
+                    schema = schema.format(Some(SchemaFormat::KnownFormat(KnownFormat::DateTime)));
+                }
+                op = op.parameter(
+                    ParameterBuilder::new()
+                        .name(name)
+                        .parameter_in(ParameterIn::Query)
+                        .schema(Some(schema)),
+                );
+            }
+        }
         op
+    }
+
+    fn checked(op: OperationBuilder) -> OperationBuilder {
+        op.parameter(ParameterBuilder::new()
+            .name("If-Match")
+            .parameter_in(ParameterIn::Header)
+            .required(Required::True)
+            .description(Some("Strong, quoted revision of the resource. For accounts and credentials use the provider revision."))
+            .schema(Some(String::schema())))
+            .response("412", Ref::from_response_name("PreconditionFailed"))
     }
 
     fn add(&mut self, method: HttpMethod, path: &str, op: OperationBuilder) {
@@ -121,7 +163,32 @@ impl<'a> Registry<'a> {
             .schemas
             .insert(page.clone(), Page::<T>::schema());
         let op = self
-            .operation(id, path)
+            .paged(id, path)
+            .response("200", json_response(Ref::from_schema_name(page)));
+        self.add(HttpMethod::Get, path, op);
+    }
+
+    pub fn usage<T: ToSchema>(&mut self) {
+        let path = "/usage";
+        let dimension = self.register::<UsageDimension>();
+        let response = json_response(self.register::<T>());
+        let op = self
+            .paged("usageTotals", path)
+            .parameter(
+                ParameterBuilder::new()
+                    .name("groupBy")
+                    .parameter_in(ParameterIn::Query)
+                    .description(Some(
+                        "Group the filtered totals by one dimension. The time range is [from, to).",
+                    ))
+                    .schema(Some(dimension)),
+            )
+            .response("200", response);
+        self.add(HttpMethod::Get, path, op);
+    }
+
+    fn paged(&self, id: &str, path: &str) -> OperationBuilder {
+        self.operation(id, path)
             .parameter(
                 ParameterBuilder::new()
                     .name("cursor")
@@ -144,20 +211,30 @@ impl<'a> Registry<'a> {
                             .default(Some(json!(50))),
                     )),
             )
-            .response("200", json_response(Ref::from_schema_name(page)));
-        self.add(HttpMethod::Get, path, op);
     }
 
     pub fn write<I: ToSchema, O: ToSchema>(&mut self, method: HttpMethod, id: &str, path: &str) {
+        let op = self.operation(id, path);
+        self.body::<I, O>(method, path, op);
+    }
+
+    pub fn edit<I: ToSchema, O: ToSchema>(&mut self, method: HttpMethod, id: &str, path: &str) {
+        let op = Self::checked(self.operation(id, path));
+        self.body::<I, O>(method, path, op);
+    }
+
+    fn body<I: ToSchema, O: ToSchema>(
+        &mut self,
+        method: HttpMethod,
+        path: &str,
+        op: OperationBuilder,
+    ) {
         let request = RequestBodyBuilder::new()
             .required(Some(Required::True))
             .content(JSON, Content::new(Some(self.register::<I>())))
             .build();
         let response = json_response(self.register::<O>());
-        let op = self
-            .operation(id, path)
-            .request_body(Some(request))
-            .response("200", response);
+        let op = op.request_body(Some(request)).response("200", response);
         self.add(method, path, op);
     }
 
@@ -167,10 +244,14 @@ impl<'a> Registry<'a> {
         self.add(HttpMethod::Post, path, op);
     }
 
+    pub fn checked_action<T: ToSchema>(&mut self, id: &str, path: &str) {
+        let response = json_response(self.register::<T>());
+        let op = Self::checked(self.operation(id, path)).response("200", response);
+        self.add(HttpMethod::Post, path, op);
+    }
+
     pub fn delete(&mut self, id: &str, path: &str) {
-        let op = self
-            .operation(id, path)
-            .response("204", Response::new("Deleted"));
+        let op = Self::checked(self.operation(id, path)).response("204", Response::new("Deleted"));
         self.add(HttpMethod::Delete, path, op);
     }
 

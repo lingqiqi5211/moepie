@@ -127,6 +127,7 @@ pub struct ModuleOverrides {
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ModuleState {
+    pub revision: String,
     pub config: ModuleConfig,
     /// IDs whose requested off state is deferred until no longer in use.
     pub held_on: Vec<String>,
