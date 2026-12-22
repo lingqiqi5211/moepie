@@ -238,8 +238,8 @@ func StartSignIn(agent string) (SignInState, error) {
 	return StartSignInAt(agent, site)
 }
 
-// StartSignInAt is StartSignIn on one of the sites an agent signs in on:
-// ZCode's "zai" (the default) or "bigmodel".
+// StartSignInAt starts a sign-in at the selected site or with Codex's
+// device code (CodexDeviceSite).
 func StartSignInAt(agent, site string) (SignInState, error) {
 	return StartSignInWith(agent, SignInOptions{Site: site})
 }
@@ -271,6 +271,9 @@ func StartSignInWith(agent string, o SignInOptions) (SignInState, error) {
 		return SignInState{}, err
 	}
 	timeout := signInTimeout
+	if agent == "codex" && site == CodexDeviceSite {
+		timeout = codexDeviceWait
+	}
 	if install {
 		timeout += installTimeout
 	}
@@ -349,6 +352,11 @@ func (s *signInFlow) begin() error {
 			return err
 		}
 	case "codex":
+		if s.site == CodexDeviceSite {
+			// a code entered on ChatGPT's device page: nothing comes back
+			// to this computer (codex_device_signin.go)
+			return startCodexDeviceSignIn(s)
+		}
 		// ChatGPT sends the browser back only to this one port. One that
 		// can't be had (Windows reserves it, or another program holds it)
 		// doesn't stop the sign-in: the page the browser ends on has the
@@ -742,7 +750,7 @@ func (s *signInFlow) callback(w http.ResponseWriter, r *http.Request) {
 	l, err := s.exchange(ctx, q.Get("code"))
 	if err == nil {
 		var using bool
-		if err = keepLogin(ctx, func() (err error) { using, err = addLogin(l); return err }); err == nil {
+		if err = keepLogin(ctx, func() (err error) { using, err = addLoginNamed(&l); return err }); err == nil {
 			s.finish(SignInState{State: "done", User: l.User, Plan: l.Plan, Using: using})
 			signInPage(w, true, "You're signed in", fmt.Sprintf("%s is added to magpie. You can close this tab.", l.User))
 			return
@@ -943,9 +951,17 @@ func codexLogin(idToken, accessToken, refreshToken, accountID string) (savedLogi
 // the old, so one refresh token stays in one place. Its kept usage
 // reading goes (StaleAllowance): it was read under the old sign-in, and
 // for a minute it would answer for the new one, a refusal and all.
-func addLogin(l savedLogin) (using bool, err error) {
+func addLogin(l savedLogin) (using bool, err error) { return addLoginNamed(&l) }
+
+// addLoginNamed is addLogin that gives in the name the account is kept
+// by: a second workspace of one email is "email · workspace" (codexName),
+// and what a sign-in does next by the account's name (the proxy picked
+// for it, @zzstar101 on X) is done to it, not to the first workspace.
+func addLoginNamed(in *savedLogin) (using bool, err error) {
+	l := *in
 	defer func() { // under the name it is kept by (codexName), once loginsMu is let go
 		if err == nil {
+			in.User = l.User
 			StaleAllowance(l.Agent, l.User)
 		}
 	}()
