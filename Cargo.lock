@@ -881,6 +881,7 @@ version = "0.2.0-alpha.0"
 dependencies = [
  "axum",
  "futures-util",
+ "httpdate",
  "moepie-core",
  "moepie-protocol",
  "reqwest",

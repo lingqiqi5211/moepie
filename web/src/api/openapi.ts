@@ -2986,6 +2986,8 @@ export interface operations {
             /** @description Invalid request */
             400: {
                 headers: {
+                    /** @description Provider delay in seconds or HTTP date */
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3028,6 +3030,17 @@ export interface operations {
                     "application/json": components["schemas"]["GatewayError"];
                 };
             };
+            /** @description Provider rate limit */
+            429: {
+                headers: {
+                    /** @description Provider delay in seconds or HTTP date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayError"];
+                };
+            };
             /** @description Bad upstream reply */
             502: {
                 headers: {
@@ -3049,6 +3062,8 @@ export interface operations {
             /** @description Upstream error */
             default: {
                 headers: {
+                    /** @description Provider delay in seconds or HTTP date */
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3170,6 +3185,8 @@ export interface operations {
             /** @description Invalid request */
             400: {
                 headers: {
+                    /** @description Provider delay in seconds or HTTP date */
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3212,6 +3229,17 @@ export interface operations {
                     "application/json": components["schemas"]["GatewayError"];
                 };
             };
+            /** @description Provider rate limit */
+            429: {
+                headers: {
+                    /** @description Provider delay in seconds or HTTP date */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayError"];
+                };
+            };
             /** @description Bad upstream reply */
             502: {
                 headers: {
@@ -3233,6 +3261,8 @@ export interface operations {
             /** @description Upstream error */
             default: {
                 headers: {
+                    /** @description Provider delay in seconds or HTTP date */
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {

@@ -1,5 +1,6 @@
 //! Shared checks plus suites for the reference and development CLIs.
 mod baseline;
+mod relay;
 mod support;
 
 use reqwest::{Method, RequestBuilder, Response};
@@ -343,8 +344,10 @@ async fn gateway_contract() {
     chat(&gateway, &mut upstream, &mut cases).await;
     streaming(&gateway, &mut upstream).await;
     cases.record("stream Chat before upstream EOF".into());
+    relay::context_error(&gateway, &mut upstream, &mut cases).await;
     let mut local = Cases::default();
     if !target.legacy {
+        relay::diagnostics(&gateway, &mut upstream, &mut local).await;
         local_only(&gateway, &mut upstream, &mut local).await;
         target.check_invalid_config().await;
         local.record("reject invalid catalog".into());

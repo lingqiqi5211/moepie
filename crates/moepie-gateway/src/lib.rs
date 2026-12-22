@@ -3,6 +3,7 @@
 
 mod access;
 mod chat;
+mod diagnostics;
 mod discovery;
 
 use std::{sync::Arc, time::Duration};
@@ -73,13 +74,13 @@ struct GatewayError {
 struct ErrorDetail {
     code: Option<String>,
     #[serde(rename = "type")]
-    kind: &'static str,
-    message: &'static str,
+    kind: String,
+    message: String,
     param: Option<String>,
 }
 
-fn error(status: StatusCode, message: &'static str) -> Response {
-    let kind = match status {
+fn error_kind(status: StatusCode) -> &'static str {
+    match status {
         StatusCode::BAD_REQUEST
         | StatusCode::PAYLOAD_TOO_LARGE
         | StatusCode::UNSUPPORTED_MEDIA_TYPE => "invalid_request_error",
@@ -88,14 +89,17 @@ fn error(status: StatusCode, message: &'static str) -> Response {
         StatusCode::NOT_FOUND => "not_found_error",
         StatusCode::TOO_MANY_REQUESTS => "rate_limit_error",
         _ => "api_error",
-    };
+    }
+}
+
+fn error(status: StatusCode, message: &'static str) -> Response {
     (
         status,
         Json(GatewayError {
             error: ErrorDetail {
                 code: None,
-                kind,
-                message,
+                kind: error_kind(status).into(),
+                message: message.into(),
                 param: None,
             },
         }),

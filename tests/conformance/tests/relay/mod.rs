@@ -1,0 +1,84 @@
+//! Chat compatibility beyond the happy-path byte fixtures.
+use axum::{body::Body, response::Response};
+use serde_json::{Value, json};
+
+use super::{CHAT, Cases, Gateway, REQUEST, Upstream};
+
+pub async fn context_error(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
+    let body = json!({"error": {
+        "code":"context_length_exceeded", "type":"invalid_request_error",
+        "message":"Shorten the conversation", "param":"input"
+    }});
+    let response = Response::builder()
+        .status(400)
+        .header("content-type", "application/json")
+        .header("retry-after", "7")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let (_, reply) = up.exchange(g.post(CHAT, REQUEST), response).await;
+    assert_eq!(reply.status(), 400);
+    assert_eq!(reply.headers()["retry-after"], "7");
+    let error = &reply.json::<Value>().await.unwrap()["error"];
+    for field in ["type", "code", "param"] {
+        assert_eq!(error[field], body["error"][field]);
+    }
+    // The reference prefixes the message with the provider display name.
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("Shorten the conversation")
+    );
+    cases.record("context length error and retry delay".into());
+}
+
+pub async fn diagnostics(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
+    let date = "Wed, 21 Oct 2015 07:28:00 GMT";
+    let error = r#"{"error":{"message":"quota exceeded for prov\u0069der-test","type":"rate_limit_error","code":101,"param":"provider-test","debug":"private"},"headers":{"cookie":"private"}}"#;
+    for (status, mime, body, retry) in [
+        (429, "application/json", error.to_owned(), date),
+        (503, "text/plain", "temporarily unavailable".into(), "3"),
+        (
+            400,
+            "application/json",
+            r#"{"error":{"message":"Authorization: Bearer private","code":"bad_request"}}"#.into(),
+            "provider-test",
+        ),
+        (502, "text/plain", "private".repeat(10_000), "invalid"),
+    ] {
+        let response = Response::builder()
+            .status(status)
+            .header("content-type", mime)
+            .header("retry-after", retry)
+            .header("set-cookie", "private")
+            .body(Body::from(body))
+            .unwrap();
+        let (_, reply) = up.exchange(g.post(CHAT, REQUEST), response).await;
+        assert_eq!(reply.status(), status);
+        assert!(!reply.headers().contains_key("set-cookie"));
+        let delay = reply
+            .headers()
+            .get("retry-after")
+            .map(|h| h.to_str().unwrap());
+        assert_eq!(delay, matches!(status, 429 | 503).then_some(retry));
+        let body = reply.json::<Value>().await.unwrap();
+        let detail = &body["error"];
+        assert!(!body.to_string().contains("provider-test"));
+        assert!(!body.to_string().contains("private"));
+        match status {
+            429 => {
+                assert!(
+                    detail["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("quota exceeded")
+                );
+                assert_eq!(detail["code"], "101");
+            }
+            503 => assert_eq!(detail["message"], "temporarily unavailable"),
+            400 => assert_eq!(detail["code"], "bad_request"),
+            _ => assert_eq!(detail["message"], "provider rejected the request"),
+        }
+        cases.record(format!("safe provider diagnostics {status}"));
+    }
+}

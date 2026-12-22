@@ -28,14 +28,18 @@ struct ChatRequest {
     responses(
         (status = 200, description = "Chat completion or incrementally forwarded events",
             content((Object = "application/json"), (String = "text/event-stream"))),
-        (status = 400, description = "Invalid request", body = GatewayError),
+        (status = 400, description = "Invalid request", body = GatewayError,
+            headers(("Retry-After" = String, description = "Provider delay in seconds or HTTP date"))),
         (status = 403, description = "Local access required", body = GatewayError),
         (status = 404, description = "Unknown model", body = GatewayError),
         (status = 413, description = "Request exceeds 16 MiB", body = GatewayError),
         (status = 415, description = "Expected a single application/json Content-Type", body = GatewayError),
+        (status = 429, description = "Provider rate limit", body = GatewayError,
+            headers(("Retry-After" = String, description = "Provider delay in seconds or HTTP date"))),
         (status = 502, description = "Bad upstream reply", body = GatewayError),
         (status = 504, description = "Provider timed out", body = GatewayError),
-        (status = "default", description = "Upstream error", body = GatewayError)
+        (status = "default", description = "Upstream error", body = GatewayError,
+            headers(("Retry-After" = String, description = "Provider delay in seconds or HTTP date")))
     )
 )]
 pub(super) async fn forward(
@@ -78,8 +82,7 @@ pub(super) async fn forward(
     };
     let status = upstream.status();
     if status.is_client_error() || status.is_server_error() {
-        // A provider can include authorization data in its diagnostics.
-        return error(status, "provider rejected the request");
+        return crate::diagnostics::rejected(upstream, model.provider.key()).await;
     }
     if !status.is_success() {
         return error(StatusCode::BAD_GATEWAY, "unexpected provider status");

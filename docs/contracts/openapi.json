@@ -5782,7 +5782,15 @@
                 }
               }
             },
-            "description": "Invalid request"
+            "description": "Invalid request",
+            "headers": {
+              "Retry-After": {
+                "description": "Provider delay in seconds or HTTP date",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "403": {
             "content": {
@@ -5824,6 +5832,24 @@
             },
             "description": "Expected a single application/json Content-Type"
           },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            },
+            "description": "Provider rate limit",
+            "headers": {
+              "Retry-After": {
+                "description": "Provider delay in seconds or HTTP date",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "502": {
             "content": {
               "application/json": {
@@ -5852,7 +5878,15 @@
                 }
               }
             },
-            "description": "Upstream error"
+            "description": "Upstream error",
+            "headers": {
+              "Retry-After": {
+                "description": "Provider delay in seconds or HTTP date",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -5999,7 +6033,15 @@
                 }
               }
             },
-            "description": "Invalid request"
+            "description": "Invalid request",
+            "headers": {
+              "Retry-After": {
+                "description": "Provider delay in seconds or HTTP date",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "403": {
             "content": {
@@ -6041,6 +6083,24 @@
             },
             "description": "Expected a single application/json Content-Type"
           },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            },
+            "description": "Provider rate limit",
+            "headers": {
+              "Retry-After": {
+                "description": "Provider delay in seconds or HTTP date",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "502": {
             "content": {
               "application/json": {
@@ -6069,7 +6129,15 @@
                 }
               }
             },
-            "description": "Upstream error"
+            "description": "Upstream error",
+            "headers": {
+              "Retry-After": {
+                "description": "Provider delay in seconds or HTTP date",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "tags": [

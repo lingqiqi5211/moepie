@@ -19,6 +19,7 @@ moepie-cli = { path = "crates/moepie-cli" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 clap = { version = "4.6", features = ["derive"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+httpdate = "1.0"
 jiff = "1.1"
 libc = "0.2"
 process-wrap = { version = "11.1", default-features = false, features = ["creation-flags", "job-object", "kill-on-drop", "process-session", "tokio1"] }
