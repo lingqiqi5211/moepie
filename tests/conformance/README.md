@@ -34,8 +34,8 @@ separate runner test checks that 256 KiB of diagnostics cannot block exit.
 
 ## What the test counts
 
-`gateway_contract` is **one** Rust integration test. The reference runs 176
-scenarios (46 shared and 130 reference only). The workspace CLI runs the same
+`gateway_contract` is **one** Rust integration test. The reference runs 200
+scenarios (46 shared and 154 reference only). The workspace CLI runs the same
 46 and 18 local checks. Each scenario is recorded once after its assertions.
 Readiness polls, retries, individual stream frames and assertions do not count
 as additional scenarios. Paths in the tables refer to `internal/gateway/` at
@@ -76,12 +76,35 @@ format is needed.
 | Catalogs, quota and usage views, session routing, `/me` | 21 | `gateway.go`, `ollama_test.go`, `caller_usage_test.go` |
 | Method, body, protocol errors and local token counts | 27 | `gateway_test.go`, `count_tokens_test.go` |
 | Chat, Responses, Messages and Gemini in both directions, JSON and SSE | 32 | `translate_stream_test.go`, `chat_from_anthropic_test.go` |
+| Inline PNG from Chat to four protocols | 4 | `translate_stream_test.go` and captured outbound JSON |
+| Signed and redacted thinking round trip, system and message cache markers | 2 | `gateway.go` native Messages passthrough |
+| Two interleaved Chat calls to three protocols in JSON and SSE, fragmented text call | 7 | `translate_stream_test.go`, `textcalls.go` |
+| Zhipu Coding Plan retry and reuse, Z.ai error envelope and unrelated host control | 4 | `internal/provider/zhipu_coding.go`, `glm_coding_key_test.go` |
+| Antigravity region refusal vs quota exhaustion, fallback and next selection | 2 | `region_fallback_test.go`, `agy_quota_test.go` |
+| Codex 272K catalog, effort updates for two protocols, native and summarized compaction | 5 | `codex_catalog.go`, `codex_effort_change_test.go`, `native_compaction.go` |
 | Ollama chat and generation, JSON and streaming | 4 | `ollama_chat_test.go` |
 | Responses WebSocket origins, warmup, per-connection history, errors and alias | 9 | `responses_ws_test.go` |
 | Held and restricted keys, charging, budgets and provider RPM | 15 | `key_limit_test.go`, `key_limits_test.go`, `rpm_test.go` |
 | Fallback for ten HTTP statuses and a follow-up during cooldown | 11 | `fallback_test.go` |
 | A relay rejects dual credentials and the next call reuses the learned header | 2 | `authheader_test.go` (`TestOneAuthHeaderRelay`) |
 | Web cookie exchange, provider list and three login actions before and after sign-in | 9 | `internal/gui/web_test.go`, `internal/gui/web.go` |
+
+[Vendor checks](tests/baseline/vendors.rs) use synthetic keys. A loopback
+HTTP proxy receives the two GLM host names as absolute URIs for host matching.
+It never forwards traffic and rejects CONNECT, including balance probes.
+The Codex catalog check uses an explicit context limit. The Antigravity checks
+use local providers that reproduce the region and quota replies. The text call
+check covers the response parser shared by providers.
+
+The pinned CLI cannot redirect the account endpoints for a native Codex turn
+or Code Assist history. In a separate 0.1.17 checkout, these Go tests use the
+original transport fixtures and parsers for those paths. They are separate
+from the black-box count. Run them with a sandboxed home and cached modules.
+
+```sh
+CGO_ENABLED=0 GOPROXY=off go test -mod=readonly -count=1 -timeout 120s ./internal/gateway \
+  -run '^Test(AntigravityPseudoCallOutOfHistory|AntigravityRegionRefusalAsksTheNextOnANewConnection|AgyCLIQuotaNoticeRestsUntilItsResetAndFallsOver|AgyQuotaNoticeResetIsRead|CodexNativeTurnTakesCodexWindow|NativeCompactionPassesTheTrigger|GLMCodingPlanKeyAtPayAsYouGo)$'
+```
 
 [Protocol fixtures](../fixtures/gateway-0.1.17/protocols/) pair synthetic
 `up-*` replies with raw `client-*` bytes captured from 0.1.17 for stable native

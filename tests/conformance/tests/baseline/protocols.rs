@@ -31,7 +31,7 @@ impl Protocol {
         }
     }
 
-    fn path(self, model: &str, stream: bool) -> String {
+    pub(super) fn path(self, model: &str, stream: bool) -> String {
         match self {
             Chat => CHAT.into(),
             Responses => "/v1/responses".into(),

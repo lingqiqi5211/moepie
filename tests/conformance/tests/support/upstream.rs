@@ -41,6 +41,11 @@ impl Upstream {
             move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
                 let tx = tx.clone();
                 async move {
+                    // The pinned CLI also polls vendor balances over HTTPS.
+                    // This fixture only handles plain HTTP. Never open a tunnel.
+                    if method == Method::CONNECT {
+                        return Response::builder().status(403).body(Body::empty()).unwrap();
+                    }
                     let (reply, rx) = oneshot::channel();
                     tx.send((
                         Call {

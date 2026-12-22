@@ -4,9 +4,11 @@ use serde_json::{Value, json};
 
 use super::{CHAT, Cases, Gateway, Target, Upstream, expect, object};
 
+mod content;
 mod policy;
 mod protocols;
 mod socket;
+mod vendors;
 
 fn reply(status: u16, mime: &str, data: impl Into<Body>) -> Response {
     Response::builder()
@@ -30,10 +32,12 @@ pub(super) async fn run(target: &Target, up: &mut Upstream, cases: &mut Cases) {
     discovery(&g, cases).await;
     validation(&g, cases).await;
     up.assert_idle();
+    content::exercise(&g, up, cases).await;
     protocols::matrix(&g, up, cases).await;
     protocols::ollama(&g, up, cases).await;
     socket::responses(&g, up, cases).await;
     drop(g);
+    vendors::exercise(target, up, cases).await;
     policy::exercise(target, up, cases).await;
     web(target, up, cases).await;
 }
