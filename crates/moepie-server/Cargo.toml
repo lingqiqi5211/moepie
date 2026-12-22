@@ -13,3 +13,12 @@ doctest = false
 
 [lints]
 workspace = true
+
+[dependencies]
+axum.workspace = true
+moepie-core.workspace = true
+moepie-gateway.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["net", "time"] }
+utoipa.workspace = true

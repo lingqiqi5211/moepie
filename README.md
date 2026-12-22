@@ -8,9 +8,10 @@
 [简体中文](README.zh-CN.md)
 </div>
 
-> **This branch is the 0.2.0 rewrite and does not run yet.** To use moepie, get
-> 0.1.x from [Releases](https://github.com/lingqiqi5211/moepie/releases/latest);
-> its source and manual are on [`main`](https://github.com/lingqiqi5211/moepie/tree/main).
+> A local [Chat gateway](docs/guide/cli.md) runs from source on the 0.2.0
+> rewrite branch. It is still in development. For daily use, get 0.1.x from
+> [Releases](https://github.com/lingqiqi5211/moepie/releases/latest). Its source
+> and manual are on [`main`](https://github.com/lingqiqi5211/moepie/tree/main).
 
 moepie connects coding agents to any model through one gateway on your machine,
 and moves to your next account when a quota runs out. 0.2.0 rebuilds it with a

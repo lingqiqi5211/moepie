@@ -1,3 +1,136 @@
-//! The gateway agents send their requests to: the model routes,
-//! `/v1/magpie/*`, `/me`, the guards in front of them and the in-process
-//! JavaScript middleware. It knows nothing of local agents or the desktop.
+//! Model routes for agents. The management API and local agent wiring live
+//! outside this router.
+
+mod access;
+mod chat;
+mod discovery;
+
+use std::{sync::Arc, time::Duration};
+
+use axum::{
+    Json, Router,
+    extract::DefaultBodyLimit,
+    http::StatusCode,
+    middleware,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use moepie_core::providers::Catalog;
+use reqwest::{Client, redirect};
+use serde::Serialize;
+use utoipa::{OpenApi, ToSchema};
+
+const CHAT: &str = "/v1/chat/completions";
+const INFO_ALIASES: [&str; 2] = ["/v1", "/v1/"];
+const SHORT_MODELS: &str = "/models";
+const SHORT_CHAT: &str = "/chat/completions";
+
+#[derive(Clone)]
+struct Gateway {
+    catalog: Arc<Catalog>,
+    client: Client,
+}
+
+/// Serve with `into_make_service_with_connect_info::<SocketAddr>()` so the
+/// access layer can verify the peer independently of any client-supplied header.
+pub fn router(catalog: Catalog) -> Result<Router, reqwest::Error> {
+    let client = Client::builder()
+        .redirect(redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(120))
+        .build()?;
+    let state = Gateway {
+        catalog: Arc::new(catalog),
+        client,
+    };
+    Ok(Router::new()
+        .route("/", get(discovery::info))
+        .route(INFO_ALIASES[0], get(discovery::info))
+        .route(INFO_ALIASES[1], get(discovery::info))
+        .route("/api/hello", get(discovery::hello))
+        .route("/v1/models", get(discovery::models))
+        .route(SHORT_MODELS, get(discovery::models))
+        .route("/v1/models/{*id}", get(discovery::model))
+        .route(CHAT, post(chat::forward))
+        .route(SHORT_CHAT, post(chat::forward))
+        .method_not_allowed_fallback(missing)
+        .fallback(missing)
+        .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
+        .layer(middleware::from_fn(access::guard))
+        .with_state(state))
+}
+
+async fn missing() -> Response {
+    error(StatusCode::NOT_FOUND, "unknown gateway route")
+}
+
+#[derive(Serialize, ToSchema)]
+struct GatewayError {
+    error: ErrorDetail,
+}
+
+#[derive(Serialize, ToSchema)]
+struct ErrorDetail {
+    code: Option<String>,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    message: &'static str,
+    param: Option<String>,
+}
+
+fn error(status: StatusCode, message: &'static str) -> Response {
+    let kind = match status {
+        StatusCode::BAD_REQUEST
+        | StatusCode::PAYLOAD_TOO_LARGE
+        | StatusCode::UNSUPPORTED_MEDIA_TYPE => "invalid_request_error",
+        StatusCode::UNAUTHORIZED => "authentication_error",
+        StatusCode::FORBIDDEN => "permission_error",
+        StatusCode::NOT_FOUND => "not_found_error",
+        StatusCode::TOO_MANY_REQUESTS => "rate_limit_error",
+        _ => "api_error",
+    };
+    (
+        status,
+        Json(GatewayError {
+            error: ErrorDetail {
+                code: None,
+                kind,
+                message,
+                param: None,
+            },
+        }),
+    )
+        .into_response()
+}
+
+/// Export only operations that are mounted on the model listener. Give each
+/// short path its own operation id so generated clients can call both forms.
+pub fn openapi() -> utoipa::openapi::OpenApi {
+    #[derive(OpenApi)]
+    #[openapi(paths(
+        discovery::info,
+        discovery::hello,
+        discovery::models,
+        discovery::model,
+        chat::forward
+    ))]
+    struct Mounted;
+    let mut api = Mounted::openapi();
+    for (path, source, name) in [
+        (INFO_ALIASES[0], "/", "infoV1"),
+        (INFO_ALIASES[1], "/", "infoV1Slash"),
+        (SHORT_MODELS, "/v1/models", "modelsShort"),
+        (SHORT_CHAT, CHAT, "chatShort"),
+    ] {
+        let mut item = api.paths.paths[source].clone();
+        let operation = item
+            .get
+            .as_mut()
+            .or(item.post.as_mut())
+            .expect("GET or POST alias");
+        operation.operation_id = Some(name.into());
+        api.paths.paths.insert(path.into(), item);
+    }
+    api
+}

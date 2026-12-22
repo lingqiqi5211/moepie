@@ -1,0 +1,112 @@
+use std::fs;
+
+use moepie_core::providers::{Catalog, ConfigError};
+use moepie_server::local_addr;
+use moepie_unit_tests::TestSandbox;
+use serde_json::{Value, json};
+
+fn provider() -> Value {
+    json!({"id":"a", "chat":"https://example.invalid/tenant/v1/", "key":"secret-test", "models":["m", "owner/m"]})
+}
+
+fn parse(providers: Value) -> Result<Catalog, ConfigError> {
+    let bytes = serde_json::to_vec(&json!({"providers":providers})).unwrap();
+    Catalog::parse(&bytes)
+}
+
+#[test]
+fn selects_qualified_models_before_bare_names_and_keeps_configuration_order() {
+    let mut b = provider();
+    b["id"] = "owner".into();
+    b["chat"] = "http://[::1]:4321/v1".into();
+    b["key"] = "".into();
+    let cat = parse(json!([provider(), b])).unwrap();
+    assert_eq!(
+        cat.models().iter().map(|m| &*m.id).collect::<Vec<_>>(),
+        ["a/m", "a/owner/m", "owner/m", "owner/owner/m"]
+    );
+    assert!(cat.lookup("m").is_none());
+    let a = cat.resolve("m").unwrap();
+    assert_eq!(a.id, "a/m");
+    assert_eq!(
+        a.provider.endpoint.as_str(),
+        "https://example.invalid/tenant/v1/chat/completions"
+    );
+    assert_eq!(a.provider.key(), Some("secret-test"));
+    let owner = cat.resolve("owner/m").unwrap();
+    assert_eq!(owner.provider.id, "owner");
+    assert_eq!(owner.provider.key(), None);
+    assert_eq!(
+        owner.provider.endpoint.as_str(),
+        "http://[::1]:4321/v1/chat/completions"
+    );
+    assert_eq!(cat.resolve("a/owner/m").unwrap().upstream, "owner/m");
+    assert!(cat.resolve("missing/m").is_none());
+}
+
+#[test]
+fn rejects_ambiguous_or_malformed_catalogs_and_keeps_secrets_out_of_diagnostics() {
+    assert!(matches!(
+        parse(json!([provider(), provider()])),
+        Err(ConfigError::Id(2))
+    ));
+    for (field, value) in [
+        ("id", json!("bad/path")),
+        ("id", json!(" ")),
+        ("models", json!(["m", "m"])),
+        ("models", json!(["x/../m"])),
+        ("models", json!(["x//m"])),
+        ("key", json!("secret-test\r\nfoo")),
+        ("secret-test", json!(true)),
+        ("key", json!(["secret-test"])),
+        ("chat", json!("http://example.invalid/v1")),
+        ("chat", json!("http://sub.localhost/v1")),
+        ("chat", json!("https://a:secret-test@example.invalid/v1")),
+        (
+            "chat",
+            json!("https://example.invalid/v1?token=secret-test"),
+        ),
+        ("chat", json!("https://example.invalid/v1#secret-test")),
+        ("chat", json!("file:///secret-test")),
+    ] {
+        let mut p = provider();
+        p[field] = value;
+        let error = parse(json!([p])).err().expect("invalid config accepted");
+        assert!(!format!("{error} {error:?}").contains("secret-test"));
+    }
+}
+
+#[test]
+fn explicit_config_is_read_only_and_never_defaults_on_failure() {
+    let home = TestSandbox::new();
+    let path = home.path("catalog.json");
+    assert!(matches!(Catalog::load(&path), Err(ConfigError::Read)));
+    assert!(!path.exists());
+    fs::write(&path, "{broken").unwrap();
+    assert!(matches!(
+        Catalog::load(&path),
+        Err(ConfigError::Syntax { .. })
+    ));
+    assert_eq!(fs::read(&path).unwrap(), b"{broken");
+    fs::write(&path, r#"{"providers":[]}"#).unwrap();
+    assert!(Catalog::load(&path).unwrap().models().is_empty());
+    fs::write(&path, "\u{feff}{\"providers\":[]}").unwrap();
+    assert!(Catalog::load(&path).unwrap().models().is_empty());
+}
+
+#[test]
+fn only_loopback_sockets_are_accepted() {
+    for addr in ["127.0.0.1:3425", "127.0.0.2:0", "[::1]:1234"] {
+        assert!(local_addr(addr).is_ok(), "{addr}");
+    }
+    for addr in [
+        "",
+        "0.0.0.0:3425",
+        "[::]:3425",
+        "192.0.2.10:3425",
+        "example.invalid:1234",
+        "127.0.0.1:65536",
+    ] {
+        assert!(local_addr(addr).is_err(), "{addr}");
+    }
+}

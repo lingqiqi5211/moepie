@@ -1,3 +1,111 @@
-//! Puts the gateway, the agent wiring and the management API into one server and
-//! owns its lifecycle. The CLI, the desktop app and Docker all start this. It
-//! holds no business rules.
+//! Server assembly shared by the CLI and future desktop shell. The gateway
+//! listener serves only data-plane routes. No management methods are mounted.
+
+use std::{future::Future, io, net::SocketAddr, path::PathBuf, time::Duration};
+
+use moepie_core::providers::Catalog;
+use reqwest::{Client, redirect};
+use tokio::net::TcpListener;
+
+/// The model listener is the only one mounted today. Scope names the backend
+/// a client should address, independently of which port serves the operation.
+pub fn openapi() -> utoipa::openapi::OpenApi {
+    let mut api = moepie_gateway::openapi();
+    api.info.title = "moepie".into();
+    for item in api.paths.paths.values_mut() {
+        for operation in item.get.iter_mut().chain(&mut item.post) {
+            let extensions = operation.extensions.get_or_insert_default();
+            extensions.insert("x-moepie-scope".into(), serde_json::json!("gateway"));
+            extensions.insert("x-moepie-listener".into(), serde_json::json!("gateway"));
+            extensions.insert("x-moepie-implemented".into(), serde_json::json!(true));
+        }
+    }
+    api
+}
+
+/// Keep the checked-in contract byte-stable even when extension maps iterate
+/// in a different order in the next process.
+pub fn openapi_json() -> serde_json::Result<Vec<u8>> {
+    let mut document = serde_json::to_value(openapi())?;
+    document.sort_all_objects();
+    let mut bytes = serde_json::to_vec_pretty(&document)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+pub const DEFAULT_ADDR: &str = "127.0.0.1:3425";
+
+/// No LAN listener until the gateway has shared-key and allowlist enforcement.
+pub fn local_addr(value: &str) -> io::Result<SocketAddr> {
+    value
+        .parse::<SocketAddr>()
+        .ok()
+        .filter(|a| a.ip().is_loopback())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "MAGPIE_ADDR must be a loopback IP and port",
+            )
+        })
+}
+
+pub async fn serve(
+    addr: SocketAddr,
+    config: Option<PathBuf>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> io::Result<()> {
+    if !addr.ip().is_loopback() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "only loopback is supported",
+        ));
+    }
+    let catalog = match config {
+        Some(path) => tokio::task::spawn_blocking(move || Catalog::load(&path))
+            .await?
+            .map_err(io::Error::other)?,
+        None => Catalog::default(),
+    };
+    let router = moepie_gateway::router(catalog)
+        .map_err(|_| io::Error::other("cannot initialize HTTP client"))?;
+    let listener = TcpListener::bind(addr).await?;
+    eprintln!("gateway listening on http://{}", listener.local_addr()?);
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown)
+    .await
+}
+
+pub async fn healthcheck(addr: SocketAddr) -> io::Result<()> {
+    let failed = || io::Error::other("no healthy gateway at MAGPIE_ADDR");
+    if !addr.ip().is_loopback() {
+        return Err(failed());
+    }
+    let mut reply = Client::builder()
+        .no_proxy()
+        .redirect(redirect::Policy::none())
+        .timeout(Duration::from_secs(3))
+        .build()
+        .map_err(|_| failed())?
+        .get(format!("http://{addr}/"))
+        .send()
+        .await
+        .map_err(|_| failed())?;
+    if reply.status() != 200 {
+        return Err(failed());
+    }
+    let mut bytes = Vec::new();
+    while let Some(part) = reply.chunk().await.map_err(|_| failed())? {
+        if bytes.len() + part.len() > 4096 {
+            return Err(failed());
+        }
+        bytes.extend_from_slice(&part);
+    }
+    let info: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| failed())?;
+    if info["name"] != "magpie" {
+        return Err(failed());
+    }
+    Ok(())
+}

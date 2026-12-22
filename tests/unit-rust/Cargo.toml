@@ -22,5 +22,8 @@ tempfile.workspace = true
 [dev-dependencies]
 clap.workspace = true
 moepie-cli.workspace = true
+moepie-protocol.workspace = true
+moepie-server.workspace = true
+serde_json.workspace = true
 serde.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

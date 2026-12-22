@@ -1,11 +1,19 @@
 # Gateway, web and phone access
 
-> Not implemented yet. This file fixes the boundary; the rest is written with the code.
+`moepie-server` loads the [catalog](03-providers-and-accounts.md), binds a
+loopback socket and passes the peer address to `moepie-gateway`. The
+[model listener](../integrating.md) serves discovery and native Chat.
 
-## Owns
+One outer guard covers all paths, including unknown paths and wrong methods.
+It requires a loopback peer and one local `Host`. An `Origin`, if present,
+must be a single local HTTP or HTTPS origin. Opaque origins, `*.localhost`,
+foreign hosts and known proxy forwarding headers are refused with 403. The
+gateway does not grant cross-origin browser access. It has no gateway key or
+remote access mode yet. Never expose this listener through a forwarding proxy.
 
-Sharing on the LAN, gateway keys, `/me`, the web UI on port 3430 and pairing a phone. `moepie-gateway`, `moepie-server`.
+Provider requests use a shared HTTP client with redirects and system proxy
+lookup disabled, a 10-second connection timeout and a 120-second read timeout.
+The gateway relays JSON and [event streams](../contracts/sse-events.md).
 
-## Does not own
-
-The pages themselves, in `web`. Installing the app on a phone over plain HTTP is not promised for 0.2.0.
+LAN sharing, gateway keys, `/me`, the management listener, the web UI and phone
+pairing are pending. Page components belong in `web`.

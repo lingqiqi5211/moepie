@@ -8,8 +8,8 @@
 [English](README.md)
 </div>
 
-> **这个分支是 0.2.0 重写版，目前还不能使用。** 要用 moepie，请从
-> [Releases](https://github.com/lingqiqi5211/moepie/releases/latest) 下载 0.1.x，
+> 这个分支是 0.2.0 重写版，目前可以从源码运行[本机 Chat 网关](docs/guide/cli.md)。
+> 日常使用请从 [Releases](https://github.com/lingqiqi5211/moepie/releases/latest) 下载 0.1.x，
 > 源码和手册在 [`main`](https://github.com/lingqiqi5211/moepie/tree/main) 分支。
 
 moepie 通过本机的一个网关，把各种编程 Agent 接到任意模型上，额度用完时自动换到下一个账号。
