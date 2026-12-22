@@ -36,8 +36,12 @@ Both go through `moepie-core`, and `scripts/guard.ts` fails the build on code
 that goes around it.
 
 - `fs_store::write_atomic` replaces a file whole. `fs_store::StateFile` keeps one
-  JSON value. Writers in several processes take turns. If the filesystem cannot
-  lock the file, updates fail before changing state. A symlink and its target
+  JSON value. Writers take turns across processes where file locks work. On
+  lockless volumes, including NFS without lockd (`ENOLCK`), only writers in
+  the same process take turns. Run a single writer there. Atomic replacement
+  still protects file integrity but separate processes can lose updates.
+  Contention times out with `Busy`. Permission and IO errors still stop the
+  update. A symlink and its target
   share the target's lock, backup and recovery files. A slow reader cannot
   overwrite a newer cached value. An unreadable JSON value is
   recovered from `<file>.bak` or the last valid value in memory. The next update

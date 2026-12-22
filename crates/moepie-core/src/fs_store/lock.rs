@@ -1,39 +1,85 @@
 use std::{
+    collections::BTreeSet,
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, ErrorKind},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
     thread,
     time::{Duration, Instant},
 };
 
-/// A lock other processes see too. The system lets it go when its holder ends,
-/// however it ends. The file stays: were it removed, two processes could each
-/// hold the lock on a file of that name.
+/// Keep separate handles in this process serialized even on a lockless mount.
+/// Never hold the set's mutex across IO or a wait.
+static WRITERS: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
 #[derive(Debug)]
-pub struct FileLock(File);
+pub struct FileLock {
+    path: PathBuf,
+    file: Option<File>,
+}
 
 impl FileLock {
-    /// Waits up to `wait` for the lock on `path`, then fails with `TimedOut`.
-    /// If the filesystem cannot lock the file, callers must not write.
+    /// A busy writer times out. On a filesystem without a lock service, only
+    /// writers in this process are serialized. Never remove the lock file.
     pub fn take(path: &Path, wait: Duration) -> io::Result<FileLock> {
         let file = open(path)?;
-        wait_for_lock(wait, || file.try_lock())?;
-        Ok(FileLock(file))
+        let start = Instant::now();
+        let path = path.canonicalize()?;
+        wait_for_lock(wait, || {
+            if WRITERS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(path.clone())
+            {
+                Ok(())
+            } else {
+                Err(TryLockError::WouldBlock)
+            }
+        })?;
+        let mut guard = FileLock { path, file: None };
+        if wait_for_lock(wait.saturating_sub(start.elapsed()), || file.try_lock())? {
+            guard.file = Some(file);
+        }
+        Ok(guard)
     }
+
+    /// False on a lockless volume. Other machines cannot be excluded there.
+    pub fn cross_process(&self) -> bool {
+        self.file.is_some()
+    }
+}
+
+fn no_lock_service(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    if matches!(
+        error.raw_os_error(),
+        Some(libc::ENOLCK | libc::EOPNOTSUPP | libc::ENOSYS)
+    ) {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(1 | 50)) {
+        // INVALID_FUNCTION, NOT_SUPPORTED
+        return true;
+    }
+    error.kind() == ErrorKind::Unsupported
 }
 
 fn wait_for_lock(
     wait: Duration,
     mut attempt: impl FnMut() -> Result<(), TryLockError>,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     let start = Instant::now();
+    let mut contended = false;
     loop {
         match attempt() {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(true),
             Err(TryLockError::WouldBlock) if start.elapsed() < wait => {
+                contended = true;
                 thread::sleep(Duration::from_millis(5));
             }
             Err(TryLockError::WouldBlock) => return Err(ErrorKind::TimedOut.into()),
+            Err(TryLockError::Error(e)) if !contended && no_lock_service(&e) => return Ok(false),
             Err(TryLockError::Error(e)) => return Err(e),
         }
     }
@@ -45,8 +91,14 @@ mod tests;
 
 impl Drop for FileLock {
     fn drop(&mut self) {
-        // Windows lets go of a closed file's lock only some time later
-        let _ = self.0.unlock();
+        // Windows lets go of a closed file's lock only some time later.
+        if let Some(file) = self.file.take() {
+            let _ = file.unlock();
+        }
+        WRITERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.path);
     }
 }
 

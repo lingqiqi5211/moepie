@@ -119,8 +119,9 @@ impl<T: Serialize + DeserializeOwned> StateFile<T> {
         Ok(found.value.map(|value| Loaded { value, problem }))
     }
 
-    /// Reads the file afresh, changes the value and writes it, with every other
-    /// moepie held off meanwhile. When it fails, the file is as it was. `change`
+    /// Reads the file afresh and writes under a cross-process lock where
+    /// supported, otherwise a process-local lock. On failure the original
+    /// file stays as it was. `change`
     /// must not touch this file itself.
     pub fn update<R>(&self, change: impl FnOnce(&mut T) -> R) -> Result<R, StoreError>
     where

@@ -443,6 +443,20 @@ fn processes_changing_one_file_lose_nothing() {
 }
 
 #[test]
+fn independent_handles_take_turns_even_in_one_process() {
+    let home = TestSandbox::new();
+    let path = home.path("local.lock");
+    let first = FileLock::take(&path, Duration::ZERO).unwrap();
+    assert!(first.cross_process());
+    assert_eq!(
+        FileLock::take(&path, Duration::ZERO).unwrap_err().kind(),
+        std::io::ErrorKind::TimedOut
+    );
+    drop(first);
+    FileLock::take(&path, Duration::ZERO).unwrap();
+}
+
+#[test]
 fn a_lock_is_let_go_when_its_holder_is_killed() {
     let home = TestSandbox::new();
     let path = home.path("a.lock");
