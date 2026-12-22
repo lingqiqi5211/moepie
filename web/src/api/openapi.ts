@@ -287,6 +287,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/gateway/providers/{providerId}/accounts/{accountId}/login/{loginId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["accountLoginStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/gateway/providers/{providerId}/accounts/{accountId}/login/{loginId}/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["submitAccountCallback"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/gateway/providers/{providerId}/accounts/{accountId}/login/{loginId}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["cancelAccountLogin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/gateway/providers/{providerId}/credentials": {
         parameters: {
             query?: never;
@@ -725,9 +773,25 @@ export interface components {
             label: string;
         };
         AccountLogin: {
+            /** @description Stable account ID of the saved workspace once connected. */
             accountId: string;
+            callbackBlocked?: null | components["schemas"]["CallbackBlocked"];
+            /** Format: int32 */
+            callbackPort?: number | null;
+            /** @description User-facing code to enter on the device page. The polling secret stays on the server. */
+            deviceCode?: string | null;
+            /** Format: date-time */
             expiresAt?: string | null;
-            /** @description Single-use sign-in URL. Never persist this in a list or event. */
+            /** @description Safe explanation for a failed attempt, without tokens or callback data. */
+            failure?: string | null;
+            linkOnly: boolean;
+            /** @description Opaque ID for status, callback and cancellation. A restart gets a new ID. */
+            loginId: string;
+            method: components["schemas"]["LoginMethod"];
+            pasteCallback: boolean;
+            /** @description Display name only, without user information or credentials. */
+            proxyLabel: string;
+            /** @description Vendor page for this pending attempt. Never publish in lists or events. */
             signInUrl?: string | null;
             state: components["schemas"]["LoginState"];
         };
@@ -753,6 +817,8 @@ export interface components {
             message: string;
             requestId: string;
         };
+        /** @enum {string} */
+        CallbackBlocked: "busy" | "reserved";
         /**
          * @description The gateway reads this subset. Provider-specific fields and tool arguments
          *     travel in the original request bytes, without serializing this projection.
@@ -963,8 +1029,38 @@ export interface components {
         };
         /** @enum {string} */
         LocalResource: "agents" | "library" | "sessions" | "settings" | "modules";
+        LoginCallback: {
+            /** @description Parse as a callback for this flow. Never fetch the submitted URL. */
+            callbackUrl: string;
+        };
+        LoginInput: {
+            method: components["schemas"]["LoginMethod"];
+            proxy?: null | components["schemas"]["LoginProxy"];
+        };
         /** @enum {string} */
-        LoginState: "pending" | "connected" | "failed" | "expired";
+        LoginMethod: "browser" | "device";
+        /** @description A saved proxy is selected by reference. Never send its credentials back. */
+        LoginProxy: {
+            /** @enum {string} */
+            source: "global";
+        } | {
+            /** @enum {string} */
+            source: "direct";
+        } | {
+            /** @enum {string} */
+            source: "provider";
+        } | {
+            /** @description Source of the proxy, within this provider. The path selects the login target. */
+            accountId: string;
+            /** @enum {string} */
+            source: "account";
+        } | {
+            /** @enum {string} */
+            source: "custom";
+            url: string;
+        };
+        /** @enum {string} */
+        LoginState: "pending" | "connected" | "failed" | "expired" | "canceled";
         ModelInfo: {
             /** Format: int64 */
             created: number;
@@ -2217,7 +2313,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginInput"];
+            };
+        };
         responses: {
             /** @description Success */
             200: {
@@ -2234,6 +2334,110 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             412: components["responses"]["PreconditionFailed"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    accountLoginStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                providerId: string;
+                accountId: string;
+                loginId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountLogin"];
+                };
+            };
+            400: components["responses"]["InvalidInput"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    submitAccountCallback: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Strong, quoted revision of the resource. For accounts and credentials use the provider revision. */
+                "If-Match": string;
+            };
+            path: {
+                providerId: string;
+                accountId: string;
+                loginId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginCallback"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountLogin"];
+                };
+            };
+            400: components["responses"]["InvalidInput"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["PreconditionFailed"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    cancelAccountLogin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                providerId: string;
+                accountId: string;
+                loginId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountLogin"];
+                };
+            };
+            400: components["responses"]["InvalidInput"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];

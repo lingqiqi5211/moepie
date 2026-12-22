@@ -3,16 +3,17 @@
 These IDs follow the 0.2.0 feature inventory (04). Operation names refer to
 [the management contract](management.md). They describe planned requests,
 not running handlers. Task IDs identify where the behavior or remaining API
-will land. The initial estimate was 35–45 operations. The 48 include six
-separate writes for single credentials, account lifecycle and key rotation.
-They avoid resubmitting unknown secrets or treating login as a settings edit.
+will land. The initial estimate was 35–45 operations. The 51 include six
+separate writes for individual credentials, accounts and key rotation, plus
+three operations to check, complete or cancel one sign-in. These let a remote
+client finish a login and edit credentials without reading back stored secrets.
 Agent wiring remains undecided under Q12.
 
 ## Providers and subscriptions
 
 | ID | Contract and remaining work |
 | --- | --- |
-| F1 | `addAccount`, `loginAccount`, `changeAccount`, `deleteAccount` and `getProvider` cover account management, including enterprise host input. T2-2, T2-3 and T2-4 implement subscription bridges and renewal. |
+| F1 | `addAccount`, `changeAccount`, `deleteAccount` and `getProvider` cover accounts and enterprise host input. `loginAccount`, `accountLoginStatus`, `submitAccountCallback` and `cancelAccountLogin` cover [browser and device sign-in](management.md#signing-in-to-a-provider), including proxy selection. T2-2 implements Codex device and browser flows (#54), T2-3 Google and T2-4 Claude and Copilot. |
 | F1a | `loginAccount`, `changeAccount`, `listAllowances` and `refreshAllowance` cover unified accounts. T2-3 decides legacy login and desktop follow behavior. T2-1 handles plugin deadlines and T3-3 handles filters and view state. |
 | F2 | `listProviders`, `getProvider`, `createProvider`, `replaceProvider`, `deleteProvider`, `providerOptions`, `addCredential`, `deleteCredential`. T1-3 supplies the preset catalog and vendor fields. |
 | F3 | `providerOptions` and `replaceProvider` select Vertex. T1-3 supplies the credential flow and request signing. |
@@ -22,6 +23,12 @@ Agent wiring remains undecided under Q12.
 | F7 | `getProvider`, `replaceProvider`, `gatewaySettings`, `editGatewaySettings`. T1-3 adds model catalog sources, pricing, capability and display overrides. |
 | F8 | T2-2, T2-4 and T4-5 add warmups, reset and credit policies and check-in actions. |
 | F9 | `listAllowances`, `refreshAllowance`, `gatewayEvents`. T2-5 and T3-5 add balance, usage, reset and turn notifications. |
+
+File import is separate from interactive sign-in (F1). T2-4 owns the shared
+import request and per-file results, including duplicate handling and explicit
+confirmation before refreshing credentials. T2-2 covers Codex files, T2-3
+Antigravity, T2-4 Claude and T2-1 the Factory plugin. T2-5 covers the account
+CLI. T1-7 migrates the existing data directory separately.
 
 ## Routing, ledger and sharing
 

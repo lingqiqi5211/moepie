@@ -6,3 +6,4 @@ when a beta or the release goes out.
 
 | Commit on main | Fixes | State: ported / not needed (why) / pending |
 | --- | --- | --- |
+| `75456ba9fe` (#54) | Codex device sign-in and independent workspace proxies | Pending T2-2. The [management contract](contracts/management.md#signing-in-to-a-provider) defines method selection, proxy choice, callback and cancellation. |

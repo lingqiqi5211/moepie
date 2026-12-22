@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
+pub use super::login::{AccountLogin, LoginState};
+
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiProblem {
@@ -145,25 +147,6 @@ pub struct AccountInput {
     pub label: String,
     /// Optional enterprise login host for the selected preset.
     pub host: Option<String>,
-}
-
-#[derive(Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountLogin {
-    pub account_id: String,
-    pub state: LoginState,
-    /// Single-use sign-in URL. Never persist this in a list or event.
-    pub sign_in_url: Option<String>,
-    pub expires_at: Option<String>,
-}
-
-#[derive(Serialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum LoginState {
-    Pending,
-    Connected,
-    Failed,
-    Expired,
 }
 
 #[derive(Deserialize, ToSchema)]

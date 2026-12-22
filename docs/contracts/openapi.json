@@ -167,16 +167,67 @@
       "AccountLogin": {
         "properties": {
           "accountId": {
+            "description": "Stable account ID of the saved workspace once connected.",
             "type": "string"
           },
-          "expiresAt": {
+          "callbackBlocked": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CallbackBlocked"
+              }
+            ]
+          },
+          "callbackPort": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "deviceCode": {
+            "description": "User-facing code to enter on the device page. The polling secret stays on the server.",
             "type": [
               "string",
               "null"
             ]
           },
+          "expiresAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "failure": {
+            "description": "Safe explanation for a failed attempt, without tokens or callback data.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "linkOnly": {
+            "type": "boolean"
+          },
+          "loginId": {
+            "description": "Opaque ID for status, callback and cancellation. A restart gets a new ID.",
+            "type": "string"
+          },
+          "method": {
+            "$ref": "#/components/schemas/LoginMethod"
+          },
+          "pasteCallback": {
+            "type": "boolean"
+          },
+          "proxyLabel": {
+            "description": "Display name only, without user information or credentials.",
+            "type": "string"
+          },
           "signInUrl": {
-            "description": "Single-use sign-in URL. Never persist this in a list or event.",
+            "description": "Vendor page for this pending attempt. Never publish in lists or events.",
             "type": [
               "string",
               "null"
@@ -187,8 +238,13 @@
           }
         },
         "required": [
+          "loginId",
           "accountId",
-          "state"
+          "method",
+          "state",
+          "linkOnly",
+          "pasteCallback",
+          "proxyLabel"
         ],
         "type": "object"
       },
@@ -281,6 +337,13 @@
           "requestId"
         ],
         "type": "object"
+      },
+      "CallbackBlocked": {
+        "enum": [
+          "busy",
+          "reserved"
+        ],
+        "type": "string"
       },
       "ChatRequest": {
         "description": "The gateway reads this subset. Provider-specific fields and tool arguments\ntravel in the original request bytes, without serializing this projection.",
@@ -1118,12 +1181,145 @@
         ],
         "type": "string"
       },
+      "LoginCallback": {
+        "additionalProperties": false,
+        "properties": {
+          "callbackUrl": {
+            "description": "Parse as a callback for this flow. Never fetch the submitted URL.",
+            "minLength": 1,
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "callbackUrl"
+        ],
+        "type": "object"
+      },
+      "LoginInput": {
+        "additionalProperties": false,
+        "properties": {
+          "method": {
+            "$ref": "#/components/schemas/LoginMethod"
+          },
+          "proxy": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LoginProxy",
+                "description": "Omit to inherit the target account, provider and global proxy in order."
+              }
+            ]
+          }
+        },
+        "required": [
+          "method"
+        ],
+        "type": "object"
+      },
+      "LoginMethod": {
+        "enum": [
+          "browser",
+          "device"
+        ],
+        "type": "string"
+      },
+      "LoginProxy": {
+        "description": "A saved proxy is selected by reference. Never send its credentials back.",
+        "oneOf": [
+          {
+            "properties": {
+              "source": {
+                "enum": [
+                  "global"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "source"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "source": {
+                "enum": [
+                  "direct"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "source"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "source": {
+                "enum": [
+                  "provider"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "source"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "accountId": {
+                "description": "Source of the proxy, within this provider. The path selects the login target.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "source": {
+                "enum": [
+                  "account"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "accountId",
+              "source"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "source": {
+                "enum": [
+                  "custom"
+                ],
+                "type": "string"
+              },
+              "url": {
+                "minLength": 1,
+                "type": "string",
+                "writeOnly": true
+              }
+            },
+            "required": [
+              "url",
+              "source"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "LoginState": {
         "enum": [
           "pending",
           "connected",
           "failed",
-          "expired"
+          "expired",
+          "canceled"
         ],
         "type": "string"
       },
@@ -4065,6 +4261,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginInput"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -4093,6 +4299,262 @@
           },
           "412": {
             "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "webSession": []
+          }
+        ],
+        "tags": [
+          "gateway"
+        ],
+        "x-moepie-implemented": false,
+        "x-moepie-listener": "management",
+        "x-moepie-scope": "gateway"
+      }
+    },
+    "/api/v2/gateway/providers/{providerId}/accounts/{accountId}/login/{loginId}": {
+      "get": {
+        "operationId": "accountLoginStatus",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "providerId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "accountId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "loginId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountLogin"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "webSession": []
+          }
+        ],
+        "tags": [
+          "gateway"
+        ],
+        "x-moepie-implemented": false,
+        "x-moepie-listener": "management",
+        "x-moepie-scope": "gateway"
+      }
+    },
+    "/api/v2/gateway/providers/{providerId}/accounts/{accountId}/login/{loginId}/callback": {
+      "post": {
+        "operationId": "submitAccountCallback",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "providerId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "accountId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "loginId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Strong, quoted revision of the resource. For accounts and credentials use the provider revision.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginCallback"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountLogin"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "412": {
+            "$ref": "#/components/responses/PreconditionFailed"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "webSession": []
+          }
+        ],
+        "tags": [
+          "gateway"
+        ],
+        "x-moepie-implemented": false,
+        "x-moepie-listener": "management",
+        "x-moepie-scope": "gateway"
+      }
+    },
+    "/api/v2/gateway/providers/{providerId}/accounts/{accountId}/login/{loginId}/cancel": {
+      "post": {
+        "operationId": "cancelAccountLogin",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "providerId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "accountId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "loginId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountLogin"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"

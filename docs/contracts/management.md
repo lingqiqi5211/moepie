@@ -1,7 +1,7 @@
 # Management API contract
 
-The [OpenAPI document](openapi.json) defines 48 management operations including
-two [event streams](sse-events.md#management-events). All 48 currently have
+The [OpenAPI document](openapi.json) defines 51 management operations including
+two [event streams](sse-events.md#management-events). All 51 currently have
 `x-moepie-implemented: false`. The development CLI does not listen on port 3430.
 See [the integration guide](../integrating.md) for the nine operations it serves.
 
@@ -9,7 +9,7 @@ See [the integration guide](../integrating.md) for the nine operations it serves
 
 Use `x-moepie-listener` to choose the service and `x-moepie-scope` to choose the
 machine. The management service uses port 3430 by default. Of its operations,
-37 use `/api/v2/gateway` on the selected gateway's management service and 11 use
+40 use `/api/v2/gateway` on the selected gateway's management service and 11 use
 `/api/v2/local` on the user's machine. Changing gateways must leave the local
 client, its credentials and its subscriptions alone. Use separate caches per
 origin, scope and signed-in session. Never copy a local cookie to a remote host.
@@ -18,7 +18,7 @@ origin, scope and signed-in session. Never copy a local cookie to a remote host.
 | --- | --- | ---: |
 | Gateway | Status and restart | 2 |
 | Gateway | Keys, policies and rotation | 5 |
-| Gateway | Providers, credentials, options, probe, accounts and allowances | 15 |
+| Gateway | Providers, credentials, options, probe, accounts and allowances | 18 |
 | Gateway | Routing groups and attempts | 7 |
 | Gateway | Usage, requests and request details | 3 |
 | Gateway | Settings, modules and events | 5 |
@@ -51,8 +51,9 @@ an error. Do not retry a write on an ambiguous transport failure.
 
 Read `revision` from the provider, group, key or module state. Send that value
 as a strong, quoted `If-Match` tag (e.g. `"r27"`) on replacement and deletion.
-The same rule covers rotation, account changes, login and credential changes,
-using the parent provider's revision for accounts and credentials. Compare and
+The same rule covers rotation, account changes, starting a login, submitting a
+callback and credential changes. Use the parent provider's revision for accounts
+and credentials. Compare and
 write under one lock. Reject missing, wildcard or weak tags as invalid input.
 Return 412 on mismatch. Reload the resource before editing again, including
 after a change that returns no new revision. Never automatically overwrite a
@@ -63,8 +64,6 @@ from `Provider` into `ProviderInput`. Preserve unmanaged settings. A missing or
 null `keys` retains credentials. An empty array clears them. To edit one key,
 use `addCredential` with a write-only secret or `deleteCredential` with the
 opaque ID from `credentials`. The same key value cannot be recovered by GET.
-Use `addAccount` before `loginAccount`. Display the one-time sign-in URL only
-to the caller. Reload the provider for login state and stable account IDs.
 
 Only creation and rotation return `IssuedKey.secret`. Rotation invalidates the
 old secret and retains the key ID, policy and usage. `ttlSeconds` on creation
@@ -74,6 +73,41 @@ List results and events
 exclude keys and recorded prompts. Request details may include bodies only when
 both recording and access have been enabled. Local message reads require the
 session reader's permission even when a session appears in a list.
+
+## Signing in to a provider
+
+Use an existing account ID or call `addAccount` and reload the provider. Call
+`loginAccount` with `method` set to `browser` or `device`. For Codex, default to
+browser on the desktop and loopback web pages and to device on remote pages.
+Only the initiating web session may read or change this attempt. Bind its
+`loginId` to the gateway, provider and target account. Keep challenges out of
+logs, events, caches and account lists.
+
+Omit `proxy` to inherit the account, provider or global setting in that order.
+To choose explicitly, set `proxy.source` to `global`, `direct`, `provider`,
+`account` (with `accountId` on this provider) or `custom` (with a write-only
+`url`). Show only `proxyLabel`. Apply the choice to all server-side login
+requests and save it only for the connected workspace. Reject a choice that
+would overwrite a sibling workspace's proxy.
+
+- Poll `accountLoginStatus` while `state` is `pending`. For device sign-in show
+  `signInUrl` and the user-facing `deviceCode`. The server holds the polling
+  secret and checks for approval until `expiresAt` (up to 15 minutes for Codex).
+  Device sign-in opens no callback port.
+- For browser sign-in, offer `signInUrl` and respect `linkOnly`. When
+  `pasteCallback` is true, `submitAccountCallback` accepts a write-only
+  `callbackUrl` from the browser, including on remote and Docker installations.
+  Validate the expected redirect destination and OAuth state for this attempt
+  and consume it once. Never fetch the pasted URL. A busy or reserved Codex
+  port sets `callbackBlocked` and `callbackPort` (1455) and leaves paste available.
+- `cancelAccountLogin` stops only this attempt and needs no provider revision.
+  To switch method or proxy, cancel the pending attempt and start a new one
+  with the same target and any unchanged proxy selection. Discard late replies
+  from the previous attempt.
+- Stop polling on `connected`, `failed`, `expired` or `canceled`. Clear the
+  challenge on exit. Recheck the starting provider revision before saving,
+  even after device approval. A concurrent edit must leave stored accounts
+  unchanged. Reload the provider and use the returned `accountId` on success.
 
 ## Routing and usage
 

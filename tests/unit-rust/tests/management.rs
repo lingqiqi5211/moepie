@@ -47,6 +47,10 @@ fn mutable_resources_require_the_version_the_client_read() {
         ),
         ("providers/{providerId}/accounts", "post"),
         ("providers/{providerId}/accounts/{accountId}/login", "post"),
+        (
+            "providers/{providerId}/accounts/{accountId}/login/{loginId}/callback",
+            "post",
+        ),
         ("providers/{providerId}/accounts/{accountId}", "delete"),
         ("providers/{providerId}/accounts/{accountId}", "patch"),
         ("groups/{groupId}", "put"),
@@ -70,6 +74,120 @@ fn mutable_resources_require_the_version_the_client_read() {
         rotate["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
         "#/components/schemas/IssuedKey"
     );
+}
+
+#[test]
+fn a_remote_client_can_finish_or_cancel_its_own_login() {
+    let doc = contract();
+    let paths = &doc["paths"];
+    let start = "/api/v2/gateway/providers/{providerId}/accounts/{accountId}/login";
+    let flow = format!("{start}/{{loginId}}");
+    for (path, method, id, input) in [
+        (start.to_owned(), "post", "loginAccount", Some("LoginInput")),
+        (flow.clone(), "get", "accountLoginStatus", None),
+        (
+            format!("{flow}/callback"),
+            "post",
+            "submitAccountCallback",
+            Some("LoginCallback"),
+        ),
+        (format!("{flow}/cancel"), "post", "cancelAccountLogin", None),
+    ] {
+        let op = &paths[&path][method];
+        assert_eq!(op["operationId"], id);
+        assert_eq!(
+            op["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/AccountLogin"
+        );
+        if let Some(name) = input {
+            assert_eq!(op["requestBody"]["required"], true);
+            assert_eq!(
+                op["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+                format!("#/components/schemas/{name}")
+            );
+            assert!(op["responses"]["412"].is_object());
+        } else {
+            assert!(op["requestBody"].is_null());
+            assert!(op["responses"]["412"].is_null());
+        }
+    }
+    let schemas = &doc["components"]["schemas"];
+    assert_eq!(schemas["LoginMethod"]["enum"], json!(["browser", "device"]));
+    assert_eq!(schemas["LoginInput"]["required"], json!(["method"]));
+    assert_eq!(
+        schemas["CallbackBlocked"]["enum"],
+        json!(["busy", "reserved"])
+    );
+    assert_eq!(
+        schemas["LoginCallback"]["properties"]["callbackUrl"]["writeOnly"],
+        true
+    );
+    let proxies = schemas["LoginProxy"]["oneOf"].as_array().unwrap();
+    assert_eq!(proxies.len(), 5);
+    assert!(
+        proxies
+            .iter()
+            .any(|v| v["properties"]["url"]["writeOnly"] == true)
+    );
+    assert!(
+        schemas["LoginState"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("canceled"))
+    );
+    let login = &schemas["AccountLogin"]["properties"];
+    for field in [
+        "loginId",
+        "method",
+        "deviceCode",
+        "signInUrl",
+        "expiresAt",
+        "pasteCallback",
+        "callbackBlocked",
+        "callbackPort",
+        "linkOnly",
+        "proxyLabel",
+    ] {
+        assert!(login[field].is_object(), "{field}");
+        assert!(schemas["Account"]["properties"][field].is_null(), "{field}");
+    }
+    for field in [
+        "callbackUrl",
+        "proxy",
+        "token",
+        "accessToken",
+        "refreshToken",
+    ] {
+        assert!(login[field].is_null(), "{field}");
+    }
+}
+
+#[test]
+fn login_input_keeps_proxy_sources_and_callback_data_separate() {
+    use moepie_server::management::login::{LoginCallback, LoginInput};
+
+    for proxy in [
+        json!({"source":"global"}),
+        json!({"source":"direct"}),
+        json!({"source":"provider"}),
+        json!({"source":"account", "accountId":"workspace-b"}),
+        json!({"source":"custom", "url":"http://127.0.0.1:3100"}),
+    ] {
+        let input = json!({"method":"device", "proxy":proxy});
+        assert!(serde_json::from_value::<LoginInput>(input).is_ok());
+    }
+    for invalid in [
+        json!({}),
+        json!({"method":"other"}),
+        json!({"method":"browser", "proxy":{"source":"account"}}),
+        json!({"method":"device", "proxy":{"source":"direct", "url":"unexpected"}}),
+        json!({"method":"browser", "callbackUrl":"unexpected"}),
+    ] {
+        assert!(serde_json::from_value::<LoginInput>(invalid).is_err());
+    }
+    let pasted = json!({"callbackUrl":"http://localhost:1455/auth/callback?state=test"});
+    assert!(serde_json::from_value::<LoginCallback>(pasted).is_ok());
+    assert!(serde_json::from_value::<LoginCallback>(json!({"code":"123"})).is_err());
 }
 
 #[test]

@@ -1,10 +1,12 @@
 //! Version 2 management contract. No handlers are mounted here. Use the
 //! operation's scope to select a backend before resolving its path.
 pub mod events;
+pub mod login;
 mod registry;
 pub mod settings;
 pub mod types;
 
+use login::{LoginCallback, LoginInput};
 use registry::Registry;
 use settings::*;
 use types::*;
@@ -41,9 +43,23 @@ pub(crate) fn describe(doc: &mut OpenApi) {
         "/providers/{providerId}/credentials/{credentialId}",
     );
     gateway.edit::<AccountInput, Account>(Post, "addAccount", "/providers/{providerId}/accounts");
-    gateway.checked_action::<AccountLogin>(
+    gateway.edit::<LoginInput, AccountLogin>(
+        Post,
         "loginAccount",
         "/providers/{providerId}/accounts/{accountId}/login",
+    );
+    gateway.get::<AccountLogin>(
+        "accountLoginStatus",
+        "/providers/{providerId}/accounts/{accountId}/login/{loginId}",
+    );
+    gateway.edit::<LoginCallback, AccountLogin>(
+        Post,
+        "submitAccountCallback",
+        "/providers/{providerId}/accounts/{accountId}/login/{loginId}/callback",
+    );
+    gateway.action::<AccountLogin>(
+        "cancelAccountLogin",
+        "/providers/{providerId}/accounts/{accountId}/login/{loginId}/cancel",
     );
     gateway.delete(
         "deleteAccount",
