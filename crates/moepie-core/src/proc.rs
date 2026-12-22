@@ -124,7 +124,12 @@ impl Command {
             })
         };
         match timeout(limit, run).await {
-            Ok(result) => result,
+            Ok(Ok(output)) => Ok(output),
+            Ok(Err(error)) => {
+                // try_join! cancels the wait if either pipe fails first.
+                child.kill().await?;
+                Err(error)
+            }
             Err(_) => {
                 child.kill().await?;
                 Err(ErrorKind::TimedOut.into())
@@ -158,8 +163,10 @@ impl Child {
         self.group.id()
     }
 
-    /// Waits for the command itself to end, then ends what it left running.
+    /// Closes any stdin pipe still held here, waits for the command to end,
+    /// then ends what it left running. Take `stdin` first to keep writing.
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
+        drop(self.stdin.take());
         if let Some(status) = self.ended {
             return Ok(status);
         }

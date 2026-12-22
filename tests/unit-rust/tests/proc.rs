@@ -41,6 +41,9 @@ fn helper_program() {
                 forever();
             }
         }
+        "read-eof" => {
+            assert_eq!(std::io::stdin().read(&mut [0]).unwrap(), 0);
+        }
         "print" => {
             println!("home={}", std::env::var("HOME").unwrap());
             println!("leak={:?}", std::env::var("CARGO_MANIFEST_DIR"));
@@ -185,6 +188,18 @@ async fn output_gives_both_streams_the_status_and_the_sandbox() {
             .unwrap()
             .contains("to stderr")
     );
+}
+
+#[tokio::test]
+async fn output_closes_a_pipe_the_caller_cannot_write_to() {
+    let home = TestSandbox::new();
+    let output = home
+        .helper("read-eof -")
+        .stdin(std::process::Stdio::piped())
+        .output(Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert!(output.status.success());
 }
 
 #[tokio::test]
