@@ -33,7 +33,7 @@ struct ChatRequest {
         (status = 403, description = "Local access required", body = GatewayError),
         (status = 404, description = "Unknown model", body = GatewayError),
         (status = 413, description = "Request exceeds 16 MiB", body = GatewayError),
-        (status = 415, description = "Expected a single application/json Content-Type", body = GatewayError),
+        (status = 415, description = "Unsupported or repeated Content-Type. Browser requests require application/json", body = GatewayError),
         (status = 429, description = "Provider rate limit", body = GatewayError,
             headers(("Retry-After" = String, description = "Provider delay in seconds or HTTP date"))),
         (status = 502, description = "Bad upstream reply", body = GatewayError),

@@ -34,9 +34,9 @@ separate runner test checks that 256 KiB of diagnostics cannot block exit.
 
 ## What the test counts
 
-`gateway_contract` is **one** Rust integration test. The reference runs 203
-scenarios (49 shared and 154 reference only). The workspace CLI runs the same
-49 and 25 local checks, plus one SIGTERM check on Unix. Each scenario is
+`gateway_contract` is **one** Rust integration test. The reference runs 206
+scenarios (52 shared and 154 reference only). The workspace CLI runs the same
+52 and 30 local checks, plus one SIGTERM check on Unix. Each scenario is
 recorded once after its assertions.
 Readiness polls, retries, individual stream frames and assertions do not count
 as additional scenarios. Paths in the tables refer to `internal/gateway/` at
@@ -49,12 +49,13 @@ the pinned revision unless noted.
 | Invalid payloads, origins, host, forwarding headers and guard order | 27 | `cors_test.go`, `lan_rebind_test.go`, `lan_proxy_test.go`, `lan_test.go` |
 | Chat requests, credentials, opaque arguments and model names | 6 | `gateway_test.go` (`TestPassthroughRewritesModel`, `TestChatPassthroughSendsDeveloperAsSystem`) |
 | Streaming Chat, first event before completion and final bytes | 1 | `gateway.go` passthrough |
+| CLI JSON with absent, form or plain text media type | 3 | Captured 0.1.17 requests on both Chat paths |
 | Late model and JSON without a media type | 2 | `gateway.go` and captured replies |
 | Context overflow code, message, parameter and retry time | 1 | `gateway.go` upstream error handling |
 
-The workspace CLI has 25 further checks for unavailable management paths,
-malformed or repeated origins, missing, repeated or non-JSON Content-Type
-headers, retry times, filtered upstream errors, cancellation and invalid
+The workspace CLI has 30 further checks for unavailable management paths,
+malformed or repeated origins, media type checks on browser and CLI requests,
+invalid form data, retry times, filtered errors, cancellation and invalid
 configuration. They express the limits of the current listener. Do not treat
 them as requirements on the old binary. On Unix the runner also sends
 SIGTERM while an upstream event stream is open, waits for a successful exit

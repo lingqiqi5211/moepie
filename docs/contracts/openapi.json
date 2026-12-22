@@ -5830,7 +5830,7 @@
                 }
               }
             },
-            "description": "Expected a single application/json Content-Type"
+            "description": "Unsupported or repeated Content-Type. Browser requests require application/json"
           },
           "429": {
             "content": {
@@ -6081,7 +6081,7 @@
                 }
               }
             },
-            "description": "Expected a single application/json Content-Type"
+            "description": "Unsupported or repeated Content-Type. Browser requests require application/json"
           },
           "429": {
             "content": {

@@ -4,6 +4,29 @@ use serde_json::{Value, json};
 
 use super::{CHAT, Cases, Gateway, REQUEST, Upstream};
 
+pub async fn cli_requests(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
+    for (path, mime) in [
+        (CHAT, None),
+        (
+            "/chat/completions",
+            Some("application/x-www-form-urlencoded"),
+        ),
+        (CHAT, Some("text/plain; charset=utf-8")),
+    ] {
+        let mut request = g.post_raw(path, REQUEST);
+        if let Some(value) = mime {
+            request = request.header("content-type", value);
+        }
+        let response = super::upstream::json_reply(r#"{"model":"m1","choices":[]}"#);
+        let (call, reply) = up.exchange(request, response).await;
+        assert_eq!(reply.status(), 200);
+        assert_eq!(call.uri, CHAT);
+        assert_eq!(call.body, REQUEST.replace("fake/m1", "m1"));
+        assert_eq!(reply.json::<Value>().await.unwrap()["model"], "fake/m1");
+        cases.record(format!("CLI JSON with media type {mime:?}"));
+    }
+}
+
 pub async fn context_error(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     let body = json!({"error": {
         "code":"context_length_exceeded", "type":"invalid_request_error",

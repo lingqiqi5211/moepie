@@ -43,14 +43,9 @@ pub async fn guard(
             "only direct local requests are accepted",
         );
     }
-    // Simple cross-origin browser POSTs can carry arbitrary JSON as text/plain.
-    // Require a single JSON media type before reading the body on both routes.
     if request.method() == Method::POST
         && matches!(request.uri().path(), crate::CHAT | crate::SHORT_CHAT)
-        && !single(headers, CONTENT_TYPE).is_some_and(|value| {
-            let media_type = value.split(';').next().unwrap_or_default().trim();
-            media_type.eq_ignore_ascii_case("application/json")
-        })
+        && !chat_content_type(headers)
     {
         return error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -58,6 +53,31 @@ pub async fn guard(
         );
     }
     next.run(request).await
+}
+
+fn chat_content_type(headers: &HeaderMap) -> bool {
+    let mime = if headers.contains_key(CONTENT_TYPE) {
+        let Some(value) = single(headers, CONTENT_TYPE) else {
+            return false;
+        };
+        let mime = value.split(';').next().unwrap_or_default().trim();
+        if mime.eq_ignore_ascii_case("application/json") {
+            return true;
+        }
+        Some(mime)
+    } else {
+        None
+    };
+    // A browser can send simple POSTs without preflight. Keep the CLI's
+    // curl -d compatibility only outside browser requests. Always parse JSON.
+    if headers.contains_key(ORIGIN) || headers.keys().any(|h| h.as_str().starts_with("sec-fetch-"))
+    {
+        return false;
+    }
+    mime.is_none_or(|value| {
+        value.eq_ignore_ascii_case("application/x-www-form-urlencoded")
+            || value.eq_ignore_ascii_case("text/plain")
+    })
 }
 
 fn single(headers: &HeaderMap, key: axum::http::HeaderName) -> Option<&str> {

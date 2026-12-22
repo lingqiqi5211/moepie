@@ -3021,7 +3021,7 @@ export interface operations {
                     "application/json": components["schemas"]["GatewayError"];
                 };
             };
-            /** @description Expected a single application/json Content-Type */
+            /** @description Unsupported or repeated Content-Type. Browser requests require application/json */
             415: {
                 headers: {
                     [name: string]: unknown;
@@ -3220,7 +3220,7 @@ export interface operations {
                     "application/json": components["schemas"]["GatewayError"];
                 };
             };
-            /** @description Expected a single application/json Content-Type */
+            /** @description Unsupported or repeated Content-Type. Browser requests require application/json */
             415: {
                 headers: {
                     [name: string]: unknown;

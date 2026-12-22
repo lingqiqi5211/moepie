@@ -12,12 +12,14 @@ the configured provider key. Do not forward the port.
 | `GET /v1/models/{id}` | One qualified model, e.g. `/v1/models/local/m1` |
 | `POST /v1/chat/completions`, `/chat/completions` | JSON or a [Chat event stream](contracts/sse-events.md) |
 
-Both Chat paths require a single `Content-Type: application/json` header.
-Missing, repeated or non-JSON media types return 415 before the gateway
-contacts a provider. The body needs a nonblank string `model`. Use
+Send JSON with `Content-Type: application/json` to either Chat path. This
+header is required when `Origin` or any `Sec-Fetch-*` header is present.
+For compatibility with CLI clients such as `curl -d`, other requests may
+omit the media type or use `text/plain` or `application/x-www-form-urlencoded`.
+Repeated or unsupported media types return 415. Actual form fields still fail
+JSON parsing with 400. The body needs a nonblank string `model`. Use
 `provider/model` to choose a provider explicitly. A bare name selects the
-first matching provider. The
-request limit is 16 MiB. The gateway builds fresh upstream headers and sends
+first matching provider. The request limit is 16 MiB. The gateway builds fresh upstream headers and sends
 only the selected provider's bearer key. Client credentials, cookies and
 internal headers stay local. Redirects are disabled. With no provider media
 type the gateway accepts a JSON object starting within the first 4 KiB and

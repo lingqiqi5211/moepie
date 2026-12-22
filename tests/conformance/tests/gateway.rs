@@ -276,25 +276,44 @@ async fn local_only(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     )
     .await;
     cases.record("multiple origins".into());
-    for (path, types) in [
-        (CHAT, &["text/plain;charset=UTF-8"][..]),
-        ("/chat/completions", &["application/x-www-form-urlencoded"]),
-        (CHAT, &[]),
-        (CHAT, &["application/json", "text/plain"]),
+    let local = Some(("origin", "http://localhost:3430"));
+    let fetch = Some(("sec-fetch-site", "cross-site"));
+    for (path, source, types) in [
+        (CHAT, local, &["text/plain;charset=UTF-8"][..]),
+        (
+            "/chat/completions",
+            local,
+            &["application/x-www-form-urlencoded"],
+        ),
+        (CHAT, local, &[]),
+        (CHAT, local, &["application/json", "text/plain"]),
+        (CHAT, fetch, &[]),
+        (CHAT, fetch, &["text/plain"]),
+        (CHAT, None, &["application/json", "text/plain"]),
+        (CHAT, None, &["application/octet-stream"]),
     ] {
-        let mut request = g
-            .post_raw(path, REQUEST)
-            .header("origin", "http://localhost:3430");
+        let mut request = g.post_raw(path, REQUEST);
+        if let Some((name, value)) = source {
+            request = request.header(name, value);
+        }
         for mime in types {
             request = request.header("content-type", *mime);
         }
-        let label = format!("reject Chat media type {types:?}");
+        let label = format!("reject Chat media type {types:?} from {source:?}");
         tokio::select! {
             reply = object(request, 415, &label) => assert_eq!(reply["error"]["type"], "invalid_request_error"),
             _ = up.answer(upstream::json_reply("{}")) => panic!("{label} reached the provider"),
         }
         cases.record(label);
     }
+    expect(
+        g.post_raw(CHAT, "model=fake%2Fm1")
+            .header("content-type", "application/x-www-form-urlencoded"),
+        400,
+        "form fields are not JSON",
+    )
+    .await;
+    cases.record("reject actual form data".into());
     up.assert_idle();
     for (status, mime, expected) in [
         (302, "application/json", 502),
@@ -344,6 +363,7 @@ async fn gateway_contract() {
     chat(&gateway, &mut upstream, &mut cases).await;
     streaming(&gateway, &mut upstream).await;
     cases.record("stream Chat before upstream EOF".into());
+    relay::cli_requests(&gateway, &mut upstream, &mut cases).await;
     relay::json_replies(&gateway, &mut upstream, &mut cases).await;
     relay::context_error(&gateway, &mut upstream, &mut cases).await;
     let mut local = Cases::default();
