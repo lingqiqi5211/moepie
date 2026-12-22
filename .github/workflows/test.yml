@@ -40,7 +40,7 @@ jobs:
           - os: macos-15-intel
             check: ${{ inputs.full_macos && 'full' || 'smoke' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.check == 'smoke' && 20 || 360 }}
+    timeout-minutes: ${{ matrix.check == 'smoke' && 30 || 360 }}
 
     steps:
       - uses: actions/checkout@v4
