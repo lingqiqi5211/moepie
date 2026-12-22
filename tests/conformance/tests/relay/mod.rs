@@ -136,4 +136,59 @@ pub async fn diagnostics(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
         }
         cases.record(format!("safe provider diagnostics {status}"));
     }
+
+    for (message, expected) in [
+        (
+            "Model task-router-7b is overloaded",
+            "Model task-router-7b is overloaded",
+        ),
+        ("disk-full on worker", "disk-full on worker"),
+        (
+            "x-api-key header is required",
+            "x-api-key header is required",
+        ),
+        (
+            "模型 (sk-proj-fake_12345) and SK-987654321 rejected.",
+            "模型 ([redacted]) and [redacted] rejected.",
+        ),
+        (
+            "Invalid x-api-key: abc123, please retry",
+            "Invalid x-api-key: [redacted], please retry",
+        ),
+        (
+            "api-key=provider-test and sk-short",
+            "api-key=[redacted] and sk-short",
+        ),
+        (
+            "Bad Authorization: Bearer fake-token, retry",
+            "Bad Authorization: Bearer [redacted], retry",
+        ),
+        (
+            "Bad Authorization: Basic\tfake-token, retry",
+            "Bad Authorization: Basic\t[redacted], retry",
+        ),
+        (
+            "Authorization: Digest username=private, response=private",
+            "provider rejected the request",
+        ),
+        (
+            r#"bad {"x-api-key":"abc secret"} supplied"#,
+            r#"bad {"x-api-key":"[redacted]"} supplied"#,
+        ),
+    ] {
+        let response = Response::builder()
+            .status(400)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"error": {"message": message}}).to_string(),
+            ))
+            .unwrap();
+        let (_, reply) = up.exchange(g.post(CHAT, REQUEST), response).await;
+        assert_eq!(reply.status(), 400);
+        assert_eq!(
+            reply.json::<Value>().await.unwrap()["error"]["message"],
+            expected
+        );
+        cases.record(format!("diagnostic text {expected}"));
+    }
 }

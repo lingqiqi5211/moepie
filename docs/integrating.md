@@ -30,8 +30,10 @@ A provider timeout before the response starts returns 504.
 For a provider 4xx or 5xx response, the gateway keeps the status and a single
 valid `Retry-After` value (seconds or HTTP date). It extracts the error message,
 code, type and parameter from JSON. Numeric codes become strings. Plain text
-may supply a message. The gateway masks the configured key and drops fields
-that look like credentials. It reads at most 64 KiB for five seconds and
+may supply a message. The gateway masks the configured key, recognized key
+values and authorization tokens in place. A header name alone or a model name
+like `task-router` stays readable. Ambiguous credentials such as a Digest
+header cause the field to be dropped. It reads at most 64 KiB for five seconds and
 limits messages to 8 KiB. Missing or unusable messages get a generic error.
 Cookies, redirects and additional diagnostic fields stay at the gateway.
 

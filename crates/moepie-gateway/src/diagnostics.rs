@@ -90,27 +90,84 @@ fn safe_text(text: &str, key: Option<&str>) -> Option<String> {
     if text.trim().is_empty() || text.len() > 8192 {
         return None;
     }
-    // Work on decoded strings, including JSON unicode escapes. Suppress
-    // credential-bearing diagnostics even when the value is not our key.
+    // Match the configured credential exactly, including short keys and
+    // JSON escapes decoded by the caller. Never guess where a cookie or a
+    // password containing spaces ends.
     let text = match key {
         Some(key) if !key.is_empty() => text.replace(key, "[redacted]"),
         _ => text.to_owned(),
     };
     let lower = text.to_ascii_lowercase();
-    let sensitive = [
-        "authorization",
-        "bearer ",
-        "basic ",
-        "cookie:",
-        "api-key",
-        "api_key=",
-        "api_key:",
-        "access_token",
-        "refresh_token",
-        "password",
-        "sk-",
-    ];
-    (!sensitive.iter().any(|word| lower.contains(word))).then_some(text)
+    if ["cookie:", "password", "access_token", "refresh_token"]
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        return None;
+    }
+
+    // The lowercase copy has identical byte offsets, even for UTF-8 text.
+    let mut result = String::new();
+    let mut pos = 0;
+    let mut copied = 0;
+    while let Some(offset) = lower[pos..].find(token_char) {
+        let start = pos + offset;
+        pos = lower[start..]
+            .find(|c| !token_char(c))
+            .map_or(text.len(), |n| start + n);
+        let word = &lower[start..pos];
+        let (from, to) = match word {
+            // A prefix inside a model name such as task-router is ordinary text.
+            _ if word.starts_with("sk-") && word.len() >= 3 + 8 => (start, pos),
+            _ if word.ends_with("api-key")
+                || word == "api_key"
+                || word.ends_with("authorization") =>
+            {
+                let tail = lower[pos..].trim_start_matches(['\'', '"']).trim_start();
+                let Some(value) = tail.strip_prefix([':', '=']) else {
+                    continue; // e.g. "x-api-key header is required"
+                };
+                let value = value.trim_start();
+                if let Some(("basic" | "bearer", secret)) = value.split_once(char::is_whitespace) {
+                    credential_span(&text, secret.trim_start())?
+                } else if word.ends_with("authorization") && !value.starts_with(['\'', '"']) {
+                    // Unknown schemes can have several fields, e.g. Digest.
+                    return None;
+                } else {
+                    credential_span(&text, value)?
+                }
+            }
+            "basic" | "bearer" if lower[pos..].starts_with(char::is_whitespace) => {
+                credential_span(&text, lower[pos..].trim_start())?
+            }
+            _ => continue,
+        };
+        result.push_str(&text[copied..from]);
+        result.push_str("[redacted]");
+        copied = to;
+        pos = to;
+    }
+    result.push_str(&text[copied..]);
+    (result.len() <= 8192).then_some(result)
+}
+
+fn token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_')
+}
+
+// A quoted value can contain whitespace. On ambiguous quoting discard the
+// diagnostic instead of risking a partial credential in the response.
+fn credential_span(text: &str, value: &str) -> Option<(usize, usize)> {
+    let start = text.len() - value.len();
+    let first = value.chars().next()?;
+    if matches!(first, '\'' | '"') {
+        let content = &value[1..];
+        let end = content.find(first)?;
+        return (!content[..end].contains('\\')).then_some((start + 1, start + 1 + end));
+    }
+    let len = value
+        .find(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '&' | '\'' | '"'))
+        .unwrap_or(value.len());
+    (len > 0).then_some((start, start + len))
 }
 
 fn retry_after(headers: &HeaderMap, key: Option<&str>) -> Option<HeaderValue> {
