@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "tests/unit-rust", "tests/conformance"]
+
+[workspace.package]
+version = "0.2.0-alpha.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+repository = "https://github.com/lingqiqi5211/moepie"
+publish = false
+
+[workspace.dependencies]
+moepie-cli = { path = "crates/moepie-cli" }
+clap = { version = "4.6", features = ["derive"] }
+
+[workspace.lints.clippy]
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+dbg_macro = "deny"
+todo = "deny"

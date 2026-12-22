@@ -1,0 +1,15 @@
+[package]
+name = "moepie-agent"
+description = "Connects the coding agents installed on this machine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true

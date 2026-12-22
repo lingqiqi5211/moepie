@@ -1,0 +1,36 @@
+# Architecture
+
+The shape 0.2.0 is built to. The crates exist; most of what they hold does not yet.
+
+## Crates
+
+```text
+moepie-protocol <- moepie-core <- moepie-gateway <- moepie-server <- moepie-cli
+                              <- moepie-agent   <-               <- moepie-desktop
+```
+
+`scripts/guard.ts` holds the allowed dependencies and fails the build on others.
+A dependency is declared when it is first used. `moepie-gateway` and
+`moepie-agent` don't know each other: the gateway also runs where there are no
+agents, and `moepie-server` is where the two meet. It starts, routes and stops
+things, and holds no business rules.
+
+## Processes
+
+| Process | Runs | When |
+| --- | --- | --- |
+| `moepie-server` | gateway, management API, web UI, synchronous JS middleware | always; inside the desktop app, `moepie serve`, the service or Docker |
+| Bun plugin host | provider plugins, tool plugins, async hooks | only with such a plugin installed |
+| WebView | the web UI | while the window is open |
+
+One process per machine owns the gateway. The desktop app connects to a moepie
+that already serves it, and starts its own otherwise.
+
+Synchronous middleware runs in an embedded JavaScript engine rather than in Bun,
+so one hook that hangs can be stopped alone and middleware needs no Bun.
+
+## Local and remote
+
+With a remote gateway selected, pages about providers, routing, groups, usage
+and the gateway talk to it. Agents, library and sessions always talk to the
+`moepie-server` on this machine.

@@ -1,0 +1,18 @@
+{
+  "name": "moepie",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.5.0",
+  "workspaces": ["web", "plugin-host"],
+  "scripts": {
+    "guard": "bun scripts/guard.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json && bun run --filter '*' typecheck",
+    "test": "bun test tests/guards",
+    "build": "bun run --filter './web' build",
+    "check": "bun run guard && bun run typecheck && bun run test && bun run build"
+  },
+  "devDependencies": {
+    "@types/bun": "1.5.0",
+    "typescript": "7.1.2"
+  }
+}
