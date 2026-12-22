@@ -9,7 +9,7 @@ use axum::{
     },
     response::Response,
 };
-use futures_util::stream;
+use futures_util::{StreamExt, stream};
 use moepie_protocol::chat::{Reply, Request};
 
 use crate::{Gateway, GatewayError, error};
@@ -73,7 +73,7 @@ pub(super) async fn forward(
     }
     // 0.1.17's upstreamHeaderWait applies before the response starts. A
     // provider may be silent much longer while producing the next body chunk.
-    let upstream = match tokio::time::timeout(Duration::from_secs(600), request.send()).await {
+    let mut upstream = match tokio::time::timeout(Duration::from_secs(600), request.send()).await {
         Ok(Ok(response)) => response,
         Ok(Err(e)) if !e.is_timeout() => {
             return error(StatusCode::BAD_GATEWAY, "cannot reach provider");
@@ -95,12 +95,19 @@ pub(super) async fn forward(
         .unwrap_or_default()
         .trim();
     let sse = mime.eq_ignore_ascii_case("text/event-stream");
-    if !sse && !mime.eq_ignore_ascii_case("application/json") {
+    let first = if !upstream.headers().contains_key(CONTENT_TYPE) {
+        let Some(prefix) = json_prefix(&mut upstream).await else {
+            return error(StatusCode::BAD_GATEWAY, "expected a JSON object");
+        };
+        Some(prefix)
+    } else if sse || mime.eq_ignore_ascii_case("application/json") {
+        None
+    } else {
         return error(
             StatusCode::BAD_GATEWAY,
             "expected a JSON or event-stream reply",
         );
-    }
+    };
     let mut reply = Response::builder().status(status);
     if sse {
         reply = reply
@@ -110,25 +117,39 @@ pub(super) async fn forward(
         reply = reply.header(CONTENT_TYPE, "application/json");
     }
     reply
-        .body(relay(upstream, Reply::new(&input.model, sse)))
+        .body(relay(upstream, first, Reply::new(&input.model, sse)))
         .expect("static reply headers")
+}
+
+// Without a media type, recognize a Chat object before committing the status.
+// Replay the bytes unchanged through the same model rewrite as typed JSON.
+async fn json_prefix(response: &mut reqwest::Response) -> Option<Bytes> {
+    let mut prefix = Vec::new();
+    while prefix.len() < 4096 {
+        let chunk = response.chunk().await.ok()??;
+        let sample = &chunk[..chunk.len().min(4096 - prefix.len())];
+        let start = sample.trim_ascii_start().first().copied();
+        prefix.extend_from_slice(&chunk);
+        if let Some(byte) = start {
+            return (byte == b'{').then(|| Bytes::from(prefix));
+        }
+    }
+    None
 }
 
 // The response body owns the upstream connection. Backpressure and client
 // cancellation propagate without a detached forwarding task or an event queue.
-fn relay(response: reqwest::Response, rewrite: Reply) -> Body {
-    let chunks = stream::try_unfold(Some((response, rewrite)), |state| async move {
-        let Some((mut response, mut rewrite)) = state else {
+fn relay(response: reqwest::Response, first: Option<Bytes>, rewrite: Reply) -> Body {
+    let source = stream::iter(first.map(Ok)).chain(response.bytes_stream());
+    let chunks = stream::try_unfold(Some((source, rewrite)), |state| async move {
+        let Some((mut source, mut rewrite)) = state else {
             return Ok::<_, io::Error>(None);
         };
-        while let Some(bytes) = response
-            .chunk()
-            .await
-            .map_err(|_| io::Error::other("provider stream interrupted"))?
-        {
+        while let Some(chunk) = source.next().await {
+            let bytes = chunk.map_err(|_| io::Error::other("provider stream interrupted"))?;
             let out = rewrite.push(&bytes);
             if !out.is_empty() {
-                return Ok(Some((out, Some((response, rewrite)))));
+                return Ok(Some((out, Some((source, rewrite)))));
             }
         }
         let tail = rewrite.finish();

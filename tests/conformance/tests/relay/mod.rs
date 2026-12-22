@@ -32,6 +32,38 @@ pub async fn context_error(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     cases.record("context length error and retry delay".into());
 }
 
+pub async fn json_replies(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
+    let body = format!(
+        r#"{{"choices":[{{"message":{{"role":"assistant","content":"{}"}}}}],"model":"m1"}}"#,
+        "x".repeat(96 * 1024)
+    );
+    let response = Response::builder()
+        .header("content-type", "application/json")
+        .body(Body::from(body.clone()))
+        .unwrap();
+    let (_, reply) = up.exchange(g.post(CHAT, REQUEST), response).await;
+    assert_eq!(reply.status(), 200);
+    assert_eq!(
+        reply.text().await.unwrap(),
+        body.replace("\"m1\"", "\"fake/m1\"")
+    );
+    cases.record("late model after 96 KiB of content".into());
+    let response = Response::new(Body::from(" \n{\"model\":\"m1\",\"choices\":[]}"));
+    let (_, reply) = up.exchange(g.post(CHAT, REQUEST), response).await;
+    assert_eq!(reply.status(), 200);
+    assert_eq!(reply.json::<Value>().await.unwrap()["choices"], json!([]));
+    cases.record("JSON reply without a media type".into());
+}
+
+pub async fn unknown_content(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
+    for body in ["", "  <html>not JSON</html>", "data: {}\n\n"] {
+        let response = Response::new(Body::from(body));
+        let (_, reply) = up.exchange(g.post(CHAT, REQUEST), response).await;
+        assert_eq!(reply.status(), 502);
+        cases.record(format!("untyped non-JSON reply {body:?}"));
+    }
+}
+
 pub async fn diagnostics(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     let date = "Wed, 21 Oct 2015 07:28:00 GMT";
     let error = r#"{"error":{"message":"quota exceeded for prov\u0069der-test","type":"rate_limit_error","code":101,"param":"provider-test","debug":"private"},"headers":{"cookie":"private"}}"#;

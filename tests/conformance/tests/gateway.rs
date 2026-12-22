@@ -344,9 +344,11 @@ async fn gateway_contract() {
     chat(&gateway, &mut upstream, &mut cases).await;
     streaming(&gateway, &mut upstream).await;
     cases.record("stream Chat before upstream EOF".into());
+    relay::json_replies(&gateway, &mut upstream, &mut cases).await;
     relay::context_error(&gateway, &mut upstream, &mut cases).await;
     let mut local = Cases::default();
     if !target.legacy {
+        relay::unknown_content(&gateway, &mut upstream, &mut local).await;
         relay::diagnostics(&gateway, &mut upstream, &mut local).await;
         local_only(&gateway, &mut upstream, &mut local).await;
         target.check_invalid_config().await;

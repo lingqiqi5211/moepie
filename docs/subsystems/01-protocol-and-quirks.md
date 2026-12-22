@@ -6,10 +6,11 @@ with its upstream name. It also changes literal `developer` message roles to
 `system`. It edits slices of the original request so opaque tool arguments,
 nested model fields, number spelling and whitespace survive the trip.
 
-For a JSON reply, only a top-level string `model` entirely within the first
-64 KiB can be restored to the requested name. Larger replies continue without
-buffering the rest. [Event streams](../contracts/sse-events.md) apply the
-same bound per line. See the [split-point tests](../../tests/unit-rust/tests/chat.rs).
+For a JSON reply, the gateway restores the first top-level string `model`
+wherever it occurs. The scanner skips quoted content, tracks nesting across
+chunks and saves at most 32 bytes of a key. Once it finds the model it passes
+the rest through unchanged. [Event streams](../contracts/sse-events.md) still
+use a 64 KiB prefix per line. See the [split-point tests](../../tests/unit-rust/tests/chat.rs).
 
 Cross-protocol translation, Responses, Messages, Gemini and per-vendor rules
 are pending. Accounts and provider selection belong to `moepie-core`.

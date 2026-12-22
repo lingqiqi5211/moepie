@@ -2,7 +2,11 @@
 //! Only the selected JSON strings change. In particular this preserves ordering,
 //! number spellings and opaque tool arguments in the caller's original bytes.
 
+mod json_model;
+
 use std::ops::Range;
+
+use json_model::JsonModel;
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -81,15 +85,15 @@ fn span(body: &[u8], value: &RawValue) -> Range<usize> {
     start..start + value.get().len()
 }
 
-// Wire replies can have very large tool outputs. Inspect only a bounded prefix
-// of a JSON object or SSE line and leave the rest opaque.
+// Bound the time an individual SSE line can hold up delivery. JSON replies
+// use a separate incremental scanner and never wait for an entire line.
 const PREFIX: usize = 64 * 1024;
 
 /// Restore the name the caller used in a JSON reply or each SSE data line.
 /// A partial line may end inside a UTF-8 sequence, escape or CRLF pair.
 pub struct Reply {
     model: Vec<u8>,
-    sse: bool,
+    json: Option<JsonModel>,
     pending: Vec<u8>,
     passthrough: bool,
 }
@@ -98,20 +102,19 @@ impl Reply {
     pub fn new(model: &str, sse: bool) -> Self {
         Self {
             model: serde_json::to_vec(model).expect("a JSON string"),
-            sse,
+            json: (!sse).then(JsonModel::default),
             pending: Vec::new(),
             passthrough: false,
         }
     }
 
     pub fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
+        if let Some(json) = &mut self.json {
+            return json.push(chunk, &self.model);
+        }
         let mut out = Vec::new();
-        if self.sse {
-            for line in chunk.split_inclusive(|&b| b == b'\n') {
-                self.part(line, line.ends_with(b"\n"), &mut out);
-            }
-        } else {
-            self.part(chunk, false, &mut out);
+        for line in chunk.split_inclusive(|&b| b == b'\n') {
+            self.part(line, line.ends_with(b"\n"), &mut out);
         }
         out
     }
@@ -141,12 +144,7 @@ impl Reply {
 
     fn flush(&mut self, out: &mut Vec<u8>) {
         let line = &self.pending;
-        let json = if self.sse {
-            line.strip_prefix(b"data:")
-        } else {
-            Some(line.as_slice())
-        };
-        if let Some(json) = json
+        if let Some(json) = line.strip_prefix(b"data:")
             && json.trim_ascii_start().first() == Some(&b'{')
             && let Some(value) = response_model(json)
         {

@@ -19,9 +19,11 @@ contacts a provider. The body needs a nonblank string `model`. Use
 first matching provider. The
 request limit is 16 MiB. The gateway builds fresh upstream headers and sends
 only the selected provider's bearer key. Client credentials, cookies and
-internal headers stay local. Redirects are disabled. Unexpected response types
-and connection failures return 502. A provider timeout before the response
-starts returns 504.
+internal headers stay local. Redirects are disabled. With no provider media
+type the gateway accepts a JSON object starting within the first 4 KiB and
+sets the JSON response type. This prefix check does not validate the rest of
+the reply. Unexpected response types and connection failures return 502.
+A provider timeout before the response starts returns 504.
 
 For a provider 4xx or 5xx response, the gateway keeps the status and a single
 valid `Retry-After` value (seconds or HTTP date). It extracts the error message,

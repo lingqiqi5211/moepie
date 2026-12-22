@@ -70,6 +70,24 @@ fn leaves_unknown_events_and_non_string_models_alone() {
 }
 
 #[test]
+fn late_json_model_is_replaced_without_holding_the_message() {
+    let mut reply = Reply::new("p/a\"b", false);
+    let start = br#"{"messages":[{"model":"other","content":""#;
+    let mut bytes = reply.push(start);
+    let payload = vec![b'x'; 96 * 1024];
+    bytes.extend(reply.push(&payload));
+    assert_eq!(bytes.len(), start.len() + payload.len());
+    assert!(bytes.starts_with(start) && bytes.ends_with(&payload));
+    let tail = r#"escaped \"model\":\"text\""}], "mo\u0064el" : "vend\"or", "n":1.20e-1}"#;
+    let mut end = Vec::new();
+    for byte in tail.as_bytes().chunks(1) {
+        end.extend(reply.push(byte));
+    }
+    end.extend(reply.finish());
+    assert_eq!(end, tail.replace(r#"vend\"or"#, r#"p/a\"b"#).as_bytes());
+}
+
+#[test]
 fn large_sse_records_progress_and_the_next_record_can_still_be_rewritten() {
     let mut reply = Reply::new("p/m", true);
     let mut out = reply.push(b"data: {\"model\":\"m\",\"delta\":\"");

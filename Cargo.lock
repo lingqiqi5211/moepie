@@ -895,6 +895,7 @@ dependencies = [
 name = "moepie-protocol"
 version = "0.2.0-alpha.0"
 dependencies = [
+ "memchr",
  "serde",
  "serde_json",
 ]
