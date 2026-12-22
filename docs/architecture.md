@@ -40,9 +40,13 @@ that goes around it.
   lockless volumes, including NFS without lockd (`ENOLCK`), only writers in
   the same process take turns. Run a single writer there. Atomic replacement
   still protects file integrity but separate processes can lose updates.
-  Contention times out with `Busy`. Permission and IO errors still stop the
-  update. A symlink and its target
-  share the target's lock, backup and recovery files. A slow reader cannot
+  Contention times out with `Busy`. Errors opening the file and permission
+  failures taking the OS lock still stop the update. The process reserves the
+  absolute path and, when available, the canonical path. Some SMB shares allow
+  opening a file but deny normalized name queries. If both name resolution
+  and file locking are unavailable, use one path spelling and a single writer.
+  A symlink and its target share the target's lock, backup and recovery files.
+  A slow reader cannot
   overwrite a newer cached value. An unreadable JSON value is
   recovered from `<file>.bak` or the last valid value in memory. The next update
   keeps the damaged bytes in `<file>.bad-<time>`. With no good copy, reading and

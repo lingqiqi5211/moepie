@@ -14,7 +14,7 @@ static WRITERS: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
 #[derive(Debug)]
 pub struct FileLock {
-    path: PathBuf,
+    paths: BTreeSet<PathBuf>,
     file: Option<File>,
 }
 
@@ -24,23 +24,34 @@ impl FileLock {
     pub fn take(path: &Path, wait: Duration) -> io::Result<FileLock> {
         let file = open(path)?;
         let start = Instant::now();
-        let path = path.canonicalize()?;
-        wait_for_lock(wait, || {
-            if WRITERS
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(path.clone())
-            {
-                Ok(())
-            } else {
-                Err(TryLockError::WouldBlock)
-            }
-        })?;
-        let mut guard = FileLock { path, file: None };
+        let mut guard = Self::reserve(path, wait, Path::canonicalize)?;
         if wait_for_lock(wait.saturating_sub(start.elapsed()), || file.try_lock())? {
             guard.file = Some(file);
         }
         Ok(guard)
+    }
+
+    fn reserve(
+        path: &Path,
+        wait: Duration,
+        canonicalize: impl FnOnce(&Path) -> io::Result<PathBuf>,
+    ) -> io::Result<Self> {
+        // SMB can allow opening a file but deny normalized name queries.
+        // Keep the absolute spelling even on success so intermittent failures
+        // cannot give two writers of the same path different reservations.
+        let mut paths = BTreeSet::from([std::path::absolute(path)?]);
+        if let Ok(resolved) = canonicalize(path) {
+            paths.insert(resolved);
+        }
+        wait_for_lock(wait, || {
+            let mut writers = WRITERS.lock().unwrap_or_else(PoisonError::into_inner);
+            if !writers.is_disjoint(&paths) {
+                return Err(TryLockError::WouldBlock);
+            }
+            writers.extend(paths.iter().cloned());
+            Ok(())
+        })?;
+        Ok(FileLock { paths, file: None })
     }
 
     /// False on a lockless volume. Other machines cannot be excluded there.
@@ -95,10 +106,10 @@ impl Drop for FileLock {
         if let Some(file) = self.file.take() {
             let _ = file.unlock();
         }
-        WRITERS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.path);
+        let mut writers = WRITERS.lock().unwrap_or_else(PoisonError::into_inner);
+        for path in &self.paths {
+            writers.remove(path);
+        }
     }
 }
 

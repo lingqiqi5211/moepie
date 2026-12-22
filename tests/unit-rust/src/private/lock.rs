@@ -1,8 +1,39 @@
 use std::{
     fs::TryLockError,
     io::{self, ErrorKind},
+    path::{Path, absolute},
     time::Duration,
 };
+
+use super::FileLock;
+
+#[test]
+fn a_failed_name_lookup_keeps_the_local_lock() {
+    let path = Path::new("share/settings.lock");
+    let full = absolute(path).unwrap();
+    let resolved = absolute("volume/settings.lock").unwrap();
+    let denied = |_: &Path| Err(io::Error::from(ErrorKind::PermissionDenied));
+    let working = |_: &Path| Ok(resolved.clone());
+    let first = FileLock::reserve(path, Duration::ZERO, denied).unwrap();
+    assert_eq!(
+        FileLock::reserve(&full, Duration::ZERO, working)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::TimedOut
+    );
+    drop(first);
+    let second = FileLock::reserve(path, Duration::ZERO, working).unwrap();
+    for other in [&full, &resolved] {
+        let busy = FileLock::reserve(
+            other,
+            Duration::ZERO,
+            |_| Err(ErrorKind::Unsupported.into()),
+        );
+        assert_eq!(busy.unwrap_err().kind(), ErrorKind::TimedOut);
+    }
+    drop(second);
+    FileLock::reserve(&resolved, Duration::ZERO, denied).unwrap();
+}
 
 #[test]
 fn lockless_volumes_can_still_update() {
