@@ -38,7 +38,6 @@ pub fn router(catalog: Catalog) -> Result<Router, reqwest::Error> {
         .redirect(redirect::Policy::none())
         .no_proxy()
         .connect_timeout(Duration::from_secs(10))
-        .read_timeout(Duration::from_secs(120))
         .build()?;
     let state = Gateway {
         catalog: Arc::new(catalog),

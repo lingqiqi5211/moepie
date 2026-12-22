@@ -1,4 +1,4 @@
-use std::io;
+use std::{io, time::Duration};
 
 use axum::{
     body::{Body, Bytes},
@@ -67,12 +67,14 @@ pub(super) async fn forward(
     if let Some(key) = model.provider.key() {
         request = request.bearer_auth(key);
     }
-    let upstream = match request.send().await {
-        Ok(response) => response,
-        Err(e) if e.is_timeout() => {
-            return error(StatusCode::GATEWAY_TIMEOUT, "provider timed out");
+    // 0.1.17's upstreamHeaderWait applies before the response starts. A
+    // provider may be silent much longer while producing the next body chunk.
+    let upstream = match tokio::time::timeout(Duration::from_secs(600), request.send()).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(e)) if !e.is_timeout() => {
+            return error(StatusCode::BAD_GATEWAY, "cannot reach provider");
         }
-        Err(_) => return error(StatusCode::BAD_GATEWAY, "cannot reach provider"),
+        _ => return error(StatusCode::GATEWAY_TIMEOUT, "provider timed out"),
     };
     let status = upstream.status();
     if status.is_client_error() || status.is_server_error() {

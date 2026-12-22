@@ -12,8 +12,10 @@ gateway does not grant cross-origin browser access. It has no gateway key or
 remote access mode yet. Never expose this listener through a forwarding proxy.
 
 Provider requests use a shared HTTP client with redirects and system proxy
-lookup disabled, a 10-second connection timeout and a 120-second read timeout.
-The gateway relays JSON and [event streams](../contracts/sse-events.md).
+lookup disabled and a 10-second connection timeout. The deadline for sending a
+Chat request and receiving response headers is ten minutes. Once headers arrive,
+quiet periods in a successful JSON reply or [event stream](../contracts/sse-events.md)
+do not cut off generation. A client disconnect releases the upstream connection.
 
 `moepie-server` also publishes the [management contract](../contracts/management.md)
 for the gateway and local backends. The two [management event streams](../contracts/sse-events.md#management-events)

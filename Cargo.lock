@@ -886,6 +886,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "tokio",
  "utoipa",
 ]
 
@@ -915,12 +916,16 @@ dependencies = [
 name = "moepie-unit-tests"
 version = "0.2.0-alpha.0"
 dependencies = [
+ "axum",
  "clap",
+ "futures-util",
  "jiff",
  "moepie-cli",
  "moepie-core",
+ "moepie-gateway",
  "moepie-protocol",
  "moepie-server",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",
