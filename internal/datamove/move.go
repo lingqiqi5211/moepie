@@ -273,6 +273,10 @@ func Preflight(exe, mode string) error {
 	if err != nil {
 		return err
 	}
+	// a move puts what is there aside: not a newer moepie's data
+	if err := appdir.UpgradedIn(p.Config); err != nil {
+		return err
+	}
 	for _, d := range []string{p.Config, p.Cache, p.SystemCache, p.Web} {
 		if d == "" {
 			continue

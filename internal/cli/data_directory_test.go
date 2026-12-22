@@ -70,7 +70,7 @@ func TestDataStartupDoesNotBlockLegacyConfigMigrate(t *testing.T) {
 }
 
 func TestNeedsData(t *testing.T) {
-	for _, args := range [][]string{nil, {"mcp", "image"}, {"claude-mcp-helper"}, {"serve"}, {"web"}, {"tui"}, {"app"}, {"tool", "image"}, {"daemon", "start"}, {"data-directory", "status"}} {
+	for _, args := range [][]string{nil, {"mcp", "image"}, {"claude-mcp-helper"}, {"serve"}, {"web"}, {"tui"}, {"app"}, {"tool", "image"}, {"daemon", "start"}, {"data-directory", "status"}, {"agy", "run", "--help"}} {
 		if !needsData(args) {
 			t.Errorf("business entry bypasses startup: %v", args)
 		}
@@ -113,5 +113,73 @@ func TestWindowEntry(t *testing.T) {
 		if windowEntry(args) {
 			t.Errorf("terminal command shows a dialog: %v", args)
 		}
+	}
+}
+
+// A data folder a newer moepie has upgraded is left exactly as it is by
+// every command that would read or write it, the move's own included; what
+// needs no data still answers.
+func TestUpgradedDataIsLeftAlone(t *testing.T) {
+	r := t.TempDir()
+	testenv.SetHome(t, filepath.Join(r, "home"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(r, "cfg"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(r, "cache"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(r, "local"))
+	t.Setenv("APPIMAGE", "")
+	dir := filepath.Join(r, "cfg", appdir.AppName)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"providers.json": `{"format":2}`, appdir.UpgradedName: `{"version":"0.2.0","rollback":"moepie rollback"}`} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := func() string {
+		var b strings.Builder
+		err := filepath.WalkDir(r, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			b.WriteString(p)
+			if !d.IsDir() {
+				body, err := os.ReadFile(p)
+				if err != nil {
+					return err
+				}
+				b.Write(body)
+			}
+			b.WriteByte('\n')
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	before := files()
+	// no window entry: its dialog would wait for a click
+	for _, args := range [][]string{{"serve"}, {"web"}, {"tui"}, {"daemon", "start"}, {"mcp", "image"}, {"statusline"}, {"healthcheck"}, {"agy", "run", "--help"},
+		{"uninstall", "--data-after"}, {"data-directory", "status"}, {"data-directory", "cancel"}, {"data-directory", "migrate"}} {
+		err := dataStartup(args)
+		if processDataLease != nil {
+			processDataLease()
+			processDataLease = nil
+		}
+		if err == nil || !strings.Contains(err.Error(), "moepie rollback") {
+			t.Errorf("%v opened a newer moepie's data: %v", args, err)
+		}
+	}
+	for _, args := range [][]string{{"version"}, {"licenses"}, {"help"}, {"--help"}, {"serve", "--help"}} {
+		if err := dataStartup(args); err != nil {
+			t.Errorf("%v needs no data: %v", args, err)
+		}
+		// the whole command, its start-up moves included
+		if _, err := printed(t, func() error { return run(args) }); err != nil {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	if after := files(); after != before {
+		t.Errorf("files changed:\n%s\nwere:\n%s", after, before)
 	}
 }

@@ -85,3 +85,25 @@ func TestWritableMissingDirectoryDoesNotCreateIt(t *testing.T) {
 		t.Fatalf("writability probe left files or directories: %v", entries)
 	}
 }
+
+// A move renames what is in its destination aside. A folder a newer moepie
+// has upgraded is in use by that one, so no move to it begins.
+func TestNoMoveOntoUpgradedData(t *testing.T) {
+	e := exe(t)
+	p := installedData(t, e)
+	write(t, filepath.Join(appdir.PortableData(e), "settings.json"), `{}`)
+	marker := filepath.Join(p.Config, appdir.UpgradedName)
+	write(t, marker, `{"version":"0.2.0"}`)
+	if tx, err := Prepare(e, appdir.ModePortable, appdir.ModeInstalled, nil); err == nil {
+		t.Fatalf("a move onto a newer moepie's data was prepared: %+v", tx)
+	}
+	if tx, err := Status(e); err != nil || tx != nil {
+		t.Fatalf("a refused move was recorded: %+v, %v", tx, err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Prepare(e, appdir.ModePortable, appdir.ModeInstalled, nil); err != nil {
+		t.Fatalf("a move back to 0.1.x data is refused: %v", err)
+	}
+}

@@ -402,7 +402,12 @@ func run(args []string) error {
 			return codexrelay.Main(args[1:], gateway.CodexRelay())
 		}
 	}
-	startUp()
+	// `magpie version` and the like answer whatever is in the data folder
+	// (needsData), so they come here with a newer moepie's too: its files
+	// aren't this one's to move
+	if needsData(args) || !dataUpgraded() {
+		startUp()
+	}
 	// a provider added, edited or removed, or a list fetched anew, reaches
 	// the model lists agents keep in files of their own, behind the save
 	// that changed it (agent.SyncCatalogSoon)
