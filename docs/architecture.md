@@ -35,9 +35,13 @@ Both go through `moepie-core`, and `scripts/guard.ts` fails the build on code
 that goes around it.
 
 - `fs_store::write_atomic` replaces a file whole. `fs_store::StateFile` keeps one
-  JSON value: writers in several processes take turns, and a file that can't be
-  parsed is kept as `<file>.bad-<time>` and read from `<file>.bak`. With no good
-  copy, reading and writing both fail and the file stays as it is.
+  JSON value. Writers in several processes take turns. If the filesystem cannot
+  lock the file, updates fail before changing state. A symlink and its target
+  share the target's lock, backup and recovery files. A slow reader cannot
+  overwrite a newer cached value. An unreadable JSON value is
+  recovered from `<file>.bak` or the last valid value in memory. The next update
+  keeps the damaged bytes in `<file>.bad-<time>`. With no good copy, reading and
+  writing both fail and the file stays as it is.
 - `proc::Command` runs a program in a process group of its own, without a console
   window. When it ends or its handle is dropped, whatever it started ends too.
   A process that must outlive moepie can't be started this way.

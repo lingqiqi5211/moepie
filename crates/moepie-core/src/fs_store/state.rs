@@ -22,7 +22,7 @@ pub struct StateFile<T> {
     path: PathBuf,
     clock: Arc<dyn Clock>,
     /// What the file was last known to hold.
-    last: Mutex<Option<Arc<T>>>,
+    last: Mutex<Snapshot<T>>,
     /// Held through a change, disk included: one writer at a time is its point.
     writing: Mutex<()>,
 }
@@ -47,6 +47,28 @@ pub enum StoreError {
     Busy { path: PathBuf },
 }
 
+struct Snapshot<T> {
+    revision: u64,
+    path: PathBuf,
+    value: Option<Arc<T>>,
+}
+
+impl<T> Snapshot<T> {
+    fn get(&self, path: &Path) -> Option<Arc<T>> {
+        if self.path == path {
+            self.value.clone()
+        } else {
+            None
+        }
+    }
+
+    fn replace(&mut self, path: PathBuf, value: Option<Arc<T>>) {
+        self.revision = self.revision.wrapping_add(1);
+        self.path = path;
+        self.value = value;
+    }
+}
+
 struct Found<T> {
     value: Option<Arc<T>>,
     bad: Option<Bad>,
@@ -62,17 +84,25 @@ impl<T: Serialize + DeserializeOwned> StateFile<T> {
         Self {
             path: path.into(),
             clock,
-            last: Mutex::new(None),
+            last: Mutex::new(Snapshot {
+                revision: 0,
+                path: PathBuf::new(),
+                value: None,
+            }),
             writing: Mutex::new(()),
         }
     }
 
     /// What the file holds now, or `None` when there is no file.
     pub fn read(&self) -> Result<Option<Loaded<T>>, StoreError> {
-        let found = match self.find() {
+        // No mutex across disk IO or user deserialization. A slow read may
+        // return its own snapshot, but must never undo a more recent update.
+        let revision = locked(&self.last).revision;
+        let path = self.target()?;
+        let found = match self.find(&path) {
             Ok(found) => found,
             Err(problem) => {
-                let Some(value) = locked(&self.last).clone() else {
+                let Some(value) = locked(&self.last).get(&path) else {
                     return Err(problem);
                 };
                 return Ok(Some(Loaded {
@@ -82,7 +112,10 @@ impl<T: Serialize + DeserializeOwned> StateFile<T> {
             }
         };
         let problem = found.bad.map(|bad| self.unreadable(bad.why));
-        locked(&self.last).clone_from(&found.value);
+        let mut last = locked(&self.last);
+        if last.revision == revision {
+            last.replace(path, found.value.clone());
+        }
         Ok(found.value.map(|value| Loaded { value, problem }))
     }
 
@@ -95,32 +128,40 @@ impl<T: Serialize + DeserializeOwned> StateFile<T> {
     {
         const WAIT: Duration = Duration::from_secs(10);
         let _one = locked(&self.writing);
-        let _lock = FileLock::take(&self.beside(".lock"), WAIT).map_err(|e| match e.kind() {
+        // Derive all companion names from the same target, even for a dangling link.
+        let path = self.target()?;
+        let _lock = FileLock::take(&beside(&path, ".lock"), WAIT).map_err(|e| match e.kind() {
             ErrorKind::TimedOut => StoreError::Busy {
                 path: self.path.clone(),
             },
             _ => self.io(e),
         })?;
 
-        let found = self.find()?;
+        let found = self.find(&path)?;
         let mut value = found.value.as_deref().cloned().unwrap_or_default();
         let result = change(&mut value);
-        let mut bytes = serde_json::to_vec_pretty(&value).map_err(|e| self.io(e.into()))?;
+        // A custom serializer can include the value in its error, even in Debug.
+        let mut bytes = serde_json::to_vec_pretty(&value).map_err(|_| {
+            self.io(io::Error::new(
+                ErrorKind::InvalidData,
+                "cannot encode state as JSON",
+            ))
+        })?;
         bytes.push(b'\n');
 
         if let Some(bad) = found.bad {
-            self.set_aside(&bad.bytes).map_err(|e| self.io(e))?;
+            self.set_aside(&path, &bad.bytes).map_err(|e| self.io(e))?;
         }
         // The copy goes first: if the machine goes down during the second write
         // and ruins the file, the copy already holds the change.
-        write_atomic(&self.beside(".bak"), &bytes, Access::Private).map_err(|e| self.io(e))?;
-        write_atomic(&self.path, &bytes, Access::Private).map_err(|e| self.io(e))?;
-        *locked(&self.last) = Some(Arc::new(value));
+        write_atomic(&beside(&path, ".bak"), &bytes, Access::Private).map_err(|e| self.io(e))?;
+        write_atomic(&path, &bytes, Access::Private).map_err(|e| self.io(e))?;
+        locked(&self.last).replace(path, Some(Arc::new(value)));
         Ok(result)
     }
 
-    fn find(&self) -> Result<Found<T>, StoreError> {
-        let Some(bytes) = read(&self.path).map_err(|e| self.io(e))? else {
+    fn find(&self, path: &Path) -> Result<Found<T>, StoreError> {
+        let Some(bytes) = read(path).map_err(|e| self.io(e))? else {
             // Replacing a file never removes it, so one that is gone was taken
             // away on purpose, and its copy is not brought back.
             return Ok(Found {
@@ -138,11 +179,11 @@ impl<T: Serialize + DeserializeOwned> StateFile<T> {
             Err(why) => why,
         };
         // the copy before memory: another process may have written since
-        let copy = read(&self.beside(".bak")).ok().flatten();
+        let copy = read(&beside(path, ".bak")).ok().flatten();
         let good = copy
             .and_then(|bytes| parse(&bytes).ok())
             .map(Arc::new)
-            .or_else(|| locked(&self.last).clone());
+            .or_else(|| locked(&self.last).get(path));
         match good {
             Some(value) => Ok(Found {
                 value: Some(value),
@@ -152,7 +193,7 @@ impl<T: Serialize + DeserializeOwned> StateFile<T> {
         }
     }
 
-    fn set_aside(&self, bytes: &[u8]) -> io::Result<()> {
+    fn set_aside(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         let stamp = self.clock.now().strftime("%Y%m%d-%H%M%S").to_string();
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
@@ -163,7 +204,7 @@ impl<T: Serialize + DeserializeOwned> StateFile<T> {
                 1 => format!(".bad-{stamp}"),
                 n => format!(".bad-{stamp}-{n}"),
             };
-            match options.open(self.beside(&suffix)) {
+            match options.open(beside(path, &suffix)) {
                 Ok(mut file) => {
                     file.write_all(bytes)?;
                     return file.sync_all();
@@ -175,10 +216,8 @@ impl<T: Serialize + DeserializeOwned> StateFile<T> {
         Err(io::Error::other("no free name to keep the bad file under"))
     }
 
-    fn beside(&self, suffix: &str) -> PathBuf {
-        let mut path = OsString::from(&self.path);
-        path.push(suffix);
-        path.into()
+    fn target(&self) -> Result<PathBuf, StoreError> {
+        super::atomic::link_target(&self.path).map_err(|e| self.io(e))
     }
 
     fn io(&self, source: io::Error) -> StoreError {
@@ -198,6 +237,12 @@ impl<T: Serialize + DeserializeOwned> StateFile<T> {
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = OsString::from(path);
+    name.push(suffix);
+    name.into()
 }
 
 fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {

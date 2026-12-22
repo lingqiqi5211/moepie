@@ -86,7 +86,7 @@ fn is_sharing_violation(e: &io::Error) -> bool {
 }
 
 /// The file at the end of the symlinks at `path`, there or not.
-fn link_target(path: &Path) -> io::Result<PathBuf> {
+pub(super) fn link_target(path: &Path) -> io::Result<PathBuf> {
     let mut path = path.to_path_buf();
     for _ in 0..40 {
         match fs::read_link(&path) {
@@ -171,19 +171,30 @@ fn remove_stale_temps(path: &Path, dir: &Path) {
     let (Ok(prefix), Ok(entries)) = (temp_prefix(path), fs::read_dir(dir)) else {
         return;
     };
-    let prefix = prefix.to_string_lossy();
-    for entry in entries.flatten() {
+    let Some(prefix) = prefix.to_str() else {
+        return;
+    };
+    // Cleanup is best effort. A large directory must not stall a write.
+    for entry in entries.take(4096).flatten() {
         let name = entry.file_name();
-        let name = name.to_string_lossy();
         let ours = name
-            .strip_prefix(&*prefix)
+            .to_str()
+            .and_then(|name| name.strip_prefix(prefix))
             .and_then(|rest| rest.strip_suffix(".tmp"))
-            .is_some_and(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit() || c == '-'));
+            .and_then(|id| id.split_once('-'))
+            .is_some_and(|(pid, count)| {
+                pid.parse::<u32>()
+                    .is_ok_and(|n| n != 0 && n.to_string() == pid)
+                    && count.parse::<u64>().is_ok_and(|n| n.to_string() == count)
+            });
         let age = || {
             let written = entry.metadata().and_then(|m| m.modified()).ok()?;
             SystemTime::now().duration_since(written).ok()
         };
-        if ours && age().is_some_and(|age| age > STALE) {
+        if ours
+            && entry.file_type().is_ok_and(|ty| ty.is_file())
+            && age().is_some_and(|age| age > STALE)
+        {
             let _ = fs::remove_file(entry.path());
         }
     }

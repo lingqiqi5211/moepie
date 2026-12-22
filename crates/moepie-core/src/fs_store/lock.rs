@@ -14,26 +14,34 @@ pub struct FileLock(File);
 
 impl FileLock {
     /// Waits up to `wait` for the lock on `path`, then fails with `TimedOut`.
-    /// A file system that has no locks, as some network homes, gives one that
-    /// holds nobody off, so that moepie still runs there.
+    /// If the filesystem cannot lock the file, callers must not write.
     pub fn take(path: &Path, wait: Duration) -> io::Result<FileLock> {
         let file = open(path)?;
-        let start = Instant::now();
-        loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(FileLock(file)),
-                Err(TryLockError::WouldBlock) if start.elapsed() < wait => {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                Err(TryLockError::WouldBlock) => return Err(ErrorKind::TimedOut.into()),
-                Err(TryLockError::Error(e)) if e.kind() == ErrorKind::Unsupported => {
-                    return Ok(FileLock(file));
-                }
-                Err(TryLockError::Error(e)) => return Err(e),
+        wait_for_lock(wait, || file.try_lock())?;
+        Ok(FileLock(file))
+    }
+}
+
+fn wait_for_lock(
+    wait: Duration,
+    mut attempt: impl FnMut() -> Result<(), TryLockError>,
+) -> io::Result<()> {
+    let start = Instant::now();
+    loop {
+        match attempt() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::WouldBlock) if start.elapsed() < wait => {
+                thread::sleep(Duration::from_millis(5));
             }
+            Err(TryLockError::WouldBlock) => return Err(ErrorKind::TimedOut.into()),
+            Err(TryLockError::Error(e)) => return Err(e),
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/lock.rs"]
+mod tests;
 
 impl Drop for FileLock {
     fn drop(&mut self) {

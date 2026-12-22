@@ -36,7 +36,6 @@ fn named(dir: &Path, part: &str) -> Vec<PathBuf> {
 }
 
 #[test]
-
 fn helper_program() {
     let Some(role) = role() else { return };
     let (what, path) = role.split_once(' ').unwrap();
@@ -137,6 +136,8 @@ fn only_old_leftovers_of_the_same_file_are_removed() {
     for (name, modified) in [
         (".a.json.1-1.tmp", old),
         (".a.json.1-2.tmp", SystemTime::now()),
+        (".a.json.123.tmp", old),
+        (".a.json.1-2-3.tmp", old),
         (".a.json.bak.1-1.tmp", old),
         (".b.json.1-1.tmp", old),
     ] {
@@ -149,7 +150,14 @@ fn only_old_leftovers_of_the_same_file_are_removed() {
     left.sort();
     assert_eq!(
         left,
-        [".a.json.1-2.tmp", ".a.json.bak.1-1.tmp", ".b.json.1-1.tmp"].map(|name| home.path(name))
+        [
+            ".a.json.1-2-3.tmp",
+            ".a.json.1-2.tmp",
+            ".a.json.123.tmp",
+            ".a.json.bak.1-1.tmp",
+            ".b.json.1-1.tmp",
+        ]
+        .map(|name| home.path(name))
     );
 }
 
@@ -212,6 +220,76 @@ fn a_symlink_stays_and_its_file_is_written() {
     }
     symlink("loop", home.path("loop")).unwrap();
     assert!(write_atomic(&home.path("loop"), b"1", Access::Shared).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn state_aliases_use_the_targets_lock_backup_and_recovery_files() {
+    use std::os::unix::fs::symlink;
+
+    let home = TestSandbox::new();
+    let path = home.path("state.json");
+    let link = home.path("alias.json");
+    symlink("state.json", &link).unwrap();
+    let alias = state(&link);
+    alias.update(|a| a.insert("one".into(), 1)).unwrap();
+    assert!(beside(&path, ".lock").exists());
+    assert!(!beside(&link, ".lock").exists());
+    assert_eq!(
+        fs::read(beside(&path, ".bak")).unwrap(),
+        fs::read(&path).unwrap()
+    );
+    state(&path).update(|a| a.insert("two".into(), 2)).unwrap();
+    fs::write(&path, b"{").unwrap();
+    assert_eq!(alias.read().unwrap().unwrap().value["two"], 2);
+    alias.update(|a| a.insert("three".into(), 3)).unwrap();
+    assert_eq!(named(home.home(), "state.json.bad-").len(), 1);
+    assert!(link.is_symlink());
+}
+
+#[test]
+fn a_slow_reader_cannot_roll_back_the_last_known_value() {
+    use std::{
+        cell::Cell,
+        sync::mpsc::{self, Receiver, Sender},
+    };
+
+    // Pause one reader between taking a disk snapshot and publishing it.
+    thread_local! {
+        static PAUSE: Cell<Option<(Sender<()>, Receiver<()>)>> = const { Cell::new(None) };
+    }
+    #[derive(Clone, Default, serde::Serialize)]
+    struct Counter(u32);
+    impl<'de> serde::Deserialize<'de> for Counter {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            let n = u32::deserialize(d)?;
+            if let Some((ready, resume)) = PAUSE.take() {
+                ready.send(()).unwrap();
+                resume.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            Ok(Self(n))
+        }
+    }
+
+    let home = TestSandbox::new();
+    let path = home.path("counter.json");
+    let counter = StateFile::<Counter>::new(&path, Arc::new(SystemClock));
+    counter.update(|v| v.0 = 1).unwrap();
+    let (ready, started) = mpsc::channel();
+    let (resume, go) = mpsc::channel();
+    thread::scope(|scope| {
+        let reader = &counter;
+        scope.spawn(move || {
+            PAUSE.set(Some((ready, go)));
+            reader.read().unwrap();
+        });
+        started.recv_timeout(Duration::from_secs(10)).unwrap();
+        counter.update(|v| v.0 = 2).unwrap();
+        resume.send(()).unwrap();
+    });
+    fs::remove_file(beside(&path, ".bak")).unwrap();
+    fs::write(&path, "{").unwrap();
+    assert_eq!(counter.read().unwrap().unwrap().value.0, 2);
 }
 
 #[test]
@@ -277,6 +355,27 @@ fn a_ruined_file_without_a_copy_is_never_written_over() {
         );
     }
     assert_eq!(fs::read(&path).unwrap(), secret);
+}
+
+#[test]
+fn a_serialization_error_does_not_disclose_the_value_or_replace_the_file() {
+    #[derive(Clone, Default, serde::Deserialize)]
+    struct Secret(String);
+
+    impl serde::Serialize for Secret {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom(&self.0))
+        }
+    }
+
+    let home = TestSandbox::new();
+    let path = home.path("logins.json");
+    fs::write(&path, r#""previous""#).unwrap();
+    let state = StateFile::<Secret>::new(&path, Arc::new(SystemClock));
+    let error = state.update(|s| s.0 = "fixture-secret".into()).unwrap_err();
+    assert!(!format!("{error} {error:?}").contains("fixture-secret"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), r#""previous""#);
+    assert!(!beside(&path, ".bak").exists());
 }
 
 #[test]
