@@ -1,0 +1,165 @@
+//! Protocol-independent values. Wire keys and IO stay in the codecs and gateway.
+use serde_json::Value;
+use std::collections::HashMap;
+
+#[derive(Default)]
+pub struct Request {
+    /// Keep system block boundaries until the destination codec flattens them.
+    pub instructions: Vec<Part>,
+    pub turns: Vec<Turn>,
+    pub tools: Vec<Tool>,
+    /// Restore only names that the caller declared, never split arbitrary `__` names.
+    pub aliases: HashMap<String, ToolAlias>,
+    pub choice: Option<Choice>,
+    pub parallel: Option<bool>,
+    pub max_tokens: Option<u64>,
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub effort: Option<String>,
+    pub tier: Option<String>,
+    pub cache_key: Option<String>,
+    /// A flattened JSON schema or JSON object constraint.
+    pub format: Option<Value>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ToolKind {
+    Function,
+    Custom,
+    ClientSearch,
+}
+
+pub struct ToolAlias {
+    pub namespace: String,
+    pub name: String,
+    pub kind: ToolKind,
+}
+
+pub struct Tool {
+    pub name: String,
+    pub description: String,
+    pub schema: Option<Value>,
+    pub strict: Option<bool>,
+    pub cache: Option<CacheBoundary>,
+}
+
+pub enum Choice {
+    Auto,
+    None,
+    Required,
+    Named(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+pub struct Turn {
+    pub role: Role,
+    pub parts: Vec<Part>,
+}
+
+pub struct Part {
+    pub content: Content,
+    pub cache: Option<CacheBoundary>,
+    pub signature: Option<Opaque>,
+}
+
+impl From<Content> for Part {
+    fn from(content: Content) -> Self {
+        Self {
+            content,
+            cache: None,
+            signature: None,
+        }
+    }
+}
+
+pub struct CacheBoundary {
+    pub ttl: Option<String>,
+}
+
+/// Only the issuing codec can interpret or replay this data.
+pub struct Opaque {
+    pub issuer: String,
+    pub data: String,
+}
+
+pub enum Content {
+    Text(String),
+    Image {
+        url: String,
+        detail: String,
+    },
+    File {
+        media_type: String,
+        data: String,
+        file_id: String,
+    },
+    Thinking(String),
+    Redacted(Opaque),
+    Call {
+        id: String,
+        name: String,
+        arguments: String,
+    },
+    Result {
+        call_id: String,
+        parts: Vec<Part>,
+        failed: bool,
+    },
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    #[default]
+    End,
+    Tools,
+    Limit,
+    Filter,
+}
+
+/// Input includes cached tokens. Output includes reasoning. Missing provider
+/// counters are distinct from zero, including on an early usage snapshot.
+#[derive(Default, Clone, Copy)]
+pub struct Usage {
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub cache_write: Option<u64>,
+    pub cache_write_1h: Option<u64>,
+    pub reasoning: Option<u64>,
+}
+
+impl Usage {
+    pub fn update(&mut self, later: Self) {
+        self.input = later.input.or(self.input);
+        self.output = later.output.or(self.output);
+        self.cache_read = later.cache_read.or(self.cache_read);
+        self.cache_write = later.cache_write.or(self.cache_write);
+        self.cache_write_1h = later.cache_write_1h.or(self.cache_write_1h);
+        self.reasoning = later.reasoning.or(self.reasoning);
+    }
+}
+
+/// Call indexes are dense within one generation. The decoder maps wire IDs
+/// and sparse indexes before the collector sees any fragments.
+pub enum Event {
+    Start(String),
+    Text(String),
+    Thinking(String),
+    Call {
+        index: usize,
+        id: String,
+        name: String,
+    },
+    Arguments {
+        index: usize,
+        delta: String,
+    },
+    Usage(Usage),
+    Stop(Stop),
+    Complete,
+}

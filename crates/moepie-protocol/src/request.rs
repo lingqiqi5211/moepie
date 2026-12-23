@@ -1,0 +1,371 @@
+//! Decode only when the caller and upstream speak different protocols.
+mod encode;
+pub(crate) mod history;
+pub(crate) mod tools;
+
+use crate::{Protocol, array, ir::*, string};
+use serde_json::{Value, json};
+
+pub use encode::upstream;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum InputError {
+    Invalid,
+    ImageHandle,
+}
+
+pub fn parse(source: Protocol, bytes: &[u8]) -> Result<Request, InputError> {
+    let v: Value = serde_json::from_slice(bytes).map_err(|_| InputError::Invalid)?;
+    if source == Protocol::Responses
+        && array(&v["input"]).iter().any(|item| {
+            array(&item["content"])
+                .iter()
+                .chain(array(&item["output"]))
+                .any(|p| {
+                    p["type"] == "input_image"
+                        && string(&p["image_url"]).is_empty()
+                        && p["file_id"].is_string()
+                })
+        })
+    {
+        return Err(InputError::ImageHandle);
+    }
+    decode(source, v).ok_or(InputError::Invalid)
+}
+
+fn decode(source: Protocol, mut v: Value) -> Option<Request> {
+    v.as_object()?;
+    if source == Protocol::Responses {
+        tools::search_history(&mut v)?;
+    }
+    tools::lift(&mut v, source)?;
+    let mut request = Request::default();
+    match source {
+        Protocol::Chat => {
+            request.max_tokens = v["max_completion_tokens"]
+                .as_u64()
+                .filter(|n| *n != 0)
+                .or(v["max_tokens"].as_u64());
+            request.effort = effort(&v["reasoning_effort"]);
+            let format = &v["response_format"];
+            if format["type"] == "json_schema" && format["json_schema"].is_object() {
+                let mut flat = format["json_schema"].clone();
+                flat["type"] = json!("json_schema");
+                request.format = Some(flat);
+            } else if format["type"] == "json_object" {
+                request.format = Some(format.clone());
+            }
+            let messages = std::mem::take(v["messages"].as_array_mut()?);
+            for m in &history::normalize_chat(messages) {
+                chat_turn(&mut request, m)?;
+            }
+        }
+        Protocol::Responses => {
+            request.max_tokens = v["max_output_tokens"].as_u64();
+            request.instruction(&v["instructions"], false);
+            request.effort = effort(&v["reasoning"]["effort"]);
+            let format = &v["text"]["format"];
+            if matches!(string(&format["type"]), "json_object" | "json_schema") {
+                request.format = Some(format.clone());
+            }
+            if let Some(text) = v["input"].as_str() {
+                request.push(Role::User, vec![Content::Text(text.into()).into()], true);
+            } else {
+                let mut replied = false;
+                let items = std::mem::take(v["input"].as_array_mut()?);
+                for item in &history::normalize_responses(items) {
+                    if item["type"] == "configuration_update" && v["reasoning"].is_object() {
+                        if let Some(next) = effort(&item["reasoning"]["effort"]) {
+                            request.effort = Some(next);
+                        }
+                        continue;
+                    }
+                    responses_item(&mut request, item, replied)?;
+                    replied |= item["role"] == "assistant"
+                        || matches!(
+                            string(&item["type"]),
+                            "function_call"
+                                | "function_call_output"
+                                | "custom_tool_call"
+                                | "custom_tool_call_output"
+                                | "reasoning"
+                        );
+                }
+            }
+        }
+    }
+    request.temperature = v["temperature"].as_f64();
+    request.top_p = v["top_p"].as_f64();
+    request.parallel = v["parallel_tool_calls"].as_bool();
+    request.cache_key = v["prompt_cache_key"].as_str().map(str::to_owned);
+    request.tier = v["service_tier"].as_str().map(str::to_owned);
+    tools::parse(&mut request, &v)?;
+    Some(request)
+}
+
+impl Request {
+    fn push(&mut self, role: Role, parts: Vec<Part>, merge: bool) {
+        if merge
+            && let Some(last) = self.turns.last_mut()
+            && last.role == role
+        {
+            last.parts.extend(parts);
+        } else {
+            self.turns.push(Turn { role, parts });
+        }
+    }
+
+    fn instruction(&mut self, content: &Value, replied: bool) {
+        if replied {
+            let text = text(content);
+            if text.is_empty() {
+                return;
+            }
+            let reminder = format!("<system-reminder>\n{text}\n</system-reminder>");
+            self.push(Role::User, vec![Content::Text(reminder).into()], true);
+            return;
+        }
+        let mut blocks = parts(content)
+            .into_iter()
+            .filter(|part| matches!(&part.content, Content::Text(s) if !s.is_empty()))
+            .peekable();
+        if blocks.peek().is_some() && !self.instructions.is_empty() {
+            self.instructions.push(Content::Text("\n\n".into()).into());
+        }
+        self.instructions.extend(blocks);
+    }
+}
+
+fn effort(v: &Value) -> Option<String> {
+    let value = v.as_str()?.trim().to_ascii_lowercase();
+    match value.as_str() {
+        "minimal" | "none" => Some("low".into()),
+        "ultra" => Some("max".into()),
+        "low" | "medium" | "high" | "xhigh" | "max" => Some(value),
+        _ => None,
+    }
+}
+
+pub(crate) fn text(v: &Value) -> String {
+    if let Some(s) = v.as_str() {
+        return s.into();
+    }
+    array(v).iter().map(|part| string(&part["text"])).collect()
+}
+
+pub(crate) fn reasoning(m: &Value) -> String {
+    for field in ["reasoning_content", "reasoning"] {
+        if let Some(s) = m[field].as_str().filter(|s| !s.is_empty()) {
+            return s.into();
+        }
+    }
+    array(&m["reasoning_details"])
+        .iter()
+        .map(|part| {
+            part["text"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| string(&part["summary"]))
+        })
+        .collect()
+}
+
+fn cache(v: &Value) -> Option<CacheBoundary> {
+    (v["cache_control"]["type"] == "ephemeral").then(|| CacheBoundary {
+        ttl: v["cache_control"]["ttl"].as_str().map(str::to_owned),
+    })
+}
+
+fn parts(v: &Value) -> Vec<Part> {
+    if let Some(s) = v.as_str() {
+        return vec![Content::Text(s.into()).into()];
+    }
+    array(v)
+        .iter()
+        .filter_map(|p| {
+            let content = match string(&p["type"]) {
+                "text" | "input_text" | "output_text" => Content::Text(p["text"].as_str()?.into()),
+                "image_url" | "input_image" => {
+                    let image = &p["image_url"];
+                    let url = image.as_str().or_else(|| image["url"].as_str())?;
+                    let detail = image["detail"]
+                        .as_str()
+                        .unwrap_or_else(|| string(&p["detail"]));
+                    Content::Image {
+                        url: url.into(),
+                        detail: detail.trim().to_ascii_lowercase(),
+                    }
+                }
+                "file" => attachment(&p["file"])?,
+                "input_audio" => {
+                    let audio = &p["input_audio"];
+                    let data = audio["data"].as_str().filter(|s| !s.is_empty())?;
+                    let format = string(&audio["format"]).trim().to_ascii_lowercase();
+                    let media_type = match format.as_str() {
+                        "" => "audio/wav".into(),
+                        "mpeg" => "audio/mp3".into(),
+                        f if f.contains('/') => format,
+                        f => format!("audio/{f}"),
+                    };
+                    Content::File {
+                        media_type,
+                        data: data.into(),
+                        file_id: String::new(),
+                    }
+                }
+                "thinking" => Content::Thinking(text(&p["thinking"])),
+                _ => return None,
+            };
+            let mut part = Part::from(content);
+            part.cache = cache(p);
+            Some(part)
+        })
+        .collect()
+}
+
+fn attachment(file: &Value) -> Option<Content> {
+    let mut data = string(&file["file_data"]);
+    let mut mime = "";
+    if let Some((head, body)) = data.strip_prefix("data:").and_then(|s| s.split_once(',')) {
+        mime = head.split(';').next().unwrap_or_default();
+        data = body;
+    }
+    let file_id = if data.is_empty() {
+        file["file_id"].as_str().filter(|s| !s.is_empty())?
+    } else {
+        ""
+    };
+    if mime.is_empty() {
+        mime = match string(&file["filename"])
+            .rsplit('.')
+            .next()?
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "pdf" => "application/pdf",
+            "txt" => "text/plain",
+            "json" => "application/json",
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "csv" => "text/csv",
+            _ => "application/octet-stream",
+        };
+    }
+    Some(Content::File {
+        media_type: mime.into(),
+        data: data.into(),
+        file_id: file_id.into(),
+    })
+}
+
+fn result(id: &Value, output: &Value) -> Part {
+    let mut content = parts(output);
+    if content.is_empty() && !output.is_null() && !output.is_array() {
+        content.push(Content::Text(output.to_string()).into());
+    }
+    Content::Result {
+        call_id: string(id).into(),
+        parts: content,
+        failed: false,
+    }
+    .into()
+}
+
+pub(crate) fn arguments(v: &Value) -> String {
+    if v.is_object() {
+        return v.to_string();
+    }
+    let s = string(v).trim();
+    if s.is_empty() {
+        return "{}".into();
+    }
+    if s.starts_with('{') && serde_json::from_str::<serde::de::IgnoredAny>(s).is_ok() {
+        return s.into();
+    }
+    json!({"input":s}).to_string()
+}
+
+fn chat_turn(req: &mut Request, m: &Value) -> Option<()> {
+    match m["role"].as_str()? {
+        "system" | "developer" => req.instruction(&m["content"], false),
+        "user" => req.push(Role::User, parts(&m["content"]), false),
+        "assistant" => {
+            let mut all = Vec::new();
+            let thought = reasoning(m);
+            if !thought.is_empty() {
+                all.push(Content::Thinking(thought).into());
+            }
+            all.extend(parts(&m["content"]));
+            for c in array(&m["tool_calls"]) {
+                let f = &c["function"];
+                all.push(
+                    Content::Call {
+                        id: string(&c["id"]).into(),
+                        name: f["name"].as_str()?.into(),
+                        arguments: arguments(&f["arguments"]),
+                    }
+                    .into(),
+                );
+            }
+            req.push(Role::Assistant, all, false);
+        }
+        "tool" => req.push(
+            Role::User,
+            vec![result(&m["tool_call_id"], &m["content"])],
+            false,
+        ),
+        _ => return None,
+    }
+    Some(())
+}
+
+fn responses_item(req: &mut Request, item: &Value, replied: bool) -> Option<()> {
+    match string(&item["type"]) {
+        "message" | "" => match item["role"].as_str()? {
+            "system" | "developer" => req.instruction(&item["content"], replied),
+            "assistant" => req.push(Role::Assistant, parts(&item["content"]), true),
+            "user" => req.push(Role::User, parts(&item["content"]), true),
+            _ => return None,
+        },
+        kind @ ("function_call" | "custom_tool_call") => {
+            let call = Content::Call {
+                id: string(&item["call_id"]).into(),
+                name: tools::name(item, "")?,
+                arguments: if kind == "custom_tool_call" {
+                    json!({"input":item["input"].as_str()?}).to_string()
+                } else {
+                    arguments(&item["arguments"])
+                },
+            };
+            req.push(Role::Assistant, vec![call.into()], true);
+        }
+        "function_call_output" | "custom_tool_call_output" => req.push(
+            Role::User,
+            vec![result(&item["call_id"], &item["output"])],
+            true,
+        ),
+        "reasoning" => {
+            let mut thought = text(&item["content"]);
+            if thought.is_empty() {
+                thought = text(&item["summary"]);
+            }
+            let mut content = Vec::new();
+            if !thought.is_empty() {
+                content.push(Content::Thinking(thought).into());
+            }
+            if let Some(data) = item["encrypted_content"].as_str() {
+                content.push(
+                    Content::Redacted(Opaque {
+                        issuer: "responses".into(),
+                        data: data.into(),
+                    })
+                    .into(),
+                );
+            }
+            req.push(Role::Assistant, content, true);
+        }
+        "agent_message" => req.push(Role::User, parts(&item["content"]), true),
+        _ => {}
+    }
+    Some(())
+}

@@ -1,8 +1,10 @@
-//! Wire-level handling for a Chat client talking to a native Chat provider.
-//! Only the selected JSON strings change. In particular this preserves ordering,
-//! number spellings and opaque tool arguments in the caller's original bytes.
+//! Wire-level request edits and native Chat replies. Preserve opaque fields
+//! and number spelling when a history or tool repair is unnecessary.
 
 mod json_model;
+pub(crate) mod tidy;
+
+use crate::{Protocol, request::history};
 
 use std::ops::Range;
 
@@ -17,8 +19,11 @@ struct Envelope<'a> {
     model: &'a RawValue,
     #[serde(borrow)]
     messages: Option<&'a RawValue>,
-    #[serde(rename = "stream")]
-    _stream: Option<bool>,
+    #[serde(borrow)]
+    tools: Option<&'a RawValue>,
+    #[serde(borrow)]
+    input: Option<&'a RawValue>,
+    stream: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -29,6 +34,7 @@ struct Message<'a> {
 
 pub struct Request<'a> {
     pub model: String,
+    trimmed: bool,
     original: &'a [u8],
     envelope: Envelope<'a>,
 }
@@ -46,32 +52,121 @@ impl<'a> Request<'a> {
         }
         Some(Self {
             model: model.to_owned(),
+            trimmed: model.len() != name.len(),
             original: body,
             envelope,
         })
     }
 
+    pub fn streaming(&self) -> bool {
+        self.envelope.stream.unwrap_or(false)
+    }
+
+    /// Only change the model and direct Chat roles.
     pub fn upstream(&self, model: &str) -> Vec<u8> {
+        self.rewrite(model, true, Vec::new())
+    }
+
+    pub fn native(&self, model: &str, protocol: Protocol) -> Vec<u8> {
+        let mut changes = Vec::new();
+        let mut roles = false;
+        match protocol {
+            Protocol::Chat => {
+                if let Some(messages) = self.envelope.messages
+                    && messages.get().contains("\"tools\"")
+                    && let Some(out) = self.lifted(model, messages)
+                {
+                    return out;
+                }
+                if let Some(tools) = self.envelope.tools
+                    && let Some(v) = history::tools(tools.get())
+                {
+                    changes.push((span(self.original, tools), v));
+                }
+                if let Some(messages) = self.envelope.messages
+                    && let Some(v) = history::chat(messages.get())
+                {
+                    changes.push((span(self.original, messages), v));
+                } else if changes.is_empty() {
+                    return self.upstream(model);
+                } else {
+                    roles = true;
+                }
+            }
+            Protocol::Responses => {
+                if let Some(input) = self.envelope.input
+                    && let Some(v) = history::responses(input.get())
+                {
+                    changes.push((span(self.original, input), v));
+                }
+            }
+        }
+        self.rewrite(model, roles, changes)
+    }
+
+    // Only materialize the two affected fields for mid-conversation tools.
+    fn lifted(&self, model: &str, messages: &RawValue) -> Option<Vec<u8>> {
+        use serde_json::Value;
+        let fields: std::collections::HashMap<String, &RawValue> =
+            serde_json::from_slice(self.original).ok()?;
+        let mut projection = Value::Object(Default::default());
+        projection["messages"] = serde_json::from_str(messages.get()).ok()?;
+        if let Some(raw) = fields.get("tools") {
+            projection["tools"] = serde_json::from_str(raw.get()).ok()?;
+        }
+        if !crate::request::tools::lift(&mut projection, Protocol::Chat)? {
+            return None;
+        }
+        let mut turns =
+            history::normalize_chat(std::mem::take(projection["messages"].as_array_mut()?));
+        for item in &mut turns {
+            if item["role"] == "developer" {
+                item["role"] = "system".into();
+            }
+        }
+        let mut changes = vec![(
+            span(self.original, messages),
+            serde_json::to_vec(&turns).ok()?,
+        )];
+        let raw = projection["tools"].to_string();
+        let defs = history::tools(&raw).unwrap_or_else(|| raw.into_bytes());
+        if let Some(field) = fields.get("tools") {
+            changes.push((span(self.original, field), defs));
+        } else if defs != b"[]" {
+            let at = self.original.trim_ascii_end().len() - 1;
+            changes.push((at..at, [b",\"tools\":".as_slice(), &defs].concat()));
+        }
+        Some(self.rewrite(model, false, changes))
+    }
+
+    fn rewrite(
+        &self,
+        model: &str,
+        roles: bool,
+        mut changes: Vec<(Range<usize>, Vec<u8>)>,
+    ) -> Vec<u8> {
         let body = self.original;
-        let model_at = span(body, self.envelope.model);
-        let name = serde_json::to_vec(model).expect("a JSON string");
-        let mut changes = vec![(model_at, name.as_slice())];
-        if let Some(messages) = self.envelope.messages
+        if model != self.model || self.trimmed {
+            let name = serde_json::to_vec(model).expect("a JSON string");
+            changes.push((span(body, self.envelope.model), name));
+        }
+        if roles
+            && let Some(messages) = self.envelope.messages
             && messages.get().contains("\"developer\"")
             && let Ok(messages) = serde_json::from_str::<Vec<Message<'_>>>(messages.get())
         {
             for role in messages.iter().filter_map(|m| m.role) {
                 if role.get() == r#""developer""# {
-                    changes.push((span(body, role), br#""system""#));
+                    changes.push((span(body, role), br#""system""#.to_vec()));
                 }
             }
-            changes.sort_unstable_by_key(|(range, _)| range.start);
         }
+        changes.sort_unstable_by_key(|(range, _)| range.start);
         let mut out = Vec::with_capacity(body.len());
         let mut start = 0;
         for (range, value) in changes {
             out.extend_from_slice(&body[start..range.start]);
-            out.extend_from_slice(value);
+            out.extend_from_slice(&value);
             start = range.end;
         }
         out.extend_from_slice(&body[start..]);
@@ -80,7 +175,7 @@ impl<'a> Request<'a> {
 }
 
 // A borrowed RawValue is a slice of the input, including the quotes.
-fn span(body: &[u8], value: &RawValue) -> Range<usize> {
+pub(crate) fn span(body: &[u8], value: &RawValue) -> Range<usize> {
     let start = value.get().as_ptr().addr() - body.as_ptr().addr();
     start..start + value.get().len()
 }
@@ -96,6 +191,9 @@ pub struct Reply {
     json: Option<JsonModel>,
     pending: Vec<u8>,
     passthrough: bool,
+    tidy: tidy::Tidy,
+    done_line: bool,
+    terminal: bool,
 }
 
 impl Reply {
@@ -105,7 +203,28 @@ impl Reply {
             json: (!sse).then(JsonModel::default),
             pending: Vec::new(),
             passthrough: false,
+            tidy: tidy::Tidy::default(),
+            done_line: false,
+            terminal: false,
         }
+    }
+
+    pub fn complete(&self) -> bool {
+        self.terminal
+    }
+
+    pub fn complete_at_eof(&self) -> bool {
+        self.complete()
+            || self.done_line
+            || self
+                .pending
+                .strip_prefix(b"data:")
+                .is_some_and(|v| v.trim_ascii() == b"[DONE]")
+    }
+
+    pub fn whole(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let repaired = self.tidy.repair(bytes, false);
+        self.push(repaired.as_deref().unwrap_or(bytes))
     }
 
     pub fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
@@ -143,7 +262,19 @@ impl Reply {
     }
 
     fn flush(&mut self, out: &mut Vec<u8>) {
-        let line = &self.pending;
+        let mut line = &self.pending[..];
+        let repaired;
+        if self.done_line && matches!(line, b"\n" | b"\r\n") {
+            self.terminal = true;
+        }
+        if let Some(data) = line.strip_prefix(b"data:") {
+            self.done_line = data.trim_ascii() == b"[DONE]";
+            if let Some(v) = self.tidy.repair(data, true) {
+                let tail = &line[line.trim_ascii_end().len()..];
+                repaired = [b"data: ".as_slice(), &v, tail].concat();
+                line = &repaired;
+            }
+        }
         if let Some(json) = line.strip_prefix(b"data:")
             && json.trim_ascii_start().first() == Some(&b'{')
             && let Some(value) = response_model(json)

@@ -1,0 +1,397 @@
+use super::{Error, Event, LIMIT, arguments::Arguments, kind::*, object, thought::Thought, usage};
+use crate::{
+    Protocol, array,
+    chat::tidy::Slots,
+    ir::Stop,
+    request::{reasoning, text},
+    string,
+};
+use serde_json::Value;
+use std::collections::HashMap;
+
+pub(super) struct Decoder {
+    wire: Protocol,
+    id: String,
+    started: bool,
+    choice: Option<u64>,
+    calls: Vec<Arguments>,
+    chat_slots: Slots,
+    by_index: HashMap<u64, usize>,
+    by_id: HashMap<String, usize>,
+    thought: Thought,
+    seen: std::collections::HashSet<(bool, u64)>,
+    seen_ids: std::collections::HashSet<String>,
+    retained: usize,
+}
+
+fn index(v: &Value) -> Option<u64> {
+    if let Some(n) = v.as_u64() {
+        return Some(n);
+    }
+    let n = v.as_f64().or_else(|| v.as_str()?.parse::<f64>().ok())?;
+    (n >= 0. && n.fract() == 0. && n < u64::MAX as f64).then_some(n as u64)
+}
+
+impl Decoder {
+    pub fn new(wire: Protocol, id: &str) -> Self {
+        Self {
+            wire,
+            id: id.into(),
+            started: false,
+            choice: None,
+            calls: Vec::new(),
+            chat_slots: Slots::default(),
+            by_index: HashMap::new(),
+            by_id: HashMap::new(),
+            thought: Thought::default(),
+            seen: Default::default(),
+            seen_ids: Default::default(),
+            retained: 0,
+        }
+    }
+
+    pub fn frame(&mut self, data: &[u8]) -> Result<Vec<Event>, Error> {
+        if data == b"[DONE]" {
+            return if self.wire == Protocol::Chat && self.started {
+                let mut out = Vec::new();
+                self.thought.finish(&mut out);
+                out.push(Event::Complete);
+                Ok(out)
+            } else {
+                Err(Error::Interrupted)
+            };
+        }
+        let v = object(data)?;
+        let mut out = Vec::new();
+        match self.wire {
+            Protocol::Chat => self.chat(&v, false, &mut out)?,
+            Protocol::Responses => self.responses(&v, &mut out)?,
+        }
+        Ok(out)
+    }
+
+    pub fn whole(&mut self, v: &Value) -> Result<Vec<Event>, Error> {
+        let mut out = Vec::new();
+        match self.wire {
+            Protocol::Chat => {
+                if array(&v["choices"]).is_empty() {
+                    return Err(Error::Invalid);
+                }
+                self.chat(v, true, &mut out)?;
+                self.thought.finish(&mut out);
+                out.push(Event::Complete);
+            }
+            Protocol::Responses => {
+                if !v["output"].is_array() {
+                    return Err(Error::Invalid);
+                }
+                self.start(v, &mut out);
+                self.end_response(v, false, &mut out)?;
+            }
+        }
+        Ok(out)
+    }
+
+    fn start(&mut self, v: &Value, out: &mut Vec<Event>) {
+        if !self.started {
+            self.started = true;
+            out.push(Event::Start(string(&v["id"]).into()));
+        }
+    }
+
+    fn chat(&mut self, v: &Value, whole: bool, out: &mut Vec<Event>) -> Result<(), Error> {
+        if !v["choices"].is_array() && !v["usage"].is_object() {
+            return Err(Error::Invalid);
+        }
+        self.start(v, out);
+        for choice in array(&v["choices"]) {
+            if let Some(i) = index(&choice["index"])
+                && *self.choice.get_or_insert(i) != i
+            {
+                continue;
+            }
+            let d = &choice[if whole { "message" } else { "delta" }];
+            let mut thought = reasoning(d);
+            for p in array(&d["content"]) {
+                if p["type"] == "thinking" {
+                    thought.push_str(&text(&p["thinking"]));
+                }
+            }
+            if !thought.is_empty() {
+                self.thought.explicit();
+                out.push(Event::Thinking(thought));
+            }
+            let t = text(&d["content"]);
+            if !t.is_empty() {
+                self.thought.push(&t, out);
+            }
+            if !array(&d["tool_calls"]).is_empty() || !string(&choice["finish_reason"]).is_empty() {
+                self.thought.finish(out);
+            }
+            for (pos, call) in array(&d["tool_calls"]).iter().enumerate() {
+                let (slot, first, named) = if whole {
+                    (pos, true, true)
+                } else {
+                    self.chat_slots.locate(call, pos)
+                };
+                let id = string(&call["id"]);
+                let name = string(&call["function"]["name"]);
+                let args = string(&call["function"]["arguments"]);
+                if !whole {
+                    self.reserve(id.len() + 32)?;
+                }
+                if !named || (first && name.is_empty()) {
+                    continue;
+                }
+                let i = if first {
+                    self.open(slot as u64, id, id, name, out)?
+                } else {
+                    *self.by_index.get(&(slot as u64)).ok_or(Error::Invalid)?
+                };
+                if !args.is_empty() {
+                    out.push(Event::Arguments {
+                        index: i,
+                        delta: args.into(),
+                    });
+                } else if whole && call["function"]["arguments"].is_object() {
+                    out.push(Event::Arguments {
+                        index: i,
+                        delta: call["function"]["arguments"].to_string(),
+                    });
+                }
+            }
+            if let Some(reason) = choice["finish_reason"].as_str().filter(|s| !s.is_empty()) {
+                out.push(Event::Stop(match reason {
+                    "length" => Stop::Limit,
+                    "content_filter" | "content-filter" => Stop::Filter,
+                    _ if !self.calls.is_empty() => Stop::Tools,
+                    _ => Stop::End,
+                }));
+            }
+            if whole {
+                break;
+            }
+        }
+        if v["usage"].is_object() {
+            out.push(Event::Usage(usage::read(&v["usage"], self.wire)));
+        }
+        Ok(())
+    }
+
+    fn open(
+        &mut self,
+        slot: u64,
+        key: &str,
+        id: &str,
+        name: &str,
+        out: &mut Vec<Event>,
+    ) -> Result<usize, Error> {
+        let index = self.calls.len();
+        self.retained += key.len() + id.len() + name.len() + 256;
+        if self.retained > LIMIT {
+            return Err(Error::Limit);
+        }
+        let id = if id.is_empty() {
+            format!("call_{}_{index}", self.id)
+        } else {
+            id.into()
+        };
+        self.by_index.insert(slot, index);
+        if !key.is_empty() {
+            self.by_id.insert(key.to_owned(), index);
+        }
+        self.calls.push(Arguments::default());
+        out.push(Event::Call {
+            index,
+            id,
+            name: name.into(),
+        });
+        Ok(index)
+    }
+
+    fn reserve(&mut self, n: usize) -> Result<(), Error> {
+        self.retained += n;
+        if self.retained > LIMIT {
+            return Err(Error::Limit);
+        }
+        Ok(())
+    }
+
+    fn arguments(index: usize, delta: &str, out: &mut Vec<Event>) {
+        if !delta.is_empty() {
+            out.push(Event::Arguments {
+                index,
+                delta: delta.into(),
+            });
+        }
+    }
+
+    fn lookup(&self, id: &str, slot: Option<u64>) -> Option<usize> {
+        self.by_id
+            .get(id)
+            .copied()
+            .or_else(|| self.by_index.get(&slot?).copied())
+            .or_else(|| (slot.is_none() && id.is_empty() && self.calls.len() == 1).then_some(0))
+    }
+
+    // A provider can send deltas for one output item but only a final
+    // snapshot for another. Deduplicate per item, never across the reply.
+    fn remember(&mut self, thought: bool, slot: Option<u64>, id: &str) -> Result<bool, Error> {
+        let mut fresh = true;
+        if let Some(i) = slot.or_else(|| id.is_empty().then_some(0)) {
+            if self.seen.insert((thought, i)) {
+                self.reserve(32)?;
+            } else {
+                fresh = false;
+            }
+        }
+        if !id.is_empty() {
+            if self.seen_ids.insert(id.into()) {
+                self.reserve(id.len() + 48)?;
+            } else {
+                fresh = false;
+            }
+        }
+        Ok(fresh)
+    }
+
+    fn item(
+        &mut self,
+        item: &Value,
+        slot: Option<u64>,
+        done: bool,
+        out: &mut Vec<Event>,
+    ) -> Result<(), Error> {
+        match string(&item["type"]) {
+            "function_call" => {
+                let id = string(&item["call_id"]);
+                let key = item["id"].as_str().filter(|s| !s.is_empty()).unwrap_or(id);
+                let name = string(&item["name"]);
+                let found = self
+                    .by_id
+                    .get(key)
+                    .copied()
+                    .or_else(|| self.by_index.get(&slot?).copied());
+                let i = if let Some(i) = found {
+                    i
+                } else if name.is_empty() {
+                    return Ok(());
+                } else {
+                    self.open(slot.unwrap_or(self.calls.len() as u64), key, id, name, out)?
+                };
+                let full;
+                let args = if item["arguments"].is_object() {
+                    full = item["arguments"].to_string();
+                    &full
+                } else {
+                    string(&item["arguments"])
+                };
+                if !args.is_empty() {
+                    let extra = self.calls[i].snapshot(args);
+                    self.reserve(extra)?;
+                }
+                if done {
+                    Self::arguments(i, self.calls[i].flush(), out);
+                }
+            }
+            "message" if done && self.remember(false, slot, string(&item["id"]))? => {
+                let s = text(&item["content"]);
+                if !s.is_empty() {
+                    out.push(Event::Text(s));
+                }
+            }
+            "reasoning" if done && self.remember(true, slot, string(&item["id"]))? => {
+                let mut s = text(&item["summary"]);
+                if s.is_empty() {
+                    s = text(&item["content"]);
+                }
+                if !s.is_empty() {
+                    out.push(Event::Thinking(s));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn responses(&mut self, v: &Value, out: &mut Vec<Event>) -> Result<(), Error> {
+        let kind = v["type"].as_str().ok_or(Error::Invalid)?;
+        let response = &v["response"];
+        let slot = index(&v["output_index"]);
+        if matches!(kind, FAILED | "error" | "response.cancelled") || !response["error"].is_null() {
+            return Err(Error::Failed);
+        }
+        self.start(response, out);
+        match kind {
+            TEXT | "response.refusal.delta" => {
+                self.remember(false, slot, string(&v["item_id"]))?;
+                out.push(Event::Text(string(&v["delta"]).to_owned()));
+            }
+            THINK | "response.reasoning_text.delta" => {
+                self.remember(true, slot, string(&v["item_id"]))?;
+                out.push(Event::Thinking(string(&v["delta"]).to_owned()));
+            }
+            ADDED | ITEM_DONE => {
+                self.item(&v["item"], slot, kind == ITEM_DONE, out)?;
+            }
+            ARGS | ARGS_DONE => {
+                let i = self
+                    .lookup(string(&v["item_id"]), slot)
+                    .ok_or(Error::Invalid)?;
+                let data = if kind == ARGS {
+                    &v["delta"]
+                } else {
+                    &v["arguments"]
+                };
+                let data = string(data);
+                if kind == ARGS_DONE {
+                    let extra = self.calls[i].snapshot(data);
+                    self.reserve(extra)?;
+                } else {
+                    self.reserve(data.len())?;
+                    Self::arguments(i, self.calls[i].delta(data), out);
+                }
+            }
+            COMPLETED | INCOMPLETE => self.end_response(response, kind == INCOMPLETE, out)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn end_response(
+        &mut self,
+        v: &Value,
+        incomplete: bool,
+        out: &mut Vec<Event>,
+    ) -> Result<(), Error> {
+        if !v.is_object()
+            || matches!(
+                string(&v["status"]),
+                "failed" | "cancelled" | "in_progress" | "queued"
+            )
+        {
+            return Err(Error::Failed);
+        }
+        for (i, item) in array(&v["output"]).iter().enumerate() {
+            self.item(item, Some(i as u64), true, out)?;
+        }
+        for (i, call) in self.calls.iter_mut().enumerate() {
+            Self::arguments(i, call.flush(), out);
+        }
+        let stop = if incomplete || v["status"] == "incomplete" {
+            if v["incomplete_details"]["reason"] == "content_filter" {
+                Stop::Filter
+            } else {
+                Stop::Limit
+            }
+        } else if !self.calls.is_empty() {
+            Stop::Tools
+        } else {
+            Stop::End
+        };
+        out.push(Event::Stop(stop));
+        out.push(Event::Usage(usage::read(&v["usage"], self.wire)));
+        out.push(Event::Complete);
+        Ok(())
+    }
+}
