@@ -55,8 +55,12 @@ fn custom_tool(f: &Value, name: String) -> Tool {
     }
 }
 
-fn function(tool: &Value) -> &Value {
-    if tool["function"].is_object() {
+// Chat nests both the definition and the chosen name under their kind.
+// Responses and some Chat providers put the same fields at the top level.
+pub(super) fn definition(tool: &Value) -> &Value {
+    if tool["type"] == "custom" && tool["custom"].is_object() {
+        &tool["custom"]
+    } else if tool["function"].is_object() {
         &tool["function"]
     } else {
         tool
@@ -137,7 +141,7 @@ pub(crate) fn lift(v: &mut Value, source: Protocol) -> Option<bool> {
         std::mem::take(v["tools"].as_array_mut()?)
     };
     let key = |tool: &Value| {
-        function(tool)["name"]
+        definition(tool)["name"]
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| format!("#{}", string(&tool["type"])))
@@ -197,7 +201,7 @@ pub(super) fn parse(req: &mut Request, v: &Value) -> Option<()> {
                 "tool_search" if def["execution"] == "client" => ToolKind::ClientSearch,
                 _ => continue,
             };
-            let f = function(def);
+            let f = definition(def);
             let (flat, original) = if kind == ToolKind::ClientSearch {
                 ("tool_search".to_owned(), "tool_search")
             } else {
@@ -239,7 +243,7 @@ pub(super) fn parse(req: &mut Request, v: &Value) -> Option<()> {
                 .as_array()?
                 .iter()
                 .filter(|t| matches!(string(&t["type"]), "function" | "custom"))
-                .filter_map(|t| name(t, ""))
+                .filter_map(|t| name(definition(t), ""))
                 .collect();
             req.tools.retain(|t| allowed.contains(&t.name));
             req.aliases.retain(|name, _| allowed.contains(name));
@@ -249,7 +253,7 @@ pub(super) fn parse(req: &mut Request, v: &Value) -> Option<()> {
             }
         }
         "function" | "custom" => {
-            req.choice = Some(Choice::Named(name(function(choice), "")?));
+            req.choice = Some(Choice::Named(name(definition(choice), "")?));
             return Some(());
         }
         _ => string(choice),

@@ -55,6 +55,38 @@ fn generation_options_and_schemas_cross_both_ways() {
 }
 
 #[test]
+fn chat_custom_tools_keep_free_form_input_in_definitions_choice_and_history() {
+    let raw = "  {\"a\":1}\n🪶  ";
+    let tool = json!({"name":"patch","description":"edit","format":{"type":"grammar","definition":"start: word"}});
+    let mut chat = json!({
+        "messages":[{"role":"assistant","tool_calls":[{"id":"c","type":"custom","custom":{"name":"patch","input":raw}}]},
+            {"role":"tool","tool_call_id":"c","content":"done"}],
+        "tools":[{"type":"custom","custom":tool}],
+        "tool_choice":{"type":"custom","custom":{"name":"patch"}}
+    });
+    let r = translated(Chat, chat.clone());
+    assert_eq!(r["tools"][0]["name"], "patch");
+    assert!(
+        r["tools"][0]["description"]
+            .as_str()
+            .unwrap()
+            .contains("start: word")
+    );
+    assert_eq!(r["tools"][0]["parameters"]["required"], json!(["input"]));
+    assert_eq!(r["tool_choice"], json!({"type":"function","name":"patch"}));
+    assert_eq!(r["input"][0]["name"], "patch");
+    assert_eq!(r["input"][0]["arguments"], json!({"input":raw}).to_string());
+    assert_eq!(r["input"][1]["call_id"], "c");
+    assert_eq!(r["input"][1]["output"], "done");
+    chat["tools"][0] = tool;
+    chat["tools"][0]["type"] = "custom".into();
+    chat["tool_choice"] = json!({"type":"custom","name":"patch"});
+    chat["messages"][0]["tool_calls"][0] =
+        json!({"type":"custom","id":"c","name":"patch","input":raw});
+    assert_eq!(translated(Chat, chat), r);
+}
+
+#[test]
 fn allowed_tools_only_offer_the_named_subset() {
     let mut req = json!({"input":"hi","tools":[{"type":"function","name":"forbidden"},{"type":"namespace","name":"box","tools":[{"type":"function","name":"safe"}]}],
         "tool_choice":{"type":"allowed_tools","mode":"required","tools":[{"type":"function","namespace":"box","name":"safe"}]}});

@@ -307,12 +307,17 @@ fn chat_turn(req: &mut Request, m: &Value) -> Option<()> {
             }
             all.extend(parts(&m["content"]));
             for c in array(&m["tool_calls"]) {
-                let f = &c["function"];
+                let f = tools::definition(c);
+                let arguments = if c["type"] == "custom" {
+                    json!({"input":f["input"].as_str()?}).to_string()
+                } else {
+                    arguments(&f["arguments"])
+                };
                 all.push(
                     Content::Call {
                         id: string(&c["id"]).into(),
-                        name: f["name"].as_str()?.into(),
-                        arguments: arguments(&f["arguments"]),
+                        name: tools::name(f, "")?,
+                        arguments,
                     }
                     .into(),
                 );
