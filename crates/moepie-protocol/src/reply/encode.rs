@@ -474,7 +474,16 @@ impl Encoder {
             match &item.kind {
                 Kind::Text => text.push_str(&item.text),
                 Kind::Thinking => thought.push_str(&item.text),
-                Kind::Call { id,name,.. } => calls.push(json!({"type":"function","id":id,"function":{"name":name,"arguments":item.text}})),
+                Kind::Call { id, name, .. } => {
+                    // A complete Chat call always carries a JSON argument
+                    // string. The initial streamed fragment can stay empty.
+                    let args = if item.text.trim().is_empty() {
+                        "{}"
+                    } else {
+                        &item.text
+                    };
+                    calls.push(json!({"type":"function","id":id,"function":{"name":name,"arguments":args}}));
+                }
             }
         }
         let mut msg = json!({"role":"assistant","content":(!text.is_empty()).then_some(text)});

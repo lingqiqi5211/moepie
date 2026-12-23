@@ -182,6 +182,27 @@ pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases
     );
     up.assert_idle();
     cases.record("missing Responses history never reaches Chat".into());
+    let call =
+        json!({"type":"function_call","id":"fc_1","name":"now","call_id":"c1","arguments":""});
+    let added = json!({"type":"response.output_item.added","output_index":0,"item":call});
+    let done = json!({"type":"response.output_item.done","output_index":0,"item":call});
+    let end =
+        json!({"type":"response.completed","response":{"status":"completed","output":[call]}});
+    let r = endings::send(
+        &g,
+        up,
+        CHAT,
+        "resp/m",
+        false,
+        Some("text/event-stream"),
+        format!("data: {added}\n\ndata: {done}\n\ndata: {end}\n\n"),
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    let reply = r.json::<Value>().await.unwrap();
+    let calls = &reply["choices"][0]["message"]["tool_calls"];
+    assert_eq!(calls[0]["function"], json!({"name":"now","arguments":"{}"}));
+    cases.record("buffered Chat call defaults missing arguments to an object".into());
 }
 
 pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cases) {

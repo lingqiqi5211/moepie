@@ -200,6 +200,23 @@ fn clean_chat_eof_and_failure_after_a_delta_are_distinct() {
 }
 
 #[test]
+fn buffered_chat_arguments_default_only_when_empty() {
+    let output = ["", "  ", "{\"n\":1.50}"].into_iter().enumerate().map(|(i, args)| {
+        json!({"type":"function_call","name":"now","call_id":format!("c{i}"),"arguments":args})
+    }).collect::<Vec<_>>();
+    let response = json!({"output":output,"status":"completed"});
+    let reply = value(
+        &codec(Chat, false)
+            .whole(response.to_string().as_bytes())
+            .unwrap(),
+    );
+    let calls = &reply["choices"][0]["message"]["tool_calls"];
+    assert_eq!(calls[0]["function"]["arguments"], "{}");
+    assert_eq!(calls[1]["function"]["arguments"], "{}");
+    assert_eq!(calls[2]["function"]["arguments"], "{\"n\":1.50}");
+}
+
+#[test]
 fn whole_json_and_streaming_fallback_agree_on_calls_and_phases() {
     let source = json!({"id":"from","choices":[{"message":{"content":"checking","tool_calls":[{"id":"x","function":{"name":null}},{"id":"a","function":{"name":"run","arguments":"{}"}}]},"finish_reason":"stop"}]});
     let mut reply = codec(Responses, true);
