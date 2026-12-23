@@ -78,7 +78,10 @@ fn decode(source: Protocol, mut v: Value) -> Option<Request> {
             if matches!(string(&format["type"]), "json_object" | "json_schema") {
                 request.format = Some(format.clone());
             }
-            if let Some(text) = v["input"].as_str() {
+            // readResponsesFor decodes an explicit JSON null into the zero
+            // value of a Go string. Missing input still fails validation.
+            if matches!(v.get("input"), Some(Value::String(_) | Value::Null)) {
+                let text = string(&v["input"]);
                 request.push(Role::User, vec![Content::Text(text.into()).into()], true);
             } else {
                 let mut replied = false;

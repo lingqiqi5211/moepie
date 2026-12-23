@@ -170,6 +170,17 @@ async fn launch(target: &Target, up: &Upstream) -> Gateway {
 pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases) {
     endings::exercise(target, up, cases).await;
     let g = launch(target, up).await;
+    let null_input = r#"{"model":"chat/m","input":null,"stream":true}"#;
+    let answer = Response::builder()
+        .header("content-type", "text/event-stream")
+        .body(Body::from(format!("{C_HEAD}{C_END}")))
+        .unwrap();
+    let (sent, reply) = up.exchange(g.post(RESPONSES, null_input), answer).await;
+    assert_eq!(reply.status(), 200);
+    assert!(reply.text().await.unwrap().contains("response.completed"));
+    let body: Value = serde_json::from_slice(&sent.body).unwrap();
+    assert_eq!(body["messages"], json!([{"role":"user","content":""}]));
+    cases.record("explicit null Responses input becomes an empty Chat turn".into());
     let follow_up =
         r#"{"model":"chat/m","input":"continue","previous_response_id":"resp_missing"}"#;
     let reply = object(g.post(RESPONSES, follow_up), 400, "missing history").await;
