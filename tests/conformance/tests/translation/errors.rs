@@ -123,4 +123,38 @@ pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) 
         "provider rejected the request"
     );
     cases.record("oversized event diagnostic is discarded whole".into());
+    for stream in [false, true] {
+        // Start the message with the configured test key and run well past
+        // the 64 KiB inspection window in one JSON value or SSE data line.
+        let message = format!("chat-key {}", "privateXYZ".repeat(9000));
+        let payload = json!({"error":{"message":message}});
+        let (mime, body) = if stream {
+            (sse, format!("data: {payload}\n\n"))
+        } else {
+            (Some("application/json"), payload.to_string())
+        };
+        let r = send(g, up, CHAT, "chat/m", stream, mime, body).await;
+        let status = r.status();
+        let text = r.text().await.unwrap();
+        assert!(!text.contains("chat-key") && !text.contains("privateXYZ"));
+        assert_eq!(status, if stream { 200 } else { 502 });
+        let data = if stream {
+            assert!(text.ends_with("\n\n"));
+            text.trim_start().strip_prefix("data: ").unwrap()
+        } else {
+            &text
+        };
+        // Parsing the whole body also rejects stray fragments and any
+        // extra records before or after the gateway's error.
+        assert_eq!(
+            serde_json::from_str::<Value>(data).unwrap(),
+            json!({"error":{
+                "message":"Chat: provider response exceeds the size limit",
+                "type":"api_error", "code":null, "param":null
+            }})
+        );
+        cases.record(format!(
+            "native Chat discards a 90 KB error stream={stream}"
+        ));
+    }
 }

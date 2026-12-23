@@ -36,7 +36,7 @@ separate runner test checks that 256 KiB of diagnostics cannot block exit.
 
 `gateway_contract` is **one** Rust integration test. The reference runs 269
 scenarios (131 shared and 138 reference only). The workspace CLI runs the same
-131 and 88 local checks, plus one SIGTERM check on Unix. Each scenario is
+131 and 90 local checks, plus one SIGTERM check on Unix. Each scenario is
 recorded once after its assertions.
 Readiness polls, retries, individual stream frames and assertions do not count
 as additional scenarios. Paths in the tables refer to `internal/gateway/` at
@@ -63,17 +63,18 @@ the pinned revision unless noted.
 | Explicit null input, missing history, empty arguments and native `ultra` on both paths | 5 | `responses.go`, `prev_response_test.go`, `chat.go`, `codex_ultra_test.go` |
 | Five empty `error` values in native Chat and Responses, both JSON and midstream SSE | 20 | `gateway.go` passthrough |
 
-The workspace CLI has 88 further checks. The [translation suite](tests/translation/mod.rs)
-covers 48 of them. Two reset the Responses connection after the completed data
+The workspace CLI has 90 further checks. The [translation suite](tests/translation/mod.rs)
+covers 50 of them. Two reset the Responses connection after the completed data
 line and before its blank line. Both clients must get a failure without a
 completion marker. [Two checks](tests/translation/custom.rs) mix nested and flat
 Chat custom calls in JSON and SSE. [Twenty checks](tests/translation/empty_error.rs)
 accept the same placeholders during translation, including the first event.
 Two native streams complete on their terminal while the
 upstream remains open. The reference can wait for EOF on those paths.
-[Sixteen checks](tests/translation/errors.rs) cover incomplete buffered
+[Eighteen checks](tests/translation/errors.rs) cover incomplete buffered
 replies, whole JSON supplied in place of SSE, credential filtering and the
-message length limit. Six check endpoint preference, discovery, browser
+message length limit. These include a 90 KB Chat error in both JSON and SSE.
+Six check endpoint preference, discovery, browser
 guards and rejection of a nonportable image handle.
 See the [Go test map](../../docs/subsystems/protocol-coverage.md).
 
