@@ -5,6 +5,25 @@ use super::{
 };
 use serde_json::{Value, json};
 
+fn first_failure(text: &str, model: &str) {
+    let events: Vec<Value> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .map(|data| serde_json::from_str(data).unwrap())
+        .collect();
+    let last = events.last().unwrap();
+    assert_eq!(last["type"], "response.failed");
+    assert_eq!(last["sequence_number"], events.len() - 1);
+    let response = &last["response"];
+    assert!(response["id"].as_str().unwrap().starts_with("resp_"));
+    assert!(response["created_at"].as_u64().unwrap() > 0);
+    assert_eq!(response["object"], "response");
+    assert_eq!(response["status"], "failed");
+    assert_eq!(response["model"], model);
+    assert_eq!(response["output"], json!([]));
+    assert!(response["error"]["message"].is_string());
+}
+
 pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     let sse = Some("text/event-stream");
     let r = send(g, up, CHAT, "resp/m", false, sse, R_HEAD.into()).await;
@@ -60,7 +79,12 @@ pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) 
         (RESPONSES, "resp/m", "resp-key"),
     ] {
         for stream in [false, true] {
-            let payload = json!({"error":{"message":format!("rejected {key} Bearer private"),"debug":"hidden"}});
+            let message = format!("rejected {key} Bearer private");
+            let payload = if stream && model == "chat/m" {
+                json!({"error":message})
+            } else {
+                json!({"error":{"message":message,"debug":"hidden"}})
+            };
             let (mime, body) = if stream {
                 (sse, format!("data: {payload}\n\n"))
             } else {
@@ -73,6 +97,9 @@ pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) 
                 text.contains("rejected [redacted] Bearer [redacted]"),
                 "{text}"
             );
+            if stream && path == RESPONSES {
+                first_failure(&text, model);
+            }
             assert!(!text.contains(key) && !text.contains("private") && !text.contains("hidden"));
             cases.record(format!(
                 "{path} via {model} filters in-band errors stream={stream}"
