@@ -1,7 +1,10 @@
-# Translating Chat and Responses
+# Translating Chat, Responses and Messages
 
-The gateway chooses a configured endpoint before translation. Prefer the
-client's own protocol when both URLs exist. On a native route, edit only
+The gateway chooses a configured endpoint before translation. With automatic
+selection, a Claude model uses Messages when available. Otherwise prefer
+the client's protocol, then the first configured endpoint in the order
+Chat, Responses, Messages. Only one endpoint gets the request. Retry and
+fallback belong to batch 5. On a native route, edit only
 routing fields and known compatibility defects in wire data. A round trip
 through a common schema would change large numbers, discard extensions and
 break opaque history. Neither endpoint selection nor HTTP belongs in
@@ -29,7 +32,9 @@ break opaque history. Neither endpoint selection nor HTTP belongs in
   final output and usage. The gateway owns backpressure and cancellation.
   A Chat provider may close cleanly without `finish_reason` or `[DONE]`.
   Process the last record at EOF even if it has no blank line. Responses
-  requires `response.completed` or `response.incomplete`. A broken read is
+  requires `response.completed` or `response.incomplete`. A translated
+  Messages upstream requires `message_stop` or a stop reason followed by
+  clean EOF. A broken read is
   always a failure before completion. An error in the same chunk as a delta
   must leave that delta visible to the client.
 
@@ -43,9 +48,26 @@ break opaque history. Neither endpoint selection nor HTTP belongs in
 | Images and files | Keep image URLs and data URLs inline. Responses defaults to `auto`, Chat maps `original` to `high`. Tool-result images follow the Chat tool messages. Reject a Responses image available only by file ID before sending to Chat. Chat audio and files become attachment descriptions. No downloads. |
 | Tools and output schema | Map nested and flat functions, apply allowed subsets and fold additional declarations into tools. Flatten namespaces for Chat and restore names on reply. Wrap custom input as a string argument. Preserve nested Chat `custom` declarations, choices and historical calls that 0.1.17 dropped. Return nested tools as `custom` calls and decode `custom.input` as fragments arrive. Flat Chat declarations keep the 0.1.17 `function` reply with JSON arguments. A client-executed tool search becomes a function and its discoveries become available tools. Missing arguments default to `{}`. |
 | Generation options | Map token caps, effort, sampling, parallel calls and service tier. Chat stop sequences have no Responses equivalent. Requests to Responses set `store` to false. |
-| Reasoning and cache | Preserve readable reply reasoning separately from text. The generic builders omit prior thinking, signatures, redactions and explicit cache breakpoints. Forward an explicit `prompt_cache_key`. Session-based key generation belongs to batch 5. Map effort `minimal` and `none` to `low` on translation. Map `ultra` to `max` on both translated and native requests. |
+| Reasoning and cache | Preserve readable reply reasoning separately from text. Chat and Responses omit explicit cache breakpoints and generic prior thinking. The Messages exceptions are below. Forward an explicit `prompt_cache_key`. Session-based key generation belongs to batch 5. Map effort `minimal` and `none` to `low` on translation. Map `ultra` to `max` on both translated and native requests. |
 | Opaque or service-specific fields | Do not forward unknown top-level fields, provider metadata, encrypted reasoning, server-side conversation handles or provider-hosted tools across protocols. Use a native endpoint for those features. |
 | Reply | Return the requested model. Map limits to `length` or `incomplete`, and calls to `tool_calls` on Chat. Only the first Chat choice maps to a Responses generation. Generated item IDs and event framing can differ. |
+
+## Messages conversion
+
+The native wire path keeps unknown fields, signed blocks and JSON numbers.
+The following rules apply when the protocols differ.
+
+| Field | Translation |
+| --- | --- |
+| Instructions | Combine initial system text and the leading environment. Represent later system messages as user reminders. Messages output joins adjacent turns of the same role, combines system text into one block and omits whitespace-only text. |
+| Calls | Store the original argument object as text until the final write. Preserve integer precision, key order and trailing decimal zeros. Encode IDs outside the Messages alphabet and IDs starting with `mp_` reversibly. A previous call without a current tool list gets a stub declaration with choice `none`. Flatten root schema unions to an object. Nested unions remain nested. |
+| Results | Move assistant commentary before calls and user text after results. Repair missing results, ignore duplicate answers within the same turn and preserve tool-result images. `is_error` survives in the IR and on Messages. Paired Chat and Responses outputs carry the result payload without a separate error flag. An orphan becomes user content, with `[Tool error]` for a failed result. |
+| Images | Map URL and base64 sources to URLs and data URLs. Image detail has no Messages field. Reject missing source data or an unsupported source variant. A Responses file ID alone cannot provide the image. |
+| Thinking | Carry signed or redacted Messages replies in Responses `reasoning.encrypted_content` with the `magpie-claude1:` prefix. This is base64 framing, with no confidentiality guarantee. Restore those blocks only for Messages. Remove this wrapper when switching to native Responses. Chat carries readable reasoning only. A Messages client receiving generic reasoning gets an empty string signature. |
+| Cache | Native markers stay on their blocks. When building Messages, mark the system block or last tool, and the last eligible content block. Responses to Claude requests one hour unless retention is `in_memory`. Explicit block markers can override defaults. Merging system text retains only the final explicit marker. |
+| Usage | Messages reports uncached input, reads and writes separately. Add reads and writes for Chat and Responses prompt totals. Subtract those counts in the reverse direction. Preserve reported one-hour and five-minute splits where representable. Start events can report prompt counts. The final delta reports the generation totals. |
+| Generation | Map `max_tokens`, stop sequences, thinking effort and JSON Schema where supported. Prefer `temperature` over `top_p` when building Messages without thinking. A thinking budget can map to an effort level and back to a different budget. `stop_sequence` becomes a normal end. Context-window exhaustion counts as a length limit. |
+| Unmapped content | Cross-protocol requests omit unknown blocks, documents, server tool state, deferred placeholders and hosted tool declarations without a portable schema. Unknown provider events and unsupported output blocks, including server search payloads, have no generic rendering. Use native Messages when these fields are required. |
 
 ## Reply boundaries
 
@@ -65,9 +87,10 @@ withholds the partial answer. This prevents clients from treating a fragment
 as a finished turn. An initial quota refusal can instead return 429.
 
 The [stream codecs](../contracts/sse-events.md) bound each translated or
-native Responses SSE record, whole JSON input to the reply codec and retained
+native Responses or Messages SSE record, whole JSON input to the reply codec and retained
 translation state to 16 MiB per buffer. Reaching a limit produces a failure
 event or returns 502 before headers. Native Chat uses a separate [wire path](01-protocol-and-quirks.md).
 
-Messages and Gemini can add codecs around these parts and events. Vendor
-matching belongs in `quirks/`. This design covers HTTP JSON and SSE only.
+See the [Messages test map](messages-coverage.md) for deliberate differences
+and later work. Vendor matching belongs in `quirks/`. This design covers
+HTTP JSON and SSE only.

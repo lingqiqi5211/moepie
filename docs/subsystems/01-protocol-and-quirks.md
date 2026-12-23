@@ -1,6 +1,6 @@
 # Protocols and quirks
 
-`moepie-protocol` implements Chat and Responses HTTP codecs without IO.
+`moepie-protocol` implements Chat, Responses and Messages HTTP codecs without IO.
 The [intermediate representation](protocol-ir.md) carries requests and reply
 events when the provider and client protocols differ. See the [0.1.17 test
 map](protocol-coverage.md) for the covered cases and remaining work.
@@ -24,5 +24,11 @@ per line. See the [split-point tests](../../tests/unit-rust/tests/chat.rs).
 Native Responses keeps its event types and patches the response model and
 missing message phases. The gateway owns sockets, timeouts and cancellation.
 
-Messages, Gemini and per-vendor rules are pending. Accounts and provider
+Native Messages edits the model, normalizes `ultra`, repairs incomplete tool
+exchanges and supplies a missing thinking signature in replies. A non-Claude
+model without an explicit thinking setting gets `thinking.type=disabled` on a
+native request. See [Messages coverage](messages-coverage.md) for the exact
+scope of these edits and the reference tests.
+
+Gemini and per-vendor rules are pending. Accounts and provider
 selection belong to `moepie-core`.

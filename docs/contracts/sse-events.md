@@ -56,17 +56,55 @@ Translation skips malformed JSON data, unknown frames and argument deltas
 without a matching call. Responses requires a protocol terminal. A bare
 `[DONE]` cannot complete a Responses generation.
 
+## Messages
+
+`POST /v1/messages` and `/messages` use `stream: true`. A native relay
+respects the provider's response format even when a non-streaming client
+receives SSE. Preserve the event name, unknown records and the provider's
+opaque fields. Restore `message_start.message.model` and repair a missing
+or non-string signature at the start of a thinking block. Record separators
+are normalized to LF. A native stream finishes at `message_stop` or `[DONE]`.
+A stop reason alone is insufficient on this path, as in 0.1.17.
+An upstream Messages `event: error` indicates failure even without a JSON
+`type`. Chat and Responses continue to check the data payload for errors.
+
+During translation, `message_stop` completes the response immediately.
+A `message_delta` with a nonempty `stop_reason` also completes it at clean
+EOF. A read error after that delta still fails. A standalone `[DONE]` has
+no terminal meaning on this path. On clean EOF, process even a final record
+without its blank line. After a read error, deliver a complete nonterminal
+JSON record without a separator, then report the failure. Never accept an
+unterminated terminal or partial JSON after a read error.
+
+When reading Messages, associate `input_json_delta` by block index. Ignore
+unknown and closed indexes. A missing index works only when exactly one
+call is open. When writing Messages, emit `message_start`, then sequential
+`content_block_start`, delta and stop events. The first call streams
+immediately. If text or a second call arrives while its argument object
+is incomplete, wait to open the next block until the first object closes.
+End with `message_delta`
+and `message_stop`. `message_start.usage` reports any prompt counts known
+on the first event and zero output. The last delta includes output tokens.
+
 ## Inference failures
 
-A read failure, a provider error or a missing Responses terminal ends an
+A read failure, a provider error or a missing required terminal ends an
 open stream with a failure event. The HTTP body closes normally so that
 previous deltas survive even when the same read also carried the error.
 
 - Chat gets `data: {"error":…}`. Only native Chat adds `data: [DONE]` after
   a transport read error, following 0.1.17. No successful finish is generated.
+- Messages gets `event: error` with a `type: error` envelope. There is no
+  synthetic `message_stop` on failure.
 - Responses gets `response.failed` with the response ID, creation time,
   requested model, failed status, output array, error and next sequence
   number. A failure before the first event has a fallback ID and timestamp.
+
+Cross-protocol Messages and Responses upstreams fail an empty generation
+only if it has no text, call, search or image, all input, output and cache
+counts are absent or zero and the stop is neither a limit nor a refusal.
+Thinking alone does not count as output. A counted `end_turn` after a tool
+result succeeds. This check excludes native routes and Chat upstreams.
 
 For buffered translation a broken read or failure after partial output
 returns 502. The gateway can report an initial context overflow as 400,
