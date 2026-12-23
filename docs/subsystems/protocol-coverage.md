@@ -68,9 +68,9 @@ exercise intentional differences. See the [scenario counts](../../tests/conforma
 | `chat_call_name_test.go` | Discard unreadable calls, keep valid calls and fix finishes | `native_chat_mends`, `whole_json_and_streaming`, `native_parts` |
 | `namespace_test.go` | Long names, tool definitions, history and reply restoration | `custom_and_namespaced`, `allowed_tools` |
 | `namespace_search_test.go` | Named arguments and fuller done snapshots | `interleaved_responses`, `client_tool_search`. Server search execution lies outside the codecs. |
-| `codex_custom_tools_test.go`, `call_item_ids_test.go` | Custom input wrapper, original call IDs and typed output items | `custom_and_namespaced`, `chat_custom_tools`, `buffered_chat_arguments`, shared `buffered Chat call defaults`. Nested and flat Chat custom tools retain the name and exact input. Account-native IDs in batch 3. |
+| `codex_custom_tools_test.go`, `call_item_ids_test.go` | Custom input wrapper, original call IDs and typed output items | `custom_and_namespaced`, `chat_custom_tools`, `buffered_chat_arguments`, shared `buffered Chat call defaults`. Local `nested and flat Chat custom replies` checks both in one reply. The nested tool gets decoded `custom.input` while the flat one keeps `function.arguments`. Account-native IDs in batch 3. |
 | `toolsearch_test.go`, `toolsearch_history_test.go`, `search_call_ids_test.go` | Client-executed tool search, discovered tools, deduplication and search call IDs | `client_tool_search`. Vendor-specific refusal or replay in batch 3. |
-| `call_args_stream_test.go` | Release argument prefixes and decoded custom input before completion | `interleaved_responses`, `custom_and_namespaced`, `initial_tool_placeholder` |
+| `call_args_stream_test.go` | Release argument prefixes and decoded custom input before completion | `interleaved_responses`, `custom_and_namespaced`, `initial_tool_placeholder`, local `nested and flat Chat custom replies stream=true` |
 | `responses_batched_calls_test.go` | Associate batched and interleaved arguments by item ID | `interleaved_responses`, `initial_tool_placeholder`, native Responses fixtures |
 
 ## Replies, interruption and usage

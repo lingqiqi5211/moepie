@@ -1,4 +1,4 @@
-//! A free-form Responses tool is offered to Chat as a function taking one
+//! A free-form tool is offered to the other protocol as a function taking one
 //! string. Decode just that string as arguments arrive. Offsets refer to the
 //! raw arguments that the encoder already retains for the final item.
 use serde_json::Value;

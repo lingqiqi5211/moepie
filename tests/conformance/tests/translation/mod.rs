@@ -7,6 +7,7 @@ use std::{io, time::Duration};
 use tokio::{sync::mpsc, time::timeout};
 use tokio_stream::wrappers::ReceiverStream;
 
+mod custom;
 mod empty_error;
 mod endings;
 mod errors;
@@ -251,6 +252,7 @@ pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cas
         exercise_stream(&g, up, path, model, End::Complete).await;
         cases.record(format!("{path} via {model} first delta then Complete"));
     }
+    custom::exercise(&g, up, cases).await;
     empty_error::exercise(&g, up, cases, false).await;
     errors::exercise(&g, up, cases).await;
     for (path, expected, body, reply) in [

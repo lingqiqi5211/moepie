@@ -167,28 +167,44 @@ impl Encoder {
                     if index != self.calls.len() {
                         return Err(Error::Invalid);
                     }
-                    if self.chat_stream() {
-                        self.chat_delta(out,json!({"tool_calls":[{"index":index,"id":id,"type":"function","function":{"name":name,"arguments":""}}]}),None);
-                    }
-                    let input = self
+                    let alias = self
                         .aliases
                         .get(&name)
-                        .filter(|a| a.kind == ToolKind::Custom)
-                        .map(|_| Box::<Custom>::default());
+                        .filter(|a| a.kind == ToolKind::Custom);
+                    let input = alias.map(|_| Box::<Custom>::default());
+                    let name = match (self.client, alias) {
+                        (Protocol::Chat, Some(a)) => a.name.clone(),
+                        _ => name,
+                    };
+                    if self.chat_stream() {
+                        let mut call = chat_call(&id, &name, input.is_some(), None);
+                        call["index"] = index.into();
+                        self.chat_delta(out, json!({"tool_calls":[call]}), None);
+                    }
                     let i = self.open(out, Kind::Call { id, name, input })?;
                     self.calls.push(i);
                 }
                 Event::Arguments { index, delta } => {
                     let i = *self.calls.get(index).ok_or(Error::Invalid)?;
-                    if self.chat_stream() {
-                        self.chat_delta(
-                            out,
-                            json!({"tool_calls":[{"index":index,"function":{"arguments":delta}}]}),
-                            None,
-                        );
-                    } else {
+                    if !self.chat_stream() {
                         self.append(out, i, &delta)?;
+                        continue;
                     }
+                    let item = &mut self.items[i];
+                    let call = if let Kind::Call {
+                        input: Some(input), ..
+                    } = &mut item.kind
+                    {
+                        retain(&mut self.retained, &mut item.text, &delta)?;
+                        let piece = input.delta(&item.text);
+                        if piece.is_empty() {
+                            continue;
+                        }
+                        json!({"index":index,"custom":{"input":piece}})
+                    } else {
+                        json!({"index":index,"function":{"arguments":delta}})
+                    };
+                    self.chat_delta(out, json!({"tool_calls":[call]}), None);
                 }
                 Event::Text(s) => self.text(out, s, false)?,
                 Event::Thinking(s) => self.text(out, s, true)?,
@@ -324,12 +340,8 @@ impl Encoder {
     }
 
     fn append(&mut self, out: &mut Vec<u8>, i: usize, delta: &str) -> Result<(), Error> {
-        self.retained += delta.len();
-        if self.retained > LIMIT {
-            return Err(Error::Limit);
-        }
         let item = &mut self.items[i];
-        item.text.push_str(delta);
+        retain(&mut self.retained, &mut item.text, delta)?;
         if self.stream {
             let mut fields = json!({"item_id":item.id,"output_index":i,"delta":delta});
             let typ = match &mut item.kind {
@@ -474,15 +486,8 @@ impl Encoder {
             match &item.kind {
                 Kind::Text => text.push_str(&item.text),
                 Kind::Thinking => thought.push_str(&item.text),
-                Kind::Call { id, name, .. } => {
-                    // A complete Chat call always carries a JSON argument
-                    // string. The initial streamed fragment can stay empty.
-                    let args = if item.text.trim().is_empty() {
-                        "{}"
-                    } else {
-                        &item.text
-                    };
-                    calls.push(json!({"type":"function","id":id,"function":{"name":name,"arguments":args}}));
+                Kind::Call { id, name, input } => {
+                    calls.push(chat_call(id, name, input.is_some(), Some(&item.text)));
                 }
             }
         }
@@ -497,6 +502,30 @@ impl Encoder {
             "choices":[{"index":0,"message":msg,"finish_reason":finish}],"usage":usage});
         serde_json::to_writer(out, &whole).expect("JSON value");
     }
+}
+
+fn retain(total: &mut usize, text: &mut String, delta: &str) -> Result<(), Error> {
+    *total += delta.len();
+    if *total > LIMIT {
+        return Err(Error::Limit);
+    }
+    text.push_str(delta);
+    Ok(())
+}
+
+// A streamed call starts with an empty fragment. Only a finished function
+// needs a default JSON argument when the provider left it blank.
+fn chat_call(id: &str, name: &str, custom: bool, arguments: Option<&str>) -> Value {
+    if custom {
+        let input = arguments.map(custom::input).unwrap_or_default();
+        return json!({"type":"custom","id":id,"custom":{"name":name,"input":input}});
+    }
+    let args = match arguments {
+        None => "",
+        Some(s) if s.trim().is_empty() => "{}",
+        Some(s) => s,
+    };
+    json!({"type":"function","id":id,"function":{"name":name,"arguments":args}})
 }
 
 fn data(out: &mut Vec<u8>, value: &Value) {

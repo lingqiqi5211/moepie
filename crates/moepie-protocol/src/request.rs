@@ -112,7 +112,7 @@ fn decode(source: Protocol, mut v: Value) -> Option<Request> {
     request.parallel = v["parallel_tool_calls"].as_bool();
     request.cache_key = v["prompt_cache_key"].as_str().map(str::to_owned);
     request.tier = v["service_tier"].as_str().map(str::to_owned);
-    tools::parse(&mut request, &v)?;
+    tools::parse(&mut request, &v, source)?;
     Some(request)
 }
 

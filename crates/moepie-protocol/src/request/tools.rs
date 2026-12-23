@@ -183,7 +183,7 @@ pub(crate) fn lift(v: &mut Value, source: Protocol) -> Option<bool> {
     Some(true)
 }
 
-pub(super) fn parse(req: &mut Request, v: &Value) -> Option<()> {
+pub(super) fn parse(req: &mut Request, v: &Value, source: Protocol) -> Option<()> {
     if !v["tools"].is_null() && !v["tools"].is_array() {
         return None;
     }
@@ -211,7 +211,11 @@ pub(super) fn parse(req: &mut Request, v: &Value) -> Option<()> {
                 continue;
             }
             let namespace = f["namespace"].as_str().unwrap_or(parent);
-            if kind != ToolKind::Function || !namespace.is_empty() {
+            // Flat Chat declarations historically receive a function call.
+            // Only nested Chat custom tools need their free-form input back.
+            let flat_chat_custom =
+                source == Protocol::Chat && kind == ToolKind::Custom && !def["custom"].is_object();
+            if !flat_chat_custom && (kind != ToolKind::Function || !namespace.is_empty()) {
                 let alias = ToolAlias {
                     namespace: namespace.into(),
                     name: original.into(),
