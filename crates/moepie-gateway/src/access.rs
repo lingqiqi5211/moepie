@@ -44,8 +44,11 @@ pub async fn guard(
         );
     }
     if request.method() == Method::POST
-        && matches!(request.uri().path(), crate::CHAT | crate::SHORT_CHAT)
-        && !chat_content_type(headers)
+        && matches!(
+            request.uri().path(),
+            crate::CHAT | crate::SHORT_CHAT | crate::RESPONSES | crate::SHORT_RESPONSES
+        )
+        && !inference_content_type(headers)
     {
         return error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -55,7 +58,7 @@ pub async fn guard(
     next.run(request).await
 }
 
-fn chat_content_type(headers: &HeaderMap) -> bool {
+fn inference_content_type(headers: &HeaderMap) -> bool {
     let mime = if headers.contains_key(CONTENT_TYPE) {
         let Some(value) = single(headers, CONTENT_TYPE) else {
             return false;

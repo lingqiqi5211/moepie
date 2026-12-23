@@ -11,7 +11,7 @@ use moepie_core::providers::Model;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::{CHAT, Gateway, GatewayError, error};
+use crate::{CHAT, Gateway, GatewayError, RESPONSES, error};
 
 #[derive(Serialize, ToSchema)]
 pub(super) struct Hello {
@@ -50,7 +50,7 @@ pub(super) async fn hello() -> Json<Hello> {
 pub(super) async fn info(State(g): State<Gateway>) -> Json<GatewayInfo> {
     Json(GatewayInfo {
         identity: IDENTITY,
-        apis: vec![CHAT],
+        apis: vec![CHAT, RESPONSES],
         models: g.catalog.models().len(),
         window: false,
         pid: std::process::id(),
@@ -100,7 +100,12 @@ fn model_object(model: &Model) -> ModelInfo<'_> {
         created: 0,
         created_at: "2025-01-01T00:00:00Z",
         display_name: &model.upstream,
-        native_endpoints: &[CHAT],
+        native_endpoints: match (&model.provider.chat, &model.provider.responses) {
+            (Some(_), Some(_)) => &[CHAT, RESPONSES],
+            (Some(_), None) => &[CHAT],
+            (None, Some(_)) => &[RESPONSES],
+            _ => &[],
+        },
         supported_parameters: &["tools", "tool_choice"],
         reasoning: false,
         reasoning_levels: &[],
@@ -111,7 +116,7 @@ fn model_object(model: &Model) -> ModelInfo<'_> {
 }
 
 #[utoipa::path(get, path = "/v1/models", responses(
-    (status = 200, description = "Configured Chat models", body = ModelList),
+    (status = 200, description = "Configured models", body = ModelList),
     (status = 403, description = "Local access required", body = GatewayError)
 ))]
 pub(super) async fn models(State(g): State<Gateway>) -> Response {

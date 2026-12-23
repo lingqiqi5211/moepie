@@ -60,12 +60,17 @@ fn every_operation_identifies_its_backend_and_listener() {
             }
         }
     }
-    assert_eq!(counts, [9, 40, 11]);
+    assert_eq!(counts, [11, 40, 11]);
     assert_eq!(
         api["components"]["securitySchemes"]["webSession"]["in"],
         "cookie"
     );
-    for path in ["/v1/chat/completions", "/chat/completions"] {
+    for path in [
+        "/v1/chat/completions",
+        "/chat/completions",
+        "/v1/responses",
+        "/responses",
+    ] {
         let types = &api["paths"][path]["post"]["responses"]["200"]["content"];
         assert!(types["text/event-stream"].is_object());
         assert!(types["application/json"].is_object());

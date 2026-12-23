@@ -5,6 +5,7 @@ mod access;
 mod chat;
 mod diagnostics;
 mod discovery;
+mod translate;
 
 use std::{sync::Arc, time::Duration};
 
@@ -22,6 +23,8 @@ use serde::Serialize;
 use utoipa::{OpenApi, ToSchema};
 
 const CHAT: &str = "/v1/chat/completions";
+const RESPONSES: &str = "/v1/responses";
+const SHORT_RESPONSES: &str = "/responses";
 const INFO_ALIASES: [&str; 2] = ["/v1", "/v1/"];
 const SHORT_MODELS: &str = "/models";
 const SHORT_CHAT: &str = "/chat/completions";
@@ -54,6 +57,8 @@ pub fn router(catalog: Catalog) -> Result<Router, reqwest::Error> {
         .route("/v1/models/{*id}", get(discovery::model))
         .route(CHAT, post(chat::forward))
         .route(SHORT_CHAT, post(chat::forward))
+        .route(RESPONSES, post(chat::responses).get(chat::post_only))
+        .route(SHORT_RESPONSES, post(chat::responses).get(chat::post_only))
         .method_not_allowed_fallback(missing)
         .fallback(missing)
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
@@ -116,7 +121,8 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         discovery::hello,
         discovery::models,
         discovery::model,
-        chat::forward
+        chat::forward,
+        chat::responses
     ))]
     struct Mounted;
     let mut api = Mounted::openapi();
@@ -125,6 +131,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         (INFO_ALIASES[1], "/", "infoV1Slash"),
         (SHORT_MODELS, "/v1/models", "modelsShort"),
         (SHORT_CHAT, CHAT, "chatShort"),
+        (SHORT_RESPONSES, RESPONSES, "responsesShort"),
     ] {
         let mut item = api.paths.paths[source].clone();
         let operation = item

@@ -16,7 +16,7 @@ pub struct Cli {
 pub enum Command {
     /// Run the local gateway in the foreground (MAGPIE_ADDR, default 127.0.0.1:3425).
     Serve {
-        /// Read this explicit Chat provider file. Without it the catalog is empty.
+        /// Read Chat and Responses endpoints from this file. Without it the catalog is empty.
         #[arg(long)]
         config: Option<PathBuf>,
     },
