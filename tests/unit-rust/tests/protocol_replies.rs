@@ -200,6 +200,88 @@ fn clean_chat_eof_and_failure_after_a_delta_are_distinct() {
 }
 
 #[test]
+fn native_first_delta_keeps_empty_error_placeholders() {
+    for error in [
+        Value::Null,
+        json!(false),
+        json!(""),
+        json!({}),
+        json!({"message":"","type":"","code":null}),
+    ] {
+        let chat = frame(json!({"error":error,"choices":[{"delta":{"content":"ok"}}]}));
+        let mut out = Vec::new();
+        Reply::new("m", true).read(Some(&chat), &mut out).unwrap();
+        assert_eq!(out, chat);
+        let response =
+            frame(json!({"type":"response.output_text.delta","error":error,"delta":"ok"}));
+        assert_eq!(Native::new("m").push(&response).unwrap(), response);
+    }
+}
+
+#[test]
+fn explicit_failures_override_empty_error_placeholders() {
+    for mut failure in [
+        json!({"type":"error"}),
+        json!({"type":"response.failed"}),
+        json!({"type":"response.cancelled"}),
+        json!({"status":"failed"}),
+        json!({"status":"cancelled"}),
+        json!({"response":{"status":"failed","error":{}}}),
+        json!({"response":{"status":"cancelled","error":false}}),
+    ] {
+        for empty in [
+            None,
+            Some(Value::Null),
+            Some(json!({"message":"","code":null})),
+        ] {
+            if let Some(empty) = empty {
+                failure["error"] = empty;
+            }
+            let expected = Error::Failed(Box::new(failure.clone()));
+            assert_eq!(
+                codec(Chat, true).push(&frame(failure.clone())).unwrap_err(),
+                expected
+            );
+            assert_eq!(
+                Native::new("m")
+                    .whole(failure.to_string().as_bytes())
+                    .unwrap_err(),
+                expected
+            );
+            assert_eq!(
+                Reply::new("m", false)
+                    .checked_whole(failure.to_string().as_bytes())
+                    .unwrap_err(),
+                expected
+            );
+        }
+    }
+    let detail = json!({"message":"","code":"insufficient_quota"});
+    let wrapped = json!({"error":false,"response":{"error":detail}});
+    assert_eq!(
+        codec(Chat, true).push(&frame(wrapped)),
+        Err(Error::Failed(Box::new(detail)))
+    );
+}
+
+#[test]
+fn native_chat_large_replies_allow_complete_empty_error_fields() {
+    let text = "x".repeat(90_000);
+    let raw = format!(
+        r#"{{"error":{{"message":"","type":"","code":null}},"choices":[{{"delta":{{"content":"{text}"}}}}]}}"#
+    );
+    Reply::check_prefix(&raw.as_bytes()[..64 * 1024]).unwrap();
+    let wire = format!("data: {raw}\n\ndata: [DONE]\n\n");
+    let mut out = Vec::new();
+    let mut reply = Reply::new("m", true);
+    for chunk in wire.as_bytes().chunks(1000) {
+        reply.read(Some(chunk), &mut out).unwrap();
+    }
+    assert_eq!(out, wire.as_bytes());
+    assert!(reply.complete());
+}
+
+#[test]
 fn buffered_chat_arguments_default_only_when_empty() {
     let output = ["", "  ", "{\"n\":1.50}"].into_iter().enumerate().map(|(i, args)| {
         json!({"type":"function_call","name":"now","call_id":format!("c{i}"),"arguments":args})

@@ -49,7 +49,15 @@ break opaque history. Neither endpoint selection nor HTTP belongs in
 
 ## Reply boundaries
 
-Three cases deliberately differ from 0.1.17. A provider that ignores
+A provider may attach `error` to a successful event or JSON reply. Ignore
+`null`, `false`, the empty string and objects whose fields are all empty.
+Check both `error` and `response.error`. An explicit `error`, `response.failed`
+or `response.cancelled` type, or a `failed` or `cancelled` status still ends
+the reply. This deliberately extends 0.1.17's native midstream behavior to
+the first event and both translation directions. The reference can retry a
+non-null placeholder on the first event or reject it during translation.
+
+Other differences from 0.1.17 concern reply boundaries. A provider that ignores
 `stream: true` can still supply a whole JSON answer for translation. A final
 `response.completed` snapshot can supply content missing from earlier deltas.
 A buffered translation that fails after output has begun returns 502 and

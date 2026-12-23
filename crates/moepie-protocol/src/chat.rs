@@ -279,16 +279,26 @@ impl Reply {
     // mentioned inside a quoted message or tool payload is ordinary output.
     pub fn check_prefix(bytes: &[u8]) -> Result<(), Error> {
         if Self::may_be_error(bytes) {
-            let field = top_level(bytes, "error");
-            if field.seen && field.value.is_none_or(|raw| raw.get() != "null") {
-                return Err(Error::Limit);
+            // The rest of the object may be outside the window. Apply the
+            // normal rules to complete fields and fail closed on a cut error.
+            let mut fields = serde_json::Value::Null;
+            for key in ["error", "type", "status"] {
+                let field = top_level(bytes, key);
+                if let Some(raw) = field.value {
+                    fields[key] = serde_json::from_str(raw.get()).map_err(|_| Error::Limit)?;
+                } else if field.seen && key == "error" {
+                    return Err(Error::Limit);
+                }
             }
+            reply::check_failure(&fields).map_err(|_| Error::Limit)?;
         }
         Ok(())
     }
 
     fn may_be_error(bytes: &[u8]) -> bool {
         memchr::memmem::find(bytes, b"\"error\"").is_some()
+            || memchr::memmem::find(bytes, b"failed\"").is_some()
+            || memchr::memmem::find(bytes, b"cancelled\"").is_some()
             || memchr::memmem::find(bytes, b"\\u").is_some()
     }
 

@@ -123,11 +123,22 @@ impl Translation {
     }
 }
 
+// Relays sometimes include an empty error envelope on every successful
+// delta. Only an explicit failure marker or a populated field is decisive.
+fn has_error(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(false) => false,
+        Value::String(s) => !s.is_empty(),
+        Value::Object(fields) => fields.values().any(has_error),
+        _ => true,
+    }
+}
+
 pub(crate) fn check_failure(v: &Value) -> Result<(), Error> {
     let response = &v["response"];
-    let detail = if !v["error"].is_null() {
+    let detail = if has_error(&v["error"]) {
         &v["error"]
-    } else if !response["error"].is_null() {
+    } else if has_error(&response["error"]) {
         &response["error"]
     } else if matches!(
         crate::string(&v["type"]),

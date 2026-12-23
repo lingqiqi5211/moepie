@@ -7,6 +7,7 @@ use std::{io, time::Duration};
 use tokio::{sync::mpsc, time::timeout};
 use tokio_stream::wrappers::ReceiverStream;
 
+mod empty_error;
 mod endings;
 mod errors;
 
@@ -170,6 +171,7 @@ async fn launch(target: &Target, up: &Upstream) -> Gateway {
 pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases) {
     endings::exercise(target, up, cases).await;
     let g = launch(target, up).await;
+    empty_error::exercise(&g, up, cases, true).await;
     let null_input = r#"{"model":"chat/m","input":null,"stream":true}"#;
     let answer = Response::builder()
         .header("content-type", "text/event-stream")
@@ -249,6 +251,7 @@ pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cas
         exercise_stream(&g, up, path, model, End::Complete).await;
         cases.record(format!("{path} via {model} first delta then Complete"));
     }
+    empty_error::exercise(&g, up, cases, false).await;
     errors::exercise(&g, up, cases).await;
     for (path, expected, body, reply) in [
         (

@@ -34,9 +34,9 @@ separate runner test checks that 256 KiB of diagnostics cannot block exit.
 
 ## What the test counts
 
-`gateway_contract` is **one** Rust integration test. The reference runs 249
-scenarios (111 shared and 138 reference only). The workspace CLI runs the same
-111 and 64 local checks, plus one SIGTERM check on Unix. Each scenario is
+`gateway_contract` is **one** Rust integration test. The reference runs 269
+scenarios (131 shared and 138 reference only). The workspace CLI runs the same
+131 and 84 local checks, plus one SIGTERM check on Unix. Each scenario is
 recorded once after its assertions.
 Readiness polls, retries, individual stream frames and assertions do not count
 as additional scenarios. Paths in the tables refer to `internal/gateway/` at
@@ -61,9 +61,11 @@ the pinned revision unless noted.
 | Missing or misleading media type, unknown frames and buffered Chat EOF | 9 | `gateway.go`, `notapi_test.go`, `continuation.go` |
 | Initial quota, credit and context errors | 6 | `overflow_stream_test.go`, `fallback.go` |
 | Explicit null input, missing history, empty arguments and native `ultra` on both paths | 5 | `responses.go`, `prev_response_test.go`, `chat.go`, `codex_ultra_test.go` |
+| Five empty `error` values in native Chat and Responses, both JSON and midstream SSE | 20 | `gateway.go` passthrough |
 
-The workspace CLI has 64 further checks. The [translation suite](tests/translation/mod.rs)
-covers 24 of them. Two native streams complete on their terminal while the
+The workspace CLI has 84 further checks. The [translation suite](tests/translation/mod.rs)
+covers 44 of them. [Twenty checks](tests/translation/empty_error.rs) accept the same
+placeholders during translation, including the first event. Two native streams complete on their terminal while the
 upstream remains open. The reference can wait for EOF on those paths.
 [Sixteen checks](tests/translation/errors.rs) cover incomplete buffered
 replies, whole JSON supplied in place of SSE, credential filtering and the
