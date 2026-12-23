@@ -2,7 +2,9 @@
 
 `moepie-server` loads the [catalog](03-providers-and-accounts.md), binds a
 loopback socket and passes the peer address to `moepie-gateway`. The
-[model listener](../integrating.md) serves discovery and native Chat.
+[model listener](../integrating.md) serves discovery, Chat and Responses.
+It selects a native endpoint when available. For the other protocol it
+uses the [request and reply codecs](protocol-ir.md).
 
 One outer guard covers all paths, including unknown paths and wrong methods.
 It requires a loopback peer and one local `Host`. An `Origin`, if present,
@@ -13,7 +15,7 @@ remote access mode yet. Never expose this listener through a forwarding proxy.
 
 Provider requests use a shared HTTP client with redirects and system proxy
 lookup disabled and a 10-second connection timeout. The deadline for sending a
-Chat request and receiving response headers is ten minutes. Once headers arrive,
+model request and receiving response headers is ten minutes. Once headers arrive,
 quiet periods in a successful JSON reply or [event stream](../contracts/sse-events.md)
 do not cut off generation. A client disconnect releases the upstream connection.
 

@@ -11,8 +11,15 @@ the configured provider key. Do not forward the port.
 | `GET /v1/models`, `/models` | Catalog in configuration order, with qualified IDs |
 | `GET /v1/models/{id}` | One qualified model, e.g. `/v1/models/local/m1` |
 | `POST /v1/chat/completions`, `/chat/completions` | JSON or a [Chat event stream](contracts/sse-events.md) |
+| `POST /v1/responses`, `/responses` | JSON or a [Responses event stream](contracts/sse-events.md#responses-and-translated-streams) |
 
-Send JSON with `Content-Type: application/json` to either Chat path. This
+Use `messages` for Chat and `input` for Responses. Set `stream` to `true`
+for SSE. Both APIs can use either [provider endpoint](subsystems/03-providers-and-accounts.md).
+A native request keeps extension fields. [Translation](subsystems/protocol-ir.md)
+can lose provider-specific fields and requires a self-contained history.
+Responses WebSocket upgrades are still pending.
+
+Send JSON with `Content-Type: application/json` to either API. This
 header is required when `Origin` or any `Sec-Fetch-*` header is present.
 For compatibility with CLI clients such as `curl -d`, other requests may
 omit the media type or use `text/plain` or `application/x-www-form-urlencoded`.
@@ -23,8 +30,9 @@ first matching provider. The request limit is 16 MiB. The gateway builds fresh u
 only the selected provider's bearer key. Client credentials, cookies and
 internal headers stay local. Redirects are disabled. With no provider media
 type the gateway accepts a JSON object starting within the first 4 KiB and
-sets the JSON response type. This prefix check does not validate the rest of
-the reply. Unexpected response types and connection failures return 502.
+sets the JSON response type. The prefix check alone does not validate the rest
+of a native Chat reply. A translated JSON reply needs a complete answer.
+Unexpected response types and connection failures return 502.
 A provider timeout before the response starts returns 504.
 
 For a provider 4xx or 5xx response, the gateway keeps the status and a single

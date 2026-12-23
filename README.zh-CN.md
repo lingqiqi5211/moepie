@@ -8,7 +8,7 @@
 [English](README.md)
 </div>
 
-> 这个分支是 0.2.0 重写版，目前可以从源码运行[本机 Chat 网关](docs/guide/cli.md)。
+> 这个分支是 0.2.0 重写版，目前可以从源码运行[本机网关](docs/guide/cli.md)，支持 Chat 和 Responses 双向转换。
 > 日常使用请从 [Releases](https://github.com/lingqiqi5211/moepie/releases/latest) 下载 0.1.x，
 > 源码和手册在 [`main`](https://github.com/lingqiqi5211/moepie/tree/main) 分支。
 

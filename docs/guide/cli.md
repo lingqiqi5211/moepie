@@ -1,6 +1,6 @@
 # Command reference
 
-The development CLI serves a local Chat gateway. Keep using 0.1.x for a full
+The development CLI serves a local Chat and Responses gateway. Keep using 0.1.x for a full
 installation. There is no migration, account login, desktop UI or background
 service in this build.
 
@@ -39,7 +39,14 @@ curl -sS http://127.0.0.1:3425/v1/models
 curl -N http://127.0.0.1:3425/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"local/m1","messages":[{"role":"user","content":"hi"}],"stream":true}'
+curl -sS http://127.0.0.1:3425/v1/responses \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"local/m1","input":"hi"}'
 ```
+
+The second inference request uses the same Chat upstream. Set `responses`
+in place of `chat` to try a Responses server. With both keys present each
+request uses its own protocol. See [translation limits](../subsystems/protocol-ir.md).
 
 ## `serve [--config PATH]`
 

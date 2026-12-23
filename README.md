@@ -8,7 +8,7 @@
 [简体中文](README.zh-CN.md)
 </div>
 
-> A local [Chat gateway](docs/guide/cli.md) runs from source on the 0.2.0
+> A local [Chat and Responses gateway](docs/guide/cli.md) runs from source on the 0.2.0
 > rewrite branch. It is still in development. For daily use, get 0.1.x from
 > [Releases](https://github.com/lingqiqi5211/moepie/releases/latest). Its source
 > and manual are on [`main`](https://github.com/lingqiqi5211/moepie/tree/main).

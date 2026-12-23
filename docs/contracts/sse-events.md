@@ -1,6 +1,6 @@
 # Server-sent events
 
-## Chat completions
+## Native Chat completions
 
 `POST /v1/chat/completions` and `/chat/completions` accept `"stream":true`.
 The provider's `Content-Type` determines how the reply is relayed. For
@@ -19,7 +19,10 @@ restored to the name requested by the client. The gateway looks only in the
 first 64 KiB of each line. It preserves LF or CRLF, comments, event fields,
 unknown data, nested fields and the provider's `[DONE]` marker. It does not
 combine multi-line JSON or invent a completion marker. If a record exceeds
-the prefix limit, the remainder flows through unchanged.
+the prefix limit, the remainder flows through unchanged. The gateway can
+repair malformed tool-call indexes, missing IDs, empty fields, finish reasons,
+content parts and cache counts within that prefix. A missing `[DONE]` on a
+closed upstream stream interrupts the response.
 
 The relay waits for downstream demand and drops the upstream response when the
 client disconnects. A read error after headers have gone out interrupts the
@@ -28,6 +31,27 @@ stream. There is no automatic retry or replay of an inference request.
 The [raw fixture](../../tests/fixtures/gateway-0.1.17/chat.sse) captures the
 reference gateway's output. The test requires the first event to arrive before
 the upstream sends its final event.
+
+## Responses and translated streams
+
+`POST /v1/responses` and `/responses` use `"stream":true` for SSE. A native
+Responses stream keeps its events. The gateway restores `response.model`,
+fills missing assistant phases when known and normalizes line endings to LF.
+A message missing its phase in `response.output_item.done` can wait for one
+following event. Text and argument deltas go out as they arrive.
+
+When the two protocols differ, the gateway asks the provider for a stream.
+It decodes complete SSE records across arbitrary TCP and UTF-8 splits, joins
+multiple `data:` lines and sends the requested client format. For a Responses
+client the gateway emits `response.created`, `response.in_progress`, indexed
+output items and their deltas, then `response.completed` or
+`response.incomplete`. For a Chat client it emits choice deltas, a finish
+reason, usage and `[DONE]`. If the upstream returns one JSON object, the
+same codecs can emit its events after the object arrives.
+
+On either translated path, a failed event, premature EOF or a broken read
+interrupts SSE. A JSON client receives 502 if the upstream stream ends early.
+Dropping the client closes the provider response. See [IR and limits](../subsystems/protocol-ir.md).
 
 ## Management events
 

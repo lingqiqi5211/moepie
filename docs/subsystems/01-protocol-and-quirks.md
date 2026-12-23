@@ -1,16 +1,28 @@
 # Protocols and quirks
 
-`moepie-protocol::chat` handles native Chat requests and responses without IO.
-The request parser validates the model and stream flag, then replaces the model
-with its upstream name. It also changes literal `developer` message roles to
-`system`. It edits slices of the original request so opaque tool arguments,
-nested model fields, number spelling and whitespace survive the trip.
+`moepie-protocol` implements Chat and Responses HTTP codecs without IO.
+The [intermediate representation](protocol-ir.md) carries requests and reply
+events when the provider and client protocols differ. See the [0.1.17 test
+map](protocol-coverage.md) for the covered cases and remaining work.
 
-For a JSON reply, the gateway restores the first top-level string `model`
+On a native path the request parser validates the model and stream flag, then
+replaces the model with its upstream name. It changes literal Chat `developer`
+roles to `system`. It edits slices of the original request so opaque fields,
+nested model names, number spelling and whitespace survive a routing edit.
+History and tool repairs can reserialize affected arrays. Examples include
+joining split tool turns, supplying interrupted results, converting standalone
+outputs to user input, removing empty assistant turns and flattening unmarked
+plain text arrays for Chat. A clean array keeps its original bytes.
+
+For a native Chat JSON reply, the gateway restores the first top-level string `model`
 wherever it occurs. The scanner skips quoted content, tracks nesting across
 chunks and saves at most 32 bytes of a key. Once it finds the model it passes
-the rest through unchanged. [Event streams](../contracts/sse-events.md) still
-use a 64 KiB prefix per line. See the [split-point tests](../../tests/unit-rust/tests/chat.rs).
+the rest through unchanged. Chat tool and usage repairs inspect complete JSON
+replies up to 64 KiB. Larger replies use just the incremental model scanner.
+Native Chat [event streams](../contracts/sse-events.md) use a 64 KiB prefix
+per line. See the [split-point tests](../../tests/unit-rust/tests/chat.rs).
+Native Responses keeps its event types and patches the response model and
+missing message phases. The gateway owns sockets, timeouts and cancellation.
 
-Cross-protocol translation, Responses, Messages, Gemini and per-vendor rules
-are pending. Accounts and provider selection belong to `moepie-core`.
+Messages, Gemini and per-vendor rules are pending. Accounts and provider
+selection belong to `moepie-core`.
