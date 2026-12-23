@@ -203,6 +203,33 @@ pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases
     let calls = &reply["choices"][0]["message"]["tool_calls"];
     assert_eq!(calls[0]["function"], json!({"name":"now","arguments":"{}"}));
     cases.record("buffered Chat call defaults missing arguments to an object".into());
+    for (path, model, field, answer) in [
+        (CHAT, "chat/m", "reasoning_effort", C_HEAD),
+        (RESPONSES, "resp/m", "reasoning", R_HEAD),
+    ] {
+        let mut req: Value = serde_json::from_str(&request(path, model, true)).unwrap();
+        req[field] = if path == CHAT {
+            json!("ultra")
+        } else {
+            json!({"effort":"ultra","summary":"auto"})
+        };
+        let end = if path == CHAT { C_END } else { R_END };
+        let response = Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from(format!("{answer}{end}")))
+            .unwrap();
+        let (sent, reply) = up.exchange(g.post(path, &req.to_string()), response).await;
+        assert_eq!(reply.status(), 200);
+        reply.bytes().await.unwrap();
+        let sent: Value = serde_json::from_slice(&sent.body).unwrap();
+        let level = if path == CHAT {
+            &sent[field]
+        } else {
+            &sent[field]["effort"]
+        };
+        assert_eq!(level, "max");
+        cases.record(format!("{path} native ultra maps to max"));
+    }
 }
 
 pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cases) {

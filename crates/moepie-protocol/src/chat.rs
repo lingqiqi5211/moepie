@@ -27,6 +27,10 @@ struct Envelope<'a> {
     tools: Option<&'a RawValue>,
     #[serde(borrow)]
     input: Option<&'a RawValue>,
+    #[serde(borrow)]
+    reasoning_effort: Option<&'a RawValue>,
+    #[serde(borrow)]
+    reasoning: Option<&'a RawValue>,
     stream: Option<bool>,
 }
 
@@ -66,9 +70,9 @@ impl<'a> Request<'a> {
         self.envelope.stream.unwrap_or(false)
     }
 
-    /// Only change the model and direct Chat roles.
+    /// Direct Chat edits without history or tool repairs.
     pub fn upstream(&self, model: &str) -> Vec<u8> {
-        self.rewrite(model, true, Vec::new())
+        self.rewrite(model, Protocol::Chat, true, Vec::new())
     }
 
     pub fn native(&self, model: &str, protocol: Protocol) -> Vec<u8> {
@@ -105,7 +109,7 @@ impl<'a> Request<'a> {
                 }
             }
         }
-        self.rewrite(model, roles, changes)
+        self.rewrite(model, protocol, roles, changes)
     }
 
     // Only materialize the two affected fields for mid-conversation tools.
@@ -140,16 +144,33 @@ impl<'a> Request<'a> {
             let at = self.original.trim_ascii_end().len() - 1;
             changes.push((at..at, [b",\"tools\":".as_slice(), &defs].concat()));
         }
-        Some(self.rewrite(model, false, changes))
+        Some(self.rewrite(model, Protocol::Chat, false, changes))
     }
 
     fn rewrite(
         &self,
         model: &str,
+        protocol: Protocol,
         roles: bool,
         mut changes: Vec<(Range<usize>, Vec<u8>)>,
     ) -> Vec<u8> {
         let body = self.original;
+        // fitEffort in 0.1.17 resolves the ultra alias before consulting
+        // model levels. Do not reserialize the surrounding reasoning object.
+        let effort = match protocol {
+            Protocol::Chat => self.envelope.reasoning_effort,
+            Protocol::Responses => self
+                .envelope
+                .reasoning
+                .and_then(|raw| top_level(raw.get().as_bytes(), "effort").value),
+        };
+        if let Some(raw) = effort
+            && raw.get().starts_with('"')
+            && serde_json::from_str::<String>(raw.get())
+                .is_ok_and(|s| s.trim().eq_ignore_ascii_case("ultra"))
+        {
+            changes.push((span(body, raw), br#""max""#.to_vec()));
+        }
         if model != self.model || self.trimmed {
             let name = serde_json::to_vec(model).expect("a JSON string");
             changes.push((span(body, self.envelope.model), name));

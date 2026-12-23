@@ -20,6 +20,20 @@ fn native(wire: Protocol, raw: &str) -> String {
 }
 
 #[test]
+fn native_ultra_only_changes_the_protocol_effort_field() {
+    let raw = r#"{ "model":"real", "reasoning_effort":"ultra", "reasoning": {"summary":"ultra", "effort":"ultra"}, "other":[1.50,{"effort":"ultra"}] }"#;
+    assert_eq!(native(Chat, raw), raw.replacen("ultra", "max", 1));
+    assert_eq!(
+        native(Responses, raw),
+        raw.replacen(r#""effort":"ultra""#, r#""effort":"max""#, 1)
+    );
+    let plain = raw.replace("ultra", "xhigh");
+    for wire in [Chat, Responses] {
+        assert_eq!(native(wire, &plain), plain);
+    }
+}
+
+#[test]
 fn generation_options_and_schemas_cross_both_ways() {
     let schema = json!({"name":"answer","strict":true,"schema":{"type":"object"}});
     let r = translated(
