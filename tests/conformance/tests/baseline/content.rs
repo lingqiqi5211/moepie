@@ -3,12 +3,12 @@ use super::{CHAT, Cases, Gateway, Upstream, Value, json, protocols::Protocol::*,
 
 pub(super) async fn shared(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     images(g, up, cases, true).await;
+    signed_history(g, up, cases).await;
     parallel(g, up, cases, true).await;
 }
 
 pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     images(g, up, cases, false).await;
-    signed_history(g, up, cases).await;
     parallel(g, up, cases, false).await;
     text_call(g, up, cases).await;
     up.assert_idle();
@@ -18,7 +18,7 @@ async fn images(g: &Gateway, up: &mut Upstream, cases: &mut Cases, shared: bool)
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+sRz8AAAAASUVORK5CYII=";
     let uri = format!("data:image/png;base64,{PNG}");
     for dest in [Chat, Anthropic, Responses, Gemini] {
-        if shared != matches!(dest, Chat | Responses) {
+        if shared != (dest != Gemini) {
             continue;
         }
         let mut input = Chat.input(dest.model(), false);
@@ -132,7 +132,7 @@ async fn parallel(g: &Gateway, up: &mut Upstream, cases: &mut Cases, shared: boo
         ("call_right", "right", json!({"y":2})),
     ];
     for client in [Anthropic, Responses, Gemini] {
-        if shared != (client == Responses) {
+        if shared != (client != Gemini) {
             continue;
         }
         for stream in [false, true] {

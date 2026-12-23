@@ -29,9 +29,10 @@ fn catalog(url: &str) -> Value {
 
 pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases) {
     let mut endpoints = catalog(&up.url);
-    endpoints.as_array_mut().unwrap().truncate(2);
+    endpoints.as_array_mut().unwrap().truncate(3);
     let g = target.launch(endpoints, None, false).await;
     responses_validation(&g, cases).await;
+    messages_validation(&g, cases).await;
     protocols::matrix(&g, up, cases, true).await;
     content::shared(&g, up, cases).await;
     up.assert_idle();
@@ -130,11 +131,23 @@ async fn responses_validation(g: &Gateway, cases: &mut Cases) {
     }
 }
 
+async fn messages_validation(g: &Gateway, cases: &mut Cases) {
+    for path in ["/v1/messages", "/messages", "/v1/messages/count_tokens"] {
+        let v = object(g.post(path, "{}"), 400, path).await;
+        assert_eq!(v["error"]["type"], "invalid_request_error", "{path}");
+        assert!(v["error"]["message"].is_string());
+        assert_eq!(v["type"], "error");
+        cases.record(format!("empty body {path}"));
+    }
+    let path = "/v1/messages/count_tokens";
+    let body = json!({"model":"chat/m1","messages":[{"role":"user","content":"Say hi"}]});
+    let v = object(g.post(path, &body.to_string()), 200, path).await;
+    assert_eq!(v["input_tokens"], 1);
+    cases.record(format!("local count {path}"));
+}
+
 async fn validation(g: &Gateway, cases: &mut Cases) {
     for path in [
-        "/v1/messages",
-        "/messages",
-        "/v1/messages/count_tokens",
         "/v1/embeddings",
         "/v1/rerank",
         "/v1/images/generations",
@@ -148,9 +161,6 @@ async fn validation(g: &Gateway, cases: &mut Cases) {
         let v = object(g.post(path, "{}"), 400, path).await;
         assert_eq!(v["error"]["type"], "invalid_request_error", "{path}");
         assert!(v["error"]["message"].is_string());
-        if path.contains("messages") {
-            assert_eq!(v["type"], "error");
-        }
         if path.ends_with("usage/requests") {
             assert_eq!(v["error"]["param"], "rid");
         }
@@ -184,22 +194,11 @@ async fn validation(g: &Gateway, cases: &mut Cases) {
         assert_eq!(v["error"]["type"], kind);
         cases.record(format!("reject {path}"));
     }
-    for (path, body, field) in [
-        (
-            "/v1/messages/count_tokens",
-            json!({"model":"chat/m1","messages":[{"role":"user","content":"Say hi"}]}),
-            "input_tokens",
-        ),
-        (
-            "/v1beta/models/chat/m1:countTokens",
-            json!({"contents":[{"role":"user","parts":[{"text":"Say hi"}]}]}),
-            "totalTokens",
-        ),
-    ] {
-        let v = object(g.post(path, &body.to_string()), 200, path).await;
-        assert_eq!(v[field], 1);
-        cases.record(format!("local count {path}"));
-    }
+    let path = "/v1beta/models/chat/m1:countTokens";
+    let body = json!({"contents":[{"role":"user","parts":[{"text":"Say hi"}]}]});
+    let v = object(g.post(path, &body.to_string()), 200, path).await;
+    assert_eq!(v["totalTokens"], 1);
+    cases.record(format!("local count {path}"));
 }
 
 async fn web(target: &Target, up: &mut Upstream, cases: &mut Cases) {

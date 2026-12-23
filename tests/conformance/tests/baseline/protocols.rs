@@ -212,8 +212,7 @@ impl Protocol {
 pub(super) async fn matrix(g: &Gateway, up: &mut Upstream, cases: &mut Cases, shared: bool) {
     for source in ALL {
         for dest in ALL {
-            let implemented =
-                matches!(source, Chat | Responses) && matches!(dest, Chat | Responses);
+            let implemented = source != Gemini && dest != Gemini;
             if shared != implemented {
                 continue;
             }

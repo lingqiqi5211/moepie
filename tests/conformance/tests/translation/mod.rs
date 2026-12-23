@@ -11,6 +11,7 @@ mod custom;
 mod empty_error;
 mod endings;
 mod errors;
+mod messages;
 
 const RESPONSES: &str = "/v1/responses";
 const R_HEAD: &str = concat!(
@@ -185,6 +186,7 @@ async fn launch(target: &Target, up: &Upstream) -> Gateway {
 }
 
 pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases) {
+    messages::shared(target, up, cases).await;
     endings::exercise(target, up, cases).await;
     let g = launch(target, up).await;
     empty_error::exercise(&g, up, cases, true).await;
@@ -262,6 +264,7 @@ pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases
 }
 
 pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cases) {
+    messages::local(target, up, cases).await;
     let g = launch(target, up).await;
     for (path, model) in [(CHAT, "chat/m"), (RESPONSES, "resp/m")] {
         exercise_stream(&g, up, path, model, End::Complete).await;

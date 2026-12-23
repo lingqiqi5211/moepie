@@ -34,9 +34,9 @@ separate runner test checks that 256 KiB of diagnostics cannot block exit.
 
 ## What the test counts
 
-`gateway_contract` is **one** Rust integration test. The reference runs 269
-scenarios (131 shared and 138 reference only). The workspace CLI runs the same
-131 and 90 local checks, plus one SIGTERM check on Unix. Each scenario is
+`gateway_contract` is **one** Rust integration test. The reference runs 332
+scenarios (213 shared and 119 reference only). The workspace CLI runs the same
+213 and 278 local checks, plus one SIGTERM check on Unix. Each scenario is
 recorded once after its assertions.
 Readiness polls, retries, individual stream frames and assertions do not count
 as additional scenarios. Paths in the tables refer to `internal/gateway/` at
@@ -62,9 +62,22 @@ the pinned revision unless noted.
 | Initial quota, credit and context errors | 6 | `overflow_stream_test.go`, `fallback.go` |
 | Explicit null input, missing history, empty arguments and native `ultra` on both paths | 5 | `responses.go`, `prev_response_test.go`, `chat.go`, `codex_ultra_test.go` |
 | Five empty `error` values in native Chat and Responses, both JSON and midstream SSE | 20 | `gateway.go` passthrough |
+| Messages paths and local count | 4 | `gateway.go`, `count_tokens_test.go` |
+| Messages matrix in JSON and SSE, PNG, parallel calls, opaque thinking and cache | 15 | `anthropic.go`, `translate_stream_test.go` and pinned replies |
+| Endpoint preference and Claude cache TTL | 10 | `messages_first_test.go`, `anthropic_hour_marks_test.go` |
+| Remote count, unsupported endpoints, validation, repair and disconnect | 38 | `count_tokens_test.go`, `tool_blocks_paired_test.go` |
+| Reversible Chat call IDs over two turns | 2 | `anthropic_call_ids_test.go` |
+| Thread rejection, whole history and a later system turn | 7 | `message_threads_test.go`, `responses_system_turn_test.go` |
+| Signed and redacted replay, model switches and thinking after calls | 6 | `reasoning_state_anthropic_test.go`, `responses_hidden_thinking_test.go` |
 
-The workspace CLI has 90 further checks. The [translation suite](tests/translation/mod.rs)
-covers 50 of them. Two reset the Responses connection after the completed data
+The [Messages suite](tests/translation/messages/) adds 188 workspace checks.
+Eight cover wire fidelity, headers, endpoint discovery and guards. Twenty-four
+exercise parallel and custom tools, interleaved text, raw input and orphan results. Another 68
+exercise stream boundaries and interruption, and 88 distinguish counted,
+empty, limited and refused answers. See the [Messages map](../../docs/subsystems/messages-coverage.md).
+
+Of the other 90 workspace checks, the [translation suite](tests/translation/mod.rs)
+covers 50. Two reset the Responses connection after the completed data
 line and before its blank line. Both clients must get a failure without a
 completion marker. [Two checks](tests/translation/custom.rs) mix nested and flat
 Chat custom calls in JSON and SSE. [Twenty checks](tests/translation/empty_error.rs)
@@ -105,11 +118,10 @@ format is needed.
 | Additional checks | Variants | Reference |
 | --- | ---: | --- |
 | Catalogs, quota and usage views, session routing, `/me` | 21 | `gateway.go`, `ollama_test.go`, `caller_usage_test.go` |
-| Method, body, protocol errors and local token counts | 23 | `gateway_test.go`, `count_tokens_test.go` |
-| Matrix entries involving Messages or Gemini, JSON and SSE | 24 | `translate_stream_test.go`, `chat_from_anthropic_test.go` |
-| Inline PNG from Chat to Messages and Gemini | 2 | `translate_stream_test.go` and captured outbound JSON |
-| Signed and redacted thinking round trip, system and message cache markers | 2 | `gateway.go` native Messages passthrough |
-| Two interleaved Chat calls to Messages and Gemini in JSON and SSE, fragmented text call | 5 | `translate_stream_test.go`, `textcalls.go` |
+| Method, body, protocol errors and local Gemini token count | 19 | `gateway_test.go`, `count_tokens_test.go` |
+| Matrix entries involving Gemini, JSON and SSE | 14 | `translate_stream_test.go` and captured replies |
+| Inline PNG from Chat to Gemini | 1 | `translate_stream_test.go` and captured outbound JSON |
+| Two interleaved Chat calls to Gemini in JSON and SSE, fragmented text call | 3 | `translate_stream_test.go`, `textcalls.go` |
 | Zhipu Coding Plan retry and reuse, Z.ai error envelope and unrelated host control | 4 | `internal/provider/zhipu_coding.go`, `glm_coding_key_test.go` |
 | Antigravity region refusal vs quota exhaustion, fallback and next selection | 2 | `region_fallback_test.go`, `agy_quota_test.go` |
 | Codex 272K catalog, effort updates for two protocols, native and summarized compaction | 5 | `codex_catalog.go`, `codex_effort_change_test.go`, `native_compaction.go` |
