@@ -250,7 +250,12 @@ fn split_batch_keeps_commentary_with_calls_and_standalone_results_after_them() {
 
 #[test]
 fn native_chat_end_waits_for_the_record_separator() {
-    for marker in ["data: [DONE]\n\n", "data: [DONE]\r\n\r\n"] {
+    for marker in [
+        "data: [DONE]\n\n",
+        "data: [DONE]\r\n\r\n",
+        "data:[DONE]\n\n",
+        "data:[DONE]\r\n\r\n",
+    ] {
         let mut reply = Reply::new("m", true);
         let mut wire = Vec::new();
         for byte in marker.bytes() {
