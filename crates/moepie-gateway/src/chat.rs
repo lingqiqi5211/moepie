@@ -118,6 +118,16 @@ async fn infer(g: Gateway, body: Result<Bytes, BytesRejection>, client: Protocol
     } else {
         let ir = match request::parse(client, &body) {
             Ok(ir) => ir,
+            Err(request::InputError::PreviousResponse(id)) => {
+                let status = StatusCode::BAD_REQUEST;
+                let error = crate::ErrorDetail {
+                    kind: crate::error_kind(status).into(),
+                    code: Some("previous_response_not_found".into()),
+                    param: Some("previous_response_id".into()),
+                    message: format!("Previous response with id '{id}' not found."),
+                };
+                return (status, axum::Json(GatewayError { error })).into_response();
+            }
             Err(request::InputError::ImageHandle) => {
                 return error(
                     StatusCode::BAD_REQUEST,

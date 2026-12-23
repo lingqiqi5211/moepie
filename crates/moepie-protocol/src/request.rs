@@ -11,11 +11,21 @@ pub use encode::upstream;
 #[derive(Debug, PartialEq, Eq)]
 pub enum InputError {
     Invalid,
+    PreviousResponse(String),
     ImageHandle,
 }
 
 pub fn parse(source: Protocol, bytes: &[u8]) -> Result<Request, InputError> {
     let v: Value = serde_json::from_slice(bytes).map_err(|_| InputError::Invalid)?;
+    // Only a native Responses upstream can resolve this handle. Until we
+    // can replay the stored turns, ask the client for the full history.
+    if source == Protocol::Responses
+        && let Some(id) = v["previous_response_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+    {
+        return Err(InputError::PreviousResponse(id.to_owned()));
+    }
     if source == Protocol::Responses
         && array(&v["input"]).iter().any(|item| {
             array(&item["content"])

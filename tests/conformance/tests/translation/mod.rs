@@ -169,6 +169,19 @@ async fn launch(target: &Target, up: &Upstream) -> Gateway {
 
 pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases) {
     endings::exercise(target, up, cases).await;
+    let g = launch(target, up).await;
+    let follow_up =
+        r#"{"model":"chat/m","input":"continue","previous_response_id":"resp_missing"}"#;
+    let reply = object(g.post(RESPONSES, follow_up), 400, "missing history").await;
+    assert_eq!(
+        reply["error"],
+        json!({
+            "code":"previous_response_not_found", "type":"invalid_request_error",
+            "message":"Previous response with id 'resp_missing' not found.", "param":"previous_response_id"
+        })
+    );
+    up.assert_idle();
+    cases.record("missing Responses history never reaches Chat".into());
 }
 
 pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cases) {

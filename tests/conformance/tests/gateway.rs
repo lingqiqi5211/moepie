@@ -398,7 +398,7 @@ async fn gateway_contract() {
     baseline::shared(&target, &mut upstream, &mut cases).await;
     translation::shared(&target, &mut upstream, &mut cases).await;
     let shared = cases.0.len();
-    assert_eq!(shared, 102);
+    assert_eq!(shared, 103);
     if target.legacy {
         baseline::run(&target, &mut upstream, &mut cases).await;
         let total = cases.0.len();
