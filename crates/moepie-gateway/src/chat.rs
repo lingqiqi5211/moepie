@@ -4,7 +4,7 @@ use axum::{
     body::{Body, Bytes},
     extract::{State, rejection::BytesRejection},
     http::{
-        StatusCode,
+        HeaderMap, StatusCode,
         header::{ACCEPT, CONTENT_TYPE},
     },
     response::{IntoResponse, Response},
@@ -17,7 +17,7 @@ use moepie_protocol::{
     request,
 };
 
-use crate::{Gateway, GatewayError, error};
+use crate::{Gateway, GatewayError, messages};
 
 /// The gateway reads this subset. Provider-specific fields and tool arguments
 /// travel in the original request bytes, without serializing this projection.
@@ -49,9 +49,10 @@ struct ChatRequest {
 )]
 pub(super) async fn forward(
     State(g): State<Gateway>,
+    headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    infer(g, body, Protocol::Chat).await
+    infer(g, headers, body, Protocol::Chat).await
 }
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
@@ -82,9 +83,10 @@ struct ResponsesRequest {
 )]
 pub(super) async fn responses(
     State(g): State<Gateway>,
+    headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    infer(g, body, Protocol::Responses).await
+    infer(g, headers, body, Protocol::Responses).await
 }
 
 pub(super) async fn post_only() -> Response {
@@ -95,7 +97,36 @@ pub(super) async fn post_only() -> Response {
         .into_response()
 }
 
-async fn infer(g: Gateway, body: Result<Bytes, BytesRejection>, client: Protocol) -> Response {
+fn select(
+    model: &moepie_core::providers::Model,
+    client: Protocol,
+) -> Option<(Protocol, &reqwest::Url)> {
+    use Protocol::{Chat, Messages, Responses};
+    let p = &model.provider;
+    let preferred = if moepie_protocol::claude_model(&model.upstream) && p.anthropic.is_some() {
+        Messages
+    } else {
+        client
+    };
+    [preferred, Chat, Responses, Messages]
+        .into_iter()
+        .find_map(|wire| {
+            let url = match wire {
+                Chat => &p.chat,
+                Responses => &p.responses,
+                Messages => &p.anthropic,
+            };
+            url.as_ref().map(|url| (wire, url))
+        })
+}
+
+pub(super) async fn infer(
+    g: Gateway,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+    client: Protocol,
+) -> Response {
+    let error = |status, message| crate::failure(status, message, client == Protocol::Messages);
     let body = match body {
         Ok(body) => body,
         Err(e) => return error(e.status(), "cannot read request body"),
@@ -103,15 +134,16 @@ async fn infer(g: Gateway, body: Result<Bytes, BytesRejection>, client: Protocol
     let Some(input) = Request::parse(&body) else {
         return error(StatusCode::BAD_REQUEST, "invalid request or missing model");
     };
+    if client == Protocol::Messages && input.names_thread() {
+        return crate::messages::refuse_thread();
+    }
     let Some(model) = g.catalog.resolve(&input.model) else {
         return error(StatusCode::NOT_FOUND, "unknown model, see /v1/models");
     };
 
     let provider = &model.provider;
-    let (dest, url) = match (client, &provider.chat, &provider.responses) {
-        (Protocol::Chat, Some(url), _) | (_, Some(url), None) => (Protocol::Chat, url),
-        (_, _, Some(url)) => (Protocol::Responses, url),
-        _ => return error(StatusCode::BAD_GATEWAY, "no configured endpoint"),
+    let Some((dest, url)) = select(model, client) else {
+        return error(StatusCode::BAD_GATEWAY, "no configured endpoint");
     };
     let (payload, aliases) = if dest == client {
         (input.native(&model.upstream, client), None)
@@ -131,7 +163,7 @@ async fn infer(g: Gateway, body: Result<Bytes, BytesRejection>, client: Protocol
             Err(request::InputError::ImageHandle) => {
                 return error(
                     StatusCode::BAD_REQUEST,
-                    "Chat needs an image URL or data URL instead of a Responses file ID",
+                    "The upstream needs an image URL or data URL instead of a Responses file ID",
                 );
             }
             Err(request::InputError::Invalid) => {
@@ -152,7 +184,9 @@ async fn infer(g: Gateway, body: Result<Bytes, BytesRejection>, client: Protocol
         .header(CONTENT_TYPE, "application/json")
         .header(ACCEPT, "application/json, text/event-stream")
         .body(payload);
-    if let Some(key) = model.provider.key() {
+    if dest == Protocol::Messages {
+        request = messages::headers(request, &headers, provider.key());
+    } else if let Some(key) = provider.key() {
         request = request.bearer_auth(key);
     }
     // 0.1.17's upstreamHeaderWait applies before the response starts. A
@@ -166,7 +200,12 @@ async fn infer(g: Gateway, body: Result<Bytes, BytesRejection>, client: Protocol
     };
     let status = upstream.status();
     if status.is_client_error() || status.is_server_error() {
-        return crate::diagnostics::rejected(upstream, model.provider.key()).await;
+        return crate::diagnostics::rejected(
+            upstream,
+            provider.key(),
+            client == Protocol::Messages,
+        )
+        .await;
     }
     if !status.is_success() {
         return error(StatusCode::BAD_GATEWAY, "unexpected provider status");

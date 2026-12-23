@@ -11,7 +11,7 @@ use moepie_core::providers::Model;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::{CHAT, Gateway, GatewayError, RESPONSES, error};
+use crate::{CHAT, Gateway, GatewayError, MESSAGES, RESPONSES, error};
 
 #[derive(Serialize, ToSchema)]
 pub(super) struct Hello {
@@ -50,7 +50,7 @@ pub(super) async fn hello() -> Json<Hello> {
 pub(super) async fn info(State(g): State<Gateway>) -> Json<GatewayInfo> {
     Json(GatewayInfo {
         identity: IDENTITY,
-        apis: vec![CHAT, RESPONSES],
+        apis: vec![CHAT, RESPONSES, MESSAGES],
         models: g.catalog.models().len(),
         window: false,
         pid: std::process::id(),
@@ -68,7 +68,7 @@ struct ModelInfo<'a> {
     created: u64,
     created_at: &'static str,
     display_name: &'a str,
-    native_endpoints: &'static [&'static str],
+    native_endpoints: Vec<&'static str>,
     supported_parameters: &'static [&'static str],
     reasoning: bool,
     reasoning_levels: &'static [&'static str],
@@ -100,12 +100,14 @@ fn model_object(model: &Model) -> ModelInfo<'_> {
         created: 0,
         created_at: "2025-01-01T00:00:00Z",
         display_name: &model.upstream,
-        native_endpoints: match (&model.provider.chat, &model.provider.responses) {
-            (Some(_), Some(_)) => &[CHAT, RESPONSES],
-            (Some(_), None) => &[CHAT],
-            (None, Some(_)) => &[RESPONSES],
-            _ => &[],
-        },
+        native_endpoints: [
+            (&model.provider.chat, CHAT),
+            (&model.provider.responses, RESPONSES),
+            (&model.provider.anthropic, MESSAGES),
+        ]
+        .into_iter()
+        .filter_map(|(url, path)| url.is_some().then_some(path))
+        .collect(),
         supported_parameters: &["tools", "tool_choice"],
         reasoning: false,
         reasoning_levels: &[],

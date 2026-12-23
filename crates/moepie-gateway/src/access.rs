@@ -14,8 +14,6 @@ use axum::{
     response::Response,
 };
 
-use crate::error;
-
 const FORWARDING: &[&str] = &[
     "forwarded",
     "x-forwarded-for",
@@ -33,6 +31,11 @@ pub async fn guard(
     next: Next,
 ) -> Response {
     let headers = request.headers();
+    let anthropic = matches!(
+        request.uri().path(),
+        crate::MESSAGES | crate::SHORT_MESSAGES | crate::COUNT
+    );
+    let error = |status, message| crate::failure(status, message, anthropic);
     if !peer.ip().is_loopback()
         || FORWARDING.iter().any(|&key| headers.contains_key(key))
         || !single(headers, HOST).is_some_and(local_authority)
@@ -44,10 +47,11 @@ pub async fn guard(
         );
     }
     if request.method() == Method::POST
-        && matches!(
-            request.uri().path(),
-            crate::CHAT | crate::SHORT_CHAT | crate::RESPONSES | crate::SHORT_RESPONSES
-        )
+        && (anthropic
+            || matches!(
+                request.uri().path(),
+                crate::CHAT | crate::SHORT_CHAT | crate::RESPONSES | crate::SHORT_RESPONSES
+            ))
         && !inference_content_type(headers)
     {
         return error(

@@ -1,0 +1,349 @@
+//! Anthropic routes share the gateway's catalog, body limit and access guard.
+use crate::{ErrorDetail, Gateway, chat, diagnostics};
+use axum::{
+    Json,
+    body::{Body, Bytes},
+    extract::{State, rejection::BytesRejection},
+    http::{HeaderMap, StatusCode, header::CONTENT_TYPE},
+    response::{IntoResponse, Response},
+};
+use moepie_protocol::{Protocol, chat::Request, reply, request};
+use reqwest::RequestBuilder;
+use serde::Serialize;
+use serde_json::Value;
+use std::time::Duration;
+use utoipa::ToSchema;
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct MessagesError {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub error: MessageDetail,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct MessageDetail {
+    #[serde(flatten)]
+    pub error: ErrorDetail,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<ThreadDetails>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct ThreadDetails {
+    error_code: &'static str,
+}
+
+// A continuation omits history. This error tells the client to send the
+// complete conversation again before the gateway selects any provider.
+pub(super) fn refuse_thread() -> Response {
+    let status = StatusCode::BAD_REQUEST;
+    (status, Json(MessagesError {
+        kind: "error",
+        error: MessageDetail {
+            error: ErrorDetail {
+                kind: crate::error_kind(status).into(),
+                message: "Message Threads are not supported by this gateway; send the full conversation without thread.".into(),
+                code: None,
+                param: None,
+            },
+            details: Some(ThreadDetails { error_code: "thread_unsupported_request" }),
+        },
+    })).into_response()
+}
+
+#[derive(Serialize, ToSchema)]
+struct MessagesRequest {
+    model: String,
+    messages: Vec<Value>,
+    system: Option<Value>,
+    tools: Option<Vec<Value>>,
+    max_tokens: Option<u64>,
+    stream: Option<bool>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct TokenCount {
+    input_tokens: usize,
+}
+
+#[utoipa::path(post,path="/v1/messages",operation_id="messages",
+    request_body=MessagesRequest,
+    responses(
+        (status=200,description="Message or incremental content blocks",content((Object="application/json"),(String="text/event-stream"))),
+        (status=400,description="Invalid request",body=MessagesError),
+        (status=403,description="Local access required",body=MessagesError),
+        (status=404,description="Unknown model",body=MessagesError),
+        (status=413,description="Request exceeds 16 MiB",body=MessagesError),
+        (status=415,description="Unsupported or repeated Content-Type",body=MessagesError),
+        (status="default",description="Upstream error",body=MessagesError,headers(("Retry-After"=String,description="Provider delay in seconds or HTTP date")))
+    )
+)]
+pub(super) async fn forward(
+    State(g): State<Gateway>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    chat::infer(g, headers, body, Protocol::Messages).await
+}
+
+pub(super) fn headers(
+    mut req: RequestBuilder,
+    incoming: &HeaderMap,
+    key: Option<&str>,
+) -> RequestBuilder {
+    let version = incoming
+        .get("anthropic-version")
+        .and_then(|s| s.to_str().ok())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("2023-06-01");
+    req = req.header("anthropic-version", version);
+    let mut betas = Vec::new();
+    for value in incoming.get_all("anthropic-beta") {
+        let Ok(value) = value.to_str() else {
+            continue;
+        };
+        for b in value.split(',').map(str::trim) {
+            if !b.is_empty() && !b.starts_with("oauth-") && !betas.contains(&b) {
+                betas.push(b);
+            }
+        }
+    }
+    if !betas.is_empty() {
+        req = req.header("anthropic-beta", betas.join(","));
+    }
+    if let Some(key) = key {
+        req = req.header("x-api-key", key);
+    }
+    req
+}
+
+fn error(status: StatusCode, message: &'static str) -> Response {
+    crate::failure(status, message, true)
+}
+
+#[utoipa::path(post,path="/v1/messages/count_tokens",operation_id="countMessageTokens",
+    request_body=MessagesRequest,
+    responses(
+        (status=200,description="Provider count or local estimate",body=TokenCount),
+        (status=400,description="Invalid request",body=MessagesError),
+        (status=403,description="Local access required",body=MessagesError),
+        (status=413,description="Request exceeds 16 MiB",body=MessagesError),
+        (status=415,description="Unsupported or repeated Content-Type",body=MessagesError),
+        (status="default",description="Upstream error",body=MessagesError)
+    )
+)]
+pub(super) async fn count(
+    State(g): State<Gateway>,
+    incoming: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let body = match body {
+        Ok(value) => value,
+        Err(e) => return error(e.status(), "cannot read request body"),
+    };
+    let Some(input) = Request::parse(&body) else {
+        return error(StatusCode::BAD_REQUEST, "invalid request or missing model");
+    };
+    let model = g.catalog.resolve(&input.model);
+    let payload = input.count_body(model.as_ref().map_or(&input.model, |m| &m.upstream));
+    let estimate = || match request::estimate(&payload) {
+        Some(input_tokens) => Json(TokenCount { input_tokens }).into_response(),
+        None => error(StatusCode::BAD_REQUEST, "invalid message content"),
+    };
+    let Some(model) = model else {
+        return estimate();
+    };
+    let Some(mut url) = model.provider.anthropic.clone() else {
+        return estimate();
+    };
+    url.path_segments_mut()
+        .expect("validated endpoint")
+        .push("count_tokens");
+    let key = model.provider.key();
+    let req = headers(g.client.post(url), &incoming, key)
+        .header(CONTENT_TYPE, "application/json")
+        .body(payload.clone());
+    let mut upstream = match tokio::time::timeout(Duration::from_secs(600), req.send()).await {
+        Ok(Ok(up)) => up,
+        _ => {
+            return crate::rejection(
+                StatusCode::BAD_GATEWAY,
+                diagnostics::named_error(&model.provider, "cannot reach provider"),
+                true,
+            );
+        }
+    };
+    let status = upstream.status();
+    if !status.is_success() {
+        if matches!(status.as_u16(), 404 | 405 | 501) {
+            return estimate();
+        }
+        if status.is_redirection() {
+            return error(StatusCode::BAD_GATEWAY, "unexpected provider status");
+        }
+        let (_, mut detail, delay) = diagnostics::read(upstream, key).await;
+        if status == StatusCode::BAD_REQUEST && unsupported(&detail.message) {
+            return estimate();
+        }
+        let prefix = if detail.message.contains("超过模型最大上下文长度") {
+            "prompt is too long: "
+        } else {
+            ""
+        };
+        detail.message = format!(
+            "{prefix}{}: {}",
+            diagnostics::provider_name(&model.provider),
+            detail.message
+        );
+        detail.kind = crate::error_kind(status).into();
+        return diagnostics::reject(status, detail, delay, true);
+    }
+    let mut bytes = Vec::new();
+    loop {
+        match upstream.chunk().await {
+            Ok(Some(chunk)) if chunk.len() <= reply::LIMIT - bytes.len() => {
+                bytes.extend_from_slice(&chunk)
+            }
+            Ok(None) => break,
+            _ => return error(StatusCode::BAD_GATEWAY, "invalid provider count"),
+        }
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+        return error(StatusCode::BAD_GATEWAY, "invalid provider count");
+    };
+    if let Err(failure) = reply::check_failure(&value) {
+        let (status, detail) = diagnostics::failure(failure, &model.provider, false);
+        return crate::rejection(status, detail, true);
+    }
+    if !value["input_tokens"].is_u64() {
+        return error(StatusCode::BAD_GATEWAY, "invalid provider count");
+    }
+    (
+        status,
+        [(CONTENT_TYPE, "application/json")],
+        Body::from(bytes),
+    )
+        .into_response()
+}
+
+// An unsupported count endpoint can be estimated. An unsupported field in
+// a real count request must still reach the caller as a validation error.
+fn unsupported(message: &str) -> bool {
+    let msg = message
+        .trim_matches([':', ' ', '\t', '\n', '\r', '.', '。'])
+        .to_ascii_lowercase();
+    if matches!(
+        msg.as_str(),
+        "unsupported" | "unimplemented" | "not supported" | "not implemented"
+    ) {
+        return true;
+    }
+    let start = msg
+        .strip_prefix("this ")
+        .or_else(|| msg.strip_prefix("the "))
+        .unwrap_or(&msg);
+    for name in ["endpoint", "api", "method", "operation"] {
+        if ["unsupported", "unimplemented"].iter().any(|w| {
+            start
+                .strip_prefix(&format!("{w} {name}"))
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with(':'))
+        }) || start.strip_prefix(name).is_some_and(unsupported_suffix)
+        {
+            return true;
+        }
+    }
+    for name in [
+        "count_tokens",
+        "counttokens",
+        "token counting",
+        "counting tokens",
+    ] {
+        for (i, _) in msg.match_indices(name) {
+            let (before, after) = (&msg[..i], &msg[i + name.len()..]);
+            if !before.ends_with(word) && unsupported_suffix(after) {
+                return true;
+            }
+            if !after.starts_with(word)
+                && [
+                    "unsupported ",
+                    "unimplemented ",
+                    "does not support ",
+                    "doesn't support ",
+                ]
+                .iter()
+                .any(|prefix| {
+                    before
+                        .strip_suffix(prefix)
+                        .is_some_and(|s| !s.ends_with(word))
+                })
+            {
+                return true;
+            }
+        }
+    }
+    msg.split(['，', '。', ',', ':', '：', ';', '；'])
+        .enumerate()
+        .any(|(i, clause)| {
+            let clause = clause.trim_end();
+            for word in ["不支持", "未实现"] {
+                if let Some(before) = count_prefix(without_qualifier(clause))
+                    && before.trim_end().ends_with(word)
+                {
+                    return true;
+                }
+                if let Some(before) = clause.strip_suffix(word) {
+                    let before = before
+                        .strip_suffix(['暂', '尚'])
+                        .unwrap_or(before)
+                        .trim_end();
+                    if count_prefix(without_qualifier(before)).is_some()
+                        || (i == 0
+                            && matches!(
+                                before.strip_prefix(['该', '此', '本']).unwrap_or(before),
+                                "端点" | "接口"
+                            ))
+                    {
+                        return true;
+                    }
+                }
+            }
+            false
+        })
+}
+
+// The reference uses ASCII word boundaries. A parameter such as
+// `count_tokens_options` does not imply that counting itself is unavailable.
+fn word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn unsupported_suffix(s: &str) -> bool {
+    [
+        " not supported",
+        " not implemented",
+        " is not supported",
+        " is not implemented",
+        " is unsupported",
+        " is unimplemented",
+    ]
+    .iter()
+    .any(|phrase| {
+        s.strip_prefix(phrase)
+            .is_some_and(|tail| !tail.starts_with(word))
+    })
+}
+
+fn without_qualifier(s: &str) -> &str {
+    s.strip_suffix("接口")
+        .or_else(|| s.strip_suffix("功能"))
+        .unwrap_or(s)
+        .trim_end()
+}
+
+fn count_prefix(s: &str) -> Option<&str> {
+    s.strip_suffix("count_tokens")
+        .or_else(|| s.strip_suffix("counttokens"))
+        .or_else(|| s.strip_suffix("令牌计数"))
+        .or_else(|| s.strip_suffix("计数")?.trim_end().strip_suffix("token"))
+}

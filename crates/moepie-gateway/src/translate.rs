@@ -1,11 +1,10 @@
 //! The downstream body owns the provider response. Dropping it cancels the
 //! pending read. A provider failure ends SSE with data, never a body error.
-use crate::{GatewayError, diagnostics};
+use crate::diagnostics;
 use axum::{
-    Json,
     body::{Body, Bytes},
     http::header::{CACHE_CONTROL, CONTENT_TYPE},
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use futures_util::stream;
 use moepie_core::{
@@ -228,6 +227,10 @@ pub(super) async fn respond(
     stream: bool,
     provider: &Arc<Provider>,
 ) -> Response {
+    let rejected = |err, started| {
+        let (status, detail) = diagnostics::failure(err, provider, started);
+        crate::rejection(status, detail, client == Protocol::Messages)
+    };
     let mut response = Response::builder().status(upstream.status());
     let mut input = Input {
         source: upstream,
@@ -235,7 +238,7 @@ pub(super) async fn respond(
     };
     let sse = match input.events().await {
         Ok(sse) => sse,
-        Err(e) => return rejected(e, provider, false),
+        Err(e) => return rejected(e, false),
     };
     let native = aliases.is_none();
     let output_stream = if native { sse } else { stream };
@@ -249,7 +252,7 @@ pub(super) async fn respond(
     if native && !sse && client == Protocol::Chat {
         let body = match crate::chat::relay_json(input.source, input.first, model).await {
             Ok(body) => body,
-            Err(e) => return rejected(e, provider, false),
+            Err(e) => return rejected(e, false),
         };
         return response.body(body).expect("static response headers");
     }
@@ -270,18 +273,9 @@ pub(super) async fn respond(
                 Body::from(bytes)
             }
             Err(e) => {
-                return rejected(
-                    e,
-                    provider,
-                    matches!(codec, Codec::Cross(t) if t.has_output()),
-                );
+                return rejected(e, matches!(codec, Codec::Cross(t) if t.has_output()));
             }
         }
     };
     response.body(body).expect("static response headers")
-}
-
-fn rejected(error: Error, provider: &Provider, started: bool) -> Response {
-    let (status, error) = diagnostics::failure(error, provider, started);
-    (status, Json(GatewayError { error })).into_response()
 }

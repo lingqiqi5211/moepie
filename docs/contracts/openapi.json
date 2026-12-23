@@ -1323,6 +1323,81 @@
         ],
         "type": "string"
       },
+      "MessageDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ErrorDetail"
+          },
+          {
+            "properties": {
+              "details": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ThreadDetails"
+                  }
+                ]
+              }
+            },
+            "type": "object"
+          }
+        ]
+      },
+      "MessagesError": {
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/MessageDetail"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "error"
+        ],
+        "type": "object"
+      },
+      "MessagesRequest": {
+        "properties": {
+          "max_tokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "messages": {
+            "items": {},
+            "type": "array"
+          },
+          "model": {
+            "type": "string"
+          },
+          "stream": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "system": {},
+          "tools": {
+            "items": {},
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "model",
+          "messages"
+        ],
+        "type": "object"
+      },
       "ModelInfo": {
         "properties": {
           "created": {
@@ -2277,6 +2352,17 @@
         ],
         "type": "string"
       },
+      "ThreadDetails": {
+        "properties": {
+          "error_code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error_code"
+        ],
+        "type": "object"
+      },
       "TimeWindow": {
         "additionalProperties": false,
         "properties": {
@@ -2306,6 +2392,18 @@
         "required": [
           "from",
           "to"
+        ],
+        "type": "object"
+      },
+      "TokenCount": {
+        "properties": {
+          "input_tokens": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input_tokens"
         ],
         "type": "object"
       },
@@ -6384,6 +6482,112 @@
         "x-moepie-scope": "gateway"
       }
     },
+    "/messages": {
+      "post": {
+        "operationId": "messagesShort",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessagesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Message or incremental content blocks"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesError"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesError"
+                }
+              }
+            },
+            "description": "Local access required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesError"
+                }
+              }
+            },
+            "description": "Unknown model"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesError"
+                }
+              }
+            },
+            "description": "Request exceeds 16 MiB"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesError"
+                }
+              }
+            },
+            "description": "Unsupported or repeated Content-Type"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesError"
+                }
+              }
+            },
+            "description": "Upstream error",
+            "headers": {
+              "Retry-After": {
+                "description": "Provider delay in seconds or HTTP date",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "messages"
+        ],
+        "x-moepie-implemented": true,
+        "x-moepie-listener": "gateway",
+        "x-moepie-scope": "gateway"
+      }
+    },
     "/models": {
       "get": {
         "operationId": "modelsShort",
@@ -6773,6 +6977,195 @@
         },
         "tags": [
           "chat"
+        ],
+        "x-moepie-implemented": true,
+        "x-moepie-listener": "gateway",
+        "x-moepie-scope": "gateway"
+      }
+    },
+    "/v1/messages": {
+      "post": {
+        "operationId": "messages",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessagesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Message or incremental content blocks"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesError"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesError"
+                }
+              }
+            },
+            "description": "Local access required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesError"
+                }
+              }
+            },
+            "description": "Unknown model"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesError"
+                }
+              }
+            },
+            "description": "Request exceeds 16 MiB"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesError"
+                }
+              }
+            },
+            "description": "Unsupported or repeated Content-Type"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesError"
+                }
+              }
+            },
+            "description": "Upstream error",
+            "headers": {
+              "Retry-After": {
+                "description": "Provider delay in seconds or HTTP date",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "messages"
+        ],
+        "x-moepie-implemented": true,
+        "x-moepie-listener": "gateway",
+        "x-moepie-scope": "gateway"
+      }
+    },
+    "/v1/messages/count_tokens": {
+      "post": {
+        "operationId": "countMessageTokens",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessagesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenCount"
+                }
+              }
+            },
+            "description": "Provider count or local estimate"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesError"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesError"
+                }
+              }
+            },
+            "description": "Local access required"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesError"
+                }
+              }
+            },
+            "description": "Request exceeds 16 MiB"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesError"
+                }
+              }
+            },
+            "description": "Unsupported or repeated Content-Type"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesError"
+                }
+              }
+            },
+            "description": "Upstream error"
+          }
+        },
+        "tags": [
+          "messages"
         ],
         "x-moepie-implemented": true,
         "x-moepie-listener": "gateway",

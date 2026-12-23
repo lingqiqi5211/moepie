@@ -5,6 +5,7 @@ mod access;
 mod chat;
 mod diagnostics;
 mod discovery;
+mod messages;
 mod translate;
 
 use std::{sync::Arc, time::Duration};
@@ -24,6 +25,9 @@ use utoipa::{OpenApi, ToSchema};
 
 const CHAT: &str = "/v1/chat/completions";
 const RESPONSES: &str = "/v1/responses";
+const MESSAGES: &str = "/v1/messages";
+const SHORT_MESSAGES: &str = "/messages";
+const COUNT: &str = "/v1/messages/count_tokens";
 const SHORT_RESPONSES: &str = "/responses";
 const INFO_ALIASES: [&str; 2] = ["/v1", "/v1/"];
 const SHORT_MODELS: &str = "/models";
@@ -59,6 +63,9 @@ pub fn router(catalog: Catalog) -> Result<Router, reqwest::Error> {
         .route(SHORT_CHAT, post(chat::forward))
         .route(RESPONSES, post(chat::responses).get(chat::post_only))
         .route(SHORT_RESPONSES, post(chat::responses).get(chat::post_only))
+        .route(MESSAGES, post(messages::forward))
+        .route(SHORT_MESSAGES, post(messages::forward))
+        .route(COUNT, post(messages::count))
         .method_not_allowed_fallback(missing)
         .fallback(missing)
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
@@ -98,18 +105,38 @@ fn error_kind(status: StatusCode) -> &'static str {
 }
 
 fn error(status: StatusCode, message: &'static str) -> Response {
-    (
+    failure(status, message, false)
+}
+
+fn failure(status: StatusCode, message: &'static str, anthropic: bool) -> Response {
+    rejection(
         status,
-        Json(GatewayError {
-            error: ErrorDetail {
-                code: None,
-                kind: error_kind(status).into(),
-                message: message.into(),
-                param: None,
-            },
-        }),
+        ErrorDetail {
+            code: None,
+            kind: error_kind(status).into(),
+            message: message.into(),
+            param: None,
+        },
+        anthropic,
     )
-        .into_response()
+}
+
+fn rejection(status: StatusCode, error: ErrorDetail, anthropic: bool) -> Response {
+    if anthropic {
+        (
+            status,
+            Json(messages::MessagesError {
+                kind: "error",
+                error: messages::MessageDetail {
+                    error,
+                    details: None,
+                },
+            }),
+        )
+            .into_response()
+    } else {
+        (status, Json(GatewayError { error })).into_response()
+    }
 }
 
 /// Export only operations that are mounted on the model listener. Give each
@@ -122,7 +149,9 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         discovery::models,
         discovery::model,
         chat::forward,
-        chat::responses
+        chat::responses,
+        messages::forward,
+        messages::count
     ))]
     struct Mounted;
     let mut api = Mounted::openapi();
@@ -131,6 +160,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         (INFO_ALIASES[1], "/", "infoV1Slash"),
         (SHORT_MODELS, "/v1/models", "modelsShort"),
         (SHORT_CHAT, CHAT, "chatShort"),
+        (SHORT_MESSAGES, MESSAGES, "messagesShort"),
         (SHORT_RESPONSES, RESPONSES, "responsesShort"),
     ] {
         let mut item = api.paths.paths[source].clone();

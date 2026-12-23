@@ -60,7 +60,8 @@ fn every_operation_identifies_its_backend_and_listener() {
             }
         }
     }
-    assert_eq!(counts, [11, 40, 11]);
+    assert_eq!(counts, [14, 40, 11]);
+    assert!(api["paths"]["/v1/messages/count_tokens"]["post"]["responses"]["200"]["content"]["application/json"].is_object());
     assert_eq!(
         api["components"]["securitySchemes"]["webSession"]["in"],
         "cookie"
@@ -70,6 +71,8 @@ fn every_operation_identifies_its_backend_and_listener() {
         "/chat/completions",
         "/v1/responses",
         "/responses",
+        "/v1/messages",
+        "/messages",
     ] {
         let types = &api["paths"][path]["post"]["responses"]["200"]["content"];
         assert!(types["text/event-stream"].is_object());

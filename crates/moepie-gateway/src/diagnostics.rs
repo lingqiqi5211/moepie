@@ -3,22 +3,33 @@
 use std::time::Duration;
 
 use axum::{
-    Json,
     http::{
         HeaderMap, HeaderValue, StatusCode,
         header::{CONTENT_TYPE, RETRY_AFTER},
     },
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use moepie_core::providers::Provider;
 use moepie_protocol::reply::Error;
 use serde_json::Value;
 
-use crate::{ErrorDetail, GatewayError, error_kind};
+use crate::{ErrorDetail, error_kind};
 
 const FALLBACK: &str = "provider rejected the request";
 
-pub(super) async fn rejected(mut upstream: reqwest::Response, key: Option<&str>) -> Response {
+pub(super) async fn rejected(
+    upstream: reqwest::Response,
+    key: Option<&str>,
+    anthropic: bool,
+) -> Response {
+    let (status, detail, delay) = read(upstream, key).await;
+    reject(status, detail, delay, anthropic)
+}
+
+pub(super) async fn read(
+    mut upstream: reqwest::Response,
+    key: Option<&str>,
+) -> (StatusCode, ErrorDetail, Option<HeaderValue>) {
     let status = upstream.status();
     let delay = retry_after(upstream.headers(), key);
     let data = tokio::time::timeout(Duration::from_secs(5), read_error(&mut upstream))
@@ -26,8 +37,16 @@ pub(super) async fn rejected(mut upstream: reqwest::Response, key: Option<&str>)
         .ok()
         .flatten()
         .unwrap_or_default();
-    let detail = filtered(&data, key, status);
-    let mut reply = (status, Json(GatewayError { error: detail })).into_response();
+    (status, filtered(&data, key, status), delay)
+}
+
+pub(super) fn reject(
+    status: StatusCode,
+    detail: ErrorDetail,
+    delay: Option<HeaderValue>,
+    anthropic: bool,
+) -> Response {
+    let mut reply = crate::rejection(status, detail, anthropic);
     if let Some(delay) = delay {
         reply.headers_mut().insert(RETRY_AFTER, delay);
     }
@@ -85,16 +104,20 @@ pub(super) fn failure(
         Error::Invalid => "invalid provider response",
         Error::Limit => "provider response exceeds the size limit",
     };
-    let name = safe_text(&provider.name, key).unwrap_or_else(|| "provider".into());
-    (
-        fallback,
-        ErrorDetail {
-            code: None,
-            kind: error_kind(fallback).into(),
-            message: format!("{name}: {reason}"),
-            param: None,
-        },
-    )
+    (fallback, named_error(provider, reason))
+}
+
+pub(super) fn provider_name(provider: &Provider) -> String {
+    safe_text(&provider.name, provider.key()).unwrap_or_else(|| "provider".into())
+}
+
+pub(super) fn named_error(provider: &Provider, reason: &str) -> ErrorDetail {
+    ErrorDetail {
+        code: None,
+        kind: error_kind(StatusCode::BAD_GATEWAY).into(),
+        message: format!("{}: {reason}", provider_name(provider)),
+        param: None,
+    }
 }
 
 // Match the order in 0.1.17 streamStatus. In particular, an exhausted

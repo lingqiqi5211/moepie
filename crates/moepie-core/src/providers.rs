@@ -43,6 +43,7 @@ struct ProviderConfig {
     name: Option<String>,
     chat: Option<String>,
     responses: Option<String>,
+    anthropic: Option<String>,
     key: Option<String>,
     models: Vec<String>,
 }
@@ -53,6 +54,7 @@ pub struct Provider {
     pub name: String,
     pub chat: Option<Url>,
     pub responses: Option<Url>,
+    pub anthropic: Option<Url>,
     key: Option<String>,
 }
 
@@ -102,7 +104,17 @@ impl Catalog {
             };
             let chat = resolve(p.chat, &["chat", "completions"])?;
             let responses = resolve(p.responses, &["responses"])?;
-            if chat.is_none() && responses.is_none() {
+            let anthropic = resolve(
+                p.anthropic.map(|s| {
+                    let base = s.trim().trim_end_matches('/');
+                    base.strip_suffix("/v1/messages")
+                        .or_else(|| base.strip_suffix("/v1"))
+                        .unwrap_or(base)
+                        .to_owned()
+                }),
+                &["v1", "messages"],
+            )?;
+            if chat.is_none() && responses.is_none() && anthropic.is_none() {
                 return Err(ConfigError::Endpoint(number));
             }
             if p.key
@@ -120,6 +132,7 @@ impl Catalog {
                 key: p.key.filter(|s| !s.is_empty()),
                 chat,
                 responses,
+                anthropic,
             });
             for upstream in p.models {
                 let id = format!("{}/{upstream}", provider.id);
