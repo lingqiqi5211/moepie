@@ -3,8 +3,10 @@
 ## Native Chat completions
 
 `POST /v1/chat/completions` and `/chat/completions` accept `"stream":true`.
-The provider's `Content-Type` determines how the reply is relayed. For
-`text/event-stream`, the gateway sends `Cache-Control: no-cache` and forwards
+The gateway recognizes `text/event-stream`. It also checks the first 4 KiB
+for an initial `event:`, `data:` or comment after whitespace, even if the
+media type is missing or says JSON or plain text. It replays the inspected
+bytes once. For SSE the gateway sends `Cache-Control: no-cache` and forwards
 lines incrementally. A typical ending is
 
 ```text
@@ -21,12 +23,12 @@ unknown data, nested fields and the provider's `[DONE]` marker. It does not
 combine multi-line JSON or invent a completion marker. If a record exceeds
 the prefix limit, the remainder flows through unchanged. The gateway can
 repair malformed tool-call indexes, missing IDs, empty fields, finish reasons,
-content parts and cache counts within that prefix. A missing `[DONE]` on a
-closed upstream stream interrupts the response.
+content parts and cache counts within that prefix. A clean Chat EOF can end
+the reply without `finish_reason` or `[DONE]`. The native path preserves this
+ending. A translated Responses client receives its own completion event.
 
 The relay waits for downstream demand and drops the upstream response when the
-client disconnects. A read error after headers have gone out interrupts the
-stream. There is no automatic retry or replay of an inference request.
+client disconnects. There is no automatic retry or replay of an inference request.
 
 The [raw fixture](../../tests/fixtures/gateway-0.1.17/chat.sse) captures the
 reference gateway's output. The test requires the first event to arrive before
@@ -49,9 +51,28 @@ output items and their deltas, then `response.completed` or
 reason, usage and `[DONE]`. If the upstream returns one JSON object, the
 same codecs can emit its events after the object arrives.
 
-On either translated path, a failed event, premature EOF or a broken read
-interrupts SSE. A JSON client receives 502 if the upstream stream ends early.
-Dropping the client closes the provider response. See [IR and limits](../subsystems/protocol-ir.md).
+The last record is processed on clean EOF even without a final blank line.
+Translation skips malformed JSON data, unknown frames and argument deltas
+without a matching call. Responses requires a protocol terminal. A bare
+`[DONE]` cannot complete a Responses generation.
+
+## Inference failures
+
+A read failure, a provider error or a missing Responses terminal ends an
+open stream with a failure event. The HTTP body closes normally so that
+previous deltas survive even when the same read also carried the error.
+
+- Chat gets `data: {"error":…}`. Only native Chat adds `data: [DONE]` after
+  a transport read error, following 0.1.17. No successful finish is generated.
+- Responses gets `response.failed` with the response ID, creation time,
+  requested model, failed status, output array, error and next sequence
+  number. A failure before the first event has a fallback ID and timestamp.
+
+For buffered translation a broken read or failure after partial output
+returns 502. The gateway can report an initial context overflow as 400,
+insufficient funds as 402 and quota exhaustion as 429. Diagnostics use the
+same filtering as HTTP errors. Unsafe or oversized messages are discarded.
+See [IR and limits](../subsystems/protocol-ir.md).
 
 ## Management events
 

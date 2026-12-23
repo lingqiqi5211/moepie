@@ -34,9 +34,9 @@ separate runner test checks that 256 KiB of diagnostics cannot block exit.
 
 ## What the test counts
 
-`gateway_contract` is **one** Rust integration test. The reference runs 206
-scenarios (68 shared and 138 reference only). The workspace CLI runs the same
-68 and 64 local checks, plus one SIGTERM check on Unix. Each scenario is
+`gateway_contract` is **one** Rust integration test. The reference runs 249
+scenarios (111 shared and 138 reference only). The workspace CLI runs the same
+111 and 64 local checks, plus one SIGTERM check on Unix. Each scenario is
 recorded once after its assertions.
 Readiness polls, retries, individual stream frames and assertions do not count
 as additional scenarios. Paths in the tables refer to `internal/gateway/` at
@@ -56,12 +56,19 @@ the pinned revision unless noted.
 | Chat and Responses in both directions, including native JSON and SSE | 8 | `translate_stream_test.go`, `gateway_test.go` |
 | Chat PNG to Chat and Responses | 2 | `translate_stream_test.go` and captured outbound JSON |
 | Interleaved Chat tool calls to Responses, JSON and SSE | 2 | `translate_stream_test.go` |
+| Live first delta, clean EOF, failed read and cancellation across four paths, plus two translated terminals while HTTP stays open | 14 | `passthrough_severed_test.go`, `translate_severed_test.go`, `continuation_test.go` |
+| Complete native Chat line at reset, bare last records and same-block errors | 9 | `passthrough_severed_test.go`, `sse.go`, `stream_failure_response_test.go` |
+| Missing or misleading media type, unknown frames and buffered Chat EOF | 9 | `gateway.go`, `notapi_test.go`, `continuation.go` |
+| Initial quota, credit and context errors | 6 | `overflow_stream_test.go`, `fallback.go` |
+| Explicit null input, missing history, empty arguments and native `ultra` on both paths | 5 | `responses.go`, `prev_response_test.go`, `chat.go`, `codex_ultra_test.go` |
 
 The workspace CLI has 64 further checks. The [translation suite](tests/translation/mod.rs)
-covers 24 of them. Four protocol combinations each release a UTF-8 delta before
-the last event, then complete, disconnect, end early or lose the client. Two
-more cases check incomplete buffered replies. Six check endpoint preference,
-discovery, browser guards and rejection of a nonportable image handle.
+covers 24 of them. Two native streams complete on their terminal while the
+upstream remains open. The reference can wait for EOF on those paths.
+[Sixteen checks](tests/translation/errors.rs) cover incomplete buffered
+replies, whole JSON supplied in place of SSE, credential filtering and the
+message length limit. Six check endpoint preference, discovery, browser
+guards and rejection of a nonportable image handle.
 See the [Go test map](../../docs/subsystems/protocol-coverage.md).
 
 The other 40 checks cover unavailable management paths,
