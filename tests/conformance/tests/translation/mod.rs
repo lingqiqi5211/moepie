@@ -27,11 +27,13 @@ enum End {
     Complete,
     Disconnect,
     CutAfterJson,
+    CutAfterCompletedLine,
     Eof,
     Cancel,
 }
 
-fn stream() -> (Response, mpsc::Sender<io::Result<&'static [u8]>>) {
+fn stream<T: Into<axum::body::Bytes> + Send + 'static>() -> (Response, mpsc::Sender<io::Result<T>>)
+{
     let (tx, rx) = mpsc::channel(8);
     let reply = Response::builder()
         .header("content-type", "text/event-stream")
@@ -64,10 +66,15 @@ async fn exercise_stream(g: &Gateway, up: &mut Upstream, path: &str, model: &str
         head
     };
     let (answer, tx) = stream();
-    let head = head.as_bytes();
+    let mut head = head.as_bytes().to_vec();
+    if matches!(end, End::CutAfterCompletedLine) {
+        // The last write carries both the first visible delta and the
+        // completed data line. Only the record separator is missing.
+        head.extend_from_slice(R_END.strip_suffix('\n').unwrap().as_bytes());
+    }
     let split = head.iter().position(|b| !b.is_ascii()).unwrap() + 1;
     for bytes in [&head[..3], &head[3..split], &head[split..]] {
-        tx.try_send(Ok(bytes)).unwrap();
+        tx.try_send(Ok(bytes.to_vec())).unwrap();
     }
     let (call, mut response) = up
         .exchange(g.post(path, &request(path, model, true)), answer)
@@ -106,17 +113,17 @@ async fn exercise_stream(g: &Gateway, up: &mut Upstream, path: &str, model: &str
                 .expect("upstream survived client cancellation");
         }
         End::Complete => {
-            tx.send(Ok(tail.as_bytes())).await.unwrap();
+            tx.send(Ok(tail.as_bytes().to_vec())).await.unwrap();
             let rest = timeout(Duration::from_secs(4), response.text())
                 .await
                 .expect("waited for upstream EOF")
                 .unwrap();
             assert!(rest.contains(terminal), "{rest}");
         }
-        End::Eof | End::Disconnect | End::CutAfterJson => {
+        End::Eof | End::Disconnect | End::CutAfterJson | End::CutAfterCompletedLine => {
             let cut = !matches!(end, End::Eof);
             if matches!(end, End::Disconnect) {
-                tx.send(Ok(b"data: {\"partial\":")).await.unwrap();
+                tx.send(Ok(b"data: {\"partial\":".to_vec())).await.unwrap();
             }
             if cut {
                 tx.send(Err(io::Error::other("upstream disconnected")))
@@ -149,6 +156,14 @@ async fn exercise_stream(g: &Gateway, up: &mut Upstream, path: &str, model: &str
                     "ended before it was complete"
                 };
                 endings::failure(&text, path, model, reason, cut);
+                if matches!(end, End::CutAfterCompletedLine) {
+                    for data in text.lines().filter_map(|line| line.strip_prefix("data:")) {
+                        let v: Value = serde_json::from_str(data).unwrap();
+                        assert!(v["choices"][0]["finish_reason"].is_null(), "{text}");
+                        assert_ne!(v["type"], "response.incomplete", "{text}");
+                        assert_ne!(v["response"]["status"], "completed", "{text}");
+                    }
+                }
             }
         }
     }
@@ -251,6 +266,12 @@ pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cas
     for (path, model) in [(CHAT, "chat/m"), (RESPONSES, "resp/m")] {
         exercise_stream(&g, up, path, model, End::Complete).await;
         cases.record(format!("{path} via {model} first delta then Complete"));
+    }
+    for path in [RESPONSES, CHAT] {
+        exercise_stream(&g, up, path, "resp/m", End::CutAfterCompletedLine).await;
+        cases.record(format!(
+            "{path} reset after completed data line before blank line"
+        ));
     }
     custom::exercise(&g, up, cases).await;
     empty_error::exercise(&g, up, cases, false).await;
