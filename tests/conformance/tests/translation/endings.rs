@@ -4,7 +4,7 @@ use super::{
     exercise_stream, launch, request,
 };
 use axum::{body::Body, response::Response};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const SSE: &str = "text/event-stream";
 pub(super) const C_ERROR: &str =
@@ -93,6 +93,45 @@ pub(super) async fn send(
 }
 
 pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cases) {
+    for (status, detail) in [
+        (
+            400,
+            json!({"type":"invalid_request_error","code":"context_length_exceeded","param":"input","message":"Your input exceeds the context window of this model."}),
+        ),
+        (402, json!({"message":"Insufficient balance"})),
+        (
+            429,
+            json!({"type":"usage_limit_reached","message":"The usage limit has been reached"}),
+        ),
+        (429, json!({"message":"额度已用完"})),
+    ] {
+        let fresh = launch(target, up).await;
+        let data = json!({"type":"error", "error":detail});
+        let r = send(
+            &fresh,
+            up,
+            CHAT,
+            "resp/m",
+            false,
+            Some(SSE),
+            format!("data: {data}\n\n"),
+        )
+        .await;
+        assert_eq!(r.status(), status, "{detail}");
+        let result = r.json::<Value>().await.unwrap();
+        let message = detail["message"].as_str().unwrap();
+        assert!(
+            result["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(message)
+        );
+        if status == 400 {
+            assert_eq!(result["error"]["code"], detail["code"]);
+            assert_eq!(result["error"]["param"], detail["param"]);
+        }
+        cases.record(format!("initial SSE rejection {status} {message}"));
+    }
     for (path, model) in [
         (CHAT, "resp/m"),
         (RESPONSES, "chat/m"),

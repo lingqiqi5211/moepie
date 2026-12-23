@@ -72,14 +72,7 @@ pub(super) fn failure(
                     detail.code.as_deref().unwrap_or_default()
                 )
                 .to_ascii_lowercase();
-                if text.contains("context_length_exceeded") {
-                    status = StatusCode::BAD_REQUEST;
-                } else if ["quota", "rate_limit", "rate limit", "too many requests"]
-                    .iter()
-                    .any(|word| text.contains(word))
-                {
-                    status = StatusCode::TOO_MANY_REQUESTS;
-                }
+                status = initial_status(&text);
                 if data["type"].as_str().is_none_or(|kind| kind == "error") {
                     detail.kind = error_kind(status).into();
                 }
@@ -101,6 +94,55 @@ pub(super) fn failure(
             param: None,
         },
     )
+}
+
+// Match the order in 0.1.17 streamStatus. In particular, an exhausted
+// context window needs a shorter request, not a retry on a fresh quota.
+fn initial_status(text: &str) -> StatusCode {
+    let mentions = |words: &[&str]| words.iter().any(|word| text.contains(word));
+    if mentions(&[
+        "context_length_exceeded",
+        "exceeds the context window",
+        "maximum context length",
+    ]) {
+        StatusCode::BAD_REQUEST
+    } else if !text.contains("rate")
+        && mentions(&[
+            "balance",
+            "credit",
+            "billing",
+            "payment",
+            "insufficient funds",
+            "余额",
+            "欠费",
+            "充值",
+        ])
+    {
+        StatusCode::PAYMENT_REQUIRED
+    } else if mentions(&[
+        "quota",
+        "rate_limit",
+        "rate limit",
+        "too many requests",
+        "usage_limit",
+        "usage limit",
+        "limit reached",
+        "out of budget",
+        "budget exceeded",
+        "budget exhausted",
+        "额度",
+        "限流",
+        "频率",
+        "频繁",
+        "速率",
+        "套餐",
+        "用量",
+        "上限",
+    ]) {
+        StatusCode::TOO_MANY_REQUESTS
+    } else {
+        StatusCode::BAD_GATEWAY
+    }
 }
 
 // Never use a truncated fragment. It could end in the middle of a secret.
