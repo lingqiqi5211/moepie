@@ -35,8 +35,8 @@ separate runner test checks that 256 KiB of diagnostics cannot block exit.
 ## What the test counts
 
 `gateway_contract` is **one** Rust integration test. The reference runs 206
-scenarios (52 shared and 154 reference only). The workspace CLI runs the same
-52 and 40 local checks, plus one SIGTERM check on Unix. Each scenario is
+scenarios (68 shared and 138 reference only). The workspace CLI runs the same
+68 and 64 local checks, plus one SIGTERM check on Unix. Each scenario is
 recorded once after its assertions.
 Readiness polls, retries, individual stream frames and assertions do not count
 as additional scenarios. Paths in the tables refer to `internal/gateway/` at
@@ -52,8 +52,19 @@ the pinned revision unless noted.
 | CLI JSON with absent, form or plain text media type | 3 | Captured 0.1.17 requests on both Chat paths |
 | Late model and JSON without a media type | 2 | `gateway.go` and captured replies |
 | Context overflow code, message, parameter and retry time | 1 | `gateway.go` upstream error handling |
+| Both Responses paths, plain GET and missing model | 4 | `gateway_test.go` and `responses_ws_test.go` |
+| Chat and Responses in both directions, including native JSON and SSE | 8 | `translate_stream_test.go`, `gateway_test.go` |
+| Chat PNG to Chat and Responses | 2 | `translate_stream_test.go` and captured outbound JSON |
+| Interleaved Chat tool calls to Responses, JSON and SSE | 2 | `translate_stream_test.go` |
 
-The workspace CLI has 40 further checks for unavailable management paths,
+The workspace CLI has 64 further checks. The [translation suite](tests/translation/mod.rs)
+covers 24 of them. Four protocol combinations each release a UTF-8 delta before
+the last event, then complete, disconnect, end early or lose the client. Two
+more cases check incomplete buffered replies. Six check endpoint preference,
+discovery, browser guards and rejection of a nonportable image handle.
+See the [Go test map](../../docs/subsystems/protocol-coverage.md).
+
+The other 40 checks cover unavailable management paths,
 malformed or repeated origins, media type checks on browser and CLI requests,
 invalid form data, retry times, credential masking, ordinary error messages,
 cancellation and invalid configuration. They express the limits of the current
@@ -80,11 +91,11 @@ format is needed.
 | Additional checks | Variants | Reference |
 | --- | ---: | --- |
 | Catalogs, quota and usage views, session routing, `/me` | 21 | `gateway.go`, `ollama_test.go`, `caller_usage_test.go` |
-| Method, body, protocol errors and local token counts | 27 | `gateway_test.go`, `count_tokens_test.go` |
-| Chat, Responses, Messages and Gemini in both directions, JSON and SSE | 32 | `translate_stream_test.go`, `chat_from_anthropic_test.go` |
-| Inline PNG from Chat to four protocols | 4 | `translate_stream_test.go` and captured outbound JSON |
+| Method, body, protocol errors and local token counts | 23 | `gateway_test.go`, `count_tokens_test.go` |
+| Matrix entries involving Messages or Gemini, JSON and SSE | 24 | `translate_stream_test.go`, `chat_from_anthropic_test.go` |
+| Inline PNG from Chat to Messages and Gemini | 2 | `translate_stream_test.go` and captured outbound JSON |
 | Signed and redacted thinking round trip, system and message cache markers | 2 | `gateway.go` native Messages passthrough |
-| Two interleaved Chat calls to three protocols in JSON and SSE, fragmented text call | 7 | `translate_stream_test.go`, `textcalls.go` |
+| Two interleaved Chat calls to Messages and Gemini in JSON and SSE, fragmented text call | 5 | `translate_stream_test.go`, `textcalls.go` |
 | Zhipu Coding Plan retry and reuse, Z.ai error envelope and unrelated host control | 4 | `internal/provider/zhipu_coding.go`, `glm_coding_key_test.go` |
 | Antigravity region refusal vs quota exhaustion, fallback and next selection | 2 | `region_fallback_test.go`, `agy_quota_test.go` |
 | Codex 272K catalog, effort updates for two protocols, native and summarized compaction | 5 | `codex_catalog.go`, `codex_effort_change_test.go`, `native_compaction.go` |

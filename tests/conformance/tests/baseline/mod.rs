@@ -27,13 +27,23 @@ fn catalog(url: &str) -> Value {
     ])
 }
 
+pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases) {
+    let mut endpoints = catalog(&up.url);
+    endpoints.as_array_mut().unwrap().truncate(2);
+    let g = target.launch(endpoints, None, false).await;
+    responses_validation(&g, cases).await;
+    protocols::matrix(&g, up, cases, true).await;
+    content::shared(&g, up, cases).await;
+    up.assert_idle();
+}
+
 pub(super) async fn run(target: &Target, up: &mut Upstream, cases: &mut Cases) {
     let g = target.launch(catalog(&up.url), None, false).await;
     discovery(&g, cases).await;
     validation(&g, cases).await;
     up.assert_idle();
     content::exercise(&g, up, cases).await;
-    protocols::matrix(&g, up, cases).await;
+    protocols::matrix(&g, up, cases, false).await;
     protocols::ollama(&g, up, cases).await;
     socket::responses(&g, up, cases).await;
     drop(g);
@@ -108,15 +118,20 @@ async fn discovery(g: &Gateway, cases: &mut Cases) {
     cases.record("public /me shell".into());
 }
 
-async fn validation(g: &Gateway, cases: &mut Cases) {
+async fn responses_validation(g: &Gateway, cases: &mut Cases) {
     for path in ["/v1/responses", "/responses"] {
         let r = expect(g.get(path), 405, path).await;
         assert_eq!(r.headers()["allow"], "POST");
         cases.record(format!("plain GET {path}"));
+        let v = object(g.post(path, "{}"), 400, path).await;
+        assert_eq!(v["error"]["type"], "invalid_request_error", "{path}");
+        assert!(v["error"]["message"].is_string());
+        cases.record(format!("empty body {path}"));
     }
+}
+
+async fn validation(g: &Gateway, cases: &mut Cases) {
     for path in [
-        "/v1/responses",
-        "/responses",
         "/v1/messages",
         "/messages",
         "/v1/messages/count_tokens",

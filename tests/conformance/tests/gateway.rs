@@ -2,6 +2,7 @@
 mod baseline;
 mod relay;
 mod support;
+mod translation;
 
 use reqwest::{Method, RequestBuilder, Response};
 use serde::Deserialize;
@@ -394,7 +395,9 @@ async fn gateway_contract() {
     drop(gateway);
     target.check_health(&address, false).await;
     cases.record("healthcheck after shutdown".into());
+    baseline::shared(&target, &mut upstream, &mut cases).await;
     let shared = cases.0.len();
+    assert_eq!(shared, 68);
     if target.legacy {
         baseline::run(&target, &mut upstream, &mut cases).await;
         let total = cases.0.len();
@@ -404,6 +407,7 @@ async fn gateway_contract() {
         );
         assert!((150..=250).contains(&total));
     } else {
+        translation::exercise(&target, &mut upstream, &mut local).await;
         eprintln!(
             "workspace: {shared} shared + {} local scenarios",
             local.0.len()

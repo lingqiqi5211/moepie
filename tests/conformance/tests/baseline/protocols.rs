@@ -209,9 +209,14 @@ impl Protocol {
     }
 }
 
-pub(super) async fn matrix(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
+pub(super) async fn matrix(g: &Gateway, up: &mut Upstream, cases: &mut Cases, shared: bool) {
     for source in ALL {
         for dest in ALL {
+            let implemented =
+                matches!(source, Chat | Responses) && matches!(dest, Chat | Responses);
+            if shared != implemented {
+                continue;
+            }
             let model = dest.model();
             for stream in [false, true] {
                 let name = format!("{source:?} -> {dest:?}, stream={stream}");

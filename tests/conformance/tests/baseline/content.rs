@@ -1,18 +1,26 @@
 //! Structured payloads across the same four protocols as the text matrix.
 use super::{CHAT, Cases, Gateway, Upstream, Value, json, protocols::Protocol::*, reply};
 
+pub(super) async fn shared(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
+    images(g, up, cases, true).await;
+    parallel(g, up, cases, true).await;
+}
+
 pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
-    images(g, up, cases).await;
+    images(g, up, cases, false).await;
     signed_history(g, up, cases).await;
-    parallel(g, up, cases).await;
+    parallel(g, up, cases, false).await;
     text_call(g, up, cases).await;
     up.assert_idle();
 }
 
-async fn images(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
+async fn images(g: &Gateway, up: &mut Upstream, cases: &mut Cases, shared: bool) {
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+sRz8AAAAASUVORK5CYII=";
     let uri = format!("data:image/png;base64,{PNG}");
     for dest in [Chat, Anthropic, Responses, Gemini] {
+        if shared != matches!(dest, Chat | Responses) {
+            continue;
+        }
         let mut input = Chat.input(dest.model(), false);
         input["messages"][0]["content"] = json!([
             {"type":"text","text":"look"}, {"type":"image_url","image_url":{"url":uri}}
@@ -106,7 +114,7 @@ pub(super) fn events(text: &str) -> Vec<Value> {
         .collect()
 }
 
-async fn parallel(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
+async fn parallel(g: &Gateway, up: &mut Upstream, cases: &mut Cases, shared: bool) {
     // Two calls start together. A translator must associate each fragment with
     // its index, even when the client requires blocks to finish in order.
     let chunks = chat_stream(
@@ -124,6 +132,9 @@ async fn parallel(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
         ("call_right", "right", json!({"y":2})),
     ];
     for client in [Anthropic, Responses, Gemini] {
+        if shared != (client == Responses) {
+            continue;
+        }
         for stream in [false, true] {
             let mut body = client.input(Chat.model(), stream);
             let tools =
