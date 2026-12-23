@@ -1,4 +1,5 @@
-use super::{Error, Event, LIMIT, arguments::Arguments, kind::*, object, thought::Thought, usage};
+mod messages;
+use super::{Error, Event, LIMIT, arguments::Arguments, checked, kind::*, thought::Thought, usage};
 use crate::{
     Protocol, array,
     chat::tidy::Slots,
@@ -10,9 +11,11 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 pub(super) struct Decoder {
-    wire: Protocol,
+    pub(super) wire: Protocol,
     id: String,
     started: bool,
+    answered: bool,
+    messages: messages::State,
     choice: Option<u64>,
     calls: Vec<Arguments>,
     chat_slots: Slots,
@@ -38,6 +41,8 @@ impl Decoder {
             wire,
             id: id.into(),
             started: false,
+            answered: false,
+            messages: messages::State::default(),
             choice: None,
             calls: Vec::new(),
             chat_slots: Slots::default(),
@@ -50,7 +55,31 @@ impl Decoder {
         }
     }
 
+    // Claude can legitimately end a tool loop with no text. A prompt count
+    // alone is evidence of an answer. Reasoning alone is not. Chat does not
+    // promise usage, and none of the raw relays use this decoder.
+    fn check_reply(&mut self, events: Vec<Event>) -> Result<Vec<Event>, Error> {
+        if self.wire != Protocol::Chat && !self.answered {
+            self.answered = events.iter().any(|event| match event {
+                Event::Text(s) => !s.is_empty(),
+                Event::Call { .. } | Event::Stop(Stop::Limit | Stop::Filter) => true,
+                Event::Usage(u) => [u.input, u.output, u.cache_read, u.cache_write]
+                    .into_iter()
+                    .flatten()
+                    .any(|count| count != 0),
+                _ => false,
+            });
+            if !self.answered && matches!(events.last(), Some(Event::Complete)) {
+                return Err(Error::Empty);
+            }
+        }
+        Ok(events)
+    }
+
     pub fn eof(&mut self) -> Result<Vec<Event>, Error> {
+        if self.wire == Protocol::Messages && self.messages.stopped {
+            return self.check_reply(vec![Event::Complete]);
+        }
         if self.wire != Protocol::Chat || !self.started {
             return Err(Error::Interrupted);
         }
@@ -60,16 +89,25 @@ impl Decoder {
         Ok(out)
     }
 
+    pub(super) fn object(&self, data: &[u8]) -> Result<Value, Error> {
+        checked(crate::wire::parse(data, self.wire).map_err(|_| Error::Invalid)?)
+    }
+
     pub fn frame(&mut self, data: &[u8]) -> Result<Vec<Event>, Error> {
         let mut out = Vec::new();
         if data == b"[DONE]" {
+            // Only the native Messages relay accepts this sentinel. A
+            // preceding stop_reason still needs clean EOF or message_stop.
+            if self.wire == Protocol::Messages {
+                return Ok(out);
+            }
             if self.wire == Protocol::Chat {
                 self.start(&Value::Null, &mut out);
             }
             out.extend(self.eof()?);
             return Ok(out);
         }
-        let v = match object(data) {
+        let v = match self.object(data) {
             Ok(v) => v,
             Err(Error::Invalid) => return Ok(out),
             Err(error) => return Err(error),
@@ -77,8 +115,9 @@ impl Decoder {
         match self.wire {
             Protocol::Chat => self.chat(&v, false, &mut out)?,
             Protocol::Responses => self.responses(&v, &mut out)?,
+            Protocol::Messages => self.messages(&v, &mut out)?,
         }
-        Ok(out)
+        self.check_reply(out)
     }
 
     pub fn whole(&mut self, v: &Value) -> Result<Vec<Event>, Error> {
@@ -92,6 +131,7 @@ impl Decoder {
                 self.thought.finish(&mut out);
                 out.push(Event::Complete);
             }
+            Protocol::Messages => self.message_body(v, &mut out)?,
             Protocol::Responses => {
                 if !v["output"].is_array() {
                     return Err(Error::Invalid);
@@ -100,7 +140,7 @@ impl Decoder {
                 self.end_response(v, false, &mut out)?;
             }
         }
-        Ok(out)
+        self.check_reply(out)
     }
 
     fn start(&mut self, v: &Value, out: &mut Vec<Event>) {
@@ -276,6 +316,10 @@ impl Decoder {
         out: &mut Vec<Event>,
     ) -> Result<(), Error> {
         match string(&item["type"]) {
+            "web_search_call" if !string(&item["action"]["query"]).is_empty() => {
+                self.answered = true
+            }
+            "image_generation_call" if !string(&item["result"]).is_empty() => self.answered = true,
             "function_call" => {
                 let id = string(&item["call_id"]);
                 let key = item["id"].as_str().filter(|s| !s.is_empty()).unwrap_or(id);
@@ -353,6 +397,9 @@ impl Decoder {
             return Ok(());
         }
         self.start(response, out);
+        if response["usage"].is_object() && !matches!(kind, COMPLETED | INCOMPLETE) {
+            out.push(Event::Usage(usage::read(&response["usage"], self.wire)));
+        }
         match kind {
             TEXT | "response.refusal.delta" => {
                 self.remember(false, slot, string(&v["item_id"]))?;

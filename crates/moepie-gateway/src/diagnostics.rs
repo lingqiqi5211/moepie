@@ -79,6 +79,7 @@ pub(super) fn failure(
             }
             return (status, detail);
         }
+        Error::Empty => "an empty reply (the model answered nothing; try again)",
         Error::Interrupted => "the reply ended before it was complete",
         Error::Read => "connection lost mid-reply (unexpected EOF)",
         Error::Invalid => "invalid provider response",

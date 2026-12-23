@@ -1,3 +1,4 @@
+mod blocks;
 use super::{
     Error, Event, LIMIT,
     custom::{self, Custom},
@@ -18,6 +19,9 @@ pub(super) struct Encoder {
     id: String,
     created: u64,
     seq: u64,
+    block: usize,
+    arguments: super::arguments::Boundary,
+    fresh: bool,
     items: Vec<Item>,
     calls: Vec<usize>,
     usage: Usage,
@@ -40,6 +44,8 @@ enum Kind {
 struct Item {
     id: String,
     kind: Kind,
+    signature: String,
+    redacted: Option<String>,
     text: String,
 }
 
@@ -72,7 +78,14 @@ impl Item {
             }
             Kind::Thinking => {
                 item["type"] = "reasoning".into();
-                item["summary"] = Value::Array(parts);
+                item["summary"] = if self.text.is_empty() {
+                    json!([])
+                } else {
+                    Value::Array(parts)
+                };
+                if done && let Some(value) = self.sealed() {
+                    item["encrypted_content"] = value.into();
+                }
             }
             Kind::Call { id, name, input } => {
                 let alias = aliases.get(name);
@@ -128,6 +141,9 @@ impl Encoder {
             id: id.into(),
             created,
             seq: 0,
+            block: 0,
+            arguments: Default::default(),
+            fresh: false,
             items: Vec::new(),
             calls: Vec::new(),
             usage: Usage::default(),
@@ -139,8 +155,17 @@ impl Encoder {
     }
 
     pub fn write(&mut self, events: Vec<Event>, out: &mut Vec<u8>) -> Result<(), Error> {
+        if self.client == Protocol::Messages
+            && matches!(events.first(), Some(Event::Start(_)))
+            && let Some(Event::Usage(u)) = events.iter().find(|e| matches!(e, Event::Usage(_)))
+        {
+            self.usage.update(*u);
+        }
         for event in events {
             match event {
+                Event::Start(id) if self.client == Protocol::Messages => {
+                    self.start_message(out, &id)
+                }
                 Event::Start(id) => {
                     let prefix = if self.client == Protocol::Chat {
                         "chatcmpl-"
@@ -206,15 +231,37 @@ impl Encoder {
                     };
                     self.chat_delta(out, json!({"tool_calls":[call]}), None);
                 }
+                Event::ThinkingStart => self.fresh = true,
+                Event::Signature(sig)
+                    if self.client == Protocol::Responses
+                        && sig.issuer == "anthropic"
+                        && !sig.data.is_empty() =>
+                {
+                    let i = self.thinking_item(out)?;
+                    retain(&mut self.retained, &mut self.items[i].signature, &sig.data)?;
+                }
+                Event::Redacted(b)
+                    if self.client == Protocol::Responses && b.issuer == "anthropic" =>
+                {
+                    self.fresh = true;
+                    let i = self.thinking_item(out)?;
+                    self.retained += b.data.len();
+                    if self.retained > LIMIT {
+                        return Err(Error::Limit);
+                    }
+                    self.items[i].redacted = Some(b.data);
+                    self.fresh = true;
+                }
+                Event::Redacted(_) | Event::Signature(_) => (),
                 Event::Text(s) => self.text(out, s, false)?,
                 Event::Thinking(s) => self.text(out, s, true)?,
                 Event::Usage(usage) => self.usage.update(usage),
                 Event::Stop(reason) => self.stop = reason,
                 Event::Complete => {
-                    if self.client == Protocol::Chat {
-                        self.finish_chat(out);
-                    } else {
-                        self.finish_responses(out);
+                    match self.client {
+                        Protocol::Messages => self.finish_message(out)?,
+                        Protocol::Chat => self.finish_chat(out),
+                        Protocol::Responses => self.finish_responses(out),
                     }
                     self.complete = true;
                 }
@@ -228,7 +275,9 @@ impl Encoder {
     }
 
     pub fn failure(&mut self, out: &mut Vec<u8>, detail: &Value) {
-        if self.client == Protocol::Chat {
+        if self.client == Protocol::Messages {
+            self.fail_message(out, detail);
+        } else if self.client == Protocol::Chat {
             super::chat_failure(out, detail, false);
         } else {
             if self.seq == 0 {
@@ -280,15 +329,23 @@ impl Encoder {
             self.chat_delta(out, json!({(key):text}), None);
             return Ok(());
         }
-        let i = if matches!(
-            (self.items.last().map(|x| &x.kind), thinking),
-            (Some(Kind::Text), false) | (Some(Kind::Thinking), true)
-        ) {
+        let i = if thinking {
+            self.thinking_item(out)?
+        } else if matches!(self.items.last().map(|x| &x.kind), Some(Kind::Text)) {
             self.items.len() - 1
         } else {
-            self.open(out, if thinking { Kind::Thinking } else { Kind::Text })?
+            self.open(out, Kind::Text)?
         };
         self.append(out, i, &text)
+    }
+
+    fn thinking_item(&mut self, out: &mut Vec<u8>) -> Result<usize, Error> {
+        if !std::mem::take(&mut self.fresh)
+            && matches!(self.items.last().map(|x| &x.kind), Some(Kind::Thinking))
+        {
+            return Ok(self.items.len() - 1);
+        }
+        self.open(out, Kind::Thinking)
     }
 
     fn open(&mut self, out: &mut Vec<u8>, kind: Kind) -> Result<usize, Error> {
@@ -314,6 +371,8 @@ impl Encoder {
         let item = Item {
             id: format!("{prefix}_{}_{i}", self.id),
             kind,
+            signature: String::new(),
+            redacted: None,
             text: String::new(),
         };
         if self.stream && self.client == Protocol::Responses {
@@ -336,13 +395,24 @@ impl Encoder {
             }
         }
         self.items.push(item);
+        if self.stream && self.client == Protocol::Messages {
+            self.open_block(out);
+        }
         Ok(i)
     }
 
     fn append(&mut self, out: &mut Vec<u8>, i: usize, delta: &str) -> Result<(), Error> {
         let item = &mut self.items[i];
         retain(&mut self.retained, &mut item.text, delta)?;
-        if self.stream {
+        if self.stream && self.client == Protocol::Messages {
+            if self.block == i {
+                item.delta(out, i, delta);
+                if matches!(item.kind, Kind::Call { .. }) {
+                    self.arguments.push(delta);
+                    self.advance_blocks(out, None);
+                }
+            }
+        } else if self.stream {
             let mut fields = json!({"item_id":item.id,"output_index":i,"delta":delta});
             let typ = match &mut item.kind {
                 Kind::Text => {
@@ -421,7 +491,7 @@ impl Encoder {
                         args["encrypted_function_args"] = json!([]);
                     }
                     self.send(out, ARGS_DONE, args);
-                } else if !matches!(item.kind, Kind::Call { .. }) {
+                } else if !matches!(item.kind, Kind::Call { .. }) && !item.text.is_empty() {
                     let (done, part, key) = if matches!(item.kind, Kind::Text) {
                         (TEXT_DONE, PART_DONE, "content_index")
                     } else {

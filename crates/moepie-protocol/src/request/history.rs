@@ -4,7 +4,7 @@ use crate::{array, string};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-pub(super) const MISSING: &str =
+pub(crate) const MISSING: &str =
     "[The result of this tool call is unavailable: the turn was interrupted.]";
 
 pub(crate) fn tools(raw: &str) -> Option<Vec<u8>> {
@@ -247,11 +247,22 @@ pub(crate) fn normalize_chat(mut messages: Vec<Value>) -> Vec<Value> {
 }
 
 pub(crate) fn responses(raw: &str) -> Option<Vec<u8>> {
-    if !raw.contains("_call") {
+    if !raw.contains("_call") && !raw.contains(crate::messages::MARK) {
         return None;
     }
     let items: Vec<Value> = serde_json::from_str(raw).ok()?;
-    let normalized = normalize_responses(items.clone());
+    let mut normalized = normalize_responses(items.clone());
+    // A switch of upstream must not replay Claude's envelope to OpenAI.
+    normalized.retain_mut(|item| {
+        if item["type"] == "reasoning"
+            && string(&item["encrypted_content"]).starts_with(crate::messages::MARK)
+        {
+            item.as_object_mut().unwrap().remove("encrypted_content");
+            return !crate::array(&item["summary"]).is_empty()
+                || !crate::array(&item["content"]).is_empty();
+        }
+        true
+    });
     (items != normalized).then(|| serde_json::to_vec(&normalized).expect("JSON input"))
 }
 

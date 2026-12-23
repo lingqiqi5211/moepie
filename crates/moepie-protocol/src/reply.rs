@@ -1,9 +1,11 @@
 //! Incremental reply translation. No clocks, sockets, tasks or retry policy.
 mod arguments;
+pub use messages::{Messages, failure as messages_failure};
 mod custom;
 mod decode;
 mod encode;
 mod failure;
+mod messages;
 mod native;
 mod thought;
 pub(crate) mod usage;
@@ -22,6 +24,7 @@ pub const LIMIT: usize = 16 * 1024 * 1024;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     Invalid,
+    Empty,
     Interrupted,
     Read,
     Failed(Box<Value>),
@@ -36,16 +39,17 @@ pub struct Translation {
 
 impl Translation {
     /// The gateway supplies a request-unique fallback ID and creation time.
-    pub fn new(client: Protocol, model: &str, stream: bool, id: &str, created: u64) -> Self {
+    pub fn new(
+        client: Protocol,
+        upstream: Protocol,
+        model: &str,
+        stream: bool,
+        id: &str,
+        created: u64,
+    ) -> Self {
         Self {
             frames: sse::Frames::default(),
-            decoder: Decoder::new(
-                match client {
-                    Protocol::Chat => Protocol::Responses,
-                    Protocol::Responses => Protocol::Chat,
-                },
-                id,
-            ),
+            decoder: Decoder::new(upstream, id),
             encoder: Encoder::new(client, model, stream, id, created),
         }
     }
@@ -93,6 +97,10 @@ impl Translation {
         }
         self.frames.read(chunk, |record| {
             let data = sse::data(record);
+            // Chat and Responses determine failure from the data payload.
+            if self.decoder.wire == Protocol::Messages {
+                sse::check_error(record, &data)?;
+            }
             if data.is_empty() {
                 if self.encoder.streaming() && record.starts_with(b":") {
                     out.extend_from_slice(b": keepalive\n\n");
@@ -115,7 +123,7 @@ impl Translation {
         if bytes.len() > LIMIT {
             return Err(Error::Limit);
         }
-        let value = object(bytes)?;
+        let value = self.decoder.object(bytes)?;
         let mut out = Vec::new();
         let events = self.decoder.whole(&value)?;
         self.encoder.write(events, &mut out)?;
@@ -134,7 +142,7 @@ fn has_error(value: &Value) -> bool {
     }
 }
 
-pub(crate) fn check_failure(v: &Value) -> Result<(), Error> {
+pub fn check_failure(v: &Value) -> Result<(), Error> {
     let response = &v["response"];
     let detail = if has_error(&v["error"]) {
         &v["error"]
@@ -154,7 +162,10 @@ pub(crate) fn check_failure(v: &Value) -> Result<(), Error> {
 }
 
 fn object(data: &[u8]) -> Result<Value, Error> {
-    let v: Value = serde_json::from_slice(data).map_err(|_| Error::Invalid)?;
+    checked(serde_json::from_slice(data).map_err(|_| Error::Invalid)?)
+}
+
+fn checked(v: Value) -> Result<Value, Error> {
     if !v.is_object() {
         return Err(Error::Invalid);
     }
@@ -165,6 +176,12 @@ fn object(data: &[u8]) -> Result<Value, Error> {
 // Kept together because the decoder, encoder and native phase repair use
 // the same event vocabulary.
 pub(crate) mod kind {
+    pub const MESSAGE_START: &str = "message_start";
+    pub const BLOCK_START: &str = "content_block_start";
+    pub const BLOCK_DELTA: &str = "content_block_delta";
+    pub const BLOCK_STOP: &str = "content_block_stop";
+    pub const MESSAGE_DELTA: &str = "message_delta";
+    pub const MESSAGE_STOP: &str = "message_stop";
     pub const CREATED: &str = "response.created";
     pub const PROGRESS: &str = "response.in_progress";
     pub const ADDED: &str = "response.output_item.added";

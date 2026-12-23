@@ -1,6 +1,9 @@
 //! Decode only when the caller and upstream speak different protocols.
 mod encode;
 pub(crate) mod history;
+mod messages;
+mod schema;
+pub use messages::estimate;
 pub(crate) mod tools;
 
 use crate::{Protocol, array, ir::*, string};
@@ -16,7 +19,7 @@ pub enum InputError {
 }
 
 pub fn parse(source: Protocol, bytes: &[u8]) -> Result<Request, InputError> {
-    let v: Value = serde_json::from_slice(bytes).map_err(|_| InputError::Invalid)?;
+    let v = crate::wire::parse(bytes, source).map_err(|_| InputError::Invalid)?;
     // Only a native Responses upstream can resolve this handle. Until we
     // can replay the stored turns, ask the client for the full history.
     if source == Protocol::Responses
@@ -48,15 +51,28 @@ fn decode(source: Protocol, mut v: Value) -> Option<Request> {
     if source == Protocol::Responses {
         tools::search_history(&mut v)?;
     }
+    if source == Protocol::Messages {
+        return messages::decode(&v);
+    }
     tools::lift(&mut v, source)?;
     let mut request = Request::default();
     match source {
+        Protocol::Messages => unreachable!(),
         Protocol::Chat => {
             request.max_tokens = v["max_completion_tokens"]
                 .as_u64()
                 .filter(|n| *n != 0)
                 .or(v["max_tokens"].as_u64());
             request.effort = effort(&v["reasoning_effort"]);
+            request.thinking = request
+                .effort
+                .as_ref()
+                .map(|_| !off(&v["reasoning_effort"]));
+            request.stop_sequences = match &v["stop"] {
+                Value::String(s) if !s.is_empty() => vec![s.clone()],
+                Value::Array(_) => serde_json::from_value(v["stop"].take()).ok()?,
+                _ => Vec::new(),
+            };
             let format = &v["response_format"];
             if format["type"] == "json_schema" && format["json_schema"].is_object() {
                 let mut flat = format["json_schema"].clone();
@@ -74,6 +90,10 @@ fn decode(source: Protocol, mut v: Value) -> Option<Request> {
             request.max_tokens = v["max_output_tokens"].as_u64();
             request.instruction(&v["instructions"], false);
             request.effort = effort(&v["reasoning"]["effort"]);
+            request.thinking = v["reasoning"]
+                .is_object()
+                .then(|| !off(&v["reasoning"]["effort"]));
+            request.hour_marks = v["prompt_cache_retention"] != "in_memory";
             let format = &v["text"]["format"];
             if matches!(string(&format["type"]), "json_object" | "json_schema") {
                 request.format = Some(format.clone());
@@ -90,6 +110,7 @@ fn decode(source: Protocol, mut v: Value) -> Option<Request> {
                     if item["type"] == "configuration_update" && v["reasoning"].is_object() {
                         if let Some(next) = effort(&item["reasoning"]["effort"]) {
                             request.effort = Some(next);
+                            request.thinking = Some(!off(&item["reasoning"]["effort"]));
                         }
                         continue;
                     }
@@ -147,6 +168,10 @@ impl Request {
         }
         self.instructions.extend(blocks);
     }
+}
+
+fn off(v: &Value) -> bool {
+    string(v).trim().eq_ignore_ascii_case("none")
 }
 
 fn effort(v: &Value) -> Option<String> {
@@ -363,6 +388,10 @@ fn responses_item(req: &mut Request, item: &Value, replied: bool) -> Option<()> 
             true,
         ),
         "reasoning" => {
+            if let Some(block) = crate::messages::unseal(string(&item["encrypted_content"])) {
+                req.push(Role::Assistant, vec![messages::thought(&block)?], true);
+                return Some(());
+            }
             let mut thought = text(&item["content"]);
             if thought.is_empty() {
                 thought = text(&item["summary"]);

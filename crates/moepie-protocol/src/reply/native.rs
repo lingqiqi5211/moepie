@@ -206,7 +206,7 @@ impl Responses {
     }
 }
 
-fn write(out: &mut Vec<u8>, record: &[u8], data: Option<&[u8]>) {
+pub(super) fn write(out: &mut Vec<u8>, record: &[u8], data: Option<&[u8]>) {
     let mut sent = false;
     for line in record.split_inclusive(|b| *b == b'\n') {
         if line.starts_with(b"data:")

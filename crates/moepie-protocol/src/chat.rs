@@ -31,6 +31,10 @@ struct Envelope<'a> {
     reasoning_effort: Option<&'a RawValue>,
     #[serde(borrow)]
     reasoning: Option<&'a RawValue>,
+    #[serde(borrow)]
+    output_config: Option<&'a RawValue>,
+    #[serde(borrow)]
+    thread: Option<&'a RawValue>,
     stream: Option<bool>,
 }
 
@@ -70,9 +74,35 @@ impl<'a> Request<'a> {
         self.envelope.stream.unwrap_or(false)
     }
 
+    pub fn names_thread(&self) -> bool {
+        self.envelope.thread.is_some()
+    }
+
     /// Direct Chat edits without history or tool repairs.
     pub fn upstream(&self, model: &str) -> Vec<u8> {
         self.rewrite(model, Protocol::Chat, true, Vec::new())
+    }
+
+    /// Count the same repaired history as generation, without generation options.
+    pub fn count_body(&self, model: &str) -> Vec<u8> {
+        let mut edits = self.paired();
+        if model != self.model || self.trimmed {
+            edits.push((
+                span(self.original, self.envelope.model),
+                serde_json::to_vec(model).expect("model string"),
+            ));
+        }
+        crate::wire::apply(self.original, edits)
+    }
+
+    fn paired(&self) -> Vec<(Range<usize>, Vec<u8>)> {
+        let mut edits = Vec::new();
+        if let Some(messages) = self.envelope.messages
+            && let Some(paired) = crate::messages::pair(messages.get())
+        {
+            edits.push((span(self.original, messages), paired));
+        }
+        edits
     }
 
     pub fn native(&self, model: &str, protocol: Protocol) -> Vec<u8> {
@@ -99,6 +129,13 @@ impl<'a> Request<'a> {
                     return self.upstream(model);
                 } else {
                     roles = true;
+                }
+            }
+            Protocol::Messages => {
+                changes = self.paired();
+                if !crate::claude_model(model) && !top_level(self.original, "thinking").seen {
+                    let at = self.original.trim_ascii_end().len() - 1;
+                    changes.push((at..at, br#","thinking":{"type":"disabled"}"#.to_vec()));
                 }
             }
             Protocol::Responses => {
@@ -158,6 +195,10 @@ impl<'a> Request<'a> {
         // fitEffort in 0.1.17 resolves the ultra alias before consulting
         // model levels. Do not reserialize the surrounding reasoning object.
         let effort = match protocol {
+            Protocol::Messages => self
+                .envelope
+                .output_config
+                .and_then(|raw| top_level(raw.get().as_bytes(), "effort").value),
             Protocol::Chat => self.envelope.reasoning_effort,
             Protocol::Responses => self
                 .envelope
@@ -186,16 +227,7 @@ impl<'a> Request<'a> {
                 }
             }
         }
-        changes.sort_unstable_by_key(|(range, _)| range.start);
-        let mut out = Vec::with_capacity(body.len());
-        let mut start = 0;
-        for (range, value) in changes {
-            out.extend_from_slice(&body[start..range.start]);
-            out.extend_from_slice(&value);
-            start = range.end;
-        }
-        out.extend_from_slice(&body[start..]);
-        out
+        crate::wire::apply(body, changes)
     }
 }
 

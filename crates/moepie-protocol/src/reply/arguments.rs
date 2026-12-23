@@ -5,24 +5,25 @@
 pub(super) struct Arguments {
     text: String,
     sent: usize,
+    boundary: Boundary,
+    received_delta: bool,
+}
+
+/// Track a fragmented argument object without repeatedly parsing its prefix.
+#[derive(Default)]
+pub(super) struct Boundary {
     depth: i32,
     quoted: bool,
     escape: bool,
     began: bool,
-    received_delta: bool,
 }
 
-impl Arguments {
-    pub fn delta(&mut self, value: &str) -> &str {
-        if !self.received_delta && !value.is_empty() {
-            // An added item may contain an initial snapshot (often `{}`).
-            // Once the provider starts deltas they describe the full value.
-            self.received_delta = true;
-            if self.sent == 0 {
-                self.text.clear();
-            }
-        }
-        self.text.push_str(value);
+impl Boundary {
+    pub fn closed(&self) -> bool {
+        self.began && self.depth == 0 && !self.quoted
+    }
+
+    pub fn push(&mut self, value: &str) {
         for b in value.bytes() {
             if self.escape {
                 self.escape = false;
@@ -41,7 +42,22 @@ impl Arguments {
                 }
             }
         }
-        if self.began && self.depth == 0 && !self.quoted {
+    }
+}
+
+impl Arguments {
+    pub fn delta(&mut self, value: &str) -> &str {
+        if !self.received_delta && !value.is_empty() {
+            // An added item may contain an initial snapshot (often `{}`).
+            // Once the provider starts deltas they describe the full value.
+            self.received_delta = true;
+            if self.sent == 0 {
+                self.text.clear();
+            }
+        }
+        self.text.push_str(value);
+        self.boundary.push(value);
+        if self.boundary.closed() {
             ""
         } else {
             self.flush()

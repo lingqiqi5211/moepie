@@ -3,14 +3,29 @@
 
 pub mod chat;
 pub mod ir;
+mod messages;
 pub mod reply;
 pub mod request;
 mod sse;
+mod wire;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Protocol {
     Chat,
     Responses,
+    Messages,
+}
+
+/// The last path component identifies the family on a multi-model relay.
+pub fn claude_model(model: &str) -> bool {
+    let name = model
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    name.starts_with("claude")
+        || name.starts_with("anthropic.claude")
+        || name.contains(".anthropic.claude")
 }
 
 fn string(v: &serde_json::Value) -> &str {

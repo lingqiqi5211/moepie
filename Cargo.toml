@@ -17,6 +17,7 @@ moepie-protocol = { path = "crates/moepie-protocol" }
 moepie-server = { path = "crates/moepie-server" }
 moepie-cli = { path = "crates/moepie-cli" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+base64 = "0.22.1"
 clap = { version = "4.6", features = ["derive"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 httpdate = "1.0"

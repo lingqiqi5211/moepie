@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 
 pub(crate) fn read(v: &Value, wire: Protocol) -> Usage {
     let (input, output, detail, thought) = match wire {
+        Protocol::Messages => return read_messages(v),
         Protocol::Chat => (
             "prompt_tokens",
             "completion_tokens",
@@ -21,8 +22,8 @@ pub(crate) fn read(v: &Value, wire: Protocol) -> Usage {
         output: v[output].as_u64(),
         cache_read: v[detail]["cached_tokens"].as_u64(),
         cache_write: v[detail]["cache_write_tokens"].as_u64(),
+        cache_write_1h: v["cache_creation"]["ephemeral_1h_input_tokens"].as_u64(),
         reasoning: v[thought]["reasoning_tokens"].as_u64(),
-        ..Usage::default()
     };
     if wire == Protocol::Chat {
         for key in ["prompt_cache_hit_tokens", "cached_tokens"] {
@@ -58,6 +59,29 @@ pub(crate) fn read(v: &Value, wire: Protocol) -> Usage {
     usage
 }
 
+// Messages excludes cache hits and fills from input_tokens. Keep partial
+// snapshots separate until all three counters have been merged.
+pub(super) fn read_messages(v: &Value) -> Usage {
+    let creation = &v["cache_creation"];
+    let hour = creation["ephemeral_1h_input_tokens"].as_u64();
+    let short = creation["ephemeral_5m_input_tokens"].as_u64();
+    let mut write = v["cache_creation_input_tokens"].as_u64();
+    if hour.is_some() || short.is_some() {
+        write = write.max(Some(
+            hour.unwrap_or_default()
+                .saturating_add(short.unwrap_or_default()),
+        ));
+    }
+    Usage {
+        input: v["input_tokens"].as_u64(),
+        output: v["output_tokens"].as_u64(),
+        cache_read: v["cache_read_input_tokens"].as_u64(),
+        cache_write: write,
+        cache_write_1h: hour,
+        reasoning: None,
+    }
+}
+
 pub(super) fn write(usage: Usage, wire: Protocol) -> Value {
     let input = usage.input.unwrap_or_default();
     let output = usage.output.unwrap_or_default();
@@ -65,6 +89,16 @@ pub(super) fn write(usage: Usage, wire: Protocol) -> Value {
     let prompt = json!({"cached_tokens":usage.cache_read.unwrap_or_default(),"cache_write_tokens":usage.cache_write.unwrap_or_default()});
     let completion = json!({"reasoning_tokens":usage.reasoning.unwrap_or_default()});
     match wire {
+        Protocol::Messages => {
+            let read = usage.cache_read.unwrap_or_default();
+            let write = usage.cache_write.unwrap_or_default();
+            let mut value = json!({"input_tokens":input.saturating_sub(read).saturating_sub(write),"output_tokens":output,"cache_read_input_tokens":read,"cache_creation_input_tokens":write});
+            if let Some(hour) = usage.cache_write_1h {
+                let hour = hour.min(write);
+                value["cache_creation"] = json!({"ephemeral_5m_input_tokens":write-hour,"ephemeral_1h_input_tokens":hour});
+            }
+            value
+        }
         Protocol::Chat => {
             json!({"prompt_tokens":input,"completion_tokens":output,"total_tokens":total,"prompt_tokens_details":prompt,"completion_tokens_details":completion})
         }

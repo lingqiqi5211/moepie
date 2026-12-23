@@ -15,10 +15,17 @@ impl Frames {
     pub fn recoverable(&self) -> bool {
         let record = [&self.record[..], &self.line].concat();
         serde_json::from_slice::<serde_json::Value>(&data(&record)).is_ok_and(|v| {
+            let has_reason = |value: &serde_json::Value| {
+                value["stop_reason"].as_str().is_some_and(|s| !s.is_empty())
+            };
             v.is_object()
+                && !(v["type"] == crate::reply::kind::MESSAGE_DELTA
+                    && (has_reason(&v["delta"]) || has_reason(&v)))
                 && !matches!(
                     crate::string(&v["type"]),
-                    crate::reply::kind::COMPLETED | crate::reply::kind::INCOMPLETE
+                    crate::reply::kind::COMPLETED
+                        | crate::reply::kind::INCOMPLETE
+                        | crate::reply::kind::MESSAGE_STOP
                 )
         })
     }
@@ -61,6 +68,20 @@ impl Frames {
         }
         Ok(())
     }
+}
+
+pub(crate) fn check_error(record: &[u8], data: &[u8]) -> Result<(), Error> {
+    if record.split(|b| *b == b'\n').any(|line| {
+        line.strip_prefix(b"event:")
+            .is_some_and(|v| v.trim_ascii() == b"error")
+    }) {
+        let error = serde_json::from_slice(data).unwrap_or_else(|_| {
+            serde_json::Value::String(String::from_utf8_lossy(data).into_owned())
+        });
+        crate::reply::check_failure(&error)?;
+        return Err(Error::Failed(Box::new(error)));
+    }
+    Ok(())
 }
 
 pub(crate) fn data(record: &[u8]) -> Vec<u8> {

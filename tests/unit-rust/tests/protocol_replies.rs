@@ -6,7 +6,14 @@ use moepie_protocol::{
 use serde_json::{Value, json};
 
 fn codec(client: Protocol, stream: bool) -> Translation {
-    Translation::new(client, "p/real", stream, "unique", 1234)
+    Translation::new(
+        client,
+        if client == Chat { Responses } else { Chat },
+        "p/real",
+        stream,
+        "unique",
+        1234,
+    )
 }
 fn value(bytes: &[u8]) -> Value {
     serde_json::from_slice(bytes).unwrap()

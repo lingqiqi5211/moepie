@@ -174,6 +174,7 @@ async fn infer(g: Gateway, body: Result<Bytes, BytesRejection>, client: Protocol
     crate::translate::respond(
         upstream,
         client,
+        dest,
         aliases,
         &input.model,
         input.streaming(),

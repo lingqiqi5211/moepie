@@ -6,6 +6,9 @@ use std::collections::{HashMap, HashSet};
 /// Request a stream even for a JSON consumer. Both paths then use the same
 /// usage accounting, stop conditions and tool-call assembly.
 pub fn upstream(req: &Request, dest: Protocol, model: &str) -> Vec<u8> {
+    if dest == Protocol::Messages {
+        return super::messages::encode(req, model);
+    }
     let chat = dest == Protocol::Chat;
     let mut out = json!({"model":model,"stream":true});
     if chat {
@@ -36,6 +39,12 @@ pub fn upstream(req: &Request, dest: Protocol, model: &str) -> Vec<u8> {
     }
     if let Some(tier) = &req.tier {
         out["service_tier"] = json!(tier);
+    }
+    if chat && !req.stop_sequences.is_empty() {
+        out["stop"] = json!(req.stop_sequences);
+    }
+    if !chat && req.thinking == Some(true) && req.effort.is_none() {
+        out["reasoning"] = json!({"summary":"auto"});
     }
     if let Some(effort) = &req.effort {
         if chat {
@@ -69,7 +78,7 @@ fn attachment(media_type: &str, file_id: &str) -> String {
     }
 }
 
-fn plain(parts: &[Part]) -> String {
+pub(super) fn plain(parts: &[Part]) -> String {
     let mut text = String::new();
     for part in parts {
         match &part.content {

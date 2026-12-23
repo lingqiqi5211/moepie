@@ -16,7 +16,7 @@ use moepie_protocol::{
     Protocol,
     chat::Reply,
     ir::ToolAlias,
-    reply::{self, Error, Responses, Translation},
+    reply::{self, Error, Messages, Responses, Translation},
 };
 use std::{
     collections::HashMap,
@@ -31,6 +31,7 @@ static SERIAL: AtomicU64 = AtomicU64::new(0);
 
 enum Codec {
     Chat(Reply),
+    Messages(Messages),
     Responses(Responses),
     Cross(Box<Translation>),
 }
@@ -38,6 +39,7 @@ enum Codec {
 impl Codec {
     fn new(
         client: Protocol,
+        dest: Protocol,
         model: &str,
         stream: bool,
         aliases: Option<HashMap<String, ToolAlias>>,
@@ -51,11 +53,12 @@ impl Codec {
         let created = now.as_second().max(0) as u64;
         match (aliases, client) {
             (Some(aliases), _) => Self::Cross(Box::new(
-                Translation::new(client, model, stream, &id, created).with_aliases(aliases),
+                Translation::new(client, dest, model, stream, &id, created).with_aliases(aliases),
             )),
             (None, Protocol::Responses) => {
                 Self::Responses(Responses::new(model).with_identity(&id, created))
             }
+            (None, Protocol::Messages) => Self::Messages(Messages::new(model)),
             (None, Protocol::Chat) => Self::Chat(Reply::new(model, true)),
         }
     }
@@ -65,6 +68,10 @@ impl Codec {
             Self::Chat(c) => {
                 c.read(chunk, out)?;
                 c.complete()
+            }
+            Self::Messages(m) => {
+                m.read(chunk, out)?;
+                m.complete()
             }
             Self::Responses(r) => {
                 r.read(chunk, out)?;
@@ -81,6 +88,7 @@ impl Codec {
     fn interrupted(&mut self, out: &mut Vec<u8>) -> Error {
         match self {
             Self::Chat(c) => c.interrupted(out),
+            Self::Messages(m) => m.interrupted(out),
             Self::Responses(r) => r.interrupted(out),
             Self::Cross(t) => t.interrupted(out),
         }
@@ -96,6 +104,7 @@ impl Codec {
                 out.extend_from_slice(b"\n\n");
                 reply::chat_failure(out, &detail, cut);
             }
+            Self::Messages(_) => reply::messages_failure(out, &detail),
             Self::Responses(r) => r.failure(out, &detail),
             Self::Cross(t) => t.failure(out, &detail),
         }
@@ -203,6 +212,7 @@ impl Input {
         }
         match codec {
             Codec::Cross(t) => t.whole(&body),
+            Codec::Messages(m) => m.whole(&body),
             Codec::Responses(n) => n.whole(&body),
             Codec::Chat(_) => unreachable!("native Chat uses the incremental JSON scanner"),
         }
@@ -212,6 +222,7 @@ impl Input {
 pub(super) async fn respond(
     upstream: reqwest::Response,
     client: Protocol,
+    dest: Protocol,
     aliases: Option<HashMap<String, ToolAlias>>,
     model: &str,
     stream: bool,
@@ -242,7 +253,7 @@ pub(super) async fn respond(
         };
         return response.body(body).expect("static response headers");
     }
-    let mut codec = Codec::new(client, model, stream, aliases);
+    let mut codec = Codec::new(client, dest, model, stream, aliases);
     let body = if sse && output_stream {
         input.relay(codec, provider.clone())
     } else {
@@ -253,6 +264,11 @@ pub(super) async fn respond(
         };
         match result {
             Ok(bytes) => Body::from(bytes),
+            Err(Error::Empty) if output_stream => {
+                let mut bytes = Vec::new();
+                codec.failure(&mut bytes, Error::Empty, provider);
+                Body::from(bytes)
+            }
             Err(e) => {
                 return rejected(
                     e,

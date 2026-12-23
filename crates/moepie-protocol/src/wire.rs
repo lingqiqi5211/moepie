@@ -1,0 +1,156 @@
+//! An argument object is JSON *text* in the IR. Never let serde_json::Value
+//! round its numbers or reorder its keys. Inspect only protocol call fields,
+//! never identically named fields inside a schema or a tool argument.
+use crate::{
+    Protocol,
+    chat::span,
+    messages::{Fields, field},
+};
+use serde_json::{Value, value::RawValue};
+use std::ops::Range;
+
+type Edits = Vec<(Range<usize>, Vec<u8>)>;
+
+fn object(raw: &RawValue) -> Fields<'_> {
+    serde_json::from_str(raw.get()).unwrap_or_default()
+}
+
+fn list<'a>(fields: &Fields<'a>, key: &str) -> Vec<&'a RawValue> {
+    fields
+        .get(key)
+        .and_then(|v| serde_json::from_str(v.get()).ok())
+        .unwrap_or_default()
+}
+
+fn visit(root: &Fields<'_>, kind: Protocol, mut call: impl FnMut(&RawValue)) {
+    let mut arg = |m: &Fields<'_>, key: &str| {
+        if let Some(value) = m.get(key) {
+            call(value)
+        }
+    };
+    match kind {
+        Protocol::Messages => {
+            let mut block = |b: &RawValue| {
+                let b = object(b);
+                if field(&b, "type") == "tool_use" {
+                    arg(&b, "input")
+                }
+            };
+            if let Some(b) = root.get("content_block") {
+                block(b);
+            }
+            for b in list(root, "content") {
+                block(b);
+            }
+            for m in list(root, "messages") {
+                for b in list(&object(m), "content") {
+                    block(b);
+                }
+            }
+        }
+        Protocol::Chat => {
+            let mut message = |m: &RawValue| {
+                for t in list(&object(m), "tool_calls") {
+                    let t = object(t);
+                    if let Some(f) = t.get("function") {
+                        arg(&object(f), "arguments")
+                    }
+                }
+            };
+            for m in list(root, "messages") {
+                message(m);
+            }
+            for c in list(root, "choices") {
+                let c = object(c);
+                if let Some(m) = c.get("message").or_else(|| c.get("delta")) {
+                    message(m);
+                }
+            }
+        }
+        Protocol::Responses => {
+            let mut item = |v: &RawValue| {
+                let i = object(v);
+                if field(&i, "type") == "function_call" {
+                    arg(&i, "arguments")
+                }
+            };
+            for k in ["input", "output"] {
+                for v in list(root, k) {
+                    item(v);
+                }
+            }
+            if let Some(v) = root.get("item") {
+                item(v);
+            }
+            if let Some(r) = root.get("response") {
+                for v in list(&object(r), "output") {
+                    item(v);
+                }
+            }
+            if field(root, "type") == crate::reply::kind::ARGS_DONE {
+                arg(root, "arguments");
+            }
+        }
+    }
+}
+
+pub(crate) fn apply(body: &[u8], mut changes: Edits) -> Vec<u8> {
+    changes.sort_unstable_by_key(|(range, _)| range.start);
+    let mut out = Vec::with_capacity(body.len());
+    let mut start = 0;
+    for (range, value) in changes {
+        out.extend_from_slice(&body[start..range.start]);
+        out.extend_from_slice(&value);
+        start = range.end;
+    }
+    out.extend_from_slice(&body[start..]);
+    out
+}
+
+pub(crate) fn parse(data: &[u8], kind: Protocol) -> serde_json::Result<Value> {
+    let marker = if kind == Protocol::Messages {
+        b"tool_use".as_slice()
+    } else {
+        b"\"arguments\""
+    };
+    if memchr::memmem::find(data, marker).is_none() {
+        return serde_json::from_slice(data);
+    }
+    let root: Fields = serde_json::from_slice(data)?;
+    let mut changes = Vec::new();
+    visit(&root, kind, |raw| {
+        if raw.get().starts_with('{') {
+            changes.push((
+                span(data, raw),
+                serde_json::to_vec(raw.get()).expect("argument text"),
+            ));
+        }
+    });
+    if changes.is_empty() {
+        serde_json::from_slice(data)
+    } else {
+        serde_json::from_slice(&apply(data, changes))
+    }
+}
+
+/// The Messages builder keeps `input` as a string up to this last step.
+/// Check both the JSON and its root type before splicing the original bytes.
+pub(crate) fn messages(value: &Value) -> Option<Vec<u8>> {
+    let bytes = serde_json::to_vec(value).ok()?;
+    if memchr::memmem::find(&bytes, b"tool_use").is_none() {
+        return Some(bytes);
+    }
+    let root: Fields = serde_json::from_slice(&bytes).ok()?;
+    let mut edits = Vec::new();
+    let mut valid = true;
+    visit(&root, Protocol::Messages, |raw| {
+        if let Ok(s) = serde_json::from_str::<String>(raw.get()) {
+            if !s.trim_start().starts_with('{') || serde_json::from_str::<&RawValue>(&s).is_err() {
+                valid = false;
+                return;
+            }
+            edits.push((span(&bytes, raw), s.into_bytes()));
+        }
+    });
+    valid.then(|| apply(&bytes, edits))
+}

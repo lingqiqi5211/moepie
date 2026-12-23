@@ -13,6 +13,11 @@ pub struct Request {
     pub choice: Option<Choice>,
     pub parallel: Option<bool>,
     pub max_tokens: Option<u64>,
+    pub stop_sequences: Vec<String>,
+    /// A client can explicitly disable reasoning or enable it without an effort.
+    pub thinking: Option<bool>,
+    /// Responses allows longer cache retention unless it requests in_memory.
+    pub hour_marks: bool,
     pub temperature: Option<f64>,
     pub top_p: Option<f64>,
     pub effort: Option<String>,
@@ -149,7 +154,10 @@ impl Usage {
 pub enum Event {
     Start(String),
     Text(String),
+    ThinkingStart,
     Thinking(String),
+    Signature(Opaque),
+    Redacted(Opaque),
     Call {
         index: usize,
         id: String,
