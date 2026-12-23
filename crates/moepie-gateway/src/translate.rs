@@ -1,81 +1,233 @@
-//! The downstream body owns the provider response. Dropping a client drops
-//! the pending read too, including when no terminal event has arrived yet.
-use crate::error;
+//! The downstream body owns the provider response. Dropping it cancels the
+//! pending read. A provider failure ends SSE with data, never a body error.
+use crate::{GatewayError, diagnostics};
 use axum::{
+    Json,
     body::{Body, Bytes},
-    http::{
-        StatusCode,
-        header::{CACHE_CONTROL, CONTENT_TYPE},
-    },
-    response::Response,
+    http::header::{CACHE_CONTROL, CONTENT_TYPE},
+    response::{IntoResponse, Response},
 };
 use futures_util::stream;
-use moepie_core::clock::{Clock, SystemClock};
+use moepie_core::{
+    clock::{Clock, SystemClock},
+    providers::Provider,
+};
 use moepie_protocol::{
     Protocol,
-    reply::{Error, Responses, Translation},
+    chat::Reply,
+    ir::ToolAlias,
+    reply::{self, Error, Responses, Translation},
 };
 use std::{
-    io,
-    sync::atomic::{AtomicU64, Ordering},
+    collections::HashMap,
+    convert::Infallible,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 
 enum Codec {
-    Native(Responses),
+    Chat(Reply),
+    Responses(Responses),
     Cross(Box<Translation>),
 }
 
 impl Codec {
-    fn complete(&self) -> bool {
-        match self {
-            Self::Native(n) => n.complete(),
-            Self::Cross(t) => t.complete(),
-        }
-    }
-
-    fn push(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Error> {
-        match self {
-            Self::Native(n) => n.push(bytes),
-            Self::Cross(t) => t.push(bytes),
-        }
-    }
-
-    fn whole(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Error> {
-        match self {
-            Self::Native(n) => n.whole(bytes),
-            Self::Cross(t) => t.whole(bytes),
-        }
-    }
-}
-
-pub(super) async fn respond(
-    mut upstream: reqwest::Response,
-    first: Option<Bytes>,
-    sse: bool,
-    client: Protocol,
-    aliases: Option<std::collections::HashMap<String, moepie_protocol::ir::ToolAlias>>,
-    model: &str,
-    stream: bool,
-) -> Response {
-    let native = aliases.is_none();
-    let mut codec = if let Some(aliases) = aliases {
+    fn new(
+        client: Protocol,
+        model: &str,
+        stream: bool,
+        aliases: Option<HashMap<String, ToolAlias>>,
+    ) -> Self {
         let now = SystemClock.now();
         let id = format!(
             "{:x}_{:x}",
             now.as_nanosecond(),
             SERIAL.fetch_add(1, Ordering::Relaxed)
         );
-        Codec::Cross(Box::new(
-            Translation::new(client, model, stream, &id, now.as_second().max(0) as u64)
-                .with_aliases(aliases),
-        ))
-    } else {
-        Codec::Native(Responses::new(model))
-    };
-    let output_stream = if native { sse } else { stream };
+        let created = now.as_second().max(0) as u64;
+        match (aliases, client) {
+            (Some(aliases), _) => Self::Cross(Box::new(
+                Translation::new(client, model, stream, &id, created).with_aliases(aliases),
+            )),
+            (None, Protocol::Responses) => {
+                Self::Responses(Responses::new(model).with_identity(&id, created))
+            }
+            (None, Protocol::Chat) => Self::Chat(Reply::new(model, true)),
+        }
+    }
+
+    fn read(&mut self, chunk: Option<&[u8]>, out: &mut Vec<u8>) -> Result<bool, Error> {
+        let complete = match self {
+            Self::Chat(c) => {
+                c.read(chunk, out)?;
+                c.complete()
+            }
+            Self::Responses(r) => {
+                r.read(chunk, out)?;
+                r.complete()
+            }
+            Self::Cross(t) => {
+                t.read(chunk, out)?;
+                t.complete()
+            }
+        };
+        Ok(complete || chunk.is_none())
+    }
+
+    fn interrupted(&mut self, out: &mut Vec<u8>) -> Error {
+        match self {
+            Self::Chat(c) => c.interrupted(out),
+            Self::Responses(r) => r.interrupted(out),
+            Self::Cross(t) => t.interrupted(out),
+        }
+    }
+
+    fn failure(&mut self, out: &mut Vec<u8>, error: Error, provider: &Provider) {
+        let cut = error == Error::Read;
+        let (_, detail) = diagnostics::failure(error, provider, true);
+        let detail = serde_json::to_value(detail).expect("error fields");
+        match self {
+            Self::Chat(_) => {
+                // The last complete data line can lack its record separator.
+                out.extend_from_slice(b"\n\n");
+                reply::chat_failure(out, &detail, cut);
+            }
+            Self::Responses(r) => r.failure(out, &detail),
+            Self::Cross(t) => t.failure(out, &detail),
+        }
+    }
+}
+
+struct Input {
+    source: reqwest::Response,
+    first: Option<Bytes>,
+}
+
+impl Input {
+    async fn chunk(&mut self) -> Result<Option<Bytes>, Error> {
+        if let Some(first) = self.first.take() {
+            return Ok(Some(first));
+        }
+        self.source.chunk().await.map_err(|_| Error::Read)
+    }
+
+    // Stop as soon as the first non-whitespace bytes decide JSON or SSE.
+    // A chunk may end anywhere in "event:" or "data:". Replay it exactly once.
+    async fn events(&mut self) -> Result<bool, Error> {
+        let mime = self
+            .source
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(';').next())
+            .unwrap_or_default()
+            .trim();
+        if mime.eq_ignore_ascii_case("text/event-stream") {
+            return Ok(true);
+        }
+        let json = mime.is_empty() || mime.eq_ignore_ascii_case("application/json");
+        let mut bytes = Vec::new();
+        while bytes.len() < 4096 {
+            let chunk = self.chunk().await?.ok_or(Error::Invalid)?;
+            bytes.extend_from_slice(&chunk);
+            let head = bytes[..bytes.len().min(4096)].trim_ascii_start();
+            let markers = [b"event:".as_slice(), b"data:", b":"];
+            if markers
+                .iter()
+                .any(|prefix| prefix.starts_with(head) && head.len() < prefix.len())
+            {
+                continue;
+            }
+            let sse = markers.iter().any(|prefix| head.starts_with(prefix));
+            if !sse && !(json && head.starts_with(b"{")) {
+                return Err(Error::Invalid);
+            }
+            self.first = Some(bytes.into());
+            return Ok(sse);
+        }
+        Err(Error::Invalid)
+    }
+
+    async fn collect(&mut self, codec: &mut Codec) -> Result<Vec<u8>, Error> {
+        let mut out = Vec::new();
+        loop {
+            let chunk = self.chunk().await?;
+            if codec.read(chunk.as_deref(), &mut out)? {
+                return Ok(out);
+            }
+        }
+    }
+
+    fn relay(self, codec: Codec, provider: Arc<Provider>) -> Body {
+        let chunks = stream::unfold(Some((self, codec, provider, false)), |state| async move {
+            let (mut input, mut codec, provider, mut seen) = state?;
+            let mut out = Vec::new();
+            loop {
+                let result = match input.chunk().await {
+                    Ok(None) if !seen => Err(Error::Invalid),
+                    Ok(bytes) => {
+                        seen = true;
+                        codec.read(bytes.as_deref(), &mut out)
+                    }
+                    Err(Error::Read) => Err(codec.interrupted(&mut out)),
+                    Err(e) => Err(e),
+                };
+                // Hyper may discard queued frames on a body error. Keep the
+                // entire good prefix, append the failure and close normally.
+                let next = match result {
+                    Err(e) => {
+                        codec.failure(&mut out, e, &provider);
+                        None
+                    }
+                    Ok(true) => None,
+                    Ok(false) if out.is_empty() => continue,
+                    Ok(false) => Some((input, codec, provider, seen)),
+                };
+                return (!out.is_empty()).then_some((Ok::<_, Infallible>(out), next));
+            }
+        });
+        Body::from_stream(chunks)
+    }
+
+    async fn whole(mut self, codec: &mut Codec) -> Result<Vec<u8>, Error> {
+        let mut body = Vec::new();
+        while let Some(bytes) = self.chunk().await? {
+            if bytes.len() > reply::LIMIT - body.len() {
+                return Err(Error::Limit);
+            }
+            body.extend_from_slice(&bytes);
+        }
+        match codec {
+            Codec::Cross(t) => t.whole(&body),
+            Codec::Responses(n) => n.whole(&body),
+            Codec::Chat(_) => unreachable!("native Chat uses the incremental JSON scanner"),
+        }
+    }
+}
+
+pub(super) async fn respond(
+    upstream: reqwest::Response,
+    client: Protocol,
+    aliases: Option<HashMap<String, ToolAlias>>,
+    model: &str,
+    stream: bool,
+    provider: &Arc<Provider>,
+) -> Response {
     let mut response = Response::builder().status(upstream.status());
+    let mut input = Input {
+        source: upstream,
+        first: None,
+    };
+    let sse = match input.events().await {
+        Ok(sse) => sse,
+        Err(e) => return rejected(e, provider, false),
+    };
+    let native = aliases.is_none();
+    let output_stream = if native { sse } else { stream };
     response = if output_stream {
         response
             .header(CONTENT_TYPE, "text/event-stream")
@@ -83,43 +235,29 @@ pub(super) async fn respond(
     } else {
         response.header(CONTENT_TYPE, "application/json")
     };
-    let body = if sse && output_stream {
-        let chunks = stream::try_unfold((upstream, codec), |(mut source, mut codec)| async move {
-            while !codec.complete() {
-                if let Codec::Cross(t) = &mut codec
-                    && t.take_error().is_err()
-                {
-                    return Err(io::Error::other("invalid or failed provider event"));
-                }
-                let Some(bytes) = source
-                    .chunk()
-                    .await
-                    .map_err(|_| io::Error::other("provider read failed"))?
-                else {
-                    return Err(io::Error::other("provider ended before terminal event"));
-                };
-                let out = codec
-                    .push(&bytes)
-                    .map_err(|_| io::Error::other("invalid or failed provider event"))?;
-                if !out.is_empty() {
-                    return Ok(Some((out, (source, codec))));
-                }
-            }
-            Ok(None)
-        });
-        Body::from_stream(chunks)
-    } else {
-        let bytes = if sse {
-            collect(&mut upstream, &mut codec).await
-        } else {
-            whole(&mut upstream, first, &mut codec).await
+    if native && !sse && client == Protocol::Chat {
+        let body = match crate::chat::relay_json(input.source, input.first, model).await {
+            Ok(body) => body,
+            Err(e) => return rejected(e, provider, false),
         };
-        match bytes {
+        return response.body(body).expect("static response headers");
+    }
+    let mut codec = Codec::new(client, model, stream, aliases);
+    let body = if sse && output_stream {
+        input.relay(codec, provider.clone())
+    } else {
+        let result = if sse {
+            input.collect(&mut codec).await
+        } else {
+            input.whole(&mut codec).await
+        };
+        match result {
             Ok(bytes) => Body::from(bytes),
-            Err(_) => {
-                return error(
-                    StatusCode::BAD_GATEWAY,
-                    "invalid or incomplete provider response",
+            Err(e) => {
+                return rejected(
+                    e,
+                    provider,
+                    matches!(codec, Codec::Cross(t) if t.has_output()),
                 );
             }
         }
@@ -127,27 +265,7 @@ pub(super) async fn respond(
     response.body(body).expect("static response headers")
 }
 
-async fn collect(source: &mut reqwest::Response, codec: &mut Codec) -> Result<Vec<u8>, Error> {
-    while let Some(bytes) = source.chunk().await.map_err(|_| Error::Interrupted)? {
-        let out = codec.push(&bytes)?;
-        if codec.complete() {
-            return Ok(out);
-        }
-    }
-    Err(Error::Interrupted)
-}
-
-async fn whole(
-    source: &mut reqwest::Response,
-    first: Option<Bytes>,
-    codec: &mut Codec,
-) -> Result<Vec<u8>, Error> {
-    let mut body = first.map(|b| b.to_vec()).unwrap_or_default();
-    while let Some(bytes) = source.chunk().await.map_err(|_| Error::Interrupted)? {
-        if body.len() + bytes.len() > moepie_protocol::reply::LIMIT {
-            return Err(Error::Limit);
-        }
-        body.extend_from_slice(&bytes);
-    }
-    codec.whole(&body)
+fn rejected(error: Error, provider: &Provider, started: bool) -> Response {
+    let (status, error) = diagnostics::failure(error, provider, started);
+    (status, Json(GatewayError { error })).into_response()
 }

@@ -7,8 +7,14 @@ use std::{io, time::Duration};
 use tokio::{sync::mpsc, time::timeout};
 use tokio_stream::wrappers::ReceiverStream;
 
+mod endings;
+mod errors;
+
 const RESPONSES: &str = "/v1/responses";
-const R_HEAD: &str = "event: response.output_text.delta\r\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"先到🪶\"}\r\n\r\n";
+const R_HEAD: &str = concat!(
+    "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_before\",\"created_at\":1234,\"model\":\"m\",\"status\":\"in_progress\"}}\n\n",
+    "event: response.output_text.delta\r\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":3,\"output_index\":0,\"delta\":\"先到🪶\"}\r\n\r\n"
+);
 const R_END: &str = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n";
 const C_HEAD: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"先到🪶\"}}]}\n\n";
 const C_END: &str =
@@ -18,6 +24,7 @@ const C_END: &str =
 enum End {
     Complete,
     Disconnect,
+    CutAfterJson,
     Eof,
     Cancel,
 }
@@ -46,6 +53,13 @@ async fn exercise_stream(g: &Gateway, up: &mut Upstream, path: &str, model: &str
         (C_HEAD, C_END)
     } else {
         (R_HEAD, R_END)
+    };
+    let head = if matches!(end, End::CutAfterJson) {
+        // Put a complete second JSON value in the same upstream write, but
+        // withhold the newline. Seeing the first delta gates the reset.
+        "data: {\"choices\":[{\"delta\":{\"content\":\"先到🪶\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"kept\"}}]}"
+    } else {
+        head
     };
     let (answer, tx) = stream();
     let head = head.as_bytes();
@@ -97,68 +111,73 @@ async fn exercise_stream(g: &Gateway, up: &mut Upstream, path: &str, model: &str
                 .unwrap();
             assert!(rest.contains(terminal), "{rest}");
         }
-        End::Eof | End::Disconnect => {
+        End::Eof | End::Disconnect | End::CutAfterJson => {
+            let cut = !matches!(end, End::Eof);
             if matches!(end, End::Disconnect) {
                 tx.send(Ok(b"data: {\"partial\":")).await.unwrap();
+            }
+            if cut {
                 tx.send(Err(io::Error::other("upstream disconnected")))
                     .await
                     .unwrap();
             }
             drop(tx);
-            timeout(Duration::from_secs(4), async {
-                loop {
-                    match response.chunk().await {
-                        Err(_) => break,
-                        Ok(None) => panic!("clean EOF on interrupted stream"),
-                        Ok(Some(bytes)) => {
-                            got.extend_from_slice(&bytes);
-                            assert!(got.len() < 32768);
-                        }
-                    }
+            // A failed upstream read is an error *event*. Returning an HTTP
+            // body error here used to discard already accepted bytes.
+            got.extend(
+                timeout(Duration::from_secs(4), response.bytes())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            );
+            let text = String::from_utf8(got).unwrap();
+            if matches!(end, End::Eof) && model.starts_with("chat/") {
+                assert!(
+                    !text.contains("\"error\":{") && !text.contains("response.failed"),
+                    "{text}"
+                );
+                assert_eq!(text.contains(terminal), path == RESPONSES, "{text}");
+            } else {
+                if matches!(end, End::CutAfterJson) {
+                    assert!(text.contains("kept"), "{text}");
                 }
-            })
-            .await
-            .expect("did not surface interruption");
-            assert!(!String::from_utf8_lossy(&got).contains(terminal));
+                let reason = if cut {
+                    "connection lost mid-reply"
+                } else {
+                    "ended before it was complete"
+                };
+                endings::failure(&text, path, model, reason, cut);
+            }
         }
     }
 }
 
-pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cases) {
+async fn launch(target: &Target, up: &Upstream) -> Gateway {
     let base = format!("{}/v1", up.url);
-    let g = target
+    target
         .launch(
             json!([
-                {"id":"chat","chat":base,"models":["m"]},
-                {"id":"resp","responses":base,"models":["m"]},
+                {"id":"chat","name":"Chat","chat":base,"key":"chat-key","models":["m"]},
+                {"id":"resp","name":"Responses","responses":base,"key":"resp-key","models":["m"]},
                 {"id":"both","chat":base,"responses":base,"key":"provider-test","models":["m"]}
             ]),
             None,
             false,
         )
-        .await;
-    for (path, model) in [
-        (CHAT, "resp/m"),
-        (RESPONSES, "chat/m"),
-        (RESPONSES, "resp/m"),
-        (CHAT, "chat/m"),
-    ] {
-        for end in [End::Complete, End::Eof, End::Disconnect, End::Cancel] {
-            exercise_stream(&g, up, path, model, end).await;
-            cases.record(format!("{path} via {model} first delta then {end:?}"));
-        }
+        .await
+}
+
+pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases) {
+    endings::exercise(target, up, cases).await;
+}
+
+pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cases) {
+    let g = launch(target, up).await;
+    for (path, model) in [(CHAT, "chat/m"), (RESPONSES, "resp/m")] {
+        exercise_stream(&g, up, path, model, End::Complete).await;
+        cases.record(format!("{path} via {model} first delta then Complete"));
     }
-    for (path, model, head) in [(CHAT, "resp/m", R_HEAD), (RESPONSES, "chat/m", C_HEAD)] {
-        let (answer, tx) = stream();
-        tx.try_send(Ok(head.as_bytes())).unwrap();
-        drop(tx);
-        let (_, r) = up
-            .exchange(g.post(path, &request(path, model, false)), answer)
-            .await;
-        assert_eq!(r.status(), 502);
-        assert!(!r.text().await.unwrap().contains("先到"));
-        cases.record(format!("{path} refuses an incomplete buffered response"));
-    }
+    errors::exercise(&g, up, cases).await;
     for (path, expected, body, reply) in [
         (
             "/responses",

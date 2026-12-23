@@ -64,6 +64,9 @@ pub struct Responses {
     model: Vec<u8>,
     pending: Option<(Vec<u8>, Value)>,
     complete: bool,
+    id: String,
+    created: u64,
+    next: u64,
 }
 
 impl Responses {
@@ -73,7 +76,34 @@ impl Responses {
             model: serde_json::to_vec(model).expect("JSON string"),
             pending: None,
             complete: false,
+            id: String::new(),
+            created: 0,
+            next: 0,
         }
+    }
+
+    pub fn with_identity(mut self, id: &str, created: u64) -> Self {
+        self.id = format!("resp_{id}");
+        self.created = created;
+        self
+    }
+
+    pub fn failure(&mut self, out: &mut Vec<u8>, detail: &Value) {
+        // A held item.done still belongs before the failure, without a
+        // speculative final_answer phase.
+        if let Some((old, _)) = self.pending.take() {
+            write(out, &old, None);
+        }
+        let model: String = serde_json::from_slice(&self.model).expect("JSON string");
+        super::failure::response_failure(
+            out,
+            detail,
+            &self.id,
+            self.created,
+            &model,
+            self.next,
+            Vec::new(),
+        );
     }
 
     pub fn whole(&self, bytes: &[u8]) -> Result<Vec<u8>, Error> {
@@ -81,10 +111,7 @@ impl Responses {
             return Err(Error::Limit);
         }
         let patched = patch(bytes, false, &self.model);
-        let mut v: Value = serde_json::from_slice(&patched).map_err(|_| Error::Invalid)?;
-        if !v.is_object() {
-            return Err(Error::Invalid);
-        }
+        let mut v = super::object(&patched)?;
         Ok(if phases(&mut v) {
             v.to_string().into_bytes()
         } else {
@@ -98,9 +125,50 @@ impl Responses {
 
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Error> {
         let mut out = Vec::new();
-        self.frames.push(bytes, |record| {
+        self.read(Some(bytes), &mut out)?;
+        Ok(out)
+    }
+
+    pub fn interrupted(&mut self, out: &mut Vec<u8>) -> Error {
+        if self.frames.recoverable()
+            && let Err(error) = self.read(Some(b"\n\n"), out)
+        {
+            return error;
+        }
+        Error::Read
+    }
+
+    pub fn read(&mut self, chunk: Option<&[u8]>, out: &mut Vec<u8>) -> Result<(), Error> {
+        if self.complete {
+            return Ok(());
+        }
+        self.frames.read(chunk, |record| {
             let data = sse::data(record);
+            if data.trim_ascii() == b"[DONE]" {
+                return Err(Error::Interrupted);
+            }
             let mut v = serde_json::from_slice::<Value>(&data).unwrap_or_default();
+            // A failing event can have no identity or a different one. Keep
+            // the identity the client has already seen on response.created.
+            let status = super::check_failure(&v);
+            if status.is_ok() || self.next == 0 {
+                if let Some(id) = v["response"]["id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 256)
+                {
+                    self.id = id.to_owned();
+                }
+                if let Some(created) = v["response"]["created_at"].as_u64().filter(|&t| t > 0) {
+                    self.created = created;
+                }
+            }
+            status?;
+            if v.is_object() {
+                self.next = self
+                    .next
+                    .max(v["sequence_number"].as_u64().unwrap_or_default())
+                    .saturating_add(1);
+            }
             let kind = string(&v["type"]).to_owned();
             // Only an unphased item.done needs one event of lookahead. Text
             // and argument deltas never wait for the final response.
@@ -110,12 +178,9 @@ impl Responses {
                 } else if kind == ADDED && v["item"]["type"] != "reasoning" {
                     item["item"]["phase"] = "commentary".into();
                 }
-                write(&mut out, &old, Some(item.to_string().as_bytes()));
+                write(out, &old, Some(item.to_string().as_bytes()));
             }
-            self.complete = matches!(
-                kind.as_str(),
-                COMPLETED | INCOMPLETE | FAILED | "error" | "response.cancelled"
-            );
+            self.complete = matches!(kind.as_str(), COMPLETED | INCOMPLETE);
             if kind == ITEM_DONE && missing(&v["item"]) {
                 self.pending = Some((record.to_vec(), v));
             } else if v["response"].is_object() {
@@ -128,13 +193,16 @@ impl Responses {
                 } else {
                     patch(&data, true, &self.model)
                 };
-                write(&mut out, record, Some(&patched));
+                write(out, record, Some(&patched));
             } else {
-                write(&mut out, record, None);
+                write(out, record, None);
             }
             Ok(self.complete)
         })?;
-        Ok(out)
+        if chunk.is_none() && !self.complete {
+            return Err(Error::Interrupted);
+        }
+        Ok(())
     }
 }
 

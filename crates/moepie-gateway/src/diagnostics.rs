@@ -5,11 +5,13 @@ use std::time::Duration;
 use axum::{
     Json,
     http::{
-        HeaderMap, HeaderValue,
+        HeaderMap, HeaderValue, StatusCode,
         header::{CONTENT_TYPE, RETRY_AFTER},
     },
     response::{IntoResponse, Response},
 };
+use moepie_core::providers::Provider;
+use moepie_protocol::reply::Error;
 use serde_json::Value;
 
 use crate::{ErrorDetail, GatewayError, error_kind};
@@ -24,7 +26,16 @@ pub(super) async fn rejected(mut upstream: reqwest::Response, key: Option<&str>)
         .ok()
         .flatten()
         .unwrap_or_default();
-    let fields = data.get("error").unwrap_or(&data);
+    let detail = filtered(&data, key, status);
+    let mut reply = (status, Json(GatewayError { error: detail })).into_response();
+    if let Some(delay) = delay {
+        reply.headers_mut().insert(RETRY_AFTER, delay);
+    }
+    reply
+}
+
+fn filtered(data: &Value, key: Option<&str>, status: StatusCode) -> ErrorDetail {
+    let fields = data.get("error").unwrap_or(data);
     let message = fields
         .get("message")
         .or_else(|| data.get("message"))
@@ -32,17 +43,64 @@ pub(super) async fn rejected(mut upstream: reqwest::Response, key: Option<&str>)
         .or_else(|| fields.as_str())
         .and_then(|text| safe_text(text, key))
         .unwrap_or_else(|| FALLBACK.into());
-    let detail = ErrorDetail {
+    ErrorDetail {
         code: field(&fields["code"], key),
         kind: field(&fields["type"], key).unwrap_or_else(|| error_kind(status).into()),
         message,
         param: field(&fields["param"], key),
-    };
-    let mut reply = (status, Json(GatewayError { error: detail })).into_response();
-    if let Some(delay) = delay {
-        reply.headers_mut().insert(RETRY_AFTER, delay);
     }
-    reply
+}
+
+/// HTTP 200 may contain a provider rejection. Once generation has begun a
+/// failed collection must never be retried as an initial quota refusal.
+pub(super) fn failure(
+    error: Error,
+    provider: &Provider,
+    started: bool,
+) -> (StatusCode, ErrorDetail) {
+    let key = provider.key();
+    let fallback = StatusCode::BAD_GATEWAY;
+    let reason = match error {
+        Error::Failed(data) => {
+            let mut detail = filtered(&data, key, fallback);
+            let mut status = fallback;
+            if !started {
+                let text = format!(
+                    "{} {} {}",
+                    detail.message,
+                    detail.kind,
+                    detail.code.as_deref().unwrap_or_default()
+                )
+                .to_ascii_lowercase();
+                if text.contains("context_length_exceeded") {
+                    status = StatusCode::BAD_REQUEST;
+                } else if ["quota", "rate_limit", "rate limit", "too many requests"]
+                    .iter()
+                    .any(|word| text.contains(word))
+                {
+                    status = StatusCode::TOO_MANY_REQUESTS;
+                }
+                if data["type"].as_str().is_none_or(|kind| kind == "error") {
+                    detail.kind = error_kind(status).into();
+                }
+            }
+            return (status, detail);
+        }
+        Error::Interrupted => "the reply ended before it was complete",
+        Error::Read => "connection lost mid-reply (unexpected EOF)",
+        Error::Invalid => "invalid provider response",
+        Error::Limit => "provider response exceeds the size limit",
+    };
+    let name = safe_text(&provider.name, key).unwrap_or_else(|| "provider".into());
+    (
+        fallback,
+        ErrorDetail {
+            code: None,
+            kind: error_kind(fallback).into(),
+            message: format!("{name}: {reason}"),
+            param: None,
+        },
+    )
 }
 
 // Never use a truncated fragment. It could end in the middle of a secret.

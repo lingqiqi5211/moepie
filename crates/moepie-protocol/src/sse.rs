@@ -9,11 +9,28 @@ pub(crate) struct Frames {
 }
 
 impl Frames {
-    pub fn push(
+    /// A reset may have happened between the last JSON value and its
+    /// separator. Only salvage a whole nonterminal object. A truncated
+    /// line or a protocol terminator must never turn the reset into success.
+    pub fn recoverable(&self) -> bool {
+        let record = [&self.record[..], &self.line].concat();
+        serde_json::from_slice::<serde_json::Value>(&data(&record)).is_ok_and(|v| {
+            v.is_object()
+                && !matches!(
+                    crate::string(&v["type"]),
+                    crate::reply::kind::COMPLETED | crate::reply::kind::INCOMPLETE
+                )
+        })
+    }
+
+    /// None means clean EOF. Dispatch the last record even without a blank
+    /// line. A transport failure must never flush a partial record this way.
+    pub fn read(
         &mut self,
-        mut bytes: &[u8],
+        chunk: Option<&[u8]>,
         mut emit: impl FnMut(&[u8]) -> Result<bool, Error>,
     ) -> Result<(), Error> {
+        let mut bytes = chunk.unwrap_or(b"\n\n");
         while !bytes.is_empty() {
             if self.cr {
                 self.cr = false;

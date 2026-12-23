@@ -4,7 +4,11 @@
 mod json_model;
 pub(crate) mod tidy;
 
-use crate::{Protocol, request::history};
+use crate::{
+    Protocol,
+    reply::{self, Error},
+    request::history,
+};
 
 use std::ops::Range;
 
@@ -213,13 +217,67 @@ impl Reply {
         self.terminal
     }
 
-    pub fn complete_at_eof(&self) -> bool {
-        self.complete()
-            || self.done_line
-            || self
-                .pending
-                .strip_prefix(b"data:")
-                .is_some_and(|v| v.trim_ascii() == b"[DONE]")
+    pub fn interrupted(&mut self, out: &mut Vec<u8>) -> Error {
+        if let Some(data) = self.pending.strip_prefix(b"data:")
+            && serde_json::from_slice::<serde::de::IgnoredAny>(data).is_ok()
+            && let Err(e) = self.read(None, out)
+        {
+            return e;
+        }
+        Error::Read
+    }
+
+    /// Relay SSE incrementally. Keep the raw line path for ordinary events,
+    /// but send an upstream error through the same filter as a JSON error.
+    pub fn read(&mut self, chunk: Option<&[u8]>, out: &mut Vec<u8>) -> Result<(), Error> {
+        let Some(chunk) = chunk else {
+            let start = out.len();
+            self.flush(out);
+            return check_line(out, start);
+        };
+        for line in chunk.split_inclusive(|&b| b == b'\n') {
+            let start = out.len();
+            // A diagnostic longer than the inspection window cannot be
+            // redacted safely. Never release its first half as raw data.
+            if !self.passthrough && self.pending.len() + line.len() >= PREFIX {
+                let prefix = [&self.pending[..], &line[..PREFIX - self.pending.len()]].concat();
+                if let Some(data) = prefix.strip_prefix(b"data:") {
+                    Self::check_prefix(data)?;
+                }
+            }
+            self.part(line, line.ends_with(b"\n"), out);
+            check_line(out, start)?;
+            if self.complete() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    // Check the key even if this prefix ends inside its value. An error
+    // mentioned inside a quoted message or tool payload is ordinary output.
+    pub fn check_prefix(bytes: &[u8]) -> Result<(), Error> {
+        if Self::may_be_error(bytes) {
+            let field = top_level(bytes, "error");
+            if field.seen && field.value.is_none_or(|raw| raw.get() != "null") {
+                return Err(Error::Limit);
+            }
+        }
+        Ok(())
+    }
+
+    fn may_be_error(bytes: &[u8]) -> bool {
+        memchr::memmem::find(bytes, b"\"error\"").is_some()
+            || memchr::memmem::find(bytes, b"\\u").is_some()
+    }
+
+    pub fn checked_whole(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        if Self::may_be_error(bytes)
+            && let Ok(value) = serde_json::from_slice(bytes)
+        {
+            reply::check_failure(&value)?;
+        }
+        Ok(self.whole(bytes))
     }
 
     pub fn whole(&mut self, bytes: &[u8]) -> Vec<u8> {
@@ -277,7 +335,9 @@ impl Reply {
         }
         if let Some(json) = line.strip_prefix(b"data:")
             && json.trim_ascii_start().first() == Some(&b'{')
-            && let Some(value) = response_model(json)
+            && let Some(value) = top_level(json, "model")
+                .value
+                .filter(|v| v.get().starts_with('"'))
         {
             let at = span(line, value);
             out.extend_from_slice(&line[..at.start]);
@@ -290,12 +350,29 @@ impl Reply {
     }
 }
 
-// Stop at the first top-level model. The remainder need not even be present
-// yet and a nested "model" in a tool call must never be edited.
-fn response_model(prefix: &[u8]) -> Option<&RawValue> {
+fn check_line(out: &mut Vec<u8>, start: usize) -> Result<(), Error> {
+    if let Some(data) = out[start..].strip_prefix(b"data:")
+        && Reply::may_be_error(data)
+        && let Ok(value) = serde_json::from_slice(data)
+        && let Err(err) = reply::check_failure(&value)
+    {
+        out.truncate(start);
+        return Err(err);
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Field<'a> {
+    seen: bool,
+    value: Option<&'a RawValue>,
+}
+
+// A nested model or error in a tool call is not a response field.
+fn top_level<'a>(prefix: &'a [u8], wanted: &'static str) -> Field<'a> {
     use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 
-    struct Find<'a, 'de>(&'a mut Option<&'de RawValue>);
+    struct Find<'a, 'de>(&'a mut Field<'de>, &'static str);
     impl<'de> Visitor<'de> for Find<'_, 'de> {
         type Value = ();
 
@@ -305,11 +382,9 @@ fn response_model(prefix: &[u8]) -> Option<&RawValue> {
 
         fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
             while let Some(key) = map.next_key::<String>()? {
-                if key == "model" {
-                    let value = map.next_value::<&RawValue>()?;
-                    if value.get().starts_with('"') {
-                        *self.0 = Some(value);
-                    }
+                if key == self.1 {
+                    self.0.seen = true;
+                    self.0.value = Some(map.next_value()?);
                     break;
                 }
                 map.next_value::<IgnoredAny>()?;
@@ -317,9 +392,9 @@ fn response_model(prefix: &[u8]) -> Option<&RawValue> {
             Ok(())
         }
     }
-    let mut found = None;
+    let mut found = Field::default();
     // serde expects the closing brace even on early return. Only the field
     // read successfully before that point is of interest here.
-    let _ = serde_json::Deserializer::from_slice(prefix).deserialize_map(Find(&mut found));
+    let _ = serde_json::Deserializer::from_slice(prefix).deserialize_map(Find(&mut found, wanted));
     found
 }

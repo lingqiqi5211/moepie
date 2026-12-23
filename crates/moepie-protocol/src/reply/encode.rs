@@ -207,6 +207,42 @@ impl Encoder {
         Ok(())
     }
 
+    pub fn has_output(&self) -> bool {
+        !self.items.is_empty()
+    }
+
+    pub fn failure(&mut self, out: &mut Vec<u8>, detail: &Value) {
+        if self.client == Protocol::Chat {
+            super::chat_failure(out, detail, false);
+        } else {
+            if self.seq == 0 {
+                // Even a failure on the first event needs the usual response ID.
+                self.write(vec![Event::Start(String::new())], out)
+                    .expect("start retains no output");
+            }
+            // Include the received output in the failed response too. Never
+            // give a partial message a final_answer phase or finish a call.
+            let output = self
+                .items
+                .iter()
+                .map(|item| {
+                    let mut value = item.response(true, None, &self.aliases);
+                    value["status"] = "incomplete".into();
+                    value
+                })
+                .collect();
+            super::failure::response_failure(
+                out,
+                detail,
+                &self.id,
+                self.created,
+                &self.model,
+                self.seq,
+                output,
+            );
+        }
+    }
+
     pub fn streaming(&self) -> bool {
         self.stream
     }

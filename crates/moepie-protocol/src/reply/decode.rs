@@ -50,19 +50,30 @@ impl Decoder {
         }
     }
 
-    pub fn frame(&mut self, data: &[u8]) -> Result<Vec<Event>, Error> {
-        if data == b"[DONE]" {
-            return if self.wire == Protocol::Chat && self.started {
-                let mut out = Vec::new();
-                self.thought.finish(&mut out);
-                out.push(Event::Complete);
-                Ok(out)
-            } else {
-                Err(Error::Interrupted)
-            };
+    pub fn eof(&mut self) -> Result<Vec<Event>, Error> {
+        if self.wire != Protocol::Chat || !self.started {
+            return Err(Error::Interrupted);
         }
-        let v = object(data)?;
         let mut out = Vec::new();
+        self.thought.finish(&mut out);
+        out.push(Event::Complete);
+        Ok(out)
+    }
+
+    pub fn frame(&mut self, data: &[u8]) -> Result<Vec<Event>, Error> {
+        let mut out = Vec::new();
+        if data == b"[DONE]" {
+            if self.wire == Protocol::Chat {
+                self.start(&Value::Null, &mut out);
+            }
+            out.extend(self.eof()?);
+            return Ok(out);
+        }
+        let v = match object(data) {
+            Ok(v) => v,
+            Err(Error::Invalid) => return Ok(out),
+            Err(error) => return Err(error),
+        };
         match self.wire {
             Protocol::Chat => self.chat(&v, false, &mut out)?,
             Protocol::Responses => self.responses(&v, &mut out)?,
@@ -101,7 +112,7 @@ impl Decoder {
 
     fn chat(&mut self, v: &Value, whole: bool, out: &mut Vec<Event>) -> Result<(), Error> {
         if !v["choices"].is_array() && !v["usage"].is_object() {
-            return Err(Error::Invalid);
+            return Ok(());
         }
         self.start(v, out);
         for choice in array(&v["choices"]) {
@@ -145,8 +156,10 @@ impl Decoder {
                 }
                 let i = if first {
                     self.open(slot as u64, id, id, name, out)?
+                } else if let Some(&i) = self.by_index.get(&(slot as u64)) {
+                    i
                 } else {
-                    *self.by_index.get(&(slot as u64)).ok_or(Error::Invalid)?
+                    continue;
                 };
                 if !args.is_empty() {
                     out.push(Event::Arguments {
@@ -315,11 +328,29 @@ impl Decoder {
     }
 
     fn responses(&mut self, v: &Value, out: &mut Vec<Event>) -> Result<(), Error> {
-        let kind = v["type"].as_str().ok_or(Error::Invalid)?;
+        let kind = string(&v["type"]);
         let response = &v["response"];
         let slot = index(&v["output_index"]);
-        if matches!(kind, FAILED | "error" | "response.cancelled") || !response["error"].is_null() {
-            return Err(Error::Failed);
+        if !matches!(
+            kind,
+            CREATED
+                | PROGRESS
+                | TEXT
+                | "response.refusal.delta"
+                | THINK
+                | "response.reasoning_text.delta"
+                | ADDED
+                | ITEM_DONE
+                | ARGS
+                | ARGS_DONE
+                | COMPLETED
+                | INCOMPLETE
+        ) {
+            return Ok(());
+        }
+        let call = self.lookup(string(&v["item_id"]), slot);
+        if matches!(kind, ARGS | ARGS_DONE) && call.is_none() {
+            return Ok(());
         }
         self.start(response, out);
         match kind {
@@ -335,9 +366,7 @@ impl Decoder {
                 self.item(&v["item"], slot, kind == ITEM_DONE, out)?;
             }
             ARGS | ARGS_DONE => {
-                let i = self
-                    .lookup(string(&v["item_id"]), slot)
-                    .ok_or(Error::Invalid)?;
+                let i = call.expect("known arguments item");
                 let data = if kind == ARGS {
                     &v["delta"]
                 } else {
@@ -370,7 +399,7 @@ impl Decoder {
                 "failed" | "cancelled" | "in_progress" | "queued"
             )
         {
-            return Err(Error::Failed);
+            return Err(Error::Invalid);
         }
         for (i, item) in array(&v["output"]).iter().enumerate() {
             self.item(item, Some(i as u64), true, out)?;

@@ -396,8 +396,9 @@ async fn gateway_contract() {
     target.check_health(&address, false).await;
     cases.record("healthcheck after shutdown".into());
     baseline::shared(&target, &mut upstream, &mut cases).await;
+    translation::shared(&target, &mut upstream, &mut cases).await;
     let shared = cases.0.len();
-    assert_eq!(shared, 68);
+    assert_eq!(shared, 102);
     if target.legacy {
         baseline::run(&target, &mut upstream, &mut cases).await;
         let total = cases.0.len();

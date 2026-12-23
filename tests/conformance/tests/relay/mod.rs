@@ -79,7 +79,8 @@ pub async fn json_replies(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
 }
 
 pub async fn unknown_content(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
-    for body in ["", "  <html>not JSON</html>", "data: {}\n\n"] {
+    // An untyped data: prefix is a valid SSE reply, covered by the shared suite.
+    for body in ["", "  <html>not JSON</html>", "database: {}\n\n"] {
         let response = Response::new(Body::from(body));
         let (_, reply) = up.exchange(g.post(CHAT, REQUEST), response).await;
         assert_eq!(reply.status(), 502);

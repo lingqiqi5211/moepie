@@ -1,11 +1,11 @@
-use std::{io, time::Duration};
+use std::time::Duration;
 
 use axum::{
     body::{Body, Bytes},
     extract::{State, rejection::BytesRejection},
     http::{
         StatusCode,
-        header::{ACCEPT, CACHE_CONTROL, CONTENT_TYPE},
+        header::{ACCEPT, CONTENT_TYPE},
     },
     response::{IntoResponse, Response},
 };
@@ -13,6 +13,7 @@ use futures_util::{StreamExt, stream};
 use moepie_protocol::{
     Protocol,
     chat::{Reply, Request},
+    reply::Error,
     request,
 };
 
@@ -146,7 +147,7 @@ async fn infer(g: Gateway, body: Result<Bytes, BytesRejection>, client: Protocol
     }
     // 0.1.17's upstreamHeaderWait applies before the response starts. A
     // provider may be silent much longer while producing the next body chunk.
-    let mut upstream = match tokio::time::timeout(Duration::from_secs(600), request.send()).await {
+    let upstream = match tokio::time::timeout(Duration::from_secs(600), request.send()).await {
         Ok(Ok(response)) => response,
         Ok(Err(e)) if !e.is_timeout() => {
             return error(StatusCode::BAD_GATEWAY, "cannot reach provider");
@@ -160,105 +161,36 @@ async fn infer(g: Gateway, body: Result<Bytes, BytesRejection>, client: Protocol
     if !status.is_success() {
         return error(StatusCode::BAD_GATEWAY, "unexpected provider status");
     }
-    let mime = upstream
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(';').next())
-        .unwrap_or_default()
-        .trim();
-    let sse = mime.eq_ignore_ascii_case("text/event-stream");
-    let first = if !upstream.headers().contains_key(CONTENT_TYPE) {
-        let Some(prefix) = json_prefix(&mut upstream).await else {
-            return error(StatusCode::BAD_GATEWAY, "expected a JSON object");
-        };
-        Some(prefix)
-    } else if sse || mime.eq_ignore_ascii_case("application/json") {
-        None
-    } else {
-        return error(
-            StatusCode::BAD_GATEWAY,
-            "expected a JSON or event-stream reply",
-        );
-    };
-    if dest != client || client == Protocol::Responses {
-        return crate::translate::respond(
-            upstream,
-            first,
-            sse,
-            client,
-            aliases,
-            &input.model,
-            input.streaming(),
-        )
-        .await;
-    }
-    let mut reply = Response::builder().status(status);
-    if sse {
-        reply = reply
-            .header(CONTENT_TYPE, "text/event-stream")
-            .header(CACHE_CONTROL, "no-cache");
-    } else {
-        reply = reply.header(CONTENT_TYPE, "application/json");
-    }
-    reply
-        .body(relay(upstream, first, Reply::new(&input.model, sse), sse))
-        .expect("static reply headers")
+    crate::translate::respond(
+        upstream,
+        client,
+        aliases,
+        &input.model,
+        input.streaming(),
+        provider,
+    )
+    .await
 }
 
-// Without a media type, recognize a JSON object before committing the status.
-// Replay the bytes unchanged through the same model rewrite as typed JSON.
-async fn json_prefix(response: &mut reqwest::Response) -> Option<Bytes> {
-    let mut prefix = Vec::new();
-    while prefix.len() < 4096 {
-        let chunk = response.chunk().await.ok()??;
-        let sample = &chunk[..chunk.len().min(4096 - prefix.len())];
-        let start = sample.trim_ascii_start().first().copied();
-        prefix.extend_from_slice(&chunk);
-        if let Some(byte) = start {
-            return (byte == b'{').then(|| Bytes::from(prefix));
-        }
+// Inspect small objects before committing HTTP 200. Larger native Chat
+// replies retain the bounded incremental scanner for a late model field.
+pub(super) async fn relay_json(
+    mut response: reqwest::Response,
+    first: Option<Bytes>,
+    model: &str,
+) -> Result<Body, Error> {
+    let mut rewrite = Reply::new(model, false);
+    let mut preview = first.map(|bytes| bytes.to_vec()).unwrap_or_default();
+    while preview.len() <= 64 * 1024 {
+        let Some(chunk) = response.chunk().await.map_err(|_| Error::Read)? else {
+            return rewrite.checked_whole(&preview).map(Body::from);
+        };
+        preview.extend_from_slice(&chunk);
     }
-    None
-}
-
-// The response body owns the upstream connection. Backpressure and client
-// cancellation propagate without a detached forwarding task or an event queue.
-fn relay(response: reqwest::Response, first: Option<Bytes>, rewrite: Reply, sse: bool) -> Body {
-    let source = stream::iter(first.map(Ok)).chain(response.bytes_stream());
-    // Keep the existing incremental model scanner for long JSON replies.
-    // Small, complete replies can also repair malformed tools and usage.
-    let preview = (!sse).then(Vec::new);
-    let chunks = stream::try_unfold(Some((source, rewrite, preview)), move |state| async move {
-        let Some((mut source, mut rewrite, mut preview)) = state else {
-            return Ok::<_, io::Error>(None);
-        };
-        while !rewrite.complete()
-            && let Some(chunk) = source.next().await
-        {
-            let bytes = chunk.map_err(|_| io::Error::other("provider stream interrupted"))?;
-            let out = if let Some(buf) = &mut preview {
-                buf.extend_from_slice(&bytes);
-                if buf.len() <= 64 * 1024 {
-                    continue;
-                }
-                rewrite.push(&preview.take().unwrap())
-            } else {
-                rewrite.push(&bytes)
-            };
-            if !out.is_empty() {
-                return Ok(Some((out, Some((source, rewrite, preview)))));
-            }
-        }
-        if sse && !rewrite.complete_at_eof() {
-            return Err(io::Error::other("provider ended before [DONE]"));
-        }
-        let tail = if let Some(bytes) = preview {
-            rewrite.whole(&bytes)
-        } else {
-            rewrite.finish()
-        };
-        Ok((!tail.is_empty()).then_some((tail, None)))
-    });
-    Body::from_stream(chunks)
+    Reply::check_prefix(&preview[..64 * 1024])?;
+    let first = rewrite.push(&preview);
+    let rest = response
+        .bytes_stream()
+        .map(move |chunk| chunk.map(|bytes| rewrite.push(&bytes)));
+    Ok(Body::from_stream(stream::iter([Ok(first)]).chain(rest)))
 }

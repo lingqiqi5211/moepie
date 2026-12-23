@@ -3,6 +3,7 @@ mod arguments;
 mod custom;
 mod decode;
 mod encode;
+mod failure;
 mod native;
 mod thought;
 pub(crate) mod usage;
@@ -10,6 +11,7 @@ pub(crate) mod usage;
 use crate::{Protocol, ir::Event, sse};
 use decode::Decoder;
 use encode::Encoder;
+pub use failure::chat_failure;
 pub use native::Responses;
 use serde_json::Value;
 
@@ -21,7 +23,8 @@ pub const LIMIT: usize = 16 * 1024 * 1024;
 pub enum Error {
     Invalid,
     Interrupted,
-    Failed,
+    Read,
+    Failed(Box<Value>),
     Limit,
 }
 
@@ -29,7 +32,6 @@ pub struct Translation {
     frames: sse::Frames,
     decoder: Decoder,
     encoder: Encoder,
-    pending_error: Option<Error>,
 }
 
 impl Translation {
@@ -45,7 +47,6 @@ impl Translation {
                 id,
             ),
             encoder: Encoder::new(client, model, stream, id, created),
-            pending_error: None,
         }
     }
 
@@ -61,17 +62,36 @@ impl Translation {
         self.encoder.complete
     }
 
-    pub fn take_error(&mut self) -> Result<(), Error> {
-        self.pending_error.take().map_or(Ok(()), Err)
+    pub fn has_output(&self) -> bool {
+        self.encoder.has_output()
+    }
+
+    pub fn failure(&mut self, out: &mut Vec<u8>, detail: &Value) {
+        self.encoder.failure(out, detail);
     }
 
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Error> {
-        self.take_error()?;
         let mut out = Vec::new();
-        if self.complete() {
-            return Ok(out);
+        self.read(Some(bytes), &mut out)?;
+        Ok(out)
+    }
+
+    pub fn interrupted(&mut self, out: &mut Vec<u8>) -> Error {
+        if self.frames.recoverable()
+            && let Err(error) = self.read(Some(b"\n\n"), out)
+        {
+            return error;
         }
-        let frames = self.frames.push(bytes, |record| {
+        Error::Read
+    }
+
+    /// Append directly to the caller's buffer. A later error in this same
+    /// chunk must leave all preceding events available for delivery.
+    pub fn read(&mut self, chunk: Option<&[u8]>, out: &mut Vec<u8>) -> Result<(), Error> {
+        if self.complete() {
+            return Ok(());
+        }
+        self.frames.read(chunk, |record| {
             let data = sse::data(record);
             if data.is_empty() {
                 if self.encoder.streaming() && record.starts_with(b":") {
@@ -80,18 +100,13 @@ impl Translation {
                 return Ok(false);
             }
             let events = self.decoder.frame(data.trim_ascii())?;
-            self.encoder.write(events, &mut out)?;
+            self.encoder.write(events, out)?;
             Ok(self.encoder.complete)
-        });
-        // A transport chunk can carry a good event followed by a failure.
-        // The first event must survive regardless of the TCP split point.
-        if let Err(e) = frames {
-            if out.is_empty() {
-                return Err(e);
-            }
-            self.pending_error = Some(e);
+        })?;
+        if chunk.is_none() && !self.complete() {
+            self.encoder.write(self.decoder.eof()?, out)?;
         }
-        Ok(out)
+        Ok(())
     }
 
     /// Some providers ignore stream=true. Feed their single JSON answer
@@ -106,14 +121,25 @@ impl Translation {
         self.encoder.write(events, &mut out)?;
         Ok(out)
     }
+}
 
-    pub fn finish(&self) -> Result<(), Error> {
-        if self.complete() {
-            Ok(())
-        } else {
-            Err(Error::Interrupted)
-        }
-    }
+pub(crate) fn check_failure(v: &Value) -> Result<(), Error> {
+    let response = &v["response"];
+    let detail = if !v["error"].is_null() {
+        &v["error"]
+    } else if !response["error"].is_null() {
+        &response["error"]
+    } else if matches!(
+        crate::string(&v["type"]),
+        kind::FAILED | "error" | "response.cancelled"
+    ) || matches!(crate::string(&v["status"]), "failed" | "cancelled")
+        || matches!(crate::string(&response["status"]), "failed" | "cancelled")
+    {
+        v
+    } else {
+        return Ok(());
+    };
+    Err(Error::Failed(Box::new(detail.clone())))
 }
 
 fn object(data: &[u8]) -> Result<Value, Error> {
@@ -121,15 +147,13 @@ fn object(data: &[u8]) -> Result<Value, Error> {
     if !v.is_object() {
         return Err(Error::Invalid);
     }
-    if !v["error"].is_null() {
-        return Err(Error::Failed);
-    }
+    check_failure(&v)?;
     Ok(v)
 }
 
 // Kept together because the decoder, encoder and native phase repair use
 // the same event vocabulary.
-mod kind {
+pub(crate) mod kind {
     pub const CREATED: &str = "response.created";
     pub const PROGRESS: &str = "response.in_progress";
     pub const ADDED: &str = "response.output_item.added";

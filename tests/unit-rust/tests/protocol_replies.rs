@@ -32,7 +32,7 @@ fn split_stream(client: Protocol, input: &[u8], stream: bool) -> Vec<u8> {
         let mut t = codec(client, stream);
         let mut out = t.push(&input[..at]).unwrap();
         out.extend(t.push(&input[at..]).unwrap());
-        t.finish().unwrap();
+        t.read(None, &mut out).unwrap();
         assert_eq!(out, expected, "split at {at}");
     }
     expected
@@ -145,7 +145,7 @@ fn interleaved_responses_arguments_commit_the_fuller_snapshot_once() {
 }
 
 #[test]
-fn missing_terminal_or_error_never_announces_success() {
+fn clean_chat_eof_and_failure_after_a_delta_are_distinct() {
     for (client, partial, bad) in [
         (
             Responses,
@@ -162,17 +162,36 @@ fn missing_terminal_or_error_never_announces_success() {
         let good = frame(partial);
         let first = t.push(&good).unwrap();
         assert!(!first.is_empty());
-        assert_eq!(t.finish(), Err(Error::Interrupted));
-        assert_eq!(t.push(&frame(bad.clone())), Err(Error::Failed));
-        let mut t = codec(client, true);
-        assert_eq!(t.push(&[good, frame(bad)].concat()).unwrap(), first);
-        assert_eq!(t.take_error(), Err(Error::Failed));
-        assert!(!t.complete());
+        // Chat providers can close cleanly without [DONE]. Responses
+        // providers must report a protocol terminal, even on clean EOF.
+        let mut tail = Vec::new();
+        let end = t.read(None, &mut tail);
+        if client == Responses {
+            end.unwrap();
+            assert_eq!(data(&tail).last().unwrap()["type"], "response.completed");
+        } else {
+            assert_eq!(end, Err(Error::Interrupted));
+            assert!(tail.is_empty());
+        }
+        let wire = [good, frame(bad)].concat();
+        for at in 0..=wire.len() {
+            let mut t = codec(client, true);
+            let mut out = Vec::new();
+            let result = t
+                .read(Some(&wire[..at]), &mut out)
+                .and_then(|_| t.read(Some(&wire[at..]), &mut out));
+            assert!(matches!(result, Err(Error::Failed(_))));
+            assert_eq!(out, first, "cut at {at}");
+            assert!(!t.complete());
+        }
     }
     assert_eq!(codec(Chat, false).push(END), Err(Error::Interrupted));
-    assert_eq!(
-        codec(Chat, false).push(b"data: not-json\n\n"),
-        Err(Error::Invalid)
+    // Unknown SSE payloads are ignorable. Whole JSON must still validate.
+    assert!(
+        codec(Chat, false)
+            .push(b"data: not-json\n\n")
+            .unwrap()
+            .is_empty()
     );
     assert_eq!(
         codec(Responses, false).whole(br#"{"choices":[]}"#),
