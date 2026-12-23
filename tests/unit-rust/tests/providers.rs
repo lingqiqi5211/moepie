@@ -29,7 +29,7 @@ fn selects_qualified_models_before_bare_names_and_keeps_configuration_order() {
     let a = cat.resolve("m").unwrap();
     assert_eq!(a.id, "a/m");
     assert_eq!(
-        a.provider.endpoint.as_str(),
+        a.provider.chat.as_ref().unwrap().as_str(),
         "https://example.invalid/tenant/v1/chat/completions"
     );
     assert_eq!(a.provider.key(), Some("secret-test"));
@@ -37,11 +37,29 @@ fn selects_qualified_models_before_bare_names_and_keeps_configuration_order() {
     assert_eq!(owner.provider.id, "owner");
     assert_eq!(owner.provider.key(), None);
     assert_eq!(
-        owner.provider.endpoint.as_str(),
+        owner.provider.chat.as_ref().unwrap().as_str(),
         "http://[::1]:4321/v1/chat/completions"
     );
     assert_eq!(cat.resolve("a/owner/m").unwrap().upstream, "owner/m");
     assert!(cat.resolve("missing/m").is_none());
+}
+
+#[test]
+fn both_endpoints_are_validated_even_when_one_is_unused() {
+    let mut p = provider();
+    p["responses"] = json!("https://example.invalid/base/v1/");
+    let both = parse(json!([p])).unwrap();
+    let provider = &both.resolve("a/m").unwrap().provider;
+    assert!(provider.chat.is_some());
+    assert_eq!(
+        provider.responses.as_ref().unwrap().path(),
+        "/base/v1/responses"
+    );
+    p["responses"] = json!("http://outside.invalid/v1");
+    assert!(matches!(parse(json!([p])), Err(ConfigError::Endpoint(1))));
+    p.as_object_mut().unwrap().remove("responses");
+    p.as_object_mut().unwrap().remove("chat");
+    assert!(matches!(parse(json!([p])), Err(ConfigError::Endpoint(1))));
 }
 
 #[test]

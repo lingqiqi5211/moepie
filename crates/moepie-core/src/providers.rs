@@ -1,4 +1,4 @@
-//! A read-only catalog for the headless Chat gateway. Never interpret an
+//! A read-only catalog for the headless gateway. Never interpret an
 //! unreadable or partially understood file as an empty set of providers.
 
 use std::{
@@ -22,7 +22,7 @@ pub enum ConfigError {
     Syntax { line: usize, column: usize },
     #[error("invalid or duplicate provider id at provider {0}")]
     Id(usize),
-    #[error("invalid Chat base URL at provider {0} (use HTTPS or loopback HTTP)")]
+    #[error("invalid or missing API base URL at provider {0} (use HTTPS or loopback HTTP)")]
     Endpoint(usize),
     #[error("invalid key at provider {0}")]
     Key(usize),
@@ -41,7 +41,8 @@ struct Config {
 struct ProviderConfig {
     id: String,
     name: Option<String>,
-    chat: String,
+    chat: Option<String>,
+    responses: Option<String>,
     key: Option<String>,
     models: Vec<String>,
 }
@@ -50,7 +51,8 @@ struct ProviderConfig {
 pub struct Provider {
     pub id: String,
     pub name: String,
-    pub endpoint: Url,
+    pub chat: Option<Url>,
+    pub responses: Option<Url>,
     key: Option<String>,
 }
 
@@ -94,7 +96,15 @@ impl Catalog {
             if !valid_name(&p.id) || p.id.contains('/') || !ids.insert(p.id.clone()) {
                 return Err(ConfigError::Id(number));
             }
-            let endpoint = chat_endpoint(&p.chat).ok_or(ConfigError::Endpoint(number))?;
+            let resolve = |base: Option<String>, path: &[&str]| {
+                base.map(|s| endpoint(&s, path).ok_or(ConfigError::Endpoint(number)))
+                    .transpose()
+            };
+            let chat = resolve(p.chat, &["chat", "completions"])?;
+            let responses = resolve(p.responses, &["responses"])?;
+            if chat.is_none() && responses.is_none() {
+                return Err(ConfigError::Endpoint(number));
+            }
             if p.key
                 .as_ref()
                 .is_some_and(|key| key.bytes().any(|b| !b.is_ascii_graphic()))
@@ -108,7 +118,8 @@ impl Catalog {
                     .unwrap_or_else(|| p.id.clone()),
                 id: p.id,
                 key: p.key.filter(|s| !s.is_empty()),
-                endpoint,
+                chat,
+                responses,
             });
             for upstream in p.models {
                 let id = format!("{}/{upstream}", provider.id);
@@ -149,7 +160,7 @@ fn valid_name(id: &str) -> bool {
             .all(|segment| !matches!(segment, "" | "." | ".."))
 }
 
-fn chat_endpoint(base: &str) -> Option<Url> {
+fn endpoint(base: &str, path: &[&str]) -> Option<Url> {
     let mut url = Url::parse(base).ok()?;
     let local = match url.host()? {
         Host::Domain(name) => name == "localhost",
@@ -164,9 +175,6 @@ fn chat_endpoint(base: &str) -> Option<Url> {
     {
         return None;
     }
-    url.path_segments_mut()
-        .ok()?
-        .pop_if_empty()
-        .extend(["chat", "completions"]);
+    url.path_segments_mut().ok()?.pop_if_empty().extend(path);
     Some(url)
 }
