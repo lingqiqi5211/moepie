@@ -145,6 +145,13 @@ fn gemini_and_partner_paths_and_minimal_probes() {
         gemini_path("tuned/x ?#", true),
         "/publishers/google/models/tuned%2Fx%20%3F%23:streamGenerateContent?alt=sse"
     );
+    assert!(
+        v.default_probe()
+            .unwrap()
+            .url()
+            .path()
+            .contains("/publishers/google/models/gemini-")
+    );
     let partner = v.probe("anthropic/claude-x").unwrap();
     assert!(
         partner

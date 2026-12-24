@@ -161,8 +161,16 @@ impl Vertex {
         *req.body_mut() = Some(body.into());
         Ok(req)
     }
-    /// Minimal provider connectivity probe. A general probe uses the first
-    /// Gemini ID, since Model Garden might not have enabled any partners.
+    /// Probe the provider using Gemini. Model Garden partners require opt-in.
+    pub fn default_probe(&self) -> Result<Request, ProviderError> {
+        let model = self
+            .models()
+            .into_iter()
+            .find(|id| Self::protocol(id) == Protocol::Gemini)
+            .ok_or(ProviderError::Models)?;
+        self.probe(&model)
+    }
+    /// Minimal connectivity probe for an explicitly selected model.
     pub fn probe(&self, model: &str) -> Result<Request, ProviderError> {
         let body = match Self::protocol(model) {
             Protocol::Gemini => {
