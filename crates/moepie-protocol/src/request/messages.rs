@@ -313,7 +313,7 @@ fn tools(out: &mut Value, req: &Request, boundary: &Value) {
     let Some(t) = defs.last_mut() else {
         return;
     };
-    if req.instructions.is_empty() && t["cache_control"].is_null() {
+    if out.get("system").is_none() && t["cache_control"].is_null() {
         t["cache_control"] = boundary.clone();
     }
     out["tools"] = Value::Array(defs);
@@ -441,7 +441,19 @@ pub(super) fn encode(req: &Request, model: &str) -> Vec<u8> {
         tail["cache_control"] = boundary.clone();
     }
     let mut out = json!({"model":model,"messages":turns,"stream":true});
-    if !req.instructions.is_empty() {
+    let mut system = plain(&req.instructions);
+    // Messages can request a schema natively, but needs a prompt for JSON mode.
+    if req
+        .format
+        .as_ref()
+        .is_some_and(|f| f["type"] == "json_object")
+    {
+        if !system.is_empty() {
+            system.push_str("\n\n");
+        }
+        system.push_str("Respond with a single JSON object and nothing else.");
+    }
+    if !system.is_empty() {
         let sys = req
             .instructions
             .iter()
@@ -451,8 +463,7 @@ pub(super) fn encode(req: &Request, model: &str) -> Vec<u8> {
                 || boundary.clone(),
                 |c| mark(c.ttl.as_deref() == Some("1h")),
             );
-        out["system"] =
-            json!([{"type":"text","text":plain(&req.instructions),"cache_control":sys}]);
+        out["system"] = json!([{"type":"text","text":system,"cache_control":sys}]);
     }
     generation(&mut out, req, model);
     tools(&mut out, req, &boundary);

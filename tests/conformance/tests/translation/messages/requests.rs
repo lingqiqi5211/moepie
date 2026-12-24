@@ -284,6 +284,41 @@ async fn model_names(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     }
 }
 
+async fn generation(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
+    for path in [CHAT, RESPONSES] {
+        for initial in [false, true] {
+            let mut q = body(path, CLAUDE, true);
+            let format = json!({"type":"json_object"});
+            if path == CHAT {
+                q["response_format"] = format;
+                if initial {
+                    q["messages"]
+                        .as_array_mut()
+                        .unwrap()
+                        .insert(0, json!({"role":"system","content":"base"}));
+                }
+            } else {
+                q["text"]["format"] = format;
+                if initial {
+                    q["instructions"] = "base".into();
+                }
+            }
+            let v = sent(g, up, path, MSG, q).await;
+            let prefix = if initial { "base\n\n" } else { "" };
+            assert_eq!(v["system"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                v["system"][0]["text"],
+                format!("{prefix}Respond with a single JSON object and nothing else.")
+            );
+            assert_eq!(v["system"][0]["cache_control"]["type"], "ephemeral");
+            assert!(v["output_config"].get("format").is_none());
+            cases.record(format!(
+                "JSON object from {path} to Messages initial={initial}"
+            ));
+        }
+    }
+}
+
 pub(super) async fn interrupted(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str) {
     // A genuine result can contain exactly the text of the synthetic one.
     const MISSING: &str =
@@ -353,5 +388,6 @@ pub(super) async fn shared(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
         references(g, up, cases, dest, model).await;
     }
     model_names(g, up, cases).await;
+    generation(g, up, cases).await;
     interrupted(g, up, cases, CHAT).await;
 }
