@@ -12,11 +12,11 @@ mod tests;
 pub(super) const FILE: &str = "usage.sqlite3";
 pub(super) const WAIT: Duration = Duration::from_secs(10);
 const APP_ID: i32 = 0x4d4f4555; // MOEU
-const VERSION: i32 = 7;
+const VERSION: i32 = 8;
 
 // Persisted bits. Do not repurpose a bit on a schema upgrade. Raw boolean
 // fields, including absent vs false, also survive in the original JSON line.
-pub(super) mod flags {
+pub(crate) mod flags {
     pub const HANDED_ON: i64 = 1;
     pub const FAILED: i64 = 1 << 1;
     pub const RETRIED: i64 = 1 << 2;
@@ -25,6 +25,7 @@ pub(super) mod flags {
     pub const UNCOUNTED: i64 = 1 << 5;
     pub const MEASURED: i64 = 1 << 6;
     pub const QUIET: i64 = 1 << 7;
+    pub const REMOTE: i64 = 1 << 8;
 }
 
 impl Record {
@@ -56,6 +57,7 @@ impl Record {
         let auxiliary = matches!(self.source.as_str(), "probe" | "mcp" | "search");
         let mut mask = 0;
         for (bit, present) in [
+            (REMOTE, !self.computer.is_empty()),
             (HANDED_ON, self.handed_on),
             (FAILED, self.failed()),
             (RETRIED, self.tries > 1 && !self.failed()),
@@ -107,7 +109,7 @@ const V2: &str = "
     ALTER TABLE calls ADD COLUMN account_id TEXT NOT NULL DEFAULT '';
     CREATE INDEX by_account ON calls(account_id, sec, nano, id);";
 
-pub(super) fn connect(path: &Path, write: bool) -> Result<Connection, Error> {
+pub(crate) fn connect(path: &Path, write: bool) -> Result<Connection, Error> {
     let mode = if write {
         OpenFlags::SQLITE_OPEN_READ_WRITE
     } else {
@@ -187,6 +189,14 @@ pub(super) fn open(dir: &Path) -> Result<Connection, Error> {
     }
     if version < 7 {
         tx.execute_batch(super::reported::SCHEMA)?;
+    }
+    if version < 8 {
+        tx.execute_batch(crate::budget::SCHEMA)?;
+        if !fresh {
+            tx.execute("UPDATE calls SET issuer=coalesce(d.line->>'callerIssuerId',''),
+                  flags=flags | CASE WHEN coalesce(d.line->>'computer','')<>'' THEN ? ELSE 0 END
+                  FROM details d WHERE calls.id=d.id AND (d.line->>'callerIssuerId' IS NOT NULL OR d.line->>'computer' IS NOT NULL)",[flags::REMOTE])?;
+        }
         tx.pragma_update(None, "user_version", VERSION)?;
     }
     tx.prepare(INSERT)?;
@@ -208,8 +218,8 @@ pub(super) fn open(dir: &Path) -> Result<Connection, Error> {
 const INSERT: &str = "INSERT INTO calls (
     sec,nano,flags,provider,account,model,served,agent,caller_key,provider_key,session,
     upstream,source,route_id,input,output,reasoning,cache_read,cache_write,cache_1h,
-    ttft,decode_ms,decode_out,credits,cost,up,down,saved,system,tools,images,app,account_id)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?,?,?,?,?,?)";
+    ttft,decode_ms,decode_out,credits,cost,up,down,saved,system,tools,images,app,account_id,issuer)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
 
 pub(super) fn insert(db: &mut Connection, calls: &[Box<CompletedCall>]) -> Result<(), Error> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -219,7 +229,7 @@ pub(super) fn insert(db: &mut Connection, calls: &[Box<CompletedCall>]) -> Resul
 }
 
 /// Shared by the writer and operations that commit other state with the calls.
-pub(super) fn append<'a>(
+pub(crate) fn append<'a>(
     tx: &rusqlite::Transaction<'_>,
     calls: impl IntoIterator<Item = &'a CompletedCall>,
 ) -> Result<(), Error> {
@@ -265,7 +275,8 @@ pub(super) fn append<'a>(
                 p.tools,
                 p.images,
                 r.app,
-                r.account_id
+                r.account_id,
+                r.caller_issuer_id
             ])?;
             let line = serde_json::to_string(r).map_err(|_| Error::Invalid("usage record"))?;
             offset = offset

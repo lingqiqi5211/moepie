@@ -333,6 +333,7 @@ fn rejected_calls_and_auxiliary_rows_are_listed_but_never_counted() {
                 .execute_batch(
                     "UPDATE calls SET flags=(SELECT flags FROM calls WHERE id=1) WHERE id IN (2,3);
                  UPDATE calls SET flags=(SELECT flags FROM calls WHERE id=9) WHERE id IN (4,5);
+                 DROP TABLE usage_holds; DROP INDEX by_issuer; ALTER TABLE calls DROP COLUMN issuer;
                  DROP INDEX reported_ids; DROP TABLE usage_export; DROP TABLE usage_clears; PRAGMA user_version=3;",
                 )
                 .unwrap();

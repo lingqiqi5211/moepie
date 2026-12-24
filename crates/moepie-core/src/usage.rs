@@ -7,7 +7,7 @@ mod cache;
 mod clean;
 mod cleared;
 mod csv;
-mod database;
+pub(crate) mod database;
 mod export;
 mod ingest;
 mod model;

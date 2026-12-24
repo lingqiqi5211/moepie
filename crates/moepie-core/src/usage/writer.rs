@@ -188,7 +188,7 @@ impl SqliteLedger {
 
     // A full queue means the writer is already scheduled to sync. The
     // SQLite commit precedes the wakeup, so it cannot miss a new row.
-    pub(super) fn wake_export(&self) {
+    pub(crate) fn wake_export(&self) {
         if let Some(queue) = &self.queue {
             let _ = queue.try_send(Message::Export);
         }
