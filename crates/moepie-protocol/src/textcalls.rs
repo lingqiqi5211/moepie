@@ -318,8 +318,8 @@ impl Stream {
     pub fn pending(&self) -> bool {
         !self.held.is_empty() || !self.space.is_empty()
     }
-    pub(crate) fn suffix(&self) -> &str {
-        &self.held
+    pub(crate) fn suffix(&self) -> String {
+        format!("{}{}", self.space, self.held)
     }
     pub fn native(&mut self) {
         self.native = true;
@@ -373,12 +373,20 @@ impl Stream {
             }
             from = at + 1;
         }
-        if self.native && text.trim().is_empty() {
-            self.space.push_str(&text);
-            text.clear();
-        } else if !self.space.is_empty() {
-            self.space.push_str(&text);
-            text = std::mem::take(&mut self.space);
+        if self.native {
+            // A newline immediately before a leftover wrapper may share a
+            // delta with either neighbour. Keep it until that is known.
+            let visible = text.trim_end().len();
+            if visible == 0 {
+                self.space.push_str(&text);
+                return Ok(String::new());
+            }
+            let trailing = text.split_off(visible);
+            if !self.space.is_empty() {
+                self.space.push_str(&text);
+                text = std::mem::take(&mut self.space);
+            }
+            self.space = trailing;
         }
         Ok(text)
     }

@@ -415,6 +415,43 @@ fn an_unoffered_example_does_not_disable_cleanup_after_a_real_call() {
 }
 
 #[test]
+fn native_responses_drop_the_same_suffix_from_every_snapshot() {
+    let native = json!({"type":"function_call","id":"fc","name":"run","arguments":"{}"});
+    for lead in ["hi", ""] {
+        let text = format!("{lead}\n</｜DSML｜calls>");
+        let part = json!({"type":"output_text","text":text});
+        let item = json!({"id":"m","type":"message","content":[part]});
+        let done = json!({"type":"response.completed","response":{"status":"completed","output":[native,item]}});
+        for (cut, _) in text.char_indices() {
+            let mut r = relay(Protocol::Responses);
+            let mut raw =
+                frame(&json!({"type":"response.output_item.added","output_index":0,"item":native}));
+            for s in [&text[..cut], &text[cut..]] {
+                raw += &frame(
+                    &json!({"type":"response.output_text.delta","item_id":"m","output_index":1,"delta":s}),
+                );
+            }
+            raw += &frame(&json!({"type":"response.output_text.done","text":text}));
+            raw += &frame(&json!({"type":"response.content_part.done","part":part}));
+            raw +=
+                &frame(&json!({"type":"response.output_item.done","item":item,"output_index":1}));
+            raw += &frame(&done);
+            let events = rows(&send(&mut r, &raw, true));
+            let visible = events
+                .iter()
+                .filter_map(|e| e["delta"].as_str())
+                .collect::<String>();
+            assert_eq!(visible, lead, "{cut}");
+            let tail = &events[events.len() - 4..];
+            assert_eq!(tail[0]["text"], lead);
+            assert_eq!(tail[1]["part"]["text"], lead);
+            assert_eq!(tail[2]["item"]["content"][0]["text"], lead);
+            assert_eq!(tail[3]["response"]["output"][1], tail[2]["item"]);
+        }
+    }
+}
+
+#[test]
 fn messages_and_gemini_preserve_written_argument_bytes_and_thinking() {
     let args = r#"{"z":1.50, "a":12345678901234567890123}"#;
     let s = format!(r#"<tool_call>{{"name":"run","arguments":{args}}}</tool_call>"#);

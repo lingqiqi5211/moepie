@@ -152,7 +152,7 @@ impl Items {
         if crate::array(&v["response"]["output"]).iter().any(native) {
             self.lane.native();
         }
-        let held = self.lane.suffix().to_owned();
+        let held = self.lane.suffix();
         let stop = if v["type"] == INCOMPLETE {
             Stop::Limit
         } else {
