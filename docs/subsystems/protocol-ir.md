@@ -1,11 +1,14 @@
-# Translating Chat, Responses and Messages
+# Translating Chat, Responses, Messages and Gemini
 
 The gateway chooses a configured endpoint before translation. With automatic
 selection, a Claude model uses Messages when available. Endpoint selection
 checks the last path component for a `claude` or `anthropic.claude` prefix
 or an embedded `.anthropic.claude`. Without that preference, use
 the client's protocol, then the first configured endpoint in the order
-Chat, Responses, Messages. Only one endpoint gets the request. Retry and
+Chat, Responses, Messages, Gemini. A Gemini `generateContent` request
+prefers Chat unless it carries `generationConfig.imageConfig`.
+`streamGenerateContent` prefers Gemini with or without `alt=sse`.
+Only one endpoint gets the request. Retry and
 fallback belong to batch 5. On a native route, edit only
 routing fields and known compatibility defects in wire data. A round trip
 through a common schema would change large numbers, discard extensions and
@@ -36,7 +39,8 @@ break opaque history. Neither endpoint selection nor HTTP belongs in
   Process the last record at EOF even if it has no blank line. Responses
   requires `response.completed` or `response.incomplete`. A translated
   Messages upstream requires `message_stop` or a stop reason followed by
-  clean EOF. A broken read is
+  clean EOF. A Gemini generation with candidates needs a nonempty
+  `finishReason`. Wait for EOF to receive trailing usage. A broken read is
   always a failure before completion. An error in the same chunk as a delta
   must leave that delta visible to the client.
 
@@ -71,7 +75,59 @@ The following rules apply when the protocols differ.
 | Model names | For the native thinking default and one-hour cache eligibility, match `claude-` at the start or after `/`, `.`, `:` or `-`, ignoring ASCII case. For example, `vendor-claude-opus-5-5` keeps the client endpoint preference and qualifies for one-hour retention when the chosen endpoint is Messages. |
 | Generation | Map `max_tokens`, Chat string or array `stop` to `stop_sequences`, thinking effort and JSON Schema. For Chat or Responses `json_object`, append a single-object instruction to the system prompt. Prefer `temperature` over `top_p` when building Messages without thinking. A thinking budget can map to an effort level and back to a different budget. `stop_sequence` becomes a normal end. Context-window exhaustion counts as a length limit. |
 | Optional values | Ignore unknown `thinking.type` and `tool_choice.type` values. A null message body contributes no blocks and null text contributes an empty string. Unknown message roles still fail validation. |
-| Unmapped content | Cross-protocol requests omit unknown blocks, documents, server tool state, deferred placeholders and hosted tool declarations without a portable schema. Unknown provider events and unsupported output blocks, including server search payloads, have no generic rendering. Use native Messages when these fields are required. |
+| Unmapped content | Cross-protocol requests omit unknown blocks, documents, server tool state, deferred placeholders and hosted tool declarations without a portable schema. Unknown provider events and unsupported output blocks have no generic rendering. The Gemini path below also translates image blocks and web search results. |
+
+## Gemini conversion
+
+`GET /v1beta/models` advertises the three generation methods. In a request
+path the final colon separates method and model. Keep any earlier colon in
+the model. A Gemini upstream receives `:streamGenerateContent?alt=sse` with
+the model in the URL and the provider key in `x-goog-api-key`. Strip one
+leading `models/` from the upstream name and encode embedded slashes.
+`:countTokens` estimates the decoded text locally, even for an unknown model.
+It accepts `contents` or `generateContentRequest`, includes instructions,
+tool names, arguments, results and declarations, and divides UTF-8 bytes by
+four with integer truncation. It never makes a provider request.
+
+The native Gemini stream preserves the request bytes when no repair is needed.
+Drop top-level `model` and `stream`, convert SDK snake case to camel case,
+normalize base64 in `inlineData`, and supply missing result names. Leave
+application keys in `args`, `response`, schemas and `labels` alone. A
+non-streaming Gemini request goes through the translator even when the
+provider speaks Gemini. It assembles one candidate from an upstream stream.
+
+| Field | Translation |
+| --- | --- |
+| History | Read text from `systemInstruction`. Treat `model` and `assistant` as assistant roles. Send a function response as user content even when it arrived as a model part. Keep tool answers apart from user commentary. Rebuilt Gemini histories start and finish with user turns, adding a continuation or summary request when necessary. |
+| Calls | Reserve explicit call and result IDs across all turns. Generate `call_g_1`, `call_g_2` and so on for missing call IDs. Match unnamed IDs by function name in arrival order. Use the call's name for an unnamed result, falling back to `tool`. Keep a single result and its images per call, allow reuse in a later batch and fill actual gaps with an interruption message. Emit whole argument objects with the original number spelling and key order. |
+| Results and files | Unwrap a sole `output` or `error`, keep other JSON as text and append readable result parts. Render inline images as data URLs and remote images as URLs. Send result images after `functionResponse` on Gemini, after the tool messages on Chat and inside the result on Messages and Responses. Use attachment descriptions where file bytes have no portable representation. The gateway never fetches a URI. |
+| Tools | Convert declarations to `parametersJsonSchema`. For incoming Gemini `parameters`, lowercase schema types, map `nullable` to `x-nullable` and omit `example` and `propertyOrdering` at schema positions. `ANY` and `VALIDATED` apply nonempty allowlists. A single allowed `ANY` name selects a function. A required list leaving no function or search fails before translation. `AUTO` and `NONE` ignore the list. |
+| Google tools | Rebuilt requests prefer enabled function declarations. Otherwise emit `googleSearch` when requested and keep Google tools such as `urlContext` and `codeExecution` on non-image Gemini models. A native stream preserves mixed tool declarations. Translate executable code and its result to fenced text. Map search queries and web hits to grounding metadata, URL citations or search items where available. |
+| Generation | Translate output limits, temperature, top-p, stops and JSON response formats. Gemini-only options such as `topK`, `seed`, penalties, `imageConfig` and speech settings survive a rebuild to Gemini. Omit `candidateCount`. Image generation models get `TEXT` and `IMAGE`. Other protocols cannot represent every Gemini option. |
+| Thinking | Read the named level first. A negative budget means medium, zero requests no effort. Positive budgets through 4096, 12000 and 24000 map to low, medium and high, larger budgets to xhigh. Gemini 3 and later take levels. A medium request on Gemini 3 Pro becomes high. Older models use budgets of 4096, 10000, 24000 or 32000. Explicit off from Chat or Responses uses 0 on 2.5 Flash and 128 on 2.5 Pro. |
+| Output | Keep readable thoughts separate. Omit draft images marked `thought`. Keep the client model, response ID when available and the order of visible images and calls. `MAX_TOKENS` maps to a limit. Safety reasons map to a refusal. Reverse translation emits `STOP`, `MAX_TOKENS` or `SAFETY`. |
+| Usage | Prompt includes cache reads. Output includes candidates plus thoughts. In the other direction subtract reasoning from output without underflow and expose it separately as `thoughtsTokenCount`. `totalTokenCount` includes thoughts once. |
+
+### Gemini signatures
+
+Keep `thoughtSignature` on its original text or call part for Gemini.
+Do not send a text signature to another protocol or treat a Gemini thought
+as a signed Messages block. When translating a call for a client that only
+returns a call ID, append `__tsk16__` and a content key. The key is the
+unpadded base64url encoding of the first 12 bytes of the SHA-256 digest of
+the original signature string. `moepie-core` stores the exact string under
+`gemini-signatures/<key>` beside the CLI config. It refreshes files on use
+and checks up to 4096 entries for expired files at most hourly on new writes.
+The normal retention period is 90 days. `moepie-protocol` verifies the key
+and uses callbacks for storage.
+
+If storage fails, append `__tsN__` plus unpadded base64url of the decoded
+bytes, or `__tsrN__` plus unpadded base64url of the opaque string. `N` is
+the encoded length. Also read the old lengthless inline forms. A mismatched
+length or missing or altered file leaves the full ID unsigned. On replay,
+restore the call and result IDs together. An unsigned group of calls gets
+`skip_thought_signature_validator`. Do not invent signatures on the siblings
+of a signed call. No Anthropic signature can satisfy this check.
 
 ## Reply boundaries
 
@@ -91,10 +147,10 @@ withholds the partial answer. This prevents clients from treating a fragment
 as a finished turn. An initial quota refusal can instead return 429.
 
 The [stream codecs](../contracts/sse-events.md) bound each translated or
-native Responses or Messages SSE record, whole JSON input to the reply codec and retained
+native Responses, Messages or Gemini SSE record, whole JSON input to the reply codec and retained
 translation state to 16 MiB per buffer. Reaching a limit produces a failure
 event or returns 502 before headers. Native Chat uses a separate [wire path](01-protocol-and-quirks.md).
 
-See the [Messages test map](messages-coverage.md) for deliberate differences
+See the [Messages test map](messages-coverage.md) and [Gemini test map](gemini-coverage.md) for deliberate differences
 and later work. Vendor matching belongs in `quirks/`. This design covers
 HTTP JSON and SSE only.

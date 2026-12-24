@@ -86,6 +86,38 @@ End with `message_delta`
 and `message_stop`. `message_start.usage` reports any prompt counts known
 on the first event and zero output. The last delta includes output tokens.
 
+## Gemini
+
+`POST /v1beta/models/{model}:streamGenerateContent` returns SSE with or
+without `?alt=sse`. The body consists of `data:` records separated by a
+blank line. There is no named event and no `[DONE]` terminal. A minimal
+successful sequence looks like this.
+
+```text
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]}}]}
+
+data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":1,"totalTokenCount":5}}
+
+```
+
+Native relay keeps provider extensions, candidate layout and JSON number
+spelling. It rewrites an existing top-level `modelVersion` to the requested
+model. A first native block with `promptFeedback.blockReason` and no
+candidate fails with HTTP 400. A native stream can carry usage alone or a
+stopped thought-only candidate. A candidate without any `finishReason`
+before EOF is an interrupted reply. Neither usage nor `[DONE]` can supply
+the missing reason. Once a complete native finish record has reached the
+client a later disconnect cannot retract it.
+
+A translated Gemini upstream may send a separate final usage record.
+Complete the translation at clean EOF. A normal stop with no visible
+answer, calls, image or search is an empty reply even if thoughts or
+positive counters arrived. A length limit or refusal remains meaningful.
+`generateContent` buffers the translated result, including when both ends
+speak Gemini. For a streaming Gemini client, send text and thoughts as
+they arrive. Buffer interleaved tool arguments per call until each object
+can be emitted whole. Emit the finish reason and usage on the last record.
+
 ## Inference failures
 
 A read failure, a provider error or a missing required terminal ends an
@@ -94,6 +126,9 @@ previous deltas survive even when the same read also carried the error.
 
 - Chat gets `data: {"error":…}`. Only native Chat adds `data: [DONE]` after
   a transport read error, following 0.1.17. No successful finish is generated.
+- Gemini gets one `data:` record carrying `error.code`, `error.status`
+  and `error.message`. A missing finish produces 502 `UNAVAILABLE` in
+  that record. Never append a successful candidate after an error.
 - Messages gets `event: error` with a `type: error` envelope. There is no
   synthetic `message_stop` on failure.
 - Responses gets `response.failed` with the response ID, creation time,

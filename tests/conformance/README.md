@@ -34,9 +34,9 @@ separate runner test checks that 256 KiB of diagnostics cannot block exit.
 
 ## What the test counts
 
-`gateway_contract` is **one** Rust integration test. The reference runs 372
-scenarios (253 shared and 119 reference only). The workspace CLI runs the same
-253 and 280 local checks, plus one SIGTERM check on Unix. Each scenario is
+`gateway_contract` is **one** Rust integration test. The reference runs 394
+scenarios (296 shared and 98 reference only). The workspace CLI runs the same
+296 and 381 local checks, plus one SIGTERM check on Unix. Each scenario is
 recorded once after its assertions.
 Readiness polls, retries, individual stream frames and assertions do not count
 as additional scenarios. Paths in the tables refer to `internal/gateway/` at
@@ -73,12 +73,25 @@ the pinned revision unless noted.
 | Optional Messages fields and tool references to Chat and Responses | 16 | `anthropic.go` and pinned outbound requests |
 | Prefixed Claude names in endpoint selection, native thinking and cache duration | 9 | `provider.claudeModel`, `anthropicModel` |
 | JSON object instructions, Chat stops and interrupted Chat calls to Messages | 7 | `format_test.go`, `chat.go`, `anthropic.go` |
+| Gemini model list, two missing models and local count | 4 | `gateway_test.go` |
+| Gemini matrix in JSON and SSE, inline PNG and interleaved calls | 17 | `gemini_upstream_test.go`, `translate_stream_test.go` and captured replies |
+| Gemini UTF-8 estimates, discovery, path, provider key and endpoint preference | 7 | `gemini_image_config_test.go`, `gemini_upstream_test.go` |
+| Six signed Gemini calls over two turns and a native cut | 7 | `reasoning_state_gemini_test.go`, `gemini_relay_cut_test.go` |
+| Gemini invalid bodies, required tools, JPEG result, generation options and parallel calls | 8 | `gateway_test.go`, `required_tools_test.go`, `gemini_function_parts_test.go`, `gemini_gen_config_test.go`, `gemini_pending_call_test.go` |
 
-The [Messages suite](tests/translation/messages/) adds 190 workspace checks.
-Eight cover wire fidelity, headers, endpoint discovery and guards. Twenty-six
+The [Gemini suite](tests/translation/gemini/) adds 99 workspace checks.
+Four exercise missing, changed, shortened or unwritable signatures on disk.
+Twenty-one check the first live delta followed by completion, cancellation or
+reset in seven directions. Thirty-two cover clean truncation, a bare sentinel
+and direct or nested errors. Forty distinguish empty output, thinking,
+usage, blocked prompts and limits. Two check unmodified native bytes and
+credential filtering. See the [Gemini map](../../docs/subsystems/gemini-coverage.md).
+
+The [Messages suite](tests/translation/messages/) adds 192 workspace checks.
+Eight cover wire fidelity, headers, endpoint discovery and guards. Twenty-eight
 exercise parallel and custom tools, interrupted Responses calls, interleaved
-text, raw input and orphan results. Another 68
-exercise stream boundaries and interruption, and 88 distinguish counted,
+text, raw input and orphan results, including real results after an orphan.
+Another 68 exercise stream boundaries and interruption, and 88 distinguish counted,
 empty, limited and refused answers. See the [Messages map](../../docs/subsystems/messages-coverage.md).
 
 Of the other 90 workspace checks, the [translation suite](tests/translation/mod.rs)
@@ -122,11 +135,9 @@ format is needed.
 
 | Additional checks | Variants | Reference |
 | --- | ---: | --- |
-| Catalogs, quota and usage views, session routing, `/me` | 21 | `gateway.go`, `ollama_test.go`, `caller_usage_test.go` |
-| Method, body, protocol errors and local Gemini token count | 19 | `gateway_test.go`, `count_tokens_test.go` |
-| Matrix entries involving Gemini, JSON and SSE | 14 | `translate_stream_test.go` and captured replies |
-| Inline PNG from Chat to Gemini | 1 | `translate_stream_test.go` and captured outbound JSON |
-| Two interleaved Chat calls to Gemini in JSON and SSE, fragmented text call | 3 | `translate_stream_test.go`, `textcalls.go` |
+| Catalogs, quota and usage views, session routing, `/me` | 20 | `gateway.go`, `ollama_test.go`, `caller_usage_test.go` |
+| Method, body and protocol errors including Interactions | 16 | `gateway_test.go`, `count_tokens_test.go` |
+| Fragmented text call | 1 | `textcalls.go` |
 | Zhipu Coding Plan retry and reuse, Z.ai error envelope and unrelated host control | 4 | `internal/provider/zhipu_coding.go`, `glm_coding_key_test.go` |
 | Antigravity region refusal vs quota exhaustion, fallback and next selection | 2 | `region_fallback_test.go`, `agy_quota_test.go` |
 | Codex 272K catalog, effort updates for two protocols, native and summarized compaction | 5 | `codex_catalog.go`, `codex_effort_change_test.go`, `native_compaction.go` |
