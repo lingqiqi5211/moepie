@@ -67,7 +67,8 @@ fn wal_migrates_v1_without_renumbering_or_reexporting() {
     assert_eq!(count(&db), 1);
     db.execute_batch(
         "DROP INDEX by_account; ALTER TABLE calls DROP COLUMN account_id;
-        ALTER TABLE calls DROP COLUMN app; ALTER TABLE details DROP COLUMN attempts; PRAGMA user_version=1;",
+        ALTER TABLE calls DROP COLUMN app; ALTER TABLE details DROP COLUMN attempts;
+        DROP TABLE usage_export; PRAGMA user_version=1;",
     )
     .unwrap();
     drop(db);
@@ -78,7 +79,7 @@ fn wal_migrates_v1_without_renumbering_or_reexporting() {
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        4
+        5
     );
     assert_eq!(
         db.query_row(
@@ -169,13 +170,14 @@ fn resumes_exact_bytes_after_a_torn_line_or_deleted_export() {
     let mut partial = original[..8].to_vec();
     partial[2] = b'x';
     fs::write(&path, &partial).unwrap();
-    assert!(matches!(SqliteLedger::open(dir), Err(Error::Export(_))));
+    drop(SqliteLedger::open(dir).unwrap());
+    partial.push(b'\n');
     assert_eq!(fs::read(&path).unwrap(), partial);
     let mut changed = original;
     let n = changed.len();
     changed[n - 3] = b'9';
     fs::write(&path, &changed).unwrap();
-    assert!(matches!(SqliteLedger::open(dir), Err(Error::Export(_))));
+    drop(SqliteLedger::open(dir).unwrap());
     assert_eq!(fs::read(path).unwrap(), changed);
 }
 
@@ -195,11 +197,8 @@ fn a_legacy_prefix_is_never_imported_or_overwritten() {
     drop(SqliteLedger::open(home.home()).unwrap());
     assert_eq!(log(home.home()), [sample("legacy"), sample(1)]);
     fs::write(&path, "short").unwrap();
-    assert!(matches!(
-        SqliteLedger::open(home.home()),
-        Err(Error::Export(_))
-    ));
-    assert_eq!(fs::read_to_string(&path).unwrap(), "short");
+    drop(SqliteLedger::open(home.home()).unwrap());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "short\n");
 }
 
 #[test]

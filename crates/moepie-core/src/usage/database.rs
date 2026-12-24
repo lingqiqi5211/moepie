@@ -12,7 +12,7 @@ mod tests;
 pub(super) const FILE: &str = "usage.sqlite3";
 pub(super) const WAIT: Duration = Duration::from_secs(10);
 const APP_ID: i32 = 0x4d4f4555; // MOEU
-const VERSION: i32 = 4;
+const VERSION: i32 = 5;
 
 // Persisted bits. Do not repurpose a bit on a schema upgrade. Raw boolean
 // fields, including absent vs false, also survive in the original JSON line.
@@ -128,17 +128,7 @@ pub(super) fn open(dir: &Path) -> Result<Connection, Error> {
         return Err(Error::Invalid("usage initialization requires file locking"));
     }
     let file = dir.join(FILE);
-    let prefix = if file.try_exists()? {
-        None
-    } else {
-        Some(export::prefix(dir)?)
-    };
     let fresh = prepare_private(&file)?;
-    if fresh != prefix.is_some() {
-        return Err(Error::Invalid(
-            "usage database changed during initialization",
-        ));
-    }
     let mut db = connect(&file, true)?;
     let app: i32 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
     let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -157,9 +147,9 @@ pub(super) fn open(dir: &Path) -> Result<Connection, Error> {
     }
     db.execute_batch("PRAGMA synchronous=FULL;")?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if let Some(prefix) = prefix {
+    if fresh {
         tx.execute_batch(V1)?;
-        tx.execute("INSERT INTO ledger VALUES(1, ?)", [prefix])?;
+        tx.execute("INSERT INTO ledger VALUES(1, 0)", [])?;
         tx.pragma_update(None, "application_id", APP_ID)?;
     }
     if version < 2 {
@@ -181,6 +171,13 @@ pub(super) fn open(dir: &Path) -> Result<Connection, Error> {
                 uncounted = flags::UNCOUNTED,
                 quiet = flags::QUIET
             ))?;
+        }
+    }
+    if version < 5 {
+        tx.execute_batch(export::SCHEMA)?;
+        if !fresh {
+            tx.execute_batch("INSERT INTO usage_export SELECT 1,prefix,prefix,
+                coalesce((SELECT end_byte FROM details ORDER BY id DESC LIMIT 1),prefix) FROM ledger")?;
         }
         tx.pragma_update(None, "user_version", VERSION)?;
     }

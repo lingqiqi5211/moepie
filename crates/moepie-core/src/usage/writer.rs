@@ -84,10 +84,11 @@ impl SqliteLedger {
         let db = database::open(&dir)?;
         // Surface contention promptly and keep the same batch for the next attempt.
         db.busy_timeout(Duration::from_millis(250))?;
-        export::sync(&db, &dir)?;
+        let health = Arc::new(Health::default());
+        // The compatibility export has independent health and recovery.
+        let _ = health.sync(&db, &dir);
         let path = dir.join(database::FILE);
         let (queue, inbox) = mpsc::sync_channel(CAPACITY);
-        let health = Arc::new(Health::default());
         let state = Arc::clone(&health);
         let worker = thread::Builder::new()
             .name("usage-writer".into())
@@ -191,7 +192,26 @@ impl Drop for SqliteLedger {
 
 fn write(mut db: Connection, dir: &Path, inbox: Receiver<Message>, health: &Health) {
     let mut batch = Vec::with_capacity(BATCH);
-    while let Ok(first) = inbox.recv() {
+    let mut retry_export = health
+        .export
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_some();
+    loop {
+        let first = if retry_export {
+            match inbox.recv_timeout(Duration::from_secs(1)) {
+                Ok(first) => first,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    retry_export = health.sync(&db, dir).is_err();
+                    continue;
+                }
+            }
+        } else if let Ok(first) = inbox.recv() {
+            first
+        } else {
+            break;
+        };
         let mut barrier = None;
         for msg in std::iter::once(first).chain(inbox.try_iter()).take(BATCH) {
             match msg {
@@ -211,6 +231,7 @@ fn write(mut db: Connection, dir: &Path, inbox: Receiver<Message>, health: &Heal
             batch.clear();
         }
         let result = health.sync(&db, dir);
+        retry_export = result.is_err();
         if let Some(send) = barrier {
             let _ = send.send(result);
         }
