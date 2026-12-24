@@ -109,6 +109,40 @@ async fn responses_restore_before_translation_and_retry_only_refused_handles() {
             r.json::<Value>().await.unwrap()["error"]["code"],
             "previous_response_not_found"
         );
+        let mut previous = String::new();
+        for n in 1..=3 {
+            let tag = format!("chat-{n}");
+            let v = answer(request(&tag, "chat", &previous, true).await.unwrap()).await;
+            previous = v["id"].as_str().unwrap().to_owned();
+            let q = calls.recv().await.unwrap();
+            let messages = q["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 2 * n);
+            assert_eq!(messages[0]["content"], format!("only-{tag}"));
+            for i in 1..=n {
+                assert_eq!(messages[2 * i - 1]["content"], format!("question-chat-{i}"));
+                if i < n {
+                    assert_eq!(messages[2 * i]["content"], "answer-chat");
+                }
+            }
+        }
+        let image = format!("data:image/png;base64,{}", "A".repeat(256 << 10));
+        let original = json!({"model":"native/m", "tag":"image", "input":[{"role":"user", "content":[{"type":"input_image", "image_url":image}]}]});
+        let first = client
+            .post(format!("{base}/responses"))
+            .json(&original)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer(first).await["id"], "image");
+        assert_eq!(calls.recv().await.unwrap()["input"], original["input"]);
+        answer(request("suffix", "native", "image", true).await.unwrap()).await;
+        let q = calls.recv().await.unwrap();
+        assert_eq!(q["previous_response_id"], "image");
+        assert_eq!(q["input"].as_array().unwrap().len(), 1);
+        assert_eq!(q["input"][0]["content"], "question-suffix");
+        answer(request("whole", "other", "image", true).await.unwrap()).await;
+        let q = calls.recv().await.unwrap();
+        assert_eq!(q["input"][0], original["input"][0]);
         assert!(calls.try_recv().is_err());
     };
     tokio::select! {
