@@ -181,7 +181,35 @@ async fn empty(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str) {
     }
 }
 
+async fn reset_after_finish(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
+    let (wire, tx) = stream();
+    tx.try_send(Ok(format!("{HEAD}{STOP}").into_bytes()))
+        .unwrap();
+    let (_, mut res) = up.exchange(ask(g, GEN, "gen/m", true), wire).await;
+    assert_eq!(res.status(), 200);
+    let mut bytes = Vec::new();
+    timeout(WAIT, async {
+        while !String::from_utf8_lossy(&bytes).contains(STOP) {
+            bytes.extend(res.chunk().await.unwrap().expect("missing finishReason"));
+            assert!(bytes.len() < 65536);
+        }
+    })
+    .await
+    .expect("finishReason waited for EOF");
+    tx.send(Err(io::Error::other("reset after STOP")))
+        .await
+        .unwrap();
+    drop(tx);
+    bytes.extend(timeout(WAIT, res.bytes()).await.unwrap().unwrap());
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains("先到🪶") && text.ends_with(STOP), "{text}");
+    assert_eq!(frames(&text).len(), 2);
+    assert!(!text.contains("error"));
+    cases.record("Gemini native reset after a complete STOP".into());
+}
+
 pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
+    reset_after_finish(g, up, cases).await;
     for path in PATHS {
         live(g, up, cases, path, "gen/m").await;
         errors(g, up, cases, path).await;

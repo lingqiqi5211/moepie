@@ -10,6 +10,27 @@ fn reply(client: Protocol, stream: bool) -> Translation {
 const BODY: &str = r#"{"responseId":"rx","candidates":[{"content":{"parts":[{"thought":true,"text":"think","thoughtSignature":"private"},{"thought":true,"inlineData":{"data":"draft"}},{"text":"答","thoughtSignature":"text-signature"},{"inlineData":{"mimeType":"image/png","data":"YQ=="}},{"functionCall":{"name":"default_api._x_7a","id":"c","args":{"z":1.50,"a":9223372036854775808123}},"thoughtSignature":"c2ln"}]},"groundingMetadata":{"webSearchQueries":["a","b"],"groundingChunks":[{"web":{"uri":"https://a.invalid","title":"A"}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":8,"cachedContentTokenCount":3,"candidatesTokenCount":4,"thoughtsTokenCount":2}}"#;
 
 #[test]
+fn translated_function_names_strip_only_the_wire_prefix() {
+    for (sent, expected) in [
+        ("default_api:run", "run"),
+        ("default_api.run", "run"),
+        ("_x_run", "run"),
+        ("default_api:_x_7a", "7a"),
+        ("keep_x_run", "keep_x_run"),
+    ] {
+        let data = json!({"candidates":[{"content":{"parts":[{"functionCall":{"name":sent,"args":{}}}]},"finishReason":"STOP"}]});
+        let bytes = reply(Chat, false)
+            .whole(data.to_string().as_bytes())
+            .unwrap();
+        let v: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            v["choices"][0]["message"]["tool_calls"][0]["function"]["name"], expected,
+            "{sent}"
+        );
+    }
+}
+
+#[test]
 fn images_sources_usage_and_call_ids() {
     for client in [Gemini, Chat, Responses, Messages] {
         let bytes = reply(client, false).whole(BODY.as_bytes()).unwrap();

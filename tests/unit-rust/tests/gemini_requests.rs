@@ -13,6 +13,22 @@ fn encode(source: Protocol, dest: Protocol, raw: &str, model: &str) -> Value {
 }
 
 #[test]
+fn thinking_budget_boundaries_select_the_expected_effort() {
+    for (budget, effort) in [
+        (4096, "low"),
+        (4097, "medium"),
+        (12000, "medium"),
+        (12001, "high"),
+        (24000, "high"),
+        (24001, "xhigh"),
+    ] {
+        let v = json!({"contents":[{"role":"user","parts":[{"text":"go"}]}],"generationConfig":{"thinkingConfig":{"thinkingBudget":budget}}});
+        let req = request::for_upstream(Gemini, Chat, v.to_string().as_bytes()).unwrap();
+        assert_eq!(req.effort.as_deref(), Some(effort), "budget {budget}");
+    }
+}
+
+#[test]
 fn native_bytes_and_owned_keys() {
     let input=br#"{ "contents" : [{"parts":[{"functionCall":{"name":"a","args":{"x_y": 1.50}}}]}], "labels":{"a_b":true} }"#;
     assert_eq!(gemini::native(input).unwrap(), input);

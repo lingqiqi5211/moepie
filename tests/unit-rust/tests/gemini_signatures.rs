@@ -45,6 +45,104 @@ fn length_marks_and_legacy_ids() {
 }
 
 #[test]
+fn atomic_write_failure_inlines_the_signature_in_the_reply() {
+    use moepie_protocol::{Protocol, reply::Translation};
+    let tmp = tempfile::tempdir().unwrap();
+    let sig = "abcd".repeat(1600);
+    let key_name = key(&sig);
+    let parent = tmp.path().to_path_buf();
+    #[cfg(unix)]
+    let parent = {
+        // Leave room for the real file, but not write_atomic's longer
+        // sibling. This also fails for root, unlike directory permissions.
+        let limit = if cfg!(target_os = "macos") {
+            1024
+        } else {
+            4096
+        };
+        let size = limit - 2 - "/gemini-signatures/".len() - key_name.len();
+        let mut path = parent;
+        while size - path.as_os_str().len() > 200 {
+            path.push("p".repeat(180));
+        }
+        path.push("p".repeat(size - path.as_os_str().len() - 1));
+        path
+    };
+    let dir = parent.join("gemini-signatures");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(&key_name);
+    fs::write(&file, "old").unwrap();
+    #[cfg(windows)]
+    let lock = {
+        use std::os::windows::fs::OpenOptionsExt;
+        File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap()
+    };
+    let store = Signatures::new(&parent);
+    let mut codec = Translation::new(Protocol::Chat, Protocol::Gemini, "m", false, "local", 1)
+        .with_signature_sink(move |s| store.keep(&key(s), s));
+    let data = serde_json::json!({"candidates":[{"content":{"parts":[{"functionCall":{"id":"id","name":"f","args":{}},"thoughtSignature":sig}]},"finishReason":"STOP"}]});
+    let raw = codec.whole(data.to_string().as_bytes()).unwrap();
+    #[cfg(windows)]
+    drop(lock);
+    let response: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    let id = response["choices"][0]["message"]["tool_calls"][0]["id"]
+        .as_str()
+        .unwrap();
+    assert_eq!(id, signed_id("id", &sig, false));
+    assert_eq!(unsigned_id(id, |_| None), Some(("id", sig)));
+    assert_eq!(fs::read_to_string(file).unwrap(), "old");
+}
+
+#[test]
+fn prune_preserves_89_days_but_expires_91_days() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("gemini-signatures");
+    fs::create_dir(&dir).unwrap();
+    let now = SystemTime::now();
+    for days in [89, 91] {
+        let path = dir.join(key(&days.to_string()));
+        File::create(path)
+            .unwrap()
+            .set_modified(now - Duration::from_secs(days * 86400))
+            .unwrap();
+    }
+    assert!(Signatures::new(tmp.path()).keep(&key("fresh"), "fresh"));
+    assert!(dir.join(key("89")).is_file());
+    assert!(!dir.join(key("91")).exists());
+}
+
+#[test]
+fn invalid_keys_cannot_read_or_replace_existing_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("gemini-signatures");
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    let store = Signatures::new(tmp.path());
+    for k in [
+        "../x",
+        "../0123456789abc",
+        r"..\0123456789abc",
+        "sub/123456789012",
+        r"sub\123456789012",
+        "123456789012345",
+        "12345678901234567",
+        "123456789012345.",
+    ] {
+        let file = dir.join(k);
+        fs::write(&file, "unchanged").unwrap();
+        assert_eq!(store.load(k), None, "read {k}");
+        assert!(!store.keep(k, "changed"), "write {k}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "unchanged");
+        fs::remove_file(&file).unwrap();
+        assert!(!store.keep(k, "create"));
+        assert!(!file.exists());
+    }
+}
+
+#[test]
 fn files_are_verified_refreshed_and_pruned() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("gemini-signatures");

@@ -36,7 +36,7 @@ separate runner test checks that 256 KiB of diagnostics cannot block exit.
 
 `gateway_contract` is **one** Rust integration test. The reference runs 418
 scenarios (320 shared and 98 reference only). The workspace CLI runs the same
-320 and 385 local checks, plus one SIGTERM check on Unix. Each scenario is
+320 and 386 local checks, plus one SIGTERM check on Unix. Each scenario is
 recorded once after its assertions.
 Readiness polls, retries, individual stream frames and assertions do not count
 as additional scenarios. Paths in the tables refer to `internal/gateway/` at
@@ -80,7 +80,8 @@ the pinned revision unless noted.
 | Inline and stored Gemini IDs from four clients sent to Chat, Responses and Messages | 24 | `gateway.go`, `gemini_signature.go` |
 | Gemini invalid bodies, required tools, JPEG result, generation options and parallel calls | 8 | `gateway_test.go`, `required_tools_test.go`, `gemini_function_parts_test.go`, `gemini_gen_config_test.go`, `gemini_pending_call_test.go` |
 
-The [Gemini suite](tests/translation/gemini/) adds 103 workspace checks.
+The [Gemini suite](tests/translation/gemini/) adds 104 workspace checks.
+One checks a reset after a complete native `finishReason`.
 Four check Chat bytes around signed, plain, truncated and missing IDs.
 Four exercise missing, changed, shortened or unwritable signatures on disk.
 Twenty-one check the first live delta followed by completion, cancellation or
