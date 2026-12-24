@@ -308,6 +308,40 @@ fn issuer_rejection_rolls_back_child_and_cost_holds_settle_atomically() {
 }
 
 #[test]
+fn abandoned_holds_retry_on_status_and_reserve_even_if_admission_rolls_back() {
+    let h = TestSandbox::new();
+    let db = SqliteLedger::open(h.home()).unwrap();
+    let gate = Limiter::new(&db).unwrap();
+    let raw = Connection::open(db.database_path()).unwrap();
+    let caps = Limits::new([cap(200, 0.)]).unwrap();
+    let a = key(&caps);
+    let reserve = || gate.reserve(Ok(&[a]), estimate(), at(), &Z);
+    let live = reserve().unwrap();
+    let cancel = || {
+        let hold = reserve().unwrap();
+        raw.execute_batch("CREATE TRIGGER blocked BEFORE DELETE ON usage_holds BEGIN SELECT RAISE(ABORT,'busy'); END").unwrap();
+        drop(hold);
+        assert!(gate.status(a, at(), &Z).is_err());
+        assert!(matches!(reserve(), Err(Denied::Unavailable(_))));
+        raw.execute_batch("DROP TRIGGER blocked").unwrap();
+    };
+    cancel();
+    assert_eq!(status(&gate, a).reserved, 100);
+    cancel();
+    let tighter = Limits::new([cap(100, 0.)]).unwrap();
+    let Err(Denied::Exhausted { status: held, .. }) =
+        gate.reserve(Ok(&[key(&tighter)]), estimate(), at(), &Z)
+    else {
+        panic!()
+    };
+    assert_eq!(held.reserved, 100);
+    let new = reserve().unwrap();
+    assert_eq!(status(&gate, a).reserved, 200);
+    drop((new, live));
+    assert_eq!(status(&gate, a).in_flight, 0);
+}
+
+#[test]
 fn key_bursts_stop_at_the_held_amount_for_bare_and_qualified_names() {
     let home = TestSandbox::new();
     let db = SqliteLedger::open(home.home()).unwrap();

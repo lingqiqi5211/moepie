@@ -11,7 +11,10 @@ use jiff::{Timestamp, tz::TimeZone};
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::{
     io,
-    sync::atomic::{AtomicI64, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicI64, Ordering},
+    },
     time::Duration,
 };
 
@@ -47,6 +50,7 @@ pub struct Limiter<'a> {
     owner: i64,
     _lock: FileLock,
     next: AtomicI64,
+    cancelled: Mutex<Vec<i64>>,
 }
 
 #[derive(Clone, Copy)]
@@ -68,6 +72,7 @@ impl<'a> Limiter<'a> {
                     owner,
                     _lock: lock,
                     next: AtomicI64::new(1),
+                    cancelled: Mutex::default(),
                 });
             }
         }
@@ -79,9 +84,28 @@ impl<'a> Limiter<'a> {
             Ok(()) | Err(Error::Export(_)) => (),
             Err(e) => return Err(e),
         }
-        let db = database::connect(self.ledger.database_path(), true)?;
+        let mut db = database::connect(self.ledger.database_path(), true)?;
         db.execute_batch("PRAGMA synchronous=FULL")?;
+        self.retry_cancellations(&mut db)?;
         Ok(db)
+    }
+
+    // Commit these deletes independently. A later denial rolls back admission,
+    // and must not bring back an abandoned ticket we have already forgotten.
+    fn retry_cancellations(&self, db: &mut Connection) -> Result<(), Error> {
+        let mut tickets = self.cancelled.lock().unwrap_or_else(|e| e.into_inner());
+        if !tickets.is_empty() {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            for ticket in tickets.iter() {
+                tx.execute(
+                    "DELETE FROM usage_holds WHERE owner=? AND ticket=?",
+                    params![self.owner, ticket],
+                )?;
+            }
+            tx.commit()?;
+            tickets.clear();
+        }
+        Ok(())
     }
 
     fn reap(&self, db: &Connection) -> Result<(), Error> {
@@ -369,8 +393,12 @@ impl Reservation<'_> {
 }
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
-        if self.state == State::Active {
-            let _ = self.release();
+        if self.state == State::Active && self.release().is_err() {
+            self.limiter
+                .cancelled
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(self.ticket);
         }
     }
 }
