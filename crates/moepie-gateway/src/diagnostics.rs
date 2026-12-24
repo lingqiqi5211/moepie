@@ -17,6 +17,27 @@ use crate::{ErrorDetail, error_kind};
 
 const FALLBACK: &str = "provider rejected the request";
 
+// A refusal of the provider's own response handle is the only reason
+// to replay an incremental request with its full input.
+pub(super) async fn previous(
+    mut upstream: reqwest::Response,
+    key: Option<&str>,
+) -> Option<Response> {
+    let status = upstream.status();
+    let delay = retry_after(upstream.headers(), key);
+    let data = error_data(&mut upstream).await;
+    let s = data.to_string().to_ascii_lowercase();
+    if s.contains("previous_response") || s.contains("previousresponse") {
+        return None;
+    }
+    Some(reject(
+        status,
+        filtered(&data, key, status),
+        delay,
+        moepie_protocol::Protocol::Responses,
+    ))
+}
+
 pub(super) async fn rejected(
     upstream: reqwest::Response,
     key: Option<&str>,
@@ -32,12 +53,16 @@ pub(super) async fn read(
 ) -> (StatusCode, ErrorDetail, Option<HeaderValue>) {
     let status = upstream.status();
     let delay = retry_after(upstream.headers(), key);
-    let data = tokio::time::timeout(Duration::from_secs(5), read_error(&mut upstream))
+    let data = error_data(&mut upstream).await;
+    (status, filtered(&data, key, status), delay)
+}
+
+async fn error_data(upstream: &mut reqwest::Response) -> Value {
+    tokio::time::timeout(Duration::from_secs(5), read_error(upstream))
         .await
         .ok()
         .flatten()
-        .unwrap_or_default();
-    (status, filtered(&data, key, status), delay)
+        .unwrap_or_default()
 }
 
 pub(super) fn reject(

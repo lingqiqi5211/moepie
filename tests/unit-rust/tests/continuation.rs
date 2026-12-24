@@ -1,0 +1,119 @@
+//! Real loopback transport. The Azure host is only a capability hint for a
+//! native provider. Both selected endpoints point to the local mock.
+use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post};
+use moepie_core::providers::Catalog;
+use serde_json::{Value, json};
+use std::{future::IntoFuture, net::SocketAddr, time::Duration};
+use tokio::net::TcpListener;
+
+#[tokio::test]
+async fn responses_restore_before_translation_and_retry_only_refused_handles() {
+    let up = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", up.local_addr().unwrap());
+    let config = json!({"providers":[
+        {"id":"native","models":["m"],"responses":endpoint,"chat":"https://fixture.openai.azure.com/v1"},
+        {"id":"other","models":["m"],"responses":endpoint},
+        {"id":"chat","models":["m"],"chat":endpoint}
+    ]});
+    let gateway =
+        moepie_gateway::router(Catalog::parse(config.to_string().as_bytes()).unwrap()).unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", server.local_addr().unwrap());
+    let (tx, mut calls) = tokio::sync::mpsc::channel::<Value>(16);
+    let chat = tx.clone();
+    let mock=Router::new().route("/v1/responses",post(move |Json(q):Json<Value>|{
+        let tx=tx.clone();async move{
+            tx.send(q.clone()).await.unwrap();
+            if q["previous_response_id"]=="two" {
+                let message=if q["tag"]=="unrelated" {"invalid options"}else{"PreviousResponseNotFound"};
+                return (StatusCode::BAD_REQUEST,Json(json!({"error":{"message":message}}))).into_response();
+            }
+            Json(json!({"object":"response","id":q["tag"],"status":"completed","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":format!("answer-{}",q["tag"].as_str().unwrap())}]}]})).into_response()
+        }
+    })).route("/v1/chat/completions",post(move |Json(q):Json<Value>|{
+        let tx=chat.clone();async move{
+            tx.send(q).await.unwrap();
+            ([("content-type","text/event-stream")],"data: {\"choices\":[{\"delta\":{\"content\":\"answer-chat\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+        }
+    }));
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let run = async {
+        let request = |tag: &str, provider: &str, prev: &str, store: bool| {
+            let mut q = json!({"model":format!("{provider}/m"),"input":format!("question-{tag}"),"instructions":format!("only-{tag}"),"tag":tag,"store":store});
+            if !prev.is_empty() {
+                q["previous_response_id"] = prev.into();
+            }
+            let path = if tag == "one" {
+                "/responses"
+            } else {
+                "/v1/responses"
+            };
+            client.post(format!("{base}{path}")).json(&q).send()
+        };
+        let answer = |r: reqwest::Response| async move {
+            r.error_for_status().unwrap().json::<Value>().await.unwrap()
+        };
+        for (tag, prev) in [("one", ""), ("two", "one")] {
+            let v = answer(request(tag, "native", prev, true).await.unwrap()).await;
+            assert_eq!(v["id"], tag);
+            let q = calls.recv().await.unwrap();
+            if prev.is_empty() {
+                assert_eq!(q["input"], "question-one");
+            } else {
+                assert_eq!(q["previous_response_id"], prev);
+                assert_eq!(q["input"].as_array().unwrap().len(), 1);
+                assert_eq!(q["input"][0]["content"], "question-two");
+            }
+        }
+        assert_eq!(
+            request("unrelated", "native", "two", true)
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+        assert_eq!(calls.recv().await.unwrap()["tag"], "unrelated");
+        answer(request("three", "native", "two", true).await.unwrap()).await;
+        assert_eq!(calls.recv().await.unwrap()["previous_response_id"], "two");
+        let q = calls.recv().await.unwrap();
+        assert!(q.get("previous_response_id").is_none());
+        assert_eq!(q["input"].as_array().unwrap().len(), 5);
+        assert_eq!(q["input"][1]["content"][0]["text"], "answer-one");
+        assert_eq!(q["input"][3]["content"][0]["text"], "answer-two");
+        for (provider, store) in [("other", true), ("native", false)] {
+            answer(request("branch", provider, "three", store).await.unwrap()).await;
+            let q = calls.recv().await.unwrap();
+            assert!(q.get("previous_response_id").is_none());
+            assert_eq!(q["input"].as_array().unwrap().len(), 7);
+        }
+        let v = answer(request("four", "chat", "three", true).await.unwrap()).await;
+        let q = calls.recv().await.unwrap().to_string();
+        for s in [
+            "question-one",
+            "answer-two",
+            "answer-three",
+            "question-four",
+            "only-four",
+        ] {
+            assert!(q.contains(s), "{q}");
+        }
+        assert!(!q.contains("only-one"));
+        let id = v["id"].as_str().unwrap();
+        answer(request("off", "other", id, false).await.unwrap()).await;
+        let q = calls.recv().await.unwrap();
+        assert_eq!(q["input"].as_array().unwrap().len(), 9);
+        assert!(q.to_string().contains("answer-chat"));
+        let r = request("missing", "chat", "off", true).await.unwrap();
+        assert_eq!(r.status(), 400);
+        assert_eq!(
+            r.json::<Value>().await.unwrap()["error"]["code"],
+            "previous_response_not_found"
+        );
+        assert!(calls.try_recv().is_err());
+    };
+    tokio::select! {
+        _=axum::serve(up,mock).into_future()=>panic!("mock stopped"),
+        _=axum::serve(server,gateway.into_make_service_with_connect_info::<SocketAddr>()).into_future()=>panic!("gateway stopped"),
+        result=tokio::time::timeout(Duration::from_secs(10),run)=>result.expect("continuation stalled"),
+    }
+}

@@ -1428,6 +1428,8 @@ export interface components {
             input: unknown;
             instructions?: string | null;
             model: string;
+            previous_response_id?: string | null;
+            store?: boolean | null;
             stream?: boolean | null;
         };
         RouteAttempt: {

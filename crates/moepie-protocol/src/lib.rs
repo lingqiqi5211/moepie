@@ -2,10 +2,12 @@
 //! are translated through, and the per-vendor quirks. This crate does no IO.
 
 pub mod chat;
+pub mod continuation;
 pub mod gemini;
 pub mod interactions;
 pub mod ir;
 mod messages;
+pub mod quirks;
 pub mod reply;
 pub mod request;
 pub mod signature;

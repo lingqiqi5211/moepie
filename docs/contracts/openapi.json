@@ -2242,6 +2242,18 @@
           "model": {
             "type": "string"
           },
+          "previous_response_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "store": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "stream": {
             "type": [
               "boolean",

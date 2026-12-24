@@ -1,8 +1,11 @@
-use std::time::Duration;
+use std::{
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
 
 use axum::{
     body::{Body, Bytes},
-    extract::{State, rejection::BytesRejection},
+    extract::{ConnectInfo, State, rejection::BytesRejection},
     http::{
         HeaderMap, StatusCode,
         header::{ACCEPT, CONTENT_TYPE},
@@ -63,6 +66,8 @@ struct ResponsesRequest {
     input: serde_json::Value,
     instructions: Option<String>,
     stream: Option<bool>,
+    previous_response_id: Option<String>,
+    store: Option<bool>,
 }
 
 #[utoipa::path(post, path = "/v1/responses", operation_id = "responses",
@@ -86,10 +91,22 @@ struct ResponsesRequest {
 )]
 pub(super) async fn responses(
     State(g): State<Gateway>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    infer(g, headers, body, Protocol::Responses).await
+    let body = match body {
+        Ok(body) => body,
+        Err(e) => return crate::error(e.status(), "cannot read request body"),
+    };
+    turn(g, peer.ip(), headers, body).await
+}
+
+pub(super) async fn turn(g: Gateway, peer: IpAddr, headers: HeaderMap, body: Bytes) -> Response {
+    let Some((body, pending)) = g.history.begin(peer, body) else {
+        return crate::error(StatusCode::PAYLOAD_TOO_LARGE, "request exceeds 512 MiB");
+    };
+    parsed(g, headers, body, Protocol::Responses, pending).await
 }
 
 pub(super) async fn post_only() -> Response {
@@ -135,6 +152,17 @@ pub(super) async fn infer(
         Ok(body) => body,
         Err(e) => return error(e.status(), "cannot read request body"),
     };
+    parsed(g, headers, body, client, None).await
+}
+
+async fn parsed(
+    g: Gateway,
+    headers: HeaderMap,
+    body: Bytes,
+    client: Protocol,
+    pending: Option<crate::history::Pending>,
+) -> Response {
+    let error = |status, message| crate::failure(status, message, client);
     let Some(input) = Request::parse(&body) else {
         return error(StatusCode::BAD_REQUEST, "invalid request or missing model");
     };
@@ -148,7 +176,7 @@ pub(super) async fn infer(
         client,
         &input.model,
         input.streaming(),
-        Some(&input),
+        Some((&input, pending)),
     )
     .await
 }
@@ -160,8 +188,11 @@ pub(super) async fn generate(
     client: Protocol,
     asked: &str,
     stream: bool,
-    input: Option<&Request<'_>>,
+    request: Option<(&Request<'_>, Option<crate::history::Pending>)>,
 ) -> Response {
+    let (input, pending) = request
+        .map(|(input, pending)| (Some(input), pending))
+        .unwrap_or_default();
     let error = |status, message| crate::failure(status, message, client);
     let Some(model) = g.catalog.resolve(asked).or_else(|| {
         (client == Protocol::Gemini)
@@ -246,12 +277,13 @@ pub(super) async fn generate(
             .push(&format!("{name}:streamGenerateContent"));
         target.set_query(Some("alt=sse"));
     }
+    let native = (client == Protocol::Responses && dest == client).then_some(provider.as_ref());
+    let delta = native.and_then(|p| pending.as_ref()?.delta(p, &payload));
     let mut request = g
         .client
         .post(target)
         .header(CONTENT_TYPE, "application/json")
-        .header(ACCEPT, "application/json, text/event-stream")
-        .body(payload);
+        .header(ACCEPT, "application/json, text/event-stream");
     if dest == Protocol::Messages {
         request = messages::headers(request, url, &headers, provider.key());
     } else if let Some(key) = provider.key() {
@@ -263,13 +295,58 @@ pub(super) async fn generate(
     }
     // 0.1.17's upstreamHeaderWait applies before the response starts. A
     // provider may be silent much longer while producing the next body chunk.
-    let upstream = match tokio::time::timeout(Duration::from_secs(600), request.send()).await {
-        Ok(Ok(response)) => response,
-        Ok(Err(e)) if !e.is_timeout() => {
-            return error(StatusCode::BAD_GATEWAY, "cannot reach provider");
+    let first = if let Some(delta) = delta {
+        let attempt = request.try_clone().expect("no body yet").body(delta);
+        let upstream = match send(attempt, client).await {
+            Ok(r) => r,
+            Err(r) => return r,
+        };
+        if matches!(upstream.status().as_u16(), 400 | 404 | 422) {
+            if let Some(reply) = crate::diagnostics::previous(upstream, provider.key()).await {
+                return reply;
+            }
+            None
+        } else {
+            Some(upstream)
         }
-        _ => return error(StatusCode::GATEWAY_TIMEOUT, "provider timed out"),
+    } else {
+        None
     };
+    let upstream = match first {
+        Some(r) => r,
+        None => match send(request.body(payload), client).await {
+            Ok(r) => r,
+            Err(r) => return r,
+        },
+    };
+    let response = finish(upstream, provider, client, dest, tools, asked, stream).await;
+    match pending {
+        Some(keep) => keep.capture(response, native),
+        None => response,
+    }
+}
+
+async fn send(
+    request: reqwest::RequestBuilder,
+    client: Protocol,
+) -> Result<reqwest::Response, Response> {
+    let error = |status, message| Err(crate::failure(status, message, client));
+    match tokio::time::timeout(Duration::from_secs(600), request.send()).await {
+        Ok(Ok(response)) => Ok(response),
+        Ok(Err(e)) if !e.is_timeout() => error(StatusCode::BAD_GATEWAY, "cannot reach provider"),
+        _ => error(StatusCode::GATEWAY_TIMEOUT, "provider timed out"),
+    }
+}
+async fn finish(
+    upstream: reqwest::Response,
+    provider: &std::sync::Arc<moepie_core::providers::Provider>,
+    client: Protocol,
+    dest: Protocol,
+    tools: crate::translate::Tools,
+    asked: &str,
+    stream: bool,
+) -> Response {
+    let error = |status, message| crate::failure(status, message, client);
     let status = upstream.status();
     if status.is_client_error() || status.is_server_error() {
         return crate::diagnostics::rejected(upstream, provider.key(), client).await;

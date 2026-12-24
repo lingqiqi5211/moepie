@@ -1,0 +1,231 @@
+//! Responses history stays in the client's wire format, outside the IR.
+//! Share immutable turns, never a slice of a potentially much larger request.
+use crate::sse;
+use serde::{
+    Deserialize,
+    de::{IgnoredAny, SeqAccess, Visitor},
+};
+use serde_json::value::RawValue;
+use std::{collections::BTreeMap, fmt, sync::Arc};
+
+#[derive(Clone, Default)]
+pub struct Items {
+    raw: Arc<str>,
+    pub count: usize,
+}
+
+impl Items {
+    pub fn bytes(&self) -> &str {
+        &self.raw
+    }
+    pub fn array(raw: &str) -> Option<Self> {
+        let raw = raw.trim_ascii();
+        let inner = raw.strip_prefix('[')?.strip_suffix(']')?.trim_ascii();
+        let mut read = serde_json::Deserializer::from_str(raw);
+        let count = serde::Deserializer::deserialize_seq(&mut read, Count).ok()?;
+        read.end().ok()?;
+        Some(Self {
+            raw: inner.into(),
+            count,
+        })
+    }
+    pub fn from_items<'a>(items: impl Iterator<Item = &'a RawValue>) -> Self {
+        let mut raw = String::new();
+        let mut count = 0;
+        for item in items {
+            if count > 0 {
+                raw.push(',');
+            }
+            raw.push_str(item.get());
+            count += 1;
+        }
+        Self {
+            raw: raw.into(),
+            count,
+        }
+    }
+}
+// Counting with a visitor avoids allocating a pointer per element for long
+// arrays. The second pass for a native delta needs only the suffix.
+struct Count;
+impl<'de> Visitor<'de> for Count {
+    type Value = usize;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an input array")
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<usize, A::Error> {
+        let mut n = 0;
+        while seq.next_element::<IgnoredAny>()?.is_some() {
+            n += 1;
+        }
+        Ok(n)
+    }
+}
+
+pub struct Input<'a>(BTreeMap<String, &'a RawValue>);
+impl<'a> Input<'a> {
+    pub fn parse(body: &'a [u8]) -> Option<Self> {
+        serde_json::from_slice(body).ok().map(Self)
+    }
+    pub fn field(&self, key: &str) -> Option<&'a str> {
+        self.0.get(key).map(|v| v.get())
+    }
+    pub fn previous(&self) -> Option<String> {
+        let raw = self.field("previous_response_id")?;
+        (raw != "null").then(|| serde_json::from_str(raw).unwrap_or_default())
+    }
+    pub fn store(&self) -> bool {
+        !matches!(self.field("store"), Some("false" | "null"))
+    }
+    pub fn fresh(&self) -> Option<Items> {
+        let raw = self.field("input")?;
+        if raw.starts_with('"') {
+            return Some(Items {
+                raw: format!(r#"{{"type":"message","role":"user","content":{raw}}}"#).into(),
+                count: 1,
+            });
+        }
+        Items::array(raw)
+    }
+    pub fn expand(&self, items: &[Items], socket: bool, limit: usize) -> Option<Vec<u8>> {
+        self.rewrite(
+            items.iter().filter(|v| v.count != 0).map(Items::bytes),
+            socket,
+            None,
+            limit,
+        )
+    }
+    pub fn delta(&self, id: &str, total: usize, fresh: usize) -> Option<Vec<u8>> {
+        if !self.store() || fresh > total {
+            return None;
+        }
+        let source = self.field("input")?;
+        let mut read = serde_json::Deserializer::from_str(source);
+        let raw = serde::Deserializer::deserialize_seq(
+            &mut read,
+            Tail {
+                total,
+                fresh,
+                source,
+            },
+        )
+        .ok()??;
+        self.rewrite(raw.into_iter(), false, Some(id), usize::MAX)
+    }
+    fn rewrite<'b>(
+        &self,
+        items: impl Iterator<Item = &'b str>,
+        socket: bool,
+        previous: Option<&str>,
+        limit: usize,
+    ) -> Option<Vec<u8>> {
+        let mut out = Vec::from(&b"{\"input\":["[..]);
+        for (i, item) in items.enumerate() {
+            if i != 0 {
+                out.push(b',');
+            }
+            if out.len() + item.len() + 2 > limit {
+                return None;
+            }
+            out.extend_from_slice(item.as_bytes());
+        }
+        out.push(b']');
+        if let Some(id) = previous {
+            out.extend_from_slice(br#","previous_response_id":"#);
+            serde_json::to_writer(&mut out, id).ok()?;
+        }
+        for (k, v) in &self.0 {
+            if matches!(k.as_str(), "input" | "previous_response_id")
+                || (socket && matches!(k.as_str(), "type" | "generate"))
+            {
+                continue;
+            }
+            out.push(b',');
+            serde_json::to_writer(&mut out, k).ok()?;
+            out.push(b':');
+            if out.len() + v.get().len() + 1 > limit {
+                return None;
+            }
+            out.extend_from_slice(v.get().as_bytes());
+        }
+        out.push(b'}');
+        (out.len() <= limit).then_some(out)
+    }
+}
+
+struct Tail<'a> {
+    total: usize,
+    fresh: usize,
+    source: &'a str,
+}
+impl<'de> Visitor<'de> for Tail<'de> {
+    type Value = Option<Option<&'de str>>;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an input array")
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut out = None;
+        let mut n = 0;
+        while let Some(v) = seq.next_element::<&RawValue>()? {
+            if n == self.total - self.fresh {
+                let pos = crate::chat::span(self.source.as_bytes(), v).start;
+                out = Some(self.source[pos..self.source.len() - 1].trim_ascii_end());
+            }
+            n += 1;
+        }
+        Ok((n == self.total).then_some(out))
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Response<'a> {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub object: String,
+    #[serde(borrow)]
+    pub output: Option<&'a RawValue>,
+}
+impl Response<'_> {
+    pub fn items(&self) -> Option<Items> {
+        self.output
+            .map_or_else(|| Some(Items::default()), |v| Items::array(v.get()))
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Event<'a> {
+    #[serde(default, rename = "type")]
+    pub kind: String,
+    #[serde(borrow)]
+    pub response: Option<Response<'a>>,
+    #[serde(borrow)]
+    pub item: Option<&'a RawValue>,
+    #[serde(default)]
+    pub output_index: usize,
+}
+
+#[derive(Default)]
+pub struct Events(sse::Frames);
+impl Events {
+    pub fn feed(
+        &mut self,
+        chunk: Option<&[u8]>,
+        mut emit: impl FnMut(&str, Vec<u8>),
+    ) -> Result<(), crate::reply::Error> {
+        self.0.read(chunk, |record| {
+            let data = sse::data(record);
+            if !data.trim_ascii().is_empty() && data.trim_ascii() != b"[DONE]" {
+                let kind = record
+                    .split(|b| *b == b'\n')
+                    .find_map(|line| str::from_utf8(line.strip_prefix(b"event:")?).ok())
+                    .unwrap_or_default()
+                    .trim();
+                emit(kind, data);
+            }
+            Ok(false)
+        })
+    }
+}

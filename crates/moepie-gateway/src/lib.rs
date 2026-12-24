@@ -6,6 +6,7 @@ mod chat;
 mod diagnostics;
 mod discovery;
 mod gemini;
+mod history;
 mod interactions;
 mod messages;
 mod translate;
@@ -41,6 +42,7 @@ const SHORT_CHAT: &str = "/chat/completions";
 struct Gateway {
     catalog: Arc<Catalog>,
     client: Client,
+    history: history::History,
 }
 
 /// Serve with `into_make_service_with_connect_info::<SocketAddr>()` so the
@@ -54,6 +56,7 @@ pub fn router(catalog: Catalog) -> Result<Router, reqwest::Error> {
     let state = Gateway {
         catalog: Arc::new(catalog),
         client,
+        history: Default::default(),
     };
     Ok(Router::new()
         .route("/", get(discovery::info))
