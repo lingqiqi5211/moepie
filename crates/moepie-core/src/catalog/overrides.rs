@@ -217,6 +217,8 @@ impl Preferences {
             compact,
             reasonless,
             preferred_api,
+            zen_free: false,
+            cline_maker: None,
             renamed: renamed.is_some(),
             keys: m.keys.clone(),
             model: m,
@@ -255,26 +257,39 @@ impl Preferences {
             .iter()
             .map(AsRef::as_ref)
             .filter(|e: &&Entry| {
-                let visible = self.visible.get(&agent).is_none_or(|v| {
+                self.visible.get(&agent).is_none_or(|v| {
                     v.iter().any(|s| {
                         s.eq_ignore_ascii_case(&e.provider)
                             || !e.family.is_empty() && s.eq_ignore_ascii_case(&e.family)
                     })
-                });
-                visible
-                    && self.picked_models.get(&agent).map_or_else(
-                        || {
-                            self.hidden_models
-                                .get(&agent)
-                                .is_none_or(|v| !v.contains(&e.id))
-                        },
-                        |v| v.contains(&e.id),
-                    )
+                })
             })
             .collect();
         if !order.is_empty() {
-            entries.sort_by_key(|e| order.get(&e.id).copied().unwrap_or(usize::MAX));
+            // A model added after the user sorted the list joins the last
+            // explicitly placed model from the same provider.
+            let mut last = HashMap::new();
+            for e in &entries {
+                if let Some(&rank) = order.get(&e.id) {
+                    let at = last.entry(order_key(e)).or_insert(0);
+                    *at = rank.max(*at);
+                }
+            }
+            entries.sort_by_key(|e| match order.get(&e.id) {
+                Some(&rank) => (rank, false),
+                None => (last.get(order_key(e)).copied().unwrap_or(usize::MAX), true),
+            });
         }
+        entries.retain(|e| {
+            self.picked_models.get(&agent).map_or_else(
+                || {
+                    self.hidden_models
+                        .get(&agent)
+                        .is_none_or(|v| !v.contains(&e.id))
+                },
+                |v| v.contains(&e.id),
+            )
+        });
         entries
     }
     pub fn labels(&self, agent: &str, entries: &[&Entry]) -> Vec<String> {
@@ -327,6 +342,13 @@ impl Preferences {
                 }
             })
             .collect()
+    }
+}
+fn order_key(e: &Entry) -> &str {
+    if e.provider_name.is_empty() {
+        &e.provider
+    } else {
+        &e.provider_name
     }
 }
 fn plain(e: &Entry) -> &str {

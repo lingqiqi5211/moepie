@@ -75,9 +75,7 @@ impl Schedule {
         if merge::static_plan(p, &d) && !p.plans_mixed(now) {
             return false;
         }
-        let every = if d.refresh_every.trim().is_empty()
-            && matches!(p.preset.as_deref(), Some("opencode-zen" | "opencode-go"))
-        {
+        let every = if d.refresh_every.trim().is_empty() && super::vendor::opencode(p).is_some() {
             Duration::from_secs(21600)
         } else {
             let Ok(Some(every)) = refresh_interval(&d.refresh_every) else {

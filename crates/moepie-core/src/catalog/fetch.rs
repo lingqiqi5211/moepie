@@ -96,10 +96,7 @@ fn request<'a>(
         session: &session,
         ..Default::default()
     });
-    if p.endpoints
-        .chat
-        .as_deref()
-        .is_some_and(|b| host(b, "opencode.ai"))
+    if super::vendor::opencode(p).is_some()
         && !extra
             .keys()
             .any(|k| k.eq_ignore_ascii_case("x-opencode-session"))
@@ -245,6 +242,24 @@ impl Fetcher<'_> {
         if !success || union.rows.is_empty() {
             return Err(result.failures.pop().unwrap_or(FetchError::Empty));
         }
+        if !merge::decisions_only(p)
+            && super::decision::router(p)
+            && let Some(base) = p.decision_base()
+        {
+            let at = format!(
+                "{}/models?output_modalities=decisions",
+                base.trim_end_matches('/')
+            );
+            let mut req = request(p, p.enabled_keys(now).next())?;
+            result.live.decisions = match self.pages(&mut req, &at, false, Format::Decisions).await
+            {
+                Ok(ms) => ms,
+                Err(e) => {
+                    result.failures.push(e);
+                    old.decisions.clone()
+                }
+            };
+        }
         result.live.models = union.rows;
         result.live.fetched_at = Some(now.to_string());
         Ok(result)
@@ -291,13 +306,13 @@ impl Fetcher<'_> {
             } else {
                 ""
             };
+            let format = if suffix.is_empty() {
+                Format::Jev
+            } else {
+                Format::Decisions
+            };
             return self
-                .pages(
-                    req,
-                    &format!("{decide}/models{suffix}"),
-                    false,
-                    Format::Decisions,
-                )
+                .pages(req, &format!("{decide}/models{suffix}"), false, format)
                 .await;
         }
         if !chat.is_empty() {
@@ -349,8 +364,7 @@ impl Fetcher<'_> {
             let base = ep.get(proto).unwrap_or_default().trim_end_matches('/');
             let anth = proto == Anthropic;
             if anth && host(base, "openrouter.ai")
-                || proto == Gemini
-                    && matches!(p.preset.as_deref(), Some("opencode-go" | "opencode-zen"))
+                || proto == Gemini && super::vendor::opencode(p).is_some()
             {
                 continue;
             }
@@ -462,24 +476,6 @@ impl Fetcher<'_> {
             for m in rows {
                 if !out.positions.contains_key(&m.id) {
                     out.add(m, None);
-                }
-            }
-        }
-        if let Some(base) = p.decision_base().filter(|b| host(b, "openrouter.ai")) {
-            let at = format!(
-                "{}/models?output_modalities=decisions",
-                base.trim_end_matches('/')
-            );
-            match self.pages(req, &at, false, Format::Decisions).await {
-                Ok(ms) => {
-                    a.save(&at, &ms);
-                    for m in ms {
-                        out.add(m, None);
-                    }
-                }
-                Err(e) => {
-                    a.failures.push(e);
-                    a.keep(&at, &mut out);
                 }
             }
         }

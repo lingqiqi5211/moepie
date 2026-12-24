@@ -16,6 +16,7 @@ fn provider(id: &str) -> ProviderSettings {
     let mut p = ProviderSettings::new(id);
     p.endpoints.chat = Some("https://example.invalid/v1".into());
     p.endpoints.responses = p.endpoints.chat.clone();
+    p.add_key("test-list", None).unwrap();
     p
 }
 fn build(ps: Vec<ProviderSettings>, prefs: &Preferences, ms: Vec<Model>) -> Snapshot {
@@ -131,6 +132,172 @@ fn implicit_limits_do_not_clip_manual_picks_or_expand_delisted_ones() {
         ["x-2", "z", "manual", "x-1"]
     );
     assert!(snap.listing("c").unwrap().exposed.is_empty());
+}
+#[test]
+fn unplaced_models_follow_the_last_sorted_sibling_even_if_hidden() {
+    let prefs: Preferences = serde_json::from_value(json!({
+        "orderedModels": {"cli": ["two/a", "one/a", "two/b", "last/b"]},
+        "hiddenModels": {"cli": ["two/b"]}
+    }))
+    .unwrap();
+    let snap = build(
+        vec![provider("one"), provider("two"), provider("last")],
+        &prefs,
+        vec![model("a"), model("b"), model("new")],
+    );
+    assert_eq!(
+        prefs
+            .for_agent(&snap, "cli")
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "two/a", "one/a", "one/b", "one/new", "two/new", "last/b", "last/a", "last/new"
+        ]
+    );
+}
+#[test]
+fn drafts_are_inspectable_but_only_ready_providers_publish_bare_ids() {
+    let mut draft = provider("draft");
+    draft.keys.clear();
+    let mut kept = provider("kept");
+    kept.discovery
+        .insert("unlisted".into(), to_raw_value(&true).unwrap());
+    let mut none = provider("none");
+    none.discovery
+        .insert("noModels".into(), to_raw_value(&true).unwrap());
+    let prefs = Preferences::default();
+    let mut one = provider("one");
+    let mut ps = vec![draft, kept, none, one.clone(), provider("two")];
+    let ids = vec![model("x"), model("one/x")];
+    let old = build(ps.clone(), &prefs, ids.clone());
+    assert_eq!(old.listing("draft").unwrap().available.len(), 2);
+    assert_eq!(old.listing("kept").unwrap().exposed.len(), 2);
+    assert!(old.listing("none").unwrap().exposed.is_empty());
+    assert_eq!(old.models().len(), 4);
+    let shown = prefs.for_agent(&old, "cli");
+    let aliases = old.bare_entries(&shown);
+    assert_eq!(aliases.len(), 1);
+    assert_eq!((aliases[0].0, aliases[0].1.id.as_str()), ("x", "one/x"));
+    assert!(old.bare_entries(&shown[2..]).is_empty());
+    one.enabled = false;
+    ps[3] = one.clone();
+    let new = build(ps.clone(), &prefs, ids.clone());
+    assert_eq!(new.resolve("x[1m]").unwrap().id, "two/x");
+    one.enabled = true;
+    ps[3] = one;
+    let restored = build(ps, &prefs, ids);
+    assert_eq!(restored.resolve("x").unwrap().id, "one/x");
+    assert_eq!(old.resolve("x").unwrap().id, "one/x");
+}
+#[test]
+fn membership_preserves_unlisted_keys_and_local_names_in_a_large_pool() {
+    let mut p = provider("pool");
+    for i in 0..1000 {
+        p.add_key(&format!("test-{i}"), None).unwrap();
+    }
+    let mut all = model("both");
+    all.keys = p.keys.iter().take(900).map(|k| k.id.clone()).collect();
+    let mut half = model("half");
+    half.keys = all.keys.iter().skip(1).step_by(2).cloned().collect();
+    let mut prefs = Preferences::default();
+    prefs.model_ids.insert("pool/alias".into(), "half".into());
+    let snapshot = build(vec![p.clone()], &prefs, vec![all, half]);
+    let list = snapshot.listing("pool").unwrap();
+    let entry = snapshot.lookup("pool/alias").unwrap();
+    assert_eq!(list.listed_keys.len(), 900);
+    assert_eq!(list.plan_keys[0].len(), 1001);
+    for (i, key) in p.keys.iter().enumerate() {
+        assert_eq!(list.serves(key, entry), i >= 900 || i % 2 == 1);
+    }
+    p.keys[999].models = Some(vec!["both".into()]);
+    assert!(!list.serves(&p.keys[999], entry));
+}
+#[test]
+fn bedrock_and_cline_hints_follow_the_vendor_and_respect_an_api_choice() {
+    let mut bedrock = provider("aws");
+    bedrock.preset = Some("bedrock-mantle".into());
+    bedrock.endpoints.anthropic = bedrock.endpoints.chat.clone();
+    bedrock.options.native_compaction = true;
+    let mut cline = provider("clinepass");
+    cline.preset = Some("clinepass".into());
+    cline.options.pin_upstream = true;
+    let mut prefs = Preferences::default();
+    prefs
+        .model_apis
+        .insert("aws/other".into(), Protocol::Responses);
+    let ids = [
+        "us.anthropic.claude-v1",
+        "global.openai.gpt-6-luna",
+        "openai.gpt-oss-120b",
+        "other",
+        "cline-pass/deepseek-v4",
+        "cline-pass/glm-5.3-flash",
+        "cline-free/glm",
+    ];
+    let s = build(
+        vec![bedrock.clone(), cline, provider("other")],
+        &prefs,
+        ids.into_iter().map(model).collect(),
+    );
+    let entry = |pid: &str, i: usize| s.lookup(&format!("{pid}/{}", ids[i])).unwrap();
+    assert_eq!(entry("aws", 0).model.apis, [Protocol::Anthropic]);
+    assert_eq!(
+        entry("aws", 1).model.apis,
+        [Protocol::Responses, Protocol::Chat]
+    );
+    assert_eq!(entry("aws", 2).model.apis, [Protocol::Chat]);
+    assert!(!entry("aws", 0).native_compaction(&bedrock));
+    assert!(entry("aws", 3).native_compaction(&bedrock));
+    bedrock.options.native_compaction = false;
+    assert!(!entry("aws", 3).native_compaction(&bedrock));
+    assert_eq!(entry("clinepass", 4).cline_maker, Some("deepseek"));
+    assert_eq!(entry("clinepass", 5).cline_maker, Some("z-ai"));
+    assert!(entry("clinepass", 6).cline_maker.is_none());
+    assert!(entry("other", 0).model.apis.is_empty() && entry("other", 4).cline_maker.is_none());
+}
+#[test]
+fn zen_offers_are_scoped_to_the_gateway_and_do_not_shadow_go() {
+    let go = ProviderSettings::from_preset("opencode-go", None).unwrap();
+    let mut copy = provider("custom");
+    copy.discovery = go.discovery.clone();
+    let mut schedule = moepie_core::catalog::Schedule::default();
+    let now = jiff::Timestamp::UNIX_EPOCH;
+    assert!(schedule.list_due(&go, None, now));
+    assert!(!schedule.list_due(&copy, None, now));
+    let set = ProviderSet {
+        version: 1,
+        providers: vec![go, copy],
+    };
+    let db=Metadata::parse(br#"{
+        "opencode-go":{"models":{"own-free":{"cost":{"input":1}},"retired":{"status":"deprecated"}}},
+        "opencode":{"models":{"extra-free":{"provider":{"npm":"@ai-sdk/anthropic"}},"own-free":{},"gone-free":{"status":"deprecated"},"paid":{"cost":{"input":1}}}}
+    }"#,None).unwrap();
+    let live = Live {
+        models: vec![model("own-free"), model("retired")],
+        ..Default::default()
+    };
+    let s = Snapshot::build(
+        &set,
+        &Preferences::default(),
+        db,
+        &HashMap::from([
+            ("opencode-go".into(), live.clone()),
+            ("custom".into(), live),
+        ]),
+        now,
+    )
+    .unwrap();
+    let l = s.listing("opencode-go").unwrap();
+    assert_eq!(l.available.len(), 2);
+    assert!(!l.available[0].zen_free);
+    assert_eq!(l.available[1].original, "extra-free");
+    assert!(l.available[1].zen_free);
+    assert_eq!(l.available[1].model.apis, [Protocol::Anthropic]);
+    assert_eq!(
+        s.listing("custom").unwrap().available[1].original,
+        "retired"
+    );
 }
 #[test]
 fn command_code_reply_cap_is_subscription_only() {

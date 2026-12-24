@@ -79,7 +79,11 @@ pub(super) fn plan_models(p: &ProviderSettings, db: &Metadata, ms: Vec<Model>) -
     }
     out.extend(free);
     for m in &mut out {
-        let id = m.id.strip_prefix(prefix).unwrap_or(&m.id);
+        let id = if m.free {
+            m.id.rsplit('/').next().unwrap_or_default()
+        } else {
+            m.id.strip_prefix(prefix).unwrap_or(&m.id)
+        };
         if window(m.context) == 0 {
             m.context = db.context(id);
         }
@@ -107,25 +111,7 @@ fn decisions(p: &ProviderSettings, live: Option<&Live>) -> Vec<Model> {
             .collect()
     };
     for m in &mut out {
-        m.kind = Kind::Decision;
-        let last = m.id.rsplit('/').next().unwrap_or_default();
-        let images = matches!(last, "clef" | "clef-flash");
-        if m.context == 0 {
-            m.context = if last.starts_with("jev") {
-                32000
-            } else if images || last == "decision-model-preview" {
-                65536
-            } else {
-                0
-            };
-        }
-        if images
-            || last.starts_with("jev")
-            || last == "decision-model-preview"
-            || last == "doubao-seed-2-1-lite-260915"
-        {
-            m.images = *m.image_input.get_or_insert(images);
-        }
+        super::decision::facts(m);
     }
     out
 }
@@ -177,16 +163,16 @@ pub(super) fn listed(
             .filter(|m| !m.id.contains("-exp") && !m.id.contains("preview"))
             .collect()
     };
-    let Some(cat) = cats
-        .iter()
-        .find(|c| matches!(c.as_str(), "opencode" | "opencode-go"))
-    else {
+    let Some(cat) = super::vendor::opencode(p) else {
         return out;
     };
     out.retain(|m| !db.deprecated(cat, &m.id));
     if cat == "opencode-go" {
         for mut m in db.provider("opencode") {
-            if db.deprecated("opencode", &m.id)
+            if m.outputs
+                .as_ref()
+                .is_some_and(|v| !v.is_empty() && !v.iter().any(|s| s == "text"))
+                || db.deprecated("opencode", &m.id)
                 || out.iter().any(|x| x.id == m.id)
                 || db
                     .vendors
@@ -196,19 +182,7 @@ pub(super) fn listed(
             {
                 continue;
             }
-            let free = m
-                .cost
-                .as_ref()
-                .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.get()).ok())
-                .is_some_and(|c| {
-                    ["input", "output"]
-                        .iter()
-                        .all(|&k| c[k].as_f64().unwrap_or_default() == 0.0)
-                });
-            if m.id.ends_with("-free")
-                || matches!(m.id.as_str(), "big-pickle" | "grok-code")
-                || free
-            {
+            if super::vendor::zen_free(&m) {
                 m.free = true;
                 out.push(m);
             }

@@ -17,6 +17,9 @@ use crate::providers::{ProviderSet, ProviderSettings};
 #[serde(default, rename_all = "camelCase")]
 pub struct Live {
     pub models: Vec<Model>,
+    /// A separate feed, outside the conversation list and its size limit.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<Model>,
     pub fetched_at: Option<String>,
     /// A stable key id, then the protocol base, then the ids seen there.
     pub sides: BTreeMap<String, BTreeMap<String, Vec<String>>>,
@@ -37,10 +40,21 @@ impl Snapshot {
     pub fn build(
         set: &ProviderSet,
         prefs: &Preferences,
-        mut db: Metadata,
+        db: Metadata,
         live: &HashMap<String, Live>,
         now: Timestamp,
     ) -> Result<Self, SnapshotError> {
+        Self::build_shared(set, prefs, db, live, now).map(|(snapshot, _)| snapshot)
+    }
+    /// Build the listing and retain the exact metadata used to price it.
+    /// No second inflate, parse or vote is needed for a billing snapshot.
+    pub fn build_shared(
+        set: &ProviderSet,
+        prefs: &Preferences,
+        mut db: Metadata,
+        live: &HashMap<String, Live>,
+        now: Timestamp,
+    ) -> Result<(Self, Arc<Metadata>), SnapshotError> {
         db.apply_same(prefs);
         let mut out = Self::default();
         for p in &set.providers {
@@ -49,7 +63,9 @@ impl Snapshot {
             }
             let d = Discovery::read(p).map_err(|_| SnapshotError::Invalid(p.id.clone()))?;
             let listing = Listing::build(p, &d, prefs, &db, live.get(&p.id), now);
-            if p.enabled && !d.unlisted && !merge::decisions_only(p) {
+            // Keep the management view even for a draft. Only ready, enabled
+            // providers publish their conversation models to clients.
+            if p.enabled && p.ready(now) && !d.unlisted && !merge::decisions_only(p) {
                 for e in &listing.exposed {
                     if e.model.kind == Kind::Decision || prefs.disabled(&p.id, &e.model.id) {
                         continue;
@@ -62,7 +78,7 @@ impl Snapshot {
             }
             out.listings.insert(p.id.clone(), listing);
         }
-        Ok(out)
+        Ok((out, Arc::new(db)))
     }
 }
 
@@ -79,22 +95,42 @@ impl Listing {
         let live = live.filter(|_| mixed || !merge::static_plan(p, d) || merge::decisions_only(p));
         let cats = catalogs(&d.catalog);
         let mut models = merge::listed(p, db, live, &cats);
+        let feed = super::decision::separate(p, live, &mut models);
         merge::local_ids(p, prefs, &mut models);
         let apis = protocols(p);
+        let vendor = super::vendor::Vendor::new(p, db);
         let mut listing = Self {
+            decision_variants: super::decision::router(p),
+            decisions: feed
+                .into_iter()
+                .map(|m| Arc::new(prefs.entry(p, d, db, m)))
+                .collect(),
             fetched_at: live.and_then(|l| l.fetched_at.as_ref()?.parse().ok()),
             ..Self::default()
         };
         if mixed {
             listing.plan_limits(p);
         }
-        let mut listed = HashSet::new();
+        let mut by_plan = HashMap::new();
+        for key in p.enabled_keys(now) {
+            let region = p
+                .key_region(key)
+                .or_else(|| merge::preset(p)?.region_for(&p.endpoints));
+            let bases = region.map(|r| (&r.chat, &r.anthropic));
+            let i = *by_plan.entry(bases).or_insert_with(|| {
+                listing.plan_keys.push(Vec::new());
+                listing.plan_keys.len() - 1
+            });
+            listing.plan_keys[i].push(key.id.clone());
+        }
         if let Some(l) = live {
             for m in &l.models {
                 for key in &m.keys {
-                    if listed.insert(key) {
+                    let ids = listing.membership.entry(key.clone()).or_default();
+                    if ids.is_empty() {
                         listing.listed_keys.push(key.clone());
                     }
+                    ids.insert(m.id.clone());
                 }
             }
         }
@@ -102,16 +138,7 @@ impl Listing {
         let mut servable = HashSet::new();
         for m in &models {
             let mut e = prefs.entry(p, d, db, m.clone());
-            if e.model.apis.is_empty()
-                && matches!(p.preset.as_deref(), Some("opencode-go" | "opencode-zen"))
-                && let Some(api) = db
-                    .vendors
-                    .get(&e.model.provider)
-                    .and_then(|v| v.models.get(&e.original))
-                    .and_then(|r| r.api())
-            {
-                e.model.apis.push(api);
-            }
+            vendor.apply(&mut e);
             if apis.is_empty()
                 || e.model.apis.is_empty()
                 || apis.iter().any(|a| e.model.apis.contains(a))
@@ -122,7 +149,11 @@ impl Listing {
             by_id.insert(m.id.as_str(), e.clone());
             listing.available.push(e.clone());
             match m.kind {
-                Kind::Decision => listing.decisions.push(e),
+                Kind::Decision => {
+                    if listing.decision(&e.model.id).is_none() {
+                        listing.decisions.push(e);
+                    }
+                }
                 _ if matches!(e.model.kind, Kind::Image | Kind::Video | Kind::Embedding) => {
                     listing.media.push(e)
                 }
@@ -195,6 +226,11 @@ impl Listing {
                 .map(|id| Model {
                     id: id.clone(),
                     name: id.clone(),
+                    kind: if merge::decisions_only(p) || listing.decision(id).is_some() {
+                        Kind::Decision
+                    } else {
+                        Kind::Chat
+                    },
                     provider: cats.first().cloned().unwrap_or_default(),
                     efforts: db
                         .listed_levels(&cats, id, false)
@@ -207,7 +243,14 @@ impl Listing {
             }
             let extra: HashMap<_, _> = extra
                 .into_iter()
-                .map(|m| (m.id.clone(), Arc::new(prefs.entry(p, d, db, m))))
+                .filter_map(|m| {
+                    let mut e = prefs.entry(p, d, db, m);
+                    vendor.apply(&mut e);
+                    (apis.is_empty()
+                        || e.model.apis.is_empty()
+                        || apis.iter().any(|a| e.model.apis.contains(a)))
+                    .then(|| (e.model.id.clone(), Arc::new(e)))
+                })
                 .collect();
             for id in &picks {
                 if let Some(e) = extra.get(id).or_else(|| {

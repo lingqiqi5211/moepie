@@ -2,6 +2,7 @@
 //! Build off the request path. A reader keeps one `Arc<Snapshot>` for a turn.
 
 mod cache;
+mod decision;
 mod schedule;
 pub use cache::{LiveCache, MetadataCache, SourcesResult};
 pub use schedule::{FIRST_LIST_CHECK, LIST_CHECK, METADATA_CHECK, Schedule, refresh_interval};
@@ -10,6 +11,7 @@ mod family;
 mod fetch;
 mod page;
 mod transport;
+mod vendor;
 pub use fetch::Refresh;
 pub use transport::{FetchError, Fetcher, Outbound};
 mod levels;
@@ -93,6 +95,8 @@ pub struct Entry {
     pub compact: u32,
     pub reasonless: bool,
     pub preferred_api: Option<Protocol>,
+    pub zen_free: bool,
+    pub cline_maker: Option<&'static str>,
     pub renamed: bool,
     pub keys: Vec<String>,
 }
@@ -114,9 +118,14 @@ pub struct Listing {
     pub newest: Vec<Arc<Entry>>,
     pub media: Vec<Arc<Entry>>,
     pub decisions: Vec<Arc<Entry>>,
+    /// Only OpenRouter explicitly permits variants of listed classifiers.
+    pub decision_variants: bool,
     pub fetched_at: Option<jiff::Timestamp>,
     pub listed_keys: Vec<String>,
     pub plan_models: HashMap<String, Vec<String>>,
+    /// One group of enabled key IDs for each distinct plan, in saved order.
+    pub plan_keys: Vec<Vec<String>>,
+    membership: HashMap<String, std::collections::HashSet<String>>,
 }
 
 impl Listing {
@@ -132,8 +141,10 @@ impl Listing {
                     || ids.iter().any(|s| s.eq_ignore_ascii_case(&entry.original))
             })
             && (entry.keys.is_empty()
-                || !self.listed_keys.contains(&key.id)
-                || entry.keys.contains(&key.id))
+                || self
+                    .membership
+                    .get(&key.id)
+                    .is_none_or(|ids| ids.contains(&entry.original)))
     }
 }
 
@@ -152,6 +163,21 @@ impl Snapshot {
 
     pub fn models(&self) -> &[Arc<Entry>] {
         &self.entries
+    }
+
+    /// Optional aliases of already visible entries. A hidden provider or a
+    /// qualified ID must never be shadowed by a different bare alias.
+    pub fn bare_entries<'a>(&self, shown: &[&'a Entry]) -> Vec<(&'a str, &'a Entry)> {
+        let shown_ids: std::collections::HashSet<_> = shown.iter().map(|e| e.id.as_str()).collect();
+        shown
+            .iter()
+            .copied()
+            .filter_map(|e| {
+                let id = e.model.id.as_str();
+                (!id.is_empty() && !shown_ids.contains(id) && self.resolve(id)?.id == e.id)
+                    .then_some((id, e))
+            })
+            .collect()
     }
 
     pub fn lookup(&self, qualified: &str) -> Option<&Entry> {

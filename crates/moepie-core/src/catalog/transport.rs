@@ -130,6 +130,7 @@ impl Request<'_> {
             Ok(())
         };
         put("accept", "application/json")?;
+        put("user-agent", "magpie")?;
         if anthropic {
             put("anthropic-version", "2023-06-01")?;
         }
@@ -168,7 +169,9 @@ impl Request<'_> {
                     if only != "x-api-key" {
                         put("authorization", &format!("Bearer {}", self.secret))?;
                     }
-                    if only != "bearer" && !matches!(format, Format::Kilo | Format::Decisions) {
+                    if only != "bearer"
+                        && !matches!(format, Format::Kilo | Format::Jev | Format::Decisions)
+                    {
                         put("x-api-key", self.secret)?;
                     }
                 }
@@ -243,6 +246,7 @@ impl Fetcher<'_> {
         let mut seen = HashSet::new();
         let mut cursor = String::new();
         let max = match format {
+            Format::Jev | Format::Decisions => 1 << 20,
             Format::Cline => 4 << 20,
             Format::Public => 16 << 20,
             _ => 8 << 20,

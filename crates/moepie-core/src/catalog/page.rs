@@ -10,6 +10,7 @@ pub(super) enum Format {
     Azure,
     Kilo,
     Cline,
+    Jev,
     Decisions,
     Public,
 }
@@ -121,7 +122,7 @@ fn standard(r: &Value, format: Format) -> Option<Model> {
     )?;
     let lower = id.to_lowercase();
     m.kind = match string(&r["kind"]) {
-        _ if format == Format::Decisions => Kind::Decision,
+        _ if matches!(format, Format::Decisions | Format::Jev) => Kind::Decision,
         "decision" => Kind::Decision,
         "video" => Kind::Video,
         "image" => Kind::Image,
@@ -146,7 +147,7 @@ fn standard(r: &Value, format: Format) -> Option<Model> {
         };
     }
     input(&mut m, modalities(&r["modalities"]["input"]));
-    if format == Format::Decisions {
+    if matches!(format, Format::Decisions | Format::Jev) {
         if m.context == 0 {
             m.context = number(&r["context_window"]);
         }
@@ -265,6 +266,11 @@ impl Page {
         };
         let rows = data.as_array().ok_or(FetchError::Malformed)?;
         let mut models = Vec::with_capacity(rows.len());
+        let names = matches!(format, Format::Jev | Format::Decisions)
+            && list(&doc["models"])
+                .iter()
+                .any(|row| !string(&row["name"]).is_empty());
+        let rows = if names { list(&doc["models"]) } else { rows };
         for row in rows {
             if !row.is_object()
                 || ["id", "name"]
@@ -279,7 +285,16 @@ impl Page {
                 Format::Public => public(row),
                 _ => standard(row, format),
             };
-            if let Some(m) = model {
+            if let Some(mut m) = model {
+                if names {
+                    if string(&row["name"]).is_empty() {
+                        continue;
+                    }
+                    m.id = string(&row["name"]).into();
+                    m.name.clone_from(&m.id);
+                } else if format == Format::Jev && !super::decision::jev(&m.id) {
+                    continue;
+                }
                 models.push(m);
             }
         }
