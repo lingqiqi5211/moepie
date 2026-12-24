@@ -183,7 +183,11 @@ fn consecutive_signed_thoughts_have_distinct_steps() {
                 .filter(|s| *s != "[DONE]")
                 .map(|s| serde_json::from_str(s).unwrap())
                 .collect();
-            for (i, step) in events[..8].chunks_exact(4).enumerate() {
+            let (steps, tail) = events.as_chunks::<4>();
+            assert_eq!(steps.len(), 2);
+            assert_eq!(tail.len(), 1);
+            assert_eq!(tail[0]["event_type"], "interaction.completed");
+            for (i, step) in steps.iter().enumerate() {
                 assert!(step.iter().all(|e| e["index"] == i));
                 assert_eq!(step[0]["event_type"], "step.start");
                 assert_eq!(step[2]["delta"]["signature"], format!("sig{}", i + 1));
