@@ -25,7 +25,8 @@ impl ProviderFile {
     pub fn create(path: &Path) -> Result<Self, ProviderError> {
         let path = target(path)?;
         let _lock = lock(&path)?;
-        if read(&path)?.is_some() {
+        if let Some(bytes) = read(&path)? {
+            ProviderSet::check_version(&bytes)?;
             return Err(ProviderError::Exists);
         }
         let set = ProviderSet {
@@ -178,6 +179,7 @@ fn load(path: &Path) -> Result<(ProviderSet, Vec<u8>), ProviderError> {
     let bytes = read(path)?.ok_or(ProviderError::Missing)?;
     match ProviderSet::parse(&bytes) {
         Ok(set) => Ok((set, bytes)),
+        Err(ProviderError::NewerVersion) => Err(ProviderError::NewerVersion),
         Err(problem) => {
             keep_invalid(path, &bytes)?;
             Err(problem)

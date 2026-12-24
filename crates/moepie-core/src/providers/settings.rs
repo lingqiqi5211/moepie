@@ -247,6 +247,8 @@ pub enum ProviderError {
     Random,
     #[error("invalid provider configuration")]
     Invalid,
+    #[error("provider file was written by a newer version")]
+    NewerVersion,
     #[error("unsupported provider configuration version")]
     Version,
     #[error("invalid or duplicate provider id")]

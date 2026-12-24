@@ -13,7 +13,25 @@ use super::{
 impl ProviderSet {
     pub const VERSION: u32 = 1;
 
+    // Inspect the envelope independently. A newer writer may have replaced
+    // every other field, including the shape of `providers` itself.
+    pub(super) fn check_version(bytes: &[u8]) -> Result<(), ProviderError> {
+        #[derive(serde::Deserialize)]
+        struct Envelope {
+            version: u64,
+        }
+        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        if bytes.trim_ascii_start().starts_with(b"{")
+            && serde_json::from_slice::<Envelope>(bytes)
+                .is_ok_and(|e| e.version > u64::from(Self::VERSION))
+        {
+            return Err(ProviderError::NewerVersion);
+        }
+        Ok(())
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Self, ProviderError> {
+        Self::check_version(bytes)?;
         let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
         if !bytes.trim_ascii_start().starts_with(b"{") {
             return Err(ProviderError::Invalid);

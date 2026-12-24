@@ -128,7 +128,7 @@ fn bad_edits_are_set_aside_once_never_publish_and_recover_after_repair() {
     let bytes = fs::read(&path).unwrap();
     let revision = rev(&working, "a");
     let bad: &[&[u8]] = &[
-        b"{", b"", &[0;128], br#"{"version":2,"providers":[]}"#,
+        b"{", b"", &[0;128], br#"{"version":0,"providers":[]}"#,
         br#"{"version":1,"providers":[],"sample-secret":true}"#,
         br#"{"version":1,"providers":null}"#,
         br#"{"version":1,"providers":[{"id":"a","name":"x","enabled":false,"models":[],"endpoints":{}}]}"#,
