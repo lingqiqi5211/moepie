@@ -77,8 +77,9 @@ impl Spend {
         // Use the original sequential addition for strict >= comparisons at
         // the cap. Rounding each call or changing the order can change admission.
         if let Some(cost) = quote.cost_usd {
-            self.cost += cost;
-            if !self.cost.is_finite() || cost < 0. {
+            // A credit belongs in the ledger, but must never buy more quota.
+            self.cost += cost.max(0.);
+            if !self.cost.is_finite() {
                 return Err(Error::Invalid("invalid spend"));
             }
         } else {

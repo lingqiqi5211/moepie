@@ -251,6 +251,33 @@ fn spend_uses_uncleared_raw_calls_original_prices_and_only_new_ids() {
 }
 
 #[test]
+fn negative_amounts_remain_in_history_without_refunding_or_blocking_a_budget() {
+    let home = TestSandbox::new();
+    let db = SqliteLedger::open(home.home()).unwrap();
+    let gate = Limiter::new(&db).unwrap();
+    let limits = Limits::new([cap(0, 1.)]).unwrap();
+    let billed = |cost| Record {
+        cost: Some(cost),
+        ..record()
+    };
+    load(&db, [billed(0.75), billed(-5.)]);
+    assert_eq!(db.request(2).unwrap().unwrap().record.cost, Some(-5.));
+    assert_eq!(db.totals(&Filter::default()).unwrap().cost_usd, Some(-4.25));
+    for account in [key(&limits), provider(&limits)] {
+        let s = status(&gate, account);
+        assert_eq!((s.tokens, s.calls, s.cost, s.unpriced), (200, 2, 0.75, 0));
+        drop(gate.reserve(Ok(&[account]), estimate(), at(), &Z).unwrap());
+    }
+    load(&db, [billed(0.25)]);
+    for account in [key(&limits), provider(&limits)] {
+        assert!(matches!(
+            gate.reserve(Ok(&[account]), estimate(), at(), &Z),
+            Err(Denied::Exhausted { .. })
+        ));
+    }
+}
+
+#[test]
 fn issuer_rejection_rolls_back_child_and_cost_holds_settle_atomically() {
     let home = TestSandbox::new();
     let db = SqliteLedger::open(home.home()).unwrap();
