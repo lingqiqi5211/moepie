@@ -1,5 +1,6 @@
 //! Provider settings and the separate read-only catalog for `serve --config`.
 
+mod addresses;
 mod config;
 mod keys;
 mod plans;

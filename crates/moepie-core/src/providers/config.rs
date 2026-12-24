@@ -184,8 +184,9 @@ impl ProviderSettings {
         self.check_keys()?;
         check_proxy(self.proxy.as_deref())?;
         self.check_request_fields()?;
-        self.endpoints.normalize()?;
-        normalize_base(&mut self.decide, None)?;
+        self.endpoints.normalize(self.preset.as_deref())?;
+        normalize_base(&mut self.decide, None, None)?;
+        presets().addresses.complete(self);
         let project = self
             .preset
             .as_deref()
@@ -239,17 +240,18 @@ impl Endpoints {
             .filter_map(|v| v.as_deref())
     }
 
-    fn normalize(&mut self) -> Result<(), ProviderError> {
-        normalize_base(&mut self.chat, Some(Protocol::Chat))?;
-        normalize_base(&mut self.responses, Some(Protocol::Responses))?;
-        normalize_base(&mut self.anthropic, Some(Protocol::Anthropic))?;
-        normalize_base(&mut self.gemini, Some(Protocol::Gemini))
+    fn normalize(&mut self, preset: Option<&str>) -> Result<(), ProviderError> {
+        normalize_base(&mut self.chat, Some(Protocol::Chat), preset)?;
+        normalize_base(&mut self.responses, Some(Protocol::Responses), preset)?;
+        normalize_base(&mut self.anthropic, Some(Protocol::Anthropic), preset)?;
+        normalize_base(&mut self.gemini, Some(Protocol::Gemini), preset)
     }
 }
 
 fn normalize_base(
     value: &mut Option<String>,
     protocol: Option<Protocol>,
+    preset: Option<&str>,
 ) -> Result<(), ProviderError> {
     let Some(raw) = value else { return Ok(()) };
     let base = raw.trim().trim_end_matches('/');
@@ -271,7 +273,11 @@ fn normalize_base(
     {
         return Err(ProviderError::Endpoint);
     }
-    if protocol == Some(Protocol::Gemini) {
+    if matches!(protocol, Some(Protocol::Chat | Protocol::Responses))
+        && let Some(resource) = presets().addresses.resource(&url, preset)
+    {
+        base = resource;
+    } else if protocol == Some(Protocol::Gemini) {
         let path = url.path();
         if let Some((_, rest)) = path.rsplit_once("/models")
             && (rest.is_empty()

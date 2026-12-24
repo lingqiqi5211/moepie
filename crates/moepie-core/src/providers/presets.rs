@@ -89,6 +89,8 @@ pub struct Presets {
     pub aliases: BTreeMap<String, (String, String)>,
     #[serde(default)]
     rules: Rules,
+    #[serde(default)]
+    pub(super) addresses: super::addresses::AddressRules,
 }
 
 pub fn presets() -> &'static Presets {

@@ -7,6 +7,28 @@ usePresetForDecision = ["opencode-zen", "openrouter"]
 projectCredentials = ["google-vertex"]
 anonymous = { opencode-zen = "public" }
 
+# Saved bases inferred from a pasted resource, region or gateway URL.
+# These are separate from the picker and never trigger a network lookup.
+[addresses]
+resourcePreset = "azure"
+resourceHosts = [".openai.azure.com", ".cognitiveservices.azure.com", ".services.ai.azure.com"]
+resourcePath = "/openai/v1"
+runtime = ["bedrock", "bedrock-runtime.", ".amazonaws.com"]
+mantle = ["bedrock-mantle", "bedrock-mantle.", ".api.aws"]
+gatewayHost = "opencode.ai"
+
+[[addresses.gateways]]
+roots = ["/zen", "/inference"]
+catalog = "opencode"
+gemini = "/v1"
+
+[[addresses.gateways]]
+roots = ["/zen/go", "/inference/go"]
+catalog = "opencode-go"
+gemini = "/google/v1beta"
+splitPreset = "opencode-go"
+splitRoot = "/inference/go"
+
 [aliases]
 qianfan-token-plan = ["baidu-qianfan", ""]
 tencent-token-plan = ["tencent-cloud", "plan"]
