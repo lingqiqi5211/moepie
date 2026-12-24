@@ -3,7 +3,9 @@
 mod server;
 use jiff::Timestamp;
 use moepie_core::{
-    catalog::{FetchError, Fetcher, LiveCache, Metadata, MetadataCache, Schedule},
+    catalog::{
+        Discovery, FetchError, Fetcher, LiveCache, Metadata, MetadataCache, Preferences, Schedule,
+    },
     providers::{ProviderFile, ProviderSettings, ProviderStore},
 };
 use moepie_unit_tests::TestSandbox;
@@ -118,4 +120,57 @@ async fn restart_without_backup_repairs_only_after_a_valid_download() {
         assert_eq!(fs::read_to_string(path).unwrap(), bad);
         s.finish().await;
     }
+}
+#[test]
+fn null_metadata_fields_do_not_hide_other_models() {
+    let db=Metadata::parse(br#"{"other":{"models":null},"v":{"name":null,"api":null,"models":{"a":{"id":null,"name":null,"release_date":null,"status":null,"family":null,"reasoning_options":null,"modalities":null,"limit":null,"reasoning":null,"canonical_model_id":null,"provider":{"npm":null}},"b":{"limit":{"context":4096,"input":null,"output":null},"reasoning_options":[{"type":"effort","values":null}]}}}}"#,None).unwrap();
+    assert_eq!(db.ids("v").collect::<Vec<_>>(), ["a", "b"]);
+    assert_eq!(db.context("b"), 4096);
+    assert!(
+        Metadata::parse(
+            br#"{"v":{"models":{"a":{"limit":{"context":9000.0}}}}}"#,
+            None
+        )
+        .is_err()
+    );
+}
+#[test]
+fn null_selections_stay_explicitly_empty() {
+    let prefs:Preferences=serde_json::from_str(r#"{"pickedModels":{"codex":null},"visible":{"a":null},"modelEfforts":{"a/b":null},"modelNames":null,"disabledModels":null}"#).unwrap();
+    assert!(
+        prefs.picked_models["codex"].is_empty()
+            && prefs.visible["a"].is_empty()
+            && prefs.model_efforts["a/b"].is_empty()
+    );
+    assert!(prefs.model_names.is_empty() && prefs.disabled_models.is_empty());
+    let mut p = ProviderSettings::new("a");
+    for k in ["delisted", "contexts"] {
+        p.discovery.insert(k.into(), to_raw_value(&()).unwrap());
+    }
+    let d = Discovery::read(&p).unwrap();
+    assert!(d.delisted.is_empty() && d.contexts.is_empty());
+    assert!(serde_json::from_str::<Preferences>(r#"{"pickedModels":{"codex":false}}"#).is_err());
+}
+#[tokio::test]
+async fn null_rows_and_empty_error_allow_valid_neighbors() {
+    let s = Server::new([
+        ok(r#"{"data":[null,{"id":"a"}]}"#),
+        ok(r#"{"error":"","data":[{"id":"a"}]}"#),
+        ok(r#"{"error":"bad","data":[{"id":"a"}]}"#),
+    ])
+    .await;
+    let p = provider(&s.base);
+    let f = Fetcher::new(&Local);
+    let db = Metadata::default();
+    for _ in 0..2 {
+        assert_eq!(
+            f.fetch(&p, &db, None, at(1)).await.unwrap().live.models[0].id,
+            "a"
+        );
+    }
+    assert_eq!(
+        f.fetch(&p, &db, None, at(1)).await.err(),
+        Some(FetchError::Malformed)
+    );
+    s.finish().await;
 }

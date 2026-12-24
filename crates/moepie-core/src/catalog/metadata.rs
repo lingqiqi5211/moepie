@@ -33,8 +33,11 @@ pub enum MetadataError {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(super) struct Vendor {
+    #[serde(deserialize_with = "super::null_default")]
     pub name: String,
+    #[serde(deserialize_with = "super::null_default")]
     pub api: String,
+    #[serde(deserialize_with = "super::null_default")]
     pub models: BTreeMap<String, Record>,
     #[serde(skip)]
     pub levels: std::sync::OnceLock<super::levels::Levels>,
@@ -43,25 +46,36 @@ pub(super) struct Vendor {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(super) struct Record {
+    #[serde(deserialize_with = "super::null_default")]
     pub id: String,
+    #[serde(deserialize_with = "super::null_default")]
     pub name: String,
+    #[serde(deserialize_with = "super::null_default")]
     pub release_date: String,
+    #[serde(deserialize_with = "super::null_default")]
     pub status: String,
+    #[serde(deserialize_with = "super::null_default")]
     pub family: String,
     pub temperature: Option<bool>,
+    #[serde(deserialize_with = "super::null_default")]
     pub reasoning: bool,
+    #[serde(deserialize_with = "super::null_default")]
     reasoning_options: Vec<Reason>,
+    #[serde(deserialize_with = "super::null_default")]
     modalities: Modalities,
     pub cost: Option<Box<RawValue>>,
     #[serde(rename = "canonical_model_id")]
+    #[serde(deserialize_with = "super::null_default")]
     pub canonical: String,
     provider: Option<Sdk>,
+    #[serde(deserialize_with = "super::null_default")]
     limit: Limit,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Sdk {
+    #[serde(deserialize_with = "super::null_default")]
     npm: String,
 }
 
@@ -69,7 +83,9 @@ struct Sdk {
 #[serde(default)]
 struct Reason {
     #[serde(rename = "type")]
+    #[serde(deserialize_with = "super::null_default")]
     kind: String,
+    #[serde(deserialize_with = "super::null_default")]
     values: Vec<String>,
 }
 
@@ -82,8 +98,11 @@ struct Modalities {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Limit {
+    #[serde(deserialize_with = "super::null_default")]
     context: i64,
+    #[serde(deserialize_with = "super::null_default")]
     input: i64,
+    #[serde(deserialize_with = "super::null_default")]
     output: i64,
 }
 

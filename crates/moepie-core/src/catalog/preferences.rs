@@ -4,44 +4,85 @@ use serde::{Deserialize, Serialize};
 
 use crate::providers::{JsonFields, Protocol, ProviderSettings};
 
+// A present null selection in a Go settings file means an empty list.
+// Dropping the key instead would expose every model through inheritance.
+fn null_lists<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, Vec<String>>, D::Error> {
+    let lists: BTreeMap<String, Option<Vec<String>>> = super::null_default(d)?;
+    Ok(lists
+        .into_iter()
+        .map(|(k, v)| (k, v.unwrap_or_default()))
+        .collect())
+}
+
 /// The catalog's slice of settings. Model maps use `provider/local-id` keys.
 /// Agent maps distinguish a missing key (inherit) from an empty selection.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Preferences {
     pub default_model_limit: Option<i32>,
+    #[serde(deserialize_with = "null_lists")]
     pub visible: BTreeMap<String, Vec<String>>,
+    #[serde(deserialize_with = "null_lists")]
     pub hidden_models: BTreeMap<String, Vec<String>>,
+    #[serde(deserialize_with = "super::null_default")]
     pub disabled_models: Vec<String>,
+    #[serde(deserialize_with = "null_lists")]
     pub picked_models: BTreeMap<String, Vec<String>>,
+    #[serde(deserialize_with = "super::null_default")]
     pub own_models_hidden: Vec<String>,
+    #[serde(deserialize_with = "null_lists")]
     pub ordered_models: BTreeMap<String, Vec<String>>,
+    #[serde(deserialize_with = "super::null_default")]
     pub agent_efforts: BTreeMap<String, String>,
+    #[serde(deserialize_with = "null_lists")]
     pub fast_picks: BTreeMap<String, Vec<String>>,
+    #[serde(deserialize_with = "null_lists")]
     pub ultra_picks: BTreeMap<String, Vec<String>>,
+    #[serde(deserialize_with = "super::null_default")]
     pub model_names: BTreeMap<String, String>,
+    #[serde(deserialize_with = "null_lists")]
     pub model_efforts: BTreeMap<String, Vec<String>>,
+    #[serde(deserialize_with = "super::null_default")]
     pub model_reasonless: BTreeMap<String, bool>,
+    #[serde(deserialize_with = "super::null_default")]
     pub model_images: BTreeMap<String, bool>,
+    #[serde(deserialize_with = "super::null_default")]
     pub model_prices: JsonFields,
+    #[serde(deserialize_with = "super::null_default")]
     pub model_outputs: BTreeMap<String, u32>,
+    #[serde(deserialize_with = "super::null_default")]
     pub model_compacts: BTreeMap<String, u32>,
+    #[serde(deserialize_with = "super::null_default")]
     pub model_wires: BTreeMap<String, String>,
     #[serde(rename = "modelIDs")]
+    #[serde(deserialize_with = "super::null_default")]
     pub model_ids: BTreeMap<String, String>,
     #[serde(rename = "modelAPIs")]
+    #[serde(deserialize_with = "super::null_default")]
     pub model_apis: BTreeMap<String, Protocol>,
+    #[serde(deserialize_with = "super::null_default")]
     pub model_same_as: BTreeMap<String, String>,
+    #[serde(deserialize_with = "super::null_default")]
     pub model_kinds: BTreeMap<String, String>,
+    #[serde(deserialize_with = "super::null_default")]
     pub plain_names: bool,
+    #[serde(deserialize_with = "super::null_default")]
     pub plain_own_names: bool,
     #[serde(rename = "idNames")]
+    #[serde(deserialize_with = "super::null_default")]
     pub id_names: bool,
+    #[serde(deserialize_with = "super::null_default")]
     pub provider_first: bool,
+    #[serde(deserialize_with = "super::null_default")]
     pub agent_suffix: BTreeMap<String, String>,
     #[serde(rename = "bareModelIDs")]
+    #[serde(deserialize_with = "super::null_default")]
     pub bare_model_ids: bool,
+    #[serde(deserialize_with = "super::null_default")]
     pub compact_at: u32,
+    #[serde(deserialize_with = "super::null_default")]
     pub full_context: bool,
 }
 
@@ -133,18 +174,29 @@ impl Preferences {
 #[derive(Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Discovery {
+    #[serde(deserialize_with = "super::null_default")]
     pub catalog: String,
     #[serde(rename = "modelsURL")]
+    #[serde(deserialize_with = "super::null_default")]
     pub models_url: String,
+    #[serde(deserialize_with = "super::null_default")]
     pub no_models: bool,
+    #[serde(deserialize_with = "super::null_default")]
     pub best_in_family: bool,
     pub picked_from: Option<Vec<String>>,
+    #[serde(deserialize_with = "super::null_default")]
     pub delisted: Vec<String>,
+    #[serde(deserialize_with = "super::null_default")]
     pub refresh_every: String,
+    #[serde(deserialize_with = "super::null_default")]
     pub unlisted: bool,
+    #[serde(deserialize_with = "super::null_default")]
     pub auto_include: Vec<String>,
+    #[serde(deserialize_with = "super::null_default")]
     pub hidden_drawers: Vec<String>,
+    #[serde(deserialize_with = "super::null_default")]
     pub contexts: BTreeMap<String, u32>,
+    #[serde(deserialize_with = "super::null_default")]
     pub family: String,
 }
 

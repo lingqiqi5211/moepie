@@ -241,7 +241,7 @@ fn public(r: &Value) -> Option<Model> {
 impl Page {
     pub fn decode(bytes: &[u8], format: Format, anonymous: bool) -> Result<Self, FetchError> {
         let doc: Value = serde_json::from_slice(bytes).map_err(|_| FetchError::Malformed)?;
-        if !doc.is_object() || !doc["error"].is_null() {
+        if !doc.is_object() || (!doc["error"].is_null() && doc["error"] != "") {
             return Err(FetchError::Malformed);
         }
         if format == Format::Cline {
@@ -272,6 +272,9 @@ impl Page {
                 .any(|row| !string(&row["name"]).is_empty());
         let rows = if names { list(&doc["models"]) } else { rows };
         for row in rows {
+            if row.is_null() {
+                continue;
+            }
             if !row.is_object()
                 || ["id", "name"]
                     .iter()

@@ -33,6 +33,15 @@ use serde_json::value::RawValue;
 
 use crate::providers::{Protocol, ProviderKey};
 
+// Legacy Go JSON treats null as an absent field. Other type errors still fail.
+fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
 /// Facts from a single source. Missing image support differs from text only.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
