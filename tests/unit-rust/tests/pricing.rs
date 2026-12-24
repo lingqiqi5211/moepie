@@ -9,7 +9,20 @@ fn weekday_peaks_observe_split_hours_weekends_and_chinese_holidays() {
         ("2026-09-26", false, false),
         ("2026-02-16", false, true),
         ("2026-10-07", false, true),
-        ("2027-10-01", true, true),
+        ("2027-01-01", false, true),
+        ("2027-02-04", true, true),
+        ("2027-02-05", false, true),
+        ("2027-02-12", false, true),
+        ("2027-02-14", false, false),
+        ("2027-02-15", true, true),
+        ("2027-04-05", false, true),
+        ("2027-05-05", false, true),
+        ("2027-06-09", false, true),
+        ("2027-09-15", false, true),
+        ("2027-10-01", false, true),
+        ("2027-10-07", false, true),
+        ("2027-10-08", true, true),
+        ("2028-02-07", true, true),
     ] {
         for hour in 0..24 {
             let at = format!("{day}T{hour:02}:00:00Z").parse().unwrap();

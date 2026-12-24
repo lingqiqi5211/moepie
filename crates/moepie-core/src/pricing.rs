@@ -76,22 +76,46 @@ impl Peak {
             return false;
         }
         // During these hours the China and UTC calendar dates coincide.
-        // 0.1.17 lists the 2026 State Council holidays only. Unknown years
-        // use the weekday schedule. Update after each year's announcement.
         self != Self::DeepSeek
-            || utc.year() != 2026
-            || !matches!(
-                (utc.month(), utc.day()),
-                (1, 1..=3)
-                    | (2, 15..=23)
-                    | (4, 4..=6)
-                    | (5, 1..=5)
-                    | (6, 19..=21)
-                    | (9, 25..=27)
-                    | (10, 1..=7)
-            )
+            || !china_holidays(utc.year())
+                .iter()
+                .any(|&(month, first, last)| {
+                    utc.month() == month && (first..=last).contains(&utc.day())
+                })
     }
 }
+
+// (month, first day, last day), inclusive. Add the next State Council notice
+// each year. In an unknown year the weekday schedule still applies.
+fn china_holidays(year: i16) -> &'static [(i8, i8, i8)] {
+    match year {
+        // https://www.news.cn/politics/20251104/88bcffd88ae249e58c699b8772548e3d/c.html
+        2026 => &[
+            (1, 1, 3),
+            (2, 15, 23),
+            (4, 4, 6),
+            (5, 1, 5),
+            (6, 19, 21),
+            (9, 25, 27),
+            (10, 1, 7),
+        ],
+        // https://www.gov.cn/zhengce/zhengceku/202611/content_7085102.htm
+        2027 => &[
+            (1, 1, 3),
+            (2, 5, 13),
+            (4, 3, 5),
+            (5, 1, 5),
+            (6, 9, 9),
+            (9, 15, 15),
+            (10, 1, 7),
+        ],
+        _ => &[],
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests/unit-rust/src/private/pricing.rs"]
+mod tests;
 
 impl Price {
     /// Apply a provider multiplier to every component before selecting a tier.
