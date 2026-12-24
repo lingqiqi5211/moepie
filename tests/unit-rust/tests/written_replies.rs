@@ -387,6 +387,34 @@ fn cutoff_requires_complete_delimiters_in_native_and_translated_replies() {
 }
 
 #[test]
+fn an_unoffered_example_does_not_disable_cleanup_after_a_real_call() {
+    let example = r#"示例：<invoke name="other"></invoke>"#;
+    let real = json!({"index":0,"id":"native","function":{"name":"run","arguments":"{}"}});
+    let mut r = relay(Protocol::Chat);
+    let mut out = send(&mut r, &delta(Protocol::Chat, example), false);
+    out += &send(
+        &mut r,
+        &frame(&json!({"choices":[{"delta":{"tool_calls":[real]}}]})),
+        false,
+    );
+    out += &send(&mut r, &delta(Protocol::Chat, "\n</｜DSML｜ calls>"), false);
+    out += &send(
+        &mut r,
+        &frame(&json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]})),
+        true,
+    );
+    let events = rows(&out);
+    assert_eq!(
+        events
+            .iter()
+            .filter_map(|e| e["choices"][0]["delta"]["content"].as_str())
+            .collect::<String>(),
+        example
+    );
+    assert_eq!(events[1]["choices"][0]["delta"]["tool_calls"][0], real);
+}
+
+#[test]
 fn messages_and_gemini_preserve_written_argument_bytes_and_thinking() {
     let args = r#"{"z":1.50, "a":12345678901234567890123}"#;
     let s = format!(r#"<tool_call>{{"name":"run","arguments":{args}}}</tool_call>"#);

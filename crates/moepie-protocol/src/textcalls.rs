@@ -323,6 +323,8 @@ impl Stream {
     }
     pub fn native(&mut self) {
         self.native = true;
+        self.literal = false;
+        self.prose = Prose::default();
     }
     pub fn release(&mut self) -> String {
         self.hold = false;
