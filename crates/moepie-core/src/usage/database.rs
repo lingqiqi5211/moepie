@@ -12,7 +12,7 @@ mod tests;
 pub(super) const FILE: &str = "usage.sqlite3";
 pub(super) const WAIT: Duration = Duration::from_secs(10);
 const APP_ID: i32 = 0x4d4f4555; // MOEU
-const VERSION: i32 = 6;
+const VERSION: i32 = 7;
 
 // Persisted bits. Do not repurpose a bit on a schema upgrade. Raw boolean
 // fields, including absent vs false, also survive in the original JSON line.
@@ -184,6 +184,9 @@ pub(super) fn open(dir: &Path) -> Result<Connection, Error> {
     }
     if version < 6 {
         tx.execute_batch(super::cleared::SCHEMA)?;
+    }
+    if version < 7 {
+        tx.execute_batch(super::reported::SCHEMA)?;
         tx.pragma_update(None, "user_version", VERSION)?;
     }
     tx.prepare(INSERT)?;
@@ -210,6 +213,16 @@ const INSERT: &str = "INSERT INTO calls (
 
 pub(super) fn insert(db: &mut Connection, calls: &[Box<CompletedCall>]) -> Result<(), Error> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    append(&tx, calls.iter().map(AsRef::as_ref))?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Shared by the writer and operations that commit other state with the calls.
+pub(super) fn append<'a>(
+    tx: &rusqlite::Transaction<'_>,
+    calls: impl IntoIterator<Item = &'a CompletedCall>,
+) -> Result<(), Error> {
     let mut offset: i64 = tx.query_row("SELECT coalesce((SELECT end_byte FROM details ORDER BY id DESC LIMIT 1),prefix) FROM ledger", [], |r| r.get(0))?;
     {
         let mut metrics = tx.prepare_cached(INSERT)?;
@@ -266,6 +279,5 @@ pub(super) fn insert(db: &mut Connection, calls: &[Box<CompletedCall>]) -> Resul
             details.execute(params![tx.last_insert_rowid(), line, offset, attempts])?;
         }
     }
-    tx.commit()?;
     Ok(())
 }

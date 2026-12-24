@@ -9,10 +9,12 @@ mod cleared;
 mod csv;
 mod database;
 mod export;
+mod ingest;
 mod model;
 mod period;
 mod query;
 mod record;
+mod reported;
 mod timing;
 mod writer;
 
@@ -20,9 +22,13 @@ use std::{io, path::Path};
 
 pub use billing::{UsageNames, UsageView};
 pub use csv::CSV_HEADER;
+pub use ingest::{
+    IngestFault, MAX_REPORT_BYTES, MAX_REPORT_RECORDS, ReportedBatch, parse_reported,
+};
 use jiff::{Timestamp, tz::TimeZone};
 pub use period::viewer_zone;
 pub use record::{Attempt, CompletedCall, Decode, Record, UpParts};
+pub use reported::{IngestRecord, IngestResult, IngestStatus};
 pub use writer::SqliteLedger;
 
 #[derive(Debug, thiserror::Error)]

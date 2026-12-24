@@ -18,6 +18,7 @@ const BATCH: usize = 512;
 
 enum Message {
     Call(Box<CompletedCall>),
+    Export,
     Flush(mpsc::Sender<Result<(), Error>>),
 }
 
@@ -156,6 +157,14 @@ impl SqliteLedger {
             })
     }
 
+    // A full queue means the writer is already scheduled to sync. The
+    // SQLite commit precedes the wakeup, so it cannot miss a new row.
+    pub(super) fn wake_export(&self) {
+        if let Some(queue) = &self.queue {
+            let _ = queue.try_send(Message::Export);
+        }
+    }
+
     pub fn flush(&self) -> Result<(), Error> {
         let (send, done) = mpsc::channel();
         let queue = self.queue.as_ref().ok_or(Error::Stopped)?;
@@ -221,6 +230,7 @@ fn write(mut db: Connection, dir: &Path, inbox: Receiver<Message>, health: &Heal
         for msg in std::iter::once(first).chain(inbox.try_iter()).take(BATCH) {
             match msg {
                 Message::Call(call) => batch.push(call),
+                Message::Export => (),
                 Message::Flush(send) => {
                     barrier = Some(send);
                     break;
