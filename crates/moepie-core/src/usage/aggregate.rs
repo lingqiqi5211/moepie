@@ -1,8 +1,6 @@
 use rusqlite::{Connection, params_from_iter};
 
-use super::{
-    Dimension, Error, Filter, Group, Page, Report, Totals, database::flags::*, query::Selection,
-};
+use super::{Dimension, Error, Group, Page, Report, Totals, database::flags::*, query::Selection};
 
 // Same accumulators for an entire selection, a group or one timeline point.
 // A handed-on attempt consumed tokens and traffic, but is not another final
@@ -76,8 +74,9 @@ fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Totals> {
 
 pub(super) fn totals(db: &Connection, s: &Selection) -> Result<Totals, Error> {
     let sql = format!(
-        "SELECT {} FROM calls {} AND flags & {UNCOUNTED}=0",
+        "SELECT {} FROM {} {} AND flags & {UNCOUNTED}=0",
         metrics(),
+        s.table(),
         s.sql
     );
     Ok(db
@@ -85,15 +84,27 @@ pub(super) fn totals(db: &Connection, s: &Selection) -> Result<Totals, Error> {
         .query_row(params_from_iter(&s.args), read)?)
 }
 
+impl Selection {
+    fn table(&self) -> &'static str {
+        // The small delta is contiguous by rowid. A time index would walk
+        // the whole selected month before applying the rowid lower bound.
+        if self.tail {
+            "calls NOT INDEXED"
+        } else {
+            "calls"
+        }
+    }
+}
+
 pub(super) fn groups(
     db: &Connection,
-    filter: &Filter,
+    mut s: Selection,
     by: Dimension,
     page: &Page,
+    ceiling: Option<i64>,
 ) -> Result<Report, Error> {
-    let mut s = Selection::new(filter)?;
     let cursor = page.decode::<(i64, String, String, String)>()?;
-    let high = s.snapshot(db, cursor.as_ref().map(|c| c.0))?;
+    let high = s.snapshot(db, cursor.as_ref().map(|c| c.0).or(ceiling))?;
     let column = match by {
         Dimension::ModelSummary => "usage_model(model)",
         Dimension::Provider => "usage_provider(provider,sec,nano)",
@@ -104,8 +115,8 @@ pub(super) fn groups(
             super::model::register(db)?;
             ("modelSummary", "calls JOIN details USING(id)")
         }
-        Dimension::ModelAtProvider => ("modelAt", "calls"),
-        _ => (column, "calls"),
+        Dimension::ModelAtProvider => ("modelAt", s.table()),
+        _ => (column, s.table()),
     };
     let owner = match by {
         Dimension::ModelSummary => {

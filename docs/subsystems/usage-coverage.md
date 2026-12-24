@@ -38,6 +38,8 @@ The files are under `tests/unit-rust/tests/` unless the table gives another path
 | Committed | `usage_storage.rs` | `killing_after_commit_before_export_resumes_once` |
 | Interrupted | `usage_storage.rs` | `killing_a_process_mid_transaction_preserves_only_committed_calls` |
 | Full | `tests/unit-rust/src/private/usage.rs` | `sqlite_full_rolls_back_the_whole_batch_on_disk` |
+| Clean close | `usage_edges.rs` | `clean_close_hint_is_consumed_and_crash_fallback_rechecks_pairs` |
+| Refresh | `usage_cache.rs` | `repeated_summary_only_visits_new_ids_even_for_backdated_peer_writes` |
 | Contention | `usage_storage.rs` | `busy_retries_the_pending_batch_and_recovers_without_reopening` |
 | Short | `usage_edges.rs` | `short_decode_needs_at_least_one_hundred_ms_even_at_low_speed` |
 | Burst | `usage_edges.rs` | `answer_burst_excludes_only_more_than_twenty_times_the_reasoning_rate` |

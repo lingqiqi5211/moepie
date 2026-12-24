@@ -51,6 +51,7 @@ pub(super) fn series(
     filter: &Filter,
     unit: Unit,
     zone: &TimeZone,
+    after: Option<i64>,
 ) -> Result<Vec<Point>, Error> {
     const MAX_POINTS: usize = 100_000;
     let (Some(from), Some(to)) = (filter.from, filter.to) else {
@@ -88,7 +89,11 @@ pub(super) fn series(
         }
         part.from = Some(start.max(from));
         part.to = Some(next.min(to));
-        let totals = aggregate::totals(db, &Selection::new(&part)?)?;
+        let mut selection = Selection::new(&part)?;
+        if let Some(id) = after {
+            selection.after(id);
+        }
+        let totals = aggregate::totals(db, &selection)?;
         points.push(Point { start, totals });
         start = next;
     }

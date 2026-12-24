@@ -3,6 +3,7 @@
 
 mod aggregate;
 mod billing;
+mod cache;
 mod clean;
 mod database;
 mod export;
@@ -80,7 +81,7 @@ pub trait Ledger: Send + Sync {
 }
 
 /// Exact matches combined with AND. `from` is inclusive and `to` exclusive.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filter {
     pub from: Option<Timestamp>,
     pub to: Option<Timestamp>,
@@ -147,7 +148,7 @@ pub enum Dimension {
     Source,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Report {
     /// Entire selection, including groups outside this page.
     pub totals: Totals,
@@ -155,7 +156,7 @@ pub struct Report {
     pub next_cursor: Option<String>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Group {
     /// Missing attribution is one separate bucket.
     pub value: Option<String>,
@@ -177,7 +178,7 @@ pub enum Unit {
     Day,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Point {
     pub start: Timestamp,
     pub totals: Totals,

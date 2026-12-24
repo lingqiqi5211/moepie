@@ -73,6 +73,7 @@ impl Health {
 pub struct SqliteLedger {
     pub(super) path: PathBuf,
     pub(super) view: std::sync::RwLock<super::UsageView>,
+    pub(super) cache: super::cache::Cache,
     queue: Option<SyncSender<Message>>,
     worker: Option<JoinHandle<()>>,
     health: Arc<Health>,
@@ -98,6 +99,7 @@ impl SqliteLedger {
         Ok(Self {
             path,
             view: Default::default(),
+            cache: Default::default(),
             queue: Some(queue),
             worker: Some(worker),
             health,

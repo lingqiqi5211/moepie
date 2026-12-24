@@ -5,7 +5,7 @@ use rusqlite::{Connection, params_from_iter, types::Value};
 
 use super::{
     CompletedCall, Decode, Dimension, Error, Filter, Ledger, Page, Point, Record, Report, Row,
-    Rows, SqliteLedger, Totals, Unit, aggregate, database, period,
+    Rows, SqliteLedger, Totals, Unit, aggregate, database,
 };
 
 /// Column names are selected here. All values, including cursor components,
@@ -30,6 +30,7 @@ impl Dimension {
 }
 
 pub(super) struct Selection {
+    pub tail: bool,
     pub sql: String,
     pub args: Vec<Value>,
 }
@@ -37,6 +38,7 @@ pub(super) struct Selection {
 impl Selection {
     pub fn new(f: &Filter) -> Result<Self, Error> {
         let mut s = Self {
+            tail: false,
             sql: " WHERE 1".into(),
             args: Vec::new(),
         };
@@ -204,16 +206,24 @@ impl Ledger for SqliteLedger {
     }
 
     fn totals(&self, filter: &Filter) -> Result<Totals, Error> {
-        aggregate::totals(&self.reader()?.0, &Selection::new(filter)?)
+        let (db, view) = self.reader()?;
+        Ok(self
+            .cache
+            .read(&db, &view, filter, None, &Page::default())?
+            .totals)
     }
 
     fn groups(&self, filter: &Filter, by: Dimension, page: &Page) -> Result<Report, Error> {
-        aggregate::groups(&self.reader()?.0, filter, by, page)
+        let (db, view) = self.reader()?;
+        if page.cursor.is_some() || by == Dimension::ModelSummary {
+            return aggregate::groups(&db, Selection::new(filter)?, by, page, None);
+        }
+        self.cache.read(&db, &view, filter, Some(by), page)
     }
 
     fn series(&self, filter: &Filter, unit: Unit, zone: &TimeZone) -> Result<Vec<Point>, Error> {
-        let (mut db, _) = self.reader()?;
+        let (mut db, view) = self.reader()?;
         let tx = db.transaction()?;
-        period::series(&tx, filter, unit, zone)
+        self.cache.series(&tx, &view, filter, unit, zone)
     }
 }
