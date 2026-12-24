@@ -298,6 +298,20 @@ fn backslash_in_a_code_span_does_not_escape_the_end() {
 }
 
 #[test]
+fn dsml_string_after_other_attributes_respects_true_and_false() {
+    for (attrs, args) in [
+        (r#"foo="1" string = "true""#, r#"{"q":"123"}"#),
+        (r#"string="false""#, r#"{"q":123}"#),
+        (r#"substring="true""#, r#"{"q":123}"#),
+    ] {
+        let s = format!(
+            r#"<｜DSML｜invoke name="run"><｜DSML｜parameter name="q" {attrs}>123</｜DSML｜parameter></｜DSML｜invoke>"#
+        );
+        check(&s, &["run"], "", &[("run", args)]);
+    }
+}
+
+#[test]
 fn an_unpaired_tag_in_prose_does_not_disappear() {
     for opener in ["<tool_call>", "<function_calls>", "<minimax:tool_call>"] {
         let text = format!("The opening tag is {opener}\n");

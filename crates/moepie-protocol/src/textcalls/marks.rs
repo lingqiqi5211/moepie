@@ -242,10 +242,10 @@ pub(super) fn tag(s: &str) -> Option<Tag<'_>> {
     } else {
         (None, attrs)
     };
-    let literal = opts
-        .split_ascii_whitespace()
-        .any(|v| v == "string=\"true\"")
-        || attribute(opts, "string").is_some_and(|(v, _)| v == "true");
+    let literal = opts.match_indices("string").any(|(i, _)| {
+        (i == 0 || opts.as_bytes()[i - 1].is_ascii_whitespace())
+            && attribute(&opts[i..], "string").is_some_and(|(v, _)| v == "true")
+    });
     if kind == "invoke" && !opts.trim_ascii().is_empty() {
         return None;
     }
