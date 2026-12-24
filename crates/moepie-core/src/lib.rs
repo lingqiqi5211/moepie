@@ -2,6 +2,7 @@
 //! the usage ledger, settings, and the only file and process access layer.
 
 pub mod budget;
+pub mod catalog;
 pub mod clock;
 pub mod fs_store;
 pub mod pricing;

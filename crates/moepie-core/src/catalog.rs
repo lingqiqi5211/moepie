@@ -1,0 +1,139 @@
+//! Immutable, credential-free views of configured and discovered models.
+//! Build off the request path. A reader keeps one `Arc<Snapshot>` for a turn.
+
+mod preferences;
+pub use preferences::{Discovery, Preferences};
+
+use std::{collections::HashMap, sync::Arc};
+
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+
+use crate::providers::{Protocol, ProviderKey};
+
+/// Facts from a single source. Missing image support differs from text only.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub released: String,
+    pub context: u32,
+    pub max_context: u32,
+    pub output: u32,
+    pub temperature: Option<bool>,
+    pub image_input: Option<bool>,
+    pub inputs: Option<Vec<String>>,
+    pub outputs: Option<Vec<String>>,
+    pub efforts: Vec<String>,
+    pub reasoning: bool,
+    pub always_thinks: bool,
+    pub default_effort: String,
+    pub dynamic_tools: bool,
+    pub apis: Vec<Protocol>,
+    pub tiers: Vec<String>,
+    pub kind: Kind,
+    pub free: bool,
+    pub codex: Option<Box<RawValue>>,
+    /// Source JSON in USD per million. Absent and explicit zero are distinct.
+    pub cost: Option<Box<RawValue>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Chat,
+    Decision,
+    Image,
+    Video,
+    Embedding,
+}
+
+/// `id` is qualified, `model.id` local, `original` the vendor's own name,
+/// `upstream` the final wire name. `canonical` is for equivalence only.
+#[derive(Clone, Debug, Default)]
+pub struct Entry {
+    pub id: String,
+    pub provider: String,
+    pub original: String,
+    pub upstream: String,
+    pub canonical: String,
+    pub model: Model,
+    pub images: bool,
+    pub context_set: bool,
+    pub output_set: bool,
+    pub compact: u32,
+    pub reasonless: bool,
+    pub preferred_api: Option<Protocol>,
+    pub renamed: bool,
+    pub keys: Vec<String>,
+}
+
+impl Entry {
+    pub fn published_output(&self) -> u32 {
+        match self.model.context {
+            0 => self.model.output,
+            n => n.min(self.model.output),
+        }
+    }
+}
+
+/// Lists share entries. `available` precedes picks and the implicit list bound.
+#[derive(Default)]
+pub struct Listing {
+    pub available: Vec<Arc<Entry>>,
+    pub exposed: Vec<Arc<Entry>>,
+    pub newest: Vec<Arc<Entry>>,
+    pub media: Vec<Arc<Entry>>,
+    pub decisions: Vec<Arc<Entry>>,
+    pub fetched_at: Option<jiff::Timestamp>,
+    pub listed_keys: Vec<String>,
+}
+
+impl Listing {
+    /// Apply only a key's explicit picks and observed list membership. The
+    /// caller still checks key state, the API, limits and routing policy.
+    pub fn serves(&self, key: &ProviderKey, entry: &Entry) -> bool {
+        let picked = key.models.as_ref().is_none_or(|ids| {
+            ids.is_empty() || ids.contains(&entry.model.id) || ids.contains(&entry.original)
+        });
+        picked
+            && (entry.keys.is_empty()
+                || !self.listed_keys.contains(&key.id)
+                || entry.keys.contains(&key.id))
+    }
+}
+
+#[derive(Default)]
+pub struct Snapshot {
+    listings: HashMap<String, Listing>,
+    entries: Vec<Arc<Entry>>,
+    qualified: HashMap<String, usize>,
+    bare: HashMap<String, usize>,
+}
+
+impl Snapshot {
+    pub fn listing(&self, provider: &str) -> Option<&Listing> {
+        self.listings.get(provider)
+    }
+
+    pub fn models(&self) -> &[Arc<Entry>] {
+        &self.entries
+    }
+
+    pub fn lookup(&self, qualified: &str) -> Option<&Entry> {
+        self.qualified
+            .get(qualified)
+            .map(|&i| self.entries[i].as_ref())
+    }
+
+    /// Resolve a published ID. No provider selection or network fallback.
+    pub fn resolve(&self, id: &str) -> Option<&Entry> {
+        let id = id.trim();
+        let id = id.strip_suffix("[1m]").unwrap_or(id);
+        self.lookup(id)
+            .or_else(|| self.bare.get(id).map(|&i| self.entries[i].as_ref()))
+    }
+}
