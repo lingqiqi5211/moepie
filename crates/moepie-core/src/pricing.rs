@@ -1,6 +1,6 @@
 //! Shared tariff contract for catalog snapshots, usage queries and budgets.
 
-use jiff::Timestamp;
+use jiff::{Timestamp, civil::Weekday, tz::TimeZone};
 
 /// One immutable snapshot. Lookups must be local and must not perform IO.
 /// Replace the snapshot when prices, aliases or other billing inputs change.
@@ -13,8 +13,8 @@ pub trait PriceLookup: Send + Sync {
     fn price(&self, provider: &str, model: &str, at: Timestamp) -> Option<Price>;
 
     /// Last resort after both the recorded and served names miss.
-    fn effort_family(&self, _model: &str) -> Option<String> {
-        None
+    fn effort_family(&self, model: &str) -> Option<String> {
+        effort_family(model).map(str::to_owned)
     }
 }
 
@@ -48,4 +48,186 @@ pub enum Peak {
     None,
     DeepSeek,
     Weekdays,
+}
+
+pub(crate) fn effort_family(id: &str) -> Option<&str> {
+    [
+        "-extra-high",
+        "-extra-low",
+        "-xhigh",
+        "-minimal",
+        "-low",
+        "-medium",
+        "-high",
+    ]
+    .iter()
+    .find_map(|s| id.strip_suffix(s).filter(|f| !f.is_empty()))
+}
+
+impl Peak {
+    pub fn active(self, at: Timestamp) -> bool {
+        if self == Self::None {
+            return false;
+        }
+        let utc = TimeZone::UTC.to_datetime(at);
+        if matches!(utc.weekday(), Weekday::Saturday | Weekday::Sunday)
+            || !matches!(utc.hour(), 1..=3 | 6..=9)
+        {
+            return false;
+        }
+        // During these hours the China and UTC calendar dates coincide.
+        // 0.1.17 lists the 2026 State Council holidays only. Unknown years
+        // use the weekday schedule. Update after each year's announcement.
+        self != Self::DeepSeek
+            || utc.year() != 2026
+            || !matches!(
+                (utc.month(), utc.day()),
+                (1, 1..=3)
+                    | (2, 15..=23)
+                    | (4, 4..=6)
+                    | (5, 1..=5)
+                    | (6, 19..=21)
+                    | (9, 25..=27)
+                    | (10, 1..=7)
+            )
+    }
+}
+
+impl Price {
+    /// Apply a provider multiplier to every component before selecting a tier.
+    pub fn scaled(mut self, factor: f64) -> Self {
+        self.base = self.base.scaled(factor);
+        for tier in &mut self.tiers {
+            tier.rates = tier.rates.scaled(factor);
+        }
+        self
+    }
+
+    /// Fill missing hourly writes when constructing a Claude tariff. Catalogs
+    /// can do this before mapping a canonical name to a provider-specific ID.
+    pub fn one_hour_for(&mut self, id: &str) {
+        if self.base.cache_write > 0.0
+            && self.base.cache_write_1h <= 0.0
+            && id.to_ascii_lowercase().contains("claude")
+        {
+            self.base.cache_write_1h = 2.0 * self.base.input;
+            for tier in &mut self.tiers {
+                if tier.rates.cache_write_1h <= 0.0 {
+                    tier.rates.cache_write_1h = 2.0 * tier.rates.input;
+                }
+            }
+        }
+    }
+
+    pub fn at(&self, prompt: i64, at: Timestamp) -> Rates {
+        let rates = self
+            .tiers
+            .iter()
+            .filter(|t| prompt > t.above)
+            .max_by_key(|t| t.above)
+            .map_or(self.base, |t| t.rates);
+        if self.peak.active(at) {
+            rates.scaled(2.0)
+        } else {
+            rates
+        }
+    }
+}
+
+impl Rates {
+    fn scaled(self, factor: f64) -> Self {
+        Self {
+            input: self.input * factor,
+            output: self.output * factor,
+            cache_read: self.cache_read * factor,
+            cache_write: self.cache_write * factor,
+            cache_write_1h: self.cache_write_1h * factor,
+        }
+    }
+}
+
+/// Output already includes reasoning. Cache writes include hourly writes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tokens {
+    pub input: i64,
+    pub output: i64,
+    pub read: i64,
+    pub write: i64,
+    pub hourly: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Charge {
+    pub cost_usd: Option<f64>,
+    pub cache_saved_usd: f64,
+}
+
+impl Tokens {
+    pub fn cost(self, price: &Price, at: Timestamp) -> Charge {
+        let hourly = self.hourly.clamp(0, self.write.max(0));
+        let prompt = self
+            .input
+            .saturating_add(self.read)
+            .saturating_add(self.write);
+        let r = price.at(prompt, at);
+        let hour = if r.cache_write_1h > 0.0 {
+            r.cache_write_1h
+        } else {
+            r.cache_write
+        };
+        let cost = (self.input as f64 * r.input
+            + self.output as f64 * r.output
+            + self.read as f64 * r.cache_read
+            + (self.write - hourly) as f64 * r.cache_write
+            + hourly as f64 * hour)
+            / 1e6;
+        Charge {
+            cost_usd: Some(cost),
+            cache_saved_usd: self.read.max(0) as f64 * (r.input - r.cache_read).max(0.0) / 1e6,
+        }
+    }
+
+    /// Usage rows with no input or output show a blank amount and do not
+    /// increment the missing-price counter. A supplied amount has no inferred savings.
+    pub fn quote(
+        self,
+        prices: &dyn PriceLookup,
+        provider: &str,
+        model: &str,
+        served: &str,
+        at: Timestamp,
+        own: Option<f64>,
+    ) -> Charge {
+        if self.input.saturating_add(self.output) <= 0 {
+            return Charge::default();
+        }
+        if own.is_some() {
+            return Charge {
+                cost_usd: own,
+                ..Charge::default()
+            };
+        }
+        let lookup = |id: &str| {
+            prices.price(provider, id, at).map(|mut p| {
+                p.one_hour_for(id);
+                self.cost(&p, at)
+            })
+        };
+        let served = served.trim();
+        lookup(model)
+            .or_else(|| {
+                if !served.is_empty() && served != model {
+                    lookup(served)
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                prices
+                    .effort_family(model)
+                    .filter(|s| !s.is_empty() && s != model)
+                    .and_then(|f| lookup(&f))
+            })
+            .unwrap_or_default()
+    }
 }
