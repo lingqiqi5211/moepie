@@ -173,7 +173,7 @@ fn split_function_responses_stay_in_their_batch() {
 #[test]
 fn result_json_and_image_follow_the_call() {
     let raw = r#"{"contents":[{"role":"model","parts":[{"functionCall":{"id":"a","name":"shot"}},{"functionCall":{"id":"b","name":"next"}}]},{"parts":[{"functionResponse":{"name":"shot","id":"a","response":{"z": 1.50, "id":987654321098765432101},"parts":[{"inlineData":{"mimeType":"image/png","data":"AQID"}},{"text":"alt"},{"text":"private","thought":true}]}}]},{"parts":[{"text":"go"}]}]}"#;
-    let result = "{\"z\": 1.50, \"id\":987654321098765432101}\n\nalt";
+    let result = "{\"z\":1.50,\"id\":987654321098765432101}\n\nalt";
     let chat = encode(Gemini, Chat, raw, "m");
     let m = &chat["messages"];
     assert_eq!(m.as_array().unwrap().len(), 4);
@@ -196,7 +196,39 @@ fn result_json_and_image_follow_the_call() {
         "AQID"
     );
     let req=br#"{"contents":[{"parts":[{"text":"ping"}]},{"role":"model","parts":[{"functionCall":{"name":"now","args":{"n": 1}}}]},{"parts":[{"functionResponse":{"name":"now","response":{"result": "done"}}}]}]}"#;
-    assert_eq!(request::gemini::estimate(req), Some(9));
+    assert_eq!(request::gemini::estimate(req), Some(8));
+}
+
+#[test]
+fn compact_result_text_keeps_numbers_order_and_literal_strings() {
+    let template = r#"{"contents":[{"role":"model","parts":[{"functionCall":{"id":"a","name":"now","args":{"z": 1.50, "a":"\u4f60"}}}]},{"parts":[{"functionResponse":{"name":"now","id":"a","response":RESULT}}]}]}"#;
+    for (result, expected) in [
+        (
+            r#"{ "z": 1.50, "\u952e": [987654321098765432101, "beta \u4f60\u597d", {"a": -1.230e+02}] }"#,
+            r#"{"z":1.50,"键":[987654321098765432101,"beta 你好",{"a":-1.230e+02}]}"#,
+        ),
+        (
+            r#"{"output":["\ud83e\udeb6", "\\u1234", "a  b\"\n", true, null]}"#,
+            r#"["🪶","\\u1234","a  b\"\n",true,null]"#,
+        ),
+        (
+            r#"{"error":{"result": "beta \u4f60\u597d"}}"#,
+            r#"{"result":"beta 你好"}"#,
+        ),
+        (r#"{"output": "{  \"n\": 1 }"}"#, r#"{  "n": 1 }"#),
+    ] {
+        let body = template.replace("RESULT", result);
+        let chat = encode(Gemini, Chat, &body, "m");
+        assert_eq!(
+            chat["messages"][0]["tool_calls"][0]["function"]["arguments"],
+            r#"{"z": 1.50, "a":"\u4f60"}"#
+        );
+        assert_eq!(chat["messages"][1]["content"], expected);
+        let responses = encode(Gemini, Responses, &body, "m");
+        assert_eq!(responses["input"][1]["output"], expected);
+        let messages = encode(Gemini, Messages, &body, "m");
+        assert_eq!(messages["messages"][1]["content"][0]["content"], expected);
+    }
 }
 
 #[test]

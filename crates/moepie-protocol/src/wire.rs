@@ -130,9 +130,27 @@ pub(crate) fn apply(body: &[u8], mut changes: Edits) -> Vec<u8> {
     out
 }
 
-// An object result becomes text in the IR. Capture its original JSON so
-// that the estimator counts UTF-8 bytes and numbers survive a second turn.
-fn results(data: &[u8], root: &Fields<'_>, edits: &mut Edits) {
+// Results become model-visible text. Re-encode each JSON string (including
+// keys), but copy other tokens verbatim to preserve number spelling and order.
+// RawValue has already checked the structure, so this is a single linear pass.
+fn result_text(raw: &RawValue) -> serde_json::Result<String> {
+    let mut input = raw.get();
+    let mut out = String::with_capacity(input.len());
+    while !input.is_empty() {
+        let n = input.find('"').unwrap_or(input.len());
+        out.extend(input[..n].chars().filter(|c| !c.is_ascii_whitespace()));
+        input = &input[n..];
+        if !input.is_empty() {
+            let mut strings = serde_json::Deserializer::from_str(input).into_iter::<String>();
+            let s = strings.next().expect("opening quote")?;
+            out.push_str(&serde_json::to_string(&s)?);
+            input = &input[strings.byte_offset()..];
+        }
+    }
+    Ok(out)
+}
+
+fn results(data: &[u8], root: &Fields<'_>, edits: &mut Edits) -> serde_json::Result<()> {
     for c in list(root, "contents") {
         for p in list(&object(c), "parts") {
             let p = object(p);
@@ -153,13 +171,11 @@ fn results(data: &[u8], root: &Fields<'_>, edits: &mut Edits) {
                 raw = inner;
             }
             if !raw.get().starts_with('"') && raw.get() != "null" {
-                edits.push((
-                    span(data, raw),
-                    serde_json::to_vec(raw.get()).expect("result text"),
-                ));
+                edits.push((span(data, raw), serde_json::to_vec(&result_text(raw)?)?));
             }
         }
     }
+    Ok(())
 }
 
 pub(crate) fn parse(data: &[u8], kind: Protocol) -> serde_json::Result<Value> {
@@ -176,7 +192,7 @@ pub(crate) fn parse(data: &[u8], kind: Protocol) -> serde_json::Result<Value> {
     let root: Fields = serde_json::from_slice(data)?;
     let mut changes = Vec::new();
     if results_present {
-        results(data, &root, &mut changes);
+        results(data, &root, &mut changes)?;
     }
     visit(&root, kind, |raw| {
         if raw.get().starts_with('{') {
