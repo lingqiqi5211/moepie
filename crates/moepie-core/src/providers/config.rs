@@ -121,6 +121,7 @@ impl ProviderSettings {
             models: self.models.clone(),
             preset: self.preset.clone(),
             options: self.options.clone(),
+            accounts: Vec::new(),
             credentials: self
                 .keys
                 .iter()
@@ -130,6 +131,13 @@ impl ProviderSettings {
                 })
                 .collect(),
         }
+    }
+
+    /// Select a decision base without changing a stored override.
+    pub fn decision_base(&self) -> Option<&str> {
+        self.decide.as_deref().or_else(|| {
+            presets().default_decision(self.preset.as_deref()?, self.endpoints.chat.as_deref()?)
+        })
     }
 
     /// Readiness and the user's on/off switch are independent. Subscription and

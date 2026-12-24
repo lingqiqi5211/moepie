@@ -2,7 +2,10 @@ use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
 
-use super::{Protocol, ProviderError, ProviderKey, ProviderSettings, config::check_models};
+use super::{
+    CredentialInput, Protocol, ProviderError, ProviderKey, ProviderSettings, config::check_models,
+    presets,
+};
 
 pub(super) fn fresh_id() -> Result<String, ProviderError> {
     let mut bytes = [0; 16];
@@ -94,6 +97,9 @@ impl ProviderSettings {
         if !enabled {
             return Err(ProviderError::LastKey);
         }
+        if self.keys.first().is_some_and(|k| !k.enabled) {
+            return Err(ProviderError::Key);
+        }
         Ok(())
     }
 
@@ -108,12 +114,35 @@ impl ProviderSettings {
             .or(self.proxy.as_deref())
     }
 
+    /// Use the preset's public credential only in the absence of user keys.
+    /// It is never materialized by an F2 clear or returned as a credential.
+    pub fn anonymous_fallback(&self) -> Option<&'static str> {
+        if !self.keys.is_empty() {
+            return None;
+        }
+        presets().anonymous_key(self.preset.as_deref()?)
+    }
+
+    pub fn add_credential(&mut self, input: CredentialInput) -> Result<String, ProviderError> {
+        check_secret(input.secret.trim())?;
+        self.add_key(&input.secret, input.label)
+    }
+
+    /// A blank paste is a request for an anonymous key where the preset has one.
     pub fn add_key(
         &mut self,
         secret: &str,
         label: Option<String>,
     ) -> Result<String, ProviderError> {
-        if self.keys.iter().any(|k| k.secret == secret.trim()) {
+        let secret = if secret.trim().is_empty() {
+            self.preset
+                .as_deref()
+                .and_then(|id| presets().anonymous_key(id))
+                .ok_or(ProviderError::Key)?
+        } else {
+            secret.trim()
+        };
+        if self.keys.iter().any(|k| k.secret == secret) {
             return Err(ProviderError::Key);
         }
         let key = ProviderKey::new(secret, label, None)?;
@@ -174,6 +203,25 @@ impl ProviderSettings {
             return Err(ProviderError::Key);
         }
         self.key_mut(id)?.secret = secret.to_owned();
+        Ok(())
+    }
+
+    /// Reorder by ID only. Dragging a disabled key to the front must not
+    /// silently enable it. `use_key` is the explicit alternative.
+    pub fn set_key_order(&mut self, ids: &[&str]) -> Result<(), ProviderError> {
+        if ids.len() != self.keys.len() || ids.is_empty() {
+            return Err(ProviderError::Key);
+        }
+        let mut keys: HashMap<_, _> = self.keys.iter().map(|k| (k.id.as_str(), k)).collect();
+        let mut ordered = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let key = keys.remove(id).ok_or(ProviderError::Key)?;
+            if ordered.is_empty() && !key.enabled {
+                return Err(ProviderError::Key);
+            }
+            ordered.push(key.clone());
+        }
+        self.keys = ordered;
         Ok(())
     }
 

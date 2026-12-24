@@ -82,6 +82,11 @@ impl ProviderSettings {
         Some(r)
     }
 
+    pub fn plans_mixed(&self, now: jiff::Timestamp) -> bool {
+        self.enabled_keys(now)
+            .any(|key| self.key_region(key).is_some())
+    }
+
     /// Resolve configuration only. The router decides what to do if the
     /// protocol restriction leaves no usable endpoint.
     pub fn endpoints_for(&self, key: &ProviderKey) -> Endpoints {

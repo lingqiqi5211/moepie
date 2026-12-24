@@ -233,7 +233,18 @@ fn plans_select_endpoints_keep_the_mirror_and_narrow_protocols() {
     let c = p.add_key("c", None).unwrap();
     p.set_key_plan(&a, Some("coding")).unwrap();
     assert!(p.keys[0].plan.is_none());
+    assert!(!p.plans_mixed(now()));
+    assert!(
+        serde_json::to_value(&p.keys[0])
+            .unwrap()
+            .get("plan")
+            .is_none()
+    );
     p.set_key_plan(&b, Some("api")).unwrap();
+    assert!(p.plans_mixed(now()));
+    p.set_key_enabled(&b, false, now()).unwrap();
+    assert!(!p.plans_mixed(now()));
+    p.set_key_enabled(&b, true, now()).unwrap();
     p.set_key_plan(&c, Some("agent")).unwrap();
     assert!(p.set_key_plan(&b, Some("unknown")).is_err());
     for (i, path) in ["/api/coding/v3", "/api/v3", "/api/plan/v3"]
@@ -382,6 +393,31 @@ fn extra_fields_expand_values_only_keep_precision_and_protect_the_conversation()
         );
     }
     let mut p = p.clone();
+    let untouched = br#"{"b":1, "a":2}"#;
+    p.account_only = true;
+    assert_eq!(
+        p.with_extra_body(untouched, ids).unwrap().as_ref(),
+        untouched
+    );
+    p.account_only = false;
+    p.extra_body.clear();
+    assert_eq!(
+        p.with_extra_body(untouched, ids).unwrap().as_ref(),
+        untouched
+    );
+    p.headers.clear();
+    p.headers.insert("X-S".into(), "${sessionId}".into());
+    assert!(!p.asks_thread());
+    p.extra_body = serde_json::from_str(
+        r#"{"metadata":{"s":"${sessionId}","t":"${threadId}","worker":"${subagentId}"}}"#,
+    )
+    .unwrap();
+    assert!(p.asks_thread());
+    let value: Value = serde_json::from_slice(&p.with_extra_body(b"{}", ids).unwrap()).unwrap();
+    assert_eq!(
+        value["metadata"],
+        json!({"s":"S","t":"T","worker":"worker"})
+    );
     for name in [
         "model",
         "stream",

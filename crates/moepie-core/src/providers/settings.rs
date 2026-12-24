@@ -124,13 +124,53 @@ pub struct ProviderInput {
     pub keys: Option<Vec<String>>,
 }
 
+/// A write-only F2 request. `parse` deliberately hides serde diagnostics.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialInput {
+    pub label: Option<String>,
+    pub secret: String,
+}
+
+impl CredentialInput {
+    pub fn parse(bytes: &[u8]) -> Result<Self, ProviderError> {
+        let input: Self = form(bytes)?;
+        if input.secret.trim().is_empty() {
+            return Err(ProviderError::Key);
+        }
+        Ok(input)
+    }
+}
+
+impl ProviderInput {
+    pub fn parse(bytes: &[u8]) -> Result<Self, ProviderError> {
+        form(bytes)
+    }
+}
+
+fn form<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, ProviderError> {
+    if !bytes.trim_ascii_start().starts_with(b"{") {
+        return Err(ProviderError::Invalid);
+    }
+    serde_json::from_slice(bytes).map_err(|_| ProviderError::Invalid)
+}
+
 #[derive(Serialize)]
 pub struct CredentialRef {
     pub id: String,
     pub label: Option<String>,
 }
 
-/// F2 fields. The server adds the separate subscription account list.
+/// Required F2 account fields. Filled by the account service when present.
+#[derive(Serialize)]
+pub struct ProviderAccountRef {
+    pub id: String,
+    pub label: String,
+    pub enabled: bool,
+    pub active: bool,
+}
+
+/// The provider library supplies an empty subscription list.
 #[derive(Serialize)]
 pub struct ProviderView {
     pub id: String,
@@ -143,6 +183,7 @@ pub struct ProviderView {
     pub preset: Option<String>,
     pub options: ProviderOptions,
     pub credentials: Vec<CredentialRef>,
+    pub accounts: Vec<ProviderAccountRef>,
 }
 
 /// Deliberately carries neither serde errors nor input values.
