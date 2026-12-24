@@ -387,6 +387,46 @@ pub(super) async fn mixed_results(g: &Gateway, up: &mut Upstream, cases: &mut Ca
         ]
     );
     cases.record("Messages retain the real answer after an orphan".into());
+
+    // With leading text, the reference invents a Chat interruption and
+    // sends the orphan as a function_call_output to Responses.
+    for (dest, model) in [(CHAT, "ch/m"), (RESPONSES, "rs/m")] {
+        let mut q = body(MSG, model, true);
+        q["messages"] = json!([
+            {"role":"user","content":"q"},
+            {"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"read","input":{}}]},
+            {"role":"user","content":[
+                {"type":"text","text":"hey"},
+                {"type":"tool_result","tool_use_id":"zz","content":"lost"},
+                {"type":"tool_result","tool_use_id":"t1","content":"one"}]}
+        ]);
+        let v = sent(g, up, MSG, dest, q).await;
+        if dest == CHAT {
+            let turns = v["messages"].as_array().unwrap();
+            assert_eq!(turns[1]["tool_calls"][0]["id"], "t1");
+            assert_eq!(
+                &turns[2..],
+                &[
+                    json!({"role":"tool","tool_call_id":"t1","content":"one"}),
+                    json!({"role":"user","content":"lost"}),
+                    json!({"role":"user","content":"hey"}),
+                ]
+            );
+        } else {
+            let items = v["input"].as_array().unwrap();
+            assert_eq!(items[1]["type"], "function_call");
+            assert_eq!(items[1]["call_id"], "t1");
+            assert_eq!(
+                &items[2..],
+                &[
+                    json!({"type":"function_call_output","call_id":"t1","output":"one"}),
+                    json!({"type":"message","role":"user","content":[{"type":"input_text","text":"lost"}]}),
+                    json!({"type":"message","role":"user","content":[{"type":"input_text","text":"hey"}]}),
+                ]
+            );
+        }
+        cases.record(format!("Messages text, orphan, then result to {dest}"));
+    }
 }
 
 pub(super) async fn shared(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
