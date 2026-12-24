@@ -38,6 +38,20 @@ The files are under `tests/unit-rust/tests/` unless the table gives another path
 | Committed | `usage_storage.rs` | `killing_after_commit_before_export_resumes_once` |
 | Interrupted | `usage_storage.rs` | `killing_a_process_mid_transaction_preserves_only_committed_calls` |
 | Full | `tests/unit-rust/src/private/usage.rs` | `sqlite_full_rolls_back_the_whole_batch_on_disk` |
+| Contention | `usage_storage.rs` | `busy_retries_the_pending_batch_and_recovers_without_reopening` |
+| Short | `usage_edges.rs` | `short_decode_needs_at_least_one_hundred_ms_even_at_low_speed` |
+| Burst | `usage_edges.rs` | `answer_burst_excludes_only_more_than_twenty_times_the_reasoning_rate` |
+| Midnight | `usage_edges.rs` | `day_points_cross_spring_and_autumn_at_local_midnight` |
+| Page damage | `usage_edges.rs` | `quick_check_rejects_a_damaged_index_page_with_an_intact_schema` |
+| Loop | `usage_edges.rs` | `reply_loop_label_requires_failure` |
+| Legacy tail | `usage_recovery.rs` | `unfinished_legacy_line_is_preserved_before_the_first_append` |
+| Missing | `usage_recovery.rs` | `deleted_prefixed_export_rebuilds_only_the_sqlite_rows` |
+| Longer | `usage_recovery.rs` | `external_append_preserves_extra_bytes_and_still_exports_pending_rows_once` |
+| Unavailable | `usage_recovery.rs` | `unavailable_export_at_creation_recovers_even_while_idle` |
+| Sharing violation | `usage_recovery.rs` | `exclusively_open_export_does_not_block_the_ledger` (Windows) |
+| Restore | `usage_recovery.rs` | `restoring_an_older_database_keeps_the_newer_export_in_place` |
+
+`usage.Append` in 0.1.17 ignored log write errors and tried again on subsequent calls. SQLite retains the pending batch across temporary write errors. Export failure is visible independently and a repaired destination catches up from committed rows. An incomplete legacy line gets a newline so the next record remains readable. Neither the old log prefix nor user additions are imported by this recovery step. A deleted file can be rebuilt only from records already in SQLite. Opening a database with damaged pages still returns an error.
 
 ## Other owners and retired mechanisms
 

@@ -18,11 +18,11 @@ The bundled SQLite engine runs in WAL mode with `synchronous=FULL`. `fs_store` c
 
 Each batch contains at most 512 calls. An immediate transaction assigns increasing IDs, inserts indexed counters and dimensions into `calls`, and stores each serialized record, optional attempt detail and cumulative end offset in `details`. A row's offset includes its newline. The two tables commit or roll back together. Identical requests and repeated vendor request IDs are valid independent calls. The database ID orders commits and breaks timestamp ties. The time, provider, caller key, session and account ID indexes support bounded reads. `usage/database.rs` defines all persisted flags in one place.
 
-On open, the application ID `0x4d4f4555`, schema version, SQLite quick check and paired row checks guard against opening another file or silently losing a table. Version 1 contains the original call and export layout. Version 2 adds app and stable account ID, version 3 adds attempt detail, and version 4 updates the rejection and model-list flags. Upgrades run inside one transaction and keep row IDs and export offsets. Empty existing files, invalid headers, unknown versions and failed checks return errors. Preserve the database and its sidecars for diagnosis. Never replace an unreadable ledger with an empty one. A failed write stops that handle's writer and surfaces through health, flush and later submissions.
+On open, the application ID `0x4d4f4555`, schema version, SQLite quick check and paired row checks guard against opening another file or silently losing a table. Version 1 contains the original call and export layout. Version 2 adds app and stable account ID, version 3 adds attempt detail, and version 4 updates the rejection and model-list flags. Upgrades run inside one transaction and keep row IDs and export offsets. Empty existing files, invalid headers, unknown versions and failed checks return errors. Preserve the database and its sidecars for diagnosis. Never replace an unreadable ledger with an empty one. A permanent write failure such as a violated constraint stops that handle's writer and surfaces through health, flush and later submissions. On temporary contention, full storage or an IO error, the writer retains the entire uncommitted batch and retries with 20–500 ms backoff. `health()` reports `Retry` during recovery. Flush can return this error after ten seconds while recovery continues. Keep the handle open and retry the flush before shutdown. Closing a handle ends retries if the disk still refuses writes.
 
 ### Reconciling the export
 
-Each process takes `usage.export.lock` **after** committing. The exporter reads one committed end offset, verifies the last complete line and any partial next line against SQLite, then appends only the missing bytes in commit order and syncs the file. A new writer can commit while this happens. Each subsequent export takes a new end offset.
+Each process takes `usage.export.lock` **after** committing. Version 5 adds `usage_export`, which maps a cumulative database offset to a position in the log and remembers the last synced offset. Each pass checks the final complete row and any partial next line against a fixed target, writes missing bytes in commit order and syncs the file. A new writer can commit during this work. Reopening a legacy database preserves its existing offsets.
 
 | Interruption or fault | What happens on retry or reopen |
 | --- | --- |
@@ -30,10 +30,11 @@ Each process takes `usage.export.lock` **after** committing. The exporter reads 
 | After commit, before append | The missing lines come from `details`. |
 | Partway through a line, even inside UTF-8 | Matching bytes remain. Only the suffix is appended. |
 | After the newline, before a successful sync | The complete line is verified and sync is retried without writing a duplicate. |
-| Export unavailable or out of space | A committed call remains in SQLite. `flush()` reports `Error::Export`. Fix the destination and retry flush, a later batch or open. Never resubmit the call. |
-| Conflicting tail, unexpected extra bytes or lost legacy prefix | Recovery returns an error and leaves the unexpected bytes in place. Investigate the file before retrying. |
+| Export unavailable or out of space | Open and SQLite writes remain available. `health()` and `flush()` report `Error::Export`. Export retries on a later batch, flush, open or one second of idle time. Never resubmit a committed call. |
+| Extra bytes, a conflicting tail or a newer log beside a restored database | Preserve the file, complete an unterminated line with a newline and anchor pending writes at the end. Previously synced calls stay out of the pending set. |
+| Deleted file | Recreate the log from the database. Only rows stored in SQLite can be rebuilt. |
 
-A new database records the length of any existing newline-terminated legacy log as an opaque prefix. Batch 8 owns import from the migration snapshot. Do not run a second independent JSONL writer. Rebuilding a deleted export is possible when the prefix is empty. Tail verification addresses interrupted appends and does not audit earlier bytes for external edits. Read only complete lines while an append is in progress.
+On first access an existing log becomes an opaque prefix, including any incomplete final line. Batch 8 owns import from the migration snapshot. Use a single writer protocol for JSONL. Tail verification addresses interrupted appends and does not audit earlier bytes for external edits. Read only complete lines while an append is in progress.
 
 ### File compatibility
 
