@@ -133,7 +133,7 @@ impl<'a> Request<'a> {
             }
             Protocol::Messages => {
                 changes = self.paired();
-                if !crate::claude_model(model) && !top_level(self.original, "thinking").seen {
+                if !crate::anthropic_model(model) && !top_level(self.original, "thinking").seen {
                     let at = self.original.trim_ascii_end().len() - 1;
                     changes.push((at..at, br#","thinking":{"type":"disabled"}"#.to_vec()));
                 }

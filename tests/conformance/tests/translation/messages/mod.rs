@@ -46,8 +46,8 @@ fn data(s: &str) -> Vec<Value> {
 async fn launch(target: &Target, up: &Upstream) -> Gateway {
     let base = format!("{}/v1", up.url);
     target.launch(json!([
-        {"id":"all","name":"Relay","key":"key-all-test","chat":base,"responses":base,"anthropic":up.url,"models":["claude-sonnet-4-5","glm-5","gpt-5.1"]},
-        {"id":"msg","name":"Msg","key":"key-msg-test","anthropic":up.url,"models":["m","claude-sonnet-5"]},
+        {"id":"all","name":"Relay","key":"key-all-test","chat":base,"responses":base,"anthropic":up.url,"models":["claude-sonnet-4-5","glm-5","gpt-5.1","vendor-claude-opus-5-5","aws.claude-sonnet-5-5","anthropic:claude-x"]},
+        {"id":"msg","name":"Msg","key":"key-msg-test","anthropic":up.url,"models":["m","claude-sonnet-5","vendor-claude-opus-5-5","aws.claude-sonnet-5-5","anthropic:claude-x"]},
         {"id":"ch","name":"Chat","key":"key-chat-test","chat":base,"models":["m"]},
         {"id":"rs","name":"Responses","key":"key-resp-test","responses":base,"models":["m"]},
         {"id":"pair","name":"Both","key":"key-pair-test","chat":base,"responses":base,"models":["m"]}

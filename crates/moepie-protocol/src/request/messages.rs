@@ -3,7 +3,7 @@ mod turns;
 
 use super::{cache, effort, encode::plain, text};
 use crate::{
-    array, claude_model,
+    anthropic_model, array,
     ir::*,
     messages::{self, Fields, call_id, original_id},
     string,
@@ -427,7 +427,7 @@ pub(super) fn encode(req: &Request, model: &str) -> Vec<u8> {
     if let Some(paired) = messages::pair(&history) {
         turns = serde_json::from_slice(&paired).expect("paired messages");
     }
-    let boundary = mark(req.hour_marks && claude_model(model));
+    let boundary = mark(req.hour_marks && anthropic_model(model));
     if let Some(tail) = turns
         .last_mut()
         .and_then(|m| m["content"].as_array_mut())

@@ -28,6 +28,14 @@ pub fn claude_model(model: &str) -> bool {
         || name.contains(".anthropic.claude")
 }
 
+/// Messages generation settings accept additional vendor prefixes. Endpoint
+/// selection intentionally uses the narrower last-component rule above.
+fn anthropic_model(model: &str) -> bool {
+    let name = model.to_ascii_lowercase();
+    name.match_indices("claude-")
+        .any(|(at, _)| at == 0 || matches!(name.as_bytes()[at - 1], b'/' | b'.' | b':' | b'-'))
+}
+
 fn string(v: &serde_json::Value) -> &str {
     v.as_str().unwrap_or_default()
 }

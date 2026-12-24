@@ -262,6 +262,28 @@ async fn references(g: &Gateway, up: &mut Upstream, cases: &mut Cases, dest: &st
     }
 }
 
+async fn model_names(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
+    for name in [
+        "vendor-claude-opus-5-5",
+        "aws.claude-sonnet-5-5",
+        "anthropic:claude-x",
+    ] {
+        let all = format!("all/{name}");
+        let v = sent(g, up, CHAT, CHAT, body(CHAT, &all, true)).await;
+        assert_eq!(v["model"], name);
+        cases.record(format!("Messages selection preserves Chat for {name}"));
+
+        let v = sent(g, up, MSG, MSG, body(MSG, &all, true)).await;
+        assert!(v.get("thinking").is_none(), "{v}");
+        cases.record(format!("Messages native thinking for {name}"));
+
+        let q = body(RESPONSES, &format!("msg/{name}"), true);
+        let v = sent(g, up, RESPONSES, MSG, q).await;
+        assert_eq!(v["messages"][0]["content"][0]["cache_control"]["ttl"], "1h");
+        cases.record(format!("Messages cache retention for {name}"));
+    }
+}
+
 pub(super) async fn interrupted(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str) {
     // A genuine result can contain exactly the text of the synthetic one.
     const MISSING: &str =
@@ -330,5 +352,6 @@ pub(super) async fn shared(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
         optional_fields(g, up, cases, dest, model).await;
         references(g, up, cases, dest, model).await;
     }
+    model_names(g, up, cases).await;
     interrupted(g, up, cases, CHAT).await;
 }
