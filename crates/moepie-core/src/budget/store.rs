@@ -138,6 +138,9 @@ impl<'a> Limiter<'a> {
             // Provider budgets keep independent day, week and month holds.
             let kind = match account.scope {
                 Scope::Key => 0,
+                Scope::Provider if limit.tokens > 0 || limit.since.is_some() => {
+                    return Err(Error::Invalid("provider budgets require calendar amounts"));
+                }
                 Scope::Provider => match limit.period {
                     Period::Day => 1,
                     Period::Week => 2,

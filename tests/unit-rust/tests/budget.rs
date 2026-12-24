@@ -420,6 +420,30 @@ fn key_bursts_stop_at_the_held_amount_for_bare_and_qualified_names() {
 }
 
 #[test]
+fn providers_reject_token_caps_and_manual_anchors_before_admission() {
+    let home = TestSandbox::new();
+    let db = SqliteLedger::open(home.home()).unwrap();
+    let gate = Limiter::new(&db).unwrap();
+    for limit in [
+        cap(1, 0.),
+        cap(1, 1.),
+        Limit {
+            since: Some(at()),
+            ..cap(0, 1.)
+        },
+    ] {
+        let caps = Limits::new([limit]).unwrap();
+        let a = provider(&caps);
+        assert!(matches!(gate.status(a, at(), &Z), Err(Error::Invalid(_))));
+        assert!(matches!(
+            gate.reserve(Ok(&[key(&caps), a]), estimate(), at(), &Z),
+            Err(Denied::Unavailable(Error::Invalid(_)))
+        ));
+        assert_eq!(status(&gate, key(&caps)).in_flight, 0);
+    }
+}
+
+#[test]
 fn parallel_provider_attempts_use_mean_cost_and_never_leak_reservations() {
     let home = TestSandbox::new();
     let db = SqliteLedger::open(home.home()).unwrap();
@@ -509,7 +533,11 @@ fn unreadable_policy_or_database_never_falls_back_to_unlimited() {
         gate.reserve(Ok(&[a]), estimate(), at(), &Z),
         Err(Denied::Unavailable(Error::Database(_)))
     ));
-    assert!(gate.status(provider(&limits), at(), &Z).is_err());
+    let provider_limit = Limits::new([cap(0, 1.)]).unwrap();
+    assert!(matches!(
+        gate.status(provider(&provider_limit), at(), &Z),
+        Err(Error::Database(_))
+    ));
     Connection::open(db.database_path())
         .unwrap()
         .execute_batch("ALTER TABLE unavailable RENAME TO calls")
