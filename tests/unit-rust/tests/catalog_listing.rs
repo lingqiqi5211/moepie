@@ -300,6 +300,55 @@ fn zen_offers_are_scoped_to_the_gateway_and_do_not_shadow_go() {
     );
 }
 #[test]
+fn rename_moves_all_model_maps_and_reset_keeps_unrelated_overrides() {
+    let mut prefs: Preferences = serde_json::from_value(json!({
+        "modelNames":{"old/a":"Alias"}, "modelIDs":{"old/a":"up"},
+        "modelWires":{"old/*":"wire-*"}, "modelSameAs":{"old/a":"canonical"},
+        "modelAPIs":{"old/a":"chat"}, "modelKinds":{"old/a":"video"},
+        "modelPrices":{"old/a":{"input":1}}, "modelImages":{"old/a":false},
+        "modelCompacts":{"old/a":34}, "modelOutputs":{"old/a":32},
+        "modelEfforts":{"old/a":["low"]}, "modelReasonless":{"old/b":true},
+        "pickedModels":{"cli":["old/a","older/b"]}, "fastPicks":{"cli":["old/a"]},
+        "visible":{"cli":["old"]}
+    }))
+    .unwrap();
+    prefs.rename_provider("old", "new");
+    let json = serde_json::to_value(&prefs).unwrap();
+    let mut count = 0;
+    for (field, map) in json.as_object().unwrap() {
+        if field.starts_with("model") {
+            count += 1;
+            assert!(
+                map.as_object()
+                    .unwrap()
+                    .keys()
+                    .next()
+                    .unwrap()
+                    .starts_with("new/"),
+                "{field}"
+            );
+        }
+    }
+    assert_eq!(count, 12);
+    assert_eq!(prefs.visible["cli"], ["old"]);
+    assert_eq!(prefs.fast_picks["cli"], ["new/a"]);
+    assert_eq!(prefs.picked_models["cli"], ["new/a", "older/b"]);
+    let mut p = provider("new");
+    p.discovery.insert(
+        "contexts".into(),
+        to_raw_value(&json!({"a":55,"*":100})).unwrap(),
+    );
+    assert_eq!(
+        prefs.reset_spec(&mut p, "a").unwrap(),
+        ["context", "output", "vision", "reasoning"]
+    );
+    assert!(prefs.reset_spec(&mut p, "a").unwrap().is_empty());
+    assert_eq!(prefs.reset_spec(&mut p, "b").unwrap(), ["reasoning"]);
+    assert_eq!(prefs.upstream("new", "a"), "wire-up");
+    assert_eq!(prefs.model_compacts["new/a"], 34);
+    assert_eq!(p.discovery["contexts"].get(), r#"{"*":100}"#);
+}
+#[test]
 fn command_code_reply_cap_is_subscription_only() {
     let mut m = model("long");
     m.output = 384000;

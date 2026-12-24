@@ -46,6 +46,81 @@ pub struct Preferences {
 }
 
 impl Preferences {
+    /// Move catalog preferences after the host has validated a provider rename.
+    /// Provider visibility and group references have separate owners.
+    pub fn rename_provider(&mut self, from: &str, to: &str) {
+        if from.is_empty() || to.is_empty() || from == to {
+            return;
+        }
+        let prefix = format!("{from}/");
+        let rename = |id: &str| id.strip_prefix(&prefix).map(|tail| format!("{to}/{tail}"));
+        macro_rules! move_maps {
+            ($($field:ident),+) => { $( {
+                let map = &mut self.$field;
+                let changes: Vec<_> = map.keys().filter_map(|key| rename(key).map(|next| (key.clone(), next))).collect();
+                for (old, new) in changes {
+                    if let Some(v) = map.remove(&old) { map.insert(new, v); }
+                }
+            } )+ };
+        }
+        move_maps!(
+            model_names,
+            model_efforts,
+            model_reasonless,
+            model_images,
+            model_prices,
+            model_outputs,
+            model_compacts,
+            model_wires,
+            model_ids,
+            model_apis,
+            model_same_as,
+            model_kinds
+        );
+        for lists in [
+            &mut self.hidden_models,
+            &mut self.picked_models,
+            &mut self.ordered_models,
+            &mut self.fast_picks,
+            &mut self.ultra_picks,
+        ] {
+            for id in lists.values_mut().flatten() {
+                if let Some(new) = rename(id) {
+                    *id = new;
+                }
+            }
+        }
+    }
+
+    /// Reset only the capability fields. Context belongs to the provider.
+    pub fn reset_spec(
+        &mut self,
+        provider: &mut ProviderSettings,
+        model: &str,
+    ) -> Result<Vec<&'static str>, serde_json::Error> {
+        let mut d = Discovery::read(provider)?;
+        let key = format!("{}/{model}", provider.id);
+        let mut removed = vec![];
+        if d.contexts.remove(model).is_some() {
+            provider.discovery.insert(
+                "contexts".into(),
+                serde_json::value::to_raw_value(&d.contexts)?,
+            );
+            removed.push("context");
+        }
+        if self.model_outputs.remove(&key).is_some() {
+            removed.push("output");
+        }
+        if self.model_images.remove(&key).is_some() {
+            removed.push("vision");
+        }
+        let narrowed = self.model_efforts.remove(&key).is_some();
+        if self.model_reasonless.remove(&key) == Some(true) || narrowed {
+            removed.push("reasoning");
+        }
+        Ok(removed)
+    }
+
     pub fn model_limit(&self) -> usize {
         self.default_model_limit
             .and_then(|n| usize::try_from(n).ok())
