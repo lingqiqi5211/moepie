@@ -1,5 +1,8 @@
-//! A read-only catalog for the headless gateway. Never interpret an
-//! unreadable or partially understood file as an empty set of providers.
+//! Provider settings and the separate read-only catalog for `serve --config`.
+
+mod settings;
+
+pub use settings::*;
 
 use std::{
     collections::{HashMap, HashSet},
