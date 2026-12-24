@@ -168,6 +168,38 @@ fn reply(stream: bool, summaries: bool) -> Reply {
 }
 
 #[test]
+fn consecutive_signed_thoughts_have_distinct_steps() {
+    let body=br#"{"candidates":[{"content":{"parts":[{"thought":true,"text":"one","thoughtSignature":"sig1"},{"thought":true,"text":"two","thoughtSignature":"sig2"}]}}]}"#;
+    for stream in [false, true] {
+        let mut codec = reply(stream, true);
+        let mut out = vec![];
+        codec.json(body, &mut out).unwrap();
+        codec.finish(CREATED, &mut out);
+        if stream {
+            let events: Vec<Value> = str::from_utf8(&out)
+                .unwrap()
+                .lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .filter(|s| *s != "[DONE]")
+                .map(|s| serde_json::from_str(s).unwrap())
+                .collect();
+            for (i, step) in events[..8].chunks_exact(4).enumerate() {
+                assert!(step.iter().all(|e| e["index"] == i));
+                assert_eq!(step[0]["event_type"], "step.start");
+                assert_eq!(step[2]["delta"]["signature"], format!("sig{}", i + 1));
+                assert_eq!(step[3]["event_type"], "step.stop");
+            }
+        } else {
+            let v: Value = serde_json::from_slice(&out).unwrap();
+            assert_eq!(
+                v["steps"],
+                json!([{"type":"thought","signature":"sig1","summary":[{"type":"text","text":"one"}]},{"type":"thought","signature":"sig2","summary":[{"type":"text","text":"two"}]}])
+            );
+        }
+    }
+}
+
+#[test]
 fn whole_steps_coalesce_text_and_keep_images_signatures_and_raw_arguments() {
     for summaries in [false, true] {
         let mut codec = reply(false, summaries);

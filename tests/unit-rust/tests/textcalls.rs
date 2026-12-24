@@ -216,7 +216,17 @@ fn only_an_adjacent_opening_quote_marks_an_example() {
             &[("run", "{}")],
         );
     }
-    for prefix in ["'", "example \"", "(\"", "['", "示例“", "「", "‘"] {
+    for prefix in [
+        "'",
+        "example \"",
+        "(\"",
+        "['",
+        "示例“",
+        "「",
+        "‘",
+        "『",
+        "«",
+    ] {
         let s = format!("{prefix}<tool_call>run</tool_call>");
         check(&s, &["run"], &s, &[]);
     }
@@ -309,6 +319,43 @@ fn dsml_string_after_other_attributes_respects_true_and_false() {
         );
         check(&s, &["run"], "", &[("run", args)]);
     }
+}
+
+#[test]
+fn escaped_backticks_in_plain_prose_do_not_open_code() {
+    let prefix = r"a literal \` here ";
+    check(
+        &format!("{prefix}<tool_call>run</tool_call>"),
+        &["run"],
+        prefix,
+        &[("run", "{}")],
+    );
+}
+
+#[test]
+fn pending_marker_and_spaces_count_toward_the_byte_limit() {
+    use moepie_protocol::reply::{Error, LIMIT};
+    let mut lane = Stream::new(Names::new(["run"]));
+    lane.native();
+    let prefix = " \n<invoke name=\"run\">";
+    assert!(lane.push(prefix.into()).unwrap().is_empty());
+    assert!(
+        lane.push("x".repeat(LIMIT - prefix.len()))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(lane.push("!".into()), Err(Error::Limit)));
+    assert_eq!(lane.release().len(), LIMIT);
+}
+
+#[test]
+fn duplicate_parameter_replaces_the_value_in_its_first_position() {
+    check(
+        r#"<invoke name="run"><parameter name="a">1</parameter><parameter name="b">2</parameter><parameter name="a">final</parameter></invoke>"#,
+        &["run"],
+        "",
+        &[("run", r#"{"a":"final","b":2}"#)],
+    );
 }
 
 #[test]

@@ -1,6 +1,9 @@
 use moepie_protocol::{Protocol, reply::Written, textcalls::Names};
 use serde_json::{Value, json};
 
+#[path = "written_replies/boundaries.rs"]
+mod boundaries;
+
 fn relay(p: Protocol) -> Written {
     Written::new(p, Names::new(["run"]), "turn").unwrap()
 }
