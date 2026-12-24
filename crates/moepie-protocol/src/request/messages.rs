@@ -1,4 +1,6 @@
 //! Anthropic request conversion. Native requests use the byte edits in chat.rs.
+mod turns;
+
 use super::{cache, effort, encode::plain, text};
 use crate::{
     array, claude_model,
@@ -30,20 +32,36 @@ fn parts(v: &Value, result: bool) -> Option<Vec<Part>> {
     if let Some(s) = v.as_str() {
         return Some(vec![Content::Text(s.into()).into()]);
     }
-    if result && v.is_null() {
+    if v.is_null() {
         return Some(Vec::new());
     }
+    let mut has_text = false;
     v.as_array()?
         .iter()
         .filter(|b| {
             matches!(
                 string(&b["type"]),
                 "text" | "image" | "tool_use" | "tool_result" | "thinking" | "redacted_thinking"
-            )
+            ) || (result && b["type"] == "tool_reference")
         })
         .map(|b| {
             let content = match string(&b["type"]) {
-                "text" => Content::Text(b["text"].as_str()?.into()),
+                "text" => {
+                    let s = match b.get("text")? {
+                        Value::Null => "",
+                        s => s.as_str()?,
+                    };
+                    has_text |= !s.is_empty();
+                    Content::Text(s.into())
+                }
+                "tool_reference" => {
+                    let prefix = if has_text { "\n" } else { "" };
+                    let name = string(&b["tool_name"]);
+                    has_text = true;
+                    Content::Text(format!(
+                        "{prefix}Tool {name} is loaded and can be called now."
+                    ))
+                }
                 "image" => {
                     let src = &b["source"];
                     let url = match string(&src["type"]) {
@@ -87,39 +105,18 @@ pub(super) fn decode(v: &Value) -> Option<Request> {
         top_p: v["top_p"].as_f64(),
         ..Default::default()
     };
-    if !v["system"].is_null() {
-        req.instructions = parts(&v["system"], false)?;
-        if req
-            .instructions
-            .iter()
-            .any(|p| !matches!(p.content, Content::Text(_)))
-        {
-            return None;
-        }
+    if !matches!(
+        v["system"],
+        Value::Null | Value::String(_) | Value::Array(_)
+    ) {
+        return None;
     }
+    req.instruction(&v["system"], false);
     if !v["stop_sequences"].is_null() {
         req.stop_sequences = serde_json::from_value(v["stop_sequences"].clone()).ok()?;
     }
-    let turns = &v["messages"];
-    let repaired: Value;
-    let turns = if let Some(bytes) = messages::pair(&turns.to_string()) {
-        repaired = serde_json::from_slice(&bytes).ok()?;
-        &repaired
-    } else {
-        turns
-    };
-    for m in turns.as_array()? {
-        let role = match m["role"].as_str()? {
-            "user" => Role::User,
-            "assistant" => Role::Assistant,
-            "system" | "developer" => {
-                req.instruction(&m["content"], !req.turns.is_empty());
-                continue;
-            }
-            _ => return None,
-        };
-        req.push(role, parts(&m["content"], false)?, true);
-    }
+    let turns = v["messages"].as_array()?;
+    turns::decode(&mut req, turns)?;
     for t in array(&v["tools"]) {
         if !matches!(string(&t["type"]), "" | "custom") && t["input_schema"].is_null() {
             continue;
@@ -142,8 +139,7 @@ pub(super) fn decode(v: &Value) -> Option<Request> {
         "none" => Some(Choice::None),
         "any" => Some(Choice::Required),
         "tool" => Some(Choice::Named(choice["name"].as_str()?.into())),
-        "" => None,
-        _ => return None,
+        _ => None,
     };
     if choice["disable_parallel_tool_use"] == true {
         req.parallel = Some(false);
@@ -160,7 +156,7 @@ pub(super) fn decode(v: &Value) -> Option<Request> {
             req.thinking = Some(true);
             req.effort = effort(&config["effort"])
                 .or_else(|| {
-                    array(turns)
+                    turns
                         .iter()
                         .rev()
                         .find_map(|m| effort(&m["output_config"]["effort"]))
@@ -176,8 +172,7 @@ pub(super) fn decode(v: &Value) -> Option<Request> {
                     Some(level.into())
                 });
         }
-        "" => (),
-        _ => return None,
+        _ => (),
     }
     Some(req)
 }

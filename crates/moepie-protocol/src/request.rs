@@ -151,12 +151,9 @@ impl Request {
 
     fn instruction(&mut self, content: &Value, replied: bool) {
         if replied {
-            let text = text(content);
-            if text.is_empty() {
-                return;
+            if let Some(part) = reminder(content) {
+                self.push(Role::User, vec![part], true);
             }
-            let reminder = format!("<system-reminder>\n{text}\n</system-reminder>");
-            self.push(Role::User, vec![Content::Text(reminder).into()], true);
             return;
         }
         let mut blocks = parts(content)
@@ -168,6 +165,12 @@ impl Request {
         }
         self.instructions.extend(blocks);
     }
+}
+
+fn reminder(content: &Value) -> Option<Part> {
+    let text = text(content);
+    (!text.is_empty())
+        .then(|| Content::Text(format!("<system-reminder>\n{text}\n</system-reminder>")).into())
 }
 
 fn off(v: &Value) -> bool {

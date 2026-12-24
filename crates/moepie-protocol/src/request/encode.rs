@@ -158,15 +158,14 @@ fn responses_input(req: &Request) -> Vec<Value> {
     let mut answers = HashSet::new();
     for turn in &req.turns {
         let assistant = turn.role == Role::Assistant;
+        if assistant {
+            missing(&mut out, &mut pending, &mut answers);
+        }
         let mut parts = Vec::new();
-        let flush = |out: &mut Vec<Value>,
-                     parts: &mut Vec<Value>,
-                     pending: &mut Vec<String>,
-                     answers: &mut HashSet<String>| {
+        let flush = |out: &mut Vec<Value>, parts: &mut Vec<Value>| {
             if parts.is_empty() {
                 return;
             }
-            missing(out, pending, answers);
             let role = if assistant { "assistant" } else { "user" };
             out.push(json!({"type":"message","role":role,"content":std::mem::take(parts)}));
         };
@@ -181,7 +180,7 @@ fn responses_input(req: &Request) -> Vec<Value> {
                     name,
                     arguments,
                 } => {
-                    flush(&mut out, &mut parts, &mut pending, &mut answers);
+                    flush(&mut out, &mut parts);
                     let id = if id.is_empty() {
                         format!("call_{}", out.len())
                     } else {
@@ -195,7 +194,7 @@ fn responses_input(req: &Request) -> Vec<Value> {
                     parts: result,
                     ..
                 } => {
-                    flush(&mut out, &mut parts, &mut pending, &mut answers);
+                    flush(&mut out, &mut parts);
                     if answers.insert(call_id.clone()) {
                         out.push(json!({"type":"function_call_output","call_id":call_id,"output":content(result,false)}));
                     }
@@ -203,7 +202,12 @@ fn responses_input(req: &Request) -> Vec<Value> {
                 _ => {}
             }
         }
-        flush(&mut out, &mut parts, &mut pending, &mut answers);
+        // Commentary after a call and reminders before an answer do not
+        // end the exchange. Wait for the user's results before filling gaps.
+        if !assistant && !parts.is_empty() {
+            missing(&mut out, &mut pending, &mut answers);
+        }
+        flush(&mut out, &mut parts);
     }
     missing(&mut out, &mut pending, &mut answers);
     out

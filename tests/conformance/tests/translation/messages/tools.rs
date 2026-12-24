@@ -385,7 +385,7 @@ async fn custom(g: &Gateway, up: &mut Upstream, cases: &mut Cases, streaming: bo
 
 async fn orphan(g: &Gateway, up: &mut Upstream, cases: &mut Cases, model: &str) {
     let mut req = body(MSG, model, false);
-    req["messages"][0]["content"] = json!([{"type":"tool_result","is_error":true,"tool_use_id":"orphan","content":[{"type":"text","text":"failed command"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AQID"}}]}]);
+    req["messages"][0]["content"] = json!([{"type":"tool_result","is_error":true,"tool_use_id":"orphan","content":[{"type":"text","text":"failed command"},{"type":"tool_reference","tool_name":"edit"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AQID"}}]}]);
     let answer = if model == "ch/m" {
         super::super::C_END.to_owned()
     } else {
@@ -403,6 +403,7 @@ async fn orphan(g: &Gateway, up: &mut Upstream, cases: &mut Cases, model: &str) 
     for s in [
         "[Tool error]",
         "failed command",
+        "Tool edit is loaded and can be called now.",
         "data:image/png;base64,AQID",
     ] {
         assert!(sent.contains(s), "{sent}");

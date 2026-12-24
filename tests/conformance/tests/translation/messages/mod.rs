@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 mod empty;
 mod endings;
+mod requests;
 mod tools;
 
 const MSG: &str = "/v1/messages";
@@ -362,6 +363,7 @@ async fn native(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
 
 pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases) {
     let g = launch(target, up).await;
+    requests::shared(&g, up, cases).await;
     selection(&g, up, cases).await;
     count(&g, up, cases).await;
     count_history(&g, up, cases).await;
@@ -376,6 +378,7 @@ pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases
 
 pub(super) async fn local(target: &Target, up: &mut Upstream, cases: &mut Cases) {
     let g = launch(target, up).await;
+    requests::mixed_results(&g, up, cases).await;
     native(&g, up, cases).await;
     tools::local(&g, up, cases).await;
     endings::exercise(&g, up, cases).await;
