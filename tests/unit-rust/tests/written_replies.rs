@@ -614,6 +614,146 @@ fn responses_scan_each_text_independently_and_only_convert_the_last_marker() {
 }
 
 #[test]
+fn dsml_arguments_reach_messages_with_their_original_types() {
+    use moepie_protocol::reply::Translation;
+    let raw = delta(
+        Protocol::Chat,
+        r#"Running it.<｜DSML｜function_calls><｜DSML｜invoke name="run"><｜DSML｜parameter name="command" string="true">ls -la</｜DSML｜parameter>"#,
+    ) + &delta(
+        Protocol::Chat,
+        r#"<｜DSML｜parameter name="timeout" string="false">30</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜function_calls>"#,
+    ) + &frame(&json!({"choices":[{"delta":{},"finish_reason":"stop"}]}))
+        + "data: [DONE]\n\n";
+    for stream in [false, true] {
+        let mut t = Translation::new(Protocol::Messages, Protocol::Chat, "m", stream, "turn", 0)
+            .with_tools(Names::new(["run"]), "turn");
+        let out = String::from_utf8(t.push(raw.as_bytes()).unwrap()).unwrap();
+        assert!(
+            out.contains("Running it.")
+                && !out.contains("DSML")
+                && out.contains(r#""stop_reason":"tool_use""#),
+            "{out}"
+        );
+        let input: Value = if stream {
+            let args: String = rows(&out)
+                .iter()
+                .filter_map(|v| v["delta"]["partial_json"].as_str())
+                .collect();
+            serde_json::from_str(&args).unwrap()
+        } else {
+            serde_json::from_str::<Value>(&out).unwrap()["content"][1]["input"].clone()
+        };
+        assert_eq!(input, json!({"command":"ls -la","timeout":30}));
+    }
+}
+
+#[test]
+fn whole_chat_distinguishes_wrapper_debris_native_calls_and_broken_bodies() {
+    let native =
+        json!({"type":"function","id":"call_9","function":{"name":"run","arguments":"{}"}});
+    let written = "<tool_call>run</tool_call>";
+    for (content, tools, want, finish) in [
+        (
+            "<tool_call>\n</｜DSML｜parameter>\n</｜DSML｜invoke>\n</",
+            json!([]),
+            "",
+            "stop",
+        ),
+        (written, json!([native]), written, "tool_calls"),
+    ] {
+        let v = json!({"id":"c1","choices":[{"message":{"content":content,"tool_calls":tools},"finish_reason":finish}],"usage":{"total_tokens":5}});
+        let raw = relay(Protocol::Chat)
+            .whole(v.to_string().into_bytes())
+            .unwrap();
+        let mut expected = v;
+        expected["choices"][0]["message"]["content"] = want.into();
+        assert_eq!(serde_json::from_slice::<Value>(&raw).unwrap(), expected);
+    }
+    for raw in [
+        "",
+        r#"{"choices":[{"message":{"content":"<tool_call>run</tool_call>"}"#,
+    ] {
+        assert_eq!(
+            relay(Protocol::Chat)
+                .whole(raw.as_bytes().to_vec())
+                .unwrap(),
+            raw.as_bytes()
+        );
+    }
+}
+
+#[test]
+fn unoffered_glm_and_invoke_stay_visible_and_invented_results_do_not() {
+    let glm = "<tool_call>other<arg_key>path</arg_key><arg_value>/</arg_value></tool_call>";
+    let plain = r#"Write it as <invoke name="other"><parameter name="p">/</parameter></invoke>, then stop."#;
+    let call = r#"<invoke name="run"><parameter name="q">x</parameter></invoke>"#;
+    let invented = format!("lead{call}\n*Result: done*\n{call}");
+    let mut chat = relay(Protocol::Chat);
+    let raw = delta(Protocol::Chat, glm)
+        + &frame(&json!({"choices":[{"delta":{},"finish_reason":"stop"}]}));
+    assert_eq!(send(&mut chat, &raw, true), raw);
+    let mut t = moepie_protocol::reply::Translation::new(
+        Protocol::Responses,
+        Protocol::Chat,
+        "m",
+        true,
+        "t",
+        0,
+    )
+    .with_tools(Names::new(["run"]), "t");
+    let translated =
+        String::from_utf8(t.push((raw + "data: [DONE]\n\n").as_bytes()).unwrap()).unwrap();
+    assert!(translated.contains(glm) && !translated.contains("function_call"));
+    for (s, visible, count) in [(glm, glm, 1), (plain, plain, 1), (&invented, "lead", 2)] {
+        let mut r = relay(Protocol::Responses);
+        let item = json!({"id":"m","type":"message","content":[{"type":"output_text","text":s}]});
+        let mut out = String::new();
+        for c in s.chars() {
+            out += &send(&mut r, &delta(Protocol::Responses, &c.to_string()), false);
+        }
+        out += &send(
+            &mut r,
+            &frame(&json!({"type":"response.output_item.done","output_index":0,"item":item})),
+            false,
+        );
+        out += &send(
+            &mut r,
+            &frame(
+                &json!({"type":"response.completed","response":{"status":"completed","output":[item]}}),
+            ),
+            true,
+        );
+        let events = rows(&out);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|v| v["type"] == "response.output_text.delta")
+                .filter_map(|v| v["delta"].as_str())
+                .collect::<String>(),
+            visible
+        );
+        let final_items = events.last().unwrap()["response"]["output"]
+            .as_array()
+            .unwrap();
+        assert_eq!(final_items.len(), count);
+        assert_eq!(final_items[0]["content"][0]["text"], visible);
+        if count == 2 {
+            assert_eq!(final_items[1]["arguments"], r#"{"q":"x"}"#);
+            assert!(!out.contains("Result"));
+        }
+        for e in events
+            .iter()
+            .filter(|e| e["type"] == "response.output_item.done")
+        {
+            assert_eq!(
+                e["item"],
+                final_items[e["output_index"].as_u64().unwrap() as usize]
+            );
+        }
+    }
+}
+
+#[test]
 fn messages_and_gemini_preserve_written_argument_bytes_and_thinking() {
     let args = r#"{"z":1.50, "a":12345678901234567890123}"#;
     let s = format!(r#"<tool_call>{{"name":"run","arguments":{args}}}</tool_call>"#);
