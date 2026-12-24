@@ -11,6 +11,7 @@ mod custom;
 mod empty_error;
 mod endings;
 mod errors;
+mod gemini;
 mod messages;
 
 const RESPONSES: &str = "/v1/responses";
@@ -186,6 +187,7 @@ async fn launch(target: &Target, up: &Upstream) -> Gateway {
 }
 
 pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases) {
+    gemini::shared(target, up, cases).await;
     messages::shared(target, up, cases).await;
     endings::exercise(target, up, cases).await;
     let g = launch(target, up).await;
@@ -264,6 +266,7 @@ pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases
 }
 
 pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cases) {
+    gemini::local(target, up, cases).await;
     messages::local(target, up, cases).await;
     let g = launch(target, up).await;
     for (path, model) in [(CHAT, "chat/m"), (RESPONSES, "resp/m")] {

@@ -117,9 +117,8 @@ impl Decoder {
                 out.push(Event::Stop(stop));
             }
         }
-        if !self.gemini.candidate && !string(&v["promptFeedback"]["blockReason"]).is_empty() {
-            out.push(Event::Stop(Stop::Filter));
-        }
+        // promptFeedback without a candidate carries no answer. A safety
+        // finishReason on a candidate is different and maps to Stop::Filter.
         if v["usageMetadata"].is_object() {
             out.push(Event::Usage(usage::read(&v["usageMetadata"], self.wire)));
         }

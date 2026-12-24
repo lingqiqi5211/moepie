@@ -321,6 +321,10 @@ pub struct Gateway {
 }
 
 impl Gateway {
+    pub fn signatures(&self) -> PathBuf {
+        self._home.path("gemini-signatures")
+    }
+
     #[cfg(unix)]
     pub async fn terminate(&mut self) {
         self.child.0.signal(libc::SIGTERM).unwrap();

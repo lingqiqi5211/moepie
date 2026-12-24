@@ -98,6 +98,11 @@ pub(super) fn failure(
             }
             return (status, detail);
         }
+        Error::Blocked => {
+            let mut detail = named_error(provider, "request refused by the safety filter");
+            detail.kind = error_kind(StatusCode::BAD_REQUEST).into();
+            return (StatusCode::BAD_REQUEST, detail);
+        }
         Error::Empty => "an empty reply (the model answered nothing; try again)",
         Error::Interrupted => "the reply ended before it was complete",
         Error::Read => "connection lost mid-reply (unexpected EOF)",

@@ -112,8 +112,17 @@ impl Codec {
 
     fn failure(&mut self, out: &mut Vec<u8>, error: Error, provider: &Provider) {
         let cut = error == Error::Read;
+        let code = match &error {
+            Error::Failed(data) => data["code"].as_u64(),
+            _ => None,
+        };
         let (_, detail) = diagnostics::failure(error, provider, true);
-        let detail = serde_json::to_value(detail).expect("error fields");
+        let mut detail = serde_json::to_value(detail).expect("error fields");
+        if matches!(self, Self::Gemini(_))
+            && let Some(code) = code
+        {
+            detail["code"] = code.into();
+        }
         match self {
             Self::Chat(_) => {
                 // The last complete data line can lack its record separator.
@@ -188,8 +197,24 @@ impl Input {
         }
     }
 
-    fn relay(self, codec: Codec, provider: Arc<Provider>) -> Body {
-        let chunks = stream::unfold(Some((self, codec, provider, false)), |state| async move {
+    async fn relay(mut self, mut codec: Codec, provider: Arc<Provider>) -> Result<Body, Error> {
+        // A native prompt rejection is still an HTTP 400. Wait for the
+        // first record only, even when it spans several network chunks.
+        let mut first = Vec::new();
+        let native = matches!(codec, Codec::Gemini(_));
+        while native && first.is_empty() {
+            let bytes = self.chunk().await?;
+            match codec.read(bytes.as_deref(), &mut first) {
+                Err(Error::Blocked) => return Err(Error::Blocked),
+                Err(error) => {
+                    codec.failure(&mut first, error, &provider);
+                    return Ok(Body::from(first));
+                }
+                Ok(true) => return Ok(Body::from(first)),
+                Ok(false) => (),
+            }
+        }
+        let chunks = stream::unfold(Some((self, codec, provider, native)), |state| async move {
             let (mut input, mut codec, provider, mut seen) = state?;
             let mut out = Vec::new();
             loop {
@@ -198,6 +223,9 @@ impl Input {
                     Ok(bytes) => {
                         seen = true;
                         codec.read(bytes.as_deref(), &mut out)
+                    }
+                    Err(Error::Read) if matches!(&codec,Codec::Gemini(g) if g.stopped()) => {
+                        Ok(true)
                     }
                     Err(Error::Read) => Err(codec.interrupted(&mut out)),
                     Err(e) => Err(e),
@@ -216,7 +244,9 @@ impl Input {
                 return (!out.is_empty()).then_some((Ok::<_, Infallible>(out), next));
             }
         });
-        Body::from_stream(chunks)
+        use futures_util::StreamExt;
+        let prefix = (!first.is_empty()).then_some(Ok::<_, Infallible>(first));
+        Ok(Body::from_stream(stream::iter(prefix).chain(chunks)))
     }
 
     async fn whole(mut self, codec: &mut Codec) -> Result<Vec<u8>, Error> {
@@ -277,7 +307,10 @@ pub(super) async fn respond(
     }
     let mut codec = Codec::new(client, dest, model, stream, aliases, provider);
     let body = if sse && output_stream {
-        input.relay(codec, provider.clone())
+        match input.relay(codec, provider.clone()).await {
+            Ok(body) => body,
+            Err(e) => return rejected(e, false),
+        }
     } else {
         let result = if sse {
             input.collect(&mut codec).await

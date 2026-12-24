@@ -26,6 +26,7 @@ pub const LIMIT: usize = 16 * 1024 * 1024;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     Invalid,
+    Blocked,
     Empty,
     Interrupted,
     Read,

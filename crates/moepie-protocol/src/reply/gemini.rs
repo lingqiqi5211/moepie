@@ -5,10 +5,20 @@ use crate::{array, chat::span, messages::Fields, sse, string, wire};
 use serde_json::{Value, json};
 
 pub fn failure(out: &mut Vec<u8>, detail: &Value) {
+    let (code, status) = match detail["code"].as_u64() {
+        Some(400) => (400, "INVALID_ARGUMENT"),
+        Some(401) => (401, "UNAUTHENTICATED"),
+        Some(403) => (403, "PERMISSION_DENIED"),
+        Some(404) => (404, "NOT_FOUND"),
+        Some(429) => (429, "RESOURCE_EXHAUSTED"),
+        Some(500) => (500, "INTERNAL"),
+        Some(503) => (503, "UNAVAILABLE"),
+        _ => (502, "UNAVAILABLE"),
+    };
     out.extend_from_slice(b"data: ");
     serde_json::to_writer(
         &mut *out,
-        &json!({"error":{"code":502,"status":"UNAVAILABLE","message":detail["message"]}}),
+        &json!({"error":{"code":code,"status":status,"message":detail["message"]}}),
     )
     .expect("error event");
     out.extend_from_slice(b"\n\n");
@@ -32,8 +42,15 @@ impl State {
         let v: Value = serde_json::from_slice(data).map_err(|_| Error::Invalid)?;
         check_failure(&v)?;
         let fields: Fields = serde_json::from_slice(data).map_err(|_| Error::Invalid)?;
+        let current = v.get("response").filter(|r| r.is_object()).unwrap_or(&v);
+        if !self.seen
+            && !string(&current["promptFeedback"]["blockReason"]).is_empty()
+            && array(&current["candidates"]).is_empty()
+        {
+            return Err(Error::Blocked);
+        }
         self.seen = true;
-        for c in array(&v["candidates"]) {
+        for c in array(&current["candidates"]) {
             self.candidate = true;
             self.stopped |= !string(&c["finishReason"]).is_empty();
         }
@@ -83,7 +100,11 @@ impl Gemini {
                     out.extend_from_slice(b": keepalive\n\n");
                 }
             } else if data.trim_ascii() != b"[DONE]" {
-                let bytes = self.state.record(&data)?;
+                let bytes = match self.state.record(&data) {
+                    Ok(bytes) => bytes,
+                    Err(Error::Invalid) => return Ok(false),
+                    Err(e) => return Err(e),
+                };
                 out.extend_from_slice(b"data: ");
                 out.extend(bytes);
                 out.extend_from_slice(b"\n\n");
@@ -94,6 +115,11 @@ impl Gemini {
             self.state.end()?;
         }
         Ok(())
+    }
+    /// A complete final record already reached the downstream. A later
+    /// transport error cannot retract that finishReason.
+    pub fn stopped(&self) -> bool {
+        self.state.stopped
     }
     pub fn interrupted(&mut self, out: &mut Vec<u8>) -> Error {
         if self.frames.recoverable()
