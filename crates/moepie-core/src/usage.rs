@@ -29,7 +29,7 @@ use jiff::{Timestamp, tz::TimeZone};
 pub use period::viewer_zone;
 pub use record::{Attempt, CompletedCall, Decode, Record, UpParts};
 pub use reported::{IngestRecord, IngestResult, IngestStatus};
-pub use writer::SqliteLedger;
+pub use writer::{CloseError, SqliteLedger};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

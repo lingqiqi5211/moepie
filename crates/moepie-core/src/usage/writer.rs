@@ -2,7 +2,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
@@ -15,6 +15,17 @@ use super::{CompletedCall, Error, database, export};
 
 const CAPACITY: usize = 4096;
 const BATCH: usize = 512;
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+const BUSY_WAIT: Duration = Duration::from_millis(250);
+
+#[derive(Debug, thiserror::Error)]
+#[error("usage shutdown: {unwritten} accepted calls not committed: {cause}")]
+pub struct CloseError {
+    /// Excludes committed calls still awaiting export and rejected attempts to enqueue.
+    pub unwritten: usize,
+    #[source]
+    pub cause: Error,
+}
 
 enum Message {
     Call(Box<CompletedCall>),
@@ -26,7 +37,8 @@ enum Message {
 struct Health {
     failed: OnceLock<String>,
     retrying: Mutex<Option<String>>,
-    closing: AtomicBool,
+    closing: OnceLock<(Instant, Duration)>,
+    outstanding: AtomicUsize,
     export: Mutex<Option<String>>,
 }
 
@@ -43,17 +55,31 @@ impl Health {
         Ok(())
     }
 
+    fn remaining(&self) -> Option<Duration> {
+        self.closing
+            .get()
+            .map(|(start, limit)| limit.saturating_sub(start.elapsed()))
+    }
+
     fn commit(&self, db: &mut Connection, batch: &[Box<CompletedCall>]) -> Result<(), Error> {
         let mut pause = Duration::from_millis(20);
         loop {
+            if let Some(left) = self.remaining() {
+                db.busy_timeout(BUSY_WAIT.min(left))?;
+            }
             match database::insert(db, batch) {
                 Ok(()) => {
+                    self.outstanding.fetch_sub(batch.len(), Ordering::Relaxed);
                     *self.retrying.lock().unwrap_or_else(PoisonError::into_inner) = None;
                     return Ok(());
                 }
-                Err(Error::Retry(message)) if !self.closing.load(Ordering::Acquire) => {
+                Err(Error::Retry(message)) => {
+                    let left = self.remaining().unwrap_or(Duration::MAX);
+                    if left.is_zero() {
+                        return Err(Error::Retry(message));
+                    }
                     *self.retrying.lock().unwrap_or_else(PoisonError::into_inner) = Some(message);
-                    thread::sleep(pause);
+                    thread::sleep(pause.min(left));
                     pause = (pause * 2).min(Duration::from_millis(500));
                 }
                 Err(e) => return Err(e),
@@ -73,7 +99,7 @@ impl Health {
 }
 
 /// One bounded queue and a dedicated writer per handle. Share the handle
-/// with `Arc`. Drop drains accepted messages, but only `flush` reports errors.
+/// with `Arc`. Prefer `close` to observe any calls left uncommitted.
 pub struct SqliteLedger {
     pub(super) path: PathBuf,
     pub(super) view: std::sync::RwLock<super::UsageView>,
@@ -88,7 +114,7 @@ impl SqliteLedger {
         let dir = std::path::absolute(directory)?;
         let db = database::open(&dir)?;
         // Surface contention promptly and keep the same batch for the next attempt.
-        db.busy_timeout(Duration::from_millis(250))?;
+        db.busy_timeout(BUSY_WAIT)?;
         let health = Arc::new(Health::default());
         // The compatibility export has independent health and recovery.
         let _ = health.sync(&db, &dir);
@@ -147,14 +173,17 @@ impl SqliteLedger {
         if self.health.failed.get().is_some() {
             return Err(self.stopped());
         }
-        self.queue
-            .as_ref()
-            .ok_or(Error::Stopped)?
-            .try_send(Message::Call(Box::new(call)))
-            .map_err(|e| match e {
+        let queue = self.queue.as_ref().ok_or(Error::Stopped)?;
+        // The worker can finish a commit before try_send returns. Count first
+        // and undo rejected sends. The final count is read after join.
+        self.health.outstanding.fetch_add(1, Ordering::Relaxed);
+        queue.try_send(Message::Call(Box::new(call))).map_err(|e| {
+            self.health.outstanding.fetch_sub(1, Ordering::Relaxed);
+            match e {
                 TrySendError::Full(_) => Error::Full,
                 TrySendError::Disconnected(_) => self.stopped(),
-            })
+            }
+        })
     }
 
     // A full queue means the writer is already scheduled to sync. The
@@ -192,15 +221,45 @@ impl SqliteLedger {
             }
         }
     }
+    /// Drain the writer. All batches share a five-second retry budget for
+    /// transient errors. An export failure alone has an unwritten count of zero.
+    pub fn close(self) -> Result<(), CloseError> {
+        self.close_with_timeout(CLOSE_WAIT)
+    }
+
+    /// The timeout bounds retries, not a filesystem operation already in progress.
+    pub fn close_with_timeout(mut self, timeout: Duration) -> Result<(), CloseError> {
+        self.shutdown(timeout)
+    }
+
+    fn shutdown(&mut self, timeout: Duration) -> Result<(), CloseError> {
+        let Some(worker) = self.worker.take() else {
+            return Ok(());
+        };
+        let _ = self.health.closing.set((Instant::now(), timeout));
+        self.queue.take();
+        let panicked = worker.join().is_err();
+        let unwritten = self.health.outstanding.load(Ordering::Relaxed);
+        let cause = if panicked || unwritten != 0 || self.health.failed.get().is_some() {
+            self.stopped()
+        } else if let Some(message) = self
+            .health
+            .export
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            Error::Export(message)
+        } else {
+            return Ok(());
+        };
+        Err(CloseError { unwritten, cause })
+    }
 }
 
 impl Drop for SqliteLedger {
     fn drop(&mut self) {
-        self.health.closing.store(true, Ordering::Release);
-        self.queue.take();
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+        let _ = self.shutdown(CLOSE_WAIT);
     }
 }
 
