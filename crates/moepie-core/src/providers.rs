@@ -6,11 +6,13 @@ mod plans;
 mod presets;
 mod request;
 mod settings;
+mod store;
 
 pub use keys::split_keys;
 pub use presets::{Preset, PresetChoice, PresetKind, PresetRegion, Presets, presets};
 pub use request::Conversation;
 pub use settings::*;
+pub use store::ProviderFile;
 
 use std::{
     collections::{HashMap, HashSet},

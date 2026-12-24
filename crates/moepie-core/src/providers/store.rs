@@ -1,0 +1,228 @@
+//! A provider edit is conditional. Unlike a StateFile update it must never
+//! start from a default, the in-memory snapshot or an older backup.
+
+use std::{
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+
+use crate::fs_store::{self, Access, FileLock};
+
+use super::{ProviderError, ProviderSet, ProviderSettings, ProviderStore, keys::fresh_id};
+
+/// The request path only clones `snapshot`. The service calls `reload` on a
+/// file change or a poll, off the async executor. A failed reload is reported
+/// to that caller and does not invalidate requests already in flight.
+pub struct ProviderFile {
+    path: PathBuf,
+    current: Mutex<Arc<ProviderSet>>,
+}
+
+impl ProviderFile {
+    /// Explicit first use. Never replace a file, even an unreadable one.
+    pub fn create(path: &Path) -> Result<Self, ProviderError> {
+        let path = target(path)?;
+        let _lock = lock(&path)?;
+        if read(&path)?.is_some() {
+            return Err(ProviderError::Exists);
+        }
+        let set = ProviderSet {
+            version: ProviderSet::VERSION,
+            providers: Vec::new(),
+        };
+        save(&path, None, &set)?;
+        Ok(Self {
+            path,
+            current: Mutex::new(Arc::new(set)),
+        })
+    }
+
+    /// Open the actual target of a link so aliases share a lock and backups.
+    pub fn open(path: &Path) -> Result<Self, ProviderError> {
+        let path = target(path)?;
+        let _lock = lock(&path)?;
+        let (set, _) = load(&path)?;
+        Ok(Self {
+            path,
+            current: Mutex::new(Arc::new(set)),
+        })
+    }
+
+    fn publish(&self, set: ProviderSet) -> Arc<ProviderSet> {
+        let next = Arc::new(set);
+        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = Arc::clone(&next);
+        next
+    }
+
+    fn change(
+        &self,
+        edit: impl FnOnce(&mut ProviderSet) -> Result<bool, ProviderError>,
+    ) -> Result<Arc<ProviderSet>, ProviderError> {
+        // Serialize reloads too. A slow reader must not publish a stale
+        // generation over a write that just finished.
+        let _lock = lock(&self.path)?;
+        let (mut set, bytes) = load(&self.path)?;
+        if edit(&mut set)? {
+            save(&self.path, Some(&bytes), &set)?;
+        } else {
+            replace(&self.path, Some(&bytes), &bytes)?;
+        }
+        Ok(self.publish(set))
+    }
+}
+
+impl ProviderStore for ProviderFile {
+    fn snapshot(&self) -> Arc<ProviderSet> {
+        Arc::clone(&self.current.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn reload(&self) -> Result<Arc<ProviderSet>, ProviderError> {
+        let _lock = lock(&self.path)?;
+        let (set, _) = load(&self.path)?;
+        Ok(self.publish(set))
+    }
+
+    fn insert(&self, mut provider: ProviderSettings) -> Result<Arc<ProviderSet>, ProviderError> {
+        self.change(|set| {
+            if set.get(&provider.id).is_some() {
+                return Err(ProviderError::Exists);
+            }
+            provider.validate()?;
+            provider.generation = fresh_id()?;
+            set.providers.push(provider);
+            Ok(true)
+        })
+    }
+
+    fn update(
+        &self,
+        id: &str,
+        revision: &str,
+        edit: impl FnOnce(&mut ProviderSettings) -> Result<(), ProviderError>,
+    ) -> Result<Arc<ProviderSet>, ProviderError> {
+        self.change(|set| {
+            let index = checked_index(set, id, revision)?;
+            let p = &mut set.providers[index];
+            edit(p)?;
+            if p.id != id {
+                return Err(ProviderError::Id);
+            }
+            p.validate()?;
+            if p.revision() == revision {
+                return Ok(false);
+            }
+            p.generation = fresh_id()?;
+            Ok(true)
+        })
+    }
+
+    fn delete(&self, id: &str, revision: &str) -> Result<Arc<ProviderSet>, ProviderError> {
+        self.change(|set| {
+            let index = checked_index(set, id, revision)?;
+            set.providers.remove(index);
+            Ok(true)
+        })
+    }
+}
+
+fn checked_index(set: &ProviderSet, id: &str, revision: &str) -> Result<usize, ProviderError> {
+    let i = set
+        .providers
+        .iter()
+        .position(|p| p.id == id)
+        .ok_or(ProviderError::NotFound)?;
+    if set.providers[i].revision() != revision {
+        return Err(ProviderError::Conflict);
+    }
+    Ok(i)
+}
+
+fn target(path: &Path) -> Result<PathBuf, ProviderError> {
+    match path.canonicalize() {
+        Ok(p) => Ok(p),
+        Err(e) if e.kind() == ErrorKind::NotFound && !path.is_symlink() => {
+            std::path::absolute(path).map_err(|_| ProviderError::Io)
+        }
+        Err(_) => Err(ProviderError::Io),
+    }
+}
+
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+fn lock(path: &Path) -> Result<FileLock, ProviderError> {
+    let lock =
+        FileLock::take(&beside(path, ".lock"), Duration::from_secs(10)).map_err(|e| {
+            match e.kind() {
+                ErrorKind::TimedOut => ProviderError::Busy,
+                _ => ProviderError::Io,
+            }
+        })?;
+    // A link installed in place of the resolved file would need a different lock.
+    if path.is_symlink() {
+        return Err(ProviderError::Io);
+    }
+    Ok(lock)
+}
+
+fn read(path: &Path) -> Result<Option<Vec<u8>>, ProviderError> {
+    fs_store::read(path).map_err(|_| ProviderError::Io)
+}
+
+fn load(path: &Path) -> Result<(ProviderSet, Vec<u8>), ProviderError> {
+    let bytes = read(path)?.ok_or(ProviderError::Missing)?;
+    match ProviderSet::parse(&bytes) {
+        Ok(set) => Ok((set, bytes)),
+        Err(problem) => {
+            keep_invalid(path, &bytes)?;
+            Err(problem)
+        }
+    }
+}
+
+fn keep_invalid(path: &Path, bytes: &[u8]) -> Result<(), ProviderError> {
+    // Repeated polls on the same malformed edit keep one copy. Never reuse
+    // another edit's slot, even if making a fresh backup is impossible.
+    for n in 1..=100 {
+        let copy = beside(path, &format!(".bad-{n}"));
+        if copy.is_symlink() {
+            continue;
+        }
+        match fs_store::read(&copy).map_err(|_| ProviderError::Backup)? {
+            Some(old) if old != bytes => continue,
+            _ => return private_copy(&copy, bytes),
+        }
+    }
+    Err(ProviderError::Backup)
+}
+
+fn private_copy(path: &Path, bytes: &[u8]) -> Result<(), ProviderError> {
+    if path.is_symlink() {
+        return Err(ProviderError::Backup);
+    }
+    fs_store::write_atomic(path, bytes, Access::Private).map_err(|_| ProviderError::Backup)
+}
+
+fn save(path: &Path, previous: Option<&[u8]>, set: &ProviderSet) -> Result<(), ProviderError> {
+    let mut bytes = serde_json::to_vec_pretty(set).map_err(|_| ProviderError::Invalid)?;
+    bytes.push(b'\n');
+    if let Some(old) = previous
+        && old != bytes
+    {
+        private_copy(&beside(path, ".bak"), old)?;
+    }
+    replace(path, previous, &bytes)
+}
+
+fn replace(path: &Path, previous: Option<&[u8]>, bytes: &[u8]) -> Result<(), ProviderError> {
+    // Catch an editor that ignored the lock while our edit was in progress.
+    if path.is_symlink() || read(path)?.as_deref() != previous {
+        return Err(ProviderError::Conflict);
+    }
+    fs_store::write_atomic(path, bytes, Access::Private).map_err(|_| ProviderError::Io)
+}
