@@ -288,12 +288,17 @@ pub(super) async fn relay_json(
 ) -> Result<Body, Error> {
     let mut rewrite = Reply::new(model, false);
     let mut preview = first.map(|bytes| bytes.to_vec()).unwrap_or_default();
-    let limit = if written.is_some() {
-        moepie_protocol::reply::LIMIT
-    } else {
-        64 * 1024
-    };
-    while preview.len() <= limit {
+    // Never hold a large ordinary Chat reply for a tool scan. Retain a
+    // possible marker in the preview, including a cut JSON escape for '<'.
+    let mut limit = 64 * 1024;
+    loop {
+        if preview.len() > limit {
+            if limit == 64 * 1024 && written.is_some() && Written::possible(&preview[..limit]) {
+                limit = moepie_protocol::reply::LIMIT;
+                continue;
+            }
+            break;
+        }
         let Some(chunk) = response.chunk().await.map_err(|_| Error::Read)? else {
             let bytes = rewrite.checked_whole(&preview)?;
             return Ok(Body::from(match &mut written {

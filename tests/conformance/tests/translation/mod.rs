@@ -13,6 +13,7 @@ mod endings;
 mod errors;
 mod gemini;
 mod messages;
+mod written;
 
 const RESPONSES: &str = "/v1/responses";
 const R_HEAD: &str = concat!(
@@ -279,6 +280,7 @@ pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cas
             "{path} reset after completed data line before blank line"
         ));
     }
+    written::exercise(&g, up, cases).await;
     custom::exercise(&g, up, cases).await;
     empty_error::exercise(&g, up, cases, false).await;
     errors::exercise(&g, up, cases).await;

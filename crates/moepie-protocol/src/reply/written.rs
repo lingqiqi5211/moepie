@@ -32,8 +32,14 @@ impl Written {
             Protocol::Responses => Relay::Responses(responses::Items::new(names, id)),
         }))
     }
+    /// A Chat preview may end partway through the escape for `<`.
+    pub fn possible(bytes: &[u8]) -> bool {
+        bytes.contains(&b'<')
+            || memchr::memmem::find(bytes, b"\\u003").is_some()
+            || (1..5).any(|n| bytes.ends_with(&b"\\u003"[..n]))
+    }
     pub fn whole(&mut self, bytes: Vec<u8>) -> Result<Vec<u8>, Error> {
-        if !bytes.contains(&b'<') && memchr::memmem::find(&bytes, b"\\u003").is_none() {
+        if !Self::possible(&bytes) {
             return Ok(bytes);
         }
         let changed = match &mut self.0 {

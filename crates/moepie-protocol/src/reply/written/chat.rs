@@ -101,7 +101,7 @@ impl Chat {
             } else if complete || end {
                 self.line(piece, out)?;
             } else if piece.starts_with(b"data:")
-                && (self.lane.pending() || piece.contains(&b'<') || piece.contains(&b'\\'))
+                && (self.lane.pending() || Written::possible(piece))
                 && piece.len() <= crate::reply::LIMIT
             {
                 self.partial.extend_from_slice(piece);

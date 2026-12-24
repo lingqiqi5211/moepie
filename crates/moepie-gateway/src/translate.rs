@@ -256,6 +256,18 @@ impl Input {
                     Err(Error::Read) => Err(codec.interrupted(&mut out)),
                     Err(e) => Err(e),
                 };
+                // A split text delta can consume the number the native codec
+                // reserved for response.failed. Pass that terminal and any
+                // deferred item.done through the same numbering as the text.
+                let result = match result {
+                    Err(error)
+                        if input.written.is_some() && matches!(codec, Codec::Responses(_)) =>
+                    {
+                        codec.failure(&mut out, error, &provider);
+                        Ok(true)
+                    }
+                    other => other,
+                };
                 // Hyper may discard queued frames on a body error. Keep the
                 // entire good prefix, append the failure and close normally.
                 let next = match input.filter(result, &mut out) {
