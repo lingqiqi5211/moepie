@@ -99,21 +99,7 @@ impl Decoder {
             let reason = string(&cand["finishReason"]);
             if !reason.is_empty() && !self.gemini.stopped {
                 self.gemini.stopped = true;
-                let stop = match reason {
-                    "MAX_TOKENS" => Stop::Limit,
-                    "STOP"
-                    | "FINISH_REASON_UNSPECIFIED"
-                    | "OTHER"
-                    | "MALFORMED_FUNCTION_CALL"
-                    | "UNEXPECTED_TOOL_CALL" => {
-                        if self.calls.is_empty() {
-                            Stop::End
-                        } else {
-                            Stop::Tools
-                        }
-                    }
-                    _ => Stop::Filter,
-                };
+                let stop = Stop::reason(Protocol::Gemini, reason, !self.calls.is_empty());
                 out.push(Event::Stop(stop));
             }
         }

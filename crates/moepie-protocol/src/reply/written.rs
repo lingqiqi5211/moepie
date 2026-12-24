@@ -7,7 +7,9 @@ mod messages;
 mod responses;
 use super::{Error, kind::*};
 use crate::{
-    Protocol, sse,
+    Protocol,
+    ir::Stop,
+    sse,
     textcalls::{Call, Names, Stream},
 };
 use serde_json::{Value, json};
@@ -106,9 +108,13 @@ fn send(out: &mut Vec<u8>, kind: &str, v: Value) {
     super::messages::send(out, kind, v);
 }
 
-fn whole_text(lane: &mut Stream, text: &str) -> Result<Option<(String, Vec<Call>)>, Error> {
+fn whole_text(
+    lane: &mut Stream,
+    text: &str,
+    stop: Stop,
+) -> Result<Option<(String, Vec<Call>)>, Error> {
     let mut prefix = lane.push(text.into())?;
-    let last = lane.finish();
+    let last = lane.stop(stop);
     prefix.push_str(&last.text);
     if prefix == text {
         return Ok(None);

@@ -12,6 +12,40 @@ use crate::{
 use serde_json::Value;
 use std::collections::HashMap;
 
+impl Stop {
+    // The native written-call filter and translated events must agree about
+    // which endings can leave an argument unfinished.
+    pub(super) fn reason(wire: Protocol, reason: &str, tools: bool) -> Self {
+        match reason {
+            "length"
+            | "max_tokens"
+            | "max_output_tokens"
+            | "model_context_window_exceeded"
+            | "MAX_TOKENS"
+            | "incomplete" => Self::Limit,
+            "refusal" | "content_filter" | "content-filter" | "SAFETY" => Self::Filter,
+            "tool_use" | "tool_calls" | "function_call" if wire == Protocol::Messages => {
+                Self::Tools
+            }
+            ""
+            | "STOP"
+            | "FINISH_REASON_UNSPECIFIED"
+            | "OTHER"
+            | "MALFORMED_FUNCTION_CALL"
+            | "UNEXPECTED_TOOL_CALL" => {
+                if tools {
+                    Self::Tools
+                } else {
+                    Self::End
+                }
+            }
+            _ if wire == Protocol::Gemini => Self::Filter,
+            _ if tools => Self::Tools,
+            _ => Self::End,
+        }
+    }
+}
+
 pub(super) struct Decoder {
     pub(super) wire: Protocol,
     id: String,
@@ -240,12 +274,11 @@ impl Decoder {
                 }
             }
             if let Some(reason) = choice["finish_reason"].as_str().filter(|s| !s.is_empty()) {
-                out.push(Event::Stop(match reason {
-                    "length" => Stop::Limit,
-                    "content_filter" | "content-filter" => Stop::Filter,
-                    _ if !self.calls.is_empty() => Stop::Tools,
-                    _ => Stop::End,
-                }));
+                out.push(Event::Stop(Stop::reason(
+                    Protocol::Chat,
+                    reason,
+                    !self.calls.is_empty(),
+                )));
             }
             if whole {
                 break;

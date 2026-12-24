@@ -53,13 +53,7 @@ impl Decoder {
             return;
         }
         self.messages.stopped = true;
-        let reason = match reason {
-            "max_tokens" | "model_context_window_exceeded" | "length" => Stop::Limit,
-            "refusal" | "content_filter" | "content-filter" => Stop::Filter,
-            "tool_use" | "tool_calls" | "function_call" => Stop::Tools,
-            _ if !self.calls.is_empty() => Stop::Tools,
-            _ => Stop::End,
-        };
+        let reason = Stop::reason(Protocol::Messages, reason, !self.calls.is_empty());
         out.push(Event::Stop(reason));
     }
 

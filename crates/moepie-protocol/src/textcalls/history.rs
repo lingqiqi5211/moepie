@@ -19,13 +19,13 @@ fn remove(text: &str, names: &Names) -> Option<String> {
     let at = Prose::default().find(text)?;
     let block = &text[at..];
     let (call, rest) = if let Some(s) = block.strip_prefix("<tool_call>") {
-        parse::tool(s.trim_ascii_start(), names)?
+        parse::tool(s.trim_ascii_start(), names, false)?
     } else {
         let t = tag(block)?;
         if t.kind != "invoke" || t.close {
             return None;
         }
-        parse::invoke(t.name?, t.after, names)?
+        parse::invoke(t.name?, t.after, names, false)?
     };
     if !block[..block.len() - rest.len()].trim_end().ends_with('>') {
         return None;

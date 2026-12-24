@@ -282,6 +282,111 @@ fn responses_without_item_done_reserve_existing_output_indices() {
 }
 
 #[test]
+fn cutoff_requires_complete_delimiters_in_native_and_translated_replies() {
+    use Protocol::*;
+    use moepie_protocol::reply::Translation;
+    let call = r#"<invoke name="run"><parameter name="key">42</parameter></invoke>"#;
+    let cut = r#"<invoke name="run"><parameter name="key">4"#;
+    let mut cases = vec![
+        cut.to_string(),
+        format!("{cut}</invoke>"),
+        format!("{cut}</parameter>"),
+        format!("{call}\n{cut}"),
+        format!("<function_calls>{call}"),
+        cut.replace('<', "<｜DSML｜"),
+        r#"<tool_call>{"name":"run","arguments":{}}"#.into(),
+        r#"<tool_call>{"name":"run"><parameter name="key">4</tool_call>"#.into(),
+        "<tool_call>run<arg_key>key</arg_key><arg_value>4</arg_value>".into(),
+        "<tool_call>run".into(),
+    ];
+    cases.push(call.into());
+    for text in cases {
+        for (p, reason, filter) in [
+            (Chat, "length", false),
+            (Chat, "content_filter", true),
+            (Messages, "max_tokens", false),
+            (Messages, "refusal", true),
+            (Gemini, "MAX_TOKENS", false),
+            (Gemini, "SAFETY", true),
+            (Responses, "incomplete", false),
+        ] {
+            let part = json!({"type":"output_text","text":text});
+            let v = match p {
+                Chat => json!({"choices":[{"message":{"content":text},"finish_reason":reason}]}),
+                Messages => json!({"content":[{"type":"text","text":text}],"stop_reason":reason}),
+                Gemini => {
+                    json!({"candidates":[{"content":{"parts":[{"text":text}]},"finishReason":reason}]})
+                }
+                Responses => {
+                    json!({"status":reason,"output":[{"id":"m","type":"message","content":[part]}]})
+                }
+            };
+            let input = v.to_string().into_bytes();
+            let whole = relay(p).whole(input.clone()).unwrap();
+            let mut r = relay(p);
+            let mut out = String::new();
+            if p == Messages {
+                out += &send(
+                    &mut r,
+                    &frame(
+                        &json!({"type":"content_block_start","content_block":{"type":"text","text":""},"index":2}),
+                    ),
+                    false,
+                );
+            }
+            for piece in text.as_str().split_inclusive('>') {
+                out += &send(&mut r, &delta(p, piece), false);
+            }
+            let end = match p {
+                Chat => json!({"choices":[{"delta":{},"finish_reason":reason}]}),
+                Messages => json!({"type":"message_delta","delta":{"stop_reason":reason}}),
+                Gemini => json!({"candidates":[{"index":1,"finishReason":reason}]}),
+                Responses => json!({"type":"response.incomplete","response":v}),
+            };
+            out += &send(&mut r, &frame(&end), true);
+            let mut t = Translation::new(Chat, p, "m", false, "turn", 0)
+                .with_tools(Names::new(["run"]), "turn");
+            let translated: Value = serde_json::from_slice(&t.whole(&input).unwrap()).unwrap();
+            let choice = &translated["choices"][0];
+            if text == call {
+                assert!(out.contains(r#""name":"run""#), "{out}");
+                assert!(
+                    String::from_utf8(whole)
+                        .unwrap()
+                        .contains(r#""name":"run""#)
+                );
+                assert_eq!(
+                    choice["message"]["tool_calls"][0]["function"]["arguments"],
+                    r#"{"key":42}"#
+                );
+            } else {
+                assert_eq!(serde_json::from_slice::<Value>(&whole).unwrap(), v, "{p:?}");
+                assert_eq!(choice["message"]["content"], text, "{choice}");
+                assert_eq!(
+                    choice["finish_reason"],
+                    if filter { "content_filter" } else { "length" }
+                );
+                assert!(
+                    !out.contains(r#""name":"run""#) && out.contains(reason),
+                    "{out}"
+                );
+                let events = rows(&out);
+                let received: String = events
+                    .iter()
+                    .filter_map(|e| match p {
+                        Chat => e["choices"][0]["delta"]["content"].as_str(),
+                        Responses => e["delta"].as_str(),
+                        Messages => e["delta"]["text"].as_str(),
+                        Gemini => e["candidates"][0]["content"]["parts"][0]["text"].as_str(),
+                    })
+                    .collect();
+                assert_eq!(received, text, "{out}");
+            }
+        }
+    }
+}
+
+#[test]
 fn messages_and_gemini_preserve_written_argument_bytes_and_thinking() {
     let args = r#"{"z":1.50, "a":12345678901234567890123}"#;
     let s = format!(r#"<tool_call>{{"name":"run","arguments":{args}}}</tool_call>"#);

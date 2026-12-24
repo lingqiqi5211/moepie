@@ -96,7 +96,7 @@ struct Hermes<'a> {
     input: Option<&'a RawValue>,
 }
 
-fn hermes<'a>(s: &'a str, names: &Names) -> Option<(Call, &'a str)> {
+fn hermes<'a>(s: &'a str, names: &Names, strict: bool) -> Option<(Call, &'a str)> {
     let (raw, rest) = object(s)?;
     let h: Hermes = serde_json::from_str(&raw).ok()?;
     if !names.contains(&h.name) {
@@ -123,7 +123,7 @@ fn hermes<'a>(s: &'a str, names: &Names) -> Option<(Call, &'a str)> {
     let next = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || "}]\"'>".contains(c));
     let after = if let Some(end) = next.strip_prefix("</tool_call>") {
         end
-    } else if !next.starts_with('<') && next.contains("</tool_call>") {
+    } else if strict || (!next.starts_with('<') && next.contains("</tool_call>")) {
         return None;
     } else {
         rest
@@ -137,7 +137,7 @@ fn hermes<'a>(s: &'a str, names: &Names) -> Option<(Call, &'a str)> {
     ))
 }
 
-fn parameters<'a>(s: &'a str, names: &Names) -> Option<(Call, &'a str)> {
+fn parameters<'a>(s: &'a str, names: &Names, strict: bool) -> Option<(Call, &'a str)> {
     let b = s
         .strip_prefix('{')?
         .trim_ascii_start()
@@ -170,13 +170,16 @@ fn parameters<'a>(s: &'a str, names: &Names) -> Option<(Call, &'a str)> {
             })
             .map_or(p.after.len(), |(i, _)| i);
         let (val, tail) = p.after.split_at(end);
+        if strict && !tail.starts_with("</parameter>") {
+            return None;
+        }
         args.add(key, marks::cut(val.trim_matches(['\r', '\n'])), false);
         rest = tail
             .strip_prefix("</parameter>")
             .unwrap_or(tail)
             .trim_ascii_start();
     }
-    if args.pairs.is_empty() {
+    if args.pairs.is_empty() || (strict && !rest.starts_with("</tool_call>")) {
         return None;
     }
     Some((
@@ -190,7 +193,7 @@ pub(super) fn glm_name(s: &str) -> &str {
         .find(|c: char| c.is_ascii_whitespace() || "<>{}\"".contains(c))
         .unwrap_or(s.len())]
 }
-fn glm<'a>(s: &'a str, names: &Names) -> Option<(Call, &'a str)> {
+fn glm<'a>(s: &'a str, names: &Names, strict: bool) -> Option<(Call, &'a str)> {
     let name = glm_name(s);
     if !names.contains(name) {
         return None;
@@ -208,42 +211,65 @@ fn glm<'a>(s: &'a str, names: &Names) -> Option<(Call, &'a str)> {
     }
     if let Some(end) = rest.strip_prefix("</tool_call>") {
         rest = end;
-    } else if !rest.is_empty() && !rest.starts_with("<tool_call>") {
+    } else if strict || (!rest.is_empty() && !rest.starts_with("<tool_call>")) {
         return None;
     }
     Some((args.call(name), rest))
 }
 
-pub(super) fn tool<'a>(s: &'a str, names: &Names) -> Option<(Call, &'a str)> {
+pub(super) fn tool<'a>(s: &'a str, names: &Names, strict: bool) -> Option<(Call, &'a str)> {
     if s.starts_with('{') {
-        parameters(s, names).or_else(|| hermes(s, names))
+        parameters(s, names, strict).or_else(|| hermes(s, names, strict))
     } else {
-        glm(s, names)
+        glm(s, names, strict)
     }
 }
 
-pub(super) fn invoke<'a>(name: &str, s: &'a str, names: &Names) -> Option<(Call, &'a str)> {
+pub(super) fn invoke<'a>(
+    name: &str,
+    s: &'a str,
+    names: &Names,
+    strict: bool,
+) -> Option<(Call, &'a str)> {
     if !names.contains(name) {
         return None;
     }
     let mut args = Args::default();
     let mut param = None;
-    let mut rest = "";
+    let mut rest = None;
     for (i, _) in s.match_indices('<') {
         let Some(t) = tag(&s[i..]) else {
             continue;
         };
         if t.kind == "invoke" {
-            rest = if t.close { t.after } else { &s[i..] };
+            if strict && (!t.close || param.is_some()) {
+                return None;
+            }
+            rest = Some(if t.close { t.after } else { &s[i..] });
             break;
         }
         if t.kind == "parameter" {
             if let Some(key) = t.name.filter(|k| !k.is_empty() && !t.close) {
+                if strict && param.is_some() {
+                    return None;
+                }
                 param = Some((key, s.len() - t.after.len(), t.literal));
             } else if let Some((key, start, literal)) = param.take() {
+                if strict && !t.close {
+                    return None;
+                }
                 args.add(key, &s[start..i], literal);
+            } else if strict {
+                return None;
             }
         }
     }
-    Some((args.call(name), rest))
+    Some((
+        args.call(name),
+        if strict {
+            rest?
+        } else {
+            rest.unwrap_or_default()
+        },
+    ))
 }

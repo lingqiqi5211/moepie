@@ -82,7 +82,8 @@ pub struct Call {
 /// None keeps the text verbatim. An empty call list means wrapper debris
 /// only. Once the model invents a result, subsequent calls depend on that
 /// nonexistent result and cannot be run.
-fn parse(mut rest: &str, names: &Names) -> Option<Vec<Call>> {
+fn parse(mut rest: &str, names: &Names, strict: bool) -> Option<Vec<Call>> {
+    let mut wrappers = Vec::new();
     let mut calls = Vec::new();
     let mut wrapper = false;
     loop {
@@ -94,11 +95,14 @@ fn parse(mut rest: &str, names: &Names) -> Option<Vec<Call>> {
         if let Some(s) = rest.strip_prefix("<tool_call>") {
             let s = s.trim_ascii_start();
             if s.starts_with('<') || s.is_empty() {
+                if strict {
+                    wrappers.push("tool_call");
+                }
                 wrapper = true;
                 rest = s;
                 continue;
             }
-            let (c, next) = parse::tool(s, names)?;
+            let (c, next) = parse::tool(s, names, strict)?;
             calls.push(c);
             rest = next;
             continue;
@@ -114,12 +118,21 @@ fn parse(mut rest: &str, names: &Names) -> Option<Vec<Call>> {
         }
         if let Some(t) = tag(rest) {
             if t.kind == "invoke" && !t.close {
-                let (c, next) = parse::invoke(t.name?, t.after, names)?;
+                let (c, next) = parse::invoke(t.name?, t.after, names, strict)?;
                 calls.push(c);
                 rest = next;
                 continue;
             }
             if t.wrapper() {
+                if strict {
+                    if t.close {
+                        if wrappers.pop()? != t.kind {
+                            return None;
+                        }
+                    } else {
+                        wrappers.push(t.kind);
+                    }
+                }
                 wrapper = true;
                 rest = t.after;
                 continue;
@@ -143,6 +156,9 @@ fn parse(mut rest: &str, names: &Names) -> Option<Vec<Call>> {
             return None;
         }
         break;
+    }
+    if strict && (!wrappers.is_empty() || calls.is_empty() || rest.starts_with('<')) {
+        return None;
     }
     (wrapper || !calls.is_empty()).then_some(calls)
 }
@@ -365,9 +381,15 @@ impl Stream {
         Ok(text)
     }
     pub fn finish(&mut self) -> Finish {
+        self.stop(crate::ir::Stop::End)
+    }
+    // Never infer a missing argument or delimiter when the provider itself
+    // reports a cutoff. Treat a sequence with an unfinished tail atomically.
+    pub(crate) fn stop(&mut self, reason: crate::ir::Stop) -> Finish {
+        let strict = matches!(reason, crate::ir::Stop::Limit | crate::ir::Stop::Filter);
         if !self.held.is_empty()
             && (self.native || !marks::bare_opener(&self.held))
-            && let Some(calls) = parse(&self.held, &self.names)
+            && let Some(calls) = parse(&self.held, &self.names, strict)
             && (!self.native || calls.is_empty())
         {
             self.release();

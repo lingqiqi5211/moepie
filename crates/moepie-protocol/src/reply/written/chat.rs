@@ -33,12 +33,14 @@ impl Chat {
             return Ok(None);
         }
         let ch = &mut v["choices"][0];
+        let stop = Stop::reason(Protocol::Chat, string(&ch["finish_reason"]), false);
         let m = &mut ch["message"];
         let native = !array(&m["tool_calls"]).is_empty();
         if native {
             self.lane.native();
         }
-        let Some((mut prefix, calls)) = whole_text(&mut self.lane, string(&m["content"]))? else {
+        let Some((mut prefix, calls)) = whole_text(&mut self.lane, string(&m["content"]), stop)?
+        else {
             return Ok(None);
         };
         if native {
@@ -159,7 +161,11 @@ impl Chat {
                 }
             }
             if finish {
-                let settled = self.lane.finish();
+                let settled = self.lane.stop(Stop::reason(
+                    Protocol::Chat,
+                    string(&v["choices"][0]["finish_reason"]),
+                    false,
+                ));
                 if changed && v["choices"][0]["delta"]["content"].is_string() {
                     let prefix = v["choices"][0]["delta"]
                         .as_object_mut()

@@ -22,6 +22,7 @@ impl Blocks {
         let Ok(mut v) = serde_json::from_slice::<Value>(bytes) else {
             return Ok(None);
         };
+        let stop = Stop::reason(Protocol::Messages, string(&v["stop_reason"]), false);
         let Some(parts) = v.get_mut("content").and_then(Value::as_array_mut) else {
             return Ok(None);
         };
@@ -34,7 +35,7 @@ impl Blocks {
         let Some(last) = parts.last_mut().filter(|p| p["type"] == "text") else {
             return Ok(None);
         };
-        let Some((prefix, calls)) = whole_text(&mut self.lane, string(&last["text"]))? else {
+        let Some((prefix, calls)) = whole_text(&mut self.lane, string(&last["text"]), stop)? else {
             return Ok(None);
         };
         let prefix = prefix.trim_ascii_end();
@@ -119,7 +120,16 @@ impl Blocks {
                 self.text = None;
             }
             MESSAGE_DELTA if self.lane.pending() => {
-                let settled = self.lane.finish();
+                let reason = v["delta"]["stop_reason"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| string(&v["stop_reason"]));
+                if reason.is_empty() {
+                    return Ok(false);
+                }
+                let settled = self
+                    .lane
+                    .stop(Stop::reason(Protocol::Messages, reason, false));
                 self.close(out, settled.text, !settled.calls.is_empty());
                 if !settled.calls.is_empty() {
                     for c in settled.calls {

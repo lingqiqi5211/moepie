@@ -42,6 +42,7 @@ impl Items {
         let Ok(mut v) = serde_json::from_slice::<Value>(bytes) else {
             return Ok(None);
         };
+        let stop = Stop::reason(Protocol::Responses, string(&v["status"]), false);
         let Some(items) = v.get_mut("output").and_then(Value::as_array_mut) else {
             return Ok(None);
         };
@@ -58,7 +59,7 @@ impl Items {
                 .rev()
                 .filter(|p| p["type"] == "output_text")
             {
-                let Some((mut text, calls)) = whole_text(&mut self.lane, string(&p["text"]))?
+                let Some((mut text, calls)) = whole_text(&mut self.lane, string(&p["text"]), stop)?
                 else {
                     continue;
                 };
@@ -152,7 +153,12 @@ impl Items {
             self.lane.native();
         }
         let held = self.lane.suffix().to_owned();
-        let result = self.lane.finish();
+        let stop = if v["type"] == INCOMPLETE {
+            Stop::Limit
+        } else {
+            Stop::reason(Protocol::Responses, string(&v["response"]["status"]), false)
+        };
+        let result = self.lane.stop(stop);
         if !result.text.is_empty() {
             self.text(out, result.text);
             self.release(out);
@@ -237,13 +243,13 @@ impl Items {
                 self.done.push(record.into());
                 return Ok(true);
             }
-            COMPLETED if self.lane.pending() => {
+            COMPLETED | INCOMPLETE if self.lane.pending() => {
                 if self.complete(&mut v, out) {
                     replace(record, out, &v);
                     return Ok(true);
                 }
             }
-            INCOMPLETE | FAILED | "error" => self.release(out),
+            FAILED | "error" => self.release(out),
             _ => (),
         }
         self.numbered(record, v, out);

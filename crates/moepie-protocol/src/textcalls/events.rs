@@ -45,7 +45,7 @@ impl Events {
                     }
                 }
                 Event::Stop(ref mut stop) => {
-                    let result = self.lane.finish();
+                    let result = self.lane.stop(*stop);
                     if !result.text.is_empty() {
                         out.push(Event::Text(result.text));
                     }

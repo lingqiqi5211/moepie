@@ -79,7 +79,11 @@ impl Candidates {
             }
             if stop && t.pending() {
                 edited = true;
-                let result = t.finish();
+                let result = t.stop(Stop::reason(
+                    Protocol::Gemini,
+                    string(&c["finishReason"]),
+                    false,
+                ));
                 if !result.text.is_empty() {
                     keep.push(json!({"text":result.text}));
                 }
