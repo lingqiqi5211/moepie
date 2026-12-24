@@ -1,6 +1,10 @@
 //! Immutable, credential-free views of configured and discovered models.
 //! Build off the request path. A reader keeps one `Arc<Snapshot>` for a turn.
 
+mod cache;
+mod schedule;
+pub use cache::{LiveCache, MetadataCache, SourcesResult};
+pub use schedule::{FIRST_LIST_CHECK, LIST_CHECK, METADATA_CHECK, Schedule, refresh_interval};
 mod facts;
 mod family;
 mod fetch;

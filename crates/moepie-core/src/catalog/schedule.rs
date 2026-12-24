@@ -1,0 +1,266 @@
+//! Scheduling decisions consume timestamps only. The host owns cancellation
+//! and invokes refreshes on its background beat.
+use super::{Discovery, FetchError, Listing, Live, Metadata, Preferences, Refresh, merge};
+use crate::providers::{ProviderError, ProviderSettings, ProviderStore};
+use jiff::Timestamp;
+use regex_lite::Regex;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
+
+pub const FIRST_LIST_CHECK: Duration = Duration::from_secs(30);
+pub const LIST_CHECK: Duration = Duration::from_secs(60);
+pub const METADATA_CHECK: Duration = Duration::from_secs(3600);
+
+pub fn refresh_interval(raw: &str) -> Result<Option<Duration>, FetchError> {
+    let text = raw.trim().to_lowercase();
+    let mut left = text.as_str();
+    if matches!(left, "" | "off" | "never" | "no" | "none" | "0" | "-") {
+        return Ok(None);
+    }
+    let mut secs = 0.;
+    while !left.is_empty() {
+        let i = left
+            .find(|c: char| c != '.' && !c.is_ascii_digit())
+            .ok_or(FetchError::Invalid)?;
+        let n = left[..i].parse::<f64>().map_err(|_| FetchError::Invalid)?;
+        left = &left[i..];
+        let (unit, scale) = [
+            ("d", 86400.),
+            ("h", 3600.),
+            ("ms", 0.001),
+            ("m", 60.),
+            ("s", 1.),
+            ("us", 0.000001),
+            ("µs", 0.000001),
+            ("ns", 0.000000001),
+        ]
+        .into_iter()
+        .find(|(u, _)| left.starts_with(u))
+        .ok_or(FetchError::Invalid)?;
+        left = &left[unit.len()..];
+        if unit == "d" && (!left.is_empty() || secs != 0.) {
+            return Err(FetchError::Invalid);
+        }
+        secs += n * scale;
+    }
+    if !(600.0..=9223372036.0).contains(&secs) {
+        return Err(FetchError::Invalid);
+    }
+    Ok(Some(Duration::from_secs_f64(secs)))
+}
+fn elapsed(now: Timestamp, then: Option<Timestamp>, interval: Duration) -> bool {
+    then.is_none_or(|at| now.as_nanosecond() - at.as_nanosecond() >= interval.as_nanos() as i128)
+}
+#[derive(Default)]
+pub struct Schedule {
+    attempts: HashMap<String, Timestamp>,
+    last_metadata: Option<Timestamp>,
+    retry: Duration,
+}
+impl Schedule {
+    pub fn list_due(
+        &mut self,
+        p: &ProviderSettings,
+        last: Option<Timestamp>,
+        now: Timestamp,
+    ) -> bool {
+        if !p.enabled || p.account_only || merge::decisions_only(p) {
+            return false;
+        }
+        let Ok(d) = Discovery::read(p) else {
+            return false;
+        };
+        if merge::static_plan(p, &d) && !p.plans_mixed(now) {
+            return false;
+        }
+        let every = if d.refresh_every.trim().is_empty()
+            && matches!(p.preset.as_deref(), Some("opencode-zen" | "opencode-go"))
+        {
+            Duration::from_secs(21600)
+        } else {
+            let Ok(Some(every)) = refresh_interval(&d.refresh_every) else {
+                return false;
+            };
+            every
+        };
+        if !elapsed(now, last, every)
+            || !elapsed(
+                now,
+                self.attempts.get(&p.id).copied(),
+                every.min(Duration::from_secs(900)),
+            )
+        {
+            return false;
+        }
+        self.attempts.insert(p.id.clone(), now);
+        true
+    }
+    pub fn metadata_due(&mut self, last: Option<Timestamp>, missing: bool, now: Timestamp) -> bool {
+        let age = Duration::from_secs(if missing { 21600 } else { 86400 });
+        let threshold = if missing { age } else { self.retry };
+        if !elapsed(now, last, age) || !elapsed(now, self.last_metadata, threshold) {
+            return false;
+        }
+        self.last_metadata = Some(now);
+        true
+    }
+    pub fn metadata_finished(&mut self, success: bool) -> Duration {
+        if success {
+            self.retry = Duration::ZERO;
+            return METADATA_CHECK;
+        }
+        self.retry = (self.retry * 2).clamp(Duration::from_secs(120), METADATA_CHECK);
+        self.retry
+    }
+}
+fn write<T: serde::Serialize>(
+    p: &mut ProviderSettings,
+    key: &str,
+    value: T,
+) -> Result<(), ProviderError> {
+    p.discovery.insert(
+        key.into(),
+        serde_json::value::to_raw_value(&value).map_err(|_| ProviderError::Invalid)?,
+    );
+    Ok(())
+}
+fn compile(rule: &str) -> Result<Regex, ProviderError> {
+    let pattern = if let Some(re) = rule.strip_prefix("re:") {
+        if re.trim().is_empty() {
+            return Err(ProviderError::Invalid);
+        }
+        re.to_owned()
+    } else if rule.contains('*') {
+        rule.split('*')
+            .map(regex_lite::escape)
+            .collect::<Vec<_>>()
+            .join(".*")
+    } else {
+        return Err(ProviderError::Invalid);
+    };
+    Regex::new(&format!("(?i)^(?:{pattern})$")).map_err(|_| ProviderError::Invalid)
+}
+impl Discovery {
+    /// Normalize a new rule set before changing a provider. With no previous
+    /// list, Refresh::apply also matches rows already in the current list.
+    pub fn clean_rules(rules: &[String]) -> Result<Vec<String>, ProviderError> {
+        let mut out = Vec::new();
+        for rule in rules.iter().map(|s| s.trim()).filter(|r| !r.is_empty()) {
+            if !out.iter().any(|s| s == rule) {
+                compile(rule)?;
+                out.push(rule.to_owned());
+            }
+        }
+        Ok(out)
+    }
+}
+impl Refresh {
+    /// Apply changes to the exact record used for this request. Never overwrite
+    /// a manual edit, a broken configuration or an explicit header choice.
+    pub fn apply(
+        &self,
+        store: &impl ProviderStore,
+        source: &ProviderSettings,
+        old: Option<&Live>,
+        prefs: &Preferences,
+        db: &Metadata,
+    ) -> Result<(), ProviderError> {
+        let mut p = source.clone();
+        if let Some(v) = &self.learned_auth
+            && p.auth_header.as_deref().is_none_or(str::is_empty)
+        {
+            p.auth_header = Some(v.clone());
+        }
+        if let Some(base) = &self.added_version {
+            for ep in [&mut p.endpoints.chat, &mut p.endpoints.responses]
+                .into_iter()
+                .flatten()
+            {
+                if ep.trim_end_matches('/') == base {
+                    *ep = format!("{base}/v1");
+                }
+            }
+        }
+        if !merge::decisions_only(&p) && !p.account_only && !self.live.models.is_empty() {
+            let d = Discovery::read(&p).map_err(|_| ProviderError::Invalid)?;
+            let ids = |live: &Live| {
+                let mut ms = live.models.clone();
+                merge::local_ids(&p, prefs, &mut ms);
+                ms.into_iter().map(|m| m.id).collect::<HashSet<_>>()
+            };
+            let before = old.map(ids).unwrap_or_default();
+            let now = ids(&self.live);
+            let mut gone = d.delisted.clone();
+            p.models.retain(|m| {
+                if before.contains(m) && !now.contains(m) {
+                    if !gone.contains(m) {
+                        gone.push(m.clone());
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+            gone.retain(|m| {
+                if now.contains(m) {
+                    if !p.models.contains(m) {
+                        p.models.push(m.clone());
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+            if gone != d.delisted {
+                write(&mut p, "delisted", gone)?;
+            }
+            let rules: Vec<_> = d
+                .auto_include
+                .iter()
+                .filter_map(|r| compile(r.trim()).ok())
+                .collect();
+            if !rules.is_empty() {
+                let updated = Discovery::read(&p).map_err(|_| ProviderError::Invalid)?;
+                let at = self.live.timestamp().unwrap_or(Timestamp::UNIX_EPOCH);
+                let listing = Listing::build(&p, &updated, prefs, db, Some(&self.live), at);
+                let mut served: Vec<_> =
+                    listing.exposed.iter().map(|e| e.model.id.clone()).collect();
+                let mut add: Vec<_> = listing
+                    .available
+                    .iter()
+                    .map(|e| &e.model.id)
+                    .filter(|id| {
+                        !before.contains(*id)
+                            && !served.contains(id)
+                            && rules.iter().any(|re| re.is_match(id))
+                    })
+                    .cloned()
+                    .collect();
+                if !add.is_empty() {
+                    add.append(&mut served);
+                    p.models = add;
+                    write(&mut p, "noModels", false)?;
+                    write(&mut p, "bestInFamily", false)?;
+                    write(
+                        &mut p,
+                        "pickedFrom",
+                        listing
+                            .available
+                            .iter()
+                            .map(|e| &e.model.id)
+                            .collect::<Vec<_>>(),
+                    )?;
+                }
+            }
+        }
+        if p.revision() != source.revision() {
+            store.update(&source.id, &source.revision(), |current| {
+                *current = p;
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+}

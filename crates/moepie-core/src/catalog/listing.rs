@@ -67,7 +67,7 @@ impl Snapshot {
 }
 
 impl Listing {
-    fn build(
+    pub(super) fn build(
         p: &ProviderSettings,
         d: &Discovery,
         prefs: &Preferences,
