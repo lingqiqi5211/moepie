@@ -7487,6 +7487,104 @@
         "x-moepie-scope": "gateway"
       }
     },
+    "/v1beta/interactions": {
+      "post": {
+        "operationId": "createInteraction",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Stateless interaction with steps, or incremental Interactions events"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Invalid input or unsupported stored interactions, agents or background work"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Local access required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Unknown model"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Request exceeds 16 MiB"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Unsupported media type"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Upstream error"
+          }
+        },
+        "tags": [
+          "interactions"
+        ],
+        "x-moepie-implemented": true,
+        "x-moepie-listener": "gateway",
+        "x-moepie-scope": "gateway"
+      }
+    },
     "/v1beta/models": {
       "get": {
         "operationId": "geminiModels",

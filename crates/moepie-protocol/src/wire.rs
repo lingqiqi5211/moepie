@@ -195,7 +195,13 @@ pub(crate) fn parse(data: &[u8], kind: Protocol) -> serde_json::Result<Value> {
         results(data, &root, &mut changes)?;
     }
     visit(&root, kind, |raw| {
-        if raw.get().starts_with('{') {
+        // A Gemini client (including Interactions) can supply a non-object
+        // argument. Preserve its spelling for the builder's `input` fallback.
+        let literal = kind == Protocol::Gemini
+            && root.contains_key("contents")
+            && !raw.get().starts_with('"')
+            && raw.get() != "null";
+        if raw.get().starts_with('{') || literal {
             changes.push((
                 span(data, raw),
                 serde_json::to_vec(raw.get()).expect("argument text"),

@@ -6,6 +6,7 @@ mod chat;
 mod diagnostics;
 mod discovery;
 mod gemini;
+mod interactions;
 mod messages;
 mod translate;
 
@@ -25,6 +26,7 @@ use reqwest::{Client, redirect};
 use serde::Serialize;
 use utoipa::{OpenApi, ToSchema};
 
+const INTERACTIONS: &str = "/v1beta/interactions";
 const CHAT: &str = "/v1/chat/completions";
 const RESPONSES: &str = "/v1/responses";
 const MESSAGES: &str = "/v1/messages";
@@ -61,6 +63,7 @@ pub fn router(catalog: Catalog) -> Result<Router, reqwest::Error> {
         .route("/v1/models", get(discovery::models))
         .route(SHORT_MODELS, get(discovery::models))
         .route("/v1/models/{*id}", get(discovery::model))
+        .route(INTERACTIONS, post(interactions::create))
         .route("/v1beta/models", get(gemini::models))
         .route("/v1beta/models/{*call}", post(gemini::call))
         .route(CHAT, post(chat::forward))
@@ -162,7 +165,8 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         gemini::models,
         gemini::call,
         gemini::stream,
-        gemini::count
+        gemini::count,
+        interactions::create
     ))]
     struct Mounted;
     let mut api = Mounted::openapi();

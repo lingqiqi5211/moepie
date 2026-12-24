@@ -163,12 +163,6 @@ async fn validation(g: &Gateway, cases: &mut Cases) {
         }
         cases.record(format!("empty body {path}"));
     }
-    for (path, status, kind) in [("/v1beta/interactions", 400, "INVALID_ARGUMENT")] {
-        let v = object(g.post(path, "{}"), status, path).await;
-        assert_eq!(v["error"]["code"], status);
-        assert_eq!(v["error"]["status"], kind);
-        cases.record(format!("google error {path}"));
-    }
     for path in ["/api/show", "/api/chat", "/api/generate"] {
         let v = object(g.post(path, "{}"), 400, path).await;
         assert_eq!(v["error"], "model is required");
@@ -192,6 +186,7 @@ async fn gemini_validation(g: &Gateway, cases: &mut Cases) {
     assert!(!v.to_string().contains("provider-chat"));
     cases.record(format!("discover {path}"));
     for (path, status, kind) in [
+        ("/v1beta/interactions", 400, "INVALID_ARGUMENT"),
         ("/v1beta/models/missing:generateContent", 404, "NOT_FOUND"),
         (
             "/v1beta/models/missing:streamGenerateContent",

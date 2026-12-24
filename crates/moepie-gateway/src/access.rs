@@ -34,6 +34,7 @@ pub async fn guard(
     use moepie_protocol::Protocol;
     let client = match request.uri().path() {
         crate::MESSAGES | crate::SHORT_MESSAGES | crate::COUNT => Protocol::Messages,
+        crate::INTERACTIONS => Protocol::Gemini,
         path if path == "/v1beta/models" || path.starts_with("/v1beta/models/") => Protocol::Gemini,
         _ => Protocol::Chat,
     };

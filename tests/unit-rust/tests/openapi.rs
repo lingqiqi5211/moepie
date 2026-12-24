@@ -60,7 +60,7 @@ fn every_operation_identifies_its_backend_and_listener() {
             }
         }
     }
-    assert_eq!(counts, [18, 40, 11]);
+    assert_eq!(counts, [19, 40, 11]);
     let gemini = &api["paths"]["/v1beta/models/{model}:streamGenerateContent"]["post"];
     assert!(gemini["responses"]["200"]["content"]["text/event-stream"].is_object());
     for method in ["generateContent", "countTokens"] {
@@ -74,6 +74,7 @@ fn every_operation_identifies_its_backend_and_listener() {
         "cookie"
     );
     for path in [
+        "/v1beta/interactions",
         "/v1/chat/completions",
         "/chat/completions",
         "/v1/responses",

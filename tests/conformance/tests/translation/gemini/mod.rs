@@ -2,6 +2,7 @@
 //! and signature bytes here are synthetic.
 use super::*;
 mod endings;
+mod interactions;
 mod requests;
 mod signatures;
 
@@ -157,6 +158,7 @@ pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases
     );
     cases.record("Gemini relay cut before finishReason".into());
     requests::shared(&g, up, cases).await;
+    interactions::shared(&g, up, cases).await;
 }
 
 pub(super) async fn local(target: &Target, up: &mut Upstream, cases: &mut Cases) {
@@ -164,5 +166,6 @@ pub(super) async fn local(target: &Target, up: &mut Upstream, cases: &mut Cases)
     signatures::storage(&g, up, cases).await;
     endings::exercise(&g, up, cases).await;
     requests::local(&g, up, cases).await;
+    interactions::live(&g, up, cases).await;
     up.assert_idle();
 }

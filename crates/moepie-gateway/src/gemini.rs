@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use utoipa::ToSchema;
 
 #[derive(Serialize, ToSchema)]
-struct GoogleError {
+pub(super) struct GoogleError {
     error: GoogleDetail,
 }
 #[derive(Serialize, ToSchema)]

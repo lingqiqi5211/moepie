@@ -28,6 +28,16 @@ use std::{
 
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 
+pub(super) fn identity() -> (String, u64) {
+    let now = SystemClock.now();
+    let id = format!(
+        "{:x}_{:x}",
+        now.as_nanosecond(),
+        SERIAL.fetch_add(1, Ordering::Relaxed)
+    );
+    (id, now.as_second().max(0) as u64)
+}
+
 enum Codec {
     Chat(Reply),
     Messages(Messages),
@@ -45,13 +55,7 @@ impl Codec {
         aliases: Option<HashMap<String, ToolAlias>>,
         provider: &Provider,
     ) -> Self {
-        let now = SystemClock.now();
-        let id = format!(
-            "{:x}_{:x}",
-            now.as_nanosecond(),
-            SERIAL.fetch_add(1, Ordering::Relaxed)
-        );
-        let created = now.as_second().max(0) as u64;
+        let (id, created) = identity();
         match (aliases, client) {
             (Some(aliases), _) => {
                 let mut t = Translation::new(client, dest, model, stream, &id, created)

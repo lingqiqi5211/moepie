@@ -34,9 +34,9 @@ separate runner test checks that 256 KiB of diagnostics cannot block exit.
 
 ## What the test counts
 
-`gateway_contract` is **one** Rust integration test. The reference runs 418
-scenarios (320 shared and 98 reference only). The workspace CLI runs the same
-320 and 386 local checks, plus one SIGTERM check on Unix. Each scenario is
+`gateway_contract` is **one** Rust integration test. The reference runs 430
+scenarios (333 shared and 97 reference only). The workspace CLI runs the same
+333 and 389 local checks, plus one SIGTERM check on Unix. Each scenario is
 recorded once after its assertions.
 Readiness polls, retries, individual stream frames and assertions do not count
 as additional scenarios. Paths in the tables refer to `internal/gateway/` at
@@ -73,12 +73,18 @@ the pinned revision unless noted.
 | Optional Messages fields and tool references to Chat and Responses | 16 | `anthropic.go` and pinned outbound requests |
 | Prefixed Claude names in endpoint selection, native thinking and cache duration | 9 | `provider.claudeModel`, `anthropicModel` |
 | JSON object instructions, Chat stops and interrupted Chat calls to Messages | 7 | `format_test.go`, `chat.go`, `anthropic.go` |
+| Stateless Interactions, including validation, three OpenCode captures, Chat and failures | 13 | `interactions_test.go`, `gemini_call_names_test.go` |
 | Gemini model list, two missing models and local count | 4 | `gateway_test.go` |
 | Gemini matrix in JSON and SSE, inline PNG and interleaved calls | 17 | `gemini_upstream_test.go`, `translate_stream_test.go` and captured replies |
 | Gemini UTF-8 estimates, discovery, path, provider key and endpoint preference | 7 | `gemini_image_config_test.go`, `gemini_upstream_test.go` |
 | Six signed Gemini calls over two turns and a native cut | 7 | `reasoning_state_gemini_test.go`, `gemini_relay_cut_test.go` |
 | Inline and stored Gemini IDs from four clients sent to Chat, Responses and Messages | 24 | `gateway.go`, `gemini_signature.go` |
 | Gemini invalid bodies, required tools, JPEG result, generation options and parallel calls | 8 | `gateway_test.go`, `required_tools_test.go`, `gemini_function_parts_test.go`, `gemini_gen_config_test.go`, `gemini_pending_call_test.go` |
+
+[Interactions](tests/translation/gemini/interactions.rs) adds three workspace
+checks for cancellation, reset and EOF after the first text. Recordings in
+`fixtures/interactions` come from the pinned Go tests (OpenCode 2.4.4).
+The signature bytes, identifiers and dates were replaced with fixture values.
 
 The [Gemini suite](tests/translation/gemini/) adds 104 workspace checks.
 One checks a reset after a complete native `finishReason`.
@@ -139,7 +145,7 @@ format is needed.
 | Additional checks | Variants | Reference |
 | --- | ---: | --- |
 | Catalogs, quota and usage views, session routing, `/me` | 20 | `gateway.go`, `ollama_test.go`, `caller_usage_test.go` |
-| Method, body and protocol errors including Interactions | 16 | `gateway_test.go`, `count_tokens_test.go` |
+| Method, body and protocol errors | 15 | `gateway_test.go`, `count_tokens_test.go` |
 | Fragmented text call | 1 | `textcalls.go` |
 | Zhipu Coding Plan retry and reuse, Z.ai error envelope and unrelated host control | 4 | `internal/provider/zhipu_coding.go`, `glm_coding_key_test.go` |
 | Antigravity region refusal vs quota exhaustion, fallback and next selection | 2 | `region_fallback_test.go`, `agy_quota_test.go` |

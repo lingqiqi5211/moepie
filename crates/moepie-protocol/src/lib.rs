@@ -3,6 +3,7 @@
 
 pub mod chat;
 pub mod gemini;
+pub mod interactions;
 pub mod ir;
 mod messages;
 pub mod reply;
