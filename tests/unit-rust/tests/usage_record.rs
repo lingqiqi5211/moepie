@@ -67,6 +67,36 @@ fn record_keeps_every_legacy_field_without_body_or_management_ids() {
     );
 }
 
+#[test]
+fn wide_legacy_counts_and_original_zone_survive_reopening() {
+    let home = TestSandbox::new();
+    let r = Record {
+        time: "2026-10-21T12:00:00.000000123+05:30".into(),
+        input: 3_000_000_000,
+        output: 3_100_000_000,
+        ms: 2_592_000_000,
+        queued_ms: -2_592_000_000,
+        tries: 100_000,
+        image_files: 100_000,
+        up_bytes: 5_000_000_000,
+        image_files_saved: -40,
+        ..Record::default()
+    };
+    let db = SqliteLedger::open(home.home()).unwrap();
+    db.try_append(r.clone().recorded().unwrap()).unwrap();
+    db.flush().unwrap();
+    drop(db);
+    let db = SqliteLedger::open(home.home()).unwrap();
+    assert_eq!(db.request(1).unwrap().unwrap().record, r);
+    let t = db.totals(&Default::default()).unwrap();
+    assert_eq!(
+        (t.input, t.output, t.up_bytes, t.image_files_saved),
+        (r.input, r.output, r.up_bytes, -40)
+    );
+    let line = std::fs::read(home.path("usage.jsonl")).unwrap();
+    assert_eq!(serde_json::from_slice::<Record>(&line).unwrap(), r);
+}
+
 fn timed() -> Record {
     let at = "2026-09-23T12:00:00Z".parse().unwrap();
     Record {
