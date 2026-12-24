@@ -77,9 +77,20 @@ fn storage_round_trip_preserves_extensions_and_private_file_modes() {
     assert_eq!(rev(&same, "a"), first);
     assert_eq!(fs::read(&path).unwrap(), before);
     private(&path);
+    let old_handle = fs::File::open(&path).unwrap();
     let saved = store
         .update("a", &first, |p| p.replace_key(id, "sample-two"))
         .unwrap();
+    assert_eq!(
+        std::io::read_to_string(old_handle).unwrap().as_bytes(),
+        before
+    );
+    assert!(fs::read_dir(path.parent().unwrap()).unwrap().all(|e| {
+        !e.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".providers.json.")
+    }));
     let second = rev(&saved, "a");
     assert_ne!(first, second);
     assert_eq!(set.get("a").unwrap().keys[0].secret(), "sample-one");
@@ -116,7 +127,14 @@ fn bad_edits_are_set_aside_once_never_publish_and_recover_after_repair() {
     let working = store.insert(entry("a")).unwrap();
     let bytes = fs::read(&path).unwrap();
     let revision = rev(&working, "a");
-    let bad: &[&[u8]] = &[b"{", b"", &[0;128], br#"{"version":2,"providers":[]}"#, br#"{"version":1,"providers":[],"sample-secret":true}"#, br#"{"version":1,"providers":null}"#, br#"{"version":1,"providers":[{"id":"a","name":"x","enabled":false,"models":[],"endpoints":{}}]}"#];
+    let bad: &[&[u8]] = &[
+        b"{", b"", &[0;128], br#"{"version":2,"providers":[]}"#,
+        br#"{"version":1,"providers":[],"sample-secret":true}"#,
+        br#"{"version":1,"providers":null}"#,
+        br#"{"version":1,"providers":[{"id":"a","name":"x","enabled":false,"models":[],"endpoints":{}}]}"#,
+        br#"{"version":1,"providers":[{"id":"a","name":"x","enabled":true,"models":[],"endpoints":{"chat":"https://x.invalid"},"sample-secret":1}]}"#,
+        br#"{"version":1,"providers":[{"id":"a","name":"x","enabled":true,"models":[],"endpoints":{"chat":"https://x.invalid"},"keys":[{"id":"k","secret":"dummy","enabled":true,"sample-secret":1}]}]}"#,
+    ];
     for (i, contents) in bad.iter().enumerate() {
         fs::write(&path, contents).unwrap();
         let err = store.reload().err().unwrap();
@@ -327,6 +345,9 @@ async fn independent_processes_keep_each_others_edits() {
             String::from_utf8_lossy(&output.stdout)
         );
     }
+    // This handle was opened before the children ran. Its next write must
+    // start from their final updates, even without an intervening reload.
+    store.insert(entry("after")).unwrap();
     let set = store.reload().unwrap();
     for id in ids {
         let expected: Vec<_> = (0..10).map(|i| format!("{id}-{i}")).collect();
