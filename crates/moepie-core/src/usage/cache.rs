@@ -18,6 +18,7 @@ const DELTA: i64 = 8192;
 pub(super) struct Cache(Mutex<VecDeque<Entry>>, Mutex<Option<Series>>);
 
 struct Series {
+    revision: i64,
     view: UsageView,
     filter: Filter,
     zone: jiff::tz::TimeZone,
@@ -38,6 +39,7 @@ fn same(a: &UsageView, b: &UsageView) -> bool {
     Arc::ptr_eq(&a.prices, &b.prices) && Arc::ptr_eq(&a.names, &b.names)
 }
 struct Entry {
+    revision: i64,
     filter: Filter,
     by: Option<Dimension>,
     high: i64,
@@ -61,6 +63,7 @@ impl Cache {
         page: &Page,
     ) -> Result<Report, Error> {
         page.decode::<()>()?;
+        let revision: i64 = db.query_row("SELECT clear_revision()", [], |r| r.get(0))?;
         let limit = usize::from(page.limit);
         let high: i64 = db.query_row("SELECT coalesce(max(id),0) FROM calls", [], |r| r.get(0))?;
         let cached = {
@@ -69,7 +72,8 @@ impl Cache {
                 .iter()
                 .rev()
                 .find(|e| {
-                    e.matches(view, f, by)
+                    e.revision == revision
+                        && e.matches(view, f, by)
                         && (0..=DELTA).contains(&(high - e.high))
                         && (by.is_none() || e.report.groups.len() <= limit)
                 })
@@ -116,6 +120,7 @@ impl Cache {
                 entries.pop_front();
             }
             entries.push_back(Entry {
+                revision,
                 filter: f.clone(),
                 by,
                 high,
@@ -135,13 +140,15 @@ impl Cache {
         zone: &jiff::tz::TimeZone,
     ) -> Result<Vec<Point>, Error> {
         let high: i64 = db.query_row("SELECT coalesce(max(id),0) FROM calls", [], |r| r.get(0))?;
+        let revision: i64 = db.query_row("SELECT clear_revision()", [], |r| r.get(0))?;
         let cached = self
             .1
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .filter(|s| {
-                same(view, &s.view)
+                s.revision == revision
+                    && same(view, &s.view)
                     && s.filter == *f
                     && s.zone == *zone
                     && s.unit == unit
@@ -170,6 +177,7 @@ impl Cache {
             *self.1.lock().unwrap_or_else(PoisonError::into_inner) = Some(Series {
                 view: view.clone(),
                 filter: f.clone(),
+                revision,
                 zone: zone.clone(),
                 unit,
                 high,

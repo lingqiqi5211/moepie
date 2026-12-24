@@ -39,7 +39,7 @@ impl Selection {
     pub fn new(f: &Filter) -> Result<Self, Error> {
         let mut s = Self {
             tail: false,
-            sql: " WHERE 1".into(),
+            sql: format!(" WHERE {}", super::cleared::VISIBLE),
             args: Vec::new(),
         };
         if matches!((f.from, f.to), (Some(lo), Some(hi)) if lo > hi) {
@@ -139,6 +139,7 @@ impl SqliteLedger {
         let db = database::connect(&self.path, false)?;
         let view = self.snapshot()?;
         super::billing::register(&db, &view)?;
+        super::cleared::register(&db, &view)?;
         Ok((db, view))
     }
 }
@@ -157,7 +158,8 @@ impl Ledger for SqliteLedger {
     fn request(&self, id: i64) -> Result<Option<Row>, Error> {
         let (db, view) = self.reader()?;
         let mut stmt = db.prepare(&format!(
-            "SELECT {COLUMNS},attempts FROM {TABLES} WHERE id=?"
+            "SELECT {COLUMNS},attempts FROM {TABLES} WHERE id=? AND {}",
+            super::cleared::VISIBLE
         ))?;
         let mut rows = stmt.query([id])?;
         rows.next()?.map(|r| read_row(r, true, &view)).transpose()

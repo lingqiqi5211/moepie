@@ -68,7 +68,7 @@ fn wal_migrates_v1_without_renumbering_or_reexporting() {
     db.execute_batch(
         "DROP INDEX by_account; ALTER TABLE calls DROP COLUMN account_id;
         ALTER TABLE calls DROP COLUMN app; ALTER TABLE details DROP COLUMN attempts;
-        DROP TABLE usage_export; PRAGMA user_version=1;",
+        DROP TABLE usage_export; DROP TABLE usage_clears; PRAGMA user_version=1;",
     )
     .unwrap();
     drop(db);
@@ -79,7 +79,7 @@ fn wal_migrates_v1_without_renumbering_or_reexporting() {
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        5
+        6
     );
     assert_eq!(
         db.query_row(

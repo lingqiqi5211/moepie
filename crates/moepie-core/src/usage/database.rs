@@ -12,7 +12,7 @@ mod tests;
 pub(super) const FILE: &str = "usage.sqlite3";
 pub(super) const WAIT: Duration = Duration::from_secs(10);
 const APP_ID: i32 = 0x4d4f4555; // MOEU
-const VERSION: i32 = 5;
+const VERSION: i32 = 6;
 
 // Persisted bits. Do not repurpose a bit on a schema upgrade. Raw boolean
 // fields, including absent vs false, also survive in the original JSON line.
@@ -181,6 +181,9 @@ pub(super) fn open(dir: &Path) -> Result<Connection, Error> {
             tx.execute_batch("INSERT INTO usage_export SELECT 1,prefix,prefix,
                 coalesce((SELECT end_byte FROM details ORDER BY id DESC LIMIT 1),prefix) FROM ledger")?;
         }
+    }
+    if version < 6 {
+        tx.execute_batch(super::cleared::SCHEMA)?;
         tx.pragma_update(None, "user_version", VERSION)?;
     }
     tx.prepare(INSERT)?;

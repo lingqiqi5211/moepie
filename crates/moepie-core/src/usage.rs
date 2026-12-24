@@ -5,6 +5,7 @@ mod aggregate;
 mod billing;
 mod cache;
 mod clean;
+mod cleared;
 mod database;
 mod export;
 mod model;

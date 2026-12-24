@@ -138,3 +138,87 @@ fn every_read_prices_history_at_the_calls_hour_without_rewriting_records() {
     assert_eq!(db.totals(&filter).unwrap().cost_usd, Some(100.));
     assert_eq!(db.request(1).unwrap().unwrap().charge.cost_usd, Some(0.));
 }
+
+#[test]
+fn clears_are_inclusive_durable_and_only_change_the_view() {
+    let home = TestSandbox::new();
+    let dir = home.path("data");
+    let db = SqliteLedger::open(&dir).unwrap();
+    for r in [
+        row(0, "a"),
+        row(1, "b"),
+        row(2, "c"),
+        Record {
+            provider: "another".into(),
+            ..row(0, "a")
+        },
+        row(3, "a"),
+    ] {
+        append(&db, r);
+    }
+    db.flush().unwrap();
+    let log = || std::fs::read(dir.join("usage.jsonl")).unwrap();
+    let original = log();
+    let filter = Filter::default();
+    let at = |i: i64| Timestamp::from_second(1_800_000_000 + i).unwrap();
+    let names = UsageView {
+        names: Arc::new(Names),
+        ..Default::default()
+    };
+    db.set_view(names.clone()).unwrap();
+    assert_eq!(db.totals(&filter).unwrap().requests, 5);
+    assert!(db.clear_usage("new", "", at(1)).is_err());
+    let peer = SqliteLedger::open(&dir).unwrap();
+    peer.clear_usage("new", "b", at(1)).unwrap();
+    drop(peer);
+    db.clear_usage("new", "b", at(0)).unwrap();
+    assert_eq!(db.totals(&filter).unwrap().requests, 3);
+    assert_eq!(
+        db.requests(&filter, &Page::default())
+            .unwrap()
+            .items
+            .iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>(),
+        [5, 3, 4]
+    );
+    assert!(db.request(1).unwrap().is_none());
+    assert_eq!(
+        db.groups(&filter, Dimension::Provider, &Page::default())
+            .unwrap()
+            .totals
+            .requests,
+        3
+    );
+    let bounded = Filter {
+        from: Some(at(0)),
+        to: Some(at(6)),
+        ..Default::default()
+    };
+    assert_eq!(
+        db.series(&bounded, Unit::Hour, &TimeZone::UTC).unwrap()[0]
+            .totals
+            .requests,
+        3
+    );
+    drop(db);
+    let db = SqliteLedger::open(&dir).unwrap();
+    db.set_view(names).unwrap();
+    assert_eq!(db.totals(&filter).unwrap().requests, 3);
+    db.clear_usage("", "", at(3)).unwrap();
+    assert_eq!(db.totals(&filter).unwrap().requests, 0);
+    assert_eq!(log(), original);
+    let raw = rusqlite::Connection::open(db.database_path()).unwrap();
+    assert_eq!(
+        raw.query_row(
+            "SELECT count(*) FROM calls JOIN details USING(id)",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        5
+    );
+    append(&db, row(4, "b"));
+    db.flush().unwrap();
+    assert_eq!(db.totals(&filter).unwrap().requests, 1);
+}
