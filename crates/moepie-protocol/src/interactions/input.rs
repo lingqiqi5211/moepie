@@ -124,8 +124,9 @@ fn block(
                 Value::Null => "{}",
                 Value::String(s) if s.trim().is_empty() => "{}",
                 Value::String(s) => {
-                    let value: &RawValue = serde_json::from_str(s)
-                        .map_err(|e| format!("{at}: arguments: {}", syntax(&e)))?;
+                    let value: &RawValue = serde_json::from_str(s).map_err(|e| {
+                        format!("{at}: arguments: {}", super::syntax_at(s.as_bytes(), &e))
+                    })?;
                     if !value.get().starts_with('{') && value.get() != "null" {
                         let v: Value = serde_json::from_str(s).map_err(|e| syntax(&e))?;
                         return Err(format!(

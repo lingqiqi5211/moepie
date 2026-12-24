@@ -34,9 +34,9 @@ separate runner test checks that 256 KiB of diagnostics cannot block exit.
 
 ## What the test counts
 
-`gateway_contract` is **one** Rust integration test. The reference runs 465
-scenarios (369 shared and 96 reference only). The workspace CLI runs the same
-369 and 391 local checks, plus one SIGTERM check on Unix. Each scenario is
+`gateway_contract` is **one** Rust integration test. The reference runs 473
+scenarios (377 shared and 96 reference only). The workspace CLI runs the same
+377 and 393 local checks, plus one SIGTERM check on Unix. Each scenario is
 recorded once after its assertions.
 Readiness polls, retries, individual stream frames and assertions do not count
 as additional scenarios. Paths in the tables refer to `internal/gateway/` at
@@ -75,13 +75,16 @@ the pinned revision unless noted.
 | JSON object instructions, Chat stops and interrupted Chat calls to Messages | 7 | `format_test.go`, `chat.go`, `anthropic.go` |
 | Fragmented text call | 1 | `textcalls.go` |
 | Written calls in JSON and SSE across four protocols, GLM custom calls and escaped plain-text JSON | 35 | `textcalls_glm_test.go`, `textcalls_invoke_test.go`, `textcalls_whole_test.go` |
-| Stateless Interactions, including validation, three OpenCode captures, Chat and failures | 13 | `interactions_test.go`, `gemini_call_names_test.go` |
+| Stateless Interactions, including typed validation, three OpenCode captures, Chat and failures | 21 | `interactions_test.go`, `gemini_call_names_test.go` |
 | Gemini model list, two missing models and local count | 4 | `gateway_test.go` |
 | Gemini matrix in JSON and SSE, inline PNG and interleaved calls | 17 | `gemini_upstream_test.go`, `translate_stream_test.go` and captured replies |
 | Gemini UTF-8 estimates, discovery, path, provider key and endpoint preference | 7 | `gemini_image_config_test.go`, `gemini_upstream_test.go` |
 | Six signed Gemini calls over two turns and a native cut | 7 | `reasoning_state_gemini_test.go`, `gemini_relay_cut_test.go` |
 | Inline and stored Gemini IDs from four clients sent to Chat, Responses and Messages | 24 | `gateway.go`, `gemini_signature.go` |
 | Gemini invalid bodies, required tools, JPEG result, generation options and parallel calls | 8 | `gateway_test.go`, `required_tools_test.go`, `gemini_function_parts_test.go`, `gemini_gen_config_test.go`, `gemini_pending_call_test.go` |
+
+[Written tools](tests/translation/written.rs) adds two workspace checks for
+a large Chat JSON body and a Responses failure after a partial marker.
 
 [Interactions](tests/translation/gemini/interactions.rs) adds five workspace
 checks for cancellation, reset, EOF and failures after partial output in buffered mode. Recordings in

@@ -318,6 +318,64 @@ pub(super) async fn shared(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     cases.record("Interactions named and orphan function results".into());
     failures(g, up, cases).await;
 }
+pub(super) async fn typed_fields(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
+    for (name, extra, detail) in [
+        (
+            "previous ID",
+            json!({"previous_interaction_id":42}),
+            "json: cannot unmarshal number into Go struct field ixRequest.previous_interaction_id of type string",
+        ),
+        (
+            "fractional limit",
+            json!({"generation_config":{"max_output_tokens":1.5}}),
+            "json: cannot unmarshal number 1.5 into Go struct field ixGenConfig.generation_config.max_output_tokens of type int",
+        ),
+        (
+            "image size",
+            json!({"generation_config":{"image_config":{"image_size":false}}}),
+            "json: cannot unmarshal bool into Go struct field .generation_config.image_config.image_size of type string",
+        ),
+        (
+            "format",
+            json!({"response_format":[{"mime_type":7}]}),
+            "response_format: json: cannot unmarshal number into Go struct field .mime_type of type string",
+        ),
+        (
+            "safety",
+            json!({"safety_settings":{}}),
+            r#"safety_settings: json: cannot unmarshal object into Go value of type []struct { Type string "json:\"type\""; Category string "json:\"category\""; Threshold string "json:\"threshold\"" }"#,
+        ),
+        (
+            "safety category",
+            json!({"safety_settings":[{"category":false}]}),
+            "safety_settings: json: cannot unmarshal bool into Go struct field .category of type string",
+        ),
+        (
+            "literal",
+            json!({"input":{"type":"function_call","name":"run","arguments":"not-json"}}),
+            "input[0]: arguments: invalid character 'o' in literal null (expecting 'u')",
+        ),
+        (
+            "object key",
+            json!({"input":{"type":"function_call","name":"run","arguments":"{bad}"}}),
+            "input[0]: arguments: invalid character 'b' looking for beginning of object key string",
+        ),
+    ] {
+        let mut body = json!({"model":"gen/m","input":"hi","stream":true});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let v = object(g.post(IX, &body.to_string()), 400, name).await;
+        assert_eq!(
+            v["error"],
+            json!({"status":"INVALID_ARGUMENT","code":400,"message":format!("invalid request: {detail}")}),
+            "{name}"
+        );
+        up.assert_idle();
+        cases.record(format!("Interactions invalid {name}"));
+    }
+}
+
 pub(super) async fn live(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     let wait = Duration::from_secs(4);
     for mode in ["cancel", "reset", "eof"] {

@@ -159,6 +159,7 @@ pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases
     cases.record("Gemini relay cut before finishReason".into());
     requests::shared(&g, up, cases).await;
     interactions::shared(&g, up, cases).await;
+    interactions::typed_fields(&g, up, cases).await;
 }
 
 pub(super) async fn local(target: &Target, up: &mut Upstream, cases: &mut Cases) {

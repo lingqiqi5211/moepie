@@ -2,6 +2,43 @@ use super::{blocks, copy_text, kind, nonempty};
 use crate::{array, string};
 use serde_json::{Value, json};
 
+// The reference exposes the anonymous struct names in client errors.
+const IMAGE: &str = r#"struct { AspectRatio string "json:\"aspect_ratio\""; ImageSize string "json:\"image_size\"" }"#;
+const FORMAT: &str = r#"struct { Type string "json:\"type\""; MimeType string "json:\"mime_type\""; Schema json.RawMessage "json:\"schema\""; AspectRatio string "json:\"aspect_ratio\""; ImageSize string "json:\"image_size\"" }"#;
+const SAFETY: &str = r#"struct { Type string "json:\"type\""; Category string "json:\"category\""; Threshold string "json:\"threshold\"" }"#;
+
+fn string_fields(v: &Value, fields: &[&str], path: &str) -> Result<(), String> {
+    for &key in fields {
+        let x = &v[key];
+        if !x.is_null() && !x.is_string() {
+            return Err(format!(
+                "json: cannot unmarshal {} into Go struct field {path}.{key} of type string",
+                kind(x)
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn entries<'a>(v: &'a Value, name: &str, ty: &str, fields: &[&str]) -> Result<&'a [Value], String> {
+    if !v.is_null() && !v.is_array() {
+        return Err(format!(
+            "{name}: json: cannot unmarshal {} into Go value of type []{ty}",
+            kind(v)
+        ));
+    }
+    for x in array(v) {
+        if !x.is_null() && !x.is_object() {
+            return Err(format!(
+                "{name}: json: cannot unmarshal {} into Go value of type {ty}",
+                kind(x)
+            ));
+        }
+        string_fields(x, fields, "").map_err(|s| format!("{name}: {s}"))?;
+    }
+    Ok(array(v))
+}
+
 // Interactions uses a typed envelope even though its content blocks,
 // schemas and tool choices are open JSON. Report the offending wire field.
 pub(super) fn validate(v: &Value) -> Result<(), String> {
@@ -20,7 +57,7 @@ pub(super) fn validate(v: &Value) -> Result<(), String> {
             "string" => x.is_string(),
             "int" | "int64" => x.is_i64(),
             "float64" => x.is_number(),
-            "gateway.ixGenConfig" => x.is_object(),
+            "gateway.ixGenConfig" | IMAGE => x.is_object(),
             _ => x.is_array(),
         };
         if x.is_null() || ok {
@@ -31,7 +68,7 @@ pub(super) fn validate(v: &Value) -> Result<(), String> {
         } else {
             ("ixGenConfig", format!("{parent}.{name}"))
         };
-        let what = if x.is_number() {
+        let what = if x.is_number() && matches!(expected, "int" | "int64") {
             format!("number {x}")
         } else {
             kind(x).to_owned()
@@ -57,17 +94,22 @@ pub(super) fn validate(v: &Value) -> Result<(), String> {
         ("max_output_tokens", "int"),
         ("temperature", "float64"),
         ("top_p", "float64"),
-        ("top_k", "int"),
+        ("top_k", "float64"),
         ("seed", "int64"),
         ("stop_sequences", "[]string"),
         ("presence_penalty", "float64"),
         ("frequency_penalty", "float64"),
         ("thinking_level", "string"),
         ("thinking_summaries", "string"),
+        ("image_config", IMAGE),
     ] {
         check(&v["generation_config"], field, ty, "generation_config")?;
     }
-    Ok(())
+    string_fields(
+        &v["generation_config"]["image_config"],
+        &["aspect_ratio", "image_size"],
+        ".generation_config.image_config",
+    )
 }
 
 pub(super) fn generate(v: &Value) -> Result<Value, String> {
@@ -121,15 +163,14 @@ pub(super) fn generate(v: &Value) -> Result<Value, String> {
     if let Some(choice) = choice(g.get("tool_choice").unwrap_or(&v["tool_choice"]))? {
         out["toolConfig"] = json!({"functionCallingConfig":choice});
     }
-    let settings = &v["safety_settings"];
-    if !settings.is_null() && !settings.is_array() {
-        return Err(format!(
-            r#"safety_settings: json: cannot unmarshal {} into Go value of type []struct {{ Type string \"json:\\\"type\\\"\"; Category string \"json:\\\"category\\\"\"; Threshold string \"json:\\\"threshold\\\"\" }}"#,
-            kind(settings)
-        ));
-    }
+    let settings = entries(
+        &v["safety_settings"],
+        "safety_settings",
+        SAFETY,
+        &["type", "category", "threshold"],
+    )?;
     let mut safety = Vec::new();
-    for entry in array(settings) {
+    for entry in settings {
         let Some(name) = nonempty(&entry["category"]).or_else(|| nonempty(&entry["type"])) else {
             continue;
         };
@@ -198,8 +239,13 @@ fn response_format(v: &Value, config: &mut Value) -> Result<(), String> {
         .collect();
     match &v["response_format"] {
         Value::Null => (),
-        Value::Array(entries) => {
-            for entry in entries {
+        list @ Value::Array(_) => {
+            for entry in entries(
+                list,
+                "response_format",
+                FORMAT,
+                &["type", "mime_type", "aspect_ratio", "image_size"],
+            )? {
                 match string(&entry["type"]) {
                     "text" | "" => {
                         copy_text(entry, config, &[("mime_type", "responseMimeType")]);

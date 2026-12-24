@@ -65,7 +65,7 @@ fn format_choice_safety_and_generation_options() {
     let v = body(
         r#"{"model":"m","system_instruction":[{"text":"a"},{"text":""},{"text":"b"}],"input":{"type":"text","text":"hello"},
     "tools":[{"type":"google_search"},{"type":"function","name":"f","description":"desc","parameters":{"type":"object"}},{"type":"url_context"},{"type":"code_execution"}],
-    "generation_config":{"tool_choice":{"allowed_tools":{"tools":["f"]}},"max_output_tokens":0,"top_p":0.5,"top_k":4,"temperature":0,"seed":-1,"presence_penalty":1,"frequency_penalty":2,"stop_sequences":["END"],"thinking_level":"low","thinking_summaries":"Auto","image_config":{"aspect_ratio":"3:2"}},"tool_choice":"none",
+    "generation_config":{"tool_choice":{"allowed_tools":{"tools":["f"]}},"max_output_tokens":0,"top_p":0.5,"top_k":4.25,"temperature":0,"seed":-1,"presence_penalty":1,"frequency_penalty":2,"stop_sequences":["END"],"thinking_level":"low","thinking_summaries":"Auto","image_config":{"aspect_ratio":"3:2"}},"tool_choice":"none",
     "response_format":[{"type":"image","image_size":"2K"},{"type":"text","mime_type":"application/json","schema":{"type":"object"}}],
     "safety_settings":[{"type":"dangerous_content","threshold":"block_none"},{"category":"harm_category_other","threshold":"x"}]}"#,
     );
@@ -80,7 +80,7 @@ fn format_choice_safety_and_generation_options() {
     );
     assert_eq!(
         v["generationConfig"],
-        json!({"maxOutputTokens":0,"topP":0.5,"topK":4,"temperature":0,"seed":-1,"presencePenalty":1,"frequencyPenalty":2,"stopSequences":["END"],"thinkingConfig":{"thinkingLevel":"low","includeThoughts":true},"imageConfig":{"imageSize":"2K"},"responseModalities":["IMAGE","TEXT"],"responseMimeType":"application/json","responseJsonSchema":{"type":"object"}})
+        json!({"maxOutputTokens":0,"topP":0.5,"topK":4.25,"temperature":0,"seed":-1,"presencePenalty":1,"frequencyPenalty":2,"stopSequences":["END"],"thinkingConfig":{"thinkingLevel":"low","includeThoughts":true},"imageConfig":{"imageSize":"2K"},"responseModalities":["IMAGE","TEXT"],"responseMimeType":"application/json","responseJsonSchema":{"type":"object"}})
     );
     assert_eq!(
         v["safetySettings"],
@@ -103,6 +103,18 @@ fn format_choice_safety_and_generation_options() {
 fn invalid_interaction_details_name_the_input_path() {
     for (extra, error) in [
         (r#""input":null"#, "input is required"),
+        (
+            r#""input":"hi","response_format":[{"type":true}]"#,
+            "response_format: json: cannot unmarshal bool into Go struct field .type of type string",
+        ),
+        (
+            r#""input":{"type":"function_call","name":"run","arguments":"not-json"}"#,
+            "input[0]: arguments: invalid character 'o' in literal null (expecting 'u')",
+        ),
+        (
+            r#""input":{"type":"function_call","name":"run","arguments":"{bad}"}"#,
+            "input[0]: arguments: invalid character 'b' looking for beginning of object key string",
+        ),
         (
             r#""input":[{"type":"thought"}]"#,
             "input has nothing to send",

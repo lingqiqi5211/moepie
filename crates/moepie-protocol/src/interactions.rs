@@ -32,7 +32,7 @@ struct Generate {
 }
 
 pub fn request(data: &[u8]) -> Result<Request, String> {
-    let root: &RawValue = serde_json::from_slice(data).map_err(|e| invalid(syntax(&e)))?;
+    let root: &RawValue = serde_json::from_slice(data).map_err(|e| invalid(syntax_at(data, &e)))?;
     let mut v: Value = serde_json::from_str(root.get()).map_err(|e| invalid(syntax(&e)))?;
     if !v.is_object() && !v.is_null() {
         return Err(invalid(format!(
@@ -84,6 +84,44 @@ fn syntax(e: &serde_json::Error) -> String {
     } else {
         e.to_string()
     }
+}
+
+// The response envelope exposes the JSON scanner's error. Use the byte at
+// serde's reported position, including for a stringified arguments object.
+fn syntax_at(bytes: &[u8], e: &serde_json::Error) -> String {
+    let line = bytes.split(|b| *b == b'\n').nth(e.line().saturating_sub(1));
+    let col = e.column().saturating_sub(1);
+    let Some((line, ch)) = line.and_then(|s| Some((s, char::from(*s.get(col)?)))) else {
+        return syntax(e);
+    };
+    let msg = e.to_string();
+    let detail = msg.split(" at line ").next().unwrap_or_default();
+    let context = match detail {
+        "expected ident" => {
+            for literal in ["null", "true", "false"] {
+                for len in 1..literal.len() {
+                    if line[..col].ends_with(&literal.as_bytes()[..len]) {
+                        let expected = char::from(literal.as_bytes()[len]);
+                        return format!(
+                            "invalid character {ch:?} in literal {literal} (expecting {expected:?})"
+                        );
+                    }
+                }
+            }
+            return syntax(e);
+        }
+        "key must be a string" => "looking for beginning of object key string",
+        "expected value" => "looking for beginning of value",
+        "expected `:`" => "after object key",
+        "expected `,` or `}`" => "after object key:value pair",
+        "expected `,` or `]`" => "after array element",
+        "trailing characters" => "after top-level value",
+        "trailing comma" if ch == '}' => "looking for beginning of object key string",
+        "trailing comma" => "looking for beginning of value",
+        "invalid escape" => "in string escape code",
+        _ => return syntax(e),
+    };
+    format!("invalid character {ch:?} {context}")
 }
 
 fn kind(v: &Value) -> &'static str {
