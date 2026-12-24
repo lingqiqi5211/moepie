@@ -183,6 +183,9 @@ fn clears_are_inclusive_durable_and_only_change_the_view() {
         [5, 3, 4]
     );
     assert!(db.request(1).unwrap().is_none());
+    let mut csv = Vec::new();
+    db.write_csv(&filter, &mut csv).unwrap();
+    assert_eq!(String::from_utf8(csv).unwrap().lines().count(), 4);
     assert_eq!(
         db.groups(&filter, Dimension::Provider, &Page::default())
             .unwrap()
