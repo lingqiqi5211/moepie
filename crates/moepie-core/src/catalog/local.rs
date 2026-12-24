@@ -145,68 +145,93 @@ fn rows<T: serde::de::DeserializeOwned>(
 ) -> Result<Vec<T>, FetchError> {
     #[derive(Deserialize)]
     struct Page<T> {
-        data: Option<Vec<T>>,
-        models: Option<Vec<T>>,
-        error: Option<serde::de::IgnoredAny>,
+        data: Option<Vec<Option<T>>>,
+        models: Option<Vec<Option<T>>>,
+        error: Option<serde_json::Value>,
     }
     let page: Page<T> = serde_json::from_slice(bytes).map_err(|_| FetchError::Malformed)?;
-    if page.error.is_some() {
+    if page.error.is_some_and(|e| e != "") {
         return Err(FetchError::Malformed);
     }
     page.data
         .filter(|_| data)
         .or_else(|| page.models.filter(|_| models))
+        .map(|rows| rows.into_iter().flatten().collect())
         .ok_or(FetchError::Malformed)
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Ollama {
+    #[serde(deserialize_with = "super::null_default")]
     name: String,
+    #[serde(deserialize_with = "super::null_default")]
     model: String,
+    #[serde(deserialize_with = "super::null_default")]
     remote_host: String,
+    #[serde(deserialize_with = "super::null_default")]
     capabilities: Vec<String>,
+    #[serde(deserialize_with = "super::null_default")]
     details: Details,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Details {
+    #[serde(deserialize_with = "super::null_default")]
     context_length: i64,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Omlx {
+    #[serde(deserialize_with = "super::null_default")]
     id: String,
+    #[serde(deserialize_with = "super::null_default")]
     model_alias: String,
+    #[serde(deserialize_with = "super::null_default")]
     model_type: String,
+    #[serde(deserialize_with = "super::null_default")]
     engine_type: String,
+    #[serde(deserialize_with = "super::null_default")]
     is_hidden: bool,
+    #[serde(deserialize_with = "super::null_default")]
     max_context_window: i64,
+    #[serde(deserialize_with = "super::null_default")]
     model_context_length: i64,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Mlx {
+    #[serde(deserialize_with = "super::null_default")]
     id: String,
+    #[serde(deserialize_with = "super::null_default")]
     capabilities: Vec<String>,
+    #[serde(deserialize_with = "super::null_default")]
     input_modalities: Vec<String>,
+    #[serde(deserialize_with = "super::null_default")]
     max_model_len: i64,
+    #[serde(deserialize_with = "super::null_default")]
     context_length: i64,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Llama {
+    #[serde(deserialize_with = "super::null_default")]
     id: String,
+    #[serde(deserialize_with = "super::null_default")]
     architecture: Architecture,
+    #[serde(deserialize_with = "super::null_default")]
     meta: Meta,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Architecture {
+    #[serde(deserialize_with = "super::null_default")]
     input_modalities: Vec<String>,
+    #[serde(deserialize_with = "super::null_default")]
     output_modalities: Vec<String>,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Meta {
+    #[serde(deserialize_with = "super::null_default")]
     n_ctx: i64,
 }
