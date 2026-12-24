@@ -36,7 +36,7 @@ separate runner test checks that 256 KiB of diagnostics cannot block exit.
 
 `gateway_contract` is **one** Rust integration test. The reference runs 430
 scenarios (333 shared and 97 reference only). The workspace CLI runs the same
-333 and 389 local checks, plus one SIGTERM check on Unix. Each scenario is
+333 and 391 local checks, plus one SIGTERM check on Unix. Each scenario is
 recorded once after its assertions.
 Readiness polls, retries, individual stream frames and assertions do not count
 as additional scenarios. Paths in the tables refer to `internal/gateway/` at
@@ -81,8 +81,8 @@ the pinned revision unless noted.
 | Inline and stored Gemini IDs from four clients sent to Chat, Responses and Messages | 24 | `gateway.go`, `gemini_signature.go` |
 | Gemini invalid bodies, required tools, JPEG result, generation options and parallel calls | 8 | `gateway_test.go`, `required_tools_test.go`, `gemini_function_parts_test.go`, `gemini_gen_config_test.go`, `gemini_pending_call_test.go` |
 
-[Interactions](tests/translation/gemini/interactions.rs) adds three workspace
-checks for cancellation, reset and EOF after the first text. Recordings in
+[Interactions](tests/translation/gemini/interactions.rs) adds five workspace
+checks for cancellation, reset, EOF and failures after partial output in buffered mode. Recordings in
 `fixtures/interactions` come from the pinned Go tests (OpenCode 2.4.4).
 The signature bytes, identifiers and dates were replaced with fixture values.
 

@@ -361,4 +361,21 @@ pub(super) async fn live(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
         }
         cases.record(format!("Interactions first delta before {mode}"));
     }
+    let failure = json!({"error":{"code":503,"status":"UNAVAILABLE","message":"busy"}});
+    for tail in [String::new(), format!("data: {failure}\n\n")] {
+        let (_, r) = up
+            .exchange(
+                g.post(IX, r#"{"model":"gen/m","input":"hi"}"#),
+                sse(format!("{HEAD}{tail}")),
+            )
+            .await;
+        assert_eq!(r.status(), 502);
+        let v: Value = r.json().await.unwrap();
+        assert_eq!(v["error"]["status"], "UNAVAILABLE");
+        assert!(v.get("steps").is_none());
+        let kind = if tail.is_empty() { "eof" } else { "error" };
+        cases.record(format!(
+            "Interactions buffered {kind} discards partial steps"
+        ));
+    }
 }

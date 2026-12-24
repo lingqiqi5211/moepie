@@ -284,9 +284,9 @@ impl State {
             "arguments_delta" => {
                 let raw = string(&d["arguments"]);
                 s.arguments = Some(
-                    serde_json::from_str(raw)
+                    serde_json::from_str::<Box<RawValue>>(raw)
                         .ok()
-                        .filter(|_: &Box<RawValue>| raw.trim_start().starts_with('{'))
+                        .filter(|_| raw.trim_start().starts_with('{'))
                         .unwrap_or_else(|| {
                             RawValue::from_string("{}".into()).expect("empty object")
                         }),
