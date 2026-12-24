@@ -56,10 +56,40 @@ fn elapsed(now: Timestamp, then: Option<Timestamp>, interval: Duration) -> bool 
 #[derive(Default)]
 pub struct Schedule {
     attempts: HashMap<String, Timestamp>,
+    initial: HashMap<String, Timestamp>,
     last_metadata: Option<Timestamp>,
     retry: Duration,
 }
 impl Schedule {
+    /// Check newly discovered accounts and incomplete decision lists on the
+    /// host's 15 second beat. Retry failures independently of scheduled lists.
+    /// `ready` comes from the host for account-only entries whose login
+    /// state is deliberately absent from ProviderSettings.
+    pub fn initial_due(
+        &mut self,
+        p: &ProviderSettings,
+        live: Option<&Live>,
+        ready: bool,
+        now: Timestamp,
+    ) -> bool {
+        let missing = live.is_none_or(|v| v.models.is_empty());
+        if !p.enabled
+            || !ready
+            || !(p.account_only && missing
+                || live.unwrap_or(&Live::default()).needs_decision_facts(p))
+        {
+            return false;
+        }
+        if !elapsed(
+            now,
+            self.initial.get(&p.id).copied(),
+            Duration::from_secs(60),
+        ) {
+            return false;
+        }
+        self.initial.insert(p.id.clone(), now);
+        true
+    }
     pub fn list_due(
         &mut self,
         p: &ProviderSettings,

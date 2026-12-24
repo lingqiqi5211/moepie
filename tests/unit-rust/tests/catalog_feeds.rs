@@ -55,9 +55,14 @@ async fn router_decisions_do_not_consume_chat_slots_or_disappear_on_refusal() {
     p.add_key("test-router", None).unwrap();
     let f = Fetcher::new(&http);
     let db = Metadata::default();
+    let mut schedule = moepie_core::catalog::Schedule::default();
+    assert!(schedule.initial_due(&p, None, p.ready(NOW), NOW));
+    assert!(!schedule.initial_due(&p, None, true, Timestamp::from_second(59).unwrap()));
+    assert!(schedule.initial_due(&p, None, true, Timestamp::from_second(60).unwrap()));
     assert!(Live::default().needs_decision_facts(&p));
     let old = f.fetch(&p, &db, None, NOW).await.unwrap().live;
     assert!(!old.needs_decision_facts(&p));
+    assert!(!schedule.initial_due(&p, Some(&old), true, Timestamp::from_second(120).unwrap()));
     let fresh = f.fetch(&p, &db, Some(&old), NOW).await.unwrap();
     assert_eq!(fresh.failures, [FetchError::Status(401)]);
     let snap = view(&p, fresh.live);
@@ -164,6 +169,10 @@ async fn mixed_plans_ask_only_metered_keys_and_keep_shared_models() {
     let snap = view(&p, out.live);
     let l = snap.listing(&p.id).unwrap();
     let api = snap.lookup("volcengine/api-only").unwrap();
+    let static_ids = &l.plan_models[&p.keys[0].id];
+    assert!(static_ids.iter().any(|id| id == "kimi-k3"));
+    assert!(!static_ids.iter().any(|id| id == "api-only"));
+    assert!(!l.plan_models.contains_key(&p.keys[1].id));
     assert_eq!(
         l.plan_keys,
         [vec![p.keys[0].id.clone()], vec![p.keys[1].id.clone()]]
