@@ -2,6 +2,7 @@
 //! to the ledger. Only `try_append` belongs on the response path.
 
 mod record;
+mod timing;
 
 use std::{io, path::Path};
 
