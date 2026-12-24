@@ -954,6 +954,7 @@ dependencies = [
  "base64 0.22.1",
  "flate2",
  "getrandom 0.4.4",
+ "httpdate",
  "jiff",
  "libc",
  "percent-encoding",
