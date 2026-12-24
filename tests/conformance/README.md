@@ -35,8 +35,8 @@ separate runner test checks that 256 KiB of diagnostics cannot block exit.
 ## What the test counts
 
 `gateway_contract` is **one** Rust integration test. The reference runs 473
-scenarios (377 shared and 96 reference only). The workspace CLI runs the same
-377 and 393 local checks, plus one SIGTERM check on Unix. Each scenario is
+scenarios (386 shared and 87 reference only). The workspace CLI runs the same
+386 and 393 local checks, plus one SIGTERM check on Unix. Each scenario is
 recorded once after its assertions.
 Readiness polls, retries, individual stream frames and assertions do not count
 as additional scenarios. Paths in the tables refer to `internal/gateway/` at
@@ -53,6 +53,7 @@ the pinned revision unless noted.
 | Late model and JSON without a media type | 2 | `gateway.go` and captured replies |
 | Context overflow code, message, parameter and retry time | 1 | `gateway.go` upstream error handling |
 | Both Responses paths, plain GET and missing model | 4 | `gateway_test.go` and `responses_ws_test.go` |
+| Responses WebSocket origins, warmup, per-connection history, errors and alias | 9 | `responses_ws_test.go` |
 | Chat and Responses in both directions, including native JSON and SSE | 8 | `translate_stream_test.go`, `gateway_test.go` |
 | Chat PNG to Chat and Responses | 2 | `translate_stream_test.go` and captured outbound JSON |
 | Interleaved Chat tool calls to Responses, JSON and SSE | 2 | `translate_stream_test.go` |
@@ -155,7 +156,6 @@ format is needed.
 | Antigravity region refusal vs quota exhaustion, fallback and next selection | 2 | `region_fallback_test.go`, `agy_quota_test.go` |
 | Codex 272K catalog, effort updates for two protocols, native and summarized compaction | 5 | `codex_catalog.go`, `codex_effort_change_test.go`, `native_compaction.go` |
 | Ollama chat and generation, JSON and streaming | 4 | `ollama_chat_test.go` |
-| Responses WebSocket origins, warmup, per-connection history, errors and alias | 9 | `responses_ws_test.go` |
 | Held and restricted keys, charging, budgets and provider RPM | 15 | `key_limit_test.go`, `key_limits_test.go`, `rpm_test.go` |
 | Fallback for ten HTTP statuses and a follow-up during cooldown | 11 | `fallback_test.go` |
 | A relay rejects dual credentials and the next call reuses the learned header | 2 | `authheader_test.go` (`TestOneAuthHeaderRelay`) |

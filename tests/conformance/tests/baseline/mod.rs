@@ -36,6 +36,7 @@ pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases
     protocols::matrix(&g, up, cases).await;
     content::shared(&g, up, cases).await;
     written::shared(&g, up, cases).await;
+    socket::responses(&g, up, cases).await;
     up.assert_idle();
 }
 
@@ -45,7 +46,6 @@ pub(super) async fn run(target: &Target, up: &mut Upstream, cases: &mut Cases) {
     validation(&g, cases).await;
     up.assert_idle();
     protocols::ollama(&g, up, cases).await;
-    socket::responses(&g, up, cases).await;
     drop(g);
     vendors::exercise(target, up, cases).await;
     policy::exercise(target, up, cases).await;
