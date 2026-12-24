@@ -156,6 +156,75 @@ fn coincident_windows_share_holds_and_report_the_last_exhausted_reset() {
 }
 
 #[test]
+fn late_settlement_and_release_leave_the_next_windows_hold_intact() {
+    let h = TestSandbox::new();
+    let db = SqliteLedger::open(h.home()).unwrap();
+    let gate = Limiter::new(&db).unwrap();
+    prices(&db, 10_000.);
+    let zone = TimeZone::fixed(jiff::tz::Offset::constant(8));
+    let start: Timestamp = "2026-10-04T00:00+08:00".parse().unwrap();
+    for period in [
+        Period::Day,
+        Period::Week,
+        Period::Month,
+        Period::Days,
+        Period::Hours,
+    ] {
+        for cap in [cap(100, 0.), cap(0, 1.)] {
+            for settle in [true, false] {
+                let limit = Limit {
+                    period,
+                    days: 3,
+                    hours: 5,
+                    since: matches!(period, Period::Hours | Period::Days).then_some(start),
+                    ..cap
+                };
+                let limits = Limits::new([limit]).unwrap();
+                let id = format!("{period:?}-{}-{settle}", cap.tokens);
+                let a = Account {
+                    id: &id,
+                    ..key(&limits)
+                };
+                let after = limit.window(start, &zone).unwrap().reset;
+                let before = after.checked_sub(Duration::from_secs(1)).unwrap();
+                let reserve = |t| gate.reserve(Ok(&[a]), estimate(), t, &zone);
+                let check = |n| {
+                    let s = gate.status(a, after, &zone).unwrap()[0];
+                    assert_eq!(
+                        (s.in_flight, s.reserved, s.reserved_cost),
+                        (n, n * 100, n as f64 * cap.cost)
+                    );
+                    assert_eq!((s.calls, s.tokens, s.cost), (0, 0, 0.));
+                };
+                let mut old = reserve(before).unwrap();
+                assert!(matches!(reserve(before), Err(Denied::Exhausted { .. })));
+                check(0);
+                let current = reserve(after).unwrap();
+                check(1);
+                assert!(matches!(reserve(before), Err(Denied::Exhausted { .. })));
+                if settle {
+                    let call = Record {
+                        time: before.to_string(),
+                        caller_key_id: id.clone(),
+                        ..record()
+                    }
+                    .recorded()
+                    .unwrap();
+                    old.settle(&call, None).unwrap();
+                } else {
+                    old.release().unwrap();
+                }
+                check(1);
+                assert!(matches!(reserve(after), Err(Denied::Exhausted { .. })));
+                drop(current);
+                check(0);
+                drop(reserve(after).unwrap());
+            }
+        }
+    }
+}
+
+#[test]
 fn spend_uses_uncleared_raw_calls_original_prices_and_only_new_ids() {
     let home = TestSandbox::new();
     let db = SqliteLedger::open(home.home()).unwrap();
