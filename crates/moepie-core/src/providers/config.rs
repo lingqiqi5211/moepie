@@ -203,9 +203,13 @@ impl ProviderSettings {
         self.check_keys()?;
         check_proxy(self.proxy.as_deref()).map_err(|e| e.at("proxy"))?;
         self.check_request_fields()?;
-        self.endpoints.normalize(self.preset.as_deref())?;
-        normalize_base(&mut self.decide, None, None).map_err(|e| e.at("decide"))?;
-        presets().addresses.complete(self);
+        if self.is_remote() {
+            self.normalize_remote().map_err(|e| e.at("endpoints"))?;
+        } else {
+            self.endpoints.normalize(self.preset.as_deref())?;
+            normalize_base(&mut self.decide, None, None).map_err(|e| e.at("decide"))?;
+            presets().addresses.complete(self);
+        }
         let project = self
             .preset
             .as_deref()
@@ -288,7 +292,7 @@ impl Endpoints {
     }
 }
 
-fn normalize_base(
+pub(super) fn normalize_base(
     value: &mut Option<String>,
     protocol: Option<Protocol>,
     preset: Option<&str>,

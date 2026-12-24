@@ -214,7 +214,7 @@ impl Listing {
                         .map(|m| by_id[m.id.as_str()].clone())
                         .collect()
                 };
-                if prefs.model_limit() != 0 {
+                if !p.is_remote() && prefs.model_limit() != 0 {
                     listing.exposed.truncate(prefs.model_limit());
                 }
             }

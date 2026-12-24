@@ -35,6 +35,57 @@ fn book(ps: Vec<ProviderSettings>, prefs: &Preferences) -> PriceBook {
     PriceBook::new(db, &set, prefs, &s, TimeZone::UTC)
 }
 #[test]
+fn peer_prices_precede_maker_prices_but_yield_to_local_overrides() {
+    let mut p = ProviderSettings::from_preset("remote-magpie", None).unwrap();
+    p.id = "peer".into();
+    p.endpoints.chat = Some("http://peer.invalid/v1".into());
+    p.billing
+        .insert("priceRate".into(), to_raw_value(&2).unwrap());
+    let set = ProviderSet {
+        version: 1,
+        providers: vec![p],
+    };
+    let mut prefs = Preferences::default();
+    prefs
+        .model_ids
+        .insert("peer/alias".into(), "gpt-5.5".into());
+    let now = Timestamp::UNIX_EPOCH;
+    let live = HashMap::from([(
+        "peer".into(),
+        Live {
+            models: vec![Model {
+                id: "gpt-5.5".into(),
+                cost: Some(
+                    to_raw_value(
+                        &json!({"input":3,"cache_read":0.5,"tiers":[{"above":4096,"output":10}]}),
+                    )
+                    .unwrap(),
+                ),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )]);
+    let make = |prefs: &Preferences| {
+        let (s, db) =
+            Snapshot::build_shared(&set, prefs, Metadata::parse(API, None).unwrap(), &live, now)
+                .unwrap();
+        PriceBook::new(db, &set, prefs, &s, TimeZone::UTC)
+    };
+    let price = make(&prefs).price("peer", "alias", now).unwrap();
+    assert_eq!(price.base.input, 6.);
+    assert_eq!(price.tiers[0].rates.output, 20.);
+    assert_eq!(price.tiers[0].rates.cache_read, 1.);
+    prefs.model_prices.insert(
+        "peer/alias".into(),
+        to_raw_value(&json!({"input":4,"output":1,"cache_read":0,"cache_write":0})).unwrap(),
+    );
+    assert_eq!(
+        make(&prefs).price("peer", "alias", now).unwrap().base.input,
+        4.
+    );
+}
+#[test]
 fn price_windows_history_and_override_precedence() {
     let mut p = ProviderSettings::new("new");
     p.history

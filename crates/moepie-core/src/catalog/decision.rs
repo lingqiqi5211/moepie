@@ -11,7 +11,7 @@ fn host(p: &ProviderSettings) -> String {
         .unwrap_or_default()
 }
 pub(super) fn router(p: &ProviderSettings) -> bool {
-    host(p) == "openrouter.ai"
+    !p.is_remote() && super::local::Service::of(p).is_none() && host(p) == "openrouter.ai"
 }
 pub(super) fn jev(id: &str) -> bool {
     id.split('/').any(|s| {
@@ -65,7 +65,7 @@ pub(super) fn separate(
     live: Option<&Live>,
     models: &mut [Model],
 ) -> Vec<Model> {
-    if p.decision_base().is_none() || merge::decisions_only(p) {
+    if p.is_remote() || p.decision_base().is_none() || merge::decisions_only(p) {
         return vec![];
     }
     if super::local::Service::of(p).is_some() {

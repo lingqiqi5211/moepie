@@ -107,7 +107,9 @@ impl Schedule {
         if merge::static_plan(p, &d) && !p.plans_mixed(now) {
             return false;
         }
-        let every = if d.refresh_every.trim().is_empty() && super::vendor::opencode(p).is_some() {
+        let every = if d.refresh_every.trim().is_empty() && p.is_remote() {
+            Duration::from_secs(600)
+        } else if d.refresh_every.trim().is_empty() && super::vendor::opencode(p).is_some() {
             Duration::from_secs(21600)
         } else {
             let Ok(Some(every)) = refresh_interval(&d.refresh_every) else {

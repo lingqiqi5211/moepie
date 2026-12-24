@@ -152,6 +152,10 @@ impl Request<'_> {
                 }
                 return Ok(h);
             }
+            Format::Remote => {
+                crate::providers::remote::remote_headers(&mut h, self.secret, &self.extra, true)?;
+                return Ok(h);
+            }
             Format::Public => return Ok(h),
             Format::Kilo => {
                 for (k, v) in [

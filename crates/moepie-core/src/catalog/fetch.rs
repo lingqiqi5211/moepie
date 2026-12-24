@@ -91,7 +91,11 @@ fn request<'a>(
 ) -> Result<Request<'a>, FetchError> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| FetchError::Invalid)?;
-    let session = format!("{:032x}", u128::from_be_bytes(bytes));
+    let session = if p.is_remote() {
+        format!("magpie-{:012x}", u128::from_be_bytes(bytes) >> 80)
+    } else {
+        format!("{:032x}", u128::from_be_bytes(bytes))
+    };
     let mut extra = p.request_headers(Conversation {
         session: &session,
         ..Default::default()
@@ -326,6 +330,17 @@ impl Fetcher<'_> {
             .or(ep.responses.as_deref())
             .unwrap_or_default()
             .trim_end_matches('/');
+        if p.is_remote() {
+            let at = if explicit.is_empty() {
+                format!("{chat}/models")
+            } else {
+                explicit.to_owned()
+            };
+            p.check_remote(&url(&at)?)?;
+            let rows = self.pages(req, &at, false, Format::Remote).await?;
+            a.save(&at, &rows);
+            return Ok(rows);
+        }
         if !explicit.is_empty() {
             let format = if merge::decisions_only(p) {
                 Format::Decisions

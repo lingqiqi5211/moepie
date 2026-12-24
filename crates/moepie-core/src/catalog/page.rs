@@ -6,6 +6,7 @@ use serde_json::{Value, value::to_raw_value};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Format {
     Standard,
+    Remote,
     Gemini,
     Azure,
     Kilo,
@@ -127,9 +128,22 @@ fn standard(r: &Value, format: Format) -> Option<Model> {
         "video" => Kind::Video,
         "image" => Kind::Image,
         _ if draws(&lower) && !lower.contains("deep-research") => Kind::Image,
-        _ if !Record::text_id(id) => return None,
+        _ if format != Format::Remote && !Record::text_id(id) => return None,
         _ => Kind::Chat,
     };
+    if format == Format::Remote {
+        let label = string(&r["magpie_label"]);
+        if !label.is_empty() {
+            m.name = label.into();
+            if display != label {
+                m.plain = display.into();
+            }
+        }
+        if let Some(search @ ("native" | "magpie")) = r["web_search"].as_str() {
+            m.web_search = search.into();
+        }
+        m.cost = remote_price(&r["magpie_price"]);
+    }
     m.context = number(&r["context_length"]);
     m.output = number(&r["max_output_tokens"]);
     m.efforts = strings(&r["supported_reasoning_levels"], "effort");
@@ -181,6 +195,31 @@ fn standard(r: &Value, format: Format) -> Option<Model> {
         .unwrap_or_else(|| string(&r["reasoning"]["effort"]["default"]))
         .into();
     Some(m)
+}
+fn remote_price(v: &Value) -> Option<Box<serde_json::value::RawValue>> {
+    let sane = |row: &Value| {
+        row.is_object()
+            && [
+                "input",
+                "output",
+                "cache_read",
+                "cache_write",
+                "cache_write_1h",
+            ]
+            .iter()
+            .all(|k| row[k].is_null() || row[k].as_f64().is_some_and(|n| (0.0..=1e6).contains(&n)))
+    };
+    if !sane(v) || !(v["peak"].is_null() || v["peak"].is_string()) {
+        return None;
+    }
+    if !v["tiers"].is_null() {
+        for tier in v["tiers"].as_array()? {
+            if !sane(tier) || (!tier["above"].is_null() && !tier["above"].is_i64()) {
+                return None;
+            }
+        }
+    }
+    to_raw_value(v).ok()
 }
 fn gemini(r: &Value) -> Option<Model> {
     let methods = list(&r["supportedGenerationMethods"]);

@@ -7,6 +7,7 @@ mod keys;
 mod local;
 mod plans;
 mod presets;
+pub(crate) mod remote;
 mod request;
 mod settings;
 mod store;

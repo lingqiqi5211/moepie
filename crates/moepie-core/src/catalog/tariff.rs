@@ -50,6 +50,7 @@ struct Provider {
     catalogs: Vec<String>,
     rate: f64,
     windows: Vec<Window>,
+    remote: bool,
     kimi: bool,
     account: String,
     plan: String,
@@ -96,6 +97,7 @@ impl Provider {
                 .unwrap_or_default()
         };
         Self {
+            remote: p.is_remote(),
             kimi: cats
                 .iter()
                 .any(|s| matches!(&**s, "kimi-code-plan-global" | "kimi-code-plan-cn")),
@@ -233,7 +235,7 @@ impl PriceBook {
                             book.listed
                                 .insert(format!("{}/{}", p.id, e.original), Price::default());
                         }
-                    } else if p.account_only
+                    } else if (p.account_only || p.is_remote())
                         && let Some(price) = e
                             .model
                             .cost
@@ -301,6 +303,9 @@ impl PriceBook {
     fn list(&self, pid: &str, p: &Provider, id: &str) -> Option<Price> {
         let key = format!("{pid}/{id}");
         let listed = self.listed.get(&key);
+        if p.remote && listed.is_some() {
+            return listed.cloned();
+        }
         if listed == Some(&Price::default())
             || p.kilo && (id.ends_with(":free") || id == "kilo-auto/free")
             || p.cline && id.starts_with("cline-free/")
