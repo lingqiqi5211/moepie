@@ -1,0 +1,357 @@
+use std::{collections::HashSet, net::IpAddr};
+
+use jiff::Timestamp;
+use sha2::{Digest, Sha256};
+use url::{Host, Url};
+
+use super::{
+    CredentialRef, Endpoints, Protocol, ProviderError, ProviderInput, ProviderSet,
+    ProviderSettings, ProviderView, presets,
+};
+
+impl ProviderSet {
+    pub const VERSION: u32 = 1;
+
+    pub fn parse(bytes: &[u8]) -> Result<Self, ProviderError> {
+        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        if !bytes.trim_ascii_start().starts_with(b"{") {
+            return Err(ProviderError::Invalid);
+        }
+        let mut result: Self = serde_json::from_slice(bytes).map_err(|_| ProviderError::Invalid)?;
+        result.validate()?;
+        Ok(result)
+    }
+
+    pub fn get(&self, id: &str) -> Option<&ProviderSettings> {
+        self.providers.iter().find(|p| p.id == id)
+    }
+
+    pub(super) fn validate(&mut self) -> Result<(), ProviderError> {
+        if self.version != Self::VERSION {
+            return Err(ProviderError::Version);
+        }
+        let mut ids = HashSet::new();
+        for p in &mut self.providers {
+            p.validate()?;
+            if !ids.insert(&p.id) {
+                return Err(ProviderError::Id);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ProviderSettings {
+    pub fn new(id: impl Into<String>) -> Self {
+        let id = id.into();
+        Self {
+            name: id.clone(),
+            id,
+            enabled: true,
+            ..Self::default()
+        }
+    }
+
+    /// Build a draft. Resource-specific presets still require their own URL.
+    pub fn from_preset(id: &str, region: Option<&str>) -> Result<Self, ProviderError> {
+        let choice = presets().select(id, region)?;
+        let p = choice.preset;
+        let mut settings = Self::new(p.id.clone());
+        settings.preset = Some(p.id.clone());
+        settings.name = p.name.clone();
+        settings.endpoints = choice.endpoints;
+        settings.decide = choice.decide.map(str::to_owned);
+        for (map, field, value) in [
+            (&mut settings.discovery, "catalog", choice.catalog),
+            (&mut settings.display, "icon", Some(p.icon.as_str())),
+        ] {
+            if let Some(value) = value {
+                map.insert(
+                    field.into(),
+                    serde_json::value::to_raw_value(value).map_err(|_| ProviderError::Invalid)?,
+                );
+            }
+        }
+        for (field, value) in [("website", choice.website), ("keysUrl", choice.keys_url)] {
+            if let Some(value) = value {
+                settings.display.insert(
+                    field.into(),
+                    serde_json::value::to_raw_value(value).map_err(|_| ProviderError::Invalid)?,
+                );
+            }
+        }
+        Ok(settings)
+    }
+
+    /// Apply an F2 replacement to a copy first. Unmanaged and private settings
+    /// are retained, including form options omitted by older clients.
+    pub fn apply(&mut self, input: ProviderInput) -> Result<(), ProviderError> {
+        let mut next = self.clone();
+        next.name = input.name;
+        next.enabled = input.enabled;
+        next.models = input.models;
+        next.endpoints = input.endpoints;
+        next.preset = input.preset;
+        if let Some(options) = input.options {
+            next.options = options;
+        }
+        if let Some(values) = input.keys {
+            next.keys = self.matching_keys(&values)?;
+        }
+        next.validate()?;
+        *self = next;
+        Ok(())
+    }
+
+    /// Full record including private settings, so a manual change also invalidates
+    /// an open form. A fresh private generation distinguishes delete/recreate.
+    pub fn revision(&self) -> String {
+        let bytes = serde_json::to_vec(self).expect("provider records contain valid JSON");
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    pub fn view(&self, now: Timestamp) -> ProviderView {
+        ProviderView {
+            id: self.id.clone(),
+            revision: self.revision(),
+            name: self.name.clone(),
+            enabled: self.enabled,
+            ready: self.ready(now),
+            endpoints: self.endpoints.clone(),
+            models: self.models.clone(),
+            preset: self.preset.clone(),
+            options: self.options.clone(),
+            credentials: self
+                .keys
+                .iter()
+                .map(|key| CredentialRef {
+                    id: key.id.clone(),
+                    label: key.label.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Readiness and the user's on/off switch are independent. Subscription and
+    /// project credentials require their respective sign-in implementations.
+    pub fn ready(&self, now: Timestamp) -> bool {
+        if self.account_only
+            || self
+                .preset
+                .as_deref()
+                .is_some_and(|id| presets().project_credentials(id))
+        {
+            return false;
+        }
+        let mut urls = self
+            .endpoints
+            .urls()
+            .chain(self.decide.as_deref())
+            .peekable();
+        if urls.peek().is_none() {
+            return false;
+        }
+        self.enabled_keys(now).next().is_some()
+            || self
+                .preset
+                .as_deref()
+                .and_then(|id| presets().get(id))
+                .is_some_and(|p| p.no_key)
+            || urls.all(own_network)
+    }
+
+    pub(super) fn validate(&mut self) -> Result<(), ProviderError> {
+        if !super::valid_name(&self.id)
+            || self.id.contains('/')
+            || matches!(self.id.as_str(), "magpie" | "group")
+        {
+            return Err(ProviderError::Id);
+        }
+        if self.name.trim().is_empty() {
+            self.name.clone_from(&self.id);
+        }
+        check_models(&self.models)?;
+        self.check_keys()?;
+        check_proxy(self.proxy.as_deref())?;
+        self.check_request_fields()?;
+        self.endpoints.normalize()?;
+        normalize_base(&mut self.decide, None)?;
+        let project = self
+            .preset
+            .as_deref()
+            .is_some_and(|id| presets().project_credentials(id));
+        let has_url = self.endpoints.urls().next().is_some() || self.decide.is_some();
+        if project && (!self.keys.is_empty() || has_url)
+            || self.account_only && has_url
+            || !project && !self.account_only && !has_url
+        {
+            return Err(ProviderError::Endpoint);
+        }
+        if let Some(api) = self.base_api.as_deref() {
+            let selected = match api {
+                "chat" => &self.endpoints.chat,
+                "responses" => &self.endpoints.responses,
+                "anthropic" => &self.endpoints.anthropic,
+                "gemini" => &self.endpoints.gemini,
+                "decide" => &self.decide,
+                _ => return Err(ProviderError::Endpoint),
+            };
+            if selected.is_none() {
+                self.base_api = None;
+            }
+        }
+        if self.options.first_token_seconds > 600
+            || !(-1..=240).contains(&self.options.patience_seconds)
+            || !matches!(
+                self.auth_header.as_deref(),
+                None | Some("" | "x-api-key" | "bearer")
+            )
+        {
+            return Err(ProviderError::Options);
+        }
+        Ok(())
+    }
+}
+
+impl Endpoints {
+    pub fn get(&self, protocol: Protocol) -> Option<&str> {
+        match protocol {
+            Protocol::Chat => self.chat.as_deref(),
+            Protocol::Responses => self.responses.as_deref(),
+            Protocol::Anthropic => self.anthropic.as_deref(),
+            Protocol::Gemini => self.gemini.as_deref(),
+        }
+    }
+
+    pub(super) fn urls(&self) -> impl Iterator<Item = &str> {
+        [&self.chat, &self.responses, &self.anthropic, &self.gemini]
+            .into_iter()
+            .filter_map(|v| v.as_deref())
+    }
+
+    fn normalize(&mut self) -> Result<(), ProviderError> {
+        normalize_base(&mut self.chat, Some(Protocol::Chat))?;
+        normalize_base(&mut self.responses, Some(Protocol::Responses))?;
+        normalize_base(&mut self.anthropic, Some(Protocol::Anthropic))?;
+        normalize_base(&mut self.gemini, Some(Protocol::Gemini))
+    }
+}
+
+fn normalize_base(
+    value: &mut Option<String>,
+    protocol: Option<Protocol>,
+) -> Result<(), ProviderError> {
+    let Some(raw) = value else { return Ok(()) };
+    let base = raw.trim().trim_end_matches('/');
+    if base.is_empty() || base.chars().any(char::is_control) || base.contains('\\') {
+        return Err(ProviderError::Endpoint);
+    }
+    let mut base = if base.contains("://") {
+        base.to_owned()
+    } else {
+        format!("https://{base}")
+    };
+    let url = Url::parse(&base).map_err(|_| ProviderError::Endpoint)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || base.contains("{WorkspaceId}")
+    {
+        return Err(ProviderError::Endpoint);
+    }
+    if protocol == Some(Protocol::Gemini) {
+        let path = url.path();
+        if let Some((_, rest)) = path.rsplit_once("/models")
+            && (rest.is_empty()
+                || rest
+                    .strip_prefix('/')
+                    .is_some_and(|tail| !tail.contains('/')))
+        {
+            base.truncate(
+                base.split('?')
+                    .next()
+                    .unwrap_or_default()
+                    .rfind("/models")
+                    .ok_or(ProviderError::Endpoint)?,
+            );
+        } else if url.query().is_some() {
+            return Err(ProviderError::Endpoint);
+        }
+        if Url::parse(&base)
+            .map_err(|_| ProviderError::Endpoint)?
+            .path()
+            == "/"
+        {
+            base.push_str("/v1beta");
+        }
+    } else if url.query().is_some() {
+        return Err(ProviderError::Endpoint);
+    } else if protocol == Some(Protocol::Anthropic) {
+        for suffix in ["/v1/messages", "/v1"] {
+            if url.path().ends_with(suffix) && base.ends_with(suffix) {
+                base.truncate(base.len() - suffix.len());
+                break;
+            }
+        }
+    }
+    *raw = base;
+    Ok(())
+}
+
+pub(super) fn check_models(models: &[String]) -> Result<(), ProviderError> {
+    let mut seen = HashSet::new();
+    if models
+        .iter()
+        .any(|m| !super::valid_name(m) || !seen.insert(m))
+    {
+        return Err(ProviderError::Models);
+    }
+    Ok(())
+}
+
+pub(super) fn check_proxy(proxy: Option<&str>) -> Result<(), ProviderError> {
+    let Some(value) = proxy else { return Ok(()) };
+    if matches!(value, "" | "direct") {
+        return Ok(());
+    }
+    let raw = if value.contains("://") {
+        value.to_owned()
+    } else {
+        format!("http://{value}")
+    };
+    let url = Url::parse(&raw).map_err(|_| ProviderError::Proxy)?;
+    if !matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h")
+        || url.host().is_none()
+        || value.chars().any(char::is_control)
+    {
+        return Err(ProviderError::Proxy);
+    }
+    Ok(())
+}
+
+fn own_network(base: &str) -> bool {
+    let Ok(url) = Url::parse(base) else {
+        return false;
+    };
+    let ip = match url.host() {
+        Some(Host::Domain(name)) => {
+            let name = name.trim_end_matches('.');
+            return name == "localhost" || name.ends_with(".local");
+        }
+        Some(Host::Ipv4(ip)) => IpAddr::V4(ip),
+        Some(Host::Ipv6(ip)) => IpAddr::V6(ip).to_canonical(),
+        None => return false,
+    };
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || match ip {
+            IpAddr::V4(ip) => {
+                ip.is_private()
+                    || ip.is_link_local()
+                    || matches!(ip.octets(), [100, 64..=127, _, _])
+            }
+            IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local(),
+        }
+}

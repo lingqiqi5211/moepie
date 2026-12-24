@@ -1,9 +1,15 @@
 //! Provider settings and the separate read-only catalog for `serve --config`.
 
+mod config;
+mod keys;
+mod plans;
 mod presets;
+mod request;
 mod settings;
 
+pub use keys::split_keys;
 pub use presets::{Preset, PresetChoice, PresetKind, PresetRegion, Presets, presets};
+pub use request::Conversation;
 pub use settings::*;
 
 use std::{

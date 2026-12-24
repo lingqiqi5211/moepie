@@ -53,13 +53,14 @@ pub struct ProviderKey {
     pub protocol: Option<Protocol>,
     #[serde(default)]
     pub weight: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
     pub models: Option<Vec<String>>,
     pub proxy: Option<String>,
     pub max_concurrency: Option<u32>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ProviderSettings {
     pub id: String,
@@ -71,7 +72,10 @@ pub struct ProviderSettings {
     #[serde(default)]
     pub keys: Vec<ProviderKey>,
     pub decide: Option<String>,
-    pub base_api: Option<Protocol>,
+    /// The editor's preferred base can also be a decision API.
+    pub base_api: Option<String>,
+    #[serde(default)]
+    pub account_only: bool,
     pub proxy: Option<String>,
     pub auth_header: Option<String>,
     #[serde(default)]
@@ -154,6 +158,8 @@ pub enum ProviderError {
     Busy,
     #[error("cannot preserve the provider file")]
     Backup,
+    #[error("cannot allocate a credential or revision id")]
+    Random,
     #[error("invalid provider configuration")]
     Invalid,
     #[error("unsupported provider configuration version")]

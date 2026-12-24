@@ -861,11 +861,13 @@ dependencies = [
 name = "moepie-core"
 version = "0.2.0-alpha.0"
 dependencies = [
+ "getrandom 0.4.4",
  "jiff",
  "libc",
  "process-wrap",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokio",
  "toml",
