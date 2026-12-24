@@ -1,18 +1,27 @@
 //! Every route, including unknown paths and method fallbacks, goes through
 //! this layer. This first listener is strictly local. It trusts no proxies.
 
-use std::net::{IpAddr, SocketAddr};
+use std::{
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
 
 use axum::{
+    body::{Body, Bytes},
     extract::{ConnectInfo, Request},
     http::{
         HeaderMap, Method, StatusCode,
-        header::{CONTENT_TYPE, HOST, ORIGIN},
+        header::{CONTENT_ENCODING, CONTENT_TYPE, HOST, ORIGIN},
         uri::Authority,
     },
     middleware::Next,
     response::Response,
 };
+
+use futures_util::StreamExt;
+
+pub(super) const BODY_LIMIT: usize = 512 << 20;
+const READ_IDLE: Duration = Duration::from_secs(60);
 
 const FORWARDING: &[&str] = &[
     "forwarded",
@@ -55,14 +64,67 @@ pub async fn guard(
                 request.uri().path(),
                 crate::CHAT | crate::SHORT_CHAT | crate::RESPONSES | crate::SHORT_RESPONSES
             ))
-        && !inference_content_type(headers)
     {
-        return error(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "expected application/json",
-        );
+        if headers.contains_key(CONTENT_ENCODING)
+            && !single(headers, CONTENT_ENCODING)
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("identity"))
+        {
+            return error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "unsupported Content-Encoding",
+            );
+        }
+        if !inference_content_type(headers) {
+            return error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "expected application/json",
+            );
+        }
+        let (parts, body) = request.into_parts();
+        let declared = parts
+            .headers
+            .get("content-length")
+            .and_then(|v| v.to_str().ok()?.parse().ok());
+        return match read_body(body, declared).await {
+            Ok(bytes) => {
+                next.run(Request::from_parts(parts, Body::from(bytes)))
+                    .await
+            }
+            Err((status, message)) => {
+                let mut reply = error(status, message);
+                reply
+                    .headers_mut()
+                    .insert("connection", axum::http::HeaderValue::from_static("close"));
+                reply
+            }
+        };
     }
     next.run(request).await
+}
+
+// The deadline resets on progress. A declared length alone never reserves a
+// long conversation's worth of memory. Keep a single complete chunk as-is.
+async fn read_body(body: Body, declared: Option<u64>) -> Result<Bytes, (StatusCode, &'static str)> {
+    let too_large = (StatusCode::PAYLOAD_TOO_LARGE, "request exceeds 512 MiB");
+    if declared.is_some_and(|n| n > BODY_LIMIT as u64) {
+        return Err(too_large);
+    }
+    let mut stream = body.into_data_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = tokio::time::timeout(READ_IDLE, stream.next())
+        .await
+        .map_err(|_| (StatusCode::REQUEST_TIMEOUT, "request body read timed out"))?
+    {
+        let chunk = chunk.map_err(|_| (StatusCode::BAD_REQUEST, "cannot read request body"))?;
+        if chunk.len() > BODY_LIMIT - bytes.len() {
+            return Err(too_large);
+        }
+        if bytes.is_empty() && declared == Some(chunk.len() as u64) {
+            return Ok(chunk);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes.into())
 }
 
 fn inference_content_type(headers: &HeaderMap) -> bool {

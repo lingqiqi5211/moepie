@@ -75,7 +75,7 @@ pub fn router(catalog: Catalog) -> Result<Router, reqwest::Error> {
         .route(COUNT, post(messages::count))
         .method_not_allowed_fallback(missing)
         .fallback(missing)
-        .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(access::BODY_LIMIT))
         .layer(middleware::from_fn(access::guard))
         .with_state(state))
 }

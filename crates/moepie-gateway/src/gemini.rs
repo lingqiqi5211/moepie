@@ -136,7 +136,8 @@ struct TokenEstimate {
         (status=200,description="Local estimate for contents or generateContentRequest",body=TokenEstimate),
         (status=400,description="Invalid model or input",body=GoogleError),
         (status=403,description="Local access required",body=GoogleError),
-        (status=413,description="Request exceeds 16 MiB",body=GoogleError),
+        (status=408,description="No request body progress for 60 seconds",body=GoogleError),
+        (status=413,description="Request exceeds 512 MiB",body=GoogleError),
         (status=415,description="Unsupported media type",body=GoogleError)
 ))]
 fn count(body: &[u8]) -> Response {
@@ -156,7 +157,8 @@ fn count(body: &[u8]) -> Response {
         (status=400,description="Invalid model or input",body=GoogleError),
         (status=403,description="Local access required",body=GoogleError),
         (status=404,description="Unknown model",body=GoogleError),
-        (status=413,description="Request exceeds 16 MiB",body=GoogleError),
+        (status=408,description="No request body progress for 60 seconds",body=GoogleError),
+        (status=413,description="Request exceeds 512 MiB",body=GoogleError),
         (status=415,description="Unsupported media type",body=GoogleError),
         (status="default",description="Upstream error",body=GoogleError)
 ))]
@@ -171,7 +173,8 @@ async fn stream(g: Gateway, headers: HeaderMap, body: &[u8], model: &str) -> Res
         (status=400,description="Invalid model or input",body=GoogleError),
         (status=403,description="Local access required",body=GoogleError),
         (status=404,description="Unknown model",body=GoogleError),
-        (status=413,description="Request exceeds 16 MiB",body=GoogleError),
+        (status=408,description="No request body progress for 60 seconds",body=GoogleError),
+        (status=413,description="Request exceeds 512 MiB",body=GoogleError),
         (status=415,description="Unsupported media type",body=GoogleError),
         (status="default",description="Upstream error",body=GoogleError)
 ))]

@@ -3425,7 +3425,16 @@ export interface operations {
                     "application/json": components["schemas"]["GatewayError"];
                 };
             };
-            /** @description Request exceeds 16 MiB */
+            /** @description No request body progress for 60 seconds */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayError"];
+                };
+            };
+            /** @description Request exceeds 512 MiB */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -3535,7 +3544,16 @@ export interface operations {
                     "application/json": components["schemas"]["MessagesError"];
                 };
             };
-            /** @description Request exceeds 16 MiB */
+            /** @description No request body progress for 60 seconds */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessagesError"];
+                };
+            };
+            /** @description Request exceeds 512 MiB */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -3645,7 +3663,16 @@ export interface operations {
                     "application/json": components["schemas"]["GatewayError"];
                 };
             };
-            /** @description Request exceeds 16 MiB */
+            /** @description No request body progress for 60 seconds */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayError"];
+                };
+            };
+            /** @description Request exceeds 512 MiB */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -3815,7 +3842,16 @@ export interface operations {
                     "application/json": components["schemas"]["GatewayError"];
                 };
             };
-            /** @description Request exceeds 16 MiB */
+            /** @description No request body progress for 60 seconds */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayError"];
+                };
+            };
+            /** @description Request exceeds 512 MiB */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -3925,7 +3961,16 @@ export interface operations {
                     "application/json": components["schemas"]["MessagesError"];
                 };
             };
-            /** @description Request exceeds 16 MiB */
+            /** @description No request body progress for 60 seconds */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessagesError"];
+                };
+            };
+            /** @description Request exceeds 512 MiB */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -3996,7 +4041,16 @@ export interface operations {
                     "application/json": components["schemas"]["MessagesError"];
                 };
             };
-            /** @description Request exceeds 16 MiB */
+            /** @description No request body progress for 60 seconds */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessagesError"];
+                };
+            };
+            /** @description Request exceeds 512 MiB */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -4145,7 +4199,16 @@ export interface operations {
                     "application/json": components["schemas"]["GatewayError"];
                 };
             };
-            /** @description Request exceeds 16 MiB */
+            /** @description No request body progress for 60 seconds */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayError"];
+                };
+            };
+            /** @description Request exceeds 512 MiB */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -4255,7 +4318,16 @@ export interface operations {
                     "application/json": components["schemas"]["GoogleError"];
                 };
             };
-            /** @description Request exceeds 16 MiB */
+            /** @description No request body progress for 60 seconds */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoogleError"];
+                };
+            };
+            /** @description Request exceeds 512 MiB */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -4356,7 +4428,16 @@ export interface operations {
                     "application/json": components["schemas"]["GoogleError"];
                 };
             };
-            /** @description Request exceeds 16 MiB */
+            /** @description No request body progress for 60 seconds */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoogleError"];
+                };
+            };
+            /** @description Request exceeds 512 MiB */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -4428,7 +4509,16 @@ export interface operations {
                     "application/json": components["schemas"]["GoogleError"];
                 };
             };
-            /** @description Request exceeds 16 MiB */
+            /** @description No request body progress for 60 seconds */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoogleError"];
+                };
+            };
+            /** @description Request exceeds 512 MiB */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -4512,7 +4602,16 @@ export interface operations {
                     "application/json": components["schemas"]["GoogleError"];
                 };
             };
-            /** @description Request exceeds 16 MiB */
+            /** @description No request body progress for 60 seconds */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoogleError"];
+                };
+            };
+            /** @description Request exceeds 512 MiB */
             413: {
                 headers: {
                     [name: string]: unknown;

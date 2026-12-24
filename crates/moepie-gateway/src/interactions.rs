@@ -31,7 +31,8 @@ fn stamp() -> String {
         (status=400,description="Invalid input or unsupported stored interactions, agents or background work",body=GoogleError),
         (status=403,description="Local access required",body=GoogleError),
         (status=404,description="Unknown model",body=GoogleError),
-        (status=413,description="Request exceeds 16 MiB",body=GoogleError),
+        (status=408,description="No request body progress for 60 seconds",body=GoogleError),
+        (status=413,description="Request exceeds 512 MiB",body=GoogleError),
         (status=415,description="Unsupported media type",body=GoogleError),
         (status="default",description="Upstream error",body=GoogleError)
 ))]

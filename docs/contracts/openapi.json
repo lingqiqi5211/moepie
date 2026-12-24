@@ -6481,6 +6481,16 @@
             },
             "description": "Unknown model"
           },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            },
+            "description": "No request body progress for 60 seconds"
+          },
           "413": {
             "content": {
               "application/json": {
@@ -6489,7 +6499,7 @@
                 }
               }
             },
-            "description": "Request exceeds 16 MiB"
+            "description": "Request exceeds 512 MiB"
           },
           "415": {
             "content": {
@@ -6625,6 +6635,16 @@
             },
             "description": "Unknown model"
           },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesError"
+                }
+              }
+            },
+            "description": "No request body progress for 60 seconds"
+          },
           "413": {
             "content": {
               "application/json": {
@@ -6633,7 +6653,7 @@
                 }
               }
             },
-            "description": "Request exceeds 16 MiB"
+            "description": "Request exceeds 512 MiB"
           },
           "415": {
             "content": {
@@ -6764,6 +6784,16 @@
             },
             "description": "Unknown model"
           },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            },
+            "description": "No request body progress for 60 seconds"
+          },
           "413": {
             "content": {
               "application/json": {
@@ -6772,7 +6802,7 @@
                 }
               }
             },
-            "description": "Request exceeds 16 MiB"
+            "description": "Request exceeds 512 MiB"
           },
           "415": {
             "content": {
@@ -6982,6 +7012,16 @@
             },
             "description": "Unknown model"
           },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            },
+            "description": "No request body progress for 60 seconds"
+          },
           "413": {
             "content": {
               "application/json": {
@@ -6990,7 +7030,7 @@
                 }
               }
             },
-            "description": "Request exceeds 16 MiB"
+            "description": "Request exceeds 512 MiB"
           },
           "415": {
             "content": {
@@ -7126,6 +7166,16 @@
             },
             "description": "Unknown model"
           },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesError"
+                }
+              }
+            },
+            "description": "No request body progress for 60 seconds"
+          },
           "413": {
             "content": {
               "application/json": {
@@ -7134,7 +7184,7 @@
                 }
               }
             },
-            "description": "Request exceeds 16 MiB"
+            "description": "Request exceeds 512 MiB"
           },
           "415": {
             "content": {
@@ -7217,6 +7267,16 @@
             },
             "description": "Local access required"
           },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesError"
+                }
+              }
+            },
+            "description": "No request body progress for 60 seconds"
+          },
           "413": {
             "content": {
               "application/json": {
@@ -7225,7 +7285,7 @@
                 }
               }
             },
-            "description": "Request exceeds 16 MiB"
+            "description": "Request exceeds 512 MiB"
           },
           "415": {
             "content": {
@@ -7402,6 +7462,16 @@
             },
             "description": "Unknown model"
           },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            },
+            "description": "No request body progress for 60 seconds"
+          },
           "413": {
             "content": {
               "application/json": {
@@ -7410,7 +7480,7 @@
                 }
               }
             },
-            "description": "Request exceeds 16 MiB"
+            "description": "Request exceeds 512 MiB"
           },
           "415": {
             "content": {
@@ -7546,6 +7616,16 @@
             },
             "description": "Unknown model"
           },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "No request body progress for 60 seconds"
+          },
           "413": {
             "content": {
               "application/json": {
@@ -7554,7 +7634,7 @@
                 }
               }
             },
-            "description": "Request exceeds 16 MiB"
+            "description": "Request exceeds 512 MiB"
           },
           "415": {
             "content": {
@@ -7673,6 +7753,16 @@
             },
             "description": "Local access required"
           },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "No request body progress for 60 seconds"
+          },
           "413": {
             "content": {
               "application/json": {
@@ -7681,7 +7771,7 @@
                 }
               }
             },
-            "description": "Request exceeds 16 MiB"
+            "description": "Request exceeds 512 MiB"
           },
           "415": {
             "content": {
@@ -7767,6 +7857,16 @@
             },
             "description": "Unknown model"
           },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "No request body progress for 60 seconds"
+          },
           "413": {
             "content": {
               "application/json": {
@@ -7775,7 +7875,7 @@
                 }
               }
             },
-            "description": "Request exceeds 16 MiB"
+            "description": "Request exceeds 512 MiB"
           },
           "415": {
             "content": {
@@ -7880,6 +7980,16 @@
             },
             "description": "Unknown model"
           },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "No request body progress for 60 seconds"
+          },
           "413": {
             "content": {
               "application/json": {
@@ -7888,7 +7998,7 @@
                 }
               }
             },
-            "description": "Request exceeds 16 MiB"
+            "description": "Request exceeds 512 MiB"
           },
           "415": {
             "content": {

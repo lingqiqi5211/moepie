@@ -74,7 +74,8 @@ struct TokenCount {
         (status=400,description="Invalid request",body=MessagesError),
         (status=403,description="Local access required",body=MessagesError),
         (status=404,description="Unknown model",body=MessagesError),
-        (status=413,description="Request exceeds 16 MiB",body=MessagesError),
+        (status=408,description="No request body progress for 60 seconds",body=MessagesError),
+        (status=413,description="Request exceeds 512 MiB",body=MessagesError),
         (status=415,description="Unsupported or repeated Content-Type",body=MessagesError),
         (status="default",description="Upstream error",body=MessagesError,headers(("Retry-After"=String,description="Provider delay in seconds or HTTP date")))
     )
@@ -136,7 +137,8 @@ fn error(status: StatusCode, message: &'static str) -> Response {
         (status=200,description="Provider count or local estimate",body=TokenCount),
         (status=400,description="Invalid request",body=MessagesError),
         (status=403,description="Local access required",body=MessagesError),
-        (status=413,description="Request exceeds 16 MiB",body=MessagesError),
+        (status=408,description="No request body progress for 60 seconds",body=MessagesError),
+        (status=413,description="Request exceeds 512 MiB",body=MessagesError),
         (status=415,description="Unsupported or repeated Content-Type",body=MessagesError),
         (status="default",description="Upstream error",body=MessagesError)
     )
