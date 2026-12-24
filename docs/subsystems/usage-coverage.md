@@ -52,6 +52,15 @@ The files are under `tests/unit-rust/tests/` unless the table gives another path
 | Unavailable | `usage_recovery.rs` | `unavailable_export_at_creation_recovers_even_while_idle` |
 | Sharing violation | `usage_recovery.rs` | `exclusively_open_export_does_not_block_the_ledger` (Windows) |
 | Restore | `usage_recovery.rs` | `restoring_an_older_database_keeps_the_newer_export_in_place` |
+| Holiday calendar | `tests/unit-rust/src/private/pricing.rs` | `china_holidays_cover_this_year_and_use_valid_dates` |
+| Merge | `usage_billing.rs` | `merged_providers_share_display_filters_and_groups_but_keep_their_own_rates` |
+| Invalid prices | `usage_billing.rs` | `nonfinite_quotes_are_unknown_in_detail_totals_csv_and_reservation_fallbacks` |
+| Rounding | `budget_limits.rs` | `rounded_limits_agree_on_read_and_edit_and_tiny_edits_cannot_remove_a_cap` |
+| Fixed cycles | `budget_limits.rs` | `ten_days_and_five_hours_keep_the_same_instants_across_three_zones_and_dst` |
+| Cancellation | `budget.rs` | `abandoned_holds_retry_on_status_and_reserve_even_if_admission_rolls_back` |
+| Late completion | `budget.rs` | `late_settlement_and_release_leave_the_next_windows_hold_intact` |
+| Credits | `budget.rs` | `negative_amounts_remain_in_history_without_refunding_or_blocking_a_budget` |
+| Provider policy | `budget.rs` | `providers_reject_token_caps_and_manual_anchors_before_admission` |
 | Peak | `pricing.rs` | `weekday_peaks_observe_split_hours_weekends_and_chinese_holidays` |
 | Tier | `pricing.rs` | `whole_prompt_tier_and_hourly_write_split_apply_after_scaling` |
 | Fallback | `pricing.rs` | `own_then_recorded_then_served_then_effort_family` |
@@ -113,11 +122,11 @@ The service supplies the access-policy store, the caller and issuer identities, 
 | Go file | Function | What the reference checks | Rust evidence or disposition |
 | --- | --- | --- | --- |
 | `access/limit_test.go` | `TestLimitWindow` | Local day, Monday and first of month. | Boundary |
-| `access/limit_test.go` | `TestLimitValid` | Empty caps, default day, validation, normalization and precision. | Policy |
-| `access/limit_test.go` | `TestLimitDaysCycle` | Elapsed days across DST, clock rollback and missing anchor. | Boundary |
+| `access/limit_test.go` | `TestLimitValid` | Empty caps, default day, validation, normalization and precision. | Policy, Rounding |
+| `access/limit_test.go` | `TestLimitDaysCycle` | Elapsed days across DST, clock rollback and missing anchor. | Boundary, Fixed cycles |
 | `access/limit_test.go` | `TestLimitCalendarReset` | A reset advances the current start only. | Policy, Windows |
 | `access/limit_test.go` | `TestLimitSetAndReset` | Preserve the anchor on cap edits, replace it on cycle changes and reset. | Policy. Service owns legacy key files, renames, reloads and missing-key errors. |
-| `access/limit_test.go` | `TestLimitHoursCycle` | Elapsed hours, bounded lengths and clearing irrelevant fields. | Boundary, Policy. CLI and Service supply wording. |
+| `access/limit_test.go` | `TestLimitHoursCycle` | Elapsed hours, bounded lengths and clearing irrelevant fields. | Boundary, Fixed cycles, Policy. CLI and Service supply wording. |
 | `access/limit_test.go` | `TestLimitHoursSetAndReset` | Switch from days to hours, change length and reset. | Policy, Boundary. Service persists the policy. |
 | `access/limit_test.go` | `TestSeveralLimits` | Preserve order, reject duplicates and excess entries, edit and reset individual caps. | Policy, Windows. Service maps the legacy first limit and additional limits. |
 | `budget/main_test.go` | `TestMain` | Isolated homes and configuration. | Harness |
@@ -135,7 +144,7 @@ The service supplies the access-policy store, the caller and issuer identities, 
 | --- | --- | --- | --- |
 | `peak_test.go` | `TestPeakHours` | Two daily ranges, weekends, zones and Chinese holidays. | Peak, Tier. The ledger requires a call time. |
 | `peak_test.go` | `TestPriceIn` | Double all rates once at peak and leave fixed prices unchanged. | Peak, Tier. Applying a rate never mutates the price snapshot. |
-| `peak_test.go` | `TestCNHolidaysCoverThisYear` | Validate the current year's published holidays. | Peak pins 2026 dates and the fallback. Update the schedule when a new calendar is published. |
+| `peak_test.go` | `TestCNHolidaysCoverThisYear` | Validate the current year's published holidays. | Holiday calendar, Peak. Includes the 2027 notice published after the reference table. |
 | `price_tiers_test.go` | `TestPriceTiers` | Include cache in the strict threshold, multiply all components and infer Claude writes. | Tier, Estimate. Catalog parses and normalizes input data. |
 | `price_tiers_test.go` | `TestCostSplit` | Clamp hourly writes and use the stated or inferred hourly rate. | Tier |
 | `price_tiers_test.go` | `TestPriceJSON` | Read legacy and partial price objects and round-trip full prices. | Catalog owns the data format and defaulting. |
@@ -363,13 +372,13 @@ The service supplies the access-policy store, the caller and issuer identities, 
 | `reasoning_stream_speed_test.go` | `TestRowKeepsSocket` | Keep WebSocket state with the upstream byte count. | Fields, Filter |
 | `refset_test.go` | `TestRefSet` | Reference sets support membership, counting and iteration across word boundaries. | Pack retired |
 | `refset_test.go` | `TestMatchKeySum` | Equal match keys hash identically, differing identities separate and hashing stays allocation-free. | Sessions. Pack retired. |
-| `rename_usage_test.go` | `TestRenamedProviderShownOnce` | Combine historical rows for a renamed provider once. | Catalog, View |
+| `rename_usage_test.go` | `TestRenamedProviderShownOnce` | Combine historical rows for a renamed provider once. | Merge. Catalog supplies the historical mappings and View the source counts. |
 | `rename_usage_test.go` | `TestProbesOfAProviderBeingAddedListItOnce` | Deduplicate probes of a provider being added. | Catalog, View |
 | `rename_usage_test.go` | `TestProbesOfADeletedProviderStayWithIt` | Keep a deleted provider's probes attached to its history. | Catalog, View |
 | `rename_usage_test.go` | `TestProbesOfAProviderOnAnotherHostOfItsSiteListIt` | Recognize another host on the same site while keeping unrelated sites apart. | Catalog, View |
 | `rename_usage_test.go` | `TestDeletedProviderKeepsItsCallsFromOneAddedUnderItsID` | Reusing a deleted provider ID leaves its original calls distinguishable. | Models for historical destinations. Catalog for lifecycle. |
-| `rename_usage_test.go` | `TestDeletedProviderMergedIntoAnother` | Merge a deleted provider into the chosen destination. | Catalog, View |
-| `rename_usage_test.go` | `TestMergedProviderJudgedByItsOwnWires` | Use the original wire mappings when judging a merged provider's history. | Catalog |
+| `rename_usage_test.go` | `TestDeletedProviderMergedIntoAnother` | Merge a deleted provider into the chosen destination. | Merge, Clear. Catalog owns the merge and View the source counts. |
+| `rename_usage_test.go` | `TestMergedProviderJudgedByItsOwnWires` | Use the original wire mappings when judging a merged provider's history. | Merge, Swap. Catalog supplies the wires. |
 | `reported_test.go` | `TestIngestReported` | Ingest and deduplicate reported rows in order, including replays. | Validation, Replay, Billing. Use reported IDs only for deduplication. |
 | `reported_test.go` | `TestIngestReportedConcurrent` | Deduplicate concurrent reports alongside gateway writes and retain their source. | Concurrent reports, Replay. |
 | `reported_test.go` | `TestReportedTouchesNothingLive` | Reports leave live state and gateway-only timestamps untouched. | Backfill, Spend. Service and Routing own live session timestamps. |
@@ -666,7 +675,7 @@ These are integration obligations. A storage test in this column covers only the
 | `key_limit_test.go` | `TestKeyLimitHoldsParallelRequests` | Bound concurrent spending and clear all reservations. | Key burst, Settlement, Processes. Service handles upstream calls. |
 | `key_limit_test.go` | `TestKeyLimitHoursCycle` | An hourly cycle expires at the specified elapsed hour. | Boundary, Policy. Service exposes the status and persists anchors. |
 | `key_limit_test.go` | `TestKeyLimitRefusesBeforeUpstream` | Refuse a spent key before contacting upstream and report the weekly balance. | Windows, Spend, Refusal. Service handles preflight, identity, status and headers. |
-| `key_limit_test.go` | `TestKeyLimitReservationsStayInTheirWindow` | Keep active reservations in their original windows and reject excess work. | Windows, Key burst for in-flight isolation and admission. |
+| `key_limit_test.go` | `TestKeyLimitReservationsStayInTheirWindow` | Keep active reservations in their original windows and reject excess work. | Windows, Late completion, Key burst for in-flight isolation and admission. |
 | `key_limit_test.go` | `TestKeyLimitSeveralLimits` | Return the limiting reset time across multiple windows. | Windows, Policy, Settlement. Service exposes balances. |
 | `key_limit_test.go` | `TestKeyLimitWindowResets` | Reset a key at its window boundary. | Boundary, Windows. Service supplies the request clock. |
 | `key_limit_test.go` | `TestKeyLimitWindowsThatStartTogetherCountACallOnce` | Account for four calls and 400 tokens once across coincident windows. | Windows and Spend for one charge across coincident starts. |
