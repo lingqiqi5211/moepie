@@ -1,4 +1,4 @@
 # Configs
 
-Data the program is built with. `presets.toml` will hold the vendor presets and
-`agents/*.toml` the agents that need no code of their own.
+[presets.toml](presets.toml) holds the built-in vendor presets and their regions.
+`agents/*.toml` will hold the agents that need no code of their own.

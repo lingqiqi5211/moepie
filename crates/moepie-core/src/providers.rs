@@ -1,7 +1,9 @@
 //! Provider settings and the separate read-only catalog for `serve --config`.
 
+mod presets;
 mod settings;
 
+pub use presets::{Preset, PresetChoice, PresetKind, PresetRegion, Presets, presets};
 pub use settings::*;
 
 use std::{
