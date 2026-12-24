@@ -189,7 +189,8 @@ impl Index {
             if next == b || db.known(b) {
                 break;
             }
-            b = next;
+            // Removing a relay prefix can expose a Bedrock region.
+            b = unprofiled(next);
         }
         None
     }

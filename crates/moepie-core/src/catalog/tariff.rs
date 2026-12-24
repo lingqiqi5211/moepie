@@ -67,6 +67,7 @@ impl Provider {
             .into_iter()
             .flatten()
             .filter_map(|s| url::Url::parse(s).ok())
+            .filter(|u| u.scheme() != "plugin")
             .collect();
         if cats.is_empty() && !p.account_only {
             let mut found = HashSet::new();
@@ -226,7 +227,8 @@ impl PriceBook {
             if let Some(list) = snapshot.listing(&p.id) {
                 for e in list.available.iter().chain(&list.media) {
                     if e.model.free {
-                        book.free.insert(e.id.clone());
+                        book.free
+                            .insert(format!("{}/{}", p.id, e.model.id.to_lowercase()));
                         if provider.cline || provider.kilo || p.account_only {
                             book.listed
                                 .insert(format!("{}/{}", p.id, e.original), Price::default());
@@ -258,7 +260,9 @@ impl PriceBook {
     pub fn offered_price(&self, provider: &str, model: &str, at: Timestamp) -> Option<Price> {
         let id = format!("{provider}/{model}");
         if self.count_free.contains(provider)
-            || self.free.contains(&id)
+            || self
+                .free
+                .contains(&format!("{provider}/{}", model.to_lowercase()))
             || self
                 .providers
                 .get(provider)
@@ -454,7 +458,15 @@ pub fn openrouter_pricing(pr: &Price) -> std::collections::BTreeMap<&'static str
     v
 }
 fn fast<'a>(agent: &str, m: &'a str) -> Option<(&'a str, f64)> {
-    let head = m.split('@').next()?;
+    let head = if let Some((head, suffix)) = m.split_once('@') {
+        let digits = suffix.strip_suffix('k').unwrap_or(suffix);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        head
+    } else {
+        m
+    };
     match agent {
         "factory" => {
             let base = m.strip_suffix("-fast")?;

@@ -105,6 +105,104 @@ fn vendor_endpoint_alias_free_and_unpriced_are_distinct() {
     assert_eq!(openrouter_pricing(&Price::default()).len(), 2);
 }
 #[test]
+fn plugin_only_endpoints_fall_back_to_billing_identity() {
+    let cases = [
+        ("commandcode-plan", Peak::Weekdays),
+        ("deepseek", Peak::DeepSeek),
+        ("opencode-go", Peak::Weekdays),
+    ];
+    let mut ps = vec![];
+    for (id, _) in &cases {
+        let mut p = ProviderSettings::new(*id);
+        p.endpoints.chat = Some(format!("plugin://{id}/v1"));
+        ps.push(p);
+    }
+    let mut mixed = ps[0].clone();
+    mixed.id = "mirror".into();
+    mixed.preset = Some("commandcode-plan".into());
+    mixed.endpoints.anthropic = Some("https://mirror.invalid".into());
+    ps.push(mixed);
+    let prefs:Preferences=serde_json::from_str(r#"{"modelPrices":{"*/deepseek-v4-pro":{"input":1,"output":2,"cache_read":0,"cache_write":0}}}"#).unwrap();
+    let b = book(ps, &prefs);
+    for (id, peak) in cases.into_iter().chain([("mirror", Peak::None)]) {
+        assert_eq!(
+            b.price(id, "deepseek-v4-pro", Timestamp::UNIX_EPOCH)
+                .unwrap()
+                .peak,
+            peak,
+            "{id}"
+        );
+    }
+}
+#[test]
+fn fast_contexts_and_effort_lookalikes_do_not_invent_prices() {
+    let providers = ["grok", "cursor"].map(|id| {
+        let mut p = ProviderSettings::new(id);
+        p.account_only = true;
+        p
+    });
+    let set = ProviderSet {
+        version: 1,
+        providers: providers.into(),
+    };
+    let prefs = Preferences::default();
+    let t = Timestamp::UNIX_EPOCH;
+    let db=Metadata::parse(br#"{"xai":{"models":{"grok-4.7":{"cost":{"input":2}}}},"openai":{"models":{"gpt-5.1-codex":{"cost":{"input":1}}}},"google":{"models":{"gemini-4-argon":{"cost":{"input":3}}}}}"#,None).unwrap();
+    let (s, db) = Snapshot::build_shared(&set, &prefs, db, &HashMap::new(), t).unwrap();
+    let b = PriceBook::new(db, &set, &prefs, &s, TimeZone::UTC);
+    for (agent, id) in [("grok", "grok-4.7-build-fast"), ("cursor", "grok-4.7-fast")] {
+        for suffix in ["", "@200k", "@128000"] {
+            assert_eq!(
+                b.price(agent, &format!("{id}{suffix}"), t)
+                    .unwrap()
+                    .base
+                    .input,
+                4.
+            );
+        }
+        for suffix in ["@foo", "@", "@k", "@1m", "@1@2"] {
+            assert_eq!(b.price(agent, &format!("{id}{suffix}"), t), None);
+        }
+    }
+    for id in [
+        "grok-4.7-trial",
+        "grok-4.7-tiered",
+        "gpt-5.1-codex-max",
+        "gpt-5.1-codex-none",
+        "gemini-4-argon-trialx",
+        "gemini-4-argon-tiered-fast",
+    ] {
+        assert_eq!(b.price("other", id, t), None, "{id}");
+    }
+    assert_eq!(
+        b.price("other", "gemini-4-argon-tiered-high", t)
+            .unwrap()
+            .base
+            .input,
+        3.
+    );
+}
+#[test]
+fn bedrock_region_after_a_relay_prefix_uses_the_vendor_price() {
+    let mut p = ProviderSettings::new("relay");
+    p.discovery
+        .insert("catalog".into(), to_raw_value("amazon-bedrock").unwrap());
+    let set = ProviderSet {
+        version: 1,
+        providers: vec![p],
+    };
+    let prefs = Preferences::default();
+    let db = Metadata::parse(br#"{"amazon-bedrock":{"models":{"anthropic.claude-opus-4-5":{"cost":{"input":5,"output":25}}}}}"#,None).unwrap();
+    let now = Timestamp::UNIX_EPOCH;
+    let (s, db) = Snapshot::build_shared(&set, &prefs, db, &HashMap::new(), now).unwrap();
+    let b = PriceBook::new(db, &set, &prefs, &s, TimeZone::UTC);
+    assert_eq!(
+        b.price("relay", "relay-us.anthropic.claude-opus-4-5", now)
+            .map(|q| q.base.input),
+        Some(5.)
+    );
+}
+#[test]
 fn zen_bonus_is_free_for_offers_and_go_retains_the_billing_peak() {
     let go = ProviderSettings::from_preset("opencode-go", None).unwrap();
     let mut custom = go.clone();
@@ -114,6 +212,10 @@ fn zen_bonus_is_free_for_offers_and_go_retains_the_billing_peak() {
     let s:Preferences=serde_json::from_str(r#"{"modelPrices":{"*/deepseek-v4.1-flash":{"input":1,"output":3,"cache_read":0,"cache_write":0}}}"#).unwrap();
     let b = book(vec![go, custom], &s);
     let t = Timestamp::UNIX_EPOCH;
+    assert_eq!(
+        b.offered_price("opencode-go", "Bonus-Free", t),
+        Some(Price::default())
+    );
     assert_eq!(b.price("opencode-go", "bonus-free", t), None);
     assert_eq!(
         b.offered_price("opencode-go", "bonus-free", t),
