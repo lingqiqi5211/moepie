@@ -23,6 +23,211 @@ fn provider(base: &str) -> ProviderSettings {
 const FIRST: &str = r#"{"data":[{"id":"first"}]}"#;
 const MORE: &str = r#"{"data":[{"id":"part"}],"has_more":true,"last_id":"p"}"#;
 #[tokio::test]
+async fn redirect_never_connects_to_the_target_with_or_without_a_key() {
+    use tokio::{net::TcpListener, time::timeout};
+    for keyed in [true, false] {
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = target.local_addr().unwrap();
+        let source = Server::new([format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://{address}/trap\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )]).await;
+        let mut p = provider(&source.base);
+        if keyed {
+            p.add_key("example-only", None).unwrap();
+        }
+        let f = Fetcher::new(&Local);
+        let db = Metadata::default();
+        let result = tokio::select! {
+            result = f.fetch(&p, &db, None, at(1)) => result,
+            _ = target.accept() => panic!("redirect destination received a connection"),
+        };
+        assert_eq!(result.err(), Some(FetchError::Status(302)));
+        let sent = source.finish().await;
+        assert_eq!(sent[0].contains("x-api-key: example-only"), keyed);
+        assert!(
+            timeout(Duration::from_millis(30), target.accept())
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn twenty_unfinished_pages_preserve_the_last_complete_list() {
+    let pages = (1..=20).map(|n| {
+        ok(&format!(
+            r#"{{"data":[{{"id":"item{n}"}}],"has_more":true,"last_id":"cursor{n}"}}"#
+        ))
+    });
+    let s = Server::new(std::iter::once(ok(FIRST)).chain(pages)).await;
+    let home = TestSandbox::new();
+    let p = provider(&s.base);
+    let cache = LiveCache::new(&home.path("db"), &p.id);
+    let f = Fetcher::new(&Local);
+    let db = Metadata::default();
+    cache.refresh(&f, &p, &db, at(1)).await.unwrap();
+    let saved = fs::read(cache.path()).unwrap();
+    assert_eq!(
+        cache.refresh(&f, &p, &db, at(2)).await.err(),
+        Some(FetchError::Pagination)
+    );
+    assert_eq!(fs::read(cache.path()).unwrap(), saved);
+    assert_eq!(cache.load().unwrap().unwrap().value.models[0].id, "first");
+    let requests = s.finish().await;
+    assert_eq!(requests.len(), 21);
+    assert!(requests[20].contains("after_id=cursor19"));
+}
+
+#[test]
+fn valid_timestamp_cannot_make_an_empty_list_readable_or_writable() {
+    let home = TestSandbox::new();
+    let cache = LiveCache::new(&home.path("db"), "sample");
+    let empty = moepie_core::catalog::Live {
+        fetched_at: Some(at(1).to_string()),
+        ..Default::default()
+    };
+    assert_eq!(empty.timestamp(), Some(at(1)));
+    assert_eq!(cache.store(empty.clone()), Err(FetchError::Empty));
+    assert!(!cache.path().exists());
+    fs::create_dir_all(cache.path().parent().unwrap()).unwrap();
+    fs::write(cache.path(), serde_json::to_vec(&empty).unwrap()).unwrap();
+    assert_eq!(cache.load().err(), Some(FetchError::Cache));
+}
+
+#[tokio::test]
+async fn disabled_keys_never_fall_back_to_anonymous_discovery() {
+    let trap = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut p = provider(&format!("http://{}", trap.local_addr().unwrap()));
+    for key in ["fixture-one", "fixture-two"] {
+        p.add_key(key, None).unwrap();
+    }
+    for k in &mut p.keys {
+        k.enabled = false;
+    }
+    let f = Fetcher::new(&Local);
+    let db = Metadata::default();
+    tokio::select! {
+        r=f.fetch(&p,&db,None,at(1))=>assert_eq!(r.err(),Some(FetchError::Denied)),
+        _=trap.accept()=>panic!("anonymous request attempted"),
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), trap.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn overlapping_refresh_returns_busy_without_a_second_connection() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let p = provider(&format!("http://{}", listener.local_addr().unwrap()));
+    let home = TestSandbox::new();
+    let cache = LiveCache::new(&home.path("db"), &p.id);
+    let f = Fetcher::new(&Local).with_timeout(Duration::from_secs(5));
+    let db = Metadata::default();
+    let first = cache.refresh(&f, &p, &db, at(1));
+    tokio::pin!(first);
+    let mut conn = tokio::select! {
+        _=&mut first=>panic!("first request ended before the server accepted it"),
+        result=listener.accept()=>result.unwrap().0,
+    };
+    let mut bytes = Vec::new();
+    while !bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+        tokio::select! {
+            _=&mut first=>panic!("first request ended before response"),
+            n=conn.read_buf(&mut bytes)=>assert!(n.unwrap()>0 && bytes.len()<16384),
+        }
+    }
+    tokio::select! {
+        r=cache.refresh(&f,&p,&db,at(2))=>assert_eq!(r.err(),Some(FetchError::Busy)),
+        _=listener.accept()=>panic!("a second request reached the server"),
+    }
+    conn.write_all(ok(FIRST).as_bytes()).await.unwrap();
+    assert_eq!(first.await.unwrap().live.models[0].id, "first");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), listener.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn ordinary_unauthorized_does_not_retry_or_learn_a_header() {
+    let s = Server::new([reply(401, "invalid credentials"), ok(FIRST)]).await;
+    let mut p = ProviderSettings::new("sample");
+    p.endpoints.anthropic = Some(s.base.clone());
+    p.discovery.insert(
+        "modelsURL".into(),
+        to_raw_value(&format!("{}/v1/models", s.base)).unwrap(),
+    );
+    p.add_key("fixture-auth", None).unwrap();
+    let f = Fetcher::new(&Local);
+    let db = Metadata::default();
+    assert_eq!(
+        f.fetch(&p, &db, None, at(1)).await.err(),
+        Some(FetchError::Status(401))
+    );
+    let next = f.fetch(&p, &db, None, at(2)).await.unwrap();
+    assert!(next.learned_auth.is_none());
+    let calls = s.finish().await;
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls
+            .iter()
+            .all(|h| h.contains("authorization: bearer fixture-auth")
+                && h.contains("x-api-key: fixture-auth"))
+    );
+}
+
+#[tokio::test]
+async fn key_region_version_repair_never_updates_the_provider_base() {
+    use moepie_core::providers::Protocol;
+    // The shipped plan already has /v1. Also exercise this test with a
+    // versionless plan fixture, where the second candidate supplies /v1.
+    let plan = moepie_core::providers::presets()
+        .get("stepfun")
+        .unwrap()
+        .regions
+        .iter()
+        .find(|r| r.id == "api")
+        .unwrap();
+    let versioned = plan.chat.as_deref().unwrap().ends_with("/v1");
+    let mut pages = vec![];
+    if !versioned {
+        pages.push(reply(404, ""));
+    }
+    pages.push(ok(FIRST));
+    let s = Server::new(pages).await;
+    let mut p = ProviderSettings::from_preset("stepfun", None).unwrap();
+    p.endpoints = Default::default();
+    let own = format!("{}/custom", s.base);
+    p.endpoints.chat = Some(own.clone());
+    let id = p.add_key("fixture-plan", None).unwrap();
+    p.set_key_plan(&id, Some("api")).unwrap();
+    p.keys[0].protocol = Some(Protocol::Chat);
+    let home = TestSandbox::new();
+    let store = ProviderFile::create(&home.path("providers.json")).unwrap();
+    let p = store.insert(p).unwrap().providers[0].clone();
+    assert!(p.key_region(&p.keys[0]).is_some());
+    let db = Metadata::default();
+    let r = Fetcher::new(&Local)
+        .fetch(&p, &db, None, at(1))
+        .await
+        .unwrap();
+    assert_eq!(r.added_version, None);
+    r.apply(&store, &p, None, &Preferences::default(), &db)
+        .unwrap();
+    assert_eq!(
+        store.reload().unwrap().providers[0].endpoints.chat.as_ref(),
+        Some(&own)
+    );
+    let calls = s.finish().await;
+    assert_eq!(calls.len(), if versioned { 1 } else { 2 });
+    assert!(calls.last().unwrap().starts_with("get /v1/models "));
+}
+
+#[tokio::test]
 async fn incomplete_http_responses_leave_disk_and_memory_unchanged() {
     let s = Server::new([
         ok(FIRST),

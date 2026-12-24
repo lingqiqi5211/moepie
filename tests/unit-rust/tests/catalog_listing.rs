@@ -63,6 +63,26 @@ fn codex_account_does_not_synthesize_ultra_without_native_metadata() {
     );
 }
 #[test]
+fn an_alias_replaces_an_earlier_row_with_the_same_local_id() {
+    let mut prefs = Preferences::default();
+    prefs.model_ids.insert("one/short".into(), "long".into());
+    let mut alias = model("long");
+    alias.context = 8192;
+    let mut hidden = model("short");
+    hidden.context = 512;
+    let s = build(
+        vec![provider("one")],
+        &prefs,
+        vec![hidden, model("keep"), alias],
+    );
+    let rows = &s.listing("one").unwrap().available;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].model.id, "keep");
+    let e = s.lookup("one/short").unwrap();
+    assert_eq!(e.original, "long");
+    assert_eq!(e.model.context, 8192);
+}
+#[test]
 fn local_ids_and_user_overrides_keep_wire_and_display_names_separate() {
     let mut p = provider("one");
     p.discovery.insert(

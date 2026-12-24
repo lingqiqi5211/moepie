@@ -13,6 +13,7 @@ fn equivalent_ids_keep_variants_and_pinned_dates() {
         ("anthropic/claude-opus-5.5@20260801", "claude-opus-5-5"),
         ("gpt-4o-2024-08-06", "gpt-4o-2024-08-06"),
         ("qwen-2507:batch", "qwen-2507:batch"),
+        ("x-19991231", "x-19991231"),
         ("x-231332", "x-231332"),
         ("a.1.2.3", "a.1-2-3"),
     ] {
