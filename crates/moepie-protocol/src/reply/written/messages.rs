@@ -6,6 +6,7 @@ pub(super) struct Blocks {
     id: String,
     next: u64,
     text: Option<u64>,
+    start: Vec<u8>,
     stop: Vec<u8>,
 }
 impl Blocks {
@@ -15,6 +16,7 @@ impl Blocks {
             id: id.into(),
             next: 0,
             text: None,
+            start: vec![],
             stop: vec![],
         }
     }
@@ -54,6 +56,7 @@ impl Blocks {
     }
     fn close(&mut self, out: &mut Vec<u8>, text: String, force: bool) {
         if let Some(i) = self.text {
+            out.append(&mut self.start);
             if !text.is_empty() {
                 send(
                     out,
@@ -92,6 +95,15 @@ impl Blocks {
                         self.text = Some(i);
                         let s = string(&v["content_block"]["text"]);
                         let prefix = self.lane.push(s.into())?;
+                        if prefix.is_empty() {
+                            if s.is_empty() {
+                                self.start.extend_from_slice(record);
+                            } else {
+                                v["content_block"]["text"] = "".into();
+                                replace(record, &mut self.start, &v);
+                            }
+                            return Ok(true);
+                        }
                         if prefix != s {
                             v["content_block"]["text"] = prefix.into();
                             replace(record, out, &v);
@@ -104,11 +116,13 @@ impl Blocks {
             BLOCK_DELTA if self.text == Some(i) && v["delta"]["type"] == "text_delta" => {
                 let s = string(&v["delta"]["text"]);
                 let prefix = self.lane.push(s.into())?;
+                if prefix.is_empty() {
+                    return Ok(true);
+                }
+                out.append(&mut self.start);
                 if prefix != s {
-                    if !prefix.is_empty() {
-                        v["delta"]["text"] = prefix.into();
-                        replace(record, out, &v);
-                    }
+                    v["delta"]["text"] = prefix.into();
+                    replace(record, out, &v);
                     return Ok(true);
                 }
             }
@@ -117,6 +131,7 @@ impl Blocks {
                     self.stop = record.to_vec();
                     return Ok(true);
                 }
+                out.append(&mut self.start);
                 self.text = None;
             }
             MESSAGE_DELTA if self.lane.pending() => {
@@ -130,7 +145,15 @@ impl Blocks {
                 let settled = self
                     .lane
                     .stop(Stop::reason(Protocol::Messages, reason, false));
-                self.close(out, settled.text, !settled.calls.is_empty());
+                if !self.start.is_empty() && settled.text.is_empty() {
+                    // The client has never seen this block. A call can take
+                    // its index without an empty start/stop pair.
+                    self.next = self.text.take().expect("pending text");
+                    self.start.clear();
+                    self.stop.clear();
+                } else {
+                    self.close(out, settled.text, !settled.calls.is_empty());
+                }
                 if !settled.calls.is_empty() {
                     for c in settled.calls {
                         let i = self.next;

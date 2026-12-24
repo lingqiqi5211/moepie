@@ -50,7 +50,9 @@ fn ordinary_records_are_immediate_and_only_the_suspect_suffix_waits() {
             let start = frame(
                 &json!({"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}),
             );
-            assert_eq!(send(&mut r, &start, false), start);
+            assert!(send(&mut r, &start, false).is_empty());
+            let text = delta(p, "opening");
+            assert_eq!(send(&mut r, &text, false), format!("{start}{text}"));
         }
         for text in [
             "a first 🪶",
@@ -495,6 +497,85 @@ fn nothing_follows_a_native_chat_call_for_spaces_or_a_dsml_close() {
                 Gemini => assert!(!out.contains(r#""text":"#), "{out}"),
                 _ => unreachable!(),
             }
+        }
+    }
+}
+
+#[test]
+fn messages_reuse_the_unopened_text_index_and_pair_block_events() {
+    let call = r#"<invoke name="run"><parameter name="q">abc</parameter></invoke>"#;
+    let other = call.replace("run", "unoffered");
+    for (s, visible, calls) in [
+        (call.to_owned(), "", 1),
+        (format!("{call}\n*Result: ok*\n{call}"), "", 1),
+        (format!("\n{call}"), "\n", 1),
+        (format!("lead{call}{call}"), "lead", 2),
+        (other.clone(), other.as_str(), 0),
+    ] {
+        for (cut, _) in s.char_indices() {
+            let mut r = relay(Protocol::Messages);
+            let mut out = send(
+                &mut r,
+                &frame(
+                    &json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                ),
+                false,
+            );
+            for piece in [&s[..cut], &s[cut..]] {
+                out += &send(
+                    &mut r,
+                    &frame(
+                        &json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":piece}}),
+                    ),
+                    false,
+                );
+            }
+            out += &send(
+                &mut r,
+                &frame(&json!({"type":"content_block_stop","index":0})),
+                false,
+            );
+            out += &send(
+                &mut r,
+                &frame(&json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}})),
+                true,
+            );
+            let events = rows(&out);
+            let (mut open, mut next, mut text, mut args) = (None, 0, String::new(), Vec::new());
+            for e in &events {
+                let i = e["index"].as_u64();
+                match e["type"].as_str().unwrap() {
+                    "content_block_start" => {
+                        assert_eq!(open, None);
+                        assert_eq!(i, Some(next));
+                        open = i;
+                        next += 1;
+                        if e["content_block"]["type"] == "tool_use" {
+                            assert_eq!(e["content_block"]["name"], "run");
+                        }
+                    }
+                    "content_block_delta" => {
+                        assert_eq!(open, i);
+                        if let Some(part) = e["delta"]["text"].as_str() {
+                            text += part;
+                        } else {
+                            args.push(e["delta"]["partial_json"].as_str().unwrap());
+                        }
+                    }
+                    "content_block_stop" => {
+                        assert_eq!(open.take(), i);
+                    }
+                    "message_delta" => assert_eq!(
+                        e["delta"]["stop_reason"],
+                        if calls > 0 { "tool_use" } else { "end_turn" }
+                    ),
+                    _ => panic!("{e}"),
+                }
+            }
+            assert!(open.is_none());
+            assert_eq!(next, calls as u64 + u64::from(!visible.is_empty()), "{out}");
+            assert_eq!(args, vec![r#"{"q":"abc"}"#; calls]);
+            assert_eq!(text, visible);
         }
     }
 }
