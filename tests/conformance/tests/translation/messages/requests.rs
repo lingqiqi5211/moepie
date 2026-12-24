@@ -262,6 +262,39 @@ async fn references(g: &Gateway, up: &mut Upstream, cases: &mut Cases, dest: &st
     }
 }
 
+pub(super) async fn interrupted(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str) {
+    // A genuine result can contain exactly the text of the synthetic one.
+    const MISSING: &str =
+        "[The result of this tool call is unavailable: the turn was interrupted.]";
+    let mut q = body(path, CLAUDE, true);
+    if path == CHAT {
+        q["messages"] = json!([
+            {"role":"user","content":"go"},
+            {"role":"assistant","tool_calls":[
+                {"id":"a","type":"function","function":{"name":"read","arguments":"{}"}},
+                {"id":"b","type":"function","function":{"name":"edit","arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"b","content":MISSING}, {"role":"user","content":"next"}
+        ]);
+    } else {
+        q["input"] = json!([
+            {"role":"user","content":"go"},
+            {"type":"function_call","name":"read","call_id":"a","arguments":"{}"},
+            {"type":"function_call","name":"edit","call_id":"b","arguments":"{}"},
+            {"type":"function_call_output","call_id":"b","output":MISSING}, {"role":"user","content":"next"}
+        ]);
+    }
+    let v = sent(g, up, path, MSG, q).await;
+    let parts = v["messages"][2]["content"].as_array().unwrap();
+    assert_eq!(parts.len(), 3);
+    for id in ["a", "b"] {
+        let b = parts.iter().find(|p| p["tool_use_id"] == id).unwrap();
+        assert_eq!(b["content"], MISSING);
+        assert_eq!(b.get("is_error"), (id == "a").then_some(&Value::Bool(true)));
+    }
+    assert_eq!(parts[2]["text"], "next");
+    cases.record(format!("Interrupted parallel call from {path} to Messages"));
+}
+
 // An orphan between two genuine results must not close the exchange.
 // The reference demotes the second real answer to text and invents a failure.
 pub(super) async fn mixed_results(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
@@ -297,4 +330,5 @@ pub(super) async fn shared(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
         optional_fields(g, up, cases, dest, model).await;
         references(g, up, cases, dest, model).await;
     }
+    interrupted(g, up, cases, CHAT).await;
 }

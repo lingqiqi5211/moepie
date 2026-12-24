@@ -82,8 +82,8 @@ fn decode(source: Protocol, mut v: Value) -> Option<Request> {
                 request.format = Some(format.clone());
             }
             let messages = std::mem::take(v["messages"].as_array_mut()?);
-            for m in &history::normalize_chat(messages) {
-                chat_turn(&mut request, m)?;
+            for (m, interrupted) in history::normalize_chat(messages).entries() {
+                chat_turn(&mut request, m, interrupted)?;
             }
         }
         Protocol::Responses => {
@@ -106,7 +106,7 @@ fn decode(source: Protocol, mut v: Value) -> Option<Request> {
             } else {
                 let mut replied = false;
                 let items = std::mem::take(v["input"].as_array_mut()?);
-                for item in &history::normalize_responses(items) {
+                for (item, interrupted) in history::normalize_responses(items).entries() {
                     if item["type"] == "configuration_update" && v["reasoning"].is_object() {
                         if let Some(next) = effort(&item["reasoning"]["effort"]) {
                             request.effort = Some(next);
@@ -114,7 +114,7 @@ fn decode(source: Protocol, mut v: Value) -> Option<Request> {
                         }
                         continue;
                     }
-                    responses_item(&mut request, item, replied)?;
+                    responses_item(&mut request, item, replied, interrupted)?;
                     replied |= item["role"] == "assistant"
                         || matches!(
                             string(&item["type"]),
@@ -299,7 +299,7 @@ fn attachment(file: &Value) -> Option<Content> {
     })
 }
 
-fn result(id: &Value, output: &Value) -> Part {
+fn result(id: &Value, output: &Value, interrupted: bool) -> Part {
     let mut content = parts(output);
     if content.is_empty() && !output.is_null() && !output.is_array() {
         content.push(Content::Text(output.to_string()).into());
@@ -307,7 +307,7 @@ fn result(id: &Value, output: &Value) -> Part {
     Content::Result {
         call_id: string(id).into(),
         parts: content,
-        failed: false,
+        failed: interrupted,
     }
     .into()
 }
@@ -326,7 +326,7 @@ pub(crate) fn arguments(v: &Value) -> String {
     json!({"input":s}).to_string()
 }
 
-fn chat_turn(req: &mut Request, m: &Value) -> Option<()> {
+fn chat_turn(req: &mut Request, m: &Value, interrupted: bool) -> Option<()> {
     match m["role"].as_str()? {
         "system" | "developer" => req.instruction(&m["content"], false),
         "user" => req.push(Role::User, parts(&m["content"]), false),
@@ -357,7 +357,7 @@ fn chat_turn(req: &mut Request, m: &Value) -> Option<()> {
         }
         "tool" => req.push(
             Role::User,
-            vec![result(&m["tool_call_id"], &m["content"])],
+            vec![result(&m["tool_call_id"], &m["content"], interrupted)],
             false,
         ),
         _ => return None,
@@ -365,7 +365,7 @@ fn chat_turn(req: &mut Request, m: &Value) -> Option<()> {
     Some(())
 }
 
-fn responses_item(req: &mut Request, item: &Value, replied: bool) -> Option<()> {
+fn responses_item(req: &mut Request, item: &Value, replied: bool, interrupted: bool) -> Option<()> {
     match string(&item["type"]) {
         "message" | "" => match item["role"].as_str()? {
             "system" | "developer" => req.instruction(&item["content"], replied),
@@ -387,7 +387,7 @@ fn responses_item(req: &mut Request, item: &Value, replied: bool) -> Option<()> 
         }
         "function_call_output" | "custom_tool_call_output" => req.push(
             Role::User,
-            vec![result(&item["call_id"], &item["output"])],
+            vec![result(&item["call_id"], &item["output"], interrupted)],
             true,
         ),
         "reasoning" => {

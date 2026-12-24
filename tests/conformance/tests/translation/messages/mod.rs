@@ -378,6 +378,7 @@ pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases
 
 pub(super) async fn local(target: &Target, up: &mut Upstream, cases: &mut Cases) {
     let g = launch(target, up).await;
+    requests::interrupted(&g, up, cases, RESPONSES).await;
     requests::mixed_results(&g, up, cases).await;
     native(&g, up, cases).await;
     tools::local(&g, up, cases).await;

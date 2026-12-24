@@ -163,7 +163,7 @@ impl<'a> Request<'a> {
             return None;
         }
         let mut turns =
-            history::normalize_chat(std::mem::take(projection["messages"].as_array_mut()?));
+            history::normalize_chat(std::mem::take(projection["messages"].as_array_mut()?)).items;
         for item in &mut turns {
             if item["role"] == "developer" {
                 item["role"] = "system".into();

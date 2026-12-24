@@ -7,6 +7,29 @@ use std::collections::{HashMap, HashSet, VecDeque};
 pub(crate) const MISSING: &str =
     "[The result of this tool call is unavailable: the turn was interrupted.]";
 
+// Keep provenance out of the wire object. A real tool may return the same
+// text as MISSING, and a call ID can be used again in a later turn.
+#[derive(Default)]
+pub(crate) struct History {
+    pub(crate) items: Vec<Value>,
+    interrupted: HashSet<usize>,
+}
+
+impl History {
+    pub(super) fn entries(&self) -> impl Iterator<Item = (&Value, bool)> {
+        self.items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| (item, self.interrupted.contains(&i)))
+    }
+
+    fn append_missing(&mut self, missing: &mut Vec<Value>) {
+        let start = self.items.len();
+        self.items.append(missing);
+        self.interrupted.extend(start..self.items.len());
+    }
+}
+
 pub(crate) fn tools(raw: &str) -> Option<Vec<u8>> {
     if !raw.contains("\"name\"") {
         return None;
@@ -143,7 +166,7 @@ pub(crate) fn chat(raw: &str) -> Option<Vec<u8>> {
         return None;
     }
     let messages: Vec<Value> = serde_json::from_str(raw).ok()?;
-    let mut normalized = normalize_chat(messages.clone());
+    let mut normalized = normalize_chat(messages.clone()).items;
     if messages == normalized {
         return None;
     }
@@ -155,7 +178,7 @@ pub(crate) fn chat(raw: &str) -> Option<Vec<u8>> {
     Some(serde_json::to_vec(&normalized).expect("JSON messages"))
 }
 
-pub(crate) fn normalize_chat(mut messages: Vec<Value>) -> Vec<Value> {
+pub(crate) fn normalize_chat(mut messages: Vec<Value>) -> History {
     assign_ids(&mut messages);
     let mut turns: Vec<Value> = Vec::new();
     let mut cut = false;
@@ -186,13 +209,14 @@ pub(crate) fn normalize_chat(mut messages: Vec<Value>) -> Vec<Value> {
         }
         cut = false;
     }
-    let mut out = Vec::new();
+    let mut history = History::default();
+    let out = &mut history.items;
     let mut it = turns.into_iter().peekable();
     while let Some(mut m) = it.next() {
         if m["role"] == "tool" {
             let text = super::text(&m["content"]);
             append_user(
-                &mut out,
+                out,
                 if text.trim().is_empty() {
                     "Tool result received.".into()
                 } else {
@@ -235,15 +259,16 @@ pub(crate) fn normalize_chat(mut messages: Vec<Value>) -> Vec<Value> {
             ids
         };
         for id in order {
-            out.push(
-                results
-                    .remove(&id)
-                    .unwrap_or_else(|| json!({"role":"tool","tool_call_id":id,"content":MISSING})),
-            );
+            if let Some(result) = results.remove(&id) {
+                out.push(result);
+            } else {
+                history.interrupted.insert(out.len());
+                out.push(json!({"role":"tool","tool_call_id":id,"content":MISSING}));
+            }
         }
         out.extend(held);
     }
-    out
+    history
 }
 
 pub(crate) fn responses(raw: &str) -> Option<Vec<u8>> {
@@ -251,7 +276,7 @@ pub(crate) fn responses(raw: &str) -> Option<Vec<u8>> {
         return None;
     }
     let items: Vec<Value> = serde_json::from_str(raw).ok()?;
-    let mut normalized = normalize_responses(items.clone());
+    let mut normalized = normalize_responses(items.clone()).items;
     // A switch of upstream must not replay Claude's envelope to OpenAI.
     normalized.retain_mut(|item| {
         if item["type"] == "reasoning"
@@ -266,7 +291,7 @@ pub(crate) fn responses(raw: &str) -> Option<Vec<u8>> {
     (items != normalized).then(|| serde_json::to_vec(&normalized).expect("JSON input"))
 }
 
-pub(super) fn normalize_responses(items: Vec<Value>) -> Vec<Value> {
+pub(super) fn normalize_responses(items: Vec<Value>) -> History {
     // A user message can arrive between two results of the same batch.
     // Keep it behind both results, but never move it across a later call.
     let mut answers: HashMap<String, usize> = HashMap::new();
@@ -278,7 +303,7 @@ pub(super) fn normalize_responses(items: Vec<Value>) -> Vec<Value> {
             answers.insert(string(&item["call_id"]).to_owned(), i);
         }
     }
-    let mut out = Vec::new();
+    let mut history = History::default();
     let mut held = Vec::new();
     let mut missing = Vec::new();
     let mut until = 0;
@@ -317,7 +342,7 @@ pub(super) fn normalize_responses(items: Vec<Value>) -> Vec<Value> {
                     held.push(item);
                     continue;
                 }
-                out.append(&mut missing);
+                history.append_missing(&mut missing);
             }
             "function_call_output" | "custom_tool_call_output" => answering = true,
             "reasoning" if i < until && !answering => {}
@@ -337,23 +362,21 @@ pub(super) fn normalize_responses(items: Vec<Value>) -> Vec<Value> {
                 held.push(item);
                 continue;
             }
-            _ => {
-                out.append(&mut missing);
-            }
+            _ => history.append_missing(&mut missing),
         }
         if i < until {
             run.push(item);
         } else {
-            out.append(&mut leading);
-            out.append(&mut run);
-            out.push(item);
+            history.items.append(&mut leading);
+            history.items.append(&mut run);
+            history.items.push(item);
             if !held.is_empty() {
-                out.append(&mut missing);
+                history.append_missing(&mut missing);
             }
-            out.append(&mut held);
+            history.items.append(&mut held);
             answering = false;
         }
     }
-    out.append(&mut missing);
-    out
+    history.append_missing(&mut missing);
+    history
 }
