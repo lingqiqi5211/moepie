@@ -170,6 +170,14 @@ impl Preferences {
         m.reasoning |= !m.efforts.is_empty();
         if m.codex.is_none()
             && m.efforts.iter().any(|l| l == "max")
+            && !(p.account_only
+                && p.accounts
+                    .get("agent")
+                    .and_then(|r| serde_json::from_str::<String>(r.get()).ok())
+                    .filter(|s| !s.is_empty())
+                    .as_deref()
+                    .unwrap_or(&p.id)
+                    == "codex")
             && !m.efforts.iter().any(|l| l == "ultra")
             && ULTRA.is_match(&bare(&m.id))
         {

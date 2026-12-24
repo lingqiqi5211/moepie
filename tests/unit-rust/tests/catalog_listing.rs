@@ -45,6 +45,24 @@ fn build(ps: Vec<ProviderSettings>, prefs: &Preferences, ms: Vec<Model>) -> Snap
     .unwrap()
 }
 #[test]
+fn codex_account_does_not_synthesize_ultra_without_native_metadata() {
+    let mut p = ProviderSettings::new("alias");
+    p.account_only = true;
+    p.accounts
+        .insert("agent".into(), to_raw_value("codex").unwrap());
+    let mut m = model("gpt-6.1-sol");
+    m.efforts = vec!["low".into(), "max".into()];
+    let s = build(vec![p, provider("api")], &Preferences::default(), vec![m]);
+    assert_eq!(
+        s.listing("alias").unwrap().available[0].model.efforts,
+        ["low", "max"]
+    );
+    assert_eq!(
+        s.listing("api").unwrap().available[0].model.efforts,
+        ["low", "max", "ultra"]
+    );
+}
+#[test]
 fn local_ids_and_user_overrides_keep_wire_and_display_names_separate() {
     let mut p = provider("one");
     p.discovery.insert(
