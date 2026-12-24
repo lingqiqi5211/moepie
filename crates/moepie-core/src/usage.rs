@@ -114,6 +114,7 @@ pub enum Dimension {
     AccountId,
     ProviderAccount,
     Model,
+    ModelAtProvider,
     Served,
     App,
     Agent,
@@ -138,6 +139,9 @@ pub struct Group {
     pub value: Option<String>,
     /// Session IDs are local to an agent. Unattributed sessions share one bucket.
     pub session_agent: Option<String>,
+    /// Distinguishes matching account labels, key IDs or model names at
+    /// different providers. `Model` and management `AccountId` stay global.
+    pub provider: Option<String>,
     pub totals: Totals,
 }
 

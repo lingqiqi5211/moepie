@@ -16,7 +16,7 @@ impl Dimension {
             Self::Provider => "provider",
             Self::ProviderAccount => "account",
             Self::AccountId => "account_id",
-            Self::Model => "model",
+            Self::Model | Self::ModelAtProvider => "model",
             Self::Served => "served",
             Self::App => "app",
             Self::Agent => "agent",
@@ -156,6 +156,9 @@ impl Ledger for SqliteLedger {
     fn requests(&self, filter: &Filter, page: &Page) -> Result<Rows, Error> {
         let db = self.reader()?;
         let mut selection = Selection::new(filter)?;
+        selection
+            .sql
+            .push_str(&format!(" AND flags & {}=0", database::flags::QUIET));
         let cursor = page.decode::<(i64, i64, i32, i64)>()?;
         let high = selection.snapshot(&db, cursor.map(|c| c.0))?;
         if let Some((_, sec, nano, id)) = cursor {

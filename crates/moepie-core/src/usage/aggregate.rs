@@ -72,7 +72,7 @@ fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Totals> {
 
 pub(super) fn totals(db: &Connection, s: &Selection) -> Result<Totals, Error> {
     let sql = format!(
-        "SELECT {} FROM calls {} AND flags & {AUXILIARY}=0",
+        "SELECT {} FROM calls {} AND flags & {UNCOUNTED}=0",
         metrics(),
         s.sql
     );
@@ -91,23 +91,30 @@ pub(super) fn groups(
     let cursor = page.decode::<(i64, String, String, String)>()?;
     let high = s.snapshot(db, cursor.as_ref().map(|c| c.0))?;
     let column = by.column();
-    let owner = if by == Dimension::Session {
-        "CASE WHEN session<>'' THEN agent ELSE '' END"
+    let owner = match by {
+        Dimension::Session => "CASE WHEN session<>'' THEN agent ELSE '' END",
+        Dimension::ProviderAccount | Dimension::ModelAtProvider | Dimension::ProviderKey => {
+            "provider"
+        }
+        _ => "''",
+    };
+    let tag = if by == Dimension::ModelAtProvider {
+        "modelAt"
     } else {
-        "''"
+        column
     };
     let totals = totals(db, &s)?;
-    if let Some((_, dimension, key, agent)) = cursor {
-        if dimension != column {
+    if let Some((_, dimension, key, scope)) = cursor {
+        if dimension != tag {
             return Err(Error::Invalid("wrong group cursor"));
         }
         s.sql.push_str(&format!(" AND ({column},{owner})>(?,?)"));
         s.args.push(key.into());
-        s.args.push(agent.into());
+        s.args.push(scope.into());
     }
     s.args.push((i64::from(page.limit) + 1).into());
     let sql = format!(
-        "SELECT {column} AS bucket, {owner} AS owner, {} FROM calls {} AND flags & {AUXILIARY}=0
+        "SELECT {column} AS bucket, {owner} AS owner, {} FROM calls {} AND flags & {UNCOUNTED}=0
         GROUP BY bucket,owner ORDER BY bucket,owner LIMIT ?",
         metrics(),
         s.sql
@@ -123,16 +130,23 @@ pub(super) fn groups(
             break;
         }
         let key: String = row.get("bucket")?;
-        let agent: String = row.get("owner")?;
+        let scope: String = row.get("owner")?;
         if groups.len() + 1 == usize::from(page.limit) {
             last = Some(
-                serde_json::to_string(&(high, column, &key, &agent))
+                serde_json::to_string(&(high, tag, &key, &scope))
                     .map_err(|_| Error::Invalid("group cursor"))?,
             );
         }
+        let owner = (!scope.is_empty()).then_some(scope);
+        let (session_agent, provider) = if by == Dimension::Session {
+            (owner, None)
+        } else {
+            (None, owner)
+        };
         groups.push(Group {
             value: (!key.is_empty()).then_some(key),
-            session_agent: (!agent.is_empty()).then_some(agent),
+            session_agent,
+            provider,
             totals: read(row)?,
         });
     }

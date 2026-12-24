@@ -78,7 +78,7 @@ fn wal_migrates_v1_without_renumbering_or_reexporting() {
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        3
+        4
     );
     assert_eq!(
         db.query_row(
@@ -166,6 +166,11 @@ fn resumes_exact_bytes_after_a_torn_line_or_deleted_export() {
         assert_eq!(fs::read(&path).unwrap(), original);
     }
     assert_eq!(log(dir), [sample(1), sample(1), sample(2)]);
+    let mut partial = original[..8].to_vec();
+    partial[2] = b'x';
+    fs::write(&path, &partial).unwrap();
+    assert!(matches!(SqliteLedger::open(dir), Err(Error::Export(_))));
+    assert_eq!(fs::read(&path).unwrap(), partial);
     let mut changed = original;
     let n = changed.len();
     changed[n - 3] = b'9';
@@ -272,7 +277,18 @@ fn a_locked_database_never_blocks_enqueue_or_changes_timing() {
 
 #[test]
 fn helper_program() {
-    let Some(role) = role() else { return };
+    let Some(role) = role() else {
+        // When invoked directly, exercise two live handles in one process.
+        let home = TestSandbox::new();
+        let first = SqliteLedger::open(home.home()).unwrap();
+        let second = SqliteLedger::open(home.home()).unwrap();
+        append(&first, "one");
+        first.flush().unwrap();
+        append(&second, "two");
+        second.flush().unwrap();
+        assert_eq!(log(home.home()), [sample("one"), sample("two")]);
+        return;
+    };
     let (job, dir) = role.split_once(' ').unwrap();
     let dir = Path::new(dir);
     let book = SqliteLedger::open(dir).unwrap();

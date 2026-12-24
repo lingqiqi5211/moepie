@@ -12,7 +12,7 @@ mod tests;
 pub(super) const FILE: &str = "usage.sqlite3";
 pub(super) const WAIT: Duration = Duration::from_secs(10);
 const APP_ID: i32 = 0x4d4f4555; // MOEU
-const VERSION: i32 = 3;
+const VERSION: i32 = 4;
 
 // Persisted bits. Do not repurpose a bit on a schema upgrade. Raw boolean
 // fields, including absent vs false, also survive in the original JSON line.
@@ -22,13 +22,18 @@ pub(super) mod flags {
     pub const RETRIED: i64 = 1 << 2;
     pub const LOOP: i64 = 1 << 3;
     pub const CACHE_UNKNOWN: i64 = 1 << 4;
-    pub const AUXILIARY: i64 = 1 << 5;
+    pub const UNCOUNTED: i64 = 1 << 5;
     pub const MEASURED: i64 = 1 << 6;
+    pub const QUIET: i64 = 1 << 7;
 }
 
 impl Record {
     pub fn failed(&self) -> bool {
         self.status >= 400 || !self.error.is_empty()
+    }
+
+    pub fn is_rejected(&self) -> bool {
+        self.rejected || (self.provider.is_empty() && self.status >= 400)
     }
 
     pub fn cache_not_counted(&self) -> bool {
@@ -48,6 +53,7 @@ impl Record {
 
     fn flags(&self) -> i64 {
         use flags::*;
+        let auxiliary = matches!(self.source.as_str(), "probe" | "mcp" | "search");
         let mut mask = 0;
         for (bit, present) in [
             (HANDED_ON, self.handed_on),
@@ -55,9 +61,10 @@ impl Record {
             (RETRIED, self.tries > 1 && !self.failed()),
             (LOOP, self.failed() && self.err_type == "reply_loop"),
             (CACHE_UNKNOWN, self.cache_not_counted()),
+            (UNCOUNTED, auxiliary || self.is_rejected()),
             (
-                AUXILIARY,
-                matches!(self.source.as_str(), "probe" | "mcp" | "search"),
+                QUIET,
+                auxiliary && self.kind == "model_list" && self.status >= 200 && !self.failed(),
             ),
             (MEASURED, self.up_bytes > 0 && self.up_parts.is_some()),
         ] {
@@ -116,7 +123,10 @@ pub(super) fn connect(path: &Path, write: bool) -> Result<Connection, Error> {
 
 pub(super) fn open(dir: &Path) -> Result<Connection, Error> {
     // Serialize first creation and WAL negotiation, including on Windows.
-    let _init = FileLock::take(&dir.join("usage.init.lock"), WAIT)?;
+    let init = FileLock::take(&dir.join("usage.init.lock"), WAIT)?;
+    if !init.cross_process() {
+        return Err(Error::Invalid("usage initialization requires file locking"));
+    }
     let file = dir.join(FILE);
     let prefix = if file.try_exists()? {
         None
@@ -157,6 +167,21 @@ pub(super) fn open(dir: &Path) -> Result<Connection, Error> {
     }
     if version < 3 {
         tx.execute_batch("ALTER TABLE details ADD COLUMN attempts TEXT CHECK(attempts IS NULL OR json_valid(attempts))")?;
+    }
+    if version < 4 {
+        if !fresh {
+            // Older versions only excluded auxiliary requests. Compute both
+            // bits again from the persisted metadata in the same transaction.
+            tx.execute_batch(&format!(
+                "UPDATE calls SET flags=flags | {uncounted} FROM details d WHERE d.id=calls.id
+                 AND (d.line->>'rejected' OR (provider='' AND d.line->>'status'>=400));
+                 UPDATE calls SET flags=flags | {quiet} FROM details d WHERE d.id=calls.id
+                 AND source IN ('probe','mcp','search') AND d.line->>'kind'='model_list'
+                 AND d.line->>'status' BETWEEN 200 AND 399 AND coalesce(d.line->>'err','')='';",
+                uncounted = flags::UNCOUNTED,
+                quiet = flags::QUIET
+            ))?;
+        }
         tx.pragma_update(None, "user_version", VERSION)?;
     }
     tx.prepare(INSERT)?;

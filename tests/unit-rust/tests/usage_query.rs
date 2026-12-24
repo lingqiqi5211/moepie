@@ -277,6 +277,149 @@ fn totals_keep_attempt_traffic_credits_and_priced_zero_separate() {
 }
 
 #[test]
+fn rejected_calls_and_auxiliary_rows_are_listed_but_never_counted() {
+    let home = TestSandbox::new();
+    let list = Record {
+        source: "probe".into(),
+        kind: "model_list".into(),
+        ..call()
+    };
+    let db = book(
+        &home,
+        [
+            Record { input: 5, ..call() },
+            Record {
+                rejected: true,
+                input: 88,
+                ..call()
+            },
+            Record {
+                provider: String::new(),
+                status: 400,
+                input: 90,
+                ..call()
+            },
+            Record {
+                status: 304,
+                ..list.clone()
+            },
+            list.clone(),
+            Record {
+                status: 503,
+                ..list.clone()
+            },
+            Record {
+                error: "interrupted".into(),
+                ..list.clone()
+            },
+            Record {
+                status: 0,
+                ..list.clone()
+            },
+            Record {
+                kind: "provider_test".into(),
+                ..list
+            },
+        ],
+    );
+    let path = db.database_path().to_owned();
+    drop(db);
+    let f = Filter::default();
+    for pass in 0..2 {
+        if pass == 1 {
+            // v3 only excluded probe/MCP/search. Exercise both backfilled bits.
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .execute_batch(
+                    "UPDATE calls SET flags=(SELECT flags FROM calls WHERE id=1) WHERE id IN (2,3);
+                 UPDATE calls SET flags=(SELECT flags FROM calls WHERE id=9) WHERE id IN (4,5);
+                 PRAGMA user_version=3;",
+                )
+                .unwrap();
+        }
+        let db = SqliteLedger::open(home.home()).unwrap();
+        let rows = db.requests(&f, &page(50)).unwrap();
+        assert_eq!(
+            rows.items.iter().map(|r| r.id).collect::<Vec<_>>(),
+            [9, 8, 7, 6, 3, 2, 1]
+        );
+        assert!(rows.items[4].record.is_rejected());
+        let t = db.totals(&f).unwrap();
+        assert_eq!((t.requests, t.input, t.errors), (1, 5, 0));
+        assert_eq!(
+            db.groups(&f, Dimension::Provider, &page(1)).unwrap().groups[0].totals,
+            t
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(home.path("usage.jsonl"))
+            .unwrap()
+            .lines()
+            .count(),
+        9
+    );
+}
+
+#[test]
+fn provider_scopes_do_not_merge_accounts_models_or_upstream_keys() {
+    let home = TestSandbox::new();
+    let db = book(
+        &home,
+        [("a", "desk", 10), ("b", "desk", 20), ("b", "server", 30)].map(
+            |(provider, key, input)| Record {
+                provider: provider.into(),
+                caller_key_id: key.into(),
+                provider_key_id: "primary".into(),
+                provider_account: "shared".into(),
+                input,
+                route_id: if input > 10 { 456 } else { 123 },
+                ..call()
+            },
+        ),
+    );
+    let f = Filter::default();
+    for dim in [
+        Dimension::ProviderAccount,
+        Dimension::ModelAtProvider,
+        Dimension::ProviderKey,
+    ] {
+        let mut p = page(1);
+        for (provider, tokens) in [("a", 10), ("b", 50)] {
+            let report = db.groups(&f, dim, &p).unwrap();
+            assert_eq!(report.totals.input, 60);
+            assert_eq!(report.groups[0].provider.as_deref(), Some(provider));
+            assert_eq!(report.groups[0].totals.input, tokens);
+            p.cursor = report.next_cursor;
+            if provider == "a" && dim == Dimension::ModelAtProvider {
+                assert!(db.groups(&f, Dimension::Model, &p).is_err());
+            }
+        }
+        assert!(p.cursor.is_none());
+    }
+    let callers = db.groups(&f, Dimension::CallerKey, &page(50)).unwrap();
+    assert_eq!(callers.groups.len(), 2);
+    assert!(
+        callers
+            .groups
+            .iter()
+            .all(|g| g.totals.input == 30 && g.provider.is_none())
+    );
+    assert_eq!(
+        db.groups(&f, Dimension::Model, &page(5))
+            .unwrap()
+            .groups
+            .len(),
+        1
+    );
+    let selected = Filter {
+        route_id: Some(456),
+        caller_key_id: Some("desk".into()),
+        ..f
+    };
+    assert_eq!(db.totals(&selected).unwrap().input, 20);
+}
+
+#[test]
 fn unknown_cache_excludes_only_uncounted_prompts() {
     let home = TestSandbox::new();
     let db = book(
