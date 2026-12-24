@@ -44,13 +44,42 @@ break opaque history. Neither endpoint selection nor HTTP belongs in
   always a failure before completion. An error in the same chunk as a delta
   must leave that delta visible to the client.
 
+## Responses history
+
+`moepie-gateway` restores a known `previous_response_id` before request
+parsing, model lookup and translation. `moepie-protocol::continuation` owns
+only the wire operations. A string becomes a user message. Array elements
+retain their JSON values, including number spellings. The next input consists
+of earlier inputs and outputs followed by the new items. Instructions,
+tools and other options come from the current request. This ordering lets
+future privacy filtering cover both restored and fresh text while the cache
+keeps the original client input.
+
+Each listener keeps a memory-only LRU, shared by loopback peers and keyed by
+address for other peers. The current access guard only admits local callers.
+A record expires six hours after creation. The 256 MiB budget charges shared
+segments until their last reference leaves the cache, plus the IDs, references
+and entry overhead. Skip new contributions over 128 MiB and captures over
+64 MiB. Only a 200 response with an ID and a successful or incomplete end
+can supply a handle. Prefer output from the terminal snapshot and otherwise
+rebuild it from indexed `response.output_item.done` events. `store: false`
+can read history but never adds a record or uses a native delta.
+
+OpenAI, Azure and Ark `/api/v3` also get a local copy. For the same provider
+and key with an unchanged input count, the gateway can send the provider's
+own ID and the fresh suffix. A 400, 404 or 422 mentioning a lost previous
+response triggers one full request to that endpoint. An unknown ID passes
+through on native Responses. Other protocols return 400 with
+`previous_response_not_found` before dispatch. The [coverage table](continuation-coverage.md)
+links the HTTP and [socket](../contracts/sse-events.md#responses-websocket) checks.
+
 ## What changes on translation
 
 | Input | Effect |
 | --- | --- |
 | System and developer turns | Join initial instructions. After an assistant reply, later Responses instructions stay at their position as a user reminder. |
 | History | Group adjacent assistant items, associate results by call ID, omit empty assistant turns and keep readable content in order. An explicit Responses `input: null` maps to an empty user message. A missing input is invalid. |
-| Continuations | Forward `previous_response_id` on native Responses. Before sending to Chat, reject a nonempty handle with HTTP 400 `previous_response_not_found` so the client can resend the history. Storing and replaying turns belongs to batch 3. |
+| Continuations | Restore known handles before translation. Never silently discard an unknown handle on a translated route. |
 | Images and files | Keep image URLs and data URLs inline. Responses defaults to `auto`, Chat maps `original` to `high`. Tool-result images follow the Chat tool messages. Reject a Responses image available only by file ID before sending to Chat. Chat audio and files become attachment descriptions. No downloads. |
 | Tools and output schema | Map nested and flat functions, apply allowed subsets and fold additional declarations into tools. Flatten namespaces for Chat and restore names on reply. Wrap custom input as a string argument. Preserve nested Chat `custom` declarations, choices and historical calls that 0.1.17 dropped. Return nested tools as `custom` calls and decode `custom.input` as fragments arrive. Flat Chat declarations keep the 0.1.17 `function` reply with JSON arguments. A client-executed tool search becomes a function and its discoveries become available tools. Missing arguments default to `{}`. |
 | Generation options | Map token caps, effort, sampling, parallel calls and service tier. Chat stop sequences have no Responses equivalent. Requests to Responses set `store` to false. |

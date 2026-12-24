@@ -1,8 +1,26 @@
 # Responses continuation and socket coverage
 
 Reference `53919f2f82` (0.1.17), paths relative to `internal/gateway/`.
-The initial inventory names the owner of each assertion. A batch number alone
-is pending work. Socket history and the HTTP cache have different scopes.
+Socket history and the HTTP cache have different scopes. The check names below
+refer to [cache tests](../../tests/unit-rust/src/continuation.rs),
+[loopback HTTP](../../tests/unit-rust/tests/continuation.rs),
+[real sockets](../../tests/unit-rust/tests/responses_socket.rs) and
+[shared socket scenarios](../../tests/conformance/tests/baseline/socket.rs).
+Use these short names for the longer tests.
+
+| Short name | Rust test |
+| --- | --- |
+| Restore | `responses_restore_before_translation_and_retry_only_refused_handles` |
+| Scope | `scope_and_storage_are_checked_before_using_the_original_turn` |
+| LRU | `history_expires_evicts_and_charges_shared_input_until_its_last_owner` |
+| Delta | `only_a_storing_route_with_the_same_key_and_item_count_gets_the_delta` |
+| Capture | `capture_orders_done_items_and_rejects_a_failed_or_oversized_reply` |
+| Calls | `interrupt_retains_only_delivered_calls_and_their_reasoning` |
+| Text | `interrupted_text_is_discarded_and_only_current_instructions_reach_the_provider` |
+| Cut | `failed_stream_is_not_a_handle_and_disconnect_cancels_the_next_turn` |
+| Drain | `drain_closes_idle_and_finishes_only_the_active_turn` |
+| Guards | `guards_message_limits_and_last_two_warmups` |
+| Queue | `chat_done_finishes_without_eof_and_queued_turns_stay_in_order` |
 
 | Source | Responsibility | Owner |
 | --- | --- | --- |
@@ -15,30 +33,30 @@ is pending work. Socket history and the HTTP cache have different scopes.
 
 | Test file and Go test | Assertion | Rust check or owner |
 | --- | --- | --- |
-| `prev_response_test.go` · `TestPreviousResponseGivenWholeToChat` | Three requests accumulate text and answers, never the old instructions. | 3a |
-| `TestPreviousResponseNotFound` | Missing, other-key, anonymous and store-off lookups fail before dispatch. The original key succeeds. | Shared `missing Responses history never reaches Chat`, 3a for address scope and storage, 7 for authenticated caller IDs. |
+| `prev_response_test.go` · `TestPreviousResponseGivenWholeToChat` | Three requests accumulate text and answers, never the old instructions. | Restore checks three consecutive Chat turns and the full conversation on a protocol switch. |
+| `TestPreviousResponseNotFound` | Missing, other-key, anonymous and store-off lookups fail before dispatch. The original key succeeds. | Shared `missing Responses history never reaches Chat`, Scope and Restore. Authenticated caller IDs belong to batch 7. |
 | `TestUnknownPreviousResponseRelayedAsSent` | An unknown provider handle passes to native Responses. | `native preference and raw fields /responses` |
-| `TestPreviousResponseKeptUpstreamSentNewInputOnly` | A storing upstream gets its ID plus only new input, including after a large image. On refusal the retry includes the whole exchange. | 3a for route-bound deltas and lost-ID recovery. |
-| `TestPreviousResponseMasked` | With masking on, restored text passes the same filter as fresh input. | 3a for ordering, T5-1 for the privacy engine. |
-| `TestPrevStoreBounded` | Evict by bytes and age, skip a turn larger than half the budget. | 3a |
-| `TestKeptTurnOwnsItsInput` | Overwriting request storage cannot change saved items. Only input and output bytes count. | 3a |
-| `responses_ws_test.go` · `TestResponsesSocketContinues` | Both aliases, ordered events, three turns, no transport keys upstream, current instructions only. | 3a |
+| `TestPreviousResponseKeptUpstreamSentNewInputOnly` | A storing upstream gets its ID plus only new input, including after a large image. On refusal the retry includes the whole exchange. | Delta and Restore check the suffix, a 256 KiB image, provider and key changes and lost-ID recovery. |
+| `TestPreviousResponseMasked` | With masking on, restored text passes the same filter as fresh input. | Scope and Restore check original input before translation. The actual filter belongs to T5-1. |
+| `TestPrevStoreBounded` | Evict by bytes and age, skip a turn larger than half the budget. | LRU and Capture. The Rust budget also charges metadata and references. |
+| `TestKeptTurnOwnsItsInput` | Overwriting request storage cannot change saved items. Only input and output bytes count. | Scope and LRU. Item data is copied, shared segments are charged once and instructions are absent. |
+| `responses_ws_test.go` · `TestResponsesSocketContinues` | Both aliases, ordered events, three turns, no transport keys upstream, current instructions only. | Shared `WS alias usable after refusal`, Calls and Text. |
 | `TestResponsesSocketPlainGET` | Both GETs without upgrade return 405 and Allow POST. | Shared plain GET checks |
-| `TestResponsesSocketUnknownPrevious` | Unknown or foreign socket handle fails locally, socket stays usable. | 3a |
-| `TestResponsesSocketWarmup` | Two local frames, no dispatch, first real request includes warmup input. | 3a |
-| `TestResponsesSocketUpstreamError` | HTTP refusal becomes a status and message frame, next turn succeeds. | 3a |
-| `TestResponsesSocketInterrupt` | Reject wrong ID, accept active ID, emit interrupted end, cancel upstream and allow another turn. | 3a |
-| `TestResponsesSocketCutReplyFails` | Emit failure and refuse reuse of the cut reply. | 3a |
-| `TestResponsesSocketGuards` | Reject foreign origins and rebound hosts, replace caller credentials, recheck disabled keys and limits per turn. | 3a for origin, host and credentials, 7 for key enforcement. |
-| `TestResponsesSocketDrains` | Drain idle connections with 1001 and refuse new upgrades with 503 while draining. | 3a and server assembly |
+| `TestResponsesSocketUnknownPrevious` | Unknown or foreign socket handle fails locally, socket stays usable. | Shared `WS previous from absent` and `WS previous from another socket`, Guards. |
+| `TestResponsesSocketWarmup` | Two local frames, no dispatch, first real request includes warmup input. | Shared `WS local warmup` and `WS warmup continuation via upstream SSE`, Guards. |
+| `TestResponsesSocketUpstreamError` | HTTP refusal becomes a status and message frame, next turn succeeds. | Shared `WS upstream HTTP error frame` and `WS alias usable after refusal`. |
+| `TestResponsesSocketInterrupt` | Reject wrong ID, accept active ID, emit interrupted end, cancel upstream and allow another turn. | Calls and Text. |
+| `TestResponsesSocketCutReplyFails` | Emit failure and refuse reuse of the cut reply. | Cut. |
+| `TestResponsesSocketGuards` | Reject foreign origins and rebound hosts, replace caller credentials, recheck disabled keys and limits per turn. | Shared `WS reject`, Guards and Calls. Batch 7 owns key enforcement. |
+| `TestResponsesSocketDrains` | Drain idle connections with 1001 and refuse new upgrades with 503 while draining. | Drain also checks an active response. |
 | `TestCodexSocketServed` | Account path converts two turns to POST with account headers, metadata, catalog tag and limit events. | 3c |
 | `TestCodexSocketOtherPaths` | Other Codex backend upgrades return 426 without dispatch. | 3c |
-| `TestHeldTurnOwnsItsInput` | Retain prior, fresh and output items independently of the frame buffer. | 3a |
-| `TestResponsesSocketChatDoneTurn` | Chat sentinel finishes the turn while HTTP stays open, with text and usage, then a second turn succeeds. | 3a |
-| `TestInterruptedSocketOnlyKeepsDeliveredCalls` | Failed writes do not count. Keep delivered calls and preceding reasoning only. | 3a |
-| `responses_ws_interrupt_resume_test.go` · `TestResponsesSocketInterruptedResponseContinues` | With and without prior history, reject wrong and foreign IDs, cancel, discard text, continue twice without duplication. | 3a for Responses, 3c for the backend alias. |
-| `TestResponsesSocketInterruptedResponseKeepsCompletedToolCalls` | Pair a delivered custom call with its result and retain reasoning, including interruption while a completed backend stream stays open. | 3a for active turns, 3c for the account path. |
-| `responses_ws_mem_test.go` · `TestSocketTurnBodiesFreed` | Release all twelve expanded bodies after disconnect, including a 256 KiB first item. | 3a |
+| `TestHeldTurnOwnsItsInput` | Retain prior, fresh and output items independently of the frame buffer. | Calls and Text inspect the replay after the original frames have been dropped. |
+| `TestResponsesSocketChatDoneTurn` | Chat sentinel finishes the turn while HTTP stays open, with text and usage, then a second turn succeeds. | Queue. |
+| `TestInterruptedSocketOnlyKeepsDeliveredCalls` | Failed writes do not count. Keep delivered calls and preceding reasoning only. | Calls checks a completed call, pending call, discarded text and trailing reasoning. Cut checks disconnect. |
+| `responses_ws_interrupt_resume_test.go` · `TestResponsesSocketInterruptedResponseContinues` | With and without prior history, reject wrong and foreign IDs, cancel, discard text, continue twice without duplication. | Calls and Text for Responses, 3c for the backend alias. |
+| `TestResponsesSocketInterruptedResponseKeepsCompletedToolCalls` | Pair a delivered custom call with its result and retain reasoning, including interruption while a completed backend stream stays open. | Calls for active turns, 3c for the account path. |
+| `responses_ws_mem_test.go` · `TestSocketTurnBodiesFreed` | Release all twelve expanded bodies after disconnect, including a 256 KiB first item. | Cut checks release of the upstream. The external `socket_memory.py` probe samples process memory across repeated batches of eight simultaneous twelve-turn sessions. |
 
 ## Stream completion and automatic retries
 
@@ -64,7 +82,7 @@ client sending a new turn. The HTTP stream tests are in the [protocol map](proto
 | `TestChatPrefill` | Match vendor and local relay hosts and models. | 3b |
 | `TestPrefillHow` | Pick modes by protocol and host, none on Responses or generic Chat. | 3b |
 | `TestBuildChatResumePrefillMarks` | Emit prefix or partial plus reasoning only on matching targets. | 3b |
-| `TestChatDoneEndsTranslatedReply` | Finish on the sentinel with usage while upstream remains open. | Shared `exercise_stream` complete, 3a for socket usage |
+| `TestChatDoneEndsTranslatedReply` | Finish on the sentinel with usage while upstream remains open. | Shared `exercise_stream` complete and Queue for socket usage |
 | `TestAnthropicStopEndsTranslatedReply` | Finish on message stop without waiting for EOF. | `messages::endings` |
 | `TestResponsesCompletedEndsTranslatedReply` | Finish on completion without waiting for EOF. | Shared `exercise_stream` complete |
 

@@ -56,6 +56,43 @@ Translation skips malformed JSON data, unknown frames and argument deltas
 without a matching call. Responses requires a protocol terminal. A bare
 `[DONE]` cannot complete a Responses generation.
 
+## Responses WebSocket
+
+Upgrade `GET /v1/responses` or `GET /responses`. The local access checks
+apply to the handshake. When present, the Origin authority must match Host.
+A plain GET returns 405 with `Allow: POST`. No compression is negotiated.
+
+Send `response.create` as a JSON text message with the Responses POST fields.
+`generate: false` returns `response.created` and a zero-usage
+`response.completed` locally. Each connection retains its last two handles,
+including warmups and turns with `store: false`. A missing or foreign socket
+handle produces a 400 `error` frame with `previous_response_not_found`.
+The client can still send a full turn. The gateway expands the input, removes
+`type`, `generate` and `previous_response_id`, then runs the ordinary HTTP
+path. Stored POST replies also enter the [HTTP cache](../subsystems/protocol-ir.md#responses-history).
+
+Each SSE data object becomes one text message. Keep its `sequence_number`
+when present. Local control frames have no synthetic sequence. A complete
+JSON reply yields `response.created`, one `response.output_item.done` per
+item and a terminal event. HTTP errors carry `type: error`, `status`, an
+`error` object and any safe retry delay. A failed stream cannot be resumed.
+
+`response.interrupt` names a running `response_id`. A mismatch receives
+`response.interrupt.failed`. Acceptance cancels the HTTP request and sends
+`response.interrupt.accepted` followed by `response.incomplete` with reason
+`interrupted` and empty output. Reusing that ID restores the input, delivered
+tool calls with call IDs and the reasoning through the last such call.
+Partial text, unfinished calls and later reasoning are discarded.
+
+There is no idle expiry. Incoming messages, expanded requests and the pending
+request queue each have a 512 MiB limit. Writes have a 30 second deadline.
+A stalled write stops reading upstream. Disconnecting drops the HTTP request.
+Binary messages close with 1003, oversized messages with 1009, malformed
+UTF-8 with 1007 and protocol violations with 1002. A stream ending without
+a terminal event closes with 1011. Shutdown refuses upgrades with 503 and
+closes idle sockets with 1001. Active turns can finish within the server's
+two-second shutdown window before closing.
+
 ## Messages
 
 `POST /v1/messages` and `/messages` use `stream: true`. A native relay
