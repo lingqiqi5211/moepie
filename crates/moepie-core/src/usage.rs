@@ -6,6 +6,7 @@ mod billing;
 mod cache;
 mod clean;
 mod cleared;
+mod csv;
 mod database;
 mod export;
 mod model;
@@ -18,6 +19,7 @@ mod writer;
 use std::{io, path::Path};
 
 pub use billing::{UsageNames, UsageView};
+pub use csv::CSV_HEADER;
 use jiff::{Timestamp, tz::TimeZone};
 pub use period::viewer_zone;
 pub use record::{Attempt, CompletedCall, Decode, Record, UpParts};

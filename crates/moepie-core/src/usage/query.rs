@@ -104,7 +104,7 @@ impl Page {
     }
 }
 
-const COLUMNS: &str = "id,sec,nano,app,account_id,decode_out,decode_ms,line";
+pub(super) const COLUMNS: &str = "id,sec,nano,app,account_id,decode_out,decode_ms,line";
 const TABLES: &str = "calls JOIN details USING(id)";
 
 pub(super) fn read_row(

@@ -5,8 +5,8 @@ use rusqlite::{Connection, functions::FunctionFlags};
 
 use super::Error;
 
-// Match 0.1.17 bareModel for router detection only. The identity and spelling
-// sent on the wire stay in the record, in exact filters and in management.
+// Compare model identities for router grouping and CSV swap reporting.
+// Exact filters and the underlying record retain the original spelling.
 fn bare(name: &str) -> String {
     static CONTEXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[[^\]]*\]$").unwrap());
     static WINDOW: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"@\d+[km]?$").unwrap());
@@ -25,7 +25,7 @@ fn bare(name: &str) -> String {
         ))
         .unwrap()
     });
-    let lower = name.to_lowercase();
+    let lower = name.trim().to_lowercase();
     let id = CONTEXT.replace(&lower, "");
     let id = WINDOW.replace(&id, "");
     let id = MAKER.replace(id.rsplit('/').next().unwrap_or_default(), "");
@@ -51,12 +51,88 @@ fn picked<'a>(sent: &str, served: &'a str) -> &'a str {
         return "";
     }
     let b = bare(served);
-    let squash = |id: &str| id.replace(['.', '-', '_', ' '], "");
     let a = squash(&a);
     if router(served, &b) || !a.is_empty() && a == squash(&b) {
         return "";
     }
     served
+}
+
+fn squash(id: &str) -> String {
+    id.replace(['.', '-', '_', ' '], "")
+}
+
+fn deployment(sent: &str, served: &str, family: &str, b: &str) -> bool {
+    static BUILD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^grok-[0-9][0-9.]*-build(?:-|$)").unwrap());
+    static POINT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([0-9])p([0-9])").unwrap());
+    if family.starts_with("grok")
+        && BUILD.is_match(b)
+        && squash(&b.replacen("-build", "", 1)) == family
+    {
+        return true;
+    }
+    if let Some((base, letter)) = b.rsplit_once('-')
+        && base.starts_with("gemini-")
+        && base.len() > 7
+        && letter.len() == 1
+        && letter.as_bytes()[0].is_ascii_lowercase()
+        && squash(base) == family
+    {
+        return true;
+    }
+    let served = served.trim().to_lowercase();
+    served.starts_with("vmc/")
+        && sent.to_lowercase().contains("cline-pass/")
+        && squash(&bare(&POINT.replace_all(&served, "${1}.${2}"))) == squash(&bare(sent))
+}
+
+impl super::Record {
+    pub fn swapped(&self, names: &dyn super::UsageNames) -> bool {
+        let served = self.served.trim();
+        let sent = if self.source.is_empty() {
+            names.sent(&self.provider, &self.model, &self.effort)
+        } else {
+            &self.model
+        }
+        .trim();
+        if served.is_empty()
+            || sent == served
+            || sent.starts_with("group/")
+            || sent.starts_with("auto/")
+        {
+            return false;
+        }
+        let a = bare(sent);
+        let b = bare(served);
+        let left = squash(&a);
+        let right = squash(&b);
+        if a.is_empty() || a == "auto" || b.is_empty() || left == right {
+            return false;
+        }
+        let family = squash(&bare(crate::pricing::effort_family(&a).unwrap_or(&a)));
+        if family == right
+            || deployment(sent, served, &family, &b)
+            || matches!(
+                (left.as_str(), right.as_str()),
+                ("deepseekflash", "deepseekv41flash") | ("deepseekv41flash", "deepseekflash")
+            )
+        {
+            return false;
+        }
+        if right.bytes().any(|b| b.is_ascii_digit())
+            && right.chars().any(char::is_alphabetic)
+            && a.match_indices('-')
+                .any(|(i, _)| squash(&a[i + 1..]) == right)
+        {
+            return false;
+        }
+        self.provider.is_empty()
+            || self.model.is_empty()
+            || names
+                .listed(&self.provider, &self.model)
+                .is_none_or(|n| n.is_empty() || n == self.model || squash(&bare(n)) != right)
+    }
 }
 
 // An isolated read connection uses this only for the legacy model summary.
