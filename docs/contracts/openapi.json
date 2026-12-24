@@ -791,6 +791,78 @@
         ],
         "type": "object"
       },
+      "GeminiModel": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "supportedGenerationMethods": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "displayName",
+          "description",
+          "supportedGenerationMethods"
+        ],
+        "type": "object"
+      },
+      "GeminiModels": {
+        "properties": {
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/GeminiModel"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "models"
+        ],
+        "type": "object"
+      },
+      "GoogleDetail": {
+        "properties": {
+          "code": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "status"
+        ],
+        "type": "object"
+      },
+      "GoogleError": {
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/GoogleDetail"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
       "GroupInput": {
         "additionalProperties": false,
         "properties": {
@@ -2404,6 +2476,18 @@
         },
         "required": [
           "input_tokens"
+        ],
+        "type": "object"
+      },
+      "TokenEstimate": {
+        "properties": {
+          "totalTokens": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "totalTokens"
         ],
         "type": "object"
       },
@@ -7397,6 +7481,340 @@
         },
         "tags": [
           "chat"
+        ],
+        "x-moepie-implemented": true,
+        "x-moepie-listener": "gateway",
+        "x-moepie-scope": "gateway"
+      }
+    },
+    "/v1beta/models": {
+      "get": {
+        "operationId": "geminiModels",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeminiModels"
+                }
+              }
+            },
+            "description": "Configured models and their generation methods"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Local access required"
+          }
+        },
+        "tags": [
+          "gemini"
+        ],
+        "x-moepie-implemented": true,
+        "x-moepie-listener": "gateway",
+        "x-moepie-scope": "gateway"
+      }
+    },
+    "/v1beta/models/{model}:countTokens": {
+      "post": {
+        "operationId": "geminiCountTokens",
+        "parameters": [
+          {
+            "description": "Model name including any provider prefix",
+            "in": "path",
+            "name": "model",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenEstimate"
+                }
+              }
+            },
+            "description": "Local estimate for contents or generateContentRequest"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Invalid model or input"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Local access required"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Request exceeds 16 MiB"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Unsupported media type"
+          }
+        },
+        "tags": [
+          "gemini"
+        ],
+        "x-moepie-implemented": true,
+        "x-moepie-listener": "gateway",
+        "x-moepie-scope": "gateway"
+      }
+    },
+    "/v1beta/models/{model}:generateContent": {
+      "post": {
+        "operationId": "generateContent",
+        "parameters": [
+          {
+            "description": "Model name including any provider prefix",
+            "in": "path",
+            "name": "model",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Completed candidates and usage"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Invalid model or input"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Local access required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Unknown model"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Request exceeds 16 MiB"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Unsupported media type"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Upstream error"
+          }
+        },
+        "tags": [
+          "gemini"
+        ],
+        "x-moepie-implemented": true,
+        "x-moepie-listener": "gateway",
+        "x-moepie-scope": "gateway"
+      }
+    },
+    "/v1beta/models/{model}:streamGenerateContent": {
+      "post": {
+        "operationId": "streamGenerateContent",
+        "parameters": [
+          {
+            "description": "Model name including any provider prefix",
+            "in": "path",
+            "name": "model",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional sse",
+            "in": "query",
+            "name": "alt",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Incremental candidates and usage"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Invalid model or input"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Local access required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Unknown model"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Request exceeds 16 MiB"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Unsupported media type"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleError"
+                }
+              }
+            },
+            "description": "Upstream error"
+          }
+        },
+        "tags": [
+          "gemini"
         ],
         "x-moepie-implemented": true,
         "x-moepie-listener": "gateway",

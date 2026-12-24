@@ -127,7 +127,7 @@ pub(super) fn headers(
 mod tests;
 
 fn error(status: StatusCode, message: &'static str) -> Response {
-    crate::failure(status, message, true)
+    crate::failure(status, message, Protocol::Messages)
 }
 
 #[utoipa::path(post,path="/v1/messages/count_tokens",operation_id="countMessageTokens",
@@ -178,7 +178,7 @@ pub(super) async fn count(
             return crate::rejection(
                 StatusCode::BAD_GATEWAY,
                 diagnostics::named_error(&model.provider, "cannot reach provider"),
-                true,
+                Protocol::Messages,
             );
         }
     };
@@ -205,7 +205,7 @@ pub(super) async fn count(
             detail.message
         );
         detail.kind = crate::error_kind(status).into();
-        return diagnostics::reject(status, detail, delay, true);
+        return diagnostics::reject(status, detail, delay, Protocol::Messages);
     }
     let mut bytes = Vec::new();
     loop {
@@ -222,7 +222,7 @@ pub(super) async fn count(
     };
     if let Err(failure) = reply::check_failure(&value) {
         let (status, detail) = diagnostics::failure(failure, &model.provider, false);
-        return crate::rejection(status, detail, true);
+        return crate::rejection(status, detail, Protocol::Messages);
     }
     if !value["input_tokens"].is_u64() {
         return error(StatusCode::BAD_GATEWAY, "invalid provider count");

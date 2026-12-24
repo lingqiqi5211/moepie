@@ -5,6 +5,7 @@ mod access;
 mod chat;
 mod diagnostics;
 mod discovery;
+mod gemini;
 mod messages;
 mod translate;
 
@@ -19,6 +20,7 @@ use axum::{
     routing::{get, post},
 };
 use moepie_core::providers::Catalog;
+use moepie_protocol::Protocol;
 use reqwest::{Client, redirect};
 use serde::Serialize;
 use utoipa::{OpenApi, ToSchema};
@@ -59,6 +61,8 @@ pub fn router(catalog: Catalog) -> Result<Router, reqwest::Error> {
         .route("/v1/models", get(discovery::models))
         .route(SHORT_MODELS, get(discovery::models))
         .route("/v1/models/{*id}", get(discovery::model))
+        .route("/v1beta/models", get(gemini::models))
+        .route("/v1beta/models/{*call}", post(gemini::call))
         .route(CHAT, post(chat::forward))
         .route(SHORT_CHAT, post(chat::forward))
         .route(RESPONSES, post(chat::responses).get(chat::post_only))
@@ -105,10 +109,10 @@ fn error_kind(status: StatusCode) -> &'static str {
 }
 
 fn error(status: StatusCode, message: &'static str) -> Response {
-    failure(status, message, false)
+    failure(status, message, Protocol::Chat)
 }
 
-fn failure(status: StatusCode, message: &'static str, anthropic: bool) -> Response {
+fn failure(status: StatusCode, message: &'static str, client: Protocol) -> Response {
     rejection(
         status,
         ErrorDetail {
@@ -117,12 +121,15 @@ fn failure(status: StatusCode, message: &'static str, anthropic: bool) -> Respon
             message: message.into(),
             param: None,
         },
-        anthropic,
+        client,
     )
 }
 
-fn rejection(status: StatusCode, error: ErrorDetail, anthropic: bool) -> Response {
-    if anthropic {
+fn rejection(status: StatusCode, error: ErrorDetail, client: Protocol) -> Response {
+    if client == Protocol::Gemini {
+        return gemini::error(status, error.message);
+    }
+    if client == Protocol::Messages {
         (
             status,
             Json(messages::MessagesError {
@@ -151,7 +158,11 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         chat::forward,
         chat::responses,
         messages::forward,
-        messages::count
+        messages::count,
+        gemini::models,
+        gemini::call,
+        gemini::stream,
+        gemini::count
     ))]
     struct Mounted;
     let mut api = Mounted::openapi();

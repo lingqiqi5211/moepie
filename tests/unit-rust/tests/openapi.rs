@@ -60,7 +60,14 @@ fn every_operation_identifies_its_backend_and_listener() {
             }
         }
     }
-    assert_eq!(counts, [14, 40, 11]);
+    assert_eq!(counts, [18, 40, 11]);
+    let gemini = &api["paths"]["/v1beta/models/{model}:streamGenerateContent"]["post"];
+    assert!(gemini["responses"]["200"]["content"]["text/event-stream"].is_object());
+    for method in ["generateContent", "countTokens"] {
+        let op = &api["paths"][format!("/v1beta/models/{{model}}:{method}")]["post"];
+        assert_eq!(op["parameters"][0]["name"], "model");
+        assert!(op["responses"]["200"]["content"]["application/json"].is_object());
+    }
     assert!(api["paths"]["/v1/messages/count_tokens"]["post"]["responses"]["200"]["content"]["application/json"].is_object());
     assert_eq!(
         api["components"]["securitySchemes"]["webSession"]["in"],

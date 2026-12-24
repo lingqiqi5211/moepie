@@ -28,12 +28,11 @@ fn catalog(url: &str) -> Value {
 }
 
 pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases) {
-    let mut endpoints = catalog(&up.url);
-    endpoints.as_array_mut().unwrap().truncate(3);
-    let g = target.launch(endpoints, None, false).await;
+    let g = target.launch(catalog(&up.url), None, false).await;
+    gemini_validation(&g, cases).await;
     responses_validation(&g, cases).await;
     messages_validation(&g, cases).await;
-    protocols::matrix(&g, up, cases, true).await;
+    protocols::matrix(&g, up, cases).await;
     content::shared(&g, up, cases).await;
     up.assert_idle();
 }
@@ -44,7 +43,6 @@ pub(super) async fn run(target: &Target, up: &mut Upstream, cases: &mut Cases) {
     validation(&g, cases).await;
     up.assert_idle();
     content::exercise(&g, up, cases).await;
-    protocols::matrix(&g, up, cases, false).await;
     protocols::ollama(&g, up, cases).await;
     socket::responses(&g, up, cases).await;
     drop(g);
@@ -68,7 +66,6 @@ async fn discovery(g: &Gateway, cases: &mut Cases) {
     );
     cases.record("catalog: plain text with auto group".into());
     for (path, pointer, expected) in [
-        ("/v1beta/models", "/models/0/name", json!("models/auto/m1")),
         ("/v1/codex/models", "/models/0/slug", json!("auto/m1")),
         ("/muse-code/models", "/data/0/id", json!("auto/m1")),
         ("/api/version", "/version", json!("0.12.6")),
@@ -166,15 +163,7 @@ async fn validation(g: &Gateway, cases: &mut Cases) {
         }
         cases.record(format!("empty body {path}"));
     }
-    for (path, status, kind) in [
-        ("/v1beta/interactions", 400, "INVALID_ARGUMENT"),
-        ("/v1beta/models/missing:generateContent", 404, "NOT_FOUND"),
-        (
-            "/v1beta/models/missing:streamGenerateContent",
-            404,
-            "NOT_FOUND",
-        ),
-    ] {
+    for (path, status, kind) in [("/v1beta/interactions", 400, "INVALID_ARGUMENT")] {
         let v = object(g.post(path, "{}"), status, path).await;
         assert_eq!(v["error"]["code"], status);
         assert_eq!(v["error"]["status"], kind);
@@ -193,6 +182,27 @@ async fn validation(g: &Gateway, cases: &mut Cases) {
         let v = object(g.get(path), status, path).await;
         assert_eq!(v["error"]["type"], kind);
         cases.record(format!("reject {path}"));
+    }
+}
+
+async fn gemini_validation(g: &Gateway, cases: &mut Cases) {
+    let (path, pointer, expected) = ("/v1beta/models", "/models/0/name", json!("models/auto/m1"));
+    let v = object(g.get(path), 200, path).await;
+    assert_eq!(v.pointer(pointer), Some(&expected), "{path}");
+    assert!(!v.to_string().contains("provider-chat"));
+    cases.record(format!("discover {path}"));
+    for (path, status, kind) in [
+        ("/v1beta/models/missing:generateContent", 404, "NOT_FOUND"),
+        (
+            "/v1beta/models/missing:streamGenerateContent",
+            404,
+            "NOT_FOUND",
+        ),
+    ] {
+        let v = object(g.post(path, "{}"), status, path).await;
+        assert_eq!(v["error"]["code"], status);
+        assert_eq!(v["error"]["status"], kind);
+        cases.record(format!("google error {path}"));
     }
     let path = "/v1beta/models/chat/m1:countTokens";
     let body = json!({"contents":[{"role":"user","parts":[{"text":"Say hi"}]}]});

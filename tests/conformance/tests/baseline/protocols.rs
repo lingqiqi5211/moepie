@@ -209,13 +209,9 @@ impl Protocol {
     }
 }
 
-pub(super) async fn matrix(g: &Gateway, up: &mut Upstream, cases: &mut Cases, shared: bool) {
+pub(super) async fn matrix(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     for source in ALL {
         for dest in ALL {
-            let implemented = source != Gemini && dest != Gemini;
-            if shared != implemented {
-                continue;
-            }
             let model = dest.model();
             for stream in [false, true] {
                 let name = format!("{source:?} -> {dest:?}, stream={stream}");

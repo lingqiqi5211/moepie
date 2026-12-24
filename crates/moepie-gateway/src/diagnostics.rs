@@ -20,10 +20,10 @@ const FALLBACK: &str = "provider rejected the request";
 pub(super) async fn rejected(
     upstream: reqwest::Response,
     key: Option<&str>,
-    anthropic: bool,
+    client: moepie_protocol::Protocol,
 ) -> Response {
     let (status, detail, delay) = read(upstream, key).await;
-    reject(status, detail, delay, anthropic)
+    reject(status, detail, delay, client)
 }
 
 pub(super) async fn read(
@@ -44,9 +44,9 @@ pub(super) fn reject(
     status: StatusCode,
     detail: ErrorDetail,
     delay: Option<HeaderValue>,
-    anthropic: bool,
+    client: moepie_protocol::Protocol,
 ) -> Response {
-    let mut reply = crate::rejection(status, detail, anthropic);
+    let mut reply = crate::rejection(status, detail, client);
     if let Some(delay) = delay {
         reply.headers_mut().insert(RETRY_AFTER, delay);
     }

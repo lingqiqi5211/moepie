@@ -248,7 +248,7 @@ pub(super) async fn respond(
 ) -> Response {
     let rejected = |err, started| {
         let (status, detail) = diagnostics::failure(err, provider, started);
-        crate::rejection(status, detail, client == Protocol::Messages)
+        crate::rejection(status, detail, client)
     };
     let mut response = Response::builder().status(upstream.status());
     let mut input = Input {

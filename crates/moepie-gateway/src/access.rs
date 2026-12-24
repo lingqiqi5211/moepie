@@ -31,11 +31,13 @@ pub async fn guard(
     next: Next,
 ) -> Response {
     let headers = request.headers();
-    let anthropic = matches!(
-        request.uri().path(),
-        crate::MESSAGES | crate::SHORT_MESSAGES | crate::COUNT
-    );
-    let error = |status, message| crate::failure(status, message, anthropic);
+    use moepie_protocol::Protocol;
+    let client = match request.uri().path() {
+        crate::MESSAGES | crate::SHORT_MESSAGES | crate::COUNT => Protocol::Messages,
+        path if path == "/v1beta/models" || path.starts_with("/v1beta/models/") => Protocol::Gemini,
+        _ => Protocol::Chat,
+    };
+    let error = |status, message| crate::failure(status, message, client);
     if !peer.ip().is_loopback()
         || FORWARDING.iter().any(|&key| headers.contains_key(key))
         || !single(headers, HOST).is_some_and(local_authority)
@@ -47,7 +49,7 @@ pub async fn guard(
         );
     }
     if request.method() == Method::POST
-        && (anthropic
+        && (client != Protocol::Chat
             || matches!(
                 request.uri().path(),
                 crate::CHAT | crate::SHORT_CHAT | crate::RESPONSES | crate::SHORT_RESPONSES

@@ -50,7 +50,12 @@ pub(super) async fn hello() -> Json<Hello> {
 pub(super) async fn info(State(g): State<Gateway>) -> Json<GatewayInfo> {
     Json(GatewayInfo {
         identity: IDENTITY,
-        apis: vec![CHAT, RESPONSES, MESSAGES],
+        apis: vec![
+            CHAT,
+            RESPONSES,
+            MESSAGES,
+            "/v1beta/models/{model}:generateContent",
+        ],
         models: g.catalog.models().len(),
         window: false,
         pid: std::process::id(),

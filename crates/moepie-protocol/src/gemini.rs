@@ -160,6 +160,14 @@ pub fn restore(req: &mut Request, mut load: impl FnMut(&str) -> Option<String>) 
     }
 }
 
+pub fn image_config(body: &[u8]) -> bool {
+    serde_json::from_slice::<Fields>(body)
+        .ok()
+        .and_then(|f| serde_json::from_str::<Fields>(f.get("generationConfig")?.get()).ok())
+        .and_then(|f| f.get("imageConfig").copied())
+        .is_some_and(|v| v.get().starts_with('{'))
+}
+
 /// Native requests keep every byte when no edit is needed. Look up names
 /// first so that an unnamed functionResponse can refer to any declared ID.
 pub fn native(body: &[u8]) -> Option<Vec<u8>> {

@@ -127,7 +127,7 @@ pub(super) async fn infer(
     body: Result<Bytes, BytesRejection>,
     client: Protocol,
 ) -> Response {
-    let error = |status, message| crate::failure(status, message, client == Protocol::Messages);
+    let error = |status, message| crate::failure(status, message, client);
     let body = match body {
         Ok(body) => body,
         Err(e) => return error(e.status(), "cannot read request body"),
@@ -138,18 +138,56 @@ pub(super) async fn infer(
     if client == Protocol::Messages && input.names_thread() {
         return crate::messages::refuse_thread();
     }
-    let Some(model) = g.catalog.resolve(&input.model) else {
+    generate(
+        g,
+        headers,
+        &body,
+        client,
+        &input.model,
+        input.streaming(),
+        Some(&input),
+    )
+    .await
+}
+
+pub(super) async fn generate(
+    g: Gateway,
+    headers: HeaderMap,
+    body: &[u8],
+    client: Protocol,
+    asked: &str,
+    stream: bool,
+    input: Option<&Request<'_>>,
+) -> Response {
+    let error = |status, message| crate::failure(status, message, client);
+    let Some(model) = g.catalog.resolve(asked).or_else(|| {
+        (client == Protocol::Gemini)
+            .then(|| crate::gemini::auto(&g.catalog, asked))
+            .flatten()
+    }) else {
         return error(StatusCode::NOT_FOUND, "unknown model, see /v1/models");
     };
 
     let provider = &model.provider;
-    let Some((dest, url)) = select(model, client) else {
+    // generateContent assembles an upstream stream. Prefer the normal
+    // translation order unless the request needs Gemini's image settings.
+    let preferred =
+        if client == Protocol::Gemini && !stream && !moepie_protocol::gemini::image_config(body) {
+            Protocol::Chat
+        } else {
+            client
+        };
+    let Some((dest, url)) = select(model, preferred) else {
         return error(StatusCode::BAD_GATEWAY, "no configured endpoint");
     };
-    let (payload, aliases) = if dest == client {
-        (input.native(&model.upstream, client), None)
+    let (payload, aliases) = if dest == client && (client != Protocol::Gemini || stream) {
+        let payload = match input {
+            Some(input) => input.native(&model.upstream, client),
+            None => body.to_vec(),
+        };
+        (payload, None)
     } else {
-        let mut ir = match request::parse(client, &body) {
+        let mut ir = match request::parse(client, body) {
             Ok(ir) => ir,
             Err(request::InputError::PreviousResponse(id)) => {
                 let status = StatusCode::BAD_REQUEST;
@@ -226,26 +264,12 @@ pub(super) async fn infer(
     };
     let status = upstream.status();
     if status.is_client_error() || status.is_server_error() {
-        return crate::diagnostics::rejected(
-            upstream,
-            provider.key(),
-            client == Protocol::Messages,
-        )
-        .await;
+        return crate::diagnostics::rejected(upstream, provider.key(), client).await;
     }
     if !status.is_success() {
         return error(StatusCode::BAD_GATEWAY, "unexpected provider status");
     }
-    crate::translate::respond(
-        upstream,
-        client,
-        dest,
-        aliases,
-        &input.model,
-        input.streaming(),
-        provider,
-    )
-    .await
+    crate::translate::respond(upstream, client, dest, aliases, asked, stream, provider).await
 }
 
 // Inspect small objects before committing HTTP 200. Larger native Chat
