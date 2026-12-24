@@ -180,11 +180,15 @@ pub(super) async fn generate(
     let Some((dest, url)) = select(model, preferred) else {
         return error(StatusCode::BAD_GATEWAY, "no configured endpoint");
     };
+    let load = |key: &str| provider.signatures.as_ref()?.load(key);
     let (payload, aliases) = if dest == client && (client != Protocol::Gemini || stream) {
-        let payload = match input {
+        let mut payload = match input {
             Some(input) => input.native(&model.upstream, client),
             None => body.to_vec(),
         };
+        if client == Protocol::Chat {
+            payload = moepie_protocol::signature::strip_chat(payload, load);
+        }
         (payload, None)
     } else {
         let mut ir = match request::for_upstream(client, dest, body) {
@@ -215,9 +219,9 @@ pub(super) async fn generate(
                 return error(StatusCode::BAD_REQUEST, "invalid input for translation");
             }
         };
-        if dest == Protocol::Gemini {
-            moepie_protocol::gemini::restore(&mut ir, |k| provider.signatures.as_ref()?.load(k));
-        }
+        // Every translated request needs the original call IDs. Only the
+        // Gemini encoder consumes the recovered Google signature.
+        moepie_protocol::gemini::restore(&mut ir, load);
         (
             request::upstream(&ir, dest, &model.upstream),
             Some(ir.aliases),

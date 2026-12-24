@@ -4,6 +4,9 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD as URL},
 };
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+
+use crate::{chat::span, messages::Fields, wire};
 
 pub const SKIP: &str = "skip_thought_signature_validator";
 
@@ -72,4 +75,59 @@ pub fn unsigned_id(id: &str, load: impl FnOnce(&str) -> Option<String>) -> Optio
         Signature::Key(k) => load(k).filter(|s| !s.is_empty() && key(s) == k)?,
     };
     Some((own, sig))
+}
+
+/// Native Chat bypasses the IR. Change only the two ID fields, even if the
+/// same string also occurs in user text, a schema or an argument. Cache both
+/// hits and misses so a file disappearing mid-turn cannot split an exchange.
+pub fn strip_chat(body: Vec<u8>, mut load: impl FnMut(&str) -> Option<String>) -> Vec<u8> {
+    if memchr::memmem::find(&body, b"__ts").is_none()
+        && memchr::memmem::find(&body, b"\\u00").is_none()
+    {
+        return body;
+    }
+    let Some(messages) = serde_json::from_slice::<Fields>(&body)
+        .ok()
+        .and_then(|root| {
+            serde_json::from_str::<Vec<&serde_json::value::RawValue>>(root.get("messages")?.get())
+                .ok()
+        })
+    else {
+        return body;
+    };
+    let mut edits = Vec::new();
+    let mut ids = HashMap::new();
+    let mut strip = |fields: &Fields<'_>, key: &str| {
+        let Some(raw) = fields.get(key) else { return };
+        let Ok(id) = serde_json::from_str::<String>(raw.get()) else {
+            return;
+        };
+        if let Some(value) = ids.entry(id).or_insert_with_key(|s| {
+            let (own, _) = unsigned_id(s, &mut load)?;
+            serde_json::to_vec(own).ok()
+        }) {
+            edits.push((span(&body, raw), value.clone()));
+        }
+    };
+    for message in messages {
+        let Ok(m) = serde_json::from_str::<Fields>(message.get()) else {
+            continue;
+        };
+        strip(&m, "tool_call_id");
+        if let Some(calls) = m.get("tool_calls")
+            && let Ok(calls) =
+                serde_json::from_str::<Vec<&serde_json::value::RawValue>>(calls.get())
+        {
+            for call in calls {
+                if let Ok(c) = serde_json::from_str::<Fields>(call.get()) {
+                    strip(&c, "id");
+                }
+            }
+        }
+    }
+    if edits.is_empty() {
+        body
+    } else {
+        wire::apply(&body, edits)
+    }
 }

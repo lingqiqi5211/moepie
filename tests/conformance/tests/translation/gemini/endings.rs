@@ -1,6 +1,6 @@
 use super::*;
-const M_HEAD: &str = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\"}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"先到🪶\"}}\n\n";
-const M_END: &str = "data: {\"type\":\"message_stop\"}\n\n";
+pub(super) const M_HEAD: &str = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\"}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"先到🪶\"}}\n\n";
+pub(super) const M_END: &str = "data: {\"type\":\"message_stop\"}\n\n";
 const WAIT: Duration = Duration::from_secs(4);
 fn failure(s: &str, path: &str) {
     let rows = frames(s);

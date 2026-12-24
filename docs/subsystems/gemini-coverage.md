@@ -106,6 +106,21 @@ are test names, unique prefixes or scenario labels within those files.
 | `reasoning_state_responses_test.go` · `TestResponsesSealedReasoningStaysWithResponses` | Send a summary to Gemini and withhold the encrypted Responses item. | The reply matrix exercises readable reasoning. `issuer_is_checked_in_both_directions` targets Google and Claude only. No exact sealed Responses fixture in that test. |
 | `responses_instruction_roles_test.go` · `TestResponsesInstructionsOtherAPIsUnchanged` | Building for Gemini preserves the instruction selection and leaves the Responses request reusable. | The matrix exercises a Responses client. The Go mutable builder identity check has no equivalent in the immutable Rust encoder. |
 
+## Call IDs after switching models
+
+`signatures::switches` checks inline and file-backed IDs from all four clients
+against Chat, Responses and Messages. `unsignCalls` in the reference and
+`gemini::restore` here restore both IDs on every translation. Only the Gemini
+encoder writes a recovered signature. `issuer_is_checked_in_both_directions`
+checks the issuer of a thinking block, a separate rule from call ID handling.
+
+Native Chat strips a valid suffix from `tool_calls[].id` and `tool_call_id`.
+`signatures::chat_bytes` verifies that other bytes survive, including matching
+strings in unrelated fields. Missing files and cut IDs leave both fields
+untouched. Native Messages and native Responses keep even valid suffixes as
+in 0.1.17. Restoring `extra_content` for a Google-compatible Chat host belongs
+to batch 3.
+
 ## Differences observed on loopback
 
 The comparison uses the same synthetic upstream with each executable.

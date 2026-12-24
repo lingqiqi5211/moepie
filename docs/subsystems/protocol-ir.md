@@ -124,8 +124,11 @@ and uses callbacks for storage.
 If storage fails, append `__tsN__` plus unpadded base64url of the decoded
 bytes, or `__tsrN__` plus unpadded base64url of the opaque string. `N` is
 the encoded length. Also read the old lengthless inline forms. A mismatched
-length or missing or altered file leaves the full ID unsigned. On replay,
-restore the call and result IDs together. An unsigned group of calls gets
+length or missing or altered file leaves the full ID unsigned. Every
+translation restores verified call and result IDs together. Native Chat
+also removes verified suffixes. Native Messages and Responses pass the IDs
+through unchanged. Only Gemini receives a recovered signature. On Gemini
+an unsigned group of calls gets
 `skip_thought_signature_validator`. Do not invent signatures on the siblings
 of a signed call. No Anthropic signature can satisfy this check.
 
