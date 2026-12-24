@@ -272,6 +272,20 @@ fn fences_require_a_line_or_container_margin() {
 }
 
 #[test]
+fn a_hermes_command_must_not_end_inside_unescaped_quotes() {
+    let partial = r#"<tool_call>{"name":"run","arguments":{"item":"echo {\"x\": \"y"}}}"#;
+    for tail in [
+        r#"<script>foo</script>"}}"#,
+        "<<EOF\ncat\nEOF\"}}",
+        r#""< in.txt"}}"#,
+        " && more",
+    ] {
+        let s = format!("{partial}{tail}</tool_call>");
+        check(&s, &["run"], &s, &[]);
+    }
+}
+
+#[test]
 fn an_unpaired_tag_in_prose_does_not_disappear() {
     for opener in ["<tool_call>", "<function_calls>", "<minimax:tool_call>"] {
         let text = format!("The opening tag is {opener}\n");

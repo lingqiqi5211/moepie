@@ -121,9 +121,13 @@ fn hermes<'a>(s: &'a str, names: &Names, strict: bool) -> Option<(Call, &'a str)
         return None;
     };
     let next = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || "}]\"'>".contains(c));
+    // Stray punctuation before a later close can mean an unescaped
+    // quote ended the command early. Never run just the parsed prefix.
+    let debris = &rest[..rest.len() - next.len()];
+    let suspect = !debris.trim_ascii().is_empty() || (debris.is_empty() && !next.starts_with('<'));
     let after = if let Some(end) = next.strip_prefix("</tool_call>") {
         end
-    } else if strict || (!next.starts_with('<') && next.contains("</tool_call>")) {
+    } else if strict || (suspect && next.contains("</tool_call>")) {
         return None;
     } else {
         rest
