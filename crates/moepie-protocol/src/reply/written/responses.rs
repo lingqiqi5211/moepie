@@ -59,9 +59,14 @@ impl Items {
                 .rev()
                 .filter(|p| p["type"] == "output_text")
             {
-                let Some((mut text, calls)) = whole_text(&mut self.lane, string(&p["text"]), stop)?
-                else {
+                let source = string(&p["text"]);
+                // Only the last text with a marker is eligible. Ordinary later
+                // parts must not change quoting or code state in this one.
+                if !Written::possible(source.as_bytes()) {
                     continue;
+                }
+                let Some((mut text, calls)) = whole_text(&mut self.lane, source, stop)? else {
+                    return Ok(None);
                 };
                 if tools {
                     text.truncate(text.trim_ascii_end().len());

@@ -581,6 +581,39 @@ fn messages_reuse_the_unopened_text_index_and_pair_block_events() {
 }
 
 #[test]
+fn responses_scan_each_text_independently_and_only_convert_the_last_marker() {
+    let first = json!({"type":"output_text","text":"<tool_call>run</tool_call>"});
+    for (tail, convert) in [
+        ("a ` b", true),
+        (r#"<invoke name="other"></invoke>"#, false),
+    ] {
+        for separate in [false, true] {
+            let last = json!({"type":"output_text","text":tail});
+            let items = if separate {
+                json!([{"type":"message","content":[first]},{"type":"message","content":[last]}])
+            } else {
+                json!([{"type":"message","content":[first,last]}])
+            };
+            let v = json!({"status":"completed","output":items});
+            let bytes = relay(Protocol::Responses)
+                .whole(v.to_string().into_bytes())
+                .unwrap();
+            let result: Value = serde_json::from_slice(&bytes).unwrap();
+            if convert {
+                assert_eq!(result["output"][0]["content"][0]["text"], "");
+                assert_eq!(
+                    result["output"].as_array().unwrap().last().unwrap()["name"],
+                    "run"
+                );
+                assert!(result.to_string().contains(tail));
+            } else {
+                assert_eq!(v, result);
+            }
+        }
+    }
+}
+
+#[test]
 fn messages_and_gemini_preserve_written_argument_bytes_and_thinking() {
     let args = r#"{"z":1.50, "a":12345678901234567890123}"#;
     let s = format!(r#"<tool_call>{{"name":"run","arguments":{args}}}</tool_call>"#);
