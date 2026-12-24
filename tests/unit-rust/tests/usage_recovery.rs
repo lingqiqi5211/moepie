@@ -88,6 +88,69 @@ fn external_append_preserves_extra_bytes_and_still_exports_pending_rows_once() {
     assert_eq!(ids(dir), ["one", "extra", "more", "two", "three"]);
 }
 
+#[test]
+fn idle_export_reanchors_extra_bytes_before_any_new_call() {
+    let home = TestSandbox::new();
+    let path = home.path("usage.jsonl");
+    write(home.home(), "one");
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.extend_from_slice(b"{\"rid\":\"owner\"}\n");
+    fs::write(&path, &bytes).unwrap();
+    let db = SqliteLedger::open(home.home()).unwrap();
+    db.flush().unwrap();
+    db.health().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    append(&db, "two");
+    db.close().unwrap();
+    assert_eq!(ids(home.home()), ["one", "owner", "two"]);
+}
+
+#[test]
+fn equal_length_last_line_edit_becomes_part_of_the_opaque_prefix() {
+    let home = TestSandbox::new();
+    let path = home.path("usage.jsonl");
+    write(home.home(), "one");
+    let before = fs::read_to_string(&path).unwrap();
+    let edited = before.replace("one", "new");
+    assert_ne!(edited, before);
+    assert_eq!(edited.len(), before.len());
+    fs::write(&path, &edited).unwrap();
+    let db = SqliteLedger::open(home.home()).unwrap();
+    db.flush().unwrap();
+    let mapping = rusqlite::Connection::open(db.database_path())
+        .unwrap()
+        .query_row("SELECT logical, physical FROM usage_export", [], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })
+        .unwrap();
+    assert_eq!(mapping, (before.len() as i64, edited.len() as i64));
+    append(&db, "two");
+    db.close().unwrap();
+    assert!(fs::read_to_string(path).unwrap().starts_with(&edited));
+    assert_eq!(ids(home.home()), ["new", "two"]);
+}
+
+#[test]
+fn complete_line_before_a_stale_checkpoint_and_user_append_is_not_replayed() {
+    let home = TestSandbox::new();
+    let path = home.path("usage.jsonl");
+    write(home.home(), "one");
+    write(home.home(), "two");
+    rusqlite::Connection::open(home.path("usage.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE usage_export SET sent=(SELECT end_byte FROM details WHERE id=1)",
+            [],
+        )
+        .unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.extend_from_slice(b"{\"rid\":\"owner\"}\n");
+    fs::write(&path, &bytes).unwrap();
+    write(home.home(), "three");
+    assert!(fs::read(path).unwrap().starts_with(&bytes));
+    assert_eq!(ids(home.home()), ["one", "two", "owner", "three"]);
+}
+
 fn unavailable(home: &TestSandbox, release: impl FnOnce()) {
     let db = SqliteLedger::open(home.home()).unwrap();
     assert!(matches!(db.health(), Err(Error::Export(_))));

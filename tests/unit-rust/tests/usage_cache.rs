@@ -55,6 +55,85 @@ fn add(db: &SqliteLedger, name: &str, day: u8) {
     .unwrap();
 }
 #[test]
+fn price_snapshot_alone_invalidates_cached_totals() {
+    let home = TestSandbox::new();
+    let db = SqliteLedger::open(home.home()).unwrap();
+    add(&db, "p", 1);
+    db.flush().unwrap();
+    let mut view = UsageView::default();
+    db.set_view(view.clone()).unwrap();
+    let f = Filter::default();
+    assert_eq!(db.totals(&f).unwrap().cost_usd, None);
+    view.prices = Arc::new(Count(AtomicUsize::new(0)));
+    db.set_view(view).unwrap();
+    let totals = db.totals(&f).unwrap();
+    assert_eq!((totals.cost_usd, totals.unpriced), (Some(1.5), 0));
+}
+
+#[test]
+fn partial_first_page_never_satisfies_a_larger_group_query() {
+    let home = TestSandbox::new();
+    let db = SqliteLedger::open(home.home()).unwrap();
+    for p in ["a", "b", "c"] {
+        add(&db, p, 1);
+    }
+    db.flush().unwrap();
+    let page = |limit| {
+        db.groups(
+            &Filter::default(),
+            Dimension::Provider,
+            &Page {
+                limit,
+                cursor: None,
+            },
+        )
+        .unwrap()
+    };
+    let one = page(1);
+    assert_eq!(one.groups.len(), 1);
+    assert!(one.next_cursor.is_some());
+    let all = page(4);
+    assert_eq!(all.groups.len(), 3);
+    assert!(all.next_cursor.is_none());
+}
+
+#[test]
+fn identical_range_and_unit_use_each_viewers_midnight() {
+    let home = TestSandbox::new();
+    let db = SqliteLedger::open(home.home()).unwrap();
+    add(&db, "p", 1);
+    add(&db, "p", 2);
+    db.flush().unwrap();
+    let f = Filter::days(
+        "2026-11-01".parse().unwrap(),
+        "2026-11-02".parse().unwrap(),
+        &TimeZone::UTC,
+    )
+    .unwrap();
+    let days = |zone| db.series(&f, Unit::Day, &zone).unwrap();
+    let utc = days(TimeZone::UTC);
+    assert_eq!(utc.len(), 2);
+    assert_eq!(
+        utc[1].start,
+        "2026-11-02T00:00:00Z".parse::<Timestamp>().unwrap()
+    );
+    let local = days(TimeZone::get("America/New_York").unwrap());
+    assert_eq!(local.len(), 3);
+    assert_eq!(
+        local[1].start,
+        "2026-11-01T04:00:00Z".parse::<Timestamp>().unwrap()
+    );
+    assert_eq!(
+        local[2].start,
+        "2026-11-02T05:00:00Z".parse::<Timestamp>().unwrap()
+    );
+    assert_eq!(
+        local.iter().map(|p| p.totals.requests).collect::<Vec<_>>(),
+        [1, 1, 0]
+    );
+}
+
+#[test]
 fn repeated_summary_only_visits_new_ids_even_for_backdated_peer_writes() {
     let home = TestSandbox::new();
     let db = SqliteLedger::open(home.home()).unwrap();
