@@ -44,6 +44,12 @@ All names below are in [the Rust test suite](../../tests/unit-rust/tests/).
 | Rotate | `provider_settings::rotated_credentials_keep_their_id_position_and_restrictions` |
 | Bulk | `provider_settings::bulk_changes_are_ordered_deduplicated_and_atomic` |
 | Plans | `provider_settings::plans_select_endpoints_keep_the_mirror_and_narrow_protocols` |
+| Mirror root | `provider_settings::mirror_root_has_no_trailing_slash` |
+| Region hosts | `provider_settings::unknown_paths_distinguish_official_regions_from_custom_mirrors` |
+| Region schemes | `provider_settings::official_hosts_keep_the_selected_region_scheme` |
+| Reserved | `provider_settings::provider_ids_cannot_shadow_reserved_names` |
+| First key | `provider_settings::first_key_must_be_enabled_even_when_the_next_key_is_active` |
+| Mixed hosts | `provider_settings::keyless_readiness_requires_every_host_to_be_local` |
 | Bases | `provider_settings::bases_and_readiness_distinguish_local_drafts_and_external_hosts` |
 | Body | `provider_settings::extra_fields_expand_values_only_keep_precision_and_protect_the_conversation` |
 | Form | `provider_management::f2_forms_and_credential_refs_follow_the_openapi_schema` |
@@ -53,6 +59,7 @@ All names below are in [the Rust test suite](../../tests/unit-rust/tests/).
 | Repair | `provider_store::bad_edits_are_set_aside_once_never_publish_and_recover_after_repair` |
 | Refuse | `provider_store::invalid_or_conflicting_writes_never_change_disk_or_snapshot` |
 | Revision | `provider_store::parent_revision_is_checked_under_lock_even_after_delete_and_recreate` |
+| Generation | `provider_store::restoring_identical_fields_never_revives_a_stale_form` |
 | Processes | `provider_store::independent_processes_keep_each_others_edits` |
 | Future | `provider_errors::newer_versions_block_every_write_without_backup_or_publication` |
 | Paths | `provider_errors::diagnostics_locate_structural_and_semantic_errors_without_quoting_input` |

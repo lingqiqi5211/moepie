@@ -115,8 +115,22 @@ before saving. `presets()` loads the [embedded tables](../../configs/presets.tom
 once. `select` resolves an old ID or explicit region, including its own links
 and catalog. Resource, runtime, Mantle and gateway defaults fill missing
 protocol bases. A saved custom URL can remain usable without a known preset.
-There is no partner feed or placement. Vertex credentials, local discovery,
-remote connections, catalogs and model preferences belong to batch 4b.
+There is no partner feed or placement. Batch 4b owns catalogs and model
+preferences. Batch 4c owns Vertex credentials, local discovery and Remote
+magpie address derivation (the four bases, HTTP default and decision host).
+
+When a key selects another region, use that region's official addresses if
+the configured host and port belong to **any** region of the preset. Compare
+without the scheme, even on a custom path. A mirror keeps its own origin
+and takes the selected region's paths. Unlike 0.1.17, an unrecognized path
+on a custom host still stays on that host. A root base has no trailing slash.
+
+Version 1 also keeps a supplied Responses base when completing Azure URLs,
+normalizes Mantle hosts to lowercase and never synthesizes a hostless Gemini
+base such as `/v1`. It rejects unresolved `{WorkspaceId}` and query parameters
+on stored bases. Resource and Gemini request URLs can first be reduced to a
+base without their request parameters. Batch 8 must isolate or repair invalid
+legacy addresses during import so one record cannot block all providers.
 
 The [F2 management contract](../contracts/management.md) uses `ProviderInput::parse`
 and `apply` for replacements and `CredentialInput::parse` for individual additions.

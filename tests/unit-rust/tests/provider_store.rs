@@ -307,6 +307,37 @@ fn parent_revision_is_checked_under_lock_even_after_delete_and_recreate() {
     );
 }
 
+#[test]
+fn restoring_identical_fields_never_revives_a_stale_form() {
+    let home = TestSandbox::new();
+    let path = home.path("p");
+    let store = ProviderFile::create(&path).unwrap();
+    let first = store.insert(entry("a")).unwrap();
+    let original = rev(&first, "a");
+    let mut revision = original.clone();
+    for enabled in [false, true] {
+        let set = store
+            .update("a", &revision, |p| {
+                p.enabled = enabled;
+                Ok(())
+            })
+            .unwrap();
+        revision = rev(&set, "a");
+    }
+    assert_ne!(revision, original);
+    assert_eq!(store.delete("a", &original).err(), Some(Error::Conflict));
+    store.delete("a", &revision).unwrap();
+    store.insert(first.get("a").unwrap().clone()).unwrap();
+    let reopened = ProviderFile::open(&path).unwrap();
+    assert_ne!(rev(&reopened.snapshot(), "a"), original);
+    assert_eq!(
+        reopened
+            .update("a", &original, |_| panic!("stale form"))
+            .err(),
+        Some(Error::Conflict)
+    );
+}
+
 #[tokio::test]
 async fn independent_processes_keep_each_others_edits() {
     const WORKER: &str = "MOEPIE_PROVIDER_TEST_WORKER";

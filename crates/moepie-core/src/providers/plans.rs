@@ -16,7 +16,11 @@ impl Preset {
                 if actual.eq_ignore_ascii_case(original) {
                     score += 4;
                 } else if path(actual) == path(original) {
-                    score += 1;
+                    score += if authority(actual).eq_ignore_ascii_case(authority(original)) {
+                        3
+                    } else {
+                        1
+                    };
                 }
             }
             if score > top {
@@ -104,7 +108,10 @@ impl ProviderSettings {
                 .into_iter()
                 .flatten()
                 {
-                    *base = format!("{origin}/{}", path(base));
+                    *base = match path(base) {
+                        "" => origin.clone(),
+                        suffix => format!("{origin}/{suffix}"),
+                    };
                 }
             }
         }
@@ -125,18 +132,29 @@ impl ProviderSettings {
 
     fn mirror_origin(&self) -> Option<String> {
         let provider = self.key_preset()?;
-        let current = provider.region_for(&self.endpoints);
-        let (actual, original) = match current {
-            Some(r) => pairs(&self.endpoints, r).next()?,
-            // A custom prefix may not match any region. Don't send its key to
-            // the vendor's public origin just because the path was unrecognized.
-            None => (self.endpoints.urls().next()?, ""),
+        let actual = match provider.region_for(&self.endpoints) {
+            Some(r) => pairs(&self.endpoints, r).next()?.0,
+            // Unknown custom paths still belong to the user's mirror.
+            None => self.endpoints.urls().next()?,
         };
         let url = Url::parse(actual).ok()?;
-        let origin = &url[..Position::BeforePath];
-        if Url::parse(original).is_ok_and(|base| &base[..Position::BeforePath] == origin) {
-            return None;
-        }
-        Some(origin.to_owned())
+        // Never rehost another region's key onto an official host, even
+        // when a custom path prevents recognizing the current region.
+        let official = provider.regions.iter().any(|r| {
+            [&r.chat, &r.responses, &r.anthropic]
+                .into_iter()
+                .flatten()
+                .any(|base| authority(base).eq_ignore_ascii_case(authority(actual)))
+        });
+        (!official).then(|| url[..Position::BeforePath].to_owned())
     }
+}
+
+fn authority(base: &str) -> &str {
+    // Keep explicit ports, including default ports normalized away by Url.
+    base.split_once("://")
+        .map_or(base, |(_, rest)| rest)
+        .split('/')
+        .next()
+        .unwrap_or_default()
 }

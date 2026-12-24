@@ -283,6 +283,82 @@ fn plans_select_endpoints_keep_the_mirror_and_narrow_protocols() {
     assert!(p.endpoints_for(&p.keys[2]) == p.endpoints);
 }
 
+fn plan_at(preset: &str, base: &str, plan: &str) -> Endpoints {
+    let mut p = ProviderSettings::from_preset(preset, None).unwrap();
+    p.endpoints.chat = Some(base.to_owned());
+    let key = p.add_key("example-plan", None).unwrap();
+    p.set_key_plan(&key, Some(plan)).unwrap();
+    let p = parse(&p).unwrap();
+    p.endpoints_for(&p.keys[0])
+}
+
+#[test]
+fn mirror_root_has_no_trailing_slash() {
+    let urls = plan_at("stepfun", "http://nas:1234/step_plan/v1", "api");
+    assert_eq!(urls.chat.as_deref(), Some("http://nas:1234/v1"));
+    assert_eq!(urls.anthropic.as_deref(), Some("http://nas:1234"));
+}
+
+#[test]
+fn unknown_paths_distinguish_official_regions_from_custom_mirrors() {
+    for (base, expected) in [
+        (
+            "https://api.siliconflow.cn/v1/custom",
+            "https://api.siliconflow.com/v1",
+        ),
+        (
+            "https://api.siliconflow.cn:8443/custom",
+            "https://api.siliconflow.cn:8443/v1",
+        ),
+        ("https://mirror.invalid/custom", "https://mirror.invalid/v1"),
+    ] {
+        let urls = plan_at("siliconflow", base, "intl");
+        assert_eq!(urls.chat.as_deref(), Some(expected), "{base}");
+    }
+}
+
+#[test]
+fn official_hosts_keep_the_selected_region_scheme() {
+    let urls = plan_at("siliconflow", "http://API.siliconflow.cn/v1", "intl");
+    assert_eq!(urls.chat.as_deref(), Some("https://api.siliconflow.com/v1"));
+    let reverse = plan_at("siliconflow", "http://api.siliconflow.com/v1", "cn");
+    assert_eq!(
+        reverse.chat.as_deref(),
+        Some("https://api.siliconflow.cn/v1")
+    );
+}
+
+#[test]
+fn provider_ids_cannot_shadow_reserved_names() {
+    for id in ["magpie", "group"] {
+        let mut p = relay();
+        p.id = id.into();
+        assert_eq!(parse(&p).err().unwrap().kind(), &ProviderError::Id, "{id}");
+    }
+}
+
+#[test]
+fn first_key_must_be_enabled_even_when_the_next_key_is_active() {
+    let mut p = relay();
+    p.add_key("sample-b", None).unwrap();
+    p.keys[0].enabled = false;
+    assert_eq!(parse(&p).err().unwrap().kind(), &ProviderError::Key);
+    p.keys.swap(0, 1);
+    assert!(parse(&p).is_ok());
+}
+
+#[test]
+fn keyless_readiness_requires_every_host_to_be_local() {
+    let mut p = ProviderSettings::new("mixed");
+    p.endpoints.chat = Some("http://127.0.0.1:9123/v1".into());
+    p.endpoints.responses = Some("https://relay.invalid/v1".into());
+    assert!(!parse(&p).unwrap().ready(now()));
+    p.endpoints.responses = Some("http://192.168.0.2/v1".into());
+    assert!(parse(&p).unwrap().ready(now()));
+    p.decide = Some("https://relay.invalid/v1".into());
+    assert!(!parse(&p).unwrap().ready(now()));
+}
+
 #[test]
 fn bases_and_readiness_distinguish_local_drafts_and_external_hosts() {
     let mut p = ProviderSettings::new("custom");
