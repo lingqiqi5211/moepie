@@ -1,7 +1,9 @@
 //! Immutable, credential-free views of configured and discovered models.
 //! Build off the request path. A reader keeps one `Arc<Snapshot>` for a turn.
 
+mod family;
 mod preferences;
+pub use family::{Family, best_in_family, family_of, same_model};
 pub use preferences::{Discovery, Preferences};
 
 use std::{collections::HashMap, sync::Arc};
