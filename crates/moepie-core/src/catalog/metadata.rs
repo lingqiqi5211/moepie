@@ -163,6 +163,9 @@ impl Record {
         {
             return false;
         }
+        Self::text_id(&self.id)
+    }
+    pub(super) fn text_id(id: &str) -> bool {
         ![
             "embed",
             "-tts",
@@ -180,7 +183,7 @@ impl Record {
             "sora",
         ]
         .iter()
-        .any(|bad| self.id.contains(bad))
+        .any(|bad| id.contains(bad))
     }
     pub fn modalities(&self) -> (Option<Vec<String>>, Option<Vec<String>>) {
         (

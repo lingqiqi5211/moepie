@@ -1,0 +1,319 @@
+//! Background HTTP only. A caller supplies the same URL policy and proxy
+//! selection as its other requests. Redirects never carry credentials.
+use super::{
+    Model,
+    page::{Format, Page},
+};
+use reqwest::{
+    ClientBuilder, Url,
+    header::{HeaderMap, HeaderName, HeaderValue},
+};
+use std::{
+    collections::{BTreeMap, HashSet},
+    time::Duration,
+};
+use thiserror::Error;
+use tokio::time::timeout;
+
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+pub enum FetchError {
+    #[error("invalid model list URL or headers")]
+    Invalid,
+    #[error("model list request denied by outbound policy")]
+    Denied,
+    #[error("model list request failed")]
+    Network,
+    #[error("model list request timed out")]
+    Timeout,
+    #[error("model list returned HTTP {0}")]
+    Status(u16),
+    #[error("invalid model list")]
+    Malformed,
+    #[error("no models listed")]
+    Empty,
+    #[error("model list exceeds the size limit")]
+    TooLarge,
+    #[error("incomplete model list pagination")]
+    Pagination,
+    #[error("invalid or inaccessible catalog cache")]
+    Cache,
+    #[error("a refresh for this provider is already running")]
+    Busy,
+    #[error("provider settings changed during refresh")]
+    Conflict,
+}
+
+/// Authorize this destination and supply a client with DNS and proxy policy
+/// already applied. No implicit client is available for user-supplied URLs.
+pub trait Outbound: Send + Sync {
+    fn client(&self, url: &Url, proxy: Option<&str>) -> Result<ClientBuilder, FetchError>;
+}
+pub struct Fetcher<'a> {
+    pub(super) http: &'a dyn Outbound,
+    pub(super) deadline: Duration,
+}
+impl<'a> Fetcher<'a> {
+    pub fn new(http: &'a dyn Outbound) -> Self {
+        Self {
+            http,
+            deadline: Duration::from_secs(8),
+        }
+    }
+    pub fn with_timeout(mut self, duration: Duration) -> Self {
+        self.deadline = duration;
+        self
+    }
+}
+pub(super) fn url(at: &str) -> Result<Url, FetchError> {
+    let url = Url::parse(at).map_err(|_| FetchError::Invalid)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(FetchError::Invalid);
+    }
+    Ok(url)
+}
+fn refused(body: &[u8]) -> bool {
+    let msg = String::from_utf8_lossy(body).to_ascii_lowercase();
+    msg.contains("authorization")
+        && msg.contains("x-api-key")
+        && [
+            "同时",
+            "并存",
+            "共存",
+            "只能使用一个",
+            "只能选择一个",
+            "只能有一个",
+            "cannot both",
+            "can't both",
+            "can not both",
+            "cannot be both",
+            "not both",
+            "together",
+            "at the same time",
+            "simultaneous",
+            "mutually exclusive",
+            "only one of",
+            "only one auth",
+            "only one header",
+            "both present",
+            "both be present",
+            "both provided",
+            "both be provided",
+        ]
+        .iter()
+        .any(|s| msg.contains(s))
+}
+pub(super) struct Request<'a> {
+    pub secret: &'a str,
+    pub proxy: Option<&'a str>,
+    pub extra: BTreeMap<String, String>,
+    pub only: String,
+    pub learned: Option<String>,
+    pub learn: bool,
+}
+impl Request<'_> {
+    fn headers(
+        &self,
+        format: Format,
+        anthropic: bool,
+        only: &str,
+    ) -> Result<HeaderMap, FetchError> {
+        let mut h = HeaderMap::new();
+        let mut put = |k: &str, v: &str| -> Result<(), FetchError> {
+            let name = HeaderName::from_bytes(k.as_bytes()).map_err(|_| FetchError::Invalid)?;
+            let mut value = HeaderValue::from_str(v).map_err(|_| FetchError::Invalid)?;
+            value.set_sensitive(true);
+            h.insert(name, value);
+            Ok(())
+        };
+        put("accept", "application/json")?;
+        if anthropic {
+            put("anthropic-version", "2023-06-01")?;
+        }
+        match format {
+            Format::Cline => {
+                for (k, v) in [
+                    ("http-referer", "https://cline.bot"),
+                    ("x-title", "Cline"),
+                    ("x-is-multiroot", "false"),
+                    ("x-client-type", "cline-desktop"),
+                    ("x-client-version", "3.5.54"),
+                    ("user-agent", "Cline/3.5.54"),
+                ] {
+                    put(k, v)?;
+                }
+                return Ok(h);
+            }
+            Format::Public => return Ok(h),
+            Format::Kilo => {
+                for (k, v) in [
+                    ("http-referer", "https://kilocode.ai"),
+                    ("x-title", "Kilo Code"),
+                    ("user-agent", "Kilo-Code/7.8.3"),
+                    ("x-kilocode-editorname", "Kilo CLI 7.8.3"),
+                ] {
+                    put(k, v)?;
+                }
+            }
+            _ => {}
+        }
+        if !self.secret.is_empty() {
+            match format {
+                Format::Gemini => put("x-goog-api-key", self.secret)?,
+                Format::Azure => put("api-key", self.secret)?,
+                _ => {
+                    if only != "x-api-key" {
+                        put("authorization", &format!("Bearer {}", self.secret))?;
+                    }
+                    if only != "bearer" && !matches!(format, Format::Kilo | Format::Decisions) {
+                        put("x-api-key", self.secret)?;
+                    }
+                }
+            }
+        }
+        for (k, v) in &self.extra {
+            put(k, v)?;
+        }
+        Ok(h)
+    }
+}
+impl Fetcher<'_> {
+    pub(super) async fn get(
+        &self,
+        at: &Url,
+        proxy: Option<&str>,
+        headers: HeaderMap,
+        max: usize,
+    ) -> Result<(u16, Vec<u8>), FetchError> {
+        let client = self
+            .http
+            .client(at, proxy)?
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| FetchError::Network)?;
+        let mut response = client
+            .get(at.clone())
+            .headers(headers)
+            .send()
+            .await
+            .map_err(|_| FetchError::Network)?;
+        let status = response.status().as_u16();
+        if response
+            .content_length()
+            .is_some_and(|len| len > max as u64)
+        {
+            return Err(FetchError::TooLarge);
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| FetchError::Network)? {
+            if chunk.len() > max - bytes.len() {
+                return Err(FetchError::TooLarge);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok((status, bytes))
+    }
+    pub(super) async fn pages(
+        &self,
+        req: &mut Request<'_>,
+        at: &str,
+        anthropic: bool,
+        format: Format,
+    ) -> Result<Vec<Model>, FetchError> {
+        let until = if format == Format::Kilo {
+            Duration::from_secs(10)
+        } else {
+            self.deadline
+        };
+        timeout(until, self.walk(req, url(at)?, anthropic, format))
+            .await
+            .map_err(|_| FetchError::Timeout)?
+    }
+    async fn walk(
+        &self,
+        req: &mut Request<'_>,
+        base: Url,
+        anthropic: bool,
+        format: Format,
+    ) -> Result<Vec<Model>, FetchError> {
+        let mut out = vec![];
+        let mut seen = HashSet::new();
+        let mut cursor = String::new();
+        let max = match format {
+            Format::Cline => 4 << 20,
+            Format::Public => 16 << 20,
+            _ => 8 << 20,
+        };
+        let mut remaining = 64 << 20;
+        for _ in 0..20 {
+            let mut at = base.clone();
+            if format == Format::Gemini {
+                at.query_pairs_mut().append_pair("pageSize", "1000");
+                if !cursor.is_empty() {
+                    at.query_pairs_mut().append_pair("pageToken", &cursor);
+                }
+            } else if !cursor.is_empty() {
+                let keep: Vec<_> = base
+                    .query_pairs()
+                    .filter(|(k, _)| !matches!(&**k, "limit" | "after_id"))
+                    .collect();
+                at.set_query(None);
+                at.query_pairs_mut()
+                    .extend_pairs(keep)
+                    .append_pair("after_id", &cursor)
+                    .append_pair("limit", "1000");
+            }
+            let only = if anthropic {
+                req.learned.as_deref().unwrap_or(&req.only)
+            } else {
+                ""
+            };
+            let size = max.min(remaining);
+            let mut result = self
+                .get(&at, req.proxy, req.headers(format, anthropic, only)?, size)
+                .await?;
+            let mut learned = None;
+            if anthropic
+                && req.learn
+                && only.is_empty()
+                && !req.secret.is_empty()
+                && result.0 == 401
+                && refused(&result.1)
+            {
+                for choice in ["x-api-key", "bearer"] {
+                    result = self
+                        .get(&at, req.proxy, req.headers(format, true, choice)?, size)
+                        .await?;
+                    if !matches!(result.0, 401 | 403) {
+                        learned = Some(choice.to_owned());
+                        break;
+                    }
+                }
+            }
+            if result.0 != 200 {
+                return Err(FetchError::Status(result.0));
+            }
+            remaining -= result.1.len();
+            let page = Page::decode(&result.1, format, req.secret.is_empty())?;
+            if learned.is_some() {
+                req.learned = learned;
+            }
+            out.extend(page.models);
+            let Some(next) = page.next else {
+                return if out.is_empty() {
+                    Err(FetchError::Empty)
+                } else {
+                    Ok(out)
+                };
+            };
+            if next.is_empty() || !seen.insert(next.clone()) {
+                return Err(FetchError::Pagination);
+            }
+            cursor = next;
+        }
+        Err(FetchError::Pagination)
+    }
+}

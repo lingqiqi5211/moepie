@@ -20,6 +20,7 @@ getrandom.workspace = true
 jiff.workspace = true
 process-wrap.workspace = true
 regex-lite.workspace = true
+reqwest.workspace = true
 rusqlite = { workspace = true, features = ["functions"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }

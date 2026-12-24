@@ -953,6 +953,7 @@ dependencies = [
  "libc",
  "process-wrap",
  "regex-lite",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",

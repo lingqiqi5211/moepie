@@ -3,6 +3,11 @@
 
 mod facts;
 mod family;
+mod fetch;
+mod page;
+mod transport;
+pub use fetch::Refresh;
+pub use transport::{FetchError, Fetcher, Outbound};
 mod levels;
 mod listing;
 mod merge;
