@@ -1,0 +1,112 @@
+//! Probe targets from one completed list. No discovery or authentication here.
+//! The caller owns dispatch, cancellation, key selection and response handling.
+use super::{Entry, Kind, Listing, Preferences, local::Service, overrides::protocols};
+use crate::providers::{Protocol, ProviderError, ProviderSettings};
+use reqwest::{Method, Request, Url, header::HeaderValue};
+use serde_json::{Value, json};
+
+impl Listing {
+    /// Prefer exposed models, then the full list. A classifier never supplies
+    /// a conversation probe, even when it is the first row of a combined list.
+    pub fn probe_model(&self, api: Protocol, prefs: &Preferences) -> Option<&Entry> {
+        let rows = || {
+            self.exposed.iter().chain(&self.available).filter(|e| {
+                e.model.kind == Kind::Chat
+                    && !prefs.disabled(&e.provider, &e.model.id)
+                    && self.available.iter().any(|m| m.model.id == e.model.id)
+            })
+        };
+        rows()
+            .find(|e| {
+                e.model.apis.contains(&api)
+                    || e.model.apis.is_empty()
+                        && (api != Protocol::Anthropic
+                            || e.model.id.to_ascii_lowercase().contains("claude"))
+            })
+            .or_else(|| rows().next())
+            .map(AsRef::as_ref)
+    }
+
+    /// Build unsigned requests for local servers or Remote magpie. A peer's
+    /// list already checks decision access. Use `decision_probe` only for an
+    /// explicit model test. Send peer requests through `send_remote`.
+    pub fn endpoint_probes(
+        &self,
+        p: &ProviderSettings,
+        prefs: &Preferences,
+    ) -> Result<Vec<Request>, ProviderError> {
+        if !peer_or_local(p) {
+            return Err(ProviderError::Endpoint);
+        }
+        let mut requests = vec![];
+        for api in protocols(p) {
+            let Some(e) = self.probe_model(api, prefs) else {
+                continue;
+            };
+            if e.provider != p.id {
+                return Err(ProviderError::Models);
+            }
+            let model = &e.upstream;
+            let base = p.endpoints.get(api).ok_or(ProviderError::Endpoint)?;
+            let (suffix, body) = match api {
+                Protocol::Chat | Protocol::Anthropic => (
+                    if api == Protocol::Chat {
+                        "/chat/completions"
+                    } else {
+                        "/v1/messages"
+                    },
+                    json!({"model":model,"messages":[{"role":"user","content":"hi"}],"max_tokens":16}),
+                ),
+                Protocol::Responses => (
+                    "/responses",
+                    json!({"model":model,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}],"max_output_tokens":16}),
+                ),
+                Protocol::Gemini => {
+                    let mut url = Url::parse(base).map_err(|_| ProviderError::Endpoint)?;
+                    url.path_segments_mut()
+                        .map_err(|_| ProviderError::Endpoint)?
+                        .pop_if_empty()
+                        .push("models")
+                        .push(&format!("{model}:generateContent"));
+                    requests.push(post(url.as_str(),json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":16}}))?);
+                    continue;
+                }
+            };
+            requests.push(post(
+                &format!("{}{suffix}", base.trim_end_matches('/')),
+                body,
+            )?);
+        }
+        Ok(requests)
+    }
+    pub fn decision_probe(
+        &self,
+        p: &ProviderSettings,
+        model: &str,
+        prefs: &Preferences,
+    ) -> Result<Request, ProviderError> {
+        let e = self
+            .decision(model)
+            .filter(|e| e.provider == p.id && !prefs.disabled(&p.id, model))
+            .ok_or(ProviderError::Models)?;
+        let base = p
+            .decision_base()
+            .filter(|_| peer_or_local(p))
+            .ok_or(ProviderError::Endpoint)?;
+        post(
+            &format!("{}/systemone", base.trim_end_matches('/')),
+            json!({"model":e.upstream,"state":{"text":"ping"},"questions":{"ok":{"type":"noul","instructions":"Is this a test?"}}}),
+        )
+    }
+}
+fn peer_or_local(p: &ProviderSettings) -> bool {
+    p.is_remote() || Service::of(p).is_some() || p.preset.as_deref() == Some("lmstudio")
+}
+fn post(at: &str, body: Value) -> Result<Request, ProviderError> {
+    let url = super::transport::url(at).map_err(|_| ProviderError::Endpoint)?;
+    let mut req = Request::new(Method::POST, url);
+    req.headers_mut()
+        .insert("content-type", HeaderValue::from_static("application/json"));
+    *req.body_mut() = Some(body.to_string().into());
+    Ok(req)
+}

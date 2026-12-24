@@ -95,6 +95,22 @@ impl Preferences {
         mut m: Model,
     ) -> Entry {
         let id = format!("{}/{}", p.id, m.id);
+        if m.kind == Kind::Decision && !p.is_remote() {
+            // Classifier facts come from the capability feed. Conversation
+            // overrides apply only to decisions explicitly named by a peer.
+            return Entry {
+                id,
+                provider: p.id.clone(),
+                provider_name: p.name.clone(),
+                original: m.id.clone(),
+                upstream: m.id.clone(),
+                canonical: same_model(&m.id).into_owned(),
+                images: m.images,
+                keys: m.keys.clone(),
+                model: m,
+                ..Default::default()
+            };
+        }
         let wild = format!("{}/*", p.id);
         let original = self
             .model_ids
