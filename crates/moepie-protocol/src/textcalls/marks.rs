@@ -43,6 +43,34 @@ pub(super) fn possible(s: &str) -> bool {
     rest.starts_with("DSML") || "DSML".starts_with(rest)
 }
 
+pub(super) fn bare_opener(s: &str) -> bool {
+    matches!(
+        s.trim_end(),
+        "<tool_call>" | "<function_calls>" | "<minimax:tool_call>"
+    )
+}
+
+// A large Chat preview can end inside a JSON escape or UTF-8 pipe. Only
+// inspect the start of each candidate. A long run of DSML pipes is itself
+// sufficient to wait for the line. Comparisons and HTML are not.
+pub(crate) fn possible_wire(bytes: &[u8]) -> bool {
+    memchr::memchr2_iter(b'<', b'\\', bytes).any(|at| {
+        let rest = &bytes[at..];
+        if rest[0] == b'\\' {
+            return rest.starts_with(br"\u003c")
+                || rest.starts_with(br"\u003C")
+                || br"\u003".starts_with(rest);
+        }
+        let head = &rest[..rest.len().min(32)];
+        let head = head.split(|&b| b == b'\\').next().expect("starts with <");
+        let head = match str::from_utf8(head) {
+            Ok(s) => s,
+            Err(e) => str::from_utf8(&head[..e.valid_up_to()]).expect("UTF-8 prefix"),
+        };
+        possible(head)
+    })
+}
+
 pub(super) fn cut(s: &str) -> &str {
     if let Some(i) = s.rfind('<') {
         let tail = &s[i..];

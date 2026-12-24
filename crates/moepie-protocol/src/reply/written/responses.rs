@@ -185,6 +185,9 @@ impl Items {
         for item in &mut *items {
             self.trim_item(item, &held);
         }
+        // Some relays omit item.done but still include the message in the
+        // final output. Never reuse that message's slot for the new call.
+        next = next.max(items.len() as u64);
         for c in result.calls {
             items.push(self.emit_call(out, next, c));
             next = next.saturating_add(1);

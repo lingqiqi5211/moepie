@@ -111,6 +111,29 @@ fn long_chat_arguments_cross_the_wire_prefix_without_losing_a_byte() {
 }
 
 #[test]
+fn chat_previews_distinguish_comparisons_and_markup_from_partial_tags() {
+    for sample in ["a < b", "<strong>hi</strong>", r"1 \u003e 0", "<tooltip>"] {
+        assert!(!Written::possible(sample.as_bytes()), "{sample}");
+        let mut r = relay(Protocol::Chat);
+        let data = delta(Protocol::Chat, &format!("{sample}{}", "x".repeat(75000)));
+        let mut prefix = data.as_bytes()[..65536].to_vec();
+        r.filter(&mut prefix, false).unwrap();
+        assert!(prefix == data.as_bytes()[..65536]);
+    }
+    for tag in [
+        r"\u003ctool_call>",
+        r"\u003Cinvoke",
+        r"<tool_\u0063all>",
+        "<｜DSML｜invoke",
+        "<tool_call>",
+    ] {
+        for cut in 1..=tag.len() {
+            assert!(Written::possible(&tag.as_bytes()[..cut]), "{tag} at {cut}");
+        }
+    }
+}
+
+#[test]
 fn native_chat_keeps_real_calls_and_drops_only_wrapper_debris() {
     let call =
         json!({"id":"call_up","type":"function","function":{"name":"native","arguments":"{}"}});
@@ -235,6 +258,27 @@ fn responses_keep_done_snapshots_and_sequence_numbers_in_sync() {
         assert_eq!(whole["output"][0], output[0]);
         assert_eq!(whole["output"].as_array().unwrap().len(), n + 1);
     }
+}
+
+#[test]
+fn responses_without_item_done_reserve_existing_output_indices() {
+    let text = "hi<tool_call>run</tool_call>";
+    let msg = json!({"type":"message","id":"m","content":[{"type":"output_text","text":text}]});
+    let completed =
+        json!({"type":"response.completed","response":{"status":"completed","output":[msg]}});
+    let mut r = relay(Protocol::Responses);
+    let mut out = send(&mut r, &delta(Protocol::Responses, text), false);
+    out += &send(&mut r, &frame(&completed), true);
+    let events = rows(&out);
+    let output = &events.last().unwrap()["response"]["output"];
+    assert_eq!(output[0]["content"][0]["text"], "hi");
+    assert_eq!(output[1]["name"], "run");
+    let done = events
+        .iter()
+        .find(|e| e["type"] == "response.output_item.done")
+        .unwrap();
+    assert_eq!(done["output_index"], 1);
+    assert_eq!(done["item"], output[1]);
 }
 
 #[test]

@@ -4,7 +4,10 @@ use super::*;
 
 pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     let body = r#"{"model":"resp/m","input":"hi","stream":true,"tools":[{"type":"function","name":"run"}]}"#;
-    let head = R_HEAD.replace("先到🪶", "first<tool");
+    // The provider leaves no numbering gap in which to fit a replayed suffix.
+    let head = R_HEAD
+        .replace("先到🪶", "first<tool")
+        .replace(r#""sequence_number":3"#, r#""sequence_number":1"#);
     let (wire, tx) = stream();
     tx.try_send(Ok(head)).unwrap();
     drop(tx);
@@ -20,12 +23,8 @@ pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) 
     assert_eq!(events[1]["delta"], "first");
     assert_eq!(events[2]["delta"], "<tool");
     assert_eq!(events[3]["type"], "response.failed");
-    for pair in events.windows(2) {
-        assert!(
-            pair[0]["sequence_number"].as_u64().unwrap()
-                < pair[1]["sequence_number"].as_u64().unwrap(),
-            "{raw}"
-        );
+    for (index, event) in events.iter().enumerate() {
+        assert_eq!(event["sequence_number"], index, "{raw}");
     }
     cases.record("Responses pending text has its own number before failure".into());
 

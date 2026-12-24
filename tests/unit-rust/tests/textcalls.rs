@@ -200,6 +200,14 @@ fn prose_examples_unknown_and_broken_calls_are_literal() {
 }
 
 #[test]
+fn an_unpaired_tag_in_prose_does_not_disappear() {
+    for opener in ["<tool_call>", "<function_calls>", "<minimax:tool_call>"] {
+        let text = format!("The opening tag is {opener}\n");
+        check(&text, &["run"], &text, &[]);
+    }
+}
+
+#[test]
 fn pseudo_history_requires_a_repeated_result_in_an_assistant_text_turn() {
     let call = r#"<tool_call>{"name":"run","arguments":{"result":"Done!"}}</tool_call>"#;
     for (role, block, after, native, drop) in [

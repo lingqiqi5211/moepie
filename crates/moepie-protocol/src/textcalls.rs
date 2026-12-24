@@ -2,7 +2,7 @@
 //! relay codecs, translated events, and clients that replay model history.
 mod events;
 mod history;
-mod marks;
+pub(crate) mod marks;
 mod parse;
 
 use crate::{
@@ -366,6 +366,7 @@ impl Stream {
     }
     pub fn finish(&mut self) -> Finish {
         if !self.held.is_empty()
+            && (self.native || !marks::bare_opener(&self.held))
             && let Some(calls) = parse(&self.held, &self.names)
             && (!self.native || calls.is_empty())
         {
