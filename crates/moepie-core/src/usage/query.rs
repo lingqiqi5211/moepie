@@ -13,7 +13,7 @@ use super::{
 impl Dimension {
     pub(super) fn column(self) -> &'static str {
         match self {
-            Self::Provider => "provider",
+            Self::Provider => "usage_provider(provider,sec,nano)",
             Self::ProviderAccount => "account",
             Self::AccountId => "account_id",
             Self::Model | Self::ModelAtProvider | Self::ModelSummary => "model",
@@ -117,6 +117,13 @@ pub(super) fn read_row(
     record.app = row.get("app")?;
     record.account_id = row.get("account_id")?;
     record.cache_unknown = record.cache_not_counted();
+    let at = jiff::Timestamp::new(row.get("sec")?, row.get("nano")?)
+        .map_err(|_| Error::Invalid("call time"))?;
+    let shown = view.names.provider(&record.provider, at);
+    if shown != record.provider {
+        let shown = shown.to_owned();
+        record.priced_as = Some(std::mem::replace(&mut record.provider, shown));
+    }
     if detail && let Some(attempts) = row.get::<_, Option<String>>("attempts")? {
         record.attempts =
             serde_json::from_str(&attempts).map_err(|_| Error::Invalid("stored attempts"))?;

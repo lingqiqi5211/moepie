@@ -115,14 +115,13 @@ impl Row {
             .next()
             .filter(|s| !s.is_empty())
             .unwrap_or("other");
-        let instant = r.time.parse().map_err(|_| Error::Invalid("usage time"))?;
         line(
             w,
             [
                 &time(&r.time)?,
                 names.agent(agent),
                 &r.requested,
-                names.provider(&r.provider, instant),
+                &r.provider,
                 &r.host,
                 &r.model,
                 &r.served,

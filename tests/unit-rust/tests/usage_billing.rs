@@ -140,6 +140,85 @@ fn every_read_prices_history_at_the_calls_hour_without_rewriting_records() {
 }
 
 #[test]
+fn merged_providers_share_display_filters_and_groups_but_keep_their_own_rates() {
+    struct Merged;
+    impl UsageNames for Merged {
+        fn provider<'a>(&'a self, id: &'a str, _: Timestamp) -> &'a str {
+            match id {
+                "old" | "second" => "current",
+                "current" => "later",
+                _ => id,
+            }
+        }
+        fn sent<'a>(&'a self, id: &str, model: &'a str, _: &str) -> &'a str {
+            if matches!(id, "old" | "second") {
+                "wire"
+            } else {
+                model
+            }
+        }
+    }
+    let home = TestSandbox::new();
+    let db = SqliteLedger::open(home.home()).unwrap();
+    let prices = Arc::new(Catalog(7., AtomicUsize::new(0)));
+    db.set_view(UsageView {
+        names: Arc::new(Merged),
+        prices: prices.clone(),
+    })
+    .unwrap();
+    for (id, cost) in [("old", None), ("second", Some(2.))] {
+        append(
+            &db,
+            Record {
+                provider: id.into(),
+                provider_account: "acct".into(),
+                provider_key_id: "pk".into(),
+                served: "wire".into(),
+                cost,
+                ..row(0, "a")
+            },
+        );
+    }
+    db.flush().unwrap();
+    let filter = |id: &str| Filter {
+        provider: Some(id.into()),
+        ..Default::default()
+    };
+    assert_eq!(db.totals(&filter("old")).unwrap().requests, 0);
+    let f = filter("current");
+    let page = Page::default();
+    for by in [
+        Dimension::ProviderAccount,
+        Dimension::ModelAtProvider,
+        Dimension::ProviderKey,
+        Dimension::ModelSummary,
+    ] {
+        let groups = db.groups(&f, by, &page).unwrap().groups;
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].provider.as_deref(), Some("current"));
+        assert_eq!(groups[0].totals.cost_usd, Some(9.));
+    }
+    let rows = db.requests(&f, &page).unwrap().items;
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|r| r.record.provider == "current"));
+    let first = db.request(1).unwrap().unwrap();
+    assert_eq!(first.record.provider, "current");
+    assert_eq!(first.record.price_id(), "old");
+    assert_eq!(first.record.charge(&*prices).unwrap().cost_usd, Some(7.));
+    let mut csv = Vec::new();
+    db.write_csv(&f, &mut csv).unwrap();
+    let data = String::from_utf8(csv).unwrap();
+    assert_eq!(data.matches(",current,,a,wire,false,").count(), 2);
+    db.clear_usage(
+        "current",
+        "a",
+        Timestamp::from_second(1_800_000_000).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(db.totals(&Filter::default()).unwrap().requests, 0);
+}
+
+#[test]
 fn clears_are_inclusive_durable_and_only_change_the_view() {
     let home = TestSandbox::new();
     let dir = home.path("data");

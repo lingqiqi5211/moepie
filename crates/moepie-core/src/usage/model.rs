@@ -91,7 +91,7 @@ impl super::Record {
     pub fn swapped(&self, names: &dyn super::UsageNames) -> bool {
         let served = self.served.trim();
         let sent = if self.source.is_empty() {
-            names.sent(&self.provider, &self.model, &self.effort)
+            names.sent(self.price_id(), &self.model, &self.effort)
         } else {
             &self.model
         }
@@ -127,10 +127,10 @@ impl super::Record {
         {
             return false;
         }
-        self.provider.is_empty()
+        self.price_id().is_empty()
             || self.model.is_empty()
             || names
-                .listed(&self.provider, &self.model)
+                .listed(self.price_id(), &self.model)
                 .is_none_or(|n| n.is_empty() || n == self.model || squash(&bare(n)) != right)
     }
 }

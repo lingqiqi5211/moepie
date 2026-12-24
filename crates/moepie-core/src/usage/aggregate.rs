@@ -107,7 +107,6 @@ pub(super) fn groups(
     let high = s.snapshot(db, cursor.as_ref().map(|c| c.0).or(ceiling))?;
     let column = match by {
         Dimension::ModelSummary => "usage_model(model)",
-        Dimension::Provider => "usage_provider(provider,sec,nano)",
         _ => by.column(),
     };
     let (tag, table) = match by {
@@ -124,7 +123,7 @@ pub(super) fn groups(
         }
         Dimension::Session => "CASE WHEN session<>'' THEN agent ELSE '' END",
         Dimension::ProviderAccount | Dimension::ModelAtProvider | Dimension::ProviderKey => {
-            "provider"
+            Dimension::Provider.column()
         }
         _ => "''",
     };

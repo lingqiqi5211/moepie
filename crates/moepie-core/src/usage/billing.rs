@@ -74,6 +74,10 @@ impl SqliteLedger {
 }
 
 impl Record {
+    pub fn price_id(&self) -> &str {
+        self.priced_as.as_deref().unwrap_or(&self.provider)
+    }
+
     pub fn charge(&self, prices: &dyn PriceLookup) -> Result<Charge, Error> {
         let at = self
             .time
@@ -88,7 +92,7 @@ impl Record {
         }
         .quote(
             prices,
-            &self.provider,
+            self.price_id(),
             &self.model,
             &self.served,
             at,

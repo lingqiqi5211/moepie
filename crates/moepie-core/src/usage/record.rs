@@ -144,6 +144,9 @@ pub struct Record {
     pub cost: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credits: Option<f64>,
+    /// Original provider ID for pricing and wire lookup on a renamed query row.
+    #[serde(skip)]
+    pub priced_as: Option<String>,
     /// Management dimensions. The legacy file has neither. An account ID
     /// always comes from the caller, never from a display name or email.
     #[serde(skip)]
