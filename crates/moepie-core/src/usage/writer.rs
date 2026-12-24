@@ -62,8 +62,11 @@ impl Health {
 
     fn sync(&self, db: &Connection, dir: &Path) -> Result<(), Error> {
         let result = export::sync(db, dir);
-        *self.export.lock().unwrap_or_else(PoisonError::into_inner) =
-            result.as_ref().err().map(ToString::to_string);
+        *self.export.lock().unwrap_or_else(PoisonError::into_inner) = match &result {
+            Err(Error::Export(message)) => Some(message.clone()),
+            Err(e) => Some(e.to_string()),
+            Ok(()) => None,
+        };
         result
     }
 }
