@@ -5,3 +5,4 @@ pub mod clock;
 pub mod fs_store;
 pub mod proc;
 pub mod providers;
+pub mod usage;
