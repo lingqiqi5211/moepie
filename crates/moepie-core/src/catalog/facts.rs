@@ -272,9 +272,24 @@ impl Metadata {
         mark: Option<fn(u32) -> T>,
     ) -> Option<T> {
         let key = bare(id);
-        let mut b = key.as_str();
+        self.search_key(&key, &get, mark, true)
+    }
+    fn search_key<T>(
+        &self,
+        mut b: &str,
+        get: &impl Fn(&str) -> Option<T>,
+        mark: Option<fn(u32) -> T>,
+        user: bool,
+    ) -> Option<T> {
         for _ in 0..32 {
-            if let Some(v) = found(b, &get) {
+            if let Some(v) = found(b, get) {
+                return Some(v);
+            }
+            if user
+                && let Some(s) = self.equivalents.get(b)
+                && s != b
+                && let Some(v) = self.search_key(s, get, mark, false)
+            {
                 return Some(v);
             }
             if let Some((r, w)) = self.renamed(b, true) {
@@ -283,12 +298,12 @@ impl Metadata {
                 {
                     return Some(mark(w));
                 }
-                if let Some(v) = found(r, &get) {
+                if let Some(v) = found(r, get) {
                     return Some(v);
                 }
             }
             if let Some(n) = self.spelling(b).filter(|n| *n != b) {
-                return found(n, &get);
+                return found(n, get);
             }
             b = untagged(b)?;
         }

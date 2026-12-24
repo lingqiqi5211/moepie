@@ -1,0 +1,276 @@
+//! Construct a self-contained generation off the request path.
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+};
+use thiserror::Error;
+
+use super::{
+    Discovery, Kind, Listing, Metadata, Model, Preferences, Snapshot, best_in_family,
+    levels::catalogs, merge, overrides::protocols,
+};
+use crate::providers::{ProviderSet, ProviderSettings};
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Live {
+    pub models: Vec<Model>,
+    pub fetched_at: Option<String>,
+    /// A stable key id, then the protocol base, then the ids seen there.
+    pub sides: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    pub asked: Vec<String>,
+}
+
+#[derive(Debug, Error)]
+pub enum SnapshotError {
+    #[error("invalid discovery settings for provider {0}")]
+    Invalid(String),
+    #[error("duplicate provider id")]
+    Duplicate,
+}
+
+impl Snapshot {
+    /// The caller supplies the last successful live data for each provider.
+    /// No disk or network access, even when no live list exists yet.
+    pub fn build(
+        set: &ProviderSet,
+        prefs: &Preferences,
+        mut db: Metadata,
+        live: &HashMap<String, Live>,
+        now: Timestamp,
+    ) -> Result<Self, SnapshotError> {
+        db.apply_same(prefs);
+        let mut out = Self::default();
+        for p in &set.providers {
+            if out.listings.contains_key(&p.id) {
+                return Err(SnapshotError::Duplicate);
+            }
+            let d = Discovery::read(p).map_err(|_| SnapshotError::Invalid(p.id.clone()))?;
+            let listing = Listing::build(p, &d, prefs, &db, live.get(&p.id), now);
+            if p.enabled && !d.unlisted && !merge::decisions_only(p) {
+                for e in &listing.exposed {
+                    if e.model.kind == Kind::Decision || prefs.disabled(&p.id, &e.model.id) {
+                        continue;
+                    }
+                    let index = out.entries.len();
+                    out.qualified.entry(e.id.clone()).or_insert(index);
+                    out.bare.entry(e.model.id.clone()).or_insert(index);
+                    out.entries.push(e.clone());
+                }
+            }
+            out.listings.insert(p.id.clone(), listing);
+        }
+        Ok(out)
+    }
+}
+
+impl Listing {
+    fn build(
+        p: &ProviderSettings,
+        d: &Discovery,
+        prefs: &Preferences,
+        db: &Metadata,
+        live: Option<&Live>,
+        now: Timestamp,
+    ) -> Self {
+        let mixed = p.plans_mixed(now);
+        let live = live.filter(|_| mixed || !merge::static_plan(p, d) || merge::decisions_only(p));
+        let cats = catalogs(&d.catalog);
+        let mut models = merge::listed(p, db, live, &cats);
+        merge::local_ids(p, prefs, &mut models);
+        let apis = protocols(p);
+        let mut listing = Self {
+            fetched_at: live.and_then(|l| l.fetched_at.as_ref()?.parse().ok()),
+            ..Self::default()
+        };
+        if mixed {
+            listing.plan_limits(p);
+        }
+        let mut listed = HashSet::new();
+        if let Some(l) = live {
+            for m in &l.models {
+                for key in &m.keys {
+                    if listed.insert(key) {
+                        listing.listed_keys.push(key.clone());
+                    }
+                }
+            }
+        }
+        let mut by_id = HashMap::new();
+        let mut servable = HashSet::new();
+        for m in &models {
+            let mut e = prefs.entry(p, d, db, m.clone());
+            if e.model.apis.is_empty()
+                && matches!(p.preset.as_deref(), Some("opencode-go" | "opencode-zen"))
+                && let Some(api) = db
+                    .vendors
+                    .get(&e.model.provider)
+                    .and_then(|v| v.models.get(&e.original))
+                    .and_then(|r| r.api())
+            {
+                e.model.apis.push(api);
+            }
+            if apis.is_empty()
+                || e.model.apis.is_empty()
+                || apis.iter().any(|a| e.model.apis.contains(a))
+            {
+                servable.insert(m.id.as_str());
+            }
+            let e = Arc::new(e);
+            by_id.insert(m.id.as_str(), e.clone());
+            listing.available.push(e.clone());
+            match m.kind {
+                Kind::Decision => listing.decisions.push(e),
+                _ if matches!(e.model.kind, Kind::Image | Kind::Video | Kind::Embedding) => {
+                    listing.media.push(e)
+                }
+                _ => {}
+            }
+        }
+        let mut media = Vec::new();
+        for m in live
+            .into_iter()
+            .flat_map(|l| &l.models)
+            .filter(|m| matches!(m.kind, Kind::Image | Kind::Video | Kind::Embedding))
+        {
+            media.push(m.clone());
+        }
+        if let Some(r) = merge::preset(p).and_then(|pr| pr.region_for(&p.endpoints)) {
+            for (kind, ids) in [
+                (Kind::Embedding, &r.embeddings),
+                (Kind::Image, &r.drawers),
+                (Kind::Video, &r.videos),
+            ] {
+                for id in ids.iter().flatten() {
+                    if !media.iter().any(|m| m.id == *id) {
+                        media.push(Model {
+                            id: id.clone(),
+                            name: id.clone(),
+                            kind,
+                            ..Model::default()
+                        });
+                    }
+                }
+            }
+        }
+        merge::local_ids(p, prefs, &mut media);
+        listing.media.extend(
+            media
+                .into_iter()
+                .map(|m| Arc::new(prefs.entry(p, d, db, m))),
+        );
+        listing
+            .media
+            .retain(|m| m.model.kind != Kind::Image || !d.hidden_drawers.contains(&m.model.id));
+        let allowed: Vec<_> = models
+            .iter()
+            .filter(|m| servable.contains(m.id.as_str()))
+            .cloned()
+            .collect();
+        listing.newest = best_in_family(&allowed)
+            .iter()
+            .map(|m| by_id[m.id.as_str()].clone())
+            .collect();
+        if p.models.is_empty() {
+            if !d.no_models && d.delisted.is_empty() {
+                listing.exposed = if d.best_in_family {
+                    listing.newest.clone()
+                } else {
+                    allowed
+                        .iter()
+                        .map(|m| by_id[m.id.as_str()].clone())
+                        .collect()
+                };
+                if prefs.model_limit() != 0 {
+                    listing.exposed.truncate(prefs.model_limit());
+                }
+            }
+        } else {
+            let picks = with_new(&p.models, d, &models);
+            let mut extra: Vec<_> = picks
+                .iter()
+                .filter(|id| !by_id.contains_key(id.as_str()))
+                .map(|id| Model {
+                    id: id.clone(),
+                    name: id.clone(),
+                    provider: cats.first().cloned().unwrap_or_default(),
+                    efforts: db
+                        .listed_levels(&cats, id, false)
+                        .unwrap_or_else(|| db.borrowed_levels(id)),
+                    ..Model::default()
+                })
+                .collect();
+            if p.preset.as_deref() != Some("azure") {
+                merge::names(db, &mut extra, &models);
+            }
+            let extra: HashMap<_, _> = extra
+                .into_iter()
+                .map(|m| (m.id.clone(), Arc::new(prefs.entry(p, d, db, m))))
+                .collect();
+            for id in &picks {
+                if let Some(e) = extra.get(id).or_else(|| {
+                    by_id
+                        .get(id.as_str())
+                        .filter(|_| servable.contains(id.as_str()))
+                }) {
+                    listing.exposed.push(e.clone());
+                }
+            }
+        }
+        listing
+    }
+    fn plan_limits(&mut self, p: &ProviderSettings) {
+        let Some(pr) = merge::preset(p) else { return };
+        for key in &p.keys {
+            let Some(region) = p.key_region(key).or_else(|| pr.region_for(&p.endpoints)) else {
+                continue;
+            };
+            let mut ids = region
+                .models
+                .clone()
+                .or_else(|| {
+                    if pr.no_list && !region.lists {
+                        pr.models.clone()
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_default();
+            for list in [&region.embeddings, &region.drawers, &region.videos]
+                .into_iter()
+                .flatten()
+            {
+                ids.extend(list.iter().cloned());
+            }
+            if !ids.is_empty() {
+                self.plan_models.insert(key.id.clone(), ids);
+            }
+        }
+    }
+}
+
+/// Add new models only if the user had selected the entire previous list.
+fn with_new(picks: &[String], d: &Discovery, avail: &[Model]) -> Vec<String> {
+    let picked: HashSet<_> = picks.iter().collect();
+    let newest = avail
+        .iter()
+        .filter(|m| picked.contains(&m.id))
+        .map(|m| m.released.as_str())
+        .max()
+        .unwrap_or_default();
+    let mut added = Vec::new();
+    for m in avail.iter().filter(|m| !picked.contains(&m.id)) {
+        let fresh = d.picked_from.as_ref().map_or_else(
+            || !newest.is_empty() && m.released.as_str() > newest,
+            |ids| !ids.contains(&m.id),
+        );
+        if !fresh {
+            return picks.to_vec();
+        }
+        added.push(m.id.clone());
+    }
+    added.extend_from_slice(picks);
+    added
+}

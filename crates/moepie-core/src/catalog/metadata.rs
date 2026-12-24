@@ -36,6 +36,8 @@ pub(super) struct Vendor {
     pub name: String,
     pub api: String,
     pub models: BTreeMap<String, Record>,
+    #[serde(skip)]
+    pub levels: std::sync::OnceLock<super::levels::Levels>,
 }
 
 #[derive(Default, Deserialize)]
@@ -53,7 +55,14 @@ pub(super) struct Record {
     pub cost: Option<Box<RawValue>>,
     #[serde(rename = "canonical_model_id")]
     pub canonical: String,
+    provider: Option<Sdk>,
     limit: Limit,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Sdk {
+    npm: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -99,6 +108,15 @@ pub(super) fn window(n: u32) -> u32 {
 }
 
 impl Record {
+    pub fn api(&self) -> Option<crate::providers::Protocol> {
+        use crate::providers::Protocol;
+        match self.provider.as_ref()?.npm.as_str() {
+            "@ai-sdk/openai" => Some(Protocol::Responses),
+            "@ai-sdk/anthropic" => Some(Protocol::Anthropic),
+            "@ai-sdk/google" => Some(Protocol::Gemini),
+            _ => None,
+        }
+    }
     pub fn context(&self) -> u32 {
         [self.limit.input, self.limit.context]
             .into_iter()
@@ -220,6 +238,7 @@ pub struct Metadata {
     pub(super) spelling: HashMap<String, String>,
     pub(super) listed: HashSet<String>,
     pub(super) canonical: HashSet<String>,
+    pub(super) equivalents: HashMap<String, String>,
 }
 
 fn decode<T: serde::de::DeserializeOwned>(b: &[u8]) -> Result<T, MetadataError> {

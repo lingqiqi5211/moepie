@@ -3,7 +3,13 @@
 
 mod facts;
 mod family;
+mod levels;
+mod listing;
+mod merge;
 mod metadata;
+mod overrides;
+pub use levels::nearest_effort;
+pub use listing::{Live, SnapshotError};
 pub use metadata::{Metadata, MetadataError, kinds};
 mod preferences;
 pub use family::{Family, best_in_family, family_of, same_model};
@@ -22,6 +28,9 @@ use crate::providers::{Protocol, ProviderKey};
 pub struct Model {
     pub id: String,
     pub name: String,
+    pub plain: String,
+    pub web_search: String,
+    pub keys: Vec<String>,
     pub provider: String,
     pub released: String,
     pub context: u32,
@@ -64,6 +73,8 @@ pub struct Entry {
     pub id: String,
     pub provider: String,
     pub original: String,
+    pub family: String,
+    pub provider_name: String,
     pub upstream: String,
     pub canonical: String,
     pub model: Model,
@@ -96,6 +107,7 @@ pub struct Listing {
     pub decisions: Vec<Arc<Entry>>,
     pub fetched_at: Option<jiff::Timestamp>,
     pub listed_keys: Vec<String>,
+    pub plan_models: HashMap<String, Vec<String>>,
 }
 
 impl Listing {
@@ -106,6 +118,10 @@ impl Listing {
             ids.is_empty() || ids.contains(&entry.model.id) || ids.contains(&entry.original)
         });
         picked
+            && self.plan_models.get(&key.id).is_none_or(|ids| {
+                key.models.as_ref().is_some_and(|l| !l.is_empty())
+                    || ids.iter().any(|s| s.eq_ignore_ascii_case(&entry.original))
+            })
             && (entry.keys.is_empty()
                 || !self.listed_keys.contains(&key.id)
                 || entry.keys.contains(&key.id))
