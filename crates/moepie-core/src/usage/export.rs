@@ -84,5 +84,8 @@ fn resume(db: &Connection, dir: &Path) -> Result<(), Error> {
         }
         file.append(&bytes[kept..])?;
     }
+    // A previous sync could have failed after writing the final newline.
+    // Retry the sync even when there are no more bytes to append.
+    file.sync()?;
     Ok(())
 }

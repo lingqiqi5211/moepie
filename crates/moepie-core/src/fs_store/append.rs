@@ -63,7 +63,10 @@ impl AppendFile {
     }
 
     pub fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.0.write_all(bytes)?;
+        self.0.write_all(bytes)
+    }
+
+    pub fn sync(&self) -> io::Result<()> {
         self.0.sync_all()
     }
 }

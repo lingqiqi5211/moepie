@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use jiff::tz::TimeZone;
-use moepie_core::usage::{Decode, Record, Totals};
+use moepie_core::usage::{Decode, Ledger, Record, SqliteLedger, Totals};
+use moepie_unit_tests::TestSandbox;
 use serde_json::json;
 
 #[test]
@@ -52,7 +53,18 @@ fn record_keeps_every_legacy_field_without_body_or_management_ids() {
     extended["account_id"] = "ignored".into();
     let record: Record = serde_json::from_value(extended).unwrap();
     assert_eq!(record.account_id, "");
-    assert_eq!(serde_json::to_value(record).unwrap(), input);
+    let home = TestSandbox::new();
+    let db = SqliteLedger::open(home.home()).unwrap();
+    db.try_append(record.clone().recorded().unwrap()).unwrap();
+    db.flush().unwrap();
+    assert_eq!(db.request(1).unwrap().unwrap().record, record);
+    let file = std::fs::read_to_string(home.path("usage.jsonl")).unwrap();
+    assert!(file.ends_with('\n'));
+    assert_eq!(file.lines().count(), 1);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&file).unwrap(),
+        input
+    );
 }
 
 fn timed() -> Record {
