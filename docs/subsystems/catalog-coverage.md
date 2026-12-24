@@ -4,8 +4,7 @@ The comparison target is `53919f2f82`. The [provider table](providers-coverage.m
 records the original provider tests individually, including mixed tests. This
 page narrows each 4b assignment to the assertions checked in the library.
 Names in the last column are unique test prefixes under `tests/unit-rust/tests`.
-`tariff` refers to the integration cases built with the ledger module supplied
-by 6b. Other prefixes belong to `catalog_{family,metadata,listing,http,feeds,cache,recovery}`.
+Prefixes belong to `catalog_{family,metadata,listing,http,feeds,cache,recovery,tariff}`.
 
 ## Offline comparison
 

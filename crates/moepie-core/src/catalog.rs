@@ -10,6 +10,7 @@ mod facts;
 mod family;
 mod fetch;
 mod page;
+pub mod tariff;
 mod transport;
 mod vendor;
 pub use fetch::Refresh;

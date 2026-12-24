@@ -287,9 +287,7 @@ below when those surfaces are integrated.
 | `fullContext` | `full_context` | Pass through the full-context preference to the request owner. |
 | `contexts` | `ProviderSettings.discovery` → `Discovery.contexts` | Local ID wins over `*`. Only the wildcard is capped at the known window. |
 
-The ledger adapter in `catalog/tariff.rs` uses batch 6b's `pricing::PriceLookup`.
-After the shared pricing module lands, expose `pub mod tariff;` in `catalog.rs`
-and register `tests/unit-rust/tests/catalog/tariff.rs` as an integration test.
+The ledger adapter in `catalog/tariff.rs` implements `pricing::PriceLookup`.
 Build `PriceBook` with the shared metadata, configuration, preferences, snapshot
 and an explicit local time zone. Historical lookup resolves `history.was` only
 when the original ID is unused. Provider markups apply to sourced prices and the
