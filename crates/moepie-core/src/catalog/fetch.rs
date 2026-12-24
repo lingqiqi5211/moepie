@@ -205,7 +205,7 @@ impl Fetcher<'_> {
                 failures: vec![],
                 version: None,
             };
-            let mut req = request(p, key)?;
+            let mut req = request(&view, key)?;
             let ms = if merge::static_plan(&view, &d) && !merge::decisions_only(&view) {
                 Ok(merge::plan_models(&view, db, vec![]))
             } else {
@@ -220,7 +220,9 @@ impl Fetcher<'_> {
                     if result.learned_auth.is_none() {
                         result.learned_auth = req.learned;
                     }
-                    if !keyed {
+                    if result.added_version.is_none()
+                        && key.is_none_or(|k| p.key_region(k).is_none())
+                    {
                         result.added_version = attempt.version;
                     }
                     result.failures.extend(attempt.failures);
@@ -397,7 +399,16 @@ impl Fetcher<'_> {
         let mut out = Union::default();
         let mut dead = vec![];
         let mut codex = None;
-        for proto in protocols(p) {
+        let protocols = protocols(p);
+        if protocols == [Anthropic]
+            && ep
+                .anthropic
+                .as_deref()
+                .is_some_and(|b| host(b, "openrouter.ai"))
+        {
+            return Err(FetchError::OpenRouterNamespace);
+        }
+        for proto in protocols {
             let base = ep.get(proto).unwrap_or_default().trim_end_matches('/');
             let anth = proto == Anthropic;
             if anth && host(base, "openrouter.ai")
@@ -444,8 +455,10 @@ impl Fetcher<'_> {
                             && !versioned(base)
                         {
                             a.version = Some(base.into());
+                            a.save(&format!("{base}/v1"), &ms);
+                        } else {
+                            a.save(base, &ms);
                         }
-                        a.save(base, &ms);
                         for m in ms {
                             out.add(m, None);
                         }

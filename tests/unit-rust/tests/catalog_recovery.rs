@@ -15,6 +15,7 @@ use std::fs;
 
 const ROW: &str = r#"{"data":[{"id":"chat"}]}"#;
 const API: &str = r#"{"vendor":{"models":{"api":{"limit":{"context":8000}}}}}"#;
+const GEM: &str = r#"{"models":[{"name":"models/gemini-demo","supportedGenerationMethods":["generateContent"]}]}"#;
 fn at(t: i64) -> Timestamp {
     Timestamp::from_second(t).unwrap()
 }
@@ -173,4 +174,73 @@ async fn null_rows_and_empty_error_allow_valid_neighbors() {
         Some(FetchError::Malformed)
     );
     s.finish().await;
+}
+#[tokio::test]
+async fn repaired_sides_survive_a_partial_outage_for_one_or_many_keys() {
+    for count in [1, 2] {
+        let answers = (0..count)
+            .flat_map(|_| [reply(404, ""), ok(ROW), ok(GEM)])
+            .chain((0..count).flat_map(|_| [reply(503, ""), ok(GEM)]));
+        let s = Server::new(answers).await;
+        let home = TestSandbox::new();
+        let store = ProviderFile::create(&home.path("providers.json")).unwrap();
+        let mut p = provider(&s.base);
+        p.endpoints.chat = Some(s.base.clone());
+        p.endpoints.gemini = Some(format!("{}/gem", s.base));
+        for i in 0..count {
+            p.add_key(&format!("fixture-{i}"), None).unwrap();
+        }
+        let p = store.insert(p).unwrap().providers[0].clone();
+        let f = Fetcher::new(&Local);
+        let db = Metadata::default();
+        let first = f.fetch(&p, &db, None, at(1)).await.unwrap();
+        first
+            .apply(&store, &p, None, &Preferences::default(), &db)
+            .unwrap();
+        let p = store.reload().unwrap().providers[0].clone();
+        let repaired = format!("{}/v1", s.base);
+        assert_eq!(p.endpoints.chat.as_ref(), Some(&repaired));
+        for k in &p.keys {
+            assert_eq!(first.live.sides[&k.id][&repaired], ["chat"]);
+        }
+        let second = f.fetch(&p, &db, Some(&first.live), at(2)).await.unwrap();
+        assert!(second.live.models.iter().any(|m| m.id == "chat"));
+        assert!(second.live.models.iter().any(|m| m.id == "gemini-demo"));
+        s.finish().await;
+    }
+}
+#[tokio::test]
+async fn plan_key_learns_from_its_own_anthropic_endpoint() {
+    use moepie_core::providers::Protocol;
+    let s = Server::new([
+        reply(401, "authorization and x-api-key cannot both be present"),
+        ok(ROW),
+    ])
+    .await;
+    let mut p = ProviderSettings::from_preset("stepfun", None).unwrap();
+    p.endpoints = Default::default();
+    p.endpoints.chat = Some(format!("{}/custom", s.base));
+    let id = p.add_key("fixture-plan", None).unwrap();
+    p.set_key_plan(&id, Some("api")).unwrap();
+    p.keys[0].protocol = Some(Protocol::Anthropic);
+    let result = Fetcher::new(&Local)
+        .fetch(&p, &Metadata::default(), None, at(1))
+        .await
+        .unwrap();
+    assert_eq!(result.learned_auth.as_deref(), Some("x-api-key"));
+    let calls = s.finish().await;
+    assert!(calls[0].contains("authorization:"));
+    assert!(!calls[1].contains("authorization:") && calls[1].contains("x-api-key:"));
+}
+#[tokio::test]
+async fn openrouter_anthropic_only_explains_the_namespace() {
+    let mut p = ProviderSettings::new("router");
+    p.endpoints.anthropic = Some("https://openrouter.ai/api".into());
+    let error = Fetcher::new(&Local)
+        .fetch(&p, &Metadata::default(), None, at(1))
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("anthropic/") && error.contains("https://openrouter.ai/api/v1"));
 }

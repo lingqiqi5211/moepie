@@ -29,6 +29,10 @@ pub enum FetchError {
     Status(u16),
     #[error("invalid model list")]
     Malformed,
+    #[error(
+        "OpenRouter's Anthropic endpoint lists unsupported anthropic/ aliases. Use the Chat endpoint https://openrouter.ai/api/v1"
+    )]
+    OpenRouterNamespace,
     #[error("no models listed")]
     Empty,
     #[error("model list exceeds the size limit")]
