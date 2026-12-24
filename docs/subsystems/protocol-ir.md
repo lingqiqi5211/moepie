@@ -1,7 +1,9 @@
 # Translating Chat, Responses and Messages
 
 The gateway chooses a configured endpoint before translation. With automatic
-selection, a Claude model uses Messages when available. Otherwise prefer
+selection, a Claude model uses Messages when available. Endpoint selection
+checks the last path component for a `claude` or `anthropic.claude` prefix
+or an embedded `.anthropic.claude`. Without that preference, use
 the client's protocol, then the first configured endpoint in the order
 Chat, Responses, Messages. Only one endpoint gets the request. Retry and
 fallback belong to batch 5. On a native route, edit only
@@ -59,14 +61,16 @@ The following rules apply when the protocols differ.
 
 | Field | Translation |
 | --- | --- |
-| Instructions | Combine initial system text and the leading environment. Represent later system messages as user reminders. Messages output joins adjacent turns of the same role, combines system text into one block and omits whitespace-only text. |
+| Instructions | Omit an empty system string and ignore non-text system blocks. Keep ordinary consecutive Messages turns separate on Chat and Responses. When folding inline system or developer turns, combine the leading environment with the instructions and merge adjacent turns as in the reference. Later reminders keep their place among user content. Messages output joins adjacent turns of the same role, combines system text into one block and omits whitespace-only text. |
 | Calls | Store the original argument object as text until the final write. Preserve integer precision, key order and trailing decimal zeros. Encode IDs outside the Messages alphabet and IDs starting with `mp_` reversibly. A previous call without a current tool list gets a stub declaration with choice `none`. Flatten root schema unions to an object. Nested unions remain nested. |
-| Results | Move assistant commentary before calls and user text after results. Repair missing results, ignore duplicate answers within the same turn and preserve tool-result images. `is_error` survives in the IR and on Messages. Paired Chat and Responses outputs carry the result payload without a separate error flag. An orphan becomes user content, with `[Tool error]` for a failed result. |
+| Results | Keep split calls and their replies together. Preserve tool-result images and ignore duplicate answers within a batch. Convert each `tool_reference` in a result to a line naming the available tool. Mark synthesized results with `is_error: true` on Messages, even if a real tool returned the same text elsewhere. Paired Chat and Responses outputs carry the payload without a separate error flag. An orphan becomes user content, with `[Tool error]` for a failed result. |
 | Images | Map URL and base64 sources to URLs and data URLs. Image detail has no Messages field. Reject missing source data or an unsupported source variant. A Responses file ID alone cannot provide the image. |
 | Thinking | Carry signed or redacted Messages replies in Responses `reasoning.encrypted_content` with the `magpie-claude1:` prefix. This is base64 framing, with no confidentiality guarantee. Restore those blocks only for Messages. Remove this wrapper when switching to native Responses. Chat carries readable reasoning only. A Messages client receiving generic reasoning gets an empty string signature. |
 | Cache | Native markers stay on their blocks. When building Messages, mark the system block or last tool, and the last eligible content block. Responses to Claude requests one hour unless retention is `in_memory`. Explicit block markers can override defaults. Merging system text retains only the final explicit marker. |
 | Usage | Messages reports uncached input, reads and writes separately. Add reads and writes for Chat and Responses prompt totals. Subtract those counts in the reverse direction. Preserve reported one-hour and five-minute splits where representable. Start events can report prompt counts. The final delta reports the generation totals. |
-| Generation | Map `max_tokens`, stop sequences, thinking effort and JSON Schema where supported. Prefer `temperature` over `top_p` when building Messages without thinking. A thinking budget can map to an effort level and back to a different budget. `stop_sequence` becomes a normal end. Context-window exhaustion counts as a length limit. |
+| Model names | For the native thinking default and one-hour cache eligibility, match `claude-` at the start or after `/`, `.`, `:` or `-`, ignoring ASCII case. For example, `vendor-claude-opus-5-5` keeps the client endpoint preference and qualifies for one-hour retention when the chosen endpoint is Messages. |
+| Generation | Map `max_tokens`, Chat string or array `stop` to `stop_sequences`, thinking effort and JSON Schema. For Chat or Responses `json_object`, append a single-object instruction to the system prompt. Prefer `temperature` over `top_p` when building Messages without thinking. A thinking budget can map to an effort level and back to a different budget. `stop_sequence` becomes a normal end. Context-window exhaustion counts as a length limit. |
+| Optional values | Ignore unknown `thinking.type` and `tool_choice.type` values. A null message body contributes no blocks and null text contributes an empty string. Unknown message roles still fail validation. |
 | Unmapped content | Cross-protocol requests omit unknown blocks, documents, server tool state, deferred placeholders and hosted tool declarations without a portable schema. Unknown provider events and unsupported output blocks, including server search payloads, have no generic rendering. Use native Messages when these fields are required. |
 
 ## Reply boundaries

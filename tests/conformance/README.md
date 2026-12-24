@@ -34,9 +34,9 @@ separate runner test checks that 256 KiB of diagnostics cannot block exit.
 
 ## What the test counts
 
-`gateway_contract` is **one** Rust integration test. The reference runs 332
-scenarios (213 shared and 119 reference only). The workspace CLI runs the same
-213 and 278 local checks, plus one SIGTERM check on Unix. Each scenario is
+`gateway_contract` is **one** Rust integration test. The reference runs 372
+scenarios (253 shared and 119 reference only). The workspace CLI runs the same
+253 and 280 local checks, plus one SIGTERM check on Unix. Each scenario is
 recorded once after its assertions.
 Readiness polls, retries, individual stream frames and assertions do not count
 as additional scenarios. Paths in the tables refer to `internal/gateway/` at
@@ -69,10 +69,15 @@ the pinned revision unless noted.
 | Reversible Chat call IDs over two turns | 2 | `anthropic_call_ids_test.go` |
 | Thread rejection, whole history and a later system turn | 7 | `message_threads_test.go`, `responses_system_turn_test.go` |
 | Signed and redacted replay, model switches and thinking after calls | 6 | `reasoning_state_anthropic_test.go`, `responses_hidden_thinking_test.go` |
+| Messages turn boundaries, inline instructions, split exchanges and reminders | 8 | `anthropic.go`, `responses.go`, `split_calls_test.go` |
+| Optional Messages fields and tool references to Chat and Responses | 16 | `anthropic.go` and pinned outbound requests |
+| Prefixed Claude names in endpoint selection, native thinking and cache duration | 9 | `provider.claudeModel`, `anthropicModel` |
+| JSON object instructions, Chat stops and interrupted Chat calls to Messages | 7 | `format_test.go`, `chat.go`, `anthropic.go` |
 
-The [Messages suite](tests/translation/messages/) adds 188 workspace checks.
-Eight cover wire fidelity, headers, endpoint discovery and guards. Twenty-four
-exercise parallel and custom tools, interleaved text, raw input and orphan results. Another 68
+The [Messages suite](tests/translation/messages/) adds 190 workspace checks.
+Eight cover wire fidelity, headers, endpoint discovery and guards. Twenty-six
+exercise parallel and custom tools, interrupted Responses calls, interleaved
+text, raw input and orphan results. Another 68
 exercise stream boundaries and interruption, and 88 distinguish counted,
 empty, limited and refused answers. See the [Messages map](../../docs/subsystems/messages-coverage.md).
 

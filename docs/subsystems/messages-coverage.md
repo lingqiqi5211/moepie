@@ -16,6 +16,8 @@ names or unique test prefixes in these files.
 
 - [Request unit tests](../../tests/unit-rust/tests/messages.rs) and
   [reply unit tests](../../tests/unit-rust/tests/messages_replies.rs)
+- [Request and history scenarios](../../tests/conformance/tests/translation/messages/requests.rs)
+- [Provider credentials](../../tests/unit-rust/src/messages_headers.rs)
 - [Calls and replay](../../tests/conformance/tests/translation/messages/tools.rs)
 - [Stream endings](../../tests/conformance/tests/translation/messages/endings.rs)
 - [Empty replies](../../tests/conformance/tests/translation/messages/empty.rs)
@@ -24,7 +26,7 @@ names or unique test prefixes in these files.
 
 | Go source | Rust code and test entry points |
 | --- | --- |
-| `anthropic.go` | `moepie-protocol/src/request/messages.rs`, `request/schema.rs`, `reply/decode/messages.rs`, `reply/encode/blocks.rs`, `reply/messages.rs`. See all three tables below. |
+| `anthropic.go`, `format.go` | `moepie-protocol/src/request/messages.rs`, `request/messages/turns.rs`, `request/schema.rs`, `reply/decode/messages.rs`, `reply/encode/blocks.rs`, `reply/messages.rs`. See `turns`, `optional_fields`, `references`, `generation` and the reply checks below. |
 | `ir.go` | `ir.rs` retains a stop list, cache duration, call identity, result errors and opaque reasoning. `wire.rs` keeps argument objects out of floating-point conversion. See `argument_lexemes`, `paired_results`, `loop_back` and the usage tests. |
 | `chat.go`, `responses.go` | `request.rs`, `request/encode.rs`, `request/history.rs`, `reply/decode.rs` and `reply/encode.rs` reuse the first two codecs. See the shared matrix, `history`, `call_ids` and `after_call`. |
 | `tool_blocks_paired.go` | `messages.rs` edits only the affected turns. Inference and counting use the same repair. See `native_repairs`, `count_history`, `orphan`. |
@@ -37,11 +39,11 @@ names or unique test prefixes in these files.
 
 | Go tests | Reference assertions | Rust checks and boundaries |
 | --- | --- | --- |
-| `messages_first_test.go` | Native endpoint in automatic mode, Claude preference from other clients, explicit Chat pin | `selection` checks three simultaneous endpoints and Chat plus Responses. Model endpoint pins need the batch 4 catalog. No second attempt here. |
+| `messages_first_test.go` | Native endpoint in automatic mode, Claude preference from other clients, explicit Chat pin | `selection` checks three simultaneous endpoints and Chat plus Responses. `model_names` checks `provider.claudeModel` for endpoint selection separately from `anthropicModel` for native thinking defaults and one-hour marks. Model endpoint pins need the batch 4 catalog. No second attempt here. |
 | `gateway_test.go` | Chat and Messages in both directions, discovery, errors, default thinking state, effort and fallback | `protocols::matrix`, `messages_validation`, `native`, `selection` and the native request probe. Vendor refusals belong to batch 3, routing to batch 5. |
 | `message_threads_test.go` | Reject create and continuation requests with a machine-readable code, then accept full history | `history` checks both routes, no upstream call on rejection, absent and null thread fields and the resent instructions and tool. |
 | `claude_code_body_test.go` | Preserve the body during a model edit, including formatting | `native` compares request and reply bytes with one model substitution. `native_repairs` checks escaped signatures and large numbers even during repair. Agent recognition belongs to batch 3. |
-| `claude_code_headers_test.go`, `authheader_test.go` | Agent headers, beta query, both provider credentials or neither, retry and remember the accepted header | `native` checks the generic version, beta list, provider `x-api-key` and absence of the client's credentials. Claude Code identification, query handling and dual-header negotiation need batch 3. |
+| `claude_code_headers_test.go`, `authheader_test.go` | Agent headers, beta query, both provider credentials or neither, retry and remember the accepted header | `protocols::matrix`, `native` and `count` check both `x-api-key` and Bearer on relays. `native` checks the version, beta list and replacement of client credentials. `official_messages_host_gets_only_the_provider_api_key` builds both requests for the exact official host, a lookalike and a missing key. Agent identification, query handling, single-header retry and learning belong to batch 3. |
 | `user_betas_test.go` | Client and configured betas in order, one copy each, sign-in filtering and retry after refusal | `native` covers multiple client lines with duplicates and an `oauth-` entry. Configured header lists, exceptions and refusal memory need batches 3 and 4. |
 | `count_tokens_test.go` | Successful count, unsupported route vs invalid field, error type and provider prefix, `Retry-After`, transport failure, key rotation and cooldown | `count` checks the forwarded path, model, key, raw result fields, 16 estimates and 19 error responses, including parameter names that contain `count_tokens`. `count_reset` forces a socket failure. `messages_validation` and `count_uses_utf8_bytes` exercise local estimation. Privacy masking is outside the protocol layer. Key rotation and cooldown need batch 5. |
 | `anthropic_shapes_test.go` | Accepted display modes and in-turn settings, retry with simpler shapes, relocate rejected system text | `history` covers ordinary system turns and `native` checks unknown fields. Remembering a provider's rejected shapes and rebuilding a request belong to batches 3 and 5. |
@@ -59,10 +61,11 @@ and is independent of billing. A transport error is a 502. A non-null
 
 | Go tests | Reference assertions | Rust checks and boundaries |
 | --- | --- | --- |
-| `responses_system_turn_test.go` | Put the initial environment with instructions and subsequent changes in a user reminder | `history` checks outbound roles, the initial instructions and later reminder. |
+| `responses_system_turn_test.go` | Put the initial environment with instructions and subsequent changes in a user reminder | `history`, `turns` and `reminder` check adjacent messages, inline instructions and reminders between calls and results. `optional_fields` checks the reference wire behavior for an empty system string, non-text blocks, null content or text and unknown thinking or choice types. |
+| `format_test.go` | Translate schemas and add a system instruction when Chat asks Messages for `json_object` | `generation` checks both Chat and Responses, with and without existing instructions. It also checks the `anthropic.go` stop list for scalar and array Chat `stop`. Retry after a format refusal belongs to batch 3. |
 | `tool_blocks_paired_test.go` | Preserve valid bytes, synthesize unanswered results, demote orphans, drop duplicates and send repaired turns for both generation and counting | `native_repairs`, `count_history`, `orphan` and the native content fixtures. The unit test compares the count and generation projections directly. |
 | `anthropic_tool_pairing_test.go` | A result belongs to the preceding call batch. Keep valid out-of-order results, answer a trailing call and preserve encoded IDs | `paired_results`, `native_repairs`, `tool_ids_and_image_variants` and `count_history` exercise the shared repair. The refusing vendor in the Go fixture is simulated by inspecting the actual outbound history. |
-| `chat_tool_pairing_test.go`, `chat_empty_assistant_test.go`, `split_calls_test.go`, `tool_text_after_call_test.go` | Group split calls, preserve assistant words, order results, remove silent turns and keep a real prefill | `paired_results`, `native_repairs` and the existing `interrupted_batches`, `history_groups` and `split_batch`. Gemini input belongs to batch 2b. |
+| `chat_tool_pairing_test.go`, `chat_empty_assistant_test.go`, `split_calls_test.go`, `tool_text_after_call_test.go` | Group split calls, preserve assistant words, order results, remove silent turns and keep a real prefill | `split` checks multiple Messages calls, commentary and out-of-order answers. `interrupted` distinguishes a missing result from a real result with identical text. See also `paired_results`, `native_repairs`, `interrupted_batches`, `history_groups` and `split_batch`. Gemini input belongs to batch 2b. |
 | `anthropic_call_ids_test.go`, `anthropic_upstream_ids_test.go` | Safe IDs remain stable. Unsafe and reserved-prefix IDs survive a full tool round trip | `call_ids` checks the ID on a real Messages reply and on both sides of the following Chat exchange. `tool_ids_and_image_variants` checks safe, `mp_` and non-ASCII IDs with Responses input. |
 | `anthropic_image_source_test.go` | Exact URL and base64 source fields on direct and moved-provider paths | `tool_ids_and_image_variants` checks both field sets. The original PNG fixture checks Chat input. Moved-provider transport belongs to the plugin layer. |
 | `tool_images_test.go`, `tool_images_1861_test.go` | Preserve tool images across turns, including a Codex image-only result sent to an Anthropic plugin | `tool_ids_and_image_variants` checks a mixed text and image result through the Messages builder, Chat and Responses. `orphan` checks detached images. Plugin invocation and model capability filtering need the plugin layer and batch 4. |
@@ -73,6 +76,18 @@ and is independent of billing. A transport error is a 502. A non-null
 | `claude_prompt_cache_test.go` | Stable billing-free instructions, run and tool-loop affinity, requested retention | `cache_boundaries` checks explicit retention only. Claude agent metadata and generated cache keys need batches 3 and 5. |
 | `anthropic_search_test.go` | Correlate search results by ID, avoid inventing searches, render them to Responses | Hosted search execution and rendering require the search subsystem. An upstream search result prevents a false empty-reply error. No claim of search item parity. |
 
+## Provider and client behavior outside the generic codecs
+
+| Go tests or source | Reference behavior | Scope |
+| --- | --- | --- |
+| `thinking_off_test.go` | Send `between_tools` for Sonnet 5.5, omit disabled thinking for Opus 5.5, Fable and Mythos, and remove `temperature`, `top_p` and `top_k` on affected 5.x models. Leave unrelated models unchanged. | Batch 3, including effort and output allowance adjustments and the native `adaptiveThinking` rewrite from `enabled` to `adaptive` on applicable models. |
+| `billing_line.go` | Remove the changing `x-anthropic-billing-header` line for non-Claude targets to keep a stable prompt prefix. Claude Messages, subscriptions and plugins have separate handling. | Batch 3 for the provider filter. |
+| `loaded_in_place_test.go` | On supporting Responses targets, introduce `additional_tools` after the discovering result without changing earlier input, tools or instructions. | Batch 3 for capability checks, placement and fallback. |
+| `tool_reference_text_test.go`, `tool_reference_result_test.go` | Detect specific refusals, retry with references as text, remember the workaround selectively and preserve unrelated results. | `references` and `orphan` check ordinary conversion to named tool notices, including multiple references, existing text and detached images. Refusal detection and learning belong to batch 3. |
+| `claude_client_cache_test.go`, `claude_client_cache_boundary_test.go` | Validate client cache marks before streaming, preserve identity, prefix and earlier transcript boundaries, handle classifier traffic, dropped entries, streaming headers and usage. | Batch 3 for client header, validation and reconstruction. Batch 5 for group affinity and keepalives. Batch 6 for accounting. |
+| `automode_test.go` | Limit classifier settings to the intended request, adjust effort, convey review results, betas and context updates across translation and the Claude bridge. | Batch 3 for classifier, review and subscription handling. Batch 5 for model switching. |
+| `side_effort_test.go` | Validate vision and search effort, map configured levels to budgets or adaptive effort and leave an agent's own requests alone. | Catalog capabilities in batch 4. Vision and search requests, settings and provider-specific selection belong to T4-5. |
+
 ## Replies, usage and stream failures
 
 | Go tests | Reference assertions | Rust checks and boundaries |
@@ -80,6 +95,7 @@ and is independent of billing. A transport error is a 502. A non-null
 | `translate_stream_test.go` | Choice selection, parallel and repeated IDs, streamed argument order and whole replies | Original `content::parallel`, `responses_parallel_fragments`, `interleaved`, `chat_and_responses_inline_arguments` and the first-batch choice tests. |
 | `chat_from_anthropic_test.go` | Chat text arrives before the Messages upstream finishes | `endings::reset` waits for the actual first UTF-8 text before sending a terminal, canceling or breaking the upstream. |
 | `anthropic_ids_test.go` | A Messages reply has a `msg_` ID, including Chat-style and missing source IDs | `message_start_reports` checks ID conversion in events and whole replies. Native IDs remain opaque. |
+| `thinking_block_test.go` | A signature-only history block still has a `thinking` field set to the empty string | `loop_back` compares the entire replayed block array after both JSON and SSE replies. Cross-issuer isolation needs a second signature source in batch 2b. |
 | `thinking_signature_test.go` | A Messages thinking block needs both text and a string signature. Keep existing signatures intact | `native_signature_repair` checks null or absent signatures, raw signed blocks and byte-split SSE. `loop_back` checks signed and redacted history. |
 | `reasoning_state_anthropic_test.go`, `reasoning_state_claude_codex_test.go` | Restore multiple sealed blocks including signature-only and redacted blocks, keep state off unrelated endpoints and replay account history | `loop_back` reuses actual output items in the next request and then changes endpoint. The original native fixture checks opaque bytes. Account backends belong to batch 3. |
 | `responses_hidden_thinking_test.go` | A reasoning item following a tool leaves that tool intact, including hidden-only variants | `after_call` checks the final output order, call arguments, sealed payload and visible vs empty summary for four shapes. |
@@ -103,7 +119,13 @@ and is independent of billing. A transport error is a 502. A non-null
   object before opening the text block. The reference can lose the suffix.
 - `orphan` turns unmatched results into ordinary user content on both target
   protocols. Keep the text, images and an error indication. The reference
-  can emit a Responses output with no matching call.
+  can emit a Responses output with no matching call. `mixed_results` keeps
+  subsequent genuine Chat results paired even when an orphan occurs first.
+  The reference can replace those answers with interruption notices.
+- `interrupted` marks synthesized results with `is_error: true` when building
+  Messages from both Chat and Responses. The reference sets the flag for
+  Chat but loses it in the Responses repair. Keep real answers unmarked,
+  including an answer whose text matches the interruption notice.
 - `custom` keeps Chat custom declarations and raw historical input. Restore
   nested declarations as `custom` and flat ones as `function` on the return
   trip. The reference can discard the declaration or input.
