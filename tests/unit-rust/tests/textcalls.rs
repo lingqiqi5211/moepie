@@ -200,6 +200,29 @@ fn prose_examples_unknown_and_broken_calls_are_literal() {
 }
 
 #[test]
+fn only_an_adjacent_opening_quote_marks_an_example() {
+    for prefix in [
+        r#"I will search for "foo" "#,
+        "'a.txt' ",
+        r#"{"a": "b""#,
+        "‘ ",
+        "结束”",
+        "说明」",
+    ] {
+        check(
+            &format!("{prefix}<tool_call>run</tool_call>"),
+            &["run"],
+            prefix,
+            &[("run", "{}")],
+        );
+    }
+    for prefix in ["'", "example \"", "(\"", "['", "示例“", "「", "‘"] {
+        let s = format!("{prefix}<tool_call>run</tool_call>");
+        check(&s, &["run"], &s, &[]);
+    }
+}
+
+#[test]
 fn an_unpaired_tag_in_prose_does_not_disappear() {
     for opener in ["<tool_call>", "<function_calls>", "<minimax:tool_call>"] {
         let text = format!("The opening tag is {opener}\n");

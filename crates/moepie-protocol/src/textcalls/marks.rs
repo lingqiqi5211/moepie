@@ -94,6 +94,7 @@ pub(super) struct Prose {
     length: usize,
     escape: bool,
     previous: Option<char>,
+    quoted: bool,
 }
 
 impl Prose {
@@ -128,15 +129,20 @@ impl Prose {
                 }
             }
             self.escape = c == '\\' && !self.escape;
-            if !c.is_whitespace() || c == '\n' {
-                self.previous = Some(c);
-            }
+            self.quoted = match c {
+                '\'' | '"' => self
+                    .previous
+                    .is_none_or(|p| p.is_whitespace() || "([{（【".contains(p)),
+                '“' | '‘' | '「' | '『' | '«' => true,
+                _ => false,
+            };
+            self.previous = Some(c);
         }
         None
     }
 
     pub fn quoted(&self) -> bool {
-        matches!(self.previous, Some('\'' | '"' | '“' | '‘' | '「' | '«'))
+        self.quoted
     }
 }
 
