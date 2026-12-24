@@ -5,7 +5,8 @@ updates, API keys, request settings and the built-in preset table. Names below
 use `file.TestName` for `file_test.go`. A Rust test name identifies only the
 assertions described in its row. The other assertions in a mixed Go test stay
 with the indicated batch. This library adds no HTTP route or conformance
-scenario. See [storage and field ownership](03-providers-and-accounts.md).
+scenario. See [storage and field ownership](03-providers-and-accounts.md)
+and the [catalog implementation and test map](catalog-coverage.md).
 
 ## Preset reference
 
@@ -219,9 +220,9 @@ by Refuse and Paths. The form bounds are checked by Form and Paths. There is no
 | `bedrock_mantle.TestBedrockMantleByAddress` | Fill missing bases only for genuine Mantle hosts. Regional checks host boundaries and conversion. Other-preset policy also belongs to provider normalization. |
 | `bedrock_mantle.TestMantleBase` | Choose a model-specific address for a Mantle request. Batch 3b. Regional covers only the saved bases. |
 | `opencode_endpoints.TestOpenCodeEndpointsFilledIn` | Infer missing bases for both generations of Zen and Go and preserve custom addresses. Gateway checks address completion. Batch 8 migrates previously saved Go preset URLs, 4b selects per-model APIs and the effective catalog. |
-| `local_address.TestAtAddress` | Rebase local presets at a new authority, reject bad addresses and retain the original preset. Batch 4b local setup. |
-| `local_address.TestProviderAtAddress` | Update all local protocol and decision URLs together or leave them untouched on error. Batch 4b. |
-| `local_address.TestAddressOf` | Read a host and port from the available endpoints. Batch 4b. |
+| `local_address.TestAtAddress` | Rebase local presets at a new authority, reject bad addresses and retain the original preset. Batch 4c local setup. |
+| `local_address.TestProviderAtAddress` | Update all local protocol and decision URLs together or leave them untouched on error. Batch 4c. |
+| `local_address.TestAddressOf` | Read a host and port from the available endpoints. Batch 4c. |
 | `host_speaking.TestHostBuildsNoList` | Select the first usable base or decision host without a list allocation. Batch 4b. No Go allocation target. |
 | `fixv1.TestFetchAddsMissingV1` | Change only Chat and Responses when listing works exclusively at the versioned path. Batch 4b. |
 | `fixv1.TestArkBaseKeepsItsPath` | Preserve the Ark plan path on 404 and use preset models. Batch 4b. |
@@ -323,27 +324,27 @@ by either test.
 
 Data covers literal endpoints, optional flags, display names, model lists and
 icons. Defaults checks which older records inherit a decision URL. Local and
-remote discovery, protocol selection and probes are 4b work. The only inputs
+remote discovery, protocol selection and probes are 4c work. The only inputs
 for those operations here are configuration and preset metadata.
 
 | Go test | Actual assertion and destination |
 | --- | --- |
-| `llamacpp.TestLlamaCppPreset` | Local, key optional, no key link, Chat and decision at port 9931, Messages at the root and no Responses. Data. Port override and local setup in 4b. |
-| `llamacpp.TestLlamaCppModels` | Read the GGUF ID from a combined listing without authorization. Batch 4b. |
+| `llamacpp.TestLlamaCppPreset` | Local, key optional, no key link, Chat and decision at port 9931, Messages at the root and no Responses. Data. Port override and local setup in 4c. |
+| `llamacpp.TestLlamaCppModels` | Read the GGUF ID from a combined listing without authorization. Batch 4c. |
 | `llamacpp_decide.TestLlamaCppSavedProviderGetsDecisionAPI` | A missing decision URL follows Chat, an explicit one stays. Defaults and Public. |
-| `llamacpp_decide.TestLlamaCppDecisionModels` | Separate classifiers from ordinary models in listings, exposure and probes. Batch 4b. |
-| `llamacpp_decide.TestListedLlamaCppDecideBoundaries` | Match classifier IDs at supported boundaries and reject malformed lists. Batch 4b. |
-| `llamacpp_decide.TestLlamaCppAddressMovesDecisionURL` | Both preset and saved address changes rebase the decision URL. Batch 4b. |
+| `llamacpp_decide.TestLlamaCppDecisionModels` | Separate classifiers from ordinary models in listings, exposure and probes. Batch 4c. |
+| `llamacpp_decide.TestListedLlamaCppDecideBoundaries` | Match classifier IDs at supported boundaries and reject malformed lists. Batch 4c. |
+| `llamacpp_decide.TestLlamaCppAddressMovesDecisionURL` | Both preset and saved address changes rebase the decision URL. Batch 4c. |
 | `mlxserve.TestMlxServePreset` | Local, key optional, four bases at port 11234 and the same preset identity. Data. |
-| `mlxserve.TestMlxServeModels` | Read loaded and unloaded IDs. Batch 4b. |
-| `mlxserve_decide.TestMlxServeDecisionModels` | Classifier capability and conversation visibility follow the server list. Batch 4b. |
-| `mlxserve_decide.TestListedMLXServeDecideTable` | Parse decision entries and image flags in order. Batch 4b. |
-| `mlxserve_decide.TestMLXServeWithoutDecisionModels` | Ignore 404 bodies and invent no classifier. Batch 4b. |
+| `mlxserve.TestMlxServeModels` | Read loaded and unloaded IDs. Batch 4c. |
+| `mlxserve_decide.TestMlxServeDecisionModels` | Classifier capability and conversation visibility follow the server list. Batch 4c. |
+| `mlxserve_decide.TestListedMLXServeDecideTable` | Parse decision entries and image flags in order. Batch 4c. |
+| `mlxserve_decide.TestMLXServeWithoutDecisionModels` | Ignore 404 bodies and invent no classifier. Batch 4c. |
 | `omlx.TestOmlxPreset` | Local, key optional, three conversation bases at port 8000 and the oMLX icon. Data. |
-| `omlx_decide.TestOMLXDecisionModels` | Keep the classifier list separate from agent models. Batch 4b. |
-| `omlx_decide.TestOMLXWithoutDecisionModels` | Do not derive a decision model from missing capabilities or 404 content. Batch 4b. |
-| `ollama_decide.TestOllamaDecisionModels` | Resolve local classifiers by capability. Batch 4b. |
-| `ollama_decide.TestListedOllamaDecide` | Local and cloud presets share their chat and decision bases. Data and Defaults. Old, cloud and missing lists in 4b. |
+| `omlx_decide.TestOMLXDecisionModels` | Keep the classifier list separate from agent models. Batch 4c. |
+| `omlx_decide.TestOMLXWithoutDecisionModels` | Do not derive a decision model from missing capabilities or 404 content. Batch 4c. |
+| `ollama_decide.TestOllamaDecisionModels` | Resolve local classifiers by capability. Batch 4c. |
+| `ollama_decide.TestListedOllamaDecide` | Local and cloud presets share their chat and decision bases. Data and Defaults. Old, cloud and missing lists in 4c. |
 | `decide_ark.TestArkDecisionPreset` | Ark decision base. Data. Request path, beta header, small probe and classifier routing in 3, 4b and 5. |
 | `decide_ark.TestArkHeaderScopedToArk` | Keep beta headers on Ark only, separate chat and classifier models. Batches 3b and 4b. |
 | `decide_bailian.TestBailianDecisionPreset` | Beijing, Singapore and token-plan bases, workspace requirement, restricted exposure and routing. Data and Picker for bases. Validation refuses unresolved templates. Batches 4b and 5 for exposure and routing. |
@@ -364,28 +365,28 @@ for those operations here are configuration and preset metadata.
 | `decide.TestAPIErrorUnsaid` | Distinguish block pages, upstream HTML and missing details. Batch 4b. |
 | `decide.TestTinyStreamsStreamOnly` | Recognize stream-only models for small probes. Batch 4b. |
 | `decide.TestCloudflareClef` | Restrict Clef to Workers AI, separate classifier support and defaults. Batches 4b and 5. |
-| `remote_magpie.TestRemoteMagpie` | Derive remote bases from host or endpoint, keep custom providers distinct and expose the remote's whole list. Data for the remote entry, batch 4b for connection and list. |
-| `remote_magpie_decide.TestRemoteMagpieUnlistedDecisions` | Resolve listed decisions only. Batches 4b and 5. |
-| `remote_magpie_decide.TestRemoteMagpieDecidersKeepOtherEntries` | Preserve unrelated entries without conversation overrides. Batch 4b. |
-| `remote_magpie_decide.TestRemoteMagpieDecisionRefresh` | Require explicit kinds and preserve decision facts separately from conversation picks. Batch 4b. |
-| `remote_magpie_decide.TestRemoteMagpieEndpointTests` | Probe listed models only and bound list fetches. Batch 4b. |
-| `remote_headers.TestRemoteMagpieRequestsCarryHeaders` | Lists, chat and quota calls carry proxy and session headers while the gateway key remains authoritative. Body for expansion only, batches 4b and 7 for actual requests. |
-| `remote_key_limits.TestKeyLimitCardOneLimit` | Present a single key limit accurately. Batches 4b and 6b. |
-| `remote_quotas.TestRemoteMagpieCards` | Namespace remote subscription, plan and balance cards, omit local actions and third-party cards. Batch 4b and Phase 2. |
-| `remote_quotas.TestRemoteMagpieCardRefresh` | Refresh one remote card or the whole provider and read the result. Batch 4b and Phase 2. |
-| `remote_quotas.TestRemoteMagpieUnreachable` | Keep old cards during outages and distinguish unsupported versions. Batch 4b and Phase 2. |
+| `remote_magpie.TestRemoteMagpie` | Derive remote bases from host or endpoint, keep custom providers distinct and expose the remote's whole list. Data for the remote entry, batch 4c for connection and list. |
+| `remote_magpie_decide.TestRemoteMagpieUnlistedDecisions` | Resolve listed decisions only. Batches 4c and 5. |
+| `remote_magpie_decide.TestRemoteMagpieDecidersKeepOtherEntries` | Preserve unrelated entries without conversation overrides. Batch 4c. |
+| `remote_magpie_decide.TestRemoteMagpieDecisionRefresh` | Require explicit kinds and preserve decision facts separately from conversation picks. Batch 4c. |
+| `remote_magpie_decide.TestRemoteMagpieEndpointTests` | Probe listed models only and bound list fetches. Batch 4c. |
+| `remote_headers.TestRemoteMagpieRequestsCarryHeaders` | Lists, chat and quota calls carry proxy and session headers while the gateway key remains authoritative. Body for expansion only, batches 4c and 7 for actual requests. |
+| `remote_key_limits.TestKeyLimitCardOneLimit` | Present a single key limit accurately. Batches 4c and 6b. |
+| `remote_quotas.TestRemoteMagpieCards` | Namespace remote subscription, plan and balance cards, omit local actions and third-party cards. Batch 4c and Phase 2. |
+| `remote_quotas.TestRemoteMagpieCardRefresh` | Refresh one remote card or the whole provider and read the result. Batch 4c and Phase 2. |
+| `remote_quotas.TestRemoteMagpieUnreachable` | Keep old cards during outages and distinguish unsupported versions. Batch 4c and Phase 2. |
 | `remote_quotas.TestCachedCardsAskNobody` | Serving cached cards triggers no read and no forwarding. Batch 7 and Phase 2. |
 | `remote_quotas.TestKeptQuotaReportAsksNobody` | A cached report never polls. Phase 2. |
-| `remote_quotas.TestRemoteQuotaHistories` | Associate remote history with the right card IDs. Batch 4b and Phase 2. |
-| `remote_quotas.TestRemoteMagpieKeyLimits` | Read each key separately, show limits, windows, unlimited and failed states. Batches 4b and 6b. |
-| `remote_quotas.TestRemoteKeyNames` | Separate two keys sharing one label. Batch 4b. |
-| `remote_quotas.TestRemoteMagpieHeldKeyShowsOnlyItsOwnCard` | A restricted key removes cached account cards and keeps its own. Batches 4b and 6b. |
-| `remote_quotas.TestRemoteMagpieCardsKeptByKey` | Changing keys cannot reveal the previous key's cards. Batch 4b. |
+| `remote_quotas.TestRemoteQuotaHistories` | Associate remote history with the right card IDs. Batch 4c and Phase 2. |
+| `remote_quotas.TestRemoteMagpieKeyLimits` | Read each key separately, show limits, windows, unlimited and failed states. Batches 4c and 6b. |
+| `remote_quotas.TestRemoteKeyNames` | Separate two keys sharing one label. Batch 4c. |
+| `remote_quotas.TestRemoteMagpieHeldKeyShowsOnlyItsOwnCard` | A restricted key removes cached account cards and keeps its own. Batches 4c and 6b. |
+| `remote_quotas.TestRemoteMagpieCardsKeptByKey` | Changing keys cannot reveal the previous key's cards. Batch 4c. |
 
 ## Vertex and retired discovery
 
 The Vertex preset is present (Data). Defaults and Bases check the project
-credential marker, an unready draft and refusal of an API key. Batch 4b owns
+credential marker, an unready draft and refusal of an API key. Batch 4c owns
 the rest of each Vertex assertion below, including all network operations.
 
 | Go test | Actual assertion |
@@ -475,9 +476,13 @@ exercise the service caches below.
 
 ### Discovery and probes
 
-Batch 4b owns the following checks. Batch 5 also needs the resulting eligibility
-and protocol decisions. The 4a library can enumerate enabled keys and resolve
-their bases but does not fetch a list, choose a model or send a probe.
+The [4b test map](catalog-coverage.md) identifies the assertions exercised by
+catalog tests and the offline comparison. Throughout this document, 4b refers
+to model listing, eligibility facts and pricing inputs. An assignment is not
+a passing test result. Active generation probes, probe logging and request
+selection still require the corresponding protocol and gateway owners.
+Batch 4c handles Vertex, Remote magpie and local discovery. Batch 5 consumes
+eligibility and handles routing.
 
 | Go test | Actual assertion |
 | --- | --- |
@@ -489,8 +494,8 @@ their bases but does not fetch a list, choose a model or send a probe.
 | `autolist.TestParseRefreshEvery` | Parse minutes, hours, fractional days and off, reject invalid schedules. |
 | `autolist.TestKeepListsFreshFetchesWhatIsDue` | Reject an overly short interval and fetch scheduled lists only when due. |
 | `autolist.TestSaveKeepsTheListsScheduleAndRules` | Preserve a daily schedule and rules on save and clear the schedule on explicit off. |
-| `autolist.TestRemoteMagpieListFollowsTheOtherMagpie` | Automatically refresh remote lists after the default interval without polling ordinary providers. |
-| `refetch_picks.TestRefreshDropsPicksTheListNoLongerHas` | Drop missing remote entries but keep typed picks and leave the selection intact after failure. |
+| `autolist.TestRemoteMagpieListFollowsTheOtherMagpie` | Automatically refresh remote lists after the default interval without polling ordinary providers. Batch 4c. |
+| `refetch_picks.TestRefreshDropsPicksTheListNoLongerHas` | Drop missing remote entries but keep typed picks and leave the selection intact after failure. Generic pick reconciliation in 4b, Remote magpie in 4c. |
 | `decide_copy.TestDecidesModelCopiesNoList` | Choose decision models from the fetched list or fallback without copying an entire large list per lookup. |
 | `decide_openrouter.TestOpenRouterListsDecisionModels` | Use the separate decision list and keep ordinary models available for conversation. |
 | `decide_openrouter.TestOpenRouterDecisionListRefreshed` | Refetch lists missing model facts, keep complete limits and image information. |

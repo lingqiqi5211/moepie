@@ -188,7 +188,7 @@ are reserved in the file itself.
 | `keys[].models`, `.proxy`, `.maxConcurrency` | Join `accountModels`, `accountProxies`, `accountConcurrency` by old key fingerprint. Omission inherits. Explicit concurrency 0 removes the limit. Keep unmatched and subscription entries in `accounts`. |
 | `proxy`, `authHeader`, `headers`, `extraBody` | Preserve provider-level proxy (`direct` bypasses inheritance), authentication choice, custom headers and JSON overlay. |
 | `options` | `firstToken` → `firstTokenSeconds` (0–600), `patience` → `patienceSeconds` (−1–240). Zero follows the default. −1 disables patience. Keep `passUserAgent`, `nativeCompaction`, `pinUpstream`. |
-| `discovery` | `vertex`, `modelsURL`, `noModels`, `bestInFamily`, `pickedFrom`, `delisted`, `refreshEvery`, `autoInclude`, `unlisted`, `hiddenDrawers`, `contexts`, `family`, `catalog` (4b). |
+| `discovery` | `modelsURL`, `noModels`, `bestInFamily`, `pickedFrom`, `delisted`, `refreshEvery`, `autoInclude`, `unlisted`, `hiddenDrawers`, `contexts`, `family`, `catalog` (4b). `vertex` belongs to 4c. |
 | `routing` | `fallback`, `routing`, `sink`, `affinity`, `maxConcurrency`, `maxAccounts`, `queueLimit`, `queueWait`, `maxRPM`, `quotaRest`, `quotaResetAt`, `restCap`, `limitRestOff` (5). |
 | `billing` | `priceRate`, `countFree`, `rateWindows`, `budgets`, `accountCaps`, `accountWindowCaps`, `capStop`, `capCareful` (6b and subscription limits). |
 | `accounts` | `accessKeyID`, `secretAccessKey`, `balanceURL`, `balancePath`, `balanceMethod`, `balanceToken`, `zhipuTeam`, `accountNames`, `accountWeights`, `accountModes`, `keepLogin`, `keepLoginAs`, `switchOnly`, `defaultMode`, `hidden`, `quiet`, `tucked` (Phase 2). |
@@ -204,3 +204,96 @@ were derived. Retired subscription accounts need a one-time plugin conversion
 in batch 8. Do not reinstate the periodic migration, partner promotions or
 anonymous statistics. See [Go test coverage](providers-coverage.md) for exact
 assertions, deliberate differences and remaining work.
+
+## Reading and refreshing the model catalog
+
+`moepie_core::catalog` builds a generation from a `ProviderSet`, `Preferences`,
+`Metadata`, successful `Live` lists keyed by provider ID and a timestamp.
+`Snapshot::build_shared` returns the directory and the same `Arc<Metadata>` for
+pricing. Prepare both on a worker and publish them together. Retain the previous
+generation when an input fails. Holding an `Arc<Snapshot>` across a request gives
+consistent lookup, display, key membership and ordering without file or network
+access. The host owns startup, periodic tasks and publication. The existing
+`providers::Catalog` and gateway entry points are unchanged.
+
+1. Load `MetadataCache` from a private cache root. An unreadable or absent
+   vendor database falls back to `configs/api.json.gz`, copied byte for byte
+   from `internal/catalog/bundled/api.json.gz` at `53919f2f82`. The online
+   `api.json` replaces the vendor database only after validation. Its sibling
+   `models.json` supplies missing lab facts. A failed lab update retains the
+   previous labs. Lab facts alone never establish a price or an offering.
+2. Use one `LiveCache` per provider. Supply an `Outbound` policy for each URL
+   including fallback paths. The worker checks response limits, pagination
+   and usable IDs before committing. Redirects are disabled. A list has an
+   eight-second deadline by default, Kilo has ten seconds and a provider
+   refresh has one minute. A partial outage retains the last rows for the
+   affected key or endpoint. Failed and empty refreshes leave the file alone.
+   `StateFile` serializes commits. Older timestamps cannot replace newer ones.
+3. `Schedule` checks scheduled lists after 30 seconds and then each minute.
+   Configured intervals start at ten minutes. OpenCode defaults to six hours.
+   Explicit off wins. Failures retry after the shorter of 15 minutes and the
+   configured interval. Check initial account and missing decision facts every
+   15 seconds with a one-minute retry. A normal metadata check runs hourly for
+   a daily update. Missing facts use six hours. Metadata failures back off from
+   two minutes to one hour. `Refresh::apply` requires the original revision for
+   base repair, learned authentication, returning picks and auto-inclusion.
+4. Live rows take precedence. Provider catalogs fill missing facts. Static
+   plans use their own lists. Azure uses deployment names. The management
+   `Listing` separates available, newest, exposed, media and decision rows.
+   `Snapshot::models` publishes ready, enabled, listed conversation entries in
+   provider order. `lookup` uses a qualified ID. `resolve` tries that first and
+   then the first matching bare ID. `Listing::serves` checks observed membership
+   and explicit picks. Key health, rotation and routing remain caller decisions.
+
+## F7 settings projection
+
+The legacy JSON spelling is also the serialized spelling of each `Preferences`
+field. The host supplies this projection and retains other settings separately.
+Model maps use `provider/local-id`. A present empty agent selection means none.
+The settings editor, plugin pickers and gateway must consume the fields assigned
+below when those surfaces are integrated.
+
+| 0.1.17 setting | Rust field | Effect |
+| --- | --- | --- |
+| `modelNames` | `model_names` | Replace the display name only. |
+| `modelEfforts` | `model_efforts` | Narrow known levels in their original order or supply missing levels. |
+| `modelReasonless` | `model_reasonless` | Clear reasoning, levels, always-on and default effort. |
+| `modelImages` | `model_images` | Override image input, including explicit false. |
+| `modelPrices` | `model_prices` | USD per million, exact key before provider wildcard and global model wildcard. |
+| `modelOutputs` | `model_outputs` | Reply cap, with provider wildcard. Published output also respects context. |
+| `modelCompacts` | `model_compacts` | Per-model compaction threshold, then provider wildcard. |
+| `modelWires` | `model_wires` | Exact wire substitution uses the local ID. A provider pattern uses the original ID. |
+| `modelIDs` | `model_ids` | Local ID to upstream ID, including shadowing and per-key membership. |
+| `modelAPIs` | `model_apis` | Prefer an available API on a multi-protocol provider. |
+| `modelSameAs` | `model_same_as` | Canonical equivalence, missing facts and fallback maker price. |
+| `modelKinds` | `model_kinds` | Mark image and video entries for eligible providers. |
+| `defaultModelLimit` | `default_model_limit` | Bound implicit picks, default 24, zero unlimited. |
+| `visible` | `visible` | Restrict providers or families by agent. |
+| `disabledModels` | `disabled_models` | Exclude matching qualified, raw or leaf IDs before publication. |
+| `hiddenModels` | `hidden_models` | Hide selected IDs for an agent without an explicit allowlist. |
+| `pickedModels` | `picked_models` | Replace the agent denylist with an allowlist. |
+| `orderedModels` | `ordered_models` | Stable agent order. New entries follow their last placed sibling. |
+| `ownModelsHidden` | `own_models_hidden` | Agents whose pickers hide their own models, consumed by the picker. |
+| `agentEfforts` | `agent_efforts` | Default reasoning request by agent, consumed at dispatch. |
+| `fastPicks` | `fast_picks` | Requested fast tier per agent and model, consumed at dispatch. |
+| `ultraPicks` | `ultra_picks` | Ultrafast subset of fast picks, consumed at dispatch. |
+| `plainNames` | `plain_names` | Omit the provider on unique labels. |
+| `plainOwnNames` | `plain_own_names` | Omit it only for unique user labels. |
+| `providerFirst` | `provider_first` | Put the provider before the model name. |
+| `idNames` | `id_names` | Prefer qualified IDs, retaining unique custom labels. |
+| `agentSuffix` | `agent_suffix` | Per-agent label mode takes precedence. |
+| `bareModelIDs` | `bare_model_ids` | Gateway option to append `bare_entries` for already visible rows. |
+| `compactAt` | `compact_at` | Global threshold suppresses the implicit context threshold. |
+| `fullContext` | `full_context` | Pass through the full-context preference to the request owner. |
+| `contexts` | `ProviderSettings.discovery` → `Discovery.contexts` | Local ID wins over `*`. Only the wildcard is capped at the known window. |
+
+The ledger adapter in `catalog/tariff.rs` uses batch 6b's `pricing::PriceLookup`.
+After the shared pricing module lands, expose `pub mod tariff;` in `catalog.rs`
+and register `tests/unit-rust/tests/catalog/tariff.rs` as an integration test.
+Build `PriceBook` with the shared metadata, configuration, preferences, snapshot
+and an explicit local time zone. Historical lookup resolves `history.was` only
+when the original ID is unused. Provider markups apply to sourced prices and the
+first applicable rate window also applies to overrides. `offered_price` includes
+current free offers. Unknown and zero remain distinct. The ledger computes the
+charge from the returned tiers, cache rates and peak marker. See the
+[catalog test map](catalog-coverage.md) for verification boundaries.
