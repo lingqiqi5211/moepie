@@ -182,6 +182,10 @@ fn result_json_and_image_follow_the_call() {
         m[3]["content"][1]["image_url"]["url"],
         "data:image/png;base64,AQID"
     );
+    assert_eq!(
+        m[3]["content"][0]["text"],
+        "[From the result of shot (tool call a):]"
+    );
     assert_eq!(m[3]["content"][2]["text"], "go");
     let resp = encode(Gemini, Responses, raw, "m");
     assert_eq!(resp["input"][2]["output"][0]["text"], result);
@@ -236,6 +240,96 @@ fn an_orphan_cannot_displace_a_real_result() {
     assert_eq!(parts[0]["content"], "real");
     assert_eq!(parts[1]["text"], "lost");
     assert_eq!(parts[2]["text"], "next");
+}
+
+#[test]
+fn function_result_files_and_detached_images() {
+    let g = r#"{"contents":[{"parts":[{"functionResponse":{"id":"ghost","response":{"output":"lost"},"parts":[{"fileData":{"mimeType":"image/png","fileUri":"https://example.invalid/i"}},{"inlineData":{"mimeType":"application/pdf","data":"cGRm"}}]}}]}]}"#;
+    let v = encode(Gemini, Chat, g, "m");
+    assert_eq!(
+        v["messages"][0],
+        json!({"role":"user","content":[{"type":"text","text":"lost"},{"type":"image_url","image_url":{"url":"https://example.invalid/i"}}]})
+    );
+    assert!(v["messages"][1].to_string().contains("application/pdf"));
+    assert!(!v.to_string().contains("cGRm"));
+    let v = encode(Gemini, Gemini, g, "m");
+    assert_eq!(
+        v["contents"][0]["parts"][1]["fileData"]["fileUri"],
+        "https://example.invalid/i"
+    );
+    assert_eq!(
+        v["contents"][1]["parts"][0]["inlineData"],
+        json!({"mimeType":"application/pdf","data":"cGRm"})
+    );
+}
+
+#[test]
+fn no_duplicate_answer_or_image_and_reissued_id_can_be_answered() {
+    let g = r#"{"contents":[{"parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"name":"read","id":"a"}}]},{"parts":[{"functionResponse":{"id":"a","response":{"output":"first"}}},{"functionResponse":{"id":"a","response":{"output":"duplicate"},"parts":[{"inlineData":{"mimeType":"image/png","data":"bG9zdA=="}}]}}]},{"role":"model","parts":[{"functionCall":{"name":"read","id":"a"}}]},{"parts":[{"text":"next"},{"functionResponse":{"id":"a","response":{"output":"second"},"parts":[{"inlineData":{"mimeType":"image/png","data":"a2VwdA=="}}]}}]}]}"#;
+    let v = encode(Gemini, Gemini, g, "m");
+    let c = v["contents"].as_array().unwrap();
+    assert_eq!(c.len(), 6);
+    assert_eq!(c[0]["parts"][0]["text"], "go");
+    assert_eq!(
+        c[2]["parts"],
+        json!([{"functionResponse":{"id":"a","name":"read","response":{"output":"first"}}}])
+    );
+    assert_eq!(
+        c[4]["parts"],
+        json!([{"functionResponse":{"id":"a","name":"read","response":{"output":"second"}}},{"inlineData":{"mimeType":"image/png","data":"a2VwdA=="}}])
+    );
+    assert_eq!(c[5], json!({"role":"user","parts":[{"text":"next"}]}));
+}
+
+#[test]
+fn continuation_is_specific_to_gemini() {
+    for (sys, expected) in [
+        ("ordinary", "Continue."),
+        (
+            "You are a context summarization agent.",
+            "Write the summary of the conversation above that the system prompt asks for.",
+        ),
+    ] {
+        let g = json!({"systemInstruction":{"parts":[{"text":sys}]},"contents":[{"role":"model","parts":[{"text":"earlier"}]}]}).to_string();
+        let v = encode(Gemini, Gemini, &g, "m");
+        assert_eq!(
+            v["contents"],
+            json!([{"role":"user","parts":[{"text":"[Continuing from previous AI thoughts...]"}]},{"role":"model","parts":[{"text":"earlier"}]},{"role":"user","parts":[{"text":expected}]}])
+        );
+        for dest in [Chat, Responses, Messages] {
+            let v = encode(Gemini, dest, &g, "m").to_string();
+            assert!(!v.contains("Continuing from previous AI thoughts") && !v.contains(expected));
+            assert!(v.contains("earlier"));
+        }
+    }
+}
+
+#[test]
+fn structured_output_and_declarations_keep_user_properties() {
+    let schema = json!({"type":"object","properties":{"nullable":{"type":["string","null"]},"example":true,"x-place":false},"additionalProperties":false});
+    let chat = json!({"messages":[],"tools":[{"type":"function","function":{"name":"read","parameters":schema}}],"response_format":{"type":"json_schema","json_schema":{"name":"answer","schema":schema}}});
+    let v = encode(Chat, Gemini, &chat.to_string(), "gemini-3-pro");
+    assert_eq!(
+        v["tools"][0]["functionDeclarations"][0]["parametersJsonSchema"],
+        schema
+    );
+    assert_eq!(v["generationConfig"]["responseJsonSchema"], schema);
+    assert_eq!(
+        v["generationConfig"]["responseMimeType"],
+        "application/json"
+    );
+    let g = json!({"contents":[],"generationConfig":{"responseMimeType":"application/json","responseSchema":{"type":"OBJECT","properties":{"x_place":{"type":["STRING","NULL"],"nullable":true}},"propertyOrdering":["x_place"]}}});
+    let v = encode(Gemini, Chat, &g.to_string(), "m");
+    assert_eq!(
+        v["response_format"]["json_schema"]["schema"],
+        json!({"type":"object","properties":{"x_place":{"type":["string","null"],"x-nullable":true}}})
+    );
+    assert!(
+        v["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Respond with a single JSON value")
+    );
 }
 
 #[test]

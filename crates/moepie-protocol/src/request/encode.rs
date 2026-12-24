@@ -304,7 +304,7 @@ fn chat_results(out: &mut Vec<Value>, pending: &mut Vec<String>, parts: &[Part])
         if let Content::Result { call_id, parts, .. } = &part.content {
             by_id.entry(call_id.as_str()).or_insert_with(|| {
                 order.push(call_id);
-                parts
+                (parts, part.result_name.as_str())
             });
         }
     }
@@ -313,7 +313,7 @@ fn chat_results(out: &mut Vec<Value>, pending: &mut Vec<String>, parts: &[Part])
     pending.sort_by_key(|id| !by_id.contains_key(id.as_str()));
     for id in pending.drain(..) {
         let mut result = MISSING.to_owned();
-        if let Some(parts) = by_id.remove(id.as_str()) {
+        if let Some((parts, name)) = by_id.remove(id.as_str()) {
             result = plain(parts);
             let media: Vec<_> = parts
                 .iter()
@@ -325,16 +325,28 @@ fn chat_results(out: &mut Vec<Value>, pending: &mut Vec<String>, parts: &[Part])
                     result.push_str("\n\n");
                 }
                 result.push_str("[The tool returned images. They follow in the next message.]");
-                images.push(
-                    json!({"type":"text","text":format!("[From the result of tool call {id}:]")}),
-                );
+                let label = if name.is_empty() {
+                    format!("tool call {id}")
+                } else {
+                    format!("{name} (tool call {id})")
+                };
+                images.push(json!({"type":"text","text":format!("[From the result of {label}:]")}));
                 images.extend(media);
             }
         }
         out.push(json!({"role":"tool","tool_call_id":id,"content":result}));
     }
     for id in order {
-        if let Some(result) = by_id.remove(id.as_str()) {
+        if let Some((result, _)) = by_id.remove(id.as_str()) {
+            // Orphan results become user input. Keep their images with the
+            // original text even though Chat has no matching tool message.
+            if result
+                .iter()
+                .any(|p| matches!(p.content, Content::Image { .. }))
+            {
+                out.push(json!({"role":"user","content":content(result,true)}));
+                continue;
+            }
             let text = plain(result);
             let text = if text.trim().is_empty() {
                 "Tool result received."
