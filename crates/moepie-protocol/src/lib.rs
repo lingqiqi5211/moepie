@@ -2,6 +2,7 @@
 //! are translated through, and the per-vendor quirks. This crate does no IO.
 
 pub mod chat;
+pub mod gemini;
 pub mod ir;
 mod messages;
 pub mod reply;
@@ -15,6 +16,7 @@ pub enum Protocol {
     Chat,
     Responses,
     Messages,
+    Gemini,
 }
 
 /// The last path component identifies the family on a multi-model relay.

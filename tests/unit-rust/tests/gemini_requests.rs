@@ -1,0 +1,220 @@
+use moepie_protocol::{
+    Protocol::{self, *},
+    gemini, request, signature,
+};
+use serde_json::{Value, json};
+
+fn encode(source: Protocol, dest: Protocol, raw: &str, model: &str) -> Value {
+    let mut r = request::parse(source, raw.as_bytes()).unwrap();
+    if dest == Gemini {
+        gemini::restore(&mut r, |_| None);
+    }
+    serde_json::from_slice(&request::upstream(&r, dest, model)).unwrap()
+}
+
+#[test]
+fn native_bytes_and_owned_keys() {
+    let input=br#"{ "contents" : [{"parts":[{"functionCall":{"name":"a","args":{"x_y": 1.50}}}]}], "labels":{"a_b":true} }"#;
+    assert_eq!(gemini::native(input).unwrap(), input);
+    let raw=br#"{"stream":true,"model":"x","contents":[{"parts":[{"function_call":{"name":"a","id":"n","args":{"x_y": 1.50}}},{"inline_data":{"mime_type":"image/png","data":"-_8"}}]},{"parts":[{"function_response":{"id":"n","response":{"a_b":true}}},{"functionResponse":{"id":"orphan"}}]}],"tools":[{"function_declarations":[{"parameters_json_schema":{"my_arg":{}}}]}]}"#;
+    let fixed = String::from_utf8(gemini::native(raw).unwrap()).unwrap();
+    assert!(fixed.contains(r#""x_y": 1.50"#));
+    let v: Value = serde_json::from_str(&fixed).unwrap();
+    assert!(v.get("stream").is_none() && v.get("model").is_none());
+    assert_eq!(
+        v["contents"][0]["parts"][1]["inlineData"],
+        json!({"mimeType":"image/png","data":"+/8="})
+    );
+    let r = &v["contents"][1]["parts"];
+    assert_eq!(
+        r[0]["functionResponse"],
+        json!({"id":"n","name":"a","response":{"a_b":true}})
+    );
+    assert_eq!(r[1]["functionResponse"]["name"], "tool");
+    assert!(v["tools"][0]["functionDeclarations"][0]["parametersJsonSchema"]["my_arg"].is_object());
+}
+
+#[test]
+fn issuer_is_checked_in_both_directions() {
+    let g = r#"{"contents":[{"role":"model","parts":[{"thought":true,"text":"private","thoughtSignature":"only-google"},{"text":"visible"}]}]}"#;
+    let v = encode(Gemini, Messages, g, "claude-4");
+    assert_eq!(v["messages"][0]["content"].as_array().unwrap().len(), 1);
+    assert!(!v.to_string().contains("only-google"));
+    let a = r#"{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"x","signature":"only-claude"},{"type":"tool_use","id":"c","name":"go","input":{}}]}]}"#;
+    let mut r = request::parse(Messages, a.as_bytes()).unwrap();
+    r.turns[0].parts[1].signature = Some(moepie_protocol::ir::Opaque {
+        issuer: "anthropic".into(),
+        data: "only-claude".into(),
+    });
+    let s = String::from_utf8(request::upstream(&r, Gemini, "m")).unwrap();
+    assert!(!s.contains("only-claude") && s.contains(signature::SKIP));
+}
+
+#[test]
+fn idless_calls_pair_fifo_and_reserve_future_ids() {
+    let raw = r#"{"contents":[{"role":"model","parts":[{"functionCall":{"name":"a","args":{"z":9223372036854775808123,"a":1.50}}},{"functionCall":{"name":"a"}}]},{"parts":[{"functionResponse":{"name":"a","response":{"output":"one"}}},{"functionResponse":{"name":"a","response":{"output":"two"}}}]},{"role":"model","parts":[{"functionCall":{"id":"call_g_1","name":"b"}}]},{"parts":[{"functionResponse":{"name":"b","id":"call_g_4"}}]}]}"#;
+    let v = encode(Gemini, Chat, raw, "m");
+    let c = &v["messages"][0]["tool_calls"];
+    assert_eq!(
+        c[0]["function"]["arguments"],
+        r#"{"z":9223372036854775808123,"a":1.50}"#
+    );
+    for (i, text) in ["one", "two"].iter().enumerate() {
+        let id = format!("call_g_{}", i + 2);
+        assert_eq!(c[i]["id"], id);
+        assert_eq!(v["messages"][i + 1]["tool_call_id"], id);
+        assert_eq!(v["messages"][i + 1]["content"], *text);
+    }
+    let mut longer: Value = serde_json::from_str(raw).unwrap();
+    longer["contents"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"parts":[{"text":"more"}]}));
+    assert_eq!(
+        encode(Gemini, Responses, &longer.to_string(), "m")["input"][0]["call_id"],
+        c[0]["id"]
+    );
+}
+
+#[test]
+fn call_history_restores_signatures_and_missing_answers() {
+    let raw = r#"{"messages":[{"role":"assistant","tool_calls":[{"id":"a__ts4__c2ln","function":{"name":"1go","arguments":"{\"z\":1.50,\"a\":9223372036854775808123}"}},{"id":"b","function":{"name":"b"}}]},{"role":"tool","tool_call_id":"a__ts4__c2ln","content":"x"},{"role":"user","content":"next"}]}"#;
+    let mut r = request::parse(Chat, raw.as_bytes()).unwrap();
+    gemini::restore(&mut r, |_| None);
+    let body = String::from_utf8(request::upstream(&r, Gemini, "gemini-3-pro")).unwrap();
+    assert!(body.contains(r#"{"z":1.50,"a":9223372036854775808123}"#));
+    let v: Value = serde_json::from_str(&body).unwrap();
+    let t = &v["contents"];
+    assert_eq!(
+        t[0]["parts"][0]["text"],
+        "[Continuing from previous AI thoughts...]"
+    );
+    assert_eq!(t[1]["parts"][0]["functionCall"]["name"], "_x_1go");
+    assert_eq!(t[1]["parts"][0]["thoughtSignature"], "c2ln");
+    assert!(t[1]["parts"][1]["thoughtSignature"].is_null());
+    assert_eq!(t[2]["parts"][0]["functionResponse"]["id"], "b");
+    assert_eq!(t[2]["parts"][1]["functionResponse"]["id"], "a");
+    assert_eq!(t[3]["parts"][0]["text"], "next");
+    let unsigned = encode(Chat, Gemini, &raw.replace("__ts4__c2ln", "__ts4__c2l"), "m");
+    assert_eq!(
+        unsigned["contents"][1]["parts"][0]["thoughtSignature"],
+        signature::SKIP
+    );
+}
+
+#[test]
+fn tools_and_generation_config() {
+    let raw = r#"{"contents":[],"generation_config":{"top_k":40,"seed":42,"candidate_count":2,"response_modalities":["TEXT"],"temperature":0.4,"image_config":{"aspect_ratio":"4:3"},"speech_config":{"voice_config":{"prebuilt_voice_config":{"voice_name":"A"}}}},"tools":[{"url_context":{}},{"codeExecution":{}}]}"#;
+    let v = encode(Gemini, Gemini, raw, "gemini-3-pro");
+    assert_eq!(v["tools"], json!([{"urlContext":{}},{"codeExecution":{}}]));
+    assert_eq!(
+        v["generationConfig"],
+        json!({"topK":40,"seed":42,"responseModalities":["TEXT"],"temperature":0.4,"imageConfig":{"aspectRatio":"4:3"},"speechConfig":{"voiceConfig":{"prebuiltVoiceConfig":{"voiceName":"A"}}}})
+    );
+    let v = encode(Gemini, Gemini, raw, "gemini-3-image-preview");
+    assert_eq!(
+        v["generationConfig"]["responseModalities"],
+        json!(["TEXT", "IMAGE"])
+    );
+    let chat = r#"{"messages":[],"tools":[{"googleSearch":{}},{"type":"url_context"},{"code_execution":{}},{"type":"function","function":{"name":"bash","parameters":{"type":"object"}}}]}"#;
+    let req = request::parse(Chat, chat.as_bytes()).unwrap();
+    assert!(req.web_search);
+    assert_eq!(
+        req.google_tools,
+        vec![json!({"urlContext":{}}), json!({"codeExecution":{}})]
+    );
+    assert_eq!(req.tools[0].name, "bash");
+    let v = encode(Chat, Gemini, chat, "gemini-3-pro");
+    assert_eq!(
+        v["tools"],
+        json!([{"functionDeclarations":[{"name":"bash","parametersJsonSchema":{"type":"object"}}]}])
+    );
+}
+
+#[test]
+fn schema_keywords_and_allowed_names() {
+    let defs = json!([{"functionDeclarations":[{"name":"a","parameters":{"type":"OBJECT","properties":{"example":{"type":"STRING","nullable":true,"example":"e"}},"propertyOrdering":["example"]}},{"name":"secret"}]},{"functionDeclarations":[{"name":"b"}]}]);
+    for (mode, allowed, count, choice) in [
+        ("ANY", json!(["a", "b"]), 2, "required"),
+        ("ANY", json!(["a"]), 1, "named"),
+        ("ANY", json!([]), 3, "required"),
+        ("VALIDATED", json!(["a", "b"]), 2, "auto"),
+        ("VALIDATED", json!(["a"]), 1, "auto"),
+        ("VALIDATED", json!([]), 3, "auto"),
+        ("AUTO", json!(["a"]), 3, "auto"),
+        ("NONE", json!(["a"]), 3, "none"),
+    ] {
+        let raw=json!({"tools":defs,"toolConfig":{"functionCallingConfig":{"allowedFunctionNames":allowed,"mode":mode}}}).to_string();
+        for dest in [Chat, Responses, Messages, Gemini] {
+            let v = encode(Gemini, dest, &raw, "m");
+            let names = if dest == Gemini {
+                &v["tools"][0]["functionDeclarations"]
+            } else {
+                &v["tools"]
+            };
+            assert_eq!(
+                names.as_array().map_or(0, Vec::len),
+                if mode == "NONE" && dest == Gemini {
+                    0
+                } else {
+                    count
+                }
+            );
+            if count < 3 {
+                assert!(!v.to_string().contains("secret"));
+            }
+            if dest == Chat {
+                let c = &v["tool_choice"];
+                if choice == "named" {
+                    assert_eq!(c["function"]["name"], "a");
+                } else {
+                    assert_eq!(c, choice);
+                }
+                assert_eq!(
+                    names[0]["function"]["parameters"],
+                    json!({"type":"object","properties":{"example":{"type":"string","x-nullable":true}}})
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn levels_and_budgets() {
+    for (model, effort, value) in [
+        ("gemini-3.8-flash", "medium", json!("medium")),
+        ("gemini-3-pro", "medium", json!("high")),
+        ("gemini-4-argon", "low", json!("low")),
+        ("models/gemini-4-argon", "medium", json!("medium")),
+        ("gemini-10-pro", "high", json!("high")),
+        ("gemini-2.5-pro", "none", json!(128)),
+        ("gemini-2.5-flash", "none", json!(0)),
+        ("gemini-2.5-flash", "high", json!(24000)),
+        ("gemini-flash-latest", "low", json!(4096)),
+        ("argon-gemini-3", "medium", json!(10000)),
+        ("gemma-3-27b-it", "xhigh", json!(32000)),
+    ] {
+        for (src, raw) in [
+            (Chat, json!({"messages":[],"reasoning_effort":effort})),
+            (
+                Responses,
+                json!({"input":"a","reasoning":{"effort":effort}}),
+            ),
+        ] {
+            let v = encode(src, Gemini, &raw.to_string(), model);
+            let field = if value.is_string() {
+                "thinkingLevel"
+            } else {
+                "thinkingBudget"
+            };
+            let mut want = json!({(field):value});
+            if effort != "none" {
+                want["includeThoughts"] = true.into();
+            }
+            assert_eq!(
+                v["generationConfig"]["thinkingConfig"], want,
+                "{model} {effort}"
+            );
+        }
+    }
+}

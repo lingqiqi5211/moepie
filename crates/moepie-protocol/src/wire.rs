@@ -29,6 +29,24 @@ fn visit(root: &Fields<'_>, kind: Protocol, mut call: impl FnMut(&RawValue)) {
         }
     };
     match kind {
+        Protocol::Gemini => {
+            let mut content = |c: &RawValue| {
+                for p in list(&object(c), "parts") {
+                    let p = object(p);
+                    if let Some(f) = p.get("functionCall").or_else(|| p.get("function_call")) {
+                        arg(&object(f), "args");
+                    }
+                }
+            };
+            for c in list(root, "contents") {
+                content(c);
+            }
+            for c in list(root, "candidates") {
+                if let Some(v) = object(c).get("content") {
+                    content(v);
+                }
+            }
+        }
         Protocol::Messages => {
             let mut block = |b: &RawValue| {
                 let b = object(b);
@@ -108,10 +126,10 @@ pub(crate) fn apply(body: &[u8], mut changes: Edits) -> Vec<u8> {
 }
 
 pub(crate) fn parse(data: &[u8], kind: Protocol) -> serde_json::Result<Value> {
-    let marker = if kind == Protocol::Messages {
-        b"tool_use".as_slice()
-    } else {
-        b"\"arguments\""
+    let marker = match kind {
+        Protocol::Messages => b"tool_use".as_slice(),
+        Protocol::Gemini => b"args",
+        _ => b"\"arguments\"",
     };
     if memchr::memmem::find(data, marker).is_none() {
         return serde_json::from_slice(data);
@@ -136,14 +154,18 @@ pub(crate) fn parse(data: &[u8], kind: Protocol) -> serde_json::Result<Value> {
 /// The Messages builder keeps `input` as a string up to this last step.
 /// Check both the JSON and its root type before splicing the original bytes.
 pub(crate) fn messages(value: &Value) -> Option<Vec<u8>> {
+    objects(value, Protocol::Messages)
+}
+
+pub(crate) fn objects(value: &Value, kind: Protocol) -> Option<Vec<u8>> {
     let bytes = serde_json::to_vec(value).ok()?;
-    if memchr::memmem::find(&bytes, b"tool_use").is_none() {
+    if kind == Protocol::Messages && memchr::memmem::find(&bytes, b"tool_use").is_none() {
         return Some(bytes);
     }
     let root: Fields = serde_json::from_slice(&bytes).ok()?;
     let mut edits = Vec::new();
     let mut valid = true;
-    visit(&root, Protocol::Messages, |raw| {
+    visit(&root, kind, |raw| {
         if let Ok(s) = serde_json::from_str::<String>(raw.get()) {
             if !s.trim_start().starts_with('{') || serde_json::from_str::<&RawValue>(&s).is_err() {
                 valid = false;

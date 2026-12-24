@@ -1,5 +1,6 @@
 //! Decode only when the caller and upstream speak different protocols.
 mod encode;
+pub mod gemini;
 pub(crate) mod history;
 mod messages;
 mod schema;
@@ -16,6 +17,7 @@ pub enum InputError {
     Invalid,
     PreviousResponse(String),
     ImageHandle,
+    NoCallableTools,
 }
 
 pub fn parse(source: Protocol, bytes: &[u8]) -> Result<Request, InputError> {
@@ -43,6 +45,9 @@ pub fn parse(source: Protocol, bytes: &[u8]) -> Result<Request, InputError> {
     {
         return Err(InputError::ImageHandle);
     }
+    if source == Protocol::Gemini {
+        return gemini::decode(v, true);
+    }
     decode(source, v).ok_or(InputError::Invalid)
 }
 
@@ -57,7 +62,7 @@ fn decode(source: Protocol, mut v: Value) -> Option<Request> {
     tools::lift(&mut v, source)?;
     let mut request = Request::default();
     match source {
-        Protocol::Messages => unreachable!(),
+        Protocol::Messages | Protocol::Gemini => unreachable!(),
         Protocol::Chat => {
             request.max_tokens = v["max_completion_tokens"]
                 .as_u64()
@@ -134,6 +139,9 @@ fn decode(source: Protocol, mut v: Value) -> Option<Request> {
     request.cache_key = v["prompt_cache_key"].as_str().map(str::to_owned);
     request.tier = v["service_tier"].as_str().map(str::to_owned);
     tools::parse(&mut request, &v, source)?;
+    if source == Protocol::Chat {
+        request.web_search |= v["web_search_options"].is_object();
+    }
     Some(request)
 }
 
@@ -304,12 +312,13 @@ fn result(id: &Value, output: &Value, interrupted: bool) -> Part {
     if content.is_empty() && !output.is_null() && !output.is_array() {
         content.push(Content::Text(output.to_string()).into());
     }
-    Content::Result {
+    let mut result = Part::from(Content::Result {
         call_id: string(id).into(),
         parts: content,
         failed: interrupted,
-    }
-    .into()
+    });
+    result.interrupted = interrupted;
+    result
 }
 
 pub(crate) fn arguments(v: &Value) -> String {

@@ -6,6 +6,9 @@ use std::collections::{HashMap, HashSet};
 /// Request a stream even for a JSON consumer. Both paths then use the same
 /// usage accounting, stop conditions and tool-call assembly.
 pub fn upstream(req: &Request, dest: Protocol, model: &str) -> Vec<u8> {
+    if dest == Protocol::Gemini {
+        return super::gemini::encode(req, model);
+    }
     if dest == Protocol::Messages {
         return super::messages::encode(req, model);
     }

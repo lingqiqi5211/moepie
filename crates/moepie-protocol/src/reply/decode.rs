@@ -1,3 +1,5 @@
+mod gemini;
+mod media;
 mod messages;
 use super::{Error, Event, LIMIT, arguments::Arguments, checked, kind::*, thought::Thought, usage};
 use crate::{
@@ -15,6 +17,9 @@ pub(super) struct Decoder {
     id: String,
     started: bool,
     answered: bool,
+    pub(super) gemini: gemini::State,
+    pub(super) client: Protocol,
+    media: media::State,
     messages: messages::State,
     choice: Option<u64>,
     calls: Vec<Arguments>,
@@ -36,9 +41,12 @@ fn index(v: &Value) -> Option<u64> {
 }
 
 impl Decoder {
-    pub fn new(wire: Protocol, id: &str) -> Self {
+    pub fn new(wire: Protocol, client: Protocol, id: &str) -> Self {
         Self {
             wire,
+            client,
+            gemini: Default::default(),
+            media: Default::default(),
             id: id.into(),
             started: false,
             answered: false,
@@ -62,11 +70,16 @@ impl Decoder {
         if self.wire != Protocol::Chat && !self.answered {
             self.answered = events.iter().any(|event| match event {
                 Event::Text(s) => !s.is_empty(),
-                Event::Call { .. } | Event::Stop(Stop::Limit | Stop::Filter) => true,
-                Event::Usage(u) => [u.input, u.output, u.cache_read, u.cache_write]
-                    .into_iter()
-                    .flatten()
-                    .any(|count| count != 0),
+                Event::Call { .. }
+                | Event::Image { .. }
+                | Event::Search(_)
+                | Event::Stop(Stop::Limit | Stop::Filter) => true,
+                Event::Usage(u) if self.wire != Protocol::Gemini => {
+                    [u.input, u.output, u.cache_read, u.cache_write]
+                        .into_iter()
+                        .flatten()
+                        .any(|count| count != 0)
+                }
                 _ => false,
             });
             if !self.answered && matches!(events.last(), Some(Event::Complete)) {
@@ -77,6 +90,9 @@ impl Decoder {
     }
 
     pub fn eof(&mut self) -> Result<Vec<Event>, Error> {
+        if self.wire == Protocol::Gemini {
+            return self.gemini_end();
+        }
         if self.wire == Protocol::Messages && self.messages.stopped {
             return self.check_reply(vec![Event::Complete]);
         }
@@ -113,6 +129,7 @@ impl Decoder {
             Err(error) => return Err(error),
         };
         match self.wire {
+            Protocol::Gemini => self.gemini(&v, &mut out)?,
             Protocol::Chat => self.chat(&v, false, &mut out)?,
             Protocol::Responses => self.responses(&v, &mut out)?,
             Protocol::Messages => self.messages(&v, &mut out)?,
@@ -130,6 +147,12 @@ impl Decoder {
                 self.chat(v, true, &mut out)?;
                 self.thought.finish(&mut out);
                 out.push(Event::Complete);
+            }
+            Protocol::Gemini => {
+                self.gemini(v, &mut out)?;
+                let mut out = self.check_reply(out)?;
+                out.extend(self.gemini_end()?);
+                return Ok(out);
             }
             Protocol::Messages => self.message_body(v, &mut out)?,
             Protocol::Responses => {
@@ -178,6 +201,9 @@ impl Decoder {
             }
             if !array(&d["tool_calls"]).is_empty() || !string(&choice["finish_reason"]).is_empty() {
                 self.thought.finish(out);
+            }
+            if self.client == Protocol::Gemini {
+                self.chat_media(d, out)?;
             }
             for (pos, call) in array(&d["tool_calls"]).iter().enumerate() {
                 let (slot, first, named) = if whole {
@@ -315,6 +341,9 @@ impl Decoder {
         done: bool,
         out: &mut Vec<Event>,
     ) -> Result<(), Error> {
+        if self.client == Protocol::Gemini && done {
+            self.response_media(item, slot, out)?;
+        }
         match string(&item["type"]) {
             "web_search_call" if !string(&item["action"]["query"]).is_empty() => {
                 self.answered = true

@@ -1,4 +1,6 @@
 mod blocks;
+mod gemini;
+mod media;
 use super::{
     Error, Event, LIMIT,
     custom::{self, Custom},
@@ -14,6 +16,7 @@ use std::collections::HashMap;
 
 pub(super) struct Encoder {
     client: Protocol,
+    gemini: gemini::State,
     stream: bool,
     model: String,
     id: String,
@@ -32,6 +35,7 @@ pub(super) struct Encoder {
 }
 
 enum Kind {
+    Extra(Value),
     Text,
     Thinking,
     Call {
@@ -55,7 +59,7 @@ impl Item {
         match self.kind {
             Kind::Text => json!({"type":"output_text","text":text,"annotations":[]}),
             Kind::Thinking => json!({"type":"summary_text","text":text}),
-            Kind::Call { .. } => Value::Null,
+            Kind::Call { .. } | Kind::Extra(_) => Value::Null,
         }
     }
 
@@ -68,6 +72,14 @@ impl Item {
         let mut item = json!({"id":self.id,"status":if done {"completed"} else {"in_progress"}});
         let parts = if done { vec![self.part(true)] } else { vec![] };
         match &self.kind {
+            Kind::Extra(value) => {
+                item.as_object_mut()
+                    .unwrap()
+                    .extend(value.as_object().unwrap().clone());
+                if !done {
+                    item.as_object_mut().unwrap().remove("result");
+                }
+            }
             Kind::Text => {
                 item["type"] = "message".into();
                 item["role"] = "assistant".into();
@@ -136,6 +148,7 @@ impl Encoder {
     pub fn new(client: Protocol, model: &str, stream: bool, id: &str, created: u64) -> Self {
         Self {
             client,
+            gemini: Default::default(),
             stream,
             model: model.into(),
             id: id.into(),
@@ -155,6 +168,9 @@ impl Encoder {
     }
 
     pub fn write(&mut self, events: Vec<Event>, out: &mut Vec<u8>) -> Result<(), Error> {
+        if self.client == Protocol::Gemini {
+            return self.gemini_events(events, out);
+        }
         if self.client == Protocol::Messages
             && matches!(events.first(), Some(Event::Start(_)))
             && let Some(Event::Usage(u)) = events.iter().find(|e| matches!(e, Event::Usage(_)))
@@ -231,6 +247,9 @@ impl Encoder {
                     };
                     self.chat_delta(out, json!({"tool_calls":[call]}), None);
                 }
+                Event::Image { mime, data } => self.image(out, mime, data)?,
+                Event::Search(s) => self.search(out, s)?,
+                Event::TextSignature(_) => (),
                 Event::ThinkingStart => self.fresh = true,
                 Event::Signature(sig)
                     if self.client == Protocol::Responses
@@ -259,6 +278,7 @@ impl Encoder {
                 Event::Stop(reason) => self.stop = reason,
                 Event::Complete => {
                     match self.client {
+                        Protocol::Gemini => unreachable!("Gemini has its own collector"),
                         Protocol::Messages => self.finish_message(out)?,
                         Protocol::Chat => self.finish_chat(out),
                         Protocol::Responses => self.finish_responses(out),
@@ -271,11 +291,13 @@ impl Encoder {
     }
 
     pub fn has_output(&self) -> bool {
-        !self.items.is_empty()
+        !self.items.is_empty() || !self.gemini.parts.is_empty()
     }
 
     pub fn failure(&mut self, out: &mut Vec<u8>, detail: &Value) {
-        if self.client == Protocol::Messages {
+        if self.client == Protocol::Gemini {
+            super::gemini_failure(out, detail);
+        } else if self.client == Protocol::Messages {
             self.fail_message(out, detail);
         } else if self.client == Protocol::Chat {
             super::chat_failure(out, detail, false);
@@ -355,6 +377,8 @@ impl Encoder {
             return Err(Error::Limit);
         }
         let prefix = match kind {
+            Kind::Extra(ref v) if v["type"] == "web_search_call" => "ws",
+            Kind::Extra(_) => "ig",
             Kind::Text => "msg",
             Kind::Thinking => "rs",
             Kind::Call { input: Some(_), .. } => "ctc",
@@ -381,7 +405,7 @@ impl Encoder {
                 ADDED,
                 json!({"output_index":i,"item":item.response(false,None,&self.aliases)}),
             );
-            if !matches!(item.kind, Kind::Call { .. }) {
+            if matches!(item.kind, Kind::Text | Kind::Thinking) {
                 let (event, key) = if matches!(item.kind, Kind::Text) {
                     (PART_ADDED, "content_index")
                 } else {
@@ -433,6 +457,7 @@ impl Encoder {
                     fields["delta"] = piece.into();
                     INPUT
                 }
+                Kind::Extra(_) => return Err(Error::Invalid),
                 Kind::Call { .. } => ARGS,
             };
             self.send(out, typ, fields);
@@ -552,8 +577,19 @@ impl Encoder {
             return;
         }
         let (mut text, mut thought, mut calls) = (String::new(), String::new(), Vec::new());
+        let mut extras = serde_json::Map::new();
         for item in &self.items {
             match &item.kind {
+                Kind::Extra(v) => {
+                    for (k, a) in v.as_object().unwrap() {
+                        extras
+                            .entry(k.clone())
+                            .or_insert_with(|| json!([]))
+                            .as_array_mut()
+                            .unwrap()
+                            .extend_from_slice(crate::array(a));
+                    }
+                }
                 Kind::Text => text.push_str(&item.text),
                 Kind::Thinking => thought.push_str(&item.text),
                 Kind::Call { id, name, input } => {
@@ -562,6 +598,7 @@ impl Encoder {
             }
         }
         let mut msg = json!({"role":"assistant","content":(!text.is_empty()).then_some(text)});
+        msg.as_object_mut().unwrap().extend(extras);
         if !thought.is_empty() {
             msg["reasoning_content"] = thought.into();
         }

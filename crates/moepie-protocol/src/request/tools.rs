@@ -195,6 +195,9 @@ pub(super) fn parse(req: &mut Request, v: &Value, source: Protocol) -> Option<()
             ("", std::slice::from_ref(tool))
         };
         for def in definitions {
+            if crate::gemini::native_tool(req, def, false) {
+                continue;
+            }
             let kind = match string(&def["type"]) {
                 "" | "function" => ToolKind::Function,
                 "custom" => ToolKind::Custom,

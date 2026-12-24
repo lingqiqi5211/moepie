@@ -15,7 +15,7 @@ use moepie_protocol::{
     Protocol,
     chat::Reply,
     ir::ToolAlias,
-    reply::{self, Error, Messages, Responses, Translation},
+    reply::{self, Error, Gemini, Messages, Responses, Translation},
 };
 use std::{
     collections::HashMap,
@@ -32,6 +32,7 @@ enum Codec {
     Chat(Reply),
     Messages(Messages),
     Responses(Responses),
+    Gemini(Gemini),
     Cross(Box<Translation>),
 }
 
@@ -42,6 +43,7 @@ impl Codec {
         model: &str,
         stream: bool,
         aliases: Option<HashMap<String, ToolAlias>>,
+        provider: &Provider,
     ) -> Self {
         let now = SystemClock.now();
         let id = format!(
@@ -51,9 +53,19 @@ impl Codec {
         );
         let created = now.as_second().max(0) as u64;
         match (aliases, client) {
-            (Some(aliases), _) => Self::Cross(Box::new(
-                Translation::new(client, dest, model, stream, &id, created).with_aliases(aliases),
-            )),
+            (Some(aliases), _) => {
+                let mut t = Translation::new(client, dest, model, stream, &id, created)
+                    .with_aliases(aliases);
+                if dest == Protocol::Gemini
+                    && let Some(store) = provider.signatures.clone()
+                {
+                    t = t.with_signature_sink(move |s| {
+                        store.keep(&moepie_protocol::signature::key(s), s)
+                    });
+                }
+                Self::Cross(Box::new(t))
+            }
+            (None, Protocol::Gemini) => Self::Gemini(Gemini::new(model)),
             (None, Protocol::Responses) => {
                 Self::Responses(Responses::new(model).with_identity(&id, created))
             }
@@ -64,6 +76,10 @@ impl Codec {
 
     fn read(&mut self, chunk: Option<&[u8]>, out: &mut Vec<u8>) -> Result<bool, Error> {
         let complete = match self {
+            Self::Gemini(g) => {
+                g.read(chunk, out)?;
+                false
+            }
             Self::Chat(c) => {
                 c.read(chunk, out)?;
                 c.complete()
@@ -86,6 +102,7 @@ impl Codec {
 
     fn interrupted(&mut self, out: &mut Vec<u8>) -> Error {
         match self {
+            Self::Gemini(g) => g.interrupted(out),
             Self::Chat(c) => c.interrupted(out),
             Self::Messages(m) => m.interrupted(out),
             Self::Responses(r) => r.interrupted(out),
@@ -103,6 +120,7 @@ impl Codec {
                 out.extend_from_slice(b"\n\n");
                 reply::chat_failure(out, &detail, cut);
             }
+            Self::Gemini(_) => reply::gemini_failure(out, &detail),
             Self::Messages(_) => reply::messages_failure(out, &detail),
             Self::Responses(r) => r.failure(out, &detail),
             Self::Cross(t) => t.failure(out, &detail),
@@ -210,6 +228,7 @@ impl Input {
             body.extend_from_slice(&bytes);
         }
         match codec {
+            Codec::Gemini(g) => g.whole(&body),
             Codec::Cross(t) => t.whole(&body),
             Codec::Messages(m) => m.whole(&body),
             Codec::Responses(n) => n.whole(&body),
@@ -256,7 +275,7 @@ pub(super) async fn respond(
         };
         return response.body(body).expect("static response headers");
     }
-    let mut codec = Codec::new(client, dest, model, stream, aliases);
+    let mut codec = Codec::new(client, dest, model, stream, aliases, provider);
     let body = if sse && output_stream {
         input.relay(codec, provider.clone())
     } else {

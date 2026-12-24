@@ -25,6 +25,10 @@ pub struct Request {
     pub cache_key: Option<String>,
     /// A flattened JSON schema or JSON object constraint.
     pub format: Option<Value>,
+    pub web_search: bool,
+    /// Native declarations and generation options without a portable equivalent.
+    pub google_tools: Vec<Value>,
+    pub generation: serde_json::Map<String, Value>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -70,6 +74,11 @@ pub struct Part {
     pub content: Content,
     pub cache: Option<CacheBoundary>,
     pub signature: Option<Opaque>,
+    /// Generated locally so a destination can supply its own placeholder.
+    pub interrupted: bool,
+    /// Name on a detached result, or media type of a remote image.
+    pub result_name: String,
+    pub media_type: String,
 }
 
 impl From<Content> for Part {
@@ -78,6 +87,9 @@ impl From<Content> for Part {
             content,
             cache: None,
             signature: None,
+            interrupted: false,
+            result_name: String::new(),
+            media_type: String::new(),
         }
     }
 }
@@ -149,6 +161,12 @@ impl Usage {
     }
 }
 
+#[derive(Default)]
+pub struct Search {
+    pub queries: Vec<String>,
+    pub hits: Vec<(String, String)>,
+}
+
 /// Call indexes are dense within one generation. The decoder maps wire IDs
 /// and sparse indexes before the collector sees any fragments.
 pub enum Event {
@@ -158,6 +176,12 @@ pub enum Event {
     Thinking(String),
     Signature(Opaque),
     Redacted(Opaque),
+    TextSignature(String),
+    Image {
+        mime: String,
+        data: String,
+    },
+    Search(Search),
     Call {
         index: usize,
         id: String,

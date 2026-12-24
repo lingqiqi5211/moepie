@@ -29,6 +29,7 @@ impl Item {
     fn block(&self, done: bool) -> Result<Value, Error> {
         let s = if done { self.text.as_str() } else { "" };
         Ok(match &self.kind {
+            Kind::Extra(v) => v.clone(),
             Kind::Thinking => json!({"type":"thinking","thinking":s,"signature":""}),
             Kind::Text => json!({"type":"text","text":s}),
             Kind::Call { id, name, .. } => {
@@ -53,6 +54,7 @@ impl Item {
 
     pub(super) fn delta(&self, out: &mut Vec<u8>, index: usize, s: &str) {
         let delta = match self.kind {
+            Kind::Extra(_) => return,
             Kind::Thinking => json!({"type":"thinking_delta","thinking":s}),
             Kind::Text => json!({"type":"text_delta","text":s}),
             Kind::Call { .. } => json!({"type":"input_json_delta","partial_json":s}),

@@ -101,20 +101,21 @@ fn select(
     model: &moepie_core::providers::Model,
     client: Protocol,
 ) -> Option<(Protocol, &reqwest::Url)> {
-    use Protocol::{Chat, Messages, Responses};
+    use Protocol::{Chat, Gemini, Messages, Responses};
     let p = &model.provider;
     let preferred = if moepie_protocol::claude_model(&model.upstream) && p.anthropic.is_some() {
         Messages
     } else {
         client
     };
-    [preferred, Chat, Responses, Messages]
+    [preferred, Chat, Responses, Messages, Gemini]
         .into_iter()
         .find_map(|wire| {
             let url = match wire {
                 Chat => &p.chat,
                 Responses => &p.responses,
                 Messages => &p.anthropic,
+                Gemini => &p.gemini,
             };
             url.as_ref().map(|url| (wire, url))
         })
@@ -148,7 +149,7 @@ pub(super) async fn infer(
     let (payload, aliases) = if dest == client {
         (input.native(&model.upstream, client), None)
     } else {
-        let ir = match request::parse(client, &body) {
+        let mut ir = match request::parse(client, &body) {
             Ok(ir) => ir,
             Err(request::InputError::PreviousResponse(id)) => {
                 let status = StatusCode::BAD_REQUEST;
@@ -166,10 +167,19 @@ pub(super) async fn infer(
                     "The upstream needs an image URL or data URL instead of a Responses file ID",
                 );
             }
+            Err(request::InputError::NoCallableTools) => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "no callable tools match allowedFunctionNames",
+                );
+            }
             Err(request::InputError::Invalid) => {
                 return error(StatusCode::BAD_REQUEST, "invalid input for translation");
             }
         };
+        if dest == Protocol::Gemini {
+            moepie_protocol::gemini::restore(&mut ir, |k| provider.signatures.as_ref()?.load(k));
+        }
         (
             request::upstream(&ir, dest, &model.upstream),
             Some(ir.aliases),
@@ -178,16 +188,32 @@ pub(super) async fn infer(
 
     // Construct a fresh request. Neither gateway credentials nor auxiliary
     // headers (cookies, working directories, proxy data) belong at the vendor.
+    let mut target = url.clone();
+    if dest == Protocol::Gemini {
+        let name = model
+            .upstream
+            .strip_prefix("models/")
+            .unwrap_or(&model.upstream);
+        target
+            .path_segments_mut()
+            .expect("validated URL")
+            .push(&format!("{name}:streamGenerateContent"));
+        target.set_query(Some("alt=sse"));
+    }
     let mut request = g
         .client
-        .post(url.clone())
+        .post(target)
         .header(CONTENT_TYPE, "application/json")
         .header(ACCEPT, "application/json, text/event-stream")
         .body(payload);
     if dest == Protocol::Messages {
         request = messages::headers(request, url, &headers, provider.key());
     } else if let Some(key) = provider.key() {
-        request = request.bearer_auth(key);
+        request = if dest == Protocol::Gemini {
+            request.header("x-goog-api-key", key)
+        } else {
+            request.bearer_auth(key)
+        };
     }
     // 0.1.17's upstreamHeaderWait applies before the response starts. A
     // provider may be silent much longer while producing the next body chunk.

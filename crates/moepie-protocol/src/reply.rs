@@ -5,6 +5,8 @@ mod custom;
 mod decode;
 mod encode;
 mod failure;
+mod gemini;
+pub use gemini::{Gemini, failure as gemini_failure};
 mod messages;
 mod native;
 mod thought;
@@ -49,9 +51,18 @@ impl Translation {
     ) -> Self {
         Self {
             frames: sse::Frames::default(),
-            decoder: Decoder::new(upstream, id),
+            decoder: Decoder::new(upstream, client, id),
             encoder: Encoder::new(client, model, stream, id, created),
         }
+    }
+
+    /// Only a successful persistence operation permits emitting a short reference.
+    pub fn with_signature_sink(
+        mut self,
+        keep: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.decoder.gemini.keep = Some(Box::new(keep));
+        self
     }
 
     pub fn with_aliases(
@@ -98,7 +109,7 @@ impl Translation {
         self.frames.read(chunk, |record| {
             let data = sse::data(record);
             // Chat and Responses determine failure from the data payload.
-            if self.decoder.wire == Protocol::Messages {
+            if matches!(self.decoder.wire, Protocol::Messages | Protocol::Gemini) {
                 sse::check_error(record, &data)?;
             }
             if data.is_empty() {

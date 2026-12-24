@@ -44,6 +44,7 @@ struct ProviderConfig {
     chat: Option<String>,
     responses: Option<String>,
     anthropic: Option<String>,
+    gemini: Option<String>,
     key: Option<String>,
     models: Vec<String>,
 }
@@ -55,6 +56,8 @@ pub struct Provider {
     pub chat: Option<Url>,
     pub responses: Option<Url>,
     pub anthropic: Option<Url>,
+    pub gemini: Option<Url>,
+    pub signatures: Option<Arc<fs_store::Signatures>>,
     key: Option<String>,
 }
 
@@ -82,10 +85,20 @@ impl Catalog {
         let bytes = fs_store::read(path)
             .map_err(|_| ConfigError::Read)?
             .ok_or(ConfigError::Read)?;
-        Self::parse(&bytes)
+        let dir = path
+            .parent()
+            .map(|p| Arc::new(fs_store::Signatures::new(p)));
+        Self::parse_with_store(&bytes, dir)
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self, ConfigError> {
+        Self::parse_with_store(bytes, None)
+    }
+
+    fn parse_with_store(
+        bytes: &[u8],
+        signatures: Option<Arc<fs_store::Signatures>>,
+    ) -> Result<Self, ConfigError> {
         let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
         let config: Config = serde_json::from_slice(bytes).map_err(|e| ConfigError::Syntax {
             line: e.line(),
@@ -114,7 +127,8 @@ impl Catalog {
                 }),
                 &["v1", "messages"],
             )?;
-            if chat.is_none() && responses.is_none() && anthropic.is_none() {
+            let gemini = resolve(p.gemini.map(gemini_base), &["models"])?;
+            if chat.is_none() && responses.is_none() && anthropic.is_none() && gemini.is_none() {
                 return Err(ConfigError::Endpoint(number));
             }
             if p.key
@@ -133,6 +147,8 @@ impl Catalog {
                 chat,
                 responses,
                 anthropic,
+                gemini,
+                signatures: signatures.clone(),
             });
             for upstream in p.models {
                 let id = format!("{}/{upstream}", provider.id);
@@ -164,6 +180,32 @@ impl Catalog {
         self.lookup(id)
             .or_else(|| self.bare.get(id).map(|&i| &self.models[i]))
     }
+}
+
+// A pasted model endpoint, a list endpoint and a versioned base all
+// identify the same provider. Validate the resulting URL like every other API.
+fn gemini_base(input: String) -> String {
+    let mut base = input.trim().trim_end_matches('/').to_owned();
+    if !base.contains("://") && !base.is_empty() {
+        base.insert_str(0, "https://");
+    }
+    let Ok(url) = Url::parse(&base) else {
+        return base;
+    };
+    let path = url.path();
+    if let Some((prefix, tail)) = path.rsplit_once("/models")
+        && (tail.is_empty() || tail.strip_prefix('/').is_some_and(|p| !p.contains('/')))
+    {
+        let mut base = url.clone();
+        base.set_path(if prefix.is_empty() { "/v1beta" } else { prefix });
+        base.set_query(None);
+        base.set_fragment(None);
+        return base.into();
+    }
+    if path == "/" && url.query().is_none() && url.fragment().is_none() {
+        base.push_str("/v1beta");
+    }
+    base
 }
 
 fn valid_name(id: &str) -> bool {

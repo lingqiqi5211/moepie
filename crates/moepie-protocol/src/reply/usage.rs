@@ -4,6 +4,20 @@ use serde_json::{Value, json};
 pub(crate) fn read(v: &Value, wire: Protocol) -> Usage {
     let (input, output, detail, thought) = match wire {
         Protocol::Messages => return read_messages(v),
+        Protocol::Gemini => {
+            let cache = v["cachedContentTokenCount"].as_u64();
+            let thought = v["thoughtsTokenCount"].as_u64();
+            let output = v["candidatesTokenCount"].as_u64();
+            return Usage {
+                input: v["promptTokenCount"].as_u64().max(cache),
+                output: output
+                    .or(thought)
+                    .map(|_| output.unwrap_or(0).saturating_add(thought.unwrap_or(0))),
+                cache_read: cache,
+                reasoning: thought,
+                ..Usage::default()
+            };
+        }
         Protocol::Chat => (
             "prompt_tokens",
             "completion_tokens",
@@ -89,6 +103,17 @@ pub(super) fn write(usage: Usage, wire: Protocol) -> Value {
     let prompt = json!({"cached_tokens":usage.cache_read.unwrap_or_default(),"cache_write_tokens":usage.cache_write.unwrap_or_default()});
     let completion = json!({"reasoning_tokens":usage.reasoning.unwrap_or_default()});
     match wire {
+        Protocol::Gemini => {
+            let reasoning = usage.reasoning.unwrap_or_default();
+            let mut v = json!({"promptTokenCount":input,"candidatesTokenCount":output.saturating_sub(reasoning),"totalTokenCount":total});
+            if reasoning != 0 {
+                v["thoughtsTokenCount"] = reasoning.into();
+            }
+            if let Some(n) = usage.cache_read.filter(|n| *n != 0) {
+                v["cachedContentTokenCount"] = n.into();
+            }
+            v
+        }
         Protocol::Messages => {
             let read = usage.cache_read.unwrap_or_default();
             let write = usage.cache_write.unwrap_or_default();

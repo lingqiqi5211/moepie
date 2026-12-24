@@ -118,6 +118,7 @@ pub(super) fn decode(v: &Value) -> Option<Request> {
     let turns = v["messages"].as_array()?;
     turns::decode(&mut req, turns)?;
     for t in array(&v["tools"]) {
+        req.web_search |= string(&t["type"]).starts_with("web_search");
         if !matches!(string(&t["type"]), "" | "custom") && t["input_schema"].is_null() {
             continue;
         }

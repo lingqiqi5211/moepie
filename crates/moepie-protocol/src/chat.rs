@@ -109,6 +109,7 @@ impl<'a> Request<'a> {
         let mut changes = Vec::new();
         let mut roles = false;
         match protocol {
+            Protocol::Gemini => return crate::gemini::native(self.original).unwrap_or_default(),
             Protocol::Chat => {
                 if let Some(messages) = self.envelope.messages
                     && messages.get().contains("\"tools\"")
@@ -195,6 +196,7 @@ impl<'a> Request<'a> {
         // fitEffort in 0.1.17 resolves the ultra alias before consulting
         // model levels. Do not reserialize the surrounding reasoning object.
         let effort = match protocol {
+            Protocol::Gemini => None,
             Protocol::Messages => self
                 .envelope
                 .output_config

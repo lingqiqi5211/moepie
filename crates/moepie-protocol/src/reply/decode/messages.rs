@@ -66,6 +66,9 @@ impl Decoder {
     fn message_block(&mut self, slot: u64, b: &Value, out: &mut Vec<Event>) -> Result<(), Error> {
         self.by_index.remove(&slot);
         self.messages.inline.remove(&slot);
+        if self.client == Protocol::Gemini {
+            self.message_media(b, out)?;
+        }
         match string(&b["type"]) {
             "image" | "web_search_tool_result" => self.answered = true,
             "text" => out.push(Event::Text(string(&b["text"]).into())),
