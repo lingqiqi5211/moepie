@@ -52,17 +52,47 @@ The files are under `tests/unit-rust/tests/` unless the table gives another path
 | Unavailable | `usage_recovery.rs` | `unavailable_export_at_creation_recovers_even_while_idle` |
 | Sharing violation | `usage_recovery.rs` | `exclusively_open_export_does_not_block_the_ledger` (Windows) |
 | Restore | `usage_recovery.rs` | `restoring_an_older_database_keeps_the_newer_export_in_place` |
+| Peak | `pricing.rs` | `weekday_peaks_observe_split_hours_weekends_and_chinese_holidays` |
+| Tier | `pricing.rs` | `whole_prompt_tier_and_hourly_write_split_apply_after_scaling` |
+| Fallback | `pricing.rs` | `own_then_recorded_then_served_then_effort_family` |
+| Billing | `usage_billing.rs` | `every_read_prices_history_at_the_calls_hour_without_rewriting_records` |
+| Clear | `usage_billing.rs` | `clears_are_inclusive_durable_and_only_change_the_view` |
+| Validation | `usage_ingest.rs` | `report_validates_in_field_order_before_any_write` |
+| Replay | `usage_ingest.rs` | `report_keeps_speed_cost_unicode_and_accepted_positions_after_replay` |
+| Backfill | `usage_ingest.rs` | `report_backfills_five_thousand_on_their_original_days_and_rolls_back_on_error` |
+| Concurrent reports | `usage_ingest.rs` | `simultaneous_posts_and_gateway_calls_keep_only_one_of_each_reported_id` |
+| CSV | `usage_csv.rs` | `csv_matches_the_header_offsets_empty_cells_and_go_quoting` |
+| Streaming | `usage_csv.rs` | `csv_stops_at_the_first_write_failure_before_visiting_bad_rows` |
+| Swap | `usage_csv.rs` | `swap_compares_wire_names_listed_ids_versions_and_deployments` |
+| Boundary | `budget_limits.rs` | `local_midnight_monday_month_end_and_fixed_cycles_have_distinct_boundaries` |
+| Policy | `budget_limits.rs` | `edits_preserve_cycles_reject_duplicate_windows_and_reset_one_or_all` |
+| Estimate | `budget_limits.rs` | `reservation_prices_use_reachable_ids_then_highest_served_then_thirty` |
+| Windows | `budget.rs` | `coincident_windows_share_holds_and_report_the_last_exhausted_reset` |
+| Spend | `budget.rs` | `spend_uses_uncleared_raw_calls_original_prices_and_only_new_ids` |
+| Settlement | `budget.rs` | `issuer_rejection_rolls_back_child_and_cost_holds_settle_atomically` |
+| Key burst | `budget.rs` | `key_bursts_stop_at_the_held_amount_for_bare_and_qualified_names` |
+| Provider burst | `budget.rs` | `parallel_provider_attempts_use_mean_cost_and_never_leak_reservations` |
+| Refusal | `budget.rs` | `unreadable_policy_or_database_never_falls_back_to_unlimited` |
+| Owner | `budget.rs` | `helper_program` |
+| Processes | `budget.rs` | `two_processes_reserve_then_settle_once_and_recover_after_restart` |
+| Drain | `usage_shutdown.rs` | `drop_retries_all_batches_when_another_connection_releases_after_two_seconds` |
+| Deadline | `usage_shutdown.rs` | `close_limits_retries_and_counts_the_pending_batch_and_queue_only` |
+| Reprice | `usage_cache.rs` | `price_snapshot_alone_invalidates_cached_totals` |
+| Partial | `usage_cache.rs` | `partial_first_page_never_satisfies_a_larger_group_query` |
+| Zone | `usage_cache.rs` | `identical_range_and_unit_use_each_viewers_midnight` |
+| Anchor | `usage_recovery.rs` | `idle_export_reanchors_extra_bytes_before_any_new_call` |
+| Edited line | `usage_recovery.rs` | `equal_length_last_line_edit_becomes_part_of_the_opaque_prefix` |
+| Checkpoint | `usage_recovery.rs` | `complete_line_before_a_stale_checkpoint_and_user_append_is_not_replayed` |
 
 `usage.Append` in 0.1.17 ignored log write errors and tried again on subsequent calls. SQLite retains the pending batch across temporary write errors. Export failure is visible independently and a repaired destination catches up from committed rows. An incomplete legacy line gets a newline so the next record remains readable. Neither the old log prefix nor user additions are imported by this recovery step. A deleted file can be rebuilt only from records already in SQLite. Opening a database with damaged pages still returns an error.
 
 ## Other owners and retired mechanisms
 
-| Name | Work that remains outside batch 6a |
+| Name | Work beyond the T1-5 ledger |
 | --- | --- |
 | Protocol | T1-1 and T1-2 (batches 1–3) extract stream events, vendor counters and protocol-specific evidence. Batch 7 passes the results to core. |
 | Catalog | T1-3 (4a/4b, F7) supplies identity, current names, aliases, endpoint mappings and vendor equivalence. Batch 7 applies them to the legacy read model. |
 | Routing | T1-4 (5) owns live speed selection, purpose, fallback, attempts, affinity and route history. |
-| 6b | Second part of T1-5, including price lookup, budgets, reported input and deduplication, CSV and clearing statistics. Stored optional values in 6a do not estimate a price. |
 | Service | T1-6 (7) integrates event collection, authorization, observer lifecycle and legacy HTTP handlers. D6 covers usage GET and POST. D7 covers keys and self-service. D10 covers the guards. |
 | 8 | T1-7 (L3) imports prior history from the snapshot. 6a preserves a pre-existing file prefix and never counts it by itself. |
 | CLI | T1-8 (9, C12) parses command arguments and prints the reports. |
@@ -76,23 +106,58 @@ The files are under `tests/unit-rust/tests/` unless the table gives another path
 
 The numbered references above use the feature checklist. N5 retires private GUI routes and N7 retires anonymous usage telemetry. Neither is a reason to add a reader, uploader or hidden reporting setting.
 
+## `internal/access` and `internal/budget`
+
+The service supplies the access-policy store, the caller and issuer identities, the request clock and the normalized model. An unavailable policy or database refuses admission. SQLite tests use temporary on-disk ledgers. Processes also kills a holder, verifies recovery and reopens after two separate processes settle.
+
+| Go file | Function | What the reference checks | Rust evidence or disposition |
+| --- | --- | --- | --- |
+| `access/limit_test.go` | `TestLimitWindow` | Local day, Monday and first of month. | Boundary |
+| `access/limit_test.go` | `TestLimitValid` | Empty caps, default day, validation, normalization and precision. | Policy |
+| `access/limit_test.go` | `TestLimitDaysCycle` | Elapsed days across DST, clock rollback and missing anchor. | Boundary |
+| `access/limit_test.go` | `TestLimitCalendarReset` | A reset advances the current start only. | Policy, Windows |
+| `access/limit_test.go` | `TestLimitSetAndReset` | Preserve the anchor on cap edits, replace it on cycle changes and reset. | Policy. Service owns legacy key files, renames, reloads and missing-key errors. |
+| `access/limit_test.go` | `TestLimitHoursCycle` | Elapsed hours, bounded lengths and clearing irrelevant fields. | Boundary, Policy. CLI and Service supply wording. |
+| `access/limit_test.go` | `TestLimitHoursSetAndReset` | Switch from days to hours, change length and reset. | Policy, Boundary. Service persists the policy. |
+| `access/limit_test.go` | `TestSeveralLimits` | Preserve order, reject duplicates and excess entries, edit and reset individual caps. | Policy, Windows. Service maps the legacy first limit and additional limits. |
+| `budget/main_test.go` | `TestMain` | Isolated homes and configuration. | Harness |
+| `budget/budget_test.go` | `TestCostLimitCountsTheRateWindow` | A call counts at the price in effect when it ran. | Spend, Billing. Catalog supplies the local window. |
+| `budget/hold_price_test.go` | `TestReserveHoldsCostOfBareModel` | A large call blocks the second. Seven small calls may overlap before the eighth is held. | Key burst |
+| `budget/hold_price_test.go` | `TestReserveBareModelBurstStopsAtTheCap` | 32 concurrent requests admit one large or seven small requests. Release all holds. | Key burst |
+| `budget/hold_price_test.go` | `TestHoldPriceOfEveryName` | Qualified, bare, effort, group, stand-in and unknown names. | Estimate for candidate rates. Routing resolves names and membership. |
+| `budget/hold_price_test.go` | `TestHoldPriceWithNothingPriced` | Reserve at USD 30 per million with no priced destinations. | Estimate, Owner |
+| `budget/hold_price_test.go` | `TestHoldPriceAtTheTier` | Raise the input rate only above the prompt threshold. | Estimate |
+| `budget/hold_price_test.go` | `TestBareModelHoldSettlesAtTheCallsCost` | Replace the initial estimate with real spend and enforce the resulting balance. | Key burst, Settlement |
+
+## `internal/catalog` arithmetic
+
+| Go file | Function | What the reference checks | Rust evidence or disposition |
+| --- | --- | --- | --- |
+| `peak_test.go` | `TestPeakHours` | Two daily ranges, weekends, zones and Chinese holidays. | Peak, Tier. The ledger requires a call time. |
+| `peak_test.go` | `TestPriceIn` | Double all rates once at peak and leave fixed prices unchanged. | Peak, Tier. Applying a rate never mutates the price snapshot. |
+| `peak_test.go` | `TestCNHolidaysCoverThisYear` | Validate the current year's published holidays. | Peak pins 2026 dates and the fallback. Update the schedule when a new calendar is published. |
+| `price_tiers_test.go` | `TestPriceTiers` | Include cache in the strict threshold, multiply all components and infer Claude writes. | Tier, Estimate. Catalog parses and normalizes input data. |
+| `price_tiers_test.go` | `TestCostSplit` | Clamp hourly writes and use the stated or inferred hourly rate. | Tier |
+| `price_tiers_test.go` | `TestPriceJSON` | Read legacy and partial price objects and round-trip full prices. | Catalog owns the data format and defaulting. |
+| `pricememo_test.go` | `TestPricedOnceALoad` | Cache hits and misses within one catalog load. Replace results on reload. | Catalog owns lookup memoization. Reprice checks snapshot replacement at the ledger. |
+
 ## `internal/usage`
 
 389 tests and one test harness. The file-based optimizations below are recorded to make the change of storage explicit.
 
 | Go file | Function | What the reference checks | Rust evidence or disposition |
 | --- | --- | --- | --- |
-| `accounts_test.go` | `TestSummaryByAccount` | Scopes labels to providers, recovers old host labels, separates missing labels, ranks by tokens and prices the selected month. | Scope, Groups, Days. Price and ranking belong to 6b and View. |
-| `accounts_test.go` | `TestLedgerByAccount` | Email may span providers. Intersect with provider, match case-insensitive text, export the account after the key name. | Filter, Scope. Search in View, CSV in 6b. |
+| `accounts_test.go` | `TestSummaryByAccount` | Scopes labels to providers, recovers old host labels, separates missing labels, ranks by tokens and prices the selected month. | Scope, Groups, Days, Billing. View owns ranking. |
+| `accounts_test.go` | `TestLedgerByAccount` | Email may span providers. Intersect with provider, match case-insensitive text, export the account after the key name. | Filter, Scope, CSV. View owns search. |
 | `accounts_test.go` | `TestRequestPageByAccount` | Repeating the account filter returns both historical rows. Other choices stay visible and missing labels appear only in summary. | Groups, Filter. Choice lists in View. |
 | `agy_match_test.go` | `TestAgyStepThroughMagpieCountedOnce` | Count the gateway copy of an Agy step once and keep an unrelated direct step. | Sessions |
 | `agy_match_test.go` | `TestAgyStepThroughTheAppsGatewayCountedOnce` | Recognize an Agy step sent via the app gateway. | Sessions |
 | `agy_match_test.go` | `TestAntigravityAppCallThroughMagpieCountedOnce` | Distinguish a gateway app call from a call straight to Google. | Sessions |
 | `agy_served_test.go` | `TestAgyLogRecordServedModel` | Preserve requested variant vs served family and detect a different reply model on native rows. | Sessions, Catalog |
-| `agy_served_test.go` | `TestDirectAntigravityCallsPricedAsTheSubscription` | Use subscription pricing only for direct Antigravity agents. | Sessions, 6b |
+| `agy_served_test.go` | `TestDirectAntigravityCallsPricedAsTheSubscription` | Use subscription pricing only for direct Antigravity agents. | Sessions and Catalog identify direct Antigravity traffic. Fallback applies a supplied subscription rate. |
 | `agy_step_window_test.go` | `TestAgyStepWindowIsTheMatchers` | Use the same longest step duration in the reader and matcher. | Sessions |
 | `archive_row_test.go` | `TestRowKeepsArchive` | All 80 archive pointers and input counts survive packing. | Fields, Filter for the reference. Pack retired. |
-| `block_price_test.go` | `TestPricedBlocksSharedWhileHeld` | Share priced blocks only while held and keep different pricers apart. | Pack retired. Pricing in 6b. |
+| `block_price_test.go` | `TestPricedBlocksSharedWhileHeld` | Share priced blocks only while held and keep different pricers apart. | Reprice, Billing. Pack retired. |
 | `block_price_test.go` | `TestPricedBlocksGoWithTheScratch` | Releasing scratch evicts the priced block without invalidating a held reader. | Pack retired |
 | `block_price_test.go` | `TestMatchScratchGoesPricedBlocksStay` | Release idle pairing scratch independently of live priced blocks. | Pack retired |
 | `cache_bounds_test.go` | `TestUsageSameSizeAndMtimeRewrite` | Detect a same-length edit even when mtime is restored. | File cache retired |
@@ -109,19 +174,19 @@ The numbered references above use the feature checklist. N5 retires private GUI 
 | `cache_fields_test.go` | `TestRecordAlwaysCarriesCacheTokens` | Both zero cache counters and populated counters are present on disk. | Defaults, Fields |
 | `cache_unknown_test.go` | `TestCacheUnknownKeptInTheLedger` | Respect explicit unknown, counted misses, pre-flag Kiro IDs and Kiro rows with actual counts. | Cache |
 | `cache_unknown_test.go` | `TestHitRateLeavesUncountedOut` | Leave uncounted prompts out of mixed hit rates and return no rate for all unknown. | Cache |
-| `caller_provider_test.go` | `TestProviderAndCallerIdentitiesRemainIndependent` | Separate caller and provider key totals, intersect route and caller, preserve explicit identity names and CSV order. | Scope, Filter, Fields. CSV in 6b. |
+| `caller_provider_test.go` | `TestProviderAndCallerIdentitiesRemainIndependent` | Separate caller and provider key totals, intersect route and caller, preserve explicit identity names and CSV order. | Scope, Filter, Fields, CSV. |
 | `caller_provider_test.go` | `TestPackedRequestPageCallerAndRouteIdentity` | Switching filters on 80 rows keeps route and key fields and both caller choices. | Scope, Filter. Choice lists in View. Pack retired. |
 | `caller_provider_test.go` | `TestCallerPageKeepsUnattributedSessionsSeparate` | Report caller keys separately from unattributed native calls. | Groups for missing attribution. Sessions for merging. |
 | `caller_provider_test.go` | `TestCallerKeySplitAndNone` | Caller and missing-caller filters partition rows, including native sessions. | Filter, Groups for exact dimensions. Sessions for native rows. |
-| `claude_code_price_test.go` | `TestClaudeCodeSessionCallsAtAnthropicsPrice` | Price three native Claude Code rows at Anthropic rates. | Sessions, 6b |
-| `cleared_test.go` | `TestClearedUsageLeavesThePages` | Cleared models and aliases disappear from usage pages. | 6b |
+| `claude_code_price_test.go` | `TestClaudeCodeSessionCallsAtAnthropicsPrice` | Price three native Claude Code rows at Anthropic rates. | Sessions and Catalog supply the native identities and rates. Tier computes the supplied tariff. |
+| `cleared_test.go` | `TestClearedUsageLeavesThePages` | Cleared models and aliases disappear from usage pages. | Clear, Spend. View builds the heatmap from visible day points. |
 | `client_agents_test.go` | `TestClientCountedAsAgent` | Changing a client mapping regroups old calls across pages, routing and sessions, retaining the original name. Removing it reverses the change. | Client mapping |
 | `clock_test.go` | `TestPeriodsReadTheClock` | Today, page, ledger and series all follow the test clock. | Days, Speed with explicit instants. Service supplies the clock. |
 | `clock_test.go` | `TestAnswerReadsTheClockOnce` | Each answer samples the clock once, even when checking session history. | Days takes a supplied instant. Service and Sessions own sampling. |
 | `codex_actors_test.go` | `TestCodexActorsTakeFourBytesARow` | Codex actors round trip in a small shared table and survive cloning. | Sessions. Pack retired. |
 | `codex_cache_write_test.go` | `TestCodexCacheWriteMatchesGatewayCall` | Deduplicate a Codex cache write seen by the gateway and native reader, including page breakdowns. | Sessions |
 | `codex_cache_write_test.go` | `TestCodexCacheWriteNotInInput` | Native cache writes remain separate from input and cache reads. | Sessions |
-| `codex_compaction_test.go` | `TestCodexCompactionLedgerCorrelationAndDuplicateMerge` | Correlate and merge duplicate compaction events in either order without changing counts or costs. | Sessions, 6b |
+| `codex_compaction_test.go` | `TestCodexCompactionLedgerCorrelationAndDuplicateMerge` | Correlate and merge duplicate compaction events in either order without changing counts or costs. | Sessions owns pairing and duplicate merging. Billing prices the resulting calls. |
 | `codex_compaction_test.go` | `TestCodexRequestPageDoesNotMutateSharedCompactionChunks` | Resolving compaction for one page never changes shared chunks for another. | Sessions. Pack retired. |
 | `codex_compaction_test.go` | `TestCodexLateCompactionMarkerInvalidatesRequestAndEffortCaches` | Late compaction markers refresh page, effort and direct usage. | Sessions |
 | `codex_compaction_test.go` | `TestCodexCallWithoutResponseIDHasNoCompactionState` | Calls without response IDs have no compaction field. An explicit false remains meaningful. | Defaults, Fields for wire states. Sessions for inference. |
@@ -149,7 +214,7 @@ The numbered references above use the feature checklist. N5 retires private GUI 
 | `codex_identity_test.go` | `TestCodexNewThreadKeepsReadChunks` | Adding a new thread keeps previously read chunks and opens just the new rollout. | Sessions. Pack retired. |
 | `codex_pairs_ids_test.go` | `TestPairsReadOnlyChunksTheGatewayNamed` | Pairing opens only chunks named by the gateway. | Sessions. Pack retired. |
 | `codex_pairs_ids_test.go` | `TestPairsAllocateNoPickAnID` | Pairing matches all IDs within the per-ID allocation limit. | Sessions. Pack retired. |
-| `codex_review_free_test.go` | `TestAutoReviewFreeOnChatGPT` | Treat ChatGPT auto-review as free while keeping other providers and models priced correctly. | Sessions, 6b |
+| `codex_review_free_test.go` | `TestAutoReviewFreeOnChatGPT` | Treat ChatGPT auto-review as free while keeping other providers and models priced correctly. | Catalog supplies the ChatGPT-only free rate. Fallback and Billing retain zero. Sessions owns native reviews. |
 | `codex_used_test.go` | `TestCodexUsed` | Return the ordered Codex models used and narrow by key. | Service and Sessions. Filter covers key selection only. |
 | `cold_split_test.go` | `TestFirstBuildPairsSpans` | Partition a cold build into spans without changing page, heatmap or effort results. | Sessions. Pack retired. |
 | `cold_split_test.go` | `TestFirstBuildPairsOnceForPageAndEffort` | First page and effort builds share pairing work. | Sessions. Pack retired. |
@@ -173,9 +238,9 @@ The numbered references above use the feature checklist. N5 retires private GUI 
 | `gateway_sessions_test.go` | `TestGatewaySessionsCacheRefreshAndOwnership` | Refresh after changes while preserving independent ownership of modified daily points. | Sessions. Pack retired. |
 | `gateway_sessions_test.go` | `TestClientRequestPrefixedSessionsCount` | A real client session starting with request- survives summary, routing and lookup. | Sessions and routing 5. No prefix filter in core. |
 | `gateway_sessions_test.go` | `TestGatewaySessionsNativeIdentityWins` | A native session takes precedence over the matching gateway projection. | Sessions |
-| `gateway_sessions_test.go` | `TestGatewaySessionsCachePricesWindowsAndRewrite` | Windows, price and history rewrites refresh cached gateway sessions. | Sessions, 6b. File cache retired. |
+| `gateway_sessions_test.go` | `TestGatewaySessionsCachePricesWindowsAndRewrite` | Windows, price and history rewrites refresh cached gateway sessions. | Billing, Reprice. Sessions owns session materialization. File cache retired. |
 | `gateway_sessions_test.go` | `TestGatewayWindowsShareOneProjection` | Concurrent gateway windows share one projection with matching session start times. | Sessions. Pack retired. |
-| `glm54_price_test.go` | `TestGLM54UsageRowPriced` | Price GLM 5.4 input, output and cache reads for the resolved provider. | 6b |
+| `glm54_price_test.go` | `TestGLM54UsageRowPriced` | Price GLM 5.4 input, output and cache reads for the resolved provider. | Tier for arithmetic. Catalog owns the GLM fixtures and equivalent names. |
 | `growing_rewrite_test.go` | `TestLogGrowingRewriteThenAppend` | A growing replacement followed by append matches a cold read for either writer. | File cache retired |
 | `heat_before_test.go` | `TestHeatBeforeKeptBySerial` | Reuse pre-cut heat by serial and open only changed chunks. | Pack retired |
 | `heat_pairs_test.go` | `TestHeatmapPairsAsAllDoes` | Pair the heatmap like All, in either build order, without counting duplicates. | Sessions, View |
@@ -198,23 +263,23 @@ The numbered references above use the feature checklist. N5 retires private GUI 
 | `incremental_log_test.go` | `TestCachedSummaryRemainsCallerOwned` | Changing a returned series or group leaves the cached answer intact. | Pack retired. Owned Rust values per query. |
 | `incremental_log_test.go` | `TestAppendDoesNotWaitForIndexBuild` | Append completes while an index build stalls. | Queue for a blocked real writer. File cache retired. |
 | `kept_strings_test.go` | `TestSessionCachesHoldNoDecodedBlocks` | Kept session data releases decoded blocks. | Sessions. Pack retired. |
-| `keys_test.go` | `TestKeyUsageKeepsIdentityAndPrices` | Group seven calls under their historical provider keys, keep key identity, assign prices and filter rows. | Scope, Filter, Fields. Price in 6b. |
-| `kimi_code_cost_test.go` | `TestKimiCodeCost` | Resolve the Kimi Code model and price for each call. | 6b |
-| `ledger_test.go` | `TestLedger` | Order four monthly rows, total failures, preserve requested and served IDs, filter, detect swaps, price, export CSV. | Cursor, Fields, Filter, Totals. Swap labels and search in View, pricing and CSV in 6b. |
-| `ledger_test.go` | `TestSubscriptionListPrice` | Price known subscription models at list rates and leave one unknown unpriced across summaries. | 6b |
-| `ledger_test.go` | `TestLedgerWithSessionLogCalls` | Deduplicate native and gateway rows, preserve errors, providers and models, filter, price and export. | Sessions, 6b |
-| `ledger_test.go` | `TestLedgerSeries` | Sum errors, tokens, cache and price by hour and day, fill gaps and begin long weeks on Monday. | Speed, Days, Totals for hour and day inputs. Costs in 6b, week selection in View. |
+| `keys_test.go` | `TestKeyUsageKeepsIdentityAndPrices` | Group seven calls under their historical provider keys, keep key identity, assign prices and filter rows. | Scope, Filter, Fields, CSV, Billing. View owns name search. |
+| `kimi_code_cost_test.go` | `TestKimiCodeCost` | Resolve the Kimi Code model and price for each call. | Fallback and Billing. Catalog owns Kimi resolution. |
+| `ledger_test.go` | `TestLedger` | Order four monthly rows, total failures, preserve requested and served IDs, filter, detect swaps, price, export CSV. | Cursor, Fields, Filter, Totals, Swap, Billing, CSV. View owns search. |
+| `ledger_test.go` | `TestSubscriptionListPrice` | Price known subscription models at list rates and leave one unknown unpriced across summaries. | Fallback, Billing. Catalog supplies plan-specific list prices. |
+| `ledger_test.go` | `TestLedgerWithSessionLogCalls` | Deduplicate native and gateway rows, preserve errors, providers and models, filter, price and export. | Sessions owns merging. Billing, CSV, Swap for stored rows. |
+| `ledger_test.go` | `TestLedgerSeries` | Sum errors, tokens, cache and price by hour and day, fill gaps and begin long weeks on Monday. | Speed, Days, Totals, Billing. View selects weeks. |
 | `ledger_test.go` | `TestLedgerSeriesSpeed` | Add TTFT and decode windows of successful samples per model and whole hour. | Speed for provider and hour |
 | `ledger_test.go` | `TestLedgerByProvider` | An exact provider filter retains full option lists. Breakdowns rank providers, models and agents by consumption. | Filter, Scope, Groups. Choice lists and ranking in View. |
 | `ledger_test.go` | `TestLedgerLogModels` | Native model, request, answer and duration depend on agent. Distinguish aliases and real swaps. | Sessions, Catalog |
-| `ledger_test.go` | `TestLedgerUsesTheStatedPrice` | Use the price stated on the record when available. | Totals for explicit zero. Pricing in 6b. |
-| `ledger_test.go` | `TestLedgerConfiguredPricesAndRefresh` | Refresh configured prices, including provider overrides. | 6b |
+| `ledger_test.go` | `TestLedgerUsesTheStatedPrice` | Use the price stated on the record when available. | Tier and Billing for override arithmetic. Catalog resolves the configured price. |
+| `ledger_test.go` | `TestLedgerConfiguredPricesAndRefresh` | Refresh configured prices, including provider overrides. | Fallback, Reprice. Catalog reads provider-specific settings. |
 | `ledger_test.go` | `TestLedgerJudgesAnAntigravityCallByTheVariantItWentOutUnder` | Judge the Antigravity answer against the variant actually sent after wiring. | Catalog, T2-3 |
 | `ledger_test.go` | `TestLedgerAntigravityReplyNamingTheFamilyIsNoSwap` | Accept an Antigravity family's own name for its variant and flag unrelated models. | Catalog, T2-3 |
-| `ledger_test.go` | `TestLedgerPricesARenamedModelAsTheOneServed` | Apply served-model pricing after a rename. | 6b, Catalog |
-| `ledger_test.go` | `TestLedgerPricesAModelListedUnderItsCanonicalID` | Use the canonical listed model's effective price. | 6b, Catalog |
-| `ledger_test.go` | `TestPricerRateWindows` | Resolve different provider prices at peak and off-peak times. | 6b |
-| `ledger_test.go` | `TestBlockRowsTakeTheirRateWindow` | Different calls in one cached block use their own hours for pricing. | 6b. Pack retired. |
+| `ledger_test.go` | `TestLedgerPricesARenamedModelAsTheOneServed` | Apply served-model pricing after a rename. | Fallback. Catalog supplies known and free tariffs. |
+| `ledger_test.go` | `TestLedgerPricesAModelListedUnderItsCanonicalID` | Use the canonical listed model's effective price. | Catalog resolves canonical IDs. Fallback applies their prices. |
+| `ledger_test.go` | `TestPricerRateWindows` | Resolve different provider prices at peak and off-peak times. | Billing, Spend for per-call time. Catalog evaluates configured local windows. |
+| `ledger_test.go` | `TestBlockRowsTakeTheirRateWindow` | Different calls in one cached block use their own hours for pricing. | Billing, Spend. Pack retired. |
 | `lent_parts_test.go` | `TestPartsReadStringsWhereDecoded` | Group 2,000 rows per model while borrowing decoded strings within the allocation bound. | Pack retired |
 | `log_change_windows_test.go` | `TestWindowsFileBasicInfoLayout` | Check the Windows FILE_BASIC_INFO size and field offsets. | File cache retired |
 | `log_change_windows_test.go` | `TestWindowsChangeTimeFailureUsesFingerprint` | Fall back to the fingerprint if Windows change time is unavailable. | File cache retired |
@@ -247,7 +312,7 @@ The numbered references above use the feature checklist. N5 retires private GUI 
 | `observe_test.go` | `TestBodiesStayOutOfTheLog` | Model metadata reaches JSON while private request and response bodies stay out. | Fields. Recording in T4-5. |
 | `observe_test.go` | `TestObserverServesWithTheGateway` | Start and stop early and late observers with the gateway lifecycle. | Service |
 | `observe_test.go` | `TestObserverLedgerAndBodies` | Choose body capture level, notify observers and preserve the ledger independently. | Fields for body exclusion only. Service and T4-5. |
-| `own_share_test.go` | `TestSummaryCountsMagpiesOwnCallsApart` | Track internal requests as a subset of model, key and account totals with their prices. | Service and View for classification. 6b for price. |
+| `own_share_test.go` | `TestSummaryCountsMagpiesOwnCallsApart` | Track internal requests as a subset of model, key and account totals with their prices. | Billing for the amounts. Service and View classify internal requests. |
 | `own_share_test.go` | `TestByMagpie` | Recognize internal magpie agent names and reject ordinary client names. | Service |
 | `pack_archive_test.go` | `TestPackedArchiveHoldsOnlyItsBytes` | Retained packed archives hold close to their actual byte length and decode correctly. | Pack retired |
 | `pack_archive_test.go` | `TestFewRowsArePacked` | Small chunks compress and preserve row count and token values. | Pack retired |
@@ -255,7 +320,7 @@ The numbered references above use the feature checklist. N5 retires private GUI 
 | `page_split_test.go` | `TestPageSettledFromDisk` | Restore the older page from disk, pair only recent rows and preserve total and page size. | File cache retired |
 | `page_split_test.go` | `TestLocalZoneIsTheWarmUpsPage` | Explicit local time and warm-up use one page. | File cache retired. Days checks local fallback. |
 | `page_split_test.go` | `TestPageReadAgainStaysOnDisk` | Recently read pages survive disk cache eviction. | File cache retired |
-| `page_split_test.go` | `TestKeptPageLeavesSettledBlocksUnpriced` | A saved page leaves older blocks unpriced while returning the same page. | File cache retired. Pricing in 6b. |
+| `page_split_test.go` | `TestKeptPageLeavesSettledBlocksUnpriced` | A saved page leaves older blocks unpriced while returning the same page. | Billing prices only returned request rows. File cache retired. |
 | `page_split_test.go` | `TestOlderPageReachesBackForItsRows` | Older offsets open only required history and match a cold build. | Cursor for successive pages. Pack retired. |
 | `page_split_test.go` | `TestSearchOfNothingOlderReachesNoFurther` | No historical match avoids fetching old rows for empty and recent-only searches. | View. Pack retired. |
 | `page_split_test.go` | `TestPageDiskScannedOnce` | Resolve a retained page without repeated disk scans. | File cache retired |
@@ -264,7 +329,7 @@ The numbered references above use the feature checklist. N5 retires private GUI 
 | `pair_scratch_test.go` | `TestPairScratchGoesWhenUnused` | Release idle pairing state. | Pack retired |
 | `pair_scratch_test.go` | `TestSmallPairingLetsLargeScratchGo` | Drop oversized scratch after a small match. | Pack retired |
 | `pair_scratch_test.go` | `TestRowBufferKeptPastCollections` | Reuse buffers across collections without handing them to simultaneous readers. | Pack retired |
-| `peak_cost_test.go` | `TestCostAtTheCallsHour` | Compute the effective cost in each call's peak window, retaining fixed prices. | 6b |
+| `peak_cost_test.go` | `TestCostAtTheCallsHour` | Compute the effective cost in each call's peak window, retaining fixed prices. | Peak, Tier for the call hour. Catalog selects fixed overrides. |
 | `period_last_test.go` | `TestRollingWindowIsAPeriod` | A rolling 24-hour period starts at the exact instant, counts two calls and labels 25 points through now. | CLI, View and Sessions. Days tests explicit clipped calendar buckets only. |
 | `period_last_test.go` | `TestRollingWindowOverTwoDaysIsDays` | A rolling 72-hour window uses four day labels. | CLI, View |
 | `period_last_test.go` | `TestRollingWindowFractions` | Handle 90 minutes and fractional-day durations. | CLI, View |
@@ -281,19 +346,19 @@ The numbered references above use the feature checklist. N5 retires private GUI 
 | `plan_credits_test.go` | `TestPlanCreditsPacked` | Preserve present and absent credits in compressed rows. | Defaults, Fields, Totals. Pack retired. |
 | `prefetch_test.go` | `TestPrefetchSources` | Prefetch sources within the concurrency and distance bounds and skip excluded sources. | Sessions |
 | `prefetch_test.go` | `TestPrefetchEachMakeIsAReadersOwn` | Each prefetch reader gets independent decoder state. | Sessions |
-| `priced_blocks_test.go` | `TestRequestPageAppendDoesNotRepriceHistory` | Appending does not reprice old history and the resulting page matches the full ledger. | 6b. Pack retired. |
-| `priced_blocks_test.go` | `TestRequestPageRepricesGatewayBlocks` | Configured price changes reprice gateway results. | 6b |
-| `priced_blocks_test.go` | `TestRequestPageInvalidatesLivePrice` | Live catalog price changes invalidate retained costs. | 6b, Catalog |
+| `priced_blocks_test.go` | `TestRequestPageAppendDoesNotRepriceHistory` | Appending does not reprice old history and the resulting page matches the full ledger. | Refresh and Billing for incremental reads and page pricing. Pack retired. |
+| `priced_blocks_test.go` | `TestRequestPageRepricesGatewayBlocks` | Configured price changes reprice gateway results. | Reprice, Billing. |
+| `priced_blocks_test.go` | `TestRequestPageInvalidatesLivePrice` | Live catalog price changes invalidate retained costs. | Reprice. Catalog replaces the live snapshot. |
 | `probes_test.go` | `TestProbeRowsListedNotCounted` | List test and detection probes with their identity and exclude them from usage. | Exclusions, Totals. Probe production in Catalog. |
 | `probes_test.go` | `TestAnsweredModelListIsNoRow` | Successful model lists stay off the page. Failed lists and explicit tests remain visible, including older rows. | Exclusions. Catalog owns suppression before writing a new probe. |
-| `provider_spend_test.go` | `TestProviderSpentCountsItsCalls` | Compute provider spend and call counts since a chosen time. | 6b |
-| `provider_spend_test.go` | `TestProviderSpentUnreadable` | An unreadable source cannot imply a zero provider spend. | 6b. Corrupt checks database refusal. |
+| `provider_spend_test.go` | `TestProviderSpentCountsItsCalls` | Compute provider spend and call counts since a chosen time. | Spend, Provider burst. Processes checks committed calls after restart. |
+| `provider_spend_test.go` | `TestProviderSpentUnreadable` | An unreadable source cannot imply a zero provider spend. | Refusal, Corrupt. SQLite replaces the JSONL source. |
 | `purpose_test.go` | `TestPurposeFilter` | Include only matching request purposes, with explicit handling of unknown kinds. | View |
 | `purpose_test.go` | `TestDescriptionPurposeLabel` | Map the thread-description purpose to its display name. | View |
 | `purpose_test.go` | `TestPurposeRequestPages` | Purpose filtering preserves page totals, choices and offsets against the ledger. | View |
 | `read_ahead_test.go` | `TestReadAheadLeavesTodayNothingToRead` | Read-ahead leaves no more historical work on today's first query. | File cache retired |
 | `reasoning_stream_speed_test.go` | `TestVisibleReasoningSpeed` | Use paced visible reasoning when text never arrives. Exclude hidden reasoning and keep evidence through packing. | Reason, Speed, Fields. Pack retired. |
-| `reasoning_stream_speed_test.go` | `TestPricedRowKeepsReasoningEvidence` | Repricing does not erase hidden-reasoning evidence or change decode eligibility. | Reason, Fields. Pricing in 6b. |
+| `reasoning_stream_speed_test.go` | `TestPricedRowKeepsReasoningEvidence` | Repricing does not erase hidden-reasoning evidence or change decode eligibility. | Reason, Fields, Replay. Decode evidence is stored separately from price. |
 | `reasoning_stream_speed_test.go` | `TestRowFlagsApart` | Keep own-cost presence distinct from hidden reasoning and assign disjoint bit flags. | Defaults, Fields for distinct values. No packed-row mask. New flags in database.rs. |
 | `reasoning_stream_speed_test.go` | `TestRowKeepsSocket` | Keep WebSocket state with the upstream byte count. | Fields, Filter |
 | `refset_test.go` | `TestRefSet` | Reference sets support membership, counting and iteration across word boundaries. | Pack retired |
@@ -305,9 +370,9 @@ The numbered references above use the feature checklist. N5 retires private GUI 
 | `rename_usage_test.go` | `TestDeletedProviderKeepsItsCallsFromOneAddedUnderItsID` | Reusing a deleted provider ID leaves its original calls distinguishable. | Models for historical destinations. Catalog for lifecycle. |
 | `rename_usage_test.go` | `TestDeletedProviderMergedIntoAnother` | Merge a deleted provider into the chosen destination. | Catalog, View |
 | `rename_usage_test.go` | `TestMergedProviderJudgedByItsOwnWires` | Use the original wire mappings when judging a merged provider's history. | Catalog |
-| `reported_test.go` | `TestIngestReported` | Ingest and deduplicate reported rows in order, including replays. | 6b |
-| `reported_test.go` | `TestIngestReportedConcurrent` | Deduplicate concurrent reports alongside gateway writes and retain their source. | 6b |
-| `reported_test.go` | `TestReportedTouchesNothingLive` | Reports leave live state and gateway-only timestamps untouched. | 6b |
+| `reported_test.go` | `TestIngestReported` | Ingest and deduplicate reported rows in order, including replays. | Validation, Replay, Billing. Use reported IDs only for deduplication. |
+| `reported_test.go` | `TestIngestReportedConcurrent` | Deduplicate concurrent reports alongside gateway writes and retain their source. | Concurrent reports, Replay. |
+| `reported_test.go` | `TestReportedTouchesNothingLive` | Reports leave live state and gateway-only timestamps untouched. | Backfill, Spend. Service and Routing own live session timestamps. |
 | `request_big_build_test.go` | `TestBigPagesPairInTurn` | Serialize expensive whole-page pairing jobs. | Pack retired |
 | `request_build_share_test.go` | `TestSharedBuildMakesAFileOnce` | Concurrent page builds share file work without sharing mutable storage. | Pack retired |
 | `request_cells_test.go` | `TestRequestCellsFollowIdentityAndFiles` | Identity and source-file changes refresh text search and page cell totals. | Sessions, View. Pack retired. |
@@ -336,7 +401,7 @@ The numbered references above use the feature checklist. N5 retires private GUI 
 | `request_key_test.go` | `TestRequestPageKeepsProviderKey` | Filter by provider key and keep its ID, name and route attribution. | Filter, Fields, Scope |
 | `request_key_test.go` | `TestRequestPageKeepsRouteID` | Filter route 102 from four routes without changing other IDs. | Filter, Scope |
 | `request_main_sync_test.go` | `TestRequestPageUpstreamNamesAndRemoteRouting` | Keep upstream identities, remote via and routed vs swapped flags on 80 rows. | Fields for raw names. Catalog, View for flags. |
-| `request_page_test.go` | `TestCompactPageMatchesLedger` | Paged and full ledger results agree on ordering, failures, filters, totals, prices and choices. | Cursor, Filter, Totals for individual properties. 6b and View for the rest. |
+| `request_page_test.go` | `TestCompactPageMatchesLedger` | Paged and full ledger results agree on ordering, failures, filters, totals, prices and choices. | Cursor, Filter, Totals, Billing, Partial. View builds choices. Pack retired. |
 | `request_page_test.go` | `TestRequestPageModelRankingKeepsAlternatives` | Filtering one model keeps other models in the ranking. | View |
 | `request_page_test.go` | `TestQueryPageSourceAndIdentityInvalidation` | Changing native source or identity refreshes session account and official-login fields. | Sessions. Filter preserves supplied metadata. |
 | `request_page_test.go` | `TestRequestPageRanksModelAtEachProvider` | Rank one model separately at each provider, with its own speed and calls. | Scope, Speed for the two dimensions. Ranking in View. |
@@ -353,7 +418,7 @@ The numbered references above use the feature checklist. N5 retires private GUI 
 | `request_pairs_test.go` | `TestCodexEffortReusesPagePairing` | Reuse request pairing in Codex effort totals. | Sessions. Pack retired. |
 | `request_stream_test.go` | `TestRequestPageSameFromPackedLocalChunks` | Packed and unpacked local histories produce the same request page. | Sessions. Pack retired. |
 | `request_stream_test.go` | `TestRequestPageOwnsItsStrings` | Returned strings never pin backing blocks and retained counts match. | Pack retired. Query results own strings. |
-| `response_id_storage_test.go` | `TestResponseIdentityStorageRoundTrip` | Request, response and message IDs survive packing. JSON preserves the instant and offset. CSV includes response ID. | Fields, Filter, Wide. Native message IDs in Sessions, CSV in 6b. |
+| `response_id_storage_test.go` | `TestResponseIdentityStorageRoundTrip` | Request, response and message IDs survive packing. JSON preserves the instant and offset. CSV includes response ID. | Fields, Filter, Wide, CSV. Sessions supplies native message IDs. |
 | `retried_requests_test.go` | `TestRequestsCountedOnceWithTheirRetries` | Seven rows end five requests. Distinguish retries, final errors and handed-on traffic. | Totals |
 | `review_test.go` | `TestGatewayCorrelation` | Correlate native and gateway records by identity and timing with negative controls. | Sessions |
 | `review_test.go` | `TestRejectedOnlyInRequestRows` | Three listed rows include rejected calls. Only one contributes to calls, errors and summary groups. | Exclusions |
@@ -384,7 +449,7 @@ The numbered references above use the feature checklist. N5 retires private GUI 
 | `served_listed_test.go` | `TestListedNameIsTheModelAskedFor` | Consult listed model names only for the matching provider and model. | Catalog |
 | `served_listed_test.go` | `TestListedNamesReadOnceAMinute` | Refresh the live list once per minute. | Catalog |
 | `served_listed_test.go` | `TestKeptRowListedNameNotSwapped` | Do not report a listed model name as a swap on a retained row. | Catalog. Pack retired. |
-| `served_listed_test.go` | `TestBlockPricerListedNameNotSwapped` | Apply listed names and reject wrong versions during block pricing. | Catalog, 6b. Pack retired. |
+| `served_listed_test.go` | `TestBlockPricerListedNameNotSwapped` | Apply listed names and reject wrong versions during block pricing. | Swap. Catalog supplies listed IDs. Pack retired. |
 | `served_relay_test.go` | `TestSwappedIgnoresARelaysRename` | Recognize relay-specific renames and reject unrelated ones. | Catalog |
 | `served_relay_test.go` | `TestKeptRowRelayRenamedNotSwapped` | Re-evaluate retained relay names to remove false swaps. | Catalog. Pack retired. |
 | `served_sep_test.go` | `TestSwappedIgnoresSeparators` | Ignore separators and case for equivalent spellings but distinguish different models. | Catalog. Models uses spelling only for pick suppression. |
@@ -394,10 +459,10 @@ The numbered references above use the feature checklist. N5 retires private GUI 
 | `session_attribution_review_test.go` | `TestCodexConfigurationDoesNotChangeRecordedAccount` | Configuration changes leave a recorded account untouched. | Sessions |
 | `session_attribution_review_test.go` | `TestSharedWorkspaceDoesNotIdentifyItsMember` | Workspace membership alone does not establish a user. | Sessions |
 | `session_login_test.go` | `TestSessionOfficialLoginRequiresMatchedAccount` | Only a matching account can be marked as an official login. | Sessions |
-| `session_price_test.go` | `TestUnknownProviderPricedBySessionProvider` | Use the recorded session provider to price otherwise unattributed calls. | Sessions, 6b |
+| `session_price_test.go` | `TestUnknownProviderPricedBySessionProvider` | Use the recorded session provider to price otherwise unattributed calls. | Sessions and Catalog verify an exact session listing before passing a native price. Outside the gateway ledger. |
 | `session_provider_test.go` | `TestCodexSessionAttributionRequiresRecordedIdentity` | Resolve Codex session accounts from recorded identity evidence only. | Sessions |
 | `session_provider_test.go` | `TestDesktopSessionAccountMetadata` | Read desktop session metadata from its own files. | Sessions |
-| `session_provider_test.go` | `TestLedgerResolvesOAuthIdentityAndExportsIt` | Resolve OAuth identity for native ledger rows and CSV. | Sessions, 6b |
+| `session_provider_test.go` | `TestLedgerResolvesOAuthIdentityAndExportsIt` | Resolve OAuth identity for native ledger rows and CSV. | Sessions resolves OAuth identities. CSV exports supplied attribution. |
 | `session_provider_test.go` | `TestModelsNeverEstablishProviderOrAccount` | Model names alone establish neither provider nor account. | Sessions |
 | `session_provider_test.go` | `TestLocalSessionAccountsDoNotEstablishProviders` | A native account alone cannot establish a provider. | Sessions |
 | `session_provider_test.go` | `TestLedgerKeepsLocalAccountsSeparateFromGatewayProviders` | Keep local session accounts separate from gateway providers. | Sessions |
@@ -412,16 +477,16 @@ The numbered references above use the feature checklist. N5 retires private GUI 
 | `stop_row_test.go` | `TestRequestPageKeepsUpstreamStop` | Preserve upstream stop and response ID for the selected route. | Filter, Fields |
 | `stop_row_test.go` | `TestRowTextHoldsEveryString` | Reflect over exported record strings and verify packed text contains them. | Fields checks the 70-field JSON shape. Pack retired. |
 | `subagent_row_test.go` | `TestRowKeepsSubagent` | Derive subagent and parent from native paths and retain attribution in rows. | Sessions. Fields for supplied identities. |
-| `summary_cache_test.go` | `TestSummaryInvalidatesLiveFreePrice` | Invalidate summaries when the live catalog marks a model free. | 6b, Catalog |
-| `summary_cache_test.go` | `TestSummaryInvalidatesSameStampPrice` | Refresh prices even when a settings rewrite preserves its timestamp. | 6b |
+| `summary_cache_test.go` | `TestSummaryInvalidatesLiveFreePrice` | Invalidate summaries when the live catalog marks a model free. | Billing, Reprice. Catalog detects a live change to free. |
+| `summary_cache_test.go` | `TestSummaryInvalidatesSameStampPrice` | Refresh prices even when a settings rewrite preserves its timestamp. | Reprice. Catalog detects a settings rewrite without relying solely on mtime. |
 | `summary_fold_test.go` | `TestSummaryCountedOnIsCountedAfresh` | Incremental and full summaries agree after appends and key changes. | File cache retired. Groups checks snapshots across appends. |
 | `totals_plus_test.go` | `TestTotalsPlusAddsEveryField` | Reflect over all total fields and verify addition doubles every number. | No incremental plus method. Totals and Speed compare SQL accumulators. |
 | `totals_plus_test.go` | `TestPartPlusIsAdd` | Adding a part matches direct accumulation. | No part cache. Totals and Speed check shared group and series calculations. |
 | `up_parts_test.go` | `TestRowUpPartsKept` | Keep upstream components through packing within quantization error, including absent breakdowns and retries. | Fields, Defaults. Components remain exact. |
 | `up_parts_test.go` | `TestTotalsSumUpParts` | Count positive uploads and sum only measured system, tool and image parts. | Totals |
 | `usage_alias_test.go` | `TestUsageAliasCountsTwoIdsAsOne` | A configured usage alias merges model IDs in summary and sessions. | Catalog, View, Sessions |
-| `usage_alias_test.go` | `TestUsageAliasKeepsUnpricedCallsUnpriced` | Applying a usage alias never makes an unknown price known. | 6b, Catalog |
-| `usage_test.go` | `TestSummarize` | Summarize periods, failures, inputs and model and agent counts, with empty hours, long weeks and missing prices. | Days, Totals, Groups. Weeks in View, prices in 6b. |
+| `usage_alias_test.go` | `TestUsageAliasKeepsUnpricedCallsUnpriced` | Applying a usage alias never makes an unknown price known. | Billing for unknown and aliased models. Catalog supplies aliases. |
+| `usage_test.go` | `TestSummarize` | Summarize periods, failures, inputs and model and agent counts, with empty hours, long weeks and missing prices. | Days, Totals, Groups, Billing. View selects weeks. |
 | `usage_test.go` | `TestSummarizeTellsPlacesApart` | Split a provider ID across old and new hosts while leaving hostless history distinct. Suppress the sole current label. | Models for destinations. Current label formatting in View. |
 | `usage_test.go` | `TestSummarizeKeepsMovedAccountTogether` | Keep the same account together as it moves between built-in and plugin hosts. | Models |
 | `usage_test.go` | `TestSummarizeSessions` | Sum each agent's named sessions separately and rank them without unnamed sessions. | Groups. Management includes a null bucket. Named-session ranking in View. |
@@ -450,14 +515,14 @@ The numbered references above use the feature checklist. N5 retires private GUI 
 | `window_holds_test.go` | `TestWindowHoldsResetBeforeRefillReading` | Distinguish a reset before the first refill reading. | Allowances |
 | `window_holds_test.go` | `TestDryRunsKeepsTheCurrentReadingReset` | Retain the current reading's reset deadline on a dry run. | Allowances |
 | `window_holds_test.go` | `TestWindowHoldsDryAgainAfterReset` | Estimate a pool that became dry again after resetting. | Allowances |
-| `window_holds_test.go` | `TestQuotaReportsReckonByTheLog` | Quota reports use logged calls and expose price coverage. | Allowances, 6b |
-| `window_holds_test.go` | `TestHoldsPriceTheModelItIsTheSameAs` | Price an equivalent model through its known counterpart. | Allowances, 6b |
+| `window_holds_test.go` | `TestQuotaReportsReckonByTheLog` | Quota reports use logged calls and expose price coverage. | Billing for price coverage. Allowances extrapolates subscription windows. |
+| `window_holds_test.go` | `TestHoldsPriceTheModelItIsTheSameAs` | Price an equivalent model through its known counterpart. | Catalog resolves equivalent names. Allowances owns API-price estimates. |
 | `window_holds_test.go` | `TestWindowHoldsReckonsAntigravityPools` | Separate Antigravity pools and their routed consumption and price. | Allowances, T2-3 |
-| `window_holds_test.go` | `TestHoldsPriceTheModelTheReplyNamed` | Use the reply model for the estimate, respecting equivalence and explicit price. | Allowances, 6b |
+| `window_holds_test.go` | `TestHoldsPriceTheModelTheReplyNamed` | Use the reply model for the estimate, respecting equivalence and explicit price. | Fallback for precedence. Allowances owns window estimates. |
 | `window_holds_test.go` | `TestWindowRoutedAndDeltaHolds` | Return routed usage and delta estimates with reasons for insufficient evidence. | Allowances |
-| `window_holds_test.go` | `TestTotalsCacheSavedAndTTFTPercentiles` | Sum cache savings and derive ordered median and p95 first-token times. | 6b for savings, View for percentiles. Speed supplies counts and mean only. |
+| `window_holds_test.go` | `TestTotalsCacheSavedAndTTFTPercentiles` | Sum cache savings and derive ordered median and p95 first-token times. | Billing checks USD 1.08 saved. View owns percentiles. Speed supplies counts and mean. |
 | `window_holds_test.go` | `TestWindowHoldsIncludesDirectSessions` | Include direct native sessions in allowance totals. | Allowances, Sessions |
-| `window_holds_test.go` | `TestSummarizeWithDirectInMergesGatewayAndDirect` | Merge direct and gateway tokens and savings into one summary. | Sessions, 6b |
+| `window_holds_test.go` | `TestSummarizeWithDirectInMergesGatewayAndDirect` | Merge direct and gateway tokens and savings into one summary. | Sessions owns merging. Billing and Tier calculate savings. |
 | `window_spend_test.go` | `TestReckonSpendChensExamples` | Fit spend, outside activity, sample size and confidence against reference traces. | Allowances |
 | `window_spend_test.go` | `TestReckonSpendCarriesALateReading` | Carry a late reading into the spend estimate. | Allowances |
 | `window_spend_test.go` | `TestReckonSpendSaysWhyNot` | Explain insufficient or inconsistent readings. | Allowances |
@@ -493,13 +558,13 @@ The numbered references above use the feature checklist. N5 retires private GUI 
 
 | Go file | Function | What the reference checks | Rust evidence or disposition |
 | --- | --- | --- | --- |
-| `usage_cli_test.go` | `TestUsageCSV` | Keep the header order, model, failure, status and usage in the two CSV rows. | CLI, 6b |
-| `usage_cli_test.go` | `TestUsageProviderKeys` | Expose key ID and name without credentials in CSV. | CLI, 6b |
+| `usage_cli_test.go` | `TestUsageCSV` | Keep the header order, model, failure, status and usage in the two CSV rows. | CSV, Streaming, Swap. CLI handles arguments and output. |
+| `usage_cli_test.go` | `TestUsageProviderKeys` | Expose key ID and name without credentials in CSV. | CSV, Fields. CLI supplies redacted labels. |
 | `usage_cli_test.go` | `TestUsageShowsCallsNotThroughMagpie` | Show direct tokens and gateway models separately. | CLI, Sessions |
 | `usage_cli_test.go` | `TestUsageAskedAtMidnight` | Keep both sources when queried at the day boundary. | CLI, Sessions. Days checks the ledger boundary. |
-| `usage_cli_test.go` | `TestUsageSaysCallsUnpriced` | Indicate that two calls have no price alongside known costs. | CLI, 6b. Totals keeps unpriced counts. |
+| `usage_cli_test.go` | `TestUsageSaysCallsUnpriced` | Indicate that two calls have no price alongside known costs. | Totals, Billing. CLI renders the count. |
 | `usage_cli_test.go` | `TestUsageSaysCredits` | Show credits on each applicable summary, agent, model and session line. | CLI. Totals checks the sums. |
-| `usage_rolling_cli_test.go` | `TestUsageRollingWindow` | A 24-hour window includes one call and a 36-hour window includes both. | CLI, 6b |
+| `usage_rolling_cli_test.go` | `TestUsageRollingWindow` | A 24-hour window includes one call and a 36-hour window includes both. | Days, Filter, CSV. CLI parses the rolling duration. |
 | `usage_rolling_cli_test.go` | `TestUsageRollingWindowRejectsJunk` | Reject unsupported rolling-window arguments. | CLI |
 | `usage_rolling_cli_test.go` | `TestUsageRollingWindowWithAccount` | Intersect the rolling period and account. | CLI, Filter |
 
@@ -521,7 +586,7 @@ These are integration obligations. A storage test in this column covers only the
 | `archive_test.go` | `TestArchiveWholeBodies` | Archive references agree across record and trace and temporary objects are removed. | T4-5, Fields |
 | `autoref_test.go` | `TestFoundGroupServedByBothIDs` | Accept both group IDs and retain the requested group name. | Service, Routing |
 | `bedrock_served_test.go` | `TestBedrockProfileAnsweredByItsModelIsNoSwap` | The Bedrock profile's own answer triggers no swap on the route or ledger. | Catalog |
-| `budget_plugin_test.go` | `TestKeyLimitsOnAndOff` | A disabled key limit rejects a limited caller with its identity and reason while other calls continue. | 6b, Service |
+| `budget_plugin_test.go` | `TestKeyLimitsOnAndOff` | A disabled key limit rejects a limited caller with its identity and reason while other calls continue. | Refusal for unavailable policies. Service selects the plugin and supplies the refusal reason. |
 | `cache_unknown_test.go` | `TestCacheCountedIsNotUnknown` | A known cache count does not become unknown. | Cache, Service |
 | `cache_unknown_test.go` | `TestCacheUnknownNotTold` | Do not announce internal uncertainty on the vendor wire. | Protocol |
 | `cache_unknown_test.go` | `TestCacheUnknownReachesTheRoute` | Responses cache uncertainty agrees in the route and log. | Protocol, Service, Cache |
@@ -574,7 +639,7 @@ These are integration obligations. A storage test in this column covers only the
 | `decide_test.go` | `TestSystemOneRoutesByPrefix` | Attribute a System One decision to the selected provider, model and session. | Routing, T4-5 |
 | `deferred_usage_test.go` | `TestChatDecoderKeepsDeferredUsage` | The chat decoder keeps current prompt and deferred counters separate. | Protocol |
 | `deferred_usage_test.go` | `TestChatDecoderKeepsDeferredUsageWithNoOwn` | A deferred-only chunk still emits one usage event. | Protocol |
-| `deferred_usage_test.go` | `TestDeferredUsageIsBilledNotPrompt` | Include deferred work in billing without inflating the current prompt. | Protocol, 6b |
+| `deferred_usage_test.go` | `TestDeferredUsageIsBilledNotPrompt` | Include deferred work in billing without inflating the current prompt. | Tier and Billing use finalized counters. Protocol separates deferred work from the current prompt. |
 | `deferred_usage_test.go` | `TestDeferredUsageThroughTheGateway` | Record and export billed totals once and omit the deferred extension on Messages. | Protocol, Service, T4-5 |
 | `deferred_usage_test.go` | `TestNoDeferredUsageAsBefore` | An absent deferred block leaves a single unchanged route entry. | Protocol |
 | `deferred_usage_test.go` | `TestSniffChatDeferredUsage` | Decode a separate deferred usage block with input, output, cache read and write. | Protocol |
@@ -596,18 +661,18 @@ These are integration obligations. A storage test in this column covers only the
 | `history_test.go` | `TestRouteUsageCompactAndLegacyJSON` | Load old route usage JSON and write its compact representation. | Routing. Separate file format. |
 | `hub_roots_test.go` | `TestHubRowNamesTheImageModel` | Record the hub image tool's provider and model without assigning one to a file tool. | MCP |
 | `key_accounts_test.go` | `TestGatewayKeyAccountsHoldAKey` | Honor the key's account restriction before routing. | Service |
-| `key_limit_test.go` | `TestKeyLimitCalendarReset` | Calendar limits restart at the expected month boundary. | 6b |
-| `key_limit_test.go` | `TestKeyLimitDaysCycleAndReset` | Cycle and manually reset day limits without double charging. | 6b |
-| `key_limit_test.go` | `TestKeyLimitHoldsParallelRequests` | Bound concurrent spending and clear all reservations. | 6b |
-| `key_limit_test.go` | `TestKeyLimitHoursCycle` | An hourly cycle expires at the specified elapsed hour. | 6b |
-| `key_limit_test.go` | `TestKeyLimitRefusesBeforeUpstream` | Refuse a spent key before contacting upstream and report the weekly balance. | 6b, Service |
-| `key_limit_test.go` | `TestKeyLimitReservationsStayInTheirWindow` | Keep active reservations in their original windows and reject excess work. | 6b |
-| `key_limit_test.go` | `TestKeyLimitSeveralLimits` | Return the limiting reset time across multiple windows. | 6b, Service |
-| `key_limit_test.go` | `TestKeyLimitWindowResets` | Reset a key at its window boundary. | 6b |
-| `key_limit_test.go` | `TestKeyLimitWindowsThatStartTogetherCountACallOnce` | Account for four calls and 400 tokens once across coincident windows. | 6b |
-| `key_limit_test.go` | `TestKeyModelLimitHoldsGeminiCallsAtOnce` | Admit only three simultaneous Gemini calls under a model limit. | 6b, Service |
+| `key_limit_test.go` | `TestKeyLimitCalendarReset` | Calendar limits restart at the expected month boundary. | Boundary, Policy, Windows. Service persists resets. |
+| `key_limit_test.go` | `TestKeyLimitDaysCycleAndReset` | Cycle and manually reset day limits without double charging. | Boundary, Policy, Windows, Processes. Service persists cycle anchors. |
+| `key_limit_test.go` | `TestKeyLimitHoldsParallelRequests` | Bound concurrent spending and clear all reservations. | Key burst, Settlement, Processes. Service handles upstream calls. |
+| `key_limit_test.go` | `TestKeyLimitHoursCycle` | An hourly cycle expires at the specified elapsed hour. | Boundary, Policy. Service exposes the status and persists anchors. |
+| `key_limit_test.go` | `TestKeyLimitRefusesBeforeUpstream` | Refuse a spent key before contacting upstream and report the weekly balance. | Windows, Spend, Refusal. Service handles preflight, identity, status and headers. |
+| `key_limit_test.go` | `TestKeyLimitReservationsStayInTheirWindow` | Keep active reservations in their original windows and reject excess work. | Windows, Key burst for in-flight isolation and admission. |
+| `key_limit_test.go` | `TestKeyLimitSeveralLimits` | Return the limiting reset time across multiple windows. | Windows, Policy, Settlement. Service exposes balances. |
+| `key_limit_test.go` | `TestKeyLimitWindowResets` | Reset a key at its window boundary. | Boundary, Windows. Service supplies the request clock. |
+| `key_limit_test.go` | `TestKeyLimitWindowsThatStartTogetherCountACallOnce` | Account for four calls and 400 tokens once across coincident windows. | Windows and Spend for one charge across coincident starts. |
+| `key_limit_test.go` | `TestKeyModelLimitHoldsGeminiCallsAtOnce` | Admit only three simultaneous Gemini calls under a model limit. | Key burst checks three of ten admissions at 700 tokens. Service extracts the Gemini path model. |
 | `key_models_test.go` | `TestGatewayKeyModelsHoldAKey` | Enforce model restrictions across fallback attempts. | Service, Routing |
-| `key_page_test.go` | `TestKeyPageTellsAKeyItsOwn` | Show a key its own models and its own allowance, including 70 spent tokens. | 6b, Service |
+| `key_page_test.go` | `TestKeyPageTellsAKeyItsOwn` | Show a key its own models and its own allowance, including 70 spent tokens. | Spend, Windows, Scope. Service scopes and formats the key page. |
 | `key_usage_test.go` | `TestImageUsageNamesTheKey` | Name the provider key for an image generation request. | Service, T4-5 |
 | `key_usage_test.go` | `TestUsageNamesTheKeyThatAnswered` | Keep the answering provider key identifier without saving raw key material. | Service, Fields |
 | `lane_usage_test.go` | `TestQueueRefusalIsInTheUsageLedger` | A queue refusal creates exactly one recent and one rejected 429 entry. | Service, Routing, Exclusions |
@@ -615,7 +680,7 @@ These are integration obligations. A storage test in this column covers only the
 | `local_id_plugin_test.go` | `TestLocalModelIDAtAPlugin` | Keep the local model ID while using the plugin's own wire model. | Catalog, T2-1 |
 | `local_id_test.go` | `TestLocalModelIDOnEveryRoute` | Keep local and served names distinct across routes and enforce key selection. | Catalog, Service |
 | `loop_guard_test.go` | `TestReasoningLoopIsAskedAgain` | A successful retry after a reasoning loop has two attempts and no final error. | Totals, Routing, Service |
-| `mcp_calls_test.go` | `TestMCPCallCountsInNoKeyLimit` | Keep the caller ID while spending no key allowance on a tool call. | MCP, 6b |
+| `mcp_calls_test.go` | `TestMCPCallCountsInNoKeyLimit` | Keep the caller ID while spending no key allowance on a tool call. | Spend, Exclusions. MCP supplies the source classification. |
 | `mcp_calls_test.go` | `TestMCPCalledFromStdioIsARow` | Identify stdio activity and preserve duration and failure text. | MCP |
 | `mcp_calls_test.go` | `TestMCPGenerationResultNamesTheJobsModel` | Attribute result polling to the model used by the underlying job. | MCP |
 | `mcp_calls_test.go` | `TestMCPHubCallIsARequestRow` | Keep hub server, agent and error while excluding private titles. | MCP |
@@ -627,11 +692,11 @@ These are integration obligations. A storage test in this column covers only the
 | `otel_test.go` | `TestOTelWaterfallIncludesUnbilledFallback` | Show an unbilled fallback in tracing but write one record with ten input tokens. | T4-5, Service |
 | `plan_credits_test.go` | `TestPlanCreditsReachTheLedger` | Credits survive when present and remain absent otherwise. | Fields, Defaults, Totals. Protocol for extraction. |
 | `plugin_grok_parity_test.go` | `TestGrokPluginNonStreamKeepsHostedTools` | Preserve hosted tool details and record 50 input and seven output tokens. | T2-1, Service |
-| `provider_budget_test.go` | `TestBudgetHoldsEmbeddings` | A spent provider refuses embeddings before sending another call. | 6b, T4-5 |
-| `provider_budget_test.go` | `TestBudgetHoldsParallelRequests` | Bound parallel spend and release all reservations. | 6b |
-| `provider_budget_test.go` | `TestBudgetPassesTheProviderOver` | Skip a spent provider while allowing eligible calls. | 6b, Routing |
-| `provider_budget_test.go` | `TestBudgetRenews` | A provider becomes eligible again after its deadline. | 6b |
-| `provider_budget_test.go` | `TestBudgetUnreadableLogHolds` | An unreadable ledger holds a budgeted provider before network access. | 6b. Corrupt checks the storage error. |
+| `provider_budget_test.go` | `TestBudgetHoldsEmbeddings` | A spent provider refuses embeddings before sending another call. | Spend for a spent provider. T4-5 and Routing apply it to embeddings. |
+| `provider_budget_test.go` | `TestBudgetHoldsParallelRequests` | Bound parallel spend and release all reservations. | Provider burst, Settlement for the mean hold and release. |
+| `provider_budget_test.go` | `TestBudgetPassesTheProviderOver` | Skip a spent provider while allowing eligible calls. | Spend, Provider burst, Windows. Routing skips providers. Catalog and Service supply the saved USD cap and currency wording. |
+| `provider_budget_test.go` | `TestBudgetRenews` | A provider becomes eligible again after its deadline. | Boundary, Provider burst. Routing handles eligibility after renewal. |
+| `provider_budget_test.go` | `TestBudgetUnreadableLogHolds` | An unreadable ledger holds a budgeted provider before network access. | Refusal, Corrupt. Routing handles the failed provider before any network call. |
 | `reasoning_speed_fallback_test.go` | `TestSummaryAfterEndpointFallbackStaysHidden` | A hidden summary after endpoint fallback produces no decode sample. | Reason, Service |
 | `reasoning_speed_test.go` | `TestCodexBackendHiddenReasoningWithoutCount` | Hidden Codex reasoning without token counts is still untimed. | T2-2, Service |
 | `reasoning_speed_test.go` | `TestEncryptedReasoningWithoutTokenDetails` | Encrypted reasoning marks the turn hidden even without token details. | Protocol, Service |
@@ -661,7 +726,7 @@ These are integration obligations. A storage test in this column covers only the
 | `remote_magpie_agent_test.go` | `TestRemoteMagpieAgent` | Keep remote agent and via distinct and prevent header leaks. | Catalog, Service |
 | `remote_magpie_apis_test.go` | `TestRemoteMagpieRetrieval` | Remote retrieval records both calls with correct agent and via. | Service, T4-5 |
 | `remote_magpie_apis_test.go` | `TestRemoteMagpieSystemOne` | Remote decisions retain requesting agent, via and session. | Service, T4-5 |
-| `remote_magpie_prices_test.go` | `TestRemoteMagpiePrices` | Remote and local price rules produce the expected individual costs. | 6b, Catalog |
+| `remote_magpie_prices_test.go` | `TestRemoteMagpiePrices` | Remote and local price rules produce the expected individual costs. | Catalog owns remote tariffs. Tier consumes the returned rates. |
 | `remote_magpie_session_test.go` | `TestRemoteMagpieKeepsTheSession` | Keep remote routing and native session IDs separate and strip private headers before forwarding. | Service, Fields |
 | `reqlog_test.go` | `TestAnsweredRequestKeepsItsIDAndEndpoint` | Keep response ID, request ID and endpoint distinct on success. | Service, Fields |
 | `reqlog_test.go` | `TestClaudeAnswerKeepsClaudeCodesRequestID` | Preserve Claude's request ID and omit an error type on success. | T2-4, Service |
@@ -705,7 +770,7 @@ These are integration obligations. A storage test in this column covers only the
 | `thirdparty_app_test.go` | `TestThirdPartyAppIsCountedAsItself` | Attribute the third-party application to its own agent. | Service, Groups |
 | `tier_accounts_test.go` | `TestCodexFastForOtherAgents` | An explicit fast choice changes the selected attempt for other agents. | Routing |
 | `tier_accounts_test.go` | `TestFastPickKeepsTheClientsUltrafast` | Preserve the requested ultrafast tier and handle a priority fallback. | Routing, Service |
-| `tier_accounts_test.go` | `TestTierRecordedPerTry` | Keep asked, sent and served tiers through attempts, records and CSV. | Fields, Service, 6b |
+| `tier_accounts_test.go` | `TestTierRecordedPerTry` | Keep asked, sent and served tiers through attempts, records and CSV. | Fields and CSV preserve distinct tier fields. Service attributes each attempt. |
 | `tier_accounts_test.go` | `TestUltraPickSentUltrafast` | Send ultrafast only for the selected ultra model. | Routing, Service |
 | `tier_accounts_test.go` | `TestUltrafastGoesToAnAccountOfferingIt` | Select an account supporting ultrafast. | Routing, T2-2 |
 | `tier_chatgpt_test.go` | `TestChatGPTBackendTierUnknown` | A ChatGPT backend may leave served tier unknown even after sending priority. | Defaults, Service, T2-2 |
@@ -756,14 +821,14 @@ These are integration obligations. A storage test in this column covers only the
 | `usage_cache_zero_split_test.go` | `TestProbe1717BridgeTotalZeroSplit` | A zero split on the bridge retains 15 hourly writes. | Protocol, T2-4 |
 | `usage_cache_zero_split_test.go` | `TestProbe1717ContinuationTotalZeroSplit` | A zero split on continuation retains 15 hourly writes. | Protocol |
 | `usage_cache_zero_split_test.go` | `TestProbe1717SearchTotalZeroSplit` | A zero split on search retains 15 hourly writes. | Protocol, T4-5 |
-| `usage_ingest_test.go` | `TestUsageIngest` | Validate per-row accepted and skipped results and deduplicate repeated IDs. | 6b, Service |
-| `usage_ingest_test.go` | `TestUsageIngestAccess` | Apply reporter network and credential checks. | 6b, Service |
-| `usage_ingest_test.go` | `TestUsageIngestBackfill` | Accept a 5,000-row backfill and preserve indexes and per-row results. | 6b, Service |
-| `usage_ingest_test.go` | `TestUsageIngestConcurrent` | Parallel duplicate reports count each request once. | 6b |
-| `usage_ingest_test.go` | `TestUsageIngestTellsSpeed` | Accepted reports show the expected per-request decode windows. | 6b. End and Reason for the formula. |
-| `usage_ingest_test.go` | `TestUsageIngestTimesChecked` | Reject inconsistent time fields without writing any records and accept valid combinations. | 6b |
-| `usage_ingest_test.go` | `TestUsageIngestTouchesNoLimit` | Reporting a call spends no live allowance. | 6b |
-| `usage_ingest_test.go` | `TestUsageIngestValidation` | Invalid fields reject the batch and identify the bad field and row index. | 6b |
+| `usage_ingest_test.go` | `TestUsageIngest` | Validate per-row accepted and skipped results and deduplicate repeated IDs. | Validation, Replay, Billing. Service handles transport and filters. |
+| `usage_ingest_test.go` | `TestUsageIngestAccess` | Apply reporter network and credential checks. | Service only. D10 checks the network and credentials before parsing. |
+| `usage_ingest_test.go` | `TestUsageIngestBackfill` | Accept a 5,000-row backfill and preserve indexes and per-row results. | Backfill, Replay. Service checks the request and response envelopes. |
+| `usage_ingest_test.go` | `TestUsageIngestConcurrent` | Parallel duplicate reports count each request once. | Concurrent reports, Replay. |
+| `usage_ingest_test.go` | `TestUsageIngestTellsSpeed` | Accepted reports show the expected per-request decode windows. | Replay, End, Reason, Speed. Service builds per-request JSON. |
+| `usage_ingest_test.go` | `TestUsageIngestTimesChecked` | Reject inconsistent time fields without writing any records and accept valid combinations. | Validation, Replay, Backfill for timing, validation order and rollback. |
+| `usage_ingest_test.go` | `TestUsageIngestTouchesNoLimit` | Reporting a call spends no live allowance. | Spend, Replay. Routing keeps reported sessions out of live state. |
+| `usage_ingest_test.go` | `TestUsageIngestValidation` | Invalid fields reject the batch and identify the bad field and row index. | Validation, Backfill. Service limits bytes before buffering and formats errors. |
 | `vertex_test.go` | `TestVertexGeminiClients` | Preserve the client endpoint and Vertex token counts. | Catalog, Service |
 | `vertex_test.go` | `TestVertexThoughtsApart` | Keep Vertex reasoning tokens inside output and separate thought text. | Protocol, Catalog, Service |
 | `vertex_test.go` | `TestVertexUpstreamName` | Keep the requested endpoint distinct from Vertex's wire model and path. | Catalog, Service |
