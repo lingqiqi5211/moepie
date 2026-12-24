@@ -362,6 +362,45 @@ fn tools_and_generation_config() {
 }
 
 #[test]
+fn custom_history_search_and_detached_text() {
+    let q = r#"{"messages":[{"role":"user","content":"hi"},{"role":"assistant","tool_calls":[{"type":"custom","id":"c","custom":{"name":"patch","input":"raw\nline"}}]},{"role":"tool","tool_call_id":"c","content":"done"}],"tools":[{"type":"custom","custom":{"name":"patch"}}],"tool_choice":{"type":"custom","custom":{"name":"patch"}}}"#;
+    let v = encode(Chat, Gemini, q, "gemini-3-pro");
+    assert_eq!(v["tools"][0]["functionDeclarations"][0]["name"], "patch");
+    assert_eq!(
+        v["toolConfig"]["functionCallingConfig"],
+        json!({"mode":"ANY","allowedFunctionNames":["patch"]})
+    );
+    assert_eq!(
+        v["contents"][1]["parts"][0]["functionCall"],
+        json!({"id":"c","name":"patch","args":{"input":"raw\nline"}})
+    );
+    let q = r#"{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"a","input":"{\"n\":1}"}]}]}"#;
+    let v = encode(Messages, Gemini, q, "m");
+    assert_eq!(
+        v["contents"][1]["parts"][0]["functionCall"]["args"],
+        json!({"n":1})
+    );
+    for (src, q) in [
+        (
+            Responses,
+            r#"{"input":"hi","tools":[{"type":"web_search"}]}"#,
+        ),
+        (Gemini, r#"{"contents":[],"tools":[{"googleSearch":{}}]}"#),
+    ] {
+        assert_eq!(
+            encode(src, Gemini, q, "m")["tools"],
+            json!([{"googleSearch":{}}])
+        );
+    }
+    let q = r#"{"contents":[{"role":"model","parts":[{"functionCall":{"id":"a","name":"go"}}]},{"parts":[{"functionResponse":{"id":"a","response":{"output":"ok"}}},{"text":"next"},{"functionResponse":{"id":"ghost","response":{"output":"lost"}}}]}]}"#;
+    let m = encode(Gemini, Messages, q, "m");
+    let blocks = &m["messages"][1]["content"];
+    assert_eq!(blocks[0]["tool_use_id"], "a");
+    assert_eq!(blocks[1]["text"], "next");
+    assert_eq!(blocks[2]["text"], "lost");
+}
+
+#[test]
 fn schema_keywords_and_allowed_names() {
     let defs = json!([{"functionDeclarations":[{"name":"a","parameters":{"type":"OBJECT","properties":{"example":{"type":"STRING","nullable":true,"example":"e"}},"propertyOrdering":["example"]}},{"name":"secret"}]},{"functionDeclarations":[{"name":"b"}]}]);
     for (mode, allowed, count, choice) in [

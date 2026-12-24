@@ -113,6 +113,90 @@ fn thought_only_usage_and_partial_candidates() {
 }
 
 #[test]
+fn media_between_blocks_keeps_indices_and_order() {
+    let data=br#"{"candidates":[{"content":{"parts":[{"thought":true,"text":"a"},{"inlineData":{"mimeType":"image/png","data":"AQID"}},{"thought":true,"text":"b"},{"functionCall":{"name":"go","args":{"n":1}}}]},"finishReason":"STOP"}]}"#;
+    for (client, added, field, types) in [
+        (
+            Messages,
+            "content_block_start",
+            "content_block",
+            ["thinking", "image", "thinking", "tool_use"],
+        ),
+        (
+            Responses,
+            "response.output_item.added",
+            "item",
+            [
+                "reasoning",
+                "image_generation_call",
+                "reasoning",
+                "function_call",
+            ],
+        ),
+    ] {
+        let wire = String::from_utf8(reply(client, true).whole(data).unwrap()).unwrap();
+        let frames: Vec<Value> = wire
+            .lines()
+            .filter_map(|l| l.strip_prefix("data: "))
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        let starts: Vec<_> = frames.iter().filter(|v| v["type"] == added).collect();
+        assert_eq!(starts.len(), 4, "{wire}");
+        let index = if client == Messages {
+            "index"
+        } else {
+            "output_index"
+        };
+        for (i, expected) in types.iter().enumerate() {
+            assert_eq!(starts[i][index], i);
+            assert_eq!(starts[i][field]["type"], *expected);
+        }
+        assert!(wire.contains("AQID"));
+        assert!(frames.iter().any(|f| f[index] == 3
+            && (f["type"] == "response.function_call_arguments.delta"
+                || f["delta"]["type"] == "input_json_delta")));
+    }
+}
+
+#[test]
+fn image_and_search_from_each_upstream() {
+    let url = "https://source.invalid/";
+    for (src, obj) in [
+        (
+            Chat,
+            json!({"choices":[{"message":{"images":[{"image_url":{"url":"data:image/png;base64,AQID"}}],"annotations":[{"url_citation":{"url":url}}]}}]}),
+        ),
+        (
+            Messages,
+            json!({"content":[{"type":"server_tool_use","name":"web_search","id":"q1","input":{"query":"ask"}},{"type":"web_search_tool_result","tool_use_id":"q1","content":[{"type":"web_search_result","url":url}]},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AQID"}}],"stop_reason":"end_turn"}),
+        ),
+        (
+            Responses,
+            json!({"output":[{"type":"image_generation_call","id":"im","result":"AQID"},{"type":"web_search_call","id":"s","action":{"query":"ask","sources":[{"url":url}]}}]}),
+        ),
+    ] {
+        for stream in [false, true] {
+            let mut c = Translation::new(Gemini, src, "m", stream, "local", 7);
+            let out = String::from_utf8(c.whole(obj.to_string().as_bytes()).unwrap()).unwrap();
+            assert_eq!(out.matches("AQID").count(), 1, "{out}");
+            assert_eq!(out.matches("image/png").count(), 1);
+            assert_eq!(out.matches(url).count(), 2, "{out}");
+            assert_eq!(out.contains(r#""webSearchQueries":["ask"]"#), src != Chat);
+        }
+    }
+}
+
+#[test]
+fn executable_code_and_its_output_stay_in_order() {
+    let raw=br#"{"candidates":[{"content":{"parts":[{"executableCode":{"language":"PYTHON","code":"print(6*7)\n"}},{"codeExecutionResult":{"outcome":"OUTCOME_OK","output":"42\n"}},{"text":"done"}]},"finishReason":"STOP"}]}"#;
+    let obj: Value = serde_json::from_slice(&reply(Chat, false).whole(raw).unwrap()).unwrap();
+    assert_eq!(
+        obj["choices"][0]["message"]["content"],
+        "\n```python\nprint(6*7)\n```\n\n```\n42\n```\ndone"
+    );
+}
+
+#[test]
 fn search_grounding_deduplicates_by_url() {
     let v = json!({"output":[{"type":"web_search_call","action":{"query":"a; b","sources":[{"url":"https://a.invalid","title":"A"},{"url":"https://a.invalid"},{"url":"https://b.invalid"}]}}]});
     for stream in [true, false] {
