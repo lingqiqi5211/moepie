@@ -305,6 +305,40 @@ async fn failed_stream_is_not_a_handle_and_disconnect_cancels_the_next_turn() {
 }
 
 #[tokio::test]
+async fn completed_socket_turn_is_immediately_visible_to_http() {
+    let mut f = Fixture::start().await;
+    let mut ws = f.connect().await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = f.url.replacen("ws:", "http:", 1);
+    // Reusing a provider ID must replace the old entry before the terminal
+    // frame is visible, even if the provider keeps the HTTP stream open.
+    for text in ["first", "replacement"] {
+        let mut q = turn(text, None);
+        q["store"] = true.into();
+        send(&mut ws, q).await;
+        let (_, _, reply) = f.call().await;
+        let (response, upstream) = sse(created("same") + &complete("same"));
+        reply.send(response).unwrap();
+        assert_eq!(next(&mut ws).await["type"], "response.created");
+        assert_eq!(next(&mut ws).await["type"], "response.completed");
+        let request = client.post(&url).json(&json!({
+            "model":"r/m", "input":"bridge", "previous_response_id":"same", "store":false
+        }));
+        let inspect = async {
+            let (_, q, reply) = f.call().await;
+            assert!(q.get("previous_response_id").is_none());
+            assert_eq!(q["input"].as_array().unwrap().len(), 2);
+            assert_eq!(q["input"][0]["content"], text);
+            assert_eq!(q["input"][1]["content"], "bridge");
+            reply.send(sse(complete("bridge")).0).unwrap();
+        };
+        let (response, ()) = tokio::join!(within(request.send()), inspect);
+        assert!(response.unwrap().status().is_success());
+        within(upstream.closed()).await;
+    }
+}
+
+#[tokio::test]
 async fn drain_closes_idle_and_finishes_only_the_active_turn() {
     let mut f = Fixture::start().await;
     let mut idle = f.connect().await;
