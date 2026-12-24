@@ -43,6 +43,46 @@ async fn pages_preserve_query_native_apis_and_kimi_facts() {
     assert!(requests[1].contains("?keep=1&after_id=a%2fb&limit=1000 "));
 }
 #[tokio::test]
+async fn list_headers_have_fresh_sessions_and_display_names_win_over_vendor_prefixes() {
+    let names = r#"{"data":[{"id":"org/id","name":"Vendor: Model"},{"id":"v","name":"Model:free"},{"id":"named","name":"Vendor: Model","display_name":"Vendor: Display"}]}"#;
+    let s = Server::new([ok(names), ok(names)]).await;
+    let mut p = provider(&s);
+    p.add_key("test-only", None).unwrap();
+    p.headers
+        .insert("authorization".into(), "Bearer custom".into());
+    p.headers
+        .insert("x-session-id".into(), "${sessionId}".into());
+    for _ in 0..2 {
+        let list = Fetcher::new(&Local)
+            .fetch(&p, &Metadata::default(), None, NOW)
+            .await
+            .unwrap();
+        assert_eq!(
+            list.live
+                .models
+                .iter()
+                .map(|m| m.name.as_str())
+                .collect::<Vec<_>>(),
+            ["org/id", "Model:free", "Vendor: Display"]
+        );
+    }
+    let requests = s.finish().await;
+    let sessions = requests
+        .iter()
+        .map(|r| {
+            assert_eq!(r.matches("authorization:").count(), 1);
+            assert!(r.contains("authorization: bearer custom"));
+            let id = r
+                .lines()
+                .find_map(|l| l.strip_prefix("x-session-id: "))
+                .unwrap();
+            assert!(!id.is_empty() && !id.contains("${"));
+            id
+        })
+        .collect::<Vec<_>>();
+    assert_ne!(sessions[0], sessions[1]);
+}
+#[tokio::test]
 async fn gemini_uses_google_key_and_filters_non_generation_methods() {
     let s=Server::new([ok(r#"{"models":[{"name":"models/skip","supportedGenerationMethods":["embedContent"]}],"nextPageToken":"a+b"}"#),ok(r#"{"models":[{"name":"models/g","displayName":"Gem","inputTokenLimit":8192,"outputTokenLimit":2048}]}"#)]).await;
     let mut p = ProviderSettings::new("g");
