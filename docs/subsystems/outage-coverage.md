@@ -1,0 +1,396 @@
+# Outage and allowance coverage
+
+Reference `53919f2f82` (0.1.17), paths relative to `internal/`. The index names the Rust test for the pure rule or state transition. A mixed gateway test also exercises delivery, account selection or retries in 5d. A mixed provider test also exercises real readings, refresh or card assembly in T2-5. Those parts remain with their owners. The source scan includes adjacent tests that mention the same terms.
+
+## Functions
+
+| Go file | Functions | Rust test or owner |
+|---|---|---|
+| `gateway/routing.go` | `now`, `creditsLast` | 5b (strategy, queues and ranking) |
+| `gateway/routing.go` | `served`, `servedCandidate`, `clearRest`, `asksAt`, `renewed`, `restarted`, `liftRests`, `narrowWhenRead`, `RestOf`, `Unrest`, `UnrestAll`, `verifyHeld`, `restrictedHeld` | rest_lifecycle |
+| `gateway/routing.go` | `plainForbidden`, `plainUnavailable`, `overloadedSaid`, `refusalWords` | retry_facts |
+| `gateway/routing.go` | `answeredLately`, `unforbid`, `restSlow` | failure_runs |
+| `gateway/routing.go` | `forbiddenAlike` | 5d (route selection, retries and stream delivery) |
+| `gateway/routing.go` | `creditBackoff`, `restAfter`, `restAfterMarked`, `full`, `onCredits`, `creditsAgain`, `spendsCredits` | quota_and_credit |
+| `gateway/routing.go` | `wordsOf`, `carriedStatus`, `failedNamed` | carried_errors |
+| `gateway/routing.go` | `failure`, `minuteLimit` | request_or_model |
+| `gateway/routing.go` | `dashScopeRate`, `failureOf`, `grokBalanceOut`, `copilotAccount`, `copilotQuotaOut`, `copilotBackoff`, `restrictedSaid`, `restrictedRefused`, `claudeAccountOff`, `googleSuspended`, `googleSignIn`, `isWorkBuddy`, `openRouterSharedPool` | vendor_scope |
+| `gateway/routing.go` | `init`, `allowance` | T2-5 (reading, refreshing and displaying quotas) |
+| `gateway/routing.go` | `resetsIn`, `resetsAt`, `heldClock`, `heldClockIn`, `resetsZhipu`, `resetsAfter`, `soonWritten`, `backIn`, `backSoon`, `clineModelLimited`, `clineBackIn`, `spanWritten`, `longestSaid`, `resetsWritten` | written_resets |
+| `gateway/routing.go` | `restError` | safe_explanations |
+| `gateway/routing.go` | `vendorOverloaded`, `demandRefused`, `demanded`, `restFail`, `restOverload`, `overloadRest`, `forgetOverload`, `overloadRested`, `backingOff`, `freeRateAlone`, `rateRest` | rate_and_overload |
+| `gateway/routing.go` | `modelCooledDown`, `modelLimited`, `antigravityPoolSpent`, `modelLimitedBy`, `claudeModelRate`, `modelNamed`, `claudeFamilyLimit`, `namesModel`, `remoteModelRest` | model_scope |
+| `gateway/routing.go` | `vendorSaidWhen`, `keepRetry`, `keepRetryOut`, `resetsNoted`, `retryAfter` | retry_headers |
+| `gateway/fallback.go` | `overloadedFailure`, `vendorTimed`, `quotaStatus` | rate_and_overload |
+| `gateway/fallback.go` | `liftedLocked`, `liftedRests`, `resting`, `restOf` | rest_lifecycle |
+| `gateway/fallback.go` | `quotaSaid`, `modelRefused`, `codeAssistModelMissing`, `modelRetired`, `promptRefused`, `shapeRefused`, `pluginShapeRefused`, `regionRefused`, `regionNote`, `protectionRefused`, `zdrRefused`, `tooLongUnsaid` | request_or_model |
+| `gateway/fallback.go` | `notePluginShape`, `windowOf`, `windowIn` | 5d (route selection, retries and stream delivery) |
+| `gateway/fallback.go` | `explained` | safe_explanations |
+| `gateway/fallback.go` | `retryable`, `lateRests`, `bodyArrivalTimeout`, `passing`, `walled` | retry_facts |
+| `gateway/fallback.go` | `outputEmpty`, `refusedNote`, `refusedDetail`, `thought`, `said`, `replyEvent`, `anthropicDeltaThinks`, `anthropicDeltaSays`, `errorCode`, `policyRefusal`, `nimScreened`, `filterRefused`, `refusedCode`, `refusedReply`, `readWhole`, `geminiPartSays` | policy_events |
+| `gateway/fallback.go` | `streamEvent`, `errorReply`, `namedStatus`, `namedEventStatus`, `namedStatusOf`, `textStatus`, `magpieSaid`, `streamStatus` | carried_errors |
+| `provider/routing.go` | `Unwaited`, `Allowances` | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/routing.go` | `OnCredits`, `Left`, `Lapse`, `Pooled`, `restartedBy`, `routedAllowance`, `allowanceOf` | pools_and_balances |
+| `provider/routing.go` | `WeekUsedUp`, `applies`, `For`, `Fullest`, `Count`, `Renewal`, `renewing`, `Unreached`, `Full` | window_math |
+| `provider/routing.go` | `Restarts`, `heldUp`, `restarted`, `Pace` | pace_and_restart |
+| `gateway/rest_store.go` | `restsPath`, `ladderRest`, `disabledKept`, `keptRest`, `saveRests`, `loadRests`, `restKeysStored` | durable_rests |
+| `gateway/rest_probe.go` | `probeable`, `probeBefore`, `probeMissed`, `probeAnswered`, `probeLater`, `probeDue`, `restingAt`, `probed` | probe_timing |
+| `gateway/rest_probe.go` | `keepProbingRests` | 7 (outer guards and service wiring) |
+| `gateway/retry_after_cap.go` | `retryCapped` | 5d (route selection, retries and stream delivery) |
+| `gateway/retry_after_cap.go` | `WriteHeader`, `Write`, `endFar`, `Flush`, `Unwrap` | 5d (HTTP writer) |
+| `gateway/retry_after_cap.go` | `capRetryAfter` | retry_headers |
+| `gateway/limit.go` | `tokenFloor`, `withTokenFloor` | token_floor |
+| `provider/served.go` | `OnServedMoved`, `servedMoved`, `servedOf`, `ours`, `servedPath`, `ServedID`, `writeBehind`, `NoteServed`, `FlushServed`, `flushServed`, `LastServed`, `readServed`, `withServed`, `at`, `cardsServed` | served_history |
+
+## Tests
+
+Each row lists the matched Go test functions without the `Test` prefix. Rust tests live in `tests/unit-rust/tests/allowance.rs` and `outage.rs`.
+
+| Go test file | Cases | Rule or owner |
+|---|---|---|
+| `gateway/account_cap_test.go` | AccountCapMovesOn, AccountCapEveryAccount, AccountCapSpendsNoCodexReset | 5b (strategy, queues and ranking) |
+| `gateway/account_proxy_test.go` | KeyProxy | 5d (route selection, retries and stream delivery) |
+| `gateway/account_skip_test.go` | OnAccountSkipMovesToNextAccount, OnAccountSkipEveryAccount | 5d (route selection, retries and stream delivery) |
+| `gateway/accounts_at_once_test.go` | AtOnceKeepsFirstInUserOrder, AtOnceFullLaneWaitsForTheKept, AtOnceReserveTakesOverAndGivesBack | 5b (strategy, queues and ranking) |
+| `gateway/affinity_fallback_test.go` | FallbackGivesTheConversationBackOnceTheMainIsReady, GroupMemberGivesTheConversationBackOnceTheOneAheadIsBack | 5d (route selection, retries and stream delivery) |
+| `gateway/affinity_kept_again_test.go` | KeptConversationAskedAgainBeforeItMoves | 5d (route selection, retries and stream delivery) |
+| `gateway/affinity_restart_test.go` | AffinitySurvivesRestart | 5d (route selection, retries and stream delivery) |
+| `gateway/agy_cli_suspended_test.go` | AgyCLISuspendedAskedOnce | vendor_scope |
+| `gateway/agy_quota_test.go` | AgyCLIQuotaNoticeRestsUntilItsResetAndFallsOver, AgyCLIQuotaNoticeMidReplyStillRests, AgyQuotaNoticeResetIsRead, AgyCLIQuotaRestsTheModelNotTheAccount, AgyCLIQuotaLeavesTheOtherPoolAsked, AgyThirdPartyQuotaRestsTheModelUntilItsReset, AgyThirdPartyQuotaThroughThePlugin, AgyTUIQuotaRestsTheModelNotTheAccount, AgyTUIQuotaThroughThePlugin | vendor_scope |
+| `gateway/allowance_stale_test.go` | RefusedMidReadRestsByWindow | rest_lifecycle |
+| `gateway/antigravity_acp_mode_test.go` | AntigravityACPModeRoutesViaPluginAndMixesCleanly | 5d (route selection, retries and stream delivery) |
+| `gateway/antigravity_array_items_test.go` | GroupFailsOverGoogleSchema400 | request_or_model |
+| `gateway/antigravity_codex_test.go` | AntigravityTurnsCodexsGPT5ThreadAwayOnce | 5d (route selection, retries and stream delivery) |
+| `gateway/antigravity_draw_test.go` | AntigravityDrawingQuotaRestsTheImageModel | vendor_scope |
+| `gateway/antigravity_rest_test.go` | AntigravityTurnedAwayRestsNobody, AntigravityTurnedAwayIsForeseen, AntigravityQuotaStillRests, AntigravityTurnedAwayIsOnlyTheRefusal, AntigravityTurnedAwayLeavesItsMatesForLast, AntigravityTurnedAwaySaidInsideTheReply, AntigravityTurnedAwayLastIsNoQuota, AntigravityTurnedAwayInsideTheReplyLast, AntigravityTurnedAwayThenAQuota, AntigravityQuotaOnAClaudeCodeTurnStaysQuota, AntigravityTurnedAwayHintIsTheRoutingPages, AntigravityQuotaRestsUntilItsReset | request_or_model |
+| `gateway/antigravity_suspended_test.go` | AntigravitySuspendedRestsAsDisabled, AntigravitySuspendedAloneRestsAndHolds, AntigravitySuspendedIsGooglesAlone | vendor_scope |
+| `gateway/antigravity_suspended_test.go` | AntigravityDisabledOutlivesRestart | durable_rests |
+| `gateway/antigravity_unlisted_test.go` | UnlistedAccountAskedAfterModelRefused, UnlistedAccountNotAskedForOtherRefusals | 5d (route selection, retries and stream delivery) |
+| `gateway/auththrottle_test.go` | AuthThrottleBurstThenRefills, AuthThrottleSparesValidAndLocal | 7 (outer guards and service wiring) |
+| `gateway/backoff_one_request_test.go` | OneRequestDoesNotClimbTheBackoff | failure_runs |
+| `gateway/bare_test.go` | BareIDIsTheGroups | 5d (route selection, retries and stream delivery) |
+| `gateway/body_arrival_group_test.go` | GroupFailsOverPersistentBodyArrivalTimeoutWithoutResting | retry_facts |
+| `gateway/body_arrival_timeout_test.go` | BodyArrivalTimeoutPassing | retry_facts |
+| `gateway/body_text_test.go` | BadTextReachesVendorsAsReplacement | 5d (route selection, retries and stream delivery) |
+| `gateway/budget_plugin_test.go` | KeyLimitsOnAndOff | 7 (outer guards and service wiring) |
+| `gateway/busy_load_test.go` | BusyModelGoesBehind | 5b (strategy, queues and ranking) |
+| `gateway/caller_usage_test.go` | CallerIdentitySurvivesStreamingFailover | 6a/6b (ledger, client reporting) |
+| `gateway/canceled_usage_test.go` | CanceledRouteUsageKeepsAttemptedModel | 6a/6b (ledger, client reporting) |
+| `gateway/cap_pool_test.go` | CarefulEveryAccountUnread, CapStopSkipsTheFallbacks | 5b (strategy, queues and ranking) |
+| `gateway/carried_error_test.go` | CarriedErrorFailsAsItsStatus, CarriedMinuteLimitRestsAMinute, ErrorReply, SnifferBooksA200Error, CarriedErrorBodyRetriedAsRate, CarriedErrorBodyRetriedAsRateOnResponses, CarriedStreamErrorRestsAsRate, CarriedStreamErrorTranslatedAsRate | carried_errors |
+| `gateway/chatgpt_credit_rest_test.go` | ChatGPTOutOfCreditsRestsLong | vendor_scope |
+| `gateway/claude_account_off_test.go` | ClaudeAccountOffMovesToNextAccount, ClaudeOrgDisabledGroupMovesOn, ClaudeAccountOffScoped | vendor_scope |
+| `gateway/claude_auth_test.go` | ClaudeAuthFailureFallsBackWithoutRetryingTheLogin, ClaudeCodeNotLoggedInIsNotAskedAgain, ClaudeCodeTemporaryAuthErrorIsAskedAgain, SignInWordsFromAnotherVendorRest | vendor_scope |
+| `gateway/claude_cache_account_test.go` | ClaudeConversationKeepsItsAccountsCache | 5d (route selection, retries and stream delivery) |
+| `gateway/claude_codex_fallback_test.go` | ClaudeAccountsSpentFallBackToCodex | 5d (route selection, retries and stream delivery) |
+| `gateway/claude_made_first_test.go` | ClaudeMadeFirstSpentGoesToTheOther | 5d (route selection, retries and stream delivery) |
+| `gateway/claude_model_access_test.go` | AnthropicModelNoAccessIsTheModels | request_or_model |
+| `gateway/claude_model_limit_rest_test.go` | ClaudeNamedModelLimitRestsThatModelOnly | vendor_scope |
+| `gateway/claude_model_rate_rest_test.go` | ClaudeModelRateRestsThatModelOnly | vendor_scope |
+| `gateway/claude_ratelimit_headers_test.go` | ClaudeSubscriptionReplySaysTheAllowance, ClaudeAllowanceHeadersThroughTheGateway | T2-5 (reading, refreshing and displaying quotas) |
+| `gateway/claude_renewed_test.go` | ClaudeAccountBackOnceItsWindowRenews | rest_lifecycle |
+| `gateway/claude_signin_test.go` | ClaudeSignInNotToldItsSignInFailed | 5d (route selection, retries and stream delivery) |
+| `gateway/claude_subscription_test.go` | ClaudeLimits | T2-5 (reading, refreshing and displaying quotas) |
+| `gateway/cline_free_limit_test.go` | ClineFreeLimitRestsTheModel | vendor_scope |
+| `gateway/codearts_overflow_test.go` | CodeArtsPromptLengthIsAnOverflow | request_or_model |
+| `gateway/codeassist_missing_test.go` | CodeAssistMissingModelRestsTheModel | vendor_scope |
+| `gateway/codeassist_names_test.go` | EmptyReplyAskedAgainOnce | retry_facts |
+| `gateway/codex_accounts_test.go` | CodexOwnModelMovesToNextAccount, CodexOwnModelOneAccountRelayed, CodexPausedOwnAccountPassedOver, CodexPoolForwardsCodexHeaders | 5d (route selection, retries and stream delivery) |
+| `gateway/codex_accounts_test.go` | ResetsIn | written_resets |
+| `gateway/codex_app_out_test.go` | CodexUsedUpRelayedAsksAtOnce | 5d (route selection, retries and stream delivery) |
+| `gateway/codex_autoreset_held_test.go` | CodexAutoResetAccountWithNoResetHeld | 5d (route selection, retries and stream delivery) |
+| `gateway/codex_autoreset_test.go` | CodexAutoResetNot | 5d (route selection, retries and stream delivery) |
+| `gateway/codex_compact_whole_test.go` | CodexCompactCutSummaryFailsOver | 5d (route selection, retries and stream delivery) |
+| `gateway/codex_credits_test.go` | CodexNoCreditsEveryAccount, CodexNoCreditsSpendsAReset, CodexNoCreditsResetAfterTheLastRefusal, CodexCreditsAskedAgainAtTheEdge, CodexCreditsNoLongRest | quota_and_credit |
+| `gateway/codex_limits_test.go` | CodexReplyHoldsTheCap, CodexLimitsHeard | T2-5 (reading, refreshing and displaying quotas) |
+| `gateway/codex_native_pool_test.go` | CodexNativeCompactionPoolFailover | 5d (route selection, retries and stream delivery) |
+| `gateway/codex_pool_models_test.go` | CodexProviderListsEveryAccountsModels | 5d (route selection, retries and stream delivery) |
+| `gateway/codex_quota_group_test.go` | CodexSpentMovesToGrokWithSealedReasoning, CodexSpentGrokFailingIsTold | 5d (route selection, retries and stream delivery) |
+| `gateway/codex_refresh_401_test.go` | CodexExpired401RefreshesLogin, CodexOther401DoesntRefresh | 5d (route selection, retries and stream delivery) |
+| `gateway/codex_search_test.go` | CodexWebRunSearchesOnChatGPTAccount | 5d (route selection, retries and stream delivery) |
+| `gateway/codex_socket_test.go` | CodexSocketErrorIsItsStatus | 5d (route selection, retries and stream delivery) |
+| `gateway/codex_timed_off_test.go` | CodexTimedStopComesBack | 5d (route selection, retries and stream delivery) |
+| `gateway/codex_workspaces_test.go` | CodexTeamSeatsOfOneEmailWeighedApart | 5d (route selection, retries and stream delivery) |
+| `gateway/concurrency_account_test.go` | AccountLimitSharedAcrossGroups, QueueFullAndWaitedOut | 5b (strategy, queues and ranking) |
+| `gateway/context_full_test.go` | ContextWindowFullIsAnOverflow | request_or_model |
+| `gateway/copilot_quota_402_test.go` | Copilot402IsHeldAsQuota, Copilot402HandshakeLeavesTheHost, Copilot402RetryAfterNamesTheTime, Copilot402Climbs, Other402sStayTheirOwn | vendor_scope |
+| `gateway/count_tokens_test.go` | CountTokensUpstreamErrors, CountTokensKeyFailover, CountTokensTransportFailover | 5d (route selection, retries and stream delivery) |
+| `gateway/credit_400_test.go` | CreditRefusalIsRetryableAtAnyStatus, Credit400MovesToTheNextAccount | quota_and_credit |
+| `gateway/credit_scope_test.go` | CreditsExhaustedIsOutOfCredit, OutOfCreditLeavesFreeModels | quota_and_credit |
+| `gateway/custom_tool_test.go` | CustomToolRefusalWordings | request_or_model |
+| `gateway/daily_reset_test.go` | QuotaRestsUntilTheTimeOfDaySet | written_resets |
+| `gateway/drain_test.go` | DrainKeepsTheOneThatTookOver, DrainComesBackAfterARateLimit | 5b (strategy, queues and ranking) |
+| `gateway/draw_test.go` | EditSendsTheImages, CodexDrawMovesToNextAccount, GrokVendorFailuresAreSaid | T4-5 (media and search tools) |
+| `gateway/empty_end_test.go` | EmptyStopFailsOverToTheNextMember, EmptyWholeReplyFailsOverToTheNextMember, StreamEventEmptyEnd, ReadWholeEmpty | 5d (route selection, retries and stream delivery) |
+| `gateway/factory_pool_rest_test.go` | FactoryStandardOutLeavesCore, PaymentRequiredReadByItsWords, ResetsInWords | quota_and_credit |
+| `gateway/fallback_plans_test.go` | SubscriptionAccountSkippedForModelItLacks | 5d (route selection, retries and stream delivery) |
+| `gateway/fallback_test.go` | FallbackWhenOutOfQuota, FallbackRestsTheFailedProvider, LastFallbackErrorReachesTheAgent, SeveralKeysOnTakeOverFromEachOther, EscapedWordsReadByTheOtherDeciders, EscapedWordsReadByEveryDecider, SubscriptionAccountsTakeOver, ClaudeAccountsTakeOver, KeysMadeForOneProtocol | request_or_model |
+| `gateway/fallback_test.go` | ModelNotInPlanRestsTheModelNotTheKey | model_scope |
+| `gateway/far_reset_test.go` | EveryAccountCappedEndsCodexTurn, FarResetEndsTheTurnInEveryProtocol, FarResetKeepsWhatItCantSayBetter, FarResetEndsCodexSocketTurn | 5d (route selection, retries and stream delivery) |
+| `gateway/first_token_test.go` | GroupFirstTokenFailsOver, NestedGroupFirstToken | 5d (route selection, retries and stream delivery) |
+| `gateway/foreign_carry_test.go` | ForeignCarriedReasoningAskedAgainWithout | 5d (route selection, retries and stream delivery) |
+| `gateway/foreign_seal_test.go` | ForeignReasoningWords | 5d (route selection, retries and stream delivery) |
+| `gateway/frequency_limit_test.go` | ShortResetIsARateLimit, ShortResetRestsWhatItSays, ReporterResetFitsTheDefaultPatience, SingleProviderWaitsOutAFrequencyLimit | written_resets |
+| `gateway/gateway_test.go` | WrongEndpoint | request_or_model |
+| `gateway/gemini_empty_reply_test.go` | LateRestsEmptyReply, GeminiEmptyReplyGroupFailover | retry_facts |
+| `gateway/grok_balance_rest_test.go` | GrokBalanceExhaustedRestsToReset | vendor_scope |
+| `gateway/group_defaults_test.go` | GroupFirstTokenFollowsTheDefault, GroupSinkFollowsTheDefault | 5b (strategy, queues and ranking) |
+| `gateway/group_own_routing_test.go` | ProviderKeepsItsOwnRoutingInAGroup | 5b (strategy, queues and ranking) |
+| `gateway/group_spent_last_test.go` | GroupLastMemberSpentGoesBackToEarlier, GroupRelayBlipDoesNotEndOnSpentLast, GroupSpentLastAccountRests | 5b (strategy, queues and ranking) |
+| `gateway/group_test.go` | OpenRouterSharedPoolRateLimitRestsOneModel, OpenRouterFreeAccountRateLimitKeepsProviderRest | vendor_scope |
+| `gateway/group_test.go` | Affinity, RotateSpreadsSessions | 5b (strategy, queues and ranking) |
+| `gateway/groupdots_test.go` | DottedGroupID | 5a (group configuration) |
+| `gateway/high_demand_test.go` | HighDemandIsNotOutOfCredit, OutOfCreditStillOutOfCredit, HighDemandRestsAMoment | rate_and_overload |
+| `gateway/history_tool_res_cap_test.go` | HistoryToolResCacheBounded | 3a/3b (history and request rewriting) |
+| `gateway/hub_mcp_test.go` | HubMCPHeldToKeyLimit | 7 (outer guards and service wiring) |
+| `gateway/image_mcp_test.go` | ImageMCPHeldToKeyLimit | 7 (outer guards and service wiring) |
+| `gateway/image_tool_test.go` | ImageToolKeptForChatGPT | T4-5 (media and search tools) |
+| `gateway/issue_keys_test.go` | IssuedKeysSpendTheirIssuersLimit | 7 (outer guards and service wiring) |
+| `gateway/key_credit_rest_test.go` | KeyOutOfCreditRestsLongerEachTime, KeyCreditSoonDoesNotClimb, CreditLadderIsKeysOnly | quota_and_credit |
+| `gateway/key_limit_test.go` | KeyLimitRefusesBeforeUpstream, KeyLimitHoldsParallelRequests, KeyLimitWindowResets, KeyLimitReservationsStayInTheirWindow, KeyLimitDaysCycleAndReset, KeyLimitCalendarReset, KeyLimitHoursCycle, KeyLimitSeveralLimits, KeyLimitWindowsThatStartTogetherCountACallOnce, KeyModelLimitHoldsGeminiCallsAtOnce | 7 (outer guards and service wiring) |
+| `gateway/key_limits_test.go` | Sub2APIKeyLimitIsQuota, KeyOutOfItsWindowRestsUntilReset, KeyPoolErrorDoesNotRestForWindow, KeyBackOnceItsWindowIsNotFull, RestingKeyReadAgainInAnOrderedGroup | quota_and_credit |
+| `gateway/key_limits_test.go` | KeysWeighedByTheirWindows, GroupWeighsKeyWindows | 5b (strategy, queues and ranking) |
+| `gateway/key_plans_test.go` | KeyPlansEachToItsOwnEndpoint | 5d (route selection, retries and stream delivery) |
+| `gateway/key_usage_test.go` | UsageNamesTheKeyThatAnswered | 6a/6b (ledger, client reporting) |
+| `gateway/kimi_booster_test.go` | KimiKeyOnItsBoosterIsNotRestedToTheMonth | quota_and_credit |
+| `gateway/limit_rest_off_test.go` | LimitRestOffKeepsAsking, LimitRestOffRestsNothingForALimit | quota_and_credit |
+| `gateway/limit_test.go` | TokenFloor | token_floor |
+| `gateway/login_switch_test.go` | LoginSwitchKeepsEachAccountItself | 5d (route selection, retries and stream delivery) |
+| `gateway/lone_allowance_test.go` | LoneOneTellsWhatItHasLeft, LoneSpentKeyKeepsItsConversation | 5d (route selection, retries and stream delivery) |
+| `gateway/loop_guard_test.go` | LoopEndsTheReplyOnEveryProtocol | 5d (route selection, retries and stream delivery) |
+| `gateway/mcp_calls_test.go` | MCPCallCountsInNoKeyLimit | 7 (outer guards and service wiring) |
+| `gateway/minute_limit_test.go` | MinuteLimitIsNotQuota, MinuteLimitRestsAMinute, DashScopeAllocationQuotaIsRate | vendor_scope |
+| `gateway/model_ladder_test.go` | ModelLadderClimbsPastSiblingAnswers | failure_runs |
+| `gateway/model_named_rest_test.go` | ModelNamedLimitRestsTheModelNotTheKey, LimitNamingNoModelRestsTheKey, ModelNamedReads | model_scope |
+| `gateway/month_reach_test.go` | SmartSpendsAWeekTheMonthCantWait | pace_and_restart |
+| `gateway/offline_test.go` | OfflineRestsNobody | 5d (route selection, retries and stream delivery) |
+| `gateway/opencode_go_refused_test.go` | OpenCodeGoRefusedModelsLeaveTheList | 5d (route selection, retries and stream delivery) |
+| `gateway/opencode_zen_free_rest_test.go` | ZenFreeOnGoLimitRestsAsZenSays | vendor_scope |
+| `gateway/optional_fields_test.go` | RefusedOptionalNamesOnlyUnsupportedFields | 3a/3b (history and request rewriting) |
+| `gateway/ordered_group_back_test.go` | OrderedGroupGivesTheConversationBackToItsFirstMember | 5d (route selection, retries and stream delivery) |
+| `gateway/ordered_spent_test.go` | OrderedKeepsAnAccountAt98 | 5b (strategy, queues and ranking) |
+| `gateway/overflow_cap_test.go` | RelayInputCapGoesToTheNextMember | 5d (route selection, retries and stream delivery) |
+| `gateway/overflow_stream_test.go` | StreamOverflowNotRateLimit, CodexOverflowInGroupNotAskedAgain | request_or_model |
+| `gateway/overload_backoff_test.go` | OverloadedPoolNotHammered, OverloadedPoolHonoursRetryAfter, OverloadedRequestsEndWithinPatience | rate_and_overload |
+| `gateway/overload_rest_test.go` | OverloadRestsNoAccount, OverloadRestClimbsOnItsOwnLadder | rate_and_overload |
+| `gateway/overload_test.go` | LeadOnlyStreamHeldWhileKeptAlive, GroupWaitsOutEveryMemberOverloaded, GroupWaitsOutRelayLoadLimit, FramesThenOverloadedGoesToTheNext, StreamEventUnknownOnlyFrames | 5d (route selection, retries and stream delivery) |
+| `gateway/payload_too_large_test.go` | PayloadTooLargeIsNotContextOverflow, PayloadTooLargeTriesAnotherMember | request_or_model |
+| `gateway/pinned_account_test.go` | AccountPinnedResting | 5d (route selection, retries and stream delivery) |
+| `gateway/plain403_rest_test.go` | Plain403DoesNotRestUntilTheWindow, Plain403OnTwoMatesRestsNeither | retry_facts |
+| `gateway/plain5xx_rest_test.go` | Plain5xxOnTwoMatesRestsNeither, PlainUnavailableWords | retry_facts |
+| `gateway/plugin_cap_pool_test.go` | PluginCarefulPool | 5b (strategy, queues and ranking) |
+| `gateway/plugin_cutshort_test.go` | PluginCutShortIsRetriedNotRested, PluginCutShortEveryMemberCutEndsTheTurn, PluginCutShortLeavesOtherErrorsAlone | request_or_model |
+| `gateway/plugin_factory_cap_test.go` | PluginFactoryStandardOnlyCaps | 5b (strategy, queues and ranking) |
+| `gateway/plugin_failover_test.go` | PluginFailover, PluginSaysSignIn | 5d (route selection, retries and stream delivery) |
+| `gateway/plugin_fallback_test.go` | PluginToldAnotherFollows | 5d (route selection, retries and stream delivery) |
+| `gateway/plugin_nameless_test.go` | PluginNamelessCallFailsOverNotRested, PluginOrdinary502StillRests, PluginNamelessWords | request_or_model |
+| `gateway/plugin_proxy_down_test.go` | PluginProxyDownDoesNotRest | request_or_model |
+| `gateway/plugin_test.go` | PluginProvider | 5d (route selection, retries and stream delivery) |
+| `gateway/plugin_zdr_test.go` | ZDRRefusalIsCommandCodesCodeOnly, ZDRRefusalNeverRests | request_or_model |
+| `gateway/pool_model_refusal_test.go` | PoolModelRefusalRestsTheModelNotTheKey, PoolLastErrorRead | request_or_model |
+| `gateway/pool_rest_test.go` | PoolRefusalRestsTheModelOnly | model_scope |
+| `gateway/prompt_refused_test.go` | PromptRefusalRestsNobody | request_or_model |
+| `gateway/protection_test.go` | ProtectionBreakOffDoesNotRest | request_or_model |
+| `gateway/provider_first_token_test.go` | ProviderFirstTokenFailsOver | 5d (route selection, retries and stream delivery) |
+| `gateway/proxy_down_test.go` | ProxyDownDoesNotRest | request_or_model |
+| `gateway/queue_keepalive_test.go` | QueuedStreamWaitedOutIsTheStreamsError | 5d (route selection, retries and stream delivery) |
+| `gateway/quiet_whole_test.go` | HeldUnsureStreamFailsHeld | 5d (route selection, retries and stream delivery) |
+| `gateway/quota_rest_test.go` | QuotaRestsUntilItsReset | quota_and_credit |
+| `gateway/quotas_held_key_test.go` | HeldKeyToldNoAccounts | 5d (route selection, retries and stream delivery) |
+| `gateway/quotas_remote_test.go` | RemoteMagpieShowsBackgroundReadings | T2-5 (reading, refreshing and displaying quotas) |
+| `gateway/quotas_scope_test.go` | HeldKeyToldItsOwnQuotas | 5d (route selection, retries and stream delivery) |
+| `gateway/rate_backoff_test.go` | RateLimitBacksOffWhenItComesBack | rate_and_overload |
+| `gateway/ratewords_test.go` | RateLimitIsNotQuota | rate_and_overload |
+| `gateway/refusal_accounts_test.go` | PolicyRefusalMovesToNextAccount, PolicyRefusalNobodyLeft, ClaudeRefusalMovesToNextKey, PolicyRefusalShapes | policy_events |
+| `gateway/refusal_details_test.go` | RefusalKeepsStopDetails | policy_events |
+| `gateway/refusal_error_test.go` | HighRiskErrorMessage | policy_events |
+| `gateway/refusal_forbidden_test.go` | FactoryPolicyRejectedIsARefusal, FactoryPolicyRefusalRestsNobody | policy_events |
+| `gateway/refusal_handover_test.go` | RefusalAfterShownThinkingGoesToTheNext, SensitiveContentRefusals, HyphenatedFilterFinishFailsOver | policy_events |
+| `gateway/refusal_nim_test.go` | NIMContentSafetyScreeningFailsOver, NIMContentSafetyScreeningIsAPolicyRefusal, NIMContentSafetyScreeningRestsNobody | policy_events |
+| `gateway/refusal_retries_test.go` | RefusalRetriesNoneHandsClaudeCodeTheRefusal | policy_events |
+| `gateway/refusal_test.go` | RefusalFailsOverToTheNextMember, RefusalMidReplyRestsNobody, StreamEventRefusals | policy_events |
+| `gateway/refusal_whole_test.go` | RestAfterPolicyRefusal | policy_events |
+| `gateway/region_fallback_test.go` | RegionRefusalIsRetryable, RegionRefusalIsNotTooLong, GroupFailsOverARegionRefusal | request_or_model |
+| `gateway/region_fresh_test.go` | AntigravityRegionRefusalAsksTheNextOnANewConnection, AntigravityRegionRefusalAsksTheLastAgain, RegionRefusalRestsNoAccount, RegionRefusalOfTheModelEndsAfterOneMoreAsk, RegionNote | request_or_model |
+| `gateway/relay_agy_quota_test.go` | RelayAgyQuotaRestsTheModelOnTheKey, RelayQuotaInOtherWordsRestsTheKey | vendor_scope |
+| `gateway/relay_upstream_failed_test.go` | UpstreamFailedWordsFailARelayOver | request_or_model |
+| `gateway/remote_key_limits_test.go` | RemoteMagpieKeyLimitCards, KeyLimitTellsOnlyTheCaller | T2-5 (reading, refreshing and displaying quotas) |
+| `gateway/remote_magpie_held_test.go` | RemoteMagpieQuotaIsAskedNotReplayed, HandAddedMagpieQuotaIsAskedNotReplayed | model_scope |
+| `gateway/remote_magpie_key_limit_test.go` | RemoteMagpieRestsTheModel, RemoteMagpieKeyLimitRestsTheKey, AnotherMagpieAddedByHandRestsTheModel, RemoteMagpieKeyLimitRestsTheRemote, RemoteMagpieKeyLimitMarkerStaysHere | model_scope |
+| `gateway/remote_magpie_rest_test.go` | RemoteMagpieQuotaRestsTheModel, RemoteMagpieRateLimitSinksTheModel, MagpieAddedByHandRateLimitSinksTheModel | model_scope |
+| `gateway/remote_magpie_rest_test.go` | UnrestAllUnsinksTheModels | 5b (strategy, queues and ranking) |
+| `gateway/remote_magpie_restricted_test.go` | RemoteMagpieRestrictedRestsTheModel, RemoteMagpieVerifyAndKeyLimitScoping | model_scope |
+| `gateway/reqlog_test.go` | FailedRequestKeepsWhatTheVendorSaid, ErrorType | 6a/6b (ledger, client reporting) |
+| `gateway/request_encoding_test.go` | KeyLimitReservesDecodedBody | 7 (outer guards and service wiring) |
+| `gateway/reset_deadline_test.go` | ResetSpentIsTheDeadline | pace_and_restart |
+| `gateway/responses_ws_test.go` | ResponsesSocketGuards, ResponsesSocketDrains, CodexSocketServed | 5d (route selection, retries and stream delivery) |
+| `gateway/rest_all_test.go` | AllRestingAnswersFromRest, OwnQuotaRest, QuotaHeldOnlyForKeysOutOfAllowance | quota_and_credit |
+| `gateway/rest_cap_test.go` | OwnRestCap, RestCapOr, RestCapOff | failure_runs |
+| `gateway/rest_error_test.go` | RestCarriesTheVendorsWords | safe_explanations |
+| `gateway/rest_probe_serving_test.go` | RestProbeServingLifecycle | 7 (outer guards and service wiring) |
+| `gateway/rest_probe_test.go` | RestProbeLiftsAKeyBackUp, RestProbeLeavesOtherRests | probe_timing |
+| `gateway/rest_probe_test.go` | RestProbeOnlyByARunningLoop | 7 (outer guards and service wiring) |
+| `gateway/rest_resets_read_test.go` | ReadingKeepsARefusalsRest | rest_lifecycle |
+| `gateway/rest_retry_test.go` | RetryAfterALimitIsAsked, HeldLimitAskedAgainInAMinute | quota_and_credit |
+| `gateway/rest_store_test.go` | KeyCreditRestOutlivesRestart, KeyCreditRestFileForgets, KeyCreditRestFileCorrupt, KeyCreditRestProvidersUnreadable | durable_rests |
+| `gateway/rest_wall_test.go` | RestsKeepTheWallClock | rest_lifecycle |
+| `gateway/rest_write_test.go` | ShorterRestDoesNotReplaceLongerOne, NamedQuotaTimeReplacesAGuess | rest_lifecycle |
+| `gateway/resting_probe_test.go` | ProbeOne | 5d (route selection, retries and stream delivery) |
+| `gateway/retired_test.go` | RetiredWords, RefusalSayingRetiredRetiresNothing | request_or_model |
+| `gateway/retry_after_cap_test.go` | RetryAfterGoesOutWholeByDefault, RetryAfterCapBoundsTheAgentWait, RetryAfterCapLeavesTheRestWhole, RetryAfterCapBoundsTheVendorsOwn | retry_headers |
+| `gateway/retry_test.go` | GroupFailsOverAnUnservedModel | request_or_model |
+| `gateway/retry_test.go` | StreamErrorBeforeContentFailsOver, FinishReasonErrorFailsOver | carried_errors |
+| `gateway/retry_test.go` | EmptyCompletedFailsOver, LastOneLeftIsTriedAgain, RateLimitIsWaitedOut, CanceledRequestRestsNobody | 5d (route selection, retries and stream delivery) |
+| `gateway/roomy_test.go` | MemberTooSmallIsNotAsked, MemberTooSmallIsTheLastResort | 5d (route selection, retries and stream delivery) |
+| `gateway/routing_test.go` | RoutingKeepsModelAllowancesSeparate, SmartRouting, UnknownClaudeGoesFirst, SmartFiveHoursAlone | 5b (strategy, queues and ranking) |
+| `gateway/routing_test.go` | UnifiedResetSaysWhenOnlyForARefusal | retry_headers |
+| `gateway/routing_test.go` | ModelCoolingDownRestsTheModelOnly | model_scope |
+| `gateway/rpm_test.go` | MaxRPMWaitsForRoomInTheMinute, MaxRPMTooLongIs429WithRetryAfter, RPMReserve | 5b (strategy, queues and ranking) |
+| `gateway/rule_effort_test.go` | NestedRuleEffortStaysInItsGroup | 5b (strategy, queues and ranking) |
+| `gateway/rules_failover_test.go` | HeldRuleFailsOverWithinItsMember | 5d (route selection, retries and stream delivery) |
+| `gateway/rules_test.go` | RuleFirstAndOfMember | 5b (strategy, queues and ranking) |
+| `gateway/sampling_refused_test.go` | RefusedSamplingNamesTheField | 3a/3b (history and request rewriting) |
+| `gateway/sealed_lead_record_test.go` | SealedTaskStillGoesToTheLeadsProviderAfterItsReplyBrokeOff | 5d (route selection, retries and stream delivery) |
+| `gateway/search_api_test.go` | NoSearchAPINoTool, DeepSeekSearchAPI, VolcengineSearchAPI, WSASearchAPI | T4-5 (media and search tools) |
+| `gateway/search_contextdev_test.go` | JinaSearchAPI, ContextDevSearchAPI | T4-5 (media and search tools) |
+| `gateway/search_mcp_test.go` | SearchMCPHeldToKeyLimit | 7 (outer guards and service wiring) |
+| `gateway/search_pool_test.go` | ReadTavilyUsage, SearchKeyRefusedRests, SearchRestFor | T4-5 (media and search tools) |
+| `gateway/search_workbuddy_test.go` | WorkBuddyPluginSearches | T4-5 (media and search tools) |
+| `gateway/session_route_test.go` | SessionRoute | 5d (route selection, retries and stream delivery) |
+| `gateway/shape_fallback_test.go` | GroupFailsOverARequestShape, GroupFailsOverCommandCodesBare400 | request_or_model |
+| `gateway/side_spent_test.go` | AutoVisionPassesOverOneOut, SpentModelAcrossAccounts, VisionDoesNotAskSpentDescriber, SearcherPassesOverOneOut | T4-5 (media and search tools) |
+| `gateway/signin_revoked_test.go` | RevokedSignInPassedOverTillSignedInAgain, RevokedWordsFromAKeyRestAsBefore | vendor_scope |
+| `gateway/single_busy_test.go` | SingleProviderWaitsOutAShortRateLimit, SingleProviderPassesALongLimitThrough, SingleProviderAgentGoneInTheWait, SingleProviderOwnPatienceWins | 5d (route selection, retries and stream delivery) |
+| `gateway/sink_test.go` | RateLimitedSinksToTheBack, GroupRateLimitedSinks, NestedGroupSinksItsOwnOrder | 5b (strategy, queues and ranking) |
+| `gateway/slow_probe_test.go` | SlowModelAskedOnceAcrossGroups | 5d (route selection, retries and stream delivery) |
+| `gateway/slow_rest_test.go` | SlowStartsRestTheModelOnItsAccount, CanceledSlowStartRestsNothing | failure_runs |
+| `gateway/small_kept_test.go` | AutoVisionSeesEachChange | T4-5 (media and search tools) |
+| `gateway/standalone_review_test.go` | StandaloneNativeFallback | 5d (route selection, retries and stream delivery) |
+| `gateway/stream_effort_refusal_test.go` | StreamOtherFailuresDoNotLearnEffort | 5d (route selection, retries and stream delivery) |
+| `gateway/stream_error_open_test.go` | StreamErrorKeptOpenFailsOverAtOnce | carried_errors |
+| `gateway/stream_error_passing_test.go` | StreamErrorSaysItPasses | retry_facts |
+| `gateway/stream_error_shape_test.go` | MalformedStreamErrorsFailTheReply | carried_errors |
+| `gateway/stream_frame_status_test.go` | RelayStreamErrorFrameSaysItsStatus, RelayStreamErrorFrameWithoutStatusAsBefore, NamedStatusOf | carried_errors |
+| `gateway/token_wall_test.go` | TokenWallIsNotRetriedInPlace, TokenWallFailsFast | retry_facts |
+| `gateway/toolong_ratelimit_test.go` | RateLimitNotContextOverflow, RateLimitReachesClaudeCodeAsRateLimit | request_or_model |
+| `gateway/toolong_test.go` | EveryVendorsOverflow, ChineseNotTooLong, OutOfBudgetIsntRetriedInPlace | request_or_model |
+| `gateway/toolong_unsaid_test.go` | OverflowTheVendorDidntSay | request_or_model |
+| `gateway/tools_effort_none_test.go` | GroupPassesOverToolsRefusedOnChat | 5d (route selection, retries and stream delivery) |
+| `gateway/tools_mcp_test.go` | ToolsMCPHeldToKeyLimit | 7 (outer guards and service wiring) |
+| `gateway/trace_count_test.go` | TraceTellsTheCount | 5b (strategy, queues and ranking) |
+| `gateway/trace_sort_keys_test.go` | TraceCarriesSmartSortKeys | 5b (strategy, queues and ranking) |
+| `gateway/trace_test.go` | TraceTellsTheRoute | 5d (route selection, retries and stream delivery) |
+| `gateway/trace_test.go` | RetryAfterRests | retry_headers |
+| `gateway/try_now_test.go` | TryNowPutsASunkAccountBack, TryNowToldToTheRoutingPage, RenewedToldToTheRoutingPage | rest_lifecycle |
+| `gateway/unrest_all_test.go` | UnrestAllLiftsAKeysModels | rest_lifecycle |
+| `gateway/unserved_fallback_test.go` | GroupFailsOverAModelWithNoProvider, GroupFailsOverAModelTheRelayDoesNotKnow | request_or_model |
+| `gateway/upstream_closed_unsent_test.go` | ClosedBeforeSentEveryTimeSaysWhy, ClosedUnsentFailureScoped | request_or_model |
+| `gateway/usage_api_test.go` | UsageOverGateway | 7 (outer guards and service wiring) |
+| `gateway/usage_ingest_test.go` | UsageIngestTouchesNoLimit | 7 (outer guards and service wiring) |
+| `gateway/used_window_test.go` | UsedRenewsWithItsOwnWindow | window_math |
+| `gateway/verify_test.go` | VerifyRefusalRestsTheLastOne, VerifyRefusalFallsBack, AgyCLIVerifyWords | vendor_scope |
+| `gateway/vision_mcp_test.go` | VisionMCPHeldToKeyLimit | 7 (outer guards and service wiring) |
+| `gateway/wallet_balance_test.go` | WalletWithMoreLeftGoesFirst, GroupWalletsGoByWhatTheyHaveLeft | pools_and_balances |
+| `gateway/weekly_pace_test.go` | WeeklyPace | pace_and_restart |
+| `gateway/weighted_group_test.go` | WeightedGroup | 5b (strategy, queues and ranking) |
+| `gateway/weighted_keys_test.go` | WeightedKeys | 5b (strategy, queues and ranking) |
+| `gateway/window_rest_test.go` | RoutingHoldsAWindowRestToLongestQuota | quota_and_credit |
+| `gateway/workbuddy_restricted_test.go` | WorkBuddyRestrictedRestsHours, OnlyWorkBuddyRestrictedRestsAsRestricted, PluginRestrictedAccountSkipped | vendor_scope |
+| `gateway/workbuddy_runs_out_test.go` | SmartSpendsWorkBuddyCreditsRunningOutFirst, SmartSpendsCreditsLapsingFirstWhenRenewingTogether | pools_and_balances |
+| `gateway/written_reset_test.go` | ResetsWritten, WrittenResetRestsUntilThen, MonthlyWrittenResetRestsTheMonth, RateLimitBelievesItsReset, PluginWrittenResetRests, FailureReadsEscapedWords | written_resets |
+| `gateway/zcode_blocked_test.go` | ZCodeStartPlanBlockRestsRestricted, ZCodeRiskControlNotToldAsFirewall | vendor_scope |
+| `gateway/zcode_trial_test.go` | ZCodeTrialRefusalRestsTheTrialAlone | vendor_scope |
+| `gateway/zenfree_key_test.go` | OpenCodeGoRefusedFreeModelAskedAtZenWithTheKey | 5d (route selection, retries and stream delivery) |
+| `gateway/zhipu_resets_test.go` | ResetsZhipu, HeldClock, ZhipuRestsUntilItsReset | written_resets |
+| `provider/account_caps_test.go` | CapHeld, WindowCapHeld, CapNeverSpendsACodexReset, CodexSwitchedAtCap | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/account_plan_allowance_test.go` | AccountPlanKeyAllowance, StepPlanKeyAllowance | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/account_settings_test.go` | AccountSettingsKept | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/agy_usage_test.go` | AgyUsageQuota | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/allowance_await_test.go` | ResetAllowanceKnownAtOnce | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/allowance_fullest_test.go` | FullestRenewsWithTheShare | window_math |
+| `provider/allowance_last_test.go` | AllowancesBeforeFirstReading, UnwaitedAllowancesDontWait | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/allowance_pooled_test.go` | AllowancePooled, PluginPoolCountsBareIDOfSizes, AllowancePooledModelNoWindowCounts | pools_and_balances |
+| `provider/allowance_renewed_test.go` | ClaudeAccountToldRenewed, RenewedFrom, StartedAgain | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/antigravity_quota_routing_test.go` | AntigravityQuotaRoutesBaseModel | pools_and_balances |
+| `provider/cards_heard_claude_test.go` | CachedCardsTellHeardClaudeLimits | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/cards_kept_test.go` | CachedCardsTellBackgroundReadings, CachedCardsTellKeyReadings | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/claude_auth_test.go` | ClaudeCodeSignInLostByKind | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/claude_limits_test.go` | NoteClaudeLimits | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/claude_out_soon_test.go` | ClaudeRefusalInSessionReadsAtOnce, ScanClaudeLimits | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/claude_scoped_test.go` | ClaudeWindowsModelScoped, ClaudeUsageSonnetOnly | pools_and_balances |
+| `provider/claude_setup_token_test.go` | ClaudeSetupTokenSignsClaudeCodeInToNothing | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/claude_usage_fallback_test.go` | ClaudeUsageFailureDoesNotHideAccountErrors, ClaudeUsageUnavailableAfterAccountSwitch | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/claude_usage_saved_test.go` | RefreshSavedClaudeUsage, RefreshEveryReadsSavedClaude | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/claude_usage_test.go` | ClaudeResetTimeWithinItsWindow | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/cline_probe_test.go` | ProbeReadsTheStream | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/codex_app_out_test.go` | CodexMayBeUsedUpReadsAtOnce, CodexReadNowSwitchesAtOnce | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/codex_autoreset_test.go` | AutoResetUnreadableKeptAside | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/codex_credits_test.go` | CodexCreditsBalance, RenewedAccountForgetsItsAllowance | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/codex_expiring_test.go` | SpendExpiringCodexResetsRenewsExpiredToken, SpendExpiringCodexResets, ExpiringResetLeftAlone, ExpiringResetSpentPastAFailedRead | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/codex_held_signed_out_test.go` | CodexHeldInOtherFolderSignedOutThenSignedInAgain | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/codex_held_test.go` | CodexUsedUpIsWhatTheAppHolds, CodexHeldKeptOnlyTillTheReset, CodexHeldWithNoWindowUpKeptTillAFreshRead | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/codex_homes_test.go` | CodexOtherHomeAccountReadsQuota | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/codex_http1_test.go` | CodexBackendOwnRequestsOverHTTP1 | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/codex_limits_test.go` | AllowancesCountFromTheReading, NoteCodexLimitsHoldsTheCap | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/codex_price_test.go` | AutoReviewUsesSharedCatalogPrice, AutoReviewFreeOnChatGPTSignIn | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/codex_quiet_test.go` | CodexLookReadsTheActiveAccountOnly, CodexAccountCallsGoAsCodex | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/codex_reset_deadline_test.go` | PaceUntilAutoUsedReset, RestartsWhenHeldUp | pace_and_restart |
+| `provider/codex_reset_deadline_test.go` | ResetRunsOutForRouting | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/codex_reset_lead_test.go` | ResetLeadFollowsSetting | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/codex_resets_test.go` | CodexResetsCounted, ConsumeCodexReset, UseCodexReset, UseCodexResetCard | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/codex_resets_used_test.go` | ResetUsesKept | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/codex_signed_out_test.go` | CodexUsageRevokedRefreshedFirst | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/codex_signin_gone_test.go` | CodexRefreshGoneRule | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/codex_switch_back_test.go` | CodexSwitchedBackWhenItHasRoom | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/codex_switch_order_test.go` | CodexLoginOrderedAndKept | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/codex_switch_test.go` | CodexSwitchedWhenUsedUp, CodexHeldAccountSwitchedUnderTheShare | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/codex_warmup_test.go` | CodexWarmRequest | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/copilot_lapsed_test.go` | CopilotEditorRefusedSignsOut | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/copilot_usage_test.go` | CopilotUsageReadsEverySeat | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/credits_daily_shapes_test.go` | CreditWindowShapes | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/discovery_test.go` | AccountDiscoveryOffReadsNoSignIn | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/five_hours_alone_test.go` | FiveHoursAlone | pace_and_restart |
+| `provider/google_test.go` | AntigravityQuotaPools, AntigravityQuotaModelApartFromGroup, AntigravityQuotaModelsReadAsGroupWeek | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/keep_login_as_test.go` | KeepLoginAsChosen | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/key_allowance_started_test.go` | KeyAllowanceElapsedResetStartsAgain | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/logins_inuse_test.go` | InUseOf, InUseOfFollowsGatewayWhenSpent, LoginRoom | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/logins_on_test.go` | LoginUsageEachAccount, LoginUsageMixedCache, SubscriptionUsageEachAccount, LoginUsageSharedWithUsagePage, LoginUsageReadOnceAtATime | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/models_perkey_test.go` | KeyWithNoListStillServes | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/models_test.go` | OffKeyIsNotFetched | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/month_reach_test.go` | MonthOutOfReachRanksByWeek | pace_and_restart |
+| `provider/ollama_usage_test.go` | ReadOllamaBalance, ReadOllamaBalanceMissing, OllamaCloudCards, ReadOllamaLegacyPlan | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/plan_key_allowance_test.go` | PlanKeyAllowance | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/plan_refresh_test.go` | CodexPlanRefreshPersistsAndSurvivesRememberLogins | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/planquota_test.go` | ReadOpenCodeGo, PlanQuotas, ReadKimiCode, PlanQuotasKimiCodeMonthEveryRoute | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/plugin_usage_absent_test.go` | PluginWindowWithoutUsedIsNoReading, AWindowWithoutUsedIsNoAllowance, RoutingKnowsNoAccountThatSaidNoShare, PluginHostPassesAnAbsentUsedOn, AWindowsCountIsItsShare | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/plugin_usage_balance_test.go` | PluginWalletBalanceIsAReading | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/plugin_usage_balance_test.go` | AllowanceLeftIsTheLeastBalance | pools_and_balances |
+| `provider/plugin_usage_test.go` | PluginUsage, PluginUsageLapse | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/pool_read_test.go` | UsageReadAndReadAgain, NearCap | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/quota_asked_test.go` | AllowancesReadOnlyWhenAsked, AllowancesReadByThemselvesByDefault | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/quota_count_test.go` | AllowanceCount | window_math |
+| `provider/quota_deferred_test.go` | QuotaDeferredReadIsNotFailure | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/quota_history_background_test.go` | BackgroundLoginReadNotesQuotaHistory, BackgroundReadsNoteHistoryOnce, HistoryWriteHoldsNoWaiter | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/quota_history_waiter_test.go` | HistoryWriteHoldsNoReadingWaiter, CachedBatchNoteSkipsTheRead | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/quota_notread_test.go` | KeptWindowResetSinceItsReadingIsNotFull | window_math |
+| `provider/quota_refresh_order_test.go` | RefreshUsageKeepsNewerSubscription | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/quota_span_test.go` | QuotaSpanCarriesEveryWindowField | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/reset_at_test.go` | QuotaResetAtSaved | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/routing_test.go` | AllowanceOf | pools_and_balances |
+| `provider/routing_test.go` | AllowancePace | pace_and_restart |
+| `provider/routing_test.go` | AllowanceFor | window_math |
+| `provider/routing_test.go` | AllowancesFirstWaits, AllowancesStaleMidRead, CopilotUsageResets | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/served_test.go` | QuotasLastServed, CardsLastServed, NoteServedInATestWritesAtOnce, NoteServedWritesBehind | served_history |
+| `provider/signin_revoked_test.go` | SignInRevokedWords | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/signin_usage_afresh_test.go` | CodexSignInAgainReadsUsageAfresh | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/stepfun_plan_test.go` | ReadStepPlan | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/stepfun_usage_test.go` | ReadStepPlanUsage | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/sub2api_usage_test.go` | Sub2APIKeyLimitsOnItsCard, KeyAllowanceNeverWaits, KeyAllowanceFailedReadKeepsLast, KeyAllowanceForgottenMidRead, KeyAllowanceStaleMidRead, KeyAllowanceSeededFromItsCard, KeyAllowancePerKeyAndForgotten, KeyAllowanceRenewed | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/subscription_usage_test.go` | CodexQuotaUsesProviderWindowDuration | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/switch_only_test.go` | CodexSwitchOnlyStillSwitchesTheSignIn, SwitchOnlyMovesASignInKeptOnOne | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/warm_now_test.go` | WarmNowSendsTheScheduledWarmUp | T2-5 (reading, refreshing and displaying quotas) |
+| `provider/window_pace_test.go` | WindowPace | pace_and_restart |
+| `provider/workbuddy_runs_out_test.go` | WorkBuddyCreditsRunOutForRouting | pools_and_balances |
+| `provider/zhipu_two_keys_test.go` | ZhipuSecondKeyKeepsItsCard | T2-5 (reading, refreshing and displaying quotas) |
+| `routes/drain_test.go` | DrainStaysOnTheNextWhenTheFirstRenews, DrainStaysThroughARateLimit | 5b (strategy, queues and ranking) |
+| `routes/routes_test.go` | Weighted | 5b (strategy, queues and ranking) |
