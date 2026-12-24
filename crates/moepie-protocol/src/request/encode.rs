@@ -270,6 +270,8 @@ fn chat_messages(req: &Request) -> Vec<Value> {
             let before = out.len();
             let had_images = chat_results(&mut out, &mut pending, &turn.parts);
             if (interrupted || tool_media)
+                && before > 0
+                && out[before - 1]["role"] == "user"
                 && out.len() == before + 1
                 && out[before]["role"] == "user"
                 && !turn
@@ -279,6 +281,11 @@ fn chat_messages(req: &Request) -> Vec<Value> {
             {
                 let mut next = out.pop().unwrap();
                 super::history::append_user(&mut out, next["content"].take());
+                // After a silent assistant, the reference folds the entire
+                // following user run. An image note only owns the next turn.
+                if interrupted {
+                    continue;
+                }
             }
             tool_media = had_images;
             interrupted = false;

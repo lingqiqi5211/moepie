@@ -209,6 +209,36 @@ fn partial_outputs_precede_user_commentary() {
 }
 
 #[test]
+fn silent_model_joins_the_next_user_run_only() {
+    let g = r#"{"contents":[{"parts":[{"text":"a"}]},{"parts":[{"text":"b"}]},{"role":"model","parts":[{"thought":true,"text":"private","thoughtSignature":"c2ln"}]},{"parts":[{"text":"c"}]},{"parts":[{"text":"d"}]},{"role":"model","parts":[{"text":"answer"}]},{"parts":[{"text":"e"}]},{"parts":[{"text":"f"}]}]}"#;
+    assert_eq!(
+        encode(Gemini, Chat, g, "m")["messages"],
+        json!([
+            {"role":"user","content":"a"},{"role":"user","content":"b\n\nc\n\nd"},
+            {"role":"assistant","content":"answer"},{"role":"user","content":"e"},{"role":"user","content":"f"}
+        ])
+    );
+}
+
+#[test]
+fn an_orphan_cannot_displace_a_real_result() {
+    let g = r#"{"contents":[{"role":"model","parts":[{"functionCall":{"id":"a","name":"go"}}]},{"parts":[{"functionResponse":{"id":"ghost","response":{"output":"lost"}}},{"text":"next"},{"functionResponse":{"id":"a","response":{"output":"real"}}}]}]}"#;
+    let chat = encode(Gemini, Chat, g, "m");
+    assert_eq!(
+        chat["messages"][1],
+        json!({"role":"tool","tool_call_id":"a","content":"real"})
+    );
+    assert_eq!(chat["messages"][2]["content"], "lost");
+    assert_eq!(chat["messages"][3]["content"], "next");
+    let m = encode(Gemini, Messages, g, "m");
+    let parts = &m["messages"][1]["content"];
+    assert_eq!(parts[0]["tool_use_id"], "a");
+    assert_eq!(parts[0]["content"], "real");
+    assert_eq!(parts[1]["text"], "lost");
+    assert_eq!(parts[2]["text"], "next");
+}
+
+#[test]
 fn tools_and_generation_config() {
     let raw = r#"{"contents":[],"generation_config":{"top_k":40,"seed":42,"candidate_count":2,"response_modalities":["TEXT"],"temperature":0.4,"image_config":{"aspect_ratio":"4:3"},"speech_config":{"voice_config":{"prebuilt_voice_config":{"voice_name":"A"}}}},"tools":[{"url_context":{}},{"codeExecution":{}}]}"#;
     let v = encode(Gemini, Gemini, raw, "gemini-3-pro");
