@@ -171,6 +171,44 @@ fn split_function_responses_stay_in_their_batch() {
 }
 
 #[test]
+fn result_json_and_image_follow_the_call() {
+    let raw = r#"{"contents":[{"role":"model","parts":[{"functionCall":{"id":"a","name":"shot"}},{"functionCall":{"id":"b","name":"next"}}]},{"parts":[{"functionResponse":{"name":"shot","id":"a","response":{"z": 1.50, "id":987654321098765432101},"parts":[{"inlineData":{"mimeType":"image/png","data":"AQID"}},{"text":"alt"},{"text":"private","thought":true}]}}]},{"parts":[{"text":"go"}]}]}"#;
+    let result = "{\"z\": 1.50, \"id\":987654321098765432101}\n\nalt";
+    let chat = encode(Gemini, Chat, raw, "m");
+    let m = &chat["messages"];
+    assert_eq!(m.as_array().unwrap().len(), 4);
+    assert!(m[1]["content"].as_str().unwrap().starts_with(result));
+    assert_eq!(
+        m[3]["content"][1]["image_url"]["url"],
+        "data:image/png;base64,AQID"
+    );
+    assert_eq!(m[3]["content"][2]["text"], "go");
+    let resp = encode(Gemini, Responses, raw, "m");
+    assert_eq!(resp["input"][2]["output"][0]["text"], result);
+    let msg = encode(Gemini, Messages, raw, "m");
+    assert!(!msg.to_string().contains("private"));
+    assert_eq!(
+        msg["messages"][1]["content"][0]["content"][1]["source"]["data"],
+        "AQID"
+    );
+    let req=br#"{"contents":[{"parts":[{"text":"ping"}]},{"role":"model","parts":[{"functionCall":{"name":"now","args":{"n": 1}}}]},{"parts":[{"functionResponse":{"name":"now","response":{"result": "done"}}}]}]}"#;
+    assert_eq!(request::gemini::estimate(req), Some(9));
+}
+
+#[test]
+fn partial_outputs_precede_user_commentary() {
+    let body = encode(
+        Gemini,
+        Responses,
+        r#"{"contents":[{"role":"model","parts":[{"functionCall":{"id":"a","name":"a"}},{"functionCall":{"id":"b","name":"b"}}]},{"parts":[{"text":"hold"},{"functionResponse":{"id":"b","name":"b","response":{"output":"ok"}}}]}]}"#,
+        "m",
+    );
+    assert_eq!(body["input"][2]["call_id"], "a");
+    assert_eq!(body["input"][3]["content"][0]["text"], "hold");
+    assert_eq!(body["input"][4]["output"], "ok");
+}
+
+#[test]
 fn tools_and_generation_config() {
     let raw = r#"{"contents":[],"generation_config":{"top_k":40,"seed":42,"candidate_count":2,"response_modalities":["TEXT"],"temperature":0.4,"image_config":{"aspect_ratio":"4:3"},"speech_config":{"voice_config":{"prebuilt_voice_config":{"voice_name":"A"}}}},"tools":[{"url_context":{}},{"codeExecution":{}}]}"#;
     let v = encode(Gemini, Gemini, raw, "gemini-3-pro");

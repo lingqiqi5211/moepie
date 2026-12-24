@@ -41,9 +41,14 @@ fn visit(root: &Fields<'_>, kind: Protocol, mut call: impl FnMut(&RawValue)) {
             for c in list(root, "contents") {
                 content(c);
             }
-            for c in list(root, "candidates") {
-                if let Some(v) = object(c).get("content") {
-                    content(v);
+            for root in [Some(root), root.get("response").map(|r| object(r)).as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                for c in list(root, "candidates") {
+                    if let Some(v) = object(c).get("content") {
+                        content(v);
+                    }
                 }
             }
         }
@@ -125,17 +130,54 @@ pub(crate) fn apply(body: &[u8], mut changes: Edits) -> Vec<u8> {
     out
 }
 
+// An object result becomes text in the IR. Capture its original JSON so
+// that the estimator counts UTF-8 bytes and numbers survive a second turn.
+fn results(data: &[u8], root: &Fields<'_>, edits: &mut Edits) {
+    for c in list(root, "contents") {
+        for p in list(&object(c), "parts") {
+            let p = object(p);
+            let Some(fr) = p
+                .get("functionResponse")
+                .or_else(|| p.get("function_response"))
+            else {
+                continue;
+            };
+            let f = object(fr);
+            let Some(mut raw) = f.get("response").copied() else {
+                continue;
+            };
+            let fields = object(raw);
+            if fields.len() == 1
+                && let Some(inner) = fields.get("error").or_else(|| fields.get("output"))
+            {
+                raw = inner;
+            }
+            if !raw.get().starts_with('"') && raw.get() != "null" {
+                edits.push((
+                    span(data, raw),
+                    serde_json::to_vec(raw.get()).expect("result text"),
+                ));
+            }
+        }
+    }
+}
+
 pub(crate) fn parse(data: &[u8], kind: Protocol) -> serde_json::Result<Value> {
     let marker = match kind {
         Protocol::Messages => b"tool_use".as_slice(),
         Protocol::Gemini => b"args",
         _ => b"\"arguments\"",
     };
-    if memchr::memmem::find(data, marker).is_none() {
+    let results_present =
+        kind == Protocol::Gemini && memchr::memmem::find(data, b"esponse\"").is_some();
+    if !results_present && memchr::memmem::find(data, marker).is_none() {
         return serde_json::from_slice(data);
     }
     let root: Fields = serde_json::from_slice(data)?;
     let mut changes = Vec::new();
+    if results_present {
+        results(data, &root, &mut changes);
+    }
     visit(&root, kind, |raw| {
         if raw.get().starts_with('{') {
             changes.push((

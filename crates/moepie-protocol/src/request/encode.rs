@@ -175,6 +175,9 @@ fn responses_input(req: &Request) -> Vec<Value> {
         };
         for (j, part) in turn.parts.iter().enumerate() {
             if let Some(item) = media(part, false, assistant) {
+                if !assistant && parts.is_empty() {
+                    missing(&mut out, &mut pending);
+                }
                 parts.push(item);
                 continue;
             }
@@ -209,11 +212,6 @@ fn responses_input(req: &Request) -> Vec<Value> {
                 _ => {}
             }
         }
-        // Commentary after a call and reminders before an answer do not
-        // end the exchange. Wait for the user's results before filling gaps.
-        if !assistant && !parts.is_empty() {
-            missing(&mut out, &mut pending);
-        }
         flush(&mut out, &mut parts);
     }
     missing(&mut out, &mut pending);
@@ -233,8 +231,10 @@ fn chat_messages(req: &Request) -> Vec<Value> {
     }
     let mut pending = Vec::new();
     let mut interrupted = false;
+    let mut tool_media = false;
     for turn in &req.turns {
         if turn.role == Role::Assistant {
+            tool_media = false;
             let text = plain(&turn.parts);
             let mut calls = Vec::new();
             for part in &turn.parts {
@@ -268,8 +268,8 @@ fn chat_messages(req: &Request) -> Vec<Value> {
             out.push(msg);
         } else {
             let before = out.len();
-            chat_results(&mut out, &mut pending, &turn.parts);
-            if interrupted
+            let had_images = chat_results(&mut out, &mut pending, &turn.parts);
+            if (interrupted || tool_media)
                 && out.len() == before + 1
                 && out[before]["role"] == "user"
                 && !turn
@@ -280,6 +280,7 @@ fn chat_messages(req: &Request) -> Vec<Value> {
                 let mut next = out.pop().unwrap();
                 super::history::append_user(&mut out, next["content"].take());
             }
+            tool_media = had_images;
             interrupted = false;
         }
     }
@@ -289,7 +290,7 @@ fn chat_messages(req: &Request) -> Vec<Value> {
 
 // A Responses user turn can mix results and input, with results in any order.
 // Chat requires exactly one tool message for each preceding call.
-fn chat_results(out: &mut Vec<Value>, pending: &mut Vec<String>, parts: &[Part]) {
+fn chat_results(out: &mut Vec<Value>, pending: &mut Vec<String>, parts: &[Part]) -> bool {
     let mut by_id = HashMap::new();
     let mut order = Vec::new();
     for part in parts {
@@ -346,6 +347,9 @@ fn chat_results(out: &mut Vec<Value>, pending: &mut Vec<String>, parts: &[Part])
     if !images.is_empty() {
         images.extend(parts.iter().filter_map(|p| media(p, true, false)));
         out.push(json!({"role":"user","content":images}));
+        return parts
+            .iter()
+            .all(|p| matches!(p.content, Content::Result { .. }));
     } else if parts.iter().any(|p| {
         matches!(
             p.content,
@@ -354,4 +358,5 @@ fn chat_results(out: &mut Vec<Value>, pending: &mut Vec<String>, parts: &[Part])
     }) {
         out.push(json!({"role":"user","content":content(parts,true)}));
     }
+    false
 }
