@@ -286,6 +286,18 @@ fn a_hermes_command_must_not_end_inside_unescaped_quotes() {
 }
 
 #[test]
+fn backslash_in_a_code_span_does_not_escape_the_end() {
+    for prefix in [r#"path `C:\` "#, r#"escape `\` "#, r#"``path\`` "#] {
+        check(
+            &format!("{prefix}<tool_call>run</tool_call>"),
+            &["run"],
+            prefix,
+            &[("run", "{}")],
+        );
+    }
+}
+
+#[test]
 fn an_unpaired_tag_in_prose_does_not_disappear() {
     for opener in ["<tool_call>", "<function_calls>", "<minimax:tool_call>"] {
         let text = format!("The opening tag is {opener}\n");

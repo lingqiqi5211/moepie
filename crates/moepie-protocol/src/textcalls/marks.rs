@@ -167,7 +167,7 @@ impl Prose {
                     return Some(i);
                 }
             }
-            self.escape = c == '\\' && !self.escape;
+            self.escape = matches!(self.code, Code::Plain) && c == '\\' && !self.escape;
             self.quoted = match c {
                 '\'' | '"' => self
                     .previous
