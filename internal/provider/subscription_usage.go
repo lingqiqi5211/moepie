@@ -363,9 +363,12 @@ func SubscriptionUsage(ctx context.Context) []SubscriptionQuota {
 		}
 	}
 	c.Lock()
-	out := visibleQuotas(c.data)
+	data := c.data // replaced whole, never changed in place
 	c.Unlock()
-	return withDailyCredits(out, time.Now())
+	// not under the cache's lock: this may read the accounts, waiting for
+	// loginsMu, and an account switch holds that one while it empties this
+	// cache. Each then waited for the other, and every request with them.
+	return withDailyCredits(visibleQuotas(data), time.Now())
 }
 
 // SubscriptionUsageReading says a read of the accounts' usage is under way:
