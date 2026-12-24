@@ -236,4 +236,5 @@ fn write(mut db: Connection, dir: &Path, inbox: Receiver<Message>, health: &Heal
             let _ = send.send(result);
         }
     }
+    super::clean::finish(dir, db);
 }

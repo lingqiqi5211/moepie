@@ -129,6 +129,7 @@ pub(super) fn open(dir: &Path) -> Result<Connection, Error> {
     }
     let file = dir.join(FILE);
     let fresh = prepare_private(&file)?;
+    let clean = !fresh && super::clean::consume(dir);
     let mut db = connect(&file, true)?;
     let app: i32 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
     let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -137,9 +138,12 @@ pub(super) fn open(dir: &Path) -> Result<Connection, Error> {
             "unknown or damaged usage ledger (application {app}, version {version})"
         )));
     }
-    let check: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
-    if check != "ok" {
-        return Err(Error::Database(check));
+    let verify = !fresh && (!clean || version != VERSION);
+    if verify {
+        let check: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+        if check != "ok" {
+            return Err(Error::Database(check));
+        }
     }
     let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
     if mode != "wal" {
@@ -182,14 +186,16 @@ pub(super) fn open(dir: &Path) -> Result<Connection, Error> {
         tx.pragma_update(None, "user_version", VERSION)?;
     }
     tx.prepare(INSERT)?;
-    let broken: bool = tx.query_row(
+    if verify {
+        let broken: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM calls LEFT JOIN details USING(id) WHERE details.id IS NULL)
         OR EXISTS(SELECT 1 FROM details LEFT JOIN calls USING(id) WHERE calls.id IS NULL)",
         [],
         |r| r.get(0),
     )?;
-    if broken {
-        return Err(Error::Database("incomplete usage rows".into()));
+        if broken {
+            return Err(Error::Database("incomplete usage rows".into()));
+        }
     }
     tx.commit()?;
     Ok(db)

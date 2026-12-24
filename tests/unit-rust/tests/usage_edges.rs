@@ -81,6 +81,31 @@ fn day_points_cross_spring_and_autumn_at_local_midnight() {
 }
 
 #[test]
+fn clean_close_hint_is_consumed_and_crash_fallback_rechecks_pairs() {
+    let home = TestSandbox::new();
+    let dir = home.home();
+    let db = SqliteLedger::open(dir).unwrap();
+    db.try_append(record().recorded().unwrap()).unwrap();
+    db.flush().unwrap();
+    let path = db.database_path().to_owned();
+    drop(db);
+    let marker = home.path("usage.clean");
+    let hint = fs::read(&marker).unwrap();
+    assert!(!hint.is_empty());
+    let next = SqliteLedger::open(dir).unwrap();
+    assert!(fs::read(&marker).unwrap().is_empty());
+    drop(next);
+    fs::remove_file(marker).unwrap();
+    Connection::open(path)
+        .unwrap()
+        .execute_batch("DELETE FROM details")
+        .unwrap();
+    assert!(
+        matches!(SqliteLedger::open(dir),Err(Error::Database(e)) if e.contains("incomplete usage rows"))
+    );
+}
+
+#[test]
 fn quick_check_rejects_a_damaged_index_page_with_an_intact_schema() {
     let home = TestSandbox::new();
     let db = SqliteLedger::open(home.home()).unwrap();
