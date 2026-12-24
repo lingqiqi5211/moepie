@@ -134,11 +134,13 @@ struct Attempt<'a> {
     old: &'a Live,
     key: &'a str,
     parts: Parts,
+    answered: HashSet<String>,
     failures: Vec<FetchError>,
     version: Option<String>,
 }
 impl Attempt<'_> {
     fn save(&mut self, base: &str, ms: &[Model]) {
+        self.answered.insert(base.into());
         self.parts
             .insert(base.into(), ms.iter().map(|m| m.id.clone()).collect());
     }
@@ -185,6 +187,8 @@ impl Fetcher<'_> {
         let keyed = keys.len() > 1 || p.plans_mixed(now);
         let mut union = Union::default();
         let mut success = false;
+        let mut unavailable = Vec::new();
+        let mut answered: HashMap<&str, HashSet<String>> = HashMap::new();
         let mut view = p.clone();
         view.keys.clear();
         for key in keys {
@@ -197,6 +201,7 @@ impl Fetcher<'_> {
                 old,
                 key: kid,
                 parts: Parts::new(),
+                answered: HashSet::new(),
                 failures: vec![],
                 version: None,
             };
@@ -219,6 +224,9 @@ impl Fetcher<'_> {
                         result.added_version = attempt.version;
                     }
                     result.failures.extend(attempt.failures);
+                    if keyed {
+                        answered.insert(kid, attempt.answered);
+                    }
                     result.live.sides.insert(kid.into(), attempt.parts);
                     for m in rows {
                         union.add(m, membership);
@@ -226,8 +234,8 @@ impl Fetcher<'_> {
                 }
                 bad => {
                     result.failures.push(bad.err().unwrap_or(FetchError::Empty));
-                    if let Some(parts) = old.sides.get(kid) {
-                        result.live.sides.insert(kid.into(), parts.clone());
+                    if old.sides.contains_key(kid) {
+                        unavailable.push(kid);
                     }
                     for m in &old.models {
                         if m.keys.iter().any(|k| k == kid)
@@ -241,6 +249,35 @@ impl Fetcher<'_> {
         }
         if !success || union.rows.is_empty() {
             return Err(result.failures.pop().unwrap_or(FetchError::Empty));
+        }
+        // A failed key keeps its rows for this round. An endpoint which
+        // answered for another former owner can still retire an association.
+        if !unavailable.is_empty() {
+            let mut retained = Vec::new();
+            let owners: HashMap<_, _> = old.models.iter().map(|m| (&m.id, &m.keys)).collect();
+            let mut current: HashMap<&String, HashSet<&String>> = HashMap::new();
+            for kid in answered.keys() {
+                for (base, ids) in &result.live.sides[*kid] {
+                    current.entry(base).or_default().extend(ids);
+                }
+            }
+            for kid in unavailable {
+                let mut parts = old.sides[kid].clone();
+                for (base, ids) in &mut parts {
+                    ids.retain(|id| {
+                        current.get(base).is_some_and(|rows| rows.contains(id))
+                            || !owners.get(id).is_some_and(|keys| {
+                                keys.iter().any(|k| {
+                                    answered
+                                        .get(k.as_str())
+                                        .is_some_and(|bases| bases.contains(base))
+                                })
+                            })
+                    });
+                }
+                retained.push((kid.to_owned(), parts));
+            }
+            result.live.sides.extend(retained);
         }
         if !merge::decisions_only(p)
             && super::decision::router(p)

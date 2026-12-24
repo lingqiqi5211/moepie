@@ -150,6 +150,48 @@ async fn a_failed_key_and_a_failed_protocol_keep_only_their_last_lists() {
     assert!(q[0].contains("test-a") && q[2].contains("test-b"));
 }
 #[tokio::test]
+async fn a_whole_key_outage_does_not_revive_a_retired_protocol_association() {
+    let both = r#"{"models":[{"name":"models/b"},{"name":"models/gone"}]}"#;
+    let kept = r#"{"models":[{"name":"models/b"}]}"#;
+    let down = || reply(401, "refused");
+    let s = Server::new([
+        ok(LIST),
+        ok(both),
+        ok(LIST),
+        ok(both),
+        ok(LIST),
+        ok(kept),
+        down(),
+        down(),
+        ok(LIST),
+        down(),
+        ok(LIST),
+        down(),
+    ])
+    .await;
+    let mut p = provider(&s);
+    p.endpoints.gemini = Some(format!("{}/google", s.base));
+    p.add_key("test-1", None).unwrap();
+    p.add_key("test-2", None).unwrap();
+    let db = Metadata::default();
+    let f = Fetcher::new(&Local);
+    let first = f.fetch(&p, &db, None, NOW).await.unwrap().live;
+    let second = f.fetch(&p, &db, Some(&first), NOW).await.unwrap().live;
+    assert_eq!(second.models[2].id, "gone");
+    assert_eq!(second.models[2].keys, [p.keys[1].id.clone()]);
+    let third = f.fetch(&p, &db, Some(&second), NOW).await.unwrap().live;
+    assert_eq!(
+        third
+            .models
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    assert_eq!(third.models[1].keys.len(), 2);
+    assert_eq!(s.finish().await.len(), 12);
+}
+#[tokio::test]
 async fn azure_prefers_deployments_and_uses_api_key_for_fallback() {
     let s = Server::new([reply(403, "denied"), ok(LIST)]).await;
     let mut p = provider(&s);
