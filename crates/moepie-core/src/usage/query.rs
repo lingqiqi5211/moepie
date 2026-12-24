@@ -1,0 +1,208 @@
+use std::path::Path;
+
+use jiff::tz::TimeZone;
+use rusqlite::{Connection, params_from_iter, types::Value};
+
+use super::{
+    CompletedCall, Decode, Dimension, Error, Filter, Ledger, Page, Point, Record, Report, Row,
+    Rows, SqliteLedger, Totals, Unit, aggregate, database, period,
+};
+
+/// Column names are selected here. All values, including cursor components,
+/// are bound parameters, never part of the SQL text.
+impl Dimension {
+    pub(super) fn column(self) -> &'static str {
+        match self {
+            Self::Provider => "provider",
+            Self::ProviderAccount => "account",
+            Self::AccountId => "account_id",
+            Self::Model => "model",
+            Self::Served => "served",
+            Self::App => "app",
+            Self::Agent => "agent",
+            Self::CallerKey => "caller_key",
+            Self::ProviderKey => "provider_key",
+            Self::Session => "session",
+            Self::Upstream => "upstream",
+            Self::Source => "source",
+        }
+    }
+}
+
+pub(super) struct Selection {
+    pub sql: String,
+    pub args: Vec<Value>,
+}
+
+impl Selection {
+    pub fn new(f: &Filter) -> Result<Self, Error> {
+        let mut s = Self {
+            sql: " WHERE 1".into(),
+            args: Vec::new(),
+        };
+        if matches!((f.from, f.to), (Some(lo), Some(hi)) if lo > hi) {
+            return Err(Error::Invalid("reversed usage interval"));
+        }
+        for (bound, op) in [(f.from, ">="), (f.to, "<")] {
+            if let Some(t) = bound {
+                s.sql.push_str(&format!(" AND (sec,nano){op}(?,?)"));
+                s.args.push(t.as_second().into());
+                s.args.push(t.subsec_nanosecond().into());
+            }
+        }
+        use Dimension::*;
+        for (dimension, value) in [
+            (Provider, &f.provider),
+            (AccountId, &f.account_id),
+            (ProviderAccount, &f.provider_account),
+            (Model, &f.model),
+            (Served, &f.served),
+            (App, &f.app),
+            (Agent, &f.agent),
+            (CallerKey, &f.caller_key_id),
+            (ProviderKey, &f.provider_key_id),
+            (Session, &f.session),
+            (Source, &f.source),
+        ] {
+            if let Some(v) = value {
+                s.sql.push_str(&format!(" AND {}=?", dimension.column()));
+                s.args.push(v.clone().into());
+            }
+        }
+        if let Some(id) = f.route_id {
+            s.sql.push_str(" AND route_id=?");
+            s.args.push(id.into());
+        }
+        Ok(s)
+    }
+
+    pub fn snapshot(&mut self, db: &Connection, high: Option<i64>) -> Result<i64, Error> {
+        let max: i64 = db.query_row("SELECT coalesce(max(id),0) FROM calls", [], |r| r.get(0))?;
+        let high = high.unwrap_or(max);
+        if !(0..=max).contains(&high) {
+            return Err(Error::Invalid("usage cursor"));
+        }
+        self.sql.push_str(" AND id<=?");
+        self.args.push(high.into());
+        Ok(high)
+    }
+}
+
+impl Page {
+    pub(super) fn decode<T: serde::de::DeserializeOwned>(&self) -> Result<Option<T>, Error> {
+        // The public management cap is 200. The legacy route also asks for
+        // pages of 500 and can compose several pages for larger exports.
+        if !(1..=1000).contains(&self.limit) {
+            return Err(Error::Invalid("page size"));
+        }
+        self.cursor
+            .as_ref()
+            .map(|s| serde_json::from_str(s).map_err(|_| Error::Invalid("usage cursor")))
+            .transpose()
+    }
+}
+
+const COLUMNS: &str = "id,sec,nano,app,account_id,decode_out,decode_ms,line";
+const TABLES: &str = "calls JOIN details USING(id)";
+
+fn read_row(row: &rusqlite::Row<'_>, detail: bool) -> Result<Row, Error> {
+    let mut record: Record = serde_json::from_str(&row.get::<_, String>("line")?)
+        .map_err(|_| Error::Invalid("stored usage record"))?;
+    record.app = row.get("app")?;
+    record.account_id = row.get("account_id")?;
+    record.cache_unknown = record.cache_not_counted();
+    if detail && let Some(attempts) = row.get::<_, Option<String>>("attempts")? {
+        record.attempts =
+            serde_json::from_str(&attempts).map_err(|_| Error::Invalid("stored attempts"))?;
+    }
+    let decode = match (row.get("decode_out")?, row.get("decode_ms")?) {
+        (Some(tokens), Some(ms)) => Some(Decode { tokens, ms }),
+        (None, None) => None,
+        _ => return Err(Error::Invalid("incomplete stored decode window")),
+    };
+    Ok(Row {
+        id: row.get("id")?,
+        record,
+        decode,
+    })
+}
+
+impl SqliteLedger {
+    fn reader(&self) -> Result<Connection, Error> {
+        database::connect(&self.path, false)
+    }
+}
+
+impl Ledger for SqliteLedger {
+    fn open(directory: &Path) -> Result<Self, Error> {
+        Self::open(directory)
+    }
+    fn try_append(&self, call: CompletedCall) -> Result<(), Error> {
+        self.try_append(call)
+    }
+    fn flush(&self) -> Result<(), Error> {
+        self.flush()
+    }
+
+    fn request(&self, id: i64) -> Result<Option<Row>, Error> {
+        let db = self.reader()?;
+        let mut stmt = db.prepare(&format!(
+            "SELECT {COLUMNS},attempts FROM {TABLES} WHERE id=?"
+        ))?;
+        let mut rows = stmt.query([id])?;
+        rows.next()?.map(|r| read_row(r, true)).transpose()
+    }
+
+    fn requests(&self, filter: &Filter, page: &Page) -> Result<Rows, Error> {
+        let db = self.reader()?;
+        let mut selection = Selection::new(filter)?;
+        let cursor = page.decode::<(i64, i64, i32, i64)>()?;
+        let high = selection.snapshot(&db, cursor.map(|c| c.0))?;
+        if let Some((_, sec, nano, id)) = cursor {
+            if !(1..=high).contains(&id) {
+                return Err(Error::Invalid("usage cursor"));
+            }
+            selection.sql.push_str(" AND (sec,nano,id)<(?,?,?)");
+            selection
+                .args
+                .extend([Value::from(sec), nano.into(), id.into()]);
+        }
+        let mut stmt = db.prepare(&format!(
+            "SELECT {COLUMNS} FROM {TABLES} {} ORDER BY sec DESC,nano DESC,id DESC LIMIT ?",
+            selection.sql
+        ))?;
+        selection.args.push((i64::from(page.limit) + 1).into());
+        let mut rows = stmt.query(params_from_iter(&selection.args))?;
+        let mut items = Vec::new();
+        let mut last = None;
+        let mut next_cursor = None;
+        while let Some(row) = rows.next()? {
+            if items.len() == usize::from(page.limit) {
+                next_cursor = last;
+                break;
+            }
+            let item = read_row(row, false)?;
+            if items.len() + 1 == usize::from(page.limit) {
+                let sec: i64 = row.get("sec")?;
+                let nano: i32 = row.get("nano")?;
+                last = Some(format!("[{high},{sec},{nano},{}]", item.id));
+            }
+            items.push(item);
+        }
+        Ok(Rows { items, next_cursor })
+    }
+
+    fn totals(&self, filter: &Filter) -> Result<Totals, Error> {
+        aggregate::totals(&self.reader()?, &Selection::new(filter)?)
+    }
+
+    fn groups(&self, filter: &Filter, by: Dimension, page: &Page) -> Result<Report, Error> {
+        aggregate::groups(&self.reader()?, filter, by, page)
+    }
+
+    fn series(&self, filter: &Filter, unit: Unit, zone: &TimeZone) -> Result<Vec<Point>, Error> {
+        let mut db = self.reader()?;
+        let tx = db.transaction()?;
+        period::series(&tx, filter, unit, zone)
+    }
+}

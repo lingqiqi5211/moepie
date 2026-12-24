@@ -150,6 +150,20 @@ pub struct Record {
     pub app: String,
     #[serde(skip)]
     pub account_id: String,
+    /// Optional route detail, loaded by `Ledger::request` only. Legacy rows
+    /// can carry a count in `tries` without any attempt details.
+    #[serde(skip)]
+    pub attempts: Vec<Attempt>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attempt {
+    pub id: String,
+    pub provider_id: String,
+    pub model: String,
+    pub started_at: String,
+    pub status: Option<u16>,
+    pub elapsed_ms: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

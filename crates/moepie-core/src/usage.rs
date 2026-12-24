@@ -1,8 +1,11 @@
 //! Accounting for completed calls. Capture elapsed times before handing a call
 //! to the ledger. Only `try_append` belongs on the response path.
 
+mod aggregate;
 mod database;
 mod export;
+mod period;
+mod query;
 mod record;
 mod timing;
 mod writer;
@@ -10,7 +13,8 @@ mod writer;
 use std::{io, path::Path};
 
 use jiff::{Timestamp, tz::TimeZone};
-pub use record::{CompletedCall, Decode, Record, UpParts};
+pub use period::viewer_zone;
+pub use record::{Attempt, CompletedCall, Decode, Record, UpParts};
 pub use writer::SqliteLedger;
 
 #[derive(Debug, thiserror::Error)]
@@ -132,6 +136,8 @@ pub struct Report {
 pub struct Group {
     /// Missing attribution is one separate bucket.
     pub value: Option<String>,
+    /// Session IDs are local to an agent. Unattributed sessions share one bucket.
+    pub session_agent: Option<String>,
     pub totals: Totals,
 }
 

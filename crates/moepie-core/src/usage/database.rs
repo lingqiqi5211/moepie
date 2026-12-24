@@ -12,7 +12,7 @@ mod tests;
 pub(super) const FILE: &str = "usage.sqlite3";
 pub(super) const WAIT: Duration = Duration::from_secs(10);
 const APP_ID: i32 = 0x4d4f4555; // MOEU
-const VERSION: i32 = 2;
+const VERSION: i32 = 3;
 
 // Persisted bits. Do not repurpose a bit on a schema upgrade. Raw boolean
 // fields, including absent vs false, also survive in the original JSON line.
@@ -154,6 +154,9 @@ pub(super) fn open(dir: &Path) -> Result<Connection, Error> {
     }
     if version < 2 {
         tx.execute_batch(V2)?;
+    }
+    if version < 3 {
+        tx.execute_batch("ALTER TABLE details ADD COLUMN attempts TEXT CHECK(attempts IS NULL OR json_valid(attempts))")?;
         tx.pragma_update(None, "user_version", VERSION)?;
     }
     tx.prepare(INSERT)?;
@@ -182,7 +185,7 @@ pub(super) fn insert(db: &mut Connection, calls: &[Box<CompletedCall>]) -> Resul
     {
         let mut metrics = tx.prepare_cached(INSERT)?;
         let mut details =
-            tx.prepare_cached("INSERT INTO details(id,line,end_byte) VALUES(?,?,?)")?;
+            tx.prepare_cached("INSERT INTO details(id,line,end_byte,attempts) VALUES(?,?,?,?)")?;
         for call in calls {
             let r = call.record();
             let p = r.up_parts.unwrap_or_default();
@@ -226,7 +229,12 @@ pub(super) fn insert(db: &mut Connection, calls: &[Box<CompletedCall>]) -> Resul
             offset = offset
                 .checked_add(line.len() as i64 + 1)
                 .ok_or(Error::Invalid("export length"))?;
-            details.execute(params![tx.last_insert_rowid(), line, offset])?;
+            let attempts = if r.attempts.is_empty() {
+                None
+            } else {
+                Some(serde_json::to_string(&r.attempts).map_err(|_| Error::Invalid("attempts"))?)
+            };
+            details.execute(params![tx.last_insert_rowid(), line, offset, attempts])?;
         }
     }
     tx.commit()?;
