@@ -88,8 +88,17 @@ pub(super) fn cut(s: &str) -> &str {
 }
 
 #[derive(Default)]
+enum Code {
+    #[default]
+    Plain,
+    Inline(usize),
+    Fence(u8, usize),
+}
+
+#[derive(Default)]
 pub(super) struct Prose {
-    code: Option<(u8, usize)>,
+    code: Code,
+    mid_line: bool,
     run: u8,
     length: usize,
     escape: bool,
@@ -102,16 +111,17 @@ impl Prose {
         if self.length == 0 {
             return;
         }
+        let n = std::mem::take(&mut self.length);
         match self.code {
-            Some((c, n)) if self.run == c && (self.length == n || n >= 3 && self.length > n) => {
-                self.code = None
+            Code::Inline(width) if n == width && self.run == b'`' => self.code = Code::Plain,
+            Code::Fence(c, width) if c == self.run && n >= width => self.code = Code::Plain,
+            Code::Plain if n >= 3 && (!self.mid_line || self.run == b'~') => {
+                self.code = Code::Fence(self.run, n)
             }
-            None if self.run == b'`' || self.length >= 3 => {
-                self.code = Some((self.run, self.length))
-            }
+            Code::Plain if self.run == b'`' => self.code = Code::Inline(n),
             _ => (),
         }
-        self.length = 0;
+        self.mid_line = true;
     }
 
     pub fn find(&mut self, s: &str) -> Option<usize> {
@@ -124,7 +134,16 @@ impl Prose {
                 self.length += 1;
             } else {
                 self.end_run();
-                if c == '<' && self.code.is_none() && !self.escape && possible(&s[i..]) {
+                if matches!(c, '\r' | '\n') {
+                    if matches!(self.code, Code::Inline(_)) {
+                        self.code = Code::Plain;
+                    }
+                    self.mid_line = false;
+                } else if !c.is_whitespace() {
+                    self.mid_line = true;
+                }
+                if c == '<' && matches!(self.code, Code::Plain) && !self.escape && possible(&s[i..])
+                {
                     return Some(i);
                 }
             }

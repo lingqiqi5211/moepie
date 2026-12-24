@@ -54,7 +54,7 @@ fn ordinary_records_are_immediate_and_only_the_suspect_suffix_waits() {
         }
         for text in [
             "a first 🪶",
-            "and another chunk",
+            "and another chunk\n",
             "```xml\n",
             "<tool_call>run</tool_call>",
             "\n```\n",

@@ -223,6 +223,28 @@ fn only_an_adjacent_opening_quote_marks_an_example() {
 }
 
 #[test]
+fn inline_code_ends_at_its_own_width_or_newline() {
+    for width in 1..=5 {
+        let ticks = "`".repeat(width);
+        let prefix = format!("Press {ticks} then ");
+        let example = format!("{prefix}<tool_call>run</tool_call>");
+        check(&example, &["run"], &example, &[]);
+        for p in [
+            format!("{example}{ticks} "),
+            format!("{prefix}\n"),
+            format!("{prefix}\r\n"),
+        ] {
+            check(
+                &format!("{p}<tool_call>run</tool_call>"),
+                &["run"],
+                &p,
+                &[("run", "{}")],
+            );
+        }
+    }
+}
+
+#[test]
 fn an_unpaired_tag_in_prose_does_not_disappear() {
     for opener in ["<tool_call>", "<function_calls>", "<minimax:tool_call>"] {
         let text = format!("The opening tag is {opener}\n");
