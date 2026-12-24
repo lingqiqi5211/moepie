@@ -2,7 +2,10 @@
 //! Only `ProviderView` belongs in a management response. Persistent records
 //! contain credentials, proxies, arbitrary headers and request bodies.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, LazyLock},
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -39,6 +42,47 @@ pub struct ProviderOptions {
     pub pass_user_agent: bool,
     pub native_compaction: bool,
     pub pin_upstream: bool,
+}
+
+pub(super) const MAX_FIRST_TOKEN: u32 = 600;
+pub(super) const MAX_PATIENCE: i32 = 240;
+
+/// The closed, non-secret subset that F2 can replace. The schema is also
+/// included in the revision so old forms cannot overwrite a changed schema.
+pub(super) static FORM: LazyLock<serde_json::Value> = LazyLock::new(|| {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "x-moepie-order": ["firstTokenSeconds", "patienceSeconds", "passUserAgent", "nativeCompaction", "pinUpstream"],
+        "properties": {
+            "firstTokenSeconds": {"title":"provider.firstTokenSeconds", "type":"integer", "minimum":0, "maximum": MAX_FIRST_TOKEN},
+            "patienceSeconds": {"title":"provider.patienceSeconds", "type":"integer", "minimum":-1, "maximum": MAX_PATIENCE},
+            "passUserAgent": {"title":"provider.passUserAgent", "type":"boolean", "default":false},
+            "nativeCompaction": {"title":"provider.nativeCompaction", "type":"boolean", "default":false},
+            "pinUpstream": {"title":"provider.pinUpstream", "type":"boolean", "default":false}
+        }
+    })
+});
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderOptionsForm<'a> {
+    pub revision: String,
+    pub schema: &'static serde_json::Value,
+    pub values: &'a ProviderOptions,
+    pub configured_secrets: &'static [&'static str],
+}
+
+impl ProviderSettings {
+    pub fn options_form(&self) -> ProviderOptionsForm<'_> {
+        ProviderOptionsForm {
+            revision: self.revision(),
+            schema: &FORM,
+            values: &self.options,
+            configured_secrets: &[],
+        }
+    }
 }
 
 /// Ordered, private credential settings. A replacement keeps the opaque ID.

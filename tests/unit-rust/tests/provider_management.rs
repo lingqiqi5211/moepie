@@ -24,7 +24,30 @@ fn f2_forms_and_credential_refs_follow_the_openapi_schema() {
         .add_credential(CredentialInput::parse(bytes).unwrap())
         .unwrap();
     let view = serde_json::to_value(provider.view(time())).unwrap();
+    let form = serde_json::to_value(provider.options_form()).unwrap();
+    assert_eq!(form["revision"], view["revision"]);
+    assert_eq!(form["values"], view["options"]);
+    assert_eq!(form["schema"]["additionalProperties"], false);
+    assert!(form["configuredSecrets"].as_array().unwrap().is_empty());
+    assert!(!form.to_string().contains("example-key"));
+    let fields = &form["schema"]["properties"];
+    let order = form["schema"]["x-moepie-order"].as_array().unwrap();
+    let unique = order
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(unique.len(), order.len());
+    assert_eq!(order.len(), fields.as_object().unwrap().len());
+    assert_eq!(order.len(), form["values"].as_object().unwrap().len());
+    for field in unique {
+        assert!(fields[field]["title"].is_string());
+        assert!(!form["values"][field].is_null());
+    }
+    assert_eq!(fields["patienceSeconds"]["minimum"], -1);
+    assert_eq!(fields["firstTokenSeconds"]["maximum"], 600);
     for (schema, object) in [
+        ("SettingsForm", &form),
+        ("FormSchema", &form["schema"]),
         ("Provider", &view),
         ("CredentialRef", &view["credentials"][0]),
         ("Endpoints", &view["endpoints"]),

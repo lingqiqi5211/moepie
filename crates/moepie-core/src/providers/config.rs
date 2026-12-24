@@ -4,6 +4,7 @@ use jiff::Timestamp;
 use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
+use super::settings::{FORM, MAX_FIRST_TOKEN, MAX_PATIENCE};
 use super::{
     CredentialRef, Endpoints, Protocol, ProviderError, ProviderInput, ProviderSet,
     ProviderSettings, ProviderView, presets,
@@ -106,7 +107,8 @@ impl ProviderSettings {
     /// Full record including private settings, so a manual change also invalidates
     /// an open form. A fresh private generation distinguishes delete/recreate.
     pub fn revision(&self) -> String {
-        let bytes = serde_json::to_vec(self).expect("provider records contain valid JSON");
+        let bytes =
+            serde_json::to_vec(&(&*FORM, self)).expect("provider records contain valid JSON");
         format!("{:x}", Sha256::digest(bytes))
     }
 
@@ -208,8 +210,8 @@ impl ProviderSettings {
                 self.base_api = None;
             }
         }
-        if self.options.first_token_seconds > 600
-            || !(-1..=240).contains(&self.options.patience_seconds)
+        if self.options.first_token_seconds > MAX_FIRST_TOKEN
+            || !(-1..=MAX_PATIENCE).contains(&self.options.patience_seconds)
             || !matches!(
                 self.auth_header.as_deref(),
                 None | Some("" | "x-api-key" | "bearer")
