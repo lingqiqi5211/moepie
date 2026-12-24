@@ -169,6 +169,19 @@ A leading `!` replaces an existing value. Model, stream, conversation, system
 instructions and tools are protected. Bodies without changes keep their bytes.
 The library makes no requests.
 
+### Provider integration points for batch 4c
+
+- `Preset::at_address(&self, address: &str) -> Result<ProviderSettings, ProviderError>`
+  creates a local draft. `ProviderSettings::at_address(&mut self, address: &str)`
+  updates a draft or a stored record inside `ProviderStore::update`.
+- `providers::vertex::Vertex` maps to the private `discovery.vertex` object.
+  `ProviderSettings::vertex()` will return validated project settings.
+  `Vertex::request` will build the model URL and body. `VertexClient::send`
+  will own authorization and transport so a signed request cannot be redirected.
+- Remote and local discovery will use `Fetcher::fetch`, `LiveCache`,
+  `Schedule::list_due` and `Refresh::apply`. Resolve classifiers through
+  `Listing::decision` and consult `Entry::model.apis` for conversation requests.
+
 ### 0.1.17 field destinations
 
 Batch 8 owns import and rollback. The table lists storage destinations, including

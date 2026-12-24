@@ -4,13 +4,16 @@ mod addresses;
 mod config;
 mod diagnostics;
 mod keys;
+mod local;
 mod plans;
 mod presets;
 mod request;
 mod settings;
 mod store;
 
+pub mod vertex;
 pub use keys::split_keys;
+pub use local::address_of;
 pub use presets::{Preset, PresetChoice, PresetKind, PresetRegion, Presets, presets};
 pub use request::Conversation;
 pub use settings::*;
