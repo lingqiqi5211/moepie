@@ -1,6 +1,6 @@
 use jiff::{Timestamp, tz::TimeZone};
 use moepie_core::{
-    budget::{Account, Denied, Estimate, Limit, Limiter, Limits, Period, Scope, Status},
+    budget::{Account, Denied, Estimate, Limit, Limiter, Limits, Period, Scope, Status, Target},
     pricing::{Price, PriceLookup, Rates},
     usage::{Error, Filter, Ledger, Record, SqliteLedger, UsageView},
 };
@@ -308,6 +308,57 @@ fn issuer_rejection_rolls_back_child_and_cost_holds_settle_atomically() {
 }
 
 #[test]
+fn key_bursts_stop_at_the_held_amount_for_bare_and_qualified_names() {
+    let home = TestSandbox::new();
+    let db = SqliteLedger::open(home.home()).unwrap();
+    let gate = Limiter::new(&db).unwrap();
+    prices(&db, 1000.);
+    let now = "2026-06-01T15:00Z".parse().unwrap();
+    let target = [Target {
+        provider: "p",
+        models: &["m"],
+    }];
+    for (model, bytes, n, limit, expected) in [
+        ("m", 400_000, 32, cap(0, 1.), 1),
+        ("m", 600, 32, cap(0, 1.), 7),
+        ("p/m", 600, 32, cap(0, 1.), 7),
+        ("p/m", 1160, 10, cap(700, 0.), 3),
+    ] {
+        let limits = Limits::new([limit]).unwrap();
+        let a = key(&limits);
+        let body = Estimate {
+            model,
+            body_bytes: bytes,
+            targets: if model == "m" { &target } else { &[] },
+            ..Default::default()
+        };
+        let start = Barrier::new(n);
+        thread::scope(|scope| {
+            let jobs: Vec<_> = (0..n)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        gate.reserve(Ok(&[a]), body, now, &Z)
+                    })
+                })
+                .collect();
+            let holds: Vec<_> = jobs
+                .into_iter()
+                .filter_map(|t| match t.join().unwrap() {
+                    Ok(hold) => Some(hold),
+                    Err(Denied::Exhausted { .. }) => None,
+                    Err(e) => panic!("{e}"),
+                })
+                .collect();
+            assert_eq!(holds.len(), expected);
+            assert!(gate.status(a, now, &Z).unwrap()[0].held());
+        });
+        let s = gate.status(a, now, &Z).unwrap()[0];
+        assert_eq!((s.in_flight, s.reserved, s.reserved_cost), (0, 0, 0.));
+    }
+}
+
+#[test]
 fn parallel_provider_attempts_use_mean_cost_and_never_leak_reservations() {
     let home = TestSandbox::new();
     let db = SqliteLedger::open(home.home()).unwrap();
@@ -398,6 +449,11 @@ fn unreadable_policy_or_database_never_falls_back_to_unlimited() {
         Err(Denied::Unavailable(Error::Database(_)))
     ));
     assert!(gate.status(provider(&limits), at(), &Z).is_err());
+    Connection::open(db.database_path())
+        .unwrap()
+        .execute_batch("ALTER TABLE unavailable RENAME TO calls")
+        .unwrap();
+    assert!(gate.reserve(Ok(&[a]), estimate(), at(), &Z).is_ok());
 }
 
 fn wait(path: &Path) {
