@@ -298,6 +298,7 @@ fn cutoff_requires_complete_delimiters_in_native_and_translated_replies() {
         format!("{cut}</parameter>"),
         format!("{call}\n{cut}"),
         format!("<function_calls>{call}"),
+        format!("<function_calls>{call}</tool_calls>"),
         cut.replace('<', "<｜DSML｜"),
         r#"<tool_call>{"name":"run","arguments":{}}"#.into(),
         r#"<tool_call>{"name":"run"><parameter name="key">4</tool_call>"#.into(),
