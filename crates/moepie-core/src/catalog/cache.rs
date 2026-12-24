@@ -7,8 +7,8 @@ use super::{
     transport::{FetchError, Fetcher, url},
 };
 use crate::{
-    clock::SystemClock,
-    fs_store::{Loaded, StateFile},
+    clock::{Clock, SystemClock},
+    fs_store::{Access, FileLock, Loaded, StateFile, StoreError, write_atomic},
     providers::ProviderSettings,
 };
 use jiff::Timestamp;
@@ -49,6 +49,63 @@ impl Live {
     pub fn timestamp(&self) -> Option<Timestamp> {
         self.fetched_at.as_deref()?.parse().ok()
     }
+}
+
+// A request's timestamp is its start time. Read the wall clock again under
+// the write lock so a slow reply cannot undo a newer, valid generation.
+fn newer(stored: Option<Timestamp>, incoming: Option<Timestamp>) -> bool {
+    stored > incoming && stored <= Some(SystemClock.now())
+}
+
+// Only disposable catalogs can recover without an old generation. Keep
+// ordinary read failures visible and leave the damaged file alone until a
+// complete replacement is ready.
+fn previous<T: Serialize + serde::de::DeserializeOwned>(
+    file: &StateFile<T>,
+) -> Result<Option<Loaded<T>>, FetchError> {
+    match file.read() {
+        Ok(value) => Ok(value),
+        Err(StoreError::Unreadable { .. }) => Ok(None),
+        Err(_) => Err(FetchError::Cache),
+    }
+}
+
+fn publish<T>(
+    file: &StateFile<T>,
+    replacement: T,
+    stamp: impl Fn(&T) -> Option<Timestamp>,
+) -> Result<(), FetchError>
+where
+    T: Clone + Default + Serialize + serde::de::DeserializeOwned,
+{
+    let update = || {
+        file.update(|current| {
+            if newer(stamp(current), stamp(&replacement)) {
+                return Err(FetchError::Conflict);
+            }
+            *current = replacement.clone();
+            Ok(())
+        })
+    };
+    match update() {
+        Ok(result) => return result,
+        Err(StoreError::Unreadable { .. }) => {}
+        Err(_) => return Err(FetchError::Cache),
+    }
+    // Supply a valid backup only if no process has repaired the cache since
+    // the failed update. StateFile then archives the bad bytes and rechecks
+    // the timestamp under the same lock as any ordinary writer.
+    let path = file.path().canonicalize().map_err(|_| FetchError::Cache)?;
+    {
+        let _lock = FileLock::take(&path.with_added_extension("lock"), Duration::from_secs(10))
+            .map_err(|_| FetchError::Cache)?;
+        if matches!(file.read(), Err(StoreError::Unreadable { .. })) {
+            let data = serde_json::to_vec(&replacement).map_err(|_| FetchError::Cache)?;
+            write_atomic(&path.with_added_extension("bak"), &data, Access::Private)
+                .map_err(|_| FetchError::Cache)?;
+        }
+    }
+    update().map_err(|_| FetchError::Cache)?
 }
 
 struct Flight<'a>(&'a AtomicBool);
@@ -97,15 +154,7 @@ impl LiveCache {
     }
     pub fn store(&self, live: Live) -> Result<(), FetchError> {
         let saved = Saved::try_from(live).map_err(|_| FetchError::Empty)?;
-        self.file
-            .update(|current| {
-                if current.0.timestamp() > saved.0.timestamp() {
-                    return Err(FetchError::Conflict);
-                }
-                *current = saved;
-                Ok(())
-            })
-            .map_err(|_| FetchError::Cache)?
+        publish(&self.file, saved, |s| s.0.timestamp())
     }
     /// Drive from a background worker. Disk is touched before and after the
     /// HTTP operation, with neither a store lock nor a reader lock across it.
@@ -120,10 +169,10 @@ impl LiveCache {
             return Err(FetchError::Invalid);
         }
         let _flight = Flight::begin(&self.busy)?;
-        let old = self.load()?;
+        let old = previous(&self.file)?;
         let new = timeout(
             Duration::from_secs(60),
-            f.fetch(p, db, old.as_ref().map(|v| &*v.value), now),
+            f.fetch(p, db, old.as_ref().map(|v| &v.value.0), now),
         )
         .await
         .map_err(|_| FetchError::Timeout)??;
@@ -201,7 +250,7 @@ impl MetadataCache {
     ) -> Result<SourcesResult, FetchError> {
         let _flight = Flight::begin(&self.busy)?;
         let file = self.file();
-        let previous = file.read().map_err(|_| FetchError::Cache)?;
+        let previous = previous(&file)?;
         let mut sources = Sources {
             fetched: now.to_string(),
             api: Some(download(f, api).await?),
@@ -219,14 +268,7 @@ impl MetadataCache {
         }
         let metadata = sources.decode()?;
         let has_labs = sources.labs.is_some();
-        file.update(|current| {
-            if current.time() > Some(now) {
-                return Err(FetchError::Conflict);
-            }
-            *current = sources;
-            Ok(())
-        })
-        .map_err(|_| FetchError::Cache)??;
+        publish(&file, sources, Sources::time)?;
         Ok(SourcesResult {
             metadata,
             fetched: Some(now),

@@ -51,7 +51,9 @@ pub fn refresh_interval(raw: &str) -> Result<Option<Duration>, FetchError> {
     Ok(Some(Duration::from_secs_f64(secs)))
 }
 fn elapsed(now: Timestamp, then: Option<Timestamp>, interval: Duration) -> bool {
-    then.is_none_or(|at| now.as_nanosecond() - at.as_nanosecond() >= interval.as_nanos() as i128)
+    then.is_none_or(|at| {
+        at > now || now.as_nanosecond() - at.as_nanosecond() >= interval.as_nanos() as i128
+    })
 }
 #[derive(Default)]
 pub struct Schedule {
