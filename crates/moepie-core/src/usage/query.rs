@@ -16,7 +16,7 @@ impl Dimension {
             Self::Provider => "provider",
             Self::ProviderAccount => "account",
             Self::AccountId => "account_id",
-            Self::Model | Self::ModelAtProvider => "model",
+            Self::Model | Self::ModelAtProvider | Self::ModelSummary => "model",
             Self::Served => "served",
             Self::App => "app",
             Self::Agent => "agent",

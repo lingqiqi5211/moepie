@@ -26,6 +26,7 @@ jiff = "1.1"
 libc = "0.2"
 memchr = "2.8"
 process-wrap = { version = "11.1", default-features = false, features = ["creation-flags", "job-object", "kill-on-drop", "process-session", "tokio1"] }
+regex-lite = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }

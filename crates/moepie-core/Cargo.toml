@@ -18,7 +18,8 @@ workspace = true
 getrandom.workspace = true
 jiff.workspace = true
 process-wrap.workspace = true
-rusqlite.workspace = true
+regex-lite.workspace = true
+rusqlite = { workspace = true, features = ["functions"] }
 serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error.workspace = true

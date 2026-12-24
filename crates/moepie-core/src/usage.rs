@@ -4,6 +4,7 @@
 mod aggregate;
 mod database;
 mod export;
+mod model;
 mod period;
 mod query;
 mod record;
@@ -115,6 +116,8 @@ pub enum Dimension {
     ProviderAccount,
     Model,
     ModelAtProvider,
+    /// Legacy Models summary, split by destination and by a router's pick.
+    ModelSummary,
     Served,
     App,
     Agent,
@@ -142,6 +145,10 @@ pub struct Group {
     /// Distinguishes matching account labels, key IDs or model names at
     /// different providers. `Model` and management `AccountId` stay global.
     pub provider: Option<String>,
+    /// For ModelSummary only. `value` is the pick when the router named one.
+    pub router: Option<String>,
+    /// Historical host or the account it named, independent of current settings.
+    pub place: Option<String>,
     pub totals: Totals,
 }
 

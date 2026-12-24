@@ -91,17 +91,21 @@ pub(super) fn groups(
     let cursor = page.decode::<(i64, String, String, String)>()?;
     let high = s.snapshot(db, cursor.as_ref().map(|c| c.0))?;
     let column = by.column();
+    let (tag, table) = match by {
+        Dimension::ModelSummary => {
+            super::model::register(db)?;
+            ("modelSummary", "calls JOIN details USING(id)")
+        }
+        Dimension::ModelAtProvider => ("modelAt", "calls"),
+        _ => (column, "calls"),
+    };
     let owner = match by {
+        Dimension::ModelSummary => "model_scope(provider,model,served,coalesce(line->>'host',''))",
         Dimension::Session => "CASE WHEN session<>'' THEN agent ELSE '' END",
         Dimension::ProviderAccount | Dimension::ModelAtProvider | Dimension::ProviderKey => {
             "provider"
         }
         _ => "''",
-    };
-    let tag = if by == Dimension::ModelAtProvider {
-        "modelAt"
-    } else {
-        column
     };
     let totals = totals(db, &s)?;
     if let Some((_, dimension, key, scope)) = cursor {
@@ -114,7 +118,7 @@ pub(super) fn groups(
     }
     s.args.push((i64::from(page.limit) + 1).into());
     let sql = format!(
-        "SELECT {column} AS bucket, {owner} AS owner, {} FROM calls {} AND flags & {UNCOUNTED}=0
+        "SELECT {column} AS bucket, {owner} AS owner, {} FROM {table} {} AND flags & {UNCOUNTED}=0
         GROUP BY bucket,owner ORDER BY bucket,owner LIMIT ?",
         metrics(),
         s.sql
@@ -137,18 +141,28 @@ pub(super) fn groups(
                     .map_err(|_| Error::Invalid("group cursor"))?,
             );
         }
-        let owner = (!scope.is_empty()).then_some(scope);
-        let (session_agent, provider) = if by == Dimension::Session {
-            (owner, None)
-        } else {
-            (None, owner)
-        };
-        groups.push(Group {
+        let mut group = Group {
             value: (!key.is_empty()).then_some(key),
-            session_agent,
-            provider,
+            session_agent: None,
+            provider: None,
+            router: None,
+            place: None,
             totals: read(row)?,
-        });
+        };
+        match by {
+            Dimension::Session => group.session_agent = (!scope.is_empty()).then_some(scope),
+            Dimension::ModelSummary => {
+                let (provider, pick, place): (String, String, String) =
+                    serde_json::from_str(&scope).map_err(|_| Error::Invalid("model scope"))?;
+                group.provider = (!provider.is_empty()).then_some(provider);
+                group.place = (!place.is_empty()).then_some(place);
+                if !pick.is_empty() {
+                    group.router = group.value.replace(pick);
+                }
+            }
+            _ => group.provider = (!scope.is_empty()).then_some(scope),
+        }
+        groups.push(group);
     }
     Ok(Report {
         totals,
