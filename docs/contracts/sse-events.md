@@ -118,6 +118,61 @@ speak Gemini. For a streaming Gemini client, send text and thoughts as
 they arrive. Buffer interleaved tool arguments per call until each object
 can be emitted whole. Emit the finish reason and usage on the last record.
 
+## Google Interactions
+
+With `stream: true`, `POST /v1beta/interactions` returns UTF-8 SSE. Each
+JSON event has an `event_type` matching its `event` field. An interaction
+starts with `interaction.created` and `interaction.status_update`, both in
+progress. Step indices start at zero. `step.start` identifies a model output,
+thought or function call. `step.delta` carries text, an image, a thought
+summary, a thought signature or argument text. `step.stop` closes the current
+index before the next starts. For example, one text step looks like this.
+
+```text
+event: step.start
+data: {"event_type":"step.start","index":0,"step":{"type":"model_output"}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"hi"}}
+
+event: step.stop
+data: {"event_type":"step.stop","index":0}
+
+```
+
+A function call starts with `id`, `name`, empty `arguments` and an optional
+signature. Its `arguments_delta.arguments` is a JSON string. The buffered
+response instead includes the object on the step. The final
+`interaction.completed` carries status and usage. A normal stop gives
+`completed`, or `requires_action` for calls. A token limit gives `incomplete`.
+A model refusal gives `failed` with `errors`. All these endings have an
+`event: done` with `data: [DONE]`.
+
+A provider rejection before commitment keeps the Gemini HTTP error. After
+commitment a broken generation closes any open step and sends `event: error`
+with an error code and message. It has no completion or done event. A client
+disconnect drops the upstream read. Buffered failures never return partial steps.
+
+## Calls written in text
+
+Only requests offering named tools enable recognition. Forward ordinary
+records immediately with their existing wire formatting. A possible tag can
+span records. Send its preceding text immediately, then keep the undecided
+suffix. Release false prefixes as text as soon as they stop matching. A
+candidate call waits for the provider's stop so that an actual call can take
+precedence. On interruption release pending text once before reporting failure.
+Thinking and tool argument fragments are outside the text scanner.
+
+| Native stream | How a confirmed call is sent |
+| --- | --- |
+| Chat | Emit indexed `delta.tool_calls` before the `tool_calls` finish. Keep the provider's sentinel. |
+| Responses | Keep the visible prefix consistent in text, part, item and completed snapshots. Emit item added, argument delta, argument done and item done events. Continue the stream's sequence numbering. |
+| Messages | Finish the text block, emit `tool_use` blocks with `input_json_delta` and close them before the `tool_use` stop reason. |
+| Gemini | Track candidates independently. Add `functionCall` parts to the finishing candidate. |
+
+Translated streams use the same recognition rules and the client's normal
+tool representation. See the [conversion rules](../subsystems/protocol-ir.md).
+
 ## Inference failures
 
 A read failure, a provider error or a missing required terminal ends an

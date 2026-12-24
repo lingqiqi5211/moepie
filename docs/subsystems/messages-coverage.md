@@ -140,7 +140,7 @@ and is independent of billing. A transport error is a 502. A non-null
   refusal as a stop reason without applying the old routing refusal policy.
 
 [Gemini conversion and signature isolation](gemini-coverage.md) belong to
-batch 2b. Interactions and text-call detection belong to batch 2c. Subscription
+batch 2b. [Interactions and written calls](textcalls-coverage.md) belong to batch 2c. Subscription
 accounts and vendor exceptions need batches 3 and 4. Endpoint fallback,
 retry, generated keepalives and continuation need batch 5. Billing belongs
 to batch 6. The tests use local upstreams and synthetic data throughout.

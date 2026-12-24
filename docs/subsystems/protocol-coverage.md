@@ -116,7 +116,7 @@ exercise intentional differences. See the [scenario counts](../../tests/conforma
 
 | Remaining Go cases | Where they belong |
 | --- | --- |
-| `chat_from_anthropic_test.go`, `responses_hidden_thinking_test.go`, `responses_system_turn_test.go`, `stop_context_test.go`, `tool_blocks_paired_test.go`, `tool_images_1861_test.go` | See [Messages](messages-coverage.md) for batch 2a. Gemini and text-call detection belong to batch 2b. |
+| `chat_from_anthropic_test.go`, `responses_hidden_thinking_test.go`, `responses_system_turn_test.go`, `stop_context_test.go`, `tool_blocks_paired_test.go`, `tool_images_1861_test.go` | See [Messages](messages-coverage.md) for batch 2a, [Gemini](gemini-coverage.md) for 2b and [Interactions and written calls](textcalls-coverage.md) for 2c. |
 | `chat_tool_reasoning_test.go`, `reasoning_passthrough_test.go`, `reasoning_replay_test.go`, `deepseek_step_lead_test.go`, `copilot_chunk_object_test.go`, `custom_tool_test.go`, `tool_args_cr_test.go` | Batch 3 covers host and model rules for reasoning replay, placeholder fields, custom-tool rejection and stitched carriage returns. No vendor matching in the generic codecs. |
 | `responses_instructions_after_input_test.go`, `codex_output_replay_test.go`, `effort_update_test.go`, `responses_ws_test.go`, `responses_ws_interrupt_resume_test.go`, `responses_ws_mem_test.go` | Batch 3 covers Codex backend behavior, model-specific instruction placement, effort changes and Responses WebSocket state. |
 | `image_input_test.go`, `responses_tells_cache_test.go`, `tools_need_responses_test.go` | Batches 4 and 5 supply model eligibility, endpoint constraints and fallback. See `messages::selection` for the Claude exception. |

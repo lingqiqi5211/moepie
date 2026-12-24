@@ -132,6 +132,55 @@ an unsigned group of calls gets
 `skip_thought_signature_validator`. Do not invent signatures on the siblings
 of a signed call. No Anthropic signature can satisfy this check.
 
+## Google Interactions
+
+`POST /v1beta/interactions` accepts a model and the full conversation in
+`input`. Strip `models/` once for dispatch and echo the client's model in
+the response. The adapter builds `generateContent` or `streamGenerateContent`
+and calls the Gemini handler in process. This also applies Gemini's guards,
+endpoint selection, tool result naming and failure handling to other providers.
+No interaction is saved. `store: true` alone has no effect. Reject a nonempty
+`previous_interaction_id`, `continuation_token` or `agent`, and reject
+`background: true` before dispatch.
+
+- Convert strings, role turns and typed steps to ordered parts. Keep function
+  IDs and signed thoughts on their own parts. Retain the JSON tokens of tool
+  arguments and group results separately from the next user message.
+- Join system text, map generation and safety settings and convert function,
+  Google Search, URL context and code execution declarations. A choice in
+  `generation_config` takes precedence over the top-level `tool_choice`.
+  `allowed_tools` defaults to `ANY`. A schema requests JSON. A format array
+  can specify text, MIME type, schema and image settings.
+- Convert the first candidate to `model_output`, `thought` and `function_call`
+  steps. Combine adjacent text in a buffered step. Expose summaries only for
+  `thinking_summaries: "auto"`. Keep signatures even without a summary. Map
+  inline images to data and remote images to URIs. Use the last usage snapshot.
+  A missing total is the sum of input, output, thought and tool-use tokens.
+  Cached tokens are already included in the input count.
+
+## Calls written in model text
+
+The HTTP gateway takes tool names from the native declaration list or the
+translated request. With no names, it installs no filter. The same parser
+handles Hermes JSON, named and equals-style parameter tags, GLM key/value
+pairs, plain and namespaced invokes inside wrappers, and DSML with mixed
+pipe widths. Each name must match exactly. Preserve the spelling and order
+of JSON arguments, including large integers and decimals. Leave unknown
+names, malformed objects, quoted examples and Markdown code in the text.
+
+On translation, inspect visible text between decoding and encoding. This
+lets the normal encoder apply aliases, custom input and the client's stop
+convention. Native replies keep their own event structure. A real tool call
+takes precedence. Remove empty wrappers without creating a second call.
+Once a model starts writing a fictitious result, ignore subsequent invocations
+that depend on it. See [stream behavior](../contracts/sse-events.md) and the
+[Go test map](textcalls-coverage.md).
+
+`drop_pseudo_calls` is a separate history repair for the Antigravity adapter.
+It requires a complete call, an offered name, an assistant turn containing
+only text or thinking and a repeated `result` in the answer. Normal HTTP
+conversion leaves such history intact.
+
 ## Reply boundaries
 
 A provider may attach `error` to a successful event or JSON reply. Ignore
