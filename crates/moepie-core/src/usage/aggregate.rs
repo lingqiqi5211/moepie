@@ -21,8 +21,8 @@ fn metrics() -> String {
         count(decode_ms) FILTER(WHERE ttft IS NOT NULL) AS decode_n,
         sum(decode_ms) FILTER(WHERE ttft IS NOT NULL) AS decode_ms,
         sum(decode_out) FILTER(WHERE ttft IS NOT NULL) AS decode_out,
-        sum(credits) AS credits,count(credits) AS credited,sum(cost) AS cost,
-        count(*) FILTER(WHERE cost IS NULL AND input+output>0) AS unpriced,
+        sum(credits) AS credits,count(credits) AS credited,
+        invoice(input,output,cache_read,cache_write,cache_1h,provider,model,served,sec,nano,cost) AS bill,
         sum(up) AS up,sum(down) AS down,sum(saved) AS saved,
         count(*) FILTER(WHERE up>0) AS up_calls,
         sum(up) FILTER(WHERE flags & {MEASURED}) AS up_measured,
@@ -37,6 +37,9 @@ fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Totals> {
         row.get::<_, Option<i64>>(name)
             .map(Option::unwrap_or_default)
     };
+    let (cost_usd, unpriced, cache_saved_usd) =
+        serde_json::from_str(&row.get::<_, String>("bill")?)
+            .map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))?;
     Ok(Totals {
         requests: row.get("requests")?,
         errors: row.get("errors")?,
@@ -57,8 +60,9 @@ fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Totals> {
         decode_out: sum("decode_out")?,
         credits: row.get("credits")?,
         credited: row.get("credited")?,
-        cost_usd: row.get("cost")?,
-        unpriced: row.get("unpriced")?,
+        cost_usd,
+        unpriced,
+        cache_saved_usd,
         up_bytes: sum("up")?,
         down_bytes: sum("down")?,
         image_files_saved: sum("saved")?,
@@ -90,7 +94,11 @@ pub(super) fn groups(
     let mut s = Selection::new(filter)?;
     let cursor = page.decode::<(i64, String, String, String)>()?;
     let high = s.snapshot(db, cursor.as_ref().map(|c| c.0))?;
-    let column = by.column();
+    let column = match by {
+        Dimension::ModelSummary => "usage_model(model)",
+        Dimension::Provider => "usage_provider(provider,sec,nano)",
+        _ => by.column(),
+    };
     let (tag, table) = match by {
         Dimension::ModelSummary => {
             super::model::register(db)?;
@@ -100,7 +108,9 @@ pub(super) fn groups(
         _ => (column, "calls"),
     };
     let owner = match by {
-        Dimension::ModelSummary => "model_scope(provider,model,served,coalesce(line->>'host',''))",
+        Dimension::ModelSummary => {
+            "model_scope(usage_provider(provider,sec,nano),model,served,coalesce(line->>'host',''))"
+        }
         Dimension::Session => "CASE WHEN session<>'' THEN agent ELSE '' END",
         Dimension::ProviderAccount | Dimension::ModelAtProvider | Dimension::ProviderKey => {
             "provider"

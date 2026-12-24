@@ -2,6 +2,7 @@
 //! to the ledger. Only `try_append` belongs on the response path.
 
 mod aggregate;
+mod billing;
 mod database;
 mod export;
 mod model;
@@ -13,6 +14,7 @@ mod writer;
 
 use std::{io, path::Path};
 
+pub use billing::{UsageNames, UsageView};
 use jiff::{Timestamp, tz::TimeZone};
 pub use period::viewer_zone;
 pub use record::{Attempt, CompletedCall, Decode, Record, UpParts};
@@ -107,6 +109,8 @@ pub struct Row {
     pub id: i64,
     pub record: Record,
     pub decode: Option<Decode>,
+    /// At this query's prices. The original `record.cost` is unchanged.
+    pub charge: crate::pricing::Charge,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,6 +191,7 @@ pub struct Totals {
     pub credited: i64,
     /// Only known costs contribute. An explicit zero is a known cost.
     pub cost_usd: Option<f64>,
+    pub cache_saved_usd: f64,
     pub unpriced: i64,
     pub up_bytes: i64,
     pub down_bytes: i64,

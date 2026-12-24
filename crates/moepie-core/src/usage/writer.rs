@@ -38,6 +38,7 @@ impl Health {
 /// with `Arc`. Drop drains accepted messages, but only `flush` reports errors.
 pub struct SqliteLedger {
     pub(super) path: PathBuf,
+    pub(super) view: std::sync::RwLock<super::UsageView>,
     queue: Option<SyncSender<Message>>,
     worker: Option<JoinHandle<()>>,
     health: Arc<Health>,
@@ -59,6 +60,7 @@ impl SqliteLedger {
             })?;
         Ok(Self {
             path,
+            view: Default::default(),
             queue: Some(queue),
             worker: Some(worker),
             health,

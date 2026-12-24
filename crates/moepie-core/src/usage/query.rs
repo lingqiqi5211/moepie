@@ -105,7 +105,11 @@ impl Page {
 const COLUMNS: &str = "id,sec,nano,app,account_id,decode_out,decode_ms,line";
 const TABLES: &str = "calls JOIN details USING(id)";
 
-fn read_row(row: &rusqlite::Row<'_>, detail: bool) -> Result<Row, Error> {
+pub(super) fn read_row(
+    row: &rusqlite::Row<'_>,
+    detail: bool,
+    view: &super::UsageView,
+) -> Result<Row, Error> {
     let mut record: Record = serde_json::from_str(&row.get::<_, String>("line")?)
         .map_err(|_| Error::Invalid("stored usage record"))?;
     record.app = row.get("app")?;
@@ -122,14 +126,18 @@ fn read_row(row: &rusqlite::Row<'_>, detail: bool) -> Result<Row, Error> {
     };
     Ok(Row {
         id: row.get("id")?,
+        charge: record.charge(&*view.prices)?,
         record,
         decode,
     })
 }
 
 impl SqliteLedger {
-    fn reader(&self) -> Result<Connection, Error> {
-        database::connect(&self.path, false)
+    pub(super) fn reader(&self) -> Result<(Connection, super::UsageView), Error> {
+        let db = database::connect(&self.path, false)?;
+        let view = self.snapshot()?;
+        super::billing::register(&db, &view)?;
+        Ok((db, view))
     }
 }
 
@@ -145,16 +153,16 @@ impl Ledger for SqliteLedger {
     }
 
     fn request(&self, id: i64) -> Result<Option<Row>, Error> {
-        let db = self.reader()?;
+        let (db, view) = self.reader()?;
         let mut stmt = db.prepare(&format!(
             "SELECT {COLUMNS},attempts FROM {TABLES} WHERE id=?"
         ))?;
         let mut rows = stmt.query([id])?;
-        rows.next()?.map(|r| read_row(r, true)).transpose()
+        rows.next()?.map(|r| read_row(r, true, &view)).transpose()
     }
 
     fn requests(&self, filter: &Filter, page: &Page) -> Result<Rows, Error> {
-        let db = self.reader()?;
+        let (db, view) = self.reader()?;
         let mut selection = Selection::new(filter)?;
         selection
             .sql
@@ -184,7 +192,7 @@ impl Ledger for SqliteLedger {
                 next_cursor = last;
                 break;
             }
-            let item = read_row(row, false)?;
+            let item = read_row(row, false, &view)?;
             if items.len() + 1 == usize::from(page.limit) {
                 let sec: i64 = row.get("sec")?;
                 let nano: i32 = row.get("nano")?;
@@ -196,15 +204,15 @@ impl Ledger for SqliteLedger {
     }
 
     fn totals(&self, filter: &Filter) -> Result<Totals, Error> {
-        aggregate::totals(&self.reader()?, &Selection::new(filter)?)
+        aggregate::totals(&self.reader()?.0, &Selection::new(filter)?)
     }
 
     fn groups(&self, filter: &Filter, by: Dimension, page: &Page) -> Result<Report, Error> {
-        aggregate::groups(&self.reader()?, filter, by, page)
+        aggregate::groups(&self.reader()?.0, filter, by, page)
     }
 
     fn series(&self, filter: &Filter, unit: Unit, zone: &TimeZone) -> Result<Vec<Point>, Error> {
-        let mut db = self.reader()?;
+        let (mut db, _) = self.reader()?;
         let tx = db.transaction()?;
         period::series(&tx, filter, unit, zone)
     }
