@@ -34,9 +34,9 @@ separate runner test checks that 256 KiB of diagnostics cannot block exit.
 
 ## What the test counts
 
-`gateway_contract` is **one** Rust integration test. The reference runs 430
-scenarios (333 shared and 97 reference only). The workspace CLI runs the same
-333 and 391 local checks, plus one SIGTERM check on Unix. Each scenario is
+`gateway_contract` is **one** Rust integration test. The reference runs 465
+scenarios (369 shared and 96 reference only). The workspace CLI runs the same
+369 and 391 local checks, plus one SIGTERM check on Unix. Each scenario is
 recorded once after its assertions.
 Readiness polls, retries, individual stream frames and assertions do not count
 as additional scenarios. Paths in the tables refer to `internal/gateway/` at
@@ -73,6 +73,8 @@ the pinned revision unless noted.
 | Optional Messages fields and tool references to Chat and Responses | 16 | `anthropic.go` and pinned outbound requests |
 | Prefixed Claude names in endpoint selection, native thinking and cache duration | 9 | `provider.claudeModel`, `anthropicModel` |
 | JSON object instructions, Chat stops and interrupted Chat calls to Messages | 7 | `format_test.go`, `chat.go`, `anthropic.go` |
+| Fragmented text call | 1 | `textcalls.go` |
+| Written calls in JSON and SSE across four protocols, GLM custom calls and escaped plain-text JSON | 35 | `textcalls_glm_test.go`, `textcalls_invoke_test.go`, `textcalls_whole_test.go` |
 | Stateless Interactions, including validation, three OpenCode captures, Chat and failures | 13 | `interactions_test.go`, `gemini_call_names_test.go` |
 | Gemini model list, two missing models and local count | 4 | `gateway_test.go` |
 | Gemini matrix in JSON and SSE, inline PNG and interleaved calls | 17 | `gemini_upstream_test.go`, `translate_stream_test.go` and captured replies |
@@ -146,7 +148,6 @@ format is needed.
 | --- | ---: | --- |
 | Catalogs, quota and usage views, session routing, `/me` | 20 | `gateway.go`, `ollama_test.go`, `caller_usage_test.go` |
 | Method, body and protocol errors | 15 | `gateway_test.go`, `count_tokens_test.go` |
-| Fragmented text call | 1 | `textcalls.go` |
 | Zhipu Coding Plan retry and reuse, Z.ai error envelope and unrelated host control | 4 | `internal/provider/zhipu_coding.go`, `glm_coding_key_test.go` |
 | Antigravity region refusal vs quota exhaustion, fallback and next selection | 2 | `region_fallback_test.go`, `agy_quota_test.go` |
 | Codex 272K catalog, effort updates for two protocols, native and summarized compaction | 5 | `codex_catalog.go`, `codex_effort_change_test.go`, `native_compaction.go` |
@@ -161,8 +162,7 @@ format is needed.
 HTTP proxy receives the two GLM host names as absolute URIs for host matching.
 It never forwards traffic and rejects CONNECT, including balance probes.
 The Codex catalog check uses an explicit context limit. The Antigravity checks
-use local providers that reproduce the region and quota replies. The text call
-check covers the response parser shared by providers.
+use local providers that reproduce the region and quota replies.
 
 The pinned CLI cannot redirect the account endpoints for a native Codex turn
 or Code Assist history. In a separate 0.1.17 checkout, these Go tests use the

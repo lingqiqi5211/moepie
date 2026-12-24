@@ -9,6 +9,7 @@ mod policy;
 mod protocols;
 mod socket;
 mod vendors;
+mod written;
 
 fn reply(status: u16, mime: &str, data: impl Into<Body>) -> Response {
     Response::builder()
@@ -34,6 +35,7 @@ pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases
     messages_validation(&g, cases).await;
     protocols::matrix(&g, up, cases).await;
     content::shared(&g, up, cases).await;
+    written::shared(&g, up, cases).await;
     up.assert_idle();
 }
 
@@ -42,7 +44,6 @@ pub(super) async fn run(target: &Target, up: &mut Upstream, cases: &mut Cases) {
     discovery(&g, cases).await;
     validation(&g, cases).await;
     up.assert_idle();
-    content::exercise(&g, up, cases).await;
     protocols::ollama(&g, up, cases).await;
     socket::responses(&g, up, cases).await;
     drop(g);

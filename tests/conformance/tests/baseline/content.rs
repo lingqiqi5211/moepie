@@ -5,9 +5,6 @@ pub(super) async fn shared(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     images(g, up, cases).await;
     signed_history(g, up, cases).await;
     parallel(g, up, cases).await;
-}
-
-pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     text_call(g, up, cases).await;
     up.assert_idle();
 }

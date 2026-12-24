@@ -13,8 +13,9 @@ use futures_util::{StreamExt, stream};
 use moepie_protocol::{
     Protocol,
     chat::{Reply, Request},
-    reply::Error,
+    reply::{Error, Written},
     request,
+    textcalls::Names,
 };
 
 use crate::{Gateway, GatewayError, messages};
@@ -181,7 +182,7 @@ pub(super) async fn generate(
         return error(StatusCode::BAD_GATEWAY, "no configured endpoint");
     };
     let load = |key: &str| provider.signatures.as_ref()?.load(key);
-    let (payload, aliases) = if dest == client && (client != Protocol::Gemini || stream) {
+    let (payload, tools) = if dest == client && (client != Protocol::Gemini || stream) {
         let mut payload = match input {
             Some(input) => input.native(&model.upstream, client),
             None => body.to_vec(),
@@ -189,7 +190,8 @@ pub(super) async fn generate(
         if client == Protocol::Chat {
             payload = moepie_protocol::signature::strip_chat(payload, load);
         }
-        (payload, None)
+        let names = Names::native(client, &payload);
+        (payload, crate::translate::Tools::Native(names))
     } else {
         let mut ir = match request::for_upstream(client, dest, body) {
             Ok(ir) => ir,
@@ -224,7 +226,7 @@ pub(super) async fn generate(
         moepie_protocol::gemini::restore(&mut ir, load);
         (
             request::upstream(&ir, dest, &model.upstream),
-            Some(ir.aliases),
+            crate::translate::Tools::Cross(Names::from_tools(&ir.tools), ir.aliases),
         )
     };
 
@@ -273,7 +275,7 @@ pub(super) async fn generate(
     if !status.is_success() {
         return error(StatusCode::BAD_GATEWAY, "unexpected provider status");
     }
-    crate::translate::respond(upstream, client, dest, aliases, asked, stream, provider).await
+    crate::translate::respond(upstream, client, dest, tools, asked, stream, provider).await
 }
 
 // Inspect small objects before committing HTTP 200. Larger native Chat
@@ -282,12 +284,22 @@ pub(super) async fn relay_json(
     mut response: reqwest::Response,
     first: Option<Bytes>,
     model: &str,
+    mut written: Option<Written>,
 ) -> Result<Body, Error> {
     let mut rewrite = Reply::new(model, false);
     let mut preview = first.map(|bytes| bytes.to_vec()).unwrap_or_default();
-    while preview.len() <= 64 * 1024 {
+    let limit = if written.is_some() {
+        moepie_protocol::reply::LIMIT
+    } else {
+        64 * 1024
+    };
+    while preview.len() <= limit {
         let Some(chunk) = response.chunk().await.map_err(|_| Error::Read)? else {
-            return rewrite.checked_whole(&preview).map(Body::from);
+            let bytes = rewrite.checked_whole(&preview)?;
+            return Ok(Body::from(match &mut written {
+                Some(t) => t.whole(bytes)?,
+                None => bytes,
+            }));
         };
         preview.extend_from_slice(&chunk);
     }

@@ -15,7 +15,8 @@ use moepie_protocol::{
     Protocol,
     chat::Reply,
     ir::ToolAlias,
-    reply::{self, Error, Gemini, Messages, Responses, Translation},
+    reply::{self, Error, Gemini, Messages, Responses, Translation, Written},
+    textcalls::Names,
 };
 use std::{
     collections::HashMap,
@@ -38,6 +39,11 @@ pub(super) fn identity() -> (String, u64) {
     (id, now.as_second().max(0) as u64)
 }
 
+pub(super) enum Tools {
+    Native(Names),
+    Cross(Names, HashMap<String, ToolAlias>),
+}
+
 enum Codec {
     Chat(Reply),
     Messages(Messages),
@@ -52,13 +58,14 @@ impl Codec {
         dest: Protocol,
         model: &str,
         stream: bool,
-        aliases: Option<HashMap<String, ToolAlias>>,
+        tools: Tools,
         provider: &Provider,
-    ) -> Self {
+    ) -> (Self, Option<Written>) {
         let (id, created) = identity();
-        match (aliases, client) {
-            (Some(aliases), _) => {
+        let names = match tools {
+            Tools::Cross(names, aliases) => {
                 let mut t = Translation::new(client, dest, model, stream, &id, created)
+                    .with_tools(names, &id)
                     .with_aliases(aliases);
                 if dest == Protocol::Gemini
                     && let Some(store) = provider.signatures.clone()
@@ -67,15 +74,19 @@ impl Codec {
                         store.keep(&moepie_protocol::signature::key(s), s)
                     });
                 }
-                Self::Cross(Box::new(t))
+                return (Self::Cross(Box::new(t)), None);
             }
-            (None, Protocol::Gemini) => Self::Gemini(Gemini::new(model)),
-            (None, Protocol::Responses) => {
+            Tools::Native(names) => names,
+        };
+        let codec = match client {
+            Protocol::Gemini => Self::Gemini(Gemini::new(model)),
+            Protocol::Responses => {
                 Self::Responses(Responses::new(model).with_identity(&id, created))
             }
-            (None, Protocol::Messages) => Self::Messages(Messages::new(model)),
-            (None, Protocol::Chat) => Self::Chat(Reply::new(model, true)),
-        }
+            Protocol::Messages => Self::Messages(Messages::new(model)),
+            Protocol::Chat => Self::Chat(Reply::new(model, true)),
+        };
+        (codec, Written::new(client, names, &id))
     }
 
     fn read(&mut self, chunk: Option<&[u8]>, out: &mut Vec<u8>) -> Result<bool, Error> {
@@ -144,9 +155,16 @@ impl Codec {
 struct Input {
     source: reqwest::Response,
     first: Option<Bytes>,
+    written: Option<Written>,
 }
 
 impl Input {
+    fn filter(&mut self, result: Result<bool, Error>, out: &mut Vec<u8>) -> Result<bool, Error> {
+        if let Some(t) = &mut self.written {
+            t.filter(out, !matches!(result, Ok(false)))?;
+        }
+        result
+    }
     async fn chunk(&mut self) -> Result<Option<Bytes>, Error> {
         if let Some(first) = self.first.take() {
             return Ok(Some(first));
@@ -156,7 +174,7 @@ impl Input {
 
     // Stop as soon as the first non-whitespace bytes decide JSON or SSE.
     // A chunk may end anywhere in "event:" or "data:". Replay it exactly once.
-    async fn events(&mut self) -> Result<bool, Error> {
+    async fn events(&mut self, plain_chat: bool) -> Result<bool, Error> {
         let mime = self
             .source
             .headers()
@@ -168,7 +186,11 @@ impl Input {
         if mime.eq_ignore_ascii_case("text/event-stream") {
             return Ok(true);
         }
-        let json = mime.is_empty() || mime.eq_ignore_ascii_case("application/json");
+        // Some Chat relays label a complete tool answer as plain text.
+        // Still require a JSON object below, and sniff SSE first.
+        let json = mime.is_empty()
+            || mime.eq_ignore_ascii_case("application/json")
+            || (plain_chat && mime.eq_ignore_ascii_case("text/plain"));
         let mut bytes = Vec::new();
         while bytes.len() < 4096 {
             let chunk = self.chunk().await?.ok_or(Error::Invalid)?;
@@ -208,7 +230,7 @@ impl Input {
         let native = matches!(codec, Codec::Gemini(_));
         while native && first.is_empty() {
             let bytes = self.chunk().await?;
-            match codec.read(bytes.as_deref(), &mut first) {
+            match self.filter(codec.read(bytes.as_deref(), &mut first), &mut first) {
                 Err(Error::Blocked) => return Err(Error::Blocked),
                 Err(error) => {
                     codec.failure(&mut first, error, &provider);
@@ -236,7 +258,7 @@ impl Input {
                 };
                 // Hyper may discard queued frames on a body error. Keep the
                 // entire good prefix, append the failure and close normally.
-                let next = match result {
+                let next = match input.filter(result, &mut out) {
                     Err(e) => {
                         codec.failure(&mut out, e, &provider);
                         None
@@ -261,12 +283,16 @@ impl Input {
             }
             body.extend_from_slice(&bytes);
         }
-        match codec {
+        let bytes = match codec {
             Codec::Gemini(g) => g.whole(&body),
             Codec::Cross(t) => t.whole(&body),
             Codec::Messages(m) => m.whole(&body),
             Codec::Responses(n) => n.whole(&body),
             Codec::Chat(_) => unreachable!("native Chat uses the incremental JSON scanner"),
+        }?;
+        match &mut self.written {
+            Some(t) => t.whole(bytes),
+            None => Ok(bytes),
         }
     }
 }
@@ -275,7 +301,7 @@ pub(super) async fn respond(
     upstream: reqwest::Response,
     client: Protocol,
     dest: Protocol,
-    aliases: Option<HashMap<String, ToolAlias>>,
+    tools: Tools,
     model: &str,
     stream: bool,
     provider: &Arc<Provider>,
@@ -285,15 +311,18 @@ pub(super) async fn respond(
         crate::rejection(status, detail, client)
     };
     let mut response = Response::builder().status(upstream.status());
+    let native = matches!(&tools, Tools::Native(_));
+    let (mut codec, written) = Codec::new(client, dest, model, stream, tools, provider);
     let mut input = Input {
         source: upstream,
         first: None,
+        written,
     };
-    let sse = match input.events().await {
+    let plain_chat = client == Protocol::Chat && input.written.is_some();
+    let sse = match input.events(plain_chat).await {
         Ok(sse) => sse,
         Err(e) => return rejected(e, false),
     };
-    let native = aliases.is_none();
     let output_stream = if native { sse } else { stream };
     response = if output_stream {
         response
@@ -303,13 +332,13 @@ pub(super) async fn respond(
         response.header(CONTENT_TYPE, "application/json")
     };
     if native && !sse && client == Protocol::Chat {
-        let body = match crate::chat::relay_json(input.source, input.first, model).await {
-            Ok(body) => body,
-            Err(e) => return rejected(e, false),
-        };
+        let body =
+            match crate::chat::relay_json(input.source, input.first, model, input.written).await {
+                Ok(body) => body,
+                Err(e) => return rejected(e, false),
+            };
         return response.body(body).expect("static response headers");
     }
-    let mut codec = Codec::new(client, dest, model, stream, aliases, provider);
     let body = if sse && output_stream {
         match input.relay(codec, provider.clone()).await {
             Ok(body) => body,
