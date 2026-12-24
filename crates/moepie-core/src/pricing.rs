@@ -135,6 +135,18 @@ impl Price {
 }
 
 impl Rates {
+    pub(crate) fn is_finite(self) -> bool {
+        [
+            self.input,
+            self.output,
+            self.cache_read,
+            self.cache_write,
+            self.cache_write_1h,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+    }
+
     fn scaled(self, factor: f64) -> Self {
         Self {
             input: self.input * factor,
@@ -170,6 +182,9 @@ impl Tokens {
             .saturating_add(self.read)
             .saturating_add(self.write);
         let r = price.at(prompt, at);
+        if !r.is_finite() {
+            return Charge::default();
+        }
         let hour = if r.cache_write_1h > 0.0 {
             r.cache_write_1h
         } else {
@@ -181,9 +196,13 @@ impl Tokens {
             + (self.write - hourly) as f64 * r.cache_write
             + hourly as f64 * hour)
             / 1e6;
+        let saved = self.read.max(0) as f64 * (r.input - r.cache_read).max(0.0) / 1e6;
+        if !cost.is_finite() || !saved.is_finite() {
+            return Charge::default();
+        }
         Charge {
             cost_usd: Some(cost),
-            cache_saved_usd: self.read.max(0) as f64 * (r.input - r.cache_read).max(0.0) / 1e6,
+            cache_saved_usd: saved,
         }
     }
 
@@ -203,7 +222,7 @@ impl Tokens {
         }
         if own.is_some() {
             return Charge {
-                cost_usd: own,
+                cost_usd: own.filter(|v| v.is_finite()),
                 ..Charge::default()
             };
         }

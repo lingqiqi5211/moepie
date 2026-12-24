@@ -31,9 +31,13 @@ impl Estimate<'_> {
     }
     pub fn per_token(self, prices: &dyn PriceLookup, at: Timestamp) -> Result<f64, Error> {
         let prompt = self.input().min(i64::from(i32::MAX));
-        let input = |price: &Price| price.at(prompt, at).input / 1e6;
-        let lookup =
-            |provider: &str, model: &str| prices.price(provider, model, at).as_ref().map(input);
+        let input = |price: &Price| {
+            let rates = price.at(prompt, at);
+            rates.is_finite().then_some(rates.input / 1e6)
+        };
+        let lookup = |provider: &str, model: &str| {
+            prices.price(provider, model, at).as_ref().and_then(input)
+        };
         let mut reached = None;
         if self.targets.is_empty() {
             let name = self.model.trim().trim_end_matches("[1m]");
@@ -67,7 +71,7 @@ impl Estimate<'_> {
             }
         }
         let rate = reached
-            .or_else(|| self.served.iter().map(input).reduce(f64::max))
+            .or_else(|| self.served.iter().filter_map(input).reduce(f64::max))
             .unwrap_or(30.0 / 1e6);
         if !rate.is_finite() || rate < 0. {
             return Err(Error::Invalid("reservation price"));

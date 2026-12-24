@@ -140,6 +140,47 @@ fn every_read_prices_history_at_the_calls_hour_without_rewriting_records() {
 }
 
 #[test]
+fn nonfinite_quotes_are_unknown_in_detail_totals_csv_and_reservation_fallbacks() {
+    let home = TestSandbox::new();
+    let db = SqliteLedger::open(home.home()).unwrap();
+    append(&db, row(0, "a"));
+    db.flush().unwrap();
+    for rate in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX] {
+        let prices = view(&db, rate);
+        let r = db.request(1).unwrap().unwrap();
+        assert_eq!(r.charge.cost_usd, None);
+        let f = Filter::default();
+        let totals = db.totals(&f).unwrap();
+        assert_eq!(
+            (totals.cost_usd, totals.cache_saved_usd, totals.unpriced),
+            (None, 0., 1)
+        );
+        let mut csv = Vec::new();
+        db.write_csv(&f, &mut csv).unwrap();
+        assert_eq!(
+            String::from_utf8(csv)
+                .unwrap()
+                .lines()
+                .nth(1)
+                .unwrap()
+                .split(',')
+                .nth(14),
+            Some("")
+        );
+        if !rate.is_finite() {
+            let estimate = moepie_core::budget::Estimate {
+                model: "old/a",
+                ..Default::default()
+            };
+            assert_eq!(
+                estimate.per_token(&*prices, Timestamp::UNIX_EPOCH).unwrap(),
+                30e-6
+            );
+        }
+    }
+}
+
+#[test]
 fn merged_providers_share_display_filters_and_groups_but_keep_their_own_rates() {
     struct Merged;
     impl UsageNames for Merged {
