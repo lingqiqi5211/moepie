@@ -55,6 +55,27 @@ fn votes_and_lab_only_models_do_not_leak_prices_or_future_levels() {
 }
 
 #[test]
+fn nearest_effort_keeps_vendor_spelling_and_breaks_ties_upward() {
+    use moepie_core::catalog::nearest_effort;
+    let levels = ["none", "light", "high", "extra_high"].map(String::from);
+    for (want, selected) in [
+        ("minimal", "light"),
+        ("low", "light"),
+        ("medium", "high"),
+        ("xhigh", "extra_high"),
+        ("max", "extra_high"),
+        ("odd", "odd"),
+        ("none", "none"),
+    ] {
+        assert_eq!(nearest_effort(want, &levels), selected);
+    }
+    assert_eq!(nearest_effort("high", &[]), "high");
+    assert_eq!(
+        nearest_effort("extra_high", &["high".into(), "max".into()]),
+        "max"
+    );
+}
+#[test]
 fn newest_prefers_list_dates_then_votes_and_keeps_undated_order() {
     let db=Metadata::parse(br#"{"p":{"models":{"x":{"release_date":"2025-01-01"},"y":{"release_date":"2025-02-01"}}}}"#,None).unwrap();
     let models = [
