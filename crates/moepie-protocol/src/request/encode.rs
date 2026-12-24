@@ -159,10 +159,11 @@ fn responses_input(req: &Request) -> Vec<Value> {
     let mut out = Vec::new();
     let mut pending = Vec::new();
     let mut answers = HashSet::new();
-    for turn in &req.turns {
+    let gaps = super::history::unanswered(req, false);
+    for (i, turn) in req.turns.iter().enumerate() {
         let assistant = turn.role == Role::Assistant;
         if assistant {
-            missing(&mut out, &mut pending, &mut answers);
+            missing(&mut out, &mut pending);
         }
         let mut parts = Vec::new();
         let flush = |out: &mut Vec<Value>, parts: &mut Vec<Value>| {
@@ -172,7 +173,7 @@ fn responses_input(req: &Request) -> Vec<Value> {
             let role = if assistant { "assistant" } else { "user" };
             out.push(json!({"type":"message","role":role,"content":std::mem::take(parts)}));
         };
-        for part in &turn.parts {
+        for (j, part) in turn.parts.iter().enumerate() {
             if let Some(item) = media(part, false, assistant) {
                 parts.push(item);
                 continue;
@@ -190,7 +191,10 @@ fn responses_input(req: &Request) -> Vec<Value> {
                         id.clone()
                     };
                     out.push(json!({"type":"function_call","call_id":id,"name":name,"arguments":arguments}));
-                    pending.push(id);
+                    answers.remove(&id);
+                    if gaps.contains(&(i, j)) {
+                        pending.push(id);
+                    }
                 }
                 Content::Result {
                     call_id,
@@ -198,7 +202,7 @@ fn responses_input(req: &Request) -> Vec<Value> {
                     ..
                 } => {
                     flush(&mut out, &mut parts);
-                    if answers.insert(call_id.clone()) {
+                    if call_id.is_empty() || answers.insert(call_id.clone()) {
                         out.push(json!({"type":"function_call_output","call_id":call_id,"output":content(result,false)}));
                     }
                 }
@@ -208,21 +212,18 @@ fn responses_input(req: &Request) -> Vec<Value> {
         // Commentary after a call and reminders before an answer do not
         // end the exchange. Wait for the user's results before filling gaps.
         if !assistant && !parts.is_empty() {
-            missing(&mut out, &mut pending, &mut answers);
+            missing(&mut out, &mut pending);
         }
         flush(&mut out, &mut parts);
     }
-    missing(&mut out, &mut pending, &mut answers);
+    missing(&mut out, &mut pending);
     out
 }
 
-fn missing(out: &mut Vec<Value>, pending: &mut Vec<String>, answers: &mut HashSet<String>) {
+fn missing(out: &mut Vec<Value>, pending: &mut Vec<String>) {
     for id in pending.drain(..) {
-        if !answers.contains(&id) {
-            out.push(json!({"type":"function_call_output","call_id":id,"output":MISSING}));
-        }
+        out.push(json!({"type":"function_call_output","call_id":id,"output":MISSING}));
     }
-    answers.clear();
 }
 
 fn chat_messages(req: &Request) -> Vec<Value> {
@@ -268,7 +269,14 @@ fn chat_messages(req: &Request) -> Vec<Value> {
         } else {
             let before = out.len();
             chat_results(&mut out, &mut pending, &turn.parts);
-            if interrupted && out.len() == before + 1 && out[before]["role"] == "user" {
+            if interrupted
+                && out.len() == before + 1
+                && out[before]["role"] == "user"
+                && !turn
+                    .parts
+                    .iter()
+                    .any(|p| matches!(p.content, Content::Result { .. }))
+            {
                 let mut next = out.pop().unwrap();
                 super::history::append_user(&mut out, next["content"].take());
             }
@@ -293,6 +301,8 @@ fn chat_results(out: &mut Vec<Value>, pending: &mut Vec<String>, parts: &[Part])
         }
     }
     let mut images = Vec::new();
+    // Chat emits the available results in call order, then the missing ones.
+    pending.sort_by_key(|id| !by_id.contains_key(id.as_str()));
     for id in pending.drain(..) {
         let mut result = MISSING.to_owned();
         if let Some(parts) = by_id.remove(id.as_str()) {

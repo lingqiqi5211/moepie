@@ -21,6 +21,16 @@ pub enum InputError {
 }
 
 pub fn parse(source: Protocol, bytes: &[u8]) -> Result<Request, InputError> {
+    read(source, bytes, false)
+}
+
+/// Gemini pairs its own function turns. Keep detached and late Messages
+/// results intact, and keep the position of Responses' synthetic outputs.
+pub fn for_upstream(source: Protocol, dest: Protocol, bytes: &[u8]) -> Result<Request, InputError> {
+    read(source, bytes, dest == Protocol::Gemini)
+}
+
+fn read(source: Protocol, bytes: &[u8], function_turns: bool) -> Result<Request, InputError> {
     let v = crate::wire::parse(bytes, source).map_err(|_| InputError::Invalid)?;
     // Only a native Responses upstream can resolve this handle. Until we
     // can replay the stored turns, ask the client for the full history.
@@ -48,16 +58,16 @@ pub fn parse(source: Protocol, bytes: &[u8]) -> Result<Request, InputError> {
     if source == Protocol::Gemini {
         return gemini::decode(v, true);
     }
-    decode(source, v).ok_or(InputError::Invalid)
+    decode(source, v, function_turns).ok_or(InputError::Invalid)
 }
 
-fn decode(source: Protocol, mut v: Value) -> Option<Request> {
+fn decode(source: Protocol, mut v: Value, function_turns: bool) -> Option<Request> {
     v.as_object()?;
     if source == Protocol::Responses {
         tools::search_history(&mut v)?;
     }
     if source == Protocol::Messages {
-        return messages::decode(&v);
+        return messages::decode(&v, function_turns);
     }
     tools::lift(&mut v, source)?;
     let mut request = Request::default();
@@ -119,7 +129,7 @@ fn decode(source: Protocol, mut v: Value) -> Option<Request> {
                         }
                         continue;
                     }
-                    responses_item(&mut request, item, replied, interrupted)?;
+                    responses_item(&mut request, item, replied, interrupted && !function_turns)?;
                     replied |= item["role"] == "assistant"
                         || matches!(
                             string(&item["type"]),

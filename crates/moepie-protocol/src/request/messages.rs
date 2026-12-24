@@ -98,7 +98,15 @@ fn parts(v: &Value, result: bool) -> Option<Vec<Part>> {
         .collect()
 }
 
-pub(super) fn decode(v: &Value) -> Option<Request> {
+pub(super) fn decode(v: &Value, function_turns: bool) -> Option<Request> {
+    if function_turns
+        && ((!v["max_tokens"].is_null() && !v["max_tokens"].is_i64())
+            || ["temperature", "top_p"]
+                .iter()
+                .any(|&k| !v[k].is_null() && !v[k].is_number()))
+    {
+        return None;
+    }
     let mut req = Request {
         max_tokens: v["max_tokens"].as_u64(),
         temperature: v["temperature"].as_f64(),
@@ -116,7 +124,7 @@ pub(super) fn decode(v: &Value) -> Option<Request> {
         req.stop_sequences = serde_json::from_value(v["stop_sequences"].clone()).ok()?;
     }
     let turns = v["messages"].as_array()?;
-    turns::decode(&mut req, turns)?;
+    turns::decode(&mut req, turns, function_turns)?;
     for t in array(&v["tools"]) {
         req.web_search |= string(&t["type"]).starts_with("web_search");
         if !matches!(string(&t["type"]), "" | "custom") && t["input_schema"].is_null() {

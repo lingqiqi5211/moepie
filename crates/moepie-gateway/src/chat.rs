@@ -187,7 +187,7 @@ pub(super) async fn generate(
         };
         (payload, None)
     } else {
-        let mut ir = match request::parse(client, body) {
+        let mut ir = match request::for_upstream(client, dest, body) {
             Ok(ir) => ir,
             Err(request::InputError::PreviousResponse(id)) => {
                 let status = StatusCode::BAD_REQUEST;

@@ -79,7 +79,6 @@ impl Turns {
         let mut missing: Vec<_> = self
             .pending
             .drain(..)
-            .filter(|(id, _)| !self.answered.contains(id))
             .map(|(id, n)| answer(&id, &n, false, MISSING))
             .collect();
         if missing.is_empty() {
@@ -92,7 +91,7 @@ impl Turns {
             self.push(Kind::Results, missing);
         }
     }
-    fn add(&mut self, turn: &Turn) {
+    fn add(&mut self, i: usize, turn: &Turn, missing: &HashSet<(usize, usize)>) {
         let model = turn.role == Role::Assistant;
         let signed = turn
             .parts
@@ -103,7 +102,7 @@ impl Turns {
         if model && self.groups.last().is_some_and(|(k, _)| *k != Kind::Model) {
             self.close();
         }
-        for p in &turn.parts {
+        for (j, p) in turn.parts.iter().enumerate() {
             let mut part = match &p.content {
                 Content::Text(t) if !t.is_empty() || signature(p).is_some() => json!({"text":t}),
                 Content::Call {
@@ -112,7 +111,9 @@ impl Turns {
                     arguments,
                 } => {
                     self.names.insert(id.clone(), tool.clone());
-                    self.pending.push((id.clone(), tool.clone()));
+                    if missing.contains(&(i, j)) {
+                        self.pending.push((id.clone(), tool.clone()));
+                    }
                     self.answered.remove(id);
                     let mut fc = json!({"name":name(tool),"args":arguments});
                     if !id.is_empty() {
@@ -207,8 +208,9 @@ fn continuation(req: &Request, system: &str) -> &'static str {
 
 pub(super) fn encode(req: &Request, system: &str) -> Vec<Value> {
     let mut out = Turns::default();
-    for t in &req.turns {
-        out.add(t);
+    let missing = crate::request::history::unanswered(req, true);
+    for (i, t) in req.turns.iter().enumerate() {
+        out.add(i, t, &missing);
     }
     out.close();
     if matches!(out.groups.first(), Some((Kind::Model, _))) {

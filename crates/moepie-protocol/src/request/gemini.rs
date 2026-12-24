@@ -172,6 +172,7 @@ fn contents(req: &mut Request, contents: &[Value]) -> Option<()> {
             }
         }
     }
+    let mut previous_results = false;
     for m in contents {
         if !m.is_object() || !m["parts"].is_null() && !m["parts"].is_array() {
             return None;
@@ -179,11 +180,18 @@ fn contents(req: &mut Request, contents: &[Value]) -> Option<()> {
         let model = matches!(string(&m["role"]), "model" | "assistant");
         let mut result_seen = false;
         let mut started = false;
+        let join = previous_results;
+        previous_results = !array(&m["parts"]).is_empty()
+            && array(&m["parts"])
+                .iter()
+                .all(|p| p["functionResponse"].is_object());
         for p in array(&m["parts"]) {
             let fc = &p["functionCall"];
             if let Some(fr) = p.get("functionResponse").filter(|v| v.is_object()) {
                 result_seen = true;
-                req.push(Role::User, result(fr, calls.answer(fr)), started);
+                // Parallel responses may span multiple contents. Do not
+                // close the batch after the first result-only turn.
+                req.push(Role::User, result(fr, calls.answer(fr)), started || join);
                 started = true;
                 continue;
             }
@@ -286,7 +294,8 @@ fn name(s: &str) -> String {
 
 pub(super) fn encode(req: &Request, model: &str) -> Vec<u8> {
     let system = super::encode::plain(&req.instructions);
-    let mut body = json!({"contents":turns::encode(req,&system)});
+    let contents = turns::encode(req, &system);
+    let mut body = json!({"contents":(!contents.is_empty()).then_some(contents)});
     if !system.is_empty() {
         body["systemInstruction"] = json!({"parts":[{"text":system}]});
     }

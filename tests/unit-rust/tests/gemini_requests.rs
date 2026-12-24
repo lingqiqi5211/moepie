@@ -5,7 +5,7 @@ use moepie_protocol::{
 use serde_json::{Value, json};
 
 fn encode(source: Protocol, dest: Protocol, raw: &str, model: &str) -> Value {
-    let mut r = request::parse(source, raw.as_bytes()).unwrap();
+    let mut r = request::for_upstream(source, dest, raw.as_bytes()).unwrap();
     if dest == Gemini {
         gemini::restore(&mut r, |_| None);
     }
@@ -100,6 +100,74 @@ fn call_history_restores_signatures_and_missing_answers() {
         unsigned["contents"][1]["parts"][0]["thoughtSignature"],
         signature::SKIP
     );
+}
+
+#[test]
+fn partial_batches_keep_the_source_order() {
+    let a = r#"{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"aa"},{"type":"tool_use","id":"b","name":"bb"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"real","is_error":true}]}]}"#;
+    let r = r#"{"input":[{"type":"function_call","call_id":"a","name":"aa"},{"type":"function_call","call_id":"b","name":"bb"},{"type":"function_call_output","call_id":"a","output":"real"}]}"#;
+    for (src, raw, first) in [(Messages, a, 1), (Responses, r, 0)] {
+        let body = encode(src, Gemini, raw, "m");
+        let results = &body["contents"][2]["parts"];
+        assert_eq!(results.as_array().unwrap().len(), 2);
+        let real = &results[first]["functionResponse"];
+        assert_eq!(real["id"], "a");
+        assert_eq!(
+            real["response"][if src == Messages { "error" } else { "output" }],
+            "real"
+        );
+        let absent = &results[1 - first]["functionResponse"];
+        assert_eq!(absent["id"], "b");
+        assert_eq!(
+            absent["response"],
+            json!({"output":"[The result of this tool call is unavailable: the turn was interrupted.]"})
+        );
+    }
+}
+
+#[test]
+fn late_results_and_orphans_retain_their_ids() {
+    let body = encode(
+        Messages,
+        Gemini,
+        r#"{"messages":[{"role":"tool","content":[{"type":"image"},{"type":"text","text":"start"}]},{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"now"}]},{"role":"user","content":"wait"},{"role":"user","content":[{"type":"text","text":"after"},{"type":"tool_result","tool_use_id":"orphan","content":"lost"},{"type":"tool_result","tool_use_id":"a","content":"real"}]}]}"#,
+        "m",
+    );
+    let c = &body["contents"];
+    assert_eq!(c[0]["parts"], json!([{"text":"start"}]));
+    assert_eq!(c[2]["parts"], json!([{"text":"wait"}]));
+    assert_eq!(
+        c[3]["parts"],
+        json!([{"functionResponse":{"name":"tool","id":"orphan","response":{"output":"lost"}}},{"functionResponse":{"name":"now","id":"a","response":{"output":"real"}}}])
+    );
+    assert_eq!(c[4]["parts"], json!([{"text":"after"}]));
+    for v in [json!({"temperature":"1"}), json!({"max_tokens":100.0})] {
+        let mut q = v;
+        q["messages"] = json!([]);
+        assert!(request::for_upstream(Messages, Gemini, q.to_string().as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn split_function_responses_stay_in_their_batch() {
+    let raw = r#"{"contents":[{"role":"model","parts":[{"functionCall":{"id":"a","name":"now"}},{"functionCall":{"id":"b","name":"now"}}]},{"parts":[{"functionResponse":{"name":"now","id":"b","response":{"output":"two"}}}]},{"parts":[{"functionResponse":{"name":"now","id":"a","response":{"output":"one"}}}]}]}"#;
+    let calls = encode(Gemini, Chat, raw, "m");
+    assert_eq!(
+        calls["messages"][1],
+        json!({"role":"tool","tool_call_id":"a","content":"one"})
+    );
+    assert_eq!(
+        calls["messages"][2],
+        json!({"role":"tool","tool_call_id":"b","content":"two"})
+    );
+    let late = raw.replace(
+        r#"},{"parts":[{"functionResponse"#,
+        r#"},{"parts":[{"text":"wait"}]},{"parts":[{"functionResponse"#,
+    );
+    let calls = encode(Gemini, Responses, &late, "m");
+    assert_eq!(calls["input"].as_array().unwrap().len(), 6);
+    assert_eq!(calls["input"][3]["output"], "two");
+    assert_eq!(calls["input"][5]["output"], "one");
 }
 
 #[test]

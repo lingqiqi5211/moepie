@@ -7,6 +7,31 @@ use std::collections::{HashMap, HashSet, VecDeque};
 pub(crate) const MISSING: &str =
     "[The result of this tool call is unavailable: the turn was interrupted.]";
 
+// A reply can arrive in a later user turn, even after ordinary text. Scan
+// backwards so an ID reused in a later exchange cannot answer an earlier one.
+pub(super) fn unanswered(
+    req: &crate::ir::Request,
+    skip_placeholders: bool,
+) -> HashSet<(usize, usize)> {
+    use crate::ir::Content;
+    let mut replies = HashSet::new();
+    let mut missing = HashSet::new();
+    for (i, turn) in req.turns.iter().enumerate().rev() {
+        for (j, p) in turn.parts.iter().enumerate().rev() {
+            match &p.content {
+                Content::Result { call_id, .. } if !skip_placeholders || !p.interrupted => {
+                    replies.insert(call_id.as_str());
+                }
+                Content::Call { id, .. } if !replies.remove(id.as_str()) => {
+                    missing.insert((i, j));
+                }
+                _ => {}
+            }
+        }
+    }
+    missing
+}
+
 // Keep provenance out of the wire object. A real tool may return the same
 // text as MISSING, and a call ID can be used again in a later turn.
 #[derive(Default)]
