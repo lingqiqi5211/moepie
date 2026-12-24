@@ -90,6 +90,64 @@ fn local_midnight_monday_month_end_and_fixed_cycles_have_distinct_boundaries() {
 }
 
 #[test]
+fn ten_days_and_five_hours_keep_the_same_instants_across_three_zones_and_dst() {
+    let ny = TimeZone::get("America/New_York").unwrap();
+    let zones = [
+        ny.clone(),
+        TimeZone::UTC,
+        TimeZone::fixed(jiff::tz::Offset::constant(8)),
+    ];
+    let hour: i128 = 3_600_000_000_000;
+    for (period, since, cycle, late, completed) in [
+        (
+            Period::Days,
+            at("2026-10-30T15:30-04:00"),
+            240,
+            57 * 24 + 3,
+            5,
+        ),
+        (Period::Hours, at("2026-10-31T23:10-04:00"), 5, 24 * 7, 33),
+    ] {
+        let limit = Limit {
+            period,
+            days: 10,
+            hours: 5,
+            tokens: 1,
+            since: Some(since),
+            ..Default::default()
+        };
+        let instant = |delta| Timestamp::from_nanosecond(since.as_nanosecond() + delta).unwrap();
+        let duration = cycle * hour;
+        for (delta, n) in [
+            (-hour, 0),
+            (0, 0),
+            (duration - 1, 0),
+            (duration, 1),
+            (late * hour, completed),
+        ] {
+            for zone in &zones {
+                let w = limit.window(instant(delta), zone).unwrap();
+                assert_eq!(w.start, instant(n * duration));
+                assert_eq!(w.reset, instant((n + 1) * duration));
+            }
+        }
+        if period == Period::Hours {
+            let at_midnight = instant(24 * hour - hour / 60);
+            assert_eq!(
+                limit.window(at_midnight, &ny).unwrap().start,
+                instant(20 * hour)
+            );
+        } else {
+            let day = Limit { days: 1, ..limit };
+            let w = day.window(instant(49 * hour), &ny).unwrap();
+            assert_eq!(w.reset, instant(72 * hour));
+            assert_eq!(ny.to_datetime(w.reset).hour(), 14);
+            assert_eq!(ny.to_datetime(w.reset).minute(), 30);
+        }
+    }
+}
+
+#[test]
 fn edits_preserve_cycles_reject_duplicate_windows_and_reset_one_or_all() {
     let a = at("2026-12-01T05:00Z");
     let b = at("2026-12-01T06:30Z");
