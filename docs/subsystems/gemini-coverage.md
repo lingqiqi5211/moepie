@@ -86,7 +86,7 @@ are test names, unique prefixes or scenario labels within those files.
 | `gemini_signature_test.go` · `TestUnkeptSignatureRidesInTheID`, `TestOldSignaturesPruned` | If storage fails, carry the signature inline. Remove unused old files, refresh recent uses. | `signatures::storage`, `files_are_verified_refreshed_and_pruned` include a blocked directory and an aged but reused entry. |
 | `gemini_signature_test.go` · `TestShortenedIDGoesUnsigned`, `TestFortyCharacterIDThroughGateway` | A 40-character call reference works. Shortening it to 30 sends the skip value and no invalid signature. | `signatures::replay`, `signatures::storage` and `call_history_restores_signatures` exercise the direct Gemini path. Chat compatibility in 3 and Code Assist in T2-3. |
 | `gemini_signature_test.go` · `TestGeminiCallsWithoutSignature` | Unsigned turns use the skip value, signed turns preserve their signed parts. Other hosts must not get Google extras. | `issuer_is_checked_in_both_directions`, `call_history_restores_signatures`, `requests::shared`. Host-specific Chat fields in 3. |
-| `gemini_signature_test.go` · `TestGeminiThoughtSignatureThroughPi`, `TestGeminiThoughtSignatureThroughAnthropic` | Carry signed IDs over two client turns, then restore Chat `extra_content.google.thought_signature` and both original IDs. | `signatures::replay` covers direct Gemini with Chat, Messages and Responses clients in JSON and SSE. The specified Chat upstream is batch 3. |
+| `gemini_signature_test.go` · `TestGeminiThoughtSignatureThroughPi`, `TestGeminiThoughtSignatureThroughAnthropic` | Carry signed IDs over two client turns, then restore Chat `extra_content.google.thought_signature` and both original IDs. | `signatures::replay` covers direct Gemini with Chat, Messages and Responses clients in JSON and SSE. The specified Chat upstream is batch 3b. |
 | `reasoning_state_gemini_test.go` · `TestGeminiSignaturesGoBackAsTheyCame` | Five turns, only the first parallel call signed, signed visible text restored. | `requests::shared` idless calls. Code Assist wrapper in T2-3. |
 | `reasoning_state_gemini_test.go` · `TestGeminiReplyKeepsSignatures` | Parallel calls and a separate signed empty text part keep their signatures in JSON and SSE. The Google call ID carries no suffix. | `separate_text_signature_and_late_usage_survive_parallel_calls` checks wrapped candidates. |
 | `reasoning_state_gemini_test.go` · `TestGeminiCallSignatureRidesInTheID` | Other clients return call signatures via IDs, keep the readable text and receive no Google text signature. | `images_sources_usage_and_call_ids`, `signatures::replay`, `issuer_is_checked_in_both_directions`. Code Assist connection in T2-3. |
@@ -119,7 +119,7 @@ Native Chat strips a valid suffix from `tool_calls[].id` and `tool_call_id`.
 strings in unrelated fields. Missing files and cut IDs leave both fields
 untouched. Native Messages and native Responses keep even valid suffixes as
 in 0.1.17. Restoring `extra_content` for a Google-compatible Chat host belongs
-to batch 3.
+to batch 3b.
 
 ## Differences observed on loopback
 

@@ -1,0 +1,93 @@
+# Responses continuation and socket coverage
+
+Reference `53919f2f82` (0.1.17), paths relative to `internal/gateway/`.
+The initial inventory names the owner of each assertion. A batch number alone
+is pending work. Socket history and the HTTP cache have different scopes.
+
+| Source | Responsibility | Owner |
+| --- | --- | --- |
+| `prev_response.go`, `middleware.go`, `gateway.go` | Restore before masking and translation, retain client input and successful output, isolate callers, reject a lost translated handle. | 3a. Native storage capabilities and refusal handling are separate from translated history. |
+| `responses_ws.go`, `request_bounds.go` | Client handshake, per-turn POST, frames, two held responses, interruption, drain and message bound. | 3a. Key checks and budgets require batch 7. |
+| `continuation.go`, `prefill.go` | Protocol ends and cut detection, plus automatic upstream attempts to continue text. | Existing codecs and 3a for the client stream, 3b for vendor modes, 5 for retry policy. |
+| `codex_backend.go`, `codex_socket.go`, `codex_socket_keep.go` | ChatGPT account turn over an upstream WebSocket, reuse and HTTP fallback. | 3c. No upstream socket for ordinary HTTP providers. |
+
+## HTTP and client sockets
+
+| Test file and Go test | Assertion | Rust check or owner |
+| --- | --- | --- |
+| `prev_response_test.go` · `TestPreviousResponseGivenWholeToChat` | Three requests accumulate text and answers, never the old instructions. | 3a |
+| `TestPreviousResponseNotFound` | Missing, other-key, anonymous and store-off lookups fail before dispatch. The original key succeeds. | Shared `missing Responses history never reaches Chat`, 3a for address scope and storage, 7 for authenticated caller IDs. |
+| `TestUnknownPreviousResponseRelayedAsSent` | An unknown provider handle passes to native Responses. | `native preference and raw fields /responses` |
+| `TestPreviousResponseKeptUpstreamSentNewInputOnly` | A storing upstream gets its ID plus only new input, including after a large image. On refusal the retry includes the whole exchange. | 3a for route-bound deltas and lost-ID recovery. |
+| `TestPreviousResponseMasked` | With masking on, restored text passes the same filter as fresh input. | 3a for ordering, T5-1 for the privacy engine. |
+| `TestPrevStoreBounded` | Evict by bytes and age, skip a turn larger than half the budget. | 3a |
+| `TestKeptTurnOwnsItsInput` | Overwriting request storage cannot change saved items. Only input and output bytes count. | 3a |
+| `responses_ws_test.go` · `TestResponsesSocketContinues` | Both aliases, ordered events, three turns, no transport keys upstream, current instructions only. | 3a |
+| `TestResponsesSocketPlainGET` | Both GETs without upgrade return 405 and Allow POST. | Shared plain GET checks |
+| `TestResponsesSocketUnknownPrevious` | Unknown or foreign socket handle fails locally, socket stays usable. | 3a |
+| `TestResponsesSocketWarmup` | Two local frames, no dispatch, first real request includes warmup input. | 3a |
+| `TestResponsesSocketUpstreamError` | HTTP refusal becomes a status and message frame, next turn succeeds. | 3a |
+| `TestResponsesSocketInterrupt` | Reject wrong ID, accept active ID, emit interrupted end, cancel upstream and allow another turn. | 3a |
+| `TestResponsesSocketCutReplyFails` | Emit failure and refuse reuse of the cut reply. | 3a |
+| `TestResponsesSocketGuards` | Reject foreign origins and rebound hosts, replace caller credentials, recheck disabled keys and limits per turn. | 3a for origin, host and credentials, 7 for key enforcement. |
+| `TestResponsesSocketDrains` | Drain idle connections with 1001 and refuse new upgrades with 503 while draining. | 3a and server assembly |
+| `TestCodexSocketServed` | Account path converts two turns to POST with account headers, metadata, catalog tag and limit events. | 3c |
+| `TestCodexSocketOtherPaths` | Other Codex backend upgrades return 426 without dispatch. | 3c |
+| `TestHeldTurnOwnsItsInput` | Retain prior, fresh and output items independently of the frame buffer. | 3a |
+| `TestResponsesSocketChatDoneTurn` | Chat sentinel finishes the turn while HTTP stays open, with text and usage, then a second turn succeeds. | 3a |
+| `TestInterruptedSocketOnlyKeepsDeliveredCalls` | Failed writes do not count. Keep delivered calls and preceding reasoning only. | 3a |
+| `responses_ws_interrupt_resume_test.go` · `TestResponsesSocketInterruptedResponseContinues` | With and without prior history, reject wrong and foreign IDs, cancel, discard text, continue twice without duplication. | 3a for Responses, 3c for the backend alias. |
+| `TestResponsesSocketInterruptedResponseKeepsCompletedToolCalls` | Pair a delivered custom call with its result and retain reasoning, including interruption while a completed backend stream stays open. | 3a for active turns, 3c for the account path. |
+| `responses_ws_mem_test.go` · `TestSocketTurnBodiesFreed` | Release all twelve expanded bodies after disconnect, including a 256 KiB first item. | 3a |
+
+## Stream completion and automatic retries
+
+`continuation_test.go` tests server-initiated retries independently of a
+client sending a new turn. The HTTP stream tests are in the [protocol map](protocol-coverage.md).
+
+| Go test | Assertion | Rust check or owner |
+| --- | --- | --- |
+| `TestStreamCutMidReplyContinues` | Send Kimi partial text on retry, one thought and one start/end pair. | 3b and 5 |
+| `TestStreamCutContinuationEchoDropped` | Drop a repeated prefix and finish once. | 5 |
+| `TestStreamCutAfterToolCallEndsAsBefore` | A started call prevents retry, report connection loss. | 5 |
+| `TestStreamCutContinuesOnlySoLong` | Stop after two retries and retain partial text. | 5 |
+| `TestStreamCutMidThinkingContinues` | Reuse Kimi reasoning without repeating it to the client. | 3b and 5 |
+| `TestStreamCutMidThinkingContinuesOnAnthropic` | Retry thought-only output without an empty assistant prefill. | 5 |
+| `TestStreamErrorMidReplyContinuesAtOnce` | Stop reading a held error and retry immediately. | 5 |
+| `TestContinuationUnecho` | Handle split echoes and divergent prefixes. | 5 |
+| `TestStreamCutOnPlainChatEndsAsBefore` | Keep text and report a cut on plain Chat without re-asking. | Shared `exercise_stream` disconnect |
+| `TestStreamCutContinuesWithDeepSeekPrefix` | Retry on the beta path with prefix mode. | 3b and 5 |
+| `TestStreamCutContinuesOnAnthropic` | Send assistant prefill and join the remaining text. | 5 |
+| `TestStreamCutTrimsPrefillWhitespace` | Trim only the upstream prefill, preserve the client's newline. | 5 |
+| `TestStreamCutPrefillRefusedEndsAsBefore` | Stop after refusal with the partial text and error. | 5 |
+| `TestStreamCutUsageSumsTries` | Sum 7 and 11 prompt tokens and retain 4 completion tokens. | 5 and 6 |
+| `TestChatPrefill` | Match vendor and local relay hosts and models. | 3b |
+| `TestPrefillHow` | Pick modes by protocol and host, none on Responses or generic Chat. | 3b |
+| `TestBuildChatResumePrefillMarks` | Emit prefix or partial plus reasoning only on matching targets. | 3b |
+| `TestChatDoneEndsTranslatedReply` | Finish on the sentinel with usage while upstream remains open. | Shared `exercise_stream` complete, 3a for socket usage |
+| `TestAnthropicStopEndsTranslatedReply` | Finish on message stop without waiting for EOF. | `messages::endings` |
+| `TestResponsesCompletedEndsTranslatedReply` | Finish on completion without waiting for EOF. | Shared `exercise_stream` complete |
+
+## Account transport deferred to 3c
+
+| Test file and Go test | Assertion |
+| --- | --- |
+| `codex_socket_test.go` · `TestCodexTurnGoesOverWebSocket` | Send a streamed ChatGPT turn and return events and headers. |
+| `TestCodexSocketRefusedGoesOverHTTP` | Fall back and remember the refused upgrade. |
+| `TestCodexSocketErrorIsItsStatus` | Map 429 and try another account. |
+| `TestCodexSocketClosedEarlyIsCut` | Fail a partial reply. |
+| `TestCodexSocketOnlyForStreamedTurns` | Keep non-streaming requests on HTTP. |
+| `TestCodexSocketTooBigGoesOverHTTP` | Remember 1009 size and use HTTP. |
+| `TestCodexSocketEndedBeforeReplyGoesOverHTTP` | Retry even after metadata alone. |
+| `TestCodexSocketTooBigMidReplyIsCut` | Never retry 1009 after output. |
+| `codex_socket_keep_test.go` · `TestCodexKeptSocketSendsTheDelta` | Send only the suffix of a matching history. |
+| `TestCodexKeptSocketDeltaAfterTranslatedFinalReasoning` | Allow omitted final reasoning on translation. |
+| `TestCodexKeptSocketOtherReasoningGoesWhole` | Send the whole edited conversation. |
+| `TestCodexKeptDeltaDoesNotIgnoreDifferentReasoning` | Different reasoning breaks the prefix match. |
+| `TestCodexKeptSocketLostResponseGoesWhole` | Retry a lost ID with full history. |
+| `TestCodexKeptSocketClosedMeanwhileGoesWhole` | Reconnect and restore after an idle close. |
+| `TestCodexKeptSocketIsTheAccounts` | Separate sockets and IDs by account. |
+| `TestCodexKeptSocketLetGo` | Release unscoped and idle connections. |
+| `TestCodexKeptSocketTakenOnce` | Concurrent turns cannot borrow one socket twice. |
+| `TestCodexKeptSocketOtherReplyGoesWhole` | Detect replaced output. |
+| `TestCodexSocketRowCountsWhatTheSocketSent` | Count actual delta bytes and record the transport. |

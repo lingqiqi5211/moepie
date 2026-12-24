@@ -178,18 +178,18 @@ by Refuse and Paths. The form bounds are checked by Form and Paths. There is no
 | `conversation.TestHeadersTakeTheConversation` | Probes share a fresh session between headers and body, lists get independent IDs. Batch 4b and 7. |
 | `conversation.TestSentHeaders` | Expand IDs without mutating stored templates, filter line breaks and use a thread fallback. Body for expansion and filtering. Batch 7 generates missing sessions and checks the actual signed request. |
 | `conversation.TestExtraBodyThread` | Root and worker IDs can differ. A missing thread falls back to session. Detect when a thread is needed. Body. |
-| `authheader.TestAuthHeaderChoice` | Relay selection between combined, API key and bearer auth depends on protocol, official host and override. Paths rejects unknown overrides. Batches 3 and 7 build headers. |
-| `authheader.TestBothAuthRefused` | Only matching responses indicate a dual-auth refusal. Batch 3. |
+| `authheader.TestAuthHeaderChoice` | Relay selection between combined, API key and bearer auth depends on protocol, official host and override. Paths rejects unknown overrides. Batches 3b and 7 build headers. |
+| `authheader.TestBothAuthRefused` | Only matching responses indicate a dual-auth refusal. Batch 3b. |
 | `authheader.TestRetryOneAuthLearns` | One successful single-header retry is remembered by the next list request. Batches 4b and 7. |
 | `authheader.TestRetryOneAuthBearer` | Learn bearer after the other attempts fail and let an explicit edit replace that choice. Batches 4b and 7. |
 | `authheader.TestListLearnsOneAuth` | Model list retrieval learns and stores a working API-key header. Batch 4b. |
 | `authheader.TestRetryOneAuthOnlyOnThatRefusal` | Do not retry an ordinary invalid credential or an explicit choice. Batches 4b and 7. |
 | `userheader_case.TestUserHeadersInLowerCaseAreSentOnce` | Lowercase user-agent and auth replace defaults exactly once during listing and detection. Batches 4b and 7. |
-| `listheader.TestSignMergesListHeaders` | Merge beta tokens into one list and replace ordinary headers. Batch 3 and 7. |
+| `listheader.TestSignMergesListHeaders` | Merge beta tokens into one list and replace ordinary headers. Batch 3b and 7. |
 | `test_protocol_headers.TestProviderProbesUseProtocolHeaders` | Messages probes include the API version and each successful result reports HTTP 200. Batch 4b. |
 | `user_agent.TestPassesUserAgent` | Effective forwarding depends on account and provider flags. Batch 7 and Phase 2. Form stores the switch. |
 | `user_agent.TestAddCopyPassUserAgent` | Copying a provider retains the forwarding preference. Batch 7 copy action. |
-| `native_compaction.TestCarriesCompaction` | Transport capability and an explicit opt-in both matter for each model. Batches 3 and 4b. |
+| `native_compaction.TestCarriesCompaction` | Transport capability and an explicit opt-in both matter for each model. Batches 3b and 4b. |
 | `native_compaction.TestSetNativeCompaction` | Toggle on a compatible provider, reject chat-only activation and copy the cleared setting. Batch 7 capability checks, Form for persistence schema. |
 | `insecure_tls.TestInsecureTLSOwnProviderOnly` | A certificate bypass is confined to the selected provider's hosts and can be revoked. Batch 7 transport policy. |
 | `insecure_tls.TestInsecureTLSNotForPresetsOrSubscriptions` | Reject insecure requests for built-ins and signed-in accounts even after a manual edit. Batch 7 and Phase 2. No bypass exists here. |
@@ -213,11 +213,11 @@ by Refuse and Paths. The form bounds are checked by Form and Paths. There is no
 | `azure.TestAzureModels` | Prefer deployment names, fall back to v1 listing and report missing permissions. Batch 4b. |
 | `azure.TestImportAzure` | Import resources by host or name, require an endpoint. Import after batch 8. Resource checks the resulting bases. |
 | `bedrock.TestBedrockPreset` | Region order, default endpoints and fallback for old runtime providers. Data, Picker and Regional. Model protocol, inference profiles, listing and imports in 4b and 8. |
-| `bedrock.TestBedrockAuth` | Sign Messages differently from Chat and Responses. Batches 3 and 7. |
+| `bedrock.TestBedrockAuth` | Sign Messages differently from Chat and Responses. Batches 3b and 7. |
 | `bedrock.TestBedrockTestAsksCompletionTokens` | Protocol-specific token fields in probe requests. Batch 4b. |
 | `bedrock_mantle.TestBedrockMantlePreset` | Different regional availability and list policy from runtime. Data, Picker and Regional. Model APIs, headers and native selection in 3 and 4b. |
 | `bedrock_mantle.TestBedrockMantleByAddress` | Fill missing bases only for genuine Mantle hosts. Regional checks host boundaries and conversion. Other-preset policy also belongs to provider normalization. |
-| `bedrock_mantle.TestMantleBase` | Choose a model-specific address for a Mantle request. Batch 3. Regional covers only the saved bases. |
+| `bedrock_mantle.TestMantleBase` | Choose a model-specific address for a Mantle request. Batch 3b. Regional covers only the saved bases. |
 | `opencode_endpoints.TestOpenCodeEndpointsFilledIn` | Infer missing bases for both generations of Zen and Go and preserve custom addresses. Gateway checks address completion. Batch 8 migrates previously saved Go preset URLs, 4b selects per-model APIs and the effective catalog. |
 | `local_address.TestAtAddress` | Rebase local presets at a new authority, reject bad addresses and retain the original preset. Batch 4b local setup. |
 | `local_address.TestProviderAtAddress` | Update all local protocol and decision URLs together or leave them untouched on error. Batch 4b. |
@@ -275,7 +275,7 @@ by either test.
 | `kilo.TestKiloModels` | Use the gateway model feed and filter to free entries. Batch 4b. |
 | `kilo.TestKiloModelsRefuseAPageOfTheList` | Reject partial pagination without losing picks. Batch 4b. |
 | `kilo.TestKiloModelsFollowThePagesOfTheList` | Follow the list across pages without forwarding credentials. Batch 4b. |
-| `kilo.TestKiloClient` | Session identifiers, affinity, client identity and auth headers. Batch 3. |
+| `kilo.TestKiloClient` | Session identifiers, affinity, client identity and auth headers. Batch 3b. |
 | `model_api_preset.TestOpenCodeZenJevDecides` | Resolve the saved decision base and public key. Defaults and Public. Jev classification, tests and offering in 4b and 5. |
 | `model_api_preset.TestPresetAndSubscriptionModelAPI` | Per-model overrides remain distinct from native APIs and single-API subscriptions. Batch 4b and Phase 2. |
 | `opencode_zen.TestOpenCodeZenNeedsNoKey` | Fall back to the public key, respect a supplied key and reject saving an unrelated relay without one. Defaults and Public check fallback. F2 can clear a relay's keys. Bases checks the resulting unready state, batch 7 handles creation policy. |
@@ -345,7 +345,7 @@ for those operations here are configuration and preset metadata.
 | `ollama_decide.TestOllamaDecisionModels` | Resolve local classifiers by capability. Batch 4b. |
 | `ollama_decide.TestListedOllamaDecide` | Local and cloud presets share their chat and decision bases. Data and Defaults. Old, cloud and missing lists in 4b. |
 | `decide_ark.TestArkDecisionPreset` | Ark decision base. Data. Request path, beta header, small probe and classifier routing in 3, 4b and 5. |
-| `decide_ark.TestArkHeaderScopedToArk` | Keep beta headers on Ark only, separate chat and classifier models. Batches 3 and 4b. |
+| `decide_ark.TestArkHeaderScopedToArk` | Keep beta headers on Ark only, separate chat and classifier models. Batches 3b and 4b. |
 | `decide_bailian.TestBailianDecisionPreset` | Beijing, Singapore and token-plan bases, workspace requirement, restricted exposure and routing. Data and Picker for bases. Validation refuses unresolved templates. Batches 4b and 5 for exposure and routing. |
 | `decide_bailian.TestCustomSystemOne` | Custom model and workspace probe success, bad credentials and missing workspace. Batch 4b. |
 | `decide_cloudflare.TestCloudflareDecideModelsTested` | Probe Jev and Clef, reject wrong credentials. Batch 4b. |
@@ -531,9 +531,9 @@ their bases but does not fetch a list, choose a model or send a probe.
 | `groupremoved.TestFoundGroupFollowsItsProviders` | Distinguish saved and discovered groups when providers change and preserve disabled members without routing to them. Batch 5. |
 | `endpoint_price.TestEndpointCatalogPrices` | Use vendor prices, including a real zero price, for matching Chat and Messages bases. Batches 4b and 6b. |
 | `endpoint_price.TestEndpointCatalogOnlyItsOwn` | Do not infer a catalog from an unrelated host or override an explicit catalog. Batches 4b and 6b. |
-| `opencode_at.TestOpenCodeAtReadsTheHostAsAURLWould` | Host matching must agree with URL parsing without allocating per call. Batch 3 request matching. |
-| `opencode_go_free.TestOpenCodeGoToZenFree` | Rewrite supported Go endpoints for free models by protocol without changing unrelated paths. Batches 3 and 5. |
-| `opencode_listed.TestOpenCodeReplacementNamed` | Name an available replacement in a 410 reply only for a matching provider and model. Batches 3 and 4b. |
+| `opencode_at.TestOpenCodeAtReadsTheHostAsAURLWould` | Host matching must agree with URL parsing without allocating per call. Batch 3b request matching. |
+| `opencode_go_free.TestOpenCodeGoToZenFree` | Rewrite supported Go endpoints for free models by protocol without changing unrelated paths. Batches 3b and 5. |
+| `opencode_listed.TestOpenCodeReplacementNamed` | Name an available replacement in a 410 reply only for a matching provider and model. Batches 3b and 4b. |
 | `group_defaults.TestGroupDefaultsUnlessItsOwn` | Apply inherited timeouts and sink policy until explicitly overridden, including off and invalid bounds. Batch 5. |
 | `group_share.TestSharedGroupRoundTrip` | Omit credentials, URLs and the user's folder from a share while retaining portable group settings. Batch 5. |
 | `grouppick.TestPickGroup` | Change only the requested pick, reject invalid members and route accordingly. Batch 5. |
