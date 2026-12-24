@@ -56,10 +56,14 @@ pub struct Window {
 }
 
 impl Limit {
+    fn rounded_cost(self) -> f64 {
+        (self.cost * 1e4).round() / 1e4
+    }
     fn normalized(mut self) -> Result<Option<Self>, Error> {
-        if self.tokens < 0 || self.cost < 0. || !self.cost.is_finite() {
+        if self.tokens < 0 || self.cost < 0. || !self.rounded_cost().is_finite() {
             return Err(Error::Invalid("negative or invalid limit"));
         }
+        self.cost = self.rounded_cost();
         if self.tokens == 0 && self.cost == 0. {
             return Ok(None);
         }
@@ -158,8 +162,10 @@ impl Limits {
         if index > next.len() {
             return Err(Error::Invalid("limit index"));
         }
+        if value.cost > 0. && value.rounded_cost() == 0. {
+            return Err(Error::Invalid("amount below limit precision"));
+        }
         if let Some(mut limit) = value.normalized()? {
-            limit.cost = (limit.cost * 1e4).round() / 1e4;
             let cyclic = limit.cycle()?.is_some();
             limit.since = next
                 .get(index)

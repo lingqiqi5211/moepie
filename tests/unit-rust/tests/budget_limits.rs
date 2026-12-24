@@ -144,6 +144,38 @@ fn edits_preserve_cycles_reject_duplicate_windows_and_reset_one_or_all() {
     }
 }
 
+#[test]
+fn rounded_limits_agree_on_read_and_edit_and_tiny_edits_cannot_remove_a_cap() {
+    let amount = |cost| Limit {
+        cost,
+        ..Default::default()
+    };
+    let mut caps = Limits::new([amount(0.12345)]).unwrap();
+    assert_eq!(caps.as_slice(), &[amount(0.1235)]);
+    assert_eq!(Limits::read(Ok(br#"[{"cost":0.12345}]"#)).unwrap(), caps);
+    assert!(
+        Limits::new([amount(0.000049)])
+            .unwrap()
+            .as_slice()
+            .is_empty()
+    );
+    assert!(
+        Limits::read(Ok(br#"[{"cost":0.000049}]"#))
+            .unwrap()
+            .as_slice()
+            .is_empty()
+    );
+    let now = Timestamp::UNIX_EPOCH;
+    for cost in [0.000049, f64::MAX, -0.000001] {
+        assert!(caps.set(0, amount(cost), now).is_err());
+        assert_eq!(caps.as_slice(), &[amount(0.1235)]);
+    }
+    caps.set(0, amount(0.00005), now).unwrap();
+    assert_eq!(caps.as_slice(), &[amount(0.0001)]);
+    caps.set(0, amount(0.), now).unwrap();
+    assert!(caps.as_slice().is_empty());
+}
+
 struct Catalog;
 fn price(input: f64) -> Price {
     Price {
