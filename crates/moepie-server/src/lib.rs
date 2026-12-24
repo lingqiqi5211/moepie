@@ -75,7 +75,8 @@ pub async fn serve(
             .map_err(io::Error::other)?,
         None => Catalog::default(),
     };
-    let router = moepie_gateway::router(catalog)
+    let sockets = moepie_gateway::Sockets::default();
+    let router = moepie_gateway::with_sockets(catalog, sockets.clone())
         .map_err(|_| io::Error::other("cannot initialize HTTP client"))?;
     let listener = TcpListener::bind(addr).await?;
     eprintln!("gateway listening on http://{}", listener.local_addr()?);
@@ -94,8 +95,16 @@ pub async fn serve(
         () = shutdown => {
             // Stop accepting immediately. Match 0.1.17's ordinary shortDrain.
             // Returning from the CLI's runtime cancels any remaining connections.
+            sockets.drain();
             let _ = stop.send(());
-            timeout(Duration::from_secs(2), server).await.unwrap_or(Ok(()))
+            let drain = async {
+                let (result, ()) = tokio::join!(server, sockets.empty());
+                result
+            };
+            timeout(Duration::from_secs(2), drain).await.unwrap_or_else(|_| {
+                sockets.abort();
+                Ok(())
+            })
         }
     }
 }

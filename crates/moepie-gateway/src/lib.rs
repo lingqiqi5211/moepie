@@ -9,7 +9,9 @@ mod gemini;
 mod history;
 mod interactions;
 mod messages;
+mod socket;
 mod translate;
+pub use socket::Sockets;
 
 use std::{sync::Arc, time::Duration};
 
@@ -43,11 +45,16 @@ struct Gateway {
     catalog: Arc<Catalog>,
     client: Client,
     history: history::History,
+    sockets: Sockets,
 }
 
 /// Serve with `into_make_service_with_connect_info::<SocketAddr>()` so the
 /// access layer can verify the peer independently of any client-supplied header.
 pub fn router(catalog: Catalog) -> Result<Router, reqwest::Error> {
+    with_sockets(catalog, Sockets::default())
+}
+
+pub fn with_sockets(catalog: Catalog, sockets: Sockets) -> Result<Router, reqwest::Error> {
     let client = Client::builder()
         .redirect(redirect::Policy::none())
         .no_proxy()
@@ -57,6 +64,7 @@ pub fn router(catalog: Catalog) -> Result<Router, reqwest::Error> {
         catalog: Arc::new(catalog),
         client,
         history: Default::default(),
+        sockets,
     };
     Ok(Router::new()
         .route("/", get(discovery::info))
@@ -71,8 +79,8 @@ pub fn router(catalog: Catalog) -> Result<Router, reqwest::Error> {
         .route("/v1beta/models/{*call}", post(gemini::call))
         .route(CHAT, post(chat::forward))
         .route(SHORT_CHAT, post(chat::forward))
-        .route(RESPONSES, post(chat::responses).get(chat::post_only))
-        .route(SHORT_RESPONSES, post(chat::responses).get(chat::post_only))
+        .route(RESPONSES, post(chat::responses).get(socket::upgrade))
+        .route(SHORT_RESPONSES, post(chat::responses).get(socket::upgrade))
         .route(MESSAGES, post(messages::forward))
         .route(SHORT_MESSAGES, post(messages::forward))
         .route(COUNT, post(messages::count))
@@ -163,6 +171,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         discovery::model,
         chat::forward,
         chat::responses,
+        socket::upgrade,
         messages::forward,
         messages::count,
         gemini::models,
@@ -182,10 +191,14 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         (SHORT_RESPONSES, RESPONSES, "responsesShort"),
     ] {
         let mut item = api.paths.paths[source].clone();
+        if source == RESPONSES {
+            item.get.as_mut().expect("socket upgrade").operation_id =
+                Some("responsesSocketShort".into());
+        }
         let operation = item
-            .get
+            .post
             .as_mut()
-            .or(item.post.as_mut())
+            .or(item.get.as_mut())
             .expect("GET or POST alias");
         operation.operation_id = Some(name.into());
         api.paths.paths.insert(path.into(), item);

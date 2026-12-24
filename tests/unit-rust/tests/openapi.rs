@@ -60,7 +60,13 @@ fn every_operation_identifies_its_backend_and_listener() {
             }
         }
     }
-    assert_eq!(counts, [19, 40, 11]);
+    assert_eq!(counts, [21, 40, 11]);
+    for path in ["/responses", "/v1/responses"] {
+        let responses = &api["paths"][path]["get"]["responses"];
+        for status in ["101", "400", "403", "405", "503"] {
+            assert!(responses[status].is_object(), "{path} {status}");
+        }
+    }
     let gemini = &api["paths"]["/v1beta/models/{model}:streamGenerateContent"]["post"];
     assert!(gemini["responses"]["200"]["content"]["text/event-stream"].is_object());
     for method in ["generateContent", "countTokens"] {

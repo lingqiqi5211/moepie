@@ -6738,6 +6738,32 @@
       }
     },
     "/responses": {
+      "get": {
+        "operationId": "responsesSocketShort",
+        "responses": {
+          "101": {
+            "description": "Upgrade to Responses WebSocket. Send response.create or response.interrupt as text frames."
+          },
+          "400": {
+            "description": "Invalid WebSocket handshake"
+          },
+          "403": {
+            "description": "Local same-origin access required"
+          },
+          "405": {
+            "description": "Use POST or a WebSocket upgrade"
+          },
+          "503": {
+            "description": "Gateway draining"
+          }
+        },
+        "tags": [
+          "socket"
+        ],
+        "x-moepie-implemented": true,
+        "x-moepie-listener": "gateway",
+        "x-moepie-scope": "gateway"
+      },
       "post": {
         "operationId": "responsesShort",
         "requestBody": {
@@ -7416,6 +7442,32 @@
       }
     },
     "/v1/responses": {
+      "get": {
+        "operationId": "responsesSocket",
+        "responses": {
+          "101": {
+            "description": "Upgrade to Responses WebSocket. Send response.create or response.interrupt as text frames."
+          },
+          "400": {
+            "description": "Invalid WebSocket handshake"
+          },
+          "403": {
+            "description": "Local same-origin access required"
+          },
+          "405": {
+            "description": "Use POST or a WebSocket upgrade"
+          },
+          "503": {
+            "description": "Gateway draining"
+          }
+        },
+        "tags": [
+          "socket"
+        ],
+        "x-moepie-implemented": true,
+        "x-moepie-listener": "gateway",
+        "x-moepie-scope": "gateway"
+      },
       "post": {
         "operationId": "responses",
         "requestBody": {
