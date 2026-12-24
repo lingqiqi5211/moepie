@@ -47,6 +47,14 @@ pub(super) fn finish(dir: &Path, db: rusqlite::Connection) {
     }
     // Only the last process to finish can observe a closed WAL database.
     if let Some(bytes) = identity(dir) {
-        let _ = fs_store::write_atomic(&dir.join(HINT), &bytes, Access::Private);
+        let path = dir.join(HINT);
+        // Atomic setting writes normally follow symlinks. A private hint
+        // may never redirect a write to an unrelated file.
+        match fs::symlink_metadata(&path) {
+            Ok(m) if !m.is_file() || m.len() > 64 => return,
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return,
+            _ => (),
+        }
+        let _ = fs_store::write_atomic(&path, &bytes, Access::Private);
     }
 }

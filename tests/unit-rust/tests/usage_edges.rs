@@ -95,7 +95,16 @@ fn clean_close_hint_is_consumed_and_crash_fallback_rechecks_pairs() {
     let next = SqliteLedger::open(dir).unwrap();
     assert!(fs::read(&marker).unwrap().is_empty());
     drop(next);
-    fs::remove_file(marker).unwrap();
+    fs::remove_file(&marker).unwrap();
+    #[cfg(unix)]
+    {
+        let other = home.path("unrelated");
+        fs::write(&other, b"unchanged").unwrap();
+        std::os::unix::fs::symlink(&other, &marker).unwrap();
+        drop(SqliteLedger::open(dir).unwrap());
+        assert_eq!(fs::read(other).unwrap(), b"unchanged");
+        fs::remove_file(marker).unwrap();
+    }
     Connection::open(path)
         .unwrap()
         .execute_batch("DELETE FROM details")

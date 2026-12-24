@@ -162,20 +162,18 @@ pub(super) fn open(dir: &Path) -> Result<Connection, Error> {
     if version < 3 {
         tx.execute_batch("ALTER TABLE details ADD COLUMN attempts TEXT CHECK(attempts IS NULL OR json_valid(attempts))")?;
     }
-    if version < 4 {
-        if !fresh {
-            // Older versions only excluded auxiliary requests. Compute both
-            // bits again from the persisted metadata in the same transaction.
-            tx.execute_batch(&format!(
-                "UPDATE calls SET flags=flags | {uncounted} FROM details d WHERE d.id=calls.id
+    if version < 4 && !fresh {
+        // Older versions only excluded auxiliary requests. Compute both
+        // bits again from the persisted metadata in the same transaction.
+        tx.execute_batch(&format!(
+            "UPDATE calls SET flags=flags | {uncounted} FROM details d WHERE d.id=calls.id
                  AND (d.line->>'rejected' OR (provider='' AND d.line->>'status'>=400));
                  UPDATE calls SET flags=flags | {quiet} FROM details d WHERE d.id=calls.id
                  AND source IN ('probe','mcp','search') AND d.line->>'kind'='model_list'
                  AND d.line->>'status' BETWEEN 200 AND 399 AND coalesce(d.line->>'err','')='';",
-                uncounted = flags::UNCOUNTED,
-                quiet = flags::QUIET
-            ))?;
-        }
+            uncounted = flags::UNCOUNTED,
+            quiet = flags::QUIET
+        ))?;
     }
     if version < 5 {
         tx.execute_batch(export::SCHEMA)?;
@@ -188,11 +186,11 @@ pub(super) fn open(dir: &Path) -> Result<Connection, Error> {
     tx.prepare(INSERT)?;
     if verify {
         let broken: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM calls LEFT JOIN details USING(id) WHERE details.id IS NULL)
-        OR EXISTS(SELECT 1 FROM details LEFT JOIN calls USING(id) WHERE calls.id IS NULL)",
-        [],
-        |r| r.get(0),
-    )?;
+            "SELECT EXISTS(SELECT 1 FROM calls LEFT JOIN details USING(id) WHERE details.id IS NULL)
+             OR EXISTS(SELECT 1 FROM details LEFT JOIN calls USING(id) WHERE calls.id IS NULL)",
+            [],
+            |r| r.get(0),
+        )?;
         if broken {
             return Err(Error::Database("incomplete usage rows".into()));
         }
