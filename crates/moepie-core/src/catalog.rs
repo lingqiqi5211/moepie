@@ -1,7 +1,10 @@
 //! Immutable, credential-free views of configured and discovered models.
 //! Build off the request path. A reader keeps one `Arc<Snapshot>` for a turn.
 
+mod facts;
 mod family;
+mod metadata;
+pub use metadata::{Metadata, MetadataError, kinds};
 mod preferences;
 pub use family::{Family, best_in_family, family_of, same_model};
 pub use preferences::{Discovery, Preferences};
@@ -26,6 +29,7 @@ pub struct Model {
     pub output: u32,
     pub temperature: Option<bool>,
     pub image_input: Option<bool>,
+    pub images: bool,
     pub inputs: Option<Vec<String>>,
     pub outputs: Option<Vec<String>>,
     pub efforts: Vec<String>,
