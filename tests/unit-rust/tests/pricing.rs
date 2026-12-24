@@ -35,6 +35,23 @@ fn weekday_peaks_observe_split_hours_weekends_and_chinese_holidays() {
 }
 
 #[test]
+fn unordered_tiers_choose_the_highest_threshold_below_the_prompt() {
+    let tier = |above, input| Tier {
+        above,
+        rates: Rates {
+            input,
+            ..Rates::default()
+        },
+    };
+    let price = Price {
+        tiers: vec![tier(100, 5.), tier(300, 8.), tier(200, 3.)],
+        ..Price::default()
+    };
+    assert_eq!(price.at(300, Timestamp::UNIX_EPOCH).input, 3.);
+    assert_eq!(price.at(301, Timestamp::UNIX_EPOCH).input, 8.);
+}
+
+#[test]
 fn whole_prompt_tier_and_hourly_write_split_apply_after_scaling() {
     let at = "2026-12-21T09:00:00+08:00".parse().unwrap();
     let rates = Rates {

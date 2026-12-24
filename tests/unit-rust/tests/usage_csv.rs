@@ -113,6 +113,40 @@ fn csv_matches_the_header_offsets_empty_cells_and_go_quoting() {
 }
 
 #[test]
+fn csv_excludes_probe_mcp_and_search_calls() {
+    let home = TestSandbox::new();
+    let db = SqliteLedger::open(home.home()).unwrap();
+    for source in ["probe", "mcp", "search", "reported"] {
+        let record = Record {
+            time: "2026-06-14T14:15:00Z".into(),
+            source: source.into(),
+            provider: "p".into(),
+            model: "m".into(),
+            input: 1,
+            status: 200,
+            ..Default::default()
+        };
+        db.try_append(record.recorded().unwrap()).unwrap();
+    }
+    db.flush().unwrap();
+    let mut bytes = Vec::new();
+    db.write_csv(&Filter::default(), &mut bytes).unwrap();
+    let csv = String::from_utf8(bytes).unwrap();
+    let mut lines = csv.lines();
+    let source = lines
+        .next()
+        .unwrap()
+        .split(',')
+        .position(|field| field == "source")
+        .unwrap();
+    assert_eq!(
+        lines.next().unwrap().split(',').nth(source),
+        Some("reported")
+    );
+    assert_eq!(lines.next(), None);
+}
+
+#[test]
 fn csv_stops_at_the_first_write_failure_before_visiting_bad_rows() {
     struct Broken;
     impl io::Write for Broken {

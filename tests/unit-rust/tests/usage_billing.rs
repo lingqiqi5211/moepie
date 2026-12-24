@@ -68,6 +68,28 @@ fn append(db: &SqliteLedger, record: Record) {
 }
 
 #[test]
+fn a_large_charge_preserves_the_sum_of_many_sub_cent_charges() {
+    let home = TestSandbox::new();
+    let db = SqliteLedger::open(home.home()).unwrap();
+    // The small amounts are exact binary fractions, each below half an ULP.
+    let large = 2_f64.powi(40);
+    let small = 2_f64.powi(-15);
+    for i in 0..=64 {
+        append(
+            &db,
+            Record {
+                cost: Some(if i == 0 { large } else { small }),
+                ..row(i, "a")
+            },
+        );
+    }
+    db.flush().unwrap();
+    let totals = db.totals(&Filter::default()).unwrap();
+    assert_eq!(totals.requests, 65);
+    assert_eq!(totals.cost_usd, Some(large + 64. * small));
+}
+
+#[test]
 fn every_read_prices_history_at_the_calls_hour_without_rewriting_records() {
     let home = TestSandbox::new();
     let db = SqliteLedger::open(&home.path("data")).unwrap();

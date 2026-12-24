@@ -347,6 +347,73 @@ fn negative_amounts_remain_in_history_without_refunding_or_blocking_a_budget() {
 }
 
 #[test]
+fn first_spend_read_counts_a_self_issued_key_only_once() {
+    let home = TestSandbox::new();
+    let db = SqliteLedger::open(home.home()).unwrap();
+    load(
+        &db,
+        [Record {
+            caller_issuer_id: "k".into(),
+            cost: Some(0.25),
+            ..record()
+        }],
+    );
+    // A fresh limiter reads both identity indexes before it has a cached tail.
+    let gate = Limiter::new(&db).unwrap();
+    let limits = Limits::new([cap(150, 0.5)]).unwrap();
+    let s = status(&gate, key(&limits));
+    assert_eq!((s.calls, s.tokens, s.cost), (1, 100, 0.25));
+    assert!(!s.spent());
+}
+
+#[test]
+fn settlement_rejects_a_missing_hold_without_writing_the_call() {
+    let home = TestSandbox::new();
+    let db = SqliteLedger::open(home.home()).unwrap();
+    let gate = Limiter::new(&db).unwrap();
+    let limits = Limits::new([cap(100, 0.)]).unwrap();
+    let mut hold = gate
+        .reserve(Ok(&[key(&limits)]), estimate(), at(), &Z)
+        .unwrap();
+    let raw = Connection::open(db.database_path()).unwrap();
+    assert_eq!(raw.execute("DELETE FROM usage_holds", []).unwrap(), 1);
+    let result = hold.settle(&record().recorded().unwrap(), None);
+    assert!(matches!(
+        result,
+        Err(Error::Invalid("incomplete reservation"))
+    ));
+    assert_eq!(
+        raw.query_row("SELECT count(*) FROM calls", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn dropping_a_failed_settlement_keeps_the_budget_reserved() {
+    let home = TestSandbox::new();
+    let db = SqliteLedger::open(home.home()).unwrap();
+    let gate = Limiter::new(&db).unwrap();
+    let limits = Limits::new([cap(100, 0.)]).unwrap();
+    let a = key(&limits);
+    let mut hold = gate.reserve(Ok(&[a]), estimate(), at(), &Z).unwrap();
+    let raw = Connection::open(db.database_path()).unwrap();
+    raw.execute_batch(
+        "CREATE TRIGGER fail BEFORE INSERT ON calls BEGIN SELECT RAISE(ABORT,'busy'); END",
+    )
+    .unwrap();
+    assert!(hold.settle(&record().recorded().unwrap(), None).is_err());
+    raw.execute_batch("DROP TRIGGER fail").unwrap();
+    drop(hold);
+    let s = status(&gate, a);
+    assert_eq!((s.calls, s.in_flight, s.reserved), (0, 1, 100));
+    assert!(matches!(
+        gate.reserve(Ok(&[a]), estimate(), at(), &Z),
+        Err(Denied::Exhausted { .. })
+    ));
+}
+
+#[test]
 fn issuer_rejection_rolls_back_child_and_cost_holds_settle_atomically() {
     let home = TestSandbox::new();
     let db = SqliteLedger::open(home.home()).unwrap();

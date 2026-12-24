@@ -90,6 +90,27 @@ fn local_midnight_monday_month_end_and_fixed_cycles_have_distinct_boundaries() {
 }
 
 #[test]
+fn calendar_reset_ignores_anchors_outside_the_current_window() {
+    let now = at("2026-12-16T12:00Z");
+    let start = at("2026-12-01T00:00Z");
+    let reset = at("2027-01-01T00:00Z");
+    for since in [at("2026-11-30T23:59Z"), reset, at("2027-01-01T00:01Z")] {
+        let limit = Limit {
+            period: Period::Month,
+            since: Some(since),
+            tokens: 1,
+            ..Default::default()
+        };
+        let window = limit.window(now, &TimeZone::UTC).unwrap();
+        assert_eq!(
+            (window.start, window.reset),
+            (start, reset),
+            "since {since}"
+        );
+    }
+}
+
+#[test]
 fn ten_days_and_five_hours_keep_the_same_instants_across_three_zones_and_dst() {
     let ny = TimeZone::get("America/New_York").unwrap();
     let zones = [
@@ -261,6 +282,25 @@ impl PriceLookup for Catalog {
         }
     }
 }
+#[test]
+fn one_target_reserves_the_higher_price_of_its_two_names_in_either_order() {
+    for models in [["m2", "tier"], ["tier", "m2"]] {
+        let target = Target {
+            provider: "b",
+            models: &models,
+        };
+        let estimate = Estimate {
+            targets: &[target],
+            body_bytes: 400,
+            ..Default::default()
+        };
+        assert_eq!(
+            estimate.per_token(&Catalog, Timestamp::UNIX_EPOCH).unwrap(),
+            2e-6
+        );
+    }
+}
+
 #[test]
 fn reservation_prices_use_reachable_ids_then_highest_served_then_thirty() {
     let now = at("2026-12-01T05:00Z");
