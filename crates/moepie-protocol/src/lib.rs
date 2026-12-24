@@ -6,6 +6,7 @@ pub mod ir;
 mod messages;
 pub mod reply;
 pub mod request;
+pub mod signature;
 mod sse;
 mod wire;
 

@@ -6,6 +6,8 @@
 
 mod atomic;
 mod lock;
+mod signatures;
+pub use signatures::Signatures;
 mod state;
 
 pub use atomic::{Access, read, write_atomic};
