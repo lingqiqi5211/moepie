@@ -10,6 +10,8 @@ pub use gemini::{Gemini, failure as gemini_failure};
 mod messages;
 mod native;
 mod thought;
+mod written;
+pub use written::Written;
 pub(crate) mod usage;
 
 use crate::{Protocol, ir::Event, sse};
@@ -38,6 +40,7 @@ pub struct Translation {
     frames: sse::Frames,
     decoder: Decoder,
     encoder: Encoder,
+    written: Option<crate::textcalls::Events>,
 }
 
 impl Translation {
@@ -54,6 +57,20 @@ impl Translation {
             frames: sse::Frames::default(),
             decoder: Decoder::new(upstream, client, id),
             encoder: Encoder::new(client, model, stream, id, created),
+            written: None,
+        }
+    }
+
+    pub fn with_tools(mut self, names: crate::textcalls::Names, id: &str) -> Self {
+        if !names.is_empty() {
+            self.written = Some(crate::textcalls::Events::new(names, id));
+        }
+        self
+    }
+
+    fn release(&mut self, out: &mut Vec<u8>) {
+        if let Some(t) = &mut self.written {
+            let _ = self.encoder.write(t.release(), out);
         }
     }
 
@@ -98,6 +115,7 @@ impl Translation {
         {
             return error;
         }
+        self.release(out);
         Error::Read
     }
 
@@ -107,6 +125,14 @@ impl Translation {
         if self.complete() {
             return Ok(());
         }
+        let result = self.read_events(chunk, out);
+        if result.is_err() {
+            self.release(out);
+        }
+        result
+    }
+
+    fn read_events(&mut self, chunk: Option<&[u8]>, out: &mut Vec<u8>) -> Result<(), Error> {
         self.frames.read(chunk, |record| {
             let data = sse::data(record);
             // Chat and Responses determine failure from the data payload.
@@ -119,12 +145,19 @@ impl Translation {
                 }
                 return Ok(false);
             }
-            let events = self.decoder.frame(data.trim_ascii())?;
+            let mut events = self.decoder.frame(data.trim_ascii())?;
+            if let Some(t) = &mut self.written {
+                events = t.filter(events)?;
+            }
             self.encoder.write(events, out)?;
             Ok(self.encoder.complete)
         })?;
         if chunk.is_none() && !self.complete() {
-            self.encoder.write(self.decoder.eof()?, out)?;
+            let mut events = self.decoder.eof()?;
+            if let Some(t) = &mut self.written {
+                events = t.filter(events)?;
+            }
+            self.encoder.write(events, out)?;
         }
         Ok(())
     }
@@ -137,7 +170,10 @@ impl Translation {
         }
         let value = self.decoder.object(bytes)?;
         let mut out = Vec::new();
-        let events = self.decoder.whole(&value)?;
+        let mut events = self.decoder.whole(&value)?;
+        if let Some(t) = &mut self.written {
+            events = t.filter(events)?;
+        }
         self.encoder.write(events, &mut out)?;
         Ok(out)
     }

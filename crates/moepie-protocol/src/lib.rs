@@ -10,6 +10,7 @@ pub mod reply;
 pub mod request;
 pub mod signature;
 mod sse;
+pub mod textcalls;
 mod wire;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
