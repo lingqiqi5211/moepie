@@ -2,6 +2,7 @@
 //! and signature bytes here are synthetic.
 use super::*;
 mod endings;
+mod requests;
 mod signatures;
 
 const MSG: &str = "/v1/messages";
@@ -155,11 +156,13 @@ pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases
         json!({"code":502,"status":"UNAVAILABLE","message":"TestGem: the reply ended before it was complete"})
     );
     cases.record("Gemini relay cut before finishReason".into());
+    requests::shared(&g, up, cases).await;
 }
 
 pub(super) async fn local(target: &Target, up: &mut Upstream, cases: &mut Cases) {
     let g = launch(target, up).await;
     signatures::storage(&g, up, cases).await;
     endings::exercise(&g, up, cases).await;
+    requests::local(&g, up, cases).await;
     up.assert_idle();
 }
