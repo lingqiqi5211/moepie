@@ -4,12 +4,14 @@
 //! top of it and never takes a file it can't read for an empty one (R-IO-01).
 //! Everything here blocks: async code calls it through `spawn_blocking`.
 
+mod append;
 mod atomic;
 mod lock;
 mod signatures;
 pub use signatures::Signatures;
 mod state;
 
+pub(crate) use append::{AppendFile, prepare_private};
 pub use atomic::{Access, read, write_atomic};
 pub use lock::FileLock;
 pub use state::{Loaded, StateFile, StoreError};

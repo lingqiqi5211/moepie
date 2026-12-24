@@ -25,6 +25,7 @@ clap.workspace = true
 futures-util.workspace = true
 moepie-gateway.workspace = true
 reqwest.workspace = true
+rusqlite.workspace = true
 moepie-cli.workspace = true
 moepie-protocol.workspace = true
 moepie-server.workspace = true

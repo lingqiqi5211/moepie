@@ -1,13 +1,17 @@
 //! Accounting for completed calls. Capture elapsed times before handing a call
 //! to the ledger. Only `try_append` belongs on the response path.
 
+mod database;
+mod export;
 mod record;
 mod timing;
+mod writer;
 
 use std::{io, path::Path};
 
 use jiff::{Timestamp, tz::TimeZone};
 pub use record::{CompletedCall, Decode, Record, UpParts};
+pub use writer::SqliteLedger;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -23,6 +27,12 @@ pub enum Error {
     Full,
     #[error("usage writer stopped")]
     Stopped,
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Database(error.to_string())
+    }
 }
 
 /// Each method except `try_append` can block. Use a blocking worker in async code.
