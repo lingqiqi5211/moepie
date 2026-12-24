@@ -220,9 +220,9 @@ by Refuse and Paths. The form bounds are checked by Form and Paths. There is no
 | `bedrock_mantle.TestBedrockMantleByAddress` | Fill missing bases only for genuine Mantle hosts. Regional checks host boundaries and conversion. Other-preset policy also belongs to provider normalization. |
 | `bedrock_mantle.TestMantleBase` | Choose a model-specific address for a Mantle request. Batch 3b. Regional covers only the saved bases. |
 | `opencode_endpoints.TestOpenCodeEndpointsFilledIn` | Infer missing bases for both generations of Zen and Go and preserve custom addresses. Gateway checks address completion. Batch 8 migrates previously saved Go preset URLs, 4b selects per-model APIs and the effective catalog. |
-| `local_address.TestAtAddress` | Rebase local presets at a new authority, reject bad addresses and retain the original preset. Batch 4c local setup. |
-| `local_address.TestProviderAtAddress` | Update all local protocol and decision URLs together or leave them untouched on error. Batch 4c. |
-| `local_address.TestAddressOf` | Read a host and port from the available endpoints. Batch 4c. |
+| `local_address.TestAtAddress` | Rebase local presets at a new authority, reject bad addresses and retain the original preset. `local_origins`, `refused_moves`. |
+| `local_address.TestProviderAtAddress` | Update all local protocol and decision URLs together or leave them untouched on error. `local_origins`, `refused_moves`. |
+| `local_address.TestAddressOf` | Read a host and port from the available endpoints. `local_origins`. |
 | `host_speaking.TestHostBuildsNoList` | Select the first usable base or decision host without a list allocation. Batch 4b. No Go allocation target. |
 | `fixv1.TestFetchAddsMissingV1` | Change only Chat and Responses when listing works exclusively at the versioned path. Batch 4b. |
 | `fixv1.TestArkBaseKeepsItsPath` | Preserve the Ark plan path on 404 and use preset models. Batch 4b. |
@@ -323,28 +323,29 @@ by either test.
 ## Local, decision and remote presets
 
 Data covers literal endpoints, optional flags, display names, model lists and
-icons. Defaults checks which older records inherit a decision URL. Local and
-remote discovery, protocol selection and probes are 4c work. The only inputs
-for those operations here are configuration and preset metadata.
+icons. Defaults checks which older records inherit a decision URL. The 4c test names below are unique prefixes in `tests/unit-rust/tests/`
+(`provider_local`, `catalog_local`, `catalog_remote`, `catalog_peer_recovery`
+and `catalog_probes`). Local probes use one listing. LM Studio has no
+classifier feed. `peer_and_local` covers recovery on all six services.
 
 | Go test | Actual assertion and destination |
 | --- | --- |
-| `llamacpp.TestLlamaCppPreset` | Local, key optional, no key link, Chat and decision at port 9931, Messages at the root and no Responses. Data. Port override and local setup in 4c. |
-| `llamacpp.TestLlamaCppModels` | Read the GGUF ID from a combined listing without authorization. Batch 4c. |
+| `llamacpp.TestLlamaCppPreset` | Local, key optional, no key link, Chat and decision at port 9931, Messages at the root and no Responses. Data. `local_origins`. |
+| `llamacpp.TestLlamaCppModels` | Read the GGUF ID from a combined listing without authorization. `mlx_capabilities`. |
 | `llamacpp_decide.TestLlamaCppSavedProviderGetsDecisionAPI` | A missing decision URL follows Chat, an explicit one stays. Defaults and Public. |
-| `llamacpp_decide.TestLlamaCppDecisionModels` | Separate classifiers from ordinary models in listings, exposure and probes. Batch 4c. |
-| `llamacpp_decide.TestListedLlamaCppDecideBoundaries` | Match classifier IDs at supported boundaries and reject malformed lists. Batch 4c. |
-| `llamacpp_decide.TestLlamaCppAddressMovesDecisionURL` | Both preset and saved address changes rebase the decision URL. Batch 4c. |
+| `llamacpp_decide.TestLlamaCppDecisionModels` | Separate classifiers from ordinary models in listings, exposure and probes. `mlx_capabilities`, `only_peer`. |
+| `llamacpp_decide.TestListedLlamaCppDecideBoundaries` | Match classifier IDs at supported boundaries and reject malformed lists. `mlx_capabilities`, `empty_capabilities`. |
+| `llamacpp_decide.TestLlamaCppAddressMovesDecisionURL` | Both preset and saved address changes rebase the decision URL. `local_origins`. |
 | `mlxserve.TestMlxServePreset` | Local, key optional, four bases at port 11234 and the same preset identity. Data. |
-| `mlxserve.TestMlxServeModels` | Read loaded and unloaded IDs. Batch 4c. |
-| `mlxserve_decide.TestMlxServeDecisionModels` | Classifier capability and conversation visibility follow the server list. Batch 4c. |
-| `mlxserve_decide.TestListedMLXServeDecideTable` | Parse decision entries and image flags in order. Batch 4c. |
-| `mlxserve_decide.TestMLXServeWithoutDecisionModels` | Ignore 404 bodies and invent no classifier. Batch 4c. |
+| `mlxserve.TestMlxServeModels` | Read loaded and unloaded IDs. `mlx_capabilities`. |
+| `mlxserve_decide.TestMlxServeDecisionModels` | Classifier capability and conversation visibility follow the server list. `mlx_capabilities`, `only_peer`. |
+| `mlxserve_decide.TestListedMLXServeDecideTable` | Parse decision entries and image flags in order. `mlx_capabilities`, `peer_and_local`. |
+| `mlxserve_decide.TestMLXServeWithoutDecisionModels` | Ignore 404 bodies and invent no classifier. `empty_capabilities`. |
 | `omlx.TestOmlxPreset` | Local, key optional, three conversation bases at port 8000 and the oMLX icon. Data. |
-| `omlx_decide.TestOMLXDecisionModels` | Keep the classifier list separate from agent models. Batch 4c. |
-| `omlx_decide.TestOMLXWithoutDecisionModels` | Do not derive a decision model from missing capabilities or 404 content. Batch 4c. |
-| `ollama_decide.TestOllamaDecisionModels` | Resolve local classifiers by capability. Batch 4c. |
-| `ollama_decide.TestListedOllamaDecide` | Local and cloud presets share their chat and decision bases. Data and Defaults. Old, cloud and missing lists in 4c. |
+| `omlx_decide.TestOMLXDecisionModels` | Keep the classifier list separate from agent models. `omlx_status`. |
+| `omlx_decide.TestOMLXWithoutDecisionModels` | Do not derive a decision model from missing capabilities or 404 content. `empty_capabilities`. |
+| `ollama_decide.TestOllamaDecisionModels` | Resolve local classifiers by capability. `ollama_uses`. |
+| `ollama_decide.TestListedOllamaDecide` | Local and cloud presets share their chat and decision bases. Data and Defaults. `ollama_uses`, `empty_capabilities`. |
 | `decide_ark.TestArkDecisionPreset` | Ark decision base. Data. Request path, beta header, small probe and classifier routing in 3, 4b and 5. |
 | `decide_ark.TestArkHeaderScopedToArk` | Keep beta headers on Ark only, separate chat and classifier models. Batches 3b and 4b. |
 | `decide_bailian.TestBailianDecisionPreset` | Beijing, Singapore and token-plan bases, workspace requirement, restricted exposure and routing. Data and Picker for bases. Validation refuses unresolved templates. Batches 4b and 5 for exposure and routing. |
@@ -365,61 +366,64 @@ for those operations here are configuration and preset metadata.
 | `decide.TestAPIErrorUnsaid` | Distinguish block pages, upstream HTML and missing details. Batch 4b. |
 | `decide.TestTinyStreamsStreamOnly` | Recognize stream-only models for small probes. Batch 4b. |
 | `decide.TestCloudflareClef` | Restrict Clef to Workers AI, separate classifier support and defaults. Batches 4b and 5. |
-| `remote_magpie.TestRemoteMagpie` | Derive remote bases from host or endpoint, keep custom providers distinct and expose the remote's whole list. Data for the remote entry, batch 4c for connection and list. |
-| `remote_magpie_decide.TestRemoteMagpieUnlistedDecisions` | Resolve listed decisions only. Batches 4c and 5. |
-| `remote_magpie_decide.TestRemoteMagpieDecidersKeepOtherEntries` | Preserve unrelated entries without conversation overrides. Batch 4c. |
-| `remote_magpie_decide.TestRemoteMagpieDecisionRefresh` | Require explicit kinds and preserve decision facts separately from conversation picks. Batch 4c. |
-| `remote_magpie_decide.TestRemoteMagpieEndpointTests` | Probe listed models only and bound list fetches. Batch 4c. |
-| `remote_headers.TestRemoteMagpieRequestsCarryHeaders` | Lists, chat and quota calls carry proxy and session headers while the gateway key remains authoritative. Body for expansion only, batches 4c and 7 for actual requests. |
-| `remote_key_limits.TestKeyLimitCardOneLimit` | Present a single key limit accurately. Batches 4c and 6b. |
-| `remote_quotas.TestRemoteMagpieCards` | Namespace remote subscription, plan and balance cards, omit local actions and third-party cards. Batch 4c and Phase 2. |
-| `remote_quotas.TestRemoteMagpieCardRefresh` | Refresh one remote card or the whole provider and read the result. Batch 4c and Phase 2. |
-| `remote_quotas.TestRemoteMagpieUnreachable` | Keep old cards during outages and distinguish unsupported versions. Batch 4c and Phase 2. |
-| `remote_quotas.TestCachedCardsAskNobody` | Serving cached cards triggers no read and no forwarding. Batch 7 and Phase 2. |
-| `remote_quotas.TestKeptQuotaReportAsksNobody` | A cached report never polls. Phase 2. |
-| `remote_quotas.TestRemoteQuotaHistories` | Associate remote history with the right card IDs. Batch 4c and Phase 2. |
-| `remote_quotas.TestRemoteMagpieKeyLimits` | Read each key separately, show limits, windows, unlimited and failed states. Batches 4c and 6b. |
-| `remote_quotas.TestRemoteKeyNames` | Separate two keys sharing one label. Batch 4c. |
-| `remote_quotas.TestRemoteMagpieHeldKeyShowsOnlyItsOwnCard` | A restricted key removes cached account cards and keeps its own. Batches 4c and 6b. |
-| `remote_quotas.TestRemoteMagpieCardsKeptByKey` | Changing keys cannot reveal the previous key's cards. Batch 4c. |
+| `remote_magpie.TestRemoteMagpie` | Derive remote bases from host or endpoint, keep custom providers distinct and expose the remote's whole list. `remote_rebases`, `peer_keeps`. |
+| `remote_magpie_decide.TestRemoteMagpieUnlistedDecisions` | Resolve listed decisions only. `peer_keeps`, `only_peer`. Group resolution belongs to batch 5. |
+| `remote_magpie_decide.TestRemoteMagpieDecidersKeepOtherEntries` | Preserve unrelated entries without conversation overrides. `only_peer`, `peer_keeps`. |
+| `remote_magpie_decide.TestRemoteMagpieDecisionRefresh` | Require explicit kinds and preserve decision facts separately from conversation picks. `peer_keeps`, `remote_schedule`. |
+| `remote_magpie_decide.TestRemoteMagpieEndpointTests` | Probe listed models only and bound list fetches. `only_peer`. |
+| `remote_headers.TestRemoteMagpieRequestsCarryHeaders` | Lists, chat and quota calls carry proxy and session headers while the gateway key remains authoritative. `peer_headers`, `peer_rejects`. Caller identity belongs to 5 and 7. Quota reads belong to T2-5. |
+| `remote_key_limits.TestKeyLimitCardOneLimit` | Present a single key limit accurately. T2-5 owns quota and limit cards. |
+| `remote_quotas.TestRemoteMagpieCards` | Namespace remote subscription, plan and balance cards, omit local actions and third-party cards. T2-5 owns quota and limit cards. |
+| `remote_quotas.TestRemoteMagpieCardRefresh` | Refresh one remote card or the whole provider and read the result. T2-5 owns quota and limit cards. |
+| `remote_quotas.TestRemoteMagpieUnreachable` | Keep old cards during outages and distinguish unsupported versions. T2-5 owns quota and limit cards. |
+| `remote_quotas.TestCachedCardsAskNobody` | Serving cached cards triggers no read and no forwarding. T2-5 owns quota and limit cards. |
+| `remote_quotas.TestKeptQuotaReportAsksNobody` | A cached report never polls. T2-5 owns quota and limit cards. |
+| `remote_quotas.TestRemoteQuotaHistories` | Associate remote history with the right card IDs. T2-5 owns quota and limit cards. |
+| `remote_quotas.TestRemoteMagpieKeyLimits` | Read each key separately, show limits, windows, unlimited and failed states. T2-5 owns quota and limit cards. |
+| `remote_quotas.TestRemoteKeyNames` | Separate two keys sharing one label. T2-5 owns quota and limit cards. |
+| `remote_quotas.TestRemoteMagpieHeldKeyShowsOnlyItsOwnCard` | A restricted key removes cached account cards and keeps its own. T2-5 owns quota and limit cards. |
+| `remote_quotas.TestRemoteMagpieCardsKeptByKey` | Changing keys cannot reveal the previous key's cards. T2-5 owns quota and limit cards. |
 
 ## Vertex and retired discovery
 
 The Vertex preset is present (Data). Defaults and Bases check the project
-credential marker, an unready draft and refusal of an API key. Batch 4c owns
-the rest of each Vertex assertion below, including all network operations.
+credential marker, an unready draft and refusal of an API key. Test prefixes below refer
+to `tests/unit-rust/tests/provider_vertex.rs` and `tests/unit-rust/src/vertex_auth.rs`.
+The grant tests use a loopback server and a test-only RSA key. Gateway thinking
+parameters and signature removal belong to 3c. The CLI belongs to 9 and import
+links to 8. No test contacts Google.
 
 | Go test | Actual assertion |
 | --- | --- |
-| `vertex.TestVertexAddress` | Derive project and location bases, including domain-scoped projects, and reject incomplete settings. |
-| `vertex.TestVertexSaveRefuses` | Refuse unsignable or unaddressable configurations and API keys before persistence. |
-| `vertex.TestVertexKeyKeptDropped` | A hand-edited key cannot supply readiness or authentication. Go discards it, version 1 rejects that edit. |
-| `vertex.TestVertexSaveNormalizes` | Trim fields, default the location, remove foreign bases and clear Vertex fields for unrelated providers. |
-| `vertex.TestVertexProviderListed` | Count a project as user-owned, resolve ID conflicts, use the location's list without network discovery. |
-| `vertex.TestVertexCopies` | Isolate held project settings and retain project and location on copy and rename. |
-| `vertex.TestVertexUserCredentials` | Use the refresh form once and reuse the resulting access token. |
-| `vertex.TestVertexTokenMintedOnce` | Share one token request among simultaneous callers. |
-| `vertex.TestVertexTokenRenewed` | Read the current file on renewal and handle changes and failures. |
-| `vertex.TestVertexMintBounded` | Bound token acquisition and allow later success. |
-| `vertex.TestVertexAnswersLacking` | Refuse incomplete credentials and token responses. |
-| `vertex.TestVertexRefusedSignIn` | Distinguish authentication refusal from transient service errors and recover. |
-| `vertex.TestVertexSignInAgainSays` | Select credential-specific instructions for signing in again. |
-| `vertex.TestVertexFailedMintShared` | Waiters receive the same failed token request. |
-| `vertex.TestVertexServiceAccountKey` | Validate assertion form, header, claims, lifetime and supported private key encodings. |
-| `vertex.TestVertexImpersonate` | Use the expected IAM account, source token and request body. |
-| `vertex.TestVertexGcloudImpersonation` | Respect the impersonated credentials and source identity from the CLI file. |
-| `vertex.TestVertexUndatedTokenKept` | Reuse undated tokens for direct and impersonated access. |
-| `vertex.TestVertexCredentialsRefused` | Explain unsupported, broken or missing credentials before contacting a service. |
-| `vertex.TestVertexEnvCredentialsMissing` | Fail on an explicitly selected missing file without trying another identity. |
-| `vertex.TestVertexEnvCredentialsNotFull` | Refuse relative paths and expand the home prefix. |
-| `vertex.TestVertexCredentialsFile` | Resolve explicit, environment and CLI locations in order. |
-| `vertex.TestVertexSignOnlyAtItsAddress` | Protect the token across host, path, project and location boundaries and keep user headers. |
-| `vertex.TestVertexTestRequest` | Probe Gemini at the project path with a small token limit and model-specific thinking settings. |
-| `vertex.TestVertexMintCancelled` | Stop token acquisition promptly and allow a fresh request. |
-| `vertex.TestVertexMintWaitCancelled` | A cancelled waiter returns without waiting for the active refresh. |
-| `vertex.TestVertexPartnerModels` | Use Chat with full publisher IDs for supported partners while probing Gemini separately. |
-| `vertex.TestVertexClaudeModels` | Select Messages for Claude IDs and send the Vertex request shape at the project. |
-| `vertex.TestVertexClaudeRequest` | Choose count, whole and streaming paths and transform model, beta and version fields. |
+| `vertex.TestVertexAddress` | Derive project and location bases, including domain-scoped projects, and reject incomplete settings. `project_save`, `project_locations`, `invalid_projects`. |
+| `vertex.TestVertexSaveRefuses` | Refuse unsignable or unaddressable configurations and API keys before persistence. `invalid_projects`. |
+| `vertex.TestVertexKeyKeptDropped` | A hand-edited key cannot supply readiness or authentication. Go discards it, version 1 rejects that edit. `invalid_projects`. |
+| `vertex.TestVertexSaveNormalizes` | Trim fields, default the location, remove foreign bases and clear Vertex fields for unrelated providers. `project_save`. |
+| `vertex.TestVertexProviderListed` | Count a project as user-owned, resolve ID conflicts, use the location's list without network discovery. `project_locations`, `project_save`. |
+| `vertex.TestVertexCopies` | Isolate held project settings and retain project and location on copy and rename. `project_save`. Rename uses the shared store tests. |
+| `vertex.TestVertexUserCredentials` | Use the refresh form once and reuse the resulting access token. `user_grant`. |
+| `vertex.TestVertexTokenMintedOnce` | Share one token request among simultaneous callers. `concurrent_requests`. |
+| `vertex.TestVertexTokenRenewed` | Read the current file on renewal and handle changes and failures. `user_grant`, `refusals_are`. |
+| `vertex.TestVertexMintBounded` | Bound token acquisition and allow later success. `hung_grants`. |
+| `vertex.TestVertexAnswersLacking` | Refuse incomplete credentials and token responses. `rejected_files`, `refusals_are`. |
+| `vertex.TestVertexRefusedSignIn` | Distinguish authentication refusal from transient service errors and recover. `refusals_are`. |
+| `vertex.TestVertexSignInAgainSays` | Select credential-specific instructions for signing in again. `paths_never`, `refusals_are`. |
+| `vertex.TestVertexFailedMintShared` | Waiters receive the same failed token request. `concurrent_requests`. |
+| `vertex.TestVertexServiceAccountKey` | Validate assertion form, header, claims, lifetime and supported private key encodings. `rsa_assertions`. |
+| `vertex.TestVertexImpersonate` | Use the expected IAM account, source token and request body. `iam_uses`. |
+| `vertex.TestVertexGcloudImpersonation` | Respect the impersonated credentials and source identity from the CLI file. `iam_uses`. |
+| `vertex.TestVertexUndatedTokenKept` | Reuse undated tokens for direct and impersonated access. `user_grant`, `iam_uses`. |
+| `vertex.TestVertexCredentialsRefused` | Explain unsupported, broken or missing credentials before contacting a service. `rejected_files`. |
+| `vertex.TestVertexEnvCredentialsMissing` | Fail on an explicitly selected missing file without trying another identity. `rejected_files`. |
+| `vertex.TestVertexEnvCredentialsNotFull` | Refuse relative paths and expand the home prefix. `paths_never`. |
+| `vertex.TestVertexCredentialsFile` | Resolve explicit, environment and CLI locations in order. `paths_never`. |
+| `vertex.TestVertexSignOnlyAtItsAddress` | Protect the token across host, path, project and location boundaries and keep user headers. `wrong_destinations`. |
+| `vertex.TestVertexTestRequest` | Probe Gemini at the project path with a small token limit and model-specific thinking settings. `gemini_and_partner`. |
+| `vertex.TestVertexMintCancelled` | Stop token acquisition promptly and allow a fresh request. `cancelled_leader`. |
+| `vertex.TestVertexMintWaitCancelled` | A cancelled waiter returns without waiting for the active refresh. `cancelled_leader`. |
+| `vertex.TestVertexPartnerModels` | Use Chat with full publisher IDs for supported partners while probing Gemini separately. `gemini_and_partner`, `project_locations`. |
+| `vertex.TestVertexClaudeModels` | Select Messages for Claude IDs and send the Vertex request shape at the project. `project_locations`, `claude_count`. |
+| `vertex.TestVertexClaudeRequest` | Choose count, whole and streaming paths and transform model, beta and version fields. `claude_count`. |
 
 Sponsored discovery and anonymous reporting were removed. None of the following
 feed, cache or reporting tests run in 4a. A saved custom provider may still
@@ -494,8 +498,8 @@ eligibility and handles routing.
 | `autolist.TestParseRefreshEvery` | Parse minutes, hours, fractional days and off, reject invalid schedules. |
 | `autolist.TestKeepListsFreshFetchesWhatIsDue` | Reject an overly short interval and fetch scheduled lists only when due. |
 | `autolist.TestSaveKeepsTheListsScheduleAndRules` | Preserve a daily schedule and rules on save and clear the schedule on explicit off. |
-| `autolist.TestRemoteMagpieListFollowsTheOtherMagpie` | Automatically refresh remote lists after the default interval without polling ordinary providers. Batch 4c. |
-| `refetch_picks.TestRefreshDropsPicksTheListNoLongerHas` | Drop missing remote entries but keep typed picks and leave the selection intact after failure. Generic pick reconciliation in 4b, Remote magpie in 4c. |
+| `autolist.TestRemoteMagpieListFollowsTheOtherMagpie` | Automatically refresh remote lists after the default interval without polling ordinary providers. `remote_schedule`. |
+| `refetch_picks.TestRefreshDropsPicksTheListNoLongerHas` | Drop missing remote entries but keep typed picks and leave the selection intact after failure. `remote_schedule`, `repaired_bases`. |
 | `decide_copy.TestDecidesModelCopiesNoList` | Choose decision models from the fetched list or fallback without copying an entire large list per lookup. |
 | `decide_openrouter.TestOpenRouterListsDecisionModels` | Use the separate decision list and keep ordinary models available for conversation. |
 | `decide_openrouter.TestOpenRouterDecisionListRefreshed` | Refetch lists missing model facts, keep complete limits and image information. |
@@ -591,7 +595,7 @@ state. The 4a configuration tests use private files and synthetic keys only.
 | `quota_refresh.TestRefreshOneCard` | Refresh just one selected key and publish its new balance. |
 | `quota_refresh_order.TestRefreshUsageKeepsNewerKeyReading` | A late response cannot supersede a newer balance or plan reading. |
 | `cline_usage.TestClineKeyUsage` | Distinguish plan windows, absent plans, refusal and unavailable limits. |
-| `ollama_usage.TestOllamaCloudCards` | Request balance once per key type and distinguish monthly and legacy usage windows. |
+| `ollama_usage.TestOllamaCloudCards` | Request balance once per key type and distinguish monthly and legacy usage windows. T2-5 owns balances. |
 | `opencode_balance.TestOpenCodeZenSaysItTellsNoBalance` | Show console guidance without a request unless a custom balance URL is provided. |
 | `planquota.TestPlanQuotas` | Request the correct personal or team windows and display separate per-key results. |
 | `zhipu_team_key.TestZhipuKeyTeamFields` | Preserve nonempty team fields, restrict their applicability and send both organization and project headers. |

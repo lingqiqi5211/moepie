@@ -116,8 +116,31 @@ once. `select` resolves an old ID or explicit region, including its own links
 and catalog. Resource, runtime, Mantle and gateway defaults fill missing
 protocol bases. A saved custom URL can remain usable without a known preset.
 There is no partner feed or placement. Batch 4b owns catalogs and model
-preferences. Batch 4c owns Vertex credentials, local discovery and Remote
-magpie address derivation (the four bases, HTTP default and decision host).
+preferences.
+
+`Preset::at_address` creates a local draft. `ProviderSettings::at_address`
+changes all configured protocol and decision origins together. Local classifiers
+come from service capability feeds. LM Studio uses the ordinary model list.
+Use `Listing::endpoint_probes` and `decision_probe` with a completed snapshot.
+The caller chooses a key and handles the response.
+
+Remote magpie uses HTTP for bare hosts. Chat, Responses and System One use
+`/v1` under the same root as Messages. Use `send_remote` for peer requests.
+It checks the origin before adding `x-api-key` and disables redirects. A proxy
+can supply its own `Authorization` value. Discovery asks for media, decision
+models and prices in one list. The host drives `Schedule::list_due`, refreshes
+`LiveCache`, applies pick changes and publishes a new snapshot.
+
+For `google-vertex`, set `discovery.vertex` to an object with `project` and
+optional `location` (default `global`), `credentials` (a file path) and
+`impersonate` (a service account). Version 1 rejects API keys. Use
+`ProviderSettings::vertex` for normalized settings, `Vertex::request` for the
+upstream request and `VertexClient::send` for authorization and dispatch.
+Share the client across requests. It selects the configured file, then
+`GOOGLE_APPLICATION_CREDENTIALS`, then gcloud's application default credentials.
+A missing selected file is an error. Access tokens stay in memory. Inference
+requests must match the configured project, location and allowed path. Token
+exchanges use fixed Google endpoints. Neither client follows redirects.
 
 When a key selects another region, use that region's official addresses if
 the configured host and port belong to **any** region of the preset. Compare

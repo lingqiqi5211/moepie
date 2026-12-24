@@ -42,7 +42,7 @@ Each stem in this table denotes a `_test.go` file.
 | `load_idle`, `pricememo`, `listed_index` | Go drops idle globals, memoizes hits and misses and bounds allocations per lookup. Rust owns facts and price indexes per generation and releases them with the last owner. The comparison checks results. Parse time and RSS are measured separately. No Go allocation or timer equivalence claim. | `price_windows`, `drafts_are`, comparison |
 | `livepath_once`, `live_split` | Stable path and separate endpoint membership across cache updates. Path computation belongs to `LiveCache::new`. | `corrupt_or`, `a_failed_key`, `a_whole_key` |
 | `live_paged` | Cursor, ordinary final page, incomplete and repeating pages. | `pages_preserve`, `incomplete_http` |
-| `live` | Endpoint types, display names, prefix removal, context, versioned URLs and media. Remote-specific labels, prices and proxy fields belong to 4c. | `pages_preserve`, `null_rows_and_empty_error`, `list_headers`, `repaired_bases`, `captured_chat` |
+| `live` | Endpoint types, display names, prefix removal, context, versioned URLs and media. Remote labels, prices and proxy fields are covered by `peer_keeps`, `peer_prices` and `peer_headers`. | `pages_preserve`, `null_rows_and_empty_error`, `list_headers`, `repaired_bases`, `captured_chat` |
 | `kimi_facts` | Keep native API, reasoning default and levels, tools and service tiers. | `pages_preserve` |
 | `catalog` | Provider levels, image votes, context and metadata getters. The comparison includes Bedrock IDs. It does not measure Go allocations or every temperature toggle. | `null_metadata_fields`, `votes_and`, `off_keys`, `bedrock_and`, comparison |
 | `labs`, `window_clamp` | Lab-only facts fill gaps without replacing listed facts or adding prices. Clamp input above context. Preserve older lab data after an invalid update. | `votes_and`, `online_vendor` |
@@ -65,7 +65,7 @@ Each stem in this table denotes a `_test.go` file.
 | `models`, `models_perkey`, `account_models`, `keys_thousand` | Enabled keys only, conservative shared image facts, one membership index for 1,001 keys, explicit lists and unknown keys. Per-key listing follows saved order. | `off_keys`, `membership_preserves`, `a_failed_key`. The eight-slot Go tests concern balance, quota and plan cards in Phase 2. Plugin account identities and hidden Codex requests also belong there. |
 | `multiproto_models`, `multiproto_paged`, `multiproto_dedup`, `paged_single_base`, `modelsurl` | Keep the successful endpoint, retain failed key rows and remove stale provenance on recovery. Preserve explicit URLs and query parameters. | `a_failed_key`, `a_whole_key`, `repaired_sides`, `pages_preserve`, `router_decisions`, `openrouter_anthropic_only`. The full matrix of alternative bases and refusal counts is not repeated. |
 | `authheader`, `userheader_case`, `conversation`, `extrabody` | Retry only a dual-header refusal and reuse a learned choice. Lowercase user headers replace defaults. Each list gets its own session. | `learns_only`, `plan_key_learns`, `list_headers`, `pages_preserve`. Sending a generation probe with a matching body is outside directory retrieval. |
-| `fixv1`, `store_errors`, `refetch_picks`, `autolist` | Require the original revision, save the repaired `/v1` base for one or multiple keys and retain its models across partial outages. Keep manual picks, handle dropped IDs, validate interval and rules and preserve an implicit list on auto-inclusion. | `repaired_bases`, `repaired_sides`, `retry_windows`, `auto_include` and provider store tests. Remote automation is 4c. |
+| `fixv1`, `store_errors`, `refetch_picks`, `autolist` | Require the original revision, save the repaired `/v1` base for one or multiple keys and retain its models across partial outages. Keep manual picks, handle dropped IDs, validate interval and rules and preserve an implicit list on auto-inclusion. | `repaired_bases`, `repaired_sides`, `retry_windows`, `auto_include` and provider store tests. `remote_schedule` covers peer automation and preserves typed picks after failures. |
 | `fetch_new`, `fetch_new_soon`, `fetching_new`, `hold`, `listing_kept` | One-minute initial retry and coherent generations. | `router_decisions`, `drafts_are`. Worker start, wakeups and publication are host responsibilities. |
 | `modelprefs`, `modelprefs_save`, `modelprefs_price`, `model_prefs_shared` | Separate local, display and upstream names. Move all twelve model maps, preserve agent keys and apply explicit prices. | `local_ids`, `null_selections`, `rename_moves`, `price_windows`. A settings editor still owns validation of edit commands, deletion by raw key and persistence. |
 | `modelspec`, `modelkind`, `list_drawers` | Exact and wildcard overrides, reset context, output, vision and reasoning independently of other preferences. Classify marked media. | `local_ids`, `rename_moves`, `pages_preserve`. Text command parsing and editor errors require the caller. |
@@ -82,7 +82,26 @@ Each stem in this table denotes a `_test.go` file.
 The rows for `test`, `test_unreached`, `test_protocol_headers`, `openai_probe`,
 `cline_probe`, `probelog`, `zhipu_coding`, `decide_ark`, `decide_bailian` and
 `decide_cloudflare` involve active model requests, vendor error bodies, logging
-or credential detection. No active generation probe is implemented by this
-library. The protocol and gateway owners need to test those requests when they
-wire the directory. Local probes, Remote magpie and Vertex signing remain 4c.
+or credential detection. The protocol and gateway owners still need to test
+active generation, streaming and error handling when they wire the directory.
 The partner feed, placements and anonymous reporting remain removed.
+
+## Peer, local and Vertex discovery
+
+See [provider coverage](providers-coverage.md) for the individual Go cases.
+The names below are Rust test prefixes.
+
+| Behavior | Tests |
+| --- | --- |
+| Reject redirects, refuse all-disabled keys and do not learn from an ordinary 401. Preserve the previous list after 20 unfinished pages. | `redirect_never`, `disabled_keys_never`, `ordinary_unauthorized`, `twenty_unfinished` |
+| Reject empty lists even with a timestamp. Reject a second refresh in flight. Preserve alias facts when an earlier row uses the alias. | `valid_timestamp_cannot`, `overlapping_refresh`, `an_alias_replaces`, `equivalent_ids_keep` |
+| Keep version repairs from a key's plan off the provider. The shipped plan is versioned. The fallback exercise uses a copy with the StepFun API Chat path shortened to the origin. | `key_region_version` |
+| Keep the peer's plain and qualified names, native endpoints, context, explicit classifier and media kinds. Apply local price overrides before peer prices. | `peer_keeps`, `peer_prices` (6b integration), `only_peer` |
+| Pin a peer key to its origin, preserve proxy authorization and generate a list session. Refresh after ten minutes unless overridden. | `peer_headers`, `peer_rejects`, `remote_schedule` |
+| Move five local services atomically. Separate classifiers, retain old capabilities after failures and accept valid empty feeds. | `local_origins`, `refused_moves`, `ollama_uses`, `omlx_status`, `mlx_capabilities`, `empty_capabilities` |
+| Recover from clock rollback and damaged caches without a backup. Accept null fields and an empty error string. | `peer_and_local` |
+| List Vertex models without discovery traffic. Use the model's protocol and prepare a small probe. | `project_locations`, `gemini_and_partner`, `claude_count` |
+
+The host schedules work and publishes completed snapshots. Batch 5 resolves
+routes. Batches 5 and 7 handle peer caller identity. Balance, quota and key
+limit cards belong to T2-5.
