@@ -317,6 +317,16 @@ async fn generation(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
             ));
         }
     }
+    for (stop, sequences) in [
+        (json!("end"), json!(["end"])),
+        (json!(["#", "\nDone"]), json!(["#", "\nDone"])),
+    ] {
+        let mut q = body(CHAT, CLAUDE, true);
+        q["stop"] = stop;
+        let v = sent(g, up, CHAT, MSG, q).await;
+        assert_eq!(v["stop_sequences"], sequences);
+        cases.record(format!("Chat stop {sequences} to Messages"));
+    }
 }
 
 pub(super) async fn interrupted(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str) {
