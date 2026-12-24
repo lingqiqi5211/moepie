@@ -17,6 +17,7 @@ pub use fetch::Refresh;
 pub use transport::{FetchError, Fetcher, Outbound};
 mod levels;
 mod listing;
+mod local;
 mod merge;
 mod metadata;
 mod overrides;

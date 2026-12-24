@@ -282,6 +282,15 @@ impl Fetcher<'_> {
             result.live.sides.extend(retained);
         }
         if !merge::decisions_only(p)
+            && let Some(base) = p.decision_base()
+            && let Some(service) = super::local::Service::of(p)
+        {
+            let req = request(p, p.enabled_keys(now).next())?;
+            result.live.decisions = service.fetch(self, base, &req).await.unwrap_or_else(|e| {
+                result.failures.push(e);
+                old.decisions.clone()
+            });
+        } else if !merge::decisions_only(p)
             && super::decision::router(p)
             && let Some(base) = p.decision_base()
         {

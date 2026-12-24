@@ -68,6 +68,18 @@ pub(super) fn separate(
     if p.decision_base().is_none() || merge::decisions_only(p) {
         return vec![];
     }
+    if super::local::Service::of(p).is_some() {
+        let feed = live.map(|l| l.decisions.clone()).unwrap_or_default();
+        let ids: std::collections::HashSet<_> = feed.iter().map(|m| m.id.as_str()).collect();
+        for m in models {
+            if ids.contains(m.id.as_str()) {
+                m.kind = Kind::Decision;
+            } else if m.kind == Kind::Decision {
+                m.kind = Kind::Chat;
+            }
+        }
+        return feed;
+    }
     let hostname = host(p);
     let mut feed = if hostname == "openrouter.ai" {
         live.map(|l| l.decisions.clone())

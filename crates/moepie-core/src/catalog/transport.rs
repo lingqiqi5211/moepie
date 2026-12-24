@@ -119,7 +119,7 @@ pub(super) struct Request<'a> {
     pub learn: bool,
 }
 impl Request<'_> {
-    fn headers(
+    pub(super) fn headers(
         &self,
         format: Format,
         anthropic: bool,
