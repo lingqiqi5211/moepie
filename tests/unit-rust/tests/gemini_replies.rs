@@ -197,6 +197,48 @@ fn executable_code_and_its_output_stay_in_order() {
 }
 
 #[test]
+fn separate_text_signature_and_late_usage_survive_parallel_calls() {
+    let chunks = [
+        json!({"content":{"parts":[{"functionCall":{"id":"a","name":"first","args":{"n":1}},"thoughtSignature":"c2ln"}]}}),
+        json!({"content":{"parts":[{"functionCall":{"id":"b","name":"second"}},{"text":"hello"}]}}),
+        json!({"content":{"parts":[{"text":"","thoughtSignature":"signed-text"}]},"finishReason":"STOP"}),
+    ];
+    for stream in [false, true] {
+        let mut t = reply(Gemini, stream);
+        let mut out = Vec::new();
+        for candidate in &chunks {
+            let record = format!(
+                "data: {}\n\n",
+                json!({"response":{"candidates":[candidate]}})
+            );
+            t.read(Some(record.as_bytes()), &mut out).unwrap();
+        }
+        t.read(Some(b"data: {\"usageMetadata\":{\"promptTokenCount\":7,\"cachedContentTokenCount\":2,\"candidatesTokenCount\":4,\"thoughtsTokenCount\":3}}\n\n"), &mut out).unwrap();
+        t.read(None, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let frames: Vec<Value> = text
+            .lines()
+            .filter(|s| !s.is_empty())
+            .map(|s| serde_json::from_str(s.trim_start_matches("data: ")).unwrap())
+            .collect();
+        let parts: Vec<_> = frames
+            .iter()
+            .flat_map(|v| v["candidates"][0]["content"]["parts"].as_array().unwrap())
+            .collect();
+        assert_eq!(parts[0]["functionCall"]["id"], "a");
+        assert_eq!(parts[0]["thoughtSignature"], "c2ln");
+        assert_eq!(parts[1]["functionCall"]["id"], "b");
+        assert!(parts[1].get("thoughtSignature").is_none());
+        assert_eq!(parts[2]["text"], "hello");
+        assert_eq!(parts.last().unwrap()["thoughtSignature"], "signed-text");
+        assert_eq!(
+            frames.last().unwrap()["usageMetadata"],
+            json!({"promptTokenCount":7,"cachedContentTokenCount":2,"candidatesTokenCount":4,"thoughtsTokenCount":3,"totalTokenCount":14})
+        );
+    }
+}
+
+#[test]
 fn search_grounding_deduplicates_by_url() {
     let v = json!({"output":[{"type":"web_search_call","action":{"query":"a; b","sources":[{"url":"https://a.invalid","title":"A"},{"url":"https://a.invalid"},{"url":"https://b.invalid"}]}}]});
     for stream in [true, false] {

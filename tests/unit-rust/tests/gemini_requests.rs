@@ -449,6 +449,59 @@ fn schema_keywords_and_allowed_names() {
 }
 
 #[test]
+fn gemini_effort_and_sampling_reach_chat() {
+    for (thinking, expected) in [
+        (json!({"thinkingLevel":"high","thinkingBudget":512}), "high"),
+        (json!({"thinking_level":"LOW"}), "low"),
+        (json!({"thinkingBudget":512}), "low"),
+        (json!({"thinking_budget":32768}), "xhigh"),
+        (json!({"thinkingBudget":-1}), "medium"),
+        (json!({"thinkingBudget":0}), ""),
+        (json!({"includeThoughts":true}), ""),
+        (json!({"thinkingLevel":"future"}), ""),
+    ] {
+        let q = json!({"systemInstruction":{"parts":[{"text":"brief"}]},"contents":[{"parts":[{"text":"go"}]}],"generationConfig":{"thinkingConfig":thinking,"maxOutputTokens":100,"temperature":0.4,"topP":0.8,"stopSequences":["halt"]}});
+        let v = encode(Gemini, Chat, &q.to_string(), "m");
+        assert_eq!(v["reasoning_effort"].as_str().unwrap_or_default(), expected);
+        assert_eq!(v["messages"][0], json!({"role":"system","content":"brief"}));
+        assert_eq!(v["max_tokens"], 100);
+        assert_eq!(v["temperature"], 0.4);
+        assert_eq!(v["top_p"], 0.8);
+        assert_eq!(v["stop"], json!(["halt"]));
+    }
+}
+
+#[test]
+fn system_and_result_media_stay_in_their_slots() {
+    let raw = br#"{"systemInstruction":{"parts":[{"inlineData":{"mimeType":"image/png","data":"-_8"}}]},"contents":[{"parts":[{"inline_data":{"mime_type":"application/pdf","data":"_w"}},{"file_data":{"mime_type":"audio/wav","file_uri":"gs://example.invalid/a.wav"}}]}]}"#;
+    let v: Value = serde_json::from_slice(&gemini::native(raw).unwrap()).unwrap();
+    assert_eq!(
+        v["systemInstruction"]["parts"][0]["inlineData"]["data"],
+        "+/8="
+    );
+    assert_eq!(v["contents"][0]["parts"][0]["inlineData"]["data"], "/w==");
+    let c = encode(Gemini, Chat, std::str::from_utf8(raw).unwrap(), "m");
+    let text = c["messages"][0]["content"].as_str().unwrap();
+    assert!(
+        text.contains("[attachment application/pdf]") && text.contains("[attachment audio/wav")
+    );
+    assert!(!c.to_string().contains("image_url"));
+    let q = json!({"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"format":"mp3","data":"YWJj"}}]}, {"role":"assistant","tool_calls":[{"id":"c","function":{"name":"record"}}]}, {"role":"tool","tool_call_id":"c","content":[{"type":"text","text":"ok"},{"type":"input_audio","input_audio":{"format":"wav","data":"cWVy"}}]}],"tool_choice":"none"});
+    let v = encode(Chat, Gemini, &q.to_string(), "m");
+    assert_eq!(
+        v["contents"][0]["parts"][0]["inlineData"],
+        json!({"mimeType":"audio/mp3","data":"YWJj"})
+    );
+    let p = &v["contents"][2]["parts"];
+    assert_eq!(p[0]["functionResponse"]["id"], "c");
+    assert_eq!(
+        p[1]["inlineData"],
+        json!({"mimeType":"audio/wav","data":"cWVy"})
+    );
+    assert!(v.get("tools").is_none() && v.get("toolConfig").is_none());
+}
+
+#[test]
 fn levels_and_budgets() {
     for (model, effort, value) in [
         ("gemini-3.8-flash", "medium", json!("medium")),
