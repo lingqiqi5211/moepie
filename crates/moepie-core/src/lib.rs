@@ -8,4 +8,5 @@ pub mod fs_store;
 pub mod pricing;
 pub mod proc;
 pub mod providers;
+pub mod routes;
 pub mod usage;
