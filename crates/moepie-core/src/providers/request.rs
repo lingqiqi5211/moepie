@@ -103,19 +103,19 @@ fn field(raw: &str) -> (&str, bool) {
 impl ProviderSettings {
     pub(super) fn check_request_fields(&mut self) -> Result<(), ProviderError> {
         let mut seen = HashSet::new();
-        for name in self.extra_body.keys() {
+        for (i, name) in self.extra_body.keys().enumerate() {
             let (name, _) = field(name);
             if name.is_empty() || RESERVED.contains(&name) || !seen.insert(name) {
-                return Err(ProviderError::ExtraBody);
+                return Err(ProviderError::ExtraBody.at(format!("extraBody[{i}]")));
             }
         }
         let mut names = HashSet::new();
         let mut headers = BTreeMap::new();
-        for (name, value) in &self.headers {
+        for (i, (name, value)) in self.headers.iter().enumerate() {
             if name.contains(['\r', '\n'])
                 || value.bytes().any(|b| b == 127 || b < 32 && b != b'\t')
             {
-                return Err(ProviderError::Header);
+                return Err(ProviderError::Header.at(format!("headers[{i}]")));
             }
             let name = name.trim();
             if name.is_empty() {
@@ -126,7 +126,7 @@ impl ProviderSettings {
                 .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
                 || !names.insert(name.to_ascii_lowercase())
             {
-                return Err(ProviderError::Header);
+                return Err(ProviderError::Header.at(format!("headers[{i}]")));
             }
             headers.insert(name.to_owned(), value.trim().to_owned());
         }

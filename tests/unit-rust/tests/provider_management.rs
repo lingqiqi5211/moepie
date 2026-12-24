@@ -85,8 +85,11 @@ fn f2_forms_and_credential_refs_follow_the_openapi_schema() {
         assert!(!format!("{error} {error:?}").contains("example-key"));
     }
     assert_eq!(
-        ProviderInput::parse(br#"{"example-key":"data"}"#).err(),
-        Some(ProviderError::Invalid)
+        ProviderInput::parse(br#"{"example-key":"data"}"#)
+            .err()
+            .unwrap()
+            .kind(),
+        &ProviderError::Invalid
     );
 }
 

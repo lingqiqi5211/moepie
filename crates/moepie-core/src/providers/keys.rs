@@ -77,28 +77,32 @@ impl ProviderSettings {
         let mut ids = HashSet::new();
         let mut secrets = HashSet::new();
         let mut enabled = self.keys.is_empty();
-        for key in &self.keys {
-            check_secret(&key.secret)?;
-            if !super::valid_name(&key.id)
-                || key.id.contains('/')
-                || !ids.insert(&key.id)
-                || !secrets.insert(&key.secret)
-                || key.weight > 1000
-                || (key.enabled && key.off_until.is_some())
-            {
-                return Err(ProviderError::Key);
+        for (i, key) in self.keys.iter().enumerate() {
+            let at = |field| ProviderError::Key.at(format!("keys[{i}].{field}"));
+            if !super::valid_name(&key.id) || key.id.contains('/') || !ids.insert(&key.id) {
+                return Err(at("id"));
+            }
+            if check_secret(&key.secret).is_err() || !secrets.insert(&key.secret) {
+                return Err(at("secret"));
+            }
+            if key.weight > 1000 {
+                return Err(at("weight"));
+            }
+            if key.enabled && key.off_until.is_some() {
+                return Err(at("offUntil"));
             }
             enabled |= key.enabled;
             if let Some(models) = &key.models {
-                check_models(models)?;
+                check_models(models).map_err(|e| e.at(format!("keys[{i}]")))?;
             }
-            super::config::check_proxy(key.proxy.as_deref())?;
+            super::config::check_proxy(key.proxy.as_deref())
+                .map_err(|e| e.at(format!("keys[{i}].proxy")))?;
         }
         if !enabled {
-            return Err(ProviderError::LastKey);
+            return Err(ProviderError::LastKey.at("keys[0].enabled"));
         }
         if self.keys.first().is_some_and(|k| !k.enabled) {
-            return Err(ProviderError::Key);
+            return Err(ProviderError::Key.at("keys[0].enabled"));
         }
         Ok(())
     }
@@ -180,11 +184,19 @@ impl ProviderSettings {
         values: &[String],
     ) -> Result<Vec<ProviderKey>, ProviderError> {
         let old: HashMap<_, _> = self.keys.iter().map(|k| (k.secret(), k)).collect();
+        let mut seen = HashSet::new();
         values
             .iter()
-            .map(|s| match old.get(s.trim()) {
-                Some(k) => Ok((*k).clone()),
-                None => ProviderKey::new(s, None, None),
+            .enumerate()
+            .map(|(i, s)| {
+                let s = s.trim();
+                if !seen.insert(s) {
+                    return Err(ProviderError::Key.at(format!("keys[{i}]")));
+                }
+                match old.get(s) {
+                    Some(k) => Ok((*k).clone()),
+                    None => ProviderKey::new(s, None, None).map_err(|e| e.at(format!("keys[{i}]"))),
+                }
             })
             .collect()
     }

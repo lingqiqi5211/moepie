@@ -74,8 +74,10 @@ fn f2_edits_keep_private_fields_and_only_explicit_keys_replace() {
     }
     form["keys"] = json!(["sample-b", "sample-b"]);
     assert_eq!(
-        p.apply(serde_json::from_value(form.clone()).unwrap()),
-        Err(ProviderError::Key)
+        p.apply(serde_json::from_value(form.clone()).unwrap())
+            .unwrap_err()
+            .kind(),
+        &ProviderError::Key
     );
     assert_eq!(p.revision(), view["revision"]);
     form["keys"] = json!([]);
@@ -432,8 +434,8 @@ fn extra_fields_expand_values_only_keep_precision_and_protect_the_conversation()
         "",
     ] {
         p.extra_body = serde_json::from_value(json!({format!("!{name}"): 1})).unwrap();
-        assert!(matches!(parse(&p), Err(ProviderError::ExtraBody)));
+        assert_eq!(parse(&p).err().unwrap().kind(), &ProviderError::ExtraBody);
     }
     p.extra_body = serde_json::from_str(r#"{"tier":1," !tier ":2}"#).unwrap();
-    assert!(matches!(parse(&p), Err(ProviderError::ExtraBody)));
+    assert_eq!(parse(&p).err().unwrap().kind(), &ProviderError::ExtraBody);
 }

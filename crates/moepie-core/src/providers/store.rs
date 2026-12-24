@@ -90,7 +90,9 @@ impl ProviderStore for ProviderFile {
             if set.get(&provider.id).is_some() {
                 return Err(ProviderError::Exists);
             }
-            provider.validate()?;
+            provider
+                .validate()
+                .map_err(|e| e.at(format!("providers[{}]", set.providers.len())))?;
             provider.generation = fresh_id()?;
             set.providers.push(provider);
             Ok(true)
@@ -108,9 +110,10 @@ impl ProviderStore for ProviderFile {
             let p = &mut set.providers[index];
             edit(p)?;
             if p.id != id {
-                return Err(ProviderError::Id);
+                return Err(ProviderError::Id.at(format!("providers[{index}].id")));
             }
-            p.validate()?;
+            p.validate()
+                .map_err(|e| e.at(format!("providers[{index}]")))?;
             if p.revision() == revision {
                 return Ok(false);
             }

@@ -139,7 +139,7 @@ fn bad_edits_are_set_aside_once_never_publish_and_recover_after_repair() {
         fs::write(&path, contents).unwrap();
         let err = store.reload().err().unwrap();
         if i == 3 {
-            assert_eq!(err, Error::Version);
+            assert_eq!(err.kind(), &Error::Version);
         }
         assert!(!format!("{err} {err:?}").contains("sample-secret"));
         assert_eq!(
@@ -233,7 +233,7 @@ fn invalid_or_conflicting_writes_never_change_disk_or_snapshot() {
             }
             Ok(())
         });
-        assert_eq!(result.err(), Some(expected), "case {edit}");
+        assert_eq!(result.err().unwrap().kind(), &expected, "case {edit}");
         assert_eq!(fs::read(&path).unwrap(), before);
         assert!(Arc::ptr_eq(&store.snapshot(), &working));
     }

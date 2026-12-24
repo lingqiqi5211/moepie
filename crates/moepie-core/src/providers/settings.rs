@@ -117,6 +117,7 @@ pub struct ProviderSettings {
     pub keys: Vec<ProviderKey>,
     pub decide: Option<String>,
     /// The editor's preferred base can also be a decision API.
+    #[serde(rename = "baseAPI")]
     pub base_api: Option<String>,
     #[serde(default)]
     pub account_only: bool,
@@ -180,7 +181,7 @@ impl CredentialInput {
     pub fn parse(bytes: &[u8]) -> Result<Self, ProviderError> {
         let input: Self = form(bytes)?;
         if input.secret.trim().is_empty() {
-            return Err(ProviderError::Key);
+            return Err(ProviderError::Key.at("secret"));
         }
         Ok(input)
     }
@@ -196,7 +197,7 @@ fn form<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, ProviderError> {
     if !bytes.trim_ascii_start().starts_with(b"{") {
         return Err(ProviderError::Invalid);
     }
-    serde_json::from_slice(bytes).map_err(|_| ProviderError::Invalid)
+    super::diagnostics::decode(bytes)
 }
 
 #[derive(Serialize)]
@@ -245,6 +246,11 @@ pub enum ProviderError {
     Backup,
     #[error("cannot allocate a credential or revision id")]
     Random,
+    #[error("{problem} at {path}")]
+    Field {
+        path: String,
+        problem: Box<ProviderError>,
+    },
     #[error("invalid provider configuration")]
     Invalid,
     #[error("provider file was written by a newer version")]

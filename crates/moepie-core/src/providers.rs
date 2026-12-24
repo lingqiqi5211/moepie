@@ -2,6 +2,7 @@
 
 mod addresses;
 mod config;
+mod diagnostics;
 mod keys;
 mod plans;
 mod presets;

@@ -36,7 +36,7 @@ impl ProviderSet {
         if !bytes.trim_ascii_start().starts_with(b"{") {
             return Err(ProviderError::Invalid);
         }
-        let mut result: Self = serde_json::from_slice(bytes).map_err(|_| ProviderError::Invalid)?;
+        let mut result: Self = super::diagnostics::decode(bytes)?;
         result.validate()?;
         Ok(result)
     }
@@ -47,13 +47,14 @@ impl ProviderSet {
 
     pub(super) fn validate(&mut self) -> Result<(), ProviderError> {
         if self.version != Self::VERSION {
-            return Err(ProviderError::Version);
+            return Err(ProviderError::Version.at("version"));
         }
         let mut ids = HashSet::new();
-        for p in &mut self.providers {
-            p.validate()?;
+        for (index, p) in self.providers.iter_mut().enumerate() {
+            p.validate()
+                .map_err(|e| e.at(format!("providers[{index}]")))?;
             if !ids.insert(&p.id) {
-                return Err(ProviderError::Id);
+                return Err(ProviderError::Id.at(format!("providers[{index}].id")));
             }
         }
         Ok(())
@@ -193,28 +194,33 @@ impl ProviderSettings {
             || self.id.contains('/')
             || matches!(self.id.as_str(), "magpie" | "group")
         {
-            return Err(ProviderError::Id);
+            return Err(ProviderError::Id.at("id"));
         }
         if self.name.trim().is_empty() {
             self.name.clone_from(&self.id);
         }
         check_models(&self.models)?;
         self.check_keys()?;
-        check_proxy(self.proxy.as_deref())?;
+        check_proxy(self.proxy.as_deref()).map_err(|e| e.at("proxy"))?;
         self.check_request_fields()?;
         self.endpoints.normalize(self.preset.as_deref())?;
-        normalize_base(&mut self.decide, None, None)?;
+        normalize_base(&mut self.decide, None, None).map_err(|e| e.at("decide"))?;
         presets().addresses.complete(self);
         let project = self
             .preset
             .as_deref()
             .is_some_and(|id| presets().project_credentials(id));
         let has_url = self.endpoints.urls().next().is_some() || self.decide.is_some();
-        if project && (!self.keys.is_empty() || has_url)
-            || self.account_only && has_url
-            || !project && !self.account_only && !has_url
-        {
-            return Err(ProviderError::Endpoint);
+        if project && !self.keys.is_empty() {
+            return Err(ProviderError::Endpoint.at("keys"));
+        }
+        if (project || self.account_only) == has_url {
+            let field = if self.decide.is_some() {
+                "decide"
+            } else {
+                "endpoints"
+            };
+            return Err(ProviderError::Endpoint.at(field));
         }
         if let Some(api) = self.base_api.as_deref() {
             let selected = match api {
@@ -223,20 +229,23 @@ impl ProviderSettings {
                 "anthropic" => &self.endpoints.anthropic,
                 "gemini" => &self.endpoints.gemini,
                 "decide" => &self.decide,
-                _ => return Err(ProviderError::Endpoint),
+                _ => return Err(ProviderError::Endpoint.at("baseAPI")),
             };
             if selected.is_none() {
                 self.base_api = None;
             }
         }
-        if self.options.first_token_seconds > MAX_FIRST_TOKEN
-            || !(-1..=MAX_PATIENCE).contains(&self.options.patience_seconds)
-            || !matches!(
-                self.auth_header.as_deref(),
-                None | Some("" | "x-api-key" | "bearer")
-            )
-        {
-            return Err(ProviderError::Options);
+        if self.options.first_token_seconds > MAX_FIRST_TOKEN {
+            return Err(ProviderError::Options.at("options.firstTokenSeconds"));
+        }
+        if !(-1..=MAX_PATIENCE).contains(&self.options.patience_seconds) {
+            return Err(ProviderError::Options.at("options.patienceSeconds"));
+        }
+        if !matches!(
+            self.auth_header.as_deref(),
+            None | Some("" | "x-api-key" | "bearer")
+        ) {
+            return Err(ProviderError::Options.at("authHeader"));
         }
         Ok(())
     }
@@ -259,10 +268,23 @@ impl Endpoints {
     }
 
     fn normalize(&mut self, preset: Option<&str>) -> Result<(), ProviderError> {
-        normalize_base(&mut self.chat, Some(Protocol::Chat), preset)?;
-        normalize_base(&mut self.responses, Some(Protocol::Responses), preset)?;
-        normalize_base(&mut self.anthropic, Some(Protocol::Anthropic), preset)?;
-        normalize_base(&mut self.gemini, Some(Protocol::Gemini), preset)
+        for (base, protocol, name) in [
+            (&mut self.chat, Protocol::Chat, "endpoints.chat"),
+            (
+                &mut self.responses,
+                Protocol::Responses,
+                "endpoints.responses",
+            ),
+            (
+                &mut self.anthropic,
+                Protocol::Anthropic,
+                "endpoints.anthropic",
+            ),
+            (&mut self.gemini, Protocol::Gemini, "endpoints.gemini"),
+        ] {
+            normalize_base(base, Some(protocol), preset).map_err(|e| e.at(name))?;
+        }
+        Ok(())
     }
 }
 
@@ -336,11 +358,10 @@ fn normalize_base(
 
 pub(super) fn check_models(models: &[String]) -> Result<(), ProviderError> {
     let mut seen = HashSet::new();
-    if models
-        .iter()
-        .any(|m| !super::valid_name(m) || !seen.insert(m))
-    {
-        return Err(ProviderError::Models);
+    for (i, model) in models.iter().enumerate() {
+        if !super::valid_name(model) || !seen.insert(model) {
+            return Err(ProviderError::Models.at(format!("models[{i}]")));
+        }
     }
     Ok(())
 }
