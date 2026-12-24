@@ -103,6 +103,7 @@ async fn count(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
         .await;
     assert_eq!(call.uri, COUNT);
     assert_eq!(call.headers["x-api-key"], "key-msg-test");
+    assert_eq!(call.headers["authorization"], "Bearer key-msg-test");
     let v: Value = serde_json::from_slice(&call.body).unwrap();
     assert_eq!(v["model"], "m");
     assert_eq!(
@@ -331,7 +332,7 @@ async fn native(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     assert_eq!(call.headers["anthropic-version"], "2025-01-01");
     assert_eq!(call.headers["anthropic-beta"], "a,b,c");
     assert_eq!(call.headers["x-api-key"], "key-all-test");
-    assert!(!call.headers.contains_key("authorization"));
+    assert_eq!(call.headers["authorization"], "Bearer key-all-test");
     assert_eq!(call.body, req.replace(CLAUDE, "claude-sonnet-4-5"));
     assert_eq!(
         r.text().await.unwrap(),

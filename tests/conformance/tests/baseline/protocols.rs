@@ -234,6 +234,7 @@ pub(super) async fn matrix(g: &Gateway, up: &mut Upstream, cases: &mut Cases, sh
                     Gemini => assert_eq!(call.headers["x-goog-api-key"], "provider-gemini"),
                     Anthropic => {
                         assert_eq!(call.headers["x-api-key"], "provider-anthropic");
+                        assert_eq!(call.headers["authorization"], "Bearer provider-anthropic");
                         assert_eq!(call.headers["anthropic-version"], "2023-06-01");
                     }
                     Chat => assert_eq!(call.headers["authorization"], "Bearer provider-chat"),

@@ -185,7 +185,7 @@ pub(super) async fn infer(
         .header(ACCEPT, "application/json, text/event-stream")
         .body(payload);
     if dest == Protocol::Messages {
-        request = messages::headers(request, &headers, provider.key());
+        request = messages::headers(request, url, &headers, provider.key());
     } else if let Some(key) = provider.key() {
         request = request.bearer_auth(key);
     }

@@ -89,6 +89,7 @@ pub(super) async fn forward(
 
 pub(super) fn headers(
     mut req: RequestBuilder,
+    url: &reqwest::Url,
     incoming: &HeaderMap,
     key: Option<&str>,
 ) -> RequestBuilder {
@@ -114,9 +115,16 @@ pub(super) fn headers(
     }
     if let Some(key) = key {
         req = req.header("x-api-key", key);
+        if url.host_str() != Some("api.anthropic.com") {
+            req = req.bearer_auth(key);
+        }
     }
     req
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit-rust/src/messages_headers.rs"]
+mod tests;
 
 fn error(status: StatusCode, message: &'static str) -> Response {
     crate::failure(status, message, true)
@@ -161,7 +169,7 @@ pub(super) async fn count(
         .expect("validated endpoint")
         .push("count_tokens");
     let key = model.provider.key();
-    let req = headers(g.client.post(url), &incoming, key)
+    let req = headers(g.client.post(url.clone()), &url, &incoming, key)
         .header(CONTENT_TYPE, "application/json")
         .body(payload.clone());
     let mut upstream = match tokio::time::timeout(Duration::from_secs(600), req.send()).await {
