@@ -396,6 +396,9 @@ impl Stream {
     // Never infer a missing argument or delimiter when the provider itself
     // reports a cutoff. Treat a sequence with an unfinished tail atomically.
     pub(crate) fn stop(&mut self, reason: crate::ir::Stop) -> Finish {
+        if self.native && self.held.is_empty() {
+            self.space.clear();
+        }
         let strict = matches!(reason, crate::ir::Stop::Limit | crate::ir::Stop::Filter);
         if !self.held.is_empty()
             && (self.native || !marks::bare_opener(&self.held))

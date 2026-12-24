@@ -452,6 +452,54 @@ fn native_responses_drop_the_same_suffix_from_every_snapshot() {
 }
 
 #[test]
+fn nothing_follows_a_native_chat_call_for_spaces_or_a_dsml_close() {
+    use Protocol::*;
+    use moepie_protocol::reply::Translation;
+    let call = json!({"index":0,"type":"function","id":"call_n","function":{"name":"run","arguments":"{}"}});
+    for debris in ["\n", "\n \n", "\n</｜｜DSML｜｜ calls>"] {
+        let mut raw = frame(
+            &json!({"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[call]}}]}),
+        );
+        for c in debris.chars() {
+            raw += &delta(Chat, &c.to_string());
+        }
+        raw += &frame(&json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}));
+        raw += "data: [DONE]\n\n";
+        let out = send(&mut relay(Chat), &raw, true);
+        let events = rows(&out.replace("data: [DONE]", ""));
+        assert_eq!(events.len(), 2, "{out}");
+        assert_eq!(events[0]["choices"][0]["delta"]["tool_calls"][0], call);
+        for client in [Responses, Messages, Gemini] {
+            let mut t = Translation::new(client, Chat, "m", true, "turn", 0)
+                .with_tools(Names::new(["run"]), "turn");
+            let out = String::from_utf8(t.push(raw.as_bytes()).unwrap()).unwrap();
+            let events = rows(&out);
+            assert!(t.complete() && out.contains("run"), "{out}");
+            match client {
+                Responses => assert_eq!(
+                    events
+                        .iter()
+                        .filter(|e| e["type"] == "response.output_item.added")
+                        .map(|e| &e["item"]["type"])
+                        .collect::<Vec<_>>(),
+                    vec!["function_call"]
+                ),
+                Messages => assert_eq!(
+                    events
+                        .iter()
+                        .filter(|e| e["type"] == "content_block_start")
+                        .map(|e| &e["content_block"]["type"])
+                        .collect::<Vec<_>>(),
+                    vec!["tool_use"]
+                ),
+                Gemini => assert!(!out.contains(r#""text":"#), "{out}"),
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
+#[test]
 fn messages_and_gemini_preserve_written_argument_bytes_and_thinking() {
     let args = r#"{"z":1.50, "a":12345678901234567890123}"#;
     let s = format!(r#"<tool_call>{{"name":"run","arguments":{args}}}</tool_call>"#);
