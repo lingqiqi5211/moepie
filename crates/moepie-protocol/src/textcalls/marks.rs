@@ -95,10 +95,33 @@ enum Code {
     Fence(u8, usize),
 }
 
+// Track Markdown containers across packet boundaries without retaining the line.
+#[derive(Default)]
+enum Prefix {
+    #[default]
+    Margin,
+    Number,
+    Bullet,
+    Text,
+}
+
+impl Prefix {
+    fn push(&mut self, c: char) {
+        use Prefix::*;
+        *self = match (&self, c) {
+            (_, '\r' | '\n') | (Margin, '>') => Margin,
+            (Margin | Bullet, ' ' | '\t') => Margin,
+            (Margin, '-' | '+' | '*') | (Number, '.' | ')') => Bullet,
+            (Margin | Number, '0'..='9') => Number,
+            _ => Text,
+        };
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Prose {
     code: Code,
-    mid_line: bool,
+    prefix: Prefix,
     run: u8,
     length: usize,
     escape: bool,
@@ -112,16 +135,17 @@ impl Prose {
             return;
         }
         let n = std::mem::take(&mut self.length);
+        let margin = matches!(self.prefix, Prefix::Margin);
         match self.code {
             Code::Inline(width) if n == width && self.run == b'`' => self.code = Code::Plain,
-            Code::Fence(c, width) if c == self.run && n >= width => self.code = Code::Plain,
-            Code::Plain if n >= 3 && (!self.mid_line || self.run == b'~') => {
-                self.code = Code::Fence(self.run, n)
+            Code::Fence(c, width) if margin && c == self.run && n >= width => {
+                self.code = Code::Plain
             }
+            Code::Plain if margin && n >= 3 => self.code = Code::Fence(self.run, n),
             Code::Plain if self.run == b'`' => self.code = Code::Inline(n),
             _ => (),
         }
-        self.mid_line = true;
+        self.prefix = Prefix::Text;
     }
 
     pub fn find(&mut self, s: &str) -> Option<usize> {
@@ -134,13 +158,9 @@ impl Prose {
                 self.length += 1;
             } else {
                 self.end_run();
-                if matches!(c, '\r' | '\n') {
-                    if matches!(self.code, Code::Inline(_)) {
-                        self.code = Code::Plain;
-                    }
-                    self.mid_line = false;
-                } else if !c.is_whitespace() {
-                    self.mid_line = true;
+                self.prefix.push(c);
+                if matches!(c, '\r' | '\n') && matches!(self.code, Code::Inline(_)) {
+                    self.code = Code::Plain;
                 }
                 if c == '<' && matches!(self.code, Code::Plain) && !self.escape && possible(&s[i..])
                 {

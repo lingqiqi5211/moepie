@@ -245,6 +245,33 @@ fn inline_code_ends_at_its_own_width_or_newline() {
 }
 
 #[test]
+fn fences_require_a_line_or_container_margin() {
+    for marker in ["```", "~~~~"] {
+        for margin in ["", "   ", "  > - ", "12. ", "1) > ", "+ ", "* "] {
+            let p = format!(
+                "{margin}{marker}xml\nmentions {marker} here\n<tool_call>run</tool_call>\n"
+            );
+            check(&p, &["run"], &p, &[]);
+            let closed = format!("{p}{margin}{marker}{marker}\n");
+            check(
+                &format!("{closed}<tool_call>run</tool_call>"),
+                &["run"],
+                &closed,
+                &[("run", "{}")],
+            );
+        }
+    }
+    for prefix in ["rated ~~~ fine\n", "~~~~~ phrase\n~~~~~\nx ~~~ ", "12~~~ "] {
+        check(
+            &format!("{prefix}<tool_call>run</tool_call>"),
+            &["run"],
+            prefix,
+            &[("run", "{}")],
+        );
+    }
+}
+
+#[test]
 fn an_unpaired_tag_in_prose_does_not_disappear() {
     for opener in ["<tool_call>", "<function_calls>", "<minimax:tool_call>"] {
         let text = format!("The opening tag is {opener}\n");
