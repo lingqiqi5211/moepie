@@ -26,6 +26,7 @@ fn sqlite_full_rolls_back_the_whole_batch_on_disk() {
         ..small()
     };
     let e = insert(&mut db, &[call(small()), call(large)]).unwrap_err();
+    assert!(matches!(e, super::Error::Retry(_)));
     assert!(e.to_string().contains("database or disk is full"), "{e}");
     drop(db);
     let db = open(home.home()).unwrap();

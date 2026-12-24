@@ -244,6 +244,37 @@ fn failed_transaction_stops_the_writer_and_rolls_back_both_tables() {
 }
 
 #[test]
+fn busy_retries_the_pending_batch_and_recovers_without_reopening() {
+    let home = TestSandbox::new();
+    let book = SqliteLedger::open(home.home()).unwrap();
+    let db = Connection::open(book.database_path()).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    append(&book, "held");
+    let start = Instant::now();
+    loop {
+        match book.health() {
+            Err(Error::Retry(_)) => break,
+            Ok(()) if start.elapsed() < Duration::from_secs(4) => {
+                thread::sleep(Duration::from_millis(10))
+            }
+            result => panic!("expected a pending write, got {result:?}"),
+        }
+    }
+    append(&book, "queued");
+    assert_eq!(count(&db), 0);
+    db.execute_batch("ROLLBACK").unwrap();
+    book.flush().unwrap();
+    book.health().unwrap();
+    append(&book, "after");
+    book.flush().unwrap();
+    assert_eq!(count(&db), 3);
+    assert_eq!(
+        log(home.home()),
+        [sample("held"), sample("queued"), sample("after")]
+    );
+}
+
+#[test]
 fn a_locked_database_never_blocks_enqueue_or_changes_timing() {
     let home = TestSandbox::new();
     let book = SqliteLedger::open(home.home()).unwrap();

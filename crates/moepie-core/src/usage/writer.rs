@@ -2,9 +2,11 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 use rusqlite::Connection;
@@ -22,10 +24,42 @@ enum Message {
 #[derive(Default)]
 struct Health {
     failed: OnceLock<String>,
+    retrying: Mutex<Option<String>>,
+    closing: AtomicBool,
     export: Mutex<Option<String>>,
 }
 
 impl Health {
+    fn pending(&self) -> Result<(), Error> {
+        if let Some(error) = self
+            .retrying
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            return Err(Error::Retry(error));
+        }
+        Ok(())
+    }
+
+    fn commit(&self, db: &mut Connection, batch: &[Box<CompletedCall>]) -> Result<(), Error> {
+        let mut pause = Duration::from_millis(20);
+        loop {
+            match database::insert(db, batch) {
+                Ok(()) => {
+                    *self.retrying.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                    return Ok(());
+                }
+                Err(Error::Retry(message)) if !self.closing.load(Ordering::Acquire) => {
+                    *self.retrying.lock().unwrap_or_else(PoisonError::into_inner) = Some(message);
+                    thread::sleep(pause);
+                    pause = (pause * 2).min(Duration::from_millis(500));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     fn sync(&self, db: &Connection, dir: &Path) -> Result<(), Error> {
         let result = export::sync(db, dir);
         *self.export.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -48,6 +82,8 @@ impl SqliteLedger {
     pub fn open(directory: &Path) -> Result<Self, Error> {
         let dir = std::path::absolute(directory)?;
         let db = database::open(&dir)?;
+        // Surface contention promptly and keep the same batch for the next attempt.
+        db.busy_timeout(Duration::from_millis(250))?;
         export::sync(&db, &dir)?;
         let path = dir.join(database::FILE);
         let (queue, inbox) = mpsc::sync_channel(CAPACITY);
@@ -79,14 +115,15 @@ impl SqliteLedger {
             .map_or(Error::Stopped, Error::Database)
     }
 
-    /// Poll from diagnostics, never from the reply path. A database error
-    /// stops the worker. An export error is retried on each batch or flush.
+    /// Poll from diagnostics, never from the reply path. A transient failure
+    /// keeps the writer and its pending batch alive.
     pub fn health(&self) -> Result<(), Error> {
         if self.health.failed.get().is_some()
             || self.worker.as_ref().is_none_or(JoinHandle::is_finished)
         {
             return Err(self.stopped());
         }
+        self.health.pending()?;
         if let Some(message) = self
             .health
             .export
@@ -115,17 +152,36 @@ impl SqliteLedger {
 
     pub fn flush(&self) -> Result<(), Error> {
         let (send, done) = mpsc::channel();
-        self.queue
-            .as_ref()
-            .ok_or(Error::Stopped)?
-            .send(Message::Flush(send))
-            .map_err(|_| self.stopped())?;
-        done.recv().map_err(|_| self.stopped())?
+        let queue = self.queue.as_ref().ok_or(Error::Stopped)?;
+        let mut barrier = Message::Flush(send);
+        let start = Instant::now();
+        loop {
+            match queue.try_send(barrier) {
+                Ok(()) => break,
+                Err(TrySendError::Disconnected(_)) => return Err(self.stopped()),
+                Err(TrySendError::Full(msg)) => {
+                    if start.elapsed() >= database::WAIT {
+                        self.health.pending()?;
+                        return Err(Error::Full);
+                    }
+                    barrier = msg;
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+        loop {
+            match done.recv_timeout(database::WAIT) {
+                Ok(result) => return result,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(self.stopped()),
+                Err(mpsc::RecvTimeoutError::Timeout) => self.health.pending()?,
+            }
+        }
     }
 }
 
 impl Drop for SqliteLedger {
     fn drop(&mut self) {
+        self.health.closing.store(true, Ordering::Release);
         self.queue.take();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -147,7 +203,7 @@ fn write(mut db: Connection, dir: &Path, inbox: Receiver<Message>, health: &Heal
             }
         }
         if !batch.is_empty() {
-            if let Err(e) = database::insert(&mut db, &batch) {
+            if let Err(e) = health.commit(&mut db, &batch) {
                 // Publish the failure before dropping any pending barriers.
                 let _ = health.failed.set(e.to_string());
                 return;

@@ -26,6 +26,8 @@ pub enum Error {
     Storage(#[from] io::Error),
     #[error("usage database: {0}")]
     Database(String),
+    #[error("usage database temporarily unavailable: {0}")]
+    Retry(String),
     #[error("invalid usage data: {0}")]
     Invalid(&'static str),
     #[error("usage export: {0}")]
@@ -38,7 +40,19 @@ pub enum Error {
 
 impl From<rusqlite::Error> for Error {
     fn from(error: rusqlite::Error) -> Self {
-        Self::Database(error.to_string())
+        use rusqlite::ErrorCode::*;
+        match error.sqlite_error_code() {
+            Some(
+                DatabaseBusy
+                | DatabaseLocked
+                | DiskFull
+                | SystemIoFailure
+                | CannotOpen
+                | ReadOnly
+                | FileLockingProtocolFailed,
+            ) => Self::Retry(error.to_string()),
+            _ => Self::Database(error.to_string()),
+        }
     }
 }
 
