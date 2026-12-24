@@ -93,6 +93,7 @@ impl ProviderStore for ProviderFile {
             provider
                 .validate()
                 .map_err(|e| e.at(format!("providers[{}]", set.providers.len())))?;
+            provider.check_project_save()?;
             provider.generation = fresh_id()?;
             set.providers.push(provider);
             Ok(true)
@@ -114,6 +115,7 @@ impl ProviderStore for ProviderFile {
             }
             p.validate()
                 .map_err(|e| e.at(format!("providers[{index}]")))?;
+            p.check_project_save()?;
             if p.revision() == revision {
                 return Ok(false);
             }

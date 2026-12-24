@@ -14,7 +14,14 @@ doctest = false
 [lints]
 workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "test-util"] }
+
 [dependencies]
+base64.workspace = true
+percent-encoding.workspace = true
+ring.workspace = true
 flate2.workspace = true
 getrandom.workspace = true
 jiff.workspace = true
@@ -29,10 +36,7 @@ sha2.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 url.workspace = true
-tokio = { workspace = true, features = ["io-util", "process", "rt", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "process", "rt", "sync", "time"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true

@@ -24,6 +24,9 @@ pub(super) fn decisions_only(p: &ProviderSettings) -> bool {
     p.decide.is_some() && p.endpoints == Default::default()
 }
 pub(super) fn static_plan(p: &ProviderSettings, d: &Discovery) -> bool {
+    if p.is_vertex() {
+        return true;
+    }
     let Some(pr) = preset(p) else { return false };
     pr.no_list
         && d.models_url.trim().is_empty()
@@ -32,9 +35,12 @@ pub(super) fn static_plan(p: &ProviderSettings, d: &Discovery) -> bool {
 pub(super) fn plan_models(p: &ProviderSettings, db: &Metadata, ms: Vec<Model>) -> Vec<Model> {
     let Some(pr) = preset(p) else { return ms };
     let region = pr.region_for(&p.endpoints);
-    let ids = region
-        .and_then(|r| r.models.as_ref())
-        .or(pr.models.as_ref());
+    let vertex_ids = p.vertex().ok().flatten().map(|v| v.models());
+    let ids = vertex_ids.as_ref().or_else(|| {
+        region
+            .and_then(|r| r.models.as_ref())
+            .or(pr.models.as_ref())
+    });
     let prefix = pr.only.as_deref().unwrap_or_default();
     if prefix.is_empty() && (ids.is_none_or(Vec::is_empty) || !ms.is_empty()) {
         return ms;
@@ -122,6 +128,9 @@ pub(super) fn listed(
     live: Option<&Live>,
     cats: &[String],
 ) -> Vec<Model> {
+    if p.is_vertex() {
+        return plan_models(p, db, Vec::new());
+    }
     if decisions_only(p) {
         return decisions(p, live);
     }

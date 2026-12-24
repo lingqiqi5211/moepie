@@ -31,6 +31,8 @@ regex-lite = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
+ring = "0.17.14"
+percent-encoding = "2.3"
 serde_json = { version = "1.0", features = ["raw_value"] }
 serde_path_to_error = "0.1"
 sha2 = "0.10.9"

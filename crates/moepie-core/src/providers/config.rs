@@ -164,6 +164,9 @@ impl ProviderSettings {
     /// Readiness and the user's on/off switch are independent. Subscription and
     /// project credentials require their respective sign-in implementations.
     pub fn ready(&self, now: Timestamp) -> bool {
+        if self.is_vertex() {
+            return !self.account_only && matches!(self.vertex(), Ok(Some(_)));
+        }
         if self.account_only
             || self
                 .preset
@@ -203,6 +206,7 @@ impl ProviderSettings {
         self.check_keys()?;
         check_proxy(self.proxy.as_deref()).map_err(|e| e.at("proxy"))?;
         self.check_request_fields()?;
+        self.normalize_project()?;
         if self.is_remote() {
             self.normalize_remote().map_err(|e| e.at("endpoints"))?;
         } else {

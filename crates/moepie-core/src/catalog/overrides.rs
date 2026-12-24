@@ -198,6 +198,9 @@ impl Preferences {
                 apis.len() > 1 && apis.contains(a) && p.preset.as_deref() != Some("google-vertex")
             })
             .copied();
+        if p.is_vertex() {
+            m.apis = vec![crate::providers::vertex::Vertex::protocol(&upstream)];
+        }
         if let Some(api) = preferred_api {
             m.apis = vec![api];
         }

@@ -174,6 +174,7 @@ impl Preferences {
 #[derive(Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Discovery {
+    pub vertex: Option<crate::providers::vertex::Vertex>,
     #[serde(deserialize_with = "super::null_default")]
     pub catalog: String,
     #[serde(rename = "modelsURL")]
