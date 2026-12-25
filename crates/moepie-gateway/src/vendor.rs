@@ -1,6 +1,6 @@
-//! Same-endpoint key negotiation. A learned preference belongs to this
-//! immutable catalog only. It cannot follow a key into a different catalog.
+//! Same-endpoint negotiation is shared across catalogs of one listener.
 use crate::send::{SendError, execute};
+use crate::state::Credential;
 use axum::http::{
     HeaderMap, StatusCode,
     header::{ACCEPT, AUTHORIZATION},
@@ -20,8 +20,8 @@ use std::{
 pub(super) struct Learned(Arc<Mutex<Preferences>>);
 #[derive(Default)]
 struct Preferences {
-    auth: HashMap<String, Auth>,
-    coding: HashSet<String>,
+    auth: HashMap<Credential, Auth>,
+    coding: HashSet<Credential>,
 }
 
 pub(super) fn headers(
@@ -259,9 +259,23 @@ impl Learned {
         if !both && coding.is_none() {
             return execute(&client, request).await;
         }
+        // Only the gateway's freshly constructed headers reach this point.
+        // Take the identity before single() can remove either credential.
+        let headers = request.headers();
+        let key = headers
+            .get("x-api-key")
+            .map(|v| v.as_bytes())
+            .or_else(|| {
+                headers
+                    .get(AUTHORIZATION)?
+                    .as_bytes()
+                    .strip_prefix(b"Bearer ")
+            })
+            .unwrap_or_default();
+        let id = Credential::new(id, key);
         let (auth, plan) = {
             let prefs = self.0.lock().unwrap();
-            (prefs.auth.get(id).copied(), prefs.coding.contains(id))
+            (prefs.auth.get(&id).copied(), prefs.coding.contains(&id))
         };
         if both && let Some(mode) = auth {
             single(&mut request, mode);
@@ -283,7 +297,7 @@ impl Learned {
                 single(&mut attempt, mode);
                 let r = execute(&client, attempt).await?;
                 if !matches!(r.status().as_u16(), 401 | 403) {
-                    self.0.lock().unwrap().auth.insert(id.to_owned(), mode);
+                    self.0.lock().unwrap().auth.insert(id, mode);
                     return Ok(r);
                 }
                 if mode == Auth::Bearer {
@@ -301,7 +315,7 @@ impl Learned {
                 if let Ok(r) = execute(&client, request).await
                     && r.status().is_success()
                 {
-                    self.0.lock().unwrap().coding.insert(id.to_owned());
+                    self.0.lock().unwrap().coding.insert(id);
                     return Ok(r);
                 }
             }

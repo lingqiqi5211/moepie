@@ -1,6 +1,7 @@
 //! Per-listener HTTP history. A socket also has two private handles, even
 //! when its POST says store:false. Only stored POST replies enter this index.
 use crate::access::BODY_LIMIT;
+use crate::state::Credential as Route;
 use axum::{
     body::{Body, Bytes},
     http::StatusCode,
@@ -10,7 +11,6 @@ use futures_util::StreamExt;
 use moepie_core::providers::Provider;
 use moepie_protocol::continuation::{Event, Events, Input, Items, Response as Reply};
 use serde_json::value::RawValue;
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
     net::IpAddr,
@@ -22,11 +22,6 @@ const CAP: usize = 256 << 20;
 const TTL: Duration = Duration::from_secs(6 * 3600);
 const REPLY_MAX: usize = 64 << 20;
 
-#[derive(Clone, PartialEq, Eq)]
-struct Route {
-    provider: String,
-    key: [u8; 32],
-}
 impl Route {
     fn of(p: &Provider) -> Option<Self> {
         let url = p.responses.as_ref()?;
@@ -38,10 +33,7 @@ impl Route {
         ) {
             return None;
         }
-        Some(Self {
-            provider: p.id.clone(),
-            key: Sha256::digest(p.key().unwrap_or_default()).into(),
-        })
+        Some(Self::new(&p.id, p.key().unwrap_or_default().as_bytes()))
     }
 }
 

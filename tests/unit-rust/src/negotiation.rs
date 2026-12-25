@@ -87,6 +87,66 @@ async fn failed_coding_plan_keeps_the_payg_error() {
 }
 
 #[tokio::test]
+async fn negotiation_survives_catalog_replacement_only_for_the_same_provider_and_key() {
+    use crate::{Gateway, Sockets};
+    use moepie_core::providers::Catalog;
+    for coding in [false, true] {
+        let first = if coding {
+            (429, r#"{"code":1113}"#)
+        } else {
+            (401, "x-api-key and Authorization cannot both be used")
+        };
+        let (client, mut rx) = mock(vec![
+            first,
+            (200, "ok"),
+            (200, "ok"),
+            (200, "ok"),
+            (200, "ok"),
+        ])
+        .await;
+        let mut gateway = Gateway::new(Catalog::default(), Sockets::default(), client);
+        for (i, (id, token)) in [("p", "one"), ("p", "two"), ("q", "one"), ("p", "one")]
+            .into_iter()
+            .enumerate()
+        {
+            let config = serde_json::json!({"providers":[{"id":id,"models":["m"],"chat":"https://relay.example/v1","key":token}]});
+            gateway.catalog = Arc::new(Catalog::parse(config.to_string().as_bytes()).unwrap());
+            let provider = &gateway.catalog.resolve("m").unwrap().provider;
+            let key = provider.key().unwrap();
+            let req = if coding {
+                gateway
+                    .client
+                    .post("http://open.bigmodel.cn/api/paas/v4/chat/completions")
+                    .bearer_auth(key)
+            } else {
+                gateway
+                    .client
+                    .post("http://relay.example/v1/messages")
+                    .bearer_auth(key)
+                    .header("x-api-key", key)
+            };
+            let reply = gateway
+                .listener
+                .learned
+                .send(&provider.id, req.body("{}"))
+                .await
+                .unwrap();
+            assert_eq!(reply.text().await.unwrap(), "ok");
+            let (path, headers) = rx.try_recv().unwrap();
+            if coding {
+                assert_eq!(path.contains("/coding/"), i == 3);
+            } else {
+                assert_eq!(headers.contains_key(AUTHORIZATION), i != 3);
+            }
+            if i == 0 {
+                rx.try_recv().unwrap();
+            }
+        }
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
 async fn inspection_retains_the_first_64_kib() {
     for (status, prefix, check) in [
         (

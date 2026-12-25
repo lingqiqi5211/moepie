@@ -177,7 +177,7 @@ pub(super) async fn count(
     .headers(crate::vendor::bili(url.path(), &incoming))
     .header(CONTENT_TYPE, "application/json")
     .body(count);
-    let mut upstream = match g.learned.send(&model.provider.id, req).await {
+    let mut upstream = match g.listener.learned.send(&model.provider.id, req).await {
         Ok(up) => up,
         _ => {
             return crate::rejection(

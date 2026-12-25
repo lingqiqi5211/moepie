@@ -95,7 +95,7 @@ pub(super) async fn responses(
 }
 
 pub(super) async fn turn(g: Gateway, peer: IpAddr, headers: HeaderMap, body: Bytes) -> Response {
-    let Some((body, pending)) = g.history.begin(peer, body) else {
+    let Some((body, pending)) = g.listener.history.begin(peer, body) else {
         return crate::error(StatusCode::PAYLOAD_TOO_LARGE, "request exceeds 512 MiB");
     };
     parsed(g, headers, body, Protocol::Responses, pending, false).await

@@ -41,6 +41,7 @@ impl Backend {
         if let Some(delta) = delta {
             let attempt = request.try_clone().expect("no body yet").body(delta);
             let upstream = g
+                .listener
                 .learned
                 .prepared(&provider.id, attempt, &transport)
                 .await?;
@@ -51,7 +52,8 @@ impl Backend {
                 return Err(refusal);
             }
         }
-        g.learned
+        g.listener
+            .learned
             .prepared(&provider.id, request.body(body), &transport)
             .await
     }
