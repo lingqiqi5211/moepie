@@ -40,10 +40,10 @@ Comparison with `53919f2f82` (0.1.17). Rust test names below are in `tests/unit-
 
 `go_hold_writer` reads `hold/go-53919.json`. Each row is a single write into `newHoldWriter(recorder, true)` with `streams`, `emptyFails` and an unsent `keptAlive` for the specified protocol. Call `WriteHeader(200)`, `Write`, `settle`, then `release` only on success. Cases 6–7 use JSON, 10 sets `wantWhole`, 11 omits Content-Type, and the others use SSE. Compare release, category, effective status and recorder bytes.
 
-Case 5 includes a Responses filter stop after text followed by another terminal event. Forward both unchanged. Dropping the body after receiving a terminal record counts as completion, not cancellation.
+Case 5 includes a Responses filter stop after text followed by another terminal event. Forward both unchanged. Dropping the body after receiving a terminal record counts as completion, not cancellation. A relay may leave the socket open. Stop waiting after five seconds of silence past a terminal record; give an uncommitted native refusal stop up to five seconds in total to collect final usage and the terminator. Explicit errors never wait for a tail.
 
 Case 11 differs for Chat, Messages, Responses and Gemini: the isolated Go writer immediately passed untyped bytes before keepalive. The hold stage must also serve untyped providers before that point, so it sniffs the prefix and rejects the same 429 event without emitting any reply bytes. The original four observations are retained unchanged.
 
 ## Resume here
 
-Run the mutation and platform checks, review the results and stop for 5d-2 acceptance. The caller still owns wiring.
+All 22 initial mutations were detected. Recheck failure facts and open streams after the named-status and refusal-tail changes. Run the platform checks and stop for 5d-2 acceptance. The caller still owns wiring.

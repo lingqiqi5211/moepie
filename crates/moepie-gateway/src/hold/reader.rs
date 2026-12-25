@@ -33,7 +33,13 @@ pub(super) struct Reader {
 
 impl Reader {
     pub fn new(source: reqwest::Response, r: &HoldRules, last: Option<Instant>) -> Self {
-        let error = source.status().as_u16() >= 400;
+        // A protocol adapter can carry the original error status over HTTP 200.
+        let error = source.status().as_u16() >= 400
+            || source
+                .headers()
+                .get("x-magpie-named-status")
+                .and_then(|s| s.to_str().ok()?.parse::<u16>().ok())
+                .is_some_and(|s| (400..600).contains(&s));
         let declared_json = source
             .headers()
             .get(CONTENT_TYPE)
@@ -52,7 +58,8 @@ impl Reader {
                 .first_wait
                 .filter(|t| !t.is_zero() && !error && !declared_json)
                 .and_then(|t| r.started.checked_add(t)),
-            comment: quiet.then(|| last.map_or(r.started + FIRST_COMMENT, |t| t + HELD)),
+            comment: (quiet && !declared_json)
+                .then(|| last.map_or(r.started + FIRST_COMMENT, |t| t + HELD)),
             heard: Instant::now(),
             limit: r.whole_limit,
         }
@@ -67,6 +74,10 @@ impl Reader {
     }
     pub fn started(&mut self) {
         self.deadline = None;
+    }
+    pub fn ended(&mut self) {
+        self.comment = None;
+        self.started();
     }
     pub fn passing(&mut self) {
         self.started();

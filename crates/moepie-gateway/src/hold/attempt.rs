@@ -79,6 +79,11 @@ pub(super) async fn start(
                 let (e, problem) = a.observe(&b);
                 a.output.extend_from_slice(&b);
                 if let Some(k) = problem {
+                    if k == Failed::Refused && e.content.stop && !e.content.terminal {
+                        // Already a refusal: a stalled relay cannot delay the
+                        // next attempt indefinitely waiting for optional usage.
+                        let _ = tokio::time::timeout(super::reader::HELD, a.refusal_tail()).await;
+                    }
                     if k != Failed::Looped || a.rules.whole || !a.visible && !a.rules.last {
                         return a.reject(k, e.fault, alive);
                     }
@@ -117,6 +122,27 @@ pub(super) async fn start(
 }
 
 impl Attempt {
+    // A native refusal stop is still a reply. Preserve the provider's usage
+    // and terminator for billing and for a caller returning the last refusal.
+    // Never wait for more on an error event; some relays leave it open.
+    async fn refusal_tail(&mut self) {
+        self.reader.ended();
+        loop {
+            let room = self.rules.whole_limit.saturating_sub(self.output.len());
+            if room == 0 {
+                break;
+            }
+            self.reader.remaining(room);
+            let Piece::Event(bytes) = self.reader.next(false).await else {
+                break;
+            };
+            self.output.extend_from_slice(&bytes);
+            let e = Event::read(&bytes, &self.rules, &mut self.usage);
+            if e.content.terminal || e.fault.is_some() {
+                break;
+            }
+        }
+    }
     fn expired(&self, elapsed: super::Duration) -> bool {
         let long = self.buffered
             || self.thinking
@@ -141,7 +167,9 @@ impl Attempt {
             problem = Some(Failed::Looped);
         }
         self.clock.observe(c, self.rules.started, b.len());
-        if c.text || c.tool || c.thought || c.terminal {
+        if c.terminal {
+            self.reader.ended();
+        } else if c.text || c.tool || c.thought {
             self.reader.started();
         }
         self.buffered |= e.kind == "response.metadata"
@@ -170,7 +198,7 @@ impl Attempt {
             }
         } else if let Ok(v) = serde_json::from_slice(&b) {
             events::counters(self.rules.protocol, &v, &mut self.usage);
-        } else if !error && self.rules.whole && !b.is_empty() {
+        } else if !error && !marked && self.rules.whole && !b.is_empty() {
             return Held::Failed(self.failure(Failed::Cut, None, b, alive.committed()));
         }
         if inspect && let Some(mut f) = fault(self.rules.vendor, self.status, &self.headers, &b) {
@@ -371,7 +399,15 @@ impl Delivery {
             self.finish(Ended::Complete, None);
             return None;
         }
-        match a.reader.next(true).await {
+        // A few relays keep the socket open after their terminal event.
+        let next = if a.terminal {
+            tokio::time::timeout(super::reader::HELD, a.reader.next(true))
+                .await
+                .unwrap_or(Piece::End)
+        } else {
+            a.reader.next(true).await
+        };
+        match next {
             Piece::Event(b) => {
                 a.reader.passing();
                 let (mut e, problem) = a.observe(&b);

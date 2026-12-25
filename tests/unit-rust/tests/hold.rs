@@ -239,6 +239,36 @@ async fn failure_bytes_and_refusal_facts() {
     let f = failed(attempt(json, rules(Messages)).await);
     assert_eq!(f.usage.unwrap().output, Some(7));
     assert!(f.refusal.is_some());
+    let used = "data: {\"usage\":{\"completion_tokens\":19},\"choices\":[]}\n\n";
+    for mode in 0..4 {
+        let frames = [THINK, FILTER, used, DONE];
+        let f = failed(
+            hold(
+                chunks(&frames, mode),
+                rules(Chat),
+                &mut KeepAlive::default(),
+            )
+            .await,
+        );
+        assert_eq!(f.kind, Failed::Refused);
+        assert_eq!(f.body, frames.concat());
+        assert_eq!(f.usage.unwrap().output, Some(19));
+    }
+    let up = Response::builder()
+        .header("x-magpie-named-status", "503")
+        .body(TEXT)
+        .unwrap();
+    let f = failed(hold(up.into(), rules(Chat), &mut KeepAlive::default()).await);
+    assert_eq!((f.status, f.effective_status), (200, 503));
+    assert_eq!(f.body, TEXT);
+    let up = Response::builder()
+        .status(403)
+        .header("x-magpie-refused", "1")
+        .body("denied")
+        .unwrap();
+    let f = failed(hold(up.into(), rules(Chat), &mut KeepAlive::default()).await);
+    assert_eq!(f.kind, Failed::Refused);
+    assert_eq!(f.headers["x-magpie-refused"], "1");
     let up = Response::builder()
         .header("x-magpie-refused", "1")
         .header("x-magpie-zdr-refused", "1")
@@ -288,6 +318,34 @@ async fn open_error_and_large_success() {
     .await
     .unwrap();
     assert_eq!(failed(h).effective_status, 429);
+    let finish_error = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"error\"}]}\n\n";
+    let f = failed(
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            hold(
+                pending(finish_error),
+                rules(Chat),
+                &mut KeepAlive::default(),
+            ),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!((f.kind, f.effective_status), (Failed::StreamError, 502));
+    let mut alive = KeepAlive::default();
+    let f = tokio::time::timeout(
+        Duration::from_secs(6),
+        hold(pending(FILTER), rules(Chat), &mut alive),
+    )
+    .await
+    .unwrap();
+    assert_eq!(failed(f).kind, Failed::Refused);
+    let p = ready(hold(pending(DONE), rules(Chat), &mut alive).await);
+    let (out, o) = tokio::time::timeout(Duration::from_secs(6), collect(p))
+        .await
+        .unwrap();
+    assert_eq!(out, DONE);
+    assert_eq!(o.ended, Ended::Complete);
     let p = ready(
         tokio::time::timeout(
             Duration::from_secs(1),
