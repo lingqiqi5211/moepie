@@ -126,6 +126,12 @@ fn only_a_storing_route_with_the_same_key_and_item_count_gets_the_delta() {
     ] {
         assert!(stores_responses(host, "/", None));
     }
+    assert!(!stores_responses("notopenai.azure.com", "/", None));
+    assert!(!stores_responses(
+        "relay.example",
+        "/",
+        Some("notopenai.azure.com")
+    ));
     assert!(stores_responses(
         "ark.cn-beijing.volces.com",
         "/api/v3/responses",
