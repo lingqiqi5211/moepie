@@ -66,6 +66,11 @@ impl AppendFile {
         self.0.write_all(bytes)
     }
 
+    /// A copy keeps the time of its original. Set it after the last append.
+    pub fn set_modified(&self, time: std::time::SystemTime) -> io::Result<()> {
+        self.0.set_modified(time)
+    }
+
     pub fn sync(&self) -> io::Result<()> {
         self.0.sync_all()
     }
