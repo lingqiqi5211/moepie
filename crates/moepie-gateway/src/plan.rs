@@ -247,8 +247,17 @@ pub fn plan(
     if let Some((group, members)) = root {
         rules::apply(&mut result, group, members, &work);
     }
-    if !ask.pin.trim().is_empty() {
-        work.pin(&mut result, ask.pin.trim())?;
+    let pin = ask.pin.trim();
+    if !pin.is_empty()
+        && let Err(refusal) = work.pin(&mut result, pin)
+    {
+        // A rejected request never reaches the attempt loop's release path.
+        if view.planning.mode == routes::Mode::Advance
+            && let Some((session, table)) = view.session
+        {
+            table.opened(session.key(view.identity.map_or("", |id| &id.key_id), &result.scope));
+        }
+        return Err(refusal);
     }
     rules::roomy(&mut result, &work);
     work.probe(&mut result);
