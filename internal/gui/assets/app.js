@@ -18168,7 +18168,8 @@ function familyQuota(sub) {
 // holdsLine: a window's whole, reckoned from the calls seen for the account
 // since it began (or from an in-window delta) over the share used
 // (WindowHolds), and in its tooltip how, and why it reads low if the account
-// is used elsewhere too.
+// is used elsewhere too. Use elsewhere that its readings show is left out of
+// it (outside), and said so.
 function holdsLine(h) {
   const cost = (c) => fmtCost({ cost: c });
   const line = el("span", "quota-holds");
@@ -18176,6 +18177,7 @@ function holdsLine(h) {
   line.append(el("span", "", t("Whole ≈ {n} tokens", { n: fmtN(h.tokens) }) + (priced ? " ·" : "")));
   if (priced) line.append(" ", el("span", "", "≈ " + cost(h.cost)));
   if (h.delta) line.append(" ", el("span", "quota-holds-delta", t("delta est.")));
+  if (h.outside > 0) line.append(" ", el("span", "quota-holds-delta", h.low ? t("use elsewhere left out, may read low") : t("use elsewhere left out")));
   const hr = h.routed || {};
   const directNote = hr.directCalls > 0 ? t(" (incl. {n} direct)", { n: hr.directCalls }) : "";
   line.title = [
@@ -18184,7 +18186,10 @@ function holdsLine(h) {
     h.delta
       ? t("Delta-estimated from {tokens} tokens in {calls} calls over a {used} increase since {since}", { tokens: fmtN(hr.tokens || 0), calls: hr.calls || 0, used: Math.round(h.used) + "%", since: quotaCycleDate(Date.parse(h.since)) }) + directNote
       : t("Reckoned from what magpie routed through this account in this window: {tokens} tokens in {calls} calls, {cache} cache reads, over the {used} the vendor says is used", { tokens: fmtN(hr.tokens || 0), calls: hr.calls || 0, cache: fmtN(hr.cacheRead || 0), used: Math.round(h.used) + "%" }) + directNote,
-    t("Only magpie's calls are counted: if this account is also used elsewhere, this reads low"),
+    ...(h.outside > 0 ? [
+      t("This account is used elsewhere too: about {n}% of what is used of this window went through here, and the whole is reckoned from that part alone", { n: Math.round(100 * (1 - h.outside / h.used)) }),
+      h.low ? t("It may have been used elsewhere at the same time as here too, so the whole may be larger than this") : t("Where it is used here and elsewhere at the same time, this still reads low"),
+    ] : [t("Only magpie's calls are counted: if this account is also used elsewhere, this reads low")]),
     t("A heavier model fills a window sooner: this holds for the models used so far"),
   ].join("\n");
   return line;
@@ -18216,12 +18221,15 @@ const holdsWhy = {
   log: () => t("It began before magpie's request log, so some of its calls weren't seen"),
   none: () => t("magpie hasn't routed a call through this account in it yet"),
   credits: () => t("A call in it may have been paid from credits or extra usage, not from the window"),
+  outside: () => t("This account is used elsewhere too, and too little of this window was used here alone to go by"),
 };
 // holdsUnknownLine: a window whose whole the server couldn't reckon
 // (#2045): "not enough data", muted, and why in its tooltip, where it said
-// nothing before and a reader couldn't tell a gap from a fault.
+// nothing before and a reader couldn't tell a gap from a fault. An account
+// used elsewhere too says that in the line itself: more calls here alone
+// don't mend it.
 function holdsUnknownLine(why) {
-  const line = el("span", "quota-holds-why", t("Whole: not enough data"));
+  const line = el("span", "quota-holds-why", why === "outside" ? t("Whole: also used elsewhere, not enough data") : t("Whole: not enough data"));
   line.title = t("The whole window can't be estimated from magpie's calls yet") + "\n" + holdsWhy[why]();
   return line;
 }
@@ -18351,7 +18359,7 @@ function quotaWindows(sub) {
       // a past cycle's whole is reckoned at its own last reading (#2009)
       if (sub.history) line.title = t("Estimated from the window that began {start}, read {at}", { start: quotaCycleDate(Date.parse(w.holds.since)), at: quotaCycleDate(w.recordedAt) }) + "\n" + line.title;
       r.append(line);
-    } else if (whole && !(w.routed?.calls > 0) && w.holdsWhy && holdsWhy[w.holdsWhy]) {
+    } else if (whole && (!(w.routed?.calls > 0) || w.holdsWhy === "outside") && w.holdsWhy && holdsWhy[w.holdsWhy]) {
       // and where it can't be told, so, and why in its tooltip (#2045)
       if (!r) quota.append(r = el("div", "quota-reset"));
       r.append(holdsUnknownLine(w.holdsWhy));

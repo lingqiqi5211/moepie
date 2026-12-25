@@ -453,8 +453,40 @@ it; multiple resets between readings and refills hidden by subsequent
 spending cannot be recovered. Sampling compression and sync merging keep
 readings on both sides of detected boundaries.
 
-Whole-window estimates in [`window_holds.go`](../../internal/usage/window_holds.go)
-leave out a window whose calls fall in one of the account's dry runs, since a
+A whole-window estimate is what magpie routed through the account in the
+window over the share its vendor says is used, so use of the account
+elsewhere (another person's, another computer's) made it read low: an
+account two people had used up told magpie's own spend as its whole.
+[`window_outside.go`](../../internal/usage/window_outside.go) finds that use
+in the window's kept readings, cut into the stretches between them
+(`stretchesOf`, which the window's money, `fitSpend`, is read by too):
+
+- A fall with no call of magpie's in its stretch, nor one that ended in the
+  10 minutes before (`outsideLag`: a vendor reads late), is use elsewhere.
+  3 points and 5% of the fall show it.
+- The rest is put in blocks of 4 points, since a rounded percent is off by up
+  to one. Use elsewhere beside magpie's calls only lowers what a point held
+  in a block, so the upper edge of the blocks (those within 30% of the top
+  three, 3 blocks and 12 points at least) is taken for what a point holds,
+  model by model where the blocks tell them apart. Under 85% of the blocks'
+  mean it means overlap, and only magpie's part of them is counted.
+- With no such fall, blocks of one model alone can show it (a machine that
+  never stops), and only where magpie made under 60% of them.
+- With no use elsewhere found, the estimate is as it was: one user's is never
+  moved to the upper edge.
+
+What was used elsewhere is told as `holds.outside`, in points of the share,
+and the whole is reckoned from the rest. `holds.low` says it may still read
+low: the blocks show overlap, or the use elsewhere, had it kept its pace
+beside magpie's calls, is over 20% of the fall. Then too few blocks to read an
+edge from are `holdsWhy: "outside"` and no figure.
+`HistoricalWindowHolds` and the in-window delta (`fillDeltaHolds`) go through
+the same. Use elsewhere only ever at the same time as magpie's, or behind a
+few readings a day, can't be told from the readings; the card's tooltip says
+the figure then reads low. `TestOutsideUseSimulated` (`-v` prints the error of
+each case before and now) is where the figures above come from.
+
+These estimates leave out a window whose calls fall in one of the account's dry runs, since a
 call answered there may have been paid from credits or extra usage (#2010,
 NorethSea). A dry run is its window's, kept under the window's line name
 (`LineName`, as history keeps it), and only a call that window counts

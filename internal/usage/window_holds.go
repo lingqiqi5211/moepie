@@ -38,7 +38,7 @@ func WithWindowHolds(qs []provider.SubscriptionQuota, now time.Time) []provider.
 	since, ok := holdsSince(qs, now)
 	if !ok { // none can be reckoned: each one only says why
 		spends := planSpends(qs, now, time.Time{}, hist)
-		out := windowHolds(qs, now, time.Time{}, nil, provider.Renames{}, nil, func(func(Record)) {})
+		out := windowHolds(qs, nil, now, time.Time{}, nil, provider.Renames{}, nil, func(func(Record)) {})
 		from, wait := spends.since()
 		if !wait {
 			return spends.apply(out, time.Time{})
@@ -80,7 +80,7 @@ func WithWindowHolds(qs []provider.SubscriptionQuota, now time.Time) []provider.
 			}
 		}
 	}
-	out := windowHolds(started, now, first, priceOf, renames, dry, func(fn func(Record)) {
+	out := windowHolds(started, h, now, first, priceOf, renames, dry, func(fn func(Record)) {
 		visitAll(from, func(r Record) {
 			spends.see(started, r, priceOf, renames, nil)
 			if !r.Time.Before(since) {
@@ -422,10 +422,20 @@ func dryRuns(qs []provider.SubscriptionQuota, hist []provider.QuotaHistory, now 
 // alone (fillDeltaHolds may still reckon it from an in-window delta).
 // Routed is filled whenever calls were seen in the window, even when Holds
 // cannot be scaled up.
-func windowHolds(qs []provider.SubscriptionQuota, now, first time.Time, priceOf func(Record) *catalog.Price, renamed provider.Renames, dry map[string][]dryRun, read func(func(Record))) []provider.SubscriptionQuota {
+//
+// hist is the windows' kept readings, which show what of the share was used
+// outside magpie (window_outside.go): the whole is told over the rest of it,
+// or not at all where they show such use and too little of magpie's alone.
+func windowHolds(qs []provider.SubscriptionQuota, hist []provider.QuotaHistory, now, first time.Time, priceOf func(Record) *catalog.Price, renamed provider.Renames, dry map[string][]dryRun, read func(func(Record))) []provider.SubscriptionQuota {
 	type slot struct{ q, w int }
 	type span struct{ start, end time.Time }
+	type seen struct {
+		pts   []provider.QuotaPoint
+		calls []spendCall
+	}
+	lines := historyLines(hist)
 	want := map[slot]span{}       // eligible for full-window Holds
+	readings := map[slot]*seen{}  // of those, by their readings
 	wantRouted := map[slot]span{} // eligible for actual routed window totals
 	why := map[slot]string{}      // a window not reckoned, and why
 	byAccount := map[string][]slot{}
@@ -452,6 +462,9 @@ func windowHolds(qs []provider.SubscriptionQuota, now, first time.Time, priceOf 
 				continue
 			}
 			want[s] = span{start, at}
+			if pts := lines[k+"\x00"+w.LineName()]; len(pts) > 0 {
+				readings[s] = &seen{pts: windowReadings(pts, w, start, at)}
+			}
 		}
 	}
 	if len(want) == 0 && len(wantRouted) == 0 && len(why) == 0 {
@@ -511,14 +524,13 @@ func windowHolds(qs []provider.SubscriptionQuota, now, first time.Time, priceOf 
 			h.Routed.Tokens += int64(r.Input + r.Output)
 			h.Routed.CacheRead += int64(r.CacheRead)
 			h.Routed.CacheWrite += int64(r.CacheWrite)
-			if priceOf != nil {
-				if pr := priceOf(r); pr != nil {
-					h.Routed.Cost += r.CostAt(*pr)
-				} else {
-					unpriced[s] = true
-				}
-			} else {
+			c := holdsCall(r, priceOf)
+			h.Routed.Cost += c.cost
+			if !c.priced {
 				unpriced[s] = true
+			}
+			if o := readings[s]; o != nil {
+				o.calls = append(o.calls, c)
 			}
 		}
 	})
@@ -532,6 +544,7 @@ func windowHolds(qs []provider.SubscriptionQuota, now, first time.Time, priceOf 
 		}
 		return &q.Windows[s.w]
 	}
+	elsewhere := map[slot]outsideUse{}
 	for s := range want {
 		h := sums[s]
 		switch {
@@ -539,6 +552,13 @@ func windowHolds(qs []provider.SubscriptionQuota, now, first time.Time, priceOf 
 			why[s] = provider.HoldsNoneRouted
 		case slices.ContainsFunc(inRun[s], func(k runKey) bool { return paidOtherwise[k] }):
 			why[s] = provider.HoldsCredits
+		case readings[s] != nil:
+			o := outsideIn(readings[s].pts, readings[s].calls)
+			if own, _ := o.ownPoints(qs[s.q].Windows[s.w].Used); o.unclear || (o.points > 0 && own < provider.HoldsFloor) {
+				why[s] = provider.HoldsOutside
+			} else {
+				elsewhere[s] = o
+			}
 		}
 	}
 	for s, no := range why {
@@ -555,7 +575,9 @@ func windowHolds(qs []provider.SubscriptionQuota, now, first time.Time, priceOf 
 		}
 		w := window(s)
 		h.Used = w.Used
-		scale := 100 / w.Used
+		own, outside := elsewhere[s].ownPoints(w.Used)
+		h.Outside, h.Low = outside, elsewhere[s].low
+		scale := 100 / own
 		h.Tokens = int64(math.Round(float64(h.Routed.Tokens) * scale))
 		if !unpriced[s] && h.Routed.Cost > 0 {
 			h.Priced = true
@@ -564,6 +586,29 @@ func windowHolds(qs []provider.SubscriptionQuota, now, first time.Time, priceOf 
 		w.Holds = h
 	}
 	return out
+}
+
+// holdsCall is r as a window's whole is reckoned from it: its cost where
+// priceOf has a price for it.
+func holdsCall(r Record, priceOf func(Record) *catalog.Price) spendCall {
+	c := spendCall{at: r.Time, end: r.Time.Add(time.Duration(r.Millis) * time.Millisecond), model: r.Model, tokens: int64(r.Input + r.Output)}
+	if priceOf != nil {
+		if pr := priceOf(r); pr != nil {
+			c.cost, c.priced = r.CostAt(*pr), true
+		}
+	}
+	return c
+}
+
+// historyLines is hist's readings by provider, lowercased user and line.
+func historyLines(hist []provider.QuotaHistory) map[string][]provider.QuotaPoint {
+	lines := map[string][]provider.QuotaPoint{}
+	for _, h := range hist {
+		for _, l := range h.Lines {
+			lines[h.Provider+"\x00"+strings.ToLower(h.User)+"\x00"+l.Name] = l.Points
+		}
+	}
+	return lines
 }
 
 // fillDeltaHolds reckons a window's whole from an observed in-window delta
@@ -586,13 +631,9 @@ func fillDeltaHolds(
 	type deltaPlan struct {
 		start, end time.Time
 		deltaUsed  float64
+		pts        []provider.QuotaPoint
 	}
-	lines := map[string][]provider.QuotaPoint{}
-	for _, h := range hist {
-		for _, l := range h.Lines {
-			lines[h.Provider+"\x00"+strings.ToLower(h.User)+"\x00"+l.Name] = l.Points
-		}
-	}
+	lines := historyLines(hist)
 	plans := map[slot]deltaPlan{}
 	byAccount := map[string][]slot{}
 	var earliest time.Time
@@ -663,7 +704,7 @@ func fillDeltaHolds(
 				continue
 			}
 			s := slot{i, j}
-			plans[s] = deltaPlan{start: p1.At, end: p2.At, deltaUsed: du}
+			plans[s] = deltaPlan{start: p1.At, end: p2.At, deltaUsed: du, pts: valid}
 			byAccount[acctKey] = append(byAccount[acctKey], s)
 			if earliest.IsZero() || p1.At.Before(earliest) {
 				earliest = p1.At
@@ -675,6 +716,7 @@ func fillDeltaHolds(
 	}
 	sums := map[slot]*provider.WindowRouted{}
 	unpriced := map[slot]bool{}
+	calls := map[slot][]spendCall{}
 	visit(earliest, func(r Record) {
 		if r.IsRejected() || r.IsReported() || r.Input+r.Output == 0 {
 			return
@@ -702,15 +744,12 @@ func fillDeltaHolds(
 			sum.Tokens += int64(r.Input + r.Output)
 			sum.CacheRead += int64(r.CacheRead)
 			sum.CacheWrite += int64(r.CacheWrite)
-			if priceOf != nil {
-				if pr := priceOf(r); pr != nil {
-					sum.Cost += r.CostAt(*pr)
-				} else {
-					unpriced[s] = true
-				}
-			} else {
+			c := holdsCall(r, priceOf)
+			sum.Cost += c.cost
+			if !c.priced {
 				unpriced[s] = true
 			}
+			calls[s] = append(calls[s], c)
 		}
 	})
 	cloned := map[int]bool{}
@@ -719,22 +758,30 @@ func fillDeltaHolds(
 			continue
 		}
 		pl := plans[s]
-		scale := 100 / pl.deltaUsed
+		o := outsideIn(pl.pts, calls[s])
+		own, outside := o.ownPoints(pl.deltaUsed)
+		if !cloned[s.q] {
+			out[s.q].Windows = append([]provider.QuotaWindow(nil), out[s.q].Windows...)
+			cloned[s.q] = true
+		}
+		if o.unclear || (outside > 0 && own < provider.HoldsFloor) {
+			out[s.q].Windows[s.w].HoldsWhy = provider.HoldsOutside
+			continue
+		}
+		scale := 100 / own
 		sum.Priced = !unpriced[s] && sum.Cost > 0
 		h := &provider.WindowHolds{
-			Tokens: int64(math.Round(float64(sum.Tokens) * scale)),
-			Used:   pl.deltaUsed,
-			Delta:  true,
-			Routed: *sum,
-			Since:  pl.start,
+			Tokens:  int64(math.Round(float64(sum.Tokens) * scale)),
+			Used:    pl.deltaUsed,
+			Delta:   true,
+			Routed:  *sum,
+			Since:   pl.start,
+			Outside: outside,
+			Low:     o.low,
 		}
 		if sum.Priced {
 			h.Priced = true
 			h.Cost = sum.Cost * scale
-		}
-		if !cloned[s.q] {
-			out[s.q].Windows = append([]provider.QuotaWindow(nil), out[s.q].Windows...)
-			cloned[s.q] = true
 		}
 		out[s.q].Windows[s.w].Holds = h
 		out[s.q].Windows[s.w].HoldsWhy = ""

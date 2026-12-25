@@ -288,8 +288,9 @@ func TestRemoteMagpieShowsHeldKeyItsQuotas(t *testing.T) {
 // owner (no scope) is; the caller's windows are left as they are.
 func TestHeldKeyToldNoWindowHolds(t *testing.T) {
 	qs := []provider.Quota{{Provider: "alpha", User: "a@example.com", Windows: []provider.QuotaSpan{
-		{Name: "5 hours", Used: 40, Holds: &provider.WindowHolds{Tokens: 900000, Priced: true}},
+		{Name: "5 hours", Used: 40, Holds: &provider.WindowHolds{Tokens: 900000, Priced: true, Used: 40, Outside: 25, Low: true}},
 		{Name: "7 days", Used: 2, HoldsWhy: provider.HoldsLow},
+		{Name: "7 days · Opus", Used: 60, HoldsWhy: provider.HoldsOutside},
 	}}}
 	if got := (*quotaScope)(nil).quotas(qs); got[0].Windows[0].Holds == nil || got[0].Windows[1].HoldsWhy == "" {
 		t.Fatalf("the owner wasn't told the whole: %+v", got[0].Windows)

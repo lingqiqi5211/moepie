@@ -6215,6 +6215,7 @@ function routingPage(part) {
       log: t("its window began before magpie's log"),
       none: t("magpie sent nothing through it in this window"),
       credits: t("its calls may have been paid from credits"),
+      outside: t("too much of it was used outside magpie to reckon from"),
       balance: t("it has a balance beside its plan, so which of them paid for magpie's calls isn't known"),
     }[w.holdsWhy];
     if (spendWhy) return spendWhy;
@@ -6378,7 +6379,8 @@ function routingPage(part) {
         }
         if (p.lapse) lines.push("   " + t("at least {n} of the tokens left run out before it starts again, the first {when}", { n: fmtN(p.lapse), when: resetClock(new Date(p.lapseAt)) }));
         if (p.how.has("holds")) {
-          lines.push("   " + t("from the tokens magpie sent through it over the share used: use outside magpie makes it low"));
+          const elsewhere = p.ws.some((w) => !(w.spend?.cost > 0) && w.holds?.outside > 0);
+          lines.push("   " + t(elsewhere ? "from the tokens magpie sent through it over the share they used: use outside magpie at the same time makes it low" : "from the tokens magpie sent through it over the share used: use outside magpie makes it low"));
           const hs = p.ws.filter((w) => !(w.spend?.cost > 0) && w.holds?.tokens > 0).map((w) => w.holds), calls = hs.reduce((a, x) => a + (x.routed?.calls || 0), 0);
           if (calls > 0 && sinceText(hs)) lines.push("   " + t(calls === 1 ? "from 1 call since {when}" : "from {n} calls since {when}", { n: calls, when: sinceText(hs) }));
         }

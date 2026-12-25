@@ -35,8 +35,13 @@ type WindowRouted struct {
 // Routed is what magpie routed through the account in the window so far,
 // up to when the share was read, and Used that share. Delta is true when
 // reckoned from an in-window sampling delta rather than from window start.
-// A call made with the account outside magpie is in Used but not in Routed,
-// so the estimate is then lower than the window really holds.
+// A call made with the account outside magpie is in Used but not in Routed:
+// Outside is the points of Used the window's readings show were used so
+// (another person's, another computer's), left out of the share the whole
+// is reckoned from, 0 when they show none. What can't be told apart in them
+// isn't in it, and the estimate is then lower than the window really holds;
+// Low is true where there was enough use elsewhere, or some beside
+// magpie's calls, for that to be likely.
 type WindowHolds struct {
 	Tokens int64        `json:"tokens"`
 	Cost   float64      `json:"cost,omitempty"`
@@ -45,6 +50,9 @@ type WindowHolds struct {
 	Delta  bool         `json:"delta,omitempty"`
 	Routed WindowRouted `json:"routed"`
 	Since  time.Time    `json:"since"`
+	// Outside is 0 or Low false in an estimate that needed neither
+	Outside float64 `json:"outside,omitempty"`
+	Low     bool    `json:"low,omitempty"`
 }
 
 // WindowSpend is a window's whole in money where its vendor tells only a
@@ -96,6 +104,7 @@ const (
 	HoldsBeforeLog  = "log"     // began before magpie's log does
 	HoldsNoneRouted = "none"    // magpie routed nothing it counts in it
 	HoldsCredits    = "credits" // a call in it may have been paid from credits
+	HoldsOutside    = "outside" // used outside magpie too, and too little by magpie alone to tell it from
 )
 
 // Bounds is when w, read at readAt, began and ends: its reset, and that

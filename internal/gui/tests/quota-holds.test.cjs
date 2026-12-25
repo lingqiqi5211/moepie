@@ -6,7 +6,8 @@
 // it reads low if the account is used elsewhere. A window the server didn't
 // reckon says "not enough data", muted, with why in its tooltip (#2045),
 // one it gives no reason for says nothing, and one with no API price says
-// no cost.
+// no cost. Use of the account elsewhere that the server left out, or that
+// left too little to go by, is said on the line and in its tooltip.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -29,7 +30,7 @@ const quotas = [
     { name: "Credits", used: 30, holdsWhy: "clock" },
   ] },
 ];
-function serve(lang) {
+function serve(lang, cards = quotas) {
   const settings = { lang, theme: "light", currency: "usd", chineseUnits: lang.startsWith("zh") };
   const state = { agents: [], profiles: [], settings };
   return async (r) => {
@@ -43,7 +44,7 @@ function serve(lang) {
     if (url.pathname === "/api/gateway/history") return json({ cut: false, days: [], routes: [] });
     if (url.pathname === "/api/groups") return json({ models: [], groups: [], pools: [] });
     if (url.pathname === "/api/providers") return json({ providers: [], presets: [], excluded: [], gateway: { running: true, window: true, url: "http://127.0.0.1:3999" } });
-    if (url.pathname === "/api/usage/quotas") return json(quotas);
+    if (url.pathname === "/api/usage/quotas") return json(cards);
     if (url.pathname === "/api/plugins") return json({ plugins: [] });
     if (url.pathname.startsWith("/api/")) return json({});
     const file = path.join(assets, url.pathname === "/" ? "index.html" : url.pathname);
@@ -130,6 +131,53 @@ for (const [name, engine] of [["webkit", webkit], ["chromium", chromium]]) {
           await page.locator(".quota-holds").first().click();
           await page.waitForTimeout(100);
           assert.deepEqual(await page.evaluate(() => [scrollY, document.querySelector("#view-usage")?.scrollTop]), before, at);
+          await page.close();
+        }
+      }
+    } finally { await browser.close(); }
+  });
+}
+
+// an account used elsewhere too: 70 of its 100 points left out, 20 of 50
+// that may be more, and a window with too little of its own to go by, which
+// says so beside what was routed
+const shared = [{ provider: "codex", name: "Codex", icon: "openai", plan: "plus", user: "sam@example.com", windows: [
+  { name: "7 days", used: 100, resetsAt: soon(70), routed: { calls: 41, tokens: 3e6, cost: 225, priced: true }, holds: { ...holds(1e7, 750, 30), used: 100, outside: 70 } },
+  { name: "5 hours", used: 50, resetsAt: soon(2), holds: { ...holds(1e6, 75, 30), used: 50, outside: 20, low: true } },
+  { name: "7 days · Mini", used: 60, resetsAt: soon(70), routed: { calls: 2, tokens: 1000, cost: 1, priced: true }, holdsWhy: "outside" },
+] }];
+const elsewhere = {
+  en: { out: "use elsewhere left out", low: "use elsewhere left out, may read low", none: "Whole: also used elsewhere, not enough data", still: "still reads low", larger: "may be larger" },
+  zh: { out: "已排除别处用量", low: "已排除别处用量，可能偏低", none: "整窗：账号还在别处使用，数据不足", still: "仍会偏低", larger: "可能比这个数大" },
+  "zh-TW": { out: "已排除別處用量", low: "已排除別處用量，可能偏低", none: "整窗：帳號還在別處使用，資料不足", still: "仍會偏低", larger: "可能比這個數大" },
+  ja: { out: "他での使用を除外", low: "他での使用を除外、低めの可能性", none: "枠全体：他でも使用中、データ不足", still: "低めに出ます", larger: "大きいかもしれません" },
+  de: { out: "ohne Nutzung anderswo", low: "ohne Nutzung anderswo, evtl. zu niedrig", none: "Gesamt: auch anderswo genutzt, zu wenig Daten", still: "zu niedrig aus", larger: "dann größer" },
+};
+for (const [name, engine] of [["webkit", webkit], ["chromium", chromium]]) {
+  test(`${name}: a window used elsewhere too says so, whole at 360 and 1100px in every language`, async () => {
+    const browser = await engine.launch();
+    try {
+      for (const lang of Object.keys(elsewhere)) {
+        for (const width of [360, 1100]) {
+          const page = await (await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: "reduce" })).newPage();
+          page.setDefaultTimeout(5000);
+          page.setDefaultNavigationTimeout(60000);
+          await page.route("**/*", serve(lang, shared));
+          await page.goto("http://magpie.test/?view=usage");
+          await page.locator(".subscription-card .quota-holds-why").waitFor();
+          const got = await page.evaluate(() => [...document.querySelectorAll(".quota-holds, .quota-holds-why")].map((l) => {
+            const card = l.closest(".subscription-card").getBoundingClientRect(), b = l.getBoundingClientRect();
+            return { text: l.textContent, title: l.title, cut: l.scrollWidth > l.clientWidth + 1 || b.right > card.right + 1 };
+          }));
+          const at = `${lang} ${width}px: ${JSON.stringify(got)}`, want = elsewhere[lang];
+          assert.equal(got.length, 3, at);
+          assert.ok(got.every((l) => !l.cut), at);
+          const line = (text) => got.find((l) => l.text.endsWith(text));
+          const out = line(want.out), low = line(want.low), none = line(want.none);
+          assert.ok(out && low && none, at);
+          assert.ok(out.title.includes("30") && out.title.includes(want.still) && out.title.split("\n").length === 5, at);
+          assert.ok(low.title.includes("60") && low.title.includes(want.larger), at);
+          assert.equal(none.title.split("\n").length, 2, at);
           await page.close();
         }
       }

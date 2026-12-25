@@ -206,15 +206,17 @@ func TestWindowHoldsAgyTimelineDisambiguationAndGuards(t *testing.T) {
 
 	got := WithWindowHolds(cards, now)
 
-	// A gets 09:30 (10k) + 11:15 (15k) = 25k (50% used -> whole 50k).
+	// A gets 09:30 (10k) + 11:15 (15k) = 25k. [10:30, 11:00] had an unattributed
+	// simultaneous out-of-band drop on both accounts (10% on A, 20% on B) with
+	// only 2 attributed stretches, so outside-use detection withholds Holds.
 	a5h := got[0].Windows[2]
-	if a5h.Routed == nil || a5h.Routed.DirectCalls != 2 || a5h.Routed.Tokens != 25000 || a5h.Holds == nil || a5h.Holds.Tokens != 50000 {
-		t.Fatalf("account A 5h: routed=%+v holds=%+v why=%q, want 2 calls / 25000 tok / whole 50000", a5h.Routed, a5h.Holds, a5h.HoldsWhy)
+	if a5h.Routed == nil || a5h.Routed.DirectCalls != 2 || a5h.Routed.Tokens != 25000 || a5h.Holds != nil || a5h.HoldsWhy != provider.HoldsOutside {
+		t.Fatalf("account A 5h: routed=%+v holds=%+v why=%q, want 2 calls / 25000 tok / holds=nil why=%q", a5h.Routed, a5h.Holds, a5h.HoldsWhy, provider.HoldsOutside)
 	}
-	// B gets 10:15 (20k) + 11:45 (5k) = 25k (40% used -> whole 62500). 10:45 (99999) must be excluded.
+	// B gets 10:15 (20k) + 11:45 (5k) = 25k; 10:45 (99999) must be excluded.
 	b5h := got[1].Windows[2]
-	if b5h.Routed == nil || b5h.Routed.DirectCalls != 2 || b5h.Routed.Tokens != 25000 || b5h.Holds == nil || b5h.Holds.Tokens != 62500 {
-		t.Fatalf("account B 5h: routed=%+v holds=%+v why=%q, want 2 calls / 25000 tok / whole 62500", b5h.Routed, b5h.Holds, b5h.HoldsWhy)
+	if b5h.Routed == nil || b5h.Routed.DirectCalls != 2 || b5h.Routed.Tokens != 25000 || b5h.Holds != nil || b5h.HoldsWhy != provider.HoldsOutside {
+		t.Fatalf("account B 5h: routed=%+v holds=%+v why=%q, want 2 calls / 25000 tok / holds=nil why=%q", b5h.Routed, b5h.Holds, b5h.HoldsWhy, provider.HoldsOutside)
 	}
 }
 

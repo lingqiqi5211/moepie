@@ -59,12 +59,43 @@ func tokenUnit(unit string) bool {
 }
 
 // spendCall is one of magpie's calls a window counted: when, its cost at
-// API prices and its tokens (input and output), or priced false.
+// API prices and its tokens (input and output), or priced false. When it
+// ended and its model are for telling use elsewhere (window_outside.go).
 type spendCall struct {
 	at     time.Time
 	cost   float64
 	tokens int64
 	priced bool
+	end    time.Time
+	model  string
+}
+
+// spendStretch is the time from one of a window's readings to the next:
+// how far the share fell, and magpie's calls in it.
+type spendStretch struct {
+	from, to time.Time
+	fell     float64
+	calls    []spendCall
+}
+
+// stretchesOf is the stretches between pts, with calls, sorted, each in
+// its own.
+func stretchesOf(pts []provider.QuotaPoint, calls []spendCall) []spendStretch {
+	out := make([]spendStretch, 0, max(0, len(pts)-1))
+	k := 0
+	for i := 1; i < len(pts); i++ {
+		s := spendStretch{from: pts[i-1].At, to: pts[i].At, fell: pts[i-1].Left - pts[i].Left}
+		for k < len(calls) && !calls[k].at.After(s.from) {
+			k++
+		}
+		first := k
+		for k < len(calls) && !calls[k].at.After(s.to) {
+			k++
+		}
+		s.calls = calls[first:k]
+		out = append(out, s)
+	}
+	return out
 }
 
 // spendWin is a window whose spend is reckoned: card q's window w, its
@@ -314,6 +345,9 @@ func (p *spendPlan) apply(qs []provider.SubscriptionQuota, first time.Time) []pr
 		if s.w >= len(out[s.q].Windows) || out[s.q].Windows[s.w].Holds != nil {
 			continue // its whole is told from what magpie routed after all
 		}
+		if out[s.q].Windows[s.w].HoldsWhy == provider.HoldsOutside {
+			got, why = nil, provider.SpendOutside // seen in the same readings
+		}
 		if !cloned[s.q] {
 			out[s.q].Windows, cloned[s.q] = slices.Clone(out[s.q].Windows), true
 		}
@@ -412,25 +446,20 @@ func fitSpend(pts []provider.QuotaPoint, calls []spendCall) (*provider.WindowSpe
 	var tokens, carryTokens int64
 	var n, carryN, any int
 	var xs, ys []float64 // the running spend and fall at each stretch they met in
-	k := 0
-	for i := 1; i < len(pts); i++ {
-		from, to := pts[i-1].At, pts[i].At
-		for k < len(calls) && !calls[k].at.After(from) {
-			k++
-		}
+	for i, st := range stretchesOf(pts, calls) {
 		cost, tok, m := carry, carryTokens, carryN
-		for ; k < len(calls) && !calls[k].at.After(to); k++ {
-			if !calls[k].priced {
+		for _, c := range st.calls {
+			if !c.priced {
 				return nil, provider.SpendUnpriced
 			}
-			cost += calls[k].cost
-			tok += calls[k].tokens
+			cost += c.cost
+			tok += c.tokens
 			m++
 			any++
 		}
-		fell := pts[i-1].Left - pts[i].Left
+		fell := st.fell
 		switch {
-		case fell < 0 && topUp(pts[i-1], pts[i]):
+		case fell < 0 && topUp(pts[i], pts[i+1]):
 			// credits granted: what was spent beside the grant is
 			// hidden in it, so the calls go with it
 			carry, carryTokens, carryN = 0, 0, 0
