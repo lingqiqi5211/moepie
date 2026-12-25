@@ -54,6 +54,52 @@ fn opencode_children_follow_agent_and_thread_lineage() {
 }
 
 #[test]
+fn codex_client_identity_is_scoped_to_key_relays() {
+    let c = Client::builder().no_proxy().build().unwrap();
+    for (ua, origin, wire, pass) in [
+        ("Codex/1", "", Protocol::Chat, true),
+        ("cli", "acp-extension-codex", Protocol::Responses, true),
+        ("other", "", Protocol::Chat, false),
+        ("codex", "", Protocol::Messages, false),
+    ] {
+        let mut h = axum::http::HeaderMap::new();
+        for (key, value) in [
+            ("user-agent", ua),
+            ("originator", origin),
+            ("session-id", "sid"),
+            ("x-codex-turn-metadata", "{}"),
+            ("x-client-request-id", "rid"),
+            ("x-openai-test", "fixture"),
+            ("x-openai-internal-codex-responses-lite", "1"),
+            ("x-codex-turn-state", "private"),
+            ("x-openai-codex-luna-reserve", "private"),
+            ("x-codex-authorization", "private"),
+            ("cookie", "private"),
+        ] {
+            h.insert(key, value.parse().unwrap());
+        }
+        let r = moepie_protocol::quirks::Rules::new("relay.example", "", "m");
+        let req = vendor::headers(c.post("https://relay.example/v1"), r, &h, wire, None, b"{}")
+            .build()
+            .unwrap();
+        for k in [
+            "originator",
+            "session-id",
+            "x-codex-turn-metadata",
+            "x-openai-test",
+            "x-client-request-id",
+        ] {
+            assert_eq!(req.headers().contains_key(k), pass);
+        }
+        assert!(
+            !req.headers()
+                .contains_key("x-openai-internal-codex-responses-lite")
+        );
+        assert!(req.headers().values().all(|v| v != "private"));
+    }
+}
+
+#[test]
 fn compresses_only_opencode_https_once() {
     use std::io::Read;
     let client = Client::builder().no_proxy().build().unwrap();

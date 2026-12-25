@@ -66,6 +66,17 @@ pub(super) fn headers(
         if !list.is_empty() {
             req = req.header("anthropic-beta", list.join(","));
         }
+    } else if matches!(wire, Protocol::Chat | Protocol::Responses)
+        && [get("user-agent"), get("originator")].iter().any(|s| {
+            let id = s.to_ascii_lowercase();
+            id.starts_with("codex") || id.starts_with("acp-extension-codex")
+        })
+    {
+        for (k, v) in incoming {
+            if rules.codex_header(wire, k.as_str()) {
+                map.append(k, v.clone());
+            }
+        }
     }
     if !rules.client_headers().is_empty() {
         for &(k, v) in rules.client_headers() {

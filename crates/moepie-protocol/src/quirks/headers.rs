@@ -69,6 +69,35 @@ impl Rules<'_> {
         }
         result
     }
+    /// Identity supplied by a Codex client using an API key relay. Never
+    /// project account credentials or state from a previous upstream turn.
+    pub fn codex_header(self, wire: Protocol, k: &str) -> bool {
+        if k == "x-openai-internal-codex-responses-lite" {
+            return wire == Protocol::Responses && self.vendor == Vendor::OpenAi;
+        }
+        if ["authorization", "api-key", "cookie", "token", "secret"]
+            .iter()
+            .any(|s| k.contains(s))
+            || matches!(
+                k,
+                "x-openai-codex-luna-reserve" | "x-codex-turn-state" | "x-openai-attestation"
+            )
+        {
+            return false;
+        }
+        matches!(
+            k,
+            "originator"
+                | "user-agent"
+                | "session-id"
+                | "session_id"
+                | "thread-id"
+                | "conversation_id"
+                | "x-client-request-id"
+                | "version"
+        ) || k.starts_with("x-codex-")
+            || k.starts_with("x-openai-")
+    }
     pub fn gzip(self) -> bool {
         self.vendor == Vendor::OpenCode
     }
