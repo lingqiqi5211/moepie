@@ -159,3 +159,31 @@ fn organization_retry() {
         }
     }
 }
+
+#[test]
+fn damaged_unicode() {
+    for prefix in ["", "data: "] {
+        for broken in [&b"\xff"[..], br"\ud800", br"\udfff"] {
+            let body = [
+                prefix.as_bytes(),
+                br#"{"error":{"status":429,"message":"quota "#,
+                broken,
+                br#"\ud83d\ude00\\ud800","resets_in_seconds":120}}"#,
+            ]
+            .concat();
+            let h = HeaderMap::new();
+            let reply = Reply {
+                status: 200,
+                headers: &h,
+                body: &body,
+                now: now(),
+            };
+            let d = classify(target(), reply, &Options::default(), &RestTable::default()).unwrap();
+            assert_eq!(d.status, 429);
+            assert_eq!(d.message, r"quota �😀\ud800");
+            if prefix.is_empty() {
+                assert_eq!(resets_at(Vendor::Other, &body, now()), Some(secs(120)));
+            }
+        }
+    }
+}

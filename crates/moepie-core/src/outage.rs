@@ -18,6 +18,7 @@ mod details;
 mod store;
 mod table;
 pub use store::Served;
+mod wire;
 mod words;
 pub use body::{empty_reply, retry_headers, text_status};
 pub use classify::classify;

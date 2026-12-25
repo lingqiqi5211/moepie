@@ -216,7 +216,7 @@ pub(super) fn reset(vendor: Vendor, s: &str, json: &Value, now: Timestamp) -> Op
         .or_else(|| after(s))
 }
 pub fn resets_at(vendor: Vendor, body: &[u8], now: Timestamp) -> Option<Duration> {
-    let json = serde_json::from_slice(body).unwrap_or_default();
+    let (_, json) = super::wire::parse(body);
     let s = decoded(body, &json);
     reset(vendor, &s, &json, now)
 }

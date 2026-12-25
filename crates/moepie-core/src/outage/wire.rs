@@ -1,0 +1,43 @@
+//! Go's JSON decoder replaces damaged string data. Keep the original escape
+//! spelling for event status hints and repair only unpaired UTF-16 escapes.
+use serde_json::Value;
+use std::borrow::Cow;
+
+fn unit(bytes: &[u8]) -> Option<u16> {
+    let digits = bytes.strip_prefix(br"\u")?.get(..4)?;
+    if !digits.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    u16::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
+}
+pub(super) fn parse(body: &[u8]) -> (Cow<'_, str>, Value) {
+    let text = String::from_utf8_lossy(body);
+    if let Ok(v) = serde_json::from_str(&text) {
+        return (text, v);
+    }
+    let mut bytes = text.as_bytes();
+    let mut fixed = String::new();
+    let mut copied = 0;
+    while let Some(i) = bytes.iter().position(|b| *b == b'\\') {
+        bytes = &bytes[i..];
+        match unit(bytes) {
+            Some(0xd800..=0xdbff) if matches!(unit(&bytes[6..]), Some(0xdc00..=0xdfff)) => {
+                bytes = &bytes[12..]
+            }
+            Some(0xd800..=0xdfff) => {
+                let start = text.len() - bytes.len();
+                fixed.push_str(&text[copied..start]);
+                fixed.push('\u{fffd}');
+                copied = start + 6;
+                bytes = &bytes[6..];
+            }
+            _ => bytes = bytes.get(2..).unwrap_or_default(),
+        }
+    }
+    if copied == 0 {
+        return (text, Value::Null);
+    }
+    fixed.push_str(&text[copied..]);
+    let json = serde_json::from_str(&fixed).unwrap_or_default();
+    (Cow::Owned(fixed), json)
+}

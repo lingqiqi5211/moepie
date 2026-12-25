@@ -159,9 +159,7 @@ fn said(part: &Value) -> bool {
 /// Reports a terminal marker with no content in a whole reply. The gateway
 /// decides whether an empty turn is legitimate using the original request.
 pub fn empty_reply(body: &[u8]) -> bool {
-    let Ok(v) = serde_json::from_slice::<Value>(body) else {
-        return false;
-    };
+    let (_, v) = super::wire::parse(body);
     if matches!(
         v["stop_reason"].as_str(),
         Some("end_turn" | "stop_sequence" | "tool_use")
@@ -355,7 +353,8 @@ fn event_status(body: &[u8], nested: bool, v: &Value) -> u16 {
     inferred(&context)
 }
 fn parse(vendor: Vendor, mut status: u16, body: &[u8], event: Option<&str>) -> Option<ErrorBody> {
-    let v: Value = serde_json::from_slice(body).unwrap_or_default();
+    let (wire, v) = super::wire::parse(body);
+    let body = wire.as_bytes();
     let mut refusal = if status >= 400 {
         policy(vendor, &v)
     } else {
@@ -608,7 +607,7 @@ pub fn retry_headers(vendor: Vendor, reply: &super::Reply<'_>, outward: bool) ->
             result.append(k, v.clone());
         }
     }
-    let json = serde_json::from_slice(reply.body).unwrap_or_default();
+    let (_, json) = super::wire::parse(reply.body);
     let words = decoded(reply.body, &json);
     if let Some(d) = reset(vendor, &words, &json, reply.now)
         && let Ok(t) = reply.now.checked_add(d)
