@@ -248,6 +248,19 @@ async fn owner_only_and_scoped_session() {
         .route
         .unwrap();
     assert_eq!(mine.model, "mine/m");
+    let shared = Reader {
+        origin: Origin::Shared,
+        ..reader
+    };
+    assert_eq!(
+        t.latest(shared, session, 0, Duration::ZERO)
+            .await
+            .unwrap()
+            .route
+            .unwrap()
+            .model,
+        "mine/m"
+    );
     assert_eq!(
         t.latest(OWNER, session, 0, Duration::ZERO)
             .await
@@ -302,6 +315,112 @@ async fn coalesces_updates_without_missing_wake() {
     assert_eq!(t.snapshot(OWNER, u64::MAX).unwrap().ids, st.ids);
 }
 #[test]
+fn default_history_keeps_live_rows_up_to_hard_limit() {
+    let t = Trace::new(clock());
+    let mut live: Vec<_> = (0..120).map(|_| routed(&t)).collect();
+    let ids = |rows: &[Request]| rows.iter().map(Request::id).collect::<Vec<_>>();
+    assert_eq!(t.snapshot(OWNER, 0).unwrap().ids, ids(&live));
+    live.push(routed(&t));
+    assert_eq!(t.snapshot(OWNER, 0).unwrap().ids, ids(&live[1..]));
+    assert_eq!(t.active(OWNER).unwrap().len(), 121);
+    for r in live.drain(61..) {
+        r.finish(ok());
+    }
+    assert_eq!(t.snapshot(OWNER, 0).unwrap().ids, ids(&live[1..]));
+    live.pop().unwrap().finish(ok());
+    assert_eq!(t.snapshot(OWNER, 0).unwrap().ids.len(), 60);
+}
+
+#[test]
+fn folder_is_scoped_and_follows_moves() {
+    let t = Trace::new(clock());
+    for (agent, key_id, session, folder, expected) in [
+        ("cli", "a", "s", "/old/src/one", "src/one"),
+        ("other", "a", "s", "", ""),
+        ("cli", "b", "s", "", ""),
+        ("cli", "a", "", "", ""),
+        ("cli", "a", "s", "", "src/one"),
+        ("cli", "a", "s", r"C:\new\src\two", "src/two"),
+        ("cli", "a", "s", "", "src/two"),
+    ] {
+        t.begin(Start {
+            agent,
+            key_id,
+            session,
+            folder,
+            ..Default::default()
+        })
+        .finish(ok());
+        assert_eq!(
+            t.snapshot(OWNER, 0).unwrap().routes.last().unwrap().folder,
+            expected
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn budget_limits_local_and_shared_reads() {
+    let t = Trace::new(clock());
+    let home = TestSandbox::new();
+    let store = KeyStore::create(&home.path(FILE_NAME)).unwrap();
+    let k = store.add("sample", NewKey::Generated).unwrap();
+    let now = Timestamp::UNIX_EPOCH;
+    let full = store.check(k.secret(), now).unwrap();
+    store
+        .edit(
+            &k.key.id,
+            &store.list().unwrap().revision,
+            Edit::Limit(
+                None,
+                moepie_core::budget::Limit {
+                    tokens: 10,
+                    ..Default::default()
+                },
+            ),
+            now,
+        )
+        .unwrap();
+    let limited = store.check(k.secret(), now).unwrap();
+    assert!(limited.limited() && !limited.restricted());
+    let local = Reader {
+        origin: Origin::Local,
+        who: Some(&limited),
+    };
+    assert_eq!(t.snapshot(local, 0).unwrap_err(), Denied::Restricted);
+    assert_eq!(t.active(local).unwrap_err(), Denied::Restricted);
+    for (key_id, model) in [(limited.key_id.as_str(), "mine"), ("foreign", "theirs")] {
+        t.begin(Start {
+            key_id,
+            session: "s",
+            model,
+            ..Default::default()
+        })
+        .finish(ok());
+    }
+    for (who, expected) in [(&full, "theirs"), (&limited, "mine")] {
+        let reader = Reader {
+            origin: Origin::Shared,
+            who: Some(who),
+        };
+        assert_eq!(t.snapshot(reader, 0).unwrap_err(), Denied::Forbidden);
+        assert_eq!(t.active(reader).unwrap_err(), Denied::Forbidden);
+        assert_eq!(
+            t.latest(reader, "s", 0, Duration::ZERO)
+                .await
+                .unwrap()
+                .route
+                .unwrap()
+                .asked,
+            expected
+        );
+        assert_eq!(
+            t.latest(reader, "  ", 0, Duration::ZERO).await.unwrap_err(),
+            Denied::MissingSession
+        );
+    }
+}
+
+#[test]
 fn folder_and_order_metadata() {
     assert_eq!(short_folder(r"D:\"), "");
     assert_eq!(short_folder(r"C:\private\src\tool"), "src/tool");
@@ -343,6 +462,9 @@ fn tiers_are_wire_facts() {
     ] {
         assert_eq!(served_tier(&v, false), "priority");
     }
+    let auto = json!({"response":{"service_tier":"auto"}});
+    assert_eq!(served_tier(&auto, true), "");
+    assert_eq!(served_tier(&auto, false), "auto");
     assert_eq!(served_tier(&json!({"service_tier":"default"}), true), "");
     assert_eq!(
         served_tier(&json!({"service_tier":"default"}), false),

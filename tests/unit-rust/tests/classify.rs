@@ -251,13 +251,32 @@ async fn nested_wait_has_one_deadline() {
 }
 #[test]
 fn prior_text_only_across_protocols() {
-    let messages = json!([{"role":"user","content":"before"},{"role":"assistant","content":"answer"},{"role":"user","content":"now"}]);
-    let gemini = json!([{"role":"user","parts":[{"text":"before"}]},{"role":"model","parts":[{"text":"answer"}]},{"role":"user","parts":[{"text":"now"}]}]);
+    let chat = json!({"messages":[
+        {"role":"system","content":"private-system"}, {"role":"user","content":"before"},
+        {"role":"assistant","reasoning_content":"private-thought","content":"answer",
+         "tool_calls":[{"id":"t","type":"function","function":{"name":"read","arguments":"private-args"}}]},
+        {"role":"tool","tool_call_id":"t","content":"private-output"}, {"role":"user","content":"now"}]});
+    let messages = json!({"system":"private-system","messages":[
+        {"role":"user","content":"before"}, {"role":"assistant","content":[
+            {"type":"thinking","thinking":"private-thought"}, {"type":"text","text":"answer"},
+            {"type":"tool_use","id":"t","name":"read","input":{"file":"private-args"}}]},
+        {"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"private-output"},
+            {"type":"text","text":"now"}]}]});
+    let responses = json!({"instructions":"private-system","input":[
+        {"role":"user","content":"before"}, {"type":"reasoning","summary":[{"type":"summary_text","text":"private-thought"}]},
+        {"role":"assistant","content":"answer"},
+        {"type":"function_call","call_id":"t","name":"read","arguments":"private-args"},
+        {"type":"function_call_output","call_id":"t","output":"private-output"}, {"role":"user","content":"now"}]});
+    let gemini = json!({"systemInstruction":{"parts":[{"text":"private-system"}]},"contents":[
+        {"role":"user","parts":[{"text":"before"}]},
+        {"role":"model","parts":[{"thought":true,"text":"private-thought"},{"text":"answer"},
+            {"functionCall":{"name":"read","args":{"file":"private-args"}}}]},
+        {"role":"user","parts":[{"functionResponse":{"name":"read","response":{"output":"private-output"}}},{"text":"now"}]}]});
     for (p, body) in [
-        (Protocol::Chat, json!({"messages":messages})),
-        (Protocol::Messages, json!({"messages":messages})),
-        (Protocol::Responses, json!({"input":messages})),
-        (Protocol::Gemini, json!({"contents":gemini})),
+        (Protocol::Chat, chat),
+        (Protocol::Messages, messages),
+        (Protocol::Responses, responses),
+        (Protocol::Gemini, gemini),
     ] {
         let request = request::parse(p, body.to_string().as_bytes()).unwrap();
         let (text, prev) = context(&request, |s| Cow::Borrowed(s.trim()));
@@ -268,6 +287,21 @@ fn prior_text_only_across_protocols() {
         );
     }
 }
+#[test]
+fn tool_only_reply_stops_at_previous_user() {
+    let body = json!({"messages":[{"role":"user","content":"old"}, {"role":"assistant","content":"old answer"},
+        {"role":"user","content":"before"},
+        {"role":"assistant","content":[{"type":"tool_use","id":"t","name":"read","input":{}}]},
+        {"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"private-output"}]},
+        {"role":"user","content":"now"}]});
+    let req = request::parse(Protocol::Messages, body.to_string().as_bytes()).unwrap();
+    let (text, prev) = context(&req, |s| Cow::Borrowed(s.trim()));
+    assert_eq!(
+        (text.as_str(), prev.user.as_str(), prev.reply.as_str()),
+        ("now", "before", "")
+    );
+}
+
 #[test]
 fn excludes_injected_turns_and_non_text_parts() {
     let msg = json!({"messages":[{"role":"user","content":"actual request"},
