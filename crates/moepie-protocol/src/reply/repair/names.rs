@@ -76,7 +76,7 @@ impl Names {
         flat
     }
 }
-fn sealed(value: &str) -> bool {
+pub(crate) fn sealed(value: &str) -> bool {
     let Some(rest) = value.strip_prefix("gAAAAA") else {
         return false;
     };

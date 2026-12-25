@@ -1,6 +1,6 @@
 //! Per-attempt reply state. Codecs own framing and call these edits only on
 //! decoded records. Never walk user text, schemas or tool results for keys.
-mod names;
+pub(crate) mod names;
 mod number;
 mod tail;
 use super::{Error, LIMIT, kind::*};

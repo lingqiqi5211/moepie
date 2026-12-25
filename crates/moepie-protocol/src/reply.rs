@@ -11,7 +11,7 @@ mod gemini;
 pub use gemini::{Gemini, failure as gemini_failure};
 mod messages;
 mod native;
-mod repair;
+pub(crate) mod repair;
 pub use repair::Repairs;
 mod thought;
 mod written;
