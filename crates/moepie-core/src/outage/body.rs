@@ -131,7 +131,7 @@ fn policy(vendor: Vendor, v: &Value) -> Option<String> {
 fn some(v: &Value) -> bool {
     match v {
         Value::Null | Value::Bool(false) => false,
-        Value::String(s) => !s.trim().is_empty(),
+        Value::String(s) => !s.is_empty(),
         Value::Array(a) => !a.is_empty(),
         Value::Object(o) => !o.is_empty(),
         _ => true,
@@ -171,9 +171,9 @@ pub fn empty_reply(body: &[u8]) -> bool {
             let f = c["finish_reason"].as_str().unwrap_or_default();
             !matches!(f, "" | "error" | "length")
                 && filter(f).is_none()
-                && ["content", "tool_calls", "reasoning_content", "reasoning"]
-                    .iter()
-                    .all(|k| !some(&c["message"][*k]))
+                && !chat_output(&c["message"])
+                && !some(&c["message"]["reasoning_content"])
+                && !some(&c["message"]["reasoning"])
         });
     }
     if v["status"] == "completed" && v["output"].is_array() {
@@ -186,8 +186,20 @@ pub fn empty_reply(body: &[u8]) -> bool {
                 && rows(&c["content"]["parts"]).iter().all(|p| p["text"] == "")
         })
 }
-fn refused(v: &Value) -> Option<String> {
-    let stop = if v["type"] == "message_delta" {
+fn chat_output(m: &Value) -> bool {
+    !m["content"].is_null() && m["content"] != "" || some(&m["tool_calls"])
+}
+fn delta_output(c: &Value) -> bool {
+    c["delta"].as_object().is_some_and(|d| {
+        d.iter().any(|(k, v)| {
+            !matches!(k.as_str(), "role" | "reasoning" | "reasoning_content")
+                && !v.is_null()
+                && v != ""
+        })
+    })
+}
+fn refused(v: &Value, event: Option<&str>) -> Option<String> {
+    let stop = if v["type"] == "message_delta" || event == Some("message_delta") {
         &v["delta"]
     } else {
         v
@@ -219,10 +231,11 @@ fn refused(v: &Value) -> Option<String> {
         return Some(note);
     }
     for c in rows(&v["choices"]) {
+        if event.is_some() && delta_output(c) {
+            return None;
+        }
         if let Some(r) = c["finish_reason"].as_str().and_then(filter)
-            && !["message", "delta"]
-                .into_iter()
-                .any(|k| some(&c[k]["content"]) || some(&c[k]["tool_calls"]))
+            && !chat_output(&c["message"])
         {
             return Some(safety(r));
         }
@@ -232,8 +245,10 @@ fn refused(v: &Value) -> Option<String> {
     } else {
         v
     };
-    if (r["status"] == "incomplete" || v["type"] == "response.incomplete")
-        && !rows(&r["output"]).iter().any(said)
+    if (r["status"] == "incomplete"
+        || v["type"] == "response.incomplete"
+        || event == Some("response.incomplete"))
+        && (event.is_some() || !rows(&r["output"]).iter().any(said))
         && let Some(code) = r["incomplete_details"]["reason"].as_str().and_then(filter)
     {
         return Some(safety(code));
@@ -241,11 +256,22 @@ fn refused(v: &Value) -> Option<String> {
     if let Some(r) = v["promptFeedback"]["blockReason"].as_str().and_then(filter) {
         return Some(safety(r));
     }
-    rows(&v["candidates"])
-        .iter()
-        .filter(|c| !some(&c["content"]["parts"]))
-        .find_map(|c| c["finishReason"].as_str().and_then(filter))
-        .map(safety)
+    for c in rows(&v["candidates"]) {
+        let parts = rows(&c["content"]["parts"]);
+        if event.is_some()
+            && parts
+                .iter()
+                .any(|p| p["text"] != "" && (p["thought"] != true || !p["text"].is_string()))
+        {
+            return None;
+        }
+        if (event.is_some() || parts.is_empty())
+            && let Some(code) = c["finishReason"].as_str().and_then(filter)
+        {
+            return Some(safety(code));
+        }
+    }
+    None
 }
 
 pub(super) struct ErrorBody {
@@ -329,7 +355,7 @@ fn parse(vendor: Vendor, mut status: u16, body: &[u8], event: Option<&str>) -> O
                 .any(|k| some(&v[*k]))
                 || some(&v["output"]) && v["status"] != "failed")
         {
-            refusal = refused(&v);
+            refusal = refused(&v, event);
             if refusal.is_none()
                 && rows(&v["choices"])
                     .iter()
@@ -350,6 +376,7 @@ fn parse(vendor: Vendor, mut status: u16, body: &[u8], event: Option<&str>) -> O
             });
         } else if rows(&v["choices"])
             .iter()
+            .take_while(|c| event.is_none() || !delta_output(c))
             .any(|c| c["finish_reason"] == "error")
         {
             status = 502;
@@ -364,7 +391,7 @@ fn parse(vendor: Vendor, mut status: u16, body: &[u8], event: Option<&str>) -> O
             status = 502;
             words = "the reply completed with nothing in it and counted no tokens".into();
         } else {
-            refusal = refusal.or_else(|| refused(&v));
+            refusal = refusal.or_else(|| refused(&v, event));
         }
         if refusal.is_some() {
             status = 400

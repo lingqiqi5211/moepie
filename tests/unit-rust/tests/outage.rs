@@ -224,6 +224,8 @@ fn carried_errors() {
         r#"{"error":{},"choices":[{"message":{"content":"ok"}}]}"#,
         "data: {\"error\":false}\n\n",
         "data: [DONE]\n\n",
+        r#"data: {"choices":[{"delta":{"content":"visible"},"finish_reason":"error"}]}"#,
+        r#"data: {"candidates":[{"content":{"parts":[{"text":"visible"}]},"finishReason":"SAFETY"}]}"#,
         r#"{"error":""}"#,
     ] {
         assert!(
@@ -250,6 +252,12 @@ fn carried_errors() {
     assert!(!empty_reply(
         br#"{"choices":[{"message":{"reasoning":"wait"},"finish_reason":"stop"}]}"#
     ));
+    assert!(!empty_reply(
+        br#"{"choices":[{"message":{"content":" "},"finish_reason":"stop"}]}"#
+    ));
+    assert!(!empty_reply(
+        br#"{"choices":[{"message":{"content":[]},"finish_reason":"stop"}]}"#
+    ));
     let padded =
         serde_json::json!({"a":"a".repeat(66000),"error":{"message":"rate limit"}}).to_string();
     assert_eq!(one(200, &padded).status, 429);
@@ -259,6 +267,8 @@ fn carried_errors() {
 #[test]
 fn policy_events() {
     for body in [
+        r#"data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"thinking"}]},"finishReason":"SAFETY"}]}"#,
+        "event: message_delta\r\ndata: {\"delta\":{\"stop_reason\":\"refusal\"}}\r\n\r\n",
         r#"{"choices":[{"finish_reason":"content_filter"}]}"#,
         r#"{"promptFeedback":{"blockReason":"SAFETY"}}"#,
         r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"}}}"#,
