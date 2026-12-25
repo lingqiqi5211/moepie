@@ -67,6 +67,10 @@ impl Snapshot {
             .collect();
         s
     }
+    #[doc(hidden)]
+    pub fn model_ids(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.inputs.preferences.model_ids
+    }
     pub fn config(&self) -> &Config {
         &self.config
     }
