@@ -30,19 +30,35 @@ stops. A minute check rereads content. Reload retries a concurrent edit up to
 four times. A persistent failure is reported through `Workers::problems()`.
 `Frame::skipped` lists the indices of isolated provider errors. A malformed
 envelope, duplicate id or newer version prevents publication. A bad provider
-listing leaves manual routes and scheduled discovery available. Metadata falls
-back to a usable backup or bundled data. A damaged primary is due at the next
-metadata check (five seconds after startup, then hourly or on failure backoff).
+listing leaves manual routes and scheduled discovery available. The poll tracks
+both primary and backup files for listings and metadata. A listing recovered
+from backup remains the previous model set for automatic inclusion. Its age
+is ignored at the next scheduled check, subject to the normal retry limit
+(the shorter of the refresh interval and 15 minutes). Explicitly disabled
+refresh stays disabled. Metadata falls back to a usable backup or bundled data.
+A damaged primary is due at the next metadata check (five seconds after startup,
+then hourly or on failure backoff). `Workers::problems()` combines assembly
+errors, isolated rows, cache damage and failed saves without listing credentials
+or request URLs. A clean poll clears read errors. A successful save clears the
+corresponding write error. Each provider has at most one outstanding listing
+error, discarded with its schedule on the next beat after removal.
 On a coarse filesystem a same-size edit within one timestamp tick can escape
 the cheap poll. Use `changed()` after saving to force a content read.
 
-Each list request takes the current published settings. After fetching, the
-worker checks the listing timestamp, provider revision, availability, deadline
-and connection generation before applying changes. It commits provider changes
-before advancing the listing baseline. A conflict leaves new models eligible
-for automatic inclusion on retry. Shutdown checks precede publication and
-both writes. A synchronous write already started runs to completion. The two
-files have separate atomic commits. 3c must supply actual signed-in readiness
+Each list request takes the current published settings. After downloading a
+listing or metadata, the worker reloads disk inputs and rejects a changed proxy
+or shutdown. A listing also requires the same baseline timestamp and provider
+revision, an enabled provider and an unexpired deadline. The update uses the
+latest preferences and metadata. When the provider store cannot safely edit an
+envelope with an isolated row, healthy listings still advance. The original
+provider bytes stay intact and the worker reports the deferred edits.
+
+The worker saves the listing and backup before changing provider models. A
+failed cache write cannot reintroduce a manually removed model. Shutdown drains
+an already started pair. These are separate atomic commits. An edit detected
+before the save leaves the old baseline intact. A provider write failure or a
+conflict after the cache commit can leave a newer listing without the matching
+provider edits. 3c must supply actual signed-in readiness
 for `account_only` discovery because `ProviderSettings::ready` lacks that state.
 
 `Workers::start` belongs to the serving listener. Register `ProbeHost` once and
@@ -50,8 +66,11 @@ call `shutdown().await` when it stops. Keep one `ProbeQueue` beside each
 `RestTable` across listener restarts. Under the same short lock, delegate
 `ProbeHost::due(now, slots)` to `queue.take(&mut table, now, slots)`, `cancel`
 to `queue.cancel(key, until)` and `probed` to `table.probed`. The queue keeps
-excess and cancelled claims until dispatch, expiry or replacement. Cancellation
-does not count as a failed probe. The host resolves credentials and handles a
+excess and cancelled claims until dispatch, expiry or replacement. Dispatch
+and completion use `RestTable::awaiting_probe` to check the current claim.
+Cancellation returns a claim once and preserves the backoff step. The loop
+returns any claims above the slot limit to the host before starting requests.
+The host resolves credentials and handles a
 successful lift. Dispatch checks once per second and on completion, with eight
 slots and a 20-second deadline. Removed provider schedules expire on the next
 beat. Shutdown joins all workers.
@@ -105,7 +124,11 @@ Rust names refer to `tests/unit-rust/tests`. Go names omit the `Test` prefix.
 | Concurrent replacement and duplicate publication | `edit_during_build_is_seen_without_a_second_notification`, `readers_pin_complete_generations_while_a_writer_is_building` |
 | Key and provider deadlines | `timed_stops_expire_without_a_write_and_manual_disable_wins`, `watcher_rebuilds_at_expiry_without_a_notification` |
 | Provider, group, listing, preference, price and proxy changes | `provider_group_catalog_and_proxy_changes_replace_only_complete_frames`, `readers_pin_complete_generations_while_a_writer_is_building` |
-| Broken row versus broken envelope | `bad_row_is_local_but_bad_envelopes_keep_the_previous_generation` |
+| Broken row versus broken envelope | `bad_row_is_local_but_bad_envelopes_keep_the_previous_generation`, `isolated_row_preserves_bytes_and_all_healthy_listings_refresh` |
+| Backup watches, early repair and retry delay | `poll_tracks_a_listing_backup_and_primary_recovery_with_identical_bytes`, `fresh_backup_triggers_early_repair_with_bounded_retry`, `unreadable_cache_path_and_replaced_backup_do_not_block_publication` (checks the new context limit) |
+| Write failure, recovery and paired shutdown | `failed_cache_writes_do_not_restore_deleted_models`, `metadata_damage_and_write_failures_are_reported_until_repaired`, `a_committed_provider_keeps_its_listing_during_shutdown` |
+| Proxy, temporary stop, preferences and shutdown during download | `metadata_rechecks_disk_proxy_after_download`, `shutdown_during_metadata_commit_check_leaves_the_file_alone`, `stale_reply_cannot_apply_after_proxy_switch_or_a_newer_directory`, `auto_include_uses_the_latest_published_alias` |
+| Replaced, returned and excess probe claims | `only_the_outstanding_claim_can_be_dispatched_or_lifted`, `repeated_cancel_returns_a_single_claim`, `an_overproducing_host_cannot_overbook_the_eight_slots` |
 | Bad listing, metadata with and without a backup, inaccessible cache paths | `corrupt_listing_keeps_manual_routes_and_heals_on_schedule`, `metadata_damage_never_blocks_config_or_postpones_repair`, `unreadable_cache_path_and_replaced_backup_do_not_block_publication`, `unreadable_metadata_path_keeps_bundled_data_and_manual_routes` |
 | Slow fetch, concurrent edits, newer listing, disabled or removed row | `a_slow_fetch_cannot_advance_the_baseline_past_a_concurrent_edit`, `stale_reply_cannot_apply_after_proxy_switch_or_a_newer_directory`, `each_list_request_observes_current_enablement_and_endpoint` |
 | Cancel during a blocking operation | `shutdown_during_blocking_reload_prevents_publication`, `shutdown_while_opening_provider_store_does_not_apply_list_changes` |
@@ -113,7 +136,7 @@ Rust names refer to `tests/unit-rust/tests`. Go names omit the `Test` prefix.
 | Schedule cleanup and missing labs retry | `next_beat_prunes_only_removed_ids`, `disabled_rows_never_allocate_a_schedule`, `expired_deadline_rejects_an_answer_before_the_watcher_publishes`, `missing_labs_obeys_failure_backoff_then_resumes_six_hour_cadence` |
 | Global proxy validation and CIDR exclusions | `global_proxy_is_validated_before_publication`, `no_proxy_cidr_boundaries_on_both_address_families` |
 | 60-second LAN TTL, 256 names, 400 ms lookup timeout, SOCKS DNS | `lan_ttl_capacity_and_deadline`, `inherited_socks_does_not_poll_the_resolver` |
-| Recency, health split, pre-header failure and concurrent replacement | `recent_hit_survives_a_full_pool_but_an_idle_origin_is_evicted`, `health_policy_covers_coding_contexts_and_exact_upload_boundary`, `only_the_failed_handle_is_retired_before_headers` |
+| Recency, health split, pre-header failure, ongoing body after eviction and concurrent replacement | `recent_hit_survives_a_full_pool_but_an_idle_origin_is_evicted`, `health_policy_covers_coding_contexts_and_exact_upload_boundary`, `only_the_failed_handle_is_retired_before_headers` |
 | `ParseRefreshEvery` | `catalog_cache::retry_windows_are_independent_and_respect_an_explicit_off` |
 | `KeepListsFreshFetchesWhatIsDue` | `live_refresh::directory_and_metadata_stagger_retry_and_publish` |
 | `RemoteMagpieListFollowsTheOtherMagpie` | `catalog_remote::remote_schedule_and_refresh_preserve_manual_picks_on_failure` |
@@ -129,7 +152,7 @@ Rust names refer to `tests/unit-rust/tests`. Go names omit the `Test` prefix.
 | `AntigravityRegionRefusalAsksTheNextOnANewConnection`, `AntigravityRegionRefusalAsksTheLastAgain`, `RegionRefusalRestsNoAccount`, `RegionRefusalOfTheModelEndsAfterOneMoreAsk`, `RegionNote` | 5d-5 needs the attempt result, next candidate and rest table. |
 | `DroppedKeepAliveIsAskedAgainAtOnce`, `ClosedBeforeSentIsSentAgain`, `EndedBeforeWriteBeganIsSentAgain`, `EndedAfterWriteIsNotSentAgain`, `ClosedBeforeSentEveryTimeSaysWhy`, `ClosedAfterSentIsNotSentAgain`, `ClosedUnsentFailureScoped` | 5d-5 send and retry policy. The pool cannot prove that a failed POST was never delivered. |
 | `SilentHTTP2ConnectionIsDropped`, `UploadStillUnderwayIsNotCutByHealthPing` | `live_outbound::http2::alpn_silence_reconnect_and_slow_upload` checks ALPN, missing PING ACK, a new connection and continuing upload progress. See the timing differences below. |
-| `LongSilenceIsNotPingedIntoGoaway`, `TryAfterGoawayDialsAnew` | Fixed five-minute spacing. The fixture exercises reconnection after a missing ACK. It does not emulate an explicit GOAWAY. |
+| `LongSilenceIsNotPingedIntoGoaway`, `TryAfterGoawayDialsAnew` | `alpn_silence_reconnect_and_slow_upload` reads the full body after the first PING is acknowledged and another 299.999 seconds pass without a second PING. It also checks reconnection after a missing ACK. No explicit GOAWAY is sent. |
 | `SlowUplinkSkipsTheLostTry`, `LargeBodyOnSilentConnectionIsSentAgain` | Large and unknown-length bodies skip health pings from the first attempt. No automatic replay after lost progress. |
 | `GroupMovesOnFromSilentHTTP2Connection` | 5d-5 selects the next group member on a transport failure. |
 | `OnlyDrawingsWaitPastTheHeaderWait`, `ImageTimeoutSettingReachesTheVendor`, `LongImageTimeoutLetsASlowVendorFinish`, `ImageDownloadGetsTheSetMinutes` | Drawing and send handlers own operation deadlines. The pool sets no whole-response timeout. |
