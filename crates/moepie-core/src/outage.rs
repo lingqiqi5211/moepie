@@ -15,6 +15,7 @@ mod backoff;
 mod body;
 mod classify;
 mod details;
+mod redact;
 mod store;
 mod table;
 pub use store::Served;
@@ -156,7 +157,7 @@ pub struct Decision {
     pub vendor_said_when: bool,
     pub late_rests: bool,
 }
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Rest {
     pub key: String,
     pub model: String,
@@ -178,6 +179,18 @@ pub struct Rest {
     pub(crate) counted: Vec<(String, u32)>,
     pub(crate) step: usize,
     pub(crate) probing: bool,
+}
+impl std::fmt::Debug for Rest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Rest")
+            .field("scope", &self.scope())
+            .field("reason", &self.reason)
+            .field("status", &self.status)
+            .field("by", &self.by)
+            .field("until", &self.until)
+            .field("failures", &self.failures)
+            .finish_non_exhaustive()
+    }
 }
 impl Rest {
     pub fn scope(&self) -> Scope {

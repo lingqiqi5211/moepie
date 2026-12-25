@@ -238,3 +238,35 @@ fn refusal_identity() {
         one(503, "server 456789 busy").plain
     );
 }
+
+#[test]
+fn partial_redaction() {
+    for secret in [
+        "Authorization: Bearer hidden",
+        "X-Session: hidden",
+        "api_key=hidden",
+        "hidden@example.invalid",
+        "https://example.invalid/a?credential=hidden",
+        "/home/hidden/test",
+        r"D:\Users\hidden\folder",
+    ] {
+        let msg=serde_json::json!({"error":{"message":format!("Bad payload at /v1/responses {secret}")}}).to_string();
+        let d = decide(
+            Target {
+                user: "hidden-user",
+                key: "hidden-key",
+                ..target()
+            },
+            503,
+            &msg,
+            now(),
+            &RestTable::default(),
+        );
+        assert!(
+            d.message.contains("Bad payload at /v1/responses"),
+            "{}",
+            d.message
+        );
+        assert!(!format!("{d:?}").contains("hidden"), "{}", d.message);
+    }
+}

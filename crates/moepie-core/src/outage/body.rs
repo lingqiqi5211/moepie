@@ -4,10 +4,8 @@ use super::{
     timing::{decoded, header, reset},
     words::*,
 };
-use regex_lite::Regex;
 use reqwest::header::HeaderMap;
 use serde_json::Value;
-use std::sync::LazyLock;
 
 pub(super) const EMPTY: &str = "an empty reply (the model answered nothing; try again)";
 const BLOCKED: &str = "the provider's network firewall blocked requests from this IP; wait a while, or switch to another network or proxy";
@@ -529,18 +527,7 @@ pub(super) fn clip(s: &str, max: usize) -> String {
         s.into()
     }
 }
-// Drop the entire quote if it could include credentials, a header dump or a local path.
-static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)bearer\s|(?:authorization|cookie|api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|password|secret|token|key)[\s"']*[:=]|\b(sk-|gh[pousr]_|github_pat_|AIza|eyJ)[a-z0-9_-]+|(?:^|[^a-z])[a-z]:[\\/]|\\\\|(?:^|[\s"'(=:])(?:~/|/[^/\s]+/)|\b(?:x-[a-z0-9-]+|[a-z0-9]+-(?:type|length|encoding|language|agent|control|id|token|key|secret|policy|version|signature|location|authorization|request-id|request-key)|sec-[a-z0-9-]+|accept-[a-z0-9-]+)["']*\s*:|\b(?:api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|secret|password|token|key)\s+(?:is\s+)?[a-z0-9_.-]{6,}|[a-z0-9_+=-]{40,}|https?://\S*[?@]|(?:host|origin|referer|accept|headers?|authorization|cookie|connection|forwarded|range|trailer|via|proxy-authorization)["']*\s*:"#).unwrap()
-});
-pub(super) fn safe(s: &str) -> String {
-    let s = s.trim();
-    if PRIVATE.is_match(s) || s.contains(['\r', '\n', '\0', '<']) || s.contains("&#") {
-        "Upstream request failed".into()
-    } else {
-        clip(s, 300)
-    }
-}
+pub(super) use super::redact::safe;
 pub(super) fn message(b: &ErrorBody) -> String {
     let v = &b.json;
     let fallback = reqwest::StatusCode::from_u16(b.status)
