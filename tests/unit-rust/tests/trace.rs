@@ -270,6 +270,19 @@ async fn owner_only_and_scoped_session() {
     assert!(!raw.contains("\"body\""));
 }
 #[tokio::test(start_paused = true)]
+async fn broadcast_between_check_and_first_poll_is_observed() {
+    let changed = tokio::sync::Notify::new();
+    let seq = std::sync::Mutex::new(0);
+    let notified = changed.notified();
+    assert_eq!(*seq.lock().unwrap(), 0);
+    *seq.lock().unwrap() += 1;
+    changed.notify_waiters();
+    tokio::pin!(notified);
+    assert!(futures_util::poll!(&mut notified).is_ready());
+    assert_eq!(*seq.lock().unwrap(), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn coalesces_updates_without_missing_wake() {
     let t = Trace::new(clock());
     let future = t.poll(OWNER, 0, Duration::from_secs(30));
