@@ -37,6 +37,14 @@ async fn coalesced_and_shutdown() {
     })
     .await
     .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
     let file = fs::read_to_string(&path).unwrap();
     assert!(!file.contains("private-"));
     let json: Value = serde_json::from_str(&file).unwrap();
@@ -160,7 +168,20 @@ async fn rules_hold_grow_and_restart() {
     let path = tmp.path().join("sessions");
     let t = Affinity::open(path.clone(), 0).await;
     let k = session("s").rule_key("one", "g");
-    let group:Group=serde_json::from_value(json!({"rules":[{"use":"compact","compact":true},{"use":"large","tokens":80,"intent":"code"},{"use":"small","tokens":1}]})).unwrap();
+    let start = Turn {
+        number: 1,
+        within: false,
+    };
+    let continuing = |number| Turn {
+        number,
+        within: true,
+    };
+    let group: Group = serde_json::from_value(json!({"rules":[
+        {"use":"compact","compact":true},
+        {"use":"large","tokens":80,"intent":"code"},
+        {"use":"small","tokens":1}
+    ]}))
+    .unwrap();
     let ctx = [("small".into(), 100), ("large".into(), 2000)].into();
     let decide = |t: &Affinity, g: &Group, turn: Turn, tokens, compact| {
         let q = RuleRequest {
@@ -182,92 +203,19 @@ async fn rules_hold_grow_and_restart() {
             },
         )
     };
-    assert!(
-        decide(
-            &t,
-            &group,
-            Turn {
-                number: 1,
-                within: true
-            },
-            5,
-            false
-        )
-        .hit
-        .waits
-    );
+    assert!(decide(&t, &group, continuing(1), 5, false).hit.waits);
+    assert_eq!(decide(&t, &group, start, 5, false).hit.targets, ["small"]);
     assert_eq!(
-        decide(
-            &t,
-            &group,
-            Turn {
-                number: 1,
-                within: false
-            },
-            5,
-            false
-        )
-        .hit
-        .targets,
-        ["small"]
-    );
-    assert_eq!(
-        decide(
-            &t,
-            &group,
-            Turn {
-                number: 1,
-                within: true
-            },
-            90,
-            true
-        )
-        .hit
-        .targets,
+        decide(&t, &group, continuing(1), 90, true).hit.targets,
         ["compact"]
     );
-    let held = decide(
-        &t,
-        &group,
-        Turn {
-            number: 1,
-            within: true,
-        },
-        90,
-        false,
-    );
+    let held = decide(&t, &group, continuing(1), 90, false);
     assert!(held.hit.held);
     assert_eq!(held.hit.targets, ["small"]);
-    assert!(
-        decide(
-            &t,
-            &group,
-            Turn {
-                number: 2,
-                within: true
-            },
-            5,
-            false
-        )
-        .hit
-        .waits
-    );
+    assert!(decide(&t, &group, continuing(2), 5, false).hit.waits);
     let mut changed = group.clone();
     changed.rules[2].target = "other".into();
-    assert!(
-        decide(
-            &t,
-            &changed,
-            Turn {
-                number: 1,
-                within: true
-            },
-            5,
-            false
-        )
-        .hit
-        .waits
-    );
+    assert!(decide(&t, &changed, continuing(1), 5, false).hit.waits);
     t.rule_answered(
         k,
         &route("a"),
@@ -284,31 +232,11 @@ async fn rules_hold_grow_and_restart() {
         t.previous_rule(k, 1),
         Some(("code".into(), "high".into(), 95))
     );
-    let grown = decide(
-        &t,
-        &group,
-        Turn {
-            number: 1,
-            within: true,
-        },
-        5,
-        false,
-    );
+    let grown = decide(&t, &group, continuing(1), 5, false);
     assert!(grown.hit.grown);
     assert_eq!(grown.hit.targets, ["large"]);
     assert_eq!(
-        decide(
-            &t,
-            &group,
-            Turn {
-                number: 1,
-                within: true
-            },
-            5,
-            false
-        )
-        .hit
-        .targets,
+        decide(&t, &group, continuing(1), 5, false).hit.targets,
         ["large"]
     );
     assert!(t.previous_rule(k, MONTH + 1).is_none());
