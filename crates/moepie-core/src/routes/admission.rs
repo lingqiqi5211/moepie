@@ -138,6 +138,21 @@ impl State {
     fn room(&self) -> bool {
         self.limits.concurrency == 0 || self.busy < self.limits.concurrency
     }
+    // Hand slots over synchronously. A granted waiter no longer counts
+    // against the queue bound, even if its task hasn't run yet.
+    fn grant(&mut self) {
+        while self.room() {
+            let Some((_, signal)) = self.slots.pop_first() else {
+                break;
+            };
+            self.busy += 1;
+            signal.notify_one();
+        }
+    }
+    fn release(&mut self) {
+        self.busy -= 1;
+        self.grant();
+    }
     fn prune(&mut self, now: Instant) {
         while self
             .sent
@@ -184,10 +199,7 @@ impl Drop for Slot {
     fn drop(&mut self) {
         let mut lanes = self.owner.lock();
         if let Some(st) = lanes.get_mut(&self.who) {
-            st.busy -= 1;
-            if st.room() {
-                wake(&st.slots);
-            }
+            st.release();
             if st.idle() {
                 lanes.remove(&self.who);
             }
@@ -212,8 +224,10 @@ impl Drop for Waiter<'_> {
         if let Some(st) = lanes.get_mut(self.who) {
             let q = st.queue(self.kind);
             let head = q.first_key_value().is_some_and(|(&k, _)| k == id);
-            q.remove(&id);
-            if head {
+            if q.remove(&id).is_none() && matches!(self.kind, Kind::Slot) {
+                // Granted just before cancellation, still owned by this waiter.
+                st.release();
+            } else if head {
                 wake(q);
             }
             if st.idle() {
@@ -243,20 +257,18 @@ impl Waiter<'_> {
         };
         let until = match self.kind {
             Kind::Slot => {
-                if self.id.is_none() && limits.queue > 0 && q.len() >= limits.queue {
+                if let Some(id) = self.id {
+                    if !q.contains_key(&id) {
+                        self.id = None;
+                        return Ok(Action::Granted(waited));
+                    }
+                    if !limits.wait.is_zero() && waited >= limits.wait {
+                        return Err(Refusal::Timeout { waited });
+                    }
+                } else if limits.queue > 0 && q.len() >= limits.queue {
                     return Err(Refusal::Full);
-                }
-                if !limits.wait.is_zero() && waited >= limits.wait {
-                    return Err(Refusal::Timeout { waited });
-                }
-                if head && st.room() {
+                } else if head && st.room() {
                     st.busy += 1;
-                    if let Some(id) = self.id.take() {
-                        st.slots.remove(&id);
-                    }
-                    if st.room() {
-                        wake(&st.slots);
-                    }
                     return Ok(Action::Granted(waited));
                 }
                 (!limits.wait.is_zero()).then(|| self.start + limits.wait)
@@ -331,12 +343,11 @@ impl Admission {
         if limits != st.limits {
             let old = std::mem::replace(&mut st.limits, limits);
             st.prune((self.now)());
+            st.grant();
             if old.wait != limits.wait {
                 for signal in st.slots.values() {
                     signal.notify_one();
                 }
-            } else if st.room() {
-                wake(&st.slots);
             }
             if old.rpm != limits.rpm || old.wait != limits.wait {
                 for signal in st.minute.values() {

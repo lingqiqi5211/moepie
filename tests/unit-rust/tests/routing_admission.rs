@@ -127,6 +127,7 @@ async fn live_limits() {
     tokio::task::yield_now().await;
     assert_eq!(a.lanes()["id"].waiting, 1);
     a.configure("id", limits(0, 0));
+    assert_eq!(a.lanes()["id"].waiting, 0);
     let w = job.await.unwrap();
     assert_eq!(
         a.lanes()["id"],
@@ -137,6 +138,26 @@ async fn live_limits() {
         }
     );
     drop((w, z, y));
+    assert!(a.lanes().is_empty());
+
+    // Returning a slot also makes room in a bounded queue, even before
+    // the executor polls the waiter which just received that slot.
+    a.configure(
+        "id",
+        Limits {
+            queue: 1,
+            ..limits(1, 0)
+        },
+    );
+    let hold = a.acquire("p", "id").await.unwrap();
+    let mut next = Box::pin(a.acquire("p", "id"));
+    assert!(poll(&mut next).is_pending());
+    drop(hold);
+    let mut last = Box::pin(a.acquire("p", "id"));
+    assert!(poll(&mut last).is_pending());
+    drop(next);
+    assert_eq!(a.lanes()["id"].waiting, 0);
+    drop(last.await.unwrap());
     assert!(a.lanes().is_empty());
 }
 
