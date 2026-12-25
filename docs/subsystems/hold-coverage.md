@@ -2,11 +2,13 @@
 
 This is a test plan for `53919f2f82` (0.1.17). Rust names below are planned tests in `tests/unit-rust/tests/hold.rs` and `hold/`. No request path uses the proposed module yet. Go names are relative to `internal/gateway/` and omit `_test.go`.
 
-## Required core interface
+## Interfaces shared with other crates
 
-At `991c5abfe`, `moepie-core/src/outage.rs` keeps `body` private and exports `empty_reply`, `retry_headers` and `text_status`. `outage/body.rs` declares `ErrorBody` as `pub(super)`. The gateway cannot call `ErrorBody::read`. The only public caller, `classify`, requires a target, options and rest history and can propose a cooldown. That decision belongs to 5d-5.
+`moepie-core::outage::{fault, event_fault}` expose the effective status and optional refusal detail. Keep vendor policy and error parsing in core. Check prior output in the gateway before acting on a filter stop. Preserve the original HTTP status, retry headers and body for 5d-5. Internal markers stay off the client wire.
 
-5d-2 needs a public way to read the effective status and optional refusal detail from one complete SSE event or a whole reply, returning `None` for success. A narrow wrapper over `ErrorBody::read(vendor, status, headers, body)` suffices. Keep vendor policy and error parsing in core. Check prior output in the gateway before acting on a filter stop. Preserve the original retry headers for 5d-5. Internal markers stay off the client wire.
+The gateway contract uses `moepie_protocol::ir::Usage` on both early failure and completion. At `edc220276` the parser `reply::usage::read` is crate-private. `reply::decode::messages::Decoder::message_usage` also keeps partial counters across events, ignores zero-filled deltas and adds cache counts only to the reported snapshot. `Usage::update` alone does not implement these rules. The public translation API returns encoded bytes and does not expose these counters.
+
+A protocol-owned accumulator with `update(&mut self, protocol: Protocol, counters: &Value)` and `snapshot(&self) -> Usage` would let the gateway observe native and refused replies without translating them or duplicating billing rules. Feed the provider's usage object from `usage`, `message.usage`, `response.usage` or `usageMetadata`. Keep it alive for one attempt only.
 
 ## Go tests and ownership
 
