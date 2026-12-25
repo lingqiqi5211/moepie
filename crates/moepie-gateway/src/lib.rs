@@ -5,6 +5,8 @@ mod access;
 #[doc(hidden)]
 pub mod affinity;
 mod chat;
+#[doc(hidden)]
+pub mod classify;
 mod completion;
 mod deliver;
 mod prepare;
@@ -31,8 +33,14 @@ mod socket;
 #[cfg(test)]
 #[path = "../../../tests/unit-rust/src/vendor_fixture.rs"]
 mod tests;
+#[doc(hidden)]
+pub mod tool_loop;
+#[doc(hidden)]
+pub mod trace;
 mod translate;
 mod vendor;
+#[doc(hidden)]
+pub mod waiting;
 pub use socket::Sockets;
 
 use std::time::Duration;
