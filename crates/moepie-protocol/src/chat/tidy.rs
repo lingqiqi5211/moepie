@@ -112,52 +112,7 @@ impl Tidy {
                         changed = true;
                     }
                     if let Some(calls) = msg.get_mut("tool_calls").and_then(Value::as_array_mut) {
-                        // An untrusted stream must not grow maps without bound.
-                        self.retained += calls
-                            .iter()
-                            .map(|call| string(&call["id"]).len() + 256)
-                            .sum::<usize>();
-                        if self.retained > crate::reply::LIMIT {
-                            return None;
-                        }
-                        if !calls.is_empty() {
-                            let state = self.choices.entry(choice).or_default();
-                            let mut pos = 0;
-                            calls.retain_mut(|call| {
-                                let (slot, first, valid) = if stream {
-                                    state.locate(call, pos)
-                                } else {
-                                    let valid = call["function"]["name"].is_string();
-                                    state.valid += usize::from(valid);
-                                    (pos, true, valid)
-                                };
-                                pos += 1;
-                                if !valid {
-                                    changed = true;
-                                    return false;
-                                }
-                                if stream && call["index"].as_u64() != Some(slot as u64) {
-                                    call["index"] = slot.into();
-                                    changed = true;
-                                }
-                                if string(&call["id"]).is_empty() {
-                                    if first && !string(&call["function"]["name"]).is_empty() {
-                                        call["id"] = format!("call_{id}_{choice}_{slot}").into();
-                                        changed = true;
-                                    } else if let Some(obj) = call.as_object_mut() {
-                                        changed |= obj.remove("id").is_some();
-                                    }
-                                }
-                                if stream
-                                    && string(&call["function"]["name"]).is_empty()
-                                    && let Some(f) =
-                                        call.get_mut("function").and_then(Value::as_object_mut)
-                                {
-                                    changed |= f.remove("name").is_some();
-                                }
-                                true
-                            });
-                        }
+                        changed |= self.repair_calls(calls, choice, &id, stream)?;
                         if calls.is_empty() {
                             msg.as_object_mut()?.remove("tool_calls");
                             changed = true;
@@ -176,6 +131,61 @@ impl Tidy {
             }
         }
         changed.then(|| v.to_string().into_bytes())
+    }
+    fn repair_calls(
+        &mut self,
+        calls: &mut Vec<Value>,
+        choice: u64,
+        id: &str,
+        stream: bool,
+    ) -> Option<bool> {
+        let mut changed = false;
+        // An untrusted stream must not grow maps without bound.
+        self.retained += calls
+            .iter()
+            .map(|call| string(&call["id"]).len() + 256)
+            .sum::<usize>();
+        if self.retained > crate::reply::LIMIT {
+            return None;
+        }
+        if !calls.is_empty() {
+            let state = self.choices.entry(choice).or_default();
+            let mut pos = 0;
+            calls.retain_mut(|call| {
+                let (slot, first, valid) = if stream {
+                    state.locate(call, pos)
+                } else {
+                    let valid = call["function"]["name"].is_string();
+                    state.valid += usize::from(valid);
+                    (pos, true, valid)
+                };
+                pos += 1;
+                if !valid {
+                    changed = true;
+                    return false;
+                }
+                if stream && call["index"].as_u64() != Some(slot as u64) {
+                    call["index"] = slot.into();
+                    changed = true;
+                }
+                if string(&call["id"]).is_empty() {
+                    if first && !string(&call["function"]["name"]).is_empty() {
+                        call["id"] = format!("call_{id}_{choice}_{slot}").into();
+                        changed = true;
+                    } else if let Some(obj) = call.as_object_mut() {
+                        changed |= obj.remove("id").is_some();
+                    }
+                }
+                if stream
+                    && string(&call["function"]["name"]).is_empty()
+                    && let Some(f) = call.get_mut("function").and_then(Value::as_object_mut)
+                {
+                    changed |= f.remove("name").is_some();
+                }
+                true
+            });
+        }
+        Some(changed)
     }
 }
 
