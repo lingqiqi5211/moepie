@@ -151,16 +151,24 @@ fn some(v: &Value) -> bool {
         _ => true,
     }
 }
+// A whole turn may contain thinking alone. Only visible output protects
+// a partial stream from a later error or empty completion.
 fn said(part: &Value) -> bool {
     match part["type"].as_str().unwrap_or_default() {
-        "text" | "output_text" | "summary_text" | "reasoning_text" => some(&part["text"]),
+        "summary_text" | "reasoning_text" => some(&part["text"]),
         "thinking" => some(&part["thinking"]),
-        "message" => rows(&part["content"])
-            .iter()
-            .any(|p| some(&p["text"]) || some(&p["refusal"])),
         "reasoning" => ["summary", "content"]
             .iter()
             .any(|k| rows(&part[*k]).iter().any(|p| some(&p["text"]))),
+        _ => visible(part),
+    }
+}
+fn visible(part: &Value) -> bool {
+    match part["type"].as_str().unwrap_or_default() {
+        "text" | "output_text" => some(&part["text"]),
+        "message" => rows(&part["content"])
+            .iter()
+            .any(|p| some(&p["text"]) || some(&p["refusal"])),
         kind => kind.contains("call") || kind.contains("tool") || kind.starts_with("mcp_"),
     }
 }
@@ -425,8 +433,8 @@ fn output(name: &str, v: &Value) -> bool {
         | "response.function_call_arguments.delta"
         | "response.custom_tool_call_input.delta" => some(&v["delta"]),
         "response.output_text.done" => some(&v["text"]),
-        "response.output_item.added" | "response.output_item.done" => said(&v["item"]),
-        "response.content_part.added" | "response.content_part.done" => said(&v["part"]),
+        "response.output_item.added" | "response.output_item.done" => visible(&v["item"]),
+        "response.content_part.added" | "response.content_part.done" => visible(&v["part"]),
         _ => false,
     }
 }
@@ -507,9 +515,7 @@ pub(super) fn assess(
                 (words, cut) = (FINISH_FAILED.into(), false);
             }
         } else if explicit || has_error || event.is_some() && some(e) {
-            if event.is_some() {
-                refusal = policy(vendor, if e.is_null() { v } else { e });
-            }
+            refusal = policy(vendor, if e.is_null() { v } else { e });
             status = named(e).unwrap_or_else(|| {
                 if event.is_some() {
                     event_status(body, explicit && some(nested), v)

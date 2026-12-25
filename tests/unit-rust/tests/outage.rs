@@ -220,7 +220,8 @@ fn request_or_model() {
 fn carried_errors() {
     for (s, code) in [
         (r#"{"error":{"message":"quota exceeded"}}"#, 429),
-        (r#"{"error":{"code":"cyber_policy","message":"x"}}"#, 502),
+        // 0.1.17 inferred 502 here. A policy refusal has the same status as its SSE form.
+        (r#"{"error":{"code":"cyber_policy","message":"x"}}"#, 400),
         (
             r#"data: {"error":{"message":"\u989d\u5ea6\u5df2\u7528\u5b8c","type":"invalid_request_error"}}"#,
             400,

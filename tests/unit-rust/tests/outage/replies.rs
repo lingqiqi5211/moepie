@@ -52,7 +52,10 @@ fn verdict(body: &str, h: &HeaderMap) -> Option<u16> {
     assert_eq!(d.as_ref().map(|d| d.status), status);
     if status == Some(400) {
         let d = d.unwrap();
-        assert_eq!(d.reason, Reason::Refused);
+        assert_eq!(
+            (d.reason, d.class),
+            (Reason::Refused, FailureClass::Request)
+        );
         assert!(d.rest.is_none());
     }
     if body.starts_with('{') {
@@ -74,6 +77,8 @@ fn same_chat_as_a_whole_and_as_events() {
         (json!({"content":"partial answer"}), None),
         (json!({"tool_calls":[{"id":"a"}]}), None),
         (json!({"role":"assistant"}), Some(502)),
+        (json!({"reasoning_content":"let me think"}), Some(502)),
+        (json!({"reasoning":"thinking"}), Some(502)),
         (json!({"content":""}), Some(502)),
     ] {
         let whole = json!({"choices":[{"message":message,"finish_reason":"error"}]});
@@ -173,6 +178,65 @@ fn output_precedes_empty_summary() {
             "{first}"
         );
     }
+}
+
+#[test]
+fn thinking_before_an_empty_completion() {
+    let end = r#"{"type":"response.completed","response":{"status":"completed","output":[],"usage":{"input_tokens":0,"output_tokens":0}}}"#;
+    let h = HeaderMap::new();
+    let frame = |s: &str| {
+        let v = serde_json::from_str(s).unwrap();
+        Fault::event(Vendor::Other, None, s.as_bytes(), &v, false).map(|f| f.status)
+    };
+    let whole = verdict(end, &h);
+    assert!(!empty_reply(br#"{"status":"completed","output":[{"type":"reasoning","summary":[{"type":"summary_text","text":"thinking"}]}]}"#));
+    assert_eq!(whole, Some(502));
+    assert_eq!(frame(end), whole);
+    for first in [
+        r#"{"type":"response.reasoning_text.delta","delta":"thinking"}"#,
+        r#"{"type":"response.output_item.added","item":{"type":"reasoning","summary":[{"type":"summary_text","text":"thinking"}]}}"#,
+        r#"{"type":"response.output_item.done","item":{"type":"reasoning","content":[{"type":"reasoning_text","text":"thinking"}]}}"#,
+        r#"{"type":"response.content_part.added","part":{"type":"reasoning_text","text":"thinking"}}"#,
+        r#"{"type":"response.content_part.done","part":{"type":"summary_text","text":"thinking"}}"#,
+        r#"{"type":"response.content_part.done","part":{"type":"thinking","thinking":"thinking"}}"#,
+    ] {
+        assert_eq!(frame(first), None);
+        assert_eq!(verdict(first, &h), None);
+        let stream = format!("data: {first}\n\ndata: {end}\n\n");
+        assert_eq!(verdict(&stream, &h), whole, "{first}");
+    }
+}
+
+#[test]
+fn policy_errors_agree_without_a_named_status() {
+    let h = HeaderMap::new();
+    for body in [
+        r#"{"error":{"code":"content_filter","message":"blocked"}}"#,
+        r#"{"error":{"code":"OutputImageSensitiveContentDetected"}}"#,
+        r#"{"error":{"code":"cyber_policy","message":"x"}}"#,
+    ] {
+        let event = event_fault(Vendor::Other, None, body.as_bytes()).unwrap();
+        assert_eq!(event.status, 400);
+        assert_eq!(verdict(&format!("data: {body}"), &h), Some(400));
+        assert_eq!(verdict(body, &h), Some(400));
+        assert_eq!(
+            fault(Vendor::Other, 200, &h, body.as_bytes())
+                .unwrap()
+                .refusal,
+            event.refusal
+        );
+    }
+    assert_eq!(
+        verdict(
+            r#"{"choices":[{"message":{"content":"ok"}}],"error":{"code":"content_filter"}}"#,
+            &h
+        ),
+        None
+    );
+    assert_eq!(
+        verdict(r#"{"code":"content_filter","message":"quoted"}"#, &h),
+        None
+    );
 }
 
 #[test]
