@@ -108,6 +108,70 @@ async fn session_follows_handoff_and_completion() {
     assert_eq!(st.routes[0].provider, "b");
     assert_eq!(t.busy().requests, 0);
 }
+#[tokio::test(start_paused = true)]
+async fn last_attempt_and_finish_share_delivery_facts() {
+    for (attempt, finish) in [
+        (ok(), ResultInfo::default()),
+        (ResultInfo::default(), ok()),
+        (
+            ResultInfo {
+                tier_served: String::new(),
+                ..ok()
+            },
+            ResultInfo {
+                served: "other".into(),
+                ttft: 20,
+                ..ok()
+            },
+        ),
+    ] {
+        let t = Trace::new(clock());
+        let mut r = t.begin(Start {
+            session: "s",
+            ..Default::default()
+        });
+        r.attempt(lane("a"));
+        r.end_attempt(ResultInfo {
+            status: 200,
+            ..attempt
+        });
+        r.finish(ResultInfo {
+            status: 502,
+            fail: Some(Failure::Cut),
+            ..finish
+        });
+        let route = t
+            .latest(OWNER, "s", 0, Duration::ZERO)
+            .await
+            .unwrap()
+            .route
+            .unwrap();
+        assert_eq!(
+            (
+                route.served.as_str(),
+                route.ttft_ms,
+                route.tier_served.as_str()
+            ),
+            ("actual", 7, "default")
+        );
+        assert_eq!(route.tries[0].tier_served, "default");
+        assert_eq!((route.status, route.error), (502, Some(Failure::Cut)));
+        assert_eq!((route.tries[0].status, route.tries[0].fail), (200, None));
+        let st = t.snapshot(OWNER, 0).unwrap();
+        let r = &st.routes[0];
+        for facts in [&r.result, &r.tries[0].result] {
+            assert_eq!(
+                (
+                    facts.served.as_str(),
+                    facts.ttft,
+                    facts.tier_served.as_str()
+                ),
+                ("actual", 7, "default")
+            );
+        }
+    }
+}
+
 #[test]
 fn drop_error_and_panic_release_once() {
     let t = Trace::new(clock());

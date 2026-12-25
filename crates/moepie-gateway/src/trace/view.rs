@@ -113,6 +113,7 @@ impl From<&Route> for SessionRoute {
             })
             .collect();
         let last = tries.last();
+        let delivery = r.tries.last().map_or(&r.result, |a| &a.result);
         Self {
             id: r.id,
             time: r.time.clone(),
@@ -125,14 +126,14 @@ impl From<&Route> for SessionRoute {
             model: last.map(|t| t.model.clone()).unwrap_or_default(),
             effort: last.map(|t| t.effort.clone()).unwrap_or_default(),
             tier: last.map(|t| t.tier.clone()).unwrap_or_default(),
-            tier_served: last.map(|t| t.tier_served.clone()).unwrap_or_default(),
-            served: r.result.served.clone(),
+            tier_served: delivery.tier_served.clone(),
+            served: delivery.served.clone(),
             tries,
             done: r.done,
             status: r.result.status,
             error: r.result.fail,
             ms: r.ms,
-            ttft_ms: r.result.ttft,
+            ttft_ms: delivery.ttft,
         }
     }
 }

@@ -404,7 +404,7 @@ impl Request {
             state.busy.codex_last_ms = Some(now);
         }
         let changed = if self.routed || result.is_some() {
-            let result = result.unwrap_or_else(|| {
+            let mut result = result.unwrap_or_else(|| {
                 let (status, fail) = if std::thread::panicking() {
                     (500, Failure::Panic)
                 } else {
@@ -423,6 +423,8 @@ impl Request {
                 let r = &mut rec.route;
                 if let Some(start) = self.attempting {
                     end_try(r, elapsed(start, now), result.clone());
+                } else if let Some(last) = r.tries.last_mut() {
+                    merge_delivery(&mut last.result, &mut result);
                 }
                 r.done = true;
                 r.ms = elapsed(self.start, now);
@@ -436,6 +438,25 @@ impl Request {
             false
         };
         self.notify(state, changed);
+    }
+}
+// The last attempt owns wire facts. Finish can supply missing facts, but
+// the HTTP status and error still belong to each stage independently.
+fn merge_delivery(attempt: &mut ResultInfo, route: &mut ResultInfo) {
+    for (sent, final_value) in [
+        (&mut attempt.served, &mut route.served),
+        (&mut attempt.tier_served, &mut route.tier_served),
+    ] {
+        if sent.is_empty() {
+            sent.clone_from(final_value);
+        } else {
+            final_value.clone_from(sent);
+        }
+    }
+    if attempt.ttft == 0 {
+        attempt.ttft = route.ttft;
+    } else {
+        route.ttft = attempt.ttft;
     }
 }
 fn end_try(r: &mut Route, ms: u64, result: ResultInfo) {
