@@ -44,3 +44,43 @@ fn verification_links() {
         assert_eq!(d.rest.unwrap().link, None);
     }
 }
+
+#[test]
+fn refusal_headers() {
+    for (body, name, reason) in [
+        (
+            r#"{"error":{"code":"content_filter","message":"安全拒绝"}}"#,
+            "x-magpie-refused",
+            Reason::Refused,
+        ),
+        (
+            r#"{"code":"cmd_zdr_no_providers"}"#,
+            "x-magpie-zdr-refused",
+            Reason::Zdr,
+        ),
+    ] {
+        let h = HeaderMap::new();
+        let reply = Reply {
+            status: 422,
+            body: body.as_bytes(),
+            headers: &h,
+            now: now(),
+        };
+        let marked = moepie_core::outage::retry_headers(Vendor::Other, &reply, false);
+        assert_eq!(marked[name].to_str().unwrap(), "1");
+        let d = classify(
+            target(),
+            Reply {
+                headers: &marked,
+                body: "保留说明".as_bytes(),
+                ..reply
+            },
+            &Options::default(),
+            &RestTable::default(),
+        )
+        .unwrap();
+        assert_eq!(d.reason, reason);
+        assert!(d.message.contains("保留说明"));
+        assert!(d.rest.is_none());
+    }
+}

@@ -639,10 +639,8 @@ pub fn retry_headers(vendor: Vendor, reply: &super::Reply<'_>, outward: bool) ->
     if ZDR_CODED.is_match(&words) {
         result.insert("x-magpie-zdr-refused", 1.into());
     }
-    if let Some(note) = policy(vendor, &json)
-        && let Ok(value) = reqwest::header::HeaderValue::from_str(&safe(&note))
-    {
-        result.insert("x-magpie-refused", value);
+    if policy(vendor, &json).is_some() {
+        result.insert("x-magpie-refused", 1.into());
     }
     result
 }
