@@ -6,7 +6,7 @@ use std::sync::{
 use std::task::Poll;
 use tokio::time::{advance, sleep};
 
-fn stalled(
+pub(super) fn stalled(
     first: Option<&'static str>,
 ) -> (reqwest::Response, oneshot::Receiver<()>, Arc<AtomicUsize>) {
     let (tx, rx) = oneshot::channel();
@@ -27,14 +27,15 @@ fn stalled(
 #[tokio::test(start_paused = true)]
 async fn finish_once() {
     for consume in 0..3 {
-        let (up, mut closed, polls) = stalled(Some(TEXT));
+        let metered = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}],\"usage\":{\"prompt_tokens\":11}}\n\n";
+        let (up, mut closed, polls) = stalled(Some(metered));
         let p = ready(hold(up, rules(Chat), &mut KeepAlive::default()).await);
         let (tx, rx) = oneshot::channel();
         let mut body = p
             .into_body(move |o| assert!(tx.send(o).is_ok()))
             .into_data_stream();
         if consume != 0 {
-            assert_eq!(body.next().await.unwrap().unwrap(), TEXT);
+            assert_eq!(body.next().await.unwrap().unwrap(), metered);
         }
         advance(Duration::from_secs(30)).await;
         assert_eq!(polls.load(Ordering::Relaxed), 0);
@@ -55,6 +56,7 @@ async fn finish_once() {
         );
         let o = rx.await.unwrap();
         assert_eq!(o.ended, Ended::Disconnected);
+        assert_eq!(o.usage.input, Some(11));
         assert_eq!(o.timing.elapsed, Duration::from_secs(30));
     }
     // Clients may close on the terminal record without polling EOF.
@@ -146,6 +148,7 @@ async fn stream_end() {
     assert_eq!(o.failure.unwrap().kind, Failed::Cut);
     assert!(out.starts_with(TEXT.as_bytes()));
     assert!(String::from_utf8_lossy(&out).contains("error"));
+    assert!(!String::from_utf8_lossy(&out).contains("finish_reason"));
     assert_eq!(
         collect(ready(attempt(TEXT, rules(Chat)).await))
             .await
@@ -184,6 +187,12 @@ async fn first_token_kinds_and_burst_timing() {
     assert_eq!(o.timing.reasoning_start, ms(200));
     assert!(!o.timing.hidden_reasoning);
     assert_eq!(o.timing.flow, ms(250));
-    let (_, o) = collect(ready(attempt("{\"choices\":[]}", rules(Chat)).await)).await;
+    assert_eq!(o.timing.elapsed, Duration::from_millis(800));
+    let (_, burst) = collect(ready(attempt(frames.concat(), rules(Chat)).await)).await;
+    assert_eq!(burst.timing.flow, ms(1));
+    let (_, o) = collect(ready(
+        attempt(r#"{"choices":[{"message":{"content":"hi"}}]}"#, rules(Chat)).await,
+    ))
+    .await;
     assert!(o.timing.first.is_none());
 }

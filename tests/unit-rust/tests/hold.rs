@@ -16,6 +16,8 @@ mod lifecycle;
 mod loops;
 #[path = "hold/oracle.rs"]
 mod oracle;
+#[path = "hold/regressions.rs"]
+mod regressions;
 #[path = "hold/splice.rs"]
 mod splice;
 #[path = "hold/whole.rs"]
@@ -66,7 +68,7 @@ const STOP: &str = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"
 
 fn chunks(events: &[&str], mode: u8) -> reqwest::Response {
     let mut out = Vec::new();
-    let mut seed = 0x5d02_u32;
+    let mut seed = std::env::var("MOEPIE_HOLD_SEED").map_or(0x5d02_u32, |v| v.parse().unwrap());
     let mut b = Bytes::from(events.concat());
     let mut i = 0;
     while !b.is_empty() {
@@ -333,6 +335,7 @@ async fn open_error_and_large_success() {
     );
     assert_eq!((f.kind, f.effective_status), (Failed::StreamError, 502));
     let mut alive = KeepAlive::default();
+    let start = Instant::now();
     let f = tokio::time::timeout(
         Duration::from_secs(6),
         hold(pending(FILTER), rules(Chat), &mut alive),
@@ -340,21 +343,27 @@ async fn open_error_and_large_success() {
     .await
     .unwrap();
     assert_eq!(failed(f).kind, Failed::Refused);
+    assert_eq!(start.elapsed(), Duration::from_secs(5));
+    let start = Instant::now();
     let p = ready(hold(pending(DONE), rules(Chat), &mut alive).await);
     let (out, o) = tokio::time::timeout(Duration::from_secs(6), collect(p))
         .await
         .unwrap();
     assert_eq!(out, DONE);
+    assert_eq!(start.elapsed(), Duration::from_secs(5));
+    assert_eq!(o.timing.elapsed, Duration::ZERO);
     assert_eq!(o.ended, Ended::Complete);
+    let (up, closed, _) = lifecycle::stalled(Some(TEXT));
     let p = ready(
         tokio::time::timeout(
             Duration::from_secs(1),
-            hold(pending(TEXT), rules(Chat), &mut KeepAlive::default()),
+            hold(up, rules(Chat), &mut KeepAlive::default()),
         )
         .await
         .unwrap(),
     );
     drop(p);
+    assert!(closed.await.is_err());
     let large = format!(
         "{{\"choices\":[{{\"message\":{{\"content\":\"{}\"}}}}],\"usage\":{{\"completion_tokens\":33}}}}",
         "y".repeat(2 << 20)

@@ -71,6 +71,11 @@ fn single_events_agree_with_received_prefixes() {
             r#"{"candidates":[{"finishReason":"SAFETY"}]}"#,
             Some((400, true)),
         ),
+        (
+            None,
+            r#"{"choices":[{"delta":{"tool_calls":[]},"finish_reason":"content_filter"}]}"#,
+            Some((400, true)),
+        ),
         (None, r#"{"choices":[{"delta":{"content":"ok"}}]}"#, None),
         (Some("message_start"), r#"{"type":"message_start"}"#, None),
         (Some("response.created"), r#"{"response":{"id":"r"}}"#, None),

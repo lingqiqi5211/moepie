@@ -95,6 +95,7 @@ async fn loop_after_text() {
     }
     let mut r = rules(Chat);
     r.hold_thinking = false;
+    r.handover = true;
     let (out, o) = collect(ready(
         attempt(
             format!("{THINK}{}", frame(Chat, true, &"again. ".repeat(256))),
@@ -106,4 +107,16 @@ async fn loop_after_text() {
     assert_eq!(o.ended, Ended::HandOver);
     assert!(o.splice.is_some());
     assert!(out.starts_with(THINK.as_bytes()));
+}
+
+#[tokio::test]
+async fn reasoning_loop_without_handover_budget() {
+    let mut r = rules(Chat);
+    r.hold_thinking = false;
+    let raw = format!("{THINK}{}", frame(Chat, true, &"again. ".repeat(256)));
+    let (out, o) = collect(ready(attempt(raw, r).await)).await;
+    assert_eq!(o.ended, Ended::Failed);
+    assert!(o.splice.is_none());
+    assert_eq!(o.failure.unwrap().kind, Failed::Looped);
+    assert!(String::from_utf8_lossy(&out).contains("stuck in a loop"));
 }

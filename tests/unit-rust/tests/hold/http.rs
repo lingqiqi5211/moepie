@@ -12,6 +12,7 @@ impl Drop for Notify {
 
 #[tokio::test]
 async fn loopback_cancel_and_cut() {
+    const FIRST: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}],\"usage\":{\"prompt_tokens\":3}}\n\n";
     let (closed, mut observed) = mpsc::unbounded_channel();
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = socket.local_addr().unwrap();
@@ -25,7 +26,7 @@ async fn loopback_cancel_and_cut() {
                         let _ = &notify;
                         std::task::Poll::Pending
                     });
-                    Body::from_stream(stream::iter([Ok::<_, io::Error>(TEXT)]).chain(pending))
+                    Body::from_stream(stream::iter([Ok::<_, io::Error>(FIRST)]).chain(pending))
                 }
             }),
         )
@@ -36,11 +37,11 @@ async fn loopback_cancel_and_cut() {
         let pass = ready(hold(upstream, rules(Chat), &mut KeepAlive::default()).await);
         let (tx, rx) = oneshot::channel();
         let mut s = pass
-            .into_body(move |o| tx.send(o.ended).unwrap())
+            .into_body(move |o| tx.send((o.ended, o.usage.input)).unwrap())
             .into_data_stream();
-        assert_eq!(s.next().await.unwrap().unwrap(), TEXT);
+        assert_eq!(s.next().await.unwrap().unwrap(), FIRST);
         drop(s);
-        assert_eq!(rx.await.unwrap(), Ended::Disconnected);
+        assert_eq!(rx.await.unwrap(), (Ended::Disconnected, Some(3)));
         assert_eq!(observed.recv().await, Some(()));
         let upstream = c.get(format!("http://{addr}/both")).send().await.unwrap();
         let (out, o) = collect(ready(
@@ -79,10 +80,15 @@ async fn buffered_metadata_keeps_the_prefix() {
                 .chain(stream::iter([Ok(Bytes::from_static(ERROR.as_bytes()))])),
         );
         let h = hold(up, r, &mut KeepAlive::default()).await;
+        let raw = format!("{header}data: {{\"type\":\"response.in_progress\"}}\n\n{ERROR}");
         if buffering {
-            assert_eq!(failed(h).effective_status, 429);
+            let failure = failed(h);
+            assert_eq!(failure.effective_status, 429);
+            assert_eq!(failure.body, raw);
         } else {
-            assert_eq!(collect(ready(h)).await.1.ended, Ended::Failed);
+            let (bytes, outcome) = collect(ready(h)).await;
+            assert_eq!(outcome.ended, Ended::Failed);
+            assert_eq!(bytes, raw);
         }
     }
 }

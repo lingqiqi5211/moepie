@@ -86,6 +86,24 @@ async fn splice_messages_closes_each_open_block_once() {
 }
 
 #[tokio::test]
+async fn splice_skips_closed_blocks() {
+    let mut prefix = String::new();
+    for index in 0..3 {
+        prefix.push_str(&format!("data: {{\"type\":\"content_block_start\",\"index\":{index},\"content_block\":{{\"type\":\"thinking\"}}}}\n\n"));
+    }
+    prefix.push_str("data: {\"type\":\"content_block_stop\",\"index\":1}\n\n");
+    let raw = format!(
+        "{prefix}event: message_delta\ndata: {{\"delta\":{{\"stop_reason\":\"refusal\"}}}}\n\n"
+    );
+    let (out, o) = collect(ready(attempt(raw, show(Messages)).await)).await;
+    assert_eq!(o.ended, Ended::HandOver);
+    for index in [0, 2] {
+        prefix.push_str(&format!("event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":{index}}}\n\n"));
+    }
+    assert_eq!(out, prefix);
+}
+
+#[tokio::test]
 async fn splice_responses_sequences() {
     let start = "data: {\"type\":\"response.created\",\"sequence_number\":0}\n\n";
     let think = "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"opaque\"},\"sequence_number\":9,\"output_index\":2}\n\n";
