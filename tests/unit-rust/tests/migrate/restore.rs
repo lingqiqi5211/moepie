@@ -89,6 +89,26 @@ fn late_gate_survives_a_refused_stop() {
     finished(&c, &root);
 }
 
+#[test]
+fn redirected_runtime_or_gate_is_rejected_before_stopping() {
+    for name in [".moepie-runtime", ".moepie-runtime/gate"] {
+        let (tmp, env) = sandbox("standard");
+        let root = env.locate().unwrap().unwrap();
+        let outside = tmp.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("keep"), "untouched").unwrap();
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        link(&outside, &path);
+        let c = Control::default();
+        assert_eq!(c.job(&env).import_legacy(false), Err(Error::Conflict));
+        assert!(!c.events.borrow().contains(&"startup.disable"), "{name}");
+        assert_eq!(fs::read(outside.join("keep")).unwrap(), b"untouched");
+        assert!(fs::read_link(path).is_ok());
+        finished(&c, &root);
+    }
+}
+
 fn protect(path: &Path) -> fs::Permissions {
     let old = fs::metadata(path).unwrap().permissions();
     let mut mode = old.clone();

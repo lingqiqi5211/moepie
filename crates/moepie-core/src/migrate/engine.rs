@@ -261,6 +261,10 @@ impl Migration<'_> {
         } else {
             Version::Legacy
         };
+        // Refuse redirected paths before disabling startup, even though we
+        // cannot decide ownership until the running version has stopped.
+        validate(&root.join(RUNTIME))?;
+        exists(&root.join(GATE))?;
         let startup = self.host.startup(root, version)?;
         Ok(Transaction {
             id: unique()?,
