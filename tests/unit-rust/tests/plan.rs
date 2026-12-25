@@ -448,6 +448,16 @@ fn budget_and_recovery() {
     assert!(e.message.starts_with("budget unknown:"));
     let mut v = f.view();
     v.planning.now = Timestamp::from_second(3600).unwrap();
+    let e = plan(&f.generation, &mut Scheduler::default(), &v, &query("a/y"))
+        .err()
+        .unwrap();
+    assert_eq!(
+        (e.status, e.retry_after, e.recover_at_ms),
+        (429, Some(61), Some(3_660_000))
+    );
+    f.readings.budgets.get_mut("a").unwrap().unread = false;
+    let mut v = f.view();
+    v.planning.now = Timestamp::from_second(3600).unwrap();
     assert_eq!(
         ids(&plan(&f.generation, &mut Scheduler::default(), &v, &query("a/y")).unwrap()),
         ["a"]
@@ -509,6 +519,13 @@ fn strict_owner_and_credit_refusal() {
     let e = run(&f).err().unwrap();
     assert_eq!((e.status, e.retry_after), (429, Some(56)));
     assert!(e.message.contains("Stays: Strict"));
+    let mut shared = Fixture::sample(
+        json!([{"id":"team","members":["a/y","a/x","b/z"],"affinity":"strict","routing":"order"}]),
+    );
+    shared.readings = f.readings;
+    let e = run(&shared).err().unwrap();
+    assert_eq!(e.left.len(), 2);
+    assert_eq!(e.message.matches("label-owner").count(), 1);
 }
 #[test]
 fn only_one_recovering_probe() {

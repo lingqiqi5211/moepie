@@ -327,6 +327,10 @@ impl Expansion<'_> {
                 unread |= l.detail == "usage unread";
                 reasons.push(self.held_reason(l));
             }
+            // Strict keeps one owner. Several models may record the same credit hold.
+            if self.strict_held {
+                break;
+            }
         }
         let why = reasons.join("; ");
         let budget = budgets.join("; ");

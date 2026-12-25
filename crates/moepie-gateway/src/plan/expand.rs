@@ -227,8 +227,9 @@ impl<'a> Expansion<'a> {
         {
             let now = self.view.planning.now.as_millisecond();
             if budget.limit > 0.
-                && budget.renew_ms.is_none_or(|t| t > now)
-                && (budget.unread || budget.spent + budget.flight >= budget.limit)
+                && (budget.unread
+                    || budget.renew_ms.is_none_or(|t| t > now)
+                        && budget.spent + budget.flight >= budget.limit)
             {
                 let mut hold = Slot::new(p.id.clone(), Credential::None, 1);
                 hold.exclude(
@@ -338,7 +339,12 @@ impl<'a> Expansion<'a> {
         for id in &ids[..own] {
             self.fallback(scheduler, id, &mut seen);
         }
-        if capped && self.output.core.rows.is_empty() {
+        let ordinary_cap = self
+            .output
+            .left
+            .iter()
+            .any(|l| l.reason == Skip::Capped && l.detail != "credits");
+        if ordinary_cap && self.output.core.rows.is_empty() {
             for id in self.generation.groups.groups_after(&m.id) {
                 self.fallback(scheduler, &id, &mut seen);
             }
@@ -607,6 +613,11 @@ fn left(s: &routes::Skipped) -> LeftOut {
 
 impl Cap {
     fn check(&self, slot: &mut Slot, allowance: Option<&Allowance>, model: &str, now: Timestamp) {
+        let limited =
+            (1..100).contains(&self.percent) || self.windows.values().any(|n| (1..100).contains(n));
+        if !self.no_credits && (!limited || slot.free) {
+            return;
+        }
         let mut unknown = false;
         let mut capped = false;
         let mut reading = Allowance::default();
@@ -647,7 +658,7 @@ impl Cap {
         }
         if slot.window.is_some() {
             slot.exclude(Skip::Capped, if capped { "usage cap" } else { "credits" });
-        } else if !self.unread.is_empty() && (!slot.free || self.no_credits) {
+        } else if !self.unread.is_empty() {
             slot.exclude(Skip::Capped, "usage unread");
         }
     }
