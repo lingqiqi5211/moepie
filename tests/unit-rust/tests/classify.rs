@@ -94,6 +94,23 @@ async fn concurrent_answers_and_failures_are_shared() {
     }
 }
 #[tokio::test]
+async fn distinct_questions_can_start_while_the_first_is_pending() {
+    let (c, _, first) = setup();
+    let mut second = first.clone();
+    second.text = "new question".into();
+    let waiting = c.classify("cli", "g", &first, pending);
+    tokio::pin!(waiting);
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    let answer = c.classify("cli", "g", &second, || async { second.parse("2", "") });
+    tokio::pin!(answer);
+    let std::task::Poll::Ready(answer) = futures_util::poll!(&mut answer) else {
+        panic!("distinct question waited on the first one");
+    };
+    assert_eq!(answer.verdict.intent, "read");
+    assert!(!answer.cached);
+}
+
+#[tokio::test]
 async fn cancellation_and_panic_release_waiters() {
     for panic in [true, false] {
         let (c, _, q) = setup();
@@ -251,6 +268,19 @@ fn prior_text_only_across_protocols() {
         );
     }
 }
+#[test]
+fn excludes_injected_turns_and_non_text_parts() {
+    let msg = json!({"messages":[{"role":"user","content":"actual request"},
+        {"role":"assistant","content":"reply"},{"role":"user","content":"injected"},
+        {"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.invalid/i"}}]}]});
+    let req = request::parse(Protocol::Chat, msg.to_string().as_bytes()).unwrap();
+    let (text, previous) = context(&req, |s| {
+        Cow::Borrowed(if s == "injected" { "" } else { s })
+    });
+    assert_eq!(text, "actual request");
+    assert_eq!((previous.user.as_str(), previous.reply.as_str()), ("", ""));
+}
+
 #[test]
 fn unicode_cut_and_prompt_and_numbers() {
     let (_, _, mut q) = setup();
