@@ -93,6 +93,7 @@ impl Fixture {
             )
         });
         let generation = Generation {
+            settings: Arc::default(),
             serial: 1,
             providers,
             catalog,
