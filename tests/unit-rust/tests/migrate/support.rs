@@ -212,6 +212,31 @@ pub fn image(root: &Path) -> Image {
     }
     files
 }
+/// Compare all original content, including any pre-existing runtime files.
+/// Only the new private lock directory and empty gate may survive recovery.
+pub fn after_recovery(root: &Path, before: &Image) -> Image {
+    let mut current = image(root);
+    for (name, contents, mode) in [
+        (".moepie-runtime", None, 0o040700),
+        (".moepie-runtime/gate", Some(Vec::new()), 0o100600),
+    ] {
+        let path = Path::new(name);
+        if !before.contains_key(path)
+            && let Some((bytes, permissions)) = current.remove(path)
+        {
+            assert_eq!(bytes, contents, "{name}");
+            #[cfg(unix)]
+            assert_eq!(std::os::unix::fs::PermissionsExt::mode(&permissions), mode);
+            #[cfg(windows)]
+            {
+                let _ = mode;
+                assert!(!permissions.readonly());
+            }
+        }
+    }
+    current
+}
+
 pub fn sibling(root: &Path, name: &str) -> PathBuf {
     fs::read_dir(root.parent().unwrap())
         .unwrap()

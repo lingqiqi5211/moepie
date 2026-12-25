@@ -40,8 +40,12 @@ impl Step for Reject {
 fn snapshots_keep_only_the_latest_failure_and_all_successes() {
     let (_tmp, env) = sandbox("standard");
     let root = env.locate().unwrap().unwrap();
-    let before = image(&root);
+    let original = image(&root);
     let old = failed(&env);
+    assert_eq!(image(&old.join("data")), original);
+    let before = image(&root);
+    assert!(root.join(".moepie-runtime/gate").is_file());
+    assert_eq!(after_recovery(&root, &original), original);
     let old_image = image(&old);
     let c = Control::default();
     let job = c.job(&env);
@@ -180,8 +184,15 @@ fn snapshots_never_follow_links_or_junctions() {
     }
 }
 
-fn boundary(event: &str) -> usize {
+pub(super) fn boundary(event: &str) -> usize {
+    import_boundary(event, false)
+}
+
+fn import_boundary(event: &str, previous: bool) -> usize {
     let (_tmp, env) = sandbox("standard");
+    if previous {
+        failed(&env);
+    }
     let c = Control::default();
     c.job(&env).import_legacy(false).unwrap();
     1 + c.events.borrow().iter().position(|e| *e == event).unwrap()
@@ -195,7 +206,7 @@ fn snapshots_wait_for_a_complete_replacement_and_recovery() {
         let old = failed(&env);
         let before = image(&old);
         let original = image(&root);
-        assert!(run(tmp.path(), "import", boundary(event)));
+        assert!(run(tmp.path(), "import", import_boundary(event, true)));
         let c = Control::default();
         let job = c.job(&env);
         assert_eq!(job.import_legacy(true), Err(Error::Recovery));
@@ -217,7 +228,11 @@ fn snapshots_recheck_new_data_before_pruning() {
         json(index(&root))["entries"][0],
         json(old.join("failed.json"))
     );
-    assert!(run(tmp.path(), "import", boundary("commit.before")));
+    assert!(run(
+        tmp.path(),
+        "import",
+        import_boundary("commit.before", true)
+    ));
     let latest = copies(&root).into_iter().find(|p| p != &old).unwrap();
     fs::write(latest.join("data/providers.json"), "damaged").unwrap();
     let c = Control::default();
@@ -260,7 +275,7 @@ fn cleanup_events(at: usize) -> Vec<&'static str> {
 
 #[test]
 fn snapshots_resume_through_each_cleanup_boundary() {
-    let at = boundary("commit.before");
+    let at = import_boundary("commit.before", true);
     let events = cleanup_events(at);
     let first = events.iter().position(|e| *e == "startup.restore").unwrap() + 1;
     assert!(events[first..].contains(&"snapshot.metadata"));
@@ -294,7 +309,7 @@ fn snapshots_resume_through_each_cleanup_boundary() {
 
 #[test]
 fn snapshots_only_resume_matching_survivors() {
-    let at = boundary("commit.before");
+    let at = import_boundary("commit.before", true);
     let events = cleanup_events(at);
     let stop = 1 + events.iter().rposition(|e| *e == "cleanup.before").unwrap();
     for change in ["partial", "contents", "foreign", "mode"] {

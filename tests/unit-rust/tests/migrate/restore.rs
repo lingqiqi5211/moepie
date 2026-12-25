@@ -40,22 +40,91 @@ fn late_gate_survives_interrupted_stop_and_snapshot() {
 }
 
 #[test]
-fn late_gate_survives_interrupted_gate_acquisition_without_leaving_our_own() {
-    let (_tmp, env) = sandbox("standard");
-    let probe = Control::default();
-    probe.job(&env).import_legacy(false).unwrap();
-    let at = 1 + probe
-        .events
-        .borrow()
-        .iter()
-        .position(|&e| e == "gate.locked")
-        .unwrap();
+fn interrupted_gate_acquisition_keeps_the_locked_gate() {
+    let at = snapshots::boundary("gate.locked");
     let (tmp, env) = sandbox("standard");
     let root = env.locate().unwrap().unwrap();
-    let before = image(&root);
     assert!(run(tmp.path(), "import", at));
-    assert!(root.join(".moepie-runtime/gate").exists());
+    let gate = root.join(".moepie-runtime/gate");
+    let before = image(&root);
+    let held = fs::File::open(&gate).unwrap();
+    held.try_lock().unwrap();
     assert!(Control::default().job(&env).recover().unwrap());
+    assert_contended(&gate);
+    drop(held);
+    assert_eq!(image(&root), before);
+}
+
+fn assert_contended(gate: &Path) {
+    let second = open_gate(gate);
+    assert!(matches!(
+        second.try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+}
+
+fn open_gate(gate: &Path) -> fs::File {
+    fs::create_dir_all(gate.parent().unwrap()).unwrap();
+    fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(gate)
+        .unwrap()
+}
+
+fn lock_at(
+    c: &Control,
+    event: &'static str,
+    gate: PathBuf,
+) -> std::rc::Rc<std::cell::OnceCell<fs::File>> {
+    let held = std::rc::Rc::new(std::cell::OnceCell::new());
+    let acquired = held.clone();
+    *c.hook.borrow_mut() = Some((
+        event,
+        Box::new(move || {
+            let file = open_gate(&gate);
+            file.try_lock().unwrap();
+            acquired.set(file).unwrap();
+        }),
+    ));
+    held
+}
+
+#[test]
+fn busy_import_preserves_a_competing_gate() {
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    let gate = root.join(".moepie-runtime/gate");
+    let c = Control::default();
+    let held = lock_at(&c, "gate.lock", gate.clone());
+    assert_eq!(c.job(&env).import_legacy(false), Err(Error::Busy));
+    finished(&c, &root);
+    assert!(held.get().is_some());
+    assert_contended(&gate);
+}
+
+#[test]
+fn rollback_preserves_the_gate_taken_after_pending_is_removed() {
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    let c = Control::default();
+    let job = c.job(&env);
+    job.import_legacy(false).unwrap();
+    let gate = root.join(".moepie-runtime/gate");
+    let held = lock_at(&c, "remove.after", gate.clone());
+    job.rollback().unwrap();
+    assert!(!root.join(".moepie-runtime/pending").exists());
+    assert!(held.get().is_some());
+    assert_contended(&gate);
+    drop(held);
+    let before = image(&root);
+    job.import_legacy(false).unwrap();
+    let receipt = json(root.join("v2/migration.json"));
+    let id = receipt["id"].as_str().unwrap();
+    let snapshot = root.with_file_name(format!("moepie-0.1.x-{id}"));
+    assert_eq!(image(&snapshot.join("data")), before);
+    job.rollback().unwrap();
     assert_eq!(image(&root), before);
 }
 

@@ -1,7 +1,7 @@
 use super::{
     engine::{
-        CREDENTIALS, GUARDS, Had, MARK, PENDING, Receipt, Transaction, adjacent, cleanup,
-        drop_runtime, json, load, remove,
+        CREDENTIALS, GUARDS, MARK, PENDING, Receipt, Transaction, adjacent, cleanup, json, load,
+        remove,
     },
     locate::{exists, validate},
     tree::{self, Manifest},
@@ -216,11 +216,6 @@ impl Migration<'_> {
                 p.checkpoint("startup.restore")?;
                 self.host.restore(root, Version::Legacy, &saved)?;
                 remove(&root.join(PENDING), p)?;
-                let had = Had {
-                    gate: receipt.gate,
-                    runtime: receipt.runtime,
-                };
-                drop_runtime(root, had);
                 remove(&root.join(MARK), p)?;
             }
             p.checkpoint("startup.discard")?;

@@ -294,5 +294,5 @@ fn rollback_leaves_its_report_and_survives_a_damaged_ledger() {
         fs::read_to_string(moved.join("v2/rollback.txt")).unwrap(),
         report
     );
-    assert_eq!(image(&root), before);
+    assert_eq!(after_recovery(&root, &before), before);
 }

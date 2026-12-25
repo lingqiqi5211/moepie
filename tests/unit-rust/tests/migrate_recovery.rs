@@ -154,7 +154,7 @@ fn killed_upgrade_leaves_the_original_folder() {
         }
         assert!(!job.recover().unwrap());
         finished(&c, &root);
-        assert_eq!(before, image(&root), "{op} at {at}");
+        assert_eq!(before, after_recovery(&root, &before), "{op} at {at}");
     });
 }
 
@@ -172,7 +172,7 @@ fn failed_writes_undo_themselves() {
         c.fail_at.set(index + 1);
         assert!(c.job(&env).import_legacy(false).is_err(), "{op} at {index}");
         finished(&c, &root);
-        assert_eq!(before, image(&root), "{op} at {index}");
+        assert_eq!(before, after_recovery(&root, &before), "{op} at {index}");
     }
 }
 
@@ -198,7 +198,12 @@ fn killed_recovery_can_be_repeated() {
         let c = Control::default();
         c.job(&env).recover().unwrap();
         finished(&c, &root);
-        assert_eq!(before, image(&root), "{} at {at}", undo[at - 1]);
+        assert_eq!(
+            before,
+            after_recovery(&root, &before),
+            "{} at {at}",
+            undo[at - 1]
+        );
     });
 }
 
@@ -469,7 +474,7 @@ fn links_and_times_return_and_targets_are_not_touched() {
     assert!(manifest.unwrap().contains("my skill"));
     let report = job.rollback().unwrap();
     assert!(!report.contains("by hand"), "{report}");
-    assert_eq!(image(&root), before);
+    assert_eq!(after_recovery(&root, &before), before);
     assert_eq!(image(&skill), outside);
     assert_eq!(fs::metadata(&config).unwrap().modified().unwrap(), old);
 
@@ -484,7 +489,7 @@ fn links_and_times_return_and_targets_are_not_touched() {
     c.events.borrow_mut().clear();
     c.fail_at.set(linked);
     assert!(job.import_legacy(false).is_err());
-    assert_eq!(image(&root), before);
+    assert_eq!(after_recovery(&root, &before), before);
     assert_eq!(image(&skill), outside);
 
     // One of the files we read or replace is never taken through a link.
@@ -697,6 +702,8 @@ fn read_only_folders_do_not_block_recovery() {
     let prepare = || {
         let (tmp, env) = sandbox("standard");
         let root = env.locate().unwrap().unwrap();
+        fs::create_dir(root.join(".moepie-runtime")).unwrap();
+        fs::write(root.join(".moepie-runtime/gate"), []).unwrap();
         let dir = root.join("library/locked");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("a.txt"), "keep").unwrap();

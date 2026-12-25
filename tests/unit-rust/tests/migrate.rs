@@ -264,7 +264,11 @@ fn rollback_adds_only_new_calls_and_fresher_credentials() {
         assert_eq!(root.exists(), published);
         assert!(job.recover().unwrap());
         assert!(!job.recover().unwrap());
-        assert_eq!(image(&root), if published { original } else { upgraded });
+        if published {
+            assert_eq!(after_recovery(&root, &original), original);
+        } else {
+            assert_eq!(image(&root), upgraded);
+        }
         assert_eq!(c.stopped.get(), !published);
     }
 }
@@ -331,7 +335,7 @@ fn cli_and_extension_are_transactional() {
     assert!(c.events.borrow().is_empty());
     assert_eq!(cli(&["moepie", "import-legacy"]), Err(Error::Verify));
     assert!(!c.stopped.get());
-    assert_eq!(image(&root), before);
+    assert_eq!(after_recovery(&root, &before), before);
     assert_eq!(cli(&["moepie", "rollback"]), Err(Error::NotUpgraded));
     assert!(Cli::try_parse_from(["moepie", "rollback", "--check"]).is_err());
 }
@@ -473,7 +477,7 @@ fn unicode_readonly_long_paths_and_failed_rollback() {
     assert!(root.join("moepie-upgraded.json").exists());
     fs::write(log, bytes).unwrap();
     job.rollback().unwrap();
-    assert_eq!(image(&root), before);
+    assert_eq!(after_recovery(&root, &before), before);
 }
 
 #[test]
@@ -694,7 +698,7 @@ fn a_refused_rollback_leaves_the_log_alone() {
     drop(gate);
     let report = job.rollback().unwrap();
     assert!(report.contains("Usage bytes carried back: 0."), "{report}");
-    assert_eq!(image(&root), before);
+    assert_eq!(after_recovery(&root, &before), before);
 }
 
 #[cfg(unix)]

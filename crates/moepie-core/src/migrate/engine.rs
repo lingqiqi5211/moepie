@@ -39,8 +39,6 @@ pub(super) struct Receipt {
     pub manifest: String,
     pub startup_hash: String,
     pub provider_hash: String,
-    pub runtime: bool,
-    pub gate: bool,
     pub log: bool,
 }
 #[derive(Serialize, Deserialize)]
@@ -48,8 +46,6 @@ pub(super) struct Transaction {
     pub id: String,
     pub rollback: bool,
     pub startup: Vec<u8>,
-    pub runtime: bool,
-    pub gate: bool,
     pub log: bool,
     pub publishing: bool,
     #[serde(default)]
@@ -126,24 +122,6 @@ pub(super) fn cleanup(path: &Path, p: &dyn Progress) -> Result<()> {
         p.checkpoint("cleanup.after")?;
     }
     Ok(())
-}
-
-/// What the data folder already had before the gate was taken.
-pub(super) struct Had {
-    pub gate: bool,
-    pub runtime: bool,
-}
-
-/// Take away what we added for the gate. An old version that was opened after
-/// an interruption may be using it or have left its lease. Then it stays: a
-/// spare folder is harmless, a recovery that can never finish is not.
-pub(super) fn drop_runtime(root: &Path, had: Had) {
-    if !had.gate {
-        let _ = fs::remove_file(root.join(GATE));
-    }
-    if !had.runtime {
-        let _ = fs::remove_dir(root.join(RUNTIME));
-    }
 }
 
 /// Every running version holds an OS lock on a `run-` file until it exits.
@@ -261,8 +239,7 @@ impl Migration<'_> {
         } else {
             Version::Legacy
         };
-        // Refuse redirected paths before disabling startup, even though we
-        // cannot decide ownership until the running version has stopped.
+        // Refuse redirected paths before disabling startup.
         validate(&root.join(RUNTIME))?;
         exists(&root.join(GATE))?;
         let startup = self.host.startup(root, version)?;
@@ -270,10 +247,6 @@ impl Migration<'_> {
             id: unique()?,
             rollback,
             startup,
-            // Until stop completes we cannot own either path. Recovery must
-            // leave both alone even if the host fails or never returns.
-            runtime: true,
-            gate: true,
             log: exists(&root.join(LOG))?,
             publishing: false,
             snapshot: None,
@@ -304,17 +277,17 @@ impl Migration<'_> {
     fn upgrade(&self, root: &Path, mut tx: Transaction) -> Result<String> {
         let p = self.progress;
         self.stop(root, &tx)?;
-        // An old version may have made these while it was being stopped.
-        tx.runtime = exists(&root.join(RUNTIME))?;
-        tx.gate = exists(&root.join(GATE))?;
-        tree::atomic(&journal(root)?, &json(&tx)?, p)?;
+        // Exclude only our additions from the snapshot. Never unlink a live
+        // gate on undo or rollback: another process may already hold its lock.
+        let had_runtime = exists(&root.join(RUNTIME))?;
+        let had_gate = exists(&root.join(GATE))?;
         let _gate = self.enter(root)?;
         // The live application could have appended calls during the preview.
         let mut plan = self.plan(root)?;
-        if !tx.gate {
+        if !had_gate {
             plan.files.remove(Path::new(GATE));
         }
-        if !tx.runtime {
+        if !had_runtime {
             plan.files.remove(Path::new(RUNTIME));
         }
         tx.log = exists(&root.join(LOG))?;
@@ -403,8 +376,6 @@ impl Migration<'_> {
             manifest: tree::hash(&manifest)?,
             startup_hash: tree::hash(&startup)?,
             provider_hash: String::new(),
-            runtime: tx.runtime,
-            gate: tx.gate,
             log: tx.log,
         })
     }
@@ -556,11 +527,6 @@ impl Migration<'_> {
                 remove(&root.join(PENDING), p)?;
                 remove(&root.join(MARK), p)?;
             }
-            let had = Had {
-                gate: tx.gate,
-                runtime: tx.runtime,
-            };
-            drop_runtime(root, had);
             let published = !exists(&work.join("snapshot"))?;
             cleanup(&work, p)?;
             p.checkpoint("startup.restore")?;
