@@ -1,6 +1,10 @@
 //! The downstream body owns the provider response. Dropping it cancels the
 //! pending read. A provider failure ends SSE with data, never a body error.
-use crate::diagnostics;
+use crate::{
+    completion::{Completion, Done},
+    diagnostics,
+    hold::Ended,
+};
 use axum::{
     body::{Body, Bytes},
     http::header::{CACHE_CONTROL, CONTENT_TYPE},
@@ -156,6 +160,7 @@ struct Input {
     source: reqwest::Response,
     first: Option<Bytes>,
     written: Option<Written>,
+    completion: Completion,
 }
 
 impl Input {
@@ -217,6 +222,7 @@ impl Input {
         let mut out = Vec::new();
         loop {
             let chunk = self.chunk().await?;
+            self.completion.observe(chunk.as_deref());
             if codec.read(chunk.as_deref(), &mut out)? {
                 return Ok(out);
             }
@@ -229,14 +235,25 @@ impl Input {
         let mut first = Vec::new();
         let native = matches!(codec, Codec::Gemini(_));
         while native && first.is_empty() {
-            let bytes = self.chunk().await?;
+            let bytes = self
+                .chunk()
+                .await
+                .inspect_err(|_| self.completion.finish(Ended::Failed))?;
+            self.completion.observe(bytes.as_deref());
             match self.filter(codec.read(bytes.as_deref(), &mut first), &mut first) {
-                Err(Error::Blocked) => return Err(Error::Blocked),
+                Err(Error::Blocked) => {
+                    self.completion.finish(Ended::Failed);
+                    return Err(Error::Blocked);
+                }
                 Err(error) => {
+                    self.completion.finish(Ended::Failed);
                     codec.failure(&mut first, error, &provider);
                     return Ok(Body::from(first));
                 }
-                Ok(true) => return Ok(Body::from(first)),
+                Ok(true) => {
+                    self.completion.finish(Ended::Complete);
+                    return Ok(Body::from(first));
+                }
                 Ok(false) => (),
             }
         }
@@ -247,6 +264,7 @@ impl Input {
                 let result = match input.chunk().await {
                     Ok(None) if !seen => Err(Error::Invalid),
                     Ok(bytes) => {
+                        input.completion.observe(bytes.as_deref());
                         seen = true;
                         codec.read(bytes.as_deref(), &mut out)
                     }
@@ -263,6 +281,7 @@ impl Input {
                     Err(error)
                         if input.written.is_some() && matches!(codec, Codec::Responses(_)) =>
                     {
+                        input.completion.finish(Ended::Failed);
                         codec.failure(&mut out, error, &provider);
                         Ok(true)
                     }
@@ -272,10 +291,14 @@ impl Input {
                 // entire good prefix, append the failure and close normally.
                 let next = match input.filter(result, &mut out) {
                     Err(e) => {
+                        input.completion.finish(Ended::Failed);
                         codec.failure(&mut out, e, &provider);
                         None
                     }
-                    Ok(true) => None,
+                    Ok(true) => {
+                        input.completion.finish(Ended::Complete);
+                        None
+                    }
                     Ok(false) if out.is_empty() => continue,
                     Ok(false) => Some((input, codec, provider, seen)),
                 };
@@ -287,7 +310,7 @@ impl Input {
         Ok(Body::from_stream(stream::iter(prefix).chain(chunks)))
     }
 
-    async fn whole(mut self, codec: &mut Codec) -> Result<Vec<u8>, Error> {
+    async fn whole(&mut self, codec: &mut Codec) -> Result<Vec<u8>, Error> {
         let mut body = Vec::new();
         while let Some(bytes) = self.chunk().await? {
             if bytes.len() > reply::LIMIT - body.len() {
@@ -295,6 +318,7 @@ impl Input {
             }
             body.extend_from_slice(&bytes);
         }
+        self.completion.observe(Some(&body));
         let bytes = match codec {
             Codec::Gemini(g) => g.whole_owned(body),
             Codec::Cross(t) => t.whole(&body),
@@ -309,7 +333,27 @@ impl Input {
     }
 }
 
-pub(super) async fn respond(
+pub(super) struct Received {
+    input: Input,
+    codec: Codec,
+    client: Protocol,
+    dest: Protocol,
+    native: bool,
+    sse: bool,
+    stream: bool,
+}
+
+pub(super) fn rejected(
+    err: Error,
+    provider: &Provider,
+    client: Protocol,
+    started: bool,
+) -> Response {
+    let (status, detail) = diagnostics::failure(err, provider, started);
+    crate::rejection(status, detail, client)
+}
+
+pub(super) async fn receive(
     upstream: reqwest::Response,
     client: Protocol,
     dest: Protocol,
@@ -317,62 +361,98 @@ pub(super) async fn respond(
     model: &str,
     stream: bool,
     provider: &Arc<Provider>,
-) -> Response {
-    let rejected = |err, started| {
-        let (status, detail) = diagnostics::failure(err, provider, started);
-        crate::rejection(status, detail, client)
-    };
-    let mut response = Response::builder().status(upstream.status());
+) -> Result<Received, Error> {
     let native = matches!(&tools, Tools::Native(_));
-    let (mut codec, written) = Codec::new(client, dest, model, stream, tools, provider);
+    let (codec, written) = Codec::new(client, dest, model, stream, tools, provider);
     let mut input = Input {
         source: upstream,
         first: None,
         written,
+        completion: Default::default(),
     };
     let plain_chat = client == Protocol::Chat && input.written.is_some();
-    let sse = match input.events(plain_chat).await {
-        Ok(sse) => sse,
-        Err(e) => return rejected(e, false),
-    };
-    let output_stream = if native { sse } else { stream };
-    response = if output_stream {
-        response
-            .header(CONTENT_TYPE, "text/event-stream")
-            .header(CACHE_CONTROL, "no-cache")
-    } else {
-        response.header(CONTENT_TYPE, "application/json")
-    };
-    if native && !sse && client == Protocol::Chat {
-        let body =
-            match crate::chat::relay_json(input.source, input.first, model, input.written).await {
+    let sse = input.events(plain_chat).await?;
+    Ok(Received {
+        input,
+        codec,
+        client,
+        dest,
+        native,
+        sse,
+        stream,
+    })
+}
+
+impl Received {
+    pub async fn write(
+        self,
+        model: &str,
+        provider: &Arc<Provider>,
+        done: Option<Done>,
+    ) -> Response {
+        let Self {
+            mut input,
+            mut codec,
+            client,
+            dest,
+            native,
+            sse,
+            stream,
+        } = self;
+        let rejected = |err, started| rejected(err, provider, client, started);
+        let mut response = Response::builder().status(input.source.status());
+        input.completion = Completion::new(done, dest, sse);
+        let output_stream = if native { sse } else { stream };
+        response = if output_stream {
+            response
+                .header(CONTENT_TYPE, "text/event-stream")
+                .header(CACHE_CONTROL, "no-cache")
+        } else {
+            response.header(CONTENT_TYPE, "application/json")
+        };
+        if native && !sse && client == Protocol::Chat {
+            let body = match crate::chat::relay_json(
+                input.source,
+                input.first,
+                model,
+                input.written,
+                input.completion,
+            )
+            .await
+            {
                 Ok(body) => body,
                 Err(e) => return rejected(e, false),
             };
-        return response.body(body).expect("static response headers");
-    }
-    let body = if sse && output_stream {
-        match input.relay(codec, provider.clone()).await {
-            Ok(body) => body,
-            Err(e) => return rejected(e, false),
+            return response.body(body).expect("static response headers");
         }
-    } else {
-        let result = if sse {
-            input.collect(&mut codec).await
+        let body = if sse && output_stream {
+            match input.relay(codec, provider.clone()).await {
+                Ok(body) => body,
+                Err(e) => return rejected(e, false),
+            }
         } else {
-            input.whole(&mut codec).await
+            let result = if sse {
+                input.collect(&mut codec).await
+            } else {
+                input.whole(&mut codec).await
+            };
+            match result {
+                Ok(bytes) => {
+                    input.completion.finish(Ended::Complete);
+                    Body::from(bytes)
+                }
+                Err(Error::Empty) if output_stream => {
+                    input.completion.finish(Ended::Failed);
+                    let mut bytes = Vec::new();
+                    codec.failure(&mut bytes, Error::Empty, provider);
+                    Body::from(bytes)
+                }
+                Err(e) => {
+                    input.completion.finish(Ended::Failed);
+                    return rejected(e, matches!(codec, Codec::Cross(t) if t.has_output()));
+                }
+            }
         };
-        match result {
-            Ok(bytes) => Body::from(bytes),
-            Err(Error::Empty) if output_stream => {
-                let mut bytes = Vec::new();
-                codec.failure(&mut bytes, Error::Empty, provider);
-                Body::from(bytes)
-            }
-            Err(e) => {
-                return rejected(e, matches!(codec, Codec::Cross(t) if t.has_output()));
-            }
-        }
-    };
-    response.body(body).expect("static response headers")
+        response.body(body).expect("static response headers")
+    }
 }

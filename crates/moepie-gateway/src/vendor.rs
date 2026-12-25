@@ -1,5 +1,6 @@
 //! Same-endpoint key negotiation. A learned preference belongs to this
 //! immutable catalog only. It cannot follow a key into a different catalog.
+use crate::send::{SendError, execute};
 use axum::http::{
     HeaderMap, StatusCode,
     header::{ACCEPT, AUTHORIZATION},
@@ -78,8 +79,9 @@ pub(super) fn headers(
             }
         }
     }
-    if !rules.client_headers().is_empty() {
-        for &(k, v) in rules.client_headers() {
+    let client_headers = rules.client_headers();
+    if !client_headers.is_empty() {
+        for &(k, v) in client_headers {
             map.insert(k, v.parse().unwrap());
         }
         for (k, v) in crate::lineage::headers(rules, incoming, body) {
@@ -108,6 +110,9 @@ pub(super) fn headers(
 
 pub(super) fn bili(path: &str, incoming: &HeaderMap) -> HeaderMap {
     let mut map = HeaderMap::new();
+    if !quirks::bili_header(path, "x-bili-") {
+        return map;
+    }
     for (k, v) in incoming {
         if quirks::bili_header(path, k.as_str()) {
             map.append(k, v.clone());
@@ -117,74 +122,77 @@ pub(super) fn bili(path: &str, incoming: &HeaderMap) -> HeaderMap {
 }
 
 // Apply once before a possible auth replay. All retries share the bytes.
-pub(super) fn compress(request: &mut reqwest::Request) {
-    use axum::http::header::{CONTENT_ENCODING, CONTENT_LENGTH};
-    use flate2::{Compression, GzBuilder};
-    use std::io::Write;
+pub(super) fn compress(request: &mut reqwest::Request) -> Transport {
     let url = request.url();
-    if url.scheme() != "https"
-        || !Rules::new(url.host_str().unwrap_or_default(), "", "").gzip()
-        || request
-            .headers()
-            .get(CONTENT_ENCODING)
-            .is_some_and(|h| !h.as_bytes().eq_ignore_ascii_case(b"identity"))
-    {
-        return;
-    }
-    let Some(raw) = request
-        .body()
-        .and_then(reqwest::Body::as_bytes)
-        .filter(|bytes| !bytes.is_empty())
-    else {
-        return;
-    };
-    let level = if raw.len() > 2 << 20 {
-        Compression::fast()
-    } else {
-        Compression::default()
-    };
-    let os = if cfg!(windows) {
-        10
-    } else if cfg!(target_vendor = "apple") {
-        19
-    } else {
-        3
-    };
-    let mut writer = GzBuilder::new()
-        .operating_system(os)
-        .write(Vec::with_capacity(raw.len() / 4 + 64), level);
-    if writer.write_all(raw).is_ok()
-        && let Ok(bytes) = writer.finish()
-    {
-        *request.body_mut() = Some(bytes.into());
-        request.headers_mut().remove(CONTENT_LENGTH);
-        request
-            .headers_mut()
-            .insert(CONTENT_ENCODING, "gzip".parse().unwrap());
-    }
+    let rules = Rules::new(url.host_str().unwrap_or_default(), "", "");
+    let transport = Transport::new(rules, url.path());
+    transport.encode(request);
+    transport
 }
 
+pub(super) struct Transport {
+    gzip: bool,
+    coding: Option<String>,
+}
+impl Transport {
+    pub fn new(rules: Rules<'_>, path: &str) -> Self {
+        Self {
+            gzip: rules.gzip(),
+            coding: rules.coding_path(path),
+        }
+    }
+    fn encode(&self, request: &mut reqwest::Request) {
+        use axum::http::header::{CONTENT_ENCODING, CONTENT_LENGTH};
+        use flate2::{Compression, GzBuilder};
+        use std::io::Write;
+        let url = request.url();
+        if url.scheme() != "https"
+            || !self.gzip
+            || request
+                .headers()
+                .get(CONTENT_ENCODING)
+                .is_some_and(|h| !h.as_bytes().eq_ignore_ascii_case(b"identity"))
+        {
+            return;
+        }
+        let Some(raw) = request
+            .body()
+            .and_then(reqwest::Body::as_bytes)
+            .filter(|bytes| !bytes.is_empty())
+        else {
+            return;
+        };
+        let level = if raw.len() > 2 << 20 {
+            Compression::fast()
+        } else {
+            Compression::default()
+        };
+        let os = if cfg!(windows) {
+            10
+        } else if cfg!(target_vendor = "apple") {
+            19
+        } else {
+            3
+        };
+        let mut writer = GzBuilder::new()
+            .operating_system(os)
+            .write(Vec::with_capacity(raw.len() / 4 + 64), level);
+        if writer.write_all(raw).is_ok()
+            && let Ok(bytes) = writer.finish()
+        {
+            *request.body_mut() = Some(bytes.into());
+            request.headers_mut().remove(CONTENT_LENGTH);
+            request
+                .headers_mut()
+                .insert(CONTENT_ENCODING, "gzip".parse().unwrap());
+        }
+    }
+}
 fn single(request: &mut reqwest::Request, mode: Auth) {
     if mode == Auth::ApiKey {
         request.headers_mut().remove(AUTHORIZATION);
     } else {
         request.headers_mut().remove("x-api-key");
-    }
-}
-
-#[derive(Debug)]
-pub(super) enum SendError {
-    Timeout,
-    Transport,
-}
-async fn execute(
-    client: &reqwest::Client,
-    request: reqwest::Request,
-) -> Result<Response, SendError> {
-    match tokio::time::timeout(Duration::from_secs(600), client.execute(request)).await {
-        Ok(Ok(r)) => Ok(r),
-        Ok(Err(e)) if !e.is_timeout() => Err(SendError::Transport),
-        _ => Err(SendError::Timeout),
     }
 }
 
@@ -224,10 +232,28 @@ impl Learned {
     ) -> Result<Response, SendError> {
         let (client, request) = builder.build_split();
         let mut request = request.map_err(|_| SendError::Transport)?;
-        compress(&mut request);
-        let url = request.url();
-        let rules = Rules::new(url.host_str().unwrap_or_default(), "", "");
-        let coding = rules.coding_path(url.path());
+        let transport = compress(&mut request);
+        self.negotiate(id, client, request, transport.coding).await
+    }
+    pub(super) async fn prepared(
+        &self,
+        id: &str,
+        builder: RequestBuilder,
+        transport: &Transport,
+    ) -> Result<Response, SendError> {
+        let (client, request) = builder.build_split();
+        let mut request = request.map_err(|_| SendError::Transport)?;
+        transport.encode(&mut request);
+        self.negotiate(id, client, request, transport.coding.clone())
+            .await
+    }
+    async fn negotiate(
+        &self,
+        id: &str,
+        client: reqwest::Client,
+        mut request: reqwest::Request,
+        coding: Option<String>,
+    ) -> Result<Response, SendError> {
         let both = request.headers().contains_key(AUTHORIZATION)
             && request.headers().contains_key("x-api-key");
         if !both && coding.is_none() {

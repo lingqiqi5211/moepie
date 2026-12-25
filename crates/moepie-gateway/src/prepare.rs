@@ -1,0 +1,218 @@
+//! Turn a single resolved request into a replayable HTTP attempt.
+use crate::{
+    Gateway, GatewayError, chat::Parsed, history::Pending, send::Backend, translate::Tools, vendor,
+};
+use axum::{
+    body::Bytes,
+    http::{HeaderMap, StatusCode, header::CONTENT_TYPE},
+    response::{IntoResponse, Response},
+};
+use moepie_core::providers::Provider;
+use moepie_protocol::{Protocol, quirks::Rules, request, textcalls::Names};
+
+pub(super) struct Prepared<'a> {
+    pub backend: Backend,
+    pub body: Bytes,
+    pub delta: Option<Bytes>,
+    pub delivery: Delivery<'a>,
+}
+
+pub(super) struct Delivery<'a> {
+    pub provider: &'a std::sync::Arc<Provider>,
+    pub dest: Protocol,
+    pub tools: Tools,
+    pub pending: Option<Pending>,
+}
+
+fn select<'a>(
+    model: &'a moepie_core::providers::Model,
+    client: Protocol,
+) -> Option<(Protocol, &'a reqwest::Url, Rules<'a>)> {
+    use Protocol::{Chat, Gemini, Messages, Responses};
+    let p = &model.provider;
+    let rules =
+        |u: &'a reqwest::Url| Rules::new(u.host_str().unwrap_or_default(), "", &model.upstream);
+    let chat = p.chat.as_ref().map(rules);
+    let responses = p.responses.as_ref().map(rules);
+    let preferred = if let Some(wire) = chat.into_iter().chain(responses).find_map(Rules::preferred)
+    {
+        wire
+    } else if moepie_protocol::claude_model(&model.upstream) && p.anthropic.is_some() {
+        Messages
+    } else {
+        client
+    };
+    [preferred, Chat, Responses, Messages, Gemini]
+        .into_iter()
+        .find_map(|wire| {
+            let url = match wire {
+                Chat => &p.chat,
+                Responses => &p.responses,
+                Messages => &p.anthropic,
+                Gemini => &p.gemini,
+            };
+            let url = url.as_ref()?;
+            let selected = match wire {
+                Chat => chat?,
+                Responses => responses?,
+                _ => rules(url),
+            };
+            Some((wire, url, selected))
+        })
+}
+
+pub(super) fn prepare<'a>(
+    g: &'a Gateway,
+    headers: &HeaderMap,
+    body: &[u8],
+    client: Protocol,
+    asked: &str,
+    stream: bool,
+    request: Option<Parsed<'_>>,
+) -> Result<Prepared<'a>, Box<Response>> {
+    let (input, pending, beta) = request
+        .map(|r| (Some(r.input), r.pending, r.beta))
+        .unwrap_or_default();
+    let error = |status, message| Err(Box::new(crate::failure(status, message, client)));
+    let Some(model) = g.catalog.resolve(asked).or_else(|| {
+        (client == Protocol::Gemini)
+            .then(|| crate::gemini::auto(&g.catalog, asked))
+            .flatten()
+    }) else {
+        return error(StatusCode::NOT_FOUND, "unknown model, see /v1/models");
+    };
+
+    let provider = &model.provider;
+    // generateContent assembles an upstream stream. Prefer the normal
+    // translation order unless the request needs Gemini's image settings.
+    let preferred =
+        if client == Protocol::Gemini && !stream && !moepie_protocol::gemini::image_config(body) {
+            Protocol::Chat
+        } else {
+            client
+        };
+    let Some((dest, url, rules)) = select(model, preferred) else {
+        return error(StatusCode::BAD_GATEWAY, "no configured endpoint");
+    };
+    let load = |key: &str| provider.signatures.as_ref()?.load(key);
+    let rules = if dest == Protocol::Messages {
+        rules.messages_endpoint(
+            provider.chat.as_ref().and_then(|u| u.host_str()),
+            provider.responses.as_ref().and_then(|u| u.host_str()),
+        )
+    } else {
+        rules
+    };
+    let native_request = dest == client
+        && (stream
+            || match client {
+                Protocol::Gemini => false,
+                Protocol::Chat => !rules.collect_chat(),
+                _ => true,
+            });
+    let (payload, tools) = if native_request {
+        let payload = match input {
+            Some(input) => input.native(&model.upstream, client),
+            None => body.to_vec(),
+        };
+        let names = Names::native(client, &payload);
+        (payload, crate::translate::Tools::Native(names))
+    } else {
+        let mut ir = match request::for_upstream(client, dest, body) {
+            Ok(ir) => ir,
+            Err(request::InputError::PreviousResponse(id)) => {
+                let status = StatusCode::BAD_REQUEST;
+                let error = crate::ErrorDetail {
+                    kind: crate::error_kind(status).into(),
+                    code: Some("previous_response_not_found".into()),
+                    param: Some("previous_response_id".into()),
+                    message: format!("Previous response with id '{id}' not found."),
+                };
+                return Err(Box::new(
+                    (status, axum::Json(GatewayError { error })).into_response(),
+                ));
+            }
+            Err(request::InputError::ImageHandle) => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "The upstream needs an image URL or data URL instead of a Responses file ID",
+                );
+            }
+            Err(request::InputError::NoCallableTools) => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "no callable tools match allowedFunctionNames",
+                );
+            }
+            Err(request::InputError::Invalid) => {
+                return error(StatusCode::BAD_REQUEST, "invalid input for translation");
+            }
+        };
+        // Restore call IDs before encoding, including Google-compatible Chat.
+        moepie_protocol::gemini::restore(&mut ir, load);
+        rules.prepare(&mut ir, dest);
+        (
+            request::encode_for(&ir, dest, rules),
+            crate::translate::Tools::Cross(Names::from_tools(&ir.tools), ir.aliases),
+        )
+    };
+
+    // Construct a fresh request. Neither gateway credentials nor auxiliary
+    // headers (cookies, working directories, proxy data) belong at the vendor.
+    let payload = if dest == Protocol::Chat && (native_request || rules.gemini_chat()) {
+        rules.signatures(payload, load)
+    } else {
+        payload
+    };
+    let payload = rules.body(
+        dest,
+        payload,
+        moepie_protocol::quirks::Options {
+            translated: !native_request,
+            ..Default::default()
+        },
+    );
+    let mut target = url.clone();
+    if beta && dest == Protocol::Messages {
+        target.query_pairs_mut().append_pair("beta", "true");
+    }
+    if let Some(path) = rules.mantle_path(url.path()) {
+        target.set_path(&path);
+    }
+    if dest == Protocol::Gemini {
+        let name = model
+            .upstream
+            .strip_prefix("models/")
+            .unwrap_or(&model.upstream);
+        target
+            .path_segments_mut()
+            .expect("validated URL")
+            .push(&format!("{name}:streamGenerateContent"));
+        target.set_query(Some("alt=sse"));
+    }
+    let native = (client == Protocol::Responses && dest == client).then_some(provider.as_ref());
+    let delta = native.and_then(|p| pending.as_ref()?.delta(p, &payload));
+    let transport = vendor::Transport::new(rules, target.path());
+    let bili = vendor::bili(target.path(), headers);
+    let request = vendor::headers(
+        (g.post)(&g.client, target),
+        rules,
+        headers,
+        dest,
+        provider.key(),
+        &payload,
+    )
+    .headers(bili)
+    .header(CONTENT_TYPE, "application/json");
+    Ok(Prepared {
+        backend: Backend::Http(request, transport),
+        body: payload.into(),
+        delta: delta.map(Into::into),
+        delivery: Delivery {
+            provider,
+            dest,
+            tools,
+            pending,
+        },
+    })
+}

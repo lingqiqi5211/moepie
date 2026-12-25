@@ -5,6 +5,12 @@ mod access;
 #[doc(hidden)]
 pub mod affinity;
 mod chat;
+mod completion;
+mod deliver;
+mod prepare;
+mod send;
+mod state;
+use state::Gateway;
 mod diagnostics;
 mod discovery;
 mod gemini;
@@ -28,7 +34,7 @@ mod translate;
 mod vendor;
 pub use socket::Sockets;
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use axum::{
     Json, Router,
@@ -55,16 +61,6 @@ const INFO_ALIASES: [&str; 2] = ["/v1", "/v1/"];
 const SHORT_MODELS: &str = "/models";
 const SHORT_CHAT: &str = "/chat/completions";
 
-#[derive(Clone)]
-struct Gateway {
-    catalog: Arc<Catalog>,
-    client: Client,
-    post: fn(&Client, reqwest::Url) -> reqwest::RequestBuilder,
-    learned: vendor::Learned,
-    history: history::History,
-    sockets: Sockets,
-}
-
 /// Serve with `into_make_service_with_connect_info::<SocketAddr>()` so the
 /// access layer can verify the peer independently of any client-supplied header.
 pub fn router(catalog: Catalog) -> Result<Router, reqwest::Error> {
@@ -78,18 +74,6 @@ pub fn with_sockets(catalog: Catalog, sockets: Sockets) -> Result<Router, reqwes
         .connect_timeout(Duration::from_secs(10))
         .build()?;
     Ok(routes(Gateway::new(catalog, sockets, client)))
-}
-impl Gateway {
-    fn new(catalog: Catalog, sockets: Sockets, client: Client) -> Self {
-        Self {
-            catalog: Arc::new(catalog),
-            client,
-            post: Client::post,
-            learned: Default::default(),
-            history: Default::default(),
-            sockets,
-        }
-    }
 }
 fn routes(state: Gateway) -> Router {
     Router::new()
@@ -126,7 +110,7 @@ struct GatewayError {
     error: ErrorDetail,
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Debug, Serialize, ToSchema)]
 struct ErrorDetail {
     code: Option<String>,
     #[serde(rename = "type")]

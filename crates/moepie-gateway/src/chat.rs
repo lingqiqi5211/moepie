@@ -3,7 +3,7 @@ use std::net::{IpAddr, SocketAddr};
 use axum::{
     body::{Body, Bytes},
     extract::{ConnectInfo, State, rejection::BytesRejection},
-    http::{HeaderMap, StatusCode, header::CONTENT_TYPE},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use futures_util::{StreamExt, stream};
@@ -11,12 +11,9 @@ use moepie_protocol::{
     Protocol,
     chat::{Reply, Request},
     reply::{Error, Written},
-    request,
-    textcalls::Names,
 };
 
-use crate::{Gateway, GatewayError, vendor};
-use moepie_protocol::quirks::Rules;
+use crate::{Gateway, GatewayError};
 
 /// The gateway reads this subset. Provider-specific fields and tool arguments
 /// travel in the original request bytes, without serializing this projection.
@@ -112,37 +109,6 @@ pub(super) async fn post_only() -> Response {
         .into_response()
 }
 
-fn select(
-    model: &moepie_core::providers::Model,
-    client: Protocol,
-) -> Option<(Protocol, &reqwest::Url)> {
-    use Protocol::{Chat, Gemini, Messages, Responses};
-    let p = &model.provider;
-    let preferred = if let Some(wire) = p
-        .chat
-        .iter()
-        .chain(&p.responses)
-        .find_map(|u| Rules::new(u.host_str()?, "", &model.upstream).preferred())
-    {
-        wire
-    } else if moepie_protocol::claude_model(&model.upstream) && p.anthropic.is_some() {
-        Messages
-    } else {
-        client
-    };
-    [preferred, Chat, Responses, Messages, Gemini]
-        .into_iter()
-        .find_map(|wire| {
-            let url = match wire {
-                Chat => &p.chat,
-                Responses => &p.responses,
-                Messages => &p.anthropic,
-                Gemini => &p.gemini,
-            };
-            url.as_ref().map(|url| (wire, url))
-        })
-}
-
 pub(super) async fn infer(
     g: Gateway,
     headers: HeaderMap,
@@ -190,9 +156,9 @@ async fn parsed(
 }
 
 pub(super) struct Parsed<'a> {
-    input: &'a Request<'a>,
-    pending: Option<crate::history::Pending>,
-    beta: bool,
+    pub input: &'a Request<'a>,
+    pub pending: Option<crate::history::Pending>,
+    pub beta: bool,
 }
 
 pub(super) async fn generate(
@@ -204,202 +170,21 @@ pub(super) async fn generate(
     stream: bool,
     request: Option<Parsed<'_>>,
 ) -> Response {
-    let (input, pending, beta) = request
-        .map(|r| (Some(r.input), r.pending, r.beta))
-        .unwrap_or_default();
-    let error = |status, message| crate::failure(status, message, client);
-    let Some(model) = g.catalog.resolve(asked).or_else(|| {
-        (client == Protocol::Gemini)
-            .then(|| crate::gemini::auto(&g.catalog, asked))
-            .flatten()
-    }) else {
-        return error(StatusCode::NOT_FOUND, "unknown model, see /v1/models");
+    let prepared = match crate::prepare::prepare(&g, &headers, body, client, asked, stream, request)
+    {
+        Ok(prepared) => prepared,
+        Err(reply) => return *reply,
     };
-
-    let provider = &model.provider;
-    // generateContent assembles an upstream stream. Prefer the normal
-    // translation order unless the request needs Gemini's image settings.
-    let preferred =
-        if client == Protocol::Gemini && !stream && !moepie_protocol::gemini::image_config(body) {
-            Protocol::Chat
-        } else {
-            client
-        };
-    let Some((dest, url)) = select(model, preferred) else {
-        return error(StatusCode::BAD_GATEWAY, "no configured endpoint");
-    };
-    let load = |key: &str| provider.signatures.as_ref()?.load(key);
-    let rules = Rules::new(url.host_str().unwrap_or_default(), "", &model.upstream);
-    let rules = if dest == Protocol::Messages {
-        rules.messages_endpoint(
-            provider.chat.as_ref().and_then(|u| u.host_str()),
-            provider.responses.as_ref().and_then(|u| u.host_str()),
+    let upstream = prepared
+        .backend
+        .send(
+            &g,
+            prepared.delivery.provider,
+            prepared.body,
+            prepared.delta,
         )
-    } else {
-        rules
-    };
-    let native_request = dest == client
-        && (stream
-            || match client {
-                Protocol::Gemini => false,
-                Protocol::Chat => !rules.collect_chat(),
-                _ => true,
-            });
-    let (payload, tools) = if native_request {
-        let payload = match input {
-            Some(input) => input.native(&model.upstream, client),
-            None => body.to_vec(),
-        };
-        let names = Names::native(client, &payload);
-        (payload, crate::translate::Tools::Native(names))
-    } else {
-        let mut ir = match request::for_upstream(client, dest, body) {
-            Ok(ir) => ir,
-            Err(request::InputError::PreviousResponse(id)) => {
-                let status = StatusCode::BAD_REQUEST;
-                let error = crate::ErrorDetail {
-                    kind: crate::error_kind(status).into(),
-                    code: Some("previous_response_not_found".into()),
-                    param: Some("previous_response_id".into()),
-                    message: format!("Previous response with id '{id}' not found."),
-                };
-                return (status, axum::Json(GatewayError { error })).into_response();
-            }
-            Err(request::InputError::ImageHandle) => {
-                return error(
-                    StatusCode::BAD_REQUEST,
-                    "The upstream needs an image URL or data URL instead of a Responses file ID",
-                );
-            }
-            Err(request::InputError::NoCallableTools) => {
-                return error(
-                    StatusCode::BAD_REQUEST,
-                    "no callable tools match allowedFunctionNames",
-                );
-            }
-            Err(request::InputError::Invalid) => {
-                return error(StatusCode::BAD_REQUEST, "invalid input for translation");
-            }
-        };
-        // Restore call IDs before encoding, including Google-compatible Chat.
-        moepie_protocol::gemini::restore(&mut ir, load);
-        rules.prepare(&mut ir, dest);
-        (
-            request::encode_for(&ir, dest, rules),
-            crate::translate::Tools::Cross(Names::from_tools(&ir.tools), ir.aliases),
-        )
-    };
-
-    // Construct a fresh request. Neither gateway credentials nor auxiliary
-    // headers (cookies, working directories, proxy data) belong at the vendor.
-    let payload = if dest == Protocol::Chat && (native_request || rules.gemini_chat()) {
-        rules.signatures(payload, load)
-    } else {
-        payload
-    };
-    let payload = rules.body(
-        dest,
-        payload,
-        moepie_protocol::quirks::Options {
-            translated: !native_request,
-            ..Default::default()
-        },
-    );
-    let mut target = url.clone();
-    if beta && dest == Protocol::Messages {
-        target.query_pairs_mut().append_pair("beta", "true");
-    }
-    if let Some(path) = rules.mantle_path(url.path()) {
-        target.set_path(&path);
-    }
-    if dest == Protocol::Gemini {
-        let name = model
-            .upstream
-            .strip_prefix("models/")
-            .unwrap_or(&model.upstream);
-        target
-            .path_segments_mut()
-            .expect("validated URL")
-            .push(&format!("{name}:streamGenerateContent"));
-        target.set_query(Some("alt=sse"));
-    }
-    let native = (client == Protocol::Responses && dest == client).then_some(provider.as_ref());
-    let delta = native.and_then(|p| pending.as_ref()?.delta(p, &payload));
-    let bili = vendor::bili(target.path(), &headers);
-    let request = vendor::headers(
-        (g.post)(&g.client, target),
-        rules,
-        &headers,
-        dest,
-        provider.key(),
-        &payload,
-    )
-    .headers(bili)
-    .header(CONTENT_TYPE, "application/json");
-    let send = |builder| async {
-        g.learned
-            .send(&provider.id, builder)
-            .await
-            .map_err(|e| match e {
-                vendor::SendError::Timeout => {
-                    error(StatusCode::GATEWAY_TIMEOUT, "provider timed out")
-                }
-                vendor::SendError::Transport => {
-                    error(StatusCode::BAD_GATEWAY, "cannot reach provider")
-                }
-            })
-    };
-    // 0.1.17's upstreamHeaderWait applies before the response starts. A
-    // provider may be silent much longer while producing the next body chunk.
-    let first = if let Some(delta) = delta {
-        let attempt = request.try_clone().expect("no body yet").body(delta);
-        let upstream = match send(attempt).await {
-            Ok(r) => r,
-            Err(r) => return r,
-        };
-        if matches!(upstream.status().as_u16(), 400 | 404 | 422) {
-            if let Some(reply) = crate::diagnostics::previous(upstream, provider.key()).await {
-                return reply;
-            }
-            None
-        } else {
-            Some(upstream)
-        }
-    } else {
-        None
-    };
-    let upstream = match first {
-        Some(r) => r,
-        None => match send(request.body(payload)).await {
-            Ok(r) => r,
-            Err(r) => return r,
-        },
-    };
-    let response = finish(upstream, provider, client, dest, tools, asked, stream).await;
-    match pending {
-        Some(keep) => keep.capture(response, native),
-        None => response,
-    }
-}
-
-async fn finish(
-    upstream: reqwest::Response,
-    provider: &std::sync::Arc<moepie_core::providers::Provider>,
-    client: Protocol,
-    dest: Protocol,
-    tools: crate::translate::Tools,
-    asked: &str,
-    stream: bool,
-) -> Response {
-    let error = |status, message| crate::failure(status, message, client);
-    let status = upstream.status();
-    if status.is_client_error() || status.is_server_error() {
-        return crate::diagnostics::rejected(upstream, provider.key(), client).await;
-    }
-    if !status.is_success() {
-        return error(StatusCode::BAD_GATEWAY, "unexpected provider status");
-    }
-    crate::translate::respond(upstream, client, dest, tools, asked, stream, provider).await
+        .await;
+    crate::deliver::finish(upstream, prepared.delivery, client, asked, stream).await
 }
 
 // Inspect small objects before committing HTTP 200. Larger native Chat
@@ -409,7 +194,9 @@ pub(super) async fn relay_json(
     first: Option<Bytes>,
     model: &str,
     mut written: Option<Written>,
+    mut done: crate::completion::Completion,
 ) -> Result<Body, Error> {
+    use crate::hold::Ended;
     let mut rewrite = Reply::new(model, false);
     let mut preview = first.map(|bytes| bytes.to_vec()).unwrap_or_default();
     // Never hold a large ordinary Chat reply for a tool scan. Retain a
@@ -423,19 +210,41 @@ pub(super) async fn relay_json(
             }
             break;
         }
-        let Some(chunk) = response.chunk().await.map_err(|_| Error::Read)? else {
-            let bytes = rewrite.checked_whole(&preview)?;
-            return Ok(Body::from(match &mut written {
-                Some(t) => t.whole(bytes)?,
-                None => bytes,
-            }));
+        let Some(chunk) = response.chunk().await.map_err(|_| {
+            done.finish(Ended::Failed);
+            Error::Read
+        })?
+        else {
+            done.observe(Some(&preview));
+            let body = rewrite
+                .checked_whole(&preview)
+                .and_then(|bytes| match &mut written {
+                    Some(t) => t.whole(bytes),
+                    None => Ok(bytes),
+                });
+            done.finish(if body.is_ok() {
+                Ended::Complete
+            } else {
+                Ended::Failed
+            });
+            return body.map(Body::from);
         };
         preview.extend_from_slice(&chunk);
     }
-    Reply::check_prefix(&preview[..64 * 1024])?;
+    Reply::check_prefix(&preview[..64 * 1024]).inspect_err(|_| done.finish(Ended::Failed))?;
     let first = rewrite.push(&preview);
     let rest = response
         .bytes_stream()
-        .map(move |chunk| chunk.map(|bytes| rewrite.push(&bytes)));
+        .map(move |chunk| chunk.map(|bytes| rewrite.push(&bytes)))
+        .map(Some)
+        .chain(stream::iter([None]))
+        .filter_map(move |item| {
+            match &item {
+                None => done.finish(Ended::Complete),
+                Some(Err(_)) => done.finish(Ended::Failed),
+                _ => {}
+            }
+            std::future::ready(item)
+        });
     Ok(Body::from_stream(stream::iter([Ok(first)]).chain(rest)))
 }

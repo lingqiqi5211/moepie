@@ -22,7 +22,7 @@ const FALLBACK: &str = "provider rejected the request";
 pub(super) async fn previous(
     mut upstream: reqwest::Response,
     key: Option<&str>,
-) -> Option<Response> {
+) -> Option<crate::send::SendError> {
     let status = upstream.status();
     let delay = retry_after(upstream.headers(), key);
     let data = error_data(&mut upstream).await;
@@ -30,11 +30,10 @@ pub(super) async fn previous(
     if s.contains("previous_response") || s.contains("previousresponse") {
         return None;
     }
-    Some(reject(
+    Some(crate::send::SendError::Refusal(
         status,
-        filtered(&data, key, status),
+        Box::new(filtered(&data, key, status)),
         delay,
-        moepie_protocol::Protocol::Responses,
     ))
 }
 
