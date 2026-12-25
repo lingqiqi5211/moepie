@@ -224,3 +224,17 @@ fn epoch_millis() {
     h.insert("x-ratelimit-reset", (now().as_millisecond() - 1).into());
     assert_eq!(retry_after(&h, now()), None);
 }
+
+#[test]
+fn refusal_identity() {
+    let a = "Authorization: Bearer hidden";
+    let b = "Authorization: Bearer second";
+    assert_eq!(one(403, a).plain.as_deref(), Some("403"));
+    assert_eq!(one(403, b).plain, one(403, a).plain);
+    assert_ne!(one(503, a).plain, one(503, b).plain);
+    assert!(!one(503, a).plain.unwrap().contains("hidden"));
+    assert_eq!(
+        one(503, "server 123456 busy").plain,
+        one(503, "server 456789 busy").plain
+    );
+}

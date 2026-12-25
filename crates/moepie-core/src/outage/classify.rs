@@ -285,7 +285,10 @@ fn passing(
 }
 fn plain(b: &ErrorBody) -> Option<String> {
     let s = &b.words;
-    if !matches!(b.status, 403 | 500 | 502 | 503)
+    if b.status == 403 {
+        return Some("403".into());
+    }
+    if !matches!(b.status, 500 | 502 | 503)
         || OVERLOAD_WORDS.is_match(s)
         || s.contains("did not stream")
         || s.contains("This usually passes, so magpie asked again without resting the account.")
@@ -293,11 +296,17 @@ fn plain(b: &ErrorBody) -> Option<String> {
         return None;
     }
     let words = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if words.is_empty() && b.status != 403 {
+    if words.is_empty() {
         return None;
     }
     let normalized = ID_RUN.replace_all(&words, "#");
-    Some(format!("{} {}", b.status, safe(&normalized)))
+    // Only equality matters to the route runner. Hash before redaction so
+    // unrelated errors cannot collapse to the same user-facing explanation.
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hash = DefaultHasher::new();
+    let bytes = normalized.as_bytes();
+    hash.write(&bytes[..bytes.len().min(512)]);
+    Some(format!("{} {:016x}", b.status, hash.finish()))
 }
 fn reason(
     t: Target<'_>,
