@@ -369,6 +369,56 @@ fn overflow_phrases() {
             "prompt too long; exceeded max context length by 100 tokens",
         ),
         (400, "Range of input length should be [1, 98304]"),
+#[test]
+fn readable_redaction() {
+    for (said, shown) in [
+        (
+            "Incorrect API key provided: sk-abcdefghijklmnop1234.",
+            "Incorrect API key provided: [redacted]",
+        ),
+        (
+            "invalid access token or token expired",
+            "invalid access token or token expired",
+        ),
+        (
+            "Authentication Fails, Your api key: ****1234 is invalid",
+            "Authentication Fails, Your api key: [redacted] is invalid",
+        ),
+        ("your token is abcdef123456.", "your token is [redacted]"),
+        (
+            r#"Unrecognized key: "store""#,
+            r#"Unrecognized key: "store""#,
+        ),
+        (
+            "token: someone@example.invalid expired",
+            "token: [redacted] expired",
+        ),
+        (
+            "max_tokens must be <= 8192, valid range: [1, 8192]",
+            "max_tokens must be <= 8192, valid range: [1, 8192]",
+        ),
+        (
+            "metric: example.invalid/generate_content_paid_tier_input_token_count, limit: 2",
+            "metric: example.invalid/generate_content_paid_tier_input_token_count, limit: 2",
+        ),
+        (
+            "No route for /v1beta/models/alpha:generateContent or /api/v3/chat/completions",
+            "No route for /v1beta/models/alpha:generateContent or /api/v3/chat/completions",
+        ),
+        (
+            "No route for /api/v3/0123456789abcdef0123456789abcdef",
+            "No route for [redacted]",
+        ),
+        (
+            "bad id 0123456789abcdef0123456789abcdef01234567",
+            "bad id [redacted]",
+        ),
+    ] {
+        let body = serde_json::json!({"error":{"message":said}}).to_string();
+        assert_eq!(one(400, &body).message, shown);
+    }
+}
+
         (400, "token limit exceeded"),
         (400, "内容太长了，请精简输入或开启新对话"),
         (
