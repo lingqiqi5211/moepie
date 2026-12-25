@@ -278,7 +278,7 @@ pub(super) fn scan(
             input.seek(SeekFrom::End(-1))?;
             let mut byte = [0];
             input.read_exact(&mut byte)?;
-            if byte != [b'\n'] {
+            if byte[0] != b'\n' {
                 end = physical.checked_add(1).ok_or(Error::Usage)?;
             }
         }
