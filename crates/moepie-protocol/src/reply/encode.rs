@@ -182,71 +182,9 @@ impl Encoder {
                 Event::Start(id) if self.client == Protocol::Messages => {
                     self.start_message(out, &id)
                 }
-                Event::Start(id) => {
-                    let prefix = if self.client == Protocol::Chat {
-                        "chatcmpl-"
-                    } else {
-                        "resp_"
-                    };
-                    if !id.is_empty() && id.len() <= 256 {
-                        self.id = id;
-                    }
-                    if !self.id.starts_with(prefix) {
-                        self.id.insert_str(0, prefix);
-                    }
-                    if self.stream {
-                        if self.client == Protocol::Chat {
-                            self.chat_delta(out, json!({"role":"assistant"}), None);
-                        } else {
-                            let first = json!({"response":self.response("in_progress",Vec::new())});
-                            self.send(out, CREATED, first.clone());
-                            self.send(out, PROGRESS, first);
-                        }
-                    }
-                }
-                Event::Call { index, id, name } => {
-                    if index != self.calls.len() {
-                        return Err(Error::Invalid);
-                    }
-                    let alias = self
-                        .aliases
-                        .get(&name)
-                        .filter(|a| a.kind == ToolKind::Custom);
-                    let input = alias.map(|_| Box::<Custom>::default());
-                    let name = match (self.client, alias) {
-                        (Protocol::Chat, Some(a)) => a.name.clone(),
-                        _ => name,
-                    };
-                    if self.chat_stream() {
-                        let mut call = chat_call(&id, &name, input.is_some(), None);
-                        call["index"] = index.into();
-                        self.chat_delta(out, json!({"tool_calls":[call]}), None);
-                    }
-                    let i = self.open(out, Kind::Call { id, name, input })?;
-                    self.calls.push(i);
-                }
-                Event::Arguments { index, delta } => {
-                    let i = *self.calls.get(index).ok_or(Error::Invalid)?;
-                    if !self.chat_stream() {
-                        self.append(out, i, &delta)?;
-                        continue;
-                    }
-                    let item = &mut self.items[i];
-                    let call = if let Kind::Call {
-                        input: Some(input), ..
-                    } = &mut item.kind
-                    {
-                        retain(&mut self.retained, &mut item.text, &delta)?;
-                        let piece = input.delta(&item.text);
-                        if piece.is_empty() {
-                            continue;
-                        }
-                        json!({"index":index,"custom":{"input":piece}})
-                    } else {
-                        json!({"index":index,"function":{"arguments":delta}})
-                    };
-                    self.chat_delta(out, json!({"tool_calls":[call]}), None);
-                }
+                Event::Start(id) => self.start_response(out, id),
+                Event::Call { index, id, name } => self.start_call(out, index, id, name)?,
+                Event::Arguments { index, delta } => self.call_arguments(out, index, delta)?,
                 Event::Image { mime, data } => self.image(out, mime, data)?,
                 Event::Search(s) => self.search(out, s)?,
                 Event::TextSignature(_) => (),
@@ -287,6 +225,85 @@ impl Encoder {
                 }
             }
         }
+        Ok(())
+    }
+
+    fn start_response(&mut self, out: &mut Vec<u8>, id: String) {
+        let prefix = if self.client == Protocol::Chat {
+            "chatcmpl-"
+        } else {
+            "resp_"
+        };
+        if !id.is_empty() && id.len() <= 256 {
+            self.id = id;
+        }
+        if !self.id.starts_with(prefix) {
+            self.id.insert_str(0, prefix);
+        }
+        if self.stream {
+            if self.client == Protocol::Chat {
+                self.chat_delta(out, json!({"role":"assistant"}), None);
+            } else {
+                let first = json!({"response":self.response("in_progress",Vec::new())});
+                self.send(out, CREATED, first.clone());
+                self.send(out, PROGRESS, first);
+            }
+        }
+    }
+    fn start_call(
+        &mut self,
+        out: &mut Vec<u8>,
+        index: usize,
+        id: String,
+        name: String,
+    ) -> Result<(), Error> {
+        if index != self.calls.len() {
+            return Err(Error::Invalid);
+        }
+        let alias = self
+            .aliases
+            .get(&name)
+            .filter(|a| a.kind == ToolKind::Custom);
+        let input = alias.map(|_| Box::<Custom>::default());
+        let name = match (self.client, alias) {
+            (Protocol::Chat, Some(a)) => a.name.clone(),
+            _ => name,
+        };
+        if self.chat_stream() {
+            let mut call = chat_call(&id, &name, input.is_some(), None);
+            call["index"] = index.into();
+            self.chat_delta(out, json!({"tool_calls":[call]}), None);
+        }
+        let i = self.open(out, Kind::Call { id, name, input })?;
+        self.calls.push(i);
+        Ok(())
+    }
+    fn call_arguments(
+        &mut self,
+        out: &mut Vec<u8>,
+        index: usize,
+        delta: String,
+    ) -> Result<(), Error> {
+        let i = *self.calls.get(index).ok_or(Error::Invalid)?;
+        if !self.chat_stream() {
+            self.append(out, i, &delta)?;
+            return Ok(());
+        }
+        let item = &mut self.items[i];
+        let call = if let Kind::Call {
+            input: Some(input), ..
+        } = &mut item.kind
+        {
+            retain(&mut self.retained, &mut item.text, &delta)?;
+            let piece = input.delta(&item.text);
+            if piece.is_empty() {
+                return Ok(());
+            }
+            json!({"index":index,"custom":{"input":piece}})
+        } else {
+            json!({"index":index,"function":{"arguments":delta}})
+        };
+        self.chat_delta(out, json!({"tool_calls":[call]}), None);
         Ok(())
     }
 
