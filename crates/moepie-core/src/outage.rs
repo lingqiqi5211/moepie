@@ -15,6 +15,8 @@ mod backoff;
 mod body;
 mod classify;
 mod details;
+mod fault;
+pub use fault::{Fault, event_fault, fault};
 mod redact;
 mod store;
 mod table;

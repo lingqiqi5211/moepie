@@ -355,7 +355,12 @@ fn event_status(body: &[u8], nested: bool, v: &Value) -> u16 {
     );
     inferred(&context)
 }
-fn parse(vendor: Vendor, mut status: u16, body: &[u8], event: Option<&str>) -> Option<ErrorBody> {
+pub(super) fn parse(
+    vendor: Vendor,
+    mut status: u16,
+    body: &[u8],
+    event: Option<&str>,
+) -> Option<ErrorBody> {
     let (wire, v) = super::wire::parse(body);
     let body = wire.as_bytes();
     let mut refusal = if status >= 400 {
