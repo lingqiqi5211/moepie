@@ -277,21 +277,7 @@ fn advice(cap: bool, credits: bool) -> &'static str {
     }
 }
 fn clock(view: &View<'_>, t: Timestamp) -> String {
-    let then = t.to_zoned(view.zone.clone());
-    let today = view.planning.now.to_zoned(view.zone.clone());
-    let format = if today.date() == then.date() {
-        "%H:%M"
-    } else {
-        "%b %-d %H:%M"
-    };
-    let offset = then.offset().seconds();
-    let sign = if offset < 0 { '-' } else { '+' };
-    let mins = offset.abs() / 60;
-    let mut s = format!("{} UTC{sign}{}", then.strftime(format), mins / 60);
-    if mins % 60 != 0 {
-        s += &format!(":{:02}", mins % 60);
-    }
-    s
+    moepie_core::outage::held_clock(t, view.planning.now, view.zone)
 }
 fn label(c: &Credential) -> &str {
     match c {
@@ -464,7 +450,7 @@ impl Expansion<'_> {
                 continue;
             }
             if let Some(r) = &c.row.rest {
-                let at = r.until.to_zoned(self.view.zone.clone());
+                let at = r.until.to_zoned_datetime(self.view.zone.clone());
                 let name = if who.is_empty() {
                     c.provider.id.clone()
                 } else {
