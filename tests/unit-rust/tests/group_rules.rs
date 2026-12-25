@@ -128,6 +128,8 @@ fn rule_windows() {
         ("2026-09-30T21:59Z", true),
         ("2026-09-30T22:00Z", false),
         ("2026-10-01T14:00Z", false),
+        // Friday morning in Shanghai belongs to Thursday's excluded window.
+        ("2026-10-01T17:00Z", false),
     ] {
         assert_eq!(w.holds(Some(t.parse().unwrap())), ok, "{t}");
     }
