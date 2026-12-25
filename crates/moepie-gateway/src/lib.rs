@@ -13,6 +13,8 @@ mod history;
 pub mod hold;
 mod interactions;
 mod lineage;
+#[doc(hidden)]
+pub mod live;
 mod messages;
 #[doc(hidden)]
 pub mod plan;

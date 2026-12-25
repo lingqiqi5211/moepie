@@ -1,6 +1,8 @@
 //! Business rules: providers and accounts, routing and fallback, limits, quotas,
 //! the usage ledger, settings, and the only file and process access layer.
 
+#[doc(hidden)]
+pub mod access;
 pub mod allowance;
 pub mod budget;
 pub mod catalog;
