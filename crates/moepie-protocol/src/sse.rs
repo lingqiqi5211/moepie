@@ -46,8 +46,14 @@ impl Frames {
                 }
             }
             let n = memchr::memchr2(b'\r', b'\n', bytes).unwrap_or(bytes.len());
-            if self.record.len() + n > LIMIT {
+            if n > 0 && self.record.len() + n > LIMIT {
                 return Err(Error::Limit);
+            }
+            // Leave room for the final newline without doubling a 64 MiB buffer.
+            if self.record.capacity() >= LIMIT / 2
+                && self.record.len() + n + 1 > self.record.capacity()
+            {
+                self.record.reserve_exact(LIMIT + 1 - self.record.len());
             }
             self.record.extend_from_slice(&bytes[..n]);
             if n == bytes.len() {

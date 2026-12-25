@@ -39,6 +39,46 @@ fn large_image_whole_preserves_bytes() {
     check_image(&out);
 }
 
+#[test]
+fn whole_limit_accepts_exactly_64_mib() {
+    use moepie_protocol::reply::Error;
+    let mut data = Vec::with_capacity((64 << 20) + 1);
+    data.extend_from_slice(HEAD);
+    data.resize((64 << 20) - TAIL.len(), b'A');
+    data.extend_from_slice(TAIL);
+    let mut data = Gemini::new("fixture").whole_owned(data).unwrap();
+    data.push(b' ');
+    assert!(matches!(
+        Gemini::new("fixture").whole_owned(data),
+        Err(Error::Limit)
+    ));
+}
+
+#[test]
+fn sse_record_limit_accepts_exactly_64_mib() {
+    use moepie_protocol::reply::Error;
+    // Count the data prefix and internal line endings, excluding the final separator.
+    for extra in [0, 1] {
+        let mut codec = Gemini::new("fixture");
+        let mut out = Vec::new();
+        let head = b"data: [DONE]";
+        codec.read(Some(head), &mut out).unwrap();
+        let chunk = [b' '; 8192];
+        for _ in 1..8192 {
+            codec.read(Some(&chunk), &mut out).unwrap();
+        }
+        let tail = &chunk[head.len() - extra..];
+        let result = codec
+            .read(Some(tail), &mut out)
+            .and_then(|_| codec.read(Some(b"\r\n\r\n"), &mut out));
+        if extra == 0 {
+            result.unwrap();
+        } else {
+            assert!(matches!(result, Err(Error::Limit)));
+        }
+    }
+}
+
 fn check_image(data: &[u8]) {
     let payload = data.strip_prefix(HEAD).unwrap().strip_suffix(TAIL).unwrap();
     assert_eq!(payload.len(), SIZE);
