@@ -66,6 +66,68 @@ fn any_image(a: Option<bool>, b: Option<bool>) -> Option<bool> {
     }
 }
 
+#[derive(Default)]
+struct Efforts {
+    fixed: Vec<String>,
+    levels: Option<Vec<String>>,
+    ultra: bool,
+}
+impl Efforts {
+    fn include(&mut self, m: &Member, x: Option<&Entry>) {
+        let quiet = x.is_some_and(|x| x.reasonless);
+        let offered = if !quiet && !m.levels.is_empty() {
+            &m.levels
+        } else if let Some(v) = m.via.iter().find(|v| !v.levels.is_empty()) {
+            &v.levels
+        } else if quiet {
+            return;
+        } else if !m.effort.is_empty() {
+            self.fixed.push(m.effort.clone());
+            return;
+        } else if let Some(v) = x.map(|x| &x.model).filter(|v| !v.efforts.is_empty()) {
+            &v.efforts
+        } else {
+            return;
+        };
+        self.ultra |= offered.iter().any(|s| s == "ultra");
+        if let Some(l) = &mut self.levels {
+            l.retain(|v| offered.contains(v))
+        } else {
+            self.levels = Some(offered.clone())
+        }
+    }
+}
+fn include_capabilities(e: &mut Entry, x: Option<&Entry>, first: bool, smallest: &mut (u32, bool)) {
+    let f = x.map(|x| &x.model);
+    let image = f.and_then(|x| x.image_input);
+    let v = &mut e.model;
+    v.image_input = if first {
+        image
+    } else {
+        any_image(v.image_input, image)
+    };
+    v.always_thinks = (first || v.always_thinks) && f.is_some_and(|x| x.always_thinks);
+    v.dynamic_tools = (first || v.dynamic_tools) && f.is_some_and(|x| x.dynamic_tools);
+    let effort = f.map_or("", |x| x.default_effort.as_str());
+    if first {
+        v.default_effort = effort.into()
+    } else if effort != v.default_effort {
+        v.default_effort.clear()
+    }
+    if let Some(x) = x {
+        let n = x.model.context;
+        if n > 0 && n >= v.context {
+            e.context_set = x.context_set || (v.context == n && e.context_set);
+            v.context = n
+        }
+        if n > 0 && (smallest.0 == 0 || n <= smallest.0) {
+            *smallest = (n, x.context_set || (smallest.0 == n && smallest.1))
+        }
+        v.output = v.output.max(x.model.output);
+        v.reasoning |= x.model.reasoning;
+        v.images |= x.images;
+    }
+}
 impl Snapshot {
     pub(super) fn group_entry(&self, g: &Group, ms: &[Member]) -> Option<GroupEntry> {
         let first = ms.first()?;
@@ -84,12 +146,11 @@ impl Snapshot {
             },
             ..Default::default()
         };
-        let mut fixed = vec![];
-        let mut levels: Option<Vec<String>> = None;
+        let mut efforts = Efforts::default();
         let mut icons = vec![];
         let mut seen = HashSet::new();
         let mut endpoints = vec![];
-        let (mut responses, mut blocked, mut codex, mut ultra) = (false, false, false, false);
+        let (mut responses, mut blocked, mut codex) = (false, false, false);
         let mut smallest = (0, false);
         for (i, m) in ms.iter().enumerate() {
             let p = self.inputs.providers.get(&m.provider)?;
@@ -112,65 +173,21 @@ impl Snapshot {
                 )
             }
             codex |= p.account_only && p.id == "codex";
-            let f = x.map(|x| &x.model);
-            let image = f.and_then(|x| x.image_input);
-            let v = &mut e.model;
-            v.image_input = if i == 0 {
-                image
-            } else {
-                any_image(v.image_input, image)
-            };
-            v.always_thinks = (i == 0 || v.always_thinks) && f.is_some_and(|x| x.always_thinks);
-            v.dynamic_tools = (i == 0 || v.dynamic_tools) && f.is_some_and(|x| x.dynamic_tools);
-            let effort = f.map_or("", |x| x.default_effort.as_str());
-            if i == 0 {
-                v.default_effort = effort.into()
-            } else if effort != v.default_effort {
-                v.default_effort.clear()
-            }
-            if let Some(x) = x {
-                let n = x.model.context;
-                if n > 0 && n >= v.context {
-                    e.context_set = x.context_set || (v.context == n && e.context_set);
-                    v.context = n
-                }
-                if n > 0 && (smallest.0 == 0 || n <= smallest.0) {
-                    smallest = (n, x.context_set || (smallest.0 == n && smallest.1))
-                }
-                v.output = v.output.max(x.model.output);
-                v.reasoning |= x.model.reasoning;
-                v.images |= x.images;
-            }
-            let quiet = x.is_some_and(|x| x.reasonless);
-            let offered = if !quiet && !m.levels.is_empty() {
-                &m.levels
-            } else if let Some(v) = m.via.iter().find(|v| !v.levels.is_empty()) {
-                &v.levels
-            } else if quiet {
-                continue;
-            } else if !m.effort.is_empty() {
-                fixed.push(m.effort.clone());
-                continue;
-            } else if let Some(v) = f.filter(|v| !v.efforts.is_empty()) {
-                &v.efforts
-            } else {
-                continue;
-            };
-            ultra |= offered.iter().any(|s| s == "ultra");
-            if let Some(l) = &mut levels {
-                l.retain(|v| offered.contains(v))
-            } else {
-                levels = Some(offered.clone())
-            }
+            include_capabilities(&mut e, x, i == 0, &mut smallest);
+            efforts.include(m, x);
         }
-        let shared = levels.unwrap_or_else(|| member::levels(&fixed));
+        let shared = efforts
+            .levels
+            .unwrap_or_else(|| member::levels(&efforts.fixed));
         let v = &mut e.model;
         v.efforts = if g.levels.is_empty() {
             shared.clone()
         } else {
             g.levels.clone()
         };
-        if ultra && v.efforts.iter().any(|l| l == "max") && !v.efforts.iter().any(|l| l == "ultra")
+        if efforts.ultra
+            && v.efforts.iter().any(|l| l == "max")
+            && !v.efforts.iter().any(|l| l == "ultra")
         {
             v.efforts.push("ultra".into())
         }
