@@ -405,16 +405,17 @@ impl Reply {
         } else {
             let mut take = chunk.len().min(PREFIX.saturating_sub(self.pending.len()));
             self.pending.extend_from_slice(&chunk[..take]);
-            let tools = self.pending.len() > PREFIX
-                || self.pending.len() == PREFIX && Self::inspect(&self.pending);
-            if tools {
+            let inspect = self.pending.len() > PREFIX
+                || self.pending.len() == PREFIX
+                    && (self.repairs.observes() || Self::inspect(&self.pending));
+            if inspect {
                 if self.pending.len() + chunk.len() - take > reply::LIMIT {
                     return Err(Error::Limit);
                 }
                 self.pending.extend_from_slice(&chunk[take..]);
                 take = chunk.len();
             }
-            if end || self.pending.len() == PREFIX && !tools {
+            if end || self.pending.len() == PREFIX && !inspect {
                 self.flush(out)?;
                 out.extend_from_slice(&chunk[take..]);
                 self.passthrough = true;

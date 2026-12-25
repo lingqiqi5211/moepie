@@ -70,8 +70,12 @@ impl Tidy {
         let Ok(mut v) = serde_json::from_str(raw) else {
             return Ok(None);
         };
-        let changed = repairs.chat(&mut v)?;
-        Ok(self.tidy(v, stream, changed))
+        repairs.observe(&v);
+        let Some(changed) = self.tidy(&mut v, stream) else {
+            return Ok(None);
+        };
+        // Argument fragments must follow the same slots as the client sees.
+        Ok((repairs.chat(&mut v)? || changed).then(|| v.to_string().into_bytes()))
     }
     fn relevant(raw: &str, stream: bool) -> bool {
         [
@@ -88,8 +92,8 @@ impl Tidy {
         .any(|key| raw.contains(key))
             || (stream && raw.contains("\"finish_reason\""))
     }
-    fn tidy(&mut self, mut v: Value, stream: bool, mut changed: bool) -> Option<Vec<u8>> {
-        changed |= mend_usage(&mut v);
+    fn tidy(&mut self, v: &mut Value, stream: bool) -> Option<bool> {
+        let mut changed = mend_usage(v);
         let id = string(&v["id"]);
         let id = if id.len() <= 256 {
             id.to_owned()
@@ -130,7 +134,7 @@ impl Tidy {
                 }
             }
         }
-        changed.then(|| v.to_string().into_bytes())
+        Some(changed)
     }
     fn repair_calls(
         &mut self,

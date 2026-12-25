@@ -47,6 +47,22 @@ fn gemini_compat_drops_the_unfinished_line_before_the_recovered_tool_stop() {
 }
 
 #[test]
+fn gemini_compat_observes_the_stop_beyond_the_preview() {
+    let text = "文".repeat(24000);
+    let frame = json!({"choices":[{"index":0,"delta":{"content":text},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":16000}});
+    let input = format!("data: {frame}\n\ndata: [DONE]\n\n");
+    for width in [1, 65535, 65536, 65537, input.len()] {
+        let mut reply = compat();
+        let mut out = vec![];
+        for bytes in input.as_bytes().chunks(width) {
+            reply.read(Some(bytes), &mut out).unwrap();
+        }
+        assert!(reply.complete());
+        assert!(out == input.as_bytes());
+    }
+}
+
+#[test]
 fn gemini_compat_transport_reset_never_synthesizes_success() {
     let mut r = compat();
     let mut out = vec![];

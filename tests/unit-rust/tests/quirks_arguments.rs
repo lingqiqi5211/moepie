@@ -68,6 +68,53 @@ fn translated_calls_preserve_real_crlf_and_fix_whole_numbers_across_wires() {
 }
 
 #[test]
+fn native_parallel_calls_repair_escapes_by_client_index() {
+    let rules = Rules::new("relay.test", "", "glm-5.3-flash");
+    for repeated in [false, true] {
+        let mut input = String::new();
+        for (id, name, args) in [
+            ("c1", "a", "{\"p\":\"字\\"),
+            ("c2", "b", r#"{"n":2.0}"#),
+            ("c1", "", r#"ry","n":3.0}"#),
+        ] {
+            let mut call = json!({"id":id,"function":{"name":name,"arguments":args}});
+            if repeated {
+                call["index"] = 0.into();
+            }
+            let frame = json!({"choices":[{"index":0,"delta":{"tool_calls":[call]}}]});
+            input.push_str(&format!("data: {frame}\n\n"));
+        }
+        input.push_str("data: [DONE]\n\n");
+        for cut in 0..=input.len() {
+            let mut r = moepie_protocol::chat::Reply::new("m", true)
+                .with_repairs(rules.repairs(Chat, b"{}"));
+            let mut bytes = Vec::new();
+            for chunk in [&input.as_bytes()[..cut], &input.as_bytes()[cut..]] {
+                r.read(Some(chunk), &mut bytes).unwrap();
+            }
+            let mut args = [String::new(), String::new()];
+            for v in frames(&bytes) {
+                let call = &v["choices"][0]["delta"]["tool_calls"][0];
+                let i = call["index"].as_u64().unwrap() as usize;
+                assert_eq!(call["id"], ["c1", "c2"][i]);
+                args[i].push_str(call["function"]["arguments"].as_str().unwrap());
+            }
+            assert_eq!(args, [r#"{"p":"字y","n":3}"#, r#"{"n":2}"#]);
+            assert!(bytes.ends_with(b"data: [DONE]\n\n"));
+        }
+    }
+}
+
+fn frames(bytes: &[u8]) -> impl Iterator<Item = Value> + '_ {
+    std::str::from_utf8(bytes)
+        .unwrap()
+        .lines()
+        .filter_map(|s| s.strip_prefix("data: "))
+        .filter(|s| *s != "[DONE]")
+        .map(|s| serde_json::from_str(s).unwrap())
+}
+
+#[test]
 fn large_responses_line_keeps_one_record_and_edits_only_the_call() {
     let rules = Rules::new("relay.test", "", "glm-5.3-flash");
     let mut reply = Native::new("m").with_repairs(rules.repairs(Responses, b"{}"));

@@ -68,7 +68,7 @@ impl Repairs {
             self.retained -= key.len() + 128;
         }
     }
-    fn observe(&mut self, v: &Value) {
+    pub(crate) fn observe(&mut self, v: &Value) {
         if let Some(t) = &mut self.tail {
             t.observe(v);
         }
@@ -85,11 +85,10 @@ impl Repairs {
             .map_or("", Fragment::finish)
     }
     pub(crate) fn chat(&mut self, v: &mut Value) -> Result<bool, Error> {
-        self.observe(v);
         let glm = self.glm;
         let mut changed = false;
-        for choice in list(v, "choices") {
-            let index = choice["index"].as_u64().unwrap_or_default();
+        for (position, choice) in list(v, "choices").enumerate() {
+            let index = choice["index"].as_u64().unwrap_or(position as u64);
             if let Some(delta) = choice.get_mut("delta") {
                 for (pos, call) in list(delta, "tool_calls").enumerate() {
                     let slot = call["index"].as_u64().unwrap_or(pos as u64);
