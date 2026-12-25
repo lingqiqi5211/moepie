@@ -168,6 +168,61 @@ fn trim_done_before_live_and_bound_growth() {
     a.finish(ok());
     assert_eq!(t.snapshot(OWNER, 0).unwrap().totals.requests, 2);
 }
+#[tokio::test(start_paused = true)]
+async fn unpublished_drop_does_not_wake_readers() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Wake, Waker};
+    struct ReadWake(AtomicBool);
+    impl Wake for ReadWake {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let t = Trace::new(clock());
+    let count = Arc::new(ReadWake(AtomicBool::new(false)));
+    let waker = Waker::from(count.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut poll = Box::pin(t.poll(OWNER, 0, Duration::from_secs(25)));
+    assert!(poll.as_mut().poll(&mut cx).is_pending());
+    drop(t.begin(Start::default()));
+    assert!(!count.0.load(Ordering::Relaxed));
+    assert_eq!(t.snapshot(OWNER, 0).unwrap().seq, 0);
+    let _published = routed(&t);
+    assert!(count.0.load(Ordering::Relaxed));
+}
+
+#[tokio::test(start_paused = true)]
+async fn empty_wakes_do_not_end_or_extend_poll() {
+    let t = Trace::new(clock());
+    let start = tokio::time::Instant::now();
+    let poll = t.poll(OWNER, 0, Duration::from_secs(25));
+    tokio::pin!(poll);
+    assert!(futures_util::poll!(&mut poll).is_pending());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    drop(t.begin(Start::default()));
+    assert!(futures_util::poll!(&mut poll).is_pending());
+    assert_eq!(poll.await.unwrap().seq, 0);
+    assert_eq!(start.elapsed(), Duration::from_secs(25));
+}
+
+#[tokio::test(start_paused = true)]
+async fn withdrawn_placeholder_is_not_a_new_route() {
+    let t = Trace::new(clock());
+    let poll = t.poll(OWNER, 0, Duration::from_secs(25));
+    tokio::pin!(poll);
+    assert!(futures_util::poll!(&mut poll).is_pending());
+    let mut transient = t.begin(Start::default());
+    transient.show("temporary");
+    assert!(futures_util::poll!(&mut poll).is_pending());
+    drop(transient);
+    tokio::time::advance(Duration::from_millis(250)).await;
+    assert!(futures_util::poll!(&mut poll).is_pending());
+    let next = routed(&t);
+    let st = poll.await.unwrap();
+    assert_eq!(st.ids, [next.id()]);
+    assert_eq!(st.routes[0].id, next.id());
+}
+
 #[test]
 fn placeholder_yields_to_route() {
     let t = Trace::new(clock());

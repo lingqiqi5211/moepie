@@ -226,9 +226,9 @@ impl State {
             }
         }
     }
-    fn change(&mut self, id: u64, edit: impl FnOnce(&mut Record)) {
+    fn change(&mut self, id: u64, edit: impl FnOnce(&mut Record)) -> bool {
         let Some(rec) = self.records.iter_mut().find(|r| r.route.id == id) else {
-            return;
+            return false;
         };
         self.used -= rec.bytes;
         edit(rec);
@@ -237,9 +237,16 @@ impl State {
         rec.bytes = footprint(rec);
         self.used += rec.bytes;
         self.trim();
+        true
     }
 }
 impl Request {
+    fn notify(&self, state: MutexGuard<'_, State>, changed: bool) {
+        drop(state);
+        if changed {
+            self.trace.changed.notify_waiters();
+        }
+    }
     pub fn id(&self) -> u64 {
         self.id
     }
@@ -248,9 +255,8 @@ impl Request {
         if let Some(live) = state.live.get_mut(&self.id) {
             edit(live);
         }
-        state.change(self.id, record);
-        drop(state);
-        self.trace.changed.notify_waiters();
+        let changed = state.change(self.id, record);
+        self.notify(state, changed);
     }
     pub fn phase(&mut self, phase: &'static str) {
         if let Some(rec) = &mut self.pending {
@@ -290,7 +296,7 @@ impl Request {
                 v.active.model = label(model);
             }
         }
-        state.change(self.id, |rec| {
+        let changed = state.change(self.id, |rec| {
             let r = &mut rec.route;
             if !model.is_empty() {
                 r.model = label(model);
@@ -303,8 +309,7 @@ impl Request {
                 r.left = p.left;
             }
         });
-        drop(state);
-        self.trace.changed.notify_waiters();
+        self.notify(state, changed);
     }
     /// Only a placeholder until routed. A quick non-generation request leaves none.
     pub fn show(&mut self, model: &str) {
@@ -392,7 +397,7 @@ impl Request {
             state.busy.codex -= 1;
             state.busy.codex_last_ms = Some(now);
         }
-        if self.routed || result.is_some() {
+        let changed = if self.routed || result.is_some() {
             let result = result.unwrap_or_else(|| {
                 let (status, fail) = if std::thread::panicking() {
                     (500, Failure::Panic)
@@ -416,13 +421,15 @@ impl Request {
                 r.done = true;
                 r.ms = elapsed(self.start, now);
                 r.result = result;
-            });
+            })
         } else if let Some(i) = state.records.iter().position(|r| r.route.id == self.id) {
             state.remove(i);
             state.seq += 1;
-        }
-        drop(state);
-        self.trace.changed.notify_waiters();
+            true
+        } else {
+            false
+        };
+        self.notify(state, changed);
     }
 }
 fn end_try(r: &mut Route, ms: u64, result: ResultInfo) {

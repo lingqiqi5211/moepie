@@ -161,18 +161,21 @@ impl Trace {
         after: u64,
         wait: Duration,
     ) -> Result<Snapshot, Denied> {
-        // Construct before observing seq so notify_waiters cannot race registration.
-        let changed = self.changed.notified();
-        let snapshot = self.snapshot(reader, after)?;
-        if snapshot.seq != after || wait.is_zero() {
-            return Ok(snapshot);
+        use tokio::time::{Instant, sleep_until, timeout_at};
+        let deadline = Instant::now() + wait.min(Duration::from_secs(25));
+        loop {
+            // A broadcast after the snapshot is observed even before the first poll.
+            let changed = self.changed.notified();
+            let snapshot = self.snapshot(reader, after)?;
+            if !snapshot.routes.is_empty() || Instant::now() >= deadline {
+                return Ok(snapshot);
+            }
+            if timeout_at(deadline, changed).await.is_ok() {
+                let gather = Instant::now() + Duration::from_millis(250);
+                sleep_until(gather.min(deadline)).await;
+            }
+            // A placeholder can disappear while gathering the burst.
         }
-        let deadline = tokio::time::Instant::now() + wait.min(Duration::from_secs(25));
-        if tokio::time::timeout_at(deadline, changed).await.is_ok() {
-            let gather = tokio::time::Instant::now() + Duration::from_millis(250);
-            tokio::time::sleep_until(gather.min(deadline)).await;
-        }
-        self.snapshot(reader, after)
     }
     /// Shared means LAN sharing was authorized by the outer guard. As in
     /// /route, a limited key can ask about its own calls only. No account IDs.
