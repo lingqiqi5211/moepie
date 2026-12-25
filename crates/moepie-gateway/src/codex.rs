@@ -1,0 +1,102 @@
+//! Stage 7 transport for prepared Codex account turns.
+pub mod frames;
+pub mod limits;
+mod pool;
+mod socket;
+
+use moepie_core::catalog::Outbound;
+use reqwest::{Request, Response, Url};
+use std::sync::Arc;
+
+/// `endpoint` is the configured Codex responses URL. `request` is also
+/// the exact HTTP fallback, including any already compressed body.
+pub struct Turn<'a> {
+    pub request: Request,
+    pub endpoint: &'a Url,
+    pub account: &'a str,
+    pub gateway_key: &'a str,
+    pub proxy: Option<&'a str>,
+    pub translated: bool,
+    pub plain_zstd: Option<&'a [u8]>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    Shutdown,
+    Policy,
+    Network,
+    Timeout,
+    Handshake(u16),
+    Protocol,
+    Cut,
+    TooBig,
+    ConnectionLimit,
+    Ineligible,
+    Bypass,
+}
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Codex transport {self:?}")
+    }
+}
+impl std::error::Error for Failure {}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Sent {
+    Socket { bytes: usize },
+    Http(Failure),
+}
+pub struct Reply {
+    pub response: Response,
+    pub sent: Sent,
+}
+
+/// One per listener. Tokio's monotonic clock drives all deadlines. Account
+/// wall time is supplied separately to `limits::observe`.
+pub struct Transport {
+    outbound: Arc<dyn Outbound>,
+    pool: Arc<pool::Pool>,
+}
+impl Transport {
+    pub fn new(outbound: Arc<dyn Outbound>) -> Self {
+        Self {
+            outbound,
+            pool: Arc::default(),
+        }
+    }
+    pub fn idle(&self) -> usize {
+        self.pool.len()
+    }
+    pub async fn shutdown(&self) {
+        self.pool.stop.send_replace(true);
+        self.pool.stop.closed().await;
+    }
+    /// Dropping this future cancels a handshake or a pending first reply.
+    /// The HTTP callback uses the caller's normal redirect and deadline policy.
+    pub async fn send<F>(
+        &self,
+        turn: Turn<'_>,
+        http: impl FnOnce(Request) -> F,
+    ) -> Result<Reply, Failure>
+    where
+        F: Future<Output = Result<Response, Failure>>,
+    {
+        let mut stop = self.pool.stop.subscribe();
+        tokio::select! {
+            biased;
+            _=stop.wait_for(|&v|v)=>Err(Failure::Shutdown),
+            result=async {
+                match self.attempt(&turn).await {
+                    Ok(reply)=>Ok(reply),
+                    Err(Failure::Policy)=>Err(Failure::Policy),
+                    Err(reason)=>Ok(Reply{response:http(turn.request).await?,sent:Sent::Http(reason)}),
+                }
+            }=>result,
+        }
+    }
+}
+impl Drop for Transport {
+    fn drop(&mut self) {
+        self.pool.stop.send_replace(true);
+    }
+}

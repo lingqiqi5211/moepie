@@ -7,6 +7,8 @@ pub mod affinity;
 mod chat;
 #[doc(hidden)]
 pub mod classify;
+#[doc(hidden)]
+pub mod codex;
 mod completion;
 mod deliver;
 mod prepare;
