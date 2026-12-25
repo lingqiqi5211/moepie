@@ -175,126 +175,142 @@ fn parse_record(i: i32, raw: &str, now: Timestamp) -> Result<CompletedCall, Inge
             ));
         }
     }
-    let value = |k: &str| fields.get(k).map(|v| v.get()).filter(|s| *s != "null");
-    let text = |k: &str, required: bool| -> Result<String, IngestFault> {
-        let s: String = serde_json::from_str(value(k).unwrap_or("\"\""))
-            .map_err(|_| bad(k, "must be a string"))?;
+    Report { i, fields }.complete(now)
+}
+
+struct Report<'a> {
+    i: i32,
+    fields: BTreeMap<String, &'a RawValue>,
+}
+impl Report<'_> {
+    fn bad(&self, k: &str, msg: &str) -> IngestFault {
+        fault(self.i, k, msg)
+    }
+    fn value(&self, k: &str) -> Option<&str> {
+        self.fields.get(k).map(|v| v.get()).filter(|s| *s != "null")
+    }
+    fn text(&self, k: &str, required: bool) -> Result<String, IngestFault> {
+        let s: String = serde_json::from_str(self.value(k).unwrap_or("\"\""))
+            .map_err(|_| self.bad(k, "must be a string"))?;
         let s = s.trim();
         if required && s.is_empty() {
-            return Err(bad(k, "required"));
+            return Err(self.bad(k, "required"));
         }
         if k == "err" {
             return Ok(s[..s.floor_char_boundary(4096)].into());
         }
         if s.chars().count() > 256 {
-            return Err(bad(k, "longer than 256 characters"));
+            return Err(self.bad(k, "longer than 256 characters"));
         }
         if s.bytes().any(|b| b.is_ascii_control()) {
-            return Err(bad(k, "has a control character"));
+            return Err(self.bad(k, "has a control character"));
         }
         Ok(s.into())
-    };
-    let number = |k: &str, max: i64| -> Result<i64, IngestFault> {
-        let Some(s) = value(k) else {
+    }
+    fn number(&self, k: &str, max: i64) -> Result<i64, IngestFault> {
+        let Some(s) = self.value(k) else {
             return if k == "status" {
-                Err(bad(k, "required"))
+                Err(self.bad(k, "required"))
             } else {
                 Ok(0)
             };
         };
         if !matches!(s.as_bytes()[0], b'-' | b'0'..=b'9') {
-            return Err(bad(k, "must be a number"));
+            return Err(self.bad(k, "must be a number"));
         }
-        let n: i64 = s.parse().map_err(|_| bad(k, "must be a whole number"))?;
+        let n: i64 = s
+            .parse()
+            .map_err(|_| self.bad(k, "must be a whole number"))?;
         if n < 0 {
-            return Err(bad(k, "must not be negative"));
+            return Err(self.bad(k, "must not be negative"));
         }
         if n > max {
-            return Err(bad(k, &format!("over {max}, more than one call can be")));
+            return Err(self.bad(k, &format!("over {max}, more than one call can be")));
         }
         Ok(n)
-    };
-    let request_id = text("rid", true)?;
-    let agent = text("agent", true)?;
-    let provider = text("provider", true)?;
-    let model = text("model", true)?;
-    let effort = text("effort", false)?;
-    let session = text("session", false)?;
-    let error = text("err", false)?;
-    let time: String = serde_json::from_str(value("t").ok_or_else(|| bad("t", "required"))?)
-        .map_err(|_| bad("t", "must be an RFC 3339 time, as a string"))?;
-    let invalid_time = || bad("t", "must be an RFC 3339 time (2026-10-13T08:00:00Z)");
-    let base = start(&time).ok_or_else(invalid_time)?;
-    let at: Timestamp = base.time.parse().map_err(|_| invalid_time())?;
-    if at.as_nanosecond() > now.as_nanosecond() + 3_600_000_000_000 {
-        return Err(bad("t", "is in the future"));
     }
-    if at.as_second() < 946684800 {
-        return Err(bad(
-            "t",
-            "is before 2000-01-01T00:00:00Z, the earliest a call may be dated",
-        ));
+    fn complete(&self, now: Timestamp) -> Result<CompletedCall, IngestFault> {
+        let request_id = self.text("rid", true)?;
+        let agent = self.text("agent", true)?;
+        let provider = self.text("provider", true)?;
+        let model = self.text("model", true)?;
+        let effort = self.text("effort", false)?;
+        let session = self.text("session", false)?;
+        let error = self.text("err", false)?;
+        let time: String =
+            serde_json::from_str(self.value("t").ok_or_else(|| self.bad("t", "required"))?)
+                .map_err(|_| self.bad("t", "must be an RFC 3339 time, as a string"))?;
+        let invalid_time = || self.bad("t", "must be an RFC 3339 time (2026-10-13T08:00:00Z)");
+        let base = start(&time).ok_or_else(invalid_time)?;
+        let at: Timestamp = base.time.parse().map_err(|_| invalid_time())?;
+        if at.as_nanosecond() > now.as_nanosecond() + 3_600_000_000_000 {
+            return Err(self.bad("t", "is in the future"));
+        }
+        if at.as_second() < 946684800 {
+            return Err(self.bad(
+                "t",
+                "is before 2000-01-01T00:00:00Z, the earliest a call may be dated",
+            ));
+        }
+        let mut r = Record {
+            request_id,
+            agent,
+            provider,
+            model,
+            effort,
+            session,
+            error,
+            source: "reported".into(),
+            input: self.number("in", TOKENS)?,
+            output: self.number("out", TOKENS)?,
+            cache_read: self.number("cache_read", TOKENS)?,
+            cache_write: self.number("cache_write", TOKENS)?,
+            cache_write_1h: self.number("cache_write_1h", TOKENS)?,
+            reasoning: self.number("reasoning", TOKENS)?,
+            ..base
+        };
+        if r.cache_write_1h > r.cache_write {
+            return Err(self.bad("cache_write_1h", "more than cache_write, which counts it"));
+        }
+        self.timing(&mut r)?;
+        r.status = self.number("status", 599)?;
+        if r.status < 100 {
+            return Err(self.bad("status", "must be an HTTP status, 100 to 599"));
+        }
+        if let Some(v) = self.value("cost") {
+            let cost: f64 =
+                serde_json::from_str(v).map_err(|_| self.bad("cost", "must be a number of USD"))?;
+            if cost < 0. {
+                return Err(self.bad("cost", "must not be negative"));
+            }
+            if cost > 10_000. {
+                return Err(self.bad("cost", "over 10000 USD, more than one call can cost"));
+            }
+            r.cost = Some(cost);
+        }
+        r.recorded().map_err(|_| invalid_time())
     }
-    let mut r = Record {
-        request_id,
-        agent,
-        provider,
-        model,
-        effort,
-        session,
-        error,
-        source: "reported".into(),
-        input: number("in", TOKENS)?,
-        output: number("out", TOKENS)?,
-        cache_read: number("cache_read", TOKENS)?,
-        cache_write: number("cache_write", TOKENS)?,
-        cache_write_1h: number("cache_write_1h", TOKENS)?,
-        reasoning: number("reasoning", TOKENS)?,
-        ..base
-    };
-    if r.cache_write_1h > r.cache_write {
-        return Err(bad(
-            "cache_write_1h",
-            "more than cache_write, which counts it",
-        ));
-    }
-    r.ms = number("ms", MILLIS)?;
-    r.ttft_ms = number("ttft_ms", MILLIS)?;
-    r.first_text_ms = number("first_text_ms", MILLIS)?;
-    let timed = value("ms").is_some();
-    if timed && r.first_text_ms > r.ms {
-        return Err(bad(
-            "first_text_ms",
-            "after ms, the end of the call it is in",
-        ));
-    }
-    if r.first_text_ms > 0 && r.first_text_ms < r.ttft_ms {
-        return Err(bad(
+    fn timing(&self, r: &mut Record) -> Result<(), IngestFault> {
+        r.ms = self.number("ms", MILLIS)?;
+        r.ttft_ms = self.number("ttft_ms", MILLIS)?;
+        r.first_text_ms = self.number("first_text_ms", MILLIS)?;
+        let timed = self.value("ms").is_some();
+        if timed && r.first_text_ms > r.ms {
+            return Err(self.bad("first_text_ms", "after ms, the end of the call it is in"));
+        }
+        if r.first_text_ms > 0 && r.first_text_ms < r.ttft_ms {
+            return Err(self.bad(
             "first_text_ms",
             "before ttft_ms: the first text is content too, so it can't come before the first content",
         ));
-    }
-    r.flow_ms = number("flow_ms", MILLIS)?;
-    if timed && r.flow_ms > r.ms * 10 / 8 + 1 {
-        return Err(bad(
-            "flow_ms",
-            "over ms×10/8: the content took longer to come than the call took",
-        ));
-    }
-    r.status = number("status", 599)?;
-    if r.status < 100 {
-        return Err(bad("status", "must be an HTTP status, 100 to 599"));
-    }
-    if let Some(v) = value("cost") {
-        let cost: f64 =
-            serde_json::from_str(v).map_err(|_| bad("cost", "must be a number of USD"))?;
-        if cost < 0. {
-            return Err(bad("cost", "must not be negative"));
         }
-        if cost > 10_000. {
-            return Err(bad("cost", "over 10000 USD, more than one call can cost"));
+        r.flow_ms = self.number("flow_ms", MILLIS)?;
+        if timed && r.flow_ms > r.ms * 10 / 8 + 1 {
+            return Err(self.bad(
+                "flow_ms",
+                "over ms×10/8: the content took longer to come than the call took",
+            ));
         }
-        r.cost = Some(cost);
+        Ok(())
     }
-    r.recorded().map_err(|_| invalid_time())
 }
