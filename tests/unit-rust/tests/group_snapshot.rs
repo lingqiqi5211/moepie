@@ -127,6 +127,40 @@ fn unlisted_members() {
     assert_eq!(s.unlisted("b/x"), ["Quiet"]);
     assert_eq!(s.route("b/x").unwrap().0, "b");
     assert!(s.unlisted("a/y").is_empty());
+    let mut kept = provider("kept", &["x", "y"]);
+    kept.discovery
+        .insert("unlisted".into(), to_raw_value(&true).unwrap());
+    kept.discovery.insert(
+        "contexts".into(),
+        to_raw_value(&json!({"x":128000})).unwrap(),
+    );
+    let i = inputs(
+        vec![kept, provider("shown", &["x"])],
+        Preferences::default(),
+    );
+    assert!(i.catalog.lookup("kept/x").is_none());
+    let s = Snapshot::build(
+        i,
+        serde_json::from_value(json!({"groups":[
+            {"id":"inner","match":["kept/*"],"unlists":true},
+            {"id":"outer","members":["group/inner","shown/x"],"unlists":true},
+            {"id":"idle","members":["kept/x:high"],"disabled":true,"unlists":true}
+        ]}))
+        .unwrap(),
+    );
+    assert_eq!(
+        paths(s.find("group/inner").unwrap().1),
+        ["kept/x", "kept/y"]
+    );
+    assert_eq!(paths(s.find("auto/x").unwrap().1), ["kept/x", "shown/x"]);
+    assert_eq!(s.entries()[0].entry.model.context, 128000);
+    assert_eq!(s.unlisted("kept/x"), ["inner"]);
+    assert_eq!(
+        s.member_groups("kept/x"),
+        ["group/inner", "group/idle", "group/auto-x"]
+    );
+    assert_eq!(s.groups_after("kept/x"), ["group/inner"]);
+    assert_eq!(s.route("x").unwrap().0, "kept");
 }
 #[test]
 fn effort_suffix() {

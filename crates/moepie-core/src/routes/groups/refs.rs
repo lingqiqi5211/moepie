@@ -156,7 +156,7 @@ impl Snapshot {
                 return Some(format!("group/{}", g.id));
             }
         }
-        if key.is_empty() || self.inputs.catalog.resolve(s).is_some() {
+        if key.is_empty() || self.bare.contains_key(s) {
             return None;
         }
         let mut hits = self.groups.iter().filter(|g| {

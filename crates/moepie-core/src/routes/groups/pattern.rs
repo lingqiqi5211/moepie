@@ -64,12 +64,7 @@ impl Snapshot {
             .iter()
             .map(|p| {
                 compile(p).map_or(0, |x| {
-                    self.inputs
-                        .catalog
-                        .models()
-                        .iter()
-                        .filter(|e| x.is_match(&e.id))
-                        .count()
+                    self.models.iter().filter(|e| x.is_match(&e.id)).count()
                 })
             })
             .collect()
@@ -80,9 +75,7 @@ impl Snapshot {
         }
         let re: Vec<_> = g.patterns.iter().filter_map(|p| compile(p).ok()).collect();
         let mut seen: HashSet<&str> = g.members.iter().map(|m| self.member_effort(m).0).collect();
-        self.inputs
-            .catalog
-            .models()
+        self.models
             .iter()
             .filter(|e| re.iter().any(|x| x.is_match(&e.id)) && seen.insert(&e.id))
             .map(|e| e.id.clone())

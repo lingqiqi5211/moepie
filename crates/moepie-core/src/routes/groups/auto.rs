@@ -36,12 +36,18 @@ impl Snapshot {
                 }
                 if !p.enabled || d.unlisted || self.inputs.catalog.lookup(&e.id).is_some() {
                     candidates.push(e.clone());
+                    if p.enabled {
+                        let i = self.models.len();
+                        self.qualified.entry(e.id.clone()).or_insert(i);
+                        self.bare.entry(e.model.id.clone()).or_insert(i);
+                        self.models.push(e.clone());
+                    }
                 }
             }
         }
         let skipped = |e: &Entry| self.config.auto_group_skip.contains(&e.provider);
         let mut preferred = HashSet::new();
-        for e in self.inputs.catalog.models() {
+        for e in &self.models {
             let gid = auto_id(self.merge(&e.provider, &e.model.id));
             if !skipped(e) && preferred.insert(gid.clone()) {
                 self.stand_ins.insert(gid, e.id.clone());

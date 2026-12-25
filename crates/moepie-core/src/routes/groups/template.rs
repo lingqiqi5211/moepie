@@ -194,9 +194,7 @@ impl Snapshot {
         deciders: &[String],
     ) -> Vec<Template> {
         let ms: Vec<_> = self
-            .inputs
-            .catalog
-            .models()
+            .models
             .iter()
             .filter_map(|e| {
                 let id = e.model.id.to_lowercase();

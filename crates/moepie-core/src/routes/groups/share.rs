@@ -69,13 +69,11 @@ impl Snapshot {
         let Some((p, m)) = base.split_once('/') else {
             return String::new();
         };
-        if self.providers.contains_key(p) || self.inputs.catalog.lookup(base).is_some() {
+        if self.providers.contains_key(p) || self.lookup(base).is_some() {
             return id;
         }
         let key = refs::auto_id(self.merge(p, m));
-        self.inputs
-            .catalog
-            .models()
+        self.models
             .iter()
             .find(|e| refs::auto_id(self.merge(&e.provider, &e.model.id)) == key)
             .map(|e| member::suffix(&e.id, &effort))

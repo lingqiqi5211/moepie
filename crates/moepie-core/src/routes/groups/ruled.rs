@@ -28,11 +28,7 @@ impl Snapshot {
         }
         let mut by_id = HashMap::new();
         for m in ms {
-            let Some(x) = self
-                .inputs
-                .catalog
-                .lookup(&format!("{}/{}", m.provider, m.model))
-            else {
+            let Some(x) = self.lookup(&format!("{}/{}", m.provider, m.model)) else {
                 continue;
             };
             let limits = Limits {

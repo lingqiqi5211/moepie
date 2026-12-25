@@ -62,7 +62,6 @@ fn any_image(a: Option<bool>, b: Option<bool>) -> Option<bool> {
 impl Snapshot {
     pub(super) fn group_entry(&self, g: &Group, ms: &[Member]) -> Option<GroupEntry> {
         let first = ms.first()?;
-        let catalog = &self.inputs.catalog;
         if ms.iter().all(|m| self.decision(&m.provider, &m.model)) {
             return None;
         }
@@ -87,7 +86,7 @@ impl Snapshot {
         let mut smallest = (0, false);
         for (i, m) in ms.iter().enumerate() {
             let p = self.inputs.providers.get(&m.provider)?;
-            let x = catalog.lookup(&format!("{}/{}", m.provider, m.model));
+            let x = self.lookup(&format!("{}/{}", m.provider, m.model));
             let (apis, best) = native(p, &m.model, x);
             responses |= best == Some(Responses);
             blocked |= best.is_some() && !apis.contains(&Responses);

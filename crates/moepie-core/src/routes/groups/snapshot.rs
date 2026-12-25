@@ -7,6 +7,10 @@ impl Snapshot {
             providers: HashMap::new(),
             routable: HashSet::new(),
             listed: HashMap::new(),
+            models: vec![],
+            qualified: HashMap::new(),
+            bare: HashMap::new(),
+            member_groups: HashMap::new(),
             groups: vec![],
             by_id: HashMap::new(),
             aliases: HashMap::new(),
@@ -33,9 +37,18 @@ impl Snapshot {
             } else {
                 s.expand(g)
             };
-            if g.unlists && !g.disabled && !g.hidden {
-                for m in &g.members {
-                    if let Some((p, id)) = s.route(s.member_effort(m).0) {
+            if !g.hidden {
+                let reference = format!("group/{}", g.id);
+                for m in g.members.iter().filter(|m| !m.starts_with("group/")) {
+                    let base = s.member_effort(m).0;
+                    let owners = s.member_groups.entry(base.into()).or_default();
+                    if !owners.contains(&reference) {
+                        owners.push(reference.clone());
+                    }
+                    if g.unlists
+                        && !g.disabled
+                        && let Some((p, id)) = s.resolve(base)
+                    {
                         let names = s.unlisted.entry(format!("{p}/{id}")).or_default();
                         let name = if g.name.is_empty() { &g.id } else { &g.name };
                         if !names.contains(name) {
@@ -123,20 +136,25 @@ impl Snapshot {
         }
         out
     }
+    pub(super) fn lookup(&self, id: &str) -> Option<&Entry> {
+        self.qualified.get(id).map(|&i| self.models[i].as_ref())
+    }
+    /// Direct memberships in display order, including disabled groups.
+    pub fn member_groups(&self, id: &str) -> &[String] {
+        self.member_groups.get(id).map_or(&[], Vec::as_slice)
+    }
     pub fn groups_after(&self, id: &str) -> Vec<String> {
-        self.groups
+        self.member_groups(id)
             .iter()
-            .zip(&self.members)
-            .filter(|(g, ms)| {
-                !g.auto
-                    && !g.hidden
-                    && !g.disabled
-                    && g.members.iter().any(|m| self.member_effort(m).0 == id)
-                    && ms
-                        .iter()
-                        .any(|m| format!("{}/{}", m.provider, m.model) != id)
+            .filter(|reference| {
+                self.find(reference).is_some_and(|(g, ms)| {
+                    !g.auto
+                        && ms
+                            .iter()
+                            .any(|m| format!("{}/{}", m.provider, m.model) != id)
+                })
             })
-            .map(|(g, _)| format!("group/{}", g.id))
+            .cloned()
             .collect()
     }
     pub fn unlisted(&self, id: &str) -> &[String] {

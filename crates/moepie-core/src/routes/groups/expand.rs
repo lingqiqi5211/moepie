@@ -16,8 +16,7 @@ impl Snapshot {
             .is_some_and(|l| l.decision(m).is_some())
     }
     pub(super) fn resolve(&self, id: &str) -> Option<(String, String)> {
-        let cat = &self.inputs.catalog;
-        if let Some(e) = cat.lookup(id) {
+        if let Some(e) = self.lookup(id) {
             return Some((e.provider.clone(), e.model.id.clone()));
         }
         if let Some((p, m)) = id.split_once('/')
@@ -26,7 +25,8 @@ impl Snapshot {
         {
             return Some((p.into(), m.into()));
         }
-        if let Some(e) = cat.resolve(id) {
+        if let Some(&i) = self.bare.get(id) {
+            let e = &self.models[i];
             return Some((e.provider.clone(), e.model.id.clone()));
         }
         Some((self.listed.get(id)?.clone()?, id.into()))
@@ -40,7 +40,7 @@ impl Snapshot {
             .providers
             .get(&p)
             .is_some_and(|pr| !pr.models.is_empty())
-            && self.inputs.catalog.lookup(&format!("{p}/{m}")).is_none()
+            && self.lookup(&format!("{p}/{m}")).is_none()
             && !self.decision(&p, &m)
         {
             return None;

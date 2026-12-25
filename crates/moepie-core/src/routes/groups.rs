@@ -154,6 +154,12 @@ pub struct Snapshot {
     providers: HashMap<String, usize>,
     routable: HashSet<String>,
     listed: HashMap<String, Option<String>>,
+    // Provider routing also includes models reserved for groups. Keep the
+    // catalog's public listing untouched and share the underlying entries.
+    models: Vec<Arc<Entry>>,
+    qualified: HashMap<String, usize>,
+    bare: HashMap<String, usize>,
+    member_groups: HashMap<String, Vec<String>>,
     groups: Vec<Arc<Group>>,
     by_id: HashMap<String, usize>,
     aliases: HashMap<String, usize>,
