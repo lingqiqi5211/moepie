@@ -24,7 +24,7 @@ Each row gives the Rust test names under `tests/unit-rust/tests` for that file. 
 
 | Go file and tests (without Test) | Rust tests or owner | Assertions and limits |
 | --- | --- | --- |
-| `group_api_test.go` GroupAPI | `entry_protocols` | Common native endpoints and Responses preference |
+| `group_api_test.go` GroupAPI | `entry_protocols`, `codex_protocol`, `azure_protocol`, `bedrock_protocol` | Common native endpoints, Responses preference and unrelated hosts |
 | `group_defaults_test.go` GroupDefaultsUnlessItsOwn | `routing_defaults` | Patience, sink precedence, first token and clamps |
 | `group_finder_test.go` GroupFinderIndexesTheListOnce | `snapshot_reuse` | One directory index per generation |
 | `group_held_test.go` ServedSharedWhileHeld, GroupEntriesBuiltOnceWhileHeld, GroupLooksParseNoSettingsPerGroupWhileHeld, GroupsBuiltOnceWhileHeld, CloneGroupsSharesNothing | `snapshot_reuse` | Shared entries, isolated edits, disabled models and generation lifetime. Go hold counters are replaced by borrowed slices |
@@ -32,10 +32,10 @@ Each row gives the Rust test names under `tests/unit-rust/tests` for that file. 
 | `group_reasoning_test.go` GroupReasoningFromAMemberThatThinks, GroupReasoningFromNoMember, GroupReasoningLevels, GroupReasoningNamedLevels, GroupReasoningQuietMemberKeepsTheRest, GroupReasoningOfAPluginModelThatDoesNotThink, GroupQuietMemberKeepsCodexEffortControl | `entry_reasoning` | Quiet and unknown members, intersection, explicit levels and shared flags. Plugin model feeds belong to T2 and Codex list serialization to 7 |
 | `group_serve_test.go` OwnGroupsWaitOnThePlugin, NamedGroupsUnreadable, OwnGroupRefreshesTheGate | `group_store` | Unreadable configuration. Plugin activation and refresh callbacks belong to the plugin host in T2 |
 | `group_share_test.go` SharedGroupRoundTrip, SharedGroupMissingMembers, SharedGroupBadText | `share_roundtrip`, `share_missing`, `share_errors` | Private fields, substitutions, omitted rules and format errors |
-| `group_test.go` AutoGroupsSameModel, GroupImages, GroupImagesFromAMemberThatSees, CodexListedKeepsGroups, GroupSharesKimiFacts | `auto_identity`, `entry_capabilities` | Equivalent IDs, images and common Kimi facts. Codex list serialization belongs to 7 |
+| `group_test.go` AutoGroupsSameModel, GroupImages, GroupImagesFromAMemberThatSees, CodexListedKeepsGroups, GroupSharesKimiFacts | `auto_identity`, `auto_names`, `entry_capabilities` | Equivalent IDs, provider labels, images and common Kimi facts. Codex list serialization belongs to 7 |
 | `group_unlists_test.go` GroupUnlistsItsModels | `unlisted_members` | Hide direct members, skip nested or disabled owners, keep group-only providers routable and include their capabilities. Filtering each agent's list belongs to 7. |
 | `groupdraft_test.go` DraftGroupIsCheckedNotSaved, DraftGroupChangesADraft, DraftGroupChangesASavedGroup | `draft_validation` | Decode one answer, filter roles, preserve IDs and validate without saving |
-| `groupdraft_test.go` DraftGroupAsksAgainWithWhy, DraftGroupNeedsWordsAndModels, DraftModelsCutARouter | `draft_validation` for invalid answers, T2 drafting caller for request construction | Prompts, retries, offer truncation and model invocation require the drafting service |
+| `groupdraft_test.go` DraftGroupAsksAgainWithWhy, DraftGroupNeedsWordsAndModels, DraftModelsCutARouter | `draft_validation`, `draft_errors` for invalid answers, T2 drafting caller for request construction | Prompts, retries, offer truncation and model invocation require the drafting service |
 | `groupeffort_test.go` MemberEffortParsing, SaveGroupMemberEfforts, GroupMemberWithEffort, GroupLevelsWithFixedMembers, MemberEffortLooksOncePerHold, MemberSeveralLevels | `effort_suffix`, `entry_reasoning` | Fixed and multiple levels, literal suffixes and snapshot reuse. CLI shorthand belongs to 9 |
 | `groupfast_test.go` CanFast, OwnFast, SaveGroupFast | `fast_members` | Service tiers, address vs official hosts, suffix, rename and refusal. Subscription and plugin discovery belong to T2 |
 | `groupfound_off_test.go` FoundGroupStaysWithAProviderOff, FoundGroupRemovedWithAProviderOff | `auto_availability` | Disabled, removed, returned and hidden providers |
@@ -44,7 +44,7 @@ Each row gives the Rust test names under `tests/unit-rust/tests` for that file. 
 | `grouplevels_test.go` GroupLevelsOverride | `entry_reasoning` | Group override, shared levels and nested inheritance |
 | `grouplevels_unknown_test.go` GroupLevelsWithUnknownMember | `entry_reasoning` | Unknown and quiet members keep known levels |
 | `groupmatch_test.go` GroupPatterns, GroupPatternMembersKeepTheirPlace, GroupPatternMembersOffAndRules, GroupPatternMatchingNothing, PatternSyntax, RegexpPatternIgnoresCase | `pattern_members`, `pattern_placement` | Syntax, whole-ID case folding, empty results, named exclusions, counts, placement, off and rules |
-| `groupnest_test.go` GroupsInGroups | `nested_paths`, `classifier_validation`, `bulk_delete` | Cycle and depth checks, duplicate paths, removal and first leaf |
+| `groupnest_test.go` GroupsInGroups | `nested_paths`, `parent_edits`, `classifier_validation`, `bulk_delete` | Cycle and depth checks, duplicate paths, removal and first leaf |
 | `groupoff_test.go` GroupMemberOff | `manual_and_off` | Off list, renaming, all off and manual override |
 | `grouppick_test.go` PickGroup | `manual_and_off` | Validate and change a pick without changing other fields |
 | `groupremoved_test.go` FoundGroupFollowsItsProviders | `auto_availability` | Saved automatic groups prune only missing unreferenced providers |
@@ -61,7 +61,9 @@ Each row gives the Rust test names under `tests/unit-rust/tests` for that file. 
 | `groupskip_test.go` AutoGroupSkip | `auto_switch` | Normalized skip list, provider rename and replacement priority |
 | `groupswitch_test.go` SwitchGroup | `group_switch` | Disabled lookup, nested suppression and classifier protection |
 | `grouptemplate_test.go` SizeOfReadsWords, TemplatesPickStrongAndCheap, TemplatesSayWhatIsMissing, TemplateNameNeverReplacesAGroup | `template_choices` | Size heuristics, strong and cheap picks, failure reasons and unique names |
-| `groupweight_test.go` SaveGroupWeights | `member_weights`, `share_missing` | Limits, defaults, remapping and import |
+| `groupweight_test.go` SaveGroupWeights | `member_weights`, `share_missing`, `rename_model_refs` | Limits, defaults, remapping and import |
+
+`Config::rename_model` updates exact model references in all stored groups. The management caller updates provider fallbacks in the provider file separately. `draft_errors` covers the bounded list of unoffered identifiers and routing diagnostics. `share_errors` checks the version in a newer envelope and the missing member list before classifier resolution.
 
 ## Integration contract
 
