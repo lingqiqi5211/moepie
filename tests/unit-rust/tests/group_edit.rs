@@ -132,6 +132,12 @@ fn fast_members() {
     let (g, ms) = t.find("group/g").unwrap();
     assert_eq!(g.fast, ["a/gpt-demo:high"]);
     assert!(ms[0].fast && !ms[1].fast);
+    let mut edited = g.clone();
+    edited.off = edited.fast.clone();
+    edited.rename_member("a/gpt-demo:high", "a/gpt-demo:low");
+    let edited = t.check(edited).unwrap();
+    assert_eq!(edited.fast, ["a/gpt-demo:low"]);
+    assert_eq!(edited.off, edited.fast);
     assert_eq!(ms[1].model, "odd:fast");
     for m in ["auto/x:fast", "a/x:fast", "group/auto-x:fast"] {
         assert!(s.check(group(json!({"id":"g","members":[m]}))).is_err())
@@ -160,12 +166,23 @@ fn identity_and_rename() {
     let outer = t.find("group/outer").unwrap().0;
     assert_eq!(outer.weight("group/new.1"), 7);
     assert_eq!(outer.rules[0].more, ["group/new.1"]);
+    let again = build(t.rename("new.1", "next").unwrap());
+    for id in ["group/inner", "group/new.1", "group/next"] {
+        assert_eq!(again.find(id).unwrap().0.id, "next");
+    }
     let u = build(
-        t.save(group(json!({"id":"inner","members":["b/z"]})))
+        again
+            .save(group(json!({"id":"inner","members":["b/z"]})))
             .unwrap(),
     );
     assert_eq!(paths(u.find("group/inner").unwrap().1), ["b/z"]);
-    assert!(u.find("group/new.1").unwrap().0.former.is_empty());
+    assert_eq!(u.find("group/new.1").unwrap().0.former, ["new.1"]);
+    let v = build(u.delete(&["inner".into()]).unwrap());
+    assert!(v.find("group/inner").is_none());
+    let v = build(empty().rename("auto-x", "custom").unwrap());
+    assert_eq!(v.config().removed().collect::<Vec<_>>(), ["auto-x"]);
+    assert_eq!(v.find("auto/x").unwrap().0.id, "custom");
+    assert!(!v.find("group/custom").unwrap().0.auto);
     assert_eq!(
         empty()
             .check(group(json!({"name":"Line..v1.2","members":["a/x"]})))
@@ -200,6 +217,8 @@ fn rename_preferences() {
     let ids = vec!["group/old".into(), "a".into(), "group/new".into()];
     p.hidden_models.insert("test".into(), ids.clone());
     p.ordered_models.insert("test".into(), ids.clone());
+    p.picked_models.insert("test".into(), ids.clone());
+    p.fast_picks.insert("test".into(), ids.clone());
     let mut d = Defaults {
         fallback: ids,
         ..Default::default()
@@ -208,6 +227,8 @@ fn rename_preferences() {
     assert_eq!(p.hidden_models["test"], ["a", "group/new"]);
     assert_eq!(p.ordered_models["test"], ["group/new", "a"]);
     assert_eq!(d.fallback, p.ordered_models["test"]);
+    assert_eq!(p.picked_models["test"], p.hidden_models["test"]);
+    assert_eq!(p.fast_picks["test"], p.ordered_models["test"]);
 }
 #[test]
 fn order_and_copy() {
@@ -218,6 +239,20 @@ fn order_and_copy() {
     assert!(s.set_order(&["unknown".into()]).is_err());
     let t = build(s.set_order(&["b".into()]).unwrap());
     assert_eq!(t.groups()[0].id, "b");
+    let renamed = build(t.rename("b", "first").unwrap());
+    let added = build(
+        renamed
+            .save(group(json!({"id":"last","members":["a/y"]})))
+            .unwrap(),
+    );
+    assert_eq!(
+        added
+            .groups()
+            .iter()
+            .map(|g| g.id.as_str())
+            .collect::<Vec<_>>(),
+        ["first", "a", "auto-x", "last"]
+    );
     let mut c = t.copy("a", "A").unwrap();
     assert_eq!(c.group_order, ["b", "a", "a-2", "auto-x"]);
     c.mirror_order(&["a-2".into(), "missing".into()]);
@@ -247,6 +282,11 @@ fn bulk_delete() {
         json!({"groups":[{"id":"a","members":["group/auto-x"]},{"id":"b","members":["group/a"]}]}),
     );
     assert_eq!(s.delete(&["a".into()]), Err(Error::InUse));
+    assert_eq!(
+        s.delete(&["b".into(), "missing".into()]),
+        Err(Error::Missing)
+    );
+    assert!(s.find("group/b").is_some());
     let mut c = s
         .delete(&["a".into(), "b".into(), "auto-x".into()])
         .unwrap();
@@ -320,8 +360,34 @@ fn classifier_validation() {
     let mut g =
         group(json!({"id":"intent","members":["a/y"],"rules":[{"use":"a/y","intent":"small"}]}));
     assert!(s.check(g.clone()).is_err());
+    let levels = s
+        .check(group(
+            json!({"id":"levels","members":["a/x"],"levels":["XHIGH","low","HIGH","low"]}),
+        ))
+        .unwrap();
+    assert_eq!(levels.levels, ["low", "high", "xhigh"]);
+    for bad in ["group/intent", "group/absent", "unknown/model"] {
+        g.classifier = bad.into();
+        assert!(s.check(g.clone()).is_err(), "{bad}");
+    }
     g.classifier = "group/a".into();
+    let mut disabled = s.config().clone();
+    disabled.switch("a", false).unwrap();
+    assert!(build(disabled).check(g.clone()).is_err());
+    let mut plain = g.clone();
+    plain.rules.clear();
+    assert!(s.check(plain).unwrap().classifier.is_empty());
     let mut c = s.save(g).unwrap();
+    let renamed = build(c.clone()).rename("a", "changed").unwrap();
+    assert_eq!(
+        renamed
+            .groups
+            .iter()
+            .find(|g| g.id == "intent")
+            .unwrap()
+            .classifier,
+        "group/changed"
+    );
     assert_eq!(c.switch("a", false), Err(Error::InUse));
     assert_eq!(
         build(c).delete(&["a".into(), "b".into()]),

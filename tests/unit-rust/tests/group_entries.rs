@@ -37,6 +37,15 @@ fn entry_reasoning() {
     assert!(!e[3].entry.model.reasoning);
     assert_eq!(e[4].shared, ["low"]);
     assert!(e[0].entry.model.reasoning);
+    let p=from_value(json!({"modelEfforts":{"a/x":["low","high"],"a/y":["medium"]},"modelReasonless":{"a/y":true}})).unwrap();
+    let i = inputs(vec![provider("a", &["x", "y"])], p);
+    assert!(i.catalog.lookup("a/y").unwrap().reasonless);
+    let s = Snapshot::build(
+        i,
+        from_value(json!({"groups":[{"id":"quiet","members":["a/x","a/y:medium+high"]}]})).unwrap(),
+    );
+    assert_eq!(s.entries()[0].shared, ["low", "high"]);
+    assert!(s.entries()[0].entry.model.reasoning);
 }
 #[test]
 fn entry_capabilities() {
@@ -65,6 +74,27 @@ fn entry_capabilities() {
     assert!(m.always_thinks && m.dynamic_tools);
     assert_eq!(m.default_effort, "high");
     assert!(!s.entries()[1].entry.model.always_thinks);
+    let mut i = data();
+    let live=from_value(json!({"a":{"models":[{"id":"x","defaultEffort":"low"},{"id":"y","defaultEffort":"high"}]}})).unwrap();
+    i.catalog = catalog::Snapshot::build(
+        &i.providers,
+        &i.preferences,
+        Default::default(),
+        &live,
+        i.now,
+    )
+    .unwrap()
+    .into();
+    assert_eq!(i.catalog.lookup("a/x").unwrap().model.default_effort, "low");
+    assert_eq!(
+        i.catalog.lookup("a/y").unwrap().model.default_effort,
+        "high"
+    );
+    let s = Snapshot::build(
+        i,
+        from_value(json!({"groups":[{"id":"mixed","members":["a/x","a/y"]}]})).unwrap(),
+    );
+    assert!(s.entries()[0].entry.model.default_effort.is_empty());
 }
 #[test]
 fn ruled_capabilities() {

@@ -40,6 +40,25 @@ fn draft_validation() {
     assert_eq!(d.group.id, "daily");
     assert_eq!(s.config().groups[0].name, "Daily");
     assert_eq!(s.config().groups.len(), 1);
+    let d = s
+        .draft(
+            r#"{"members":["group/daily"],"unmet":["no spare","no images"]}"#,
+            &offered,
+            "",
+            None,
+        )
+        .unwrap();
+    assert_eq!(d.unmet, ["no spare", "no images"]);
+    assert_eq!(d.group.members, ["group/daily"]);
+    assert!(
+        s.draft(
+            r#"{"members":["group/daily"]}"#,
+            &offered,
+            "",
+            Some(&s.config().groups[0])
+        )
+        .is_err()
+    );
 }
 #[test]
 fn draft_errors() {

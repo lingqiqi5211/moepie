@@ -205,4 +205,15 @@ fn effort_suffix() {
     assert_eq!(ms[1].levels, ["low", "high"]);
     assert_eq!(ms[2].effort, "medium");
     assert_eq!(s.member_effort("model:free").0, "model:free");
+    assert_eq!(s.member_effort("a/x:turbo"), ("a/x:turbo", String::new()));
+    assert_eq!(s.member_effort("a/x:low+low"), ("a/x", "low".into()));
+    let t = Snapshot::build(
+        inputs(vec![provider("a", &["odd:high"])], Default::default()),
+        Config::default(),
+    );
+    assert_eq!(
+        t.member_effort("a/odd:high:low"),
+        ("a/odd:high", "low".into())
+    );
+    assert_eq!(t.member_effort("a/odd:high"), ("a/odd:high", String::new()));
 }
