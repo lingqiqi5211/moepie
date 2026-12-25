@@ -53,6 +53,14 @@ struct Fixture {
 }
 impl Fixture {
     fn build(providers: Vec<ProviderSettings>, config: Value, prefs: Preferences) -> Self {
+        Self::with_accounts(providers, config, prefs, &[])
+    }
+    fn with_accounts(
+        providers: Vec<ProviderSettings>,
+        config: Value,
+        prefs: Preferences,
+        ids: &[&str],
+    ) -> Self {
         let providers = Arc::new(ProviderSet {
             version: 1,
             providers,
@@ -74,10 +82,16 @@ impl Fixture {
             now: NOW,
             defaults: Defaults::default(),
         };
-        let groups = Arc::new(Snapshot::build(
-            input,
-            serde_json::from_value(config).unwrap(),
-        ));
+        let config = serde_json::from_value(config).unwrap();
+        let groups = Arc::new(if ids.is_empty() {
+            Snapshot::build(input, config)
+        } else {
+            Snapshot::build_with_accounts(
+                input,
+                config,
+                &ids.iter().map(|id| id.to_string()).collect(),
+            )
+        });
         let generation = Generation {
             serial: 1,
             providers,
@@ -269,6 +283,57 @@ fn directory_sources_and_last_agent_text() {
         );
     }
 }
+#[test]
+fn signed_in_providers_join_saved_and_auto_groups() {
+    let build = |enabled, ids: &[&str]| {
+        let mut p = ProviderSettings::new("codex");
+        p.account_only = true;
+        p.enabled = enabled;
+        p.models = vec!["x".into()];
+        let mut f = Fixture::with_accounts(
+            vec![p, provider("a", &["x"])],
+            json!({"groups":[{"id":"team","members":["codex/x","a/x"]}]}),
+            Preferences::default(),
+            ids,
+        );
+        f.readings.accounts.insert(
+            "codex".into(),
+            vec![
+                Account {
+                    disabled: true,
+                    ..login("disabled")
+                },
+                Account {
+                    expires_ms: Some(0),
+                    ..login("expired")
+                },
+                login("ok"),
+            ],
+        );
+        f
+    };
+    let out = build(true, &[]);
+    assert!(out.generation.groups.find("group/auto-x").is_none());
+    assert_eq!(ids(&out.run("team").unwrap()), ["a"]);
+    assert!(out.run("codex/x").is_err());
+    let off = build(false, &["codex"]);
+    assert!(off.generation.groups.find("group/auto-x").is_some());
+    assert_eq!(ids(&off.run("group/auto-x").unwrap()), ["a"]);
+    let mut f = build(true, &["codex"]);
+    for name in ["team", "group/auto-x"] {
+        let p = f.run(name).unwrap();
+        assert_eq!(p.order.len(), 2);
+        assert!(p.order.iter().any(|c| c.row.key == "codex@ok"));
+        assert!(p.order.iter().any(|c| c.provider.id == "a"));
+        assert_eq!(
+            p.left.iter().map(|l| l.detail.as_str()).collect::<Vec<_>>(),
+            ["account disabled", "account expired"]
+        );
+    }
+    f.readings.accounts.clear();
+    assert_eq!(ids(&f.run("team").unwrap()), ["a"]);
+}
+
 #[test]
 fn account_scope_is_applied_before_any_explanation() {
     let mut f = Fixture::sample(json!([{"id":"team","members":["a/y","b/z"]}]));

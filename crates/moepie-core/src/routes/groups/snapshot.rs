@@ -1,6 +1,15 @@
 use super::*;
 impl Snapshot {
     pub fn build(inputs: Inputs, config: Config) -> Self {
+        Self::build_with_accounts(inputs, config, &HashSet::new())
+    }
+    /// Publish a new generation when the set of signed-in providers changes.
+    /// The host excludes agent-only logins. No credentials enter the snapshot.
+    pub fn build_with_accounts(
+        inputs: Inputs,
+        config: Config,
+        signed_in: &HashSet<String>,
+    ) -> Self {
         let mut s = Self {
             inputs,
             config,
@@ -21,7 +30,7 @@ impl Snapshot {
             all_auto: HashSet::new(),
             stand_ins: HashMap::new(),
         };
-        s.build_groups();
+        s.build_groups(signed_in);
         for (i, g) in s.groups.iter().enumerate() {
             if g.hidden {
                 continue;

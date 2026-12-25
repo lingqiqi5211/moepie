@@ -1,8 +1,8 @@
 use super::*;
 use refs::auto_id;
 impl Snapshot {
-    pub(super) fn build_groups(&mut self) {
-        let candidates = self.index_models();
+    pub(super) fn build_groups(&mut self, signed_in: &HashSet<String>) {
+        let candidates = self.index_models(signed_in);
         self.index_stand_ins();
         let (hidden, saved) = self.saved_groups();
         self.auto_groups(&candidates, hidden, saved);
@@ -13,14 +13,18 @@ impl Snapshot {
         self.groups
             .sort_by_key(|g| rank.get(&g.id).copied().unwrap_or(usize::MAX));
     }
-    fn index_models(&mut self) -> Vec<Arc<Entry>> {
+    fn index_models(&mut self, signed_in: &HashSet<String>) -> Vec<Arc<Entry>> {
         let mut candidates = vec![];
         for (at, p) in self.inputs.providers.providers.iter().enumerate() {
             self.providers.insert(p.id.clone(), at);
             let Some(list) = self.inputs.catalog.listing(&p.id) else {
                 continue;
             };
-            if !p.ready(self.inputs.now) {
+            if p.account_only {
+                if !signed_in.contains(&p.id) || catalog::decisions_only(p) {
+                    continue;
+                }
+            } else if !p.ready(self.inputs.now) {
                 continue;
             }
             let d = catalog::Discovery::read(p).unwrap_or_default();
@@ -46,7 +50,12 @@ impl Snapshot {
                 {
                     continue;
                 }
-                if !p.enabled || d.unlisted || self.inputs.catalog.lookup(&e.id).is_some() {
+                // Account listings are not published by the key-only catalog.
+                if p.account_only
+                    || !p.enabled
+                    || d.unlisted
+                    || self.inputs.catalog.lookup(&e.id).is_some()
+                {
                     candidates.push(e.clone());
                     if p.enabled {
                         let i = self.models.len();

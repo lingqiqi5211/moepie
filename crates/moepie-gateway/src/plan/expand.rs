@@ -155,13 +155,7 @@ impl<'a> Expansion<'a> {
     }
     pub fn direct(&self, target: &str, name: &str) -> Result<Member, NoRoute> {
         let groups = &self.generation.groups;
-        let found = groups.resolve(target).or_else(|| {
-            let (p, m) = target.split_once('/')?;
-            let provider = self.view.directory.providers.get(p)?;
-            (provider.enabled && self.view.readings.accounts.contains_key(p))
-                .then(|| (p.into(), m.into()))
-        });
-        let Some((p, m)) = found else {
+        let Some((p, m)) = groups.resolve(target) else {
             return Err(explain::unknown(self, target, name));
         };
         let member = direct_member(p, m);
@@ -208,7 +202,7 @@ impl<'a> Expansion<'a> {
                     b.slots.push(self.account(m, account));
                 }
             }
-        } else if !p.keys.is_empty() {
+        } else if !p.account_only && !p.keys.is_empty() {
             for k in &p.keys {
                 if self.allows(m, &k.id) {
                     b.slots.push(self.key(m, p, k));
