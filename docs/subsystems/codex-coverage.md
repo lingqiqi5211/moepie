@@ -9,6 +9,7 @@ The destination files are in `moepie-protocol/src/quirks/codex/`.
 | Source | Functions | Destination or owner |
 | --- | --- | --- |
 | codex_backend.go 605–735 | hasSealedAgentMessage, mayBeAgentMessage, sealedAgentItem, withoutSealedMessages | seals.rs, including the reader predicate from sealedReader. 3c-4 supplies the lead and conversation providers and filters the plan with sealedReaders. |
+| 733–748 | compactSigninHeld | 3c-4 owns sign-in holds and the decision to retry compaction. |
 | 949–990 | withModel, marshalJSON | Use the routed model at preparation and existing JSON facilities. relayOnCredits and codexUpstream require account state and transport in 3c-4. |
 | 1707–1762 | withoutUnreadable, withoutItem | seals.rs applies the selected refusal. 5d-6 identifies the refused passthrough member, foreign reasoning or missing ID. 3c-4 handles codexKeyRefused and retry. |
 | 2328–2552 | codexInput, codexInputAs, codexInputItemChanges, localCompactionTurn, previousModelCompaction, localCompactionMeta | compact.rs handles Codex input, portable summaries, triggers and turn metadata. 3c-4 selects native compaction. |
@@ -47,13 +48,13 @@ Names on the left omit the Go `Test` prefix. Rust names refer to `codex`, `codex
 | CodexSealedAgentHandoffGuidesBeforeRouting, CodexSealedAgentHandoffNativePassthrough, CodexSealedAgentHandoffGoesToGroupsChatGPTAccount, SealedTaskGoesBackToTheRelayThatSealedIt, SealedTaskRefusedByAnotherRelay, SealedReplyGoesBackToTheProviderThatAnsweredTheLead, SealedReplyRefusedWhereTheLeadWasNotAnswered, SealedTaskFromChatGPTLeadStillRefused, SealedTaskOnAChatProviderStillTurnedAway, CodexSubagentSealedTaskStaysOffAChatProvider | `tasks_require_their_reader`. 3c-4 must obtain affinity and check the full candidate set. |
 | SealedMessageToALeadOnAChatProviderIsLeftOut, SealedMessageToASubagentOnAChatProviderIsLeftOut | `ordinary_message_explains_omission` |
 | LiveCodexSealedAgentGuidance | 3c-4 live integration requires approved account access. |
-| CodexOpenAIFieldsStayWithOpenAI, CodexOutputReplayStaysWithOpenAI, ResponsesOutputReplayOnlyToOpenAI, CodexEffortChangeShownAndSent, CodexEffortChangeReachesChatVendor, CodexEffortChangeReaders, CodexCompactDeveloperAsSystemOnAVendorRelay, VendorRelayTurnKeepsItsDeveloperMessage | `private_fields_and_effort`. Gateway reporting and the Chat adapter consume the result. |
-| AccessProgramsGoToOpenAIAlone, WithoutTopMember, CodexAccessProgramsReachBackend, AccessProgramsNullKept | `access_scope_and_bytes`. 3c-4 verifies incoming headers. |
+| CodexOpenAIFieldsStayWithOpenAI, CodexOutputReplayStaysWithOpenAI, ResponsesOutputReplayOnlyToOpenAI, CodexEffortChangeShownAndSent, CodexEffortChangeReachesChatVendor, CodexEffortChangeReaders, CodexCompactDeveloperAsSystemOnAVendorRelay, VendorRelayTurnKeepsItsDeveloperMessage | `private_fields_and_effort` covers promotion and removal. The `effort_update.go` readers and rewrites in CodexEffortChangeReaders belong to 5d-6. Gateway reporting and the Chat adapter consume the result. |
+| AccessProgramsGoToOpenAIAlone, WithoutTopMember, CodexAccessProgramsReachBackend, AccessProgramsNullKept | `access_scope_and_bytes`, `responses_and_vendor_share_destination_rules` (including explicit null). 3c-4 verifies incoming headers and passes the same account and access to both rewrites. |
 | CodexAccountTakesExtraBody, CodexAccountLoadsInPlace | 3c-4 owns account settings and extra body injection. |
 | BareReasoningLeftOutWhereRefused, BareReasoningKeptWhereTaken, BareReasoningKeptOverAnotherRefusal, ReasoningTextLeftOutWhereRefused, ReasoningTextKeptWhereTaken, ReasoningTextNotSentToCodexAccount, ForeignReasoningNeverReachesOpenAI, AzureCompactionWithoutMagpiesReasoning | `reasoning_scope`, `portable_summaries_and_foreign_reasoning` |
 | RelayRefusedReasoningItemReadAsUnreadable, PassthroughMemberLeftOutWhereRefused, WithoutPassthrough | `narrow_refusals`, `folded_reasoning_and_missing_ids`, `strict_relay_checks_the_remaining_seal` |
 | RefusesInput, PassthroughRefusalWordings | 5d-6 classifies response errors. |
-| CodexOwnModelPassesThrough, CodexOwnModelOmitsNonemptyReasoning, CodexOwnModelAfterAnotherVendor, CodexMagpieModelKeepsReasoningInput, CodexOwnModelKeepsReasoningWithNullContent, PortedCompactionReadsTheSame, ClaudeBlocksNeverGoToAResponsesAPI | `portable_summaries_and_foreign_reasoning`, `trigger_and_native_input` |
+| CodexOwnModelPassesThrough, CodexOwnModelOmitsNonemptyReasoning, CodexOwnModelAfterAnotherVendor, CodexMagpieModelKeepsReasoningInput, CodexOwnModelKeepsReasoningWithNullContent, PortedCompactionReadsTheSame, ClaudeBlocksNeverGoToAResponsesAPI | `portable_summaries_and_foreign_reasoning`, `trigger_and_native_input` cover the account path. For ClaudeBlocksNeverGoToAResponsesAPI the third-party relay path belongs to `request/history.rs::responses`, which removes Claude envelopes and retains visible summaries. |
 | CodexToolLoopGivesClaudeItsThinkingBack, GeminiSignatureIsNotSealedAsClaudes | Existing protocol translation and replay tests own non-Responses signatures. 3c-4 verifies the complete loop. |
 | CodexOwnModelCompactionPassesThrough, CodexCompactsMagpieModel, CodexLiteCompactionOffersNoTools, CodexCompactionTriggerOnV1, LocalCompactionSaysLocal, NativeCompactionKeepsItsMetadata | `trigger_and_native_input` |
 | LocalCompactionTurn, CodexLeavingModelCompactsLocally, CodexCompactKeepsFailingIsHeld | `metadata_and_guard_key`. 3c-4 selects the previous route and maintains counters. |
@@ -78,7 +79,11 @@ Seed `311017` produced 944 requests. The first 768 had 31 string inputs and 737 
 The following differences overlap. No other differences remained.
 
 - For 48 conflicting `type` and `Type` pairs the old decoder missed a sealed task when the last field said `message`. Rust checks all aliases and refuses unreadable tasks.
-- Both transcript paths refuse 319 requests with sealed agents. Resolve the reader or replace eligible ordinary messages first. Missing-ID recovery also refuses to drop a sealed task in 17 requests.
-- The 625 local transcript introductions and 79 ordinary fallback notices omit the old product name. Their remaining content matched.
+- Both transcript paths continue through 319 sealed histories. Each retained agent entry explains the missing encrypted message or task without copying ciphertext. On 17 named retries Rust refuses 10 tasks and replaces 7 ordinary messages with explanatory text, removing the refused ID. The old retry dropped both kinds.
+- All 944 local introductions and the ordinary fallback notices omit the old product name. The 125 changed fallback results include the 48 alias conflicts above.
+
+Review added 27 requests covering destination scope, instructions, seals, private metadata, folded fields, control escapes, effort and Claude envelopes. Six destination passes, OpenAI substitution and foreign retry were also compared separately. `cache_key_matches_go_control_escapes` matches Go for backspace, form feed and literal escape sequences. With no base prompt, `empty_base_keeps_one_client_instruction` covers the Rust caller contract. The old driver supplies a base prompt.
+
+Known limits include malformed JSON, decoder depth limits and mixed non-object history. Depending on the decoding step, invalid input can be returned unchanged or skipped, and previous-model detection can fail on malformed siblings. The original call-ID length check still precedes trimming.
 
 This comparison does not exercise network or account selection, refusal classification, reply parsing, image processing, malformed JSON, duplicate keys, byte limits or the full target matrix. The unit tests cover target selection facts, fallback notes, byte limits, escaped names and duplicate access fields.
