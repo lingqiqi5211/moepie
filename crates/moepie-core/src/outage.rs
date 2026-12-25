@@ -2,7 +2,25 @@
 use crate::allowance::Allowance;
 use jiff::Timestamp;
 use reqwest::header::HeaderMap;
-use std::{io, path::Path, time::Duration};
+use std::time::Duration;
+trait Deadline {
+    fn after(self, d: Duration) -> Timestamp;
+}
+impl Deadline for Timestamp {
+    fn after(self, d: Duration) -> Timestamp {
+        self.checked_add(d).unwrap_or(Timestamp::MAX)
+    }
+}
+mod backoff;
+mod body;
+mod classify;
+mod store;
+mod table;
+pub use store::Served;
+mod words;
+pub use body::{empty_reply, retry_headers, text_status};
+pub use classify::classify;
+pub use table::RestTable;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureClass {
     Account,
@@ -119,6 +137,10 @@ pub struct Decision {
     pub retired: bool,
     pub walled: bool,
     pub plain: Option<String>,
+    /// True when the caller can pay for a fresh Codex attempt from credits.
+    pub credits_again: bool,
+    /// A future time was explicitly supplied even if local backoff wins.
+    pub vendor_said_when: bool,
     pub late_rests: bool,
 }
 #[derive(Debug, Clone)]
@@ -138,59 +160,34 @@ pub struct Rest {
     pub ask_at: Option<Timestamp>,
     pub agent: String,
     pub user: String,
+    pub(crate) counted: Vec<(String, u32)>,
+    pub(crate) step: usize,
+    pub(crate) probing: bool,
 }
 impl Rest {
     pub fn scope(&self) -> Scope {
-        todo!()
+        if self.model.is_empty() {
+            Scope::Account
+        } else {
+            Scope::Model
+        }
     }
-    pub fn asks_at(&self, _now: Timestamp) -> Timestamp {
-        todo!()
+    pub fn asks_at(&self, now: Timestamp) -> Timestamp {
+        if self.first {
+            now
+        } else {
+            self.ask_at.unwrap_or(self.until).min(self.until)
+        }
     }
-}
-/// None means no failure was found in this body or SSE event.
-pub fn classify(
-    _target: Target<'_>,
-    _reply: Reply<'_>,
-    _options: &Options<'_>,
-    _history: &RestTable,
-) -> Option<Decision> {
-    todo!()
+    pub fn vendor_timed(&self) -> bool {
+        !self.remote
+            && self.status == 429
+            && matches!(self.by, By::RetryAfter | By::Resets)
+            && matches!(self.reason, Reason::Rate | Reason::Credit | Reason::Quota)
+    }
 }
 mod timing;
 mod timing_words;
 pub use timing::{
     cap_retry_after, held_clock, next_reset, resets_at, retry_after, token_floor, with_token_floor,
 };
-#[derive(Default)]
-pub struct RestTable {}
-impl RestTable {
-    pub fn record(&mut self, _rest: Rest, _now: Timestamp) {
-        todo!()
-    }
-    pub fn get(&self, _key: &str, _now: Timestamp) -> Option<&Rest> {
-        todo!()
-    }
-    pub fn lift(&mut self, _key: &str, _now: Timestamp) -> bool {
-        todo!()
-    }
-    pub fn lift_all(&mut self, _key: &str, _now: Timestamp) -> usize {
-        todo!()
-    }
-    pub fn renewed(&mut self, _agent: &str, _user: &str, _restarted: bool, _now: Timestamp) {
-        todo!()
-    }
-    pub fn success(&mut self, _target: Target<'_>, _now: Timestamp) {
-        todo!()
-    }
-    pub fn load(
-        &mut self,
-        _dir: &Path,
-        _known: impl Fn(&str) -> bool,
-        _now: Timestamp,
-    ) -> io::Result<()> {
-        todo!()
-    }
-    pub fn save(&self, _dir: &Path, _now: Timestamp) -> io::Result<()> {
-        todo!()
-    }
-}
