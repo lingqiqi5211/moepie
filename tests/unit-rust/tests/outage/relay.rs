@@ -118,3 +118,17 @@ fn relayed_restrictions() {
     }
     assert_ne!(one(403, r#"{"code":11140}"#).reason, Reason::Restricted);
 }
+
+#[test]
+fn relay_quota() {
+    for s in [
+        "agy bridge: Antigravity quota reached: individual quota reached. Resets in 115h0m0s.",
+        "You exhausted your capacity on this model",
+    ] {
+        assert_eq!(one(429, s).class, FailureClass::Model);
+    }
+    assert_eq!(
+        one(429, "individual quota reached").class,
+        FailureClass::Account
+    );
+}

@@ -44,7 +44,7 @@ fn model_limit(t: Target<'_>, why: Reason, b: &ErrorBody, h: &HeaderMap) -> bool
         return true;
     }
     if t.google() && ANTIGRAVITY_POOL_QUOTA.is_match(s)
-        || t.vendor == Vendor::Antigravity && AGY_BRIDGE_QUOTA.is_match(s)
+        || !t.google() && AGY_BRIDGE_QUOTA.is_match(s)
     {
         return true;
     }

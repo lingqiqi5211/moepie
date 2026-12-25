@@ -165,13 +165,6 @@ fn vendor_boundaries() {
             },
             "ZCode's limited quota for beta is exhausted or temporarily unavailable",
         ),
-        (
-            Target {
-                vendor: Vendor::Antigravity,
-                ..target()
-            },
-            "agy bridge: Antigravity quota reached: individual quota reached. Resets in 115h0m0s.",
-        ),
     ] {
         assert_eq!(check(t, 429, s, &h, &o).class, FailureClass::Model);
         assert_eq!(one(429, s).class, FailureClass::Account)
