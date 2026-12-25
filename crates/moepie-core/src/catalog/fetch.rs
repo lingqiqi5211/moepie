@@ -171,6 +171,44 @@ impl Attempt<'_> {
         }
     }
 }
+impl Refresh {
+    fn retain_unavailable(
+        &mut self,
+        old: &Live,
+        answered: &HashMap<&str, HashSet<String>>,
+        unavailable: Vec<&str>,
+    ) {
+        // A failed key keeps its rows for this round. An endpoint which
+        // answered for another former owner can still retire an association.
+        if !unavailable.is_empty() {
+            let mut retained = Vec::new();
+            let owners: HashMap<_, _> = old.models.iter().map(|m| (&m.id, &m.keys)).collect();
+            let mut current: HashMap<&String, HashSet<&String>> = HashMap::new();
+            for kid in answered.keys() {
+                for (base, ids) in &self.live.sides[*kid] {
+                    current.entry(base).or_default().extend(ids);
+                }
+            }
+            for kid in unavailable {
+                let mut parts = old.sides[kid].clone();
+                for (base, ids) in &mut parts {
+                    ids.retain(|id| {
+                        current.get(base).is_some_and(|rows| rows.contains(id))
+                            || !owners.get(id).is_some_and(|keys| {
+                                keys.iter().any(|k| {
+                                    answered
+                                        .get(k.as_str())
+                                        .is_some_and(|bases| bases.contains(base))
+                                })
+                            })
+                    });
+                }
+                retained.push((kid.to_owned(), parts));
+            }
+            self.live.sides.extend(retained);
+        }
+    }
+}
 impl Fetcher<'_> {
     /// Returns fresh data or an error. Callers keep their old generation on
     /// any error, including zero usable rows and an interrupted later page.
@@ -260,35 +298,19 @@ impl Fetcher<'_> {
         if !success || union.rows.is_empty() {
             return Err(result.failures.pop().unwrap_or(FetchError::Empty));
         }
-        // A failed key keeps its rows for this round. An endpoint which
-        // answered for another former owner can still retire an association.
-        if !unavailable.is_empty() {
-            let mut retained = Vec::new();
-            let owners: HashMap<_, _> = old.models.iter().map(|m| (&m.id, &m.keys)).collect();
-            let mut current: HashMap<&String, HashSet<&String>> = HashMap::new();
-            for kid in answered.keys() {
-                for (base, ids) in &result.live.sides[*kid] {
-                    current.entry(base).or_default().extend(ids);
-                }
-            }
-            for kid in unavailable {
-                let mut parts = old.sides[kid].clone();
-                for (base, ids) in &mut parts {
-                    ids.retain(|id| {
-                        current.get(base).is_some_and(|rows| rows.contains(id))
-                            || !owners.get(id).is_some_and(|keys| {
-                                keys.iter().any(|k| {
-                                    answered
-                                        .get(k.as_str())
-                                        .is_some_and(|bases| bases.contains(base))
-                                })
-                            })
-                    });
-                }
-                retained.push((kid.to_owned(), parts));
-            }
-            result.live.sides.extend(retained);
-        }
+        result.retain_unavailable(old, &answered, unavailable);
+        self.fetch_decisions(p, old, now, &mut result).await?;
+        result.live.models = union.rows;
+        result.live.fetched_at = Some(now.to_string());
+        Ok(result)
+    }
+    async fn fetch_decisions(
+        &self,
+        p: &ProviderSettings,
+        old: &Live,
+        now: Timestamp,
+        result: &mut Refresh,
+    ) -> Result<(), FetchError> {
         if !merge::decisions_only(p)
             && let Some(base) = p.decision_base()
             && let Some(service) = super::local::Service::of(p)
@@ -316,9 +338,7 @@ impl Fetcher<'_> {
                 }
             };
         }
-        result.live.models = union.rows;
-        result.live.fetched_at = Some(now.to_string());
-        Ok(result)
+        Ok(())
     }
     async fn one(
         &self,
@@ -382,46 +402,85 @@ impl Fetcher<'_> {
                 .pages(req, &format!("{decide}/models{suffix}"), false, format)
                 .await;
         }
-        if !chat.is_empty() {
-            match p.preset.as_deref() {
-                Some("azure") => {
-                    let root = chat.strip_suffix("/v1").unwrap_or(chat);
-                    if let Ok(list) = self
-                        .pages(
-                            req,
-                            &format!("{root}/deployments?api-version=2022-12-01"),
-                            false,
-                            Format::Azure,
-                        )
-                        .await
-                    {
-                        return Ok(list);
-                    }
-                    return self
-                        .pages(req, &format!("{chat}/models"), false, Format::Azure)
-                        .await;
+        if !chat.is_empty()
+            && let Some(result) = self.preset_models(req, chat, p.preset.as_deref()).await
+        {
+            return result;
+        }
+        let mut out = self.protocol_models(a, req).await?;
+        if vendor(chat) == Vendor::AiHubMix
+            && let Ok(rows) = self
+                .pages(
+                    req,
+                    "https://aihubmix.com/api/v1/models",
+                    false,
+                    Format::Public,
+                )
+                .await
+        {
+            for m in rows {
+                if !out.positions.contains_key(&m.id) {
+                    out.add(m, None);
                 }
-                Some("kilo") => {
-                    return self
-                        .pages(req, &format!("{chat}/models"), false, Format::Kilo)
-                        .await;
-                }
-                Some("clinepass") => {
-                    if let Ok(list) = self
-                        .pages(
-                            req,
-                            &format!("{chat}/ai/cline/recommended-models"),
-                            false,
-                            Format::Cline,
-                        )
-                        .await
-                    {
-                        return Ok(list);
-                    }
-                }
-                _ => {}
             }
         }
+        Ok(out.rows)
+    }
+    async fn preset_models(
+        &self,
+        req: &mut Request<'_>,
+        chat: &str,
+        preset: Option<&str>,
+    ) -> Option<Result<Vec<Model>, FetchError>> {
+        match preset {
+            Some("azure") => {
+                let root = chat.strip_suffix("/v1").unwrap_or(chat);
+                if let Ok(list) = self
+                    .pages(
+                        req,
+                        &format!("{root}/deployments?api-version=2022-12-01"),
+                        false,
+                        Format::Azure,
+                    )
+                    .await
+                {
+                    return Some(Ok(list));
+                }
+                return Some(
+                    self.pages(req, &format!("{chat}/models"), false, Format::Azure)
+                        .await,
+                );
+            }
+            Some("kilo") => {
+                return Some(
+                    self.pages(req, &format!("{chat}/models"), false, Format::Kilo)
+                        .await,
+                );
+            }
+            Some("clinepass") => {
+                if let Ok(list) = self
+                    .pages(
+                        req,
+                        &format!("{chat}/ai/cline/recommended-models"),
+                        false,
+                        Format::Cline,
+                    )
+                    .await
+                {
+                    return Some(Ok(list));
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+    async fn protocol_models(
+        &self,
+        a: &mut Attempt<'_>,
+        req: &mut Request<'_>,
+    ) -> Result<Union, FetchError> {
+        let p = a.provider;
+        let ep = &p.endpoints;
         let mut asked = HashSet::new();
         let mut got = HashSet::new();
         let mut out = Union::default();
@@ -514,49 +573,43 @@ impl Fetcher<'_> {
             && !p.account_only
             && !out.rows.iter().any(|m| m.codex.is_some())
         {
-            let mut at = url(&at)?;
-            at.query_pairs_mut()
-                .append_pair("client_version", "0.169.1");
-            let details = self.pages(req, at.as_str(), false, Format::Standard).await;
-            for m in details.as_deref().unwrap_or(&a.old.models) {
-                if m.codex.is_some()
-                    && let Some(&i) = out.positions.get(&m.id)
-                {
-                    let row = &mut out.rows[i];
-                    row.codex.clone_from(&m.codex);
-                    if row.context == 0 {
-                        row.context = m.context;
-                    }
-                    if row.max_context == 0 {
-                        row.max_context = m.max_context;
-                    }
-                    if row.efforts.is_empty() {
-                        row.efforts.clone_from(&m.efforts);
-                    }
-                    if row.image_input.is_none() {
-                        row.image_input = m.image_input;
-                        row.images = m.images;
-                        row.inputs.clone_from(&m.inputs);
-                    }
+            self.codex_details(req, &at, a.old, &mut out).await?;
+        }
+        Ok(out)
+    }
+    async fn codex_details(
+        &self,
+        req: &mut Request<'_>,
+        at: &str,
+        old: &Live,
+        out: &mut Union,
+    ) -> Result<(), FetchError> {
+        let mut at = url(at)?;
+        at.query_pairs_mut()
+            .append_pair("client_version", "0.169.1");
+        let details = self.pages(req, at.as_str(), false, Format::Standard).await;
+        for m in details.as_deref().unwrap_or(&old.models) {
+            if m.codex.is_some()
+                && let Some(&i) = out.positions.get(&m.id)
+            {
+                let row = &mut out.rows[i];
+                row.codex.clone_from(&m.codex);
+                if row.context == 0 {
+                    row.context = m.context;
+                }
+                if row.max_context == 0 {
+                    row.max_context = m.max_context;
+                }
+                if row.efforts.is_empty() {
+                    row.efforts.clone_from(&m.efforts);
+                }
+                if row.image_input.is_none() {
+                    row.image_input = m.image_input;
+                    row.images = m.images;
+                    row.inputs.clone_from(&m.inputs);
                 }
             }
         }
-        if vendor(chat) == Vendor::AiHubMix
-            && let Ok(rows) = self
-                .pages(
-                    req,
-                    "https://aihubmix.com/api/v1/models",
-                    false,
-                    Format::Public,
-                )
-                .await
-        {
-            for m in rows {
-                if !out.positions.contains_key(&m.id) {
-                    out.add(m, None);
-                }
-            }
-        }
-        Ok(out.rows)
+        Ok(())
     }
 }
