@@ -31,7 +31,14 @@ fn key_fit(c: &Candidate<'_>, model: &str) -> u8 {
 }
 
 impl Scheduler {
-    fn row(&self, member: &Member, c: &Candidate<'_>, routing: &str, p: &Planning<'_>) -> PlanRow {
+    /// Materialize a deferred credential without consuming a scheduling turn.
+    pub fn row(
+        &self,
+        member: &Member,
+        c: &Candidate<'_>,
+        routing: &str,
+        p: &Planning<'_>,
+    ) -> PlanRow {
         let now = p.now;
         let model = &member.model;
         let rest = p

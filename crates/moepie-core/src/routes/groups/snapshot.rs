@@ -148,7 +148,11 @@ impl Snapshot {
         }
         out
     }
-    pub(super) fn lookup(&self, id: &str) -> Option<&Entry> {
+    pub fn model_disabled(&self, provider: &str, model: &str) -> bool {
+        self.inputs.preferences.disabled(provider, model)
+    }
+    /// Includes providers hidden from discovery but available to routing.
+    pub fn lookup(&self, id: &str) -> Option<&Entry> {
         self.qualified.get(id).map(|&i| self.models[i].as_ref())
     }
     /// Direct memberships in display order, including disabled groups.

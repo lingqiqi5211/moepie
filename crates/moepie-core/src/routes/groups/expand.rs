@@ -15,7 +15,9 @@ impl Snapshot {
             .listing(p)
             .is_some_and(|l| l.decision(m).is_some())
     }
-    pub(super) fn resolve(&self, id: &str) -> Option<(String, String)> {
+    /// Resolve a requested model. Unlike a saved route, a qualified request
+    /// may also name an unlisted model on a routable provider.
+    pub fn resolve(&self, id: &str) -> Option<(String, String)> {
         if let Some(e) = self.lookup(id) {
             return Some((e.provider.clone(), e.model.id.clone()));
         }
