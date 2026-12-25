@@ -1,7 +1,11 @@
 //! Server assembly shared by the CLI and future desktop shell. The gateway
 //! listener serves only data-plane routes. No management methods are mounted.
 
+#[doc(hidden)]
+pub mod live;
 pub mod management;
+#[doc(hidden)]
+pub mod outbound;
 
 use std::{
     future::{Future, IntoFuture},

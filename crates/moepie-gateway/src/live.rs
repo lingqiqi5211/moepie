@@ -1,11 +1,13 @@
-//! Immutable routing inputs. Gateway settings join this generation when the
-//! server publishes it. Mutable cooldowns, affinity and reservations live outside.
+//! Immutable routing inputs. Mutable cooldowns, affinity and reservations live outside.
 
 use std::sync::Arc;
 
 use moepie_core::{catalog, pricing::PriceLookup, providers::ProviderSet, routes::groups};
 
+pub use moepie_core::gateway_settings::GatewaySettings;
+
 pub struct Generation {
+    pub settings: Arc<GatewaySettings>,
     pub serial: u64,
     pub providers: Arc<ProviderSet>,
     pub catalog: Arc<catalog::Snapshot>,

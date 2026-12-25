@@ -1,0 +1,65 @@
+//! Private gateway configuration. The public discovery file carries only the port
+//! from this projection. Durations use seconds, including explicit zero values.
+use crate::{catalog::Preferences, routes::groups};
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, time::Duration};
+
+/// Require all access controls even if the writer uses their default values.
+/// In particular a missing or misspelled allowlist cannot open the listener.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct GatewaySettings {
+    pub port: u16,
+    pub lan: bool,
+    #[serde(rename = "allowIPs")]
+    pub allow_ips: Vec<String>,
+    pub cors_origins: Vec<String>,
+    pub proxy: String,
+    pub retry_after_cap: Option<u64>,
+    pub refusal_retries: Option<u32>,
+    #[serde(default)]
+    pub classify_timeout: i32,
+    #[serde(default)]
+    pub member_model: bool,
+    #[serde(default)]
+    pub no_loop_guard: bool,
+    #[serde(default)]
+    pub busy_load: u32,
+    #[serde(default)]
+    pub group_first_token: i32,
+    #[serde(default)]
+    pub group_patience: i32,
+    #[serde(default)]
+    pub group_sink: bool,
+    #[serde(default)]
+    pub fallback: Vec<String>,
+    /// Temporary stops overlay enabled providers. Never enable a disabled record.
+    #[serde(default)]
+    pub provider_off_until: BTreeMap<String, Timestamp>,
+    pub preferences: Preferences,
+}
+
+impl GatewaySettings {
+    pub fn listen_port(&self) -> u16 {
+        if self.port == 0 { 3425 } else { self.port }
+    }
+
+    pub fn classify_wait(&self) -> Duration {
+        let seconds = if self.classify_timeout <= 0 {
+            8
+        } else {
+            self.classify_timeout.min(60)
+        };
+        Duration::from_secs(seconds as u64)
+    }
+
+    pub fn group_defaults(&self) -> groups::Defaults {
+        groups::Defaults {
+            first_token: self.group_first_token,
+            patience: self.group_patience,
+            sink: self.group_sink,
+            fallback: self.fallback.clone(),
+        }
+    }
+}
