@@ -71,6 +71,9 @@ impl Rules<'_> {
         }
         result
     }
+    pub fn gzip(self) -> bool {
+        self.vendor == Vendor::OpenCode
+    }
     pub fn client_headers(self) -> &'static [(&'static str, &'static str)] {
         match self.vendor {
             Vendor::Cline => &[

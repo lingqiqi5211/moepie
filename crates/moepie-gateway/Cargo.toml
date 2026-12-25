@@ -16,6 +16,7 @@ workspace = true
 
 [dependencies]
 axum = { workspace = true, features = ["ws"] }
+flate2.workspace = true
 futures-util.workspace = true
 httpdate.workspace = true
 moepie-core.workspace = true

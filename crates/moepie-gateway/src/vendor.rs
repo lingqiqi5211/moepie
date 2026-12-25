@@ -121,6 +121,54 @@ pub(super) fn headers(
     req.headers(map)
 }
 
+// Apply once before a possible auth replay. All retries share the bytes.
+pub(super) fn compress(request: &mut reqwest::Request) {
+    use axum::http::header::{CONTENT_ENCODING, CONTENT_LENGTH};
+    use flate2::{Compression, GzBuilder};
+    use std::io::Write;
+    let url = request.url();
+    if url.scheme() != "https"
+        || !Rules::new(url.host_str().unwrap_or_default(), "", "").gzip()
+        || request
+            .headers()
+            .get(CONTENT_ENCODING)
+            .is_some_and(|h| !h.as_bytes().eq_ignore_ascii_case(b"identity"))
+    {
+        return;
+    }
+    let Some(raw) = request
+        .body()
+        .and_then(reqwest::Body::as_bytes)
+        .filter(|bytes| !bytes.is_empty())
+    else {
+        return;
+    };
+    let level = if raw.len() > 2 << 20 {
+        Compression::fast()
+    } else {
+        Compression::default()
+    };
+    let os = if cfg!(windows) {
+        10
+    } else if cfg!(target_vendor = "apple") {
+        19
+    } else {
+        3
+    };
+    let mut writer = GzBuilder::new()
+        .operating_system(os)
+        .write(Vec::with_capacity(raw.len() / 4 + 64), level);
+    if writer.write_all(raw).is_ok()
+        && let Ok(bytes) = writer.finish()
+    {
+        *request.body_mut() = Some(bytes.into());
+        request.headers_mut().remove(CONTENT_LENGTH);
+        request
+            .headers_mut()
+            .insert(CONTENT_ENCODING, "gzip".parse().unwrap());
+    }
+}
+
 fn single(request: &mut reqwest::Request, mode: Auth) {
     if mode == Auth::ApiKey {
         request.headers_mut().remove(AUTHORIZATION);
@@ -180,6 +228,7 @@ impl Learned {
     ) -> Result<Response, SendError> {
         let (client, request) = builder.build_split();
         let mut request = request.map_err(|_| SendError::Transport)?;
+        compress(&mut request);
         let url = request.url();
         let rules = Rules::new(url.host_str().unwrap_or_default(), "", "");
         let coding = rules.coding_path(url.path());
