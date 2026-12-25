@@ -1,12 +1,24 @@
 use super::{
-    engine::{MARK, PENDING, Receipt, Transaction, adjacent, cleanup, load, remove},
+    engine::{
+        GUARDS, MARK, PENDING, Receipt, Transaction, adjacent, cleanup, drop_runtime, idle, json,
+        load, remove,
+    },
     locate::{exists, validate},
     tree::{self, Manifest},
     *,
 };
-use crate::fs_store::{self, Access, AppendFile};
+use crate::{
+    fs_store::{self, Access, AppendFile},
+    usage::SqliteLedger,
+};
 use sha2::{Digest, Sha256};
-use std::{fs, io::Read, path::Component};
+use std::{
+    fs,
+    io::{Read, Seek, SeekFrom},
+    path::Component,
+};
+
+const LOG: &str = "usage.jsonl";
 
 fn saved_startup(snapshot: &Path, receipt: &Receipt) -> Result<Vec<u8>> {
     let path = snapshot.join("startup.json");
@@ -31,19 +43,21 @@ impl Migration<'_> {
         // A damaged startup record must fail before the current tree moves.
         saved_startup(&snapshot, &receipt)?;
         let files: Manifest = load(&manifest)?;
-        if tree::walk(&original)? != files || !exists(&root.join(PENDING))? {
-            return Err(Error::Verify);
-        }
-        let tx = self.begin(root, true)?;
+        tree::verify(&original, &files)?;
+        let mut tx = self.begin(root, true)?;
         let moved = adjacent(root, "0.2.x", &tx.id)?;
         let work = adjacent(root, "work", &tx.id)?;
         if exists(&moved)? || exists(&work)? {
             return Err(Error::Conflict);
         }
         self.stop(root, &tx)?;
+        idle(root)?;
         p.stage(Stage::Rollback);
+        let exported = finish_export(&root.join("v2"));
         let current = tree::walk(root)?;
-        let needed = tree::size(&files).saturating_add(tree::size(&current));
+        let needed = tree::size(&files)
+            .saturating_add(tree::usage(&current))
+            .saturating_add(16 << 20);
         if self.host.available(root)? < needed {
             return Err(Error::Space);
         }
@@ -55,8 +69,9 @@ impl Migration<'_> {
         if !exists(&runtime)? {
             tree::directory(&runtime, p)?;
         }
-        for marker in [PENDING, MARK] {
-            tree::stream(&moved.join(marker), &restored.join(marker), p)?;
+        // Fresh ones: the user may have deleted `pending` from the current tree.
+        for (name, text) in GUARDS {
+            tree::put(&restored.join(name), text, p)?;
         }
         let added = carry_log(&moved, &restored, p)?;
         let mut updated = 0;
@@ -96,8 +111,9 @@ impl Migration<'_> {
                 kept.push(name);
             }
         }
+        let lost = tree::lost_links(&moved, &files);
         let report = format!(
-            "Rollback complete. Preserved current data beside the original in moepie-0.2.x-{}. Changed configuration left there: {}. Newer credential files: {}. Usage bytes carried back: {}. Permanent private snapshot retained.\n",
+            "Rollback complete. Preserved current data beside the original in moepie-0.2.x-{}. Changed configuration left there: {}. Newer credential files: {}. Usage bytes carried back: {}.{}{} Permanent private snapshot retained.\n",
             tx.id,
             if kept.is_empty() {
                 "none".into()
@@ -105,12 +121,28 @@ impl Migration<'_> {
                 kept.join(", ")
             },
             updated,
-            added
+            added,
+            if exported {
+                ""
+            } else {
+                " The usage database could not be read, so calls it had not yet written to usage.jsonl stay there."
+            },
+            if lost == 0 {
+                String::new()
+            } else {
+                format!(
+                    " Links to make again by hand: {lost}, listed in the snapshot's manifest.json."
+                )
+            }
         );
-        tree::put(&moved.join("v2/rollback.txt"), report.as_bytes(), p)?;
+        // An attempt that was interrupted may have left one already.
+        tree::atomic(&moved.join("v2/rollback.txt"), report.as_bytes(), p)?;
+        // Only this lets a recovery take a folder at the original path for ours.
+        tx.publishing = true;
+        tree::atomic(&locate::journal(root)?, &json(&tx)?, p)?;
         tree::rename(&restored, root, p)?;
         self.resume_rollback(root, &tx)?;
-        remove(&locate::journal(root)?)?;
+        remove(&locate::journal(root)?, p)?;
         Ok(report)
     }
 
@@ -119,57 +151,95 @@ impl Migration<'_> {
         let work = adjacent(root, "work", &tx.id)?;
         validate(&moved)?;
         validate(&work)?;
-        if exists(&moved)? && exists(root)? {
-            if exists(&work.join("restored"))? || exists(&root.join("v2"))? {
-                return Err(Error::Recovery);
+        let p = self.progress;
+        let published =
+            tx.publishing && exists(root)? && exists(&moved)? && !exists(&work.join("restored"))?;
+        if published {
+            // Without the last guard only cleaning up is left, and 0.1.x may
+            // already be writing here again.
+            if exists(&root.join(MARK))? {
+                validate(&root.join(".moepie-runtime"))?;
+                validate(&moved.join("v2"))?;
+                let receipt: Receipt = load(&moved.join("v2/migration.json"))?;
+                let snapshot = adjacent(root, "0.1.x", &receipt.id)?;
+                validate(&snapshot)?;
+                let saved = saved_startup(&snapshot, &receipt)?;
+                tree::relink(&moved, root, &load(&snapshot.join("manifest.json"))?, p)?;
+                p.checkpoint("startup.restore")?;
+                self.host.restore(root, Version::Legacy, &saved)?;
+                remove(&root.join(PENDING), p)?;
+                drop_runtime(root, receipt.gate, receipt.runtime);
+                remove(&root.join(MARK), p)?;
             }
-            validate(&root.join(".moepie-runtime"))?;
-            // The complete restored tree was published with both guards.
-            validate(&moved.join("v2"))?;
-            let receipt: Receipt = load(&moved.join("v2/migration.json"))?;
-            let snapshot = adjacent(root, "0.1.x", &receipt.id)?;
-            validate(&snapshot)?;
-            let saved = saved_startup(&snapshot, &receipt)?;
-            self.host.restore(root, Version::Legacy, &saved)?;
-            remove(&root.join(PENDING))?;
-            if !receipt.runtime && exists(&root.join(".moepie-runtime"))? {
-                fs::remove_dir(root.join(".moepie-runtime"))?;
-            }
-            remove(&root.join(MARK))?;
         } else {
-            if !exists(root)? {
+            if exists(&moved)? {
+                // Something made a new folder while the path was free. Leave
+                // both alone for the user to sort out.
+                if exists(root)? {
+                    return Err(Error::Recovery);
+                }
+                p.checkpoint("restore.before")?;
                 fs::rename(&moved, root)?;
                 tree::sync_parent(root)?;
+                p.checkpoint("restore.after")?;
             }
+            p.checkpoint("startup.restore")?;
             self.host.restore(root, Version::Current, &tx.startup)?;
         }
-        cleanup(&work)
+        cleanup(&work, p)
+    }
+}
+
+/// The last calls may be committed but not yet in the log, and the log is what
+/// goes back. Opening the ledger completes it. Damage there must not keep the
+/// user from returning to 0.1.x.
+fn finish_export(v2: &Path) -> bool {
+    exists(&v2.join("usage.sqlite3")).unwrap_or(false)
+        && SqliteLedger::open(v2).is_ok_and(|ledger| ledger.close().is_ok())
+}
+
+fn continues(log: &Path, start: &Path) -> Result<bool> {
+    let length = fs::metadata(start)?.len();
+    if fs::metadata(log)?.len() < length {
+        return Ok(false);
+    }
+    let mut digest = Sha256::new();
+    std::io::copy(&mut fs::File::open(log)?.take(length), &mut digest)?;
+    Ok(format!("{:x}", digest.finalize()) == tree::hash(start)?)
+}
+
+/// Both names are normally one file. A tool that replaced either leaves two,
+/// and new calls reach only one of them. Take the one that has them all.
+fn newest_log(moved: &Path) -> Result<Option<PathBuf>> {
+    let (public, ledger) = (moved.join(LOG), moved.join("v2").join(LOG));
+    match (exists(&public)?, exists(&ledger)?) {
+        (false, false) => Ok(None),
+        (true, false) => Ok(Some(public)),
+        (false, true) => Ok(Some(ledger)),
+        (true, true) if continues(&ledger, &public)? => Ok(Some(ledger)),
+        (true, true) if continues(&public, &ledger)? => Ok(Some(public)),
+        (true, true) => Err(Error::Conflict),
     }
 }
 
 fn carry_log(moved: &Path, restored: &Path, p: &dyn Progress) -> Result<u64> {
-    let log = restored.join("usage.jsonl");
-    let latest = moved.join("usage.jsonl");
-    let old = if exists(&log)? {
-        fs::metadata(&log)?.len()
-    } else {
-        0
+    let log = restored.join(LOG);
+    let Some(latest) = newest_log(moved)? else {
+        return Ok(0);
     };
-    let mut reader = fs::File::open(latest)?;
-    let now = reader.metadata()?.len();
-    if now < old {
-        return Err(Error::Conflict);
-    }
-    if old > 0 {
-        let mut digest = Sha256::new();
-        std::io::copy(&mut reader.by_ref().take(old), &mut digest)?;
-        if format!("{:x}", digest.finalize()) != tree::hash(&log)? {
+    let mut old = 0;
+    if exists(&log)? {
+        if !continues(&latest, &log)? {
             return Err(Error::Conflict);
         }
+        old = fs::metadata(&log)?.len();
     }
+    let mut reader = fs::File::open(&latest)?;
+    let now = reader.metadata()?.len();
     if now == old {
         return Ok(0);
     }
+    reader.seek(SeekFrom::Start(old))?;
     p.checkpoint("rollback.usage")?;
     let original_mode = exists(&log)?
         .then(|| fs::metadata(&log).map(|m| m.permissions()))
@@ -189,7 +259,7 @@ fn carry_log(moved: &Path, restored: &Path, p: &dyn Progress) -> Result<u64> {
         fs::set_permissions(&log, mode)?;
     }
     tree::sync_parent(&log)?;
-    if tree::hash(&log)? != tree::hash(&moved.join("usage.jsonl"))? {
+    if tree::hash(&log)? != tree::hash(&latest)? {
         return Err(Error::Verify);
     }
     Ok(now - old)

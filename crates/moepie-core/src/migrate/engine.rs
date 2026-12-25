@@ -14,6 +14,19 @@ use std::{fs, time::Instant};
 
 pub(super) const PENDING: &str = ".moepie-runtime/pending";
 pub(super) const MARK: &str = "moepie-upgraded.json";
+/// Both are shown by 0.1.x, `pending` as it is.
+pub(super) const GUARDS: [(&str, &[u8]); 2] = [
+    (
+        PENDING,
+        b"Upgraded to Moepie 0.2. Run moepie rollback to return to 0.1.x.\n",
+    ),
+    (
+        MARK,
+        b"{\"version\":\"0.2.0\",\"rollback\":\"moepie rollback\"}\n",
+    ),
+];
+const RUNTIME: &str = ".moepie-runtime";
+const GATE: &str = ".moepie-runtime/gate";
 const RECEIPT: &str = "v2/migration.json";
 const LOG: &str = "usage.jsonl";
 const LIMIT: Duration = Duration::from_secs(30);
@@ -66,20 +79,69 @@ pub(super) fn adjacent(root: &Path, version: &str, id: &str) -> Result<PathBuf> 
     Ok(root.with_file_name(format!("moepie-{version}-{id}")))
 }
 
-pub(super) fn remove(path: &Path) -> Result<()> {
+pub(super) fn remove(path: &Path, p: &dyn Progress) -> Result<()> {
     if exists(path)? {
+        p.checkpoint("remove.before")?;
         fs::remove_file(path)?;
         tree::sync_parent(path)?;
+        p.checkpoint("remove.after")?;
     }
     Ok(())
 }
 
-pub(super) fn cleanup(path: &Path) -> Result<()> {
+pub(super) fn cleanup(path: &Path, p: &dyn Progress) -> Result<()> {
     if exists(path)? {
         validate(path)?;
+        p.checkpoint("cleanup.before")?;
         fs::remove_dir_all(path)?;
         tree::sync_parent(path)?;
+        p.checkpoint("cleanup.after")?;
     }
+    Ok(())
+}
+
+/// Take away what we added for the gate. An old version that was opened after
+/// an interruption may be using it or have left its lease. Then it stays: a
+/// spare folder is harmless, a recovery that can never finish is not.
+pub(super) fn drop_runtime(root: &Path, had_gate: bool, had_runtime: bool) {
+    if !had_gate {
+        let _ = fs::remove_file(root.join(GATE));
+    }
+    if !had_runtime {
+        let _ = fs::remove_dir(root.join(RUNTIME));
+    }
+}
+
+/// Every running version holds an OS lock on a `run-` file until it exits.
+pub(super) fn idle(root: &Path) -> Result<()> {
+    let runtime = root.join(RUNTIME);
+    if !exists(&runtime)? {
+        return Ok(());
+    }
+    for item in fs::read_dir(runtime)? {
+        let item = item?;
+        if item.file_name().to_string_lossy().starts_with("run-") {
+            let path = item.path();
+            exists(&path)?;
+            fs::File::open(path)?.try_lock().map_err(|_| Error::Busy)?;
+        }
+    }
+    Ok(())
+}
+
+/// The snapshot and the new files are published by rename from beside the
+/// folder, so a volume mounted at the folder itself cannot be upgraded.
+fn one_volume(root: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let parent = root.parent().ok_or(Error::Environment)?;
+        if fs::metadata(root)?.dev() != fs::metadata(parent)?.dev() {
+            return Err(Error::Volume);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = root; // Windows mounts a volume through a link, already refused.
     Ok(())
 }
 
@@ -125,14 +187,16 @@ impl Migration<'_> {
         self.plan(root)
     }
     fn plan(&self, root: &Path) -> Result<Preview> {
+        one_volume(root)?;
         let files = tree::walk(root)?;
         if exists(&root.join("v2"))? || exists(&root.join(PENDING))? || exists(&root.join(MARK))? {
             return Err(Error::Conflict);
         }
         let config = provider::convert(root)?;
         let counts = ledger::scan(root, None, &config, self.progress)?;
+        // One full copy, then the log once more and as an indexed database.
         let mut required = tree::size(&files)
-            .saturating_mul(4)
+            .saturating_add(tree::usage(&files).saturating_mul(4))
             .saturating_add(counts.calls.saturating_mul(2048))
             .saturating_add(16 << 20);
         for step in self.steps {
@@ -158,8 +222,8 @@ impl Migration<'_> {
             id: unique()?,
             rollback,
             startup,
-            runtime: exists(&root.join(".moepie-runtime"))?,
-            gate: exists(&root.join(".moepie-runtime/gate"))?,
+            runtime: exists(&root.join(RUNTIME))?,
+            gate: exists(&root.join(GATE))?,
             log: exists(&root.join(LOG))?,
             publishing: false,
         })
@@ -191,39 +255,36 @@ impl Migration<'_> {
         self.stop(root, &tx)?;
         // The live application could have appended calls during the preview.
         // Freeze the post-stop tree under the same gate as datamove.Enter.
-        let runtime = root.join(".moepie-runtime");
-        if !tx.runtime {
+        let runtime = root.join(RUNTIME);
+        if !exists(&runtime)? {
             tree::directory(&runtime, p)?;
         }
         validate(&runtime)?;
-        let gate = runtime.join("gate");
+        let gate = root.join(GATE);
         exists(&gate)?;
         p.checkpoint("gate.lock")?;
         let _gate = FileLock::take(&gate, Duration::ZERO)
             .ok()
             .filter(FileLock::cross_process)
             .ok_or(Error::Busy)?;
-        for item in fs::read_dir(&runtime)? {
-            let item = item?;
-            if item.file_name().to_string_lossy().starts_with("run-") {
-                let path = item.path();
-                exists(&path)?;
-                fs::File::open(path)?.try_lock().map_err(|_| Error::Busy)?;
-            }
-        }
+        idle(root)?;
         p.checkpoint("gate.locked")?;
         let mut plan = self.plan(root)?;
         if !tx.gate {
-            plan.files.remove(Path::new(".moepie-runtime/gate"));
+            plan.files.remove(Path::new(GATE));
         }
         if !tx.runtime {
-            plan.files.remove(Path::new(".moepie-runtime"));
+            plan.files.remove(Path::new(RUNTIME));
         }
         tx.log = exists(&root.join(LOG))?;
         p.stage(Stage::Snapshot);
         let snapshot = adjacent(root, "0.1.x", &tx.id)?;
         let work = adjacent(root, "work", &tx.id)?;
         tree::directory(&work, p)?;
+        // Some removable drives have no hard links. Find out before copying.
+        let probe = work.join("probe");
+        tree::put(&probe, b"probe\n", p)?;
+        fs::hard_link(&probe, work.join("linked")).map_err(|_| Error::Volume)?;
         let partial = work.join("snapshot");
         tree::directory(&partial, p)?;
         let source = partial.join("data");
@@ -274,7 +335,7 @@ impl Migration<'_> {
         let log = v2.join(LOG);
         if tx.log {
             p.checkpoint("export.detach")?;
-            remove(&log)?;
+            remove(&log, p)?;
             p.checkpoint("export.link")?;
             fs::hard_link(root.join(LOG), &log)?;
         } else {
@@ -284,11 +345,13 @@ impl Migration<'_> {
         p.checkpoint("export.linked")?;
         tree::sync_parent(&log)?;
         tree::sync_parent(&root.join(LOG))?;
-        if tree::walk(&snapshot.join("data"))? != plan.files {
-            return Err(Error::Verify);
+        tree::verify(&snapshot.join("data"), &plan.files)?;
+        // An old command without a lease could still have written meanwhile.
+        if !tree::untouched(root, &plan.files)? {
+            return Err(Error::Busy);
         }
         p.stage(Stage::Mark);
-        for name in [PENDING, MARK] {
+        for (name, _) in GUARDS {
             p.checkpoint(if name == PENDING {
                 "pending.before"
             } else {
@@ -302,9 +365,9 @@ impl Migration<'_> {
             })?;
         }
         p.checkpoint("work.cleanup")?;
-        cleanup(&work)?;
+        cleanup(&work, p)?;
         p.checkpoint("commit.before")?;
-        remove(&journal(root)?)?;
+        remove(&journal(root)?, p)?;
         Ok(report)
     }
 
@@ -341,7 +404,7 @@ impl Migration<'_> {
         }
         if receipt.log {
             p.checkpoint("export.replace")?;
-            remove(&v2.join(LOG))?;
+            remove(&v2.join(LOG), p)?;
             tree::stream(&source.join(LOG), &v2.join(LOG), p)?;
         }
         for step in self.steps {
@@ -349,17 +412,11 @@ impl Migration<'_> {
         }
         tree::put(&work.join(RECEIPT), &json(&receipt)?, p)?;
         tree::put(&v2.join("migration.txt"), report.as_bytes(), p)?;
-        tree::directory(&work.join(".moepie-runtime"), p)?;
-        tree::put(
-            &work.join(PENDING),
-            b"Upgraded to Moepie 0.2. Run moepie rollback to return to 0.1.x.\n",
-            p,
-        )?;
-        tree::put(
-            &work.join(MARK),
-            b"{\"version\":\"0.2.0\",\"rollback\":\"moepie rollback\"}\n",
-            p,
-        )
+        tree::directory(&work.join(RUNTIME), p)?;
+        for (name, text) in GUARDS {
+            tree::put(&work.join(name), text, p)?;
+        }
+        Ok(())
     }
 
     fn undo(&self, root: &Path) -> Result<bool> {
@@ -367,11 +424,12 @@ impl Migration<'_> {
         if !exists(&record)? {
             return Ok(false);
         }
-        self.progress.stage(Stage::Recover);
+        let p = self.progress;
+        p.stage(Stage::Recover);
         let tx: Transaction = load(&record)?;
         let work = adjacent(root, "work", &tx.id)?;
         validate(&work)?;
-        validate(&root.join(".moepie-runtime"))?;
+        validate(&root.join(RUNTIME))?;
         if tx.rollback {
             self.resume_rollback(root, &tx)?;
         } else {
@@ -381,30 +439,29 @@ impl Migration<'_> {
                 if receipt.id != tx.id || receipt.log != tx.log {
                     return Err(Error::Recovery);
                 }
-                if !tx.log {
-                    remove(&root.join(LOG))?;
+                // We made this file empty. Anything in it was written by an old
+                // version opened since, and is the only copy of those calls.
+                let log = root.join(LOG);
+                if !tx.log && exists(&log)? && fs::metadata(&log)?.len() == 0 {
+                    remove(&log, p)?;
                 }
                 // Unpublish as a unit. A second crash during recursive deletion
                 // cannot leave a partially deleted v2 without its receipt.
                 if !exists(&work)? {
-                    tree::directory(&work, self.progress)?;
+                    tree::directory(&work, p)?;
                 }
-                tree::rename(&root.join("v2"), &work.join("discard"), self.progress)?;
+                tree::rename(&root.join("v2"), &work.join("discard"), p)?;
             }
             if tx.publishing {
-                remove(&root.join(PENDING))?;
-                remove(&root.join(MARK))?;
+                remove(&root.join(PENDING), p)?;
+                remove(&root.join(MARK), p)?;
             }
-            if !tx.gate {
-                remove(&root.join(".moepie-runtime/gate"))?;
-            }
-            if !tx.runtime && exists(&root.join(".moepie-runtime"))? {
-                fs::remove_dir(root.join(".moepie-runtime"))?;
-            }
-            cleanup(&work)?;
+            drop_runtime(root, tx.gate, tx.runtime);
+            cleanup(&work, p)?;
+            p.checkpoint("startup.restore")?;
             self.host.restore(root, Version::Legacy, &tx.startup)?;
         }
-        remove(&record)?;
+        remove(&record, p)?;
         Ok(true)
     }
     fn finish(&self, root: &Path, result: Result<String>) -> Result<String> {
@@ -431,7 +488,7 @@ impl Upgrade for Migration<'_> {
             self.undo(&root)?;
             return Ok("Interrupted migration recovered.\n".into());
         }
-        validate(&root.join(".moepie-runtime"))?;
+        validate(&root.join(RUNTIME))?;
         if exists(&root.join(MARK))? {
             validate(&root.join("v2"))?;
             let _: Receipt = load(&root.join(RECEIPT))?;

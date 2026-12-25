@@ -1,0 +1,461 @@
+//! Interruptions, writers that were not expected and what must come back.
+use moepie_core::{
+    migrate::*,
+    usage::{Record, SqliteLedger},
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, SystemTime},
+};
+
+#[path = "migrate/support.rs"]
+mod support;
+use support::*;
+
+const ROW: &str = "{\"t\":\"2026-01-04T00:00:00Z\",\"in\":41}\n";
+
+fn environment(base: &Path) -> Environment {
+    Environment {
+        home: base.join("home"),
+        app_data: base.join("app"),
+        beside: base.join("bin"),
+        config: base.join("xdg"),
+        docker: None,
+    }
+}
+
+/// Runs only as a process of its own, started by `run`. It ends without
+/// unwinding at the chosen storage boundary.
+#[test]
+fn child() {
+    let Ok(order) = std::env::var("MIGRATE_FAULT") else {
+        return;
+    };
+    let base = std::env::var_os("MIGRATE_BASE").map(PathBuf::from).unwrap();
+    let env = environment(&base);
+    let (action, at) = order.split_once(' ').unwrap();
+    let c = Control::default();
+    c.fail_at.set(at.parse().unwrap());
+    c.crash.set(true);
+    let job = c.job(&env);
+    match action {
+        "import" => drop(job.import_legacy(false).unwrap()),
+        "rollback" => drop(job.rollback().unwrap()),
+        _ => drop(job.recover().unwrap()),
+    }
+}
+
+/// Whether the child was cut off. It must otherwise finish normally.
+fn run(base: &Path, action: &str, at: usize) -> bool {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["child", "--exact", "--test-threads=1"])
+        .env("MIGRATE_FAULT", format!("{action} {at}"))
+        .env("MIGRATE_BASE", base)
+        .output()
+        .unwrap();
+    match out.status.code() {
+        Some(CRASHED) => true,
+        Some(0) => false,
+        _ => panic!("{action} {at}: {}", String::from_utf8_lossy(&out.stderr)),
+    }
+}
+
+fn each(count: usize, check: impl Fn(usize) + Sync) {
+    let next = std::sync::atomic::AtomicUsize::new(1);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                loop {
+                    let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if at > count {
+                        break;
+                    }
+                    check(at);
+                }
+            });
+        }
+    });
+}
+
+fn finished(c: &Control, root: &Path) {
+    let job_files = ["moepie-work-", ".moepie-upgrade.json"];
+    for entry in fs::read_dir(root.parent().unwrap()).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        assert!(!job_files.iter().any(|part| name.contains(part)), "{name}");
+    }
+    assert!(!c.stopped.get());
+}
+
+/// Folder, empty folder, read-only and Unicode names, runtime files and calls
+/// beside the usual fixture.
+fn filled(sample: &str) -> (tempfile::TempDir, Environment, PathBuf) {
+    let (tmp, env) = sandbox(sample);
+    let root = env.locate().unwrap().unwrap();
+    fs::create_dir_all(root.join("library/空/empty")).unwrap();
+    fs::create_dir(root.join(".moepie-runtime")).unwrap();
+    fs::write(root.join(".moepie-runtime/run-stale"), "").unwrap();
+    let locked = root.join("library/只读.md");
+    fs::write(&locked, "keep").unwrap();
+    let mut mode = fs::metadata(&locked).unwrap().permissions();
+    mode.set_readonly(true);
+    fs::set_permissions(locked, mode).unwrap();
+    (tmp, env, root)
+}
+
+#[test]
+fn killed_upgrade_leaves_the_original_folder() {
+    let (_tmp, env, _root) = filled("damaged");
+    let c = Control::default();
+    c.job(&env).import_legacy(false).unwrap();
+    let events = c.events.into_inner();
+    assert!(events.len() > 100, "{}", events.len());
+    for part in [
+        "file.partial",
+        "copy.partial",
+        "ledger.before_commit",
+        "rename.after",
+        "pending.after",
+        "upgraded.after",
+        "commit.before",
+    ] {
+        assert!(events.contains(&part), "{part}");
+    }
+    each(events.len(), |at| {
+        let op = events[at - 1];
+        let (tmp, env, root) = filled("damaged");
+        let before = image(&root);
+        assert!(run(tmp.path(), "import", at), "missed {at}: {op}");
+        let c = Control::default();
+        let job = c.job(&env);
+        // Removing the record is the commit. Only its last boundary is later.
+        if at == events.len() {
+            assert!(!job.recover().unwrap());
+            assert!(job.import_legacy(false).unwrap().contains("Already"));
+            job.rollback().unwrap();
+        } else {
+            // Locked, or cut off before anything was written: nothing to undo.
+            let undone = job.recover().unwrap();
+            assert!(undone || at <= 2, "{at}: {op}");
+        }
+        assert!(!job.recover().unwrap());
+        finished(&c, &root);
+        assert_eq!(before, image(&root), "{op} at {at}");
+    });
+}
+
+#[test]
+fn failed_writes_undo_themselves() {
+    let (_tmp, env, _root) = filled("portable");
+    let c = Control::default();
+    c.job(&env).import_legacy(false).unwrap();
+    let events = c.events.into_inner();
+    let samples: Vec<_> = events.iter().enumerate().collect();
+    for (index, op) in &samples[..samples.len() - 1] {
+        let (_tmp, env, root) = filled("portable");
+        let before = image(&root);
+        let c = Control::default();
+        c.fail_at.set(index + 1);
+        assert!(c.job(&env).import_legacy(false).is_err(), "{op} at {index}");
+        finished(&c, &root);
+        assert_eq!(before, image(&root), "{op} at {index}");
+    }
+}
+
+#[test]
+fn killed_recovery_can_be_repeated() {
+    let (tmp, env, _root) = filled("portable");
+    let c = Control::default();
+    c.job(&env).import_legacy(false).unwrap();
+    let last = c.events.borrow().len() - 2;
+    drop((tmp, env));
+    // Everything is published at that point, so recovery has the most to do.
+    let (tmp, env, _root) = filled("portable");
+    assert!(run(tmp.path(), "import", last));
+    let c = Control::default();
+    assert!(c.job(&env).recover().unwrap());
+    let undo = c.events.into_inner();
+    assert!(undo.len() > 8, "{undo:?}");
+    each(undo.len(), |at| {
+        let (tmp, env, root) = filled("portable");
+        let before = image(&root);
+        assert!(run(tmp.path(), "import", last));
+        assert!(run(tmp.path(), "recover", at), "{at}");
+        let c = Control::default();
+        c.job(&env).recover().unwrap();
+        finished(&c, &root);
+        assert_eq!(before, image(&root), "{} at {at}", undo[at - 1]);
+    });
+}
+
+#[test]
+fn killed_rollback_ends_on_one_side_with_every_call() {
+    let prepare = || {
+        let (tmp, env, root) = filled("standard");
+        let mut expected = image(&root);
+        let c = Control::default();
+        c.job(&env).import_legacy(false).unwrap();
+        append(&root);
+        let log = PathBuf::from("usage.jsonl");
+        expected.get_mut(&log).unwrap().0 = Some(fs::read(root.join(&log)).unwrap());
+        (tmp, env, root, expected)
+    };
+    let (_tmp, env, root, expected) = prepare();
+    let c = Control::default();
+    c.job(&env).rollback().unwrap();
+    assert_eq!(image(&root), expected);
+    let events = c.events.into_inner();
+    assert!(events.len() > 45, "{}", events.len());
+    each(events.len(), |at| {
+        let op = events[at - 1];
+        let (tmp, env, root, expected) = prepare();
+        assert!(run(tmp.path(), "rollback", at), "missed {at}: {op}");
+        let c = Control::default();
+        let job = c.job(&env);
+        let recovered = job.recover().unwrap();
+        assert!(!job.recover().unwrap());
+        if root.join("moepie-upgraded.json").exists() {
+            assert!(root.join("v2/usage.sqlite3").exists(), "{op} at {at}");
+            assert_eq!(c.stopped.get(), recovered);
+            job.rollback().unwrap();
+        }
+        finished(&c, &root);
+        assert_eq!(expected, image(&root), "{op} at {at}");
+    });
+}
+
+fn append(root: &Path) {
+    let db = SqliteLedger::open(&root.join("v2")).unwrap();
+    let call = Record {
+        time: "2026-01-03T00:00:00Z".into(),
+        input: 123,
+        ..Default::default()
+    };
+    db.try_append(call.recorded().unwrap()).unwrap();
+    db.close().unwrap();
+}
+
+#[test]
+fn old_version_opened_after_an_interruption_loses_nothing() {
+    let (tmp, env) = sandbox("portable");
+    let c = Control::default();
+    let root = env.locate().unwrap().unwrap();
+    c.job(&env).import_legacy(false).unwrap();
+    let events = c.events.into_inner();
+    let at = 1 + events.iter().position(|e| *e == "pending.before").unwrap();
+    drop(tmp);
+    let (tmp, env) = sandbox("portable");
+    assert_eq!(env.locate().unwrap().unwrap().file_name(), root.file_name());
+    let root = env.locate().unwrap().unwrap();
+    assert!(run(tmp.path(), "import", at));
+    // The log is there and linked already. 0.1.x adds its own calls to it and
+    // leaves a lease in the folder that the upgrade had made.
+    fs::write(root.join("usage.jsonl"), ROW).unwrap();
+    fs::write(root.join(".moepie-runtime/run-old"), "").unwrap();
+    let c = Control::default();
+    assert!(c.job(&env).recover().unwrap());
+    assert!(!c.job(&env).recover().unwrap());
+    assert_eq!(fs::read_to_string(root.join("usage.jsonl")).unwrap(), ROW);
+    assert!(!root.join("v2").exists());
+    let report = c.job(&env).import_legacy(false).unwrap();
+    assert!(report.contains("1 records"), "{report}");
+}
+
+struct Late(&'static str);
+impl Step for Late {
+    fn check(&self, _: &Path) -> Result<u64> {
+        Ok(0)
+    }
+    fn install(&self, _: &Path, _: &Path) -> Result<()> {
+        Ok(())
+    }
+    fn verify(&self, v2: &Path) -> Result<()> {
+        fs::write(v2.with_file_name(self.0), ROW)?;
+        Ok(())
+    }
+}
+
+#[test]
+fn writes_during_the_upgrade_cancel_it_and_stay() {
+    for name in ["usage.jsonl", "settings.json"] {
+        let (_tmp, env) = sandbox("standard");
+        let root = env.locate().unwrap().unwrap();
+        let c = Control::default();
+        let mut job = c.job(&env);
+        let late = Late(name);
+        let steps: [&dyn Step; 1] = [&late];
+        job.steps = &steps;
+        assert_eq!(job.import_legacy(false), Err(Error::Busy), "{name}");
+        assert_eq!(fs::read_to_string(root.join(name)).unwrap(), ROW);
+        assert!(!root.join("v2").exists() && !root.join("moepie-upgraded.json").exists());
+        finished(&c, &root);
+    }
+}
+
+#[test]
+fn calls_missing_from_the_public_log_still_go_back() {
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    let c = Control::default();
+    let job = c.job(&env);
+    job.import_legacy(false).unwrap();
+    append(&root);
+    let log = root.join("usage.jsonl");
+    let whole = fs::read(&log).unwrap();
+    // Killed between the database commit and the export, part of the way in.
+    let cut = fs::read(sibling(&root, "moepie-0.1.x-").join("data/usage.jsonl")).unwrap();
+    fs::write(&log, &whole[..cut.len() + 9]).unwrap();
+    // The notice an old version shows names this file. Deleting it by hand
+    // must not close the way back.
+    fs::remove_file(root.join(".moepie-runtime/pending")).unwrap();
+    // 0.2.0 registers like any other writer.
+    let lease = moepie_core::fs_store::FileLock::take(
+        &root.join(".moepie-runtime/run-test"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    assert_eq!(job.rollback(), Err(Error::Busy));
+    drop(lease);
+    job.rollback().unwrap();
+    assert_eq!(fs::read(&log).unwrap(), whole);
+
+    // A tool saved the public log as a new file. Later calls reach only the
+    // ledger's name for it.
+    job.import_legacy(false).unwrap();
+    fs::remove_file(&log).unwrap();
+    fs::write(&log, &whole).unwrap();
+    append(&root);
+    let latest = fs::read(root.join("v2/usage.jsonl")).unwrap();
+    assert!(latest.len() > whole.len());
+    job.rollback().unwrap();
+    assert_eq!(fs::read(&log).unwrap(), latest);
+
+    // An old build that knows no guard may append directly. Its rows stay and
+    // no exported call is repeated.
+    job.import_legacy(false).unwrap();
+    append(&root);
+    let mut bytes = fs::read(&log).unwrap();
+    bytes.extend_from_slice(ROW.as_bytes());
+    fs::write(&log, &bytes).unwrap();
+    append(&root);
+    let text = fs::read_to_string(&log).unwrap();
+    assert!(text.as_bytes().starts_with(&bytes));
+    assert_eq!(text.lines().count(), 7);
+    assert_eq!(text.matches(ROW).count(), 1);
+    job.rollback().unwrap();
+    assert_eq!(fs::read_to_string(&log).unwrap(), text);
+}
+
+#[test]
+fn rollback_never_takes_another_folder_for_its_own() {
+    let (tmp, env) = sandbox("standard");
+    let c = Control::default();
+    c.job(&env).import_legacy(false).unwrap();
+    let root = env.locate().unwrap().unwrap();
+    let upgraded = image(&root);
+    // The path is free from the first rename on. Something fills it again.
+    assert!(run(tmp.path(), "rollback", 6) || !root.exists());
+    let mut at = 6;
+    while root.exists() {
+        c.job(&env).recover().unwrap();
+        at += 1;
+        assert!(run(tmp.path(), "rollback", at));
+    }
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("settings.json"), "{}").unwrap();
+    assert_eq!(c.job(&env).recover(), Err(Error::Recovery));
+    assert_eq!(fs::read(root.join("settings.json")).unwrap(), b"{}");
+    let moved = sibling(&root, "moepie-0.2.x-");
+    assert_eq!(image(&moved).len(), upgraded.len());
+    fs::remove_dir_all(&root).unwrap();
+    assert!(c.job(&env).recover().unwrap());
+    assert!(root.join("v2/providers.json").exists());
+
+    // 0.1.17 looks at `pending` only after making its gate in the folder.
+    let c = Control::default();
+    let (probe_tmp, probe) = sandbox("standard");
+    c.job(&probe).import_legacy(false).unwrap();
+    c.events.borrow_mut().clear();
+    c.job(&probe).rollback().unwrap();
+    let events = c.events.into_inner();
+    drop(probe_tmp);
+    let at = 1 + events.iter().rposition(|e| *e == "rename.after").unwrap();
+    assert!(run(tmp.path(), "rollback", at));
+    fs::write(root.join(".moepie-runtime/gate"), "").unwrap();
+    let c = Control::default();
+    assert!(c.job(&env).recover().unwrap());
+    assert!(!root.join("moepie-upgraded.json").exists());
+    assert!(!root.join("v2").exists());
+}
+
+fn link(target: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, at).unwrap();
+    // A junction, which 0.1.x makes for users who may not make symlinks.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let line = format!(
+            "/D /C mklink /J \"{}\" \"{}\"",
+            at.display(),
+            target.display()
+        );
+        let out = Command::new("cmd").raw_arg(line).output().unwrap();
+        assert!(out.status.success());
+    }
+}
+
+#[test]
+fn links_and_times_return_and_targets_are_not_touched() {
+    let (tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    let skill = tmp.path().join("my skill");
+    fs::create_dir(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "mine").unwrap();
+    fs::create_dir_all(root.join("library/skills")).unwrap();
+    link(&skill, &root.join("library/skills/mine"));
+    #[cfg(unix)]
+    for (target, name) in [("../gone", "dangling"), (".", "loop")] {
+        std::os::unix::fs::symlink(target, root.join("library").join(name)).unwrap();
+    }
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let config = root.join("providers.json");
+    fs::File::options()
+        .write(true)
+        .open(&config)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let (before, outside) = (image(&root), image(&skill));
+    let c = Control::default();
+    let job = c.job(&env);
+    job.import_legacy(false).unwrap();
+    let manifest = fs::read_to_string(sibling(&root, "moepie-0.1.x-").join("manifest.json"));
+    assert!(manifest.unwrap().contains("my skill"));
+    let report = job.rollback().unwrap();
+    assert!(!report.contains("by hand"), "{report}");
+    assert_eq!(image(&root), before);
+    assert_eq!(image(&skill), outside);
+    assert_eq!(fs::metadata(&config).unwrap().modified().unwrap(), old);
+
+    // A failed upgrade removes its own copy of the link, not what it names.
+    let linked = {
+        c.events.borrow_mut().clear();
+        job.import_legacy(false).unwrap();
+        let ops = c.events.borrow();
+        1 + ops.iter().position(|e| *e == "export.linked").unwrap()
+    };
+    job.rollback().unwrap();
+    c.events.borrow_mut().clear();
+    c.fail_at.set(linked);
+    assert!(job.import_legacy(false).is_err());
+    assert_eq!(image(&root), before);
+    assert_eq!(image(&skill), outside);
+
+    // One of the files we read or replace is never taken through a link.
+    c.fail_at.set(0);
+    link(&skill, &root.join("usage-others"));
+    assert_eq!(job.import_legacy(false), Err(Error::Conflict));
+    assert_eq!(image(&skill), outside);
+}

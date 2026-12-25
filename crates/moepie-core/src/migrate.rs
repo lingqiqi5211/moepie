@@ -19,6 +19,8 @@ pub enum Error {
     Config,
     #[error("insufficient space for migration")]
     Space,
+    #[error("the data folder must allow hard links and share a volume with its parent")]
+    Volume,
     #[error("could not stop or isolate the running application")]
     Busy,
     #[error("migration storage failure")]

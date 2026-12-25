@@ -19,11 +19,21 @@ pub(super) struct Entry {
     size: u64,
     mode: u32,
     hash: Option<String>,
+    /// Where a link points. Never followed, copied into or changed. The Library
+    /// keeps a skill that lives in the user's own folder as a link to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    link: Option<PathBuf>,
 }
 pub(super) type Manifest = BTreeMap<PathBuf, Entry>;
 
 pub(super) fn size(files: &Manifest) -> u64 {
     files.values().fold(0u64, |n, f| n.saturating_add(f.size))
+}
+pub(super) fn usage(files: &Manifest) -> u64 {
+    files
+        .iter()
+        .filter(|(rel, _)| *rel == Path::new("usage.jsonl") || rel.starts_with("usage-others"))
+        .fold(0u64, |n, (_, f)| n.saturating_add(f.size))
 }
 
 pub(super) fn hash(path: &Path) -> Result<String> {
@@ -57,12 +67,93 @@ fn rebuildable(rel: &Path) -> bool {
 }
 
 pub(super) fn walk(root: &Path) -> Result<Manifest> {
+    list(root, false)
+}
+
+/// Whether the 0.1.x files are still what was frozen, apart from what this
+/// upgrade adds beside them. Catches a writer that holds no lease.
+pub(super) fn untouched(root: &Path, files: &Manifest) -> Result<bool> {
+    let mut now = list(root, true)?;
+    for added in [".moepie-runtime/gate", ".moepie-runtime", "usage.jsonl"] {
+        if !files.contains_key(Path::new(added)) {
+            now.remove(Path::new(added));
+        }
+    }
+    Ok(now == *files)
+}
+
+/// Windows needs a privilege to make a link, so a copy there lacks them.
+/// The manifest names each one, and `relink` moves the originals back.
+fn agrees(copy: &Path, files: &Manifest) -> Result<bool> {
+    let found = walk(copy)?;
+    Ok(found
+        .iter()
+        .eq(files.iter().filter(|(_, f)| cfg!(unix) || f.link.is_none())))
+}
+
+pub(super) fn verify(copy: &Path, files: &Manifest) -> Result<()> {
+    if agrees(copy, files)? {
+        Ok(())
+    } else {
+        Err(Error::Verify)
+    }
+}
+
+/// Links that neither the copy nor the tree moved aside can supply.
+pub(super) fn lost_links(moved: &Path, files: &Manifest) -> usize {
+    let lost = |rel: &Path, target: &Path| {
+        fs::read_link(moved.join(rel)).map_or(true, |now| now != target)
+    };
+    files
+        .iter()
+        .filter(|(rel, f)| cfg!(windows) && f.link.as_ref().is_some_and(|t| lost(rel, t)))
+        .count()
+}
+
+/// Safe to repeat. Anything already at the path is left alone.
+pub(super) fn relink(moved: &Path, root: &Path, files: &Manifest, p: &dyn Progress) -> Result<()> {
+    for (rel, target) in files
+        .iter()
+        .filter_map(|(rel, f)| Some((rel, f.link.as_ref()?)))
+    {
+        let (from, to) = (moved.join(rel), root.join(rel));
+        if fs::symlink_metadata(&to).is_err()
+            && fs::read_link(&from).is_ok_and(|now| now == *target)
+        {
+            p.checkpoint("link.before")?;
+            fs::rename(from, to)?;
+            p.checkpoint("link.after")?;
+        }
+    }
+    Ok(())
+}
+
+fn list(root: &Path, skip_new: bool) -> Result<Manifest> {
     validate(root)?;
     let mut files = Manifest::new();
     let mut todo = vec![PathBuf::new()];
     while let Some(rel) = todo.pop() {
         let path = root.join(&rel);
+        if skip_new && rel == Path::new("v2") {
+            continue;
+        }
         let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() && !rel.as_os_str().is_empty() {
+            let target = fs::read_link(&path)?;
+            if target.to_str().is_none() {
+                return Err(Error::Conflict);
+            }
+            files.insert(
+                rel,
+                Entry {
+                    size: 0,
+                    mode: 0,
+                    hash: None,
+                    link: Some(target),
+                },
+            );
+            continue;
+        }
         regular(&meta)?;
         if meta.is_dir() {
             if !rel.as_os_str().is_empty() && rebuildable(&rel) {
@@ -94,6 +185,7 @@ pub(super) fn walk(root: &Path) -> Result<Manifest> {
                 mode,
                 size: if meta.is_file() { meta.len() } else { 0 },
                 hash,
+                link: None,
             },
         );
     }
@@ -155,7 +247,8 @@ pub(super) fn atomic(path: &Path, bytes: &[u8], p: &dyn Progress) -> Result<()> 
 
 pub(super) fn stream(source: &Path, dest: &Path, p: &dyn Progress) -> Result<()> {
     let input = File::open(source)?;
-    let mut reader = (&input).take(input.metadata()?.len());
+    let meta = input.metadata()?;
+    let mut reader = (&input).take(meta.len());
     if exists(dest)? {
         return Err(Error::Conflict);
     }
@@ -178,52 +271,57 @@ pub(super) fn stream(source: &Path, dest: &Path, p: &dyn Progress) -> Result<()>
             out.append(&buf[..n])?;
         }
     }
+    // Synced computers compare these times to decide whose settings are newer.
+    // A restored copy must not look like today's edit.
+    out.set_modified(meta.modified()?)?;
     out.sync()?;
     sync_parent(dest)?;
     p.checkpoint("copy.synced")
 }
 
 pub(super) fn copy_tree(src: &Path, dst: &Path, files: &Manifest, p: &dyn Progress) -> Result<()> {
-    if walk(src)? != *files {
-        return Err(Error::Verify);
-    }
+    verify(src, files)?;
     copy_verified(src, dst, files, p)?;
-    if walk(src)? != *files {
-        return Err(Error::Verify);
-    }
-    Ok(())
+    verify(src, files)
 }
 
 pub(super) fn snapshot(src: &Path, dst: &Path, files: &Manifest, p: &dyn Progress) -> Result<()> {
     copy_verified(src, dst, files, p)?;
-    let mut current = walk(src)?;
-    for gate in [".moepie-runtime/gate", ".moepie-runtime"] {
-        if !files.contains_key(Path::new(gate)) {
-            current.remove(Path::new(gate));
-        }
+    if untouched(src, files)? {
+        Ok(())
+    } else {
+        Err(Error::Verify)
     }
-    if current != *files {
-        return Err(Error::Verify);
-    }
-    Ok(())
 }
 
 fn copy_verified(src: &Path, dst: &Path, files: &Manifest, p: &dyn Progress) -> Result<()> {
     for (rel, info) in files {
         let from = src.join(rel);
         let to = dst.join(rel);
-        if info.hash.is_none() {
+        if let Some(target) = &info.link {
+            #[cfg(unix)]
+            {
+                p.checkpoint("copy.link")?;
+                std::os::unix::fs::symlink(target, &to)?;
+            }
+            #[cfg(not(unix))]
+            let _ = target;
+        } else if info.hash.is_none() {
             directory(&to, p)?;
         } else {
             stream(&from, &to, p)?;
         }
     }
-    for rel in files.keys().rev() {
+    for (rel, _) in files.iter().rev().filter(|(_, f)| f.link.is_none()) {
         p.checkpoint("copy.permissions")?;
-        fs::set_permissions(dst.join(rel), fs::metadata(src.join(rel))?.permissions())?;
+        let (meta, to) = (fs::metadata(src.join(rel))?, dst.join(rel));
+        #[cfg(unix)]
+        {
+            // Only root may give files away. Without it they are already ours.
+            use std::os::unix::fs::MetadataExt;
+            let _ = std::os::unix::fs::chown(&to, Some(meta.uid()), Some(meta.gid()));
+        }
+        fs::set_permissions(to, meta.permissions())?;
     }
-    if walk(dst)? != *files {
-        return Err(Error::Verify);
-    }
-    Ok(())
+    verify(dst, files)
 }

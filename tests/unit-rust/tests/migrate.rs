@@ -4,52 +4,14 @@ use moepie_core::{
     usage::{Filter, Ledger, Record, SqliteLedger},
 };
 use std::{
-    cell::{Cell, RefCell},
-    collections::BTreeMap,
-    time::Duration,
-};
-use std::{
     fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
-fn fixture(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let e = entry.unwrap();
-        let dest = to.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            fixture(&e.path(), &dest)
-        } else {
-            fs::copy(e.path(), dest).unwrap();
-        }
-    }
-}
-
-fn sandbox(name: &str) -> (tempfile::TempDir, Environment) {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let env = Environment {
-        home: root.join("home"),
-        app_data: root.join("app"),
-        beside: root.join("bin"),
-        config: root.join("xdg"),
-        docker: (name == "docker").then(|| root.join("config")),
-    };
-    let dest = match name {
-        "portable" => env.beside.clone(),
-        "docker" => root.into(),
-        "old-name" => env.config.clone(),
-        _ => env.config.join("moepie"),
-    };
-    fixture(
-        &Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fixtures/legacy")
-            .join(name),
-        &dest,
-    );
-    (tmp, env)
-}
+#[path = "migrate/support.rs"]
+mod support;
+use support::*;
 
 #[test]
 fn select_only_one_tree_and_honor_pointer() {
@@ -99,105 +61,6 @@ fn missing_environment_never_reads_host_defaults() {
         }
     }
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
-}
-
-#[derive(Default)]
-struct Control {
-    events: RefCell<Vec<&'static str>>,
-    stages: RefCell<Vec<Stage>>,
-    bytes: RefCell<Vec<(u64, u64)>>,
-    fail_at: Cell<usize>,
-    crash: Cell<bool>,
-    crash_on_rename: Cell<usize>,
-    stopped: Cell<bool>,
-    full: Cell<bool>,
-    busy: Cell<bool>,
-}
-impl Control {
-    fn job<'a>(&'a self, source: &'a Environment) -> Migration<'a> {
-        Migration {
-            source,
-            host: self,
-            progress: self,
-            credentials: None,
-            steps: &[],
-        }
-    }
-}
-impl Host for Control {
-    fn available(&self, _: &Path) -> Result<u64> {
-        Ok(if self.full.get() { 0 } else { u64::MAX })
-    }
-    fn startup(&self, _: &Path, v: Version) -> Result<Vec<u8>> {
-        Ok(vec![v as u8])
-    }
-    fn stop(&self, _: &Path, v: Version, saved: &[u8], limit: Duration) -> Result<()> {
-        assert_eq!(limit, Duration::from_secs(30));
-        assert_eq!(saved, &[v as u8]);
-        self.stopped.set(true);
-        if self.busy.get() {
-            return Err(Error::Busy);
-        }
-        Ok(())
-    }
-    fn restore(&self, _: &Path, v: Version, saved: &[u8]) -> Result<()> {
-        assert_eq!(saved, &[v as u8]);
-        self.stopped.set(v != Version::Legacy);
-        Ok(())
-    }
-}
-impl Progress for Control {
-    fn stage(&self, s: Stage) {
-        self.stages.borrow_mut().push(s)
-    }
-    fn usage(&self, b: u64, t: u64) {
-        self.bytes.borrow_mut().push((b, t))
-    }
-    fn checkpoint(&self, name: &'static str) -> Result<()> {
-        self.events.borrow_mut().push(name);
-        if name == "rename.after" && self.crash_on_rename.get() > 0 {
-            self.crash_on_rename.set(self.crash_on_rename.get() - 1);
-            assert_ne!(self.crash_on_rename.get(), 0, "power loss after rename");
-        }
-        if self.events.borrow().len() == self.fail_at.get() {
-            assert!(!self.crash.get(), "power loss at {name}");
-            return Err(Error::Storage);
-        }
-        Ok(())
-    }
-}
-
-type Image = BTreeMap<PathBuf, (Option<Vec<u8>>, fs::Permissions)>;
-fn image(root: &Path) -> Image {
-    let mut paths = vec![PathBuf::new()];
-    let mut files = Image::new();
-    while let Some(rel) = paths.pop() {
-        let path = root.join(&rel);
-        let meta = fs::metadata(&path).unwrap();
-        if meta.is_dir() {
-            for e in fs::read_dir(&path).unwrap() {
-                paths.push(rel.join(e.unwrap().file_name()));
-            }
-        }
-        files.insert(
-            rel,
-            (
-                meta.is_file().then(|| fs::read(path).unwrap()),
-                meta.permissions(),
-            ),
-        );
-    }
-    files
-}
-fn sibling(root: &Path, name: &str) -> PathBuf {
-    fs::read_dir(root.parent().unwrap())
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| p.file_name().unwrap().to_string_lossy().starts_with(name))
-        .unwrap()
-}
-fn json(path: PathBuf) -> serde_json::Value {
-    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 
 #[test]
@@ -547,7 +410,7 @@ fn reject_links_contention_and_changed_snapshot() {
     let job = c.job(&env);
     #[cfg(unix)]
     {
-        let path = root.join("linked");
+        let path = root.join("settings.json");
         std::os::unix::fs::symlink(root.join("providers.json"), &path).unwrap();
         assert_eq!(job.import_legacy(false), Err(Error::Conflict));
         fs::remove_file(path).unwrap();
@@ -645,40 +508,4 @@ fn attribution_respects_renames_and_reused_ids() {
         json(v2.join("key-ids.json"))["east"]["53eb0d7e56"]
     );
     ledger.close().unwrap();
-}
-
-#[test]
-fn restart_at_each_storage_boundary() {
-    for sample in ["damaged", "portable"] {
-        let (_tmp, env) = sandbox(sample);
-        let c = Control::default();
-        c.job(&env).import_legacy(false).unwrap();
-        let events = c.events.into_inner();
-        assert!(events.len() > 40);
-        eprintln!("{sample}: {} checkpoints", events.len());
-        for (index, op) in events.iter().enumerate() {
-            let (_tmp, env) = sandbox(sample);
-            let root = env.locate().unwrap().unwrap();
-            let before = image(&root);
-            let c = Control::default();
-            c.fail_at.set(index + 1);
-            c.crash.set(true);
-            let job = c.job(&env);
-            let crashed =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.import_legacy(false)));
-            assert!(crashed.is_err(), "missed {index}: {op}");
-            assert_eq!(c.events.borrow().last(), Some(op));
-            c.fail_at.set(0);
-            job.recover().unwrap();
-            assert!(!job.recover().unwrap());
-            assert!(!c.stopped.get());
-            assert_eq!(before, image(&root), "{op} at {index}");
-            assert!(!fs::read_dir(root.parent().unwrap()).unwrap().any(|e| {
-                e.unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("moepie-work-")
-            }));
-        }
-    }
 }
