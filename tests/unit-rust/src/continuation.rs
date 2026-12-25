@@ -155,6 +155,16 @@ fn capture_orders_done_items_and_rejects_a_failed_or_oversized_reply() {
         })
     };
     let raw = "data: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":\"二\"}\r\n\r\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":1}\n\nevent: response.incomplete\ndata: {\"response\":{\"id\":\"a\",\"output\":[]}}\n\n";
+    for kind in ["response.failed", "response.cancelled", "error"] {
+        let mut aborted = start(REPLY_MAX);
+        Capture::observe(
+            &mut aborted,
+            format!("data: {{\"type\":\"{kind}\"}}\n\n").as_bytes(),
+            true,
+        );
+        Capture::observe(&mut aborted,b"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"late\",\"output\":[]}}\n\n",true);
+        assert!(history.0.lock().unwrap().entries.is_empty(), "{kind}");
+    }
     let mut short = start(raw.len() - 1);
     Capture::observe(&mut short, raw.as_bytes(), true);
     Capture::observe(
