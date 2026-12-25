@@ -4,8 +4,17 @@ use moepie_core::catalog::{ClientFuture, DirectClient, FetchError, Outbound};
 use moepie_protocol::vendor;
 use reqwest::{Client, ClientBuilder, Method, Proxy, Request, Response, Url, header};
 use std::collections::HashMap;
-use std::{collections::VecDeque, net::IpAddr, sync::Mutex, time::Duration};
+use std::{
+    collections::VecDeque,
+    net::IpAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::time::{Instant, timeout};
+
+#[cfg(test)]
+#[path = "../../../tests/unit-rust/tests/live_outbound/policy.rs"]
+mod tests;
 
 /// Host inputs are captured together. A system proxy supplied by the host
 /// comes after explicit settings and the standard environment variables.
@@ -128,7 +137,7 @@ const LIMIT: usize = 128;
 pub struct Clients {
     global: String,
     proxies: Proxies,
-    pool: Mutex<VecDeque<(Route, DirectClient)>>,
+    pool: Mutex<VecDeque<(Route, Arc<DirectClient>)>>,
     // Host only, no credentials. Entries expire after a minute. At 256
     // distinct names the next insertion starts a fresh cache.
     local: Mutex<HashMap<String, (Instant, bool)>>,
@@ -163,7 +172,8 @@ impl Route {
                         .parse()
                         .ok()
                 });
-                length.is_none_or(|n| n >= 64 * 1024)
+                // 512 KiB at 2 KiB/s takes 256 s, below the 300 s ping interval.
+                length.is_none_or(|n| n >= 512 * 1024)
             })
         {
             self.health = Health::Upload;
@@ -176,6 +186,9 @@ impl Route {
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .pool_max_idle_per_host(8)
+            .tcp_keepalive(Duration::from_secs(15))
+            .tcp_keepalive_interval(Duration::from_secs(2))
+            .tcp_keepalive_retries(3)
             .pool_idle_timeout(Duration::from_secs(90))
             .connect_timeout(Duration::from_secs(10));
         // reqwest has one fixed ping interval. Use Go's repeat interval to
@@ -226,6 +239,22 @@ impl Clients {
         })
     }
     async fn resolved(&self, url: &Url, choice: Option<&str>) -> Result<Route, FetchError> {
+        self.resolve_with(
+            url,
+            choice,
+            tokio::net::lookup_host((url.domain().unwrap_or_default(), 0)),
+        )
+        .await
+    }
+    async fn resolve_with<I>(
+        &self,
+        url: &Url,
+        choice: Option<&str>,
+        lookup: impl Future<Output = std::io::Result<I>>,
+    ) -> Result<Route, FetchError>
+    where
+        I: Iterator<Item = std::net::SocketAddr>,
+    {
         let mut route = self.route(url, choice)?;
         if choice.is_none_or(|s| s.trim().is_empty())
             && route
@@ -233,7 +262,7 @@ impl Clients {
                 .as_ref()
                 .is_some_and(|p| p.scheme() != "socks5h")
             && let Some(name) = url.domain()
-            && self.on_lan(name).await
+            && self.on_lan(name, lookup).await
         {
             route.proxy = None;
         }
@@ -317,13 +346,15 @@ impl Clients {
             .await
             .map(DirectClient::into_client)
     }
-    async fn on_lan(&self, name: &str) -> bool {
+    async fn on_lan<I>(&self, name: &str, lookup: impl Future<Output = std::io::Result<I>>) -> bool
+    where
+        I: Iterator<Item = std::net::SocketAddr>,
+    {
         if let Some((at, local)) = self.local.lock().unwrap().get(name).copied()
             && at.elapsed() < Duration::from_secs(60)
         {
             return local;
         }
-        let lookup = tokio::net::lookup_host((name, 0));
         let local = match timeout(Duration::from_millis(400), lookup).await {
             Ok(Ok(mut ips)) => ips
                 .next()
@@ -415,22 +446,41 @@ impl Clients {
     /// non-following client directly. No cross-origin redirect can reach it.
     pub async fn send(
         &self,
+        request: Request,
+        choice: Option<&str>,
+    ) -> Result<Response, SendError> {
+        self.send_inner(request, choice, None).await
+    }
+
+    /// 5d-5 supplies one absolute deadline across DNS and same-origin hops.
+    /// No deadline is imposed on the response stream. A failure before headers
+    /// evicts only this handle, even if another attempt already replaced it.
+    pub async fn send_until(
+        &self,
+        request: Request,
+        choice: Option<&str>,
+        deadline: Instant,
+    ) -> Result<Response, SendError> {
+        self.send_inner(request, choice, Some(deadline)).await
+    }
+    async fn send_inner(
+        &self,
         mut request: Request,
         choice: Option<&str>,
+        deadline: Option<Instant>,
     ) -> Result<Response, SendError> {
         let started = Instant::now();
         let budget = request.timeout().copied();
         let can_replay = request.body().is_none_or(|body| body.as_bytes().is_some());
         let mut hops = 0;
         loop {
-            let route = self
-                .resolved(request.url(), choice)
-                .await
+            let route = before_headers(deadline, self.resolved(request.url(), choice))
+                .await?
                 .map_err(|_| SendError::Policy)?;
-            let client = self
+            let handle = self
                 .cached(route.for_body(&request))
-                .map_err(|_| SendError::Policy)?
-                .into_client();
+                .map_err(|_| SendError::Policy)?;
+            let client = handle.as_ref().clone().into_client();
             if let Some(limit) = budget {
                 *request.timeout_mut() = Some(
                     limit
@@ -441,13 +491,19 @@ impl Clients {
             let next = request
                 .try_clone()
                 .unwrap_or_else(|| redirect_template(&request));
-            let response = client.execute(request).await.map_err(|e| {
-                if e.is_timeout() {
-                    SendError::Timeout
-                } else {
-                    SendError::Network
+            let response = match before_headers(deadline, client.execute(request)).await {
+                Ok(Ok(response)) => response,
+                failure => {
+                    self.pool
+                        .lock()
+                        .unwrap()
+                        .retain(|(_, current)| !Arc::ptr_eq(current, &handle));
+                    return Err(match failure {
+                        Ok(Err(err)) if !err.is_timeout() => SendError::Network,
+                        _ => SendError::Timeout,
+                    });
                 }
-            })?;
+            };
             let code = response.status().as_u16();
             if !matches!(code, 301 | 302 | 303 | 307 | 308) {
                 return Ok(response);
@@ -461,22 +517,42 @@ impl Clients {
     }
 }
 
+async fn before_headers<T>(
+    deadline: Option<Instant>,
+    op: impl Future<Output = T>,
+) -> Result<T, SendError> {
+    let Some(at) = deadline else {
+        return Ok(op.await);
+    };
+    if Instant::now() >= at {
+        return Err(SendError::Timeout);
+    }
+    tokio::time::timeout_at(at, op)
+        .await
+        .map_err(|_| SendError::Timeout)
+}
+
 impl Outbound for Clients {
     fn client(&self, url: &Url, proxy: Option<&str>) -> Result<ClientBuilder, FetchError> {
         self.route(url, proxy)?.builder()
     }
 
     fn for_request<'a>(&'a self, url: &'a Url, choice: Option<&'a str>) -> ClientFuture<'a> {
-        Box::pin(async move { self.cached(self.resolved(url, choice).await?) })
+        Box::pin(async move {
+            Ok(self
+                .cached(self.resolved(url, choice).await?)?
+                .as_ref()
+                .clone())
+        })
     }
     fn shared(&self, url: &Url, proxy: Option<&str>) -> Result<DirectClient, FetchError> {
-        self.cached(self.route(url, proxy)?)
+        Ok(self.cached(self.route(url, proxy)?)?.as_ref().clone())
     }
 }
 
 impl Clients {
-    fn cached(&self, route: Route) -> Result<DirectClient, FetchError> {
-        let find = |pool: &mut VecDeque<(Route, DirectClient)>| {
+    fn cached(&self, route: Route) -> Result<Arc<DirectClient>, FetchError> {
+        let find = |pool: &mut VecDeque<(Route, Arc<DirectClient>)>| {
             let index = pool.iter().rposition(|(key, _)| key == &route)?;
             let entry = pool.remove(index)?;
             let client = entry.1.clone();
@@ -486,7 +562,7 @@ impl Clients {
         if let Some(client) = find(&mut self.pool.lock().unwrap()) {
             return Ok(client);
         }
-        let client = DirectClient::build(route.builder()?)?;
+        let client = Arc::new(DirectClient::build(route.builder()?)?);
         let mut pool = self.pool.lock().unwrap();
         if let Some(other) = find(&mut pool) {
             return Ok(other);

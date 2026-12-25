@@ -1,0 +1,118 @@
+use super::*;
+use std::{cell::Cell, net::SocketAddr};
+use tokio::time::advance;
+
+#[tokio::test(start_paused = true)]
+async fn lan_ttl_capacity_and_deadline() {
+    let clients = Clients::new("http://proxy.invalid:8080");
+    let calls = Cell::new(0usize);
+    let lookup = || async {
+        calls.set(calls.get() + 1);
+        Ok(["127.0.0.1:0".parse::<SocketAddr>().unwrap()].into_iter())
+    };
+    assert!(clients.on_lan("test", lookup()).await);
+    advance(Duration::from_millis(59999)).await;
+    assert!(clients.on_lan("test", lookup()).await);
+    assert_eq!(calls.get(), 1);
+    advance(Duration::from_millis(1)).await;
+    assert!(clients.on_lan("test", lookup()).await);
+    assert_eq!(calls.get(), 2);
+    for i in 0..255 {
+        assert!(clients.on_lan(&i.to_string(), lookup()).await);
+    }
+    assert_eq!(clients.local.lock().unwrap().len(), 256);
+    assert!(clients.on_lan("overflow", lookup()).await);
+    assert_eq!(clients.local.lock().unwrap().len(), 1);
+    assert!(clients.on_lan("test", lookup()).await);
+    assert_eq!(calls.get(), 259);
+    let before = Instant::now();
+    let pending = std::future::pending::<std::io::Result<std::vec::IntoIter<SocketAddr>>>();
+    assert!(!clients.on_lan("hung", pending).await);
+    assert_eq!(before.elapsed(), Duration::from_millis(400));
+}
+
+#[tokio::test]
+async fn inherited_socks_does_not_poll_the_resolver() {
+    let calls = Cell::new(0usize);
+    let url = "https://test.invalid/".parse().unwrap();
+    for scheme in ["socks5", "socks5h", "http"] {
+        let clients = Clients::with_proxies(
+            "",
+            Proxies {
+                https: format!("{scheme}://proxy.invalid:1080"),
+                ..Default::default()
+            },
+        );
+        let route = clients
+            .resolve_with(&url, None, async {
+                calls.set(calls.get() + 1);
+                Ok(["127.0.0.1:0".parse().unwrap()].into_iter())
+            })
+            .await
+            .unwrap();
+        if scheme == "http" {
+            assert_eq!(calls.get(), 1);
+            assert!(route.proxy.is_none());
+        } else {
+            assert_eq!(calls.get(), 0);
+            assert_eq!(route.proxy.unwrap().scheme(), "socks5h");
+        }
+    }
+}
+
+#[test]
+fn health_policy_covers_coding_contexts_and_exact_upload_boundary() {
+    let pool = Clients::new("direct");
+    for (length, upload) in [(65536, false), (512 * 1024 - 1, false), (512 * 1024, true)] {
+        let mut req = Request::new(Method::POST, "https://test.invalid/".parse().unwrap());
+        *req.body_mut() = Some(vec![0u8; length].into());
+        let route = pool.route(req.url(), None).unwrap().for_body(&req);
+        assert_eq!(route.health == Health::Upload, upload);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_the_failed_handle_is_retired_before_headers() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    assert!(!matches!(addr.port(), 3425 | 3430));
+    let url: Url = format!("http://{addr}/").parse().unwrap();
+    let clients = Arc::new(Clients::new("direct"));
+    let origin = || clients.cached(clients.route(&url, None).unwrap()).unwrap();
+    for mode in ["timeout", "network", "replaced"] {
+        let original = origin();
+        let owner = clients.clone();
+        let req = Request::new(Method::GET, url.clone());
+        let until = Instant::now() + Duration::from_secs(5);
+        let op = tokio::spawn(async move { owner.send_until(req, None, until).await });
+        let (stream, _) = listener.accept().await.unwrap();
+        if mode == "replaced" {
+            clients.retire(&url, None).unwrap();
+        }
+        let current = origin();
+        if mode == "network" {
+            drop(stream);
+        } else {
+            advance(Duration::from_secs(5)).await;
+        }
+        let failure = op.await.unwrap().unwrap_err();
+        assert_eq!(
+            failure,
+            if mode == "network" {
+                SendError::Network
+            } else {
+                SendError::Timeout
+            }
+        );
+        assert!(!Arc::ptr_eq(&original, &origin()));
+        assert_eq!(Arc::ptr_eq(&current, &origin()), mode == "replaced");
+    }
+    let request = Request::new(Method::GET, url);
+    assert_eq!(
+        clients
+            .send_until(request, None, Instant::now())
+            .await
+            .unwrap_err(),
+        SendError::Timeout
+    );
+}

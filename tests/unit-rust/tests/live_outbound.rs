@@ -1,5 +1,7 @@
 #[path = "live_outbound/http2.rs"]
 mod http2;
+#[path = "live_outbound/keepalive.rs"]
+mod keepalive;
 #[path = "live_outbound/redirect.rs"]
 mod redirect;
 #[path = "live_outbound/socks.rs"]
@@ -183,6 +185,42 @@ async fn recent_hit_survives_a_full_pool_but_an_idle_origin_is_evicted() {
     assert_eq!(cold.count(), 2);
     hot.stop().await;
     cold.stop().await;
+}
+
+#[test]
+fn no_proxy_cidr_boundaries_on_both_address_families() {
+    for (network, inside, outside, bad) in [
+        (
+            "2001:db8:1234::/48",
+            "[2001:db8:1234:ffff::1]",
+            "[2001:db8:1235::1]",
+            "2001:db8:1234:ffff::1/129",
+        ),
+        (
+            "192.0.2.128/25",
+            "192.0.2.128",
+            "192.0.2.127",
+            "192.0.2.128/33",
+        ),
+    ] {
+        for (rule, host, expected) in [
+            (network, inside, None),
+            (network, outside, Some(8901)),
+            (bad, inside, Some(8901)),
+        ] {
+            let pool = Clients::with_proxies(
+                "",
+                Proxies {
+                    https: "proxy.invalid:8901".into(),
+                    no_proxy: rule.into(),
+                    ..Default::default()
+                },
+            );
+            let url = format!("https://{host}/").parse().unwrap();
+            let actual = pool.proxy(&url, None, &[]).unwrap().and_then(|p| p.port());
+            assert_eq!(actual, expected, "{rule} for {host}");
+        }
+    }
 }
 
 #[test]
