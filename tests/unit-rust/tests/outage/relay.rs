@@ -413,3 +413,57 @@ fn overflow_phrases() {
         Reason::Overflow
     );
 }
+
+#[test]
+fn quota_bounds() {
+    use moepie_core::allowance::{Allowance, Limit};
+    for code in [
+        "limit reached|1767225610",
+        "usage_limit_reached",
+        "RESOURCE_EXHAUSTED",
+    ] {
+        assert_eq!(one(502, code).reason, Reason::Quota);
+    }
+    for (hours, expected) in [(3, 3), (365 * 24, 8 * 24)] {
+        let a = Allowance {
+            limits: vec![Limit {
+                used: 100.,
+                resets: Some(now() + secs(hours * 3600)),
+                span: secs(604800),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let d = classify(
+            Target {
+                vendor: Vendor::Claude,
+                agent: "claude",
+                ..target()
+            },
+            Reply {
+                status: 502,
+                body: b"bad gateway",
+                headers: &HeaderMap::new(),
+                now: now(),
+            },
+            &Options {
+                allowance: Some(&a),
+                ..Default::default()
+            },
+            &RestTable::default(),
+        )
+        .unwrap();
+        let r = d.rest.unwrap();
+        assert_eq!(r.by, By::Window);
+        assert_eq!(r.until, now() + secs(expected * 3600));
+    }
+    for (scope, days) in [("monthly", 35), ("daily", 8)] {
+        let d = one(
+            429,
+            &format!(
+                r#"{{"error":{{"message":"{scope} quota exceeded","resets_in_seconds":8640000}}}}"#
+            ),
+        );
+        assert_eq!(d.rest.unwrap().until, now() + secs(days * 86400));
+    }
+}
