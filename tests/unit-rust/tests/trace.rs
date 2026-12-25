@@ -300,6 +300,38 @@ fn placeholder_yields_to_route() {
     assert_eq!(t.snapshot(OWNER, 0).unwrap().routes[1].result.status, 408);
 }
 #[tokio::test(start_paused = true)]
+async fn browser_key_cannot_read_even_its_own_session() {
+    let home = TestSandbox::new();
+    let store = KeyStore::create(&home.path(FILE_NAME)).unwrap();
+    let key = store.add("extension", NewKey::Browser).unwrap();
+    let who = store.check(key.secret(), Timestamp::UNIX_EPOCH).unwrap();
+    assert!(who.browser);
+    let t = Trace::new(clock());
+    let mut r = t.begin(Start {
+        session: "s",
+        key_id: &who.key_id,
+        ..Default::default()
+    });
+    r.routed(Plan::default());
+    for origin in [Origin::Local, Origin::Shared] {
+        let reader = Reader {
+            origin,
+            who: Some(&who),
+        };
+        assert_eq!(
+            t.latest(reader, "s", 0, Duration::ZERO).await.unwrap_err(),
+            Denied::Forbidden
+        );
+        assert_eq!(t.snapshot(reader, 0).unwrap_err(), Denied::Forbidden);
+        assert_eq!(t.active(reader).unwrap_err(), Denied::Forbidden);
+        assert_eq!(
+            t.poll(reader, 0, Duration::ZERO).await.unwrap_err(),
+            Denied::Forbidden
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn owner_only_and_scoped_session() {
     let t = Trace::new(clock());
     for origin in [Origin::Remote, Origin::Shared, Origin::Proxied] {

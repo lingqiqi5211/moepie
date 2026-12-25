@@ -67,7 +67,18 @@ impl Reader<'_> {
     fn restricted(self) -> bool {
         self.who.is_some_and(|w| w.restricted() || w.limited())
     }
+    fn authorize(self) -> Result<(), Denied> {
+        if self.who.is_some_and(|who| who.browser) {
+            return Err(Denied::Forbidden);
+        }
+        match self.origin {
+            Origin::Local => Ok(()),
+            Origin::Shared if self.who.is_some() => Ok(()),
+            _ => Err(Denied::Forbidden),
+        }
+    }
     fn owner(self) -> Result<(), Denied> {
+        self.authorize()?;
         if self.origin != Origin::Local {
             return Err(Denied::Forbidden);
         }
@@ -186,11 +197,7 @@ impl Trace {
         after: u64,
         wait: Duration,
     ) -> Result<Latest, Denied> {
-        if reader.origin != Origin::Local
-            && !(reader.origin == Origin::Shared && reader.who.is_some())
-        {
-            return Err(Denied::Forbidden);
-        }
+        reader.authorize()?;
         let session = store::session_id(session).ok_or(Denied::MissingSession)?;
         let only = reader
             .who
