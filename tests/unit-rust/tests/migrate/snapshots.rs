@@ -361,5 +361,6 @@ fn snapshots_report_cleanup_errors_without_changing_the_upgrade_error() {
     fs::remove_file(blocked).unwrap();
     let latest = failed(&env);
     assert_eq!(copies(&root), [latest].into());
+    assert_eq!(json(index(&root))["retiring"], serde_json::json!([]));
     assert_eq!(image(&root), original);
 }

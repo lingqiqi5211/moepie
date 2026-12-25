@@ -10,7 +10,8 @@ fn current_drive_config_locates_installed_and_portable_data() {
     let drive = current.components().next().unwrap();
     let rooted: std::path::PathBuf = expected.components().skip(1).collect();
     let literal = moepie_cli::config_home(&env.home, Some("/c/Users/alice/.config".into()));
-    assert_eq!(literal, current.join(r"\c\Users\alice\.config"));
+    let drive_root = current.ancestors().last().unwrap();
+    assert_eq!(literal, drive_root.join(r"c\Users\alice\.config"));
     // The test runner can keep its temp directory on a different drive.
     if expected.components().next() != Some(drive) {
         env.config = literal;
