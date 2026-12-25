@@ -31,8 +31,7 @@ impl Fault {
             name: name.unwrap_or_default(),
             prior,
         };
-        let (status, _, refusal) = body::assess(vendor, 200, raw, Some(event), value)?;
-        Some(Self { status, refusal })
+        body::assess(vendor, 200, raw, Some(event), value).map(Self::from)
     }
     pub fn whole(
         vendor: Vendor,
@@ -42,8 +41,16 @@ impl Fault {
         value: &Value,
     ) -> Option<Self> {
         let status = body::effective_status(status, headers);
-        let (status, _, refusal) = body::assess(vendor, status, raw, None, value)?;
-        Some(Self { status, refusal })
+        body::assess(vendor, status, raw, None, value).map(Self::from)
+    }
+}
+
+impl From<body::Verdict> for Fault {
+    fn from(found: body::Verdict) -> Self {
+        Self {
+            status: found.status,
+            refusal: found.refusal,
+        }
     }
 }
 

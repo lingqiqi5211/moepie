@@ -241,13 +241,21 @@ pub(super) fn decoded(body: &[u8], json: &Value) -> String {
     }
     let head = super::wire::bounded(body);
     let mut s = String::from_utf8_lossy(head).into_owned();
-    if head.len() < body.len() {
-        // A long body may echo the request ahead of its message.
-        s.insert_str(0, &format!("{}\n", super::wire::said(json).unwrap_or("")));
-    } else if s.contains("\\u") {
+    if head.len() == body.len() && s.contains("\\u") {
         append(json, &mut s)
     }
-    super::wire::prefix(&s).replace(
+    if head.len() < body.len() || super::wire::prefix(&s).len() < s.len() {
+        // A long body may echo the request ahead of its message.
+        s.insert_str(0, &format!("{}\n", super::wire::said(json).unwrap_or("")));
+    }
+    let cut = super::wire::prefix(&s);
+    // The caller knows when the body was cut. Decoded strings end at a word.
+    let s = if head.len() == body.len() && cut.len() < s.len() {
+        super::redact::whole_words(cut)
+    } else {
+        cut
+    };
+    s.replace(
         "while the credits route takes the same sign-in, so the account is not signed out",
         "",
     )

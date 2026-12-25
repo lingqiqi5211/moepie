@@ -2,6 +2,8 @@
 mod cases;
 #[path = "outage/edges.rs"]
 mod edges;
+#[path = "outage/redaction.rs"]
+mod redaction;
 #[path = "outage/relay.rs"]
 mod relay;
 use jiff::{Timestamp, tz::TimeZone};

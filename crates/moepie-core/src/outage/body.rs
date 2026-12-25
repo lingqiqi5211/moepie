@@ -9,6 +9,9 @@ use reqwest::header::HeaderMap;
 use serde_json::Value;
 
 pub(super) const EMPTY: &str = "an empty reply (the model answered nothing; try again)";
+pub(super) const FINISH_FAILED: &str = "the reply ended with finish_reason \"error\"";
+pub(super) const EMPTY_COMPLETED: &str =
+    "the reply completed with nothing in it and counted no tokens";
 const BLOCKED: &str = "the provider's network firewall blocked requests from this IP; wait a while, or switch to another network or proxy";
 const VERIFY: &str = "this Google account needs to be verified";
 const GONE: &str = "the model's reasoning was stuck in a loop before it said anything; asked again";
@@ -116,7 +119,8 @@ fn policy(vendor: Vendor, v: &Value) -> Option<String> {
         .filter(|c| !c.is_empty())
         .or_else(|| e["type"].as_str())
         .unwrap_or_default();
-    let msg = super::wire::prefix(e["message"].as_str().unwrap_or_default()).trim();
+    let full = e["message"].as_str().unwrap_or_default().trim();
+    let msg = super::wire::prefix(full);
     let reason = match filter(code) {
         Some(r) => r,
         None if POLICY_CODE.is_match(code) || SENSITIVE_CODE.is_match(code) => code,
@@ -130,7 +134,8 @@ fn policy(vendor: Vendor, v: &Value) -> Option<String> {
     Some(if msg.is_empty() {
         safety(reason)
     } else {
-        format!("{} — {msg}", safety(reason))
+        // Redaction needs the whole message to see where it was cut.
+        format!("{} — {}", safety(reason), clean(full, 1000))
     })
 }
 fn some(v: &Value) -> bool {
@@ -220,7 +225,7 @@ fn refused(v: &Value, event: Option<&str>) -> Option<String> {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            details.push(clip(
+            details.push(clean(
                 &s.split_whitespace().collect::<Vec<_>>().join(" "),
                 200,
             ))
@@ -277,6 +282,8 @@ fn refused(v: &Value, event: Option<&str>) -> Option<String> {
 pub(super) struct ErrorBody {
     pub status: u16,
     pub words: String,
+    /// `words` ends where the scan did, perhaps inside a word.
+    pub cut: bool,
     pub json: Value,
     pub refusal: Option<String>,
 }
@@ -360,13 +367,22 @@ pub(super) fn parse(
 ) -> Option<ErrorBody> {
     let (wire, json) = super::wire::parse(body);
     let event = event.map(|name| StreamEvent { name, prior: false });
-    let (status, words, refusal) = assess(vendor, status, wire.as_bytes(), event, &json)?;
+    let found = assess(vendor, status, wire.as_bytes(), event, &json)?;
     Some(ErrorBody {
-        status,
-        words,
+        status: found.status,
+        words: found.words,
+        cut: found.cut,
         json,
-        refusal,
+        refusal: found.refusal,
     })
+}
+
+/// What `assess` finds. The caller keeps the JSON it was read from.
+pub(super) struct Verdict {
+    pub status: u16,
+    pub words: String,
+    pub cut: bool,
+    pub refusal: Option<String>,
 }
 
 pub(super) struct StreamEvent<'a> {
@@ -380,7 +396,7 @@ pub(super) fn assess(
     body: &[u8],
     event: Option<StreamEvent<'_>>,
     v: &Value,
-) -> Option<(u16, String, Option<String>)> {
+) -> Option<Verdict> {
     let prior = event.as_ref().is_some_and(|e| e.prior);
     let event = event.map(|e| e.name);
     let mut refusal = if status >= 400 {
@@ -389,6 +405,7 @@ pub(super) fn assess(
         None
     };
     let mut words = decoded(body, v);
+    let mut cut = super::wire::bounded(body).len() < body.len();
     if (200..400).contains(&status) {
         if !v.is_object() {
             return None;
@@ -425,7 +442,7 @@ pub(super) fn assess(
                     .any(|c| c["finish_reason"] == "error")
             {
                 status = 502;
-                words = "the reply ended with finish_reason \"error\"".into();
+                (words, cut) = (FINISH_FAILED.into(), false);
             }
         } else if explicit || has_error || event.is_some() && some(e) {
             if event.is_some() {
@@ -444,7 +461,7 @@ pub(super) fn assess(
             .any(|c| c["finish_reason"] == "error")
         {
             status = 502;
-            words = "the reply ended with finish_reason \"error\"".into();
+            (words, cut) = (FINISH_FAILED.into(), false);
         } else if !prior
             && kind == "response.completed"
             && v["response"]["status"] != "incomplete"
@@ -454,7 +471,7 @@ pub(super) fn assess(
                 .is_some_and(|u| u.values().all(|v| v.as_u64().unwrap_or(0) == 0))
         {
             status = 502;
-            words = "the reply completed with nothing in it and counted no tokens".into();
+            (words, cut) = (EMPTY_COMPLETED.into(), false);
         } else {
             refusal = refusal.or_else(|| refused(v, event));
         }
@@ -464,7 +481,12 @@ pub(super) fn assess(
             return None;
         }
     }
-    Some((status, words, refusal))
+    Some(Verdict {
+        status,
+        words,
+        cut,
+        refusal,
+    })
 }
 
 pub(super) fn verification(s: &str, v: &Value) -> bool {
@@ -478,7 +500,7 @@ pub(super) fn verification(s: &str, v: &Value) -> bool {
 }
 fn google_link(link: &str) -> bool {
     !link.contains(['\\', '"', '<', '>'])
-        && !link.contains(char::is_whitespace)
+        && !link.contains(|c: char| c.is_whitespace() || c.is_control())
         && reqwest::Url::parse(link).is_ok_and(|u| {
             u.scheme() == "https"
                 && u.username().is_empty()
@@ -487,13 +509,10 @@ fn google_link(link: &str) -> bool {
                     .is_some_and(|h| h == "google.com" || h.ends_with(".google.com"))
         })
 }
-fn advice_link(s: &str) -> Option<&str> {
-    Some(
-        VERIFY_LINK
-            .captures(super::wire::prefix(s))?
-            .get(1)?
-            .as_str(),
-    )
+fn advice_links(s: &str) -> impl Iterator<Item = &str> {
+    VERIFY_LINK
+        .captures_iter(super::wire::prefix(s))
+        .filter_map(|m| Some(m.get(1)?.as_str()))
 }
 pub(super) fn verify_link(b: &ErrorBody) -> Option<&str> {
     let details = rows(&b.json["error"]["details"]);
@@ -522,8 +541,8 @@ pub(super) fn verify_link(b: &ErrorBody) -> Option<&str> {
             ]
             .into_iter()
             .flatten()
-            .find_map(advice_link)
-            .filter(|s| google_link(s))
+            .flat_map(advice_links)
+            .find(|s| google_link(s))
         })
 }
 pub(super) fn verify_message(b: &ErrorBody, msg: &str) -> String {
@@ -565,8 +584,20 @@ pub(super) fn message(b: &ErrorBody) -> String {
     }
     msg
 }
+fn led(status: &str, said: &str) -> String {
+    if status.is_empty() {
+        said.into()
+    } else {
+        format!("{status}: {said}")
+    }
+}
 fn detail(b: &ErrorBody) -> String {
     let v = &b.json;
+    let words = if b.cut {
+        super::redact::whole_words(&b.words)
+    } else {
+        &b.words
+    };
     let fallback = reqwest::StatusCode::from_u16(b.status)
         .ok()
         .and_then(|s| s.canonical_reason())
@@ -574,7 +605,7 @@ fn detail(b: &ErrorBody) -> String {
     let blocked = EDGE_BLOCKED.is_match(&b.words)
         && !b.words.contains("restricted this account")
         && !b.words.contains("ZCode's risk control");
-    if let Some(page) = super::details::markup(&b.words, blocked) {
+    if let Some(page) = super::details::markup(words, blocked) {
         let hint = if blocked {
             format!(" — {BLOCKED}")
         } else {
@@ -583,7 +614,7 @@ fn detail(b: &ErrorBody) -> String {
         return if page.is_empty() {
             fallback.into()
         } else {
-            clip(&format!("{fallback}: {page}{hint}"), 300)
+            clip(&led(fallback, &format!("{page}{hint}")), 300)
         };
     }
     if blocked {
@@ -604,8 +635,8 @@ fn detail(b: &ErrorBody) -> String {
             "{fallback}: refused with no details (an empty reply, often from a firewall or proxy in front of the API rather than the API itself)"
         );
     }
-    let line = b.words.split_whitespace().collect::<Vec<_>>().join(" ");
-    safe(&format!("{fallback}: {line}"))
+    let line = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    safe(&led(fallback, &line))
 }
 
 /// Preserve the retry facts before a protocol adapter replaces the body.
