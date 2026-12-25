@@ -1,13 +1,9 @@
-use super::{Decoder, Error, Event, Protocol, Stop, Value, index, string, usage};
-use crate::{
-    ir::{Opaque, Usage},
-    reply::kind::*,
-};
+use super::{Decoder, Error, Event, Protocol, Stop, Value, index, string};
+use crate::{ir::Opaque, reply::kind::*};
 
 #[derive(Default)]
 pub(super) struct State {
     pub stopped: bool,
-    usage: Usage,
     inline: std::collections::HashSet<u64>,
 }
 
@@ -23,29 +19,7 @@ impl Decoder {
         if !v.is_object() {
             return;
         }
-        let mut counters = usage::read(v, Protocol::Messages);
-        // Some relays zero-fill the unused input counts on output deltas.
-        let prev = self.messages.usage;
-        for (value, prior) in [
-            (&mut counters.input, prev.input),
-            (&mut counters.output, prev.output),
-            (&mut counters.cache_read, prev.cache_read),
-            (&mut counters.cache_write, prev.cache_write),
-            (&mut counters.cache_write_1h, prev.cache_write_1h),
-        ] {
-            if *value == Some(0) && prior.is_some() {
-                *value = None;
-            }
-        }
-        self.messages.usage.update(counters);
-        let mut u = self.messages.usage;
-        u.input = Some(
-            u.input
-                .unwrap_or_default()
-                .saturating_add(u.cache_read.unwrap_or_default())
-                .saturating_add(u.cache_write.unwrap_or_default()),
-        );
-        out.push(Event::Usage(u));
+        out.push(Event::Usage(self.counters.observe(Protocol::Messages, v)));
     }
 
     fn message_reason(&mut self, reason: &str, out: &mut Vec<Event>) {

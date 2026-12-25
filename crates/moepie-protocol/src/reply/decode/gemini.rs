@@ -1,6 +1,6 @@
 //! A candidate needs a finishReason. Usage can precede it or arrive on a
 //! separate final chunk, so end the translated reply only at EOF.
-use super::{Decoder, Error, Event, Protocol, Stop, Value, array, string, usage};
+use super::{Decoder, Error, Event, Protocol, Stop, Value, array, string};
 use crate::{gemini, ir::Search, request::arguments, signature};
 
 type Sink = Box<dyn Fn(&str) -> bool + Send + Sync>;
@@ -106,7 +106,9 @@ impl Decoder {
         // promptFeedback without a candidate carries no answer. A safety
         // finishReason on a candidate is different and maps to Stop::Filter.
         if v["usageMetadata"].is_object() {
-            out.push(Event::Usage(usage::read(&v["usageMetadata"], self.wire)));
+            out.push(Event::Usage(
+                self.counters.observe(self.wire, &v["usageMetadata"]),
+            ));
         }
         Ok(())
     }

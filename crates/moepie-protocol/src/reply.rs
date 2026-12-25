@@ -1,4 +1,6 @@
 //! Incremental reply translation. No clocks, sockets, tasks or retry policy.
+mod accumulator;
+pub use accumulator::UsageAccumulator;
 mod arguments;
 pub use messages::{Messages, failure as messages_failure};
 mod custom;

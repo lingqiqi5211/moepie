@@ -1,7 +1,9 @@
 mod gemini;
 mod media;
 mod messages;
-use super::{Error, Event, LIMIT, arguments::Arguments, checked, kind::*, thought::Thought, usage};
+use super::{
+    Error, Event, LIMIT, UsageAccumulator, arguments::Arguments, checked, kind::*, thought::Thought,
+};
 use crate::{
     Protocol, array,
     chat::tidy::Slots,
@@ -55,6 +57,7 @@ pub(super) struct Decoder {
     pub(super) client: Protocol,
     media: media::State,
     messages: messages::State,
+    counters: UsageAccumulator,
     choice: Option<u64>,
     calls: Vec<Arguments>,
     chat_slots: Slots,
@@ -85,6 +88,7 @@ impl Decoder {
             started: false,
             answered: false,
             messages: messages::State::default(),
+            counters: UsageAccumulator::default(),
             choice: None,
             calls: Vec::new(),
             chat_slots: Slots::default(),
@@ -285,7 +289,7 @@ impl Decoder {
             }
         }
         if v["usage"].is_object() {
-            out.push(Event::Usage(usage::read(&v["usage"], self.wire)));
+            out.push(Event::Usage(self.counters.observe(self.wire, &v["usage"])));
         }
         Ok(())
     }
@@ -460,7 +464,9 @@ impl Decoder {
         }
         self.start(response, out);
         if response["usage"].is_object() && !matches!(kind, COMPLETED | INCOMPLETE) {
-            out.push(Event::Usage(usage::read(&response["usage"], self.wire)));
+            out.push(Event::Usage(
+                self.counters.observe(self.wire, &response["usage"]),
+            ));
         }
         match kind {
             TEXT | "response.refusal.delta" => {
@@ -528,7 +534,7 @@ impl Decoder {
             Stop::End
         };
         out.push(Event::Stop(stop));
-        out.push(Event::Usage(usage::read(&v["usage"], self.wire)));
+        out.push(Event::Usage(self.counters.observe(self.wire, &v["usage"])));
         out.push(Event::Complete);
         Ok(())
     }
