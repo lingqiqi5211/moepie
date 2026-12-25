@@ -1,5 +1,9 @@
+#[path = "plan/matrix.rs"]
+mod matrix;
 #[path = "plan/reference.rs"]
 mod reference;
+#[path = "plan/review.rs"]
+mod review;
 
 use jiff::{Timestamp, tz::TimeZone};
 use moepie_core::{

@@ -1,0 +1,456 @@
+use super::*;
+use serde_json::value::to_raw_value;
+
+fn fallback() -> ProviderSettings {
+    let mut a = provider("a", &["x"]);
+    a.routing
+        .insert("fallback".into(), to_raw_value(&["b/y"]).unwrap());
+    a
+}
+
+#[test]
+fn direct_policy_and_fallback_flags_are_per_provider() {
+    for (default, sink, no_sink, expected) in [
+        (false, false, false, false),
+        (true, false, false, true),
+        (true, false, true, false),
+        (false, true, false, true),
+    ] {
+        let mut a = fallback();
+        a.routing
+            .insert("sink".into(), to_raw_value(&sink).unwrap());
+        a.routing
+            .insert("noSink".into(), to_raw_value(&no_sink).unwrap());
+        let mut f = Fixture::build(
+            vec![a, provider("b", &["y"])],
+            json!({}),
+            Preferences::default(),
+        );
+        f.defaults.sink = default;
+        let p = f.run("a/x").unwrap();
+        assert_eq!(ids(&p), ["a", "b"]);
+        assert!(!p.order[0].fallback);
+        assert!(p.order[1].fallback);
+        assert_eq!(p.order[0].policy.sink, expected);
+        assert_eq!(p.order[1].policy.sink, default);
+    }
+}
+
+#[test]
+fn restricted_fallback_cannot_hide_the_primary_bar() {
+    let mut a = fallback();
+    a.keys[0].models = Some(vec!["other".into()]);
+    let f = Fixture::build(
+        vec![a, provider("b", &["y"])],
+        json!({}),
+        Preferences::default(),
+    );
+    let mut who = identity();
+    who.models = vec!["a/x".into()];
+    let mut view = f.view();
+    view.identity = Some(&who);
+    let e = plan(
+        &f.generation,
+        &mut Scheduler::default(),
+        &view,
+        &query("a/x"),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(e.status, 403);
+    assert!(
+        e.message
+            .starts_with("model \"a/x\" is set not to be served by any account or key of a:"),
+        "{}",
+        e.message
+    );
+    assert_eq!(e.left.len(), 1);
+    assert_eq!(e.left[0].detail, "barred");
+}
+
+#[test]
+fn named_group_with_no_permitted_account_returns_an_account_denial() {
+    let f = Fixture::sample(json!([{"id":"team","members":["a/x"]}]));
+    let mut who = identity();
+    who.models = vec!["group/team".into()];
+    who.accounts = vec!["a/other".into()];
+    let mut v = f.view();
+    v.identity = Some(&who);
+    let err = plan(&f.generation, &mut Scheduler::default(), &v, &query("team"))
+        .err()
+        .unwrap();
+    assert_eq!(err.status, 403);
+    assert_eq!(
+        err.message,
+        "The gateway key is not allowed to use any account or key behind this model."
+    );
+    assert!(err.left.is_empty());
+}
+
+#[test]
+fn inactive_logins_neither_match_a_pin_nor_appear_as_choices() {
+    let mut f = Fixture::sample(json!([]));
+    f.readings.accounts.insert(
+        "a".into(),
+        vec![
+            Account {
+                disabled: true,
+                ..login("off")
+            },
+            Account {
+                expires_ms: Some(0),
+                ..login("old")
+            },
+            login("ok"),
+        ],
+    );
+    for pin in ["label-off", "label-old", "missing", "a@old"] {
+        let mut q = query("a/y");
+        q.pin = pin;
+        let e = plan(&f.generation, &mut Scheduler::default(), &f.view(), &q)
+            .err()
+            .unwrap();
+        assert_eq!(e.status, 404);
+        assert_eq!(
+            e.message,
+            format!(
+                "X-Magpie-Account: no account {pin:?} serves this model; its accounts are label-ok"
+            )
+        );
+    }
+}
+
+#[test]
+fn unread_only_holds_an_effective_limit() {
+    let mut f = Fixture::sample(json!([]));
+    f.readings.accounts.insert("a".into(), vec![login("owner")]);
+    for (percent, week, credits, held) in [
+        (0, 0, false, false),
+        (100, 0, false, false),
+        (0, 100, false, false),
+        (0, 99, false, true),
+        (1, 0, false, true),
+        (0, 0, true, true),
+        (80, 100, false, true),
+    ] {
+        f.readings.caps.insert(
+            "a@owner".into(),
+            Cap {
+                percent,
+                windows: [("week".into(), week)].into(),
+                no_credits: credits,
+                unread: "its usage hasn't been read yet".into(),
+            },
+        );
+        if held {
+            let e = f.refusal("a/x");
+            assert_eq!((e.status, e.retry_after), (429, None));
+            assert_eq!(e.left[0].detail, "usage unread");
+        } else {
+            assert_eq!(f.run("a/x").unwrap().order[0].row.key, "a@owner");
+        }
+    }
+}
+
+#[test]
+fn aliases_preserve_effort_and_desktop_numbers() {
+    let f = Fixture::sample(json!([{"id":"team","members":["a/y"]}]));
+    for name in [
+        "anthropic/magpie-3379780992",
+        "mythos-magpie-3379780992",
+        "claude-magpie-3379780992",
+        "magpie-3379780992.anthropic.claude",
+    ] {
+        assert_eq!(f.run(name).unwrap().scope, "a/y");
+    }
+    for (name, scope, effort) in [
+        ("a~y:high", "a/y", "high"),
+        ("group~team:high", "group/team", "high"),
+        ("a~y:off", "a/y", "none"),
+    ] {
+        let p = f.run(name).unwrap();
+        assert_eq!((p.scope.as_str(), p.asked_effort.as_str()), (scope, effort));
+    }
+}
+
+fn disabled_fixture(groups: Value) -> Fixture {
+    Fixture::build(
+        vec![provider("a", &["y"]), provider("b", &["z"])],
+        json!({"groups":groups}),
+        Preferences {
+            disabled_models: vec!["a/y".into()],
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn disabled_members_are_explained_through_patterns_and_nested_groups() {
+    let f = disabled_fixture(json!([
+        {"id":"inner","name":"Inner","members":["a/y"]},
+        {"id":"outer","name":"Outer","members":["group/inner"]},
+        {"id":"match","name":"Match","match":["a/*"]},
+        {"id":"mixed","members":["group/inner","b/z"]},
+        {"id":"empty","match":["absent/*"]},
+        {"id":"cycle","members":["group/cycle"]}
+    ]));
+    assert_eq!(ids(&f.run("mixed").unwrap()), ["b"]);
+    assert_eq!(f.refusal("empty").status, 404);
+    assert_eq!(f.refusal("cycle").status, 404);
+    for group in ["inner", "outer", "match"] {
+        let e = f.refusal(&format!("group/{group}"));
+        assert_eq!(e.status, 403, "{}", e.message);
+        assert!(e.message.contains("is (a/y)"));
+    }
+}
+
+#[test]
+fn disabled_manual_model_by_bare_name() {
+    let e = disabled_fixture(json!([])).refusal("y");
+    assert_eq!(e.status, 403);
+    assert!(e.message.contains("matches \"a/y\""));
+}
+
+#[test]
+fn disabled_login_models_require_a_current_login() {
+    let mut a = provider("a", &["x"]);
+    a.account_only = true;
+    a.keys.clear();
+    let mut f = Fixture::with_accounts(
+        vec![a],
+        json!({"groups":[{"id":"team","match":["a/*"]}]}),
+        Preferences {
+            disabled_models: vec!["a/x".into()],
+            ..Default::default()
+        },
+        &["a"],
+    );
+    for (disabled, expires_ms, status) in [
+        (true, None, 404),
+        (false, Some(0), 404),
+        (false, Some(1), 403),
+    ] {
+        f.readings.accounts.insert(
+            "a".into(),
+            vec![Account {
+                disabled,
+                expires_ms,
+                ..login("owner")
+            }],
+        );
+        for m in ["X", "group/team"] {
+            let e = f.refusal(m);
+            assert_eq!(e.status, status, "{}", e.message);
+            assert_eq!(e.message.contains("a/x"), status == 403);
+        }
+    }
+}
+
+#[test]
+fn credit_limit_does_not_opt_into_an_implicit_group() {
+    let mut f = Fixture::sample(json!([{"id":"team","members":["a/y","b/z"]}]));
+    f.readings.accounts.insert("a".into(), vec![login("owner")]);
+    f.readings.allowances.insert(
+        "a@owner".into(),
+        Allowance {
+            limits: vec![Limit {
+                used: 100.,
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    );
+    f.readings.caps.insert(
+        "a@owner".into(),
+        Cap {
+            no_credits: true,
+            ..Default::default()
+        },
+    );
+    let e = f.refusal("a/y");
+    assert_eq!(e.status, 429);
+    assert!(e.message.starts_with("usage limit reached"));
+    f.readings.caps.get_mut("a@owner").unwrap().percent = 80;
+    assert_eq!(ids(&f.run("a/y").unwrap()), ["b"]);
+}
+
+#[test]
+fn hidden_models_resolve_without_appearing_in_suggestions() {
+    let mut a = provider("a", &["claude-opus-4.6"]);
+    a.discovery
+        .insert("unlisted".into(), to_raw_value(&true).unwrap());
+    let f = Fixture::build(vec![a], json!({}), Preferences::default());
+    for m in ["a~claude-opus-4.6", "a/claude-opus-4-6"] {
+        assert_eq!(f.run(m).unwrap().scope, "a/claude-opus-4.6");
+    }
+    assert!(
+        !f.refusal("claude-typo")
+            .message
+            .contains("a/claude-opus-4.6")
+    );
+}
+
+#[test]
+fn desktop_keeps_a_subscription_unlisted_by_a_group() {
+    let config = json!({"groups":[{"id":"quiet","members":["a/y"],"unlists":true}]});
+    let name = "anthropic/magpie-3379780992";
+    let mut a = provider("a", &["y"]);
+    let key = Fixture::build(vec![a.clone()], config.clone(), Preferences::default());
+    assert_eq!(key.refusal(name).status, 404);
+    assert_eq!(key.run("a~y").unwrap().scope, "a/y");
+    a.account_only = true;
+    a.keys.clear();
+    let mut f = Fixture::with_accounts(vec![a], config, Preferences::default(), &["a"]);
+    f.readings.accounts.insert("a".into(), vec![login("owner")]);
+    assert_eq!(f.run(name).unwrap().order[0].row.key, "a@owner");
+}
+
+#[test]
+fn off_provider_by_bare_name() {
+    let mut p = provider("off", &["solo"]);
+    p.enabled = false;
+    let f = Fixture::build(vec![p], json!({}), Preferences::default());
+    let e = f.refusal("off/solo");
+    assert!(e.message.starts_with("off is switched off in Magpie"));
+    let e = f.refusal("solo");
+    assert_eq!(e.status, 404);
+    assert!(e.message.starts_with("off is switched off in Magpie"));
+    assert!(
+        f.refusal("unrelated")
+            .message
+            .starts_with("magpie knows no model")
+    );
+}
+
+#[test]
+fn unread_at_renewal_is_still_held_but_can_fall_back() {
+    for (primary, asked) in [(provider("a", &["x"]), "group/team"), (fallback(), "a/x")] {
+        let mut f = Fixture::build(
+            vec![primary, provider("b", &["y"])],
+            json!({"groups":[{"id":"team","members":["a/x","b/y"]}]}),
+            Preferences::default(),
+        );
+        for unread in [false, true] {
+            f.readings.budgets.insert(
+                "a".into(),
+                Budget {
+                    limit: 5.,
+                    spent: 5.,
+                    unread,
+                    renew_ms: Some(if unread { 0 } else { 5000 }),
+                    ..Default::default()
+                },
+            );
+            let plan = f.run(asked).unwrap();
+            assert_eq!(ids(&plan), ["b"]);
+            assert_eq!(plan.left[0].reason, Skip::Capped);
+            assert_eq!(
+                plan.left[0].until_ms,
+                Some(if unread { 60000 } else { 5000 })
+            );
+        }
+    }
+}
+
+#[test]
+fn then_does_not_suppress_the_inner_rule() {
+    let mut f = Fixture::sample(json!([
+        {"id":"root","members":["group/inner","b/z"],"routing":"order","rules":[{"use":"b/z","tokens":1},{"use":"a/x","tokens":1}]},
+        {"id":"inner","members":["a/x","a/y"],"routing":"order","rules":[{"use":"a/y","tokens":1}]}
+    ]));
+    f.cool("b", 300);
+    let mut view = f.view();
+    view.facts.tokens = 1;
+    let p = plan(
+        &f.generation,
+        &mut Scheduler::default(),
+        &view,
+        &query("root"),
+    )
+    .unwrap();
+    assert_eq!(p.rules[0].1.then, ["a/x"]);
+    assert_eq!(p.order[0].row.member.model, "y");
+    assert_eq!(p.rules[1].0, "inner");
+}
+
+#[test]
+fn shared_fallback_effort_follows_the_primary_path() {
+    let mut f = Fixture::sample(json!([
+        {"id":"root","members":["a/x","group/inner"],"routing":"order"},
+        {"id":"inner","members":["b/z","a/x"],"routing":"order","rules":[{"use":"b/z","useEffort":"high","tokens":1}]}
+    ]));
+    f.cool("a", 300);
+    let mut view = f.view();
+    view.facts.tokens = 1;
+    let p = plan(
+        &f.generation,
+        &mut Scheduler::default(),
+        &view,
+        &query("root"),
+    )
+    .unwrap();
+    assert_eq!(ids(&p), ["b", "a"]);
+    assert_eq!(p.rules[0].1.use_effort, "high");
+    let levels = ["low".into(), "high".into()];
+    assert_eq!(p.rule_effort(&p.order[0], &levels), "high");
+    assert_eq!(p.order[1].row.member.also[0].via[0].id, "inner");
+    assert_eq!(p.rule_effort(&p.order[1], &levels), "");
+}
+
+#[test]
+fn key_protocol_falls_back_only_when_the_pool_has_no_endpoint() {
+    let mut p = provider("a", &["x"]);
+    p.keys[0].protocol = Some(Protocol::Messages);
+    let f = Fixture::build(vec![p.clone()], json!({}), Preferences::default());
+    let got = f.run("a/x").unwrap();
+    assert_eq!(got.order[0].row.key, f.key("a"));
+    assert!(matches!(&got.order[0].credential,Credential::Key(k) if k.protocol.is_none()));
+    let other = p.add_key("second", None).unwrap();
+    let f = Fixture::build(vec![p.clone()], json!({}), Preferences::default());
+    let got = f.run("a/x").unwrap();
+    assert_eq!(got.order.len(), 1);
+    assert_eq!(got.order[0].row.key, format!("a#{other}"));
+    let mut q = query("a/x");
+    let absent = f.key("a");
+    q.pin = &absent;
+    let e = plan(&f.generation, &mut Scheduler::default(), &f.view(), &q)
+        .err()
+        .unwrap();
+    assert_eq!(e.status, 404);
+    p.keys[1].models = Some(vec!["other".into()]);
+    let f = Fixture::build(vec![p], json!({}), Preferences::default());
+    assert_eq!(f.refusal("a/x").status, 403);
+}
+
+#[test]
+fn protocol_pools_and_plan_lists_are_built_from_the_keys() {
+    let mut a = provider("a", &["x"]);
+    a.endpoints.anthropic.clone_from(&a.endpoints.chat);
+    a.add_key("second", None).unwrap();
+    a.keys[0].protocol = Some(Protocol::Chat);
+    a.keys[1].protocol = Some(Protocol::Messages);
+    let f = Fixture::build(vec![a], json!({}), Preferences::default());
+    let mut q = query("a/x");
+    q.protocol = Protocol::Messages;
+    let p = plan(&f.generation, &mut Scheduler::default(), &f.view(), &q).unwrap();
+    assert_eq!(p.order.len(), 2);
+    assert!(
+        matches!(&p.order[0].credential,Credential::Key(k) if k.protocol==Some(Protocol::Messages))
+    );
+    assert!(p.order[1].row.aside);
+    let mut p = ProviderSettings::from_preset("volcengine", None).unwrap();
+    p.models = vec!["api-only".into()];
+    p.add_key("coding", None).unwrap();
+    let id = p.add_key("metered", None).unwrap();
+    p.set_key_plan(&id, Some("api")).unwrap();
+    let f = Fixture::build(vec![p], json!({}), Preferences::default());
+    let got = f.run("volcengine/api-only").unwrap();
+    assert_eq!(got.order[0].row.key, format!("volcengine#{id}"));
+    assert_eq!(got.left[0].reason, Skip::Planless);
+    let mut q = query("volcengine/api-only");
+    q.pin = &got.left[0].key;
+    let e = plan(&f.generation, &mut Scheduler::default(), &f.view(), &q)
+        .err()
+        .unwrap();
+    assert_eq!(e.status, 404);
+}
