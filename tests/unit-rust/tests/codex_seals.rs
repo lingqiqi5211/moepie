@@ -1,0 +1,359 @@
+use moepie_protocol::quirks::{
+    Rules,
+    codex::{
+        Access, Account, AgentError, Reader, Refusal, Target, VendorOptions, has_sealed_agent,
+        without_unreadable,
+    },
+};
+use serde_json::{Value, json};
+fn target(host: &str, account: Account) -> Target<'_> {
+    Target {
+        rules: Rules::new(host, "", ""),
+        account,
+    }
+}
+fn relay() -> Target<'static> {
+    target("relay.invalid", Account::None)
+}
+fn bytes(v: &Value) -> Vec<u8> {
+    serde_json::to_vec(v).unwrap()
+}
+fn parse(b: Vec<u8>) -> Value {
+    serde_json::from_slice(&b).unwrap()
+}
+fn agent(header: &str) -> Value {
+    json!({"type":"agent_message","id":"ag_1","content":[{"type":"input_text","text":header},{"type":"encrypted_content","encrypted_content":"gAAAAABc-1_=="},{"type":"encrypted_content","encrypted_content":"plain"}]})
+}
+fn body(v: &Value) -> Vec<u8> {
+    bytes(&json!({"input":[v]}))
+}
+
+#[test]
+fn native_agent_detection() {
+    let task = agent("Message Type: NEW_TASK\nx");
+    assert!(has_sealed_agent(&body(&task)));
+    for value in ["gAAAAA", "gAAAAAfoo===", "gAAAAA+", "foreign", "gAAAAA="] {
+        let mut v = task.clone();
+        v["content"][1]["encrypted_content"] = json!(value);
+        assert!(!has_sealed_agent(&body(&v)));
+    }
+    for key in ["TYPE", "Type", "type"] {
+        let b = format!(
+            r#"{{"input":[{{"{key}":"agent\u005fmessage","Content":[{{"type":"encrypted_content","encrypted_content":"gAAAAAb"}}]}}]}}"#
+        );
+        assert!(has_sealed_agent(b.as_bytes()));
+        assert_eq!(
+            relay().for_vendor(b.into_bytes(), VendorOptions::default()),
+            Err(AgentError::SealedTask)
+        );
+    }
+    for b in [
+        body(&json!({"type":"message","content":task["content"]})),
+        body(&json!({"type":"function_call","arguments":task})),
+        body(
+            &json!({"type":"agent_message","content":[{"type":"text","encrypted_content":"gAAAAAb"}]}),
+        ),
+        br#"{"input":"agent_message"}"#.to_vec(),
+        br#"{"agent_message":1}"#.to_vec(),
+        b"agent_message".to_vec(),
+    ] {
+        assert!(!has_sealed_agent(&b));
+    }
+}
+
+#[test]
+fn tasks_require_their_reader() {
+    let b = body(&agent("Message Type: NEW_TASK\nx"));
+    let same = VendorOptions {
+        reader: Reader::SameResponsesRelay,
+        ..Default::default()
+    };
+    assert_eq!(
+        target("relay.invalid", Account::Codex).for_vendor(b.clone(), Default::default()),
+        Ok(b.clone())
+    );
+    assert_eq!(relay().for_vendor(b.clone(), same), Ok(b.clone()));
+    assert_eq!(
+        target("api.openai.com", Account::Other).for_vendor(b.clone(), same),
+        Err(AgentError::SealedTask)
+    );
+    assert_eq!(
+        relay().for_vendor(
+            b.clone(),
+            VendorOptions {
+                reader: Reader::AnotherCandidate,
+                ..Default::default()
+            }
+        ),
+        Err(AgentError::NeedsOtherReader)
+    );
+    for header in [
+        "",
+        "Message Type: MESSAGE",
+        "Message Type: NEW_TASK\n",
+        "Message Type: FOLLOWUP_TASK\n",
+    ] {
+        let mixed = bytes(&json!({"input":[agent("Message Type: MESSAGE\nok"),agent(header)]}));
+        assert_eq!(
+            relay().for_vendor(mixed, Default::default()),
+            Err(AgentError::SealedTask)
+        );
+    }
+    assert_eq!(
+        without_unreadable(&b, Refusal::NotFound("ag_1")),
+        Err(AgentError::SealedTask)
+    );
+}
+
+#[test]
+fn ordinary_message_explains_omission() {
+    for who in ["", "peer"] {
+        let mut v = agent("Message Type: MESSAGE\nhello");
+        v["author"] = json!(who);
+        let b = body(&v);
+        assert_eq!(
+            relay().for_vendor(
+                b.clone(),
+                VendorOptions {
+                    reader: Reader::AnotherCandidate,
+                    ..Default::default()
+                }
+            ),
+            Err(AgentError::NeedsOtherReader)
+        );
+        let out = relay().for_vendor(b, Default::default()).unwrap();
+        assert!(!has_sealed_agent(&out));
+        let result = parse(out);
+        let parts = &result["input"][0]["content"];
+        assert_eq!(parts[0], v["content"][0]);
+        assert_eq!(parts[2], v["content"][2]);
+        assert_eq!(parts[1]["type"], "input_text");
+        let note = parts[1]["text"].as_str().unwrap();
+        assert!(
+            note.contains(if who.is_empty() {
+                "another agent"
+            } else {
+                "peer"
+            }) && note.contains("cannot open")
+        );
+        assert!(!note.contains("magpie") && !note.contains("moepie"));
+    }
+}
+
+#[test]
+fn private_fields_and_effort() {
+    let mut b = json!({"include":["output.encrypted_content","keep","output.encrypted_content"],"stream_options":{"reasoning_summary_delivery":true,"x":3},"reasoning":{"effort":"a","other":2},"input":[
+        {"type":"configuration_update","reasoning":{"effort":"low"}},
+        {"type":"message","role":"developer","encrypted_content":"secret","internal_chat_message_metadata_passthrough":{}},
+        {"role":"developer"},
+        {"type":"function_call","role":"developer","encrypted_function_args":["secret"],"arguments":{"encrypted_content":4}},
+        {"type":"configuration_update","reasoning":{"effort":"high"}},
+        {"type":"configuration_update","reasoning":{"effort":""}}
+    ]});
+    for kind in [
+        "reasoning",
+        "compaction",
+        "compaction_summary",
+        "context_compaction",
+    ] {
+        b["input"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":kind,"encrypted_content":"keep","encrypted_function_args":[]}));
+    }
+    for t in [
+        target("api.openai.com", Account::None),
+        target("relay.invalid", Account::Codex),
+    ] {
+        assert_eq!(
+            t.for_vendor(
+                bytes(&b),
+                VendorOptions {
+                    compaction: true,
+                    ..Default::default()
+                }
+            )
+            .unwrap(),
+            bytes(&b)
+        );
+    }
+    for compact in [false, true] {
+        let out = parse(
+            relay()
+                .for_vendor(
+                    bytes(&b),
+                    VendorOptions {
+                        compaction: compact,
+                        ..Default::default()
+                    },
+                )
+                .unwrap(),
+        );
+        let role = if compact { "system" } else { "developer" };
+        assert_eq!(
+            out,
+            json!({"include":["keep"],"stream_options":{"x":3},"reasoning":{"effort":"high","other":2},"input":[{"type":"message","role":role},{"role":role},{"type":"function_call","role":"developer","arguments":{"encrypted_content":4}},{"type":"reasoning","encrypted_content":"keep"},{"type":"compaction","encrypted_content":"keep"},{"type":"compaction_summary","encrypted_content":"keep"},{"type":"context_compaction","encrypted_content":"keep"}]})
+        );
+    }
+    let empty = json!({"stream_options":{"reasoning_summary_delivery":false},"include":["output.encrypted_content"],"input":[b["input"][0]]});
+    assert_eq!(
+        parse(
+            relay()
+                .for_vendor(bytes(&empty), Default::default())
+                .unwrap()
+        ),
+        json!({"input":[]})
+    );
+    let clean=br#"{ "stream_options": {"x":1}, "include":["a"], "input": [{"type":"message","content":"same"}] }"#;
+    assert_eq!(
+        relay()
+            .for_vendor(clean.to_vec(), Default::default())
+            .unwrap(),
+        clean
+    );
+}
+
+#[test]
+fn access_scope_and_bytes() {
+    for (b, expected) in [
+        (
+            r#"{"access_programs":1,"x":2,"access_programs":3,"y":4}"#,
+            r#"{"x":2,"y":4}"#,
+        ),
+        (
+            r#"{"x":2,"access_programs":1,"access_programs":3}"#,
+            r#"{"x":2}"#,
+        ),
+        (r#"{"access_programs":null}"#, "{}"),
+        (
+            r#"{"x":{"access_programs":1}, "access_programs":2, "y":3}"#,
+            r#"{"x":{"access_programs":1}, "y":3}"#,
+        ),
+        ("\n {\"x\":2, \"access_programs\":{}}\n", "\n {\"x\":2}\n"),
+        (r#"{"access\u005fprograms":1}"#, "{}"),
+        (r#"{"access_programs":1} x"#, r#"{"access_programs":1} x"#),
+    ] {
+        for t in [relay(), target("notopenai.com", Account::Other)] {
+            assert_eq!(
+                t.for_vendor(b.as_bytes().to_vec(), Default::default())
+                    .unwrap(),
+                expected.as_bytes()
+            );
+        }
+    }
+    let b = br#"{ "access_programs": {} }"#.to_vec();
+    for (t, access) in [
+        (relay(), Access::Remote),
+        (relay(), Access::CodexAsSent),
+        (target("api.openai.com", Account::None), Access::Ordinary),
+        (target("relay.invalid", Account::Codex), Access::Ordinary),
+    ] {
+        assert_eq!(
+            t.for_vendor(
+                b.clone(),
+                VendorOptions {
+                    access,
+                    ..Default::default()
+                }
+            )
+            .unwrap(),
+            b
+        );
+    }
+    assert_eq!(
+        parse(
+            target("relay.invalid", Account::Copilot)
+                .for_vendor(
+                    b,
+                    VendorOptions {
+                        access: Access::CodexAsSent,
+                        ..Default::default()
+                    }
+                )
+                .unwrap()
+        ),
+        json!({})
+    );
+}
+
+#[test]
+fn reasoning_scope() {
+    let items = json!([{"type":"reasoning"},{"type":"reasoning","encrypted_content":"s","content":[1]},{"type":"reasoning","encrypted_content":"s","content":[]},{"type":"reasoning","encrypted_content":42,"content":"x"},{"type":"reasoning","encrypted_content":""},{"type":"message","content":[1]}]);
+    let b = bytes(&json!({"input":items}));
+    let strict = json!([items[2], items[3], items[5]]);
+    let both = VendorOptions {
+        bare_refused: true,
+        text_refused: true,
+        ..Default::default()
+    };
+    for (t, o) in [
+        (relay(), both),
+        (target("api.openai.com", Account::None), Default::default()),
+        (
+            target("test.openai.azure.com", Account::None),
+            Default::default(),
+        ),
+    ] {
+        assert_eq!(parse(t.for_vendor(b.clone(), o).unwrap())["input"], strict);
+    }
+    let codex = target("relay.invalid", Account::Codex);
+    assert_eq!(
+        parse(codex.for_vendor(b.clone(), Default::default()).unwrap())["input"],
+        json!([items[0], items[2], items[3], items[4], items[5]])
+    );
+    assert_eq!(
+        relay().for_vendor(b.clone(), Default::default()).unwrap(),
+        b
+    );
+    let deep = Target {
+        rules: Rules::new("relay.invalid", "", "deepseek-v4"),
+        ..relay()
+    };
+    assert_eq!(deep.for_vendor(b.clone(), both).unwrap(), b);
+    let stored = bytes(&json!({"store":true,"input":items}));
+    assert_eq!(
+        relay()
+            .for_vendor(
+                stored.clone(),
+                VendorOptions {
+                    bare_refused: true,
+                    ..Default::default()
+                }
+            )
+            .unwrap(),
+        stored
+    );
+}
+
+#[test]
+fn narrow_refusals() {
+    let a = json!({"type":"reasoning","id":"rs_a"});
+    let b = json!({"type":"reasoning","id":"rs_b"});
+    let m = json!({"type":"message","internal_chat_message_metadata_passthrough":{"x":1,"y":2}});
+    let input = bytes(&json!({"input":[a,b,m]}));
+    let change = |reason| parse(without_unreadable(&input, reason).unwrap().unwrap());
+    assert_eq!(
+        change(Refusal::ForeignReasoning(Some("rs_a"))),
+        json!({"input":[b,m]})
+    );
+    assert_eq!(change(Refusal::NotFound("rs_b")), json!({"input":[a,m]}));
+    for id in [None, Some("missing")] {
+        assert_eq!(change(Refusal::ForeignReasoning(id)), json!({"input":[m]}));
+    }
+    assert_eq!(
+        change(Refusal::Passthrough("x"))["input"][2],
+        json!({"type":"message","internal_chat_message_metadata_passthrough":{"y":2}})
+    );
+    assert_eq!(
+        change(Refusal::Passthrough(""))["input"][2],
+        json!({"type":"message"})
+    );
+    for r in [
+        Refusal::NotFound("missing"),
+        Refusal::NotFound(""),
+        Refusal::Passthrough("z"),
+    ] {
+        assert_eq!(without_unreadable(&input, r), Ok(None));
+    }
+    assert_eq!(without_unreadable(b"{", Refusal::NotFound("abc")), Ok(None));
+}

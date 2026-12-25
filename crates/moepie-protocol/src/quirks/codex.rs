@@ -2,6 +2,10 @@
 mod ids;
 mod items;
 pub use items::instructions_after_input;
+mod seals;
+pub use seals::{
+    Access, AgentError, Reader, Refusal, VendorOptions, has_sealed_agent, without_unreadable,
+};
 
 use super::Rules;
 use crate::vendor::Vendor;
