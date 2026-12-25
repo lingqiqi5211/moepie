@@ -321,13 +321,15 @@ impl Exchange {
             };
             let done = terminal(&frame.kind);
             let data = frames::sse(&frame.kind, &raw);
-            if tx.send((Ok(data.into()), done)).await.is_err() {
-                return;
-            }
+            // Reserve capacity before returning the wire. Sending wakes a reader
+            // which may immediately start the next turn on another thread.
+            let Ok(slot) = tx.reserve().await else { return };
             if done {
                 self.finish(frame);
+                slot.send((Ok(data.into()), true));
                 return;
             }
+            slot.send((Ok(data.into()), false));
         }
     }
 }

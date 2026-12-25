@@ -57,6 +57,49 @@ async fn reuse_and_retry() {
 }
 
 #[tokio::test]
+async fn ready_before_terminal_wake() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Wake, Waker};
+    struct Observer(Arc<Site>, AtomicUsize);
+    impl Wake for Observer {
+        fn wake(self: Arc<Self>) {
+            self.1.store(self.0.transport.idle(), Ordering::SeqCst);
+        }
+    }
+    let site = Arc::new(Site::new().await);
+    let (r, mut peer) = site
+        .both(site.send(site.turn(FIRST)), async {
+            let (mut p, _) = site.upgrade().await;
+            p.recv().await;
+            p.send(DELTA).await;
+            p
+        })
+        .await;
+    let mut response = r.response;
+    assert!(response.chunk().await.unwrap().unwrap().ends_with(b"\n\n"));
+    let observer = Arc::new(Observer(site.clone(), AtomicUsize::new(2)));
+    let waker = Waker::from(observer.clone());
+    let mut next = std::pin::pin!(response.chunk());
+    assert!(
+        next.as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    peer.send(DONE).await;
+    timeout(Duration::from_secs(2), async {
+        while observer.1.load(Ordering::SeqCst) == 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(observer.1.load(Ordering::SeqCst), 1);
+    assert!(next.await.unwrap().unwrap().ends_with(b"\n\n"));
+    site.transport.shutdown().await;
+    peer.gone().await;
+}
+
+#[tokio::test]
 async fn size_hint() {
     let site = Site::new().await;
     let big = SECOND.replace("reply", &"x".repeat(256));
