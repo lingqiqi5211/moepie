@@ -191,6 +191,10 @@ impl Discovery {
 impl Refresh {
     /// Apply changes to the exact record used for this request. Never overwrite
     /// a manual edit, a broken configuration or an explicit header choice.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "keep the public refresh API and its explicit store and snapshot inputs"
+    )]
     pub fn apply(
         &self,
         store: &impl ProviderStore,

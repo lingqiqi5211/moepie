@@ -91,6 +91,10 @@ struct Source<'a> {
 }
 
 impl Listing {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "snapshot publication and refresh share this existing listing constructor"
+    )]
     pub(super) fn build(
         p: &ProviderSettings,
         d: &Discovery,

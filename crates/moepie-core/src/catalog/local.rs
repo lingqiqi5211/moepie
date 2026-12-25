@@ -146,6 +146,10 @@ fn classifier(id: String, context: i64, images: Option<bool>, inputs: Vec<String
         ..Model::default()
     }
 }
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "existing local feeds accept data and models envelopes independently"
+)]
 fn rows<T: serde::de::DeserializeOwned>(
     bytes: &[u8],
     data: bool,

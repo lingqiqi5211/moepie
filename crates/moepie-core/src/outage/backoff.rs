@@ -329,6 +329,10 @@ impl Rest {
         exponential(self.failures, o.rest_cap, MINUTE * 10)
     }
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "preserve the classifier boundary while separating rest scheduling"
+)]
 pub(super) fn plan(
     t: Target<'_>,
     reply: &Reply<'_>,

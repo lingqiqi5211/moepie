@@ -18,6 +18,9 @@ the rest is held by tests and review.
   data; everything goes through the HTTP API every other client uses.
 - **R-ARCH-05** Bit flags, error codes and event names are defined in one place each.
 - **R-ARCH-06** Vendor presets and simple agents are data in `configs/`, not branches in code.
+- **R-ARCH-07** Aim for 60 lines per Rust function. Clippy enforces at most 100
+  code lines, five parameters and one boolean parameter. The unit and conformance
+  test crates are exempt. **[clippy]**
 
 ## Protocols and vendors
 

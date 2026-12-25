@@ -11,8 +11,18 @@ publish.workspace = true
 [lib]
 doctest = false
 
-[lints]
-workspace = true
+# Cargo cannot override inherited lints. Mirror workspace rules except function size.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+dbg_macro = "deny"
+todo = "deny"
+too_many_lines = "allow"
+too_many_arguments = "allow"
+fn_params_excessive_bools = "allow"
 
 [dev-dependencies]
 axum.workspace = true
