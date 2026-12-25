@@ -38,4 +38,4 @@ This is a test plan for `53919f2f82` (0.1.17). Rust names below are planned test
 
 ## Resume here
 
-First pass of bounded framing, early decisions, timing, delivery and the split and lifecycle tests is in place. Verify the queued checks. Next implement splicing, loop detection and native whole-to-stream delivery, then compare Go and run both platform checks.
+Bounded framing, delivery, timing, and refusal continuation are implemented. Next add loop detection and native whole-to-stream delivery, then compare Go and run the mutation and platform checks.

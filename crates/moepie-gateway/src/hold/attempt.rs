@@ -4,6 +4,7 @@ use super::{
     Passing, Protocol,
     events::{self, Event},
     reader::{PREFIX, Piece, Reader},
+    splice::Join,
     timing::Clock,
 };
 use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
@@ -25,6 +26,8 @@ struct Attempt {
     terminal: bool,
     closed: bool,
     output: Vec<u8>,
+    joined: Vec<u8>,
+    join: Join,
 }
 
 pub(super) async fn start(
@@ -36,6 +39,8 @@ pub(super) async fn start(
         status: reply.status().as_u16(),
         headers: reply.headers().clone(),
         reader: Reader::new(reply, &rules, alive.last),
+        joined: Vec::new(),
+        join: Join::new(&rules),
         rules,
         usage: UsageAccumulator::default(),
         clock: Clock::default(),
@@ -45,6 +50,9 @@ pub(super) async fn start(
         closed: false,
         output: Vec::new(),
     };
+    if a.join.continuing() {
+        alive.mark_open();
+    }
     loop {
         a.reader
             .remaining(a.rules.whole_limit.saturating_sub(a.output.len()));
@@ -63,6 +71,13 @@ pub(super) async fn start(
                 a.output.extend_from_slice(&b);
                 if let Some(k) = problem {
                     return a.reject(k, e.fault, alive);
+                }
+                let forwarded = a.join.forward(&e, b);
+                if a.join.continuing() {
+                    if forwarded.len() > a.rules.whole_limit.saturating_sub(a.joined.len()) {
+                        return a.reject(Failed::Limit, None, alive);
+                    }
+                    a.joined.extend_from_slice(&forwarded);
                 }
                 if !a.rules.whole
                     && (a.visible
@@ -228,6 +243,9 @@ impl Attempt {
                 "text/event-stream; charset=utf-8".parse().unwrap(),
             );
         }
+        if self.join.continuing() && !self.closed {
+            self.output = std::mem::take(&mut self.joined);
+        }
         self.reader.remaining(self.rules.whole_limit);
         self.reader.passing();
         Held::Ready(Passing {
@@ -262,12 +280,21 @@ impl Delivery {
                 timing: a.clock.timing(a.rules.protocol, a.rules.started, usage),
                 ended,
                 failure,
-                splice: None,
+                splice: (ended == Ended::HandOver).then(|| a.join.resume()),
             });
         }
     }
     fn fail(&mut self, k: Failed, f: Option<Fault>, b: Bytes) -> Option<Bytes> {
         let failure = self.attempt.failure(k, f, b, true);
+        if k == Failed::Refused
+            && !self.attempt.visible
+            && self.attempt.thinking
+            && self.attempt.join.can_hand_over()
+        {
+            let stops = self.attempt.join.close();
+            self.finish(Ended::HandOver, Some(failure));
+            return (!stops.is_empty()).then_some(stops);
+        }
         let error = failure.stream_error.clone();
         self.finish(Ended::Failed, Some(failure));
         error
@@ -291,7 +318,7 @@ impl Delivery {
                 if let Some(k) = problem {
                     return self.fail(k, e.fault, b);
                 }
-                Some(b)
+                Some(a.join.forward(&e, b))
             }
             Piece::Comment => Some(Bytes::from_static(b": keepalive\n")),
             Piece::End | Piece::Error(Failed::Cut) if a.terminal => {

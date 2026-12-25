@@ -10,6 +10,8 @@ use tokio::{sync::oneshot, time::Instant};
 
 #[path = "hold/lifecycle.rs"]
 mod lifecycle;
+#[path = "hold/splice.rs"]
+mod splice;
 
 fn rules(p: Protocol) -> HoldRules {
     HoldRules::new(p, Instant::now())

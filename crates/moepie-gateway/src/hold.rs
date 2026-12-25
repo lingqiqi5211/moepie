@@ -2,6 +2,7 @@
 mod attempt;
 mod events;
 mod reader;
+mod splice;
 mod timing;
 use std::time::Duration;
 
