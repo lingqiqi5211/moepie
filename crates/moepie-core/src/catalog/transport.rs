@@ -51,6 +51,30 @@ pub enum FetchError {
 /// already applied. No implicit client is available for user-supplied URLs.
 pub trait Outbound: Send + Sync {
     fn client(&self, url: &Url, proxy: Option<&str>) -> Result<ClientBuilder, FetchError>;
+
+    /// Authorize every destination, even on a pool hit. Implementations may
+    /// share connections but must never redirect a credential-bearing request.
+    fn shared(&self, url: &Url, proxy: Option<&str>) -> Result<DirectClient, FetchError> {
+        DirectClient::build(self.client(url, proxy)?)
+    }
+}
+
+/// The only constructor pins the redirect policy after caller configuration.
+#[derive(Clone)]
+pub struct DirectClient(reqwest::Client);
+
+impl DirectClient {
+    pub fn build(builder: ClientBuilder) -> Result<Self, FetchError> {
+        builder
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map(Self)
+            .map_err(|_| FetchError::Network)
+    }
+
+    pub fn into_client(self) -> reqwest::Client {
+        self.0
+    }
 }
 pub struct Fetcher<'a> {
     pub(super) http: &'a dyn Outbound,
@@ -199,12 +223,7 @@ impl Fetcher<'_> {
         headers: HeaderMap,
         max: usize,
     ) -> Result<(u16, Vec<u8>), FetchError> {
-        let client = self
-            .http
-            .client(at, proxy)?
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| FetchError::Network)?;
+        let client = self.http.shared(at, proxy)?.into_client();
         let mut response = client
             .get(at.clone())
             .headers(headers)
