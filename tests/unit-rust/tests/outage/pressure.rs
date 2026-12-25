@@ -205,6 +205,8 @@ fn oversize_file_is_not_partially_loaded() {
     assert!(!table.needs_save());
     assert_eq!(std::fs::read(path).unwrap(), bytes);
     table.load(tmp.path(), |id| id != "k0", now()).unwrap();
+    // A reload must not duplicate expiry entries or count known keys twice.
+    table.load(tmp.path(), |id| id != "k0", now()).unwrap();
     assert_eq!(table.size(), 4096);
     table.record(one(429, "too many requests").rest.unwrap(), now());
     assert!(table.active(target(), now()).is_none());
@@ -216,6 +218,129 @@ fn oversize_file_is_not_partially_loaded() {
     assert_eq!(next.failures, 5);
     table.record(next, now());
     assert_eq!(table.get("k1", now()).unwrap().failures, 5);
+}
+
+#[test]
+fn staggered_runs_expire_at_their_own_deadlines() {
+    let mut table = RestTable::default();
+    let options = Options::default();
+    let other = Target {
+        key: "other",
+        ..target()
+    };
+    for (t, offset) in [(target(), 0), (other, 10)] {
+        assert!(
+            table
+                .slow_start(t, now() + secs(offset), &options)
+                .is_none()
+        );
+    }
+    table.success(target(), now() + secs(1800));
+    assert_eq!(table.size(), 2);
+    table.success(target(), now() + secs(1810));
+    assert_eq!(table.size(), 1);
+}
+
+#[test]
+fn rate_history_survives_an_unrelated_sweep() {
+    let mut table = RestTable::default();
+    let r = one(429, "too many requests").rest.unwrap();
+    let at = r.until;
+    table.record(r, now());
+    table.success(
+        Target {
+            key: "other",
+            ..target()
+        },
+        at,
+    );
+    assert_eq!(
+        decide(target(), 429, "too many requests", at, &table)
+            .rest
+            .unwrap()
+            .failures,
+        2
+    );
+    table.success(
+        Target {
+            key: "other",
+            ..target()
+        },
+        at + secs(1800),
+    );
+    assert_eq!(table.size(), 1);
+}
+
+#[test]
+fn counters_follow_the_same_model_across_error_kinds() {
+    for messages in [
+        [(404, "model not found"), (503, "down")],
+        [(503, "down"), (404, "model not found")],
+    ] {
+        let mut at = now();
+        let mut table = RestTable::default();
+        for (status, msg) in messages {
+            let r = decide(target(), status, msg, at, &table).rest.unwrap();
+            let until = r.until;
+            table.record(r, at);
+            at = until;
+        }
+        assert_eq!(table.size(), 3);
+        assert_eq!(
+            decide(target(), 404, "model not found", at, &table)
+                .rest
+                .unwrap()
+                .failures,
+            3
+        );
+    }
+}
+
+#[test]
+fn stale_expiry_cannot_remove_a_replacement() {
+    let mut table = RestTable::default();
+    let first = one(529, "overloaded").rest.unwrap();
+    let end = first.until;
+    table.record(first.clone(), now());
+    let mut later = first.clone();
+    later.until = end + secs(60);
+    table.record(later, now());
+    table.success(
+        Target {
+            key: "other",
+            ..target()
+        },
+        end,
+    );
+    assert_eq!(table.get(&first.key, end).unwrap().until, end + secs(60));
+    let t = Target {
+        agent: "claude",
+        user: "Example",
+        ..target()
+    };
+    let mut table = RestTable::default();
+    let quota = decide(t, 429, "quota exceeded", now(), &table)
+        .rest
+        .unwrap();
+    let end = quota.until;
+    table.record(quota, now());
+    table.narrow(t, end);
+    let later = end + secs(35 * DAY);
+    table.record(
+        decide(t, 402, "out of credit", later, &table).rest.unwrap(),
+        later,
+    );
+    table.success(
+        Target {
+            key: "other",
+            ..target()
+        },
+        later + secs(1),
+    );
+    assert_eq!(
+        table.get(t.key, later + secs(1)).unwrap().reason,
+        Reason::Credit
+    );
 }
 
 #[test]

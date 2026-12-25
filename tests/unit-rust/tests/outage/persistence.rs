@@ -85,8 +85,14 @@ async fn retry_without_a_new_change() {
     let start = Instant::now();
     let path = dir.join("rests.json");
     std::fs::create_dir(&path).unwrap();
-    std::fs::create_dir(dir.join("served.json")).unwrap();
+    let served_path = dir.join("served.json");
+    std::fs::create_dir(&served_path).unwrap();
+    // Wait for the writer to observe completion before checking the next deadline.
+    let (finished, observed) = std::sync::mpsc::channel();
     let store = OutageStore::new(dir, RestTable::default(), Served::default(), move || {
+        if served_path.is_file() {
+            let _ = finished.send(());
+        }
         now() + start.elapsed()
     });
     yield_now().await;
@@ -106,7 +112,7 @@ async fn retry_without_a_new_change() {
     assert_eq!(store.next_write(now()), Some(now() + secs(2)));
     assert!(!path.exists());
     advance(secs(1)).await;
-    until(|| dir.join("served.json").is_file()).await;
+    until(|| observed.try_recv().is_ok()).await;
     let mut loaded = RestTable::default();
     loaded.load(dir, |_| true, now()).unwrap();
     assert_eq!(
@@ -116,6 +122,34 @@ async fn retry_without_a_new_change() {
     let mut served = Served::default();
     served.load(dir, now()).unwrap();
     assert_eq!(served.last("a", now()), Some(now()));
+    assert_eq!(store.next_write(now()), None);
+    // After recovery a new durable change must not inherit the old deadline.
+    advance(secs(1)).await;
+    store.with(|r, _| r.success(target(), now() + secs(3)));
+    assert_eq!(store.next_write(now() + secs(3)), Some(now() + secs(3)));
+    store.shutdown().await.unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), b"{}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn served_has_its_own_timer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let start = Instant::now();
+    let store = OutageStore::new(dir, RestTable::default(), Served::default(), move || {
+        now() + start.elapsed()
+    });
+    yield_now().await;
+    store.with(|_, s| s.note("p", now(), now()));
+    assert_eq!(store.next_write(now()), Some(now() + secs(2)));
+    advance(secs(1)).await;
+    yield_now().await;
+    assert!(!dir.join("served.json").exists());
+    advance(secs(1)).await;
+    until(|| dir.join("served.json").is_file()).await;
+    let mut served = Served::default();
+    served.load(dir, now()).unwrap();
+    assert_eq!(served.last("p", now()), Some(now()));
     assert_eq!(store.next_write(now()), None);
     store.shutdown().await.unwrap();
 }
