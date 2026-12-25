@@ -59,12 +59,14 @@ impl Snapshot {
         }
         candidates
     }
+    fn skip_auto(&self, e: &Entry) -> bool {
+        self.config.auto_group_skip.contains(&e.provider)
+    }
     fn index_stand_ins(&mut self) {
-        let skipped = |e: &Entry| self.config.auto_group_skip.contains(&e.provider);
         let mut preferred = HashSet::new();
         for e in &self.models {
             let gid = auto_id(self.merge(&e.provider, &e.model.id));
-            if !skipped(e) && preferred.insert(gid.clone()) {
+            if !self.skip_auto(e) && preferred.insert(gid.clone()) {
                 self.stand_ins.insert(gid, e.id.clone());
             } else {
                 self.stand_ins.entry(gid).or_insert_with(|| e.id.clone());
@@ -100,7 +102,6 @@ impl Snapshot {
         hidden: HashSet<String>,
         mut saved: HashSet<String>,
     ) {
-        let skipped = |e: &Entry| self.config.auto_group_skip.contains(&e.provider);
         let mut buckets: HashMap<String, Vec<&Entry>> = HashMap::new();
         let mut seen = HashSet::new();
         let mut first_visible = HashSet::new();
@@ -118,7 +119,7 @@ impl Snapshot {
                 self.all_auto
                     .insert(format!("auto-{}", refs::slug(&key, false)));
             }
-            if !skipped(e) && first_visible.insert(key.clone()) {
+            if !self.skip_auto(e) && first_visible.insert(key.clone()) {
                 order.push(key)
             }
         }
@@ -129,7 +130,7 @@ impl Snapshot {
                 continue;
             }
             let id = format!("auto-{}", refs::slug(&key, false));
-            es.retain(|e| !skipped(e));
+            es.retain(|e| !self.skip_auto(e));
             if es.len() < 2 {
                 continue;
             }
