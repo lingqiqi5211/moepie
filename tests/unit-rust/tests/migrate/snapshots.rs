@@ -87,6 +87,13 @@ fn snapshots_require_independent_matching_proofs() {
                 fs::rename(&old, &other).unwrap();
                 old = other;
             }
+            "manifest.json" => {
+                let path = old.join(name);
+                let mut contents = fs::read(&path).unwrap();
+                contents.push(b'\n');
+                fs::write(&path, contents).unwrap();
+                assert!(json(path).is_object());
+            }
             "mismatched" => {
                 let mut proof = json(old.join("failed.json"));
                 proof["id"] = "20260101-123456-0123456789abcdef".into();
@@ -206,6 +213,10 @@ fn snapshots_recheck_new_data_before_pruning() {
     let root = env.locate().unwrap().unwrap();
     let old = failed(&env);
     let before = image(&old);
+    assert_eq!(
+        json(index(&root))["entries"][0],
+        json(old.join("failed.json"))
+    );
     assert!(run(tmp.path(), "import", boundary("commit.before")));
     let latest = copies(&root).into_iter().find(|p| p != &old).unwrap();
     fs::write(latest.join("data/providers.json"), "damaged").unwrap();
@@ -215,6 +226,11 @@ fn snapshots_recheck_new_data_before_pruning() {
     assert_eq!(
         fs::read(latest.join("data/providers.json")).unwrap(),
         b"damaged"
+    );
+    assert!(!latest.join("failed.json").exists());
+    assert_eq!(
+        json(index(&root))["entries"],
+        serde_json::json!([json(old.join("failed.json"))])
     );
     assert!(c.events.borrow().contains(&"snapshot.cleanup.warning"));
     incomplete(&root);
@@ -259,10 +275,13 @@ fn snapshots_resume_through_each_cleanup_boundary() {
         assert_eq!(copies(&root), [new.clone()].into(), "{n}");
         assert_eq!(image(&root), original);
         assert_eq!(image(&new.join("data")), original);
+        let failures = json(index(&root));
         assert_eq!(
-            json(index(&root))["entries"][0],
-            json(new.join("failed.json"))
+            failures["entries"],
+            serde_json::json!([json(new.join("failed.json"))])
         );
+        assert_eq!(failures["retiring"], serde_json::json!([]));
+        assert_eq!(failures["report"], "Latest failed snapshot retained.");
         assert!(
             !fs::read_dir(root.parent().unwrap()).unwrap().any(|e| e
                 .unwrap()
@@ -278,14 +297,26 @@ fn snapshots_only_resume_matching_survivors() {
     let at = boundary("commit.before");
     let events = cleanup_events(at);
     let stop = 1 + events.iter().rposition(|e| *e == "cleanup.before").unwrap();
-    for corrupt in [false, true] {
+    for change in ["partial", "contents", "foreign", "mode"] {
         let (tmp, env, root, new) = prepare(at);
         assert!(run(tmp.path(), "recover", stop));
         let retired = sibling(&root, "moepie-pruning-");
         fs::remove_file(retired.join("data/usage.jsonl")).unwrap();
-        if corrupt {
-            fs::write(retired.join("data/providers.json"), "unexpected").unwrap();
+        match change {
+            "contents" => fs::write(retired.join("data/providers.json"), "unexpected").unwrap(),
+            "foreign" => fs::write(retired.join("data/new"), "unexpected").unwrap(),
+            "mode" => {
+                let data = retired.join("data");
+                let mut mode = fs::metadata(&data).unwrap().permissions();
+                #[cfg(unix)]
+                std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o555);
+                #[cfg(windows)]
+                mode.set_readonly(true);
+                fs::set_permissions(data, mode).unwrap();
+            }
+            _ => {}
         }
+        let corrupt = change != "partial";
         let kept = image(&retired);
         let c = Control::default();
         assert!(c.job(&env).recover().unwrap());
@@ -293,6 +324,8 @@ fn snapshots_only_resume_matching_survivors() {
         if corrupt {
             assert_eq!(image(&retired), kept);
             incomplete(&root);
+            #[cfg(unix)]
+            release(&retired);
         }
         assert_eq!(image(&root), image(&new.join("data")));
     }
@@ -324,6 +357,7 @@ fn snapshots_report_cleanup_errors_without_changing_the_upgrade_error() {
     assert!(c.events.borrow().contains(&"snapshot.cleanup.warning"));
     incomplete(&root);
     assert_eq!(json(index(&root))["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(json(index(&root))["retiring"], serde_json::json!([id]));
     fs::remove_file(blocked).unwrap();
     let latest = failed(&env);
     assert_eq!(copies(&root), [latest].into());

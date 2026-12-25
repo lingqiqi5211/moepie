@@ -289,6 +289,10 @@ fn prepare_copy(path: &Path) -> Result<Option<fs::Permissions>> {
         #[cfg(windows)]
         let writable = {
             let mut private = mode.clone();
+            #[expect(
+                clippy::permissions_set_readonly_false,
+                reason = "Windows only clears FILE_ATTRIBUTE_READONLY. Unix sets 0600 above."
+            )]
             private.set_readonly(false);
             private
         };
