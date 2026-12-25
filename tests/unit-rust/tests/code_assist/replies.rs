@@ -66,6 +66,32 @@ fn reply_events() {
     }
 }
 #[test]
+fn stored_signatures_only_after_success() {
+    let sig = "long".repeat(1024);
+    let v = chunk(
+        json!([{"functionCall":{"name":"f","id":"x"},"thoughtSignature":sig}]),
+        "STOP",
+    );
+    for (client, saved, short) in [
+        (Chat, true, true),
+        (Messages, false, false),
+        (Gemini, true, false),
+    ] {
+        let expected = sig.clone();
+        let events = Reply::new(client, "seed")
+            .with_signature_sink(move |s| {
+                assert_eq!(s, expected);
+                saved
+            })
+            .whole(v.to_string().as_bytes())
+            .unwrap();
+        assert!(
+            matches!(&events[1],Event::Call{id,..} if id==&signature::signed_id("x", &sig,short))
+        );
+    }
+}
+
+#[test]
 fn finish_across_frames_only_once() {
     let mut last = chunk(json!([]), "MALFORMED_FUNCTION_CALL");
     last["candidates"][0]["finishMessage"] = json!("call:default_api:f{} ");

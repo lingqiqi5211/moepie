@@ -18,7 +18,6 @@ struct State {
     model: Option<String>,
     calls: Written,
     searched: bool,
-    stopped: bool,
     done: bool,
 }
 
@@ -31,10 +30,17 @@ impl Reply {
                 model: None,
                 calls: Written::default(),
                 searched: false,
-                stopped: false,
                 done: false,
             },
         }
+    }
+    /// The caller can shorten a signature only after saving it successfully.
+    pub fn with_signature_sink(
+        mut self,
+        keep: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.state.decoder.gemini.keep = Some(Box::new(keep));
+        self
     }
     pub fn model(&self) -> Option<&str> {
         self.state.model.as_deref()
@@ -97,11 +103,12 @@ impl State {
         if let Some(Value::Array(candidates)) = root.get_mut("candidates") {
             // Grounding follows the content, but precedes a call recovered
             // from the finish message. Split only that final synthetic part.
+            let mut stopped = self.decoder.gemini.stopped;
             for mut c in std::mem::take(candidates) {
                 if c.is_object() {
                     self.candidate(&mut c, &mut signatures);
                     let reason = string(&c["finishReason"]);
-                    if !self.stopped
+                    if !stopped
                         && matches!(reason, "MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL")
                     {
                         let mut parts = Vec::new();
@@ -112,7 +119,7 @@ impl State {
                             c = json!({"content":{"parts":parts},"finishReason":reason});
                         }
                     }
-                    self.stopped |= !string(&c["finishReason"]).is_empty();
+                    stopped |= !string(&c["finishReason"]).is_empty();
                 }
                 candidates.push(c);
             }
