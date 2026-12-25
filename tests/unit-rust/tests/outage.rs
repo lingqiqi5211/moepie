@@ -1,5 +1,7 @@
 #[path = "outage/edges.rs"]
 mod edges;
+#[path = "outage/relay.rs"]
+mod relay;
 use jiff::{Timestamp, tz::TimeZone};
 use moepie_core::outage::*;
 use reqwest::header::HeaderMap;

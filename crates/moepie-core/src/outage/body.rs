@@ -447,13 +447,14 @@ pub(super) fn verification(s: &str, v: &Value) -> bool {
     rows(&v["error"]["details"])
         .iter()
         .any(|d| d["reason"] == "VALIDATION_REQUIRED")
-        || [
-            "verify your account",
-            "account verification required",
-            VERIFY,
-        ]
-        .iter()
-        .any(|p| s.to_ascii_lowercase().contains(p))
+        || verify_advice(s)
+        || ["verify your account", "account verification required"]
+            .iter()
+            .any(|p| s.to_ascii_lowercase().contains(p))
+}
+pub(super) fn verify_advice(s: &str) -> bool {
+    s.to_ascii_lowercase()
+        .contains(&VERIFY.to_ascii_lowercase())
 }
 pub(super) fn verify_message(v: &Value, msg: &str) -> String {
     let details = rows(&v["error"]["details"]);
