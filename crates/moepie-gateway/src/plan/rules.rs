@@ -17,40 +17,45 @@ fn insert(map: &mut HashMap<String, Option<String>>, alias: String, id: &str) {
         })
         .or_insert_with(|| Some(id.into()));
 }
-/// The catalog publishes key providers. Account providers become routable
-/// only in the matching group snapshot, once the host supplies login IDs.
+/// Served includes private providers. Only the public catalog supplies Desktop
+/// numbers and suggestions. The group index also checks actual login state.
 pub(super) fn models(
     generation: &Generation,
-) -> impl Iterator<Item = &moepie_core::catalog::Entry> {
-    let accounts = generation
-        .providers
-        .providers
-        .iter()
-        .filter(|p| p.account_only && p.enabled)
-        .filter_map(|p| generation.catalog.listing(&p.id))
-        .flat_map(|list| &list.exposed)
-        .filter_map(|e| generation.groups.lookup(&e.id));
-    generation
-        .catalog
-        .models()
-        .iter()
-        .map(Arc::as_ref)
-        .chain(accounts)
+) -> impl Iterator<Item = (&moepie_core::catalog::Entry, bool)> {
+    generation.providers.providers.iter().flat_map(|p| {
+        let hidden = moepie_core::catalog::Discovery::read(p).is_ok_and(|d| d.unlisted);
+        generation
+            .catalog
+            .listing(&p.id)
+            .into_iter()
+            .flat_map(|list| &list.exposed)
+            .filter_map(|e| generation.groups.lookup(&e.id))
+            .map(move |e| (e, hidden))
+    })
 }
 impl Aliases {
     pub fn new(generation: &Generation) -> Self {
         let mut aliases = Self::default();
-        for entry in generation
+        for (entry, hidden) in generation
             .groups
             .entries()
             .iter()
-            .map(|g| &g.entry)
+            .map(|g| (&g.entry, false))
             .chain(models(generation))
         {
             let id = &entry.id;
             insert(&mut aliases.flat, id.replace('/', "~"), id);
             if let Some(alias) = dashed(id) {
                 insert(&mut aliases.dashed, alias, id);
+            }
+            if hidden
+                || (!generation.groups.unlisted(id).is_empty()
+                    && !generation
+                        .providers
+                        .get(&entry.provider)
+                        .is_some_and(|p| p.account_only))
+            {
+                continue;
             }
             let hash = id.bytes().fold(0xcbf29ce484222325_u64, |h, b| {
                 (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
@@ -128,16 +133,7 @@ pub(super) fn name(
     }
     let raw = raw.strip_suffix("[1m]").unwrap_or(raw);
     let aliases = &dir.aliases;
-    let flat = if raw.contains('~') && !raw.contains('/') && groups.resolve(raw).is_none() {
-        aliases
-            .flat
-            .get(raw)
-            .and_then(Option::as_deref)
-            .unwrap_or(raw)
-    } else {
-        raw
-    };
-    let id = groups.canonical_ref(flat);
+    let id = groups.canonical_ref(raw);
     let (mut base, mut effort) = groups.member_effort(&id);
     if effort.contains('+') {
         base = &id;
@@ -156,6 +152,10 @@ pub(super) fn name(
     }
     let real = aliases
         .desktop(base)
+        .or_else(|| {
+            let flat = aliases.flat.get(base)?.as_deref()?;
+            groups.resolve(base).is_none().then_some(flat)
+        })
         .or_else(|| {
             if groups.lookup(base).is_some() || groups.find(base).is_some() {
                 return None;
