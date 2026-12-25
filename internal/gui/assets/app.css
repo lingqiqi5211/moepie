@@ -1017,7 +1017,7 @@ body.window .field.solo { grid-column: auto; }
 .quota-reset .quota-holds > span { white-space: normal; min-width: 0; }
 .quota-reset .quota-holds-delta { font-size: 9.5px; padding: 0 4px; border-radius: 4px; background: var(--pill); color: var(--muted); }
 .quota-reset .quota-holds-routed { flex-basis: 100%; min-width: 0; color: var(--fg-2); cursor: help; }
-.quota-reset .quota-holds-why { flex-basis: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .75; cursor: help; }
+.quota-reset .quota-holds-why { flex-basis: 100%; min-width: 0; white-space: normal; opacity: .75; cursor: help; }
 .quota-track { height: 4px; border-radius: 2px; background: var(--pill); overflow: hidden; }
 .quota-track i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
 /* where an even pace would be now, a tick across the bar */

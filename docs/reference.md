@@ -2202,10 +2202,16 @@ estimate (#2333): `holds` (`tokens`, `cost` at API list prices, `priced`)
 reckoned from magpie's own calls through the account since the window
 began, over the share used. Where it can't be told honestly, `holdsWhy`
 says why instead: `low` (under 5% used), `clock` (no reset clock), `log`
-(the window began before magpie's log), `none` (nothing routed in it) or
-`credits` (a call in it may have been paid from credits). A window with
-neither is one no whole is told for: a pool, a family, money, or a card
-with a balance or read on another computer.
+(the window began before magpie's log), `none` (nothing routed in it),
+`credits` (a call in it may have been paid from credits) or `outside` (the
+account is used outside magpie too, and too little of the window was
+magpie's alone to go by). `holds.outside`, there only when the window's
+readings show such use, is how many of the `used` points it took: they are
+left out, so the whole is what magpie routed over `used` less `outside`.
+`holds.low` is true beside it unless that use was slight: some of it may
+have been during magpie's own calls, and the whole larger than told. A
+window with neither is one no whole is told for: a pool, a family, money,
+or a card with a balance or read on another computer.
 
 `GET /v1/magpie/quotas?kept=1` answers the same list from what magpie last
 read, asking no vendor and never waiting for a read, for something that asks
