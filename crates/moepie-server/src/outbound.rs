@@ -1,8 +1,122 @@
 //! Connection pools for configured upstreams. Never use these for arbitrary
 //! download URLs. The same instance serves listing, peer and Vertex requests.
-use moepie_core::catalog::{DirectClient, FetchError, Outbound};
+use moepie_core::catalog::{ClientFuture, DirectClient, FetchError, Outbound};
 use reqwest::{Client, ClientBuilder, Proxy, Url};
-use std::{collections::VecDeque, sync::Mutex, time::Duration};
+use std::collections::HashMap;
+use std::{collections::VecDeque, net::IpAddr, sync::Mutex, time::Duration};
+use tokio::time::{Instant, timeout};
+
+/// Host inputs are captured together. A system proxy supplied by the host
+/// comes after explicit settings and the standard environment variables.
+#[derive(Default)]
+pub struct Proxies {
+    pub http: String,
+    pub https: String,
+    pub all: String,
+    pub no_proxy: String,
+    pub system: String,
+    pub bypass: Vec<String>,
+}
+impl Proxies {
+    pub fn from_environment() -> Self {
+        fn read(name: &str) -> String {
+            [name.into(), name.to_ascii_lowercase()]
+                .into_iter()
+                .filter_map(|s| std::env::var(s).ok())
+                .map(|s| s.trim().to_owned())
+                .find(|s| !s.is_empty())
+                .unwrap_or_default()
+        }
+        Self {
+            http: read("HTTP_PROXY"),
+            https: read("HTTPS_PROXY"),
+            all: read("ALL_PROXY"),
+            no_proxy: read("NO_PROXY"),
+            ..Default::default()
+        }
+    }
+    fn for_url(&self, url: &Url, name: &str) -> &str {
+        let env = if url.scheme() == "https" {
+            &self.https
+        } else {
+            &self.http
+        };
+        let skip = |all| {
+            self.no_proxy
+                .split(',')
+                .any(|s| excluded(name, url.port_or_known_default(), s, all))
+        };
+        if !env.is_empty() && !skip(false) {
+            return env;
+        }
+        if !self.all.is_empty() && !skip(true) {
+            return &self.all;
+        }
+        if self.bypass.iter().any(|s| {
+            let s = s.trim().to_lowercase();
+            (s == "<local>" && !name.contains('.'))
+                || name == s
+                || (s.starts_with("*.") || s.starts_with('.')) && excluded(name, None, &s, true)
+        }) {
+            return "";
+        }
+        &self.system
+    }
+}
+fn excluded(name: &str, port: Option<u16>, raw: &str, all: bool) -> bool {
+    let entry = raw.trim().to_lowercase();
+    if entry == "*" {
+        return true;
+    }
+    let mut host = entry.as_str();
+    if let Some((ip, bits)) = host.split_once('/')
+        && !all
+    {
+        return network(name, ip, bits);
+    }
+    if let Some((h, p)) = host.rsplit_once(':')
+        && (!h.contains(':') || h.ends_with(']'))
+        && let Ok(n) = p.parse::<u16>()
+    {
+        if !all && port != Some(n) {
+            return false;
+        }
+        host = h;
+    }
+    let name = name.trim_end_matches('.');
+    let host = host.trim_matches(['[', ']']).trim_start_matches('*');
+    let domain = host.trim_start_matches('.');
+    !domain.is_empty()
+        && ((name == domain && (all || !host.starts_with('.')))
+            || name
+                .strip_suffix(domain)
+                .is_some_and(|prefix| prefix.ends_with('.')))
+}
+fn network(name: &str, ip: &str, bits: &str) -> bool {
+    let Ok(n) = bits.parse::<u32>() else {
+        return false;
+    };
+    match (name.parse::<IpAddr>(), ip.parse::<IpAddr>()) {
+        (Ok(IpAddr::V4(a)), Ok(IpAddr::V4(b))) => {
+            n <= 32 && (u32::from(a) ^ u32::from(b)).leading_zeros() >= n
+        }
+        (Ok(IpAddr::V6(a)), Ok(IpAddr::V6(b))) => {
+            n <= 128 && (u128::from(a) ^ u128::from(b)).leading_zeros() >= n
+        }
+        _ => false,
+    }
+}
+fn lan(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v) => {
+            v.is_loopback()
+                || v.is_private()
+                || v.is_link_local()
+                || matches!(v.octets(), [100, 64..=127, _, _])
+        }
+        IpAddr::V6(v) => v.is_loopback() || v.is_unique_local() || v.is_unicast_link_local(),
+    }
+}
 
 const LIMIT: usize = 32;
 
@@ -10,7 +124,11 @@ const LIMIT: usize = 32;
 #[derive(Default)]
 pub struct Clients {
     global: String,
+    proxies: Proxies,
     pool: Mutex<VecDeque<(Route, DirectClient)>>,
+    // Host only, no credentials. Entries expire after a minute. At 256
+    // distinct names the next insertion starts a fresh cache.
+    local: Mutex<HashMap<String, (Instant, bool)>>,
 }
 
 #[derive(PartialEq)]
@@ -23,6 +141,7 @@ impl Route {
     fn builder(&self) -> Result<ClientBuilder, FetchError> {
         let mut b = Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .pool_max_idle_per_host(8)
             .pool_idle_timeout(Duration::from_secs(90))
             .connect_timeout(Duration::from_secs(10));
@@ -35,13 +154,36 @@ impl Route {
 
 impl Clients {
     pub fn new(global: &str) -> Self {
+        Self::with_proxies(global, Proxies::from_environment())
+    }
+    pub fn with_proxies(global: &str, proxies: Proxies) -> Self {
         Self {
             global: global.trim().into(),
+            proxies,
             ..Self::default()
         }
     }
-
+    /// After a region refusal, retire idle handles. Requests holding clones can finish.
+    pub fn retire(&self, url: &Url, choice: Option<&str>) -> Result<(), FetchError> {
+        let route = self.route(url, choice)?;
+        self.pool.lock().unwrap().retain(|(key, _)| {
+            key != &route && !(key.origin == route.origin && key.proxy.is_none())
+        });
+        Ok(())
+    }
     fn route(&self, url: &Url, choice: Option<&str>) -> Result<Route, FetchError> {
+        Ok(Route {
+            origin: url.origin().ascii_serialization(),
+            proxy: self.proxy(url, choice, &[])?,
+        })
+    }
+    /// For trusted dispatch only. A proxy URL may contain credentials.
+    pub fn proxy(
+        &self,
+        url: &Url,
+        choice: Option<&str>,
+        resolved: &[IpAddr],
+    ) -> Result<Option<Url>, FetchError> {
         if !matches!(url.scheme(), "http" | "https")
             || url.host().is_none()
             || !url.username().is_empty()
@@ -51,31 +193,69 @@ impl Clients {
             return Err(FetchError::Denied);
         }
         let name = url.host_str().unwrap().trim_matches(['[', ']']);
-        let local = name == "localhost"
+        let ip = name.parse::<IpAddr>().ok();
+        if name == "localhost"
             || name.ends_with(".localhost")
-            || name
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.to_canonical().is_loopback());
-        let raw = choice
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&self.global);
-        let proxy = if local || matches!(raw, "" | "direct") {
-            None
+            || ip.is_some_and(|v| v.to_canonical().is_loopback())
+        {
+            return Ok(None);
+        }
+        let raw = if let Some(own) = choice.map(str::trim).filter(|s| !s.is_empty()) {
+            own
+        } else if name.trim_end_matches('.').ends_with(".local")
+            || ip.is_some_and(lan)
+            || (!resolved.is_empty() && resolved.iter().copied().all(lan))
+        {
+            return Ok(None);
+        } else if !self.global.is_empty() {
+            &self.global
         } else {
-            let address = if raw.contains("://") {
-                raw.to_owned()
-            } else {
-                format!("http://{raw}")
-            };
-            Some(Url::parse(&address).map_err(|_| FetchError::Invalid)?)
+            self.proxies.for_url(url, name)
         };
-        Ok(Route {
-            origin: url.origin().ascii_serialization(),
-            proxy,
-        })
+        if matches!(raw, "" | "direct") {
+            return Ok(None);
+        }
+        let address = if raw.contains("://") {
+            raw.to_owned()
+        } else {
+            format!("http://{raw}")
+        };
+        let proxy = Url::parse(&address).map_err(|_| FetchError::Invalid)?;
+        if proxy.host().is_none()
+            || !matches!(proxy.scheme(), "http" | "https" | "socks5" | "socks5h")
+        {
+            return Err(FetchError::Invalid);
+        }
+        Ok(Some(proxy))
     }
 
+    /// Use for outbound calls which can inherit the system or global proxy.
+    /// The synchronous getter is sufficient for explicit overrides and IPs.
+    pub async fn for_target(&self, url: &Url, choice: Option<&str>) -> Result<Client, FetchError> {
+        self.for_request(url, choice)
+            .await
+            .map(DirectClient::into_client)
+    }
+    async fn on_lan(&self, name: &str) -> bool {
+        if let Some((at, local)) = self.local.lock().unwrap().get(name).copied()
+            && at.elapsed() < Duration::from_secs(60)
+        {
+            return local;
+        }
+        let lookup = tokio::net::lookup_host((name, 0));
+        let local = match timeout(Duration::from_millis(400), lookup).await {
+            Ok(Ok(mut ips)) => ips
+                .next()
+                .is_some_and(|first| lan(first.ip()) && ips.all(|a| lan(a.ip()))),
+            _ => false,
+        };
+        let mut cache = self.local.lock().unwrap();
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(name.to_owned(), (Instant::now(), local));
+        local
+    }
     pub fn get(&self, url: &Url, choice: Option<&str>) -> Result<Client, FetchError> {
         self.shared(url, choice).map(DirectClient::into_client)
     }
@@ -86,6 +266,18 @@ impl Outbound for Clients {
         self.route(url, proxy)?.builder()
     }
 
+    fn for_request<'a>(&'a self, url: &'a Url, choice: Option<&'a str>) -> ClientFuture<'a> {
+        Box::pin(async move {
+            if choice.is_none_or(|s| s.trim().is_empty())
+                && self.proxy(url, choice, &[])?.is_some()
+                && let Some(name) = url.domain()
+                && self.on_lan(name).await
+            {
+                return self.shared(url, Some("direct"));
+            }
+            self.shared(url, choice)
+        })
+    }
     fn shared(&self, url: &Url, proxy: Option<&str>) -> Result<DirectClient, FetchError> {
         let route = self.route(url, proxy)?;
         let find = |pool: &VecDeque<(Route, DirectClient)>| {

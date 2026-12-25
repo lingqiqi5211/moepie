@@ -94,13 +94,12 @@ impl ProviderSettings {
     ) -> Result<Response, FetchError> {
         self.check_remote(request.url())?;
         let client = http
-            .client(
+            .for_request(
                 request.url(),
                 key.map_or(self.proxy.as_deref(), |k| self.proxy_for(k)),
-            )?
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| FetchError::Network)?;
+            )
+            .await?
+            .into_client();
         remote_headers(
             request.headers_mut(),
             key.map_or("", ProviderKey::secret),

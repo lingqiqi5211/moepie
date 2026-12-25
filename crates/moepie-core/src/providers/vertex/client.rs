@@ -97,10 +97,8 @@ impl VertexClient {
         proxy: Option<&str>,
     ) -> Result<reqwest::Client, VertexError> {
         self.http
-            .client(at, proxy)
-            .map_err(|_| VertexError::Network)?
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
+            .shared(at, proxy)
+            .map(crate::catalog::DirectClient::into_client)
             .map_err(|_| VertexError::Network)
     }
     /// Check the destination before reading credentials. The only place an
@@ -131,7 +129,12 @@ impl VertexClient {
             return Err(VertexError::Address);
         }
         let proxy = provider.proxy.as_deref();
-        let client = self.client(request.url(), proxy)?;
+        let client = self
+            .http
+            .for_request(request.url(), proxy)
+            .await
+            .map_err(|_| VertexError::Network)?
+            .into_client();
         let headers = request.headers_mut();
         let blocked: Vec<_> = headers
             .keys()
