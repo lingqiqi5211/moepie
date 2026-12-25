@@ -37,14 +37,14 @@ async fn step(seconds: u32) {
 }
 // Keep simulated time stationary while real loopback I/O and blocking file
 // work drain. Otherwise Tokio can advance straight to the HTTP timeout.
-async fn until(mut done: impl FnMut() -> bool) {
+async fn wait_for(label: &str, mut done: impl FnMut() -> bool) {
     for _ in 0..250_000 {
         if done() {
             return;
         }
         yield_now().await;
     }
-    panic!("worker did not reach the expected state");
+    panic!("worker did not reach {label}");
 }
 async fn listener() -> (TcpListener, String) {
     let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -101,21 +101,23 @@ async fn directory_and_metadata_stagger_retry_and_publish() {
     step(4).await;
     assert_eq!(hits.load(Ordering::SeqCst), 0);
     step(1).await;
-    until(|| hits.load(Ordering::SeqCst) == 1).await;
+    wait_for("first metadata attempt", || {
+        hits.load(Ordering::SeqCst) == 1
+    })
+    .await;
     assert!(runtime.current().catalog.lookup("p/fresh").is_none());
-    for _ in 0..2 {
-        // Tick past the first list check in one jump. A blocking worker may
-        // still be finishing its previous beat when the test clock advances.
-        step(30).await;
-        if runtime.current().catalog.lookup("p/fresh").is_some() {
-            break;
-        }
-    }
-    until(|| runtime.current().catalog.lookup("p/fresh").is_some()).await;
+    // Cross the first list deadline once. A second jump while the real
+    // loopback request is in flight can expire its HTTP timeout.
+    step(30).await;
+    wait_for("model list publication", || {
+        runtime.current().catalog.lookup("p/fresh").is_some()
+    })
+    .await;
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     let serial = runtime.current().serial;
     step(121).await;
-    until(|| hits.load(Ordering::SeqCst) == 2 && runtime.current().serial > serial).await;
+    wait_for("metadata retry", || hits.load(Ordering::SeqCst) == 2).await;
+    wait_for("metadata publication", || runtime.current().serial > serial).await;
     workers.shutdown().await.unwrap();
     assert_eq!(Arc::strong_count(&runtime), 1);
     step(7200).await;
@@ -211,10 +213,10 @@ async fn only_a_running_listener_probes_and_shutdown_joins_pending_io() {
         workers.probes(clock.clone(), host.clone());
         yield_now().await;
         step(59).await;
-        until(|| accepted.load(Ordering::SeqCst) == 1).await;
+        wait_for("pending request", || accepted.load(Ordering::SeqCst) == 1).await;
         assert_eq!(host.calls.load(Ordering::SeqCst), 0);
         step(1).await;
-        until(|| host.calls.load(Ordering::SeqCst) == 1).await;
+        wait_for("first probe", || host.calls.load(Ordering::SeqCst) == 1).await;
         workers.shutdown().await.unwrap();
         assert_eq!(request.await.unwrap(), 0);
         assert_eq!(host.inflight.load(Ordering::SeqCst), 0);
@@ -255,7 +257,7 @@ async fn watcher_rebuilds_at_expiry_without_a_notification() {
     let workers = Workers::with_metadata(runtime.clone(), base);
     yield_now().await;
     step(2).await;
-    until(|| runtime.current().serial == 2).await;
+    wait_for("provider recovery", || runtime.current().serial == 2).await;
     assert!(runtime.current().providers.get("p").unwrap().enabled);
     assert!(runtime.current().catalog.lookup("p/sample").is_some());
     assert!(before.catalog.lookup("p/sample").is_none());
@@ -281,14 +283,14 @@ async fn watcher_reports_an_unreadable_rule_and_recovers_on_notification() {
     let saved = std::fs::read(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     workers.changed();
-    until(|| problems.borrow().is_some()).await;
+    wait_for("error report", || problems.borrow().is_some()).await;
     assert!(problems.borrow().as_deref().unwrap().contains("missing"));
     assert_eq!(runtime.current().serial, 1);
     moepie_core::fs_store::write_atomic(&path, &saved, moepie_core::fs_store::Access::Private)
         .unwrap();
     workers.changed();
     step(1).await;
-    until(|| problems.borrow().is_none()).await;
+    wait_for("repair", || problems.borrow().is_none()).await;
     assert_eq!(runtime.current().serial, 1);
     workers.shutdown().await.unwrap();
     drop(tcp);
