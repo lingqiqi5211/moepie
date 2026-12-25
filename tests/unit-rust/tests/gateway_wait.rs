@@ -6,12 +6,26 @@ use axum::{Router, body::Body, http::Response, routing::post};
 use futures_util::{StreamExt, stream};
 use moepie_core::providers::Catalog;
 use serde_json::json;
-use tokio::{net::TcpListener, sync::watch, time};
+use tokio::{
+    net::TcpListener,
+    sync::{oneshot, watch},
+    time,
+};
+
+/// Restores real time even when the caller is dropped halfway, as the provider
+/// is when the gateway gives up on it.
+struct Paused;
+
+impl Drop for Paused {
+    fn drop(&mut self) {
+        time::resume();
+    }
+}
 
 async fn quiet(seconds: u64) {
     time::pause();
+    let _paused = Paused;
     time::sleep(Duration::from_secs(seconds)).await;
-    time::resume();
 }
 
 async fn check(header_wait: u64, body_wait: u64, expected: u16) {
@@ -58,6 +72,16 @@ async fn check(header_wait: u64, body_wait: u64, expected: u16) {
             .await
             .unwrap();
         assert_eq!(reply.status(), expected);
+        if expected == 504 {
+            // Loopback can lag on a busy machine. The gateway has dropped the
+            // provider by now, so real time must not expire the test clock.
+            let (late, arrived) = oneshot::channel();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                let _ = late.send(());
+            });
+            arrived.await.unwrap();
+        }
         if expected == 200 {
             assert_eq!(reply.chunk().await.unwrap().unwrap(), ": first\n\n");
             if body_wait > 0 {
