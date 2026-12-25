@@ -89,6 +89,38 @@ fn recall_combines_distinct_turns_once_and_retires_siblings() {
     assert_eq!(read(RAW).as_bytes(), RAW);
 }
 #[test]
+fn recall_survives_a_translated_tool_loop() {
+    use moepie_protocol::{Protocol::*, quirks::Options, request};
+    let store = Recall::default();
+    let now = Instant::now();
+    let mut first = store.tap([1; 32]);
+    first.observe(&json!({"choices":[{"message":{"reasoning_content":"first step","tool_calls":[message("abc", "read")]}}]}));
+    first.finish(now);
+    let input = json!({"input":[
+        {"role":"user","content":"start"},
+        {"type":"function_call","call_id":"abc","name":"read","arguments":"{}"},
+        {"type":"function_call_output","call_id":"abc","output":"finished"}
+    ]});
+    let rules = Rules::new("relay.test", "", "deepseek-v4");
+    let mut ir = request::for_upstream(Responses, Chat, input.to_string().as_bytes()).unwrap();
+    rules.prepare(&mut ir, Chat);
+    let body = rules.body(
+        Chat,
+        request::encode_for(&ir, Chat, rules),
+        Options {
+            translated: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(store.tap([2; 32]).restore(body.clone(), now), body);
+    let bytes = store.tap([1; 32]).restore(body, now);
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["messages"][1]["reasoning_content"], "first step");
+    assert_eq!(v["messages"][2]["tool_call_id"], "abc");
+    assert_eq!(v["messages"][2]["content"], "finished");
+}
+
+#[test]
 fn only_successful_primary_choice_contributes_split_reasoning() {
     let store = Recall::default();
     let mut data = String::new();

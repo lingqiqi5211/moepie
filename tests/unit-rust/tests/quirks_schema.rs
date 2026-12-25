@@ -9,6 +9,60 @@ fn rewrite(host: &str, model: &str, body: &str) -> String {
     .unwrap()
 }
 #[test]
+fn schema_positions_on_all_three_key_wires() {
+    let schema = json!({"type":"object","properties":{
+        "pattern":{"pattern":r"\0","enum":["x"],"required":null},
+        "oneOf":{"oneOf":[{"type":"string"}]},
+        "items":{"items":{"enum":["v"]}},
+        "default":{"default":{"oneOf":[],"pattern":r"\0","required":null}}
+    }});
+    for (wire, tool, path) in [
+        (
+            Chat,
+            json!({"type":"function","function":{"name":"run","parameters":schema}}),
+            "/tools/0/function/parameters",
+        ),
+        (
+            Responses,
+            json!({"type":"function","name":"run","parameters":schema}),
+            "/tools/0/parameters",
+        ),
+        (
+            Messages,
+            json!({"name":"run","input_schema":schema}),
+            "/tools/0/input_schema",
+        ),
+    ] {
+        let q = json!({"tools":[tool]}).to_string();
+        let fields = |host, model| {
+            let bytes =
+                Rules::new(host, "", model).body(wire, q.as_bytes().to_vec(), Default::default());
+            let v: Value = serde_json::from_slice(&bytes).unwrap();
+            let p = &v.pointer(path).unwrap()["properties"];
+            assert_eq!(
+                p["default"]["default"],
+                schema["properties"]["default"]["default"]
+            );
+            p.clone()
+        };
+        assert_eq!(
+            fields("api.deepseek.com", "m")["pattern"]["pattern"],
+            r"\u0000"
+        );
+        assert_eq!(
+            fields("api.kimi.com", "m")["items"]["items"]["type"],
+            "string"
+        );
+        assert!(fields("api.x.ai", "m")["pattern"].get("required").is_none());
+        assert_eq!(
+            fields("openrouter.ai", "m")["oneOf"]["anyOf"],
+            schema["properties"]["oneOf"]["oneOf"]
+        );
+        assert_eq!(fields("relay.test", "gemini-3")["items"]["type"], "array");
+    }
+}
+
+#[test]
 fn pattern_repairs_preserve_every_other_byte() {
     let raw = r#"{ "tools":[{"function":{"parameters":{"properties":{"pattern":{"pattern":"[a&&[b--~~]\\0\\01\\\\0","default":{"pattern":"\\0"}}},"enum":[{"pattern":"\\0"}]}}}],"pattern":"\\0"}"#;
     assert_eq!(

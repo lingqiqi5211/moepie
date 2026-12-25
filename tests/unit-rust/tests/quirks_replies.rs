@@ -174,6 +174,53 @@ fn foreign_reasoning_is_read_once_as_summary() {
     assert_eq!(v[1]["response"]["output"][0], want);
 }
 #[test]
+fn chat_arguments_keep_pairs_across_deltas() {
+    for cut in 0..=ARGS.len() {
+        let rules = Rules::new("relay.test", "", "p/GLM-5.3-Flash");
+        let mut r = Reply::new("m", true).with_repairs(rules.repairs(Chat, b"{}"));
+        let start = json!({"index":0,"id":"c","function":{"name":"run","arguments":&ARGS[..cut]}});
+        let end = json!({"index":0,"function":{"arguments":&ARGS[cut..]}});
+        let mut out = vec![];
+        for call in [start, end] {
+            let data = frame(json!({"choices":[{"index":0,"delta":{"tool_calls":[call]}}]}));
+            for b in data.as_bytes() {
+                r.read(Some(std::slice::from_ref(b)), &mut out).unwrap();
+            }
+        }
+        let args: String = events(&out)
+            .iter()
+            .map(|v| {
+                v["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"]
+                    .as_str()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(args, FIXED, "cut {cut}");
+    }
+}
+
+#[test]
+fn translated_and_whole_reasoning_emit_a_single_summary() {
+    let foreign = json!({"output":[{"id":"r","type":"reasoning","content":[{"type":"reasoning_text","text":"once"}],"encrypted_content":"foreign"}]});
+    let raw = native("m").whole(foreign.to_string().as_bytes()).unwrap();
+    let chat = json!({"choices":[{"message":{"reasoning_content":"once","content":"answer"},"finish_reason":"stop"}]});
+    let translated = Translation::new(Responses, Chat, "m", false, "id", 0)
+        .whole(chat.to_string().as_bytes())
+        .unwrap();
+    for data in [raw, translated] {
+        let reply: Value = serde_json::from_slice(&data).unwrap();
+        let item = &reply["output"][0];
+        assert_eq!(item["type"], "reasoning");
+        assert!(item.get("content").is_none());
+        assert_eq!(
+            item["summary"],
+            json!([{"type":"summary_text","text":"once"}])
+        );
+        assert_eq!(reply.to_string().matches("once").count(), 1);
+    }
+}
+
+#[test]
 fn gemini_chat_only_fills_a_lost_stop_after_final_usage() {
     let bare = frame(json!({"choices":[{"delta":{"content":"hi"}}]}));
     let usage = frame(json!({"choices":[],"usage":{"prompt_tokens":1}}));

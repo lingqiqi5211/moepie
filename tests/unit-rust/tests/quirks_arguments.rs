@@ -1,0 +1,91 @@
+use moepie_protocol::{
+    Protocol::{Chat, Gemini, Messages, Responses},
+    quirks::Rules,
+    reply::{Responses as Native, Translation},
+};
+use serde_json::{Value, json};
+
+#[test]
+fn translated_call_flushes_a_literal_backslash_but_discards_a_lone_cr() {
+    let rules = Rules::new("relay.test", "", "glm-5.3-flash");
+    for (tail, expected) in [("\\", "\\"), ("\\r", "")] {
+        let mut reply = Translation::new(Responses, Chat, "m", true, "id", 0)
+            .with_repairs(rules.repairs(Chat, b"{}"));
+        let call = json!({"index":0,"id":"c","function":{"name":"run","arguments":format!("{{\"a\":\"x{tail}")}});
+        let frame =
+            json!({"choices":[{"delta":{"tool_calls":[call]},"finish_reason":"tool_calls"}]});
+        let input = format!("data: {frame}\n\ndata: [DONE]\n\n");
+        let out = String::from_utf8(reply.push(input.as_bytes()).unwrap()).unwrap();
+        let args: String = out
+            .lines()
+            .filter_map(|l| l.strip_prefix("data: "))
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|v| v["type"] == "response.function_call_arguments.delta")
+            .map(|v| v["delta"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(args, format!("{{\"a\":\"x{expected}"));
+    }
+}
+
+#[test]
+fn translated_calls_preserve_real_crlf_and_fix_whole_numbers_across_wires() {
+    let rules = Rules::new("relay.test", "", "glm-5.3-flash");
+    let raw = r#"{"line":"x\ry\r\nz","limit":8.0}"#;
+    let args: Value = serde_json::from_str(raw).unwrap();
+    let g = json!({"candidates":[{"content":{"parts":[{"functionCall":{"name":"run","args":args}}]},"finishReason":"STOP"}]});
+    let m = json!({"type":"message","content":[{"type":"tool_use","id":"c","name":"run","input":args}],"stop_reason":"tool_use"});
+    let r = json!({"output":[{"type":"function_call","call_id":"c","name":"run","arguments":raw}]});
+    let c = json!({"choices":[{"message":{"tool_calls":[{"id":"c","function":{"name":"run","arguments":raw}}]},"finish_reason":"tool_calls"}]});
+    for (wire, data) in [(Gemini, g), (Messages, m), (Responses, r), (Chat, c)] {
+        for client in [Chat, Responses, Messages, Gemini] {
+            if client == wire {
+                continue;
+            }
+            let mut reply = Translation::new(client, wire, "m", false, "id", 0)
+                .with_repairs(rules.repairs(wire, b"{}"));
+            let bytes = reply.whole(data.to_string().as_bytes()).unwrap();
+            let v: Value = serde_json::from_slice(&bytes).unwrap();
+            let input: Value = match client {
+                Chat => serde_json::from_str(
+                    v["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
+                        .as_str()
+                        .unwrap(),
+                )
+                .unwrap(),
+                Responses => {
+                    serde_json::from_str(v["output"][0]["arguments"].as_str().unwrap()).unwrap()
+                }
+                Messages => v["content"][0]["input"].clone(),
+                Gemini => v["candidates"][0]["content"]["parts"][0]["functionCall"]["args"].clone(),
+            };
+            assert_eq!(
+                input,
+                json!({"line":"xy\r\nz","limit":8}),
+                "{wire:?} {client:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn large_responses_line_keeps_one_record_and_edits_only_the_call() {
+    let rules = Rules::new("relay.test", "", "glm-5.3-flash");
+    let mut reply = Native::new("m").with_repairs(rules.repairs(Responses, b"{}"));
+    let padding = "z".repeat(24 << 20);
+    let raw = r#"{"line":"x\ry","limit":8.0}"#;
+    let item = json!({"type":"function_call","name":"tool_search","arguments":raw});
+    let v = json!({"type":"response.completed","response":{"output":[item],"extra":padding}});
+    let frame = format!("data: {v}\n\n");
+    let mut out = vec![];
+    for chunk in frame.as_bytes().chunks(32 << 10) {
+        reply.read(Some(chunk), &mut out).unwrap();
+    }
+    let out = std::str::from_utf8(&out).unwrap();
+    assert_eq!(out.lines().count(), 2);
+    let fixed: Value = serde_json::from_str(out.strip_prefix("data: ").unwrap()).unwrap();
+    assert!(fixed["response"]["extra"] == padding);
+    assert_eq!(
+        fixed["response"]["output"][0]["arguments"],
+        r#"{"line":"xy","limit":8}"#
+    );
+}
