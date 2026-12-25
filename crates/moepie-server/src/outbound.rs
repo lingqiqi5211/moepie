@@ -1,6 +1,7 @@
 //! Connection pools for configured upstreams. Never use these for arbitrary
 //! download URLs. The same instance serves listing, peer and Vertex requests.
 use moepie_core::catalog::{ClientFuture, DirectClient, FetchError, Outbound};
+use moepie_protocol::vendor;
 use reqwest::{Client, ClientBuilder, Method, Proxy, Request, Response, Url, header};
 use std::collections::HashMap;
 use std::{collections::VecDeque, net::IpAddr, sync::Mutex, time::Duration};
@@ -216,7 +217,7 @@ impl Clients {
         Ok(Route {
             origin: url.origin().ascii_serialization(),
             proxy: self.proxy(url, choice, &[])?,
-            health: if url.domain() == Some("chatgpt.com") && url.port().is_none() {
+            health: if url.domain().is_some_and(vendor::chatgpt) && url.port().is_none() {
                 Health::Http1
             } else {
                 Health::Normal

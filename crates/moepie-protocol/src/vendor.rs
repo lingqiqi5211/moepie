@@ -90,7 +90,7 @@ pub(crate) fn ark_beijing(host: &str) -> bool {
     host == "ark.cn-beijing.volces.com"
 }
 
-pub(crate) fn chatgpt(host: &str) -> bool {
+pub fn chatgpt(host: &str) -> bool {
     host == CHATGPT
 }
 

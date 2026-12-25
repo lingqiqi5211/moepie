@@ -1053,6 +1053,7 @@ dependencies = [
  "axum",
  "moepie-core",
  "moepie-gateway",
+ "moepie-protocol",
  "reqwest",
  "serde",
  "serde_json",
