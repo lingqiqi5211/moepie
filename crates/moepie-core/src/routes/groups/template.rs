@@ -56,10 +56,48 @@ fn size(id: &str) -> (bool, bool) {
     }
     (small, tiny)
 }
+fn cheaper<'a, 'm>(ms: &'a [Rated<'m>], best: Rated<'_>) -> Vec<&'a Rated<'m>> {
+    let mut cheap: Vec<_> = ms
+        .iter()
+        .filter(|m| {
+            m.e.id != best.e.id
+                && if best.out > 0. && m.out > 0. {
+                    m.out <= best.out / 4.
+                } else {
+                    m.small && !best.small
+                }
+        })
+        .collect();
+    cheap.sort_by(|a, b| {
+        b.maker
+            .cmp(&a.maker)
+            .then(a.tiny.cmp(&b.tiny))
+            .then(b.e.model.released.cmp(&a.e.model.released))
+            .then(b.out.total_cmp(&a.out))
+    });
+    cheap
+}
+fn steady(t: &mut Template, strong: &[Rated<'_>], best: Rated<'_>) {
+    let g = &mut t.group;
+    let mut seen = HashSet::new();
+    g.members = strong
+        .iter()
+        .filter(|m| seen.insert(&m.e.provider))
+        .take(3)
+        .map(|m| m.e.id.clone())
+        .collect();
+    if g.members.len() < 2 {
+        g.members.clear();
+        t.need = "providers".into();
+        t.of.clone_from(&best.e.provider_name);
+        t.why = format!(
+            "it needs models from two providers: {} is the only one",
+            t.of
+        )
+    }
+}
 fn suggestion(
-    kind: &str,
-    name: &str,
-    id: &str,
+    (kind, name, id): (&str, &str, &str),
     ms: &[Rated<'_>],
     strong: &[Rated<'_>],
     deciders: &[String],
@@ -83,42 +121,10 @@ fn suggestion(
     };
     let g = &mut t.group;
     if kind == "steady" {
-        let mut seen = HashSet::new();
-        g.members = strong
-            .iter()
-            .filter(|m| seen.insert(&m.e.provider))
-            .take(3)
-            .map(|m| m.e.id.clone())
-            .collect();
-        if g.members.len() < 2 {
-            g.members.clear();
-            t.need = "providers".into();
-            t.of.clone_from(&best.e.provider_name);
-            t.why = format!(
-                "it needs models from two providers: {} is the only one",
-                t.of
-            )
-        }
+        steady(&mut t, strong, best);
         return t;
     }
-    let mut cheap: Vec<_> = ms
-        .iter()
-        .filter(|m| {
-            m.e.id != best.e.id
-                && if best.out > 0. && m.out > 0. {
-                    m.out <= best.out / 4.
-                } else {
-                    m.small && !best.small
-                }
-        })
-        .collect();
-    cheap.sort_by(|a, b| {
-        b.maker
-            .cmp(&a.maker)
-            .then(a.tiny.cmp(&b.tiny))
-            .then(b.e.model.released.cmp(&a.e.model.released))
-            .then(b.out.total_cmp(&a.out))
-    });
+    let cheap = cheaper(ms, best);
     let Some(&low) = cheap.first() else {
         t.need = "cheap".into();
         t.of = if best.e.model.name.is_empty() {
@@ -227,7 +233,7 @@ impl Snapshot {
             ("steady", "Never stuck", "never-stuck"),
         ]
         .into_iter()
-        .map(|(kind, name, id)| suggestion(kind, name, id, &ms, &strong, deciders))
+        .map(|template| suggestion(template, &ms, &strong, deciders))
         .collect()
     }
     pub fn add_template(&self, t: Template, name: &str) -> Result<Config, Error> {
