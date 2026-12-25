@@ -1,0 +1,302 @@
+use jiff::SignedDuration;
+use moepie_core::routes::{
+    Turn, decide_rule,
+    groups::{Group, Rule, RuleRequest},
+};
+use moepie_gateway::classify::*;
+use moepie_protocol::{Protocol, request};
+use moepie_unit_tests::ManualClock;
+use serde_json::json;
+use std::{borrow::Cow, cell::Cell, future::pending, sync::Arc, time::Duration};
+fn setup() -> (Classifier, Arc<ManualClock>, Question) {
+    let time = Arc::new(ManualClock::at("2026-12-25T00:00:00Z"));
+    let q = Question {
+        model: "p/router".into(),
+        text: "go on".into(),
+        intents: vec!["build".into(), "read".into()],
+        ..Default::default()
+    };
+    (Classifier::new(time.clone()), time, q)
+}
+fn never() -> std::future::Ready<Result<Verdict, Failure>> {
+    panic!("unexpected classifier call")
+}
+#[tokio::test]
+async fn rules_receive_intent_only_when_it_matters() {
+    let (c, _, _) = setup();
+    let mut group = Group {
+        classifier: "c".into(),
+        rules: vec![Rule {
+            target: "p/m".into(),
+            intent: "build".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut query = RuleRequest::default();
+    let q = Question::for_group(&group, &query, Before::default(), "code".into(), false);
+    assert_eq!(
+        c.classify(ROUTER_AGENT, "g", &q, never).await.verdict,
+        Verdict::default()
+    );
+    query.intent = c
+        .classify("cli", "g", &q, || async { q.parse("1", "") })
+        .await
+        .verdict
+        .intent;
+    assert_eq!(
+        decide_rule(&group, &query, Turn::Start, 0, &Default::default()).targets,
+        ["p/m"]
+    );
+    group.rules.insert(
+        0,
+        Rule {
+            target: "p/first".into(),
+            effort: "on".into(),
+            ..Default::default()
+        },
+    );
+    group.effort = "auto".into();
+    query.effort = "high".into();
+    let q = Question::for_group(&group, &query, Before::default(), "code".into(), true);
+    assert!(q.intents.is_empty() && !q.effort);
+    assert_eq!(
+        c.classify("cli", "g", &q, never).await.verdict,
+        Verdict::default()
+    );
+}
+#[tokio::test]
+async fn concurrent_answers_and_failures_are_shared() {
+    for success in [true, false] {
+        let (c, _, q) = setup();
+        let calls = Cell::new(0);
+        let ask = || async {
+            calls.set(calls.get() + 1);
+            tokio::task::yield_now().await;
+            if success {
+                q.parse("2", "")
+            } else {
+                Err(Failure::Transport)
+            }
+        };
+        let (a, b) =
+            tokio::join!(biased;c.classify("cli","g",&q,ask),c.classify("cli","g2",&q,ask));
+        assert_eq!(calls.get(), 1);
+        assert!(!a.cached);
+        assert_eq!(b.cached, success);
+        assert_eq!(a.verdict, b.verdict);
+        assert_eq!(a.failure, b.failure);
+        if success {
+            assert_eq!(a.verdict.intent, "read");
+        } else {
+            assert_eq!(a.failure, Some(Failure::Transport));
+        }
+    }
+}
+#[tokio::test]
+async fn cancellation_and_panic_release_waiters() {
+    for panic in [true, false] {
+        let (c, _, q) = setup();
+        let c = Arc::new(c);
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let (release, gate) = tokio::sync::oneshot::channel();
+        let leader = tokio::spawn({
+            let c = c.clone();
+            let q = q.clone();
+            async move {
+                c.classify("cli", "g", &q, || async move {
+                    ready.send(()).unwrap();
+                    gate.await.unwrap();
+                    panic!("classifier aborted");
+                })
+                .await
+            }
+        });
+        started.await.unwrap();
+        let follower = c.classify("cli", "g", &q, never);
+        tokio::pin!(follower);
+        assert!(futures_util::poll!(&mut follower).is_pending());
+        if panic {
+            release.send(()).unwrap();
+        } else {
+            leader.abort();
+        }
+        assert_eq!(leader.await.unwrap_err().is_panic(), panic);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), follower)
+                .await
+                .unwrap()
+                .failure,
+            Some(Failure::Cancelled)
+        );
+        assert_eq!(
+            c.classify("cli", "g", &q, || async { q.parse("2", "") })
+                .await
+                .verdict
+                .intent,
+            "read"
+        );
+    }
+}
+#[tokio::test]
+async fn cache_key_and_expiry() {
+    let (c, time, mut q) = setup();
+    let first = c
+        .classify("cli", "g", &q, || async {
+            time.advance(SignedDuration::from_secs(3));
+            q.parse("2", "")
+        })
+        .await;
+    assert!(!first.cached);
+    time.advance(SignedDuration::from_secs(599));
+    q.intents[0] = "BUILD".into();
+    assert!(c.classify("cli", "g", &q, never).await.cached);
+    for mut other in [q.clone(), q.clone()].into_iter().enumerate() {
+        if other.0 == 0 {
+            other.1.previous.reply = "other".into();
+        } else {
+            other.1.scope = "restricted".into();
+        }
+        assert!(
+            !c.classify("cli", "g", &other.1, || async { q.parse("1", "") })
+                .await
+                .cached
+        );
+    }
+    time.advance(SignedDuration::from_secs(1));
+    assert_eq!(
+        c.classify("cli", "g", &q, || async { q.parse("1", "") })
+            .await
+            .verdict
+            .intent,
+        "BUILD"
+    );
+}
+#[tokio::test]
+async fn model_rest_group_failure_and_previous_fallback() {
+    let (c, time, mut q) = setup();
+    q.previous.intent = "build".into();
+    let answer = c
+        .classify("cli", "g", &q, || async { Err(Failure::Timeout) })
+        .await;
+    assert_eq!(answer.verdict.intent, "build");
+    let problem = c.failure(&q.model).unwrap();
+    assert_eq!(problem.failure, Failure::Timeout);
+    assert_eq!(c.group_failure("g", &q.model), Some(problem));
+    assert_eq!(c.group_failure("other", &q.model), None);
+    assert_eq!(c.group_failure("g", "replacement"), None);
+    q.text = "other question".into();
+    time.advance(SignedDuration::from_secs(29));
+    assert_eq!(
+        c.classify("cli", "g", &q, never).await.failure,
+        Some(Failure::Resting)
+    );
+    time.advance(SignedDuration::from_secs(1));
+    for failure in [Failure::InvalidAnswer, Failure::Spent] {
+        assert_eq!(
+            c.classify("cli", "other", &q, || async { Err(failure) })
+                .await
+                .failure,
+            Some(failure)
+        );
+    }
+    assert_eq!(
+        c.classify("cli", "other", &q, || async { q.parse("0", "") })
+            .await
+            .verdict
+            .intent,
+        ""
+    );
+    assert_eq!(c.failure(&q.model), None);
+    assert_eq!(c.group_failure("g", &q.model), Some(problem));
+    assert!(c.classify("cli", "g", &q, never).await.cached);
+    assert_eq!(c.group_failure("g", &q.model), None);
+}
+#[tokio::test(start_paused = true)]
+async fn nested_wait_has_one_deadline() {
+    let mut budget = Budget::new(Duration::from_secs(4));
+    assert_eq!(
+        budget.run(async { Ok(Verdict::default()) }).await,
+        Ok(Verdict::default())
+    );
+    tokio::time::advance(Duration::from_secs(3)).await;
+    let before = tokio::time::Instant::now();
+    assert_eq!(budget.run(pending()).await, Err(Failure::Spent));
+    assert_eq!(before.elapsed(), Duration::from_secs(1));
+    assert_eq!(
+        budget.run(async { Ok(Verdict::default()) }).await,
+        Err(Failure::Spent)
+    );
+    assert_eq!(
+        Budget::new(Duration::from_secs(1)).run(pending()).await,
+        Err(Failure::Timeout)
+    );
+}
+#[test]
+fn prior_text_only_across_protocols() {
+    let messages = json!([{"role":"user","content":"before"},{"role":"assistant","content":"answer"},{"role":"user","content":"now"}]);
+    let gemini = json!([{"role":"user","parts":[{"text":"before"}]},{"role":"model","parts":[{"text":"answer"}]},{"role":"user","parts":[{"text":"now"}]}]);
+    for (p, body) in [
+        (Protocol::Chat, json!({"messages":messages})),
+        (Protocol::Messages, json!({"messages":messages})),
+        (Protocol::Responses, json!({"input":messages})),
+        (Protocol::Gemini, json!({"contents":gemini})),
+    ] {
+        let request = request::parse(p, body.to_string().as_bytes()).unwrap();
+        let (text, prev) = context(&request, |s| Cow::Borrowed(s.trim()));
+        assert_eq!(
+            (text.as_str(), prev.user.as_str(), prev.reply.as_str()),
+            ("now", "before", "answer"),
+            "{p:?}"
+        );
+    }
+}
+#[test]
+fn unicode_cut_and_prompt_and_numbers() {
+    let (_, _, mut q) = setup();
+    let msg = json!({"messages":[{"role":"user","content":"甲".repeat(1100)},{"role":"assistant","content":"乙".repeat(1100)},{"role":"user","content":"丙".repeat(4100)}]});
+    let req = request::parse(Protocol::Chat, msg.to_string().as_bytes()).unwrap();
+    (q.text, q.previous) = context(&req, |s| Cow::Borrowed(s));
+    assert_eq!(
+        q.text,
+        format!("{}\n…\n{}", "丙".repeat(3000), "丙".repeat(1000))
+    );
+    assert_eq!(
+        q.previous.user,
+        format!("{}\n…\n{}", "甲".repeat(750), "甲".repeat(250))
+    );
+    assert_eq!(q.previous.reply, format!("…{}", "乙".repeat(1000)));
+    q.previous.intent = "read".into();
+    q.previous.effort = "low".into();
+    q.effort = true;
+    let prompt = q.body(Task::Intent, "none");
+    assert_eq!(prompt["reasoning_effort"], "none");
+    assert!(
+        prompt["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("was of kind 2")
+    );
+    let effort = q.body(Task::Effort, "");
+    assert!(effort.get("reasoning_effort").is_none());
+    assert!(
+        effort["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("needed level 1")
+    );
+    let v = q.parse("kind 2. No 3", "4").unwrap();
+    assert_eq!(
+        (v.intent.as_str(), v.effort.as_str(), v.score),
+        ("read", "xhigh", 3.)
+    );
+    for (intent, level) in [
+        ("3", "1"),
+        ("none", "1"),
+        ("1", "0"),
+        ("0", "5"),
+        ("１", "1"),
+    ] {
+        assert_eq!(q.parse(intent, level), Err(Failure::InvalidAnswer));
+    }
+}
