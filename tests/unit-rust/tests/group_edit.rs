@@ -159,6 +159,26 @@ fn identity_and_rename() {
     );
 }
 #[test]
+fn rename_model_refs() {
+    let mut c: Config=serde_json::from_value(json!({"groups":[
+        {"id":"a","members":["p/m","p/m:high","p/mm"],"match":["p/m*"],"placed":["p/mm","p/m"],"fast":["p/m"],"off":["p/m"],"weights":{"p/m":8,"p/n":4},"pick":"p/m","rules":[{"use":"p/m","more":["p/mm"],"images":true}]},
+        {"id":"b","classifier":"p/m","rules":[{"use":"x/y","more":["p/m"],"intent":"code"}]}
+    ]})).unwrap();
+    c.rename_model("p/m", "p/n");
+    let g = &c.groups[0];
+    assert_eq!(g.members, ["p/n", "p/m:high", "p/mm"]);
+    assert_eq!(g.patterns, ["p/m*"]);
+    assert_eq!(g.placed, ["p/mm", "p/n"]);
+    assert_eq!(g.fast, ["p/n"]);
+    assert_eq!(g.off, g.fast);
+    assert_eq!(g.pick, "p/n");
+    assert_eq!(g.weight("p/n"), 8);
+    assert_eq!(g.weight("p/m"), 1);
+    assert_eq!(g.rules[0].uses(), ["p/n", "p/mm"]);
+    assert_eq!(c.groups[1].rules[0].more, ["p/n"]);
+    assert_eq!(c.groups[1].classifier, "p/n");
+}
+#[test]
 fn rename_preferences() {
     let mut p = Preferences::default();
     let ids = vec!["group/old".into(), "a".into(), "group/new".into()];

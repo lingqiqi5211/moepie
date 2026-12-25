@@ -231,6 +231,19 @@ impl Config {
             self.group_order = unique(ids.iter().chain(&self.group_order).cloned())
         }
     }
+    /// Move exact qualified model references when the host changes a local ID.
+    /// Effort suffixes and patterns are separate spellings and stay untouched.
+    pub fn rename_model(&mut self, from: &str, to: &str) {
+        if from.is_empty() || from == to {
+            return;
+        }
+        for g in &mut self.groups {
+            g.rename_member(from, to);
+            if g.classifier == from {
+                g.classifier = to.into();
+            }
+        }
+    }
     pub fn rename_provider(&mut self, from: &str, to: &str) {
         let prefix = format!("{from}/");
         let new = format!("{to}/");
