@@ -33,7 +33,11 @@ impl Route {
         ) {
             return None;
         }
-        Some(Self::new(&p.id, p.key().unwrap_or_default().as_bytes()))
+        Some(Self::new(
+            &p.id,
+            p.key().unwrap_or_default().as_bytes(),
+            url,
+        ))
     }
 }
 

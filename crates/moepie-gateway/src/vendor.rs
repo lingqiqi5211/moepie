@@ -11,17 +11,41 @@ use moepie_protocol::{
 };
 use reqwest::{RequestBuilder, Response};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 #[derive(Clone, Default)]
 pub(super) struct Learned(Arc<Mutex<Preferences>>);
+#[derive(Clone, Copy)]
+enum Preference {
+    Header(Auth),
+    Coding,
+}
+
 #[derive(Default)]
 struct Preferences {
-    auth: HashMap<Credential, Auth>,
-    coding: HashSet<Credential>,
+    clock: u64,
+    entries: HashMap<Credential, (u64, Preference)>,
+}
+
+impl Preferences {
+    fn get(&mut self, id: &Credential) -> Option<Preference> {
+        let (used, value) = self.entries.get_mut(id)?;
+        self.clock += 1;
+        *used = self.clock;
+        Some(*value)
+    }
+
+    fn remember(&mut self, id: Credential, value: Preference) {
+        self.clock += 1;
+        self.entries.insert(id, (self.clock, value));
+        if self.entries.len() > 1024 {
+            let oldest = self.entries.values().map(|(used, _)| *used).min();
+            self.entries.retain(|_, (used, _)| Some(*used) != oldest);
+        }
+    }
 }
 
 pub(super) fn headers(
@@ -275,16 +299,13 @@ impl Learned {
                     .strip_prefix(b"Bearer ")
             })
             .unwrap_or_default();
-        let id = Credential::new(id, key);
-        let (auth, plan) = {
-            let prefs = self.0.lock().unwrap();
-            (prefs.auth.get(&id).copied(), prefs.coding.contains(&id))
-        };
-        if both && let Some(mode) = auth {
+        let id = Credential::new(id, key, request.url());
+        let preference = self.0.lock().unwrap().get(&id);
+        if both && let Some(Preference::Header(mode)) = preference {
             single(&mut request, mode);
             return execute(&client, request).await;
         }
-        if plan && let Some(path) = coding {
+        if let (Some(Preference::Coding), Some(path)) = (preference, coding) {
             request.url_mut().set_path(path);
             return execute(&client, request).await;
         }
@@ -300,7 +321,10 @@ impl Learned {
                 single(&mut attempt, mode);
                 let r = execute(&client, attempt).await?;
                 if !matches!(r.status().as_u16(), 401 | 403) {
-                    self.0.lock().unwrap().auth.insert(id, mode);
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .remember(id, Preference::Header(mode));
                     return Ok(r);
                 }
                 if mode == Auth::Bearer {
@@ -318,7 +342,7 @@ impl Learned {
                 if let Ok(r) = execute(&client, request).await
                     && r.status().is_success()
                 {
-                    self.0.lock().unwrap().coding.insert(id);
+                    self.0.lock().unwrap().remember(id, Preference::Coding);
                     return Ok(r);
                 }
             }

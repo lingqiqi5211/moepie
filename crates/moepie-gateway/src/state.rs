@@ -12,10 +12,18 @@ pub(super) struct Credential {
     key: [u8; 32],
 }
 impl Credential {
-    pub fn new(id: &str, key: &[u8]) -> Self {
+    pub fn new(id: &str, key: &[u8], url: &reqwest::Url) -> Self {
+        // Url already canonicalizes the scheme, host, default port and path.
+        // Count and generation share the configured Messages endpoint.
+        let endpoint = url.as_str().split(['?', '#']).next().unwrap_or_default();
+        let endpoint = endpoint.strip_suffix("/count_tokens").unwrap_or(endpoint);
         Self {
             provider: id.to_owned(),
-            key: Sha256::digest(key).into(),
+            key: Sha256::new()
+                .chain_update(Sha256::digest(key))
+                .chain_update(endpoint.as_bytes())
+                .finalize()
+                .into(),
         }
     }
 }

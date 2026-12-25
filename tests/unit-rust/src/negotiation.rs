@@ -6,6 +6,7 @@ async fn mock(
 ) -> (
     reqwest::Client,
     tokio::sync::mpsc::Receiver<(String, HeaderMap)>,
+    tokio::task::JoinHandle<std::io::Result<()>>,
 ) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy = reqwest::Proxy::all(format!("http://{}", listener.local_addr().unwrap())).unwrap();
@@ -22,15 +23,106 @@ async fn mock(
         tx.try_send((uri.path().to_owned(), h)).unwrap();
         async move { (StatusCode::from_u16(code).unwrap(), text) }
     });
-    tokio::spawn(axum::serve(listener, service).into_future());
-    (client, rx)
+    let task = tokio::spawn(axum::serve(listener, service).into_future());
+    (client, rx, task)
+}
+
+async fn stop(task: tokio::task::JoinHandle<std::io::Result<()>>) {
+    task.abort();
+    let _ = task.await;
+}
+
+#[tokio::test]
+async fn negotiation_is_scoped_to_the_endpoint() {
+    let conflict = (401, "x-api-key and Authorization cannot both be used");
+    let mut replies = vec![conflict, (200, "learned")];
+    replies.extend([(200, "ok"); 5]);
+    let (client, mut rx, task) = mock(replies).await;
+    let learned = Learned::default();
+    for (url, dual) in [
+        ("http://relay.example/v1/messages", true),
+        ("http://RELAY.example:80/v1/messages?beta=true", false),
+        ("http://relay.example/v1/messages/count_tokens", false),
+        ("http://other.example/v1/messages", true),
+        ("http://relay.example:81/v1/messages", true),
+        ("http://relay.example/team/v1/messages", true),
+    ] {
+        let request = client
+            .post(url)
+            .bearer_auth("fixture")
+            .header("x-api-key", "fixture")
+            .body("{}");
+        let reply = learned.send("relay", request).await.unwrap();
+        let (_, headers) = rx.try_recv().unwrap();
+        assert!(headers.contains_key("x-api-key"));
+        assert_eq!(headers.contains_key(AUTHORIZATION), dual, "{url}");
+        if reply.text().await.unwrap() == "learned" {
+            assert!(!rx.try_recv().unwrap().1.contains_key(AUTHORIZATION));
+        }
+    }
+    stop(task).await;
+}
+
+#[tokio::test]
+async fn coding_is_renegotiated_on_a_different_host() {
+    let (client, mut rx, task) = mock(vec![
+        (429, r#"{"code":1113}"#),
+        (200, "learned"),
+        (200, "ok"),
+    ])
+    .await;
+    let learned = Learned::default();
+    for host in ["open.bigmodel.cn", "api.z.ai"] {
+        let url = format!("http://{host}/api/paas/v4/chat/completions");
+        let r = learned
+            .send("p", client.post(url).bearer_auth("fixture").body("{}"))
+            .await
+            .unwrap();
+        assert_eq!(rx.try_recv().unwrap().0, "/api/paas/v4/chat/completions");
+        if r.text().await.unwrap() == "learned" {
+            assert_eq!(
+                rx.try_recv().unwrap().0,
+                "/api/coding/paas/v4/chat/completions"
+            );
+        }
+    }
+    stop(task).await;
+}
+
+#[tokio::test]
+async fn learning_evicts_the_least_recently_used_endpoint() {
+    let conflict = (401, "x-api-key and Authorization cannot both be used");
+    let mut replies = [conflict, (200, "ok")].repeat(1024);
+    replies.extend([(200, "ok"), conflict, (200, "ok"), (200, "ok"), (200, "ok")]);
+    let (client, mut rx, task) = mock(replies).await;
+    let learned = Learned::default();
+    let ids = (0..=1024).map(|i| i.to_string()).collect::<Vec<_>>();
+    let ask = |i: usize| {
+        learned.send(
+            &ids[i],
+            client
+                .post("http://relay.example/v1/messages")
+                .bearer_auth("fixture")
+                .header("x-api-key", "fixture")
+                .body("{}"),
+        )
+    };
+    for i in (0..1024).chain([0, 1024]) {
+        assert_eq!(ask(i).await.unwrap().text().await.unwrap(), "ok");
+        while rx.try_recv().is_ok() {}
+    }
+    for (i, dual) in [(0, false), (1, true)] {
+        assert_eq!(ask(i).await.unwrap().status(), 200);
+        assert_eq!(rx.try_recv().unwrap().1.contains_key(AUTHORIZATION), dual);
+    }
+    stop(task).await;
 }
 
 #[tokio::test]
 async fn bearer_success_is_learned_and_last_rejection_is_returned() {
     for code in [200, 403] {
         let conflict = (401, "x-api-key and Authorization cannot both be used");
-        let (c, mut rx) = mock(vec![
+        let (c, mut rx, task) = mock(vec![
             conflict,
             (401, "key only failed"),
             (code, "bearer result"),
@@ -61,13 +153,14 @@ async fn bearer_success_is_learned_and_last_rejection_is_returned() {
             assert_eq!(h.contains_key("x-api-key"), key);
             assert_eq!(h.contains_key("authorization"), bearer);
         }
+        stop(task).await;
     }
 }
 
 #[tokio::test]
 async fn failed_coding_plan_keeps_the_payg_error() {
     let problem = r#"{"code":1113,"message":"payg refusal"}"#;
-    let (c, mut rx) = mock(vec![(429, problem), (403, "plan refused"), (200, "ok")]).await;
+    let (c, mut rx, task) = mock(vec![(429, problem), (403, "plan refused"), (200, "ok")]).await;
     let prefs = Learned::default();
     let ask = || {
         prefs.send(
@@ -84,6 +177,7 @@ async fn failed_coding_plan_keeps_the_payg_error() {
     for expected in [path, "/api/coding/paas/v4/chat/completions", path] {
         assert_eq!(rx.try_recv().unwrap().0, expected);
     }
+    stop(task).await;
 }
 
 #[tokio::test]
@@ -96,7 +190,7 @@ async fn negotiation_survives_catalog_replacement_only_for_the_same_provider_and
         } else {
             (401, "x-api-key and Authorization cannot both be used")
         };
-        let (client, mut rx) = mock(vec![
+        let (client, mut rx, task) = mock(vec![
             first,
             (200, "ok"),
             (200, "ok"),
@@ -143,6 +237,7 @@ async fn negotiation_survives_catalog_replacement_only_for_the_same_provider_and
             }
         }
         assert!(rx.try_recv().is_err());
+        stop(task).await;
     }
 }
 

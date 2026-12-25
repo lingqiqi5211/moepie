@@ -126,9 +126,18 @@ fn only_a_storing_route_with_the_same_key_and_item_count_gets_the_delta() {
         provider("q", "first", "api.openai.com"),
         provider("p", "second", "api.openai.com"),
         provider("p", "first", "unrelated.invalid"),
+        provider("p", "first", "east.openai.azure.com"),
+        provider("p", "first", "api.openai.com:8443"),
+        provider("p", "first", "api.openai.com/deployment"),
     ] {
         assert!(pending.delta(&other, &full).is_none());
     }
+    assert_eq!(
+        pending
+            .delta(&provider("p", "first", "API.OPENAI.COM:443"), &full)
+            .unwrap(),
+        raw
+    );
     assert!(pending.delta(&p, br#"{"input":[1,2,3]}"#).is_none());
     assert!(
         pending
