@@ -114,6 +114,17 @@ fn vendor_boundaries() {
         ),
         (
             Target {
+                vendor: Vendor::Zcode,
+                plugin: true,
+                model: "alpha-trial",
+                ..target()
+            },
+            503,
+            "405 Method Not Allowed — the provider's network firewall blocked requests from this IP; wait a while, or switch to another network or proxy",
+            Reason::Unserved,
+        ),
+        (
+            Target {
                 agent: "codex",
                 vendor: Vendor::Codex,
                 user: "test",

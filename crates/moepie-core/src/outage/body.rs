@@ -49,6 +49,9 @@ fn named(e: &Value) -> Option<u16> {
         })
         .or_else(|| text_status(msg))
 }
+pub(super) fn blocked(s: &str) -> bool {
+    EDGE_BLOCKED.is_match(s) || s.contains(BLOCKED)
+}
 pub(super) fn demanded(s: &str) -> bool {
     let s = URL_WORDS.replace_all(s, "");
     DEMAND_WORDS.is_match(&s) && !BROKE_WORDS.is_match(&s) && !SPENT_SAID_WORDS.is_match(&s)
@@ -323,9 +326,41 @@ fn events(vendor: Vendor, body: &[u8]) -> Option<ErrorBody> {
     }
     None
 }
+// SSE status inference sees the original error field. Re-encoding a JSON
+// value here would turn escaped words into different status hints.
+fn event_status(body: &[u8], nested: bool, v: &Value) -> u16 {
+    use serde_json::value::RawValue;
+    #[derive(serde::Deserialize)]
+    struct Envelope<'a> {
+        #[serde(borrow)]
+        error: Option<&'a RawValue>,
+        #[serde(borrow)]
+        response: Option<&'a RawValue>,
+    }
+    let envelope = serde_json::from_slice::<Envelope<'_>>(body).ok();
+    let raw = envelope.and_then(|outer| {
+        if nested {
+            serde_json::from_str::<Envelope<'_>>(outer.response?.get())
+                .ok()?
+                .error
+        } else {
+            outer.error
+        }
+    });
+    let context = format!(
+        "{} {}",
+        raw.map_or("", RawValue::get),
+        v["message"].as_str().unwrap_or_default()
+    );
+    inferred(&context)
+}
 fn parse(vendor: Vendor, mut status: u16, body: &[u8], event: Option<&str>) -> Option<ErrorBody> {
     let v: Value = serde_json::from_slice(body).unwrap_or_default();
-    let mut refusal = policy(vendor, &v);
+    let mut refusal = if status >= 400 {
+        policy(vendor, &v)
+    } else {
+        None
+    };
     let mut words = decoded(body, &v);
     if (200..400).contains(&status) {
         if !v.is_object() {
@@ -365,11 +400,12 @@ fn parse(vendor: Vendor, mut status: u16, body: &[u8], event: Option<&str>) -> O
                 words = "the reply ended with finish_reason \"error\"".into();
             }
         } else if explicit || has_error || event.is_some() && some(e) {
-            refusal = refusal.or_else(|| policy(vendor, e));
+            if event.is_some() {
+                refusal = policy(vendor, if e.is_null() { &v } else { e });
+            }
             status = named(e).unwrap_or_else(|| {
                 if event.is_some() {
-                    let context = format!("{e} {}", v["message"].as_str().unwrap_or_default());
-                    inferred(&context)
+                    event_status(body, explicit && some(nested), &v)
                 } else {
                     inferred(&words)
                 }
@@ -464,7 +500,7 @@ pub(super) fn clip(s: &str, max: usize) -> String {
 }
 // Drop the entire quote if it could include credentials, a header dump or a local path.
 static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)bearer\s|(?:authorization|cookie|api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|password|secret|token|key)[\s"']*[:=]|\b(sk-|gh[pousr]_|github_pat_|AIza|eyJ)[a-z0-9_-]+|(?:^|[^a-z])[a-z]:[\\/]|\\\\|(?:^|[\s"'(=:])(?:~/|/[^/\s]+/)|\b[a-z][a-z0-9]*-[a-z0-9-]+["']*\s*:|\b(?:api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|secret|password|token|key)\s+(?:is\s+)?[a-z0-9_.-]{6,}|[a-z0-9_+=-]{40,}|https?://\S*[?@]|(?:host|origin|referer|accept|headers?|authorization|cookie|connection|forwarded|range|trailer|via|proxy-authorization)["']*\s*:"#).unwrap()
+    Regex::new(r#"(?i)bearer\s|(?:authorization|cookie|api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|password|secret|token|key)[\s"']*[:=]|\b(sk-|gh[pousr]_|github_pat_|AIza|eyJ)[a-z0-9_-]+|(?:^|[^a-z])[a-z]:[\\/]|\\\\|(?:^|[\s"'(=:])(?:~/|/[^/\s]+/)|\b(?:x-[a-z0-9-]+|[a-z0-9]+-(?:type|length|encoding|language|agent|control|id|token|key|secret|policy|version|signature|location|authorization|request-id|request-key)|sec-[a-z0-9-]+|accept-[a-z0-9-]+)["']*\s*:|\b(?:api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|secret|password|token|key)\s+(?:is\s+)?[a-z0-9_.-]{6,}|[a-z0-9_+=-]{40,}|https?://\S*[?@]|(?:host|origin|referer|accept|headers?|authorization|cookie|connection|forwarded|range|trailer|via|proxy-authorization)["']*\s*:"#).unwrap()
 });
 pub(super) fn safe(s: &str) -> String {
     let s = s.trim();

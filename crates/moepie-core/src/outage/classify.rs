@@ -186,7 +186,7 @@ fn missing(t: Target<'_>, b: &ErrorBody) -> bool {
     if t.vendor == Vendor::Zcode
         && t.model.to_ascii_lowercase().ends_with("-trial")
         && b.status >= 400
-        && EDGE_BLOCKED.is_match(s)
+        && blocked(s)
     {
         return true;
     }
@@ -249,7 +249,7 @@ fn retryable(b: &ErrorBody, g: Reason, retired: bool) -> bool {
     arrival(b)
         || matches!(status,401..=404|408|429|500..)
         || retired
-        || status >= 400 && EDGE_BLOCKED.is_match(s)
+        || status >= 400 && blocked(s)
         || (400..500).contains(&status) && g == Credit
         || matches!(status, 400 | 422)
             && (QUOTA_WORDS.is_match(s)
@@ -354,7 +354,7 @@ fn reason(
         && o.tokens as f64 >= o.context as f64 * 1.2
         && !QUOTA_WORDS.is_match(s)
         && !MODEL_UNSERVED.is_match(s)
-        && !EDGE_BLOCKED.is_match(s)
+        && !blocked(s)
     {
         return Overflow;
     }
@@ -423,7 +423,8 @@ pub fn classify(
     let retired = retired(target, &b);
     let why = reason(target, &reply, &b, options, base, retired);
     let walled = b.json["error"]["code"] == "user_model_rate_limited";
-    let retryable = retryable(&b, base, retired) || why == Restricted && target.claude();
+    let retryable =
+        retryable(&b, base, retired) || why == Restricted && target.vendor == Vendor::Claude;
     let message = explanation(target, &b, options, why, base);
     let mut class = match why {
         Region | Overflow | Zdr | Prompt | Refused | Shape | Protection | Cut => {

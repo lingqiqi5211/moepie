@@ -208,6 +208,15 @@ fn request_or_model() {
 fn carried_errors() {
     for (s, code) in [
         (r#"{"error":{"message":"quota exceeded"}}"#, 429),
+        (r#"{"error":{"code":"cyber_policy","message":"x"}}"#, 502),
+        (
+            r#"data: {"error":{"message":"\u989d\u5ea6\u5df2\u7528\u5b8c","type":"invalid_request_error"}}"#,
+            400,
+        ),
+        (
+            r#"data: {"error":{"code":7,"message":"\u8be5\u6a21\u578b\u4e0d\u652f\u6301"}}"#,
+            502,
+        ),
         (r#"{"error":{"message":"down","status":503}}"#, 503),
         (
             "event: error\ndata: {\"error\":{\"message\":\"busy (HTTP 502)\"}}\n\n",
@@ -299,6 +308,11 @@ fn safe_explanations() {
         assert!(!format!("{:?}", one(503, s)).contains("hidden"), "{s}");
     }
     assert!(one(503, "").message.contains("refused with no details"));
+    assert!(
+        one(503, "reset at 2026-10-01 01:00:00 UTC-08:00.")
+            .message
+            .contains("UTC-08:00")
+    );
     assert_eq!(
         one(502, "<!DOCTYPE html><title>Proxy &amp; firewall</title>").message,
         "Bad Gateway: a web page, not an API reply: “Proxy & firewall”"
