@@ -143,6 +143,49 @@ fn drop_error_and_panic_release_once() {
     assert_eq!(st.routes[2].tries[0].result.fail, Some(Failure::Panic));
     assert!(st.routes.iter().all(|r| r.done && r.tries[0].done));
 }
+fn early_skip_with_plan(shown: bool) {
+    let t = Trace::new(clock());
+    let mut r = t.begin(Start::default());
+    if shown {
+        r.show("m");
+    }
+    r.skip(lane("early"), Skip::Budget);
+    if !shown {
+        assert_eq!(t.snapshot(OWNER, 0).unwrap().seq, 0);
+    }
+    let mut planned = lane("plan");
+    planned.skip = Some(Skip::Cooling);
+    r.routed(Plan {
+        left: vec![planned],
+        ..Default::default()
+    });
+    r.skip(lane("late"), Skip::Busy);
+    let st = t.snapshot(OWNER, 0).unwrap();
+    let skips: Vec<_> = st.routes[0]
+        .left
+        .iter()
+        .map(|l| (l.provider.as_str(), l.skip))
+        .collect();
+    assert_eq!(
+        skips,
+        [
+            ("early", Some(Skip::Budget)),
+            ("plan", Some(Skip::Cooling)),
+            ("late", Some(Skip::Busy))
+        ]
+    );
+}
+
+#[test]
+fn pending_skip_survives_routing() {
+    early_skip_with_plan(false);
+}
+
+#[test]
+fn shown_skip_survives_routing() {
+    early_skip_with_plan(true);
+}
+
 #[test]
 fn trim_done_before_live_and_bound_growth() {
     let t = Trace::bounded(clock(), 2, 32768);

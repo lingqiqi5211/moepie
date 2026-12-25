@@ -302,11 +302,15 @@ impl Request {
                 r.model = label(model);
             }
             if let Some(p) = plan {
-                rec.lanes = lanes;
+                rec.lanes = lanes + r.left.iter().map(lane_bytes).sum::<usize>();
                 r.group = p.group;
                 r.rule = p.rule;
                 r.order = p.order;
-                r.left = p.left;
+                if r.left.is_empty() {
+                    r.left = p.left;
+                } else {
+                    r.left.extend(p.left);
+                }
             }
         });
         self.notify(state, changed);
@@ -323,13 +327,15 @@ impl Request {
     }
     pub fn skip(&mut self, mut lane: Lane, reason: Skip) {
         lane.skip = Some(reason);
-        self.update(
-            |_| {},
-            |r| {
-                r.lanes += lane_bytes(&lane);
-                r.route.left.push(lane)
-            },
-        );
+        let append = |r: &mut Record| {
+            r.lanes += lane_bytes(&lane);
+            r.route.left.push(lane);
+        };
+        if let Some(rec) = &mut self.pending {
+            append(rec);
+        } else {
+            self.update(|_| {}, append);
+        }
     }
     pub fn attempt(&mut self, lane: Lane) {
         if !self.routed {
