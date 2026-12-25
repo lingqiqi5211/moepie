@@ -22,6 +22,7 @@ pub(super) struct Delivery<'a> {
     pub dest: Protocol,
     pub tools: Tools,
     pub repairs: moepie_protocol::reply::Repairs,
+    pub recall: Option<crate::recall::Tap>,
     pub pending: Option<Pending>,
 }
 
@@ -237,6 +238,14 @@ pub(super) fn prepare<'a>(
     let native =
         (ask.protocol == Protocol::Responses && dest == ask.protocol).then_some(provider.as_ref());
     let delta = native.and_then(|p| pending.as_ref()?.delta(p, &payload));
+    let recall = e
+        .rules
+        .recalls(dest, ask.model)
+        .then(|| g.listener.recall.begin(ask, provider));
+    let payload = match &recall {
+        Some(tap) => tap.restore(payload, tokio::time::Instant::now()),
+        None => payload,
+    };
     let repairs = e.rules.repairs(dest, &payload);
     Ok(Prepared {
         backend: backend(g, &e, ask, &payload),
@@ -247,6 +256,7 @@ pub(super) fn prepare<'a>(
             dest,
             tools,
             repairs,
+            recall,
             pending,
         },
     })

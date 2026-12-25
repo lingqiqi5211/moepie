@@ -24,6 +24,7 @@ pub mod live;
 mod messages;
 #[doc(hidden)]
 pub mod plan;
+mod recall;
 #[doc(hidden)]
 pub mod session;
 mod socket;

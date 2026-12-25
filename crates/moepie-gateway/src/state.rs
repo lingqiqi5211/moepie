@@ -24,6 +24,7 @@ impl Credential {
 pub(super) struct Listener {
     pub learned: vendor::Learned,
     pub history: history::History,
+    pub recall: crate::recall::Recall,
 }
 
 #[derive(Clone)]

@@ -91,6 +91,7 @@ pub(super) async fn forward(
         headers,
         body,
         chat::Entry {
+            socket_caller: None,
             protocol: Protocol::Messages,
             beta,
             pending: None,

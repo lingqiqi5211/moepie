@@ -13,6 +13,15 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 impl Rules<'_> {
+    pub fn recalls(self, dest: Protocol, requested: &str) -> bool {
+        dest == Protocol::Chat
+            && (self.replay(dest)
+                || Rules {
+                    model: requested,
+                    ..self
+                }
+                .replay(dest))
+    }
     pub(crate) fn replay(self, dest: Protocol) -> bool {
         self.deepseek()
             && match dest {

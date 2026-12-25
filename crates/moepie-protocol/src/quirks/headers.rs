@@ -104,43 +104,51 @@ impl Rules<'_> {
     /// Use the first user item, stable as later turns are appended. Only the
     /// derived session ID goes into a header, never the prompt or cache key.
     pub fn session_seed(self, body: &[u8]) -> String {
-        use crate::messages::{Fields, field};
-        use serde_json::value::RawValue;
         if !matches!(self.vendor, Vendor::OpenCode | Vendor::Kilo) {
             return String::new();
         }
-        let fields = serde_json::from_slice::<Fields>(body).unwrap_or_default();
-        let cache = field(&fields, "prompt_cache_key");
-        if self.vendor == Vendor::OpenCode && !cache.is_empty() {
-            return format!("prompt_cache_key\0{cache}");
-        }
-        let mut seed = body;
-        for key in ["messages", "contents", "input"] {
-            let Some(raw) = fields.get(key) else {
+        seed(body, self.vendor == Vendor::OpenCode)
+    }
+}
+pub fn conversation_seed(body: &[u8]) -> String {
+    seed(body, true)
+}
+fn seed(body: &[u8], use_cache: bool) -> String {
+    use crate::messages::{Fields, field};
+    use serde_json::value::RawValue;
+    let fields = serde_json::from_slice::<Fields>(body).unwrap_or_default();
+    let cache = field(&fields, "prompt_cache_key");
+    if use_cache && !cache.is_empty() {
+        return format!("prompt_cache_key\0{cache}");
+    }
+    let mut seed = body;
+    for key in ["messages", "contents", "input"] {
+        let Some(raw) = fields.get(key) else {
+            continue;
+        };
+        if let Ok(items) = serde_json::from_str::<Vec<&RawValue>>(raw.get()) {
+            let Some(first) = items.first() else {
                 continue;
             };
-            if let Ok(items) = serde_json::from_str::<Vec<&RawValue>>(raw.get()) {
-                let Some(first) = items.first() else {
-                    continue;
-                };
-                let user = items
-                    .iter()
-                    .find(|s| {
-                        serde_json::from_str::<Fields>(s.get()).is_ok_and(|m| {
-                            let role = field(&m, "role");
-                            role == "user" || key == "contents" && role.is_empty()
-                        })
+            let user = items
+                .iter()
+                .find(|s| {
+                    serde_json::from_str::<Fields>(s.get()).is_ok_and(|m| {
+                        let role = field(&m, "role");
+                        role == "user" || key == "contents" && role.is_empty()
                     })
-                    .unwrap_or(first);
-                seed = user.get().as_bytes();
-                break;
-            } else if key == "input" {
-                seed = raw.get().as_bytes();
-            }
+                })
+                .unwrap_or(first);
+            seed = user.get().as_bytes();
+            break;
+        } else if key == "input" {
+            seed = raw.get().as_bytes();
         }
-        format!("magpie-{}", &format!("{:x}", Sha256::digest(seed))[..24])
     }
+    format!("magpie-{}", &format!("{:x}", Sha256::digest(seed))[..24])
+}
 
+impl Rules<'_> {
     pub fn session_headers(
         self,
         seed: &str,

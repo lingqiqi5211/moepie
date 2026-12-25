@@ -152,6 +152,7 @@ fn count(body: &[u8]) -> Response {
 
 fn ask<'a>(headers: &'a HeaderMap, body: &'a [u8], model: &'a str, stream: bool) -> chat::Ask<'a> {
     chat::Ask {
+        socket_caller: None,
         protocol: Gemini,
         body,
         headers,

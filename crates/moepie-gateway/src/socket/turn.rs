@@ -125,11 +125,12 @@ impl Session {
             self.keep(id, items);
             return Ok(());
         }
+        let caller = crate::recall::caller(headers);
         let headers = post_headers(headers, q.field("client_metadata"));
         drop(q);
         drop(frame);
         let mut out = Output::default();
-        let post = chat::turn(g, peer, headers, body.into());
+        let post = chat::turn(g, peer, headers, body.into(), Some(caller));
         let response = self.wait(&[], post).await?;
         match self.relay(response, &mut out).await {
             Err(End::Interrupt(id)) => {

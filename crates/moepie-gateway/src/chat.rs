@@ -55,6 +55,7 @@ pub(super) async fn forward(
         body,
         Entry {
             protocol: Protocol::Chat,
+            socket_caller: None,
             beta: false,
             pending: None,
         },
@@ -101,10 +102,16 @@ pub(super) async fn responses(
         Ok(body) => body,
         Err(e) => return crate::error(e.status(), "cannot read request body"),
     };
-    turn(g, peer.ip(), headers, body).await
+    turn(g, peer.ip(), headers, body, None).await
 }
 
-pub(super) async fn turn(g: Gateway, peer: IpAddr, headers: HeaderMap, body: Bytes) -> Response {
+pub(super) async fn turn(
+    g: Gateway,
+    peer: IpAddr,
+    headers: HeaderMap,
+    body: Bytes,
+    socket_caller: Option<[u8; 32]>,
+) -> Response {
     let Some((body, pending)) = g.listener.history.begin(peer, body) else {
         return crate::error(StatusCode::PAYLOAD_TOO_LARGE, "request exceeds 512 MiB");
     };
@@ -114,6 +121,7 @@ pub(super) async fn turn(g: Gateway, peer: IpAddr, headers: HeaderMap, body: Byt
         Ok(body),
         Entry {
             protocol: Protocol::Responses,
+            socket_caller,
             beta: false,
             pending,
         },
@@ -130,6 +138,7 @@ pub(super) async fn post_only() -> Response {
 }
 
 pub(super) struct Entry {
+    pub socket_caller: Option<[u8; 32]>,
     pub protocol: Protocol,
     pub beta: bool,
     pub pending: Option<crate::history::Pending>,
@@ -143,6 +152,7 @@ pub(super) async fn infer(
 ) -> Response {
     let Entry {
         protocol: client,
+        socket_caller,
         beta,
         pending,
     } = entry;
@@ -160,6 +170,7 @@ pub(super) async fn infer(
     let ask = Ask {
         protocol: client,
         model: &input.model,
+        socket_caller,
         body: &body,
         headers: &headers,
         stream: input.streaming(),
@@ -177,6 +188,7 @@ pub(super) enum Purpose {
 /// A logical request, borrowed for the lifetime of all its attempts. The
 /// parsed view is absent when the model was supplied by the URL.
 pub(super) struct Ask<'a> {
+    pub socket_caller: Option<[u8; 32]>,
     pub protocol: Protocol,
     pub model: &'a str,
     pub body: &'a [u8],
@@ -242,6 +254,10 @@ pub(super) async fn relay_json(
                     || Reply::inspect(&preview[..limit]))
             {
                 limit = moepie_protocol::reply::LIMIT;
+                continue;
+            }
+            if limit == 64 * 1024 && done.recalling() {
+                limit = crate::recall::WHOLE;
                 continue;
             }
             break;

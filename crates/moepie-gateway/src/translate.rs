@@ -386,7 +386,12 @@ pub(super) async fn receive(
 }
 
 impl Received {
-    pub async fn write(self, provider: &Arc<Provider>, done: Option<Done>) -> Response {
+    pub async fn write(
+        self,
+        provider: &Arc<Provider>,
+        done: Option<Done>,
+        recall: Option<crate::recall::Tap>,
+    ) -> Response {
         let Self {
             mut input,
             mut codec,
@@ -398,7 +403,7 @@ impl Received {
         } = self;
         let rejected = |err, started| rejected(err, provider, client, started);
         let mut response = Response::builder().status(input.source.status());
-        input.completion = Completion::new(done, dest, sse);
+        input.completion = Completion::new(done, dest, sse, recall);
         let output_stream = if native { sse } else { stream };
         response = if output_stream {
             response
