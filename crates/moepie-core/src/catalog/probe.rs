@@ -1,4 +1,4 @@
-//! Probe targets from one completed list. No discovery or authentication here.
+//! Probe targets from one snapshot, including manual picks before discovery.
 //! The caller owns dispatch, cancellation, key selection and response handling.
 use super::{Entry, Kind, Listing, Preferences, local::Service, overrides::protocols};
 use crate::providers::{Protocol, ProviderError, ProviderSettings};
@@ -10,18 +10,25 @@ impl Listing {
     /// a conversation probe, even when it is the first row of a combined list.
     pub fn probe_model(&self, api: Protocol, prefs: &Preferences) -> Option<&Entry> {
         let rows = || {
-            self.exposed.iter().chain(&self.available).filter(|e| {
-                e.model.kind == Kind::Chat
-                    && !prefs.disabled(&e.provider, &e.model.id)
-                    && self.available.iter().any(|m| m.model.id == e.model.id)
-            })
+            self.exposed
+                .iter()
+                .chain(&self.available)
+                .filter(|e| e.model.kind == Kind::Chat && !prefs.disabled(&e.provider, &e.model.id))
         };
         rows()
             .find(|e| {
-                e.model.apis.contains(&api)
-                    || e.model.apis.is_empty()
-                        && (api != Protocol::Anthropic
-                            || e.model.id.to_ascii_lowercase().contains("claude"))
+                let id = e.model.id.to_ascii_lowercase();
+                let name = id.rsplit('/').next().unwrap_or_default();
+                match api {
+                    Protocol::Chat => !name.starts_with("claude"),
+                    Protocol::Anthropic => name.starts_with("claude"),
+                    Protocol::Gemini => id.contains("gemini"),
+                    Protocol::Responses => {
+                        name.starts_with("gpt-")
+                            || name.starts_with("codex")
+                            || matches!(name.as_bytes(), [b'o', b'0'..=b'9', ..])
+                    }
+                }
             })
             .or_else(|| rows().next())
             .map(AsRef::as_ref)
