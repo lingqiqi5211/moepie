@@ -219,11 +219,11 @@ async fn model_rest_group_failure_and_previous_fallback() {
         .classify("cli", "g", &q, || async { Err(Failure::Timeout) })
         .await;
     assert_eq!(answer.verdict.intent, "build");
-    let problem = c.failure(&q.model).unwrap();
+    let problem = c.failure(&q.scope, &q.model).unwrap();
     assert_eq!(problem.failure, Failure::Timeout);
-    assert_eq!(c.group_failure("g", &q.model), Some(problem));
-    assert_eq!(c.group_failure("other", &q.model), None);
-    assert_eq!(c.group_failure("g", "replacement"), None);
+    assert_eq!(c.group_failure(&q.scope, "g", &q.model), Some(problem));
+    assert_eq!(c.group_failure(&q.scope, "other", &q.model), None);
+    assert_eq!(c.group_failure(&q.scope, "g", "replacement"), None);
     q.text = "other question".into();
     time.advance(SignedDuration::from_secs(29));
     assert_eq!(
@@ -246,11 +246,73 @@ async fn model_rest_group_failure_and_previous_fallback() {
             .intent,
         ""
     );
-    assert_eq!(c.failure(&q.model), None);
-    assert_eq!(c.group_failure("g", &q.model), Some(problem));
+    assert_eq!(c.failure(&q.scope, &q.model), None);
+    assert_eq!(c.group_failure(&q.scope, "g", &q.model), Some(problem));
     assert!(c.classify("cli", "g", &q, never).await.cached);
-    assert_eq!(c.group_failure("g", &q.model), None);
+    assert_eq!(c.group_failure(&q.scope, "g", &q.model), None);
 }
+#[tokio::test]
+async fn failures_and_cooldown_are_scoped() {
+    let (c, _, mut q) = setup();
+    q.scope = "guest".into();
+    let guest = c
+        .classify("cli", "g", &q, || async { Err(Failure::Transport) })
+        .await;
+    assert_eq!(guest.failure, Some(Failure::Transport));
+    q.scope.clear();
+    let owner = c
+        .classify("cli", "g", &q, || async { q.parse("1", "") })
+        .await;
+    assert_eq!(owner.verdict.intent, "build");
+    assert_eq!(c.failure(&q.scope, &q.model), None);
+    assert_eq!(c.group_failure(&q.scope, "g", &q.model), None);
+    q.scope = "guest".into();
+    assert_eq!(
+        c.classify("cli", "g", &q, never).await.failure,
+        Some(Failure::Resting)
+    );
+    let problem = c.failure(&q.scope, &q.model).unwrap();
+    assert_eq!(problem.failure, Failure::Transport);
+    assert_eq!(c.group_failure(&q.scope, "g", &q.model), Some(problem));
+}
+
+#[tokio::test]
+async fn scoped_failure_tables_evict_the_oldest_entry() {
+    let (c, time, mut q) = setup();
+    for i in 0..=4096 {
+        q.scope = i.to_string();
+        let failure = c
+            .classify("cli", "g", &q, || async { Err(Failure::Transport) })
+            .await
+            .failure;
+        assert_eq!(failure, Some(Failure::Transport), "scope {i}");
+        time.advance(SignedDuration::from_millis(1));
+    }
+    q.scope = "0".into();
+    assert_eq!(c.failure(&q.scope, &q.model), None);
+    assert_eq!(c.group_failure(&q.scope, "g", &q.model), None);
+    assert_eq!(
+        c.classify("cli", "g", &q, || async { q.parse("2", "") })
+            .await
+            .verdict
+            .intent,
+        "read"
+    );
+    q.scope = "1".into();
+    assert_eq!(
+        c.failure(&q.scope, &q.model).unwrap().failure,
+        Failure::Transport
+    );
+    assert_eq!(
+        c.group_failure(&q.scope, "g", &q.model),
+        c.failure(&q.scope, &q.model)
+    );
+    assert_eq!(
+        c.classify("cli", "g", &q, never).await.failure,
+        Some(Failure::Resting)
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn nested_wait_has_one_deadline() {
     let mut budget = Budget::new(Duration::from_secs(4));

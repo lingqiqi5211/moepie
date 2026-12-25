@@ -288,6 +288,12 @@ fn number(answer: &str) -> Result<usize, Failure> {
 }
 
 type Key = [u8; 32];
+fn scoped(scope: &str, name: &str) -> Key {
+    let mut hash = Sha256::new();
+    field_hash(&mut hash, scope);
+    field_hash(&mut hash, name);
+    hash.finalize().into()
+}
 type Answer = Result<Verdict, Failure>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Problem {
@@ -300,9 +306,11 @@ pub struct Problem {
 struct State {
     cache: HashMap<Key, (i64, Verdict)>,
     pending: HashMap<Key, watch::Receiver<Option<Answer>>>,
-    rest: HashMap<String, Problem>,
-    last: HashMap<String, Problem>,
-    groups: HashMap<String, (String, Problem)>,
+    // Scope + model, or scope + group with its current model. Each map
+    // evicts its oldest entry at MAX across all authorization scopes.
+    rest: HashMap<Key, Problem>,
+    last: HashMap<Key, Problem>,
+    groups: HashMap<Key, (Key, Problem)>,
 }
 fn insert<K: Eq + std::hash::Hash + Clone, V>(
     map: &mut HashMap<K, V>,
@@ -352,7 +360,7 @@ impl Classifier {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
-    fn lookup(&self, q: &Question) -> Lookup<'_> {
+    fn lookup(&self, q: &Question, model: Key) -> Lookup<'_> {
         let key = q.key();
         let now = self.clock.now().as_millisecond();
         let mut s = self.lock();
@@ -365,12 +373,12 @@ impl Classifier {
             return Lookup::Wait(rx.clone());
         }
         if s.rest
-            .get(&q.model)
+            .get(&model)
             .is_some_and(|p| now.saturating_sub(p.at_ms) < REST_MS)
         {
             return Lookup::Rest;
         }
-        s.rest.remove(&q.model);
+        s.rest.remove(&model);
         let (send, rx) = watch::channel(None);
         s.pending.insert(key, rx);
         Lookup::Lead(Leader {
@@ -379,13 +387,13 @@ impl Classifier {
             send,
         })
     }
-    fn record(&self, key: Key, model: &str, answer: &Answer) {
+    fn record(&self, key: Key, model: Key, answer: &Answer) {
         let now = self.clock.now().as_millisecond();
         let mut s = self.lock();
         match answer {
             Ok(v) => {
-                s.rest.remove(model);
-                s.last.remove(model);
+                s.rest.remove(&model);
+                s.last.remove(&model);
                 insert(&mut s.cache, key, (now, v.clone()), |v| v.0);
             }
             Err(failure) => {
@@ -394,28 +402,30 @@ impl Classifier {
                     at_ms: now,
                 };
                 if matches!(failure, Failure::Transport | Failure::Timeout) {
-                    insert(&mut s.rest, model.into(), p, |p| p.at_ms);
+                    insert(&mut s.rest, model, p, |p| p.at_ms);
                 }
-                insert(&mut s.last, model.into(), p, |p| p.at_ms);
+                insert(&mut s.last, model, p, |p| p.at_ms);
             }
         }
     }
-    pub fn failure(&self, model: &str) -> Option<Problem> {
-        self.lock().last.get(model).copied()
+    pub fn failure(&self, scope: &str, model: &str) -> Option<Problem> {
+        self.lock().last.get(&scoped(scope, model)).copied()
     }
-    pub fn group_failure(&self, group: &str, model: &str) -> Option<Problem> {
+    pub fn group_failure(&self, scope: &str, group: &str, model: &str) -> Option<Problem> {
+        let model = scoped(scope, model);
         self.lock()
             .groups
-            .get(group)
-            .filter(|(m, _)| m == model)
+            .get(&scoped(scope, group))
+            .filter(|(m, _)| *m == model)
             .map(|(_, p)| *p)
     }
     fn decision(&self, group: &str, q: &Question, answer: Answer, shared: bool) -> Decision {
+        let group = scoped(&q.scope, group);
         let now = self.clock.now().as_millisecond();
         let mut s = self.lock();
         match answer {
             Ok(verdict) => {
-                s.groups.remove(group);
+                s.groups.remove(&group);
                 Decision {
                     verdict,
                     cached: shared,
@@ -423,21 +433,17 @@ impl Classifier {
                 }
             }
             Err(failure) => {
+                let model = scoped(&q.scope, &q.model);
                 let problem = s
                     .last
-                    .get(&q.model)
+                    .get(&model)
                     .copied()
                     .filter(|p| failure == Failure::Resting || p.failure == failure)
                     .unwrap_or(Problem {
                         failure,
                         at_ms: now,
                     });
-                insert(
-                    &mut s.groups,
-                    group.into(),
-                    (q.model.clone(), problem),
-                    |v| v.1.at_ms,
-                );
+                insert(&mut s.groups, group, (model, problem), |v| v.1.at_ms);
                 let mut decision = Decision {
                     failure: Some(failure),
                     ..Default::default()
@@ -467,7 +473,8 @@ impl Classifier {
         {
             return Decision::default();
         }
-        let (answer, shared) = match self.lookup(q) {
+        let model = scoped(&q.scope, &q.model);
+        let (answer, shared) = match self.lookup(q, model) {
             Lookup::Hit(v) => (Ok(v), true),
             Lookup::Rest => (Err(Failure::Resting), false),
             Lookup::Wait(mut rx) => {
@@ -477,7 +484,7 @@ impl Classifier {
             }
             Lookup::Lead(leader) => {
                 let answer = ask().await;
-                self.record(leader.key, &q.model, &answer);
+                self.record(leader.key, model, &answer);
                 let _ = leader.send.send_replace(Some(answer.clone()));
                 (answer, false)
             }
