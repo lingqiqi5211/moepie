@@ -552,6 +552,14 @@ impl Outbound for Clients {
 
 impl Clients {
     fn cached(&self, route: Route) -> Result<Arc<DirectClient>, FetchError> {
+        self.cached_with(route, |route| DirectClient::build(route.builder()?))
+    }
+
+    fn cached_with(
+        &self,
+        route: Route,
+        build: impl FnOnce(&Route) -> Result<DirectClient, FetchError>,
+    ) -> Result<Arc<DirectClient>, FetchError> {
         let find = |pool: &mut VecDeque<(Route, Arc<DirectClient>)>| {
             let index = pool.iter().rposition(|(key, _)| key == &route)?;
             let entry = pool.remove(index)?;
@@ -562,7 +570,8 @@ impl Clients {
         if let Some(client) = find(&mut self.pool.lock().unwrap()) {
             return Ok(client);
         }
-        let client = Arc::new(DirectClient::build(route.builder()?)?);
+        // Build outside the lock and reuse a concurrent winner on re-entry.
+        let client = Arc::new(build(&route)?);
         let mut pool = self.pool.lock().unwrap();
         if let Some(other) = find(&mut pool) {
             return Ok(other);

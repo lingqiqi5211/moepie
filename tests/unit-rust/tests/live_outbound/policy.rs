@@ -61,6 +61,26 @@ async fn inherited_socks_does_not_poll_the_resolver() {
 }
 
 #[test]
+fn recent_hit_skips_build_and_a_concurrent_winner_keeps_its_handle() {
+    let clients = Clients::new("direct");
+    let url: Url = "https://test.invalid/".parse().unwrap();
+    let route = || clients.route(&url, None).unwrap();
+    let mut winner = None;
+    let handle = clients
+        .cached_with(route(), |key| {
+            winner = Some(clients.cached(route())?);
+            DirectClient::build(key.builder()?)
+        })
+        .unwrap();
+    assert!(Arc::ptr_eq(&handle, &winner.unwrap()));
+    let hit = clients
+        .cached_with(route(), |_| panic!("rebuilt a hot client"))
+        .unwrap();
+    assert!(Arc::ptr_eq(&hit, &handle));
+    assert_eq!(clients.pool.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn health_policy_covers_coding_contexts_and_exact_upload_boundary() {
     let pool = Clients::new("direct");
     for (length, upload) in [(65536, false), (512 * 1024 - 1, false), (512 * 1024, true)] {
