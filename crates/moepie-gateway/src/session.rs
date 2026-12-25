@@ -1,6 +1,25 @@
-//! Request-local identity. Only the digests may enter routing state.
+//! Identify conversations before translation. Only digests enter routing state.
+use crate::plan::{Candidate, Credential};
 use axum::http::HeaderMap;
-use moepie_protocol::ir::Request;
+use moepie_core::providers::ProviderSettings;
+use moepie_protocol::ir::{Content, Request, Role};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, value::RawValue};
+use sha2::{Digest, Sha256};
+use std::{borrow::Cow, collections::HashMap};
+
+const NATIVE: &[&str] = &[
+    "x-opencode-session",
+    "x-session-affinity",
+    "x-session-id",
+    "session_id",
+    "session-id",
+    "x-claude-code-session-id",
+    "x-conversation-id",
+    "x-deepseek-harness-session-id",
+];
+const META: &str = "x-codex-turn-metadata";
+const PARENT: &str = "x-codex-parent-thread-id";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Turn {
@@ -8,33 +27,481 @@ pub struct Turn {
     pub within: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SessionKey {
     pub(crate) scope: [u8; 32],
     pub(crate) conversation: [u8; 32],
     pub(crate) lead: Option<[u8; 32]>,
 }
 
+/// Raw ancestry is request-local. Do not log or serialize this structure.
 pub struct Session {
     pub turn: Turn,
     pub kind: String,
     pub parent: Option<String>,
     pub agent: Option<String>,
+    pub parent_agent: Option<String>,
     pub turn_id: String,
+    pub thread_id: String,
+    pub installation_id: String,
+    native: String,
+    conversation: [u8; 32],
+    words: [u8; 32],
+    prompt: [u8; 32],
+}
+
+fn digest(fields: &[&[u8]]) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    for field in fields {
+        hash.update((field.len() as u64).to_be_bytes());
+        hash.update(field);
+    }
+    hash.finalize().into()
+}
+
+fn header<'a>(h: &'a HeaderMap, name: &str) -> &'a str {
+    h.get(name)
+        .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
+        .unwrap_or_default()
+        .trim()
+}
+
+fn short(s: &str, limit: usize) -> &str {
+    &s[..s.floor_char_boundary(limit.min(s.len()))]
 }
 
 impl Session {
     /// Use original headers and body for identity, restored input for turns.
-    pub fn identify(_headers: &HeaderMap, _body: &[u8], _request: &Request) -> Self {
-        unimplemented!()
+    pub fn identify(headers: &HeaderMap, body: &[u8], request: &Request) -> Self {
+        let get = |name: &str| header(headers, name);
+        let native = NATIVE
+            .iter()
+            .map(|s| get(s))
+            .find(|s| !s.is_empty())
+            .unwrap_or("");
+        let explicit = get("x-magpie-session");
+        let id = short(
+            if explicit.is_empty() {
+                native
+            } else {
+                explicit
+            },
+            128,
+        );
+        let top: HashMap<String, &RawValue> = serde_json::from_slice(body).unwrap_or_default();
+        let conversation = if native.is_empty() {
+            digest(&[b"first", opening(&top).unwrap_or(body)])
+        } else {
+            digest(&[b"native", native.as_bytes()])
+        };
+        let meta = metadata(top.get("client_metadata").copied(), get(META));
+        let kind = call_kind(headers, &meta.thread_source);
+        let agent = short(get("x-claude-code-agent-id"), 128);
+        let parent_agent = short(get("x-claude-code-parent-agent-id"), 128);
+        let parent = if matches!(
+            kind.as_str(),
+            "thread_title" | "thread_title_reconsideration" | "title_generation"
+        ) {
+            [
+                meta.parent_thread_id.as_str(),
+                &meta.forked_from_thread_id,
+                get(PARENT),
+            ]
+        } else if meta.thread_source == "subagent" || !get("x-openai-subagent").is_empty() {
+            [meta.parent_thread_id.as_str(), get(PARENT), ""]
+        } else {
+            [
+                get("x-opencode-parent-session-id"),
+                get("x-parent-session-id"),
+                "",
+            ]
+        }
+        .into_iter()
+        .map(str::trim)
+        .find(|s| !s.is_empty() && *s != id && s.len() <= 128 && !s.contains(['\r', '\n', '\t']))
+        .map(str::to_owned);
+        let (turn, words) = inspect(request);
+        Self {
+            turn,
+            words,
+            kind,
+            parent,
+            conversation,
+            native: native.into(),
+            agent: (!agent.is_empty()).then(|| agent.to_owned()),
+            parent_agent: (!agent.is_empty() && !parent_agent.is_empty())
+                .then(|| parent_agent.to_owned()),
+            turn_id: meta.turn_id,
+            thread_id: meta.thread_id,
+            installation_id: meta.installation_id,
+            prompt: prompt_digest(id, request),
+        }
     }
 
     /// Supply an opaque gateway key ID (empty for local callers), never a secret.
-    pub fn key(&self, _key_id: &str, _scope: &str) -> SessionKey {
-        unimplemented!()
+    pub fn key(&self, key_id: &str, scope: &str) -> SessionKey {
+        self.scoped(key_id, scope, self.conversation)
     }
 
-    pub fn rule_key(&self, _key_id: &str, _group: &str) -> SessionKey {
-        unimplemented!()
+    pub fn rule_key(&self, key_id: &str, group: &str) -> SessionKey {
+        self.scoped(
+            key_id,
+            group,
+            digest(&[self.native.as_bytes(), &self.words]),
+        )
     }
+
+    fn scoped(&self, key_id: &str, scope: &str, root: [u8; 32]) -> SessionKey {
+        let scope = digest(&[key_id.as_bytes(), scope.as_bytes()]);
+        let lead = self.agent.as_ref().map(|_| root);
+        let conversation = self
+            .agent
+            .as_ref()
+            .map_or(root, |agent| digest(&[&root, agent.as_bytes()]));
+        SessionKey {
+            scope,
+            conversation,
+            lead,
+        }
+    }
+
+    /// Only fill a missing key on a translated Chat or Responses request.
+    pub fn prompt_cache_key(&self, route: &Candidate, request: &Request) -> Option<String> {
+        let p = &route.provider;
+        if request.cache_key.is_some()
+            || matches!(route.credential, Credential::Account { .. })
+            || p.is_vertex()
+            || p.extra_body.contains_key("prompt_cache_key")
+            || p.extra_body.contains_key("!prompt_cache_key")
+        {
+            return None;
+        }
+        let preset = p.preset.as_deref().unwrap_or_default();
+        let host = host(p);
+        if matches!(preset, "bedrock" | "bedrock-mantle")
+            || (host.starts_with("bedrock-runtime.") && host.ends_with(".amazonaws.com"))
+            || (host.starts_with("bedrock-mantle.") && host.ends_with(".api.aws"))
+            || ((p.id.is_empty() || !preset.is_empty())
+                && host != "api.openai.com"
+                && !host.ends_with(".api.openai.com"))
+        {
+            return None;
+        }
+        let mut key = String::with_capacity(36);
+        for (i, byte) in self.prompt[..16].iter().enumerate() {
+            use std::fmt::Write;
+            if matches!(i, 4 | 6 | 8 | 10) {
+                key.push('-');
+            }
+            write!(key, "{byte:02x}").unwrap();
+        }
+        Some(key)
+    }
+}
+
+pub(crate) fn host(p: &ProviderSettings) -> String {
+    let e = &p.endpoints;
+    [&e.chat, &e.responses, &e.anthropic, &e.gemini, &p.decide]
+        .into_iter()
+        .flatten()
+        .find(|s| !s.is_empty())
+        .and_then(|s| reqwest::Url::parse(s).ok())
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Keep the original bytes, including escaping and spacing inside a message.
+fn opening<'a>(top: &HashMap<String, &'a RawValue>) -> Option<&'a [u8]> {
+    #[derive(Deserialize)]
+    struct Item {
+        #[serde(default)]
+        role: String,
+    }
+    for name in ["messages", "contents", "input"] {
+        let Some(raw) = top.get(name) else { continue };
+        let Ok(items) = serde_json::from_str::<Vec<&RawValue>>(raw.get()) else {
+            continue;
+        };
+        if items.is_empty() {
+            continue;
+        }
+        let first = items
+            .iter()
+            .find(|v| {
+                serde_json::from_str::<Item>(v.get())
+                    .is_ok_and(|m| m.role == "user" || (name == "contents" && m.role.is_empty()))
+            })
+            .unwrap_or(&items[0]);
+        return Some(first.get().as_bytes());
+    }
+    top.get("input").map(|v| v.get().as_bytes())
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Metadata {
+    turn_id: String,
+    thread_id: String,
+    thread_source: String,
+    parent_thread_id: String,
+    forked_from_thread_id: String,
+    installation_id: String,
+}
+fn metadata(raw: Option<&RawValue>, fallback: &str) -> Metadata {
+    let fields = raw
+        .and_then(|r| serde_json::from_str::<Value>(r.get()).ok())
+        .unwrap_or_default();
+    let get = |name: &str| fields[name].as_str().unwrap_or_default().to_owned();
+    let mut projected = String::new();
+    if let Some(meta) = fields.get(META) {
+        let parsed = match meta {
+            Value::String(s) => serde_json::from_str(s),
+            v => serde_json::from_value(v.clone()),
+        };
+        if let Ok(m) = parsed {
+            return m;
+        }
+    } else {
+        let mut parent = get("parent_thread_id");
+        if parent.is_empty() {
+            parent = get(PARENT);
+        }
+        let m = Metadata {
+            turn_id: get("turn_id"),
+            thread_id: get("thread_id"),
+            thread_source: get("thread_source"),
+            parent_thread_id: parent,
+            forked_from_thread_id: get("forked_from_thread_id"),
+            installation_id: get("installation_id"),
+        };
+        if !m.thread_source.is_empty()
+            || !m.parent_thread_id.is_empty()
+            || !m.forked_from_thread_id.is_empty()
+        {
+            return m;
+        }
+        projected = m.turn_id;
+    }
+    let mut m: Metadata = serde_json::from_str(fallback).unwrap_or_default();
+    if !projected.is_empty() {
+        m.turn_id = projected;
+    }
+    m
+}
+
+fn call_kind(h: &HeaderMap, source: &str) -> String {
+    let get = |k: &str| header(h, k);
+    let special = |s: &str| !matches!(s.trim(), "" | "user" | "subagent");
+    let kind = if !get("x-openai-subagent").is_empty() {
+        get("x-openai-subagent")
+    } else if !get("x-openai-memgen-request").is_empty() {
+        "memgen"
+    } else if special(source) {
+        source.trim()
+    } else if let Ok(v) = serde_json::from_str::<Value>(get(META))
+        && let Some(s) = v["thread_source"].as_str()
+        && special(s)
+    {
+        return short(s.trim(), 40).into();
+    } else if !matches!(
+        get("x-deepseek-harness-compact")
+            .to_ascii_lowercase()
+            .as_str(),
+        "" | "0" | "false" | "no" | "off"
+    ) {
+        "compact"
+    } else {
+        match get("user-agent") {
+            "magpie-search/1" => "web_search",
+            "magpie-vision/1" => "vision",
+            "magpie-router/1" => "routing",
+            _ if !get("x-openai-codex-luna-reserve").is_empty() => "luna_reserve",
+            _ => "",
+        }
+    };
+    short(kind, 40).into()
+}
+
+fn prompt_digest(id: &str, req: &Request) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    if !id.is_empty() {
+        hash.update(b"session\0");
+        hash.update(id);
+        return hash.finalize().into();
+    }
+    hash.update(b"first\0");
+    if let Some(m) = req.turns.iter().find(|m| m.role == Role::User) {
+        for p in &m.parts {
+            let fields: [&str; 5] = match &p.content {
+                Content::Text(s) => ["text", s, "", "", ""],
+                Content::Image { url, .. } => {
+                    match url.strip_prefix("data:").and_then(|s| s.split_once(',')) {
+                        Some((mime, data)) => [
+                            "image",
+                            "",
+                            mime.strip_suffix(";base64").unwrap_or(mime),
+                            data,
+                            "",
+                        ],
+                        None => ["image", "", &p.media_type, "", url],
+                    }
+                }
+                Content::File {
+                    media_type, data, ..
+                } => ["file", "", media_type, data, ""],
+                Content::Thinking(s) => ["thinking", s, "", "", ""],
+                Content::Redacted(_) => ["thinking", "", "", "", ""],
+                Content::Call { .. } => ["tool_call", "", "", "", ""],
+                Content::Result { parts, .. } => {
+                    let text = parts
+                        .iter()
+                        .filter_map(|part| match &part.content {
+                            Content::Text(s) => Some(s.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    hash.update(b"tool_result\0");
+                    hash.update(text);
+                    hash.update([0; 4]);
+                    continue;
+                }
+            };
+            for field in fields {
+                hash.update(field);
+                hash.update([0]);
+            }
+        }
+    }
+    hash.finalize().into()
+}
+
+fn inspect(req: &Request) -> (Turn, [u8; 32]) {
+    let mut turn = Turn::default();
+    let (mut answered, mut results) = (false, false);
+    let mut first = None;
+    let mut words = None;
+    for m in &req.turns {
+        if m.role == Role::Assistant {
+            answered = true;
+            results = false;
+            continue;
+        }
+        first.get_or_insert(m);
+        let (mut said, mut image, mut result) = (false, false, false);
+        let mut hash = Sha256::new();
+        for p in &m.parts {
+            match &p.content {
+                Content::Text(text) if words.is_none() || !said => {
+                    let w = user_words(text);
+                    if !w.is_empty() {
+                        if words.is_none() {
+                            if said {
+                                hash.update(b"\n");
+                            }
+                            hash.update(w.as_bytes());
+                        }
+                        said = true;
+                    }
+                }
+                Content::Image { .. } => image = true,
+                Content::Result { .. } => result = true,
+                _ => {}
+            }
+        }
+        if said && words.is_none() {
+            words = Some(hash.finalize().into());
+        }
+        if result {
+            turn.within = true;
+            results = true;
+        } else if results && image {
+            turn.within = true;
+        } else if said
+            || image
+            || m.parts
+                .iter()
+                .any(|p| matches!(p.content, Content::File { .. }))
+        {
+            turn.number += 1;
+            turn.within = false;
+        } else if answered {
+            turn.within = turn.number > 0;
+        }
+        answered = false;
+    }
+    let words = words.unwrap_or_else(|| {
+        let mut h = Sha256::new();
+        for part in first.into_iter().flat_map(|m| &m.parts) {
+            if let Content::Text(t) = &part.content {
+                h.update(t);
+            }
+        }
+        h.finalize().into()
+    });
+    (turn, words)
+}
+
+fn user_words(text: &str) -> Cow<'_, str> {
+    let mut clean = String::new();
+    let mut tail = text;
+    while let Some((before, after)) = tail.split_once("<system-reminder") {
+        let Some((_, rest)) = after.split_once("</system-reminder>") else {
+            break;
+        };
+        clean.push_str(before);
+        tail = rest;
+    }
+    if clean.is_empty() {
+        return Cow::Borrowed(words_in(tail));
+    }
+    clean.push_str(tail);
+    Cow::Owned(words_in(&clean).to_owned())
+}
+
+fn words_in(text: &str) -> &str {
+    const INJECTED: &[&str] = &[
+        "<system-reminder",
+        "<environment_context>",
+        "<user_instructions>",
+        "<turn_aborted>",
+        "<user_shell_command>",
+        "<subagent_notification>",
+        "<in-app-browser-context",
+        "<external_codex_apps_open_page>",
+        "<task-notification>",
+        "<subagent-notification>",
+        "<plugin_reference>",
+        "Available agent types for the Agent tool:",
+        "Available agent types and the tools they have access to:",
+        "New agent types are now available for the Agent tool:",
+        "The TodoWrite tool hasn't been used recently.",
+        "The task tools haven't been used recently.",
+        "Conversation rewind applied.",
+        "Workspace rewind applied.",
+    ];
+    let mut s = text.trim();
+    for (offset, _) in s.rmatch_indices("## My request") {
+        if (offset == 0 || s.as_bytes()[offset - 1] == b'\n')
+            && let Some(rest) = s[offset..]
+                .strip_prefix("## My request:")
+                .or_else(|| s[offset..].strip_prefix("## My request for Codex:"))
+        {
+            s = rest.trim();
+            break;
+        }
+    }
+    if INJECTED.iter().any(|p| s.starts_with(p))
+        || (s.starts_with("# ")
+            && s.contains('\n')
+            && s.split_whitespace()
+                .nth(1)
+                .is_some_and(|v| v.ends_with(".md"))
+            && s.lines()
+                .next()
+                .is_some_and(|v| v.contains(".md instructions for ")))
+    {
+        return "";
+    }
+    s
 }
