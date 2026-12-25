@@ -264,8 +264,10 @@ impl Migration<'_> {
             id: unique()?,
             rollback,
             startup,
-            runtime: exists(&root.join(RUNTIME))?,
-            gate: exists(&root.join(GATE))?,
+            // Until stop completes we cannot own either path. Recovery must
+            // leave both alone even if the host fails or never returns.
+            runtime: true,
+            gate: true,
             log: exists(&root.join(LOG))?,
             publishing: false,
         })
@@ -298,6 +300,7 @@ impl Migration<'_> {
         // An old version may have made these while it was being stopped.
         tx.runtime = exists(&root.join(RUNTIME))?;
         tx.gate = exists(&root.join(GATE))?;
+        tree::atomic(&journal(root)?, &json(&tx)?, p)?;
         let _gate = self.enter(root)?;
         // The live application could have appended calls during the preview.
         let mut plan = self.plan(root)?;

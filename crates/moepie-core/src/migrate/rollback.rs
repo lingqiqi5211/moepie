@@ -180,9 +180,14 @@ impl Migration<'_> {
             }
             // The writer follows a link, and this file is the user's then.
             let target = restored.join(rel);
-            exists(&target)?;
             self.progress.checkpoint("rollback.credentials")?;
+            let mode = prepare_copy(&target)?;
             fs_store::write_atomic(&target, &cred.bytes, Access::Private)?;
+            if mode.is_some_and(|mode| mode.readonly()) {
+                let mut private = fs::metadata(&target)?.permissions();
+                private.set_readonly(true);
+                fs::set_permissions(&target, private)?;
+            }
             updated += 1;
         }
         Ok(updated)
@@ -271,6 +276,27 @@ fn newest_log(moved: &Path) -> Result<Option<PathBuf>> {
     }
 }
 
+/// Only the verified staging copy may be made writable. The original and
+/// snapshot can be read-only, including the target of a Windows replacement.
+fn prepare_copy(path: &Path) -> Result<Option<fs::Permissions>> {
+    if !exists(path)? {
+        return Ok(None);
+    }
+    let mode = fs::metadata(path)?.permissions();
+    if mode.readonly() {
+        #[cfg(unix)]
+        let writable = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+        #[cfg(windows)]
+        let writable = {
+            let mut private = mode.clone();
+            private.set_readonly(false);
+            private
+        };
+        fs::set_permissions(path, writable)?;
+    }
+    Ok(Some(mode))
+}
+
 fn carry_log(moved: &Path, restored: &Path, p: &dyn Progress) -> Result<u64> {
     let log = restored.join(LOG);
     let Some(latest) = newest_log(moved)? else {
@@ -295,9 +321,7 @@ fn carry_log(moved: &Path, restored: &Path, p: &dyn Progress) -> Result<u64> {
     }
     reader.seek(SeekFrom::Start(old))?;
     p.checkpoint("rollback.usage")?;
-    let original_mode = exists(&log)?
-        .then(|| fs::metadata(&log).map(|m| m.permissions()))
-        .transpose()?;
+    let original_mode = prepare_copy(&log)?;
     let mut out = AppendFile::open(&log)?;
     let mut buf = vec![0; 128 * 1024];
     loop {

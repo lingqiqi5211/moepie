@@ -11,6 +11,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+#[path = "migrate/restore.rs"]
+mod restore;
 #[path = "migrate/support.rs"]
 mod support;
 use support::*;
@@ -46,6 +48,10 @@ fn child() {
     c.crash.set(true);
     let job = c.job(&env);
     match action {
+        "late-gate" => {
+            restore::late_gate(&c, &env);
+            drop(job.import_legacy(false).unwrap());
+        }
         "import" => drop(job.import_legacy(false).unwrap()),
         "rollback" => drop(job.rollback().unwrap()),
         _ => drop(job.recover().unwrap()),
