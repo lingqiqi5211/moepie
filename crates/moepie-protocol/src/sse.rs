@@ -84,6 +84,22 @@ impl Frames {
     }
 }
 
+/// Visit every record received so far, including an unfinished last one.
+/// Return true to stop.
+pub fn records(raw: &[u8], mut visit: impl FnMut(&[u8]) -> bool) {
+    let mut frames = Frames::default();
+    let mut done = false;
+    for chunk in [Some(raw), None] {
+        let read = frames.read(chunk, |record| {
+            done = visit(record);
+            Ok(done)
+        });
+        if done || read.is_err() {
+            return;
+        }
+    }
+}
+
 pub(crate) fn check_error(record: &[u8], data: &[u8]) -> Result<(), Error> {
     if fields(record).any(|f| matches!(f, Field::Name(Some("error")))) {
         let error = serde_json::from_slice(data).unwrap_or_else(|_| {
