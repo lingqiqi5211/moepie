@@ -250,7 +250,7 @@ fn retryable(b: &ErrorBody, g: Reason, retired: bool) -> bool {
         || matches!(status,401..=404|408|429|500..)
         || retired
         || status >= 400 && blocked(s)
-        || (400..500).contains(&status) && g == Credit
+        || (400..500).contains(&status) && (g == Credit || CLAUDE_OFF_WORDS.is_match(s))
         || matches!(status, 400 | 422)
             && (QUOTA_WORDS.is_match(s)
                 || MODEL_UNSERVED.is_match(s)
@@ -421,8 +421,7 @@ pub fn classify(
     let retired = retired(target, &b);
     let why = reason(target, &reply, &b, options, base, retired);
     let walled = b.json["error"]["code"] == "user_model_rate_limited";
-    let retryable =
-        retryable(&b, base, retired) || why == Restricted && target.vendor == Vendor::Claude;
+    let retryable = retryable(&b, base, retired);
     let message = explanation(target, &b, options, why, base);
     let mut class = match why {
         Region | Overflow | Zdr | Prompt | Refused | Shape | Protection | Cut => {

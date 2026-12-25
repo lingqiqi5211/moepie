@@ -132,3 +132,30 @@ fn relay_quota() {
         FailureClass::Account
     );
 }
+
+#[test]
+fn organization_retry() {
+    for status in [400, 409, 422] {
+        for text in [
+            "This organization has been disabled",
+            "OAuth authentication is currently not allowed for this organization",
+        ] {
+            let d = one(status, text);
+            assert!(d.retryable);
+            assert_ne!(d.reason, Reason::Restricted);
+            let d = decide(
+                Target {
+                    vendor: Vendor::Claude,
+                    agent: "claude",
+                    ..target()
+                },
+                status,
+                text,
+                now(),
+                &RestTable::default(),
+            );
+            assert!(d.retryable);
+            assert_eq!(d.reason, Reason::Restricted);
+        }
+    }
+}
