@@ -74,6 +74,36 @@ fn lost_sign_in() {
 }
 
 #[test]
+fn a_full_claude_process_pool_rests_nobody() {
+    let full = "2 Claude Code processes are running, as many as may run at once (configured)";
+    let claude = Target {
+        vendor: Vendor::Claude,
+        agent: "claude",
+        user: "u",
+        key: "claude@u",
+        ..target()
+    };
+    for t in [claude, target()] {
+        let d = decide(t, 503, full, now(), &RestTable::default());
+        quiet(&d, full);
+        assert_eq!(d.class, FailureClass::Transient);
+        assert_eq!(d.passing, None);
+        assert_eq!(d.plain, None);
+        assert!(!d.late_rests);
+        assert!(d.retryable);
+    }
+    for (status, body) in [
+        (502, full),
+        (503, "Claude Code processes are running"),
+        (503, &full.to_lowercase()),
+    ] {
+        let d = decide(claude, status, body, now(), &RestTable::default());
+        assert_eq!(d.rest.unwrap().until, now() + secs(60));
+        assert_eq!(d.passing, Some(secs(1)));
+    }
+}
+
+#[test]
 fn replies_with_nothing_in_them() {
     let empty = "an empty reply (the model answered nothing; try again)";
     let reset = "ChatGPT's Codex backend closed the connection before answering this 1.4 MiB request (503: reset). This usually passes, so magpie asked again without resting the account.";

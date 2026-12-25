@@ -445,7 +445,12 @@ pub fn classify(
     let walled = b.json["error"]["code"] == "user_model_rate_limited";
     let retryable = retryable(&b, base, retired);
     let message = explanation(target, &b, options, why, base);
+    let no_room = b.status == 503
+        && b.words
+            .contains("Claude Code processes are running, as many as may run at once");
     let mut class = match why {
+        // All Claude accounts share the local process limit.
+        _ if no_room => FailureClass::Transient,
         Region | Overflow | Zdr | Prompt | Refused | Shape | Protection | Cut => {
             FailureClass::Request
         }
@@ -473,10 +478,15 @@ pub fn classify(
         message,
         rest,
         retryable,
-        passing: passing(&b, &reply, options.again, base, walled).filter(|_| why != Auth),
+        passing: passing(&b, &reply, options.again, base, walled)
+            .filter(|_| why != Auth && !no_room),
         retired,
         walled,
-        plain: if why == Other { plain(&b) } else { None },
+        plain: if why == Other && !no_room {
+            plain(&b)
+        } else {
+            None
+        },
         shared_pool: target.free_pool(&b, options.shared_pool),
         no_allowance_reading: why == Quota
             && target.account()
@@ -493,7 +503,8 @@ pub fn classify(
                 .and_then(|n| timing::epoch(n, reply.now))
                 .is_some()
             || timing::reset(&b.words, &b.json, reply.now).is_some(),
-        late_rests: !too_long(&b.words)
+        late_rests: !no_room
+            && !too_long(&b.words)
             && !REFUSED_WORDS.is_match(&b.words)
             && !PROTECTION_WORDS.is_match(&b.words)
             && !local(&b.words),

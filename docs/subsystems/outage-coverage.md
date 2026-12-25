@@ -31,6 +31,7 @@ Only credit ladders and Google suspensions survive restart in `rests.json`. `ser
 | `gateway/routing.go` | `dashScopeRate`, `failureOf`, `grokBalanceOut`, `copilotAccount`, `copilotQuotaOut`, `copilotBackoff`, `restrictedSaid`, `restrictedRefused`, `claudeAccountOff`, `googleSuspended`, `googleSignIn`, `isWorkBuddy`, `openRouterSharedPool` | vendor_scope, model_scope, edges::vendor_boundaries |
 | `gateway/routing.go` | `init`, `allowance` | T2-5 (reading, refreshing and displaying quotas) |
 | `gateway/routing.go` | `resetsIn`, `resetsAt`, `heldClock`, `heldClockIn`, `resetsZhipu`, `resetsAfter`, `soonWritten`, `backIn`, `backSoon`, `clineModelLimited`, `clineBackIn`, `spanWritten`, `longestSaid`, `resetsWritten` | written_resets |
+| `gateway/claude_room.go` | `claudeNoRoom` | `blame::a_full_claude_process_pool_rests_nobody` checks the exact, case-sensitive 503 marker on both direct and relayed errors. The local process limit causes no rest or same-account retry. |
 | `gateway/routing.go` | `restError` | safe_explanations, redaction::cut_inside_a_secret, redaction::unusual_credentials |
 | `gateway/routing.go` | `vendorOverloaded`, `demandRefused`, `demanded`, `restFail`, `restOverload`, `overloadRest`, `forgetOverload`, `overloadRested`, `backingOff`, `freeRateAlone`, `rateRest` | rate_and_overload, state::held_and_lifted |
 | `gateway/routing.go` | `modelCooledDown`, `modelLimited`, `antigravityPoolSpent`, `modelLimitedBy`, `claudeModelRate`, `modelNamed`, `claudeFamilyLimit`, `namesModel`, `remoteModelRest` | model_scope, edges::adapter_facts, blame::overlapping_model_names |
@@ -104,6 +105,7 @@ Each row lists the matched Go test functions without the `Test` prefix. Rust tes
 | `gateway/claude_model_limit_rest_test.go` | ClaudeNamedModelLimitRestsThatModelOnly | edges::vendor_boundaries |
 | `gateway/claude_model_rate_rest_test.go` | ClaudeModelRateRestsThatModelOnly | model_scope |
 | `gateway/claude_ratelimit_headers_test.go` | ClaudeSubscriptionReplySaysTheAllowance, ClaudeAllowanceHeadersThroughTheGateway | T2-5 (reading, refreshing and displaying quotas) |
+| `gateway/claude_room_test.go` | ClaudeRoomFullIs503, ClaudeNoRoomPassesOnAndRestsNobody | `blame::a_full_claude_process_pool_rests_nobody` covers classification. Skipping other Claude accounts belongs to 5d-5. Process admission, eviction and memory limits belong to the Claude bridge. |
 | `gateway/claude_renewed_test.go` | ClaudeAccountBackOnceItsWindowRenews | rest_lifecycle |
 | `gateway/claude_signin_test.go` | ClaudeSignInNotToldItsSignInFailed | 5d (route selection, retries and stream delivery) |
 | `gateway/claude_subscription_test.go` | ClaudeLimits | T2-5 (reading, refreshing and displaying quotas) |
