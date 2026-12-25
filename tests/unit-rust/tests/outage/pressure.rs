@@ -219,6 +219,24 @@ fn oversize_file_is_not_partially_loaded() {
 }
 
 #[test]
+fn expired_slow_starts_free_slots_immediately() {
+    let mut table = RestTable::default();
+    let opts = Options::default();
+    for i in 0..4096 {
+        let t = Target {
+            model: &format!("slow-{i}"),
+            ..target()
+        };
+        assert!(table.slow_start(t, now(), &opts).is_none());
+    }
+    let at = now() + secs(1800);
+    assert!(table.slow_start(target(), at, &opts).is_none());
+    assert_eq!(table.size(), 1);
+    let next = table.slow_start(target(), at, &opts).unwrap();
+    assert_eq!((next.failures, next.until), (2, at + secs(60)));
+}
+
+#[test]
 fn transient_pressure_never_writes() {
     for damaged in [true, false] {
         let tmp = tempfile::tempdir().unwrap();

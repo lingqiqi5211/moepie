@@ -1,6 +1,5 @@
 use super::{
     backoff::{MINUTE, exponential},
-    timing::HOUR,
     *,
 };
 use std::collections::{BTreeSet, HashMap};
@@ -47,7 +46,7 @@ pub struct RestTable {
     lifted: HashMap<String, Timestamp>,
     probed: HashMap<String, Timestamp>,
     misses: HashMap<String, Timestamp>,
-    swept: Option<Timestamp>,
+    sweep_at: Option<Timestamp>,
     pub(super) dirty: bool,
 }
 pub(super) fn probe_at(now: Timestamp, until: Timestamp, step: usize) -> Option<Timestamp> {
@@ -82,18 +81,25 @@ impl RestTable {
                 index.pop_first();
             }
         }
-        if self
-            .swept
-            .is_some_and(|at| now < at.after(HOUR) && at <= now)
-        {
+        // New counters live at least 30 minutes. Schedule the next scan at
+        // that bound or the earliest remaining expiry, including at capacity.
+        let mut next = now.after(MINUTE * 30);
+        if self.sweep_at.is_some_and(|at| now < at && at <= next) {
             return;
         }
-        self.swept = Some(now);
+        let mut keep = |until: Timestamp| {
+            if until <= now {
+                return false;
+            }
+            next = next.min(until);
+            true
+        };
+        let retained = |at: Timestamp| at.after(KEEP).after(Duration::from_nanos(1));
         for runs in [&mut self.failures, &mut self.unserved] {
-            runs.retain(|_, (at, _)| now <= at.after(KEEP));
+            runs.retain(|_, (at, _)| keep(retained(*at)));
         }
         for runs in [&mut self.slow, &mut self.overloads] {
-            runs.retain(|_, (at, _)| now < at.after(MINUTE * 30));
+            runs.retain(|_, (at, _)| keep(at.after(MINUTE * 30)));
         }
         for map in [
             &mut self.answered,
@@ -101,8 +107,9 @@ impl RestTable {
             &mut self.probed,
             &mut self.misses,
         ] {
-            map.retain(|_, at| now <= at.after(KEEP));
+            map.retain(|_, at| keep(retained(*at)));
         }
+        self.sweep_at = Some(next);
     }
     fn pool(&mut self, why: Reason) -> &mut Expiry {
         if why == Reason::Unserved {
