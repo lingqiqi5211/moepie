@@ -1,0 +1,89 @@
+package gateway
+
+import (
+	"encoding/json"
+	"fmt"
+	"github.com/yetone/magpie/internal/provider"
+	"math/rand"
+	"net/http"
+	"os"
+	"strconv"
+	"testing"
+	"time"
+)
+
+func TestSessionReference(t *testing.T) {
+	seed, _ := strconv.ParseInt(os.Getenv("SESSION_SEED"), 10, 64)
+	if seed == 0 {
+		seed = 5391917
+	}
+	r := rand.New(rand.NewSource(seed))
+	f, err := os.Create(os.Getenv("SESSION_OUT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	enc := json.NewEncoder(f)
+	cases := []struct {
+		pr   provider.Protocol
+		body string
+	}{
+		{provider.Chat, `{"messages":[{"role":"system","content":"sys"},{"role":"user","content":"%d"}]}`},
+		{provider.Chat, `{"messages":[{"role":"user","content":"%d"},{"role":"assistant","content":"ok"},{"role":"user","content":"next"}]}`},
+		{provider.Responses, `{"input":"%d"}`},
+		{provider.Responses, `{"input":[{"role":"user","content":[{"type":"input_text","text":"%d"},{"type":"input_image","image_url":"data:image/png;base64,YWJj"}]}]}`},
+		{provider.Anthropic, `{"max_tokens":200,"messages":[{"role":"user","content":"%d"}]}`},
+		{provider.Anthropic, `{"max_tokens":200,"messages":[{"role":"user","content":"%d"},{"role":"assistant","content":[{"type":"tool_use","id":"call","name":"read","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"call","content":"ok"}]}]}`},
+		{provider.Gemini, `{"contents":[{"parts":[{"text":"%d"}]}]}`},
+		{provider.Gemini, `{"contents":[{"role":"user","parts":[{"text":"%d"}]},{"role":"model","parts":[{"text":"answer"}]}]}`},
+	}
+	for i := 0; i < 2048; i++ {
+		c := cases[i%len(cases)]
+		body := []byte(fmt.Sprintf(c.body, r.Intn(6)))
+		h := http.Header{}
+		if r.Intn(2) == 1 {
+			h.Set(sessionHeaders[r.Intn(len(sessionHeaders))], fmt.Sprint("thread", r.Intn(9)))
+		}
+		if r.Intn(4) == 0 {
+			h.Set(SessionHeader, "explicit")
+		}
+		if r.Intn(4) == 0 {
+			h.Set("x-claude-code-agent-id", fmt.Sprint("agent", r.Intn(3)))
+		}
+		if r.Intn(3) == 0 {
+			h.Set("x-codex-turn-metadata", `{"thread_source":"thread_title","forked_from_thread_id":"parent","turn_id":"turn"}`)
+		}
+		if r.Intn(4) == 0 {
+			h.Set("x-openai-memgen-request", "true")
+		}
+		req, err := parseRequest(c.pr, body, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mode := []string{"", "session", "turn", "off", "strict"}[r.Intn(5)]
+		routing := []string{"", "rotate", "order", "usage"}[r.Intn(4)]
+		fallback := r.Intn(2) == 0
+		busy := r.Intn(4) == 0
+		age := []int{2, 600, 3602, 2593000}[r.Intn(4)]
+		cache := []int{0, 1023, 4096}[r.Intn(3)]
+		cs := []candidate{{rest: "a", model: "m", p: provider.Provider{ID: "a"}}, {rest: "b", model: "m", p: provider.Provider{ID: "b"}}}
+		pl := planned{order: []Weighed{{}, {Fallback: fallback}}}
+		if busy {
+			pl.order[1].Busy = 1
+		}
+		k := stickKey("p", h, body)
+		owner := []string{"a", "b", "b", "gone", ""}[r.Intn(5)]
+		sticks.m = map[string]stick{}
+		sticks.opening = map[string]stick{}
+		if owner != "" {
+			sticks.m[k] = stick{who: owner, rest: owner, model: "m", at: time.Now().Add(-time.Duration(age) * time.Second), cacheRead: cache}
+		}
+		order, _, a, _ := affine("p", mode, routing == "rotate", spreadsSessions(mode, routing), routing == "order", h, c.pr, body, body, cs, pl)
+		md := requestSessionMetadata(h, body)
+		kind := requestCallKind(h, md)
+		p := []provider.Provider{{ID: "p", Chat: "https://relay.invalid"}, {ID: "p", Preset: "openai", Chat: "https://api.openai.com"}, {ID: "p", Preset: "deepseek", Chat: "https://api.deepseek.com"}, {ID: "p", Chat: "https://bedrock-runtime.region.amazonaws.com"}}[r.Intn(4)]
+		if err := enc.Encode(map[string]any{"protocol": c.pr, "body": string(body), "headers": h, "kind": kind, "parent": titleParentSession(h, md, kind), "turnid": md.Turn, "id": k, "prompt": cacheKeyOf(h, req), "preset": p.Preset, "url": p.Chat, "eligible": ownCacheKey(p), "mode": mode, "routing": routing, "fallback": fallback, "busy": busy, "age": age, "cache": cache, "owner": owner, "turn": a.Turn, "within": a.Within, "why": a.Why, "kept": a.Kept, "first": order[0].rest, "count": len(order)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
