@@ -28,6 +28,8 @@ struct Attempt {
     output: Vec<u8>,
     joined: Vec<u8>,
     join: Join,
+    guard: super::loops::Guard,
+    looped: Option<Bytes>,
 }
 
 pub(super) async fn start(
@@ -41,6 +43,8 @@ pub(super) async fn start(
         reader: Reader::new(reply, &rules, alive.last),
         joined: Vec::new(),
         join: Join::new(&rules),
+        guard: Default::default(),
+        looped: None,
         rules,
         usage: UsageAccumulator::default(),
         clock: Clock::default(),
@@ -70,7 +74,10 @@ pub(super) async fn start(
                 let (e, problem) = a.observe(&b);
                 a.output.extend_from_slice(&b);
                 if let Some(k) = problem {
-                    return a.reject(k, e.fault, alive);
+                    if k != Failed::Looped || a.rules.whole || !a.visible && !a.rules.last {
+                        return a.reject(k, e.fault, alive);
+                    }
+                    a.looped = Some(b.clone());
                 }
                 let forwarded = a.join.forward(&e, b);
                 if a.join.continuing() {
@@ -110,8 +117,11 @@ impl Attempt {
 
     fn observe(&mut self, b: &[u8]) -> (Event, Option<Failed>) {
         let e = Event::read(b, &self.rules, &mut self.usage);
-        let problem = e.problem(&self.rules, self.visible, self.thinking);
+        let mut problem = e.problem(&self.rules, self.visible, self.thinking);
         let c = &e.content;
+        if problem.is_none() && self.rules.loop_guard && self.guard.trips(c) {
+            problem = Some(Failed::Looped);
+        }
         self.clock.observe(c, self.rules.started, b.len());
         if c.text || c.tool || c.thought || c.terminal {
             self.reader.started();
@@ -286,10 +296,13 @@ impl Delivery {
     }
     fn fail(&mut self, k: Failed, f: Option<Fault>, b: Bytes) -> Option<Bytes> {
         let failure = self.attempt.failure(k, f, b, true);
-        if k == Failed::Refused
+        let retry_loop = k == Failed::Looped
+            && self.attempt.rules.protocol == Protocol::Chat
+            && !self.attempt.rules.last
+            && self.attempt.rules.streaming;
+        if (k == Failed::Refused && self.attempt.join.can_hand_over() || retry_loop)
             && !self.attempt.visible
             && self.attempt.thinking
-            && self.attempt.join.can_hand_over()
         {
             let stops = self.attempt.join.close();
             self.finish(Ended::HandOver, Some(failure));
@@ -307,6 +320,9 @@ impl Delivery {
         if !a.output.is_empty() {
             return Some(std::mem::take(&mut a.output).into());
         }
+        if let Some(b) = a.looped.take() {
+            return self.fail(Failed::Looped, None, b);
+        }
         if a.closed || a.terminal && a.rules.protocol != Protocol::Gemini {
             self.finish(Ended::Complete, None);
             return None;
@@ -315,7 +331,9 @@ impl Delivery {
             Piece::Event(b) => {
                 a.reader.passing();
                 let (e, problem) = a.observe(&b);
-                if let Some(k) = problem {
+                if problem == Some(Failed::Looped) {
+                    a.looped = Some(b.clone());
+                } else if let Some(k) = problem {
                     return self.fail(k, e.fault, b);
                 }
                 Some(a.join.forward(&e, b))

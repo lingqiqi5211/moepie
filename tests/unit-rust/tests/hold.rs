@@ -10,6 +10,8 @@ use tokio::{sync::oneshot, time::Instant};
 
 #[path = "hold/lifecycle.rs"]
 mod lifecycle;
+#[path = "hold/loops.rs"]
+mod loops;
 #[path = "hold/splice.rs"]
 mod splice;
 

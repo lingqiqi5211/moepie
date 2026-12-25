@@ -1,6 +1,7 @@
 //! Hold one upstream attempt. The caller owns routing, retry policy and accounting.
 mod attempt;
 mod events;
+mod loops;
 mod reader;
 mod splice;
 mod timing;
