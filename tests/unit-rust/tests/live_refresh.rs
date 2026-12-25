@@ -45,7 +45,10 @@ async fn step(seconds: u32) {
 // Keep simulated time stationary while real loopback I/O and blocking file
 // work drain. Otherwise Tokio can advance straight to the HTTP timeout.
 async fn wait_for(label: &str, mut done: impl FnMut() -> bool) {
-    for _ in 0..250_000 {
+    // A yield count depends on executor speed. Bound only the real I/O
+    // wait here, leaving the simulated schedule and HTTP deadlines frozen.
+    let guard = std::time::Instant::now();
+    while guard.elapsed() < Duration::from_secs(15) {
         if done() {
             return;
         }
