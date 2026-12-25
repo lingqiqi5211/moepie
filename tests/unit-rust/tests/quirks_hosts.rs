@@ -155,6 +155,14 @@ fn session_and_client_headers_stay_at_their_destination() {
                 .collect::<std::collections::HashMap<_, _>>()
         };
         let h = session("a");
+        if host != "api.cline.bot" {
+            let seed = r.session_seed(br#"{"messages":[{"role":"user","content":"one"}]}"#);
+            assert_eq!(seed,r.session_seed(br#"{"messages":[{"role":"user","content":"one"},{"role":"user","content":"two"}]}"#));
+            assert_ne!(
+                seed,
+                r.session_seed(br#"{"messages":[{"role":"user","content":"two"}]}"#)
+            );
+        }
         if host == "opencode.ai" {
             assert_eq!(h["x-opencode-parent-session-id"], h["x-session-id"]);
             assert_ne!(h["x-opencode-session-id"], h["x-session-id"]);

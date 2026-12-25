@@ -29,8 +29,7 @@ pub(super) fn headers(
     incoming: &HeaderMap,
     wire: Protocol,
     key: Option<&str>,
-    fast: bool,
-    seed: &str,
+    body: &[u8],
 ) -> RequestBuilder {
     let get = |k: &str| {
         incoming
@@ -62,7 +61,7 @@ pub(super) fn headers(
                 .get_all("anthropic-beta")
                 .iter()
                 .filter_map(|s| s.to_str().ok()),
-            fast,
+            rules.fast(body),
         );
         if !list.is_empty() {
             req = req.header("anthropic-beta", list.join(","));
@@ -80,12 +79,24 @@ pub(super) fn headers(
         };
         let session = first(&[
             "x-opencode-session-id",
+            "x-opencode-session",
             "x-magpie-session",
-            "session-id",
+            "x-session-affinity",
             "x-session-id",
+            "session_id",
+            "session-id",
+            "x-claude-code-session-id",
+            "x-conversation-id",
+            "x-deepseek-harness-session-id",
         ]);
         let parent = first(&["x-opencode-parent-session-id", "x-parent-session-id"]);
-        let session = if session.is_empty() { seed } else { session };
+        let seed;
+        let session = if session.is_empty() {
+            seed = rules.session_seed(body);
+            &seed
+        } else {
+            session
+        };
         for (k, v) in rules.session_headers(
             session,
             parent,

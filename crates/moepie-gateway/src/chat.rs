@@ -301,15 +301,13 @@ pub(super) async fn generate(
     }
     let native = (client == Protocol::Responses && dest == client).then_some(provider.as_ref());
     let delta = native.and_then(|p| pending.as_ref()?.delta(p, &payload));
-    let fast = dest == Protocol::Messages && rules.fast(&payload);
     let request = vendor::headers(
         (g.post)(&g.client, target),
         rules,
         &headers,
         dest,
         provider.key(),
-        fast,
-        &provider.id,
+        &payload,
     )
     .header(CONTENT_TYPE, "application/json");
     let send = |builder| async {

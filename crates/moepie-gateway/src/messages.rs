@@ -92,15 +92,16 @@ pub(super) fn headers(
     url: &reqwest::Url,
     incoming: &HeaderMap,
     key: Option<&str>,
+    model: &str,
+    body: &[u8],
 ) -> RequestBuilder {
     crate::vendor::headers(
         req,
-        moepie_protocol::quirks::Rules::new(url.host_str().unwrap_or_default(), "", ""),
+        moepie_protocol::quirks::Rules::new(url.host_str().unwrap_or_default(), "", model),
         incoming,
         Protocol::Messages,
         key,
-        false,
-        "",
+        body,
     )
 }
 
@@ -152,9 +153,22 @@ pub(super) async fn count(
         .expect("validated endpoint")
         .push("count_tokens");
     let key = model.provider.key();
-    let req = headers((g.post)(&g.client, url.clone()), &url, &incoming, key)
-        .header(CONTENT_TYPE, "application/json")
-        .body(payload.clone());
+    let rules = moepie_protocol::quirks::Rules::new(
+        url.host_str().unwrap_or_default(),
+        "",
+        &model.upstream,
+    );
+    let count = rules.body(Protocol::Messages, payload.clone(), Default::default());
+    let req = headers(
+        (g.post)(&g.client, url.clone()),
+        &url,
+        &incoming,
+        key,
+        &model.upstream,
+        &count,
+    )
+    .header(CONTENT_TYPE, "application/json")
+    .body(count);
     let mut upstream = match g.learned.send(&model.provider.id, req).await {
         Ok(up) => up,
         _ => {

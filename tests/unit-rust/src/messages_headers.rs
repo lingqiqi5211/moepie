@@ -16,7 +16,7 @@ fn official_messages_host_gets_only_the_provider_api_key() {
         ] {
             let url = Url::parse(&format!("https://{host}/v1/{path}")).unwrap();
             for key in [Some("provider-test"), None] {
-                let request = headers(client.post(url.clone()), &url, &incoming, key)
+                let request = headers(client.post(url.clone()), &url, &incoming, key, "m", b"{}")
                     .build()
                     .unwrap();
                 let get = |name| request.headers().get(name).map(|v| v.to_str().unwrap());
