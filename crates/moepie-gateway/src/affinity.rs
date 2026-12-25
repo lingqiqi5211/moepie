@@ -1,5 +1,7 @@
 //! Gateway-owned state across catalog generations. Times are Unix milliseconds.
 mod policy;
+mod seals;
+pub use seals::SealKind;
 mod store;
 
 use crate::{
@@ -93,12 +95,12 @@ impl Answer {
 
 // Sequence breaks timestamp ties. A clock rollback must not turn a negative
 // interval into a huge unsigned age or discard an answer just recorded.
-struct Recent<T> {
-    entries: HashMap<SessionKey, ((i64, u64), T)>,
-    order: BTreeMap<(i64, u64), SessionKey>,
+struct Recent<T, K = SessionKey> {
+    entries: HashMap<K, ((i64, u64), T)>,
+    order: BTreeMap<(i64, u64), K>,
     sequence: u64,
 }
-impl<T> Default for Recent<T> {
+impl<T, K> Default for Recent<T, K> {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
@@ -107,17 +109,17 @@ impl<T> Default for Recent<T> {
         }
     }
 }
-impl<T> Recent<T> {
-    fn get(&self, key: SessionKey, now: i64) -> Option<&T> {
+impl<T, K: Copy + Eq + std::hash::Hash> Recent<T, K> {
+    fn get(&self, key: K, now: i64) -> Option<&T> {
         let ((at, _), item) = self.entries.get(&key)?;
         recent(now, *at, KEEP).then_some(item)
     }
-    fn remove(&mut self, key: SessionKey) {
+    fn remove(&mut self, key: K) {
         if let Some((rank, _)) = self.entries.remove(&key) {
             self.order.remove(&rank);
         }
     }
-    fn put(&mut self, key: SessionKey, at: i64, item: T) {
+    fn put(&mut self, key: K, at: i64, item: T) {
         self.remove(key);
         while let Some((&(oldest, _), &first)) = self.order.first_key_value() {
             if self.order.len() < LIMIT && recent(at, oldest, KEEP) {
@@ -137,6 +139,7 @@ struct Table {
     answers: Recent<Answer>,
     opening: Recent<Answer>,
     rules: Recent<RuleState>,
+    refused: seals::Refusals,
     revision: u64,
 }
 

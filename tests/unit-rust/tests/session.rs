@@ -1,5 +1,7 @@
 #[path = "session/policy.rs"]
 mod policy;
+#[path = "session/seals.rs"]
+mod seals;
 #[path = "session/store.rs"]
 mod store;
 
