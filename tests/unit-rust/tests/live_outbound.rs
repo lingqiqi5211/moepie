@@ -297,7 +297,7 @@ async fn compare_legacy_transport_decisions() {
         Some(path) => {
             let data: Vec<serde_json::Value> =
                 serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-            assert_eq!(data.len(), 140);
+            assert_eq!(data.len(), 146);
             data
         }
         None => vec![
@@ -307,6 +307,25 @@ async fn compare_legacy_transport_decisions() {
     let server = Server::start().await;
     let target: Url = format!("{}/redirect", server.base).parse().unwrap();
     for row in rows {
+        if let Some(rules) = row["cidr"].as_str() {
+            let pool = Clients::with_proxies(
+                "",
+                Proxies {
+                    http: "http://proxy.invalid:8901".into(),
+                    no_proxy: rules.into(),
+                    ..Default::default()
+                },
+            );
+            let url = row["url"].as_str().unwrap().parse().unwrap();
+            let proxy = pool.proxy(&url, None, &[]).unwrap();
+            assert_eq!(
+                proxy
+                    .as_ref()
+                    .map_or("", |p| p.as_str().trim_end_matches('/')),
+                row["proxy"]
+            );
+            continue;
+        }
         if row.get("first").is_some() {
             redirect::compare_chain(&row).await;
             continue;

@@ -107,6 +107,10 @@ async fn only_the_failed_handle_is_retired_before_headers() {
         assert!(!Arc::ptr_eq(&original, &origin()));
         assert_eq!(Arc::ptr_eq(&current, &origin()), mode == "replaced");
     }
+    let polled = Cell::new(false);
+    let late = before_headers(Some(Instant::now()), async { polled.set(true) }).await;
+    assert_eq!(late, Err(SendError::Timeout));
+    assert!(!polled.get());
     let request = Request::new(Method::GET, url);
     assert_eq!(
         clients

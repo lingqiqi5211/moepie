@@ -1,8 +1,8 @@
 """Build the offline 0.1.17 outbound oracle from a read-only internal/ copy.
 
 Run in a scratch directory. Redirect stdout to MOEPIE_LIVE_REFERENCE.
-Only the old Go functions make the decisions. The injected host has an empty
-system proxy, no environment proxy and no DNS results. No vendor is contacted.
+Only the old Go functions make the decisions. The injected host has only a test HTTP proxy and CIDR exclusions. System proxy
+and DNS results are empty. No vendor or proxy is contacted.
 """
 import argparse
 import os
@@ -63,6 +63,20 @@ func main() {
     transport := plainVendorTransport(time.Second)
     defer transport.CloseIdleConnections()
     var rows []map[string]any
+    // Go caches the environment on first use. Reserve HTTP for CIDR tests,
+    // leaving the original HTTPS matrix independent of the environment.
+    rules := "2001:db8:1234::/48,2001:db8:9876::1/129,192.0.2.128/25,198.51.100.2/33"
+    os.Setenv("HTTP_PROXY", "http://proxy.invalid:8901")
+    os.Setenv("NO_PROXY", rules)
+    for _, host := range []string{"[2001:db8:1234:ffff::1]", "[2001:db8:1235::1]", "[2001:db8:9876::1]", "192.0.2.128", "192.0.2.127", "198.51.100.2"} {
+        target := "http://" + host + "/models"
+        r, _ := http.NewRequest("GET", target, nil)
+        proxy, err := Func(r)
+        if err != nil { panic(err) }
+        selected := ""
+        if proxy != nil { selected = proxy.String() }
+        rows = append(rows, map[string]any{"cidr":rules,"url":target,"proxy":selected})
+    }
     for _, host := range []string{"api.invalid", "localhost", "x.localhost", "127.0.0.1", "10.1.2.3", "nas.local", "[::1]", "[fe80::1]", "100.64.0.7", "192.0.2.9"} {
         for _, global := range []string{"", "direct", "global.invalid:8081"} {
             current.Proxy = global
