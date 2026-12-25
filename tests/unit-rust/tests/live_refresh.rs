@@ -1,0 +1,295 @@
+use axum::{Router, http::StatusCode};
+use moepie_core::{
+    clock::{Clock, Timestamp},
+    gateway_settings::{GatewayFile, GatewaySettings, Inputs},
+    outage::{Options, Reply, RestTable, Target, classify},
+    providers::{ProviderFile, ProviderSettings, ProviderStore},
+};
+use moepie_gateway::live::Live;
+use moepie_server::{
+    live::Runtime,
+    refresh::{ProbeHost, Workers},
+};
+use std::{
+    future::pending,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    net::TcpListener,
+    task::yield_now,
+    time::{Instant, advance},
+};
+
+const SECOND: Duration = Duration::from_secs(1);
+struct Time(Instant);
+impl Clock for Time {
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH + self.0.elapsed()
+    }
+}
+async fn step(seconds: u32) {
+    advance(SECOND * seconds).await;
+    yield_now().await;
+}
+// Keep simulated time stationary while real loopback I/O and blocking file
+// work drain. Otherwise Tokio can advance straight to the HTTP timeout.
+async fn until(mut done: impl FnMut() -> bool) {
+    for _ in 0..250_000 {
+        if done() {
+            return;
+        }
+        yield_now().await;
+    }
+    panic!("worker did not reach the expected state");
+}
+async fn listener() -> (TcpListener, String) {
+    let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = tcp.local_addr().unwrap();
+    assert!(!matches!(addr.port(), 3425 | 3430));
+    (tcp, format!("http://{addr}"))
+}
+#[tokio::test(start_paused = true)]
+async fn directory_and_metadata_stagger_retry_and_publish() {
+    let (tcp, base) = listener().await;
+    let hits = Arc::new(AtomicUsize::new(0));
+    let count = hits.clone();
+    let app = Router::new()
+        .route(
+            "/metadata",
+            axum::routing::get(move || {
+                let n = count.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if n == 0 {
+                        (StatusCode::SERVICE_UNAVAILABLE, "failed")
+                    } else {
+                        (
+                            StatusCode::OK,
+                            r#"{"vendor":{"models":{"fresh":{"limit":{"context":12345}}}}}"#,
+                        )
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/models",
+            axum::routing::get(|| async { r#"{"data":[{"id":"fresh"}]}"# }),
+        );
+    let server = tokio::spawn(async move {
+        axum::serve(tcp, app).await.unwrap();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let clock = Arc::new(Time(Instant::now()));
+    Inputs::initialize(root, GatewaySettings::default()).unwrap();
+    let mut p = ProviderSettings::new("p");
+    p.endpoints.chat = Some(format!("{base}/v1"));
+    p.discovery.insert(
+        "refreshEvery".into(),
+        serde_json::value::to_raw_value("10m").unwrap(),
+    );
+    ProviderFile::open(&root.join("v2/providers.json"))
+        .unwrap()
+        .insert(p)
+        .unwrap();
+    let runtime = Arc::new(Runtime::open(root, clock).unwrap());
+    let workers = Workers::with_metadata(runtime.clone(), format!("{base}/metadata"));
+    yield_now().await;
+    step(4).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    step(1).await;
+    until(|| hits.load(Ordering::SeqCst) == 1).await;
+    assert!(runtime.current().catalog.lookup("p/fresh").is_none());
+    for _ in 0..2 {
+        // Tick past the first list check in one jump. A blocking worker may
+        // still be finishing its previous beat when the test clock advances.
+        step(30).await;
+        if runtime.current().catalog.lookup("p/fresh").is_some() {
+            break;
+        }
+    }
+    until(|| runtime.current().catalog.lookup("p/fresh").is_some()).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    let serial = runtime.current().serial;
+    step(121).await;
+    until(|| hits.load(Ordering::SeqCst) == 2 && runtime.current().serial > serial).await;
+    workers.shutdown().await.unwrap();
+    assert_eq!(Arc::strong_count(&runtime), 1);
+    step(7200).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    server.abort();
+    let _ = server.await;
+}
+
+struct Probes {
+    rests: Mutex<RestTable>,
+    calls: AtomicUsize,
+    inflight: AtomicUsize,
+    hang: bool,
+}
+struct Active<'a>(&'a AtomicUsize);
+impl Drop for Active<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+impl ProbeHost for Probes {
+    fn due(&self, now: Timestamp) -> Vec<(String, Timestamp)> {
+        self.rests.lock().unwrap().due(now)
+    }
+    async fn ask(&self, key: String) -> bool {
+        assert_eq!(key, "sample#id");
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.inflight.fetch_add(1, Ordering::SeqCst);
+        let _guard = Active(&self.inflight);
+        if self.hang { pending().await } else { true }
+    }
+    fn probed(&self, key: &str, until: Timestamp, success: bool, now: Timestamp) {
+        self.rests.lock().unwrap().probed(key, until, success, now);
+    }
+}
+fn probes(now: Timestamp, hang: bool) -> Arc<Probes> {
+    let t = Target {
+        key: "sample#id",
+        model: "alpha",
+        list_probe: true,
+        ..Default::default()
+    };
+    let mut table = RestTable::default();
+    let mut at = now - SECOND * 60;
+    for _ in 0..2 {
+        let reply = Reply {
+            status: 503,
+            body: b"down",
+            headers: &Default::default(),
+            now: at,
+        };
+        let rest = classify(t, reply, &Options::default(), &table)
+            .unwrap()
+            .rest
+            .unwrap();
+        let end = rest.until;
+        table.record(rest, at);
+        at = end;
+    }
+    assert_eq!(
+        table.get(t.key, now).unwrap().probe,
+        Some(now + SECOND * 60)
+    );
+    Arc::new(Probes {
+        rests: Mutex::new(table),
+        calls: AtomicUsize::new(0),
+        inflight: AtomicUsize::new(0),
+        hang,
+    })
+}
+#[tokio::test(start_paused = true)]
+async fn only_a_running_listener_probes_and_shutdown_joins_pending_io() {
+    for hang in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(Time(Instant::now()));
+        let runtime =
+            Arc::new(Runtime::create(dir.path(), Default::default(), clock.clone()).unwrap());
+        let host = probes(clock.now(), hang);
+        let (tcp, base) = listener().await;
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let connected = accepted.clone();
+        let request = tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let (mut stream, _) = tcp.accept().await.unwrap();
+            let mut buf = [0; 4096];
+            let n = stream.read(&mut buf).await.unwrap();
+            assert!(buf[..n].starts_with(b"GET "));
+            connected.store(1, Ordering::SeqCst);
+            stream.read(&mut buf).await.unwrap()
+        });
+        assert_eq!(host.calls.load(Ordering::SeqCst), 0);
+        let mut workers = Workers::with_metadata(runtime.clone(), format!("{base}/hang"));
+        workers.probes(clock.clone(), host.clone());
+        yield_now().await;
+        step(59).await;
+        until(|| accepted.load(Ordering::SeqCst) == 1).await;
+        assert_eq!(host.calls.load(Ordering::SeqCst), 0);
+        step(1).await;
+        until(|| host.calls.load(Ordering::SeqCst) == 1).await;
+        workers.shutdown().await.unwrap();
+        assert_eq!(request.await.unwrap(), 0);
+        assert_eq!(host.inflight.load(Ordering::SeqCst), 0);
+        assert_eq!(Arc::strong_count(&host), 1);
+        assert_eq!(Arc::strong_count(&runtime), 1);
+        assert_eq!(
+            host.rests
+                .lock()
+                .unwrap()
+                .get("sample#id", clock.now())
+                .is_some(),
+            hang
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn watcher_rebuilds_at_expiry_without_a_notification() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let clock = Arc::new(Time(Instant::now()));
+    let mut settings = GatewaySettings::default();
+    settings
+        .provider_off_until
+        .insert("p".into(), clock.now() + SECOND * 2);
+    Inputs::initialize(root, settings).unwrap();
+    let (listener, base) = listener().await;
+    let mut provider = ProviderSettings::new("p");
+    provider.endpoints.chat = Some(format!("{base}/v1"));
+    provider.models.push("sample".into());
+    ProviderFile::open(&root.join("v2/providers.json"))
+        .unwrap()
+        .insert(provider)
+        .unwrap();
+    let runtime = Arc::new(Runtime::open(root, clock).unwrap());
+    let before = runtime.current();
+    assert!(!before.providers.get("p").unwrap().enabled);
+    let workers = Workers::with_metadata(runtime.clone(), base);
+    yield_now().await;
+    step(2).await;
+    until(|| runtime.current().serial == 2).await;
+    assert!(runtime.current().providers.get("p").unwrap().enabled);
+    assert!(runtime.current().catalog.lookup("p/sample").is_some());
+    assert!(before.catalog.lookup("p/sample").is_none());
+    workers.shutdown().await.unwrap();
+    drop(listener);
+}
+
+#[tokio::test(start_paused = true)]
+async fn watcher_reports_an_unreadable_rule_and_recovers_on_notification() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(
+        Runtime::create(
+            dir.path(),
+            Default::default(),
+            Arc::new(Time(Instant::now())),
+        )
+        .unwrap(),
+    );
+    let (tcp, base) = listener().await;
+    let workers = Workers::with_metadata(runtime.clone(), base);
+    let problems = workers.problems();
+    let path = GatewayFile::path(dir.path());
+    let saved = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    workers.changed();
+    until(|| problems.borrow().is_some()).await;
+    assert!(problems.borrow().as_deref().unwrap().contains("missing"));
+    assert_eq!(runtime.current().serial, 1);
+    moepie_core::fs_store::write_atomic(&path, &saved, moepie_core::fs_store::Access::Private)
+        .unwrap();
+    workers.changed();
+    step(1).await;
+    until(|| problems.borrow().is_none()).await;
+    assert_eq!(runtime.current().serial, 1);
+    workers.shutdown().await.unwrap();
+    drop(tcp);
+}

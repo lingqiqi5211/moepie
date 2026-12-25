@@ -6,6 +6,8 @@ pub mod live;
 pub mod management;
 #[doc(hidden)]
 pub mod outbound;
+#[doc(hidden)]
+pub mod refresh;
 
 use std::{
     future::{Future, IntoFuture},
