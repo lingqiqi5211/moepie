@@ -215,12 +215,45 @@ fn bulk_delete() {
         .delete(&["a".into(), "b".into(), "auto-x".into()])
         .unwrap();
     assert_eq!(c.groups.len(), 1);
+    assert_eq!(c.named_count(), 0);
+    assert_eq!(c.removed().collect::<Vec<_>>(), ["auto-x"]);
     assert!(c.groups[0].hidden && build(c.clone()).find("auto/x").is_none());
     c.show("auto-x");
     assert!(build(c).find("auto/x").is_some());
 }
 #[test]
 fn classifier_validation() {
+    let mut deep = empty();
+    for i in 0..=9 {
+        let m = if i == 0 {
+            "a/x".to_string()
+        } else {
+            format!("group/g{}", i - 1)
+        };
+        let result = deep.save(group(json!({"id":format!("g{i}"),"members":[m]})));
+        if i == 9 {
+            assert_eq!(result.unwrap_err(), Error::Invalid("group depth"));
+            break;
+        }
+        deep = build(result.unwrap());
+    }
+    for bad in [
+        json!({"use":"a/x","pause":true,"images":true}),
+        json!({"use":"a/x","pause":true,"agents":["cli"],"more":["b/z"]}),
+        json!({"use":"a/x","useEffort":"on","images":true}),
+        json!({"use":"a/x","time":{"from":"0:00","to":"00:00"}}),
+        json!({"use":"a/x","time":{"from":"23:00","to":"06:00","zone":"bad/zone"}}),
+        json!({"use":"a/x","time":{"from":"24:00","to":"8"}}),
+        json!({"use":"a/x","intent":"界".repeat(201)}),
+        json!({"use":"a/x","tokens":-1}),
+    ] {
+        assert!(matches!(
+            deep.check(group(
+                json!({"id":"test","members":["a/x","b/z"],"rules":[bad]})
+            )),
+            Err(Error::Rule(1, _))
+        ));
+    }
     let s = snap(json!({"groups":[{"id":"a","members":["a/x"]},{"id":"b","members":["group/a"]}]}));
     for id in ["group/a", "group/b", "group/missing", "auto/x:high"] {
         assert!(s.check(group(json!({"id":"a","members":[id]}))).is_err())

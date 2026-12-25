@@ -182,6 +182,15 @@ impl Config {
             ..Default::default()
         })
     }
+    pub fn named_count(&self) -> usize {
+        self.groups.iter().filter(|g| !g.auto && !g.hidden).count()
+    }
+    pub fn removed(&self) -> impl Iterator<Item = &str> {
+        self.groups
+            .iter()
+            .filter(|g| g.hidden)
+            .map(|g| g.id.as_str())
+    }
     pub fn show(&mut self, id: &str) {
         self.groups.retain(|g| !g.hidden || g.id != id)
     }
