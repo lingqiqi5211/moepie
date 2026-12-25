@@ -385,7 +385,8 @@ fn explanation(t: Target<'_>, b: &ErrorBody, o: &Options<'_>, why: Reason, base:
     match why {
         Refused => {
             if let Some(note) = &b.refusal {
-                msg = safe(note)
+                // Long enough for the vendor's own advice after its reason.
+                msg = clean(note, 1000)
             }
         }
         Region => {

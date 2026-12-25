@@ -209,6 +209,25 @@ fn policy_codes() {
         let d = one(503, &body);
         assert_eq!(d.reason, Reason::Refused, "{code}");
         assert!(d.rest.is_none());
+    let text = "Your account can’t receive replies from Claude right now.";
+    for (vendor, agent, status, restricted) in [
+        (Vendor::Claude, "", 403, true),
+        (Vendor::Claude, "claude", 502, false),
+        (Vendor::Codex, "codex", 403, false),
+        (Vendor::Other, "", 403, false),
+    ] {
+        let t = Target {
+            vendor,
+            agent,
+            ..target()
+        };
+        let d = decide(t, status, text, now(), &RestTable::default());
+        assert!(d.retryable);
+        assert_eq!(d.reason == Reason::Restricted, restricted, "{vendor:?}");
+    }
+    // About the request, so every account would answer the same.
+    let same = "Third-party apps now draw from your extra usage, not your plan.";
+    assert!(!one(400, same).retryable);
         assert!(d.message.contains("filtered"));
     }
 }

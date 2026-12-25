@@ -537,7 +537,7 @@ pub(super) fn clip(s: &str, max: usize) -> String {
         s.into()
     }
 }
-pub(super) use super::redact::safe;
+pub(super) use super::redact::{clean, safe};
 pub(super) fn message(b: &ErrorBody) -> String {
     let msg = detail(b);
     if COMMAND_GO.is_match(&b.words) {
