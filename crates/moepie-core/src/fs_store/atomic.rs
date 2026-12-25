@@ -28,6 +28,24 @@ pub fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
+/// The full path of an existing file, with its links followed.
+///
+/// `canonicalize` opens the file and asks Windows for its name. A file replaced
+/// in between has none, or one in the deleted files of the volume, without any
+/// error. So this looks up only the folder.
+pub(crate) fn resolve(path: &Path) -> io::Result<PathBuf> {
+    patiently(|| fs::metadata(path))?;
+    let file = link_target(path)?;
+    let Some(name) = file.file_name() else {
+        return file.canonicalize();
+    };
+    let dir = match file.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    Ok(dir.canonicalize()?.join(name))
+}
+
 /// Replaces the file at `path` with `data`, whole or not at all, also when the
 /// machine goes down meanwhile. A symlink stays and the file it names is
 /// replaced. A file that already holds `data` is left alone, so nothing that
@@ -199,3 +217,7 @@ fn remove_stale_temps(path: &Path, dir: &Path) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/atomic.rs"]
+mod tests;

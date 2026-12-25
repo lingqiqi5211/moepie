@@ -43,8 +43,10 @@ request or socket turn. Use its groups for every policy decision in the plan.
 `copy-key`, and provides it to `LANSecret` and encrypted export. A hash alone
 would break those operations. The new file, backup and bad copies use
 `fs_store::Access::Private` (0600 on Unix, inherited directory ACL on Windows).
-Keep the directory private. `list` exposes masked metadata. `Credential` is
-for explicit creation, rotation, copy and sharing. Debug output omits secrets
+Keep the directory private. `list` exposes masked metadata. It shows a tail only
+when at least 12 characters follow the public prefix, so never more than half of
+them (`a_short_managed_secret_is_masked_whole`). `Credential` is for explicit
+creation, rotation, copy and sharing. Debug output omits secrets
 and user-supplied names. `ring` verifies fixed-size HMAC tags across the full
 list. No secret or digest is used as a gateway state key.
 
@@ -67,7 +69,11 @@ The revision is the SHA-256 of the exact file bytes, including a fresh random
 Writers take the target's file lock, check the primary again and save through
 `providers::store`. Never authenticate from `.bak`, a temp, a previous read
 or legacy settings. Invalid bytes stay in place with up to 100 distinct bad
-copies. A higher version is refused without making a bad copy.
+copies. A higher version is refused without making a bad copy. A reader makes
+that copy only if it gets the lock at once, then reads the file again. Once the
+copy exists, requests take no lock while the file stays damaged. They report the
+damage itself even if the copy failed (`a_damaged_file_does_not_queue_its_readers`,
+`a_failed_copy_does_not_hide_the_damage`).
 
 Records are keyed by stable ID. Permanent keys live until removal. As in
 `IssueKey`, there is no per-issuer count cap. A grant lasts 1 minute to 30 days,
@@ -78,7 +84,7 @@ and five limits. Temporary sets live for one file operation or identity check.
 ## 0.1.17 test map
 
 Names in the first column are Go tests. Unqualified Rust tests live in
-`tests/unit-rust/tests/access.rs`. Both `TestMain` functions provide isolation,
+`tests/unit-rust/tests/access.rs` and `access/boundaries.rs`. Both `TestMain` functions provide isolation,
 covered by `TestSandbox` and the legacy test runner.
 
 | `internal/access` | Rust test or owner |
@@ -86,15 +92,16 @@ covered by `TestSandbox` and the legacy test runner.
 | `TestNamedKeys` | `lifecycle`, `copy_and_mask`, `unreadable_never_uses_old_grants` |
 | `TestConcurrentKeyCreationAndCorruptStore` | `parallel_rotation`, `malformed_scope_and_duplicate_identity_fail_closed`, `unreadable_never_uses_old_grants` |
 | `TestCallerKeyRotationPreservesIdentityAndState` | `lifecycle`, `copy_and_mask`, `parallel_rotation` |
-| `TestOwnKeyValue`, `TestMoveKeyKeepsOrder` | `copy_and_mask` |
+| `TestOwnKeyValue` | `copy_and_mask` |
+| `TestMoveKeyKeepsOrder` | `copy_and_mask`, `a_move_stays_inside_the_list` |
 | `TestAuthenticateTellsTheDefaultKey` | `sharing_and_browser` for marked keys. 8b resolves settings-only defaults. |
 | `TestScopeBrowser`, `TestLANSecretNotSharedTakesNoLock` | `sharing_and_browser` |
 | `TestCurrent` | `lifecycle`, `expiry_and_pruning`, `issuer_changes_immediately`, `unreadable_never_uses_old_grants` |
-| `TestCleanAccounts`, `TestHeldModels` | `accounts_imply_provider_models`, `other_providers_keep_their_own_scope` |
+| `TestCleanAccounts`, `TestHeldModels` | `accounts_imply_provider_models`, `account_lists_are_checked_and_deduplicated`, `other_providers_keep_their_own_scope` |
 | `TestModelPatterns`, `TestKeyModelsKept` | `patterns_and_renames`, `named_and_nested_groups` |
 | `TestModelPatternsKeptCompiled` | `patterns_and_renames` exercises literal wildcard pieces. There is no compiled expression cache to retain. |
 | `TestIssuedKeyExpires`, `TestIssueKeyRefusesBadTTL` | `expiry_and_pruning`, `budgets_reuse_validated_windows` |
-| `TestIssuedKeyBoundedByIssuer` | `issuer_changes_immediately`, `disjoint_accounts_block_provider`, `partial_overlap_keeps_shared_ids_only`, `other_providers_keep_their_own_scope` |
+| `TestIssuedKeyBoundedByIssuer` | `issuer_changes_immediately`, `children_outlive_issuing_and_the_issuers_secret`, `disjoint_accounts_block_provider`, `partial_overlap_keeps_shared_ids_only`, `other_providers_keep_their_own_scope` |
 | `TestIssuedKeyNeverOutlivesIssuer` | `issuer_changes_immediately` |
 | `TestIssuedKeyLifeLimit` | `budgets_reuse_validated_windows` |
 | `TestRevokeIssued` | `revoke_only_own` |
@@ -107,7 +114,7 @@ covered by `TestSandbox` and the legacy test runner.
 
 | `internal/steady` | Rust test or owner |
 | --- | --- |
-| `TestStatWaitsOutAReplace`, `TestRenameOverAFileHeldOpen`, `TestReadAFileHeldOpen` | `parallel_rotation`, `fs_store::a_reader_never_sees_a_file_missing_or_in_part` exercise the shared replace and retry path. No direct stat loop here. |
+| `TestStatWaitsOutAReplace`, `TestRenameOverAFileHeldOpen`, `TestReadAFileHeldOpen` | `parallel_rotation`, `fs_store::a_reader_never_sees_a_file_missing_or_in_part` exercise the shared replace and retry path. `fs_store::atomic::tests::a_name_is_found_while_the_file_is_replaced` checks the lookup of a file's full path meanwhile. |
 | `TestStatOfAFileWithNoFolderWaitsNothing`, `TestNoFolderIsPathNotFound` | `fs_store::a_missing_file_is_nothing_and_an_unreadable_one_is_an_error`, `unreadable_never_uses_old_grants` |
 | `TestWriteFileSyncsBeforeRename` | `interrupted_replace` checks the crash image and failed backup. `fs_store::a_writer_killed_midway_leaves_a_whole_file` interrupts a sandbox writer. |
 
@@ -118,7 +125,7 @@ unrecognized future payload.
 | `internal/gateway` | Decision test and remaining integration |
 | --- | --- |
 | `TestGatewayKeyModelsHoldAKey`, `TestGatewayKeyModelsMatchTheServingProvider` | `patterns_and_renames`, `accounts_imply_provider_models`. 5d-4 resolves the serving provider. |
-| `TestGatewayKeyModelsNameAGroup` | `named_and_nested_groups`. 5d-4 filters the expanded plan. |
+| `TestGatewayKeyModelsNameAGroup` | `named_and_nested_groups`, `a_provider_called_auto_keeps_its_own_ids`, `a_found_group_is_one_group_by_either_name`, `a_model_called_auto_is_not_a_group`. 5d-4 filters the expanded plan. |
 | `TestKeyListShowsWhatItDid`, `TestKeyListSeesChangesNextRequest`, `TestGatewayKeyAccountsListModels`, `TestGatewayKeyAccountsOnlyHoldTheModels` | `accounts_imply_provider_models`, `issuer_changes_immediately`. 7-5 filters lists with the serving account inventory. |
 | `TestGatewayKeyAccountsHoldAKey`, `TestGatewayKeyAccountsOfANamedProvider` | `named_and_nested_groups`, `other_providers_keep_their_own_scope`. 5d-4 handles held and fallback candidates. |
 | `TestGatewayKeyModelsHoldCountTokensAndSystemOne`, `TestGatewayKeyAccountsCountTokens`, `TestGatewayKeyAccountsHoldASideCall`, `TestGatewayKeyAccountsSystemOne`, `TestGatewayKeyAccountsSystemOneOnAKey` | 5d-4/5d-5 control request purpose and counting. A side call must retain `allows_account`. |

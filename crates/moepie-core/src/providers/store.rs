@@ -146,7 +146,7 @@ fn checked_index(set: &ProviderSet, id: &str, revision: &str) -> Result<usize, P
 }
 
 pub(crate) fn target(path: &Path) -> Result<PathBuf, ProviderError> {
-    match path.canonicalize() {
+    match fs_store::resolve(path) {
         Ok(p) => Ok(p),
         Err(e) if e.kind() == ErrorKind::NotFound && !path.is_symlink() => {
             std::path::absolute(path).map_err(|_| ProviderError::Io)
@@ -162,13 +162,19 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
 }
 
 pub(crate) fn lock(path: &Path) -> Result<FileLock, ProviderError> {
-    let lock =
-        FileLock::take(&beside(path, ".lock"), Duration::from_secs(10)).map_err(|e| {
-            match e.kind() {
-                ErrorKind::TimedOut => ProviderError::Busy,
-                _ => ProviderError::Io,
-            }
-        })?;
+    lock_within(path, Duration::from_secs(10))
+}
+
+/// Fails at once while another writer has the file.
+pub(crate) fn try_lock(path: &Path) -> Result<FileLock, ProviderError> {
+    lock_within(path, Duration::ZERO)
+}
+
+fn lock_within(path: &Path, wait: Duration) -> Result<FileLock, ProviderError> {
+    let lock = FileLock::take(&beside(path, ".lock"), wait).map_err(|e| match e.kind() {
+        ErrorKind::TimedOut => ProviderError::Busy,
+        _ => ProviderError::Io,
+    })?;
     // A link installed in place of the resolved file would need a different lock.
     if path.is_symlink() {
         return Err(ProviderError::Io);
@@ -193,8 +199,20 @@ fn load(path: &Path) -> Result<(ProviderSet, Vec<u8>), ProviderError> {
 }
 
 pub(crate) fn keep_invalid(path: &Path, bytes: &[u8]) -> Result<(), ProviderError> {
-    // Repeated polls on the same malformed edit keep one copy. Never reuse
-    // another edit's slot, even if making a fresh backup is impossible.
+    let (copy, _) = bad_copy(path, bytes)?;
+    private_copy(&copy, bytes)
+}
+
+/// Whether `keep_invalid` would write a copy. False once these bytes have one
+/// or when none can be made, so a reader doesn't take the lock in vain.
+pub(crate) fn needs_copy(path: &Path, bytes: &[u8]) -> bool {
+    matches!(bad_copy(path, bytes), Ok((_, false)))
+}
+
+/// Where a malformed edit's copy belongs, and if it is there already. Repeated
+/// polls on the same edit keep one copy. Never reuse another edit's slot, even
+/// if making a fresh backup is impossible.
+fn bad_copy(path: &Path, bytes: &[u8]) -> Result<(PathBuf, bool), ProviderError> {
     for n in 1..=100 {
         let copy = beside(path, &format!(".bad-{n}"));
         if copy.is_symlink() {
@@ -202,7 +220,7 @@ pub(crate) fn keep_invalid(path: &Path, bytes: &[u8]) -> Result<(), ProviderErro
         }
         match fs_store::read(&copy).map_err(|_| ProviderError::Backup)? {
             Some(old) if old != bytes => continue,
-            _ => return private_copy(&copy, bytes),
+            kept => return Ok((copy, kept.is_some())),
         }
     }
     Err(ProviderError::Backup)

@@ -103,20 +103,40 @@ fn parse(bytes: &[u8]) -> Result<Document, Error> {
     Ok(doc)
 }
 
-fn load(path: &Path, locked: bool) -> Result<(Document, Vec<u8>), Error> {
+/// Only under the file's lock.
+fn load(path: &Path) -> Result<(Document, Vec<u8>), Error> {
     let bytes = files::read(path).map_err(io)?.ok_or(Error::Missing)?;
     match parse(&bytes) {
         Ok(doc) => Ok((doc, bytes)),
         Err(Error::NewerVersion) => Err(Error::NewerVersion),
         Err(e) => {
-            let _lock = if locked {
-                None
-            } else {
-                Some(files::lock(path).map_err(io)?)
-            };
             files::keep_invalid(path, &bytes).map_err(io)?;
             Err(e)
         }
+    }
+}
+
+/// For requests and lists. Takes no lock for a valid file, nor for a damaged
+/// one that already has its copy.
+fn load_shared(path: &Path) -> Result<(Document, Vec<u8>), Error> {
+    let bytes = files::read(path).map_err(io)?.ok_or(Error::Missing)?;
+    match parse(&bytes) {
+        Ok(doc) => Ok((doc, bytes)),
+        Err(Error::NewerVersion) => Err(Error::NewerVersion),
+        Err(problem) if !files::needs_copy(path, &bytes) => Err(problem),
+        Err(problem) => preserve(path, problem),
+    }
+}
+
+/// Never wait here, a later read can make the copy. Read again under the lock
+/// since an editor may have finished. A failed copy does not hide `problem`.
+fn preserve(path: &Path, problem: Error) -> Result<(Document, Vec<u8>), Error> {
+    let Ok(_lock) = files::try_lock(path) else {
+        return Err(problem);
+    };
+    match load(path) {
+        Err(Error::Backup) => Err(problem),
+        result => result,
     }
 }
 
@@ -132,7 +152,7 @@ impl KeyStore {
     pub fn create(path: &Path) -> Result<Self, Error> {
         let path = files::target(path).map_err(io)?;
         let _lock = files::lock(&path).map_err(io)?;
-        match load(&path, true) {
+        match load(&path) {
             Err(Error::Missing) => (),
             Err(e) => return Err(e),
             Ok(_) => return Err(Error::Exists),
@@ -148,12 +168,12 @@ impl KeyStore {
 
     pub(super) fn read(&self) -> Result<Vec<Record>, Error> {
         let path = files::target(&self.path).map_err(io)?;
-        Ok(load(&path, false)?.0.keys)
+        Ok(load_shared(&path)?.0.keys)
     }
 
     pub fn list(&self) -> Result<Listing, Error> {
         let path = files::target(&self.path).map_err(io)?;
-        let (doc, bytes) = load(&path, false)?;
+        let (doc, bytes) = load_shared(&path)?;
         Ok(Listing {
             revision: revision(&bytes),
             keys: doc.keys.iter().map(Record::listed).collect(),
@@ -167,7 +187,7 @@ impl KeyStore {
     ) -> Result<T, Error> {
         let path = files::target(&self.path).map_err(io)?;
         let _lock = files::lock(&path).map_err(io)?;
-        let (mut doc, bytes) = load(&path, true)?;
+        let (mut doc, bytes) = load(&path)?;
         if expected.is_some_and(|v| v != revision(&bytes)) {
             return Err(Error::Conflict);
         }
@@ -179,3 +199,7 @@ impl KeyStore {
         Ok(result)
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/access.rs"]
+mod tests;

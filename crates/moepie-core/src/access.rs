@@ -222,15 +222,17 @@ impl Record {
     fn listed(&self) -> Key {
         let mut key = self.key.clone();
         let s = &self.secret;
-        key.masked = if s.starts_with(MANAGED) {
-            let prefix = if s.starts_with(PREFIX) {
-                PREFIX
-            } else {
-                MANAGED
-            };
-            format!("{prefix}…{}", &s[s.len() - 6..])
-        } else if s.len() >= 12 {
-            format!("…{}", &s[s.len() - 4..])
+        let (prefix, shown) = if s.starts_with(PREFIX) {
+            (PREFIX, 6)
+        } else if s.starts_with(MANAGED) {
+            (MANAGED, 6)
+        } else {
+            ("", 4)
+        };
+        // Never show more than half of what follows the public prefix.
+        let private = &s[prefix.len()..];
+        key.masked = if private.len() >= 12 {
+            format!("{prefix}…{}", &private[private.len() - shown..])
         } else {
             "…".into()
         };

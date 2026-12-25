@@ -166,12 +166,18 @@ impl Identity {
     pub fn allows_member(&self, groups: &Snapshot, m: &Member) -> bool {
         self.allows_model(groups, &m.provider, &m.model)
             || m.path.iter().any(|v| self.allows(groups, v))
+            // A parent may list a found group as auto/<model>. `via` has the
+            // groups that `path` went through, never a model with that name.
+            || m.path.iter().zip(&m.via).any(|(v, g)| {
+                v.trim_start().starts_with("auto/")
+                    && self.allows(groups, &format!("group/{}", g.id))
+            })
     }
 
+    /// `allows` takes a found group's auto/<model> too, unless a provider
+    /// called auto owns those ids.
     pub fn names_group(&self, groups: &Snapshot, g: &Group) -> bool {
-        !g.id.is_empty()
-            && (self.allows(groups, &format!("group/{}", g.id))
-                || (!g.spelled.is_empty() && allowed(&self.models, &format!("auto/{}", g.spelled))))
+        !g.id.is_empty() && self.allows(groups, &format!("group/{}", g.id))
     }
 
     /// Visibility requires the whole group unless the key names it directly.
