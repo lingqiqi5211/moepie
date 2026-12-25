@@ -270,6 +270,33 @@ fn responses_filters_touch_only_the_intended_items() {
 }
 
 #[test]
+fn access_programs_reach_openai_alone() {
+    let body = br#"{"access_programs":{"cyber":"standard"}, "input":"hi","n":1.20}"#;
+    let plain = br#"{"input":"access_programs","n":1.20}"#;
+    for (host, kept) in [
+        ("api.openai.com", true),
+        ("eu.api.openai.com", true),
+        ("api.openai.com.example", false),
+        ("notopenai.com", false),
+        ("opencode.ai", false),
+        ("a.openai.azure.com", false),
+    ] {
+        for model in ["gpt-5", "deepseek-v4"] {
+            let run = |b: &[u8]| {
+                Rules::new(host, "", model).body(Responses, b.to_vec(), Default::default())
+            };
+            let expected: &[u8] = if kept {
+                body
+            } else {
+                br#"{"input":"hi","n":1.20}"#
+            };
+            assert_eq!(run(body), expected, "{host}");
+            assert_eq!(run(plain), plain);
+        }
+    }
+}
+
+#[test]
 fn cline_pin_respects_free_and_explicit_routes() {
     let pin = |host, m, q: Value| {
         serde_json::from_slice::<Value>(&Rules::new(host, "", m).body(

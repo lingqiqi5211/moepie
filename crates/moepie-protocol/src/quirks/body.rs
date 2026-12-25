@@ -133,7 +133,9 @@ impl Rules<'_> {
             Responses => {
                 !matches!(self.vendor, Other | Local)
                     || self.deepseek()
-                    || memchr::memmem::find(&body, b"original").is_some()
+                    || [b"original".as_slice(), b"access_programs"]
+                        .iter()
+                        .any(|s| memchr::memmem::find(&body, s).is_some())
             }
             Messages => true,
             Gemini => false,

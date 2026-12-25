@@ -119,6 +119,10 @@ pub(super) fn responses(rules: Rules<'_>, v: &mut Value) {
     if xai && array(&v["tools"]).is_empty() {
         remove(v, &["tool_choice"]);
     }
+    // The Cyber program. Codex itself names it to OpenAI alone.
+    if rules.vendor != Vendor::OpenAi {
+        remove(v, &["access_programs"]);
+    }
     let store = v["store"] == true;
     let Some(items) = v.get_mut("input").and_then(Value::as_array_mut) else {
         return;
