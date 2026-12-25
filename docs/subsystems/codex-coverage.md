@@ -25,3 +25,54 @@ The destination files are in `moepie-protocol/src/quirks/codex/`.
 | codexsummary/codexsummary.go | Message, UserMessage | compact.rs and items.rs. Encrypted builds a reply in 3c-4. |
 
 The existing request codecs own cross-protocol conversion, missing tool replies and Claude envelopes. Generic vendor rules own replay for DeepSeek, image detail and xAI tool choice. The account path must see standalone notifications before any generic history repair converts them to user text. Image resizing belongs to T2-2. Learned refusal state and time stay outside this library.
+
+## Test map
+
+Names on the left omit the Go `Test` prefix. Rust names refer to `codex`, `codex_items`, `codex_seals` and `codex_compact` in `tests/unit-rust/tests`. For endpoint tests the mapping covers the request only. 3c-4 still has to verify transport, routing and replies. 5d-6 supplies learned refusal facts.
+
+| Go cases | Rust tests or remaining owner |
+| --- | --- |
+| CodexSignAndBody, CodexBodyAsCodexSendsIt, CodexBodyServiceTier, CodexBodyDropsPromptCacheOptions | `account_shape`, `stateless_history`. Signing belongs to 3c-4. |
+| CodexPromptCacheKey, InstructionsAfterInput, CodexBodyInstructionsFirstInInputOnGPT62 | `instruction_order_and_cache` |
+| CodexStandaloneNotifications, CodexInputDropsStatusWithID | `stateless_history` |
+| CodexBodyShortensForeignCallIDs | `call_types_and_aliases` |
+| DeclareSearch | `search_placement`, `search_exclusions` |
+| CodexSignSessionHeaders, CodexUserAgent | 3c-4 signs and sets HTTP headers. |
+| CodexInstructionsSaved, CodexPromptsSameMtime | T2-2 loads saved prompts and watches timestamps. |
+| SiwcBodyInstructionsFirstInInputOnGPT62 | Other subscription adapter, outside the ChatGPT account body. The shared version test is `instruction_order_and_cache`. |
+| CustomToolCallHasCtcID, MagpieModelOpenAICallIDs, ResponsesRelayCallIDs, CodexOwnModelCustomCallIDs, ToolSearchCallHasTscID, CodexOwnModelSearchCallIDs, CodexRelayBoundsLongCallIDs | `prefixes_and_pairs` |
+| CustomCallIDsUntouched, SearchCallIDsUntouched, CopilotTakesAnotherVendorsItemIDs, RelayRefusingItemIDsAskedAgain, MuseKeepsItsOwnItemIDs, CodexOwnModelTakesAnotherVendorsItemIDs | `strict_destinations_and_raw_fields`, `prefixes_and_pairs`. 5d-6 retries the refusal. |
+| CopilotTakesAnotherVendorsOverlongItemIDs, PlainItemIDsBoundItemIDs, CopilotTakesItsOwnOpaqueCallID, PlainItemIDsBindsOtherKinds, CopilotTakesItsOwnOpaqueSearchCallID | `optional_and_required_handles`, `prefixes_and_pairs` |
+| HasSealedAgentMessageAsListed, CodexSealedAgentHandoffDoesNotAffectOtherMessages | `native_agent_detection` |
+| CodexSealedAgentHandoffGuidesBeforeRouting, CodexSealedAgentHandoffNativePassthrough, CodexSealedAgentHandoffGoesToGroupsChatGPTAccount, SealedTaskGoesBackToTheRelayThatSealedIt, SealedTaskRefusedByAnotherRelay, SealedReplyGoesBackToTheProviderThatAnsweredTheLead, SealedReplyRefusedWhereTheLeadWasNotAnswered, SealedTaskFromChatGPTLeadStillRefused, SealedTaskOnAChatProviderStillTurnedAway, CodexSubagentSealedTaskStaysOffAChatProvider | `tasks_require_their_reader`. 3c-4 must obtain affinity and check the full candidate set. |
+| SealedMessageToALeadOnAChatProviderIsLeftOut, SealedMessageToASubagentOnAChatProviderIsLeftOut | `ordinary_message_explains_omission` |
+| LiveCodexSealedAgentGuidance | 3c-4 live integration requires approved account access. |
+| CodexOpenAIFieldsStayWithOpenAI, CodexOutputReplayStaysWithOpenAI, ResponsesOutputReplayOnlyToOpenAI, CodexEffortChangeShownAndSent, CodexEffortChangeReachesChatVendor, CodexEffortChangeReaders, CodexCompactDeveloperAsSystemOnAVendorRelay, VendorRelayTurnKeepsItsDeveloperMessage | `private_fields_and_effort`. Gateway reporting and the Chat adapter consume the result. |
+| AccessProgramsGoToOpenAIAlone, WithoutTopMember, CodexAccessProgramsReachBackend, AccessProgramsNullKept | `access_scope_and_bytes`. 3c-4 verifies incoming headers. |
+| CodexAccountTakesExtraBody, CodexAccountLoadsInPlace | 3c-4 owns account settings and extra body injection. |
+| BareReasoningLeftOutWhereRefused, BareReasoningKeptWhereTaken, BareReasoningKeptOverAnotherRefusal, ReasoningTextLeftOutWhereRefused, ReasoningTextKeptWhereTaken, ReasoningTextNotSentToCodexAccount, ForeignReasoningNeverReachesOpenAI, AzureCompactionWithoutMagpiesReasoning | `reasoning_scope`, `portable_summaries_and_foreign_reasoning` |
+| RelayRefusedReasoningItemReadAsUnreadable, PassthroughMemberLeftOutWhereRefused, WithoutPassthrough | `narrow_refusals` |
+| RefusesInput, PassthroughRefusalWordings | 5d-6 classifies response errors. |
+| CodexOwnModelPassesThrough, CodexOwnModelOmitsNonemptyReasoning, CodexOwnModelAfterAnotherVendor, CodexMagpieModelKeepsReasoningInput, CodexOwnModelKeepsReasoningWithNullContent, PortedCompactionReadsTheSame, ClaudeBlocksNeverGoToAResponsesAPI | `portable_summaries_and_foreign_reasoning`, `trigger_and_native_input` |
+| CodexToolLoopGivesClaudeItsThinkingBack, GeminiSignatureIsNotSealedAsClaudes | Existing protocol translation and replay tests own non-Responses signatures. 3c-4 verifies the complete loop. |
+| CodexOwnModelCompactionPassesThrough, CodexCompactsMagpieModel, CodexLiteCompactionOffersNoTools, CodexCompactionTriggerOnV1, LocalCompactionSaysLocal, NativeCompactionKeepsItsMetadata | `trigger_and_native_input` |
+| LocalCompactionTurn, CodexLeavingModelCompactsLocally, CodexCompactKeepsFailingIsHeld | `metadata_and_guard_key`. 3c-4 selects the previous route and maintains counters. |
+| PlainCompactKeepsTheLatest, CodexCompactItemNotFoundAsksAgainAsText, CodexCompactCutAloneCompactsLocally, CodexCompactCutShapesCompactLocally | `plain_transcript`, `compact_byte_budgets`. 3c-4 determines when to retry or fall back. |
+| CodexCompactOther400Stays, CompactNoSummarySaysWhatCame, RecorderCutsPastMost, CodexCompactCutSummaryFailsOver, CodexCompactCutSummaryIsNoSummary | 3c-4 classifies replies and buffers complete streams. |
+| CodexRewritesAsBefore | `prefixes_and_pairs`, `portable_summaries_and_foreign_reasoning`, `private_fields_and_effort`, `reasoning_scope` and the seeded comparison below. |
+| HasSealedAgentMessageDecodesNoItem, CodexRewritesLeaveTurnUndecoded, MarshalRawAllocatesOnce | Go decoder allocation tests. Rust checks unchanged bytes in `strict_destinations_and_raw_fields` and `access_scope_and_bytes`. End-to-end allocation measurements remain with integration. |
+
+### Endpoint-only cases from the assigned files
+
+| Go cases | Reason deferred |
+| --- | --- |
+| CodexOwnModelRecordedAsCodexAccount, CodexAPIKeyRecordedAsOpenAI, CodexKeyRefusedCarriesItsRoute, CodexEmptyFailureCarriesItsRoute, CodexCompactEmptyFailureRecordsNoRoute, CodexServedNamesTheAccountThatSigned, CodexOwnRelayAnswersNoLead, CodexOwnModelTraced, CodexOwnModelKindAccounting, CodexOwnModelLogsEffort, CodexOwnSignInTellsWhereItsTimeWent, CodexOwnSignInKeepsItsMaskingTime | 3c-4 and 5d-7 record routes, account usage, tracing and timing. |
+| CodexOwnModelRefusalPassesThrough, CodexMagpieModelServed, CodexReadsCompressedBody, CodexOwnModelKeyRefused, CodexNamespacedRouting, CodexNativeModelStaysNative, CodexThirdPartyCompactEndpointRejected, CodexBackendKeepsNativeSession, RenamedProviderAnsweredItsLead | 3c-4 selects upstreams and handles HTTP, sessions and affinity. |
+| CodexModelList, CodexModelListNarrowedByPicks, CodexModelListPicksKeepHidden, CodexModelListHidesOnAgentsPage, CodexModelListKeepsOwnForGroups, CodexModelsEtagTagged, CodexModelsNameGroups, CodexModelListNotNarrowedWhileOff, CodexModelListOwnOnlyForFailover | 3c-4 merges model lists and applies visibility rules. |
+| CodexResetBigBodyAskedAgain, CodexResetBigBodyStays503, CodexResetBigBodyRelayed, CodexEdgeResetSmallBodyStays503, CodexUnbufferedAskedAgain, CodexUnbufferedTold503, CodexUnbufferedRelayed, CodexOther507Stays | 3c-4 and 5d-6 need transport errors, buffering and retry state. |
+
+### Seeded comparison
+
+Seed `311017` generated 768 requests with 31 string inputs and 737 arrays of nine items. A local driver compared decoded JSON and flags against extracted 0.1.17 functions, using a fixed base prompt and an ordinary relay with reader affinity. The account body, strict and prefix-only IDs, both search modes, ordinary and compact vendor fields, learned reasoning removals, sealed detection, guard key, previous-model predicate and all three input modes agreed. For the 593 requests without sealed agents the plain transcript and the local summary after the introduction agreed. The introduction omits the old product name. For the 175 with a native sealed agent, both flattening functions return `SealedTask` to prevent silent loss. Resolve a readable destination or substitute eligible ordinary messages first.
+
+This comparison does not exercise network or account selection, refusal classification, reply parsing, image processing, malformed JSON, duplicate keys, byte limits or the full target matrix. The unit tests cover target selection facts, fallback notes, byte limits, escaped names and duplicate access fields.
