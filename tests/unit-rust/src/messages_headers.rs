@@ -4,6 +4,47 @@ use axum::http::HeaderMap;
 use reqwest::{Client, Url};
 
 #[test]
+fn claude_cli_projects_beta_and_its_own_client_headers() {
+    let client = Client::builder().no_proxy().build().unwrap();
+    let r = moepie_protocol::quirks::Rules::new("relay.example", "", "m");
+    for (ua, allowed) in [("claude-cli/2.1", true), ("other/1", false)] {
+        let mut incoming = HeaderMap::new();
+        for (k, v) in [
+            ("user-agent", ua),
+            ("x-stainless-lang", "js"),
+            ("x-claude-code-session-id", "s"),
+            ("cookie", "private"),
+            ("anthropic-api-key", "caller"),
+        ] {
+            incoming.insert(k, v.parse().unwrap());
+        }
+        let req = headers(
+            client.post("https://relay.example/v1/messages"),
+            r,
+            &incoming,
+            None,
+            b"{}",
+        )
+        .build()
+        .unwrap();
+        let h = req.headers();
+        assert_eq!(h.get("user-agent").is_some_and(|v| v == ua), allowed);
+        for k in ["x-stainless-lang", "x-claude-code-session-id"] {
+            assert_eq!(h.contains_key(k), allowed);
+        }
+        assert!(!h.contains_key("cookie") && !h.contains_key("anthropic-api-key"));
+        for (query, yes) in [
+            ("key=private&beta=true", true),
+            ("beta=false", false),
+            ("otherbeta=true", false),
+        ] {
+            let uri = format!("/v1/messages?{query}").parse().unwrap();
+            assert_eq!(super::beta_query(&incoming, &uri), allowed && yes);
+        }
+    }
+}
+
+#[test]
 fn official_messages_host_gets_only_the_provider_api_key() {
     let client = Client::new();
     let mut incoming = HeaderMap::new();

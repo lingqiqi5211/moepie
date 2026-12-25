@@ -81,10 +81,22 @@ struct TokenCount {
 )]
 pub(super) async fn forward(
     State(g): State<Gateway>,
+    uri: axum::http::Uri,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    chat::infer(g, headers, body, Protocol::Messages).await
+    let beta = beta_query(&headers, &uri);
+    chat::infer(g, headers, body, Protocol::Messages, beta).await
+}
+
+fn beta_query(headers: &HeaderMap, uri: &axum::http::Uri) -> bool {
+    headers
+        .get("user-agent")
+        .is_some_and(|v| v.as_bytes().starts_with(b"claude-cli/"))
+        && uri
+            .query()
+            .and_then(|query| query.split('&').find_map(|s| s.strip_prefix("beta=")))
+            == Some("true")
 }
 
 pub(super) fn headers(

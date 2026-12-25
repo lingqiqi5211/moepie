@@ -52,7 +52,7 @@ pub(super) async fn forward(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    infer(g, headers, body, Protocol::Chat).await
+    infer(g, headers, body, Protocol::Chat, false).await
 }
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
@@ -101,7 +101,7 @@ pub(super) async fn turn(g: Gateway, peer: IpAddr, headers: HeaderMap, body: Byt
     let Some((body, pending)) = g.history.begin(peer, body) else {
         return crate::error(StatusCode::PAYLOAD_TOO_LARGE, "request exceeds 512 MiB");
     };
-    parsed(g, headers, body, Protocol::Responses, pending).await
+    parsed(g, headers, body, Protocol::Responses, pending, false).await
 }
 
 pub(super) async fn post_only() -> Response {
@@ -148,13 +148,14 @@ pub(super) async fn infer(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
     client: Protocol,
+    beta: bool,
 ) -> Response {
     let error = |status, message| crate::failure(status, message, client);
     let body = match body {
         Ok(body) => body,
         Err(e) => return error(e.status(), "cannot read request body"),
     };
-    parsed(g, headers, body, client, None).await
+    parsed(g, headers, body, client, None, beta).await
 }
 
 async fn parsed(
@@ -163,6 +164,7 @@ async fn parsed(
     body: Bytes,
     client: Protocol,
     pending: Option<crate::history::Pending>,
+    beta: bool,
 ) -> Response {
     let error = |status, message| crate::failure(status, message, client);
     let Some(input) = Request::parse(&body) else {
@@ -178,9 +180,19 @@ async fn parsed(
         client,
         &input.model,
         input.streaming(),
-        Some((&input, pending)),
+        Some(Parsed {
+            input: &input,
+            pending,
+            beta,
+        }),
     )
     .await
+}
+
+pub(super) struct Parsed<'a> {
+    input: &'a Request<'a>,
+    pending: Option<crate::history::Pending>,
+    beta: bool,
 }
 
 pub(super) async fn generate(
@@ -190,10 +202,10 @@ pub(super) async fn generate(
     client: Protocol,
     asked: &str,
     stream: bool,
-    request: Option<(&Request<'_>, Option<crate::history::Pending>)>,
+    request: Option<Parsed<'_>>,
 ) -> Response {
-    let (input, pending) = request
-        .map(|(input, pending)| (Some(input), pending))
+    let (input, pending, beta) = request
+        .map(|r| (Some(r.input), r.pending, r.beta))
         .unwrap_or_default();
     let error = |status, message| crate::failure(status, message, client);
     let Some(model) = g.catalog.resolve(asked).or_else(|| {
@@ -294,6 +306,9 @@ pub(super) async fn generate(
         },
     );
     let mut target = url.clone();
+    if beta && dest == Protocol::Messages {
+        target.query_pairs_mut().append_pair("beta", "true");
+    }
     if let Some(path) = rules.mantle_path(url.path()) {
         target.set_path(&path);
     }
