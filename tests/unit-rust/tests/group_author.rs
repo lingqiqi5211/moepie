@@ -1,0 +1,103 @@
+pub mod groups;
+use groups::*;
+use moepie_core::routes::groups::*;
+use serde_json::json;
+#[test]
+fn draft_validation() {
+    let s = snap(json!({"groups":[{"id":"daily","name":"Daily","members":["old/gone"]}]}));
+    let offered = ["a/x".into(), "b/z".into()];
+    let text = r#"<think>{no}</think> ```json {"name":"Daily","id":"Daily","members":["magpie/a/x:high","b/z","b/z"],"weights":{"magpie/b/z":5},"rules":[{"use":"magpie/b/z","time":{"from":"13:00","to":"14:00"}}],"roles":{"b/z":" spare ","a/x:high":" ","missing":"no"},"routing":"smart","summary":" OK ","unmet":null} ```"#;
+    let d = s.draft(text, &offered, "Asia/Shanghai", None).unwrap();
+    assert_eq!(d.group.id, "daily-2");
+    assert_eq!(d.group.name, "Daily 2");
+    assert_eq!(d.group.members, ["a/x:high", "b/z"]);
+    assert_eq!(d.group.weight("b/z"), 5);
+    assert_eq!(
+        d.group.rules[0].time.as_ref().unwrap().zone,
+        "Asia/Shanghai"
+    );
+    assert_eq!(d.roles.len(), 1);
+    assert_eq!(d.roles["b/z"], "spare");
+    assert_eq!(d.summary, "OK");
+    assert!(d.group.routing.is_empty());
+    for bad in [
+        "no JSON",
+        r#"{"members":["a/x"],"routing":"bad"}"#,
+        r#"{"members":["a/y"]}"#,
+        r#"{"members":["a/x"],"rules":[{"use":"b/z","images":true}]}"#,
+        r#"{"members":["a/x"],"classifier":"b/x"}"#,
+    ] {
+        assert!(s.draft(bad, &offered, "", None).is_err(), "{bad}")
+    }
+    let d = s
+        .draft(
+            r#"{"name":"Change","members":["old/gone"]}"#,
+            &offered,
+            "",
+            Some(&s.config().groups[0]),
+        )
+        .unwrap();
+    assert_eq!(d.group.id, "daily");
+    assert_eq!(s.config().groups[0].name, "Daily");
+    assert_eq!(s.config().groups.len(), 1);
+}
+#[test]
+fn template_choices() {
+    let i = inputs(
+        vec![
+            provider("a", &["gemini-pro", "m-8b", "m-70b", "too-dear", "image"]),
+            provider("b", &["m-flash", "other"]),
+        ],
+        Default::default(),
+    );
+    let s = Snapshot::build(
+        i,
+        serde_json::from_value(
+            json!({"groups":[{"id":"smart-split","name":"Daily","members":["b/other"]}]}),
+        )
+        .unwrap(),
+    );
+    let prices = [
+        ("a/gemini-pro", 50.),
+        ("a/m-8b", 6.),
+        ("a/m-70b", 5.),
+        ("a/too-dear", 120.),
+        ("b/m-flash", 3.),
+        ("b/other", 40.),
+        ("a/image", 90.),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), (v, true)))
+    .collect();
+    let mut t = s.templates(&prices, &["judge/jev".into()]);
+    assert_eq!(t[0].group.members, ["a/gemini-pro", "a/m-70b"]);
+    assert_eq!(t[0].group.classifier, "judge/jev");
+    assert!(t[0].group.rules[0].compact);
+    assert!(
+        t[0].group
+            .rules
+            .last()
+            .unwrap()
+            .intent
+            .starts_with("an easy")
+    );
+    assert_eq!(t[1].group.members, ["a/m-70b", "b/m-flash", "a/gemini-pro"]);
+    assert_eq!(t[2].group.members, ["a/gemini-pro", "b/other"]);
+    t = s.templates(&prices, &[]);
+    let c = s.add_template(t.remove(0), "Daily").unwrap();
+    assert_eq!(c.groups[1].id, "smart-split-2");
+    assert_eq!(c.groups[1].name, "Daily 2");
+    assert_eq!(c.groups[0].members, ["b/other"]);
+    let empty = Snapshot::build(inputs(vec![], Default::default()), Config::default());
+    assert_eq!(
+        empty.templates(&Default::default(), &[])[0].need,
+        "provider"
+    );
+    let one = Snapshot::build(
+        inputs(vec![provider("p", &["gemini-pro"])], Default::default()),
+        Config::default(),
+    );
+    let t = one.templates(&Default::default(), &[]);
+    assert_eq!(t[0].need, "cheap");
+    assert_eq!(t[2].need, "providers");
+}

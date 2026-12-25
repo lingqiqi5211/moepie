@@ -10,7 +10,7 @@ pub(super) fn unique(ids: impl IntoIterator<Item = String>) -> Vec<String> {
 fn trimmed(ids: &[String]) -> Vec<String> {
     unique(ids.iter().map(|m| m.trim().to_owned()))
 }
-fn valid_routing(s: &str) -> bool {
+pub(super) fn valid_routing(s: &str) -> bool {
     matches!(
         s,
         "order"
