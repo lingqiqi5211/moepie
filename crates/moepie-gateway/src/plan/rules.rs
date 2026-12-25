@@ -372,11 +372,7 @@ fn apply_one(
         a.kept = None;
         a.why = "rule";
     }
-    let named = hit
-        .targets
-        .iter()
-        .chain(&hit.then)
-        .find(|id| lead.member.path.contains(id));
+    let named = hit.targets.iter().find(|id| lead.member.path.contains(id));
     let direct = named.is_some_and(|id| !id.starts_with("group/"));
     result.rules.push((g.id.clone(), hit));
     direct
