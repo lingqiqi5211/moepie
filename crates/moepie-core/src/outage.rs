@@ -20,7 +20,7 @@ pub use fault::{Fault, event_fault, fault};
 mod redact;
 mod store;
 mod table;
-pub use store::Served;
+pub use store::{RestFile, Served, ServedFile};
 mod wire;
 mod words;
 pub use body::{empty_reply, retry_headers, text_status};
@@ -162,6 +162,9 @@ pub struct Rest {
     pub(crate) counted: Vec<(String, u32)>,
     pub(crate) step: usize,
     pub(crate) probing: bool,
+    /// The vendor's list answered lately, yet requests still fail. Leave the
+    /// key alone until one goes through.
+    pub(crate) probe_spent: bool,
 }
 impl std::fmt::Debug for Rest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -1,5 +1,5 @@
 //! Rebuildable snapshots. Load once into the gateway owner. Only a real change triggers a write.
-use super::{backoff::CREDIT, body::safe, timing::DAY, *};
+use super::{backoff::CREDIT, body::safe, table::KEEP, timing::DAY, *};
 use crate::fs_store::{self, Access};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, io, path::Path};
@@ -73,7 +73,7 @@ impl Rest {
                 r.by = By::Disabled;
                 r.until = until.min(now.after(DAY * 30));
             }
-            ("credit", "credit") if until.after(DAY * 35) >= now && known(base) => {
+            ("credit", "credit") if until.after(KEEP) >= now && known(base) => {
                 r.by = By::Credit;
                 r.failures = v["failures"]
                     .as_u64()
@@ -105,26 +105,53 @@ impl RestTable {
         }
         Ok(())
     }
-    /// Call after durable changes, on the single writer. A failed write stays pending.
-    pub fn save(&mut self, dir: &Path, now: Timestamp) -> io::Result<()> {
-        if self.dirty {
-            let out: BTreeMap<_, _> = self
-                .entries
-                .iter()
-                .filter(|(_, r)| r.kept() && now <= r.until.after(DAY * 35))
-                .map(|(k, r)| (k, r.saved()))
-                .collect();
-            write(&dir.join("rests.json"), &out)?;
-            self.dirty = false;
-        }
-        Ok(())
+    /// Copy durable changes under the lock, then write them after releasing it.
+    pub fn take_unsaved(&mut self, now: Timestamp) -> Option<RestFile> {
+        std::mem::take(&mut self.dirty).then(|| {
+            RestFile(
+                self.entries
+                    .iter()
+                    .filter(|(_, r)| r.kept() && now <= r.until.after(KEEP))
+                    .map(|(k, r)| (k.clone(), r.saved()))
+                    .collect(),
+            )
+        })
+    }
+    /// A write failed. The next `take_unsaved` copies everything again.
+    pub fn save_failed(&mut self) {
+        self.dirty = true;
     }
 }
-/// Last successful service by stable account or key. Schedule `flush` at `due`
-/// and flush any pending batch at shutdown. No timer or file IO in `note`.
+/// The whole of `rests.json`. Write copies in the order they were taken.
+#[must_use]
+pub struct RestFile(BTreeMap<String, Value>);
+impl RestFile {
+    pub fn write(self, dir: &Path) -> io::Result<()> {
+        write(&dir.join("rests.json"), &self.0)
+    }
+}
+type Times = BTreeMap<String, Timestamp>;
+fn merge(times: &mut Times, more: Times, now: Timestamp) {
+    for (id, t) in more {
+        times
+            .entry(id)
+            .and_modify(|old| *old = (*old).max(t))
+            .or_insert(t);
+    }
+    times.retain(|_, t| now <= t.after(DAY * 30));
+}
+fn read_served(dir: &Path) -> io::Result<Times> {
+    Ok(read(&dir.join("served.json"))?
+        .into_iter()
+        .filter_map(|(id, v)| Some((id, string(&v).parse().ok()?)))
+        .collect())
+}
+/// Last successful service by stable account or key. Call `take_due` at `due`
+/// and at shutdown. IDs unused for 30 days leave with each batch, so neither
+/// map outgrows the accounts and keys in use.
 #[derive(Default)]
 pub struct Served {
-    times: BTreeMap<String, Timestamp>,
+    times: Times,
     last: BTreeMap<String, String>,
     due: Option<Timestamp>,
 }
@@ -164,24 +191,29 @@ impl Served {
             .max()
     }
     pub fn load(&mut self, dir: &Path, now: Timestamp) -> io::Result<()> {
-        for (id, v) in read(&dir.join("served.json"))? {
-            if let Ok(t) = string(&v).parse::<Timestamp>() {
-                self.times
-                    .entry(id)
-                    .and_modify(|old| *old = (*old).max(t))
-                    .or_insert(t);
-            }
-        }
-        self.times.retain(|_, t| now <= t.after(DAY * 30));
+        merge(&mut self.times, read_served(dir)?, now);
         Ok(())
     }
-    pub fn flush(&mut self, dir: &Path, now: Timestamp) -> io::Result<()> {
-        if self.due.is_some() {
-            self.load(dir, now)?;
-            let out: BTreeMap<_, _> = self.times.iter().map(|(k, t)| (k, t.to_string())).collect();
-            write(&dir.join("served.json"), &out)?;
-            self.due = None;
-        }
-        Ok(())
+    /// Copy the noted times under the lock, then write them after releasing it.
+    pub fn take_due(&mut self, now: Timestamp) -> Option<ServedFile> {
+        self.due.take()?;
+        merge(&mut self.times, Times::new(), now);
+        self.last.retain(|_, id| self.times.contains_key(id));
+        Some(ServedFile(self.times.clone()))
+    }
+    /// A write failed. Try the whole batch again shortly.
+    pub fn save_failed(&mut self, now: Timestamp) {
+        self.due.get_or_insert(now.after(Duration::from_secs(2)));
+    }
+}
+/// Times to merge into `served.json`, which another gateway may also write.
+#[must_use]
+pub struct ServedFile(Times);
+impl ServedFile {
+    pub fn write(self, dir: &Path, now: Timestamp) -> io::Result<()> {
+        let mut times = read_served(dir)?;
+        merge(&mut times, self.0, now);
+        let out: BTreeMap<_, _> = times.iter().map(|(k, t)| (k, t.to_string())).collect();
+        write(&dir.join("served.json"), &out)
     }
 }

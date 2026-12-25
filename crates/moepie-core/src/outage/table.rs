@@ -1,22 +1,49 @@
 use super::{
     backoff::{MINUTE, exponential},
-    timing::DAY,
+    timing::HOUR,
     *,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-/// One owner per gateway. Expired entries still carry the next backoff rung.
+/// A run is forgotten after this long. 0.1.17 kept some until it restarted.
+pub(super) const KEEP: Duration = Duration::from_secs(35 * 86400);
+/// Any client can name a model nobody serves, so each map drops its oldest
+/// quarter beyond this many keys.
+const MOST: usize = 4096;
+
+/// One owner per gateway. Keys are stable account or key IDs, some followed by
+/// a model. Expired entries still carry the next backoff rung, so they stay
+/// for `KEEP`. `sweep` runs hourly from `record`, `slow_start`, `success` and
+/// `lift`, or at once when a map passes `MOST`.
 #[derive(Default)]
 pub struct RestTable {
     pub(super) entries: HashMap<String, Rest>,
-    pub(super) failures: HashMap<String, u32>,
+    pub(super) failures: HashMap<String, (Timestamp, u32)>,
     slow: HashMap<String, (Timestamp, u32)>,
     overloads: HashMap<String, (Timestamp, u32)>,
     answered: HashMap<String, Timestamp>,
     lifted: HashMap<String, Timestamp>,
     probed: HashMap<String, Timestamp>,
-    misses: HashSet<String>,
+    misses: HashMap<String, Timestamp>,
+    swept: Option<Timestamp>,
     pub(super) dirty: bool,
+}
+/// Keep what `at` dates within `KEEP`, then the newest three quarters of `MOST`.
+fn trim<V>(map: &mut HashMap<String, V>, now: Timestamp, at: impl Fn(&V) -> Timestamp) {
+    map.retain(|_, v| now <= at(v).after(KEEP));
+    if map.len() > MOST {
+        let mut times: Vec<_> = map.values().map(&at).collect();
+        let spare = times.len() - MOST / 4 * 3;
+        let (older, first, _) = times.select_nth_unstable(spare);
+        let first = *first;
+        // Of those recorded at that very instant, any will do.
+        let mut ties = older.iter().filter(|t| **t == first).count();
+        map.retain(|_, v| {
+            let drop = at(v) < first || at(v) == first && ties > 0;
+            ties -= usize::from(drop && at(v) == first);
+            !drop
+        });
+    }
 }
 pub(super) fn probe_at(now: Timestamp, until: Timestamp, step: usize) -> Option<Timestamp> {
     let at = now.after(MINUTE * [1, 2, 5, 10][step.min(3)]);
@@ -26,6 +53,52 @@ fn provider(key: &str) -> &str {
     key.split(['@', '#']).next().unwrap_or(key)
 }
 impl RestTable {
+    /// Keys held in memory, across every map.
+    pub fn size(&self) -> usize {
+        self.entries.len()
+            + self.failures.len()
+            + self.slow.len()
+            + self.overloads.len()
+            + self.answered.len()
+            + self.lifted.len()
+            + self.probed.len()
+            + self.misses.len()
+    }
+    fn sweep(&mut self, now: Timestamp) {
+        let largest = [
+            self.entries.len(),
+            self.failures.len(),
+            self.slow.len(),
+            self.overloads.len(),
+            self.answered.len(),
+            self.lifted.len(),
+        ]
+        .into_iter()
+        .max();
+        if largest <= Some(MOST)
+            && self
+                .swept
+                .is_some_and(|at| now < at.after(HOUR) && at <= now)
+        {
+            return;
+        }
+        self.swept = Some(now);
+        let count = self.entries.len();
+        // By its end, so a long rest outlives a flood of unknown models.
+        trim(&mut self.entries, now, |r| r.until);
+        self.dirty |= count != self.entries.len();
+        trim(&mut self.failures, now, |v| v.0);
+        trim(&mut self.slow, now, |v| v.0);
+        trim(&mut self.overloads, now, |v| v.0);
+        for map in [
+            &mut self.answered,
+            &mut self.lifted,
+            &mut self.probed,
+            &mut self.misses,
+        ] {
+            trim(map, now, |at| *at);
+        }
+    }
     pub fn get(&self, key: &str, now: Timestamp) -> Option<&Rest> {
         self.entries.get(key).filter(|r| now < r.until)
     }
@@ -74,6 +147,7 @@ impl RestTable {
         let key = t.model_key();
         let n = self.run(&key, now, Reason::Slow);
         self.slow.insert(key.clone(), (now, n));
+        self.sweep(now);
         if n < 2 {
             return None;
         }
@@ -93,14 +167,11 @@ impl RestTable {
             self.overloads.insert(key.clone(), (now, r.failures));
         }
         for (key, n) in &r.counted {
-            self.failures.insert(key.clone(), *n);
+            self.failures.insert(key.clone(), (now, *n));
         }
-        if self
-            .probed
-            .remove(key)
-            .is_some_and(|at| now < at.after(MINUTE * 30))
-        {
-            self.misses.insert(key.clone());
+        if r.probe_spent {
+            self.probed.remove(key);
+            self.misses.insert(key.clone(), now);
         }
         if let Some(p) = self.entries.get(key) {
             let named = p.ask_at.is_some()
@@ -113,6 +184,7 @@ impl RestTable {
         }
         self.dirty |= r.kept();
         self.entries.insert(key.clone(), r);
+        self.sweep(now);
     }
     pub fn needs_save(&self) -> bool {
         self.dirty
@@ -125,8 +197,8 @@ impl RestTable {
         true
     }
     pub fn lift(&mut self, key: &str, now: Timestamp) -> bool {
-        self.lifted.retain(|_, at| now <= at.after(DAY * 35));
         self.lifted.insert(key.into(), now);
+        self.sweep(now);
         self.clear(key)
     }
     pub fn lifted(&self) -> &HashMap<String, Timestamp> {
@@ -191,6 +263,7 @@ impl RestTable {
             self.slow.remove(k);
             self.overloads.remove(k);
         }
+        self.sweep(now);
     }
     pub fn answered_lately(&self, key: &str, now: Timestamp) -> bool {
         self.answered
@@ -208,8 +281,11 @@ impl RestTable {
     /// Undo only the counts for this attempt when a sibling gave the same refusal.
     pub fn undo(&mut self, r: &Rest) {
         for (k, _) in &r.counted {
-            if let Some(n) = self.failures.get_mut(k) {
-                *n = n.saturating_sub(1)
+            if let Some((_, n)) = self.failures.get_mut(k) {
+                *n -= 1;
+                if *n == 0 {
+                    self.failures.remove(k);
+                }
             }
         }
         if self
@@ -221,7 +297,7 @@ impl RestTable {
         }
     }
     pub(super) fn missed(&self, key: &str, now: Timestamp) -> bool {
-        self.misses.contains(key)
+        self.misses.contains_key(key)
             || self
                 .probed
                 .get(key)

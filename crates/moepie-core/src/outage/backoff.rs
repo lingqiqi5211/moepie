@@ -278,6 +278,7 @@ impl Rest {
             counted: Vec::new(),
             step: 0,
             probing: false,
+            probe_spent: false,
         }
     }
     pub(super) fn scope_to(&mut self, t: Target<'_>) {
@@ -302,8 +303,7 @@ impl Rest {
             let n = table
                 .failures
                 .get(&k)
-                .copied()
-                .unwrap_or(0)
+                .map_or(0, |(_, n)| *n)
                 .saturating_add(u32::from(!again))
                 .max(1);
             if !again {
@@ -463,9 +463,10 @@ impl Times<'_> {
             && why == Other
             && r.by == By::Backoff
             && matches!(r.status, 0 | 408 | 500..)
-            && !table.missed(t.key, now)
+            && let Some(at) = table::probe_at(now, r.until, 0)
         {
-            r.probe = table::probe_at(now, r.until, 0);
+            r.probe_spent = table.missed(t.key, now);
+            r.probe = (!r.probe_spent).then_some(at);
         }
         r
     }

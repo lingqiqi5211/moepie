@@ -315,7 +315,7 @@ fn files_from_the_last_release() {
     let next = decide(t, 402, "out of credit", until, &table).rest.unwrap();
     assert_eq!((next.failures, next.until), (4, until + secs(86400)));
     table.record(next.clone(), until);
-    table.save(dir, until).unwrap();
+    save(&mut table, dir, until);
     let mut again = RestTable::default();
     again.load(dir, |_| true, until).unwrap();
     assert_eq!(again.get(t.key, until).unwrap().until, next.until);

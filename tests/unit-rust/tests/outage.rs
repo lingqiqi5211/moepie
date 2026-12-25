@@ -8,6 +8,8 @@ mod redaction;
 mod relay;
 #[path = "outage/replies.rs"]
 mod replies;
+#[path = "outage/state.rs"]
+mod state;
 use jiff::{Timestamp, tz::TimeZone};
 use moepie_core::outage::*;
 use reqwest::header::HeaderMap;
@@ -41,6 +43,11 @@ fn decide(t: Target<'_>, code: u16, s: &str, at: Timestamp, table: &RestTable) -
 }
 fn one(code: u16, s: &str) -> Decision {
     decide(target(), code, s, now(), &RestTable::default())
+}
+fn save(table: &mut RestTable, dir: &std::path::Path, at: Timestamp) {
+    if let Some(file) = table.take_unsaved(at) {
+        file.write(dir).unwrap();
+    }
 }
 #[test]
 fn vendor_scope() {
@@ -515,7 +522,7 @@ fn durable_rests() {
     let at = now();
     std::fs::write(&file, b"{").unwrap();
     table.load(dir, |_| true, at).unwrap();
-    table.save(dir, at).unwrap();
+    save(&mut table, dir, at);
     assert_eq!(std::fs::read(&file).unwrap(), b"{");
     let google = Target {
         key: "g",
@@ -541,7 +548,7 @@ fn durable_rests() {
     ] {
         table.record(decide(t, status, s, at, &table).rest.unwrap(), at)
     }
-    table.save(dir, at).unwrap();
+    save(&mut table, dir, at);
     assert!(!table.needs_save());
     let mut loaded = RestTable::default();
     loaded.load(dir, |_| true, at).unwrap();
@@ -567,7 +574,7 @@ fn durable_rests() {
         then + secs(86400 * 7)
     );
     loaded.success(target(), at);
-    loaded.save(dir, at).unwrap();
+    save(&mut loaded, dir, at);
     assert!(
         !std::fs::read_to_string(file)
             .unwrap()
@@ -613,7 +620,8 @@ fn served_history() {
     assert!(s.note(&id, t, t));
     assert!(!s.note(&id, t - secs(60), t));
     assert_eq!(s.due(), Some(t + secs(2)));
-    s.flush(tmp.path(), t).unwrap();
+    s.take_due(t).unwrap().write(tmp.path(), t).unwrap();
+    assert!(s.due().is_none() && s.take_due(t).is_none());
     let mut reloaded = Served::default();
     reloaded.load(tmp.path(), t).unwrap();
     assert_eq!(reloaded.latest("sample", t), Some(t));
