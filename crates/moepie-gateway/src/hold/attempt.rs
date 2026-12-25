@@ -164,12 +164,15 @@ impl Attempt {
             return Held::Failed(self.failure(Failed::Empty, None, b, alive.committed()));
         }
         if alive.committed() {
-            let p = self.rules.protocol;
-            let mut encoder = reply::Translation::new(p, p, &self.rules.model, true, "hold", 0);
-            let Ok(output) = encoder.whole(&b) else {
-                return Held::Failed(self.failure(Failed::StreamError, None, b, true));
+            self.output = match super::whole::encode(
+                self.rules.protocol,
+                &b,
+                self.rules.whole_limit,
+                &mut self.join,
+            ) {
+                Ok(bytes) => bytes,
+                Err(k) => return Held::Failed(self.failure(k, None, b, true)),
             };
-            self.output = output;
         } else {
             self.output = b.to_vec();
         }

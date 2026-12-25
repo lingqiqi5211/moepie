@@ -5,6 +5,7 @@ mod loops;
 mod reader;
 mod splice;
 mod timing;
+mod whole;
 use std::time::Duration;
 
 use axum::{

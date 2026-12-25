@@ -45,11 +45,13 @@ impl Join {
         stops.into()
     }
     pub fn forward(&mut self, e: &Event, b: Bytes) -> Bytes {
+        self.record(&e.kind, &e.value, b)
+    }
+    pub fn record(&mut self, kind: &str, v: &serde_json::Value, b: Bytes) -> Bytes {
         let p = self.next.protocol;
         if p == Protocol::Chat || p == Protocol::Gemini {
             return b;
         }
-        let kind = e.kind.as_str();
         if self.continuing()
             && matches!(
                 (p, kind),
@@ -68,7 +70,7 @@ impl Join {
         } else {
             "output_index"
         };
-        if let Some(idx) = e.value[key].as_u64() {
+        if let Some(idx) = v[key].as_u64() {
             let i = idx.saturating_add(self.base.unwrap_or_default());
             if i != idx {
                 edits.push((key, i));
@@ -89,7 +91,7 @@ impl Join {
             }
         }
         if p == Protocol::Responses
-            && let Some(seq) = e.value["sequence_number"].as_u64()
+            && let Some(seq) = v["sequence_number"].as_u64()
         {
             let n = if self.continuing() {
                 self.next.sequence

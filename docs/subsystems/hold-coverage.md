@@ -38,4 +38,4 @@ This is a test plan for `53919f2f82` (0.1.17). Rust names below are planned test
 
 ## Resume here
 
-Framing, timing, continuation and separate reasoning and text loop windows are implemented. Next preserve native whole responses on an already open stream, then compare Go and run the mutation and platform checks.
+Native JSON after keepalive now uses the existing stream, with an output limit. Next verify Go differential results, cancellation over HTTP, mutation checks, and the two platform gates.

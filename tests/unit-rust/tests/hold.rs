@@ -14,6 +14,8 @@ mod lifecycle;
 mod loops;
 #[path = "hold/splice.rs"]
 mod splice;
+#[path = "hold/whole.rs"]
+mod whole;
 
 fn rules(p: Protocol) -> HoldRules {
     HoldRules::new(p, Instant::now())
