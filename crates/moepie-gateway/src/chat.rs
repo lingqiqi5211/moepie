@@ -325,6 +325,7 @@ pub(super) async fn generate(
     }
     let native = (client == Protocol::Responses && dest == client).then_some(provider.as_ref());
     let delta = native.and_then(|p| pending.as_ref()?.delta(p, &payload));
+    let bili = vendor::bili(target.path(), &headers);
     let request = vendor::headers(
         (g.post)(&g.client, target),
         rules,
@@ -333,6 +334,7 @@ pub(super) async fn generate(
         provider.key(),
         &payload,
     )
+    .headers(bili)
     .header(CONTENT_TYPE, "application/json");
     let send = |builder| async {
         g.learned

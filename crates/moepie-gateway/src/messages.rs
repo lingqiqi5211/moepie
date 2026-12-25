@@ -174,6 +174,7 @@ pub(super) async fn count(
         key,
         &count,
     )
+    .headers(crate::vendor::bili(url.path(), &incoming))
     .header(CONTENT_TYPE, "application/json")
     .body(count);
     let mut upstream = match g.learned.send(&model.provider.id, req).await {

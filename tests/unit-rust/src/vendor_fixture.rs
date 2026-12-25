@@ -100,6 +100,25 @@ fn codex_client_identity_is_scoped_to_key_relays() {
 }
 
 #[test]
+fn bili_session_reaches_only_its_proxy_path() {
+    let mut h = axum::http::HeaderMap::new();
+    for k in [
+        "x-bili-plugin",
+        "x-bili-plugin-conversation",
+        "x-custom",
+        "authorization",
+    ] {
+        h.insert(k, "fixture".parse().unwrap());
+    }
+    let sent = vendor::bili("/bili/https://up.example/v1/responses", &h);
+    assert_eq!(sent.len(), 2);
+    assert!(sent.keys().all(|k| k.as_str().starts_with("x-bili-")));
+    for path in ["/v1/responses", "/v1/bili/x", "/bilibili/x"] {
+        assert!(vendor::bili(path, &h).is_empty());
+    }
+}
+
+#[test]
 fn compresses_only_opencode_https_once() {
     use std::io::Read;
     let client = Client::builder().no_proxy().build().unwrap();

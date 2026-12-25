@@ -106,6 +106,16 @@ pub(super) fn headers(
     req.headers(map)
 }
 
+pub(super) fn bili(path: &str, incoming: &HeaderMap) -> HeaderMap {
+    let mut map = HeaderMap::new();
+    for (k, v) in incoming {
+        if quirks::bili_header(path, k.as_str()) {
+            map.append(k, v.clone());
+        }
+    }
+    map
+}
+
 // Apply once before a possible auth replay. All retries share the bytes.
 pub(super) fn compress(request: &mut reqwest::Request) {
     use axum::http::header::{CONTENT_ENCODING, CONTENT_LENGTH};
