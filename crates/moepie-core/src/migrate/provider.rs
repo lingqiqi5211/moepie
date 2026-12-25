@@ -272,6 +272,37 @@ fn convert_one(raw: &RawValue, p: &Value) -> Option<One> {
     {
         return None;
     }
+    let vertex = p["preset"] == "google-vertex";
+    let mut doc = basics(p, vertex)?;
+    let listed = listed_keys(p)?;
+    let mut map = BTreeMap::new();
+    let dropped = if vertex {
+        (!listed.is_empty()).then_some("Vertex API keys (project credentials only)")
+    } else {
+        let (unique, repeated) = unique_keys(listed)?;
+        doc["keys"] = Value::Array(convert_keys(p, unique, &mut map)?);
+        repeated.then_some("repeated API keys")
+    };
+    let mut out: ProviderSettings = serde_json::from_slice(&serde_json::to_vec(&doc).ok()?).ok()?;
+    let mut fields: Fields = serde_json::from_str(raw.get()).ok()?;
+    keep_extra_body(&mut out, &mut fields)?;
+    keep_later_settings(&mut out, &mut fields);
+    keep_account_settings(&mut out, &mut fields, &map)?;
+    let out = validate(&out)?;
+    // Broken rename metadata belongs to this provider only.
+    super::Attribution::build(
+        &ProviderSet {
+            version: ProviderSet::VERSION,
+            providers: vec![out.clone()],
+        },
+        None,
+    )
+    .ok()?;
+    Some((out, map, dropped))
+}
+
+/// Everything version 1 has a place for, except the keys.
+fn basics(p: &Value, vertex: bool) -> Option<Value> {
     let mut doc = project(
         p,
         "id preset decide baseAPI proxy authHeader headers models",
@@ -286,7 +317,6 @@ fn convert_one(raw: &RawValue, p: &Value) -> Option<One> {
     }
     doc["enabled"] = json!(!optional_off(p)?);
     doc["endpoints"] = project(p, "chat responses anthropic gemini");
-    let vertex = p["preset"] == "google-vertex";
     doc["accountOnly"] = json!(!vertex && doc["endpoints"] == json!({}) && doc["decide"].is_null());
     let mut options = project(p, "passUserAgent nativeCompaction pinUpstream");
     for field in ["firstToken", "patience"] {
@@ -295,7 +325,11 @@ fn convert_one(raw: &RawValue, p: &Value) -> Option<One> {
         }
     }
     doc["options"] = options;
-    let mut map = BTreeMap::new();
+    Some(doc)
+}
+
+/// The single key of the oldest format, then the list.
+fn listed_keys(p: &Value) -> Option<Vec<Value>> {
     let mut input = Vec::new();
     if !p["key"].is_null() && p["key"] != "" {
         input.push(json!({"key":p["key"],"name":p["keyName"],"weight":p["keyWeight"],"protocol":p["keyProtocol"],"plan":p["keyPlan"]}));
@@ -309,68 +343,80 @@ fn convert_one(raw: &RawValue, p: &Value) -> Option<One> {
                 .cloned(),
         );
     }
-    let mut dropped =
-        (vertex && !input.is_empty()).then_some("Vertex API keys (project credentials only)");
-    if !vertex {
-        let mut unique: Vec<(Value, bool)> = Vec::new();
-        let mut places = BTreeMap::new();
-        for k in input {
-            let secret = k["key"].as_str()?.trim().to_owned();
-            if secret.is_empty() {
+    Some(input)
+}
+
+/// Each key once with whether it is on, and whether any was repeated.
+fn unique_keys(input: Vec<Value>) -> Option<(Vec<(Value, bool)>, bool)> {
+    let mut repeated = false;
+    let mut unique: Vec<(Value, bool)> = Vec::new();
+    let mut places = BTreeMap::new();
+    for k in input {
+        let secret = k["key"].as_str()?.trim().to_owned();
+        if secret.is_empty() {
+            continue;
+        }
+        let on = !optional_off(&k)?;
+        // One listed twice is one key, used where it is first on.
+        if let Some(&at) = places.get(&secret) {
+            repeated = true;
+            let old: &mut (Value, bool) = &mut unique[at];
+            if old.1 || !on {
                 continue;
             }
-            let on = !optional_off(&k)?;
-            // One listed twice is one key, used where it is first on.
-            if let Some(&at) = places.get(&secret) {
-                dropped = Some("repeated API keys");
-                let old: &mut (Value, bool) = &mut unique[at];
-                if old.1 || !on {
-                    continue;
-                }
-                old.0 = Value::Null;
-            }
-            places.insert(secret, unique.len());
-            unique.push((k, on));
+            old.0 = Value::Null;
         }
-        unique.retain(|(k, _)| !k.is_null());
-        // Requests go to the first key, which is always one that is on.
-        if let Some(first) = unique.iter().position(|(_, on)| *on) {
-            unique[..=first].rotate_right(1);
-        }
-        let mut keys = Vec::new();
-        for (k, on) in unique {
-            let secret = k["key"].as_str()?;
-            let fingerprint = format!("{:x}", Sha256::digest(secret.as_bytes()))[..10].to_owned();
-            let secret = secret.trim();
-            let mut nonce = [0u8; 16];
-            getrandom::fill(&mut nonce).ok()?;
-            let id = format!("{:032x}", u128::from_le_bytes(nonce));
-            if map.insert(fingerprint.clone(), id.clone()).is_some() {
-                return None;
-            }
-            let mut key = project(&k, "protocol weight plan");
-            if !on && k["offUntil"] != "" {
-                key["offUntil"] = k["offUntil"].clone();
-            }
-            key["id"] = json!(id);
-            key["label"] = k["name"].clone();
-            key["secret"] = json!(secret);
-            key["enabled"] = json!(on);
-            for (from, to) in [
-                ("accountModels", "models"),
-                ("accountProxies", "proxy"),
-                ("accountConcurrency", "maxConcurrency"),
-            ] {
-                if let Some(val) = p[from].get(&fingerprint) {
-                    key[to] = val.clone();
-                }
-            }
-            keys.push(key);
-        }
-        doc["keys"] = Value::Array(keys);
+        places.insert(secret, unique.len());
+        unique.push((k, on));
     }
-    let mut out: ProviderSettings = serde_json::from_slice(&serde_json::to_vec(&doc).ok()?).ok()?;
-    let mut fields: Fields = serde_json::from_str(raw.get()).ok()?;
+    unique.retain(|(k, _)| !k.is_null());
+    // Requests go to the first key, which is always one that is on.
+    if let Some(first) = unique.iter().position(|(_, on)| *on) {
+        unique[..=first].rotate_right(1);
+    }
+    Some((unique, repeated))
+}
+
+/// Give every key an ID and record which old fingerprint it replaces.
+fn convert_keys(
+    p: &Value,
+    unique: Vec<(Value, bool)>,
+    map: &mut BTreeMap<String, String>,
+) -> Option<Vec<Value>> {
+    let mut keys = Vec::new();
+    for (k, on) in unique {
+        let secret = k["key"].as_str()?;
+        let fingerprint = format!("{:x}", Sha256::digest(secret.as_bytes()))[..10].to_owned();
+        let secret = secret.trim();
+        let mut nonce = [0u8; 16];
+        getrandom::fill(&mut nonce).ok()?;
+        let id = format!("{:032x}", u128::from_le_bytes(nonce));
+        if map.insert(fingerprint.clone(), id.clone()).is_some() {
+            return None;
+        }
+        let mut key = project(&k, "protocol weight plan");
+        if !on && k["offUntil"] != "" {
+            key["offUntil"] = k["offUntil"].clone();
+        }
+        key["id"] = json!(id);
+        key["label"] = k["name"].clone();
+        key["secret"] = json!(secret);
+        key["enabled"] = json!(on);
+        for (from, to) in [
+            ("accountModels", "models"),
+            ("accountProxies", "proxy"),
+            ("accountConcurrency", "maxConcurrency"),
+        ] {
+            if let Some(val) = p[from].get(&fingerprint) {
+                key[to] = val.clone();
+            }
+        }
+        keys.push(key);
+    }
+    Some(keys)
+}
+
+fn keep_extra_body(out: &mut ProviderSettings, fields: &mut Fields) -> Option<()> {
     if let Some(extra) = fields.remove("extraBody").filter(|r| r.get() != "null") {
         let extra: Fields = serde_json::from_str(extra.get()).ok()?;
         for (name, value) in extra {
@@ -388,6 +434,11 @@ fn convert_one(raw: &RawValue, p: &Value) -> Option<One> {
             }
         }
     }
+    Some(())
+}
+
+/// Settings later parts of 0.2 will read stay as they were written.
+fn keep_later_settings(out: &mut ProviderSettings, fields: &mut Fields) {
     for (dest, names) in [
         (
             &mut out.discovery,
@@ -421,6 +472,14 @@ fn convert_one(raw: &RawValue, p: &Value) -> Option<One> {
             }
         }
     }
+}
+
+/// Per-key settings of accounts that are not among the converted keys.
+fn keep_account_settings(
+    out: &mut ProviderSettings,
+    fields: &mut Fields,
+    map: &BTreeMap<String, String>,
+) -> Option<()> {
     for field in ["accountModels", "accountProxies", "accountConcurrency"] {
         if let Some(v) = fields.remove(field).filter(|r| r.get() != "null") {
             let mut entries: Fields = serde_json::from_str(v.get()).ok()?;
@@ -433,17 +492,7 @@ fn convert_one(raw: &RawValue, p: &Value) -> Option<One> {
             }
         }
     }
-    let out = validate(&out)?;
-    // Broken rename metadata belongs to this provider only.
-    super::Attribution::build(
-        &ProviderSet {
-            version: ProviderSet::VERSION,
-            providers: vec![out.clone()],
-        },
-        None,
-    )
-    .ok()?;
-    Some((out, map, dropped))
+    Some(())
 }
 fn optional_off(p: &Value) -> Option<bool> {
     if p["off"].is_null() {

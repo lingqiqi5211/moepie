@@ -100,14 +100,20 @@ pub(super) fn cleanup(path: &Path, p: &dyn Progress) -> Result<()> {
     Ok(())
 }
 
+/// What the data folder already had before the gate was taken.
+pub(super) struct Had {
+    pub gate: bool,
+    pub runtime: bool,
+}
+
 /// Take away what we added for the gate. An old version that was opened after
 /// an interruption may be using it or have left its lease. Then it stays: a
 /// spare folder is harmless, a recovery that can never finish is not.
-pub(super) fn drop_runtime(root: &Path, had_gate: bool, had_runtime: bool) {
-    if !had_gate {
+pub(super) fn drop_runtime(root: &Path, had: Had) {
+    if !had.gate {
         let _ = fs::remove_file(root.join(GATE));
     }
-    if !had_runtime {
+    if !had.runtime {
         let _ = fs::remove_dir(root.join(RUNTIME));
     }
 }
@@ -253,22 +259,8 @@ impl Migration<'_> {
     fn upgrade(&self, root: &Path, mut tx: Transaction) -> Result<String> {
         let p = self.progress;
         self.stop(root, &tx)?;
+        let _gate = self.enter(root)?;
         // The live application could have appended calls during the preview.
-        // Freeze the post-stop tree under the same gate as datamove.Enter.
-        let runtime = root.join(RUNTIME);
-        if !exists(&runtime)? {
-            tree::directory(&runtime, p)?;
-        }
-        validate(&runtime)?;
-        let gate = root.join(GATE);
-        exists(&gate)?;
-        p.checkpoint("gate.lock")?;
-        let _gate = FileLock::take(&gate, Duration::ZERO)
-            .ok()
-            .filter(FileLock::cross_process)
-            .ok_or(Error::Busy)?;
-        idle(root)?;
-        p.checkpoint("gate.locked")?;
         let mut plan = self.plan(root)?;
         if !tx.gate {
             plan.files.remove(Path::new(GATE));
@@ -285,23 +277,8 @@ impl Migration<'_> {
         let probe = work.join("probe");
         tree::put(&probe, b"probe\n", p)?;
         fs::hard_link(&probe, work.join("linked")).map_err(|_| Error::Volume)?;
-        let partial = work.join("snapshot");
-        tree::directory(&partial, p)?;
-        let source = partial.join("data");
-        tree::snapshot(root, &source, &plan.files, p)?;
-        let manifest = partial.join("manifest.json");
-        tree::put(&manifest, &json(&plan.files)?, p)?;
-        tree::put(&partial.join("startup.json"), &json(&tx.startup)?, p)?;
-        let receipt = Receipt {
-            id: tx.id.clone(),
-            manifest: tree::hash(&manifest)?,
-            startup_hash: tree::hash(&partial.join("startup.json"))?,
-            provider_hash: String::new(),
-            runtime: tx.runtime,
-            gate: tx.gate,
-            log: tx.log,
-        };
-        tree::rename(&partial, &snapshot, p)?;
+        let receipt = self.freeze(root, &work.join("snapshot"), &plan, &tx)?;
+        tree::rename(&work.join("snapshot"), &snapshot, p)?;
         p.stage(Stage::Install);
         tx.publishing = true;
         tree::atomic(&journal(root)?, &json(&tx)?, p)?;
@@ -312,9 +289,73 @@ impl Migration<'_> {
             tree::size(&plan.files)
         );
         self.install(&snapshot.join("data"), &work, &plan, receipt, &report)?;
-        let v2 = root.join("v2");
-        tree::rename(&work.join("v2"), &v2, p)?;
+        tree::rename(&work.join("v2"), &root.join("v2"), p)?;
         p.stage(Stage::Verify);
+        self.confirm(&root.join("v2"), &plan)?;
+        self.link_log(root, tx.log)?;
+        tree::verify(&snapshot.join("data"), &plan.files)?;
+        // An old command without a lease could still have written meanwhile.
+        if !tree::untouched(root, &plan.files)? {
+            return Err(Error::Busy);
+        }
+        p.stage(Stage::Mark);
+        self.mark(root, &work)?;
+        p.checkpoint("work.cleanup")?;
+        cleanup(&work, p)?;
+        p.checkpoint("commit.before")?;
+        remove(&journal(root)?, p)?;
+        Ok(report)
+    }
+
+    /// Hold the gate datamove.Enter takes, so that no old version can start.
+    fn enter(&self, root: &Path) -> Result<FileLock> {
+        let p = self.progress;
+        let runtime = root.join(RUNTIME);
+        if !exists(&runtime)? {
+            tree::directory(&runtime, p)?;
+        }
+        validate(&runtime)?;
+        let gate = root.join(GATE);
+        exists(&gate)?;
+        p.checkpoint("gate.lock")?;
+        let gate = FileLock::take(&gate, Duration::ZERO)
+            .ok()
+            .filter(FileLock::cross_process)
+            .ok_or(Error::Busy)?;
+        idle(root)?;
+        p.checkpoint("gate.locked")?;
+        Ok(gate)
+    }
+
+    /// Write the whole snapshot and return what proves it unchanged later.
+    fn freeze(
+        &self,
+        root: &Path,
+        partial: &Path,
+        plan: &Preview,
+        tx: &Transaction,
+    ) -> Result<Receipt> {
+        let p = self.progress;
+        tree::directory(partial, p)?;
+        tree::snapshot(root, &partial.join("data"), &plan.files, p)?;
+        let manifest = partial.join("manifest.json");
+        tree::put(&manifest, &json(&plan.files)?, p)?;
+        let startup = partial.join("startup.json");
+        tree::put(&startup, &json(&tx.startup)?, p)?;
+        Ok(Receipt {
+            id: tx.id.clone(),
+            manifest: tree::hash(&manifest)?,
+            startup_hash: tree::hash(&startup)?,
+            provider_hash: String::new(),
+            runtime: tx.runtime,
+            gate: tx.gate,
+            log: tx.log,
+        })
+    }
+
+    /// Read the published folder back and compare it with the plan.
+    fn confirm(&self, v2: &Path, plan: &Preview) -> Result<()> {
+        let p = self.progress;
         p.checkpoint("verify.providers")?;
         let set = ProviderFile::open(&v2.join("providers.json"))
             .map_err(|_| Error::Verify)?
@@ -325,15 +366,20 @@ impl Migration<'_> {
             return Err(Error::Verify);
         }
         p.checkpoint("verify.ledger")?;
-        ledger::verify(&v2, &plan.counts)?;
+        ledger::verify(v2, &plan.counts)?;
         p.checkpoint("verify.extensions")?;
         for step in self.steps {
-            step.verify(&v2)?;
+            step.verify(v2)?;
         }
-        // 6a opens a sibling export. Link the verified database's export to
-        // the original only after verification so import never rewrites it.
-        let log = v2.join(LOG);
-        if tx.log {
+        Ok(())
+    }
+
+    /// 6a opens a sibling export. Link the verified database's export to the
+    /// original only after verification so import never rewrites it.
+    fn link_log(&self, root: &Path, had_log: bool) -> Result<()> {
+        let p = self.progress;
+        let log = root.join("v2").join(LOG);
+        if had_log {
             p.checkpoint("export.detach")?;
             remove(&log, p)?;
             p.checkpoint("export.link")?;
@@ -344,13 +390,12 @@ impl Migration<'_> {
         }
         p.checkpoint("export.linked")?;
         tree::sync_parent(&log)?;
-        tree::sync_parent(&root.join(LOG))?;
-        tree::verify(&snapshot.join("data"), &plan.files)?;
-        // An old command without a lease could still have written meanwhile.
-        if !tree::untouched(root, &plan.files)? {
-            return Err(Error::Busy);
-        }
-        p.stage(Stage::Mark);
+        tree::sync_parent(&root.join(LOG))
+    }
+
+    /// Publish the two files that keep an old version from starting.
+    fn mark(&self, root: &Path, work: &Path) -> Result<()> {
+        let p = self.progress;
         for (name, _) in GUARDS {
             p.checkpoint(if name == PENDING {
                 "pending.before"
@@ -364,11 +409,7 @@ impl Migration<'_> {
                 "upgraded.after"
             })?;
         }
-        p.checkpoint("work.cleanup")?;
-        cleanup(&work, p)?;
-        p.checkpoint("commit.before")?;
-        remove(&journal(root)?, p)?;
-        Ok(report)
+        Ok(())
     }
 
     fn install(
@@ -456,7 +497,11 @@ impl Migration<'_> {
                 remove(&root.join(PENDING), p)?;
                 remove(&root.join(MARK), p)?;
             }
-            drop_runtime(root, tx.gate, tx.runtime);
+            let had = Had {
+                gate: tx.gate,
+                runtime: tx.runtime,
+            };
+            drop_runtime(root, had);
             cleanup(&work, p)?;
             p.checkpoint("startup.restore")?;
             self.host.restore(root, Version::Legacy, &tx.startup)?;

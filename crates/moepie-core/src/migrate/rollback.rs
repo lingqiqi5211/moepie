@@ -1,7 +1,7 @@
 use super::{
     engine::{
-        GUARDS, MARK, PENDING, Receipt, Transaction, adjacent, cleanup, drop_runtime, idle, json,
-        load, remove,
+        GUARDS, Had, MARK, PENDING, Receipt, Transaction, adjacent, cleanup, drop_runtime, idle,
+        json, load, remove,
     },
     locate::{exists, validate},
     tree::{self, Manifest},
@@ -28,22 +28,84 @@ fn saved_startup(snapshot: &Path, receipt: &Receipt) -> Result<Vec<u8>> {
     load(&path)
 }
 
+/// The legacy files of the snapshot, checked before the current tree moves.
+fn original(root: &Path, receipt: &Receipt) -> Result<(PathBuf, Manifest)> {
+    let snapshot = adjacent(root, "0.1.x", &receipt.id)?;
+    validate(&snapshot)?;
+    let manifest = snapshot.join("manifest.json");
+    if !exists(&manifest)? || tree::hash(&manifest)? != receipt.manifest {
+        return Err(Error::Verify);
+    }
+    saved_startup(&snapshot, receipt)?;
+    let files: Manifest = load(&manifest)?;
+    let original = snapshot.join("data");
+    tree::verify(&original, &files)?;
+    Ok((original, files))
+}
+
+/// Configuration edited since the upgrade, which stays in the moved tree.
+fn changed(
+    moved: &Path,
+    receipt: &Receipt,
+    current: &Manifest,
+    files: &Manifest,
+) -> Result<Vec<&'static str>> {
+    let mut kept = Vec::new();
+    let providers = moved.join("v2/providers.json");
+    if !exists(&providers)? || tree::hash(&providers)? != receipt.provider_hash {
+        kept.push("v2/providers.json");
+    }
+    for name in [
+        "providers.json",
+        "settings.json",
+        "caller-keys.json",
+        "v2/settings.json",
+    ] {
+        if current.get(Path::new(name)) != files.get(Path::new(name)) {
+            kept.push(name);
+        }
+    }
+    Ok(kept)
+}
+
+struct Outcome {
+    added: u64,
+    updated: usize,
+    kept: Vec<&'static str>,
+    lost: usize,
+    exported: bool,
+}
+impl Outcome {
+    fn report(&self, id: &str) -> String {
+        let kept = if self.kept.is_empty() {
+            "none".into()
+        } else {
+            self.kept.join(", ")
+        };
+        let exported = if self.exported {
+            ""
+        } else {
+            " The usage database could not be read, so calls it had not yet written to usage.jsonl stay there."
+        };
+        let lost = match self.lost {
+            0 => String::new(),
+            lost => format!(
+                " Links to make again by hand: {lost}, listed in the snapshot's manifest.json."
+            ),
+        };
+        format!(
+            "Rollback complete. Preserved current data beside the original in moepie-0.2.x-{id}. Changed configuration left there: {kept}. Newer credential files: {}. Usage bytes carried back: {}.{exported}{lost} Permanent private snapshot retained.\n",
+            self.updated, self.added
+        )
+    }
+}
+
 impl Migration<'_> {
     pub(super) fn revert(&self, root: &Path) -> Result<String> {
         let p = self.progress;
         tree::walk(root)?;
         let receipt: Receipt = load(&root.join("v2/migration.json"))?;
-        let snapshot = adjacent(root, "0.1.x", &receipt.id)?;
-        validate(&snapshot)?;
-        let original = snapshot.join("data");
-        let manifest = snapshot.join("manifest.json");
-        if !exists(&manifest)? || tree::hash(&manifest)? != receipt.manifest {
-            return Err(Error::Verify);
-        }
-        // A damaged startup record must fail before the current tree moves.
-        saved_startup(&snapshot, &receipt)?;
-        let files: Manifest = load(&manifest)?;
-        tree::verify(&original, &files)?;
+        let (original, files) = original(root, &receipt)?;
         let mut tx = self.begin(root, true)?;
         let moved = adjacent(root, "0.2.x", &tx.id)?;
         let work = adjacent(root, "work", &tx.id)?;
@@ -73,68 +135,14 @@ impl Migration<'_> {
         for (name, text) in GUARDS {
             tree::put(&restored.join(name), text, p)?;
         }
-        let added = carry_log(&moved, &restored, p)?;
-        let mut updated = 0;
-        if let Some(codec) = self.credentials {
-            for cred in codec.changes(&original, &moved)? {
-                if cred.current_revision <= cred.previous_revision {
-                    continue;
-                }
-                let rel = &cred.relative;
-                if rel.components().count() != 1
-                    || !matches!(rel.components().next(), Some(Component::Normal(_)))
-                    || !matches!(
-                        rel.to_str(),
-                        Some("logins.json" | "plugin-auth.json" | "mcp-signins.json")
-                    )
-                {
-                    return Err(Error::Conflict);
-                }
-                p.checkpoint("rollback.credentials")?;
-                fs_store::write_atomic(&restored.join(rel), &cred.bytes, Access::Private)?;
-                updated += 1;
-            }
-        }
-        let mut kept = Vec::new();
-        if !exists(&moved.join("v2/providers.json"))?
-            || tree::hash(&moved.join("v2/providers.json"))? != receipt.provider_hash
-        {
-            kept.push("v2/providers.json");
-        }
-        for name in [
-            "providers.json",
-            "settings.json",
-            "caller-keys.json",
-            "v2/settings.json",
-        ] {
-            if current.get(Path::new(name)) != files.get(Path::new(name)) {
-                kept.push(name);
-            }
-        }
-        let lost = tree::lost_links(&moved, &files);
-        let report = format!(
-            "Rollback complete. Preserved current data beside the original in moepie-0.2.x-{}. Changed configuration left there: {}. Newer credential files: {}. Usage bytes carried back: {}.{}{} Permanent private snapshot retained.\n",
-            tx.id,
-            if kept.is_empty() {
-                "none".into()
-            } else {
-                kept.join(", ")
-            },
-            updated,
-            added,
-            if exported {
-                ""
-            } else {
-                " The usage database could not be read, so calls it had not yet written to usage.jsonl stay there."
-            },
-            if lost == 0 {
-                String::new()
-            } else {
-                format!(
-                    " Links to make again by hand: {lost}, listed in the snapshot's manifest.json."
-                )
-            }
-        );
+        let outcome = Outcome {
+            added: carry_log(&moved, &restored, p)?,
+            updated: self.carry_credentials(&original, &moved, &restored)?,
+            kept: changed(&moved, &receipt, &current, &files)?,
+            lost: tree::lost_links(&moved, &files),
+            exported,
+        };
+        let report = outcome.report(&tx.id);
         // An attempt that was interrupted may have left one already.
         tree::atomic(&moved.join("v2/rollback.txt"), report.as_bytes(), p)?;
         // Only this lets a recovery take a folder at the original path for ours.
@@ -144,6 +152,33 @@ impl Migration<'_> {
         self.resume_rollback(root, &tx)?;
         remove(&locate::journal(root)?, p)?;
         Ok(report)
+    }
+
+    /// Bring back sign-ins renewed since the upgrade. Old ones no longer work.
+    fn carry_credentials(&self, original: &Path, moved: &Path, restored: &Path) -> Result<usize> {
+        let Some(codec) = self.credentials else {
+            return Ok(0);
+        };
+        let mut updated = 0;
+        for cred in codec.changes(original, moved)? {
+            if cred.current_revision <= cred.previous_revision {
+                continue;
+            }
+            let rel = &cred.relative;
+            if rel.components().count() != 1
+                || !matches!(rel.components().next(), Some(Component::Normal(_)))
+                || !matches!(
+                    rel.to_str(),
+                    Some("logins.json" | "plugin-auth.json" | "mcp-signins.json")
+                )
+            {
+                return Err(Error::Conflict);
+            }
+            self.progress.checkpoint("rollback.credentials")?;
+            fs_store::write_atomic(&restored.join(rel), &cred.bytes, Access::Private)?;
+            updated += 1;
+        }
+        Ok(updated)
     }
 
     pub(super) fn resume_rollback(&self, root: &Path, tx: &Transaction) -> Result<()> {
@@ -168,7 +203,11 @@ impl Migration<'_> {
                 p.checkpoint("startup.restore")?;
                 self.host.restore(root, Version::Legacy, &saved)?;
                 remove(&root.join(PENDING), p)?;
-                drop_runtime(root, receipt.gate, receipt.runtime);
+                let had = Had {
+                    gate: receipt.gate,
+                    runtime: receipt.runtime,
+                };
+                drop_runtime(root, had);
                 remove(&root.join(MARK), p)?;
             }
         } else {
