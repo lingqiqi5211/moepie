@@ -5,6 +5,8 @@ use moepie_core::{
 };
 use std::fs;
 
+#[path = "migrate/locations.rs"]
+mod locations;
 #[path = "migrate/support.rs"]
 mod support;
 use support::*;

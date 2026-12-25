@@ -86,6 +86,40 @@ fn populated(root: &Path) -> Result<bool> {
     Ok(false)
 }
 
+/// The narrower test 0.1.17 used to decide which of two trees wins.
+/// A published upgrade and an interrupted rename must stay discoverable.
+fn shared_data(root: &Path) -> Result<bool> {
+    validate(root)?;
+    if exists(&journal(root)?)? {
+        return Ok(true);
+    }
+    for name in [
+        "providers.json",
+        "logins.json",
+        "settings.json",
+        engine::MARK,
+    ] {
+        let file = root.join(name);
+        if exists(&file)? && file.is_file() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn shared_folder(home: &Path, base: &Path) -> bool {
+    let mut places = vec![home.to_owned()];
+    places.extend(["Downloads", "Desktop", "Documents"].map(|name| home.join(name)));
+    if cfg!(target_os = "macos") {
+        places.extend([home.join("Applications"), "/Applications".into()]);
+    }
+    let clean = |path: &Path| path.components().collect::<PathBuf>();
+    let base = clean(base);
+    places
+        .iter()
+        .any(|p| clean(p).as_os_str().eq_ignore_ascii_case(base.as_os_str()))
+}
+
 /// Anything may be called `data`. A file or an unrelated folder says nothing,
 /// and our own folder behind a link cannot be upgraded.
 fn beside_data(data: &Path) -> Result<bool> {
@@ -160,20 +194,16 @@ impl Locate for Environment {
                 Err(Error::Pointer)
             };
         }
-        if exists(&base.join(".portable"))? {
+        let marker = base.join(".portable");
+        if exists(&marker)? && marker.is_file() {
             return Ok(populated(&portable)?.then_some(portable));
         }
         // In a folder that every download or app shares, installed data wins.
-        let mut places = vec![self.home.clone()];
-        places.extend(["Downloads", "Desktop", "Documents"].map(|name| self.home.join(name)));
-        if cfg!(target_os = "macos") {
-            places.extend([self.home.join("Applications"), "/Applications".into()]);
-        }
-        let shared = places.iter().any(|p| {
-            p.to_string_lossy()
-                .eq_ignore_ascii_case(&base.to_string_lossy())
-        });
-        if beside_data(&portable)? && (!shared || !populated(&installed)?) {
+        if beside_data(&portable)?
+            && (!shared_folder(&self.home, base)
+                || exists(&journal(&portable)?)?
+                || (shared_data(&portable)? && !shared_data(&installed)?))
+        {
             return Ok(Some(portable));
         }
         for target in [installed, old] {

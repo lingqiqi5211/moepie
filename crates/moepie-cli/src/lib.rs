@@ -51,6 +51,8 @@ pub fn migration(
 pub fn config_home(home: &Path, xdg: Option<OsString>) -> PathBuf {
     xdg.map(PathBuf::from)
         .filter(|path| path.has_root())
+        // A drive-less Windows root is on the current drive, even `/c/...`.
+        .map(|path| std::path::absolute(&path).unwrap_or(path))
         .unwrap_or_else(|| home.join(".config"))
 }
 
@@ -63,7 +65,10 @@ pub fn beside(exe: &Path, image: Option<&Path>, mount: Option<&Path>) -> Option<
         && mount.is_absolute()
         && exe.starts_with(mount)
     {
-        return image.parent().map(Path::to_owned);
+        return std::path::absolute(image)
+            .ok()?
+            .parent()
+            .map(Path::to_owned);
     }
     let dir = exe.parent()?;
     if dir.ends_with("Contents/MacOS")
