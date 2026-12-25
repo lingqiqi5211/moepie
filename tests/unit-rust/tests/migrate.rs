@@ -108,6 +108,7 @@ struct Control {
     bytes: RefCell<Vec<(u64, u64)>>,
     fail_at: Cell<usize>,
     crash: Cell<bool>,
+    crash_on_rename: Cell<usize>,
     stopped: Cell<bool>,
     full: Cell<bool>,
     busy: Cell<bool>,
@@ -154,6 +155,10 @@ impl Progress for Control {
     }
     fn checkpoint(&self, name: &'static str) -> Result<()> {
         self.events.borrow_mut().push(name);
+        if name == "rename.after" && self.crash_on_rename.get() > 0 {
+            self.crash_on_rename.set(self.crash_on_rename.get() - 1);
+            assert_ne!(self.crash_on_rename.get(), 0, "power loss after rename");
+        }
         if self.events.borrow().len() == self.fail_at.get() {
             assert!(!self.crash.get(), "power loss at {name}");
             return Err(Error::Storage);
@@ -378,6 +383,27 @@ fn rollback_adds_only_new_calls_and_fresher_credentials() {
     }
     assert_eq!(image(&snapshot), before);
     assert!(!c.stopped.get());
+
+    // Exercise both sides of rollback publication, including recovery while
+    // the selected data directory is temporarily absent.
+    for published in [false, true] {
+        let (_tmp, env) = sandbox("portable");
+        let root = env.locate().unwrap().unwrap();
+        let original = image(&root);
+        let c = Control::default();
+        let job = c.job(&env);
+        job.import_legacy(false).unwrap();
+        let upgraded = image(&root);
+        c.events.borrow_mut().clear();
+        c.crash_on_rename.set(if published { 2 } else { 1 });
+        let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.rollback()));
+        assert!(crash.is_err());
+        assert_eq!(root.exists(), published);
+        assert!(job.recover().unwrap());
+        assert!(!job.recover().unwrap());
+        assert_eq!(image(&root), if published { original } else { upgraded });
+        assert_eq!(c.stopped.get(), !published);
+    }
 }
 
 #[test]
@@ -546,6 +572,13 @@ fn reject_links_contention_and_changed_snapshot() {
     drop(lease);
     job.import_legacy(false).unwrap();
     let snapshot = sibling(&root, "moepie-0.1.x-");
+    let startup = snapshot.join("startup.json");
+    let original = fs::read(&startup).unwrap();
+    fs::write(&startup, "[]").unwrap();
+    let boundary = c.events.borrow().len();
+    assert_eq!(job.rollback(), Err(Error::Verify));
+    assert_eq!(c.events.borrow().len(), boundary);
+    fs::write(startup, original).unwrap();
     fs::write(snapshot.join("data/providers.json"), "modified").unwrap();
     assert_eq!(job.rollback(), Err(Error::Verify));
     assert!(root.join("moepie-upgraded.json").exists());

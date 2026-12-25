@@ -8,6 +8,14 @@ use crate::fs_store::{self, Access, AppendFile};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Read, path::Component};
 
+fn saved_startup(snapshot: &Path, receipt: &Receipt) -> Result<Vec<u8>> {
+    let path = snapshot.join("startup.json");
+    if !exists(&path)? || tree::hash(&path)? != receipt.startup_hash {
+        return Err(Error::Verify);
+    }
+    load(&path)
+}
+
 impl Migration<'_> {
     pub(super) fn revert(&self, root: &Path) -> Result<String> {
         let p = self.progress;
@@ -20,6 +28,8 @@ impl Migration<'_> {
         if !exists(&manifest)? || tree::hash(&manifest)? != receipt.manifest {
             return Err(Error::Verify);
         }
+        // A damaged startup record must fail before the current tree moves.
+        saved_startup(&snapshot, &receipt)?;
         let files: Manifest = load(&manifest)?;
         if tree::walk(&original)? != files || !exists(&root.join(PENDING))? {
             return Err(Error::Verify);
@@ -119,7 +129,7 @@ impl Migration<'_> {
             let receipt: Receipt = load(&moved.join("v2/migration.json"))?;
             let snapshot = adjacent(root, "0.1.x", &receipt.id)?;
             validate(&snapshot)?;
-            let saved: Vec<u8> = load(&snapshot.join("startup.json"))?;
+            let saved = saved_startup(&snapshot, &receipt)?;
             self.host.restore(root, Version::Legacy, &saved)?;
             remove(&root.join(PENDING))?;
             if !receipt.runtime && exists(&root.join(".moepie-runtime"))? {

@@ -22,6 +22,7 @@ const LIMIT: Duration = Duration::from_secs(30);
 pub(super) struct Receipt {
     pub id: String,
     pub manifest: String,
+    pub startup_hash: String,
     pub provider_hash: String,
     pub runtime: bool,
     pub gate: bool,
@@ -233,6 +234,7 @@ impl Migration<'_> {
         let receipt = Receipt {
             id: tx.id.clone(),
             manifest: tree::hash(&manifest)?,
+            startup_hash: tree::hash(&partial.join("startup.json"))?,
             provider_hash: String::new(),
             runtime: tx.runtime,
             gate: tx.gate,
