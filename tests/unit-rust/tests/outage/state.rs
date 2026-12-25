@@ -84,6 +84,67 @@ fn only_an_outage_spends_the_probe() {
 }
 
 #[test]
+fn expired_misses_do_not_block_a_new_probe() {
+    let mut table = RestTable::default();
+    let r = probed_rest(&mut table, now());
+    let at = r.probe.unwrap();
+    table.due(at);
+    assert!(table.probed(LISTED.key, r.until, true, at));
+    let again = decide(LISTED, 503, "down", at, &table).rest.unwrap();
+    assert_eq!(again.probe, None);
+    table.record(again, at);
+    // Refresh the failure count without spending another probe.
+    let later = at + secs(3600);
+    table.record(
+        decide(target(), 503, "down", later, &table).rest.unwrap(),
+        later,
+    );
+    let last = at + secs(35 * 86400);
+    let next = |at| decide(LISTED, 503, "down", at, &table).rest.unwrap().probe;
+    assert_eq!(next(last), None);
+    let expired = last + Duration::from_nanos(1);
+    assert_eq!(next(expired), Some(expired + secs(60)));
+}
+
+#[test]
+fn successful_probe_reuses_a_slot_as_it_expires() {
+    let mut table = RestTable::default();
+    let mut r = one(503, "down").rest.unwrap();
+    let at = now() + secs(60);
+    r.probe = Some(at);
+    r.until = at + secs(60);
+    for i in 0..4096 {
+        r.key = format!("p{i}");
+        table.record(r.clone(), at - secs(60));
+    }
+    let due = table.due(at);
+    assert_eq!(due.len(), 4096);
+    for (key, until) in due {
+        assert!(table.probed(&key, until, true, at));
+    }
+    // The cloned rests share the template's first failure count.
+    let expires = at + secs(1800);
+    let start = expires - secs(60);
+    let fresh = decide(LISTED, 503, "down", start, &table).rest.unwrap();
+    table.record(fresh.clone(), start);
+    assert_eq!(fresh.probe, Some(expires));
+    assert_eq!(table.size(), 4096 * 2 + 3);
+    table.due(expires);
+    assert!(table.probed(LISTED.key, fresh.until, true, expires));
+    let again = decide(LISTED, 503, "down", expires, &table).rest.unwrap();
+    assert_eq!((again.failures, again.probe), (3, None));
+    assert_eq!(table.size(), 4096 + 3);
+    let later = expires + secs(1800);
+    assert_eq!(
+        decide(LISTED, 503, "down", later, &table)
+            .rest
+            .unwrap()
+            .probe,
+        Some(later + secs(60))
+    );
+}
+
+#[test]
 fn held_and_lifted() {
     let t = target();
     let at = now();

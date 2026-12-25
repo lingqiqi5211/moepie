@@ -136,11 +136,9 @@ struct Times<'a> {
 impl Times<'_> {
     fn rate(&self, r: &mut Rest, prev: Option<&Rest>, cap: Option<Duration>) -> Duration {
         let now = self.now;
-        let n = prev
-            .filter(|p| p.reason == Rate && now < p.until.after(MINUTE * 30))
-            .map_or(1, |p| {
-                p.failures.max(1).saturating_add(u32::from(now >= p.until))
-            });
+        let n = prev.filter(|p| p.reason == Rate).map_or(1, |p| {
+            p.failures.max(1).saturating_add(u32::from(now >= p.until))
+        });
         r.failures = n;
         r.by = if n > 1 { By::Backoff } else { By::Cooldown };
         let d = exponential(n, cap, MINUTE * 30);
@@ -203,7 +201,7 @@ impl Times<'_> {
         s: &str,
         own: Option<Duration>,
     ) -> (Duration, bool) {
-        let history = self.table;
+        let table = self.table;
         let now = self.now;
         let own = own.filter(|d| !d.is_zero());
         let mut guessed = false;
@@ -233,9 +231,8 @@ impl Times<'_> {
                     .into_iter()
                     .map(|k| {
                         rung(
-                            history
-                                .entries
-                                .get(k)
+                            table
+                                .history(k, now)
                                 .filter(|p| p.by == By::Quota && p.reason == Quota),
                             now,
                         )
@@ -303,7 +300,10 @@ impl Rest {
         });
         self.by = By::Backoff;
         for k in keys {
-            let n = table.failures(&k).saturating_add(u32::from(!again)).max(1);
+            let n = table
+                .failures(&k, now)
+                .saturating_add(u32::from(!again))
+                .max(1);
             if !again {
                 self.counted.push((k.clone(), n))
             }
@@ -398,7 +398,7 @@ impl Times<'_> {
         let table = self.table;
         let s = &b.words;
         let why = r.reason;
-        let prev = table.entries.get(&r.key);
+        let prev = table.history(&r.key, now);
         let mut guess = false;
         let d = match why {
             Credit => {

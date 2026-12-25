@@ -6,6 +6,14 @@ use std::collections::{BTreeSet, HashMap};
 
 /// A run is forgotten after this long. 0.1.17 kept some until it restarted.
 pub(super) const KEEP: Duration = Duration::from_secs(35 * 86400);
+const ANSWER_WINDOW: Duration = Duration::from_secs(5 * 60);
+const PROBE_WINDOW: Duration = Duration::from_secs(30 * 60);
+
+// The last instant of day 35 is still eligible.
+fn history_expiry(at: Timestamp) -> Timestamp {
+    at.after(KEEP).after(Duration::from_nanos(1))
+}
+
 pub(super) const MOST: usize = 4096;
 const UNKNOWN: usize = 1024;
 type Runs = HashMap<String, (Timestamp, u32)>;
@@ -23,7 +31,7 @@ impl Rest {
     // Earlier than this the entry can still affect routing or a later rung.
     fn expires(&self) -> Timestamp {
         match self.reason {
-            Reason::Credit | Reason::Quota => self.until.after(KEEP).after(Duration::from_nanos(1)),
+            Reason::Credit | Reason::Quota => history_expiry(self.until),
             Reason::Rate => self.until.after(MINUTE * 30),
             _ => self.until,
         }
@@ -81,9 +89,9 @@ impl RestTable {
                 index.pop_first();
             }
         }
-        // New counters live at least 30 minutes. Schedule the next scan at
-        // that bound or the earliest remaining expiry, including at capacity.
-        let mut next = now.after(MINUTE * 30);
+        // The shortest new counter is a recent answer. Scan then or at the
+        // earliest remaining expiry, including at capacity.
+        let mut next = now.after(ANSWER_WINDOW);
         if self.sweep_at.is_some_and(|at| now < at && at <= next) {
             return;
         }
@@ -94,20 +102,16 @@ impl RestTable {
             next = next.min(until);
             true
         };
-        let retained = |at: Timestamp| at.after(KEEP).after(Duration::from_nanos(1));
         for runs in [&mut self.failures, &mut self.unserved] {
-            runs.retain(|_, (at, _)| keep(retained(*at)));
+            runs.retain(|_, (at, _)| keep(history_expiry(*at)));
         }
         for runs in [&mut self.slow, &mut self.overloads] {
             runs.retain(|_, (at, _)| keep(at.after(MINUTE * 30)));
         }
-        for map in [
-            &mut self.answered,
-            &mut self.lifted,
-            &mut self.probed,
-            &mut self.misses,
-        ] {
-            map.retain(|_, at| keep(retained(*at)));
+        self.answered.retain(|_, at| keep(at.after(ANSWER_WINDOW)));
+        self.probed.retain(|_, at| keep(at.after(PROBE_WINDOW)));
+        for map in [&mut self.lifted, &mut self.misses] {
+            map.retain(|_, at| keep(history_expiry(*at)));
         }
         self.sweep_at = Some(next);
     }
@@ -122,10 +126,14 @@ impl RestTable {
         self.pool(r.reason).insert((r.expires(), r.key.clone()));
         self.entries.insert(r.key.clone(), r);
     }
-    pub(super) fn failures(&self, key: &str) -> u32 {
+    pub(super) fn history(&self, key: &str, now: Timestamp) -> Option<&Rest> {
+        self.entries.get(key).filter(|r| now < r.expires())
+    }
+    pub(super) fn failures(&self, key: &str, now: Timestamp) -> u32 {
         self.failures
             .get(key)
             .or_else(|| self.unserved.get(key))
+            .filter(|(at, _)| now < history_expiry(*at))
             .map_or(0, |(_, n)| *n)
     }
     pub fn get(&self, key: &str, now: Timestamp) -> Option<&Rest> {
@@ -187,8 +195,8 @@ impl RestTable {
             r.by = By::Backoff
         }
         r.until = now.after(exponential(n - 1, options.rest_cap, MINUTE * 10));
-        self.record(r, now);
-        self.entries.get(&key).cloned()
+        self.record(r.clone(), now);
+        Some(r)
     }
     pub fn record(&mut self, r: Rest, now: Timestamp) {
         self.sweep(now);
@@ -319,7 +327,7 @@ impl RestTable {
     pub fn answered_lately(&self, key: &str, now: Timestamp) -> bool {
         self.answered
             .get(provider(key))
-            .is_some_and(|t| now < t.after(MINUTE * 5))
+            .is_some_and(|t| now < t.after(ANSWER_WINDOW))
     }
     pub fn forget_overload(&mut self, t: Target<'_>, now: Timestamp) {
         for key in [t.key, &t.model_key()] {
@@ -350,11 +358,13 @@ impl RestTable {
         }
     }
     pub(super) fn missed(&self, key: &str, now: Timestamp) -> bool {
-        self.misses.contains_key(key)
+        self.misses
+            .get(key)
+            .is_some_and(|at| now < history_expiry(*at))
             || self
                 .probed
                 .get(key)
-                .is_some_and(|at| now < at.after(MINUTE * 30))
+                .is_some_and(|at| now < at.after(PROBE_WINDOW))
     }
     /// Claim due probes once. Pass the returned deadline back to `probed`.
     pub fn due(&mut self, now: Timestamp) -> Vec<(String, Timestamp)> {
@@ -389,7 +399,8 @@ impl RestTable {
             r.probe = probe_at(now, until, r.step);
             return false;
         }
+        let lifted = self.lift(key, now);
         remember(&mut self.probed, key, now, MOST);
-        self.lift(key, now)
+        lifted
     }
 }

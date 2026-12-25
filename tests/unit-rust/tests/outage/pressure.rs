@@ -215,6 +215,102 @@ fn retained_credit_expires_after_the_last_day() {
 }
 
 #[test]
+fn ladders_expire_without_a_sweep() {
+    let copilot = Target {
+        vendor: Vendor::Copilot,
+        agent: "copilot",
+        ..target()
+    };
+    for (t, body, delay) in [
+        (target(), "out of credit", 1800),
+        (copilot, "payment required", 900),
+    ] {
+        let mut table = RestTable::default();
+        let mut at = now();
+        for n in 1..=4 {
+            let r = decide(t, 402, body, at, &table).rest.unwrap();
+            assert_eq!(r.failures, n);
+            let end = r.until;
+            table.record(r, at);
+            at = end;
+        }
+        let last = at + secs(35 * DAY);
+        let old = decide(t, 402, body, last, &table).rest.unwrap();
+        assert_eq!(old.failures, 5);
+        assert!(!old.first);
+        let later = last + Duration::from_nanos(1);
+        let new = decide(t, 402, body, later, &table).rest.unwrap();
+        assert_eq!((new.failures, new.until), (1, later + secs(delay)));
+        assert_eq!(new.first, t.vendor != Vendor::Copilot);
+        table.record(new, later);
+        assert_eq!(table.active(t, later).unwrap().failures, 1);
+    }
+}
+
+#[test]
+fn counts_expire_without_a_sweep() {
+    for (code, body) in [(503, "down"), (404, "model not found")] {
+        let mut table = RestTable::default();
+        let last = climb(&mut table, code, body) - secs(480) + secs(35 * DAY);
+        let old = decide(target(), code, body, last, &table).rest.unwrap();
+        assert_eq!((old.failures, old.until), (5, last + secs(600)));
+        let later = last + Duration::from_nanos(1);
+        let new = decide(target(), code, body, later, &table).rest.unwrap();
+        assert_eq!((new.failures, new.until), (1, later + secs(60)));
+    }
+}
+
+#[test]
+fn answers_free_their_slots_in_five_minutes() {
+    let mut table = RestTable::default();
+    for i in 0..4096 {
+        table.success(
+            Target {
+                key: &format!("p{i}"),
+                ..target()
+            },
+            now(),
+        );
+    }
+    let at = now() + secs(300);
+    table.success(target(), at - Duration::from_nanos(1));
+    assert!(!table.answered_lately(target().key, at));
+    assert_eq!(table.size(), 4096);
+    table.success(target(), at);
+    assert!(table.answered_lately(target().key, at));
+    assert_eq!(table.size(), 1);
+}
+
+#[test]
+fn slow_start_returns_its_own_decision() {
+    let options = Options::default();
+    for existing in [false, true] {
+        let mut table = RestTable::default();
+        let mut credit = one(402, "out of credit").rest.unwrap();
+        let key = format!("{}/{}", target().key, target().model);
+        for i in 0..4096 {
+            credit.key = if existing && i == 0 {
+                key.clone()
+            } else {
+                format!("p{i}")
+            };
+            table.record(credit.clone(), now());
+        }
+        assert!(table.slow_start(target(), now(), &options).is_none());
+        let slow = table.slow_start(target(), now(), &options).unwrap();
+        assert_eq!(
+            (slow.reason, slow.failures, slow.until),
+            (Reason::Slow, 2, now() + secs(60))
+        );
+        assert_eq!(slow.key, key);
+        assert_eq!(
+            table.get(&key, now()).map(|r| r.reason),
+            existing.then_some(Reason::Credit)
+        );
+    }
+}
+
+#[test]
 fn oversize_file_is_not_partially_loaded() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("rests.json");
