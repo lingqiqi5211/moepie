@@ -3,6 +3,7 @@ use super::{
     Body, Bytes, Done, Ended, Failed, Failure, HeaderMap, Held, HoldRules, KeepAlive, Outcome,
     Passing, Protocol,
     events::{self, Event},
+    metadata,
     reader::{PREFIX, Piece, Reader},
     splice::Join,
     timing::Clock,
@@ -213,14 +214,15 @@ impl Attempt {
         // Only a committed stream needs every generated field to encode JSON
         // as events. Reuse its parsed object for counters and classification.
         let parsed = if b.len() > PREFIX && !alive.committed() && !error && !marked {
-            super::metadata::read(&b)
+            metadata::read(&b)
         } else {
             serde_json::from_slice(&b)
         };
         let problem = match &parsed {
             Ok(v) => {
                 events::counters(self.rules.protocol, v, &mut self.usage);
-                Fault::whole(self.rules.vendor, self.status, &self.headers, &b, v)
+                let payload = metadata::payload(self.rules.protocol, v);
+                Fault::whole(self.rules.vendor, self.status, &self.headers, &b, payload)
             }
             Err(_) if error || marked => fault(self.rules.vendor, self.status, &self.headers, &b),
             Err(_) if self.reader.declared_stream || self.rules.whole && !b.is_empty() => {
@@ -247,7 +249,10 @@ impl Attempt {
         }
         if self.rules.empty_fails
             && !self.rules.last
-            && (b.trim_ascii_start().is_empty() || parsed.as_ref().is_ok_and(Fault::empty))
+            && (b.trim_ascii_start().is_empty()
+                || parsed
+                    .as_ref()
+                    .is_ok_and(|v| metadata::empty(self.rules.protocol, v)))
         {
             return self
                 .failure(Failed::Empty, None, b, alive.committed())

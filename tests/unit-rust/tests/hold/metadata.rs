@@ -1,0 +1,107 @@
+use super::*;
+use serde_json::{Value, json};
+
+async fn success(p: Protocol, value: Value) {
+    let raw = value.to_string();
+    for whole in [true, false] {
+        let mut r = rules(p);
+        r.whole = whole;
+        let (wire, o) = collect(ready(attempt(raw.clone(), r).await)).await;
+        assert_eq!(wire.len(), raw.len());
+        assert_eq!(wire, raw);
+        assert_eq!(o.ended, Ended::Complete);
+        assert_eq!((o.usage.input, o.usage.output), (Some(5000), Some(3000)));
+    }
+}
+
+#[tokio::test]
+async fn tool_result_content_can_be_an_object() {
+    success(Messages, json!({"type":"message","content":[
+        {"type":"web_search_tool_result","content":{"type":"web_search_tool_result_error","error_code":"unavailable"}},
+        {"type":"text","text":"x".repeat(1<<20)}],"stop_reason":"end_turn",
+        "usage":{"input_tokens":5000,"output_tokens":3000}})).await;
+}
+
+#[tokio::test]
+async fn compaction_can_carry_a_string() {
+    for n in [1 << 20, 40] {
+        success(
+            Responses,
+            json!({"object":"response","status":"completed","output":[
+            {"type":"compaction","content":"x".repeat(n)}],
+            "usage":{"input_tokens":5000,"output_tokens":3000}}),
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn irrelevant_shapes_do_not_hide_errors() {
+    for extra in [
+        json!({"output":[{"summary":{},"content":42}]}),
+        json!({"content":[{"type":[]}]}),
+        json!({"candidates":[{"finishReason":true,"content":"no"}]}),
+        json!({"choices":[{"finish_reason":{},"message":false}]}),
+        json!({"choices":"ignored"}),
+    ] {
+        let mut v = json!({"type":"response.failed","response":{"error":{"code":429,"message":"busy"}},
+            "padding":"x".repeat(1<<20),"usage":{"output_tokens":17}});
+        v.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let f = failed(attempt(v.to_string(), rules(Responses)).await);
+        assert_eq!((f.kind, f.effective_status), (Failed::StreamError, 429));
+        assert_eq!(f.usage.unwrap().output, Some(17));
+    }
+}
+
+#[tokio::test]
+async fn mixed_choices_keep_status_and_usage() {
+    let raw = json!({"choices":[{"finish_reason":{},"message":42},null,
+        {"message":{"reasoning":"x".repeat(1<<20)},"finish_reason":"error"}],"usage":{"completion_tokens":19}});
+    let f = failed(attempt(raw.to_string(), rules(Chat)).await);
+    assert_eq!(f.kind, Failed::StreamError);
+    assert_eq!(f.usage.unwrap().output, Some(19));
+}
+
+#[tokio::test]
+async fn wrapped_gemini_usage_and_bytes() {
+    for n in [1 << 20, 40] {
+        success(Gemini, json!({"response":{"candidates":[{"content":{"parts":[{"text":"x".repeat(n)}]},"finishReason":"STOP"}],
+            "usageMetadata":{"promptTokenCount":5000,"candidatesTokenCount":3000}}})).await;
+    }
+}
+
+#[tokio::test]
+async fn wrapped_gemini_faults_and_empty() {
+    for n in [40, 1 << 20] {
+        for (inner, kind, status) in [
+            (
+                json!({"candidates":[{"finishReason":"SAFETY"}]}),
+                Failed::Refused,
+                400,
+            ),
+            (
+                json!({"promptFeedback":{"blockReason":"SAFETY"}}),
+                Failed::Refused,
+                400,
+            ),
+            (
+                json!({"candidates":[{"finishReason":"STOP","content":{"parts":[]}}]}),
+                Failed::Empty,
+                502,
+            ),
+            (
+                json!({"error":{"code":429,"message":"busy"}}),
+                Failed::StreamError,
+                429,
+            ),
+        ] {
+            let mut v = json!({"response":inner,"padding":"x".repeat(n)});
+            v["response"]["usageMetadata"] = json!({"promptTokenCount":51});
+            let f = failed(attempt(v.to_string(), rules(Gemini)).await);
+            assert_eq!((f.kind, f.effective_status), (kind, status));
+            assert_eq!(f.usage.unwrap().input, Some(51));
+        }
+    }
+}

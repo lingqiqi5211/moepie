@@ -1,120 +1,147 @@
-//! Project the fields used by outage policy and accounting. In particular,
-//! large reasoning strings, images and tool arguments stay on the wire.
-use serde::Deserialize;
-use serde_json::{Value, json, value::RawValue};
+//! Keep only what outage policy and accounting read. Field shapes vary even
+//! within a single array. Borrow generated values and never decode their text.
+use super::Protocol;
+use moepie_core::outage::Fault;
+use moepie_protocol::array;
+use serde_json::{Value, value::RawValue};
+use std::collections::BTreeMap;
 
-#[derive(Deserialize)]
-struct Envelope<'a> {
-    #[serde(borrow)]
-    choices: Option<Vec<Choice<'a>>>,
-    #[serde(borrow)]
-    candidates: Option<Vec<Candidate<'a>>>,
-    #[serde(borrow)]
-    content: Option<Vec<Part<'a>>>,
-    #[serde(borrow)]
-    output: Option<Vec<Part<'a>>>,
-    #[serde(default)]
-    usage: Value,
-    #[serde(default, rename = "usageMetadata")]
-    gemini: Value,
-    #[serde(default, rename = "promptFeedback")]
-    feedback: Value,
-    #[serde(default)]
-    error: Value,
-    #[serde(default)]
-    status: Value,
-    #[serde(default)]
-    stop_reason: Value,
-    #[serde(default)]
-    stop_details: Value,
-    #[serde(default)]
-    incomplete_details: Value,
-    #[serde(default, rename = "type")]
-    kind: Value,
-}
-#[derive(Deserialize)]
-struct Choice<'a> {
-    #[serde(borrow)]
-    message: Option<Message<'a>>,
-    finish_reason: Option<String>,
-}
-#[derive(Deserialize, Default)]
-struct Message<'a> {
-    #[serde(borrow)]
-    content: Option<&'a RawValue>,
-    #[serde(borrow)]
-    tool_calls: Option<&'a RawValue>,
-    #[serde(borrow)]
-    reasoning: Option<&'a RawValue>,
-    #[serde(borrow)]
-    reasoning_content: Option<&'a RawValue>,
-}
-#[derive(Deserialize)]
-struct Candidate<'a> {
-    #[serde(rename = "finishReason")]
-    finish: Option<String>,
-    #[serde(borrow)]
-    content: Option<Content<'a>>,
-}
-#[derive(Deserialize)]
-struct Content<'a> {
-    #[serde(borrow)]
-    parts: Option<Vec<Part<'a>>>,
-}
-#[derive(Deserialize)]
-struct Part<'a> {
-    #[serde(rename = "type")]
-    kind: Option<String>,
-    #[serde(borrow)]
-    text: Option<&'a RawValue>,
-    #[serde(borrow)]
-    thinking: Option<&'a RawValue>,
-    #[serde(borrow)]
-    refusal: Option<&'a RawValue>,
-    #[serde(borrow)]
-    content: Option<Vec<Part<'a>>>,
-    #[serde(borrow)]
-    summary: Option<Vec<Part<'a>>>,
+type Fields<'a> = BTreeMap<String, &'a RawValue>;
+
+// Fields outside these paths (images, tool arguments, etc.) are skipped.
+// Only the top level and one response wrapper can contain a whole reply.
+#[derive(Clone, Copy)]
+enum Shape {
+    Outer,
+    Reply,
+    Choice,
+    Message,
+    Candidate,
+    Content,
+    Part,
+    Detail,
+    Counters,
+    Breakdown,
+    Status,
 }
 
-// Preserve missing, empty and present values. Never decode generated strings.
-fn marker(v: Option<&RawValue>) -> Option<&'static str> {
-    v.map(|v| match v.get() {
-        "\"\"" | "false" => "",
-        s if s.starts_with(['[', '{']) && s[1..s.len() - 1].trim_ascii().is_empty() => "",
-        _ => "+",
-    })
+fn marker(raw: &str) -> Value {
+    match raw {
+        "null" => Value::Null,
+        "\"\"" | "false" => "".into(),
+        s if s.starts_with(['[', '{']) && s[1..s.len() - 1].trim_ascii().is_empty() => "".into(),
+        _ => "+".into(),
+    }
 }
-fn parts_of(values: Option<Vec<Part<'_>>>) -> Option<Vec<Value>> {
-    values.map(|parts| {
-        parts.into_iter().map(|p| json!({
-        "type":p.kind,"text":marker(p.text),"thinking":marker(p.thinking),
-        "refusal":marker(p.refusal),"content":parts_of(p.content),"summary":parts_of(p.summary)
-    })).collect()
-    })
+
+fn object(raw: &str, shape: Shape) -> Value {
+    if !raw.starts_with('{') {
+        return Value::Null;
+    }
+    serde_json::from_str::<Fields<'_>>(raw)
+        .map(|fields| project(fields, shape))
+        .unwrap_or_default()
+}
+
+fn rows(raw: &str, shape: Shape) -> Value {
+    if !raw.starts_with('[') {
+        return Value::Null;
+    }
+    let items: Vec<&RawValue> = serde_json::from_str(raw).unwrap_or_default();
+    Value::Array(
+        items
+            .into_iter()
+            .map(|item| object(item.get(), shape))
+            .collect(),
+    )
+}
+
+fn project(fields: Fields<'_>, shape: Shape) -> Value {
+    use Shape::*;
+    let mut projected = serde_json::Map::new();
+    for (key, value) in fields {
+        let raw = value.get();
+        let v = match (shape, key.as_str()) {
+            (Outer, "response") => object(raw, Reply),
+            (Outer | Reply, "choices") => rows(raw, Choice),
+            (Outer | Reply, "candidates") => rows(raw, Candidate),
+            (Outer | Reply, "content" | "output") | (Content, "parts") => rows(raw, Part),
+            (Choice, "message") => object(raw, Message),
+            (Candidate, "content") => object(raw, Content),
+            (Part, "content" | "summary") if raw.starts_with('[') => rows(raw, Detail),
+            (Part, "content") if raw.starts_with('"') => marker(raw),
+            (Part | Detail, "text" | "thinking" | "refusal")
+            | (Message, "content" | "tool_calls" | "reasoning" | "reasoning_content") => {
+                marker(raw)
+            }
+            (Outer | Reply | Part, "type")
+            | (Outer | Reply, "status" | "stop_reason")
+            | (Choice, "finish_reason")
+            | (Candidate, "finishReason") => {
+                // Non-string tags have no meaning. A generated blob in a tag
+                // must not force an allocation proportional to the reply.
+                if !raw.starts_with('"') || raw.len() > 1024 {
+                    continue;
+                }
+                serde_json::from_str(raw).unwrap_or_default()
+            }
+            (Outer | Reply, "usage" | "usageMetadata") => object(raw, Counters),
+            (Counters, _) if raw.starts_with('{') => object(raw, Breakdown),
+            (Counters | Breakdown, _) => {
+                // Leave counter names and accounting semantics to UsageAccumulator.
+                let Ok(count) = raw.parse::<u64>() else {
+                    continue;
+                };
+                count.into()
+            }
+            (Outer | Reply, "promptFeedback" | "stop_details" | "incomplete_details") => {
+                object(raw, Status)
+            }
+            (Outer | Reply, "error") if raw.starts_with('{') => object(raw, Status),
+            (Outer | Reply, "error")
+            | (
+                Status,
+                "blockReason" | "category" | "explanation" | "reason" | "message" | "type" | "code"
+                | "status",
+            ) => {
+                if raw.len() > 32 * 1024 {
+                    marker(raw)
+                } else {
+                    serde_json::from_str(raw).unwrap_or_default()
+                }
+            }
+            _ => continue,
+        };
+        projected.insert(key, v);
+    }
+    Value::Object(projected)
 }
 
 pub(super) fn read(raw: &[u8]) -> serde_json::Result<Value> {
-    let v: Envelope = serde_json::from_slice(raw)?;
-    let choices: Vec<_> = v
-        .choices
-        .into_iter()
-        .flatten()
-        .map(|c| {
-            let m = c.message.unwrap_or_default();
-            json!({"finish_reason":c.finish_reason,"message":{
-                "content":marker(m.content),"tool_calls":marker(m.tool_calls),
-                "reasoning":marker(m.reasoning),"reasoning_content":marker(m.reasoning_content)
-            }})
-        })
-        .collect();
-    let candidates: Vec<_> = v.candidates.into_iter().flatten().map(|c| {
-        json!({"finishReason":c.finish,"content":{"parts":parts_of(c.content.and_then(|v|v.parts))}})
-    }).collect();
-    Ok(
-        json!({"choices":choices,"candidates":candidates,"content":parts_of(v.content),
-        "output":parts_of(v.output),"error":v.error,"status":v.status,"type":v.kind,
-        "stop_reason":v.stop_reason,"stop_details":v.stop_details,"incomplete_details":v.incomplete_details,
-        "usage":v.usage,"usageMetadata":v.gemini,"promptFeedback":v.feedback}),
-    )
+    if raw.trim_ascii_start().first() != Some(&b'{') {
+        // Valid non-object JSON carries no reply fields.
+        serde_json::from_slice::<&RawValue>(raw)?;
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(raw).map(|fields| project(fields, Shape::Outer))
+}
+
+pub(super) fn payload(protocol: Protocol, v: &Value) -> &Value {
+    if protocol == Protocol::Gemini && v["response"].is_object() && v["error"].is_null() {
+        &v["response"]
+    } else {
+        v
+    }
+}
+
+pub(super) fn empty(protocol: Protocol, v: &Value) -> bool {
+    let v = payload(protocol, v);
+    // A compacted summary can be the only output and is opaque to the
+    // ordinary text/tool checks. The client still needs that summary.
+    Fault::empty(v)
+        && !(protocol == Protocol::Responses
+            && array(&v["output"]).iter().any(|item| {
+                item["type"] == "compaction"
+                    && item["content"].as_str().is_some_and(|s| !s.is_empty())
+            }))
 }

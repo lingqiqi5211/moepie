@@ -18,6 +18,8 @@ mod http;
 mod lifecycle;
 #[path = "hold/loops.rs"]
 mod loops;
+#[path = "hold/metadata.rs"]
+mod metadata;
 #[path = "hold/oracle.rs"]
 mod oracle;
 #[path = "hold/regressions.rs"]
