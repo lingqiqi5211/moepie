@@ -21,15 +21,22 @@ pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cas
     ]);
     let g = target.launch(providers, None, false).await;
     codex(&g, up, cases).await;
-    glm(&g, up, cases).await;
     routing(&g, up, cases).await;
     up.assert_idle();
 }
 
 pub(super) async fn coding(target: &Target, up: &mut Upstream, cases: &mut Cases) {
     let scheme = if target.legacy { "http" } else { "https" };
-    let providers = json!([{"id":"z","name":"GLM","key":"fixture-z","models":["m1"],"chat":format!("{scheme}://open.bigmodel.cn/api/paas/v4")}]);
+    let mut providers = json!([
+        {"id":"z","name":"GLM","key":"fixture-z","models":["m1"],"chat":format!("{scheme}://open.bigmodel.cn/api/paas/v4")},
+        {"id":"za","name":"Zai","key":"fixture-za","models":["m1"],"responses":format!("{scheme}://api.z.ai/api/v1")},
+        {"id":"responses","name":"Responses","key":"fixture-r","models":["m1"],"responses":format!("{}/v1",up.url)}
+    ]);
+    if target.legacy {
+        providers[1]["proxy"] = json!(up.url);
+    }
     let g = target.vendor(providers, &up.url).await;
+    glm(&g, up, cases).await;
     let ask = || g.post(CHAT, &Chat.input("z/m1", false).to_string());
     let problem = reply(
         429,

@@ -1,5 +1,7 @@
 //! API-key compatibility decisions. Keep transport and per-provider state in the gateway.
 mod body;
+mod envelope;
+pub use envelope::Envelope;
 mod history;
 mod messages;
 mod schema;

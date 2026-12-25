@@ -35,7 +35,7 @@ separate runner test checks that 256 KiB of diagnostics cannot block exit.
 ## What the test counts
 
 `gateway_contract` is **one** Rust integration test. The reference runs 473
-scenarios (390 shared and 83 reference only). The workspace CLI and gateway fixture run the same
+scenarios (392 shared and 81 reference only). The workspace CLI and gateway fixture run the same
 390 and 393 local checks, plus one SIGTERM check on Unix. Each scenario is
 recorded once after its assertions.
 Readiness polls, retries, individual stream frames and assertions do not count
@@ -154,7 +154,6 @@ format is needed.
 | --- | ---: | --- |
 | Catalogs, quota and usage views, session routing, `/me` | 20 | `gateway.go`, `ollama_test.go`, `caller_usage_test.go` |
 | Method, body and protocol errors | 15 | `gateway_test.go`, `count_tokens_test.go` |
-| Z.ai error envelope and unrelated host control | 2 | `internal/provider/zhipu_coding.go`, `glm_coding_key_test.go` |
 | Antigravity region refusal vs quota exhaustion, fallback and next selection | 2 | `region_fallback_test.go`, `agy_quota_test.go` |
 | Codex 272K catalog, effort updates for two protocols, native and summarized compaction | 5 | `codex_catalog.go`, `codex_effort_change_test.go`, `native_compaction.go` |
 | Ollama chat and generation, JSON and streaming | 4 | `ollama_chat_test.go` |
@@ -162,7 +161,7 @@ format is needed.
 | Fallback for ten HTTP statuses and a follow-up during cooldown | 11 | `fallback_test.go` |
 | Web cookie exchange, provider list and three login actions before and after sign-in | 9 | `internal/gui/web_test.go`, `internal/gui/web.go` |
 
-[Vendor checks](tests/baseline/vendors.rs) use synthetic keys. A loopback
+[Vendor checks](tests/baseline/vendors.rs) use synthetic keys. Both versions check the Z.ai error envelope and an unrelated host control. A loopback
 HTTP proxy receives the two GLM host names as absolute URIs for host matching.
 It never forwards traffic and rejects CONNECT, including balance probes.
 The workspace Coding Plan cases launch the gateway test executable with the

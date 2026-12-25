@@ -131,12 +131,14 @@ pub(super) fn compress(request: &mut reqwest::Request) -> Transport {
 }
 
 pub(super) struct Transport {
+    envelope: Option<quirks::Envelope>,
     gzip: bool,
     coding: Option<String>,
 }
 impl Transport {
     pub fn new(rules: Rules<'_>, path: &str) -> Self {
         Self {
+            envelope: rules.envelope(),
             gzip: rules.gzip(),
             coding: rules.coding_path(path),
         }
@@ -233,7 +235,7 @@ impl Learned {
         let (client, request) = builder.build_split();
         let mut request = request.map_err(|_| SendError::Transport)?;
         let transport = compress(&mut request);
-        self.negotiate(id, client, request, transport.coding).await
+        self.negotiate(id, client, request, &transport).await
     }
     pub(super) async fn prepared(
         &self,
@@ -244,16 +246,17 @@ impl Learned {
         let (client, request) = builder.build_split();
         let mut request = request.map_err(|_| SendError::Transport)?;
         transport.encode(&mut request);
-        self.negotiate(id, client, request, transport.coding.clone())
-            .await
+        self.negotiate(id, client, request, transport).await
     }
     async fn negotiate(
         &self,
         id: &str,
         client: reqwest::Client,
         mut request: reqwest::Request,
-        coding: Option<String>,
+        transport: &Transport,
     ) -> Result<Response, SendError> {
+        let coding = &transport.coding;
+        let execute = |client, request| execute(client, request, transport.envelope);
         let both = request.headers().contains_key(AUTHORIZATION)
             && request.headers().contains_key("x-api-key");
         if !both && coding.is_none() {
@@ -281,7 +284,7 @@ impl Learned {
             single(&mut request, mode);
             return execute(&client, request).await;
         }
-        if plan && let Some(path) = &coding {
+        if plan && let Some(path) = coding {
             request.url_mut().set_path(path);
             return execute(&client, request).await;
         }
@@ -311,7 +314,7 @@ impl Learned {
         {
             let (first, retry) = inspect(first, quirks::coding_refused).await;
             if retry {
-                request.url_mut().set_path(&path);
+                request.url_mut().set_path(path);
                 if let Ok(r) = execute(&client, request).await
                     && r.status().is_success()
                 {
