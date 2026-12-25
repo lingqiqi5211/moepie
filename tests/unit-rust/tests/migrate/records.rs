@@ -125,6 +125,11 @@ fn padded_key_keeps_its_proxy_and_history() {
     assert_eq!(json(v2.join("key-ids.json"))["r"][ID], key["id"]);
     assert_eq!(key_of_call(&v2), key["id"].as_str().unwrap());
     assert_eq!(p["accounts"], json!({}));
+    assert!(
+        fs::read_to_string(v2.join("migration.txt"))
+            .unwrap()
+            .contains("dropped repeated API keys")
+    );
 }
 
 #[test]

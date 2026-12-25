@@ -40,6 +40,44 @@ fn late_gate_survives_interrupted_stop_and_snapshot() {
 }
 
 #[test]
+fn late_gate_survives_interrupted_gate_acquisition_without_leaving_our_own() {
+    let (_tmp, env) = sandbox("standard");
+    let probe = Control::default();
+    probe.job(&env).import_legacy(false).unwrap();
+    let at = 1 + probe
+        .events
+        .borrow()
+        .iter()
+        .position(|&e| e == "gate.locked")
+        .unwrap();
+    let (tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    let before = image(&root);
+    assert!(run(tmp.path(), "import", at));
+    assert!(root.join(".moepie-runtime/gate").exists());
+    assert!(Control::default().job(&env).recover().unwrap());
+    assert_eq!(image(&root), before);
+}
+
+#[test]
+fn late_gate_survives_a_refused_stop_with_only_the_directory() {
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    let dir = root.join(".moepie-runtime");
+    let c = Control::default();
+    *c.hook.borrow_mut() = Some((
+        "startup.disable",
+        Box::new(move || fs::create_dir(dir).unwrap()),
+    ));
+    c.busy.set(true);
+    assert_eq!(c.job(&env).import_legacy(false), Err(Error::Busy));
+    assert_eq!(
+        fs::read_dir(root.join(".moepie-runtime")).unwrap().count(),
+        0
+    );
+}
+
+#[test]
 fn late_gate_survives_a_refused_stop() {
     let (_tmp, env) = sandbox("standard");
     let root = env.locate().unwrap().unwrap();
