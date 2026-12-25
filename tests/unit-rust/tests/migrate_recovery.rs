@@ -13,6 +13,8 @@ use std::{
 
 #[path = "migrate/restore.rs"]
 mod restore;
+#[path = "migrate/snapshots.rs"]
+mod snapshots;
 #[path = "migrate/support.rs"]
 mod support;
 use support::*;

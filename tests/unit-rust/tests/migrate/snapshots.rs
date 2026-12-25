@@ -1,0 +1,331 @@
+use super::*;
+use std::collections::BTreeSet;
+
+const PREFIX: &str = "moepie-0.1.x-";
+fn copies(root: &Path) -> BTreeSet<PathBuf> {
+    fs::read_dir(root.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(PREFIX))
+        .collect()
+}
+fn index(root: &Path) -> PathBuf {
+    root.with_file_name("moepie.moepie-failures.json")
+}
+fn failed(env: &Environment) -> PathBuf {
+    let root = env.locate().unwrap().unwrap();
+    let before = copies(&root);
+    let c = Control::default();
+    let mut job = c.job(env);
+    job.steps = &[&Reject];
+    assert_eq!(job.import_legacy(false), Err(Error::Verify));
+    finished(&c, &root);
+    let new: Vec<_> = copies(&root).difference(&before).cloned().collect();
+    assert_eq!(new.len(), 1);
+    new.into_iter().next().unwrap()
+}
+struct Reject;
+impl Step for Reject {
+    fn check(&self, _: &Path) -> Result<u64> {
+        Ok(0)
+    }
+    fn install(&self, _: &Path, _: &Path) -> Result<()> {
+        Err(Error::Verify)
+    }
+    fn verify(&self, _: &Path) -> Result<()> {
+        unreachable!()
+    }
+}
+#[test]
+fn snapshots_keep_only_the_latest_failure_and_all_successes() {
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    let before = image(&root);
+    let old = failed(&env);
+    let old_image = image(&old);
+    let c = Control::default();
+    let job = c.job(&env);
+    job.import_legacy(false).unwrap();
+    let good = copies(&root).into_iter().find(|p| p != &old).unwrap();
+    let permanent = image(&good);
+    job.rollback().unwrap();
+    assert_eq!(image(&old), old_image);
+    let second = failed(&env);
+    assert!(!old.exists());
+    let latest = failed(&env);
+    assert!(!second.exists());
+    assert_eq!(copies(&root), [good.clone(), latest.clone()].into());
+    assert_eq!(image(&latest.join("data")), before);
+    assert_eq!(image(&good), permanent);
+    assert_eq!(image(&root), before);
+    assert_eq!(json(index(&root))["entries"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn snapshots_require_independent_matching_proofs() {
+    for name in [
+        "rename",
+        "manifest.json",
+        "startup.json",
+        "failed.json",
+        "missing",
+        "mismatched",
+        "syntax",
+        "unapproved",
+        "data/providers.json",
+        "data/cache/extra",
+        "unknown",
+        "index",
+        "owner",
+    ] {
+        let (_tmp, env) = sandbox("standard");
+        let root = env.locate().unwrap().unwrap();
+        let mut old = failed(&env);
+        match name {
+            "rename" => {
+                let other = old.with_file_name(format!("{PREFIX}20260101-123456-0123456789abcdef"));
+                fs::rename(&old, &other).unwrap();
+                old = other;
+            }
+            "mismatched" => {
+                let mut proof = json(old.join("failed.json"));
+                proof["id"] = "20260101-123456-0123456789abcdef".into();
+                fs::write(old.join("failed.json"), proof.to_string()).unwrap();
+            }
+            "syntax" => {
+                let mut proof = json(old.join("failed.json"));
+                let mut doc = json(index(&root));
+                let id = "a0260101-123456-0123456789abcdef";
+                proof["id"] = id.into();
+                doc["entries"][0] = proof.clone();
+                fs::write(old.join("failed.json"), proof.to_string()).unwrap();
+                fs::write(index(&root), doc.to_string()).unwrap();
+                let other = old.with_file_name(format!("{PREFIX}{id}"));
+                fs::rename(&old, &other).unwrap();
+                old = other;
+            }
+            "unapproved" => {
+                let id = json(old.join("failed.json"))["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                let other = old.with_file_name(format!("moepie-pruning-{id}"));
+                fs::rename(&old, &other).unwrap();
+                old = other;
+            }
+            "missing" => fs::remove_file(old.join("failed.json")).unwrap(),
+            "index" => fs::remove_file(index(&root)).unwrap(),
+            "owner" => {
+                let mut doc = json(index(&root));
+                doc["root"] = "elsewhere".into();
+                fs::write(index(&root), doc.to_string()).unwrap();
+            }
+            "data/cache/extra" => {
+                fs::create_dir_all(old.join("data/cache")).unwrap();
+                fs::write(old.join(name), "not copied").unwrap();
+            }
+            _ => fs::write(old.join(name), "altered").unwrap(),
+        }
+        let kept = image(&old);
+        let before = image(&root);
+        let latest = failed(&env);
+        assert_eq!(image(&old), kept, "{name}");
+        assert_eq!(image(&root), before);
+        assert_eq!(image(&latest.join("data")), before);
+    }
+}
+
+#[test]
+fn snapshots_never_follow_links_or_junctions() {
+    for name in [
+        "",
+        "data",
+        "data/library",
+        "manifest.json",
+        "failed.json",
+        "index",
+    ] {
+        let (tmp, env) = sandbox("standard");
+        let root = env.locate().unwrap().unwrap();
+        fs::create_dir_all(root.join("library")).unwrap();
+        fs::write(root.join("library/keep"), "mine").unwrap();
+        let old = failed(&env);
+        let path = match name {
+            "" => old.clone(),
+            "index" => index(&root),
+            _ => old.join(name),
+        };
+        let outside = tmp.path().join("outside");
+        if path.is_dir() {
+            fs::rename(&path, &outside).unwrap();
+        } else {
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&outside).unwrap();
+            fs::write(outside.join("keep"), "mine").unwrap();
+        }
+        link(&outside, &path);
+        let before = image(&outside);
+        let original = image(&root);
+        failed(&env);
+        assert_eq!(image(&outside), before, "{name}");
+        assert_eq!(image(&root), original);
+        assert!(fs::read_link(path).is_ok());
+    }
+}
+
+fn boundary(event: &str) -> usize {
+    let (_tmp, env) = sandbox("standard");
+    let c = Control::default();
+    c.job(&env).import_legacy(false).unwrap();
+    1 + c.events.borrow().iter().position(|e| *e == event).unwrap()
+}
+
+#[test]
+fn snapshots_wait_for_a_complete_replacement_and_recovery() {
+    for event in ["copy.partial", "rename.after", "commit.before"] {
+        let (tmp, env) = sandbox("standard");
+        let root = env.locate().unwrap().unwrap();
+        let old = failed(&env);
+        let before = image(&old);
+        let original = image(&root);
+        assert!(run(tmp.path(), "import", boundary(event)));
+        let c = Control::default();
+        let job = c.job(&env);
+        assert_eq!(job.import_legacy(true), Err(Error::Recovery));
+        assert_eq!(image(&old), before);
+        assert!(job.recover().unwrap());
+        assert_eq!(copies(&root).len(), 1);
+        assert_eq!(old.exists(), event == "copy.partial");
+        assert_eq!(image(&root), original);
+    }
+}
+
+#[test]
+fn snapshots_recheck_new_data_before_pruning() {
+    let (tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    let old = failed(&env);
+    let before = image(&old);
+    assert!(run(tmp.path(), "import", boundary("commit.before")));
+    let latest = copies(&root).into_iter().find(|p| p != &old).unwrap();
+    fs::write(latest.join("data/providers.json"), "damaged").unwrap();
+    let c = Control::default();
+    assert!(c.job(&env).recover().unwrap());
+    assert_eq!(image(&old), before);
+    assert_eq!(
+        fs::read(latest.join("data/providers.json")).unwrap(),
+        b"damaged"
+    );
+    assert!(c.events.borrow().contains(&"snapshot.cleanup.warning"));
+    incomplete(&root);
+}
+
+fn incomplete(root: &Path) {
+    assert_eq!(
+        json(index(root))["report"],
+        "Failed snapshot cleanup incomplete. Check private backups."
+    );
+}
+
+fn prepare(at: usize) -> (tempfile::TempDir, Environment, PathBuf, PathBuf) {
+    let (tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    let old = failed(&env);
+    assert!(run(tmp.path(), "import", at));
+    let new = copies(&root).into_iter().find(|p| p != &old).unwrap();
+    (tmp, env, root, new)
+}
+fn cleanup_events(at: usize) -> Vec<&'static str> {
+    let (_tmp, env, _, _) = prepare(at);
+    let c = Control::default();
+    assert!(c.job(&env).recover().unwrap());
+    c.events.into_inner()
+}
+
+#[test]
+fn snapshots_resume_through_each_cleanup_boundary() {
+    let at = boundary("commit.before");
+    let events = cleanup_events(at);
+    let first = events.iter().position(|e| *e == "startup.restore").unwrap() + 1;
+    assert!(events[first..].contains(&"snapshot.metadata"));
+    each(events.len() - first, |n| {
+        let (tmp, env, root, new) = prepare(at);
+        let original = image(&new.join("data"));
+        assert!(run(tmp.path(), "recover", first + n));
+        let c = Control::default();
+        let job = c.job(&env);
+        job.recover().unwrap();
+        assert!(!job.recover().unwrap());
+        assert_eq!(copies(&root), [new.clone()].into(), "{n}");
+        assert_eq!(image(&root), original);
+        assert_eq!(image(&new.join("data")), original);
+        assert_eq!(
+            json(index(&root))["entries"][0],
+            json(new.join("failed.json"))
+        );
+        assert!(
+            !fs::read_dir(root.parent().unwrap()).unwrap().any(|e| e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("pruning"))
+        );
+    });
+}
+
+#[test]
+fn snapshots_only_resume_matching_survivors() {
+    let at = boundary("commit.before");
+    let events = cleanup_events(at);
+    let stop = 1 + events.iter().rposition(|e| *e == "cleanup.before").unwrap();
+    for corrupt in [false, true] {
+        let (tmp, env, root, new) = prepare(at);
+        assert!(run(tmp.path(), "recover", stop));
+        let retired = sibling(&root, "moepie-pruning-");
+        fs::remove_file(retired.join("data/usage.jsonl")).unwrap();
+        if corrupt {
+            fs::write(retired.join("data/providers.json"), "unexpected").unwrap();
+        }
+        let kept = image(&retired);
+        let c = Control::default();
+        assert!(c.job(&env).recover().unwrap());
+        assert_eq!(retired.exists(), corrupt);
+        if corrupt {
+            assert_eq!(image(&retired), kept);
+            incomplete(&root);
+        }
+        assert_eq!(image(&root), image(&new.join("data")));
+    }
+}
+
+#[test]
+fn snapshots_report_cleanup_errors_without_changing_the_upgrade_error() {
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    let old = failed(&env);
+    let before = image(&old);
+    let original = image(&root);
+    let c = Control::default();
+    let mut job = c.job(&env);
+    job.steps = &[&Reject];
+    let id = json(old.join("failed.json"))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let blocked = old.with_file_name(format!("moepie-pruning-{id}"));
+    let obstruction = blocked.clone();
+    *c.hook.borrow_mut() = Some((
+        "snapshot.retire",
+        Box::new(move || fs::write(obstruction, "foreign").unwrap()),
+    ));
+    assert_eq!(job.import_legacy(false), Err(Error::Verify));
+    assert_eq!(fs::read(&blocked).unwrap(), b"foreign");
+    assert_eq!(image(&old), before);
+    assert!(c.events.borrow().contains(&"snapshot.cleanup.warning"));
+    incomplete(&root);
+    assert_eq!(json(index(&root))["entries"].as_array().unwrap().len(), 2);
+    fs::remove_file(blocked).unwrap();
+    let latest = failed(&env);
+    assert_eq!(copies(&root), [latest].into());
+    assert_eq!(image(&root), original);
+}

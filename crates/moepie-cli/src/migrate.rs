@@ -11,6 +11,12 @@ impl Progress for Console {
     fn stage(&self, stage: Stage) {
         eprintln!("migration: {stage:?}");
     }
+    fn checkpoint(&self, operation: &'static str) -> Result<()> {
+        if operation == "snapshot.cleanup.warning" {
+            eprintln!("migration: failed snapshot cleanup incomplete, check private backups");
+        }
+        Ok(())
+    }
     fn usage(&self, bytes: u64, total: u64) {
         eprintln!("usage: {bytes}/{total} bytes");
     }

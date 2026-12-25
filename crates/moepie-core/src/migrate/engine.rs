@@ -52,6 +52,8 @@ pub(super) struct Transaction {
     pub gate: bool,
     pub log: bool,
     pub publishing: bool,
+    #[serde(default)]
+    snapshot: Option<failed::Proof>,
 }
 
 pub(super) fn json(value: &impl Serialize) -> Result<Vec<u8>> {
@@ -270,6 +272,7 @@ impl Migration<'_> {
             gate: true,
             log: exists(&root.join(LOG))?,
             publishing: false,
+            snapshot: None,
         })
     }
     pub(super) fn stop(&self, root: &Path, tx: &Transaction) -> Result<()> {
@@ -320,6 +323,13 @@ impl Migration<'_> {
         tree::put(&probe, b"probe\n", p)?;
         fs::hard_link(&probe, work.join("linked")).map_err(|_| Error::Volume)?;
         let receipt = self.freeze(root, &work.join("snapshot"), &plan, &tx)?;
+        // Persist the hashes before rename. A crash immediately afterwards
+        // already leaves a complete snapshot, even before v2 publication.
+        if exists(&snapshot)? {
+            return Err(Error::Conflict);
+        }
+        tx.snapshot = Some(failed::Proof::new(&receipt));
+        tree::atomic(&journal(root)?, &json(&tx)?, p)?;
         tree::rename(&work.join("snapshot"), &snapshot, p)?;
         p.stage(Stage::Install);
         tx.publishing = true;
@@ -547,9 +557,13 @@ impl Migration<'_> {
                 runtime: tx.runtime,
             };
             drop_runtime(root, had);
+            let published = !exists(&work.join("snapshot"))?;
             cleanup(&work, p)?;
             p.checkpoint("startup.restore")?;
             self.host.restore(root, Version::Legacy, &tx.startup)?;
+            if published && let Some(proof) = tx.snapshot {
+                failed::retain(root, &tx.id, proof, p);
+            }
         }
         remove(&record, p)?;
         Ok(true)

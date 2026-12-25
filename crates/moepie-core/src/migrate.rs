@@ -38,6 +38,7 @@ pub enum Error {
 mod attribution;
 pub use attribution::Attribution;
 mod engine;
+mod failed;
 mod host;
 pub use host::SystemHost;
 mod ledger;

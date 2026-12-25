@@ -67,13 +67,13 @@ fn rebuildable(rel: &Path) -> bool {
 }
 
 pub(super) fn walk(root: &Path) -> Result<Manifest> {
-    list(root, false)
+    list(root, Contents::Legacy)
 }
 
 /// Whether the 0.1.x files are still what was frozen, apart from what this
 /// upgrade adds beside them. Catches a writer that holds no lease.
 pub(super) fn untouched(root: &Path, files: &Manifest) -> Result<bool> {
-    let mut now = list(root, true)?;
+    let mut now = list(root, Contents::Live)?;
     for added in [".moepie-runtime/gate", ".moepie-runtime", "usage.jsonl"] {
         let added = Path::new(added);
         // Ours are empty. Anything inside came from someone else.
@@ -86,19 +86,19 @@ pub(super) fn untouched(root: &Path, files: &Manifest) -> Result<bool> {
 
 /// Windows needs a privilege to make a link, so a copy there lacks them.
 /// The manifest names each one, and `relink` moves the originals back.
-fn agrees(copy: &Path, files: &Manifest) -> Result<bool> {
-    let found = walk(copy)?;
-    Ok(found
+fn compare(found: &Manifest, files: &Manifest) -> Result<()> {
+    if found
         .iter()
-        .eq(files.iter().filter(|(_, f)| cfg!(unix) || f.link.is_none())))
-}
-
-pub(super) fn verify(copy: &Path, files: &Manifest) -> Result<()> {
-    if agrees(copy, files)? {
+        .eq(files.iter().filter(|(_, f)| cfg!(unix) || f.link.is_none()))
+    {
         Ok(())
     } else {
         Err(Error::Verify)
     }
+}
+
+pub(super) fn verify(copy: &Path, files: &Manifest) -> Result<()> {
+    compare(&walk(copy)?, files)
 }
 
 /// Links that neither the copy nor the tree moved aside can supply.
@@ -133,13 +133,43 @@ pub(super) fn relink(moved: &Path, root: &Path, files: &Manifest, p: &dyn Progre
     Ok(())
 }
 
-fn list(root: &Path, skip_new: bool) -> Result<Manifest> {
+enum Contents {
+    Legacy,
+    Live,
+    Snapshot,
+}
+
+/// Deletion must also account for files the importer would normally skip.
+/// After a verified rename, a crash can leave a subset of the copied data.
+pub(super) fn check_removal(root: &Path, files: &Manifest, partial: bool) -> Result<()> {
+    let found = list(root, Contents::Snapshot)?;
+    if !partial {
+        return compare(&found, files);
+    }
+    for (rel, mut entry) in found {
+        let expected = files.get(&rel).ok_or(Error::Verify)?;
+        // make_removable may have granted the owner access to a directory.
+        if cfg!(unix)
+            && expected.hash.is_none()
+            && expected.link.is_none()
+            && entry.mode == expected.mode | 0o700
+        {
+            entry.mode = expected.mode;
+        }
+        if &entry != expected {
+            return Err(Error::Verify);
+        }
+    }
+    Ok(())
+}
+
+fn list(root: &Path, contents: Contents) -> Result<Manifest> {
     validate(root)?;
     let mut files = Manifest::new();
     let mut todo = vec![PathBuf::new()];
     while let Some(rel) = todo.pop() {
         let path = root.join(&rel);
-        if skip_new && rel == Path::new("v2") {
+        if matches!(contents, Contents::Live) && rel == Path::new("v2") {
             continue;
         }
         let meta = fs::symlink_metadata(&path)?;
@@ -161,7 +191,10 @@ fn list(root: &Path, skip_new: bool) -> Result<Manifest> {
         }
         regular(&meta)?;
         if meta.is_dir() {
-            if !rel.as_os_str().is_empty() && rebuildable(&rel) {
+            if !matches!(contents, Contents::Snapshot)
+                && !rel.as_os_str().is_empty()
+                && rebuildable(&rel)
+            {
                 continue;
             }
             for entry in fs::read_dir(&path)? {
