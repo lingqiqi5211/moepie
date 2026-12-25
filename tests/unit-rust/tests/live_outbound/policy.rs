@@ -98,16 +98,47 @@ async fn only_the_failed_handle_is_retired_before_headers() {
     assert!(!matches!(addr.port(), 3425 | 3430));
     let url: Url = format!("http://{addr}/").parse().unwrap();
     let clients = Arc::new(Clients::new("direct"));
-    let origin = || clients.cached(clients.route(&url, None).unwrap()).unwrap();
+    // Keep Tokio from jumping to the deadline before loopback I/O completes.
+    let active = async {
+        for _ in 0..250_000 {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        () = active => panic!("loopback request failed to progress"),
+        () = check_retirement(&clients, &listener, &url) => (),
+    }
+    let polled = Cell::new(false);
+    let late = before_headers(Some(Instant::now()), async { polled.set(true) }).await;
+    assert_eq!(late, Err(SendError::Timeout));
+    assert!(!polled.get());
+    let request = Request::new(Method::GET, url);
+    assert_eq!(
+        clients
+            .send_until(request, None, Instant::now())
+            .await
+            .unwrap_err(),
+        SendError::Timeout
+    );
+}
+
+async fn check_retirement(clients: &Arc<Clients>, listener: &tokio::net::TcpListener, url: &Url) {
+    let origin = || clients.cached(clients.route(url, None).unwrap()).unwrap();
     for mode in ["timeout", "network", "replaced"] {
         let original = origin();
         let owner = clients.clone();
         let req = Request::new(Method::GET, url.clone());
         let until = Instant::now() + Duration::from_secs(5);
-        let op = tokio::spawn(async move { owner.send_until(req, None, until).await });
-        let (stream, _) = listener.accept().await.unwrap();
+        let mut op = tokio::spawn(async move { owner.send_until(req, None, until).await });
+        let (stream, _) = tokio::select! {
+            result = listener.accept() => result.unwrap(),
+            result = &mut op => panic!("request ended before accept: {result:?}"),
+        };
+        let mut byte = [0];
+        assert_eq!(stream.peek(&mut byte).await.unwrap(), 1);
+        assert_eq!(byte, *b"G");
         if mode == "replaced" {
-            clients.retire(&url, None).unwrap();
+            clients.retire(url, None).unwrap();
         }
         let current = origin();
         if mode == "network" {
@@ -127,16 +158,4 @@ async fn only_the_failed_handle_is_retired_before_headers() {
         assert!(!Arc::ptr_eq(&original, &origin()));
         assert_eq!(Arc::ptr_eq(&current, &origin()), mode == "replaced");
     }
-    let polled = Cell::new(false);
-    let late = before_headers(Some(Instant::now()), async { polled.set(true) }).await;
-    assert_eq!(late, Err(SendError::Timeout));
-    assert!(!polled.get());
-    let request = Request::new(Method::GET, url);
-    assert_eq!(
-        clients
-            .send_until(request, None, Instant::now())
-            .await
-            .unwrap_err(),
-        SendError::Timeout
-    );
 }
