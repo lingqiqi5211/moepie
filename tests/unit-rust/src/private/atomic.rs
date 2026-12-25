@@ -109,6 +109,13 @@ mod windows {
             return;
         }
         symlink_dir(r"real\deep", root.join("local")).unwrap();
+        // `\dir` starts at the root of the volume, not at the link's folder.
+        let plain = root.to_str().unwrap();
+        let from_root = Path::new(plain.split_once(':').unwrap().1);
+        symlink_dir(from_root.join(r"real\deep"), root.join("rooted")).unwrap();
+        let dotted = root.join("dotted");
+        symlink_file(from_root.join(r"real\deep\..\keys"), &dotted).unwrap();
+        check(&dotted, root);
         let verbatim = root.canonicalize().unwrap();
         assert!(verbatim.as_os_str().to_string_lossy().starts_with(r"\\?\"));
         for (name, dir) in [
@@ -116,6 +123,7 @@ mod windows {
             ("junction", "junction"),
             ("sym", "sym"),
             ("local", "local"),
+            ("rooted", "rooted"),
         ] {
             let second = Path::new(dir).join("second");
             let relative = format!("relative-{name}");

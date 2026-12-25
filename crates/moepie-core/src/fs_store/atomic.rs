@@ -111,7 +111,7 @@ pub(super) fn link_target(path: &Path) -> io::Result<PathBuf> {
             return Ok(path);
         };
         #[cfg(windows)]
-        if next.is_relative()
+        if from_folder(&next)
             && next
                 .components()
                 .any(|c| c == std::path::Component::ParentDir)
@@ -123,6 +123,17 @@ pub(super) fn link_target(path: &Path) -> io::Result<PathBuf> {
         path = path.parent().unwrap_or(Path::new("")).join(next);
     }
     Err(io::Error::other("too many symbolic links"))
+}
+
+/// Whether a link's target starts at the link's own folder. `is_relative` also
+/// says so for `\dir`, which starts at the root of the volume.
+#[cfg(windows)]
+fn from_folder(target: &Path) -> bool {
+    use std::path::Component;
+    !matches!(
+        target.components().next(),
+        Some(Component::Prefix(_) | Component::RootDir)
+    )
 }
 
 // Keep `..` out of Win32 normalization until Windows expands the link.
@@ -168,7 +179,12 @@ fn relative_target(link: &Path, next: &Path) -> io::Result<PathBuf> {
             && let Ok(target) = fs::read_link(&current)
             && target.is_relative()
         {
-            return Ok(expanded(&current, &target)?.join(parts.as_path()));
+            let dir = if from_folder(&target) {
+                expanded(&current, &target)?
+            } else {
+                current.join(target)
+            };
+            return Ok(dir.join(parts.as_path()));
         }
     }
     expanded(&path, next)
