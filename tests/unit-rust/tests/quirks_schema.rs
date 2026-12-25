@@ -170,6 +170,36 @@ fn compact_unions_on_routers_take_a_type_and_the_new_keyword() {
     }
 }
 
+#[test]
+fn gemini_types_cua_driver_unions_and_items_before_enum() {
+    let schema = include_str!("../fixtures/cua-driver-drag.json").trim();
+    let want = schema
+        .replace(r#""scope":{"const""#, r#""scope":{"type":"string","const""#)
+        .replace(
+            r#""target":{"anyOf":[{"description""#,
+            r#""target":{"type":"object","anyOf":[{"type":"object","description""#,
+        );
+    let rows = r#"{"type":"object","properties":{"display":{"description":"columns","items":{"type":"string"},"enum":["name","size"]},"filter":{"properties":{"q":{"type":"string"}},"const":"x"},"m":{"enum":["a","b"]}}}"#;
+    let typed = rows
+        .replace(r#""display":{"#, r#""display":{"type":"array","#)
+        .replace(r#""filter":{"#, r#""filter":{"type":"object","#)
+        .replace(r#""m":{"#, r#""m":{"type":"string","#);
+    for (schema, want) in [(schema, want), (rows, typed)] {
+        for tool in [
+            r#"{"tools":[{"type":"function","function":{"name":"f","parameters":@}}]}"#,
+            r#"{"tools":[{"type":"function","name":"f","parameters":@}]}"#,
+            r#"{"tools":[{"name":"f","input_schema":@}]}"#,
+        ] {
+            let body = tool.replace('@', schema);
+            assert_eq!(
+                rewrite("relay.test", "google/gemini-3.8-flash", &body),
+                tool.replace('@', &want)
+            );
+            assert_eq!(rewrite("relay.test", "openai/gpt-5.5", &body), body);
+        }
+    }
+}
+
 // A type inside a negation or a condition would turn the rule round. What
 // Vertex cannot hold is still removed there.
 #[test]
@@ -197,5 +227,40 @@ fn gemini_shapes_negations_and_conditions_without_typing_them() {
         let sent: Value =
             serde_json::from_str(&rewrite("relay.test", "google/gemini-3", &body(from))).unwrap();
         assert_eq!(sent, serde_json::from_str::<Value>(&body(to)).unwrap());
+    }
+}
+
+#[test]
+fn deepseek_patterns_keep_special_names_punctuation_and_large_numbers() {
+    let raw = r#" { "id":9007199254740993, "b_key":"val", "a_key":1.0,
+  "tools": [ {"name":"Artifact","description":"Writes <tags> & &amp; entities","input_schema":{"type":"object","properties":{
+    "a\\b":{"type":"string","pattern":"^[^\\0]*$"},
+    ":x":{"pattern":"\\0"},
+    "@special":{"pattern":"\\0"},
+    "a|b":{"pattern":"\\0"},
+    "plain":{"pattern":"^https?://.*$"}}}} ],
+  "messages":[{"role":"user","content":"hello <world> & \\0"}] } "#;
+    let (tools, rest) = raw.split_once("\"messages\"").unwrap();
+    let fixed = format!("{}\"messages\"{rest}", tools.replace(r"\\0", r"\\u0000"));
+    assert_eq!(fixed.matches("u0000").count(), 4);
+    for (host, preset, want) in [
+        ("api.deepseek.com", "", fixed.as_str()),
+        ("relay.test", "deepseek", &fixed),
+        ("localhost", "deepseek", &fixed),
+        ("relay.test", "", raw),
+        ("relay.test", "mistral", raw),
+    ] {
+        for wire in [Chat, Responses, Messages] {
+            let sent = Rules::new(host, preset, "m").body(
+                wire,
+                raw.as_bytes().to_vec(),
+                Default::default(),
+            );
+            let sent = String::from_utf8(sent).unwrap();
+            assert_eq!(sent, want, "{host} {preset} {wire:?}");
+        }
+    }
+    for body in [r#"{"tools":"#, "null", r#"{"tools":[null]}"#] {
+        assert_eq!(rewrite("api.deepseek.com", "m", body), body);
     }
 }

@@ -154,6 +154,95 @@ fn stream_args(client: Protocol, bytes: &[u8]) -> Value {
     serde_json::from_str(&args).unwrap_or_else(|_| panic!("{client:?} arguments: {args:?}"))
 }
 
+fn call_stream(wire: Protocol) -> String {
+    let raw = r#"{"line":"字\ry\r\nz","limit":8.0}"#;
+    let mut frames = match wire {
+        Chat => vec![
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"run"}}]}}]}),
+        ],
+        Messages => vec![
+            json!({"type":"message_start","message":{"id":"m"}}),
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"c","name":"run","input":{}}}),
+        ],
+        Responses => vec![
+            json!({"type":"response.output_item.added","output_index":0,"item":{"id":"i","type":"function_call","call_id":"c","name":"run","arguments":""}}),
+        ],
+        Gemini => {
+            let args: Value = serde_json::from_str(raw).unwrap();
+            let frame = json!({"candidates":[{"content":{"parts":[{"functionCall":{"name":"run","args":args}}]},"finishReason":"STOP"}]});
+            return format!("data: {frame}\n\n");
+        }
+    };
+    for c in raw.chars() {
+        frames.push(match wire {
+            Chat => json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":c}}]}}]}),
+            Messages => json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":c}}),
+            Responses => json!({"type":"response.function_call_arguments.delta","output_index":0,"item_id":"i","delta":c}),
+            Gemini => unreachable!(),
+        });
+    }
+    match wire {
+        Chat => frames.push(json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]})),
+        Responses => {
+            frames.push(json!({"type":"response.completed","response":{"status":"completed"}}))
+        }
+        Messages => frames.extend([
+            json!({"type":"content_block_stop","index":0}),
+            json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
+            json!({"type":"message_stop"}),
+        ]),
+        Gemini => unreachable!(),
+    }
+    frames.iter().map(|v| format!("data: {v}\n\n")).collect()
+}
+
+#[test]
+fn streamed_arguments_survive_all_twelve_translations() {
+    for wire in [Chat, Responses, Messages, Gemini] {
+        let input = call_stream(wire);
+        for client in [Chat, Responses, Messages, Gemini] {
+            if wire == client {
+                continue;
+            }
+            let bytes = translated_stream(client, wire, &input);
+            assert_eq!(
+                stream_args(client, &bytes),
+                json!({"line":"字y\r\nz","limit":8}),
+                "{wire:?} -> {client:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn first_escape_is_sent_before_the_next_messages_block() {
+    let mut input = String::new();
+    for (index, args) in [(0, "{\"a\":\"x\\"), (1, r#"{"n":2.0}"#)] {
+        let call = json!({"index":index,"id":format!("c{index}"),"function":{"name":"run","arguments":args}});
+        let frame = json!({"choices":[{"delta":{"tool_calls":[call]}}]});
+        input.push_str(&format!("data: {frame}\n\n"));
+    }
+    input.push_str("data: [DONE]\n\n");
+    let output = translated_stream(Messages, Chat, &input);
+    let mut args = [String::new(), String::new()];
+    let mut starts = 0;
+    for v in frames(&output) {
+        if v["type"] == "content_block_start" {
+            if starts == 1 {
+                assert_eq!(args[0], "{\"a\":\"x\\");
+            }
+            assert_eq!(v["content_block"]["id"], format!("c{starts}"));
+            starts += 1;
+        } else if let Some(s) = v["delta"]["partial_json"].as_str() {
+            let index = v["index"].as_u64().unwrap() as usize;
+            assert_eq!(index + 1, starts);
+            args[index].push_str(s);
+        }
+    }
+    assert_eq!(starts, 2);
+    assert_eq!(args[1], r#"{"n":2}"#);
+}
+
 #[test]
 fn gemini_wrapped_calls_repair_arguments_in_json_and_sse() {
     let rules = Rules::new("relay.test", "", "glm-5.3-flash");

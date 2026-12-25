@@ -76,6 +76,10 @@ async fn normalize(
     Ok(replay.into())
 }
 
+#[cfg(test)]
+#[path = "../../../tests/unit-rust/src/private/envelope.rs"]
+mod tests;
+
 impl Backend {
     pub async fn send(
         self,

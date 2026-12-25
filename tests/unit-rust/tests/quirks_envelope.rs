@@ -53,6 +53,23 @@ fn cline_preserves_raw_data_or_reports_its_own_message() {
         Some((200, br#"{ "n":1.00 }"#.to_vec()))
     );
     assert!(e.unwrap(200, br#"{"success":true,"data":[]}"#).is_none());
+    assert!(
+        Rules::new("api.cline.bot.example", "", "m")
+            .envelope()
+            .is_none()
+    );
+    assert_eq!(e.limit(200, "text/event-stream;json"), None);
+    for (value, message) in [
+        (json!({"success":false,"message":"fallback"}), "fallback"),
+        (json!({"success":false}), "Cline request failed"),
+    ] {
+        let (status, bytes) = e.unwrap(200, value.to_string().as_bytes()).unwrap();
+        assert_eq!(status, 502);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            json!({"error":{"message":message}})
+        );
+    }
     for error in [json!("denied"), json!({"message":"denied"})] {
         for (input, out) in [(200, 502), (429, 429)] {
             let (status, body) = e
