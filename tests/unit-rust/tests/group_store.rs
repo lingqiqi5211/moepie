@@ -35,6 +35,9 @@ fn group_store() {
         "{bad",
         r#"{"version":1,"groups":[{}]}"#,
         r#"{"version":1,"unknown":true}"#,
+        r#"{"version":1,"groups":[{"id":"g","disabeld":true}]}"#,
+        r#"{"version":1,"groups":[{"id":"g","rules":[{"toknes":4}]}]}"#,
+        r#"{"version":1,"groups":[{"id":"g","rules":[{"time":{"znoe":"UTC"}}]}]}"#,
     ]
     .iter()
     .enumerate()
@@ -51,8 +54,12 @@ fn group_store() {
     }
     fs::write(&path, r#"{"version":2,"groups":false}"#).unwrap();
     assert_eq!(a.reload().unwrap_err(), Error::NewerVersion);
-    assert!(!beside(".bad-4").exists());
-    fs::write(&path, r#"{"version":1,"groups":null,"autoGroupSkip":null}"#).unwrap();
+    assert!(!beside(".bad-7").exists());
+    fs::write(
+        &path,
+        "\u{feff}{\"version\":1,\"groups\":null,\"autoGroupSkip\":null}",
+    )
+    .unwrap();
     assert!(a.reload().unwrap().groups.is_empty());
     #[cfg(unix)]
     {

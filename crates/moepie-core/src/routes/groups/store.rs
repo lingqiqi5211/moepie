@@ -33,6 +33,7 @@ fn validate(c: &Config) -> Result<(), Error> {
     Ok(())
 }
 fn parse(bytes: &[u8]) -> Result<Config, Error> {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let bad = Error::Invalid("group file");
     match serde_json::from_slice::<Header>(bytes)
         .map_err(|_| bad.clone())?
@@ -42,7 +43,15 @@ fn parse(bytes: &[u8]) -> Result<Config, Error> {
         0 => return Err(bad),
         _ => return Err(Error::NewerVersion),
     }
-    let doc: Document<Config> = serde_json::from_slice(bytes).map_err(|_| bad)?;
+    let doc: Document<Config> = serde_json::from_slice(bytes).map_err(|_| bad.clone())?;
+    if doc.config.groups.iter().any(|g| {
+        g.unknown_fields
+            || g.rules
+                .iter()
+                .any(|r| r.unknown_fields || r.time.as_ref().is_some_and(|w| w.unknown_fields))
+    }) {
+        return Err(bad);
+    }
     validate(&doc.config)?;
     Ok(doc.config)
 }

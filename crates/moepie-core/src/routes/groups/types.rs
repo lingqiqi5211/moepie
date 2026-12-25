@@ -6,6 +6,11 @@ fn null_default<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>
 ) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
+// Keep draft and shared-text decoding permissive, but let the versioned file
+// reader reject misspellings before a rewrite can silently discard them.
+fn has_extra<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(!BTreeMap::<String, serde::de::IgnoredAny>::deserialize(d)?.is_empty())
+}
 fn zero<T: Default + PartialEq>(x: &T) -> bool {
     *x == T::default()
 }
@@ -13,6 +18,9 @@ fn zero<T: Default + PartialEq>(x: &T) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Group {
+    #[doc(hidden)]
+    #[serde(flatten, skip_serializing, deserialize_with = "has_extra")]
+    pub unknown_fields: bool,
     #[serde(deserialize_with = "null_default")]
     pub id: String,
     #[serde(deserialize_with = "null_default")]
@@ -78,6 +86,9 @@ pub struct Group {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Rule {
+    #[doc(hidden)]
+    #[serde(flatten, skip_serializing, deserialize_with = "has_extra")]
+    pub unknown_fields: bool,
     #[serde(rename = "use", deserialize_with = "null_default")]
     pub target: String,
     #[serde(deserialize_with = "null_default", skip_serializing_if = "zero")]
@@ -109,6 +120,9 @@ pub struct Rule {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TimeWindow {
+    #[doc(hidden)]
+    #[serde(flatten, skip_serializing, deserialize_with = "has_extra")]
+    pub unknown_fields: bool,
     /// Prepared once when publishing a snapshot, including failed zone lookups.
     #[serde(skip)]
     #[doc(hidden)]
