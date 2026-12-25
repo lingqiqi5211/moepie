@@ -2,6 +2,18 @@ use super::*;
 use refs::auto_id;
 impl Snapshot {
     pub(super) fn build_groups(&mut self) {
+        let candidates = self.index_models();
+        self.index_stand_ins();
+        let (hidden, saved) = self.saved_groups();
+        self.auto_groups(&candidates, hidden, saved);
+        let mut rank = HashMap::new();
+        for (i, id) in self.config.group_order.iter().enumerate() {
+            rank.entry(id).or_insert(i);
+        }
+        self.groups
+            .sort_by_key(|g| rank.get(&g.id).copied().unwrap_or(usize::MAX));
+    }
+    fn index_models(&mut self) -> Vec<Arc<Entry>> {
         let mut candidates = vec![];
         for (at, p) in self.inputs.providers.providers.iter().enumerate() {
             self.providers.insert(p.id.clone(), at);
@@ -45,6 +57,9 @@ impl Snapshot {
                 }
             }
         }
+        candidates
+    }
+    fn index_stand_ins(&mut self) {
         let skipped = |e: &Entry| self.config.auto_group_skip.contains(&e.provider);
         let mut preferred = HashSet::new();
         for e in &self.models {
@@ -55,6 +70,8 @@ impl Snapshot {
                 self.stand_ins.entry(gid).or_insert_with(|| e.id.clone());
             }
         }
+    }
+    fn saved_groups(&mut self) -> (HashSet<String>, HashSet<String>) {
         let mut hidden = HashSet::new();
         let mut saved = HashSet::new();
         for original in &self.config.groups {
@@ -75,11 +92,20 @@ impl Snapshot {
             saved.insert(g.id.clone());
             self.groups.push(Arc::new(g));
         }
+        (hidden, saved)
+    }
+    fn auto_groups(
+        &mut self,
+        candidates: &[Arc<Entry>],
+        hidden: HashSet<String>,
+        mut saved: HashSet<String>,
+    ) {
+        let skipped = |e: &Entry| self.config.auto_group_skip.contains(&e.provider);
         let mut buckets: HashMap<String, Vec<&Entry>> = HashMap::new();
         let mut seen = HashSet::new();
         let mut first_visible = HashSet::new();
         let mut order = vec![];
-        for e in &candidates {
+        for e in candidates {
             let key = catalog::same_model(self.merge(&e.provider, &e.model.id)).into_owned();
             if !seen.insert((key.clone(), &e.provider)) {
                 continue;
@@ -137,12 +163,6 @@ impl Snapshot {
             found.push(Arc::new(g));
         }
         self.groups.extend(found);
-        let mut rank = HashMap::new();
-        for (i, id) in self.config.group_order.iter().enumerate() {
-            rank.entry(id).or_insert(i);
-        }
-        self.groups
-            .sort_by_key(|g| rank.get(&g.id).copied().unwrap_or(usize::MAX));
     }
     fn prune_missing(&self, g: &mut Group) {
         let pick = g.picked().to_owned();
