@@ -232,7 +232,8 @@ fn checked(v: Value) -> Result<Value, Error> {
 
 // Kept together because the decoder, encoder and native phase repair use
 // the same event vocabulary.
-pub(crate) mod kind {
+#[doc(hidden)]
+pub mod kind {
     pub const MESSAGE_START: &str = "message_start";
     pub const BLOCK_START: &str = "content_block_start";
     pub const BLOCK_DELTA: &str = "content_block_delta";
