@@ -1,7 +1,6 @@
 //! Identify conversations before translation. Only digests enter routing state.
 use crate::plan::{Candidate, Credential};
 use axum::http::HeaderMap;
-use moepie_core::providers::ProviderSettings;
 use moepie_protocol::ir::{Content, Request, Role};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
@@ -38,7 +37,11 @@ pub struct SessionKey {
 pub struct Session {
     pub turn: Turn,
     pub kind: String,
-    pub parent: Option<String>,
+    /// The chat a title helper works for. For display, never for routing.
+    pub title_parent: Option<String>,
+    /// The session that OpenCode or Codex says started this one. Claude Code
+    /// names its subagents in `agent` and `parent_agent` instead.
+    pub subagent_parent: Option<String>,
     pub agent: Option<String>,
     pub parent_agent: Option<String>,
     pub turn_id: String,
@@ -98,34 +101,13 @@ impl Session {
         let kind = call_kind(headers, &meta.thread_source);
         let agent = short(get("x-claude-code-agent-id"), 128);
         let parent_agent = short(get("x-claude-code-parent-agent-id"), 128);
-        let parent = if matches!(
-            kind.as_str(),
-            "thread_title" | "thread_title_reconsideration" | "title_generation"
-        ) {
-            [
-                meta.parent_thread_id.as_str(),
-                &meta.forked_from_thread_id,
-                get(PARENT),
-            ]
-        } else if meta.thread_source == "subagent" || !get("x-openai-subagent").is_empty() {
-            [meta.parent_thread_id.as_str(), get(PARENT), ""]
-        } else {
-            [
-                get("x-opencode-parent-session-id"),
-                get("x-parent-session-id"),
-                "",
-            ]
-        }
-        .into_iter()
-        .map(str::trim)
-        .find(|s| !s.is_empty() && *s != id && s.len() <= 128 && !s.contains(['\r', '\n', '\t']))
-        .map(str::to_owned);
         let (turn, words) = inspect(request);
         Self {
             turn,
             words,
+            title_parent: title_parent(headers, &meta, &kind, id),
+            subagent_parent: subagent_parent(headers, &meta, id),
             kind,
-            parent,
             conversation,
             native: native.into(),
             agent: (!agent.is_empty()).then(|| agent.to_owned()),
@@ -170,6 +152,7 @@ impl Session {
         let p = &route.provider;
         if request.cache_key.is_some()
             || matches!(route.credential, Credential::Account { .. })
+            || p.account_only
             || p.is_vertex()
             || p.extra_body.contains_key("prompt_cache_key")
             || p.extra_body.contains_key("!prompt_cache_key")
@@ -177,7 +160,7 @@ impl Session {
             return None;
         }
         let preset = p.preset.as_deref().unwrap_or_default();
-        let host = host(p);
+        let host = host(route)?;
         let endpoint = moepie_protocol::quirks::Rules::new(&host, "", "");
         if endpoint.is_bedrock()
             || moepie_protocol::quirks::Rules::new("", preset, "").is_bedrock()
@@ -197,15 +180,20 @@ impl Session {
     }
 }
 
-pub(crate) fn host(p: &ProviderSettings) -> String {
-    let e = &p.endpoints;
+/// The host this candidate's credential is used on: its plan and protocol
+/// restriction come first. None for a plugin or without a valid address.
+pub(crate) fn host(c: &Candidate) -> Option<String> {
+    let p = &c.provider;
+    let e = match &c.credential {
+        Credential::Key(key) => Cow::Owned(p.endpoints_for(key)),
+        _ => Cow::Borrowed(&p.endpoints),
+    };
     [&e.chat, &e.responses, &e.anthropic, &e.gemini, &p.decide]
         .into_iter()
         .flatten()
-        .find(|s| !s.is_empty())
-        .and_then(|s| reqwest::Url::parse(s).ok())
-        .and_then(|u| u.host_str().map(str::to_owned))
-        .unwrap_or_default()
+        .filter_map(|s| reqwest::Url::parse(s).ok())
+        .filter(|u| matches!(u.scheme(), "http" | "https"))
+        .find_map(|u| u.host_str().map(str::to_owned))
 }
 
 /// Keep the original bytes, including escaping and spacing inside a message.
@@ -285,6 +273,45 @@ fn metadata(raw: Option<&RawValue>, fallback: &str) -> Metadata {
         m.turn_id = projected;
     }
     m
+}
+
+/// Only title helpers inherit the chat they came from. A fork made by the user
+/// carries the same ancestry and stays a conversation of its own.
+fn title_parent(h: &HeaderMap, meta: &Metadata, kind: &str, id: &str) -> Option<String> {
+    if !matches!(
+        kind,
+        "thread_title" | "thread_title_reconsideration" | "title_generation"
+    ) {
+        return None;
+    }
+    [
+        meta.parent_thread_id.as_str(),
+        &meta.forked_from_thread_id,
+        header(h, PARENT),
+    ]
+    .into_iter()
+    .map(str::trim)
+    .find(|s| !s.is_empty() && *s != id && s.len() <= 128 && !s.contains(['\r', '\n', '\t']))
+    .map(str::to_owned)
+}
+
+/// OpenCode's parent headers count only beside its own session ID.
+fn subagent_parent(h: &HeaderMap, meta: &Metadata, id: &str) -> Option<String> {
+    let child = header(h, "x-opencode-session-id");
+    let (own, parent) = if !child.is_empty() {
+        let parent = ["x-opencode-parent-session-id", "x-parent-session-id"]
+            .map(|name| header(h, name))
+            .into_iter()
+            .find(|s| !s.is_empty());
+        (child, parent.unwrap_or_default())
+    } else if meta.thread_source == "subagent" && header(h, "x-claude-code-agent-id").is_empty() {
+        let own = header(h, "x-opencode-session");
+        let own = if own.is_empty() { id } else { own };
+        (own, meta.parent_thread_id.trim())
+    } else {
+        return None;
+    };
+    (!parent.is_empty() && parent != own).then(|| parent.to_owned())
 }
 
 fn call_kind(h: &HeaderMap, source: &str) -> String {

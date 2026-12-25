@@ -1,5 +1,7 @@
 #[path = "session/oracle.rs"]
 mod oracle;
+#[path = "session/ownership.rs"]
+mod ownership;
 #[path = "session/policy.rs"]
 mod policy;
 #[path = "session/seals.rs"]
@@ -245,7 +247,7 @@ fn metadata_and_parent_precedence() {
         r#"{"input":[{"client_metadata":{}}]}"#,
     ] {
         let s = read(&h, body);
-        assert_eq!(s.parent.as_deref(), Some("main"));
+        assert_eq!(s.title_parent.as_deref(), Some("main"));
         assert_eq!(s.turn_id, "t");
     }
     assert_eq!(
@@ -258,7 +260,7 @@ fn metadata_and_parent_precedence() {
         r#"{"client_metadata":{},"client_metadata":{"thread_source":"thread_title","x-codex-parent-thread-id":"body"}}"#,
     ] {
         let s = read(&h, body);
-        assert_eq!(s.parent.as_deref(), Some("body"));
+        assert_eq!(s.title_parent.as_deref(), Some("body"));
         assert_eq!(s.kind, "thread_title");
         assert_eq!(s.key("", "m"), session("aux").key("", "m"));
     }
@@ -270,7 +272,7 @@ fn metadata_and_parent_precedence() {
                 &h,
                 r#"{"client_metadata":{"thread_source":"title_generation"}}"#
             )
-            .parent
+            .title_parent
             .is_none()
         );
     }
@@ -279,15 +281,12 @@ fn metadata_and_parent_precedence() {
             &h,
             r#"{"client_metadata":{"thread_source":"subagent","parent_thread_id":"p"}}"#
         )
-        .parent
+        .subagent_parent
         .as_deref(),
         Some("p")
     );
-    assert!(
-        read(&h, r#"{"client_metadata":{"forked_from_thread_id":"p"}}"#)
-            .parent
-            .is_none()
-    );
+    let fork = read(&h, r#"{"client_metadata":{"forked_from_thread_id":"p"}}"#);
+    assert!(fork.title_parent.is_none() && fork.subagent_parent.is_none());
     for (key, value, kind) in [
         ("x-openai-memgen-request", "1", "memgen"),
         ("x-openai-subagent", "review", "review"),

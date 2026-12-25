@@ -185,7 +185,6 @@ async fn rules_hold_grow_and_restart() {
     let ctx = [("small".into(), 100), ("large".into(), 2000)].into();
     let decide = |t: &Affinity, g: &Group, turn: Turn, tokens, compact| {
         let q = RuleRequest {
-            at: Some(Timestamp::UNIX_EPOCH),
             tokens,
             compact,
             thinking: true,
@@ -196,6 +195,7 @@ async fn rules_hold_grow_and_restart() {
             k,
             turn,
             RuleInput {
+                now: Timestamp::UNIX_EPOCH,
                 group: g,
                 query: &q,
                 contexts: &ctx,
@@ -255,7 +255,6 @@ fn auto_effort_respects_warmth_and_compaction() {
         let t = Affinity::default();
         let ask = |n, ms, tokens, pick| {
             let q = RuleRequest {
-                at: Some(Timestamp::from_millisecond(ms).unwrap()),
                 tokens,
                 thinking: true,
                 ..Default::default()
@@ -267,6 +266,7 @@ fn auto_effort_respects_warmth_and_compaction() {
                     within: false,
                 },
                 RuleInput {
+                    now: Timestamp::from_millisecond(ms).unwrap(),
                     group: &g,
                     query: &q,
                     contexts: &Default::default(),

@@ -126,7 +126,12 @@ impl Decision {
 }
 
 fn spent(c: &Candidate) -> bool {
-    let strategy = Strategy::builtin(&c.row.routing).unwrap_or(Strategy::Smart);
+    // A group can order the row its own way. How far an account may be used
+    // stays the provider's choice, and an unknown strategy keeps the reserve.
+    let own: String = (c.provider.routing.get("routing"))
+        .and_then(|v| serde_json::from_str(v.get()).ok())
+        .unwrap_or_default();
+    let strategy = Strategy::builtin(&own).unwrap_or(Strategy::Smart);
     c.row.seat.known && c.row.seat.used >= strategy.spent_share()
 }
 pub fn stands_in(c: &Candidate, planned: &[Candidate]) -> bool {

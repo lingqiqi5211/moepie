@@ -6,6 +6,7 @@ mod plan;
 mod rules;
 mod samples;
 
+pub use jiff::{Timestamp, tz::TimeZone};
 pub use order::{Mode, Order, Scheduler, Seat, Strategy};
 pub use plan::{Candidate, Plan, PlanRow, Planning, Pool, Skip, Skipped};
 pub use rules::{RuleHit, Turn, decide_rule};

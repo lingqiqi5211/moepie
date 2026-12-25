@@ -55,7 +55,7 @@ impl Row {
         let req = parse(protocol, self.body.as_bytes()).unwrap();
         let s = Session::identify(&headers, self.body.as_bytes(), &req);
         assert_eq!(s.kind, self.kind);
-        assert_eq!(s.parent.as_deref().unwrap_or_default(), self.parent);
+        assert_eq!(s.title_parent.as_deref().unwrap_or_default(), self.parent);
         assert_eq!(s.turn_id, self.turnid);
         assert_eq!(
             s.turn,

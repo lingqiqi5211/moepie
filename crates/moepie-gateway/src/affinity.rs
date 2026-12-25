@@ -9,7 +9,7 @@ use crate::{
     session::{SessionKey, Turn, host},
 };
 use moepie_core::routes::{
-    self,
+    self, Timestamp,
     groups::{Group, RuleRequest},
 };
 use moepie_protocol::ir::Usage;
@@ -28,7 +28,8 @@ const DEFAULT_COLD: i64 = 300_000;
 
 pub fn cold_after(c: &Candidate) -> i64 {
     if matches!(&c.credential,Credential::Account{agent,..} if agent=="codex")
-        || moepie_protocol::quirks::Rules::new(&host(&c.provider), "", "").is_deepseek_api()
+        || moepie_protocol::quirks::Rules::new(&host(c).unwrap_or_default(), "", "")
+            .is_deepseek_api()
     {
         HOUR
     } else {
@@ -93,11 +94,11 @@ impl Answer {
     }
 }
 
-// Sequence breaks timestamp ties. A clock rollback must not turn a negative
-// interval into a huge unsigned age or discard an answer just recorded.
+// Ordered by write, not by time. After a clock rollback the entries written
+// since would otherwise look the oldest and push each other out.
 struct Recent<T, K = SessionKey> {
     entries: HashMap<K, ((i64, u64), T)>,
-    order: BTreeMap<(i64, u64), K>,
+    order: BTreeMap<u64, K>,
     sequence: u64,
 }
 impl<T, K> Default for Recent<T, K> {
@@ -115,22 +116,21 @@ impl<T, K: Copy + Eq + std::hash::Hash> Recent<T, K> {
         recent(now, *at, KEEP).then_some(item)
     }
     fn remove(&mut self, key: K) {
-        if let Some((rank, _)) = self.entries.remove(&key) {
+        if let Some(((_, rank), _)) = self.entries.remove(&key) {
             self.order.remove(&rank);
         }
     }
     fn put(&mut self, key: K, at: i64, item: T) {
         self.remove(key);
-        while let Some((&(oldest, _), &first)) = self.order.first_key_value() {
-            if self.order.len() < LIMIT && recent(at, oldest, KEEP) {
+        while let Some((_, &first)) = self.order.first_key_value() {
+            if self.order.len() < LIMIT && self.get(first, at).is_some() {
                 break;
             }
             self.remove(first);
         }
         self.sequence = self.sequence.wrapping_add(1);
-        let rank = (at, self.sequence);
-        self.order.insert(rank, key);
-        self.entries.insert(key, (rank, item));
+        self.order.insert(self.sequence, key);
+        self.entries.insert(key, ((at, self.sequence), item));
     }
 }
 
@@ -268,8 +268,11 @@ impl RuleState {
 }
 
 /// Classify outside the table lock. Pass the group's optional automatic effort
-/// in `pick` and the classifier result in `query.intent`. Set `query.at` once.
+/// in `pick` and the classifier result in `query.intent`. `now` replaces
+/// `query.at`. `query.thinking` is false when the client turned reasoning off,
+/// even if `query.effort` has a level.
 pub struct RuleInput<'a> {
+    pub now: Timestamp,
     pub group: &'a Group,
     pub query: &'a RuleRequest,
     pub contexts: &'a HashMap<String, i64>,
@@ -284,15 +287,17 @@ impl Affinity {
     }
     pub fn rule(&self, key: SessionKey, turn: Turn, input: RuleInput<'_>) -> RuleDecision {
         let RuleInput {
+            now,
             group,
             query,
             contexts,
             pick,
         } = input;
-        let now = query
-            .at
-            .expect("rule planning requires the request timestamp")
-            .as_millisecond();
+        let query = &RuleRequest {
+            at: Some(now),
+            ..query.clone()
+        };
+        let now = now.as_millisecond();
         let mut t = self.lock();
         let old = t.rules.get(key, now).cloned();
         let mut state = old.clone().unwrap_or_default();
@@ -317,10 +322,9 @@ impl Affinity {
                 wanted: String::new(),
             };
         }
-        let thinking = query.thinking || !matches!(query.effort.as_str(), "" | "none" | "off");
         if !turn.within {
             state.intent = query.intent.clone();
-            let pick = if thinking { pick } else { "" };
+            let pick = if query.thinking { pick } else { "" };
             if state.keep_effort(pick, query.tokens, now) {
                 state.wanted = pick.into();
             } else {
@@ -339,7 +343,7 @@ impl Affinity {
             t.rules.put(key, now, state.clone());
             self.changed(&mut t);
         }
-        if !thinking || hit.waits {
+        if !query.thinking || hit.waits {
             state.effort.clear();
             state.wanted.clear();
         }

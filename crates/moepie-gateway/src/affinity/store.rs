@@ -18,6 +18,8 @@ use tokio::{
 
 const VERSION: u32 = 1;
 const DELAY: Duration = Duration::from_secs(2);
+/// A failed write is tried again without a new change, at doubling intervals.
+const RETRY_MAX: Duration = Duration::from_secs(60);
 #[derive(Serialize, Deserialize)]
 struct Saved {
     version: u32,
@@ -123,6 +125,7 @@ impl Affinity {
 async fn run(mut rx: mpsc::Receiver<Message>, path: PathBuf, table: Arc<Mutex<Table>>) {
     let mut written = 0;
     let mut deadline = None;
+    let mut retry = DELAY;
     loop {
         let next = match deadline {
             Some(at) => tokio::select! {
@@ -148,8 +151,17 @@ async fn run(mut rx: mpsc::Receiver<Message>, path: PathBuf, table: Arc<Mutex<Ta
             .await
             .map_err(io::Error::other)
             .and_then(|r| r);
-        if let Ok(rev) = result {
-            written = rev;
+        match result {
+            Ok(rev) => {
+                written = rev;
+                retry = DELAY;
+            }
+            // Nobody is left to wait for once the gateway let go of the state.
+            Err(_) if rx.is_closed() => (),
+            Err(_) => {
+                deadline = Some(Instant::now() + retry);
+                retry = (retry * 2).min(RETRY_MAX);
+            }
         }
         if let Some(reply) = reply {
             let _ = reply.send(result.map(|_| ()));

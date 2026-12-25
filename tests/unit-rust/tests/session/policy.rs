@@ -174,7 +174,10 @@ fn availability_precedes_retention() {
     cs[1].row.seat.known = true;
     cs[1].row.seat.used = 98.;
     assert_eq!(why(&cs, true), "spent");
-    cs[1].row.routing = "order".into();
+    Arc::make_mut(&mut cs[1].provider).routing.insert(
+        "routing".into(),
+        serde_json::value::to_raw_value("order").unwrap(),
+    );
     assert_eq!(why(&cs, true), "session");
     cs[1].row.rest = classify(
         Target {
