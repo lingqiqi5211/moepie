@@ -308,17 +308,17 @@ impl<'a> Walker<'a> {
         }
         if ty == "array" {
             let items = self.walk(&v["items"], depth + 1);
-            if v["items"] == false {
+            if v.get("items").is_some() && items.is_null() {
                 out["maxItems"] = 0.into();
-            }
-            out["items"] = if items.is_array() || items.is_null() {
-                tuple(&items)
+                out["items"] = json!({});
+            } else if items.is_array() || items.is_null() {
+                out["items"] = tuple(&items)
                     .cloned()
                     .or_else(|| tuple(&v["prefixItems"]).map(|p| self.walk(p, depth + 1)))
-                    .unwrap_or_else(|| json!({}))
+                    .unwrap_or_else(|| json!({}));
             } else {
-                items
-            };
+                out["items"] = items;
+            }
         } else if !ty.is_empty() {
             super::super::body::remove(&mut out, &["minItems", "maxItems"]);
         }

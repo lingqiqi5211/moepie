@@ -66,6 +66,16 @@ fn reply_events() {
     }
 }
 #[test]
+fn finish_across_frames_only_once() {
+    let mut last = chunk(json!([]), "MALFORMED_FUNCTION_CALL");
+    last["candidates"][0]["finishMessage"] = json!("call:default_api:f{} ");
+    let events = stream(&[chunk(json!([{"text":"answer"}]), "STOP"), last]);
+    assert!(
+        matches!(events.as_slice(),[Event::Start(_),Event::Text(t),Event::Stop(Stop::End),Event::Complete] if t=="answer")
+    );
+}
+
+#[test]
 fn stream_boundaries() {
     let first = chunk(json!([{"text":"hello"}]), "");
     assert!(matches!(read(&first), Err(Error::Interrupted)));

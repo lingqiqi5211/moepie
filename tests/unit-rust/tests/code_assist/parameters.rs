@@ -52,6 +52,16 @@ fn schema_unions() {
 }
 
 #[test]
+fn referenced_false_forbids_array_items() {
+    let v =
+        json!({"$defs":{"None":false},"type":"array","items":{"$ref":"#/$defs/None"},"maxItems":5});
+    assert_eq!(
+        parameters(&v),
+        json!({"type":"array","items":{},"maxItems":0})
+    );
+}
+
+#[test]
 fn schema_references() {
     let v = json!({"definitions":{"item":{"type":"number"}},"$defs":{"duplicate":{"$ref":"#/definitions/item"},"bool":true},"properties":{"a/b~c":{"items":{"$ref":"#/properties/a~1b~0c"}},"ab":{"$ref":"#/properties/a~1b~0c"},"root":{"$ref":"#"},"external":{"$ref":"other/item"},"unknown":{"$ref":"#/bad"},"ok":{"$ref":"#/$defs/bool"},"chain":{"$ref":"#/$defs/duplicate"}}});
     assert_eq!(
