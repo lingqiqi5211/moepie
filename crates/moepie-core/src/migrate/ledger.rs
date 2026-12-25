@@ -47,6 +47,8 @@ struct Import<'a> {
     counts: Counts,
     batch: Vec<CompletedCall>,
     bytes: usize,
+    /// Tells our own failure from a damaged file when a decoder stops.
+    failed: Option<Error>,
 }
 impl Import<'_> {
     fn row(&mut self, mut value: serde_json::Value, computer: &str, size: usize) -> Result<()> {
@@ -124,7 +126,7 @@ impl Import<'_> {
                 self.counts.bad += 1;
             } else if let Ok(row) = serde_json::from_slice(&line) {
                 self.row(row, "", n)?;
-            } else {
+            } else if !line.trim_ascii().is_empty() {
                 self.counts.bad += 1;
             }
             if done >= next {
@@ -144,10 +146,13 @@ impl Import<'_> {
             return Ok(());
         }
         let identity = root.join("usage-computer.json");
+        // 0.1.x only keeps other computers here. A damaged identity is replaced
+        // there on the next start, so it is no reason to refuse the upgrade.
         let me = if exists(&identity)? {
-            let parsed: serde_json::Value =
-                serde_json::from_slice(&fs::read(identity)?).map_err(|_| Error::Config)?;
-            parsed["id"].as_str().ok_or(Error::Config)?.to_owned()
+            serde_json::from_slice::<serde_json::Value>(&fs::read(identity)?)
+                .ok()
+                .and_then(|parsed| parsed["id"].as_str().map(str::to_owned))
+                .unwrap_or_default()
         } else {
             String::new()
         };
@@ -165,15 +170,25 @@ impl Import<'_> {
                 continue;
             }
             for day in fs::read_dir(entry.path())? {
-                let path = day?.path();
-                if path.extension().is_none_or(|ext| ext != "json") {
+                let day = day?;
+                let path = day.path();
+                if day.file_type()?.is_dir() || path.extension().is_none_or(|ext| ext != "json") {
                     continue;
                 }
                 let mut decoder =
                     serde_json::Deserializer::from_reader(BufReader::new(File::open(path)?));
-                serde::Deserializer::deserialize_map(&mut decoder, Day(self, id))
-                    .map_err(|_| Error::Usage)?;
-                decoder.end().map_err(|_| Error::Usage)?;
+                let read = serde::Deserializer::deserialize_map(&mut decoder, Day(self, id))
+                    .and_then(|()| decoder.end());
+                if let Some(e) = self.failed.take() {
+                    return Err(e);
+                }
+                match read {
+                    Err(e) if e.is_io() => return Err(Error::Storage),
+                    // Another computer's copy, cut short or edited. Keep the
+                    // records before the damage and go on.
+                    Err(_) => self.counts.bad += 1,
+                    Ok(()) => (),
+                }
             }
         }
         Ok(())
@@ -208,9 +223,10 @@ impl<'de> Visitor<'de> for Day<'_, '_> {
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<(), A::Error> {
         while let Some(row) = seq.next_element()? {
-            self.0
-                .row(row, self.1, 8192)
-                .map_err(serde::de::Error::custom)?;
+            if let Err(e) = self.0.row(row, self.1, 8192) {
+                self.0.failed = Some(e);
+                return Err(serde::de::Error::custom("import stopped"));
+            }
         }
         Ok(())
     }
@@ -245,6 +261,7 @@ pub(super) fn scan(
         batch: Vec::new(),
         bytes: 0,
         counts: Counts::default(),
+        failed: None,
     };
     let log = root.join("usage.jsonl");
     job.local(&log)?;

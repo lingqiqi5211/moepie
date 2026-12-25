@@ -560,3 +560,35 @@ fn removed_configuration_stays_removed() {
     let report = c.job(&env).import_legacy(false).unwrap();
     assert!(report.contains("Providers: 0. Keys: 0."), "{report}");
 }
+
+#[test]
+fn damaged_usage_is_counted_without_stopping_the_upgrade() {
+    let (_tmp, env) = sandbox("portable");
+    let root = env.locate().unwrap().unwrap();
+    let call = r#"{"t":"2026-01-02T00:00:00Z","in":3,"cost":0.1}"#;
+    let log = format!("{call}\n\n  \n\0\0\0\n{call}\n");
+    fs::write(root.join("usage.jsonl"), log).unwrap();
+    fs::write(root.join("usage-computer.json"), "\0\0").unwrap();
+    let peer = root.join("usage-others/abcdef01");
+    fs::create_dir_all(peer.join("folder.json")).unwrap();
+    fs::write(
+        peer.join("2026-01-02.json"),
+        format!("{{\"calls\":[{call},{{\"t\":"),
+    )
+    .unwrap();
+    fs::write(
+        peer.join("2026-01-03.json"),
+        format!("{{\"calls\":[{call}]}}"),
+    )
+    .unwrap();
+    let c = Control::default();
+    let report = c.job(&env).import_legacy(false).unwrap();
+    // Empty lines hold nothing. The zeroed line and the cut day do.
+    assert!(
+        report.contains("4 records, 2 bad lines") && report.contains("Input 12,"),
+        "{report}"
+    );
+    let db = SqliteLedger::open(&root.join("v2")).unwrap();
+    assert_eq!(db.totals(&Filter::default()).unwrap().input, 12);
+    db.close().unwrap();
+}
