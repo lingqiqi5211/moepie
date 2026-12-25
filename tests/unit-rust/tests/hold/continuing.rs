@@ -25,6 +25,20 @@ async fn resume(alive: &mut KeepAlive, delay: u64) -> HoldRules {
 }
 
 #[tokio::test(start_paused = true)]
+async fn truncated_continuation_can_try_another_route() {
+    let mut alive = KeepAlive::default();
+    let r = resume(&mut alive, 0).await;
+    let raw = format!("{CREATED}event: response.metadata\ndata: {{}}\n\ndata: {{\"delta\":\"hel");
+    let f = failed(hold(reply(raw.clone()), r, &mut alive).await);
+    assert_eq!(f.kind, Failed::Cut);
+    assert_eq!(f.body, raw);
+    assert!(alive.committed());
+    let error = String::from_utf8(f.stream_error.unwrap().to_vec()).unwrap();
+    assert!(error.contains("response.failed"));
+    assert!(error.contains("\"sequence_number\":10"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn quiet_drains_received_chunk() {
     let mut alive = KeepAlive::default();
     let first = rules(Responses);

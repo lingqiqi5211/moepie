@@ -51,6 +51,47 @@ async fn truncated_first_data_line_is_a_cut() {
     }
 }
 
+#[tokio::test]
+async fn cut_after_preamble_is_retryable() {
+    for (protocol, preamble) in [
+        (
+            Chat,
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+        ),
+        (Messages, "event: message_start\ndata: {}\n\n"),
+        (Responses, "event: response.created\ndata: {}\n\n"),
+    ] {
+        let raw = format!("{preamble}data: {{\"delta\":\"hel");
+        for up in [declared(raw.clone()), reply(raw.clone())] {
+            let f = failed(hold(up, rules(protocol), &mut KeepAlive::default()).await);
+            assert_eq!((f.kind, f.effective_status), (Failed::Cut, 502));
+            assert_eq!(f.body, raw);
+            assert!(f.stream_error.is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn cut_after_delivery_needs_a_terminal_event() {
+    let partial = "data: {\"delta\":\"hel";
+    let (out, o) = collect(ready(
+        attempt(format!("{TEXT}{partial}"), rules(Chat)).await,
+    ))
+    .await;
+    assert_eq!(o.ended, Ended::Failed);
+    let f = o.failure.unwrap();
+    assert_eq!((f.kind, f.body.as_ref()), (Failed::Cut, partial.as_bytes()));
+    assert_eq!(out, [TEXT.as_bytes(), &f.stream_error.unwrap()].concat());
+    for whole in [true, false] {
+        let mut r = rules(Chat);
+        r.whole = whole;
+        let upstream = declared(format!("{TEXT}{DONE}{partial}"));
+        let (out, o) = collect(ready(hold(upstream, r, &mut KeepAlive::default()).await)).await;
+        assert_eq!(o.ended, Ended::Complete);
+        assert!(out.starts_with(format!("{TEXT}{DONE}").as_bytes()));
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn silent_json_headers_count_as_started() {
     let mut r = rules(Chat);
@@ -69,6 +110,50 @@ async fn silent_json_headers_count_as_started() {
 }
 
 const USAGE: &str = "data: {\"usage\":{\"completion_tokens\":50},\"choices\":[]}\n\n";
+
+#[tokio::test(start_paused = true)]
+async fn held_tail_drains_entire_chunk_at_deadline() {
+    for first in [DONE, FILTER] {
+        let up = response(
+            stream::iter([Ok(Bytes::from_static(first.as_bytes()))])
+                .chain(stream::once(async {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    Ok(Bytes::from(format!(": relay\n\n{USAGE}")))
+                }))
+                .chain(stream::iter([Ok(Bytes::from_static(ERROR.as_bytes()))])),
+        );
+        let mut r = rules(Chat);
+        r.whole = true;
+        let start = r.started;
+        let held = hold(up, r, &mut KeepAlive::default()).await;
+        let expected = format!("{first}: relay\n\n{USAGE}");
+        if first == FILTER {
+            let f = failed(held);
+            assert_eq!(f.kind, Failed::Refused);
+            assert_eq!(f.body, expected);
+            assert_eq!(f.usage.unwrap().output, Some(50));
+        } else {
+            let (wire, o) = collect(ready(held)).await;
+            assert_eq!(wire, expected);
+            assert_eq!(o.usage.output, Some(50));
+            assert_eq!(o.ended, Ended::Complete);
+        }
+        assert_eq!(start.elapsed(), Duration::from_secs(5));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn passing_tail_stops_after_4096_ready_chunks() {
+    let tail = stream::iter((0..4097).map(|i| Ok(Bytes::from(format!(": {i}\n\n")))));
+    let up = response(stream::iter([Ok(Bytes::from_static(DONE.as_bytes()))]).chain(tail));
+    let pass = ready(hold(up, rules(Chat), &mut KeepAlive::default()).await);
+    advance(Duration::from_secs(6)).await;
+    let (wire, o) = collect(pass).await;
+    let expected = (0..4096).map(|i| format!(": {i}\n\n")).collect::<String>();
+    assert_eq!(wire.len(), DONE.len() + expected.len());
+    assert_eq!(wire, format!("{DONE}{expected}"));
+    assert_eq!(o.ended, Ended::Complete);
+}
 
 #[tokio::test(start_paused = true)]
 async fn slow_reader_keeps_ready_tail() {

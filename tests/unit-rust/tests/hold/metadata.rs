@@ -36,6 +36,46 @@ async fn compaction_can_carry_a_string() {
 }
 
 #[tokio::test]
+async fn long_error_keeps_status_and_context_limit() {
+    for n in [40, 1 << 20] {
+        let pad = "界".repeat(n);
+        for (error, status) in [
+            (
+                json!({"message":format!("upstream failed (HTTP 503): {pad}")}),
+                503,
+            ),
+            (
+                json!({"code":500, "message": format!("prompt is too long: {pad}")}),
+                400,
+            ),
+            (json!(format!("\"relay\" (HTTP 504): {pad}")), 504),
+        ] {
+            let raw = json!({"error":error}).to_string();
+            let f = failed(attempt(raw.clone(), rules(Chat)).await);
+            assert_eq!((f.kind, f.effective_status), (Failed::StreamError, status));
+            assert_eq!(f.body, raw);
+        }
+    }
+}
+
+#[tokio::test]
+async fn chat_output_has_the_same_shape_at_both_sizes() {
+    for n in [40, 1 << 20] {
+        for content in [json!([]), json!({}), json!(false)] {
+            for finish in ["stop", "content_filter"] {
+                let raw =
+                    json!({"choices":[{"message":{"content": content},"finish_reason":finish}],
+                    "padding":"x".repeat(n)})
+                    .to_string();
+                let (wire, o) = collect(ready(attempt(raw.clone(), rules(Chat)).await)).await;
+                assert_eq!(wire, raw);
+                assert_eq!(o.ended, Ended::Complete);
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn irrelevant_shapes_do_not_hide_errors() {
     for extra in [
         json!({"output":[{"summary":{},"content":42}]}),

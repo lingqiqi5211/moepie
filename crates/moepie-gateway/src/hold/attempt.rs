@@ -69,12 +69,6 @@ pub(super) async fn start(
                 }
                 let (e, problem) = a.observe(&b);
                 a.output.extend_from_slice(&b);
-                // EOF can flush one record without a blank line. Accept a
-                // complete payload, but never commit a cut first JSON value.
-                if a.reader.declared_stream && !a.pending_event && a.reader.at_eof() && e.truncated
-                {
-                    return a.reject(Failed::Cut, None, alive);
-                }
                 if let Some(k) = problem {
                     if k == Failed::Refused && e.content.stop && !e.content.terminal {
                         // Already a refusal: a stalled relay cannot delay the
@@ -194,6 +188,11 @@ impl Attempt {
             &mut self.usage,
             self.visible || self.thinking,
         );
+        // EOF can flush one last event without a blank line. A preamble or
+        // a previous attempt's output cannot complete a partial JSON value.
+        if e.truncated && self.reader.at_eof() && !self.terminal {
+            return (e, Some(Failed::Cut));
+        }
         let mut problem = e.problem(&self.rules, self.visible, self.thinking);
         let c = &e.content;
         if problem.is_none() && self.rules.loop_guard && self.guard.trips(c) {

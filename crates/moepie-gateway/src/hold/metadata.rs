@@ -56,6 +56,24 @@ fn rows(raw: &str, shape: Shape) -> Value {
     )
 }
 
+fn status_value(raw: &str) -> Value {
+    const LIMIT: usize = 32 * 1024;
+    if raw.len() <= LIMIT {
+        return serde_json::from_str(raw).unwrap_or_default();
+    }
+    if !raw.starts_with('"') {
+        return marker(raw);
+    }
+    // Limit the decoded text. Escapes may take more bytes on the wire.
+    let prefix = |s: &str| Value::from(&s[..s.floor_char_boundary(LIMIT)]);
+    if let Ok(s) = serde_json::from_str::<&str>(raw) {
+        return prefix(s);
+    }
+    serde_json::from_str::<String>(raw)
+        .map(|s| prefix(&s))
+        .unwrap_or_default()
+}
+
 fn project(fields: Fields<'_>, shape: Shape) -> Value {
     use Shape::*;
     let mut projected = serde_json::Map::new();
@@ -70,6 +88,8 @@ fn project(fields: Fields<'_>, shape: Shape) -> Value {
             (Candidate, "content") => object(raw, Content),
             (Part, "content" | "summary") if raw.starts_with('[') => rows(raw, Detail),
             (Part, "content") if raw.starts_with('"') => marker(raw),
+            // Chat treats any non-null content except the empty string as output.
+            (Message, "content") if !matches!(raw, "null" | "\"\"") => "+".into(),
             (Part | Detail, "text" | "thinking" | "refusal")
             | (Message, "content" | "tool_calls" | "reasoning" | "reasoning_content") => {
                 marker(raw)
@@ -103,13 +123,7 @@ fn project(fields: Fields<'_>, shape: Shape) -> Value {
                 Status,
                 "blockReason" | "category" | "explanation" | "reason" | "message" | "type" | "code"
                 | "status",
-            ) => {
-                if raw.len() > 32 * 1024 {
-                    marker(raw)
-                } else {
-                    serde_json::from_str(raw).unwrap_or_default()
-                }
-            }
+            ) => status_value(raw),
             _ => continue,
         };
         projected.insert(key, v);

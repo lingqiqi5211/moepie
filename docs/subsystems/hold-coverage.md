@@ -32,6 +32,9 @@ Comparison with `53919f2f82` (0.1.17). Rust test names below are in `tests/unit-
 
 ## Additional checks
 
+- `cut_after_preamble_is_retryable`, `truncated_continuation_can_try_another_route` and `cut_after_delivery_needs_a_terminal_event` check an EOF inside JSON after a Chat, Messages or Responses preamble. A previous handover does not commit the next attempt. After release the client gets a cut error unless a terminal event arrived first.
+- `held_tail_drains_entire_chunk_at_deadline` checks that both whole replies and refusal tails keep all complete events from the last read, including usage. `passing_tail_stops_after_4096_ready_chunks` compares the delivered bytes through the last allowed chunk.
+- `long_error_keeps_status_and_context_limit` checks explicit HTTP hints and context overflow in large and small JSON errors. The projection keeps the first 32 KiB of decoded error text up to a character boundary. `chat_output_has_the_same_shape_at_both_sizes` checks empty arrays, empty objects and false under both stop and filter finishes.
 - `split_matrix` compares classification and exact bytes for one byte, one event and pseudorandom chunks (default seed `0x5d02`, override with decimal `MOEPIE_HOLD_SEED`) across Chat, Messages, Responses and Gemini. These include CRLF, named events and prompt feedback. The Go capture below has a separate fixture set.
 - `named_chat_and_gemini_content`, `named_stream_failures`, `placeholder_fields_are_not_content` and `zero_byte_event_stream` cover named events, empty fields and declared SSE with no bytes.
 - `truncated_stream_is_not_json` checks a cut prefix, whitespace and malformed JSON under an SSE header across all four protocols. Valid JSON with that header still passes as JSON. `truncated_first_data_line_is_a_cut` also covers comments alone, empty data, a partial JSON value or terminator, and a complete final payload without a blank line.

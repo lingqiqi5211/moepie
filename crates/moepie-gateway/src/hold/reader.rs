@@ -161,9 +161,6 @@ impl Reader {
 
     pub async fn next(&mut self, passing: bool, release: Option<Instant>) -> Piece {
         loop {
-            if !passing && self.tail.is_some_and(|at| Instant::now() >= at) {
-                return Piece::End;
-            }
             if !self.chunk.is_empty() {
                 if let Some(p) = self.consume() {
                     return p;
@@ -195,7 +192,8 @@ impl Reader {
             // has passed. Drain ready chunks without waiting or extending it.
             // Even an always-ready relay must eventually release the body.
             if self.tail.is_some_and(|at| Instant::now() >= at) {
-                if self.late_reads >= 4096 {
+                // The deadline limits new reads, never events already received.
+                if !passing || self.late_reads >= 4096 {
                     return Piece::End;
                 }
                 self.late_reads += 1;
