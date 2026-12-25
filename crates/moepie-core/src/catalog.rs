@@ -110,6 +110,8 @@ pub struct Entry {
     pub zen_free: bool,
     pub cline_maker: Option<&'static str>,
     pub renamed: bool,
+    /// Provider display name before a per-model user override, for automatic groups.
+    pub default_name: Option<String>,
     pub keys: Vec<String>,
 }
 

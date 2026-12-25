@@ -119,13 +119,7 @@ impl Snapshot {
                 ..Default::default()
             };
             g.spelled = self.spelling(&g);
-            let label = |e: &Entry| {
-                if e.model.plain.is_empty() {
-                    e.model.name.clone()
-                } else {
-                    e.model.plain.clone()
-                }
-            };
+            let label = |e: &Entry| e.default_name.as_ref().unwrap_or(&e.model.name).clone();
             g.name = label(es[0]);
             if g.name == es[0].model.id
                 && let Some(e) = es.iter().find(|e| label(e) != e.model.id)

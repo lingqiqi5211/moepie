@@ -153,12 +153,13 @@ impl Preferences {
             compact = m.context;
         }
         let renamed = self.model_names.get(&id).filter(|s| !s.is_empty());
-        if let Some(v) = renamed {
-            m.name.clone_from(v);
-            m.plain.clear();
-        } else if m.name.is_empty() {
+        if m.name.is_empty() {
             m.name.clone_from(&m.id);
         }
+        let default_name = renamed.map(|v| {
+            m.plain.clear();
+            std::mem::replace(&mut m.name, v.clone())
+        });
         if let Some(&v) = self.model_images.get(&id) {
             m.image_input = Some(v);
         }
@@ -247,6 +248,7 @@ impl Preferences {
             zen_free: false,
             cline_maker: None,
             renamed: renamed.is_some(),
+            default_name,
             keys: m.keys.clone(),
             model: m,
         }

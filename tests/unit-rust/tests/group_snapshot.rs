@@ -51,6 +51,35 @@ fn auto_identity() {
     assert_eq!(s.find("auto/x").unwrap().0.members, ["b/x", "c/x"]);
 }
 #[test]
+fn auto_names() {
+    let mut prefs = Preferences::default();
+    prefs
+        .model_names
+        .insert("a/x".into(), "Private nickname".into());
+    let mut i = inputs(vec![provider("a", &["x"]), provider("b", &["x"])], prefs);
+    let e = i.catalog.lookup("a/x").unwrap();
+    assert_eq!(e.model.name, "Private nickname");
+    let s = Snapshot::build(i.clone(), Config::default());
+    assert_eq!(s.groups()[0].name, "x");
+    assert!(s.group_for("Private nickname").is_none());
+    let live = serde_json::from_value(
+        json!({"a":{"models":[{"id":"x","name":"Vendor label","plain":"Short"}]}}),
+    )
+    .unwrap();
+    i.catalog = moepie_core::catalog::Snapshot::build(
+        &i.providers,
+        &i.preferences,
+        Default::default(),
+        &live,
+        i.now,
+    )
+    .unwrap()
+    .into();
+    let s = Snapshot::build(i, Config::default());
+    assert_eq!(s.groups()[0].name, "Vendor label");
+    assert_eq!(s.group_for("Vendor label").as_deref(), Some("group/auto-x"));
+}
+#[test]
 fn auto_availability() {
     let mut a = provider("a", &["x"]);
     a.enabled = false;
