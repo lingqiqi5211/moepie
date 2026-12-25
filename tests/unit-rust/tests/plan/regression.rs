@@ -81,9 +81,16 @@ fn budget_pins_keep_every_eligible_key_and_one_explanation() {
         Preferences::default(),
     );
     for unread in [false, true] {
-        f.readings
-            .budgets
-            .insert("a".into(), Budget { unread, ..capped() });
+        f.readings.budgets.insert(
+            "a".into(),
+            Budget {
+                unread,
+                renew_ms: Some(95_000),
+                ..capped()
+            },
+        );
+        let until = if unread { 60_000 } else { 95_000 };
+        let reason = if unread { "budget unread" } else { "budget" };
         for pin in ["first", "a#first", "second", "a#second"] {
             let q = Query {
                 pin,
@@ -94,13 +101,26 @@ fn budget_pins_keep_every_eligible_key_and_one_explanation() {
                 .unwrap();
             assert_eq!(
                 (e.status, e.recover_at_ms),
-                (429, Some(60_000)),
+                (429, Some(until)),
                 "{pin} {e:?}"
             );
-            assert!(e.message.starts_with("X-Magpie-Account: budget"));
+            let prefix = if unread {
+                "budget unknown"
+            } else {
+                "budget reached"
+            };
+            assert!(
+                e.message
+                    .starts_with(&format!("X-Magpie-Account: {prefix}"))
+            );
         }
         let e = f.refusal("group/only");
         assert_eq!(e.left.len(), 2);
+        assert!(
+            e.left
+                .iter()
+                .all(|l| l.detail == reason && l.until_ms == Some(until))
+        );
         assert_eq!(
             e.message
                 .matches(if unread { "budget of" } else { "has spent $" })
