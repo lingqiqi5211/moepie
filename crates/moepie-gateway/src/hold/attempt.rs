@@ -54,10 +54,9 @@ pub(super) async fn start(
         match a.reader.next(false, release).await {
             Piece::Release => return a.pass(true),
             Piece::Comment => alive.comment(a.rules.protocol),
-            Piece::Error(Failed::Cut) if a.terminal => {
-                a.closed = true;
-                return a.pass(true);
-            }
+            // Deliver the splice even when the transport has already failed.
+            // Delivery accepts the reader's latched cut after a terminal event.
+            Piece::Error(Failed::Cut) if a.terminal => return a.pass(true),
             Piece::Error(kind) => {
                 a.output.extend(a.reader.partial());
                 return a.reject(kind, None, alive);

@@ -39,6 +39,22 @@ async fn truncated_continuation_can_try_another_route() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn disconnect_after_a_named_stop_keeps_the_spliced_wire() {
+    let mut alive = KeepAlive::default();
+    let r = resume(&mut alive, 0).await;
+    let stop = "event: response.done\n\n";
+    let mut up = response(stream::iter([
+        Ok(Bytes::from(format!("{CREATED}{stop}"))),
+        Err(io::Error::other("cut")),
+    ]));
+    up.headers_mut()
+        .insert("content-type", "text/event-stream".parse().unwrap());
+    let (wire, o) = collect(ready(hold(up, r, &mut alive).await)).await;
+    assert_eq!(o.ended, Ended::Complete);
+    assert_eq!(wire, stop);
+}
+
+#[tokio::test(start_paused = true)]
 async fn quiet_drains_received_chunk() {
     let mut alive = KeepAlive::default();
     let first = rules(Responses);
