@@ -1,0 +1,176 @@
+//! Failures that say nothing about the account must leave it in rotation.
+use super::*;
+use moepie_core::allowance::{Allowance, Limit};
+
+fn quiet(d: &Decision, body: &str) {
+    assert!(d.rest.is_none(), "{body}: {:?}", d.rest);
+}
+
+#[test]
+fn lost_sign_in() {
+    let codex = Target {
+        vendor: Vendor::Codex,
+        agent: "codex",
+        user: "u",
+        key: "codex@u",
+        model: "gpt-5.5",
+        ..target()
+    };
+    let claude = Target {
+        vendor: Vendor::Claude,
+        agent: "claude",
+        user: "u",
+        key: "claude@u",
+        model: "claude-sonnet-4",
+        ..target()
+    };
+    let login = "Not logged in · Please run /login";
+    let full = Allowance {
+        limits: vec![Limit {
+            used: 100.,
+            resets: Some(now() + secs(5 * 86400)),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    for (t, status, body, retryable) in [
+        (codex, 401, "token_revoked", true),
+        (claude, 401, login, true),
+        (claude, 400, login, false),
+        (claude, 502, login, true),
+    ] {
+        for allowance in [None, Some(&full)] {
+            let d = classify(
+                t,
+                Reply {
+                    status,
+                    body: body.as_bytes(),
+                    headers: &HeaderMap::new(),
+                    now: now(),
+                },
+                &Options {
+                    allowance,
+                    ..Default::default()
+                },
+                &RestTable::default(),
+            )
+            .unwrap();
+            assert_eq!(d.reason, Reason::Auth, "{status}");
+            assert_eq!(d.class, FailureClass::Account, "{status}");
+            assert_eq!(d.retryable, retryable, "{status}");
+            assert_eq!(d.passing, None, "{status}");
+            quiet(&d, body);
+        }
+    }
+    // Nothing was counted either: the first real failure starts at one minute.
+    let r = decide(codex, 503, "down", now(), &RestTable::default())
+        .rest
+        .unwrap();
+    assert_eq!((r.failures, r.until), (1, now() + secs(60)));
+    // A moment's failure of the same check is still asked again and rested.
+    let d = decide(claude, 502, "bad gateway", now(), &RestTable::default());
+    assert_eq!(d.passing, Some(secs(1)));
+    assert!(d.rest.is_some());
+}
+
+#[test]
+fn replies_with_nothing_in_them() {
+    let empty = "an empty reply (the model answered nothing; try again)";
+    let reset = "ChatGPT's Codex backend closed the connection before answering this 1.4 MiB request (503: reset). This usually passes, so magpie asked again without resting the account.";
+    for (status, body, seen, again) in [
+        (
+            200,
+            r#"data: {"choices":[{"delta":{},"finish_reason":"error"}]}"#,
+            502,
+            2,
+        ),
+        (
+            200,
+            r#"data: {"type":"response.completed","response":{"status":"completed","output":[],"usage":{"input_tokens":0,"output_tokens":0}}}"#,
+            502,
+            2,
+        ),
+        (502, empty, 502, 1),
+        (503, reset, 503, 2),
+    ] {
+        for asked in 0..3 {
+            let d = classify(
+                target(),
+                Reply {
+                    status,
+                    body: body.as_bytes(),
+                    headers: &HeaderMap::new(),
+                    now: now(),
+                },
+                &Options {
+                    again: asked,
+                    ..Default::default()
+                },
+                &RestTable::default(),
+            )
+            .unwrap();
+            assert_eq!(d.status, seen, "{body}");
+            assert_eq!(d.reason, Reason::Other, "{body}");
+            assert_eq!(d.class, FailureClass::Transient, "{body}");
+            assert!(d.retryable, "{body}");
+            assert_eq!(d.passing.is_some(), asked < again, "{body} {asked}");
+            quiet(&d, body);
+        }
+    }
+    assert_eq!(one(503, reset).plain, None);
+    // Another magpie passes the same words on in its own error shape.
+    for said in [
+        "the reply ended with finish_reason \"error\"",
+        "the reply completed with nothing in it and counted no tokens",
+        empty,
+    ] {
+        let body = serde_json::json!({"error":{"message":format!("Remote: {said}")}});
+        let d = one(502, &body.to_string());
+        assert_eq!(d.class, FailureClass::Transient, "{said}");
+        quiet(&d, said);
+    }
+    // Said under another status, the same words are an ordinary failure.
+    assert!(one(502, reset).rest.is_some());
+}
+
+#[test]
+fn unretried_failures_rest_nobody() {
+    for status in [400, 422] {
+        for body in [
+            "We're experiencing high demand right now",
+            "服务器繁忙",
+            r#"{"error":{"message":"\u670d\u52a1\u5668\u7e41\u5fd9"}}"#,
+        ] {
+            let d = one(status, body);
+            assert!(!d.retryable, "{body}");
+            assert_eq!(d.reason, Reason::Overloaded, "{body}");
+            assert_eq!(d.class, FailureClass::Request, "{body}");
+            quiet(&d, body);
+        }
+    }
+    let d = one(409, "quota exceeded");
+    assert_eq!((d.class, d.retryable), (FailureClass::Request, false));
+    quiet(&d, "409");
+    for status in [403, 429, 503] {
+        let d = one(status, "We're experiencing high demand right now");
+        assert!(d.retryable && d.rest.is_some(), "{status}");
+    }
+}
+
+#[test]
+fn overlapping_model_names() {
+    for (model, body, scope) in [
+        ("a@a", "quota exceeded xa@a@a", Scope::Model),
+        ("a/a", "quota exceeded xa/a/a ", Scope::Model),
+        ("a.a", "quota exceeded .a.a", Scope::Account),
+        ("aa", "quota exceeded for aa", Scope::Model),
+        ("-a-a", "quota exceeded x-a-a-a", Scope::Account),
+        ("a:a", "quota exceeded a:a:a", Scope::Model),
+    ] {
+        let t = Target { model, ..target() };
+        let r = decide(t, 429, body, now(), &RestTable::default())
+            .rest
+            .unwrap();
+        assert_eq!(r.scope(), scope, "{model} in {body}");
+    }
+}

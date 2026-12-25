@@ -1,3 +1,5 @@
+#[path = "outage/blame.rs"]
+mod blame;
 #[path = "outage/cases.rs"]
 mod cases;
 #[path = "outage/edges.rs"]

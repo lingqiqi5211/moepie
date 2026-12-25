@@ -17,7 +17,10 @@ fn named(words: &str, name: &str) -> bool {
             .is_some_and(|b| b.is_ascii_alphanumeric() || b"-_.".contains(b))
     };
     !name.is_empty()
-        && words.match_indices(name).any(|(i, _)| {
+        && (0..words.len()).any(|i| {
+            if !bytes[i..].starts_with(name.as_bytes()) {
+                return false;
+            }
             let end = i + name.len();
             !(i > 0 && id(i - 1) || i > 1 && bytes[i - 1] == b':' && id(i - 2))
                 && (!id(end) || bytes[end] == b'.' && !id(end + 1))

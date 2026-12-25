@@ -237,6 +237,23 @@ fn arrival(b: &ErrorBody) -> bool {
         && e["code"] == "invalid_request"
         && e["message"] == "The request body did not arrive in time."
 }
+const CODEX_RESET: &str = "This usually passes, so magpie asked again without resting the account.";
+/// The model said nothing or the connection dropped. Another member is asked
+/// and the account stays in rotation.
+fn blameless(b: &ErrorBody) -> bool {
+    let said = super::wire::said(&b.json).unwrap_or_default();
+    let says = |words: &str| b.words.contains(words) || said.contains(words);
+    arrival(b)
+        || b.status == 503 && says(CODEX_RESET)
+        || [
+            EMPTY,
+            FINISH_FAILED,
+            EMPTY_COMPLETED,
+            "which is no error, not an API reply",
+        ]
+        .into_iter()
+        .any(says)
+}
 fn retryable(b: &ErrorBody, g: Reason, retired: bool) -> bool {
     let s = &b.words;
     let status = b.status;
@@ -288,7 +305,7 @@ fn plain(b: &ErrorBody) -> Option<String> {
     if !matches!(b.status, 500 | 502 | 503)
         || OVERLOAD_WORDS.is_match(s)
         || s.contains("did not stream")
-        || s.contains("This usually passes, so magpie asked again without resting the account.")
+        || s.contains(CODEX_RESET)
     {
         return None;
     }
@@ -432,23 +449,16 @@ pub fn classify(
         Region | Overflow | Zdr | Prompt | Refused | Shape | Protection | Cut => {
             FailureClass::Request
         }
-        Unserved | Overloaded => FailureClass::Model,
+        Auth => FailureClass::Account,
         Proxy | Offline => FailureClass::Transient,
-        Other
-            if b.status != 0
-                && (!retryable
-                    || arrival(&b)
-                    || b.words.contains("which is no error, not an API reply")) =>
-        {
-            if b.status >= 500 || arrival(&b) {
-                FailureClass::Transient
-            } else {
-                FailureClass::Request
-            }
-        }
+        // The client is told and nobody else is asked, so nobody rests.
+        _ if b.status != 0 && !retryable => FailureClass::Request,
+        _ if blameless(&b) => FailureClass::Transient,
+        Unserved | Overloaded => FailureClass::Model,
         _ => FailureClass::Account,
     };
-    let rest = if matches!(class, FailureClass::Account | FailureClass::Model) {
+    // No wait brings a sign-in back. The account is passed over until it has one.
+    let rest = if why != Auth && matches!(class, FailureClass::Account | FailureClass::Model) {
         backoff::plan(target, &reply, options, history, &b, why, &message)
     } else {
         None
@@ -463,7 +473,7 @@ pub fn classify(
         message,
         rest,
         retryable,
-        passing: passing(&b, &reply, options.again, base, walled),
+        passing: passing(&b, &reply, options.again, base, walled).filter(|_| why != Auth),
         retired,
         walled,
         plain: if why == Other { plain(&b) } else { None },
