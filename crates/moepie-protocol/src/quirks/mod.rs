@@ -2,6 +2,7 @@
 mod body;
 mod history;
 mod messages;
+mod schema;
 mod translation;
 pub use body::Options;
 mod headers;

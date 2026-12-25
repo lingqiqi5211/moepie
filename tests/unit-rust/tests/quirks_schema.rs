@@ -1,0 +1,79 @@
+use moepie_protocol::{Protocol::*, quirks::Rules};
+use serde_json::{Value, json};
+fn rewrite(host: &str, model: &str, body: &str) -> String {
+    String::from_utf8(Rules::new(host, "", model).body(
+        Chat,
+        body.as_bytes().to_vec(),
+        Default::default(),
+    ))
+    .unwrap()
+}
+#[test]
+fn pattern_repairs_preserve_every_other_byte() {
+    let raw = r#"{ "tools":[{"function":{"parameters":{"properties":{"pattern":{"pattern":"[a&&[b--~~]\\0\\01\\\\0","default":{"pattern":"\\0"}}},"enum":[{"pattern":"\\0"}]}}}],"pattern":"\\0"}"#;
+    assert_eq!(
+        rewrite("api.deepseek.com", "m", raw),
+        raw.replacen(r"\\0", r"\\u0000", 1)
+    );
+    let fixed = raw.replace("[a&&[b--~~]", r"[a&\\&\\[b-\\-~\\~]");
+    assert_eq!(rewrite("relay.test", "x/GroK-4", raw), fixed);
+    assert_eq!(rewrite("api.x.ai", "m", raw), fixed);
+    for host in ["notapi.deepseek.com", "api.x.ai.test", "relay.test"] {
+        assert_eq!(rewrite(host, "deepseek", raw), raw);
+    }
+    assert_eq!(rewrite("api.deepseek.com", "m", &raw[1..]), &raw[1..]);
+}
+#[test]
+fn union_keys_do_not_rename_properties_or_literals() {
+    let raw = r#"{"tools":[{"input_schema":{"properties":{"oneOf":{"items":{"oneOf" : [{"oneOf" : []}]},"default":{"oneOf":1}}},"examples":[{"oneOf":1}]}}]}"#;
+    for host in ["api.cline.bot", "api.kilo.ai", "openrouter.ai"] {
+        assert_eq!(
+            rewrite(host, "m", raw),
+            raw.replace("\"oneOf\" :", "\"anyOf\" :")
+        );
+    }
+    assert_eq!(rewrite("notopenrouter.ai", "m", raw), raw);
+}
+#[test]
+fn kimi_infers_literals_and_only_reachable_definitions() {
+    let raw = r##"{"tools":[{"parameters":{"properties":{"a":{"$ref":"#/$defs/link"},"b":{"$ref":"#/$defs/loop"},"c":{"$ref":"#/default"},"lit":{ "enum":[1,2.0,null]},"mixed":{"enum":[1,true]},"obj":{"properties":{},"const":"x"},"on":{"const":true}},"$defs":{"link":{"$ref":"#/$defs/%61~1b"},"a/b":{"oneOf":[{"type":"integer"},{"type":"string"}]},"loop":{"$ref":"#/$defs/loop"},"spare":{"minimum":1}},"default":{"minimum":1}}}]}"##;
+    let expected = raw
+        .replace("\"a/b\":{", r#""a/b":{"type":["string","integer"],"#)
+        .replace("{ \"enum\"", r#"{"type":["number","null"], "enum""#)
+        .replace("\"obj\":{", r#""obj":{"type":"object","#)
+        .replace("\"on\":{", r#""on":{"type":"boolean","#);
+    for host in ["api.moonshot.cn", "api.kimi.com"] {
+        assert_eq!(rewrite(host, "m", raw), expected);
+    }
+    assert_eq!(rewrite("relay.test", "kimi", raw), raw);
+}
+#[test]
+fn xai_folds_root_and_only_drops_schema_nulls() {
+    let mut v = json!({"tools":[{"type":"namespace","tools":[{"parameters":{"oneOf":[{"properties":{"a":{"type":"string","required":null}},"required":["a"]},{"properties":{"b":{}},"required":["b"]}],"default":{"required":null}}}]}]});
+    let body = Rules::new("api.x.ai", "", "m").body(
+        Responses,
+        v.to_string().into_bytes(),
+        Default::default(),
+    );
+    v = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        v["tools"][0]["tools"][0]["parameters"],
+        json!({"type":"object","properties":{"a":{"type":"string"},"b":{}},"default":{"required":null}})
+    );
+}
+#[test]
+fn gemini_shapes_only_declarations_and_preserves_negative_constraints() {
+    let schema = json!({"properties":{"x-a":{"x-extra":1,"default":3},"rows":{"items":true},"gone":false,"u":{"anyOf":[false,{"type":"string"}]},"negative":{"type":"string","not":{"enum":["a"]}},"obj":{"default":{"x-keep":true}},"mix":{"enum":[false,"x"]}},"additionalProperties":false});
+    let body =
+        json!({"tools":[{"functionDeclarations":[{"parametersJsonSchema":schema}]}]}).to_string();
+    let fixed = rewrite("relay.test", "google/Gemini-3", &body);
+    let v: Value = serde_json::from_str(&fixed).unwrap();
+    let s = &v["tools"][0]["functionDeclarations"][0]["parametersJsonSchema"];
+    assert_eq!(s["type"], "object");
+    assert_eq!(s["additionalProperties"], false);
+    assert_eq!(
+        s["properties"],
+        json!({"x-a":{"type":"integer","default":3},"rows":{"type":"array","items":{"type":"string"}},"u":{"type":"string","anyOf":[{"type":"string"}]},"negative":{"type":"string","not":{"enum":["a"]}},"obj":{"type":"object","default":{"x-keep":true}},"mix":{"enum":[false,"x"]}})
+    );
+    assert_eq!(rewrite("relay.test", "gemini/m", &body), body);
+}

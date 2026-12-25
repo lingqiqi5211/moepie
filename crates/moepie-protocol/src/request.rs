@@ -3,7 +3,7 @@ mod encode;
 pub mod gemini;
 pub(crate) mod history;
 mod messages;
-mod schema;
+pub(crate) mod schema;
 pub use messages::estimate;
 pub(crate) mod tools;
 

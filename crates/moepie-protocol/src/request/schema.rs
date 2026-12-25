@@ -16,7 +16,7 @@ fn resolve<'a>(root: &'a Value, branch: &'a Value) -> Option<&'a Value> {
     Some(branch)
 }
 
-pub(super) fn schema(value: &Value) -> Value {
+pub(crate) fn schema(value: &Value) -> Value {
     if !["oneOf", "anyOf", "allOf"]
         .iter()
         .any(|k| value.get(k).is_some())

@@ -122,6 +122,7 @@ fn bound(v: &mut Value, wire: Protocol, limit: u64, fill: bool) {
 
 impl Rules<'_> {
     pub fn body(self, wire: Protocol, body: Vec<u8>, options: Options) -> Vec<u8> {
+        let body = super::schema::apply(self, wire, body);
         let cap = options.output.filter(|n| *n > 0);
         let specific = match wire {
             Chat => {
