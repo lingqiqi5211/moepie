@@ -1,3 +1,5 @@
+#[path = "session/oracle.rs"]
+mod oracle;
 #[path = "session/policy.rs"]
 mod policy;
 #[path = "session/seals.rs"]
