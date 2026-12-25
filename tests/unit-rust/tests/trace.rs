@@ -1,0 +1,347 @@
+use jiff::{SignedDuration, Timestamp};
+use moepie_core::{
+    access::{Edit, FILE_NAME, KeyStore, NewKey},
+    routes::Seat,
+};
+use moepie_gateway::trace::*;
+use moepie_protocol::Protocol;
+use moepie_unit_tests::{ManualClock, TestSandbox};
+use serde_json::json;
+use std::{sync::Arc, time::Duration};
+const OWNER: Reader<'static> = Reader {
+    origin: Origin::Local,
+    who: None,
+};
+fn clock() -> Arc<ManualClock> {
+    Arc::new(ManualClock::at("2026-12-25T00:00:00Z"))
+}
+fn lane(p: &str) -> Lane {
+    Lane::new(p, "m", &format!("opaque-{p}"))
+}
+fn ok() -> ResultInfo {
+    ResultInfo {
+        status: 200,
+        served: "actual".into(),
+        tier_served: "default".into(),
+        ttft: 7,
+        ..Default::default()
+    }
+}
+fn routed(t: &Trace) -> Request {
+    let mut r = t.begin(Start::default());
+    r.routed(Plan::default());
+    r
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_follows_handoff_and_completion() {
+    let time = clock();
+    let t = Trace::new(time.clone());
+    let mut r = t.begin(Start {
+        model: "group/g",
+        agent: "codex",
+        session: "s",
+        tier: "fast",
+        ..Default::default()
+    });
+    r.routed(Plan {
+        group: "g".into(),
+        rule: 2,
+        order: vec![lane("a"), lane("b")],
+        left: vec![],
+    });
+    r.skip(lane("c"), Skip::Cooling);
+    r.attempt(lane("a"));
+    time.advance(SignedDuration::from_millis(40));
+    r.end_attempt(ResultInfo {
+        status: 429,
+        fail: Some(Failure::Http),
+        rested: true,
+        ..Default::default()
+    });
+    let mut b = lane("b");
+    b.effort = "high".into();
+    b.tier = "priority".into();
+    r.attempt(b);
+    let latest = t.latest(OWNER, "s", 0, Duration::ZERO).await.unwrap();
+    let route = latest.route.unwrap();
+    assert_eq!(
+        (&*route.asked, &*route.model, &*route.effort),
+        ("group/g", "b/m", "high")
+    );
+    assert_eq!(
+        (route.rule, route.tries[0].status, route.tries[0].ms),
+        (2, 429, 40)
+    );
+    assert!(!route.tries[1].done && !route.done);
+    assert_eq!((t.lane_busy(&lane("a")), t.lane_busy(&lane("b"))), (0, 1));
+    let future = t.latest(OWNER, "s", latest.seq, Duration::from_secs(5));
+    tokio::pin!(future);
+    assert!(futures_util::poll!(&mut future).is_pending());
+    time.advance(SignedDuration::from_millis(60));
+    r.finish(ok());
+    let end = future.await.unwrap().route.unwrap();
+    assert_eq!((end.ms, end.tries[1].ms, end.ttft_ms), (100, 60, 7));
+    assert_eq!(
+        (
+            end.status,
+            end.done,
+            end.served.as_str(),
+            end.tier_served.as_str()
+        ),
+        (200, true, "actual", "default")
+    );
+    assert!(
+        t.latest(OWNER, "other", 0, Duration::ZERO)
+            .await
+            .unwrap()
+            .route
+            .is_none()
+    );
+    let st = t.snapshot(OWNER, latest.seq).unwrap();
+    assert_eq!(
+        (st.totals.requests, st.totals.rerouted, st.totals.errors),
+        (1, 1, 0)
+    );
+    assert_eq!(st.routes[0].left[0].skip, Some(Skip::Cooling));
+    assert_eq!(st.routes[0].order[0].provider, "a");
+    assert_eq!(st.routes[0].provider, "b");
+    assert_eq!(t.busy().requests, 0);
+}
+#[test]
+fn drop_error_and_panic_release_once() {
+    let t = Trace::new(clock());
+    let mut a = t.begin(Start {
+        agent: "codex",
+        ..Default::default()
+    });
+    a.attempt(lane("a"));
+    let mut b = routed(&t);
+    b.attempt(lane("a"));
+    let active = t.active(OWNER).unwrap();
+    assert_eq!((active[0].id, active[1].id), (a.id(), b.id()));
+    assert_eq!((t.busy().codex, t.lane_busy(&lane("a"))), (1, 2));
+    drop(a);
+    assert!(t.busy().codex_last_ms.is_some());
+    assert_eq!((t.busy().codex, t.lane_busy(&lane("a"))), (0, 1));
+    b.finish(ResultInfo {
+        status: 503,
+        fail: Some(Failure::Transport),
+        ..Default::default()
+    });
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut r = routed(&t);
+        r.attempt(lane("a"));
+        panic!("handler");
+    }));
+    assert!(panic.is_err());
+    assert_eq!((t.busy().requests, t.lane_busy(&lane("a"))), (0, 0));
+    let st = t.snapshot(OWNER, 0).unwrap();
+    assert_eq!((st.totals.requests, st.totals.errors), (3, 3));
+    assert_eq!(st.routes[0].tries[0].result.fail, Some(Failure::Gone));
+    assert_eq!(st.routes[1].result.status, 503);
+    assert_eq!(st.routes[2].tries[0].result.fail, Some(Failure::Panic));
+    assert!(st.routes.iter().all(|r| r.done && r.tries[0].done));
+}
+#[test]
+fn trim_done_before_live_and_bound_growth() {
+    let t = Trace::bounded(clock(), 2, 32768);
+    let mut a = routed(&t);
+    a.attempt(lane("a"));
+    routed(&t).finish(ok());
+    let b = routed(&t);
+    assert_eq!(t.snapshot(OWNER, 0).unwrap().ids, [a.id(), b.id()]);
+    let c = routed(&t);
+    assert_eq!(t.snapshot(OWNER, 0).unwrap().ids, [b.id(), c.id()]);
+    assert_eq!(t.lane_busy(&lane("a")), 1);
+    drop(a);
+    assert_eq!(t.lane_busy(&lane("a")), 0);
+    assert_eq!(t.busy().requests, 2);
+    let t = Trace::bounded(clock(), 60, 16384);
+    let mut a = routed(&t);
+    routed(&t).finish(ok());
+    let mut huge = lane("a");
+    huge.soon.push(Some("x".repeat(20000)));
+    a.skip(huge, Skip::Budget);
+    assert!(t.snapshot(OWNER, 0).unwrap().ids.is_empty());
+    assert_eq!(t.busy().requests, 1);
+    a.finish(ok());
+    assert_eq!(t.snapshot(OWNER, 0).unwrap().totals.requests, 2);
+}
+#[test]
+fn placeholder_yields_to_route() {
+    let t = Trace::new(clock());
+    drop(t.begin(Start::default()));
+    assert_eq!(t.snapshot(OWNER, 0).unwrap().seq, 0);
+    let mut r = t.begin(Start {
+        agent: "codex",
+        ..Default::default()
+    });
+    r.phase("redact");
+    r.show("model");
+    let view = t.snapshot(OWNER, 0).unwrap();
+    let p = &view.routes[0];
+    assert_eq!(
+        (&*p.model, &*p.agent, &*p.phase),
+        ("model", "codex", "redact")
+    );
+    assert_eq!(json!(&p)["order"], json!([]));
+    r.routed(Plan::default());
+    assert_eq!(t.snapshot(OWNER, 0).unwrap().ids, [r.id()]);
+    let mut quick = t.begin(Start::default());
+    quick.show("pending");
+    drop(quick);
+    assert_eq!(t.snapshot(OWNER, 0).unwrap().ids, [r.id()]);
+    let mut slow = t.begin(Start::default());
+    slow.show("slow");
+    slow.finish(ResultInfo {
+        status: 408,
+        fail: Some(Failure::Body),
+        ..Default::default()
+    });
+    assert_eq!(t.snapshot(OWNER, 0).unwrap().routes[1].result.status, 408);
+}
+#[tokio::test(start_paused = true)]
+async fn owner_only_and_scoped_session() {
+    let t = Trace::new(clock());
+    for origin in [Origin::Remote, Origin::Shared, Origin::Proxied] {
+        let reader = Reader { origin, who: None };
+        assert_eq!(t.snapshot(reader, 0).unwrap_err(), Denied::Forbidden);
+        assert_eq!(t.active(reader).unwrap_err(), Denied::Forbidden);
+        assert_eq!(
+            t.latest(reader, "s", 0, Duration::ZERO).await.unwrap_err(),
+            Denied::Forbidden
+        );
+    }
+    let home = TestSandbox::new();
+    let store = KeyStore::create(&home.path(FILE_NAME)).unwrap();
+    let k = store.add("sample", NewKey::Generated).unwrap();
+    store
+        .edit(
+            &k.key.id,
+            &store.list().unwrap().revision,
+            Edit::Models(vec!["p/m".into()]),
+            Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+    let who = store.check(k.secret(), Timestamp::UNIX_EPOCH).unwrap();
+    let reader = Reader {
+        origin: Origin::Local,
+        who: Some(&who),
+    };
+    assert_eq!(t.snapshot(reader, 0).unwrap_err(), Denied::Restricted);
+    assert_eq!(t.active(reader).unwrap_err(), Denied::Restricted);
+    let session = "private-conversation";
+    for (key_id, p) in [(who.key_id.as_str(), "mine"), ("foreign", "theirs")] {
+        let mut r = t.begin(Start {
+            key_id,
+            session,
+            ..Default::default()
+        });
+        r.attempt(Lane::new(p, "m", "unpublished-lane-key"));
+        r.finish(ok());
+    }
+    let mine = t
+        .latest(reader, session, 0, Duration::ZERO)
+        .await
+        .unwrap()
+        .route
+        .unwrap();
+    assert_eq!(mine.model, "mine/m");
+    assert_eq!(
+        t.latest(OWNER, session, 0, Duration::ZERO)
+            .await
+            .unwrap()
+            .route
+            .unwrap()
+            .model,
+        "theirs/m"
+    );
+    let raw = json!(t.snapshot(OWNER, 0).unwrap()).to_string();
+    for text in [
+        session,
+        "foreign",
+        who.key_id.as_str(),
+        "unpublished-lane-key",
+        k.secret(),
+    ] {
+        assert!(!raw.contains(text));
+    }
+    assert!(!raw.contains("\"body\""));
+}
+#[tokio::test(start_paused = true)]
+async fn coalesces_updates_without_missing_wake() {
+    let t = Trace::new(clock());
+    let future = t.poll(OWNER, 0, Duration::from_secs(30));
+    tokio::pin!(future);
+    assert!(futures_util::poll!(&mut future).is_pending());
+    let mut a = routed(&t);
+    assert!(futures_util::poll!(&mut future).is_pending());
+    a.attempt(lane("a"));
+    a.finish(ok());
+    tokio::time::advance(Duration::from_millis(249)).await;
+    assert!(futures_util::poll!(&mut future).is_pending());
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let st = future.await.unwrap();
+    assert_eq!(st.routes.len(), 1);
+    assert!(st.routes[0].done);
+    assert!(t.snapshot(OWNER, st.seq).unwrap().routes.is_empty());
+    assert_eq!(t.snapshot(OWNER, u64::MAX).unwrap().ids, st.ids);
+}
+#[test]
+fn folder_and_order_metadata() {
+    assert_eq!(short_folder(r"D:\"), "");
+    assert_eq!(short_folder(r"C:\private\src\tool"), "src/tool");
+    let t = Trace::new(clock());
+    for (session, folder) in [("s", "/private/repo/中文/"), ("s", ""), ("other", "")] {
+        let mut r = t.begin(Start {
+            session,
+            folder,
+            ..Default::default()
+        });
+        r.routed(Plan::default());
+        r.finish(ok());
+    }
+    let st = t.snapshot(OWNER, 0).unwrap();
+    assert_eq!(st.routes[1].folder, "repo/中文");
+    assert_eq!(st.routes[2].folder, "");
+    assert!(!json!(st).to_string().contains("private"));
+    let seat = Seat {
+        known: true,
+        used: 71.,
+        soon: vec![Some(Timestamp::UNIX_EPOCH), None],
+        lapse: Some(Timestamp::UNIX_EPOCH),
+        ..Default::default()
+    };
+    let l = lane("a").weighed(&seat, (355., 500., "credits"));
+    assert_eq!(l.soon, [l.lapse.clone(), None]);
+    assert_eq!(l.lapse, Some(Timestamp::UNIX_EPOCH.to_string()));
+    assert_eq!(json!(l)["amount"], 355.);
+    assert_eq!(json!(l)["unit"], "credits");
+    assert!(json!(lane("a")).get("limit").is_none());
+}
+#[test]
+fn tiers_are_wire_facts() {
+    for v in [
+        json!({"service_tier":"priority"}),
+        json!({"response":{"service_tier":"priority"}}),
+        json!({"usage":{"service_tier":"priority"}}),
+        json!({"message":{"usage":{"service_tier":"priority"}}}),
+    ] {
+        assert_eq!(served_tier(&v, false), "priority");
+    }
+    assert_eq!(served_tier(&json!({"service_tier":"default"}), true), "");
+    assert_eq!(
+        served_tier(&json!({"service_tier":"default"}), false),
+        "default"
+    );
+    assert_eq!(
+        served_tier(&json!({"service_tier":"x".repeat(33)}), false),
+        ""
+    );
+    let v = json!({"speed":"fast","service_tier":" custom "});
+    assert_eq!(body_tier(Protocol::Messages, &v), "fast");
+    assert_eq!(body_tier(Protocol::Chat, &v), "custom");
+    assert_eq!(body_tier(Protocol::Gemini, &v), "");
+    assert_eq!(body_tier(Protocol::Responses, &json!({"input":[v]})), "");
+}

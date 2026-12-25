@@ -3,10 +3,13 @@
 mod store;
 mod view;
 use moepie_core::access::Identity;
+use moepie_core::routes::{Seat, Skipped};
+use moepie_protocol::Protocol;
 use serde::Serialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 pub use store::{Request, Trace};
-pub use view::{Active, Busy, Latest, Snapshot};
+pub use view::{Active, Busy, Latest, RouteTry, SessionRoute, Snapshot};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
@@ -47,7 +50,7 @@ pub struct Plan {
 }
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Lane {
-    pub id: String,
+    id: String,
     pub provider: String,
     pub model: String,
     pub effort: String,
@@ -56,8 +59,49 @@ pub struct Lane {
     pub soon: Vec<Option<String>>,
     pub lapse: Option<String>,
     pub skip: Option<Skip>,
+    pub known: bool,
+    pub used: f64,
+    #[serde(flatten)]
+    pub count: Option<Count>,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Count {
+    pub amount: f64,
+    pub limit: f64,
+    pub unit: String,
 }
 impl Lane {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+    pub fn weighed(mut self, seat: &Seat, count: (f64, f64, &str)) -> Self {
+        self.known = seat.known;
+        self.used = seat.used;
+        self.soon = seat.soon.iter().map(|t| t.map(|v| v.to_string())).collect();
+        self.lapse = seat.lapse.map(|v| v.to_string());
+        let (amount, limit, unit) = count;
+        self.count = (limit > 0.).then(|| Count {
+            amount,
+            limit,
+            unit: unit.into(),
+        });
+        self
+    }
+    pub fn skipped(row: &Skipped) -> Self {
+        use moepie_core::routes::Skip as Reason;
+        let mut lane = Self::new(&row.member.provider, &row.member.model, &row.key);
+        lane.skip = Some(match row.reason {
+            Reason::Held => Skip::Held,
+            Reason::Capped => Skip::Capped,
+            Reason::Disabled => Skip::Disabled,
+            Reason::Unlisted => Skip::Unlisted,
+            Reason::Planless => Skip::Planless,
+            Reason::Unavailable => Skip::Unavailable,
+            Reason::Paused => Skip::Paused,
+            Reason::Cooling => Skip::Cooling,
+        });
+        lane
+    }
     pub fn new(provider: &str, model: &str, key: &str) -> Self {
         Self {
             id: format!("{:x}", Sha256::digest(key)),
@@ -152,4 +196,60 @@ pub struct Totals {
     pub requests: u64,
     pub rerouted: u64,
     pub errors: u64,
+}
+
+/// Consume already parsed wire fields. Do not rescan a successful stream.
+fn tier(v: &Value) -> &str {
+    v.as_str()
+        .map(str::trim)
+        .filter(|s| s.len() <= 32)
+        .unwrap_or_default()
+}
+pub fn body_tier(protocol: Protocol, body: &Value) -> &str {
+    match protocol {
+        Protocol::Gemini => "",
+        Protocol::Messages if body["speed"] == "fast" => "fast",
+        _ => tier(&body["service_tier"]),
+    }
+}
+/// The sender identifies the account backend. Never substitute the requested tier.
+pub fn served_tier(event: &Value, codex: bool) -> &str {
+    let value = [
+        event,
+        &event["response"],
+        &event["usage"],
+        &event["message"]["usage"],
+    ]
+    .into_iter()
+    .map(|v| tier(&v["service_tier"]))
+    .find(|s| !s.is_empty())
+    .unwrap_or_default();
+    if codex && matches!(value, "auto" | "default") {
+        ""
+    } else {
+        value
+    }
+}
+
+pub fn short_folder(path: &str) -> String {
+    let mut parts = path
+        .trim()
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .peekable();
+    if parts
+        .peek()
+        .is_some_and(|p| p.len() == 2 && p.ends_with(':'))
+    {
+        parts.next();
+    }
+    let (mut before, mut last) = ("", "");
+    for part in parts {
+        (before, last) = (last, part);
+    }
+    if before.is_empty() {
+        last.into()
+    } else {
+        format!("{before}/{last}")
+    }
 }
