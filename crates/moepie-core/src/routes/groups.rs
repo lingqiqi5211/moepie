@@ -3,6 +3,7 @@
 mod auto;
 mod draft;
 mod edit;
+mod entries;
 mod expand;
 mod folder;
 mod member;

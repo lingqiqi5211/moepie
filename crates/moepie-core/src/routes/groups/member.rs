@@ -17,7 +17,7 @@ pub(super) fn suffix(id: &str, s: &str) -> String {
         format!("{id}:{s}")
     }
 }
-fn openai(model: &str) -> bool {
+pub(super) fn openai(model: &str) -> bool {
     model.starts_with("gpt-")
         || model
             .strip_prefix('o')

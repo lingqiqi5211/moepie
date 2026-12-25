@@ -46,6 +46,12 @@ impl Snapshot {
             }
             s.members.push(members);
         }
+        s.entries = s
+            .groups
+            .iter()
+            .zip(&s.members)
+            .filter_map(|(g, ms)| s.group_entry(g, ms))
+            .collect();
         s
     }
     pub fn config(&self) -> &Config {
