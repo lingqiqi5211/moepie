@@ -68,10 +68,24 @@ impl Repairs {
             self.retained -= key.len() + 128;
         }
     }
-    pub(crate) fn chat(&mut self, v: &mut Value) -> Result<bool, Error> {
+    fn observe(&mut self, v: &Value) {
         if let Some(t) = &mut self.tail {
             t.observe(v);
         }
+    }
+    // Translated Chat has already resolved missing and reused upstream
+    // indexes. Keep each pending escape with the call the client received.
+    pub(super) fn chat_part(&mut self, index: usize, text: &str) -> Result<String, Error> {
+        let glm = self.glm;
+        Ok(self.fragment(index.to_string())?.json(text, glm))
+    }
+    pub(super) fn chat_tail(&mut self, index: usize) -> &'static str {
+        self.fragments
+            .get_mut(&index.to_string())
+            .map_or("", Fragment::finish)
+    }
+    pub(crate) fn chat(&mut self, v: &mut Value) -> Result<bool, Error> {
+        self.observe(v);
         let glm = self.glm;
         let mut changed = false;
         for choice in list(v, "choices") {
@@ -182,9 +196,7 @@ impl Repairs {
             Protocol::Messages => {
                 self.messages(v)?;
             }
-            Protocol::Chat => {
-                self.chat(v)?;
-            }
+            Protocol::Chat => self.observe(v),
             Protocol::Responses => {
                 self.responses(v, id)?;
             }

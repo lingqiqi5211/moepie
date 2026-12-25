@@ -141,6 +141,9 @@ impl Decoder {
         }
         let mut out = Vec::new();
         self.thought.finish(&mut out);
+        for i in 0..self.calls.len() {
+            Self::arguments(i, self.repairs.chat_tail(i), &mut out);
+        }
         if let Some(reason) = self.repairs.finish()? {
             out.push(Event::Stop(Stop::reason(
                 Protocol::Chat,
@@ -277,10 +280,13 @@ impl Decoder {
                     continue;
                 };
                 if !args.is_empty() {
-                    out.push(Event::Arguments {
-                        index: i,
-                        delta: args.into(),
-                    });
+                    let mut delta = self.repairs.chat_part(i, args)?;
+                    if whole {
+                        delta.push_str(self.repairs.chat_tail(i));
+                    }
+                    if !delta.is_empty() {
+                        out.push(Event::Arguments { index: i, delta });
+                    }
                 } else if whole && call["function"]["arguments"].is_object() {
                     out.push(Event::Arguments {
                         index: i,

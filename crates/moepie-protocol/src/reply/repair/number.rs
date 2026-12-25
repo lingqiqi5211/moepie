@@ -101,12 +101,16 @@ impl Fragment {
         }
         out
     }
+    pub(super) fn finish(&mut self) -> &'static str {
+        match std::mem::take(&mut self.escape) {
+            Escape::Slash | Escape::CrSlash => "\\",
+            _ => "",
+        }
+    }
     pub(super) fn whole(s: &str, glm: bool) -> String {
         let mut f = Self::default();
         let mut out = f.json(s, glm);
-        if matches!(f.escape, Escape::Slash | Escape::CrSlash) {
-            out.push('\\');
-        }
+        out.push_str(f.finish());
         out
     }
 }
