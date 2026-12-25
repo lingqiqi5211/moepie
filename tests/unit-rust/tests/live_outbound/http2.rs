@@ -83,6 +83,26 @@ impl Peer {
         self.expect("headers").await;
         self.expect("done 0").await;
     }
+    async fn acknowledged_silence(&mut self) {
+        let mut request = Request::new(Method::POST, self.url.parse().unwrap());
+        let (tx, rx) = tokio::sync::oneshot::channel::<Vec<u8>>();
+        request
+            .headers_mut()
+            .insert("content-length", "1".parse().unwrap());
+        *request.body_mut() = Some(Body::wrap_stream(futures_util::stream::once(rx)));
+        let client = self.client(&request).await;
+        let quiet = client.execute(request).await.unwrap();
+        assert_eq!(quiet.version(), Version::HTTP_2);
+        advance(Duration::from_secs(300)).await;
+        self.expect("health 1").await;
+        self.expect("ack processed").await;
+        // Send the one request byte as a wire barrier while the reply stays
+        // silent. An early second PING would precede this DATA frame.
+        advance(Duration::from_millis(299_999)).await;
+        tx.send(vec![b'!']).unwrap();
+        self.expect("marker").await;
+        assert_eq!(quiet.bytes().await.unwrap().as_ref(), b"still here");
+    }
     async fn upload(&mut self) {
         let (data, rx) = mpsc::channel(1);
         let stream = futures_util::stream::unfold(rx, |mut rx| async move {
@@ -133,6 +153,7 @@ async fn alpn_silence_reconnect_and_slow_upload() {
         .unwrap();
     assert_eq!(response.version(), Version::HTTP_11);
     peer.silent().await;
+    peer.acknowledged_silence().await;
     peer.upload().await;
     assert!(peer.child.wait().unwrap().success());
     active.abort();

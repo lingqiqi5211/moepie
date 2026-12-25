@@ -123,13 +123,37 @@ async fn only_the_failed_handle_is_retired_before_headers() {
 }
 
 async fn check_retirement(clients: &Arc<Clients>, listener: &tokio::net::TcpListener, url: &Url) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let origin = || clients.cached(clients.route(url, None).unwrap()).unwrap();
     for mode in ["timeout", "network", "replaced"] {
         let original = origin();
+        let request = Request::new(Method::GET, url.clone());
+        let (response, mut streaming) = tokio::join!(clients.send(request, None), async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 1024];
+            let n = socket.read(&mut buf).await.unwrap();
+            assert!(buf[..n].starts_with(b"GET "));
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nstart",
+                )
+                .await
+                .unwrap();
+            socket
+        });
+        let mut in_flight = response.unwrap();
+        assert_eq!(in_flight.chunk().await.unwrap().unwrap().as_ref(), b"start");
+        assert!(Arc::ptr_eq(&original, &origin()));
         let owner = clients.clone();
         let req = Request::new(Method::GET, url.clone());
         let until = Instant::now() + Duration::from_secs(5);
-        let mut op = tokio::spawn(async move { owner.send_until(req, None, until).await });
+        let mut op = tokio::spawn(async move {
+            if mode == "network" {
+                owner.send(req, None).await
+            } else {
+                owner.send_until(req, None, until).await
+            }
+        });
         let (stream, _) = tokio::select! {
             result = listener.accept() => result.unwrap(),
             result = &mut op => panic!("request ended before accept: {result:?}"),
@@ -157,5 +181,8 @@ async fn check_retirement(clients: &Arc<Clients>, listener: &tokio::net::TcpList
         );
         assert!(!Arc::ptr_eq(&original, &origin()));
         assert_eq!(Arc::ptr_eq(&current, &origin()), mode == "replaced");
+        drop((original, current));
+        streaming.write_all(b"-done").await.unwrap();
+        assert_eq!(in_flight.bytes().await.unwrap().as_ref(), b"-done");
     }
 }

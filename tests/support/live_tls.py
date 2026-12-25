@@ -1,6 +1,6 @@
 """One loopback TLS fixture for live_outbound, using only stdlib and OpenSSL.
 
-The peer accepts three h2 requests on separate connections and one HTTP/1.1
+The peer accepts h2 requests on separate connections and one HTTP/1.1
 request. It never needs to decode header names or perform DNS lookups.
 """
 import socket
@@ -34,6 +34,8 @@ def serve_h2(stream, action):
     assert read_exact(stream, 24) == b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
     frame(stream, 4, 0, 0)
     total = 0
+    quiet_stream = None
+    pings = 0
     while True:
         header = read_exact(stream, 9)
         kind, flags = header[3:5]
@@ -41,6 +43,26 @@ def serve_h2(stream, action):
         data = read_exact(stream, int.from_bytes(header[:3], "big"))
         if kind == 4 and not flags & 1:
             frame(stream, 4, 1, 0)
+        if action == "quiet":
+            if kind == 1:
+                quiet_stream = channel
+                frame(stream, 1, 4, channel, b"\x88")
+            if kind == 0 and data:
+                assert channel == quiet_stream and data == b"!"
+                assert pings == 1
+                print("marker", flush=True)
+                frame(stream, 0, 1, quiet_stream, b"still here")
+                return
+            if kind == 6 and flags & 1 and data == b"barrier!":
+                print("ack processed", flush=True)
+            if kind == 6 and not flags & 1:
+                pings += 1
+                print(f"health {pings}", flush=True)
+                frame(stream, 6, 1, 0, data)
+                assert pings == 1, "second PING before the five-minute interval"
+                # The client must read our ACK before answering this PING.
+                frame(stream, 6, 0, 0, b"barrier!")
+            continue
         if kind == 6 and not flags & 1:
             assert action == "silent", "unexpected health ping during upload"
             print("ping", flush=True)
@@ -78,7 +100,7 @@ def main(directory):
         port = listener.getsockname()[1]
         assert port not in (3425, 3430)
         print(port, flush=True)
-        for action in ["chatgpt", "silent", "recovered", "upload"]:
+        for action in ["chatgpt", "silent", "recovered", "quiet", "upload"]:
             raw, _ = listener.accept()
             raw.settimeout(20)
             with raw, ctx.wrap_socket(raw, server_side=True) as stream:
