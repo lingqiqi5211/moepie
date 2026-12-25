@@ -288,19 +288,34 @@ impl Reply {
     }
 
     pub fn interrupted(&mut self, out: &mut Vec<u8>) -> Error {
-        if let Some(data) = self.pending.strip_prefix(b"data:")
-            && serde_json::from_slice::<serde::de::IgnoredAny>(data).is_ok()
-            && let Err(e) = self.read(None, out)
+        // A reset can still deliver the last complete JSON value, but only
+        // a clean end of stream permits synthesizing a missing stop.
+        let start = out.len();
+        if self.pending_json()
+            && let Err(e) = self.flush(out).and_then(|()| check_line(out, start))
         {
             return e;
         }
         Error::Read
     }
 
+    fn pending_json(&self) -> bool {
+        self.pending
+            .strip_prefix(b"data:")
+            .is_some_and(|data| serde_json::from_slice::<serde::de::IgnoredAny>(data).is_ok())
+    }
+
     /// Relay SSE incrementally. Keep the raw line path for ordinary events,
     /// but send an upstream error through the same filter as a JSON error.
     pub fn read(&mut self, chunk: Option<&[u8]>, out: &mut Vec<u8>) -> Result<(), Error> {
         let Some(chunk) = chunk else {
+            if self.repairs.observes()
+                && let Some(data) = self.pending.strip_prefix(b"data:")
+                && data.trim_ascii() != b"[DONE]"
+                && !self.pending_json()
+            {
+                self.pending.clear();
+            }
             let start = out.len();
             self.flush(out)?;
             check_line(out, start)?;

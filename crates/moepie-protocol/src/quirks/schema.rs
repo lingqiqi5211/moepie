@@ -43,7 +43,9 @@ fn actions(r: Rules<'_>) -> Vec<Action> {
 }
 
 pub(super) fn apply(r: Rules<'_>, wire: Protocol, body: Vec<u8>) -> Vec<u8> {
-    if memchr::memmem::find(&body, b"tools").is_none() {
+    // The native Gemini API accepts JSON Schema directly. Vertex's shape
+    // restrictions apply to Gemini models behind the other wire formats.
+    if wire == Protocol::Gemini || memchr::memmem::find(&body, b"tools").is_none() {
         return body;
     }
     let rules = actions(r);
