@@ -1,9 +1,13 @@
 //! Private gateway configuration. The public discovery file carries only the port
 //! from this projection. Durations use seconds, including explicit zero values.
 use crate::{catalog::Preferences, routes::groups};
+mod inputs;
+mod store;
+pub use inputs::{Inputs, Problem, Version};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Duration};
+pub use store::{Document, Error, GatewayFile};
 
 /// Require all access controls even if the writer uses their default values.
 /// In particular a missing or misspelled allowlist cannot open the listener.
@@ -35,9 +39,32 @@ pub struct GatewaySettings {
     #[serde(default)]
     pub fallback: Vec<String>,
     /// Temporary stops overlay enabled providers. Never enable a disabled record.
-    #[serde(default)]
+    #[serde(default, with = "deadlines")]
     pub provider_off_until: BTreeMap<String, Timestamp>,
     pub preferences: Preferences,
+}
+
+mod deadlines {
+    use super::*;
+    pub fn serialize<S: serde::Serializer>(
+        values: &BTreeMap<String, Timestamp>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(values.iter().map(|(id, at)| (id, at.to_string())))
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        input: D,
+    ) -> Result<BTreeMap<String, Timestamp>, D::Error> {
+        BTreeMap::<String, String>::deserialize(input)?
+            .into_iter()
+            .map(|(id, at)| {
+                let stamp = at.parse::<Timestamp>().map_err(|_| {
+                    <D::Error as serde::de::Error>::custom("invalid provider deadline")
+                })?;
+                Ok((id, stamp))
+            })
+            .collect()
+    }
 }
 
 impl GatewaySettings {
