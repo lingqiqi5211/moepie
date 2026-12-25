@@ -277,6 +277,58 @@ fn access_scope_and_bytes() {
 }
 
 #[test]
+fn refusal_replaces_only_the_named_ordinary_seal() {
+    let ordinary = agent("Message Type: MESSAGE\nhello");
+    let mut task = agent("Message Type: NEW_TASK\nwork");
+    task["id"] = json!("task");
+    let b = bytes(&json!({"input":[ordinary,task]}));
+    for refusal in [
+        Refusal::NotFound("ag_1"),
+        Refusal::ForeignReasoning(Some("ag_1")),
+    ] {
+        let out = parse(without_unreadable(&b, refusal).unwrap().unwrap());
+        let item = &out["input"][0];
+        assert_eq!(out["input"][1], task);
+        assert!(item.get("id").is_none());
+        assert_eq!(item["content"][0], ordinary["content"][0]);
+        assert!(
+            item["content"][1]["text"]
+                .as_str()
+                .unwrap()
+                .contains("cannot open")
+        );
+        assert!(!item.to_string().contains("gAAAAA"));
+    }
+    assert_eq!(
+        without_unreadable(&b, Refusal::ForeignReasoning(Some("task"))),
+        Err(AgentError::SealedTask)
+    );
+}
+
+#[test]
+fn substitution_respects_private_destination() {
+    let mut item = agent("Message Type: MESSAGE\nhello");
+    let keys = [
+        "internal_chat_message_metadata_passthrough",
+        "encrypted_function_args",
+        "encrypted_content",
+    ];
+    for key in keys {
+        item[key] = json!({"turn":1});
+    }
+    for (t, private) in [
+        (target("api.openai.com", Account::None), true),
+        (relay(), false),
+    ] {
+        let out = parse(t.for_vendor(body(&item), Default::default()).unwrap());
+        for key in keys {
+            assert_eq!(out["input"][0].get(key), private.then_some(&item[key]));
+        }
+        assert_eq!(out["input"][0]["content"][1]["type"], "input_text");
+    }
+}
+
+#[test]
 fn reasoning_scope() {
     let items = json!([{"type":"reasoning"},{"type":"reasoning","encrypted_content":"s","content":[1]},{"type":"reasoning","encrypted_content":"s","content":[]},{"type":"reasoning","encrypted_content":42,"content":"x"},{"type":"reasoning","encrypted_content":""},{"type":"message","content":[1]}]);
     let b = bytes(&json!({"input":items}));

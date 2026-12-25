@@ -1,6 +1,5 @@
 use moepie_protocol::quirks::codex::{
-    AgentError, InputMode, compact_key, local_summary, local_turn, plain_compact, prepare_input,
-    previous_model,
+    InputMode, compact_key, local_summary, local_turn, plain_compact, prepare_input, previous_model,
 };
 use serde_json::{Value, json};
 fn bytes(v: Value) -> Vec<u8> {
@@ -82,6 +81,26 @@ fn portable_summaries_and_foreign_reasoning() {
 }
 
 #[test]
+fn claude_envelopes_stay_off_responses_relays() {
+    let summary = json!([{"type":"summary_text","text":"visible"}]);
+    let native = json!({"type":"reasoning","encrypted_content":"gAAAA-openai-sealed"});
+    let b = bytes(json!({"model":"relay","input":[
+        {"type":"reasoning","encrypted_content":"magpie-claude1:x","summary":summary},
+        {"type":"reasoning","encrypted_content":"magpie-claude1:y"},native
+    ]}));
+    let request = moepie_protocol::chat::Request::parse(&b).unwrap();
+    let out = request.native("relay", moepie_protocol::Protocol::Responses);
+    assert_eq!(
+        parse(&out)["input"],
+        json!([{"type":"reasoning","summary":summary},native])
+    );
+    assert_eq!(
+        parse(&prepare_input(b, InputMode::Own, None).body)["input"],
+        json!([native])
+    );
+}
+
+#[test]
 fn metadata_and_guard_key() {
     assert_eq!(local_turn(META).as_deref(), Some(LOCAL));
     for s in [
@@ -140,11 +159,35 @@ fn plain_transcript() {
             )
     );
     assert!(!s.contains("magpie") && !s.contains("moepie"));
-    let task = bytes(
-        json!({"input":[{"type":"agent_message","content":[{"type":"encrypted_content","encrypted_content":"gAAAAAb"}]}]}),
-    );
-    assert_eq!(local_summary(&task, "x"), Err(AgentError::SealedTask));
-    assert_eq!(plain_compact(task), Err(AgentError::SealedTask));
+}
+
+#[test]
+fn sealed_transcripts_keep_visible_text_and_explain_each_gap() {
+    let b = bytes(json!({"input":[
+        {"type":"agent_message","content":[{"type":"input_text","text":"Message Type: MESSAGE\nvisible"},{"type":"encrypted_content","encrypted_content":"gAAAAAb","text":"cipher-copy"}]},
+        {"type":"agent_message","content":[{"type":"input_text","text":"Message Type: NEW_TASK\nassign"},{"type":"encrypted_content","encrypted_content":"gAAAAAc"}]},
+        {"Type":"agent_message","Content":[{"Type":"encrypted_content","Encrypted_Content":"gAAAAAd"}]},
+        {"role":"assistant","content":"after"}
+    ]}));
+    let plain = parse(&plain_compact(b.clone()).unwrap());
+    let local = local_summary(&b, "test").unwrap();
+    for text in [
+        plain["input"][0]["content"][0]["text"].as_str().unwrap(),
+        &local,
+    ] {
+        assert!(text.contains("visible") && text.contains("assign") && text.contains("after"));
+        assert_eq!(
+            text.matches("[An encrypted agent message could not be included.]")
+                .count(),
+            1
+        );
+        assert_eq!(
+            text.matches("[Encrypted agent task content could not be included.]")
+                .count(),
+            2
+        );
+        assert!(!text.contains("gAAAAA") && !text.contains("cipher-copy"));
+    }
 }
 
 #[test]

@@ -107,18 +107,42 @@ pub fn has_sealed_agent(body: &[u8]) -> bool {
 
 // Only a plain MESSAGE header permits substitution. Unknown headers may carry
 // the entire task. A client can still recover the final reply as plain text.
-fn substitute(item: &mut Object, mut parts: List) -> Result<Action, AgentError> {
+fn ordinary_message(item: &Object, parts: &List) -> bool {
     let message = parts.iter().any(|part| {
         serde_json::from_str::<Object>(part.get()).is_ok_and(|m| {
             kind(&m) == "input_text" && text(&m, "text").starts_with("Message Type: MESSAGE\n")
         })
     });
-    if !message
-        || kind(item) != "agent_message"
-        || !item.contains_key("content")
-        || aliases(item, "content").count() != 1
-        || aliases(item, "type").count() != 1
-    {
+    message
+        && kind(item) == "agent_message"
+        && item.contains_key("content")
+        && aliases(item, "content").count() == 1
+        && aliases(item, "type").count() == 1
+}
+
+pub(super) fn sealed_transcript(item: &Object) -> Option<String> {
+    let parts = agent_parts(item)?;
+    let notice = if ordinary_message(item, &parts) {
+        "[An encrypted agent message could not be included.]"
+    } else {
+        "[Encrypted agent task content could not be included.]"
+    };
+    let visible = parts
+        .iter()
+        .filter_map(|raw| serde_json::from_str::<Object>(raw.get()).ok())
+        .filter(|part| !encrypted(part))
+        .map(|part| text(&part, "text"))
+        .filter(|s| !s.is_empty());
+    Some(
+        visible
+            .chain(std::iter::once(notice.to_owned()))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+fn substitute(item: &mut Object, mut parts: List) -> Result<Action, AgentError> {
+    if !ordinary_message(item, &parts) {
         return Err(AgentError::SealedTask);
     }
     let from = get::<String>(item, "author")
@@ -163,7 +187,9 @@ impl Target<'_> {
                 if check && let Some(parts) = agent_parts(item) {
                     match substitute(item, parts) {
                         Ok(_) => {
-                            strip_item(item);
+                            if !private {
+                                strip_item(item);
+                            }
                             return Action::Update;
                         }
                         Err(e) => {
@@ -288,7 +314,14 @@ pub fn without_unreadable(
             Refusal::ForeignReasoning(None) => return Action::Keep,
         };
         if !id.is_empty() && text(item, field_name(item, "id")) == id {
-            blocked |= agent_parts(item).is_some();
+            if let Some(parts) = agent_parts(item) {
+                if let Ok(action) = substitute(item, parts) {
+                    // Retrying with the refused handle would fail again.
+                    item.retain(|key, _| !key.eq_ignore_ascii_case("id"));
+                    return action;
+                }
+                blocked = true;
+            }
             return Action::Drop;
         }
         Action::Keep

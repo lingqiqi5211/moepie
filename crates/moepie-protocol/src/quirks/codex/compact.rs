@@ -1,7 +1,6 @@
 //! Codex compaction request shapes. The gateway owns retries and failure counts.
 use super::{
-    Action, AgentError, List, Object, edit, edit_items, get, has_sealed_agent, items::message,
-    kind, null, put, text,
+    Action, AgentError, List, Object, edit, edit_items, get, items::message, kind, null, put, text,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::value::RawValue;
@@ -190,6 +189,9 @@ fn fallback(item: &Object, key: &str, default: &str) -> String {
 }
 fn item_text(raw: &RawValue) -> Option<(String, String)> {
     let item = serde_json::from_str::<Object>(raw.get()).ok()?;
+    if let Some(transcript) = super::seals::sealed_transcript(&item) {
+        return Some(("user".into(), transcript));
+    }
     let pair = match kind(&item).as_str() {
         "message" | "" => (fallback(&item, "role", "user"), parts(&item, "content")),
         "agent_message" => ("user".into(), parts(&item, "content")),
@@ -218,12 +220,9 @@ fn item_text(raw: &RawValue) -> Option<(String, String)> {
     Some(pair)
 }
 
-/// Flattening cannot carry a sealed task, even if the original target could.
+/// Keep the visible transcript and mark any sealed content omitted from it.
 pub fn plain_compact(body: Vec<u8>) -> Result<Vec<u8>, AgentError> {
     const MAX: usize = 400_000;
-    if has_sealed_agent(&body) {
-        return Err(AgentError::SealedTask);
-    }
     Ok(edit(body, |root| {
         let mut parts = vec![];
         let mut size = 0;
@@ -260,9 +259,6 @@ pub fn plain_compact(body: Vec<u8>) -> Result<Vec<u8>, AgentError> {
 
 /// `why` is a client-safe explanation, without provider credentials or raw errors.
 pub fn local_summary(body: &[u8], why: &str) -> Result<String, AgentError> {
-    if has_sealed_agent(body) {
-        return Err(AgentError::SealedTask);
-    }
     let mut asked = vec![];
     let mut last = String::new();
     let items = serde_json::from_slice::<Object>(body)
