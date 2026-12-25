@@ -1,7 +1,8 @@
 # Live gateway inputs and outbound transport
 
-The four 7-3 test targets passed on Windows, including 120 comparisons with
-0.1.17 using seed 731217. The serving listener does not start these workers yet.
+The serving listener does not start these workers yet. Run the `live*`,
+`gateway_settings` and `catalog_*` integration tests and `cargo test --locked
+-p moepie-server --lib` for the private DNS, route and schedule checks.
 
 ## Contracts
 
@@ -28,31 +29,66 @@ one generation and its connection handles per request or WebSocket turn.
 stops. A minute check rereads content. Reload retries a concurrent edit up to
 four times. A persistent failure is reported through `Workers::problems()`.
 `Frame::skipped` lists the indices of isolated provider errors. A malformed
-envelope, duplicate id or newer version prevents publication.
+envelope, duplicate id or newer version prevents publication. A bad provider
+listing leaves manual routes and scheduled discovery available. Metadata falls
+back to a usable backup or bundled data. A damaged primary is due at the next
+metadata check (five seconds after startup, then hourly or on failure backoff).
+On a coarse filesystem a same-size edit within one timestamp tick can escape
+the cheap poll. Use `changed()` after saving to force a content read.
+
+Each list request takes the current published settings. After fetching, the
+worker checks the listing timestamp, provider revision, availability, deadline
+and connection generation before applying changes. It commits provider changes
+before advancing the listing baseline. A conflict leaves new models eligible
+for automatic inclusion on retry. Shutdown checks precede publication and
+both writes. A synchronous write already started runs to completion. The two
+files have separate atomic commits. 3c must supply actual signed-in readiness
+for `account_only` discovery because `ProviderSettings::ready` lacks that state.
 
 `Workers::start` belongs to the serving listener. Register `ProbeHost` once and
-call `shutdown().await` when it stops. The host delegates claims and results to
-`RestTable::due` and `RestTable::probed` under its own short lock. It supplies
-the list request, resolves the stable key and handles a successful lift. There
-are at most eight simultaneous probes and one schedule per current provider.
-Removed provider schedules expire on the next beat. Shutdown joins all workers.
+call `shutdown().await` when it stops. Keep one `ProbeQueue` beside each
+`RestTable` across listener restarts. Under the same short lock, delegate
+`ProbeHost::due(now, slots)` to `queue.take(&mut table, now, slots)`, `cancel`
+to `queue.cancel(key, until)` and `probed` to `table.probed`. The queue keeps
+excess and cancelled claims until dispatch, expiry or replacement. Cancellation
+does not count as a failed probe. The host resolves credentials and handles a
+successful lift. Dispatch checks once per second and on completion, with eight
+slots and a 20-second deadline. Removed provider schedules expire on the next
+beat. Shutdown joins all workers.
 
-Use `Clients::send` for ordinary vendor requests. It follows at most nine
-same-origin redirects. Scheme, host and effective port must all match. For
+For ordinary vendor requests 5d-5 should call
+`Clients::send_until(request, choice, tokio::time::Instant)` with an absolute
+first-header deadline across DNS and redirects. Do not wrap `send` in an outer
+timeout that drops the future before cleanup. `send` has no header deadline.
+Both methods evict the exact cached client on a network error or timeout during
+execution before headers. An already replaced client and ongoing responses
+survive. This is a pool handle, possibly shared by multiple sockets. Neither
+method sets a response body deadline. A request's own timeout still applies to
+the body. Keep using `retire` for a classified region refusal.
+
+Both methods follow at most nine same-origin redirects. Scheme, host and
+effective port must all match. For
 301/302/303, HEAD stays HEAD and all other methods become GET, with no body or
-body headers. For 307/308 only a replayable body can be sent again. A dropped
-body never comes back. Cross-origin, invalid, excessive and non-replayable
-redirects fail with `SendError::Redirect(status)` and disclose no URL.
+body headers. For 307/308 Go checks the original request's replayability
+even after an earlier hop dropped the body. A streaming POST followed by a
+303 and a 307 stops at the 307. A dropped body never comes back. Cross-origin,
+invalid, excessive and non-replayable redirects fail with
+`SendError::Redirect(status)` and disclose no URL.
 The `redirect` tests cover these cases. The origin restriction intentionally
 tightens Go's default to protect custom credentials and request data.
 
 Use `Clients::for_target` for single exchanges with inherited proxies. The pool
-keeps 32 entries keyed by origin, effective proxy and HTTP/2 health policy.
-It evicts the oldest and allows eight idle connections per host for
+keeps 128 entries keyed by origin, effective proxy and HTTP/2 health policy.
+This fits 64 active origin/proxy pairs using both normal and upload clients.
+A hit moves the entry to the back. Eviction drops the least recently used
+handle. Each client allows eight idle connections per host for
 90 seconds. LAN decisions expire in a minute and clear at 256 names. Explicit
 provider choices override LAN bypass except for loopback. The application can
 supply system settings through `Proxies`. The default reads the environment.
-Platform proxy discovery remains open.
+Platform integration must refresh the connection generation on a system proxy
+change even when the global proxy string stays empty. The environment is read
+only when constructing clients. As in 0.1.17, bypassing the scheme proxy via
+`NO_PROXY` can still select `ALL_PROXY` or the system proxy.
 Single-exchange clients never follow a redirect. They are restricted to configured destinations.
 User-supplied download URLs require their separate address policy.
 
@@ -70,6 +106,14 @@ Rust names refer to `tests/unit-rust/tests`. Go names omit the `Test` prefix.
 | Key and provider deadlines | `timed_stops_expire_without_a_write_and_manual_disable_wins`, `watcher_rebuilds_at_expiry_without_a_notification` |
 | Provider, group, listing, preference, price and proxy changes | `provider_group_catalog_and_proxy_changes_replace_only_complete_frames`, `readers_pin_complete_generations_while_a_writer_is_building` |
 | Broken row versus broken envelope | `bad_row_is_local_but_bad_envelopes_keep_the_previous_generation` |
+| Bad listing, metadata with and without a backup, inaccessible cache paths | `corrupt_listing_keeps_manual_routes_and_heals_on_schedule`, `metadata_damage_never_blocks_config_or_postpones_repair`, `unreadable_cache_path_and_replaced_backup_do_not_block_publication`, `unreadable_metadata_path_keeps_bundled_data_and_manual_routes` |
+| Slow fetch, concurrent edits, newer listing, disabled or removed row | `a_slow_fetch_cannot_advance_the_baseline_past_a_concurrent_edit`, `stale_reply_cannot_apply_after_proxy_switch_or_a_newer_directory`, `each_list_request_observes_current_enablement_and_endpoint` |
+| Cancel during a blocking operation | `shutdown_during_blocking_reload_prevents_publication`, `shutdown_while_opening_provider_store_does_not_apply_list_changes` |
+| Eight probe slots, 20-second timeout and claim return | `free_slots_fill_while_an_earlier_probe_is_still_waiting`, `cancellation_returns_the_claim_without_advancing_backoff`, `cancelled_claims_for_changed_or_lifted_rests_are_discarded` |
+| Schedule cleanup and missing labs retry | `next_beat_prunes_only_removed_ids`, `disabled_rows_never_allocate_a_schedule`, `expired_deadline_rejects_an_answer_before_the_watcher_publishes`, `missing_labs_obeys_failure_backoff_then_resumes_six_hour_cadence` |
+| Global proxy validation and CIDR exclusions | `global_proxy_is_validated_before_publication`, `no_proxy_cidr_boundaries_on_both_address_families` |
+| 60-second LAN TTL, 256 names, 400 ms lookup timeout, SOCKS DNS | `lan_ttl_capacity_and_deadline`, `inherited_socks_does_not_poll_the_resolver` |
+| Recency, health split, pre-header failure and concurrent replacement | `recent_hit_survives_a_full_pool_but_an_idle_origin_is_evicted`, `health_policy_covers_coding_contexts_and_exact_upload_boundary`, `only_the_failed_handle_is_retired_before_headers` |
 | `ParseRefreshEvery` | `catalog_cache::retry_windows_are_independent_and_respect_an_explicit_off` |
 | `KeepListsFreshFetchesWhatIsDue` | `live_refresh::directory_and_metadata_stagger_retry_and_publish` |
 | `RemoteMagpieListFollowsTheOtherMagpie` | `catalog_remote::remote_schedule_and_refresh_preserve_manual_picks_on_failure` |
@@ -95,20 +139,23 @@ Rust names refer to `tests/unit-rust/tests`. Go names omit the `Test` prefix.
 Run `tests/support/live_reference.py <old-internal-directory> --seed 731217`
 from a scratch directory and capture stdout as JSON. Pass the file path in
 `MOEPIE_LIVE_REFERENCE` to the `live_outbound` test target. The script extracts
-0.1.17 `netproxy.Func`, its helpers and `plainVendorTransport` unchanged, with
-empty host proxy inputs and deterministic DNS. It enumerates 120 cases in seeded
-order. Only the redirect check uses a socket, on a random loopback port. Both
-sides compare a single transport exchange. The reference returned 307 in all
-120 cases, with 82 direct routes and 38 proxied routes. This does not exercise
-Go's higher-level `http.Client` in `gateway.go`. It follows up to nine redirects
-by default, subject to method and request body replay rules. `Clients::send`
+0.1.17 `netproxy.Func`, its helpers, `settings.CheckProxy` and
+`plainVendorTransport` unchanged. Seed 731217 shuffles 146 fixed inputs.
+The 120 HTTPS cases combine ten names or IPs, three global settings and four
+overrides. They yield 82 direct and 38 proxied decisions. The separate
+loopback transport exchange returns 307 in all 120 cases. Six HTTP cases
+check IPv4 and IPv6 CIDR inclusion, exclusion and excessive prefix length.
+Eight global proxy strings check acceptance. Twelve loopback `http.Client`
+cases combine 301/302/303, 307/308 and streaming or replayable POST bodies.
+Compare the final status and every method and body sent. `Clients::send`
 applies the additional origin restriction above.
 Credential-bearing peer, Vertex and catalog requests stop at the first response.
 Without a reference file the test runs a single fixed smoke case.
 
-The reference uses empty system and environment settings. The precedence test
-injects both directly on the Rust side. The old Go transport resolves both
-SOCKS5 schemes through the proxy. `socks::both_schemes_resolve_at_the_proxy_and_sanitize_refusals`
+The reference injects only `HTTP_PROXY` and `NO_PROXY` for the CIDR cases.
+The precedence test injects system and environment settings on the Rust side.
+The old Go transport resolves both SOCKS5 schemes through the proxy.
+`socks::both_schemes_resolve_at_the_proxy_and_sanitize_refusals`
 checks the SOCKS handshake, domain address type, authentication and sanitized
 refusal. Both spellings use `socks5h` for dialing. An inherited SOCKS proxy
 skips the local DNS probe to avoid leaking the vendor name. Literal LAN
@@ -121,20 +168,39 @@ As in `provider/codex_http1.go`, the exact ChatGPT backend uses HTTP/1.1.
 Other TLS origins negotiate via ALPN. The loopback fixture in
 `tests/support/live_tls.py` requires Python 3 with ALPN and the OpenSSL CLI.
 It generates and trusts a short-lived certificate only for the test client.
-No vendor names are dialed. Tokio's paused clock drives all health deadlines.
+No vendor names are dialed. Tokio's paused clock drives the HTTP/2 deadlines.
 
 Go's `netproxy/calm.go` probes after ten seconds of silence and repeats after
 five minutes. reqwest offers one interval. Active requests use five minutes
 and a ten-second ACK timeout to avoid frequent pings during long responses.
-Detection on a newly silent connection can take about 310 seconds instead of
-20. Idle connections do not send health pings.
+When TCP still answers but the HTTP/2 peer stops acknowledging PING, detection
+can take about 310 seconds. Idle connections do not send HTTP/2 health pings.
 
-For `Clients::send`, an unknown length or at least 64 KiB selects a separate
-client without HTTP/2 pings immediately. This protects a slow upload from a
-PING timeout behind queued data. Go's `gateway/upstream_transport.go` first
+All routes request TCP keepalive after 15 seconds, with a two-second interval
+and three retries where supported. The locked reqwest version already enables
+keepalive with a 15-second interval. Linux also uses its default 30-second
+TCP user timeout. On Windows hyper-util leaves the retry count to the OS.
+The manual
+`live_outbound` test `keepalive::tcp_blackhole` uses a loopback HTTP/1.1 server
+in Linux or mirrored WSL. It discards subsequent packets on the accepted socket
+after receiving the request. Run with `--ignored --nocapture` on an idle host.
+Initial measurements from request start were 35.07 seconds on Windows and
+31.28 seconds on WSL. TCP probes reach only the next TCP peer. A responsive
+proxy can hide a failed upstream. A server that answers PINGs but never sends
+headers needs the application deadline.
+
+For `send` and `send_until`, 512 KiB takes 256 seconds at 2 KiB/s, leaving
+44 seconds before the first PING. Smaller known bodies keep health checks.
+An unknown length or at least 512 KiB selects a separate client without HTTP/2
+pings immediately. Single-exchange clients for catalog, peer and Vertex calls
+keep normal health checks regardless of body size. The upload policy protects
+a slow upload from a PING timeout behind queued data.
+Go's `gateway/upstream_transport.go` first
 tries the regular connection, then retries a replayable upload after a lost
 PING and remembers a slow link for 30 minutes. reqwest exposes neither a
 reliable lost-PING classification nor Go's one-minute write-progress timer.
+Body polls measure producer activity or buffering. They cannot establish that
+bytes reached the socket, and the last buffered chunk can stall after EOF.
 There is no speculative POST replay. A stalled upload or a silent peer after
 upload may wait until the caller's deadline or a socket failure. The caller
 must supply a deadline if a bounded wait is required.
