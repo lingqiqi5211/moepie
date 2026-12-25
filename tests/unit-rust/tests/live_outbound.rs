@@ -1,5 +1,7 @@
 #[path = "live_outbound/redirect.rs"]
 mod redirect;
+#[path = "live_outbound/socks.rs"]
+mod socks;
 
 use axum::{
     Router,

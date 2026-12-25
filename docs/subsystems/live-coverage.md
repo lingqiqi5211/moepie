@@ -51,7 +51,7 @@ proxy pairs, evicts the oldest, and allows eight idle connections per host for
 90 seconds. LAN decisions expire in a minute and clear at 256 names. Explicit
 provider choices override LAN bypass except for loopback. The application can
 supply system settings through `Proxies`. The default reads the environment.
-Platform proxy discovery and SOCKS support in the workspace build remain open.
+Platform proxy discovery remains open.
 Single-exchange clients never follow a redirect. They are restricted to configured destinations.
 User-supplied download URLs require their separate address policy.
 
@@ -104,7 +104,11 @@ Without a reference file the test runs a single fixed smoke case.
 
 The reference uses empty system and environment settings. The precedence test
 injects both directly on the Rust side. The old Go transport resolves both
-SOCKS5 schemes through the proxy. This build accepts those settings but lacks
-reqwest's SOCKS transport feature. No SOCKS or HTTP/2 exchange was tested.
+SOCKS5 schemes through the proxy. `socks::both_schemes_resolve_at_the_proxy_and_sanitize_refusals`
+checks the SOCKS handshake, domain address type, authentication and sanitized
+refusal. Both spellings use `socks5h` for dialing. An inherited SOCKS proxy
+skips the local DNS probe to avoid leaking the vendor name. Literal LAN
+addresses and `.local` names still bypass inherited proxies. A private address
+known only by a regular DNS name may therefore need an explicit direct route.
 The old `codex_http1.go` restricts the ChatGPT backend to HTTP/1.1 and allows
 other hosts to negotiate HTTP/2. This build uses HTTP/1.1 for both.

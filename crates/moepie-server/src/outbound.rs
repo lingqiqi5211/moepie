@@ -220,7 +220,14 @@ impl Clients {
         } else {
             format!("http://{raw}")
         };
-        let proxy = Url::parse(&address).map_err(|_| FetchError::Invalid)?;
+        let mut proxy = Url::parse(&address).map_err(|_| FetchError::Invalid)?;
+        // Go treats both spellings as proxy-side DNS. reqwest resolves the
+        // shorter spelling locally, even if the vendor is only visible abroad.
+        if proxy.scheme() == "socks5" {
+            proxy
+                .set_scheme("socks5h")
+                .map_err(|_| FetchError::Invalid)?;
+        }
         if proxy.host().is_none()
             || !matches!(proxy.scheme(), "http" | "https" | "socks5" | "socks5h")
         {
@@ -384,7 +391,9 @@ impl Outbound for Clients {
     fn for_request<'a>(&'a self, url: &'a Url, choice: Option<&'a str>) -> ClientFuture<'a> {
         Box::pin(async move {
             if choice.is_none_or(|s| s.trim().is_empty())
-                && self.proxy(url, choice, &[])?.is_some()
+                && self
+                    .proxy(url, choice, &[])?
+                    .is_some_and(|p| p.scheme() != "socks5h")
                 && let Some(name) = url.domain()
                 && self.on_lan(name).await
             {
