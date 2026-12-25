@@ -20,6 +20,7 @@ mod levels;
 mod listing;
 mod local;
 mod merge;
+pub(crate) use merge::decisions_only;
 mod metadata;
 mod overrides;
 pub use levels::nearest_effort;

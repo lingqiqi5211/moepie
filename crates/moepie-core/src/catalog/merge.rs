@@ -20,7 +20,7 @@ static DEFAULTS: LazyLock<Defaults> = LazyLock::new(|| {
 pub(super) fn preset(p: &ProviderSettings) -> Option<&'static Preset> {
     presets().get(p.preset.as_deref()?)
 }
-pub(super) fn decisions_only(p: &ProviderSettings) -> bool {
+pub(crate) fn decisions_only(p: &ProviderSettings) -> bool {
     p.decide.is_some() && p.endpoints == Default::default()
 }
 pub(super) fn static_plan(p: &ProviderSettings, d: &Discovery) -> bool {

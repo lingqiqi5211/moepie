@@ -71,6 +71,14 @@ impl Snapshot {
     pub fn model_ids(&self) -> &std::collections::BTreeMap<String, String> {
         &self.inputs.preferences.model_ids
     }
+    #[doc(hidden)]
+    pub fn takes_model_ids(&self, provider: &str) -> bool {
+        !self
+            .inputs
+            .providers
+            .get(provider)
+            .is_some_and(catalog::decisions_only)
+    }
     pub fn config(&self) -> &Config {
         &self.config
     }
