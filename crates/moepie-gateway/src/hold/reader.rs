@@ -12,6 +12,7 @@ pub(super) enum Piece {
     Event(Bytes),
     Json(Bytes),
     Comment,
+    Release,
     End,
     Error(Failed),
 }
@@ -155,7 +156,7 @@ impl Reader {
         None
     }
 
-    pub async fn next(&mut self, passing: bool) -> Piece {
+    pub async fn next(&mut self, passing: bool, release: Option<Instant>) -> Piece {
         loop {
             if !passing && self.tail.is_some_and(|at| Instant::now() >= at) {
                 return Piece::End;
@@ -201,6 +202,8 @@ impl Reader {
             let comment = self.comment.filter(|t| active && *t < self.heard + IDLE);
             tokio::select! {
                 biased;
+                // Only release for silence after draining this transport chunk.
+                _ = wait(release) => return Piece::Release,
                 _ = wait(self.deadline.filter(|_| active)) => return Piece::Error(Failed::Slow),
                 _ = wait(comment) => {
                     self.comment=Some(Instant::now()+if passing {OPEN} else {HELD});

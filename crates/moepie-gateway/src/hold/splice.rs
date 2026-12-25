@@ -5,6 +5,7 @@ use moepie_protocol::sse;
 use serde_json::value::RawValue;
 use std::collections::{BTreeSet, HashMap};
 
+#[derive(Clone)]
 pub(super) struct Join {
     next: Splice,
     base: Option<u64>,
@@ -25,6 +26,7 @@ impl Join {
                 sequence: 0,
                 response_id: String::new(),
                 created: 0,
+                last_sent: None,
             }),
             base: previous.map(|s| s.offset),
             open: BTreeSet::new(),
@@ -36,6 +38,9 @@ impl Join {
     }
     pub fn can_hand_over(&self) -> bool {
         self.allowed
+    }
+    pub fn sent(&mut self) {
+        self.next.last_sent = Some(super::Instant::now());
     }
     pub fn resume(&self) -> Splice {
         self.next.clone()

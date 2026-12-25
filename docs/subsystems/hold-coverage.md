@@ -49,4 +49,8 @@ Case 11 differs for Chat, Messages, Responses and Gemini: the isolated Go writer
 
 ## Request integration
 
-Share one `KeepAlive` across attempts. `silent_responses_release_across_attempts` checks that a held Responses prefix can be released four minutes after the first attempt started, even without another byte. Handovers return immediately, so usage sent only after that stop can be absent. The caller owns the retry budget.
+Share one `KeepAlive` across attempts. `silent_responses_release_across_attempts` and `quiet_counts_from_last_delivery` measure four minutes from the request start until a Responses event is delivered, then from the most recent delivery carried by the splice. Keepalive comments do not reset this clock. The quiet limit still precedes a longer first-token wait (`fallback.go` 3075, 3227–3235). `quiet_drains_received_chunk` checks that a failure already in the same chunk can still reject the attempt.
+
+`suppressed_start_never_commits` records an intentional difference from 0.1.17. On a continuation the duplicate opening record is suppressed. Releasing zero bytes would lose the chance to retry without giving the client an event, so the quiet deadline requires a forwardable record.
+
+`late_failure_keeps_sequence_and_original_evidence` checks native Responses errors and refusals on a continuation. Only the client copy is renumbered. `loop_and_filter_use_one_sequence_each` covers synthesized loop errors and native filter stops. Handovers return immediately, so usage sent only after that stop can be absent. The caller owns the retry budget.

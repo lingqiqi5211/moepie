@@ -27,6 +27,7 @@ struct Attempt {
     closed: bool,
     output: Vec<u8>,
     joined: Vec<u8>,
+    pending_event: bool,
     join: Join,
     guard: super::loops::Guard,
     looped: Option<Bytes>,
@@ -41,28 +42,16 @@ pub(super) async fn start(
 ) -> Held {
     let mut a = Attempt::new(reply, rules, alive);
     let since = super::Instant::now();
-    let quiet = (a.rules.streaming && !a.rules.whole && a.rules.protocol == Protocol::Responses)
-        .then(|| {
-            *alive.quiet_since.get_or_insert(a.rules.started) + super::Duration::from_secs(240)
-        });
+    let quiet = alive.quiet_deadline(&a.rules);
     if a.join.continuing() {
         alive.mark_open();
     }
     loop {
         a.reader
             .remaining(a.rules.whole_limit.saturating_sub(a.output.len()));
-        let piece = if let Some(at) = quiet.filter(|_| !a.output.is_empty()) {
-            if super::Instant::now() >= at {
-                return a.pass(true);
-            }
-            match tokio::time::timeout_at(at, a.reader.next(false)).await {
-                Ok(piece) => piece,
-                Err(_) => return a.pass(true),
-            }
-        } else {
-            a.reader.next(false).await
-        };
-        match piece {
+        let release = quiet.filter(|_| a.pending_event);
+        match a.reader.next(false, release).await {
+            Piece::Release => return a.pass(true),
             Piece::Comment => alive.comment(a.rules.protocol),
             Piece::Error(Failed::Cut) if a.terminal => {
                 a.closed = true;
@@ -91,6 +80,7 @@ pub(super) async fn start(
                     a.looped = Some(b.clone());
                 }
                 let forwarded = a.join.forward(&e, b);
+                a.pending_event |= e.has_data && !forwarded.is_empty();
                 if a.join.continuing() {
                     if forwarded.len() > a.rules.whole_limit.saturating_sub(a.joined.len()) {
                         return a.reject(Failed::Limit, None, alive);
@@ -98,11 +88,12 @@ pub(super) async fn start(
                     a.joined.extend_from_slice(&forwarded);
                 }
                 if !a.rules.whole
+                    && (!a.join.continuing() || !a.joined.is_empty())
                     && (a.visible
                         || e.content.stop
                         || a.thinking && (a.rules.last || !a.rules.hold_thinking)
                         || a.output.len() > PREFIX
-                        || a.expired(since.elapsed()))
+                        || quiet.is_none() && a.expired(since.elapsed()))
                 {
                     return a.pass(true);
                 }
@@ -129,6 +120,7 @@ impl Attempt {
             headers: reply.headers().clone(),
             reader: Reader::new(reply, &rules, alive.last),
             joined: Vec::new(),
+            pending_event: false,
             join: Join::new(&rules),
             guard: Default::default(),
             looped: None,
@@ -156,7 +148,7 @@ impl Attempt {
                 break;
             }
             self.reader.remaining(room);
-            let Piece::Event(bytes) = self.reader.next(false).await else {
+            let Piece::Event(bytes) = self.reader.next(false, None).await else {
                 break;
             };
             self.output.extend_from_slice(&bytes);
@@ -405,11 +397,19 @@ impl Delivery {
             });
         }
     }
-    fn fail(&mut self, k: Failed, f: Option<Fault>, b: Bytes) -> Option<Bytes> {
+    fn fail(&mut self, k: Failed, mut event: Option<Event>, b: Bytes) -> Option<Bytes> {
         let native = matches!(k, Failed::StreamError | Failed::Refused);
-        let mut failure = self.attempt.failure(k, f, b, !native);
-        if native {
-            failure.stream_error = Some(failure.body.clone());
+        let fault = event.as_mut().and_then(|e| e.fault.take());
+        let mut failure = self.attempt.failure(k, fault, b, !native);
+        if native && let Some(e) = event {
+            // Keep the original wire as evidence. A handover can suppress
+            // this error, so its fallback bytes must not advance the join.
+            let raw = failure.body.clone();
+            failure.stream_error = Some(if self.attempt.join.continuing() {
+                self.attempt.join.clone().forward(&e, raw)
+            } else {
+                raw
+            });
         }
         let retry_loop = k == Failed::Looped && self.attempt.rules.protocol == Protocol::Chat;
         if (k == Failed::Refused || retry_loop)
@@ -428,6 +428,9 @@ impl Delivery {
         self.done.as_ref()?;
         let a = &mut self.attempt;
         if !a.output.is_empty() {
+            if a.pending_event {
+                a.join.sent();
+            }
             return Some(std::mem::take(&mut a.output).into());
         }
         if let Some(b) = a.looped.take() {
@@ -439,7 +442,7 @@ impl Delivery {
             self.finish(Ended::Complete, None);
             return None;
         }
-        let next = a.reader.next(true).await;
+        let next = a.reader.next(true, None).await;
         match next {
             Piece::Event(b) => {
                 a.reader.passing();
@@ -455,9 +458,13 @@ impl Delivery {
                     // No successor. Preserve the native stop and any trailing usage.
                     a.filter_stop = Some((f, b.clone()));
                 } else if let Some(k) = problem {
-                    return self.fail(k, e.fault, b);
+                    return self.fail(k, Some(e), b);
                 }
-                Some(a.join.forward(&e, b))
+                let bytes = a.join.forward(&e, b);
+                if e.has_data && !bytes.is_empty() {
+                    a.join.sent();
+                }
+                Some(bytes)
             }
             Piece::Comment => Some(Bytes::from_static(b": keepalive\n")),
             Piece::End | Piece::Error(Failed::Cut) if a.terminal => {

@@ -20,6 +20,7 @@ pub(super) struct Content {
 
 pub(super) struct Event {
     pub value: Value,
+    pub has_data: bool,
     pub kind: String,
     pub content: Content,
     pub fault: Option<Fault>,
@@ -107,6 +108,7 @@ impl Event {
             None
         };
         Self {
+            has_data: !data.is_empty(),
             kind: kind.to_owned(),
             value: v,
             content: c,

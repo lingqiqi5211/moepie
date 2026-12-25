@@ -8,6 +8,8 @@ use moepie_protocol::Protocol::{self, *};
 use std::{io, time::Duration};
 use tokio::{sync::oneshot, time::Instant};
 
+#[path = "hold/continuing.rs"]
+mod continuing;
 #[path = "hold/deadlines.rs"]
 mod deadlines;
 #[path = "hold/http.rs"]

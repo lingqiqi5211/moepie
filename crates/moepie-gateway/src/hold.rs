@@ -130,6 +130,7 @@ pub struct Splice {
     sequence: u64,
     response_id: String,
     created: u64,
+    last_sent: Option<Instant>,
 }
 impl Splice {
     pub fn protocol(&self) -> Protocol {
@@ -149,7 +150,7 @@ pub struct KeepAlive {
     sender: Option<mpsc::Sender<Bytes>>,
     committed: bool,
     last: Option<Instant>,
-    // One Responses request across all attempted providers, dropped with it.
+    // The initial request time until a handover carries an actual delivery.
     quiet_since: Option<Instant>,
 }
 impl KeepAlive {
@@ -162,6 +163,20 @@ impl KeepAlive {
             },
             rx,
         )
+    }
+    fn quiet_deadline(&mut self, rules: &HoldRules) -> Option<Instant> {
+        if !rules.streaming || rules.whole || rules.protocol != Protocol::Responses {
+            return None;
+        }
+        if let Some(sent) = rules
+            .splice
+            .as_ref()
+            .filter(|s| s.protocol == rules.protocol)
+            .and_then(|s| s.last_sent)
+        {
+            self.quiet_since = Some(sent);
+        }
+        Some(*self.quiet_since.get_or_insert(rules.started) + Duration::from_secs(240))
     }
     pub fn committed(&self) -> bool {
         self.committed
