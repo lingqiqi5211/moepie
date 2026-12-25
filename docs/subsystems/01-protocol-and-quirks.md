@@ -21,9 +21,13 @@ chunks and saves at most 32 bytes of a key. Once it finds the model it passes
 the rest through unchanged. Chat tool and usage repairs inspect complete JSON
 replies up to 64 KiB. When the client offers named tools, a possible written
 call in that preview extends inspection up to the reply limit. Ordinary large
-objects continue through the incremental model scanner.
+objects continue through the incremental model scanner. When a usage callback
+is installed, it can inspect a copy up to 8 MiB at EOF while delivery continues.
+See `large_chat_replies_report_usage_after_the_preview` and
+`chat_usage_survives_adjacent_data_lines` in the gateway library.
 Native Chat [event streams](../contracts/sse-events.md) use the same 64 KiB
-prefix per line. A suspected call may span the rest of the line. See the
+prefix per line. Suspected calls and Gemini Chat lines requiring finish checks
+are buffered up to the record limit. See the
 [split-point tests](../../tests/unit-rust/tests/chat.rs) and
 [written call tests](../../tests/unit-rust/tests/written_replies.rs).
 Native Responses keeps its event types and patches the response model and
