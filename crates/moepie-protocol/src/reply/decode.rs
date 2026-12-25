@@ -50,6 +50,7 @@ impl Stop {
 
 pub(super) struct Decoder {
     pub(super) wire: Protocol,
+    pub(super) repairs: super::Repairs,
     id: String,
     started: bool,
     answered: bool,
@@ -81,6 +82,7 @@ impl Decoder {
     pub fn new(wire: Protocol, client: Protocol, id: &str) -> Self {
         Self {
             wire,
+            repairs: Default::default(),
             client,
             gemini: Default::default(),
             media: Default::default(),
@@ -139,12 +141,21 @@ impl Decoder {
         }
         let mut out = Vec::new();
         self.thought.finish(&mut out);
+        if let Some(reason) = self.repairs.finish()? {
+            out.push(Event::Stop(Stop::reason(
+                Protocol::Chat,
+                reason,
+                !self.calls.is_empty(),
+            )));
+        }
         out.push(Event::Complete);
         Ok(out)
     }
 
-    pub(super) fn object(&self, data: &[u8]) -> Result<Value, Error> {
-        checked(crate::wire::parse(data, self.wire).map_err(|_| Error::Invalid)?)
+    pub(super) fn object(&mut self, data: &[u8]) -> Result<Value, Error> {
+        let mut v = checked(crate::wire::parse(data, self.wire).map_err(|_| Error::Invalid)?)?;
+        self.repairs.translated(self.wire, &mut v, &self.id)?;
+        Ok(v)
     }
 
     pub fn frame(&mut self, data: &[u8]) -> Result<Vec<Event>, Error> {

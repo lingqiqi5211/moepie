@@ -168,6 +168,16 @@ impl<'a> Rules<'a> {
     pub(super) fn deepseek(self) -> bool {
         self.vendor == Vendor::DeepSeek || self.model.to_ascii_lowercase().contains("deepseek")
     }
+    pub fn repairs(self, wire: Protocol, body: &[u8]) -> crate::reply::Repairs {
+        let namespace = wire == Protocol::Responses
+            && !matches!(self.vendor, Vendor::OpenAi | Vendor::Azure)
+            && self.host != "chatgpt.com";
+        crate::reply::Repairs::new(
+            self.model,
+            namespace.then_some(body),
+            wire == Protocol::Chat && self.gemini_chat(),
+        )
+    }
     pub fn collect_chat(self) -> bool {
         self.vendor == Vendor::DashScope
     }

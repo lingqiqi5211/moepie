@@ -226,19 +226,21 @@ pub(super) async fn generate(
 pub(super) async fn relay_json(
     mut response: reqwest::Response,
     first: Option<Bytes>,
-    model: &str,
+    mut rewrite: Reply,
     mut written: Option<Written>,
     mut done: crate::completion::Completion,
 ) -> Result<Body, Error> {
     use crate::hold::Ended;
-    let mut rewrite = Reply::new(model, false);
     let mut preview = first.map(|bytes| bytes.to_vec()).unwrap_or_default();
     // Never hold a large ordinary Chat reply for a tool scan. Retain a
     // possible marker in the preview, including a cut JSON escape for '<'.
     let mut limit = 64 * 1024;
     loop {
         if preview.len() > limit {
-            if limit == 64 * 1024 && written.is_some() && Written::possible(&preview[..limit]) {
+            if limit == 64 * 1024
+                && ((written.is_some() && Written::possible(&preview[..limit]))
+                    || Reply::inspect(&preview[..limit]))
+            {
                 limit = moepie_protocol::reply::LIMIT;
                 continue;
             }

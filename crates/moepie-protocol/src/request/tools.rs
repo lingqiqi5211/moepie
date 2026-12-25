@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
-pub(super) fn name(f: &Value, parent: &str) -> Option<String> {
+pub(crate) fn name(f: &Value, parent: &str) -> Option<String> {
     let name = f["name"].as_str().filter(|s| !s.is_empty())?;
     let ns = f["namespace"].as_str().unwrap_or(parent);
     if ns.is_empty() {

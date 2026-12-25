@@ -21,6 +21,7 @@ pub(super) struct Delivery<'a> {
     pub provider: &'a std::sync::Arc<Provider>,
     pub dest: Protocol,
     pub tools: Tools,
+    pub repairs: moepie_protocol::reply::Repairs,
     pub pending: Option<Pending>,
 }
 
@@ -236,6 +237,7 @@ pub(super) fn prepare<'a>(
     let native =
         (ask.protocol == Protocol::Responses && dest == ask.protocol).then_some(provider.as_ref());
     let delta = native.and_then(|p| pending.as_ref()?.delta(p, &payload));
+    let repairs = e.rules.repairs(dest, &payload);
     Ok(Prepared {
         backend: backend(g, &e, ask, &payload),
         body: payload.into(),
@@ -244,6 +246,7 @@ pub(super) fn prepare<'a>(
             provider,
             dest,
             tools,
+            repairs,
             pending,
         },
     })

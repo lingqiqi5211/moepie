@@ -11,6 +11,8 @@ mod gemini;
 pub use gemini::{Gemini, failure as gemini_failure};
 mod messages;
 mod native;
+mod repair;
+pub use repair::Repairs;
 mod thought;
 mod written;
 pub use written::Written;
@@ -61,6 +63,11 @@ impl Translation {
             encoder: Encoder::new(client, model, stream, id, created),
             written: None,
         }
+    }
+
+    pub fn with_repairs(mut self, repairs: Repairs) -> Self {
+        self.decoder.repairs = repairs;
+        self
     }
 
     pub fn with_tools(mut self, names: crate::textcalls::Names, id: &str) -> Self {

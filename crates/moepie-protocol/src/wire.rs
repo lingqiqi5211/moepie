@@ -22,7 +22,7 @@ fn list<'a>(fields: &Fields<'a>, key: &str) -> Vec<&'a RawValue> {
         .unwrap_or_default()
 }
 
-fn visit(root: &Fields<'_>, kind: Protocol, mut call: impl FnMut(&RawValue)) {
+pub(crate) fn visit(root: &Fields<'_>, kind: Protocol, mut call: impl FnMut(&RawValue)) {
     let mut arg = |m: &Fields<'_>, key: &str| {
         if let Some(value) = m.get(key) {
             call(value)

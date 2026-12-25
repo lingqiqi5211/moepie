@@ -60,6 +60,7 @@ fn patch(raw: &str, model: &str, whole: bool) -> Option<String> {
 pub struct Messages {
     model: String,
     frames: sse::Frames,
+    repairs: super::Repairs,
     complete: bool,
 }
 
@@ -68,8 +69,13 @@ impl Messages {
         Self {
             model: json!(model).to_string(),
             frames: Default::default(),
+            repairs: Default::default(),
             complete: false,
         }
+    }
+    pub fn with_repairs(mut self, repairs: super::Repairs) -> Self {
+        self.repairs = repairs;
+        self
     }
     pub fn complete(&self) -> bool {
         self.complete
@@ -81,6 +87,8 @@ impl Messages {
         }
         let fields: Fields = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
         check(&fields)?;
+        let fixed = self.repairs.inputs(bytes, &fields);
+        let bytes = fixed.as_deref().unwrap_or(bytes);
         let raw = std::str::from_utf8(bytes).map_err(|_| Error::Invalid)?;
         Ok(patch(raw, &self.model, true).map_or_else(|| bytes.to_vec(), String::into_bytes))
     }
@@ -106,12 +114,14 @@ impl Messages {
                 self.complete = true;
                 return Ok(true);
             }
-            let Ok(fields) = serde_json::from_slice::<Fields>(&data) else {
+            let fixed = arguments(&mut self.repairs, &data)?;
+            let data = fixed.as_deref().unwrap_or(&data);
+            let Ok(fields) = serde_json::from_slice::<Fields>(data) else {
                 write(out, record, None);
                 return Ok(false);
             };
             check(&fields)?;
-            let raw = std::str::from_utf8(&data).map_err(|_| Error::Invalid)?;
+            let raw = std::str::from_utf8(data).map_err(|_| Error::Invalid)?;
             let changed = match field(&fields, "type").as_str() {
                 MESSAGE_START => fields.get("message").and_then(|msg| {
                     patch(msg.get(), &self.model, false).map(|new| replace(raw, msg, &new))
@@ -125,7 +135,11 @@ impl Messages {
                 }
                 _ => None,
             };
-            write(out, record, changed.as_deref().map(str::as_bytes));
+            write(
+                out,
+                record,
+                changed.as_deref().map(str::as_bytes).or(fixed.as_deref()),
+            );
             Ok(self.complete)
         })?;
         if chunk.is_none() && !self.complete {
@@ -133,6 +147,31 @@ impl Messages {
         }
         Ok(())
     }
+}
+
+fn arguments(repairs: &mut super::Repairs, data: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+    if ![
+        b"tool_use".as_slice(),
+        b"input_json_delta",
+        b"content_block_stop",
+    ]
+    .iter()
+    .any(|k| memchr::memmem::find(data, k).is_some())
+    {
+        return Ok(None);
+    }
+    if let Ok(fields) = serde_json::from_slice::<Fields>(data)
+        && field(&fields, "type") == BLOCK_START
+    {
+        return Ok(repairs.inputs(data, &fields));
+    }
+    let Ok(mut v) = serde_json::from_slice(data) else {
+        return Ok(None);
+    };
+    if repairs.messages(&mut v)? {
+        return Ok(Some(v.to_string().into_bytes()));
+    }
+    Ok(None)
 }
 
 fn check(fields: &Fields<'_>) -> Result<(), Error> {

@@ -251,6 +251,7 @@ pub struct Reply {
     pending: Vec<u8>,
     passthrough: bool,
     tidy: tidy::Tidy,
+    repairs: reply::Repairs,
     done_line: bool,
     terminal: bool,
 }
@@ -263,11 +264,25 @@ impl Reply {
             pending: Vec::new(),
             passthrough: false,
             tidy: tidy::Tidy::default(),
+            repairs: Default::default(),
             done_line: false,
             terminal: false,
         }
     }
 
+    pub fn with_repairs(mut self, repairs: reply::Repairs) -> Self {
+        self.repairs = repairs;
+        self
+    }
+    pub fn into_json(mut self) -> Self {
+        self.json = Some(JsonModel::default());
+        self
+    }
+    pub fn inspect(prefix: &[u8]) -> bool {
+        [b"\"tool_calls\"".as_slice(), b"\"reasoning"]
+            .iter()
+            .any(|key| memchr::memmem::find(prefix, key).is_some())
+    }
     pub fn complete(&self) -> bool {
         self.terminal
     }
@@ -287,20 +302,24 @@ impl Reply {
     pub fn read(&mut self, chunk: Option<&[u8]>, out: &mut Vec<u8>) -> Result<(), Error> {
         let Some(chunk) = chunk else {
             let start = out.len();
-            self.flush(out);
-            return check_line(out, start);
+            self.flush(out)?;
+            check_line(out, start)?;
+            return self.end(out);
         };
         for line in chunk.split_inclusive(|&b| b == b'\n') {
             let start = out.len();
             // A diagnostic longer than the inspection window cannot be
             // redacted safely. Never release its first half as raw data.
-            if !self.passthrough && self.pending.len() + line.len() >= PREFIX {
+            if !self.passthrough
+                && self.pending.len() < PREFIX
+                && self.pending.len() + line.len() >= PREFIX
+            {
                 let prefix = [&self.pending[..], &line[..PREFIX - self.pending.len()]].concat();
                 if let Some(data) = prefix.strip_prefix(b"data:") {
                     Self::check_prefix(data)?;
                 }
             }
-            self.part(line, line.ends_with(b"\n"), out);
+            self.part(line, line.ends_with(b"\n"), out)?;
             check_line(out, start)?;
             if self.complete() {
                 break;
@@ -346,7 +365,11 @@ impl Reply {
     }
 
     pub fn whole(&mut self, bytes: &[u8]) -> Vec<u8> {
-        let repaired = self.tidy.repair(bytes, false);
+        let repaired = self
+            .tidy
+            .repair(bytes, false, &mut self.repairs)
+            .ok()
+            .flatten();
         self.push(repaired.as_deref().unwrap_or(bytes))
     }
 
@@ -356,19 +379,28 @@ impl Reply {
         }
         let mut out = Vec::new();
         for line in chunk.split_inclusive(|&b| b == b'\n') {
-            self.part(line, line.ends_with(b"\n"), &mut out);
+            let _ = self.part(line, line.ends_with(b"\n"), &mut out);
         }
         out
     }
 
-    fn part(&mut self, chunk: &[u8], end: bool, out: &mut Vec<u8>) {
+    fn part(&mut self, chunk: &[u8], end: bool, out: &mut Vec<u8>) -> Result<(), Error> {
         if self.passthrough {
             out.extend_from_slice(chunk);
         } else {
-            let take = chunk.len().min(PREFIX - self.pending.len());
+            let mut take = chunk.len().min(PREFIX.saturating_sub(self.pending.len()));
             self.pending.extend_from_slice(&chunk[..take]);
-            if end || self.pending.len() == PREFIX {
-                self.flush(out);
+            let tools = self.pending.len() > PREFIX
+                || self.pending.len() == PREFIX && Self::inspect(&self.pending);
+            if tools {
+                if self.pending.len() + chunk.len() - take > reply::LIMIT {
+                    return Err(Error::Limit);
+                }
+                self.pending.extend_from_slice(&chunk[take..]);
+                take = chunk.len();
+            }
+            if end || self.pending.len() == PREFIX && !tools {
+                self.flush(out)?;
                 out.extend_from_slice(&chunk[take..]);
                 self.passthrough = true;
             }
@@ -376,15 +408,36 @@ impl Reply {
         if end {
             self.passthrough = false;
         }
+        Ok(())
     }
 
     pub fn finish(mut self) -> Vec<u8> {
         let mut out = Vec::new();
-        self.flush(&mut out);
+        let _ = self.flush(&mut out);
         out
     }
 
-    fn flush(&mut self, out: &mut Vec<u8>) {
+    fn end(&mut self, out: &mut Vec<u8>) -> Result<(), Error> {
+        if let Some(reason) = self.repairs.finish()? {
+            out.extend_from_slice(b"\n\ndata: ");
+            let finish = serde_json::json!({"choices":[{"delta":{},"index":0,"finish_reason":reason}],"object":"chat.completion.chunk"});
+            serde_json::to_writer(&mut *out, &finish).unwrap();
+            out.extend_from_slice(b"\n\n");
+            if !self.done_line {
+                out.extend_from_slice(b"data: [DONE]\n\n");
+            }
+        }
+        Ok(())
+    }
+    fn flush(&mut self, out: &mut Vec<u8>) -> Result<(), Error> {
+        if self
+            .pending
+            .strip_prefix(b"data:")
+            .is_some_and(|v| v.trim_ascii() == b"[DONE]")
+        {
+            self.done_line = true;
+            self.end(out)?;
+        }
         let mut line = &self.pending[..];
         let repaired;
         if self.done_line && matches!(line, b"\n" | b"\r\n") {
@@ -392,7 +445,7 @@ impl Reply {
         }
         if let Some(data) = line.strip_prefix(b"data:") {
             self.done_line = data.trim_ascii() == b"[DONE]";
-            if let Some(v) = self.tidy.repair(data, true) {
+            if let Some(v) = self.tidy.repair(data, true, &mut self.repairs)? {
                 let tail = &line[line.trim_ascii_end().len()..];
                 repaired = [b"data: ".as_slice(), &v, tail].concat();
                 line = &repaired;
@@ -412,6 +465,7 @@ impl Reply {
             out.extend_from_slice(line);
         }
         self.pending.clear();
+        Ok(())
     }
 }
 

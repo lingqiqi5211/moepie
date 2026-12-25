@@ -55,9 +55,26 @@ impl Slots {
 }
 
 impl Tidy {
-    pub(super) fn repair(&mut self, bytes: &[u8], stream: bool) -> Option<Vec<u8>> {
-        let raw = std::str::from_utf8(bytes).ok()?;
-        if ![
+    pub(super) fn repair(
+        &mut self,
+        bytes: &[u8],
+        stream: bool,
+        repairs: &mut crate::reply::Repairs,
+    ) -> Result<Option<Vec<u8>>, crate::reply::Error> {
+        let Ok(raw) = std::str::from_utf8(bytes) else {
+            return Ok(None);
+        };
+        if !repairs.observes() && !Self::relevant(raw, stream) {
+            return Ok(None);
+        }
+        let Ok(mut v) = serde_json::from_str(raw) else {
+            return Ok(None);
+        };
+        let changed = repairs.chat(&mut v)?;
+        Ok(self.tidy(v, stream, changed))
+    }
+    fn relevant(raw: &str, stream: bool) -> bool {
+        [
             "\"tool_calls\"",
             "\"reasoning_content\"",
             "\"cache_read_input_tokens\"",
@@ -69,12 +86,10 @@ impl Tidy {
         ]
         .iter()
         .any(|key| raw.contains(key))
-            && !(stream && raw.contains("\"finish_reason\""))
-        {
-            return None;
-        }
-        let mut v: Value = serde_json::from_str(raw).ok()?;
-        let mut changed = mend_usage(&mut v);
+            || (stream && raw.contains("\"finish_reason\""))
+    }
+    fn tidy(&mut self, mut v: Value, stream: bool, mut changed: bool) -> Option<Vec<u8>> {
+        changed |= mend_usage(&mut v);
         let id = string(&v["id"]);
         let id = if id.len() <= 256 {
             id.to_owned()

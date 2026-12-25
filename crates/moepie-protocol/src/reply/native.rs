@@ -61,6 +61,7 @@ fn phases(response: &mut Value) -> bool {
 
 pub struct Responses {
     frames: sse::Frames,
+    repairs: super::Repairs,
     model: Vec<u8>,
     pending: Option<(Vec<u8>, Value)>,
     complete: bool,
@@ -73,6 +74,7 @@ impl Responses {
     pub fn new(model: &str) -> Self {
         Self {
             frames: sse::Frames::default(),
+            repairs: Default::default(),
             model: serde_json::to_vec(model).expect("JSON string"),
             pending: None,
             complete: false,
@@ -82,6 +84,10 @@ impl Responses {
         }
     }
 
+    pub fn with_repairs(mut self, repairs: super::Repairs) -> Self {
+        self.repairs = repairs;
+        self
+    }
     pub fn with_identity(mut self, id: &str, created: u64) -> Self {
         self.id = format!("resp_{id}");
         self.created = created;
@@ -120,7 +126,7 @@ impl Responses {
         }
         let patched = patch(bytes, false, &self.model);
         let mut v = super::object(&patched)?;
-        Ok(if phases(&mut v) {
+        Ok(if self.repairs.output(&mut v, &self.id) | phases(&mut v) {
             v.to_string().into_bytes()
         } else {
             patched
@@ -177,6 +183,7 @@ impl Responses {
                     .max(v["sequence_number"].as_u64().unwrap_or_default())
                     .saturating_add(1);
             }
+            let changed = self.repairs.responses(&mut v, &self.id)?;
             let kind = string(&v["type"]).to_owned();
             // Only an unphased item.done needs one event of lookahead. Text
             // and argument deltas never wait for the final response.
@@ -192,7 +199,7 @@ impl Responses {
             if kind == ITEM_DONE && missing(&v["item"]) {
                 self.pending = Some((record.to_vec(), v));
             } else if v["response"].is_object() {
-                let patched = if self.complete && phases(&mut v["response"]) {
+                let patched = if (self.complete && phases(&mut v["response"])) || changed {
                     if v["response"]["model"].is_string() {
                         v["response"]["model"] =
                             serde_json::from_slice(&self.model).expect("JSON string");
@@ -202,6 +209,8 @@ impl Responses {
                     patch(&data, true, &self.model)
                 };
                 write(out, record, Some(&patched));
+            } else if changed {
+                write(out, record, Some(v.to_string().as_bytes()));
             } else {
                 write(out, record, None);
             }

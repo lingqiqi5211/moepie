@@ -27,9 +27,9 @@ pub(super) async fn finish(
     if !status.is_success() {
         return error(StatusCode::BAD_GATEWAY, "unexpected provider status");
     }
-    let received = translate::receive(upstream, ask, p.dest, p.tools, provider).await;
+    let received = translate::receive(upstream, ask, p.dest, (p.tools, p.repairs), provider).await;
     let response = match received {
-        Ok(reply) => reply.write(ask.model, provider, None).await,
+        Ok(reply) => reply.write(provider, None).await,
         Err(e) => translate::rejected(e, provider, client, false),
     };
     let native = (client == Protocol::Responses && p.dest == client).then_some(provider.as_ref());

@@ -61,6 +61,7 @@ impl Codec {
         ask: &crate::chat::Ask<'_>,
         dest: Protocol,
         tools: Tools,
+        repairs: reply::Repairs,
         provider: &Provider,
     ) -> (Self, Option<Written>) {
         let (client, model, stream) = (ask.protocol, ask.model, ask.stream);
@@ -68,6 +69,7 @@ impl Codec {
         let names = match tools {
             Tools::Cross(names, aliases) => {
                 let mut t = Translation::new(client, dest, model, stream, &id, created)
+                    .with_repairs(repairs)
                     .with_tools(names, &id)
                     .with_aliases(aliases);
                 if dest == Protocol::Gemini
@@ -83,11 +85,13 @@ impl Codec {
         };
         let codec = match client {
             Protocol::Gemini => Self::Gemini(Gemini::new(model)),
-            Protocol::Responses => {
-                Self::Responses(Responses::new(model).with_identity(&id, created))
-            }
-            Protocol::Messages => Self::Messages(Messages::new(model)),
-            Protocol::Chat => Self::Chat(Reply::new(model, true)),
+            Protocol::Responses => Self::Responses(
+                Responses::new(model)
+                    .with_identity(&id, created)
+                    .with_repairs(repairs),
+            ),
+            Protocol::Messages => Self::Messages(Messages::new(model).with_repairs(repairs)),
+            Protocol::Chat => Self::Chat(Reply::new(model, true).with_repairs(repairs)),
         };
         (codec, Written::new(client, names, &id))
     }
@@ -356,12 +360,12 @@ pub(super) async fn receive(
     upstream: reqwest::Response,
     ask: &crate::chat::Ask<'_>,
     dest: Protocol,
-    tools: Tools,
+    (tools, repairs): (Tools, reply::Repairs),
     provider: &Arc<Provider>,
 ) -> Result<Received, Error> {
     let native = matches!(&tools, Tools::Native(_));
     let (client, stream) = (ask.protocol, ask.stream);
-    let (codec, written) = Codec::new(ask, dest, tools, provider);
+    let (codec, written) = Codec::new(ask, dest, tools, repairs, provider);
     let mut input = Input {
         source: upstream,
         first: None,
@@ -382,12 +386,7 @@ pub(super) async fn receive(
 }
 
 impl Received {
-    pub async fn write(
-        self,
-        model: &str,
-        provider: &Arc<Provider>,
-        done: Option<Done>,
-    ) -> Response {
+    pub async fn write(self, provider: &Arc<Provider>, done: Option<Done>) -> Response {
         let Self {
             mut input,
             mut codec,
@@ -409,10 +408,13 @@ impl Received {
             response.header(CONTENT_TYPE, "application/json")
         };
         if native && !sse && client == Protocol::Chat {
+            let Codec::Chat(chat) = codec else {
+                unreachable!()
+            };
             let body = match crate::chat::relay_json(
                 input.source,
                 input.first,
-                model,
+                chat.into_json(),
                 input.written,
                 input.completion,
             )
