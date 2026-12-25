@@ -240,6 +240,10 @@ fn order_and_copy() {
     let t = build(s.set_order(&["b".into()]).unwrap());
     assert_eq!(t.groups()[0].id, "b");
     let renamed = build(t.rename("b", "first").unwrap());
+    let copied = build(renamed.copy("first", "Other").unwrap());
+    assert!(copied.find("group/other").unwrap().0.former.is_empty());
+    let without_original = build(copied.delete(&["first".into()]).unwrap());
+    assert!(without_original.find("group/b").is_none());
     let added = build(
         renamed
             .save(group(json!({"id":"last","members":["a/y"]})))
