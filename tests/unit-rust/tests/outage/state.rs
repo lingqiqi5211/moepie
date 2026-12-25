@@ -226,35 +226,6 @@ fn undone_failures_leave_nothing() {
 }
 
 #[test]
-fn files_written_after_the_lock() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
-    let (t, at) = (target(), now());
-    let mut table = RestTable::default();
-    assert!(table.take_unsaved(at).is_none());
-    table.record(one(402, "out of credit").rest.unwrap(), at);
-    let file = table.take_unsaved(at).unwrap();
-    // The table keeps working while the copy is on its way to disk.
-    assert!(!table.needs_save());
-    table.success(t, at);
-    assert!(table.needs_save());
-    file.write(dir).unwrap();
-    let mut loaded = RestTable::default();
-    loaded.load(dir, |_| true, at).unwrap();
-    assert_eq!(loaded.active(t, at).unwrap().until, at + secs(1800));
-    // A failed write leaves the change for the next try.
-    let blocked = dir.join("file");
-    std::fs::write(&blocked, b"").unwrap();
-    assert!(table.take_unsaved(at).unwrap().write(&blocked).is_err());
-    assert!(!table.needs_save());
-    table.save_failed();
-    table.take_unsaved(at).unwrap().write(dir).unwrap();
-    let mut loaded = RestTable::default();
-    loaded.load(dir, |_| true, at).unwrap();
-    assert!(loaded.active(t, at).is_none());
-}
-
-#[test]
 fn served_batches() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -274,12 +245,9 @@ fn served_batches() {
     assert!(s.note("p@a", t, t));
     assert!(!s.note("p@b", t - secs(1), t));
     assert!(s.note("q", old, t));
-    let batch = s.take_due(t).unwrap();
-    assert!(s.due().is_none() && s.take_due(t).is_none());
-    assert!(batch.write(&dir.join("served.json"), t).is_err());
-    s.save_failed(t);
     assert_eq!(s.due(), Some(t + secs(2)));
-    s.take_due(t).unwrap().write(dir, t).unwrap();
+    persistence::flush(&mut RestTable::default(), &mut s, dir, t);
+    assert_eq!(s.due(), None);
     let mut loaded = Served::default();
     loaded.load(dir, t).unwrap();
     // The later time wins, and another gateway's account stays.

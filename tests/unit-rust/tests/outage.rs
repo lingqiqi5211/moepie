@@ -4,6 +4,8 @@ mod blame;
 mod cases;
 #[path = "outage/edges.rs"]
 mod edges;
+#[path = "outage/persistence.rs"]
+mod persistence;
 #[path = "outage/pressure.rs"]
 mod pressure;
 #[path = "outage/redaction.rs"]
@@ -49,9 +51,7 @@ fn one(code: u16, s: &str) -> Decision {
     decide(target(), code, s, now(), &RestTable::default())
 }
 fn save(table: &mut RestTable, dir: &std::path::Path, at: Timestamp) {
-    if let Some(file) = table.take_unsaved(at) {
-        file.write(dir).unwrap();
-    }
+    persistence::flush(table, &mut Served::default(), dir, at);
 }
 #[test]
 fn vendor_scope() {
@@ -624,8 +624,8 @@ fn served_history() {
     assert!(s.note(&id, t, t));
     assert!(!s.note(&id, t - secs(60), t));
     assert_eq!(s.due(), Some(t + secs(2)));
-    s.take_due(t).unwrap().write(tmp.path(), t).unwrap();
-    assert!(s.due().is_none() && s.take_due(t).is_none());
+    persistence::flush(&mut RestTable::default(), &mut s, tmp.path(), t);
+    assert!(s.due().is_none());
     let mut reloaded = Served::default();
     reloaded.load(tmp.path(), t).unwrap();
     assert_eq!(reloaded.latest("sample", t), Some(t));

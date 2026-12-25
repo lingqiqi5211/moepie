@@ -118,7 +118,7 @@ impl RestTable {
         Ok(())
     }
     /// Copy durable changes under the lock, then write them after releasing it.
-    pub fn take_unsaved(&mut self, now: Timestamp) -> Option<RestFile> {
+    pub(super) fn take_unsaved(&mut self, now: Timestamp) -> Option<RestFile> {
         std::mem::take(&mut self.dirty).then(|| {
             RestFile(
                 self.entries
@@ -129,16 +129,11 @@ impl RestTable {
             )
         })
     }
-    /// A write failed. The next `take_unsaved` copies everything again.
-    pub fn save_failed(&mut self) {
-        self.dirty = true;
-    }
 }
-/// The whole of `rests.json`. Write copies in the order they were taken.
 #[must_use]
-pub struct RestFile(BTreeMap<String, Value>);
+pub(super) struct RestFile(BTreeMap<String, Value>);
 impl RestFile {
-    pub fn write(self, dir: &Path) -> io::Result<()> {
+    pub(super) fn write(self, dir: &Path) -> io::Result<()> {
         write(&dir.join("rests.json"), &self.0)
     }
 }
@@ -158,9 +153,8 @@ fn read_served(dir: &Path) -> io::Result<Times> {
         .filter_map(|(id, v)| Some((id, string(&v).parse().ok()?)))
         .collect())
 }
-/// Last successful service by stable account or key. Call `take_due` at `due`
-/// and at shutdown. IDs unused for 30 days leave with each batch, so neither
-/// map outgrows the accounts and keys in use.
+/// Last successful service by stable account or key. Each batch forgets
+/// IDs unused for 30 days.
 #[derive(Default)]
 pub struct Served {
     times: Times,
@@ -207,22 +201,23 @@ impl Served {
         Ok(())
     }
     /// Copy the noted times under the lock, then write them after releasing it.
-    pub fn take_due(&mut self, now: Timestamp) -> Option<ServedFile> {
+    pub(super) fn take_due(&mut self, now: Timestamp) -> Option<ServedFile> {
         self.due.take()?;
         merge(&mut self.times, Times::new(), now);
         self.last.retain(|_, id| self.times.contains_key(id));
         Some(ServedFile(self.times.clone()))
     }
     /// A write failed. Try the whole batch again shortly.
-    pub fn save_failed(&mut self, now: Timestamp) {
+    pub(super) fn save_failed(&mut self, now: Timestamp) {
         self.due.get_or_insert(now.after(Duration::from_secs(2)));
     }
 }
 /// Times to merge into `served.json`, which another gateway may also write.
 #[must_use]
-pub struct ServedFile(Times);
+pub(super) struct ServedFile(Times);
 impl ServedFile {
-    pub fn write(self, dir: &Path, now: Timestamp) -> io::Result<()> {
+    pub(super) fn write(self, dir: &Path, now: Timestamp) -> io::Result<()> {
+        let _guard = fs_store::FileLock::take(&dir.join("served.lock"), Duration::from_secs(2))?;
         let mut times = read_served(dir)?;
         merge(&mut times, self.0, now);
         let out: BTreeMap<_, _> = times.iter().map(|(k, t)| (k, t.to_string())).collect();
