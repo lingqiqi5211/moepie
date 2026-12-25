@@ -28,7 +28,14 @@ fn claude_cli_projects_beta_and_its_own_client_headers() {
         .build()
         .unwrap();
         let h = req.headers();
-        assert_eq!(h.get("user-agent").is_some_and(|v| v == ua), allowed);
+        assert_eq!(
+            h["user-agent"],
+            if allowed {
+                ua
+            } else {
+                concat!("magpie/", env!("CARGO_PKG_VERSION"))
+            }
+        );
         for k in ["x-stainless-lang", "x-claude-code-session-id"] {
             assert_eq!(h.contains_key(k), allowed);
         }

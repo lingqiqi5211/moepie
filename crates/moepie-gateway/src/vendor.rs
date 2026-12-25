@@ -98,6 +98,11 @@ pub(super) fn headers(
             Auth::Bearer => req,
         };
     }
+    map.entry("user-agent")
+        .or_insert(axum::http::HeaderValue::from_static(concat!(
+            "magpie/",
+            env!("CARGO_PKG_VERSION")
+        )));
     req.headers(map)
 }
 
