@@ -95,7 +95,10 @@ pub enum Vendor {
 #[derive(Clone, Copy, Default)]
 pub struct Target<'a> {
     pub key: &'a str,
+    /// Account-less key readings use a separate stable ID for renewal callbacks.
+    pub allowance_id: &'a str,
     pub model: &'a str,
+    /// Identify the upstream that actually spoke, including through a relay.
     pub vendor: Vendor,
     pub agent: &'a str,
     pub user: &'a str,
@@ -115,6 +118,11 @@ pub struct Options<'a> {
     pub quota_rest: Option<Duration>,
     pub context: u64,
     pub tokens: u64,
+    /// The request adapter knows whether this is a turn the Antigravity
+    /// service can reject because of its system prompt.
+    pub antigravity_turn: bool,
+    /// Preserve the shared pool marker before rewriting an OpenRouter error.
+    pub shared_pool: bool,
     pub offline: bool,
     pub overload_jitter: Option<f64>,
     pub again: u32,
@@ -137,6 +145,9 @@ pub struct Decision {
     pub retired: bool,
     pub walled: bool,
     pub plain: Option<String>,
+    pub shared_pool: bool,
+    /// The gateway may narrow this quota rest once a pooled reading arrives.
+    pub no_allowance_reading: bool,
     /// True when the caller can pay for a fresh Codex attempt from credits.
     pub credits_again: bool,
     /// A future time was explicitly supplied even if local backoff wins.

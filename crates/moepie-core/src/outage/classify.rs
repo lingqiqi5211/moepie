@@ -25,10 +25,11 @@ impl Target<'_> {
     pub(super) fn claude(&self) -> bool {
         self.vendor == Vendor::Claude && self.agent == "claude"
     }
-    pub(super) fn free_pool(&self, b: &ErrorBody) -> bool {
+    pub(super) fn free_pool(&self, b: &ErrorBody, marked: bool) -> bool {
         self.vendor == Vendor::OpenRouter
             && self.model.ends_with(":free")
-            && b.json["error"]["metadata"]["limit_source"] == "upstream_provider_shared_pool"
+            && (marked
+                || b.json["error"]["metadata"]["limit_source"] == "upstream_provider_shared_pool")
     }
 }
 fn revoked(t: Target<'_>, b: &ErrorBody) -> bool {
@@ -182,20 +183,24 @@ fn unserved(s: &str) -> bool {
 }
 fn missing(t: Target<'_>, b: &ErrorBody) -> bool {
     let s = &b.words;
+    if t.vendor == Vendor::Zcode
+        && t.model.to_ascii_lowercase().ends_with("-trial")
+        && b.status >= 400
+        && EDGE_BLOCKED.is_match(s)
+    {
+        return true;
+    }
     match b.status {
-        500.. => POOL_LAST_ERROR.captures(s).is_some_and(|m| unserved(&m[1])),
+        500.. => POOL_LAST_ERROR.captures(s).is_some_and(|m| {
+            unserved(&m[1]) || RETIRED_WORDS.is_match(&m[1]) && !QUOTA_WORDS.is_match(&m[1])
+        }),
         404 if t.google()
             && !t.plugin
             && (s.contains("NOT_FOUND") || s.to_ascii_lowercase().contains("not found")) =>
         {
             true
         }
-        400 | 403 | 404 | 422 => {
-            unserved(s)
-                || t.vendor == Vendor::Zcode
-                    && t.model.to_ascii_lowercase().ends_with("-trial")
-                    && EDGE_BLOCKED.is_match(s)
-        }
+        400 | 403 | 404 | 422 => unserved(s),
         _ => false,
     }
 }
@@ -317,6 +322,15 @@ fn reason(
     if REGION_WORDS.is_match(s) {
         return Region;
     }
+    if t.vendor == Vendor::Antigravity
+        && t.account()
+        && o.antigravity_turn
+        && code == 429
+        && s.to_ascii_lowercase()
+            .contains("resource has been exhausted")
+    {
+        return Prompt;
+    }
     if REFUSED_WORDS.is_match(s) {
         return Prompt;
     }
@@ -348,6 +362,7 @@ fn reason(
         && (!header(reply.headers, "x-magpie-shape-told").is_empty()
             || (shape(s) || CUSTOM_TOOL_REFUSAL.is_match(s))
                 && !QUOTA_WORDS.is_match(s)
+                && !CREDIT_WORDS.is_match(s)
                 && !MODEL_UNSERVED.is_match(s))
     {
         return Shape;
@@ -449,6 +464,10 @@ pub fn classify(
         retired,
         walled,
         plain: if why == Other { plain(&b) } else { None },
+        shared_pool: target.free_pool(&b, options.shared_pool),
+        no_allowance_reading: why == Quota
+            && target.account()
+            && options.allowance.is_none_or(|a| a.limits.is_empty()),
         credits_again: b.status == 429
             && base == Quota
             && target.agent == "codex"

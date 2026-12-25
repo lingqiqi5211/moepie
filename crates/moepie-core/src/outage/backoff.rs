@@ -365,6 +365,9 @@ pub(super) fn plan(
         return None;
     }
     let mut r = Rest::new(t, b.status, why, now);
+    if why == Quota && !t.account() {
+        r.user = t.allowance_id.into();
+    }
     r.message = message.into();
     r.remote = remote(t, why, h);
     let pooled =
@@ -374,7 +377,7 @@ pub(super) fn plan(
         || matches!(why, Unserved | Overloaded)
         || model_limit(t, why, b, h)
         || matches!(why, Credit | Quota) && (t.paid_beside_free || t.own_free)
-        || why == Rate && (t.free_pool(b) || t.own_free)
+        || why == Rate && (t.free_pool(b, o.shared_pool) || t.own_free)
     {
         r.scope_to(t)
     }

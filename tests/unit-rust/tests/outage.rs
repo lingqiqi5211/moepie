@@ -1,3 +1,5 @@
+#[path = "outage/edges.rs"]
+mod edges;
 use jiff::{Timestamp, tz::TimeZone};
 use moepie_core::outage::*;
 use reqwest::header::HeaderMap;
