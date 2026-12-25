@@ -463,6 +463,14 @@ fn bounded_scan() {
         one(429, &format!("quota exceeded {tail}")).reason,
         Reason::Quota
     );
+    // The message still counts behind a long echo of the request.
+    let echo = serde_json::json!({"a":"x".repeat(170_000),"error":{"message":"quota exceeded resets in 10 minutes"}}).to_string();
+    let d = one(429, &echo);
+    assert_eq!(d.message, "quota exceeded resets in 10 minutes");
+    assert_eq!(d.reason, Reason::Quota);
+    assert_eq!(d.rest.unwrap().until, now() + secs(600));
+    let refused = serde_json::json!({"a":"x".repeat(170_000),"error":{"code":"content_filter"}});
+    assert_eq!(one(400, &refused.to_string()).reason, Reason::Refused);
 }
 
 #[test]

@@ -303,11 +303,6 @@ impl ErrorBody {
                 return None;
             }
         }
-        let body = if status >= 400 {
-            super::wire::bounded(body)
-        } else {
-            body
-        };
         parse(vendor, status, body, None)
     }
 }
@@ -576,19 +571,7 @@ fn detail(b: &ErrorBody) -> String {
             format!("{fallback} — {BLOCKED}")
         };
     }
-    let e = v.get("detail").unwrap_or(&v["error"]);
-    let msg = [
-        &v["errors"][0]["message"],
-        &v["response"]["error"]["message"],
-        &e["message"],
-        e,
-        &v["message"],
-        &v["msg"],
-    ]
-    .into_iter()
-    .filter_map(Value::as_str)
-    .find(|s| !s.is_empty());
-    if let Some(s) = msg {
+    if let Some(s) = super::wire::said(v) {
         return safe(s);
     }
     if b.words.trim().is_empty() {
@@ -614,7 +597,7 @@ pub fn retry_headers(vendor: Vendor, reply: &super::Reply<'_>, outward: bool) ->
             result.append(k, v.clone());
         }
     }
-    let (_, json) = super::wire::parse(super::wire::bounded(reply.body));
+    let (_, json) = super::wire::parse(reply.body);
     let words = decoded(reply.body, &json);
     if let Some(d) = reset(vendor, &words, &json, reply.now)
         && let Ok(t) = reply.now.checked_add(d)

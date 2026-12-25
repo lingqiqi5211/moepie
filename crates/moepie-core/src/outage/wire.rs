@@ -4,12 +4,28 @@ use serde_json::Value;
 use std::borrow::Cow;
 
 // Bound pattern matching, including strings recovered from escaped JSON.
-const MAX_WORDS: usize = 128 * 1024;
+// JSON is parsed whole: only the word patterns are slow on a long body.
+const MAX_WORDS: usize = 32 * 1024;
 pub(super) fn prefix(s: &str) -> &str {
     &s[..s.floor_char_boundary(MAX_WORDS.min(s.len()))]
 }
 pub(super) fn bounded(body: &[u8]) -> &[u8] {
     &body[..body.len().min(MAX_WORDS)]
+}
+/// What the vendor said, in the fields the known error shapes use.
+pub(super) fn said(v: &Value) -> Option<&str> {
+    let e = v.get("detail").unwrap_or(&v["error"]);
+    [
+        &v["errors"][0]["message"],
+        &v["response"]["error"]["message"],
+        &e["message"],
+        e,
+        &v["message"],
+        &v["msg"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .find(|s| !s.is_empty())
 }
 fn unit(bytes: &[u8]) -> Option<u16> {
     let digits = bytes.strip_prefix(br"\u")?.get(..4)?;
