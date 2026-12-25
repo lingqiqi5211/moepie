@@ -13,6 +13,7 @@ pub mod request;
 pub mod signature;
 pub mod sse;
 pub mod textcalls;
+pub mod vendor;
 mod wire;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]

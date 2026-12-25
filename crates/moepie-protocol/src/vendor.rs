@@ -1,0 +1,134 @@
+//! Endpoint identity shared by protocol rules, routing, discovery and accounting.
+//! Pass a parsed host without a port. Callers retain their own trailing-dot and
+//! preset policies. Account identities are supplied by the account backend.
+use std::net::IpAddr;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Vendor {
+    #[default]
+    Other,
+    Local,
+    DeepSeek,
+    Kimi,
+    Ark,
+    MiniMax,
+    DashScope,
+    Mistral,
+    Xai,
+    OpenRouter,
+    Cline,
+    Kilo,
+    OpenCode,
+    Azure,
+    Anthropic,
+    OpenAi,
+    Bedrock,
+    Mantle,
+    Zhipu,
+    Google,
+    SiliconFlow,
+    Nim,
+    AiHubMix,
+    Cloudflare,
+    CommandCode,
+    ModelScope,
+    OllamaCloud,
+    PipeLlm,
+    Copilot,
+    Grok,
+    Antigravity,
+    Gemini,
+    Claude,
+    WorkBuddy,
+    Zcode,
+    Codex,
+    Remote,
+}
+
+fn domain(host: &str, suffix: &str) -> bool {
+    host == suffix || host.strip_suffix(suffix).is_some_and(|s| s.ends_with('.'))
+}
+
+const AZURE_OPENAI: &str = ".openai.azure.com";
+const AZURE_AI: &str = ".services.ai.azure.com";
+
+pub fn azure(host: &str) -> bool {
+    [AZURE_OPENAI, AZURE_AI, ".cognitiveservices.azure.com"]
+        .iter()
+        .any(|suffix| host.len() > suffix.len() && host.ends_with(suffix))
+}
+
+/// The catalog uses a narrower suffix list, without a resource-name check.
+pub fn azure_catalog(host: &str) -> bool {
+    host.ends_with(AZURE_OPENAI) || host.ends_with(AZURE_AI)
+}
+
+pub fn decision_maas(host: &str) -> bool {
+    host.ends_with(".maas.aliyuncs.com") || domain(host, "maas.qianwenaiapi.com")
+}
+
+pub fn openai_api(host: &str) -> bool {
+    host == "api.openai.com"
+}
+
+fn local(host: &str) -> bool {
+    host == "localhost"
+        || host.ends_with(".local")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| match ip.to_canonical() {
+                IpAddr::V4(v) => v.is_loopback() || v.is_private(),
+                IpAddr::V6(v) => v.is_loopback() || v.is_unique_local(),
+            })
+}
+
+impl Vendor {
+    pub fn from_host(h: &str) -> Self {
+        use Vendor::*;
+        match h {
+            "api.anthropic.com" => Anthropic,
+            "api.deepseek.com" => DeepSeek,
+            "api.kimi.ai" | "api.kimi.com" | "api.moonshot.ai" | "api.moonshot.cn" => Kimi,
+            "api.x.ai" => Xai,
+            "openrouter.ai" => OpenRouter,
+            "api.mistral.ai" => Mistral,
+            "api.kilo.ai" | "api.kilocode.ai" => Kilo,
+            "api.z.ai" | "open.bigmodel.cn" => Zhipu,
+            "generativelanguage.googleapis.com" => Google,
+            "api.siliconflow.cn" | "api.siliconflow.com" => SiliconFlow,
+            "integrate.api.nvidia.com" => Nim,
+            "aihubmix.com" => AiHubMix,
+            "api.cloudflare.com" => Cloudflare,
+            "api.commandcode.ai" => CommandCode,
+            "api-inference.modelscope.cn" => ModelScope,
+            "ollama.com" => OllamaCloud,
+            "api.pipellm.ai" => PipeLlm,
+            _ if azure(h) => Azure,
+            _ if domain(h, "openai.com") => OpenAi,
+            _ if domain(h, "cline.bot") => Cline,
+            _ if domain(h, "opencode.ai") => OpenCode,
+            _ if h.starts_with("bedrock-runtime.") && h.ends_with(".amazonaws.com") => Bedrock,
+            _ if h.starts_with("bedrock-mantle.") && h.ends_with(".api.aws") => Mantle,
+            _ if h.starts_with("ark.") && h.ends_with(".volces.com") => Ark,
+            _ if ["minimax.io", "minimaxi.com", "minimax.cn"]
+                .iter()
+                .any(|s| domain(h, s)) =>
+            {
+                MiniMax
+            }
+            _ if h.starts_with("dashscope") && h.ends_with(".aliyuncs.com")
+                || decision_maas(h)
+                || domain(h, "maas.qwencloudapi.com") =>
+            {
+                DashScope
+            }
+            _ if local(h) => Local,
+            _ => Other,
+        }
+    }
+
+    pub fn is_bedrock(self) -> bool {
+        matches!(self, Self::Bedrock | Self::Mantle)
+    }
+}

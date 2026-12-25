@@ -76,26 +76,7 @@ pub enum By {
     Verify,
     Overloaded,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Vendor {
-    #[default]
-    Other,
-    Zhipu,
-    DashScope,
-    Copilot,
-    Grok,
-    Cline,
-    Antigravity,
-    Gemini,
-    Claude,
-    OpenRouter,
-    WorkBuddy,
-    Zcode,
-    Nim,
-    OpenCode,
-    Codex,
-    Remote,
-}
+pub use moepie_protocol::vendor::Vendor;
 /// `key` is a stable provider, provider#key-id or provider@account-id. Never a credential.
 #[derive(Clone, Copy, Default)]
 pub struct Target<'a> {
