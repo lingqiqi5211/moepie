@@ -3,6 +3,9 @@ use crate::{chat::Purpose, completion::Completion, hold::Ended};
 use moepie_protocol::{Protocol, quirks::Rules};
 use serde_json::json;
 
+#[path = "private/recall_routes.rs"]
+mod routes;
+
 fn client(headers: &HeaderMap, body: &[u8], key: &str) -> Id {
     scope(
         &Ask {
@@ -46,6 +49,70 @@ fn session_and_both_credential_boundaries_survive_socket_filtering() {
     assert!(!matches("api.deepseek.com.example", "m", "m"));
     assert!(!Rules::new("api.deepseek.com", "", "deepseek").recalls(Protocol::Messages, "m"));
 }
+#[test]
+fn project_and_parent_are_not_session_ids() {
+    let mut h = HeaderMap::new();
+    for header in [
+        "x-opencode-project",
+        "x-opencode-parent-session-id",
+        "x-parent-session-id",
+        "x-claude-code-parent-agent-id",
+    ] {
+        h.clear();
+        h.insert(header, "same".parse().unwrap());
+        for (first, other) in [
+            (r#"{"prompt_cache_key":"a"}"#, r#"{"prompt_cache_key":"b"}"#),
+            (r#"{"input":"first"}"#, r#"{"input":"other"}"#),
+        ] {
+            let scope = client(&h, first.as_bytes(), "k");
+            assert_ne!(scope, client(&h, other.as_bytes(), "k"), "{header}");
+            assert_ne!(scope, client(&HeaderMap::new(), first.as_bytes(), "k"));
+        }
+        h.insert("x-session-id", "one".parse().unwrap());
+        assert_eq!(
+            client(&h, br#"{"input":"a"}"#, "k"),
+            client(&h, br#"{"input":"b"}"#, "k")
+        );
+    }
+}
+
+#[test]
+fn expanded_string_input_keeps_recall_scope() {
+    use moepie_protocol::continuation::Input;
+    let body = br#"{"input":"hello \"world\""}"#;
+    let fresh = Input::parse(body).unwrap().fresh().unwrap();
+    let next =
+        Input::parse(br#"{"input":[{"type":"function_call_output","output":"42"}]}"#).unwrap();
+    let expanded = next.expand(&[fresh], false, 4096).unwrap();
+    let h = HeaderMap::new();
+    let first = client(&h, body, "k");
+    let store = Recall::default();
+    let mut tap = store.tap(first);
+    tap.observe(&json!({"choices":[{"message":{"reasoning_content":"step","tool_calls":[message("a","read")]}}]}));
+    tap.finish(Instant::now());
+    let result = store
+        .tap(client(&h, &expanded, "k"))
+        .restore(RAW.to_vec(), Instant::now());
+    let v: Value = serde_json::from_slice(&result).unwrap();
+    assert_eq!(v["messages"][0]["reasoning_content"], "step");
+}
+
+#[test]
+fn recall_keeps_each_identity_alive_until_the_last_lookup() {
+    let mut previous = None;
+    let result = quirks::recall(RAW.to_vec(), |id, _| {
+        if let Some(ref weak) = previous {
+            assert!(std::sync::Weak::upgrade(weak).is_some());
+        }
+        let text: Arc<str> = id.into();
+        previous = Some(Arc::downgrade(&text));
+        Some(text)
+    });
+    let v: Value = serde_json::from_slice(&result).unwrap();
+    assert_eq!(v["messages"][0]["reasoning_content"], "a\n\nb");
+    assert!(previous.unwrap().upgrade().is_none());
+}
+
 fn message(id: &str, name: &str) -> Value {
     json!({"id":id,"function":{"name":name}})
 }

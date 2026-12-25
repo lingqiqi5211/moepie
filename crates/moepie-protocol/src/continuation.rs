@@ -62,6 +62,12 @@ impl<'de> Visitor<'de> for Count {
     }
 }
 
+// Share the exact expansion with the conversation digest without requiring
+// a second copy of a potentially large string input.
+pub(crate) fn user_message(raw: &str) -> [&str; 3] {
+    [r#"{"type":"message","role":"user","content":"#, raw, "}"]
+}
+
 pub struct Input<'a>(BTreeMap<String, &'a RawValue>);
 impl<'a> Input<'a> {
     pub fn parse(body: &'a [u8]) -> Option<Self> {
@@ -81,7 +87,7 @@ impl<'a> Input<'a> {
         let raw = self.field("input")?;
         if raw.starts_with('"') {
             return Some(Items {
-                raw: format!(r#"{{"type":"message","role":"user","content":{raw}}}"#).into(),
+                raw: user_message(raw).concat().into(),
                 count: 1,
             });
         }

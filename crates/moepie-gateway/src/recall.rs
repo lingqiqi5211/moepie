@@ -57,7 +57,7 @@ fn scope(ask: &Ask<'_>, provider: &str, credential: Option<&str>) -> Id {
             if !v.as_bytes().is_empty() {
                 add(&mut hash, k.as_bytes());
                 add(&mut hash, v.as_bytes());
-                explicit = true;
+                explicit |= lineage::session_header(k);
             }
         }
     }

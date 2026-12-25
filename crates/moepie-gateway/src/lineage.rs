@@ -23,6 +23,10 @@ const OF: &str = "x-claude-code-parent-agent-id";
 const META: &str = "x-codex-turn-metadata";
 const PROJECT: &str = "x-opencode-project";
 
+pub(super) fn session_header(key: &str) -> bool {
+    SESSION.contains(&key) || matches!(key, "thread-id" | "conversation_id")
+}
+
 pub(super) fn allowed() -> impl Iterator<Item = &'static str> {
     SESSION
         .iter()

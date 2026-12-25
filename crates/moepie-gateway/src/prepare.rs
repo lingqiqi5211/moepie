@@ -238,9 +238,15 @@ pub(super) fn prepare<'a>(
     let native =
         (ask.protocol == Protocol::Responses && dest == ask.protocol).then_some(provider.as_ref());
     let delta = native.and_then(|p| pending.as_ref()?.delta(p, &payload));
+    // Only a resolved, qualified name has a user-defined provider prefix.
+    let requested = if ask.model == model.id {
+        &model.upstream
+    } else {
+        ask.model
+    };
     let recall = e
         .rules
-        .recalls(dest, ask.model)
+        .recalls(dest, requested)
         .then(|| g.listener.recall.begin(ask, provider));
     let payload = match &recall {
         Some(tap) => tap.restore(payload, tokio::time::Instant::now()),

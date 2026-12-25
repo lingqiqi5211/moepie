@@ -2,7 +2,7 @@
 //! outside that field, including large numbers in user data and tool results.
 use crate::{array, chat::span, messages::Fields, request, string, wire};
 use serde_json::{Value, value::RawValue};
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 pub fn recall(body: Vec<u8>, mut lookup: impl FnMut(&str, &str) -> Option<Arc<str>>) -> Vec<u8> {
     if memchr::memmem::find(&body, b"tool_calls").is_none() {
@@ -26,15 +26,19 @@ pub fn recall(body: Vec<u8>, mut lookup: impl FnMut(&str, &str) -> Option<Arc<st
         if m["role"] != "assistant" || !matches!(request::reasoning(&m).as_str(), "" | " ") {
             continue;
         }
-        let mut seen = HashSet::new();
+        // Keep the allocation alive across separately locked lookups. A
+        // concurrent eviction must not let another turn reuse its address.
+        let mut seen = HashMap::new();
         let mut text = String::new();
         for c in array(&m["tool_calls"]) {
             let Some(t) = lookup(string(&c["id"]), string(&c["function"]["name"])) else {
                 continue;
             };
-            if !seen.insert(Arc::as_ptr(&t) as *const u8) {
+            let std::collections::hash_map::Entry::Vacant(slot) = seen.entry(Arc::as_ptr(&t))
+            else {
                 continue;
-            }
+            };
+            let t = slot.insert(t);
             if t.len() > budget {
                 return body;
             }
@@ -42,7 +46,7 @@ pub fn recall(body: Vec<u8>, mut lookup: impl FnMut(&str, &str) -> Option<Arc<st
             if !text.is_empty() {
                 text.push_str("\n\n");
             }
-            text.push_str(&t);
+            text.push_str(t);
         }
         if text.is_empty() {
             continue;

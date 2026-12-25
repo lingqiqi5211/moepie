@@ -103,21 +103,25 @@ impl Rules<'_> {
         if !matches!(self.vendor, Vendor::OpenCode | Vendor::Kilo) {
             return String::new();
         }
-        seed(body, self.vendor == Vendor::OpenCode)
+        seed(body, Seed::Session(self.vendor))
     }
 }
 pub fn conversation_seed(body: &[u8]) -> String {
-    seed(body, true)
+    seed(body, Seed::Conversation)
 }
-fn seed(body: &[u8], use_cache: bool) -> String {
+enum Seed {
+    Session(Vendor),
+    Conversation,
+}
+fn seed(body: &[u8], kind: Seed) -> String {
     use crate::messages::{Fields, field};
     use serde_json::value::RawValue;
     let fields = serde_json::from_slice::<Fields>(body).unwrap_or_default();
     let cache = field(&fields, "prompt_cache_key");
-    if use_cache && !cache.is_empty() {
+    if !matches!(kind, Seed::Session(Vendor::Kilo)) && !cache.is_empty() {
         return format!("prompt_cache_key\0{cache}");
     }
-    let mut seed = body;
+    let mut seed = [body, &[][..], &[][..]];
     for key in ["messages", "contents", "input"] {
         let Some(raw) = fields.get(key) else {
             continue;
@@ -135,13 +139,18 @@ fn seed(body: &[u8], use_cache: bool) -> String {
                     })
                 })
                 .unwrap_or(first);
-            seed = user.get().as_bytes();
+            seed[0] = user.get().as_bytes();
             break;
         } else if key == "input" {
-            seed = raw.get().as_bytes();
+            if matches!(kind, Seed::Conversation) && raw.get().starts_with('"') {
+                seed = crate::continuation::user_message(raw.get()).map(str::as_bytes);
+            } else {
+                seed[0] = raw.get().as_bytes();
+            }
         }
     }
-    format!("magpie-{}", &format!("{:x}", Sha256::digest(seed))[..24])
+    let digest = seed.into_iter().fold(Sha256::new(), Digest::chain_update);
+    format!("magpie-{}", &format!("{:x}", digest.finalize())[..24])
 }
 
 impl Rules<'_> {
