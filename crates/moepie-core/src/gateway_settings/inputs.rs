@@ -39,6 +39,7 @@ pub enum Problem {
 #[derive(Clone, PartialEq, Eq)]
 struct File {
     path: PathBuf,
+    disposable: bool,
     modified: Option<(SystemTime, u64)>,
 }
 impl File {
@@ -48,9 +49,24 @@ impl File {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(_) => return Err(Problem::Read),
         };
-        Ok(Self { path, modified })
+        Ok(Self {
+            path,
+            modified,
+            disposable: false,
+        })
+    }
+    fn cache(path: PathBuf) -> Self {
+        let modified = Self::inspect(path.clone()).ok().and_then(|f| f.modified);
+        Self {
+            path,
+            modified,
+            disposable: true,
+        }
     }
     fn unchanged(&self) -> Result<bool, Problem> {
+        if self.disposable {
+            return Ok(*self == Self::cache(self.path.clone()));
+        }
         Ok(*self == Self::inspect(self.path.clone())?)
     }
 }
@@ -120,7 +136,7 @@ impl Inputs {
             File::inspect(GatewayFile::path(root))?,
             File::inspect(provider_path.clone())?,
             File::inspect(group_path.clone())?,
-            File::inspect(metadata.clone())?,
+            File::cache(metadata.clone()),
         ];
         let settings = Arc::new(GatewayFile::open(root)?.snapshot().settings.clone());
         let mut groups = (*groups::GroupFile::open(&group_path)?.snapshot()).clone();
@@ -138,13 +154,13 @@ impl Inputs {
             let index = source;
             source += 1;
             let cache = LiveCache::new(&dir, &p.id);
-            files.push(File::inspect(cache.path().to_owned())?);
-            let loaded = cache.load();
-            if Discovery::read(&p).is_err() || loaded.is_err() {
+            files.push(File::cache(cache.path().to_owned()));
+            if Discovery::read(&p).is_err() {
                 skipped.push(index);
                 continue;
             }
-            if let Ok(Some(v)) = loaded {
+            // A missing listing must leave the configured routes and the refresh owner alive.
+            if let Ok(Some(v)) = cache.load() {
                 hash.update(serde_json::to_vec(&(&p.id, &*v.value)).map_err(|_| Problem::Catalog)?);
                 listings.insert(p.id.clone(), (*v.value).clone());
             }
@@ -156,10 +172,15 @@ impl Inputs {
         let sources = MetadataCache::new(&dir)
             .load()
             .map_err(|_| Problem::Metadata)?;
-        if sources.problem.is_some() {
-            return Err(Problem::Metadata);
-        }
-        if let Some(bytes) = fs_store::read(&metadata).map_err(|_| Problem::Metadata)? {
+        // Hash the selected source, including recovery from a backup with
+        // identical bytes. A damaged primary must not defer its own repair.
+        hash.update([u8::from(sources.problem.is_some())]);
+        let source = if sources.problem.is_some() {
+            metadata.with_added_extension("bak")
+        } else {
+            metadata
+        };
+        if let Ok(Some(bytes)) = fs_store::read(&source) {
             hash.update(bytes);
         }
         // A fresh group file nonce alone does not affect routing.

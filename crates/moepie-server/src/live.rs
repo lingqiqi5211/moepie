@@ -103,14 +103,21 @@ impl Runtime {
 
     /// Blocking, for a watcher. A forced reload bypasses the cheap stat check.
     pub fn poll(&self) -> Result<bool, Problem> {
-        if self.pin().version.unchanged(self.clock.now())? {
+        self.refresh(false, || false)
+    }
+    pub fn reload(&self) -> Result<bool, Problem> {
+        self.refresh(true, || false)
+    }
+    /// Concurrent writers build independently. Check cancellation under the
+    /// publication lock, including after blocking reads and assembly.
+    pub(crate) fn refresh(
+        &self,
+        forced: bool,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<bool, Problem> {
+        if !forced && self.pin().version.unchanged(self.clock.now())? {
             return Ok(false);
         }
-        self.reload()
-    }
-    /// Concurrent writers build independently. A stale builder must re-read
-    /// disk after losing a race. Continuous churn is retried on the next beat.
-    pub fn reload(&self) -> Result<bool, Problem> {
         for _ in 0..4 {
             let old = self.pin();
             let now = self.clock.now();
@@ -134,6 +141,9 @@ impl Runtime {
             }
             let next = Arc::new(frame);
             let mut slot = self.slot.write().unwrap();
+            if cancelled() {
+                return Ok(false);
+            }
             if Arc::ptr_eq(&old, &slot) {
                 *slot = next;
                 return Ok(changed);
@@ -199,7 +209,10 @@ fn assemble(
         skipped: data.skipped,
         db,
         version: data.version,
-        fetched: data.sources.fetched,
+        fetched: data
+            .sources
+            .fetched
+            .filter(|_| data.sources.problem.is_none()),
         has_labs: data.sources.has_labs,
     })
 }

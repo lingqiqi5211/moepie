@@ -306,7 +306,6 @@ fn bad_row_is_local_but_bad_envelopes_keep_the_previous_generation() {
     write_atomic(&path, &saved, Access::Private).unwrap();
     for (file, bytes) in [
         (path, "{"),
-        (root.join("v2/models.dev.json"), r#"{"api":false}"#),
         (root.join("v2/groups.json"), r#"{"version":55}"#),
         (GatewayFile::path(root), r#"{"version":2}"#),
     ] {

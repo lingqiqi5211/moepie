@@ -6,7 +6,7 @@ use moepie_core::{
         MetadataCache, Schedule,
     },
     clock::{Clock, Timestamp},
-    providers::{ProviderFile, ProviderSettings},
+    providers::{ProviderFile, ProviderSettings, ProviderStore},
 };
 use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
 use tokio::{
@@ -104,14 +104,8 @@ async fn watch_files(
             verify = Instant::now() + LIST_CHECK;
         }
         let source = runtime.clone();
-        let result = spawn_blocking(move || {
-            if forced {
-                source.reload()
-            } else {
-                source.poll()
-            }
-        })
-        .await;
+        let signal = stop.clone();
+        let result = spawn_blocking(move || source.refresh(forced, || stopping(&signal))).await;
         let problem = match result {
             Ok(Ok(_)) => None,
             Ok(Err(e)) => Some(e.to_string()),
@@ -200,18 +194,30 @@ async fn lists(runtime: Arc<Runtime>, wake: Arc<Notify>, mut stop: Stop) {
 }
 impl Lists {
     fn beat(&mut self, runtime: &Runtime, stop: &mut Stop, wake: &Notify) {
-        let frame = runtime.pin();
-        let providers = &frame.generation.providers;
-        self.schedules.retain(|id, _| providers.get(id).is_some());
+        let providers = runtime.pin().generation.providers.clone();
+        let present: std::collections::HashSet<_> =
+            providers.providers.iter().map(|p| p.id.as_str()).collect();
+        self.schedules.retain(|id, _| present.contains(id.as_str()));
         let regular = self.regular.is_none_or(|at| Instant::now() >= at);
         if regular {
             self.regular = Some(Instant::now() + LIST_CHECK);
         }
         let dir = runtime.root.join("v2");
-        for p in &providers.providers {
+        for original in &providers.providers {
             if stopping(stop) {
                 break;
             }
+            // Keep only the work order from the start of the beat. A previous
+            // fetch may have taken a minute, long enough for edits or removal.
+            let frame = runtime.pin();
+            let current = &frame.generation.providers;
+            let p = if Arc::ptr_eq(&providers, current) {
+                original
+            } else if let Some(p) = current.get(&original.id) {
+                p
+            } else {
+                continue;
+            };
             if !p.enabled {
                 continue;
             }
@@ -224,28 +230,40 @@ impl Lists {
             if !(first || regular && s.list_due(p, last, now)) {
                 continue;
             }
-            let op = refresh_list(runtime, &frame, p, &cache, old.as_deref());
-            match run(stop, op) {
-                Some(Ok(())) => wake.notify_one(),
-                Some(Err(_)) => (), // Schedule already recorded this attempt.
-                None => break,
+            if refresh_list(runtime, &frame, p, old.as_deref(), stop).is_ok() {
+                wake.notify_one();
             }
         }
     }
 }
-async fn refresh_list(
+fn refresh_list(
     runtime: &Runtime,
     frame: &Frame,
     p: &ProviderSettings,
-    cache: &LiveCache,
     old: Option<&moepie_core::catalog::Live>,
+    stop: &mut Stop,
 ) -> Result<(), FetchError> {
     let fetcher = Fetcher::new(frame.connections.clients.as_ref());
-    let result = cache
-        .refresh(&fetcher, p, &frame.db, runtime.clock.now())
-        .await?;
-    let file = ProviderFile::open(&runtime.root.join("v2/providers.json"))
-        .map_err(|_| FetchError::Cache)?;
+    let fetch = fetcher.fetch(p, &frame.db, old, runtime.clock.now());
+    let result = run(stop, timeout(LIST_CHECK, fetch))
+        .ok_or(FetchError::Conflict)?
+        .map_err(|_| FetchError::Timeout)??;
+    let dir = runtime.root.join("v2");
+    let file = ProviderFile::open(&dir.join("providers.json")).map_err(|_| FetchError::Cache)?;
+    // Even a no-op apply can consume the auto-include delta. Do not advance
+    // the baseline after an edit, a shutdown, or a failed provider commit.
+    let latest = runtime.pin();
+    let now = runtime.clock.now();
+    if latest.deadline().is_some_and(|at| at <= now)
+        || !Arc::ptr_eq(&latest.connections, &frame.connections)
+        || file
+            .snapshot()
+            .get(&p.id)
+            .is_none_or(|current| current.revision() != p.revision())
+        || stopping(stop)
+    {
+        return Err(FetchError::Conflict);
+    }
     result
         .apply(
             &file,
@@ -254,40 +272,75 @@ async fn refresh_list(
             &frame.generation.settings.preferences,
             &frame.db,
         )
-        .map_err(|_| FetchError::Conflict)
+        .map_err(|_| FetchError::Conflict)?;
+    if stopping(stop) {
+        return Err(FetchError::Conflict);
+    }
+    LiveCache::new(&dir, &p.id).store(result.live)
 }
 
-/// The listener implements due/probed with RestTable's identically named
-/// methods. Only it can resolve a stable rest key to a current credential.
+/// Keep alongside the listener's RestTable under the same lock. `due` on
+/// that table takes all eligible claims at once. Retain excess and cancelled
+/// work here so neither consumes a backoff step. At most one pending claim
+/// per current rest, pruned on the next dispatch or dropped with the table.
+#[derive(Default)]
+pub struct ProbeQueue(std::collections::VecDeque<(String, Timestamp)>);
+impl ProbeQueue {
+    pub fn take(
+        &mut self,
+        table: &mut moepie_core::outage::RestTable,
+        now: Timestamp,
+        slots: usize,
+    ) -> Vec<(String, Timestamp)> {
+        self.0.retain(|(key, until)| {
+            table
+                .get(key, now)
+                .is_some_and(|r| r.until == *until && r.probe.is_none())
+        });
+        self.0.extend(table.due(now));
+        self.0.drain(..slots.min(self.0.len())).collect()
+    }
+    pub fn cancel(&mut self, key: String, until: Timestamp) {
+        self.0.push_front((key, until));
+    }
+}
+
+/// The listener delegates to ProbeQueue and RestTable under a short lock.
+/// Only it can resolve a stable rest key to a current credential.
 /// On a successful lift it also clears sink state and persists durable rests.
 pub trait ProbeHost: Send + Sync + 'static {
-    fn due(&self, now: Timestamp) -> Vec<(String, Timestamp)>;
+    fn due(&self, now: Timestamp, slots: usize) -> Vec<(String, Timestamp)>;
+    fn cancel(&self, key: String, until: Timestamp);
     fn ask(&self, key: String) -> impl Future<Output = bool> + Send;
     fn probed(&self, key: &str, until: Timestamp, success: bool, now: Timestamp);
 }
 
-/// Up to eight active probes. A claim belongs to (rest key, exact deadline).
-/// Cancellation completes pending claims as failures, never as a lift.
+/// Poll once a second and refill a saturated batch as soon as a slot opens.
 async fn probe_loop(clock: Arc<dyn Clock>, host: Arc<impl ProbeHost>, mut stop: Stop) {
-    while wait(&mut stop, SECOND).await {
-        let mut asks = JoinSet::new();
-        for (key, until) in host.due(clock.now()) {
-            if asks.len() >= 8 {
-                asks.join_next().await;
-            }
-            if stopping(&stop) || clock.now() >= until {
-                host.probed(&key, until, false, clock.now());
-                continue;
-            }
+    const SLOTS: usize = 8;
+    let mut asks = JoinSet::new();
+    let mut tick = tokio::time::interval_at(Instant::now() + SECOND, SECOND);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! { biased;
+            _ = stop.changed() => break,
+            _ = asks.join_next(), if !asks.is_empty() => (),
+            _ = tick.tick() => (),
+        }
+        if asks.len() == SLOTS {
+            continue;
+        }
+        for (key, until) in host.due(clock.now(), SLOTS - asks.len()) {
             let (host, clock, mut signal) = (host.clone(), clock.clone(), stop.clone());
             asks.spawn(async move {
-                let success = tokio::select! { biased;
-                    _ = signal.changed() => false,
-                    result = timeout(SECOND * 20, host.ask(key.clone())) => result.unwrap_or(false),
-                };
-                host.probed(&key, until, success, clock.now());
+                tokio::select! { biased;
+                    _ = signal.changed() => host.cancel(key,until),
+                    result = timeout(SECOND * 20, host.ask(key.clone())) => {
+                        host.probed(&key, until, result.unwrap_or(false), clock.now());
+                    }
+                }
             });
         }
-        while asks.join_next().await.is_some() {}
     }
+    while asks.join_next().await.is_some() {}
 }

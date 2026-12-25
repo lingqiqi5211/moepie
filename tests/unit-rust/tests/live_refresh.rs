@@ -1,3 +1,10 @@
+#[path = "live_refresh/probes.rs"]
+mod probes;
+#[path = "live_refresh/recovery.rs"]
+mod recovery;
+#[path = "live_refresh/stop.rs"]
+mod stop;
+
 use axum::{Router, http::StatusCode};
 use moepie_core::{
     clock::{Clock, Timestamp},
@@ -8,7 +15,7 @@ use moepie_core::{
 use moepie_gateway::live::Live;
 use moepie_server::{
     live::Runtime,
-    refresh::{ProbeHost, Workers},
+    refresh::{ProbeHost, ProbeQueue, Workers},
 };
 use std::{
     future::pending,
@@ -127,7 +134,7 @@ async fn directory_and_metadata_stagger_retry_and_publish() {
 }
 
 struct Probes {
-    rests: Mutex<RestTable>,
+    state: Mutex<(RestTable, ProbeQueue)>,
     calls: AtomicUsize,
     inflight: AtomicUsize,
     hang: bool,
@@ -139,18 +146,27 @@ impl Drop for Active<'_> {
     }
 }
 impl ProbeHost for Probes {
-    fn due(&self, now: Timestamp) -> Vec<(String, Timestamp)> {
-        self.rests.lock().unwrap().due(now)
+    fn due(&self, now: Timestamp, slots: usize) -> Vec<(String, Timestamp)> {
+        let mut state = self.state.lock().unwrap();
+        let (table, queue) = &mut *state;
+        queue.take(table, now, slots)
+    }
+    fn cancel(&self, key: String, until: Timestamp) {
+        self.state.lock().unwrap().1.cancel(key, until);
     }
     async fn ask(&self, key: String) -> bool {
-        assert_eq!(key, "sample#id");
+        assert!(key.starts_with("sample#"));
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.inflight.fetch_add(1, Ordering::SeqCst);
         let _guard = Active(&self.inflight);
         if self.hang { pending().await } else { true }
     }
     fn probed(&self, key: &str, until: Timestamp, success: bool, now: Timestamp) {
-        self.rests.lock().unwrap().probed(key, until, success, now);
+        self.state
+            .lock()
+            .unwrap()
+            .0
+            .probed(key, until, success, now);
     }
 }
 fn probes(now: Timestamp, hang: bool) -> Arc<Probes> {
@@ -182,7 +198,7 @@ fn probes(now: Timestamp, hang: bool) -> Arc<Probes> {
         Some(now + SECOND * 60)
     );
     Arc::new(Probes {
-        rests: Mutex::new(table),
+        state: Mutex::new((table, ProbeQueue::default())),
         calls: AtomicUsize::new(0),
         inflight: AtomicUsize::new(0),
         hang,
@@ -223,9 +239,10 @@ async fn only_a_running_listener_probes_and_shutdown_joins_pending_io() {
         assert_eq!(Arc::strong_count(&host), 1);
         assert_eq!(Arc::strong_count(&runtime), 1);
         assert_eq!(
-            host.rests
+            host.state
                 .lock()
                 .unwrap()
+                .0
                 .get("sample#id", clock.now())
                 .is_some(),
             hang
