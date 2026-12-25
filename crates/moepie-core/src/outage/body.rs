@@ -60,14 +60,17 @@ pub(super) fn demanded(s: &str) -> bool {
     let s = URL_WORDS.replace_all(s, "");
     DEMAND_WORDS.is_match(&s) && !BROKE_WORDS.is_match(&s) && !SPENT_SAID_WORDS.is_match(&s)
 }
-fn inferred(s: &str) -> u16 {
+/// `words` adds the decoded strings, which 0.1.17 reads only for a busy vendor
+/// and an empty balance. The other hints see the original spelling.
+fn inferred(s: &str, words: &str) -> u16 {
     let s = super::wire::prefix(s);
+    let words = super::wire::prefix(words);
     let l = s.to_ascii_lowercase();
     if too_long(s) {
         400
-    } else if l.contains("overloaded") || demanded(s) {
+    } else if l.contains("overloaded") || demanded(words) {
         529
-    } else if CREDIT_WORDS.is_match(s) && !l.contains("rate") {
+    } else if CREDIT_WORDS.is_match(words) && !l.contains("rate") {
         402
     } else if l.contains("too many") || QUOTA_WORDS.is_match(s) {
         429
@@ -203,6 +206,25 @@ pub(super) fn delta_output(c: &Value) -> bool {
         })
     })
 }
+/// The vendor failed the turn before any of it was said.
+fn ended_by_error(v: &Value) -> bool {
+    let choices = rows(&v["choices"]);
+    choices.iter().any(|c| c["finish_reason"] == "error")
+        && !choices.iter().any(|c| chat_output(&c["message"]))
+}
+/// 0.1.17 counts these four. A total or a reasoning share is not its own count.
+fn uncounted(usage: &Value) -> bool {
+    let input = &usage["input_tokens_details"];
+    usage.is_object()
+        && [
+            &usage["input_tokens"],
+            &usage["output_tokens"],
+            &input["cached_tokens"],
+            &input["cache_write_tokens"],
+        ]
+        .iter()
+        .all(|n| n.as_u64().unwrap_or(0) == 0)
+}
 fn refused(v: &Value, event: Option<&str>) -> Option<String> {
     let stop = if v["type"] == "message_delta" || event == Some("message_delta") {
         &v["delta"]
@@ -287,16 +309,18 @@ pub(super) struct ErrorBody {
     pub json: Value,
     pub refusal: Option<String>,
 }
-pub(super) fn effective_status(status: u16, headers: &HeaderMap) -> u16 {
+fn named_status(headers: &HeaderMap) -> Option<u16> {
     header(headers, "x-magpie-named-status")
         .parse()
         .ok()
         .filter(|n| (400..600).contains(n))
-        .unwrap_or(status)
+}
+pub(super) fn effective_status(status: u16, headers: &HeaderMap) -> u16 {
+    named_status(headers).unwrap_or(status)
 }
 impl ErrorBody {
     pub fn read(vendor: Vendor, status: u16, headers: &HeaderMap, body: &[u8]) -> Option<Self> {
-        let status = effective_status(status, headers);
+        let named = named_status(headers);
         if (200..400).contains(&status) {
             let start = body.trim_ascii_start();
             if start.starts_with(b"event:")
@@ -305,35 +329,41 @@ impl ErrorBody {
                 || start.starts_with(b"retry:")
                 || start.starts_with(b":")
             {
-                return events(vendor, body);
-            }
-            if !start.starts_with(b"{") {
+                let mut found = events(vendor, body);
+                if let (Some(e), Some(status)) = (&mut found, named)
+                    && e.refusal.is_none()
+                {
+                    e.status = status;
+                }
+                if found.is_some() || named.is_none() {
+                    return found;
+                }
+            } else if named.is_none() && !start.starts_with(b"{") {
                 return None;
             }
         }
-        parse(vendor, status, body, None)
+        parse(vendor, named.unwrap_or(status), body, None)
     }
 }
 fn events(vendor: Vendor, body: &[u8]) -> Option<ErrorBody> {
-    let mut start = 0;
-    let mut end = 0;
-    for line in body.split_inclusive(|&b| b == b'\n').chain([&[][..]]) {
-        end += line.len();
-        if matches!(line, b"" | b"\n" | b"\r\n") {
-            let e = sse::event(&body[start..end], sse::Format::Joined);
-            if !e.data.is_empty()
-                && let Some(f) = parse(vendor, 200, &e.data, Some(e.name.unwrap_or_default()))
-            {
-                return Some(f);
-            }
-            start = end;
+    let mut found = None;
+    sse::records(body, |record| {
+        let e = sse::event(record, sse::Format::Joined);
+        if !e.data.is_empty() {
+            found = parse(vendor, 200, &e.data, Some(e.name.unwrap_or_default()));
         }
-    }
-    None
+        found.is_some()
+    });
+    found
 }
 // SSE status inference sees the original error field. Re-encoding a JSON
 // value here would turn escaped words into different status hints.
 fn event_status(body: &[u8], nested: bool, v: &Value) -> u16 {
+    let error = if nested {
+        &v["response"]["error"]
+    } else {
+        &v["error"]
+    };
     use serde_json::value::RawValue;
     #[derive(serde::Deserialize)]
     struct Envelope<'a> {
@@ -352,12 +382,12 @@ fn event_status(body: &[u8], nested: bool, v: &Value) -> u16 {
             outer.error
         }
     });
-    let context = format!(
-        "{} {}",
-        super::wire::prefix(raw.map_or("", RawValue::get)),
-        super::wire::prefix(v["message"].as_str().unwrap_or_default())
-    );
-    inferred(&context)
+    let raw = raw.map_or("", RawValue::get);
+    let message = super::wire::prefix(v["message"].as_str().unwrap_or_default());
+    inferred(
+        &format!("{} {message}", super::wire::prefix(raw)),
+        &format!("{} {message}", decoded(raw.as_bytes(), error)),
+    )
 }
 pub(super) fn parse(
     vendor: Vendor,
@@ -436,11 +466,7 @@ pub(super) fn assess(
                 || some(&v["output"]) && v["status"] != "failed")
         {
             refusal = refused(v, event);
-            if refusal.is_none()
-                && rows(&v["choices"])
-                    .iter()
-                    .any(|c| c["finish_reason"] == "error")
-            {
+            if refusal.is_none() && ended_by_error(v) {
                 status = 502;
                 (words, cut) = (FINISH_FAILED.into(), false);
             }
@@ -452,7 +478,7 @@ pub(super) fn assess(
                 if event.is_some() {
                     event_status(body, explicit && some(nested), v)
                 } else {
-                    inferred(&words)
+                    inferred(&words, &words)
                 }
             });
         } else if rows(&v["choices"])
@@ -466,9 +492,7 @@ pub(super) fn assess(
             && kind == "response.completed"
             && v["response"]["status"] != "incomplete"
             && v["response"].get("output").is_some_and(|o| !some(o))
-            && v["response"]["usage"]
-                .as_object()
-                .is_some_and(|u| u.values().all(|v| v.as_u64().unwrap_or(0) == 0))
+            && uncounted(&v["response"]["usage"])
         {
             status = 502;
             (words, cut) = (EMPTY_COMPLETED.into(), false);

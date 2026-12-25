@@ -6,6 +6,8 @@ mod edges;
 mod redaction;
 #[path = "outage/relay.rs"]
 mod relay;
+#[path = "outage/replies.rs"]
+mod replies;
 use jiff::{Timestamp, tz::TimeZone};
 use moepie_core::outage::*;
 use reqwest::header::HeaderMap;
