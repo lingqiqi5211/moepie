@@ -730,6 +730,9 @@ fn read_only_folders_do_not_block_recovery() {
         assert_eq!(image(&root), before);
 
         job.import_legacy(false).unwrap();
+        // 0.2.0 makes the log private as soon as it opens the ledger.
+        let ledger = SqliteLedger::open(&root.join("v2")).unwrap();
+        ledger.close().unwrap();
         let upgraded = image(&root);
         if killed {
             assert!(run(tmp.path(), "rollback", rollback));
@@ -738,8 +741,11 @@ fn read_only_folders_do_not_block_recovery() {
             c.events.borrow_mut().clear();
             c.fail_at.set(rollback);
             assert_eq!(job.rollback(), Err(Error::Storage));
+            c.fail_at.set(0);
         }
         assert_eq!(image(&root), upgraded);
+        job.rollback().unwrap();
+        assert_eq!(image(&root), before);
         release(tmp.path());
     }
 }
