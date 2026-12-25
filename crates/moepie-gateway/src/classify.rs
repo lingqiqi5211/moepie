@@ -300,17 +300,55 @@ pub struct Problem {
     pub failure: Failure,
     pub at_ms: i64,
 }
+struct ModelFailure {
+    last: Problem,
+    rest: Option<Problem>,
+}
+impl ModelFailure {
+    fn cooling(&self, now: i64) -> Option<Problem> {
+        self.rest.filter(|p| now.saturating_sub(p.at_ms) < REST_MS)
+    }
+}
+
 /// Listener state. Only digests, verdicts and failure kinds survive completion.
 /// One receiver per outstanding question. The leader owns the sole sender.
 #[derive(Default)]
 struct State {
     cache: HashMap<Key, (i64, Verdict)>,
     pending: HashMap<Key, watch::Receiver<Option<Answer>>>,
-    // Scope + model, or scope + group with its current model. Each map
-    // evicts its oldest entry at MAX across all authorization scopes.
-    rest: HashMap<Key, Problem>,
-    last: HashMap<Key, Problem>,
+    // One slot per scope and model keeps the cooldown and its cause together.
+    models: HashMap<Key, ModelFailure>,
     groups: HashMap<Key, (Key, Problem)>,
+}
+impl State {
+    fn failed(&mut self, model: Key, problem: Problem) {
+        let now = problem.at_ms;
+        let rest =
+            matches!(problem.failure, Failure::Transport | Failure::Timeout).then_some(problem);
+        if let Some(entry) = self.models.get_mut(&model) {
+            entry.last = problem;
+            entry.rest = rest.or(entry.rest);
+            return;
+        }
+        if self.models.len() >= MAX {
+            // Prefer inactive rows. A bad answer cannot displace a live cooldown.
+            let victim = self
+                .models
+                .iter()
+                .filter(|(_, v)| rest.is_some() || v.cooling(now).is_none())
+                .min_by_key(|(_, v)| (v.cooling(now).is_some(), v.last.at_ms))
+                .map(|(k, _)| *k);
+            let Some(old) = victim else { return };
+            self.models.remove(&old);
+        }
+        self.models.insert(
+            model,
+            ModelFailure {
+                last: problem,
+                rest,
+            },
+        );
+    }
 }
 fn insert<K: Eq + std::hash::Hash + Clone, V>(
     map: &mut HashMap<K, V>,
@@ -356,7 +394,8 @@ enum Lookup<'a> {
     Hit(Verdict),
     Wait(watch::Receiver<Option<Answer>>),
     Lead(Leader<'a>),
-    Rest,
+    Rest(Problem),
+    Spent,
 }
 impl Classifier {
     pub fn new(clock: Arc<dyn Clock>) -> Self {
@@ -368,7 +407,7 @@ impl Classifier {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
-    fn lookup(&self, q: &Question, model: Key) -> Lookup<'_> {
+    fn lookup(&self, q: &Question, model: Key, budget: &Budget) -> Lookup<'_> {
         let key = q.key();
         let now = self.clock.now().as_millisecond();
         let mut s = self.lock();
@@ -377,16 +416,15 @@ impl Classifier {
         {
             return Lookup::Hit(v.clone());
         }
+        if budget.spent() {
+            return Lookup::Spent;
+        }
         if let Some(rx) = s.pending.get(&key) {
             return Lookup::Wait(rx.clone());
         }
-        if s.rest
-            .get(&model)
-            .is_some_and(|p| now.saturating_sub(p.at_ms) < REST_MS)
-        {
-            return Lookup::Rest;
+        if let Some(cause) = s.models.get(&model).and_then(|v| v.cooling(now)) {
+            return Lookup::Rest(cause);
         }
-        s.rest.remove(&model);
         let (send, rx) = watch::channel(None);
         s.pending.insert(key, rx);
         Lookup::Lead(Leader {
@@ -400,8 +438,7 @@ impl Classifier {
         let mut s = self.lock();
         match answer {
             Ok(v) => {
-                s.rest.remove(&model);
-                s.last.remove(&model);
+                s.models.remove(&model);
                 insert(&mut s.cache, key, (now, v.clone()), |v| v.0);
             }
             Err(failure) => {
@@ -409,15 +446,15 @@ impl Classifier {
                     failure: *failure,
                     at_ms: now,
                 };
-                if matches!(failure, Failure::Transport | Failure::Timeout) {
-                    insert(&mut s.rest, model, p, |p| p.at_ms);
-                }
-                insert(&mut s.last, model, p, |p| p.at_ms);
+                s.failed(model, p);
             }
         }
     }
     pub fn failure(&self, scope: &str, model: &str) -> Option<Problem> {
-        self.lock().last.get(&scoped(scope, model)).copied()
+        self.lock()
+            .models
+            .get(&scoped(scope, model))
+            .map(|v| v.last)
     }
     pub fn group_failure(&self, scope: &str, group: &str, model: &str) -> Option<Problem> {
         let model = scoped(scope, model);
@@ -427,7 +464,14 @@ impl Classifier {
             .filter(|(m, _)| *m == model)
             .map(|(_, p)| *p)
     }
-    fn decision(&self, group: &str, q: &Question, answer: Answer, shared: bool) -> Decision {
+    fn decision(
+        &self,
+        group: &str,
+        q: &Question,
+        answer: Answer,
+        shared: bool,
+        cause: Option<Problem>,
+    ) -> Decision {
         let group = scoped(&q.scope, group);
         let now = self.clock.now().as_millisecond();
         let mut s = self.lock();
@@ -442,16 +486,13 @@ impl Classifier {
             }
             Err(failure) => {
                 let model = scoped(&q.scope, &q.model);
-                let problem = s
-                    .last
-                    .get(&model)
-                    .copied()
-                    .filter(|p| failure == Failure::Resting || p.failure == failure)
-                    .unwrap_or(Problem {
+                if failure != Failure::Spent {
+                    let problem = cause.unwrap_or(Problem {
                         failure,
                         at_ms: now,
                     });
-                insert(&mut s.groups, group, (model, problem), |v| v.1.at_ms);
+                    insert(&mut s.groups, group, (model, problem), |v| v.1.at_ms);
+                }
                 let mut decision = Decision {
                     failure: Some(failure),
                     ..Default::default()
@@ -487,26 +528,43 @@ impl Classifier {
             return Decision::default();
         }
         let model = scoped(&q.scope, &q.model);
-        let (answer, shared) = match self.lookup(q, model) {
-            Lookup::Hit(v) => (Ok(v), true),
-            Lookup::Rest => (Err(Failure::Resting), false),
-            Lookup::Wait(mut rx) => {
-                let answer = budget
-                    .run(async {
-                        rx.changed().await.map_err(|_| Failure::Cancelled)?;
-                        rx.borrow().clone().unwrap_or(Err(Failure::Cancelled))
-                    })
-                    .await;
-                (answer, true)
-            }
-            Lookup::Lead(leader) => {
-                let answer = budget.run(async { ask().await }).await;
-                self.record(leader.key, model, &answer);
-                let _ = leader.send.send_replace(Some(answer.clone()));
-                (answer, false)
+        let (answer, shared, cause) = loop {
+            match self.lookup(q, model, budget) {
+                Lookup::Hit(v) if budget.spent() => {
+                    return Decision {
+                        verdict: v,
+                        cached: true,
+                        failure: None,
+                    };
+                }
+                Lookup::Hit(v) => break (Ok(v), true, None),
+                Lookup::Spent => break (Err(Failure::Spent), false, None),
+                Lookup::Rest(p) => break (Err(Failure::Resting), false, Some(p)),
+                Lookup::Wait(mut rx) => {
+                    let answer = budget
+                        .run(async {
+                            rx.changed().await.map_err(|_| Failure::Cancelled)?;
+                            rx.borrow().clone().ok_or(Failure::Cancelled)?
+                        })
+                        .await;
+                    // A closed channel releases all waiters. Only the next lookup
+                    // that installs a sender may retry, using its own deadline.
+                    if answer == Err(Failure::Cancelled) {
+                        continue;
+                    }
+                    break (answer, true, None);
+                }
+                Lookup::Lead(leader) => {
+                    let answer = budget.run(async { ask().await }).await;
+                    if !matches!(answer, Err(Failure::Spent | Failure::Cancelled)) {
+                        self.record(leader.key, model, &answer);
+                        leader.send.send_replace(Some(answer.clone()));
+                    }
+                    break (answer, false, None);
+                }
             }
         };
-        self.decision(group, q, answer, shared)
+        self.decision(group, q, answer, shared, cause)
     }
 }
 /// Share one wait budget across classifier calls in a single request.
@@ -520,6 +578,9 @@ impl Budget {
             limit,
             deadline: None,
         }
+    }
+    fn spent(&self) -> bool {
+        self.limit.is_zero() || self.deadline.is_some_and(|end| end <= Instant::now())
     }
     pub async fn run<F>(&mut self, future: F) -> Result<Verdict, Failure>
     where

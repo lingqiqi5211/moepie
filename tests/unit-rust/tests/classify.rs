@@ -8,6 +8,9 @@ use moepie_protocol::{Protocol, request};
 use moepie_unit_tests::ManualClock;
 use serde_json::json;
 use std::{borrow::Cow, cell::Cell, future::pending, sync::Arc, time::Duration};
+#[path = "classify/budget.rs"]
+mod budget;
+
 fn setup() -> (Classifier, Arc<ManualClock>, Question) {
     let time = Arc::new(ManualClock::at("2026-12-25T00:00:00Z"));
     let q = Question {
@@ -186,7 +189,9 @@ async fn cancellation_and_panic_release_waiters() {
         });
         started.await.unwrap();
         let mut follower_budget = fresh_budget();
-        let follower = c.classify(cli("g", &q), &mut follower_budget, never);
+        let follower = c.classify(cli("other", &q), &mut follower_budget, || async {
+            q.parse("2", "")
+        });
         tokio::pin!(follower);
         assert!(futures_util::poll!(&mut follower).is_pending());
         if panic {
@@ -195,22 +200,16 @@ async fn cancellation_and_panic_release_waiters() {
             leader.abort();
         }
         assert_eq!(leader.await.unwrap_err().is_panic(), panic);
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(5), follower)
-                .await
-                .unwrap()
-                .failure,
-            Some(Failure::Cancelled)
-        );
-        assert_eq!(
-            c.classify(cli("g", &q), &mut fresh_budget(), || async {
-                q.parse("2", "")
-            })
+        let answer = tokio::time::timeout(Duration::from_secs(5), follower)
             .await
-            .verdict
-            .intent,
-            "read"
-        );
+            .unwrap();
+        assert_eq!(answer.failure, None);
+        assert_eq!(answer.verdict.intent, "read");
+        assert!(!answer.cached);
+        assert_eq!(c.group_failure(&q.scope, "other", &q.model), None);
+        let hit = c.classify(cli("g", &q), &mut fresh_budget(), never).await;
+        assert_eq!(hit.verdict.intent, "read");
+        assert!(hit.cached);
     }
 }
 #[tokio::test]
@@ -549,6 +548,16 @@ fn unicode_cut_and_prompt_and_numbers() {
     );
     let effort = q.body(Task::Effort, "");
     assert!(effort.get("reasoning_effort").is_none());
+    let levels = effort["messages"][1]["content"].as_str().unwrap();
+    for (i, name) in ["low", "medium", "high", "xhigh"].into_iter().enumerate() {
+        let number = (i + 1).to_string();
+        assert!(
+            levels
+                .lines()
+                .any(|s| s.starts_with(&format!("{number}. {name}: ")))
+        );
+        assert_eq!(q.parse("0", &number).unwrap().effort, name);
+    }
     assert!(
         effort["messages"][1]["content"]
             .as_str()
