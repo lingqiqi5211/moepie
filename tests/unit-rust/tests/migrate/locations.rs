@@ -4,20 +4,30 @@ use std::path::Path;
 #[cfg(windows)]
 #[test]
 fn current_drive_config_locates_installed_and_portable_data() {
-    let (_tmp, mut env) = sandbox("standard");
-    let expected = env.config.clone();
+    // Cargo runs the test in its package directory. Keep the fixture in
+    // the workspace's ignored build directory even with a cross-drive TEMP.
     let current = std::env::current_dir().unwrap();
-    let drive = current.components().next().unwrap();
+    let target = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap()
+        .join("target");
+    fs::create_dir_all(&target).unwrap();
+    let tmp = tempfile::tempdir_in(target).unwrap();
+    let expected = tmp.path().join("xdg");
+    fill(&expected.join("moepie"));
+    let mut env = Environment {
+        home: tmp.path().join("home"),
+        app_data: tmp.path().join("app"),
+        beside: tmp.path().join("bin"),
+        config: expected.clone(),
+        docker: None,
+    };
     let rooted: std::path::PathBuf = expected.components().skip(1).collect();
     let literal = moepie_cli::config_home(&env.home, Some("/c/Users/alice/.config".into()));
     let drive_root = current.ancestors().last().unwrap();
     assert_eq!(literal, drive_root.join(r"c\Users\alice\.config"));
-    // The test runner can keep its temp directory on a different drive.
-    if expected.components().next() != Some(drive) {
-        env.config = literal;
-        assert!(env.config.is_absolute());
-        return;
-    }
+    assert_eq!(expected.ancestors().last(), Some(drive_root));
     for separator in ["/", "\\"] {
         let xdg = rooted.to_str().unwrap().replace(['/', '\\'], separator);
         env.config = moepie_cli::config_home(&env.home, Some(xdg.into()));
