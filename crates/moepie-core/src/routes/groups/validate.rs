@@ -75,8 +75,22 @@ impl Snapshot {
         if g.members.is_empty() && g.patterns.is_empty() {
             return Err(Error::Invalid("empty group"));
         }
+        let own = self.normalize_members(&mut g)?;
+        self.check_member_settings(&mut g)?;
+        self.check_tree(&g, &mut vec![])?;
+        g.classifier = self.canonical_ref(unprefix(&g.classifier));
+        g.effort = g.effort.trim().to_lowercase();
+        self.check_decisions(&g)?;
+        self.check_group_rules(&mut g)?;
+        g.auto = false;
+        g.hidden = false;
+        g.spelled.clear();
+        g.members = own;
+        Ok(g)
+    }
+    fn normalize_members(&self, g: &mut Group) -> Result<Vec<String>, Error> {
         let given = g.members.clone();
-        let hits = self.matches(&g);
+        let hits = self.matches(g);
         g.members.extend(hits);
         let named = given.len();
         for id in &mut g.members {
@@ -102,6 +116,9 @@ impl Snapshot {
                 .cloned()
                 .collect()
         }
+        Ok(own)
+    }
+    fn check_member_settings(&self, g: &mut Group) -> Result<(), Error> {
         let kept = |ids: &[String]| {
             unique(
                 ids.iter()
@@ -133,10 +150,9 @@ impl Snapshot {
         if g.routing != "manual" && !g.members.is_empty() && g.off.len() == g.members.len() {
             return Err(Error::Invalid("all members disabled"));
         }
-        self.check_tree(&g, &mut vec![])?;
-        g.classifier = self.canonical_ref(unprefix(&g.classifier));
-        g.effort = g.effort.trim().to_lowercase();
-        self.check_decisions(&g)?;
+        Ok(())
+    }
+    fn check_group_rules(&self, g: &mut Group) -> Result<(), Error> {
         if !valid_routing(&g.routing) {
             g.routing.clear()
         }
@@ -175,11 +191,7 @@ impl Snapshot {
         } else if g.classifier.is_empty() || self.resolve(&g.classifier).is_none() {
             return Err(Error::Invalid("classifier required"));
         }
-        g.auto = false;
-        g.hidden = false;
-        g.spelled.clear();
-        g.members = own;
-        Ok(g)
+        Ok(())
     }
     fn check_tree<'a>(&'a self, g: &'a Group, path: &mut Vec<&'a str>) -> Result<(), Error> {
         // An unrelated cycle already on disk is cut during expansion. It
