@@ -114,27 +114,26 @@ fn lead(items: &mut Vec<Value>) {
     }
 }
 
+pub(super) fn response_fields(rules: Rules<'_>, body: Vec<u8>, options: super::Options) -> Vec<u8> {
+    let target = super::codex::Target {
+        rules,
+        account: options.account,
+    };
+    target.filter_reasoning(target.filter_programs(body, options.access))
+}
+
 pub(super) fn responses(rules: Rules<'_>, v: &mut Value) {
     let xai = rules.vendor == Vendor::Xai;
     if xai && array(&v["tools"]).is_empty() {
         remove(v, &["tool_choice"]);
     }
-    // The Cyber program. Codex itself names it to OpenAI alone.
-    if rules.vendor != Vendor::OpenAi {
-        remove(v, &["access_programs"]);
-    }
-    let store = v["store"] == true;
     let Some(items) = v.get_mut("input").and_then(Value::as_array_mut) else {
         return;
     };
     if rules.replay(crate::Protocol::Responses) {
         lead(items);
     } else if matches!(rules.vendor, Vendor::OpenAi | Vendor::Azure) {
-        items.retain(|m| {
-            m["type"] != "reasoning"
-                || (store || !string(&m["encrypted_content"]).is_empty())
-                    && array(&m["content"]).is_empty()
-        });
+        // Reasoning was filtered on the original bytes. Keep image detail.
         return;
     }
     for m in items {

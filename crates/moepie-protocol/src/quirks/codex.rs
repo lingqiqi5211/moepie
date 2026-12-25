@@ -18,8 +18,9 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::value::{RawValue, to_raw_value};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Account {
+    #[default]
     None,
     Codex,
     Copilot,
@@ -82,6 +83,13 @@ fn edit_items(root: &mut Object, mut change: impl FnMut(&mut Object) -> Action) 
 }
 
 fn edit_indexed(root: &mut Object, mut change: impl FnMut(usize, &mut Object) -> Action) -> bool {
+    edit_wire(root, |at, item, _| change(at, item))
+}
+
+fn edit_wire(
+    root: &mut Object,
+    mut change: impl FnMut(usize, &mut Object, &RawValue) -> Action,
+) -> bool {
     let Some(mut items) = get::<List>(root, "input") else {
         return false;
     };
@@ -93,10 +101,10 @@ fn edit_indexed(root: &mut Object, mut change: impl FnMut(usize, &mut Object) ->
         let Ok(mut item) = serde_json::from_str(raw.get()) else {
             return true;
         };
-        let action = change(at, &mut item);
+        let action = change(at, &mut item, raw);
         match action {
             Action::Keep => return true,
-            Action::Update => *raw = to_raw_value(&item).expect("JSON item"),
+            Action::Update => *raw = updated_item(raw, &item),
             Action::Drop => (),
         }
         changed = true;
@@ -106,4 +114,27 @@ fn edit_indexed(root: &mut Object, mut change: impl FnMut(usize, &mut Object) ->
         put(root, "input", items);
     }
     changed
+}
+
+// Sorting conflicting case aliases can reverse Go's last-field selection on retry.
+fn updated_item(raw: &RawValue, item: &Object) -> Box<RawValue> {
+    use serde::ser::Serializer;
+    if !item
+        .keys()
+        .any(|key| key.bytes().any(|b| b.is_ascii_uppercase()))
+    {
+        return to_raw_value(item).expect("JSON item");
+    }
+    let original: crate::messages::Fields = serde_json::from_str(raw.get()).expect("parsed item");
+    let mut fields: Vec<_> = item.iter().collect();
+    fields.sort_by_key(|(k, _)| {
+        original
+            .get(*k)
+            .map(|v| crate::chat::span(raw.get().as_bytes(), v).start)
+    });
+    let mut bytes = Vec::new();
+    serde_json::Serializer::new(&mut bytes)
+        .collect_map(fields)
+        .expect("JSON fields");
+    RawValue::from_string(String::from_utf8(bytes).expect("JSON UTF-8")).expect("JSON item")
 }

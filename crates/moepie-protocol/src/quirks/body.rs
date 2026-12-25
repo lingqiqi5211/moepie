@@ -11,6 +11,9 @@ pub struct Options {
     pub output: Option<u64>,
     pub pin_upstream: bool,
     pub translated: bool,
+    /// Pass the same account and verified access as `Target::for_vendor`.
+    pub account: super::codex::Account,
+    pub access: super::codex::Access,
 }
 
 #[derive(Clone, Copy)]
@@ -122,6 +125,11 @@ fn bound(v: &mut Value, wire: Protocol, limit: u64, fill: bool) {
 
 impl Rules<'_> {
     pub fn body(self, wire: Protocol, body: Vec<u8>, options: Options) -> Vec<u8> {
+        let body = if wire == Responses {
+            super::history::response_fields(self, body, options)
+        } else {
+            body
+        };
         let body = super::schema::apply(self, wire, body);
         let cap = options.output.filter(|n| *n > 0);
         let specific = match wire {
@@ -134,9 +142,7 @@ impl Rules<'_> {
             Responses => {
                 !matches!(self.vendor, Other | Local)
                     || self.deepseek()
-                    || [b"original".as_slice(), b"access_programs"]
-                        .iter()
-                        .any(|s| memchr::memmem::find(&body, s).is_some())
+                    || memchr::memmem::find(&body, b"original").is_some()
             }
             Messages => true,
             Gemini => false,

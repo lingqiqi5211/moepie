@@ -277,6 +277,94 @@ fn access_scope_and_bytes() {
 }
 
 #[test]
+fn responses_and_vendor_share_destination_rules() {
+    use moepie_protocol::Protocol::Responses;
+    let b = br#"{ "access_programs": null, "store":false, "input":[{"type":"reasoning","encrypted_content":42},{"type":"reasoning"},{"type":"reasoning","encrypted_content":"s","content":[1]}] }"#;
+    for (t, access, keep, count) in [
+        (
+            target("chatgpt.com", Account::Codex),
+            Access::Ordinary,
+            true,
+            2,
+        ),
+        (relay(), Access::Remote, true, 3),
+        (relay(), Access::CodexAsSent, true, 3),
+        (
+            target("api.openai.com", Account::None),
+            Access::Ordinary,
+            true,
+            1,
+        ),
+        (
+            target("a.openai.azure.com", Account::None),
+            Access::Ordinary,
+            false,
+            1,
+        ),
+        (relay(), Access::Ordinary, false, 3),
+        (
+            target("relay.invalid", Account::Copilot),
+            Access::CodexAsSent,
+            false,
+            3,
+        ),
+    ] {
+        let vendor = |body| {
+            t.for_vendor(
+                body,
+                VendorOptions {
+                    access,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let generic = |body| {
+            t.rules.body(
+                Responses,
+                body,
+                moepie_protocol::quirks::Options {
+                    account: t.account,
+                    access,
+                    ..Default::default()
+                },
+            )
+        };
+        let once = vendor(b.to_vec());
+        let expected = parse(once.clone());
+        assert_eq!(
+            expected.get("access_programs"),
+            keep.then_some(&Value::Null)
+        );
+        assert_eq!(expected["input"].as_array().unwrap().len(), count);
+        assert_eq!(expected["input"][0]["encrypted_content"], 42);
+        assert_eq!(generic(once.clone()), once);
+        assert_eq!(parse(generic(b.to_vec())), expected);
+        assert_eq!(vendor(once.clone()), once);
+        assert_eq!(parse(vendor(generic(b.to_vec()))), expected);
+    }
+}
+
+#[test]
+fn default_responses_preserve_nonstring_reasoning_seals() {
+    use moepie_protocol::Protocol::Responses;
+    let b = br#"{"input":[{"type":"reasoning","encrypted_content":42}]}"#;
+    for host in ["api.openai.com", "a.openai.azure.com"] {
+        assert_eq!(
+            Rules::new(host, "", "").body(Responses, b.to_vec(), Default::default()),
+            b
+        );
+    }
+    for host in ["relay.invalid", "chatgpt.com", "a.openai.azure.com"] {
+        let raw = br#"{"access_programs":null,"input":[]}"#;
+        assert_eq!(
+            parse(Rules::new(host, "", "").body(Responses, raw.to_vec(), Default::default())),
+            json!({"input":[]})
+        );
+    }
+}
+
+#[test]
 fn refusal_replaces_only_the_named_ordinary_seal() {
     let ordinary = agent("Message Type: MESSAGE\nhello");
     let mut task = agent("Message Type: NEW_TASK\nwork");
@@ -326,6 +414,90 @@ fn substitution_respects_private_destination() {
         }
         assert_eq!(out["input"][0]["content"][1]["type"], "input_text");
     }
+}
+
+#[test]
+fn foreign_retry_folds_types_and_ids_in_input_order() {
+    let b = br#"{"input":[{"Type":"reasoning"},{"type":"message","Type":"reasoning"},{"type":"reasoning","Type":"message","id":"old","ID":"last"}]}"#;
+    let items = parse(b.to_vec())["input"].clone();
+    for id in [None, Some("missing")] {
+        assert_eq!(
+            parse(
+                without_unreadable(b, Refusal::ForeignReasoning(id))
+                    .unwrap()
+                    .unwrap()
+            ),
+            json!({"input":[items[2]]})
+        );
+    }
+    assert_eq!(without_unreadable(b, Refusal::NotFound("old")), Ok(None));
+    assert_eq!(
+        parse(
+            without_unreadable(b, Refusal::NotFound("last"))
+                .unwrap()
+                .unwrap()
+        ),
+        json!({"input":[items[0],items[1]]})
+    );
+}
+
+#[test]
+fn reasoning_uses_last_spelling_in_wire_order() {
+    let b = br#"{"input":[
+        {"type":"reasoning","encrypted_content":"","Encrypted_Content":"s"},
+        {"type":"reasoning","Encrypted_Content":"s","encrypted_content":""},
+        {"type":"reasoning","encrypted_content":"s","content":[],"Content":[1]},
+        {"type":"reasoning","encrypted_content":"s","Content":[1],"content":[]},
+        {"type":"message","Type":"reasoning"},
+        {"type":"reasoning","Type":"message"},
+        {"TYPE":"message","Type":"reasoning"}
+    ]}"#;
+    let items = parse(b.to_vec())["input"].clone();
+    let expected = json!({"input":[items[0],items[3],items[5]]});
+    for host in ["api.openai.com", "a.openai.azure.com"] {
+        let t = target(host, Account::None);
+        let v = t.for_vendor(b.to_vec(), Default::default()).unwrap();
+        assert_eq!(parse(v.clone()), expected);
+        assert_eq!(
+            t.rules.body(
+                moepie_protocol::Protocol::Responses,
+                v.clone(),
+                Default::default()
+            ),
+            v
+        );
+        assert_eq!(
+            parse(t.rules.body(
+                moepie_protocol::Protocol::Responses,
+                b.to_vec(),
+                Default::default()
+            )),
+            expected
+        );
+    }
+}
+
+#[test]
+fn rewritten_items_keep_alias_order_and_sealed_tasks() {
+    let t = target("a.openai.azure.com", Account::None);
+    let b = br#"{"input":[{"type":"reasoning","encrypted_content":"","Encrypted_Content":"s","encrypted_function_args":[]},{"type":"agent_message","Type":"reasoning","content":[{"type":"encrypted_content","encrypted_content":"gAAAAAb"}]}]}"#;
+    let options = VendorOptions {
+        reader: Reader::SameResponsesRelay,
+        ..Default::default()
+    };
+    let once = t.for_vendor(b.to_vec(), options).unwrap();
+    assert_eq!(parse(once.clone())["input"].as_array().unwrap().len(), 2);
+    assert_eq!(t.for_vendor(once.clone(), options).unwrap(), once);
+    let retry = parse(
+        without_unreadable(b, Refusal::ForeignReasoning(None))
+            .unwrap()
+            .unwrap(),
+    );
+    assert_eq!(retry["input"], json!([parse(b.to_vec())["input"][1]]));
+    assert_eq!(
+        t.for_vendor(b.to_vec(), Default::default()),
+        Err(AgentError::SealedTask)
+    );
 }
 
 #[test]

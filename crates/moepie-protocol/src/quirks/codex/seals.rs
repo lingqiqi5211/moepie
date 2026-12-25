@@ -1,6 +1,6 @@
 //! Keep sealed tasks on a backend that can open them. Never inspect tool arguments.
 use super::{
-    Account, Action, List, Object, Target, Vendor, edit, edit_items, get, kind, null, put, text,
+    Account, Action, List, Object, Target, Vendor, edit, edit_wire, get, kind, null, put, text,
 };
 use crate::{Protocol, messages::Fields, reply::repair::names::sealed};
 use serde::{
@@ -50,8 +50,7 @@ pub enum AgentError {
     SealedTask,
 }
 
-// Go decodes these fields into structs, accepting case variants. Prefer the
-// canonical spelling for ordinary fields. Inspect every spelling for seals so
+// Inspect every spelling for seals so
 // an unrelated alias cannot hide a task from the reader check.
 fn aliases<'a>(m: &'a Object, key: &'static str) -> impl Iterator<Item = &'a str> {
     m.keys()
@@ -59,12 +58,18 @@ fn aliases<'a>(m: &'a Object, key: &'static str) -> impl Iterator<Item = &'a str
         .map(String::as_str)
 }
 
-fn field_name<'a>(m: &'a Object, key: &'static str) -> &'a str {
-    if m.contains_key(key) {
-        key
-    } else {
-        aliases(m, key).next().unwrap_or(key)
+// Go's struct decoder reads the last spelling. Only conflicting names need
+// offsets from the original item, since Object sorts its keys.
+fn field_name<'a>(m: &'a Object, raw: &RawValue, key: &'static str) -> &'a str {
+    let mut names = aliases(m, key);
+    let first = names.next().unwrap_or(key);
+    if names.next().is_none() {
+        return first;
     }
+    let fields: Fields = serde_json::from_str(raw.get()).expect("parsed item");
+    aliases(m, key)
+        .max_by_key(|name| crate::chat::span(raw.get().as_bytes(), fields[*name]).start)
+        .unwrap_or(first)
 }
 
 fn encrypted(part: &Object) -> bool {
@@ -174,16 +179,13 @@ impl Target<'_> {
         if check && options.reader == Reader::AnotherCandidate {
             return Err(AgentError::NeedsOtherReader);
         }
-        let access = private
-            || options.access == Access::Remote
-            || options.access == Access::CodexAsSent && self.account == Account::None;
-        let body = if access { body } else { without_programs(body) };
+        let body = self.filter_programs(body, options.access);
         let mut error = None;
         let body = edit(body, |root| {
             let mut changed = !private && strip_top(root);
             let mut effort = String::new();
-            let store = get::<bool>(root, "store") == Some(true);
-            changed |= edit_items(root, |item| {
+            let policy = self.reasoning(root, options);
+            changed |= edit_wire(root, |_, item, raw| {
                 if check && let Some(parts) = agent_parts(item) {
                     match substitute(item, parts) {
                         Ok(_) => {
@@ -200,9 +202,7 @@ impl Target<'_> {
                 }
                 let typ = kind(item);
                 let mut updated = !private && strip_item(item);
-                if text(item, field_name(item, "type")) == "reasoning"
-                    && self.omit_reasoning(item, store, options)
-                {
+                if policy.omit(item, raw) {
                     return Action::Drop;
                 }
                 if private {
@@ -240,16 +240,61 @@ impl Target<'_> {
         error.map_or(Ok(body), Err)
     }
 
-    fn omit_reasoning(self, item: &Object, store: bool, o: VendorOptions) -> bool {
-        if self.rules.replay(Protocol::Responses) {
+    pub(in crate::quirks) fn filter_programs(self, body: Vec<u8>, access: Access) -> Vec<u8> {
+        if self.openai()
+            || access == Access::Remote
+            || access == Access::CodexAsSent && self.account == Account::None
+        {
+            body
+        } else {
+            without_programs(body)
+        }
+    }
+
+    fn reasoning(self, root: &Object, o: VendorOptions) -> Reasoning {
+        let strict = matches!(self.rules.vendor, Vendor::OpenAi | Vendor::Azure);
+        let replay = self.rules.replay(Protocol::Responses);
+        Reasoning {
+            bare: !replay && (strict || o.bare_refused) && get::<bool>(root, "store") != Some(true),
+            text: !replay && (strict || self.account == Account::Codex || o.text_refused),
+        }
+    }
+
+    pub(in crate::quirks) fn filter_reasoning(self, body: Vec<u8>) -> Vec<u8> {
+        if memchr::memmem::find(&body, b"reasoning").is_none()
+            && memchr::memmem::find(&body, br"\u").is_none()
+        {
+            return body;
+        }
+        edit(body, |root| {
+            let policy = self.reasoning(root, VendorOptions::default());
+            (policy.bare || policy.text)
+                && edit_wire(root, |_, item, raw| {
+                    if policy.omit(item, raw) {
+                        Action::Drop
+                    } else {
+                        Action::Keep
+                    }
+                })
+        })
+    }
+}
+
+struct Reasoning {
+    bare: bool,
+    text: bool,
+}
+
+impl Reasoning {
+    fn omit(&self, item: &Object, raw: &RawValue) -> bool {
+        if text(item, field_name(item, raw, "type")) != "reasoning" || agent_parts(item).is_some() {
             return false;
         }
-        let strict = matches!(self.rules.vendor, Vendor::OpenAi | Vendor::Azure);
-        let enc = field_name(item, "encrypted_content");
-        let bare = null(item, enc) || get::<String>(item, enc).is_some_and(|v| v.is_empty());
-        !store && bare && (strict || o.bare_refused)
-            || (strict || self.account == Account::Codex || o.text_refused)
-                && get::<List>(item, field_name(item, "content")).is_some_and(|v| !v.is_empty())
+        let enc = field_name(item, raw, "encrypted_content");
+        self.bare && (null(item, enc) || get::<String>(item, enc).is_some_and(|v| v.is_empty()))
+            || self.text
+                && get::<List>(item, field_name(item, raw, "content"))
+                    .is_some_and(|v| !v.is_empty())
     }
 }
 
@@ -307,13 +352,13 @@ pub fn without_unreadable(
         Err(_) => return Ok(None),
     };
     let mut blocked = false;
-    let mut changed = edit_items(&mut root, |item| {
+    let mut changed = edit_wire(&mut root, |_, item, raw| {
         let id = match refusal {
             Refusal::Passthrough(field) => return remove_metadata(item, field),
             Refusal::NotFound(id) | Refusal::ForeignReasoning(Some(id)) => id,
             Refusal::ForeignReasoning(None) => return Action::Keep,
         };
-        if !id.is_empty() && text(item, field_name(item, "id")) == id {
+        if !id.is_empty() && text(item, field_name(item, raw, "id")) == id {
             if let Some(parts) = agent_parts(item) {
                 if let Ok(action) = substitute(item, parts) {
                     // Retrying with the refused handle would fail again.
@@ -330,8 +375,10 @@ pub fn without_unreadable(
         return Err(AgentError::SealedTask);
     }
     if !changed && matches!(refusal, Refusal::ForeignReasoning(_)) {
-        changed = edit_items(&mut root, |item| {
-            if kind(item) == "reasoning" {
+        changed = edit_wire(&mut root, |_, item, raw| {
+            if text(item, field_name(item, raw, "type")) == "reasoning"
+                && agent_parts(item).is_none()
+            {
                 Action::Drop
             } else {
                 Action::Keep
