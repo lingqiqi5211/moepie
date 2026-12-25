@@ -174,7 +174,7 @@ fn account_levels() {
 }
 
 #[test]
-fn vertex_levels() {
+fn vertex_budgets() {
     for (model, e, on, levels, want) in [
         (
             "gemini-2.5-flash-lite",
@@ -227,6 +227,18 @@ fn vertex_levels() {
             vec![],
             json!({"includeThoughts":true,"thinkingBudget":4096}),
         ),
+    ] {
+        assert_eq!(
+            vx(thinking(e, Some(on), None), model, &levels)["generationConfig"]["thinkingConfig"],
+            want,
+            "{model} {e}"
+        );
+    }
+}
+
+#[test]
+fn vertex_levels() {
+    for (model, e, on, levels, want) in [
         (
             "gemini-3",
             "high",

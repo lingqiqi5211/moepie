@@ -35,7 +35,7 @@ Names omit the `Test` prefix. The map separates library assertions from HTTP che
 | codeassist_search_test.go — CodeAssistSearchesWithoutTools, CodeAssistImageModelAsksForImages, CodeAssistDecodesGrounding | `google_tools`, `grounding_and_media`. Search dispatch belongs to 3c-4. |
 | SmallModelOfGemini, codeassist_missing_test.go — CodeAssistMissingModelRestsTheModel | Catalog selection in T2-3 and model rest in outage/5d. Neither is an envelope edit. |
 | vertex_test.go — VertexToolCallsRoundTrip, VertexCallsItDidNotSign, VertexThoughtsApart | `signature_refusal`, `reply_events`. Storage and HTTP round trips in 3c-4. |
-| VertexThinkingRange, VertexEffort, VertexOnlyForVertex | `vertex_levels`, `native_and_other_targets` |
+| VertexThinkingRange, VertexEffort, VertexOnlyForVertex | `vertex_budgets`, `vertex_levels`, `native_and_other_targets` |
 | VertexMinimalTurnedAway, VertexMinimalRetryOnlyForVertex, VertexRetriesOnlyForVertex | `signature_refusal` for the body and predicate. Learned levels and retry limits in 3c-4/5d. |
 | VertexGeminiClients, VertexUpstreamName, VertexPartnerModel, VertexClaudeModel | `native_and_other_targets` for scope. 4c owns protocol, path and sign-in, 3c-4 owns actual forwarding and trace. |
 | gemini_first_turn, gemini_model_last — GeminiHistoryOpeningWithModel, GeminiHistoryOpeningWithUserUnchanged, NonGeminiHistoryOpeningWithModelUntouched, GeminiContentsNeverEndWithModel, GeminiToolResponseTurnHoldsNoText, AgyBackgroundTextAfterToolResultStaysUser | `history_edges`, `parallel_results`, existing Gemini tests. VertexNeverAskedEndingWithModel and VertexRelayNeverEndsWithModel need HTTP in 3c-4. |
