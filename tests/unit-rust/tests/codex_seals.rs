@@ -361,6 +361,26 @@ fn folded_reasoning_and_missing_ids() {
 }
 
 #[test]
+fn strict_relay_checks_the_remaining_seal() {
+    let input = json!([{"Type":"reasoning","encrypted_content":"s"},{"type":"reasoning","encrypted_content":"s"},{"TYPE":"reasoning","encrypted_content":42}]);
+    let b = bytes(&json!({"input":input}));
+    let options = VendorOptions {
+        bare_refused: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        parse(relay().for_vendor(b.clone(), options).unwrap()),
+        json!({"input":[input[1]]})
+    );
+    assert_eq!(
+        target("api.openai.com", Account::None)
+            .for_vendor(b.clone(), options)
+            .unwrap(),
+        b
+    );
+}
+
+#[test]
 fn narrow_refusals() {
     let a = json!({"type":"reasoning","id":"rs_a"});
     let b = json!({"type":"reasoning","id":"rs_b"});

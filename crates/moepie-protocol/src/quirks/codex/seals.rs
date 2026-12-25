@@ -173,6 +173,7 @@ impl Target<'_> {
                     }
                 }
                 let typ = kind(item);
+                let mut updated = !private && strip_item(item);
                 if text(item, field_name(item, "type")) == "reasoning"
                     && self.omit_reasoning(item, store, options)
                 {
@@ -189,7 +190,6 @@ impl Target<'_> {
                     }
                     return Action::Drop;
                 }
-                let mut updated = strip_item(item);
                 if options.compaction
                     && (null(item, "type") || typ == "message")
                     && text(item, "role") == "developer"
