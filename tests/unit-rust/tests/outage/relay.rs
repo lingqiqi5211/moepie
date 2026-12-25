@@ -316,3 +316,100 @@ fn bounded_scan() {
         Reason::Quota
     );
 }
+
+#[test]
+fn overflow_phrases() {
+    for (status, msg) in [
+        (
+            400,
+            "The input token count (1196265) exceeds the maximum number of tokens allowed (1048575)",
+        ),
+        (
+            400,
+            "This model's maximum prompt length is 131072 but the request contains 537812 tokens",
+        ),
+        (
+            400,
+            "Please reduce the length of the messages or completion",
+        ),
+        (
+            400,
+            "Input length 2000 exceeds the maximum allowed input length of 1000 tokens.",
+        ),
+        (
+            400,
+            "The input (2000 tokens) is longer than the model's context length (1000 tokens).",
+        ),
+        (
+            400,
+            "the request exceeds the available context size, try increasing it",
+        ),
+        (
+            400,
+            "tokens to keep from the initial prompt is greater than the context length",
+        ),
+        (400, "prompt token count of 2000 exceeds the limit of 1000"),
+        (400, "invalid params, context window exceeds limit"),
+        (
+            400,
+            "Your request exceeded model token limit: 1000 (requested: 2000)",
+        ),
+        (
+            400,
+            "Prompt has 2000 tokens, but the configured context size is 1000 tokens",
+        ),
+        (400, "{\"code\":\"1261\",\"message\":\"Prompt too long\"}"),
+        (
+            400,
+            "{\"code\":\"1261\",\"message\":\"Prompt exceeds max length\"}",
+        ),
+        (400, "model_context_window_exceeded"),
+        (
+            400,
+            "prompt too long; exceeded max context length by 100 tokens",
+        ),
+        (400, "Range of input length should be [1, 98304]"),
+        (400, "token limit exceeded"),
+        (400, "内容太长了，请精简输入或开启新对话"),
+        (
+            400,
+            "{\"error\":{\"code\":\"1261\",\"message\":\"Prompt 超长\"}}",
+        ),
+        (
+            400,
+            "token数量超过上限。对话历史+问题的字数太多，需要精简输入",
+        ),
+        (400, "输入过长，请缩短后重试"),
+        (400, "输入长度超过限制"),
+        (400, "输入内容超过模型最大token数"),
+        (400, "提示词超出最大长度"),
+        (413, "请求内容过长"),
+    ] {
+        let d = one(status, msg);
+        assert_eq!(d.reason, Reason::Overflow, "{msg}");
+        assert!(!d.retryable && d.rest.is_none());
+    }
+    for msg in [
+        "内容太长，已达到速率限制",
+        "请求过于频繁，输入内容过长的请求请稍后再试",
+        "输入token数超过每分钟限制",
+        "输入过长：已超过并发上限",
+        "每日token数量超过上限",
+        "token数量超过上限",
+        "名称超出最大长度",
+        "输出过长，请调小 max_tokens",
+        "文件名过长",
+        "参数错误",
+        "服务出现问题，请联系管理员",
+        "模型不存在",
+        "maximum context length per minute",
+        "max_tokens: too many tokens",
+    ] {
+        assert_ne!(one(400, msg).reason, Reason::Overflow, "{msg}");
+    }
+    assert!(one(400, "内容太长，已达到速率限制").retryable);
+    assert_ne!(
+        one(429, "Too many tokens, please wait before trying again.").reason,
+        Reason::Overflow
+    );
+}
