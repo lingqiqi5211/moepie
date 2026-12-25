@@ -82,6 +82,28 @@ struct Bundle {
     slots: Vec<Slot>,
 }
 impl Bundle {
+    // perKeyEvery uses the provider's original endpoints once when every
+    // active key specifies a protocol with no URL. Keep the same key ID.
+    fn restore_endpoint(&mut self) {
+        if !self
+            .slots
+            .iter()
+            .all(|s| matches!(s.skip, Some(Skip::Disabled | Skip::Unavailable)))
+        {
+            return;
+        }
+        if let Some(slot) = self
+            .slots
+            .iter_mut()
+            .find(|s| s.skip == Some(Skip::Unavailable))
+            && let Credential::Key(key) = &mut slot.credential
+        {
+            key.protocol = None;
+            slot.skip = None;
+            slot.detail.clear();
+        }
+    }
+
     fn pool<'a>(&'a self, work: &'a Expansion<'_>) -> Pool<'a> {
         Pool {
             routing: &self.routing,
@@ -180,12 +202,18 @@ impl<'a> Expansion<'a> {
         Ok(member)
     }
     fn allows(&mut self, m: &Member, id: &str) -> bool {
-        let ok = self
-            .view
-            .identity
-            .is_none_or(|key| key.allows_candidate(&self.generation.groups, self.root, m, id));
-        self.denied |= !ok;
-        ok
+        let Some(key) = self.view.identity else {
+            return true;
+        };
+        let groups = &self.generation.groups;
+        if key.allows_candidate(groups, self.root, m, id) {
+            return true;
+        }
+        // A model outside scope (including a fallback) is invisible. Only a
+        // credential behind an allowed model can cause an account denial.
+        self.denied |=
+            self.root.is_some_and(|g| key.names_group(groups, g)) || key.allows_member(groups, m);
+        false
     }
     fn bundle(&mut self, m: &Member) -> Bundle {
         let p = &self.view.directory.providers[&m.provider];
@@ -208,6 +236,7 @@ impl<'a> Expansion<'a> {
                     b.slots.push(self.key(m, p, k));
                 }
             }
+            b.restore_endpoint();
         } else if self.allows(m, "") && p.ready(self.view.planning.now) {
             b.slots.push(Slot::new(p.id.clone(), Credential::None, 1));
         }
@@ -268,6 +297,8 @@ impl<'a> Expansion<'a> {
                 .as_ref()
                 .and_then(|s| s.parse::<Timestamp>().ok())
                 .map(|t| t.as_millisecond());
+        } else if barred(&k.models, &m.model, own) {
+            slot.exclude(Skip::Held, "barred");
         } else if k.protocol.is_some() && {
             let e = p.endpoints_for(k);
             [e.chat, e.responses, e.anthropic, e.gemini]
@@ -275,8 +306,6 @@ impl<'a> Expansion<'a> {
                 .all(Option::is_none)
         } {
             slot.exclude(Skip::Unavailable, "no endpoint for key protocol");
-        } else if barred(&k.models, &m.model, own) {
-            slot.exclude(Skip::Held, "barred");
         } else if let Some(list) = self.generation.catalog.listing(&p.id) {
             if k.models.as_ref().is_none_or(Vec::is_empty)
                 && list

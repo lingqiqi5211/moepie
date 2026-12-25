@@ -482,6 +482,13 @@ impl Expansion<'_> {
             return Err(reply);
         }
         for l in &result.left {
+            // KeysOn and AlsoOn omit inactive credentials before pinning.
+            if matches!(
+                l.reason,
+                Skip::Disabled | Skip::Unavailable | Skip::Planless
+            ) {
+                continue;
+            }
             let Some(c) = self.credential(&l.key) else {
                 continue;
             };
