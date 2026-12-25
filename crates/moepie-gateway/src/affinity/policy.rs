@@ -1,0 +1,299 @@
+use super::{Affinity, Answer, Table, WORTH, recent};
+use crate::{
+    plan::Candidate,
+    session::{SessionKey, Turn},
+};
+use moepie_core::routes::{Plan, Scheduler, Strategy};
+use std::collections::HashMap;
+
+const HELD_FOR: i64 = 1_800_000;
+#[derive(Default)]
+pub struct Policy<'a> {
+    /// Empty uses cache affinity. Other values are off, session, turn and strict.
+    pub mode: &'a str,
+    pub routing: &'a str,
+    pub group: bool,
+    /// Do not rebalance nested groups or providers with independent routing.
+    pub independent: bool,
+}
+
+#[derive(Debug)]
+pub struct Decision {
+    pub why: &'static str,
+    /// Index in the original plan, before reordering.
+    pub kept: Option<usize>,
+    pub main: Option<usize>,
+    pub promote: Option<usize>,
+    rotate: bool,
+}
+
+/// Before ordering, restore a capped owner or surface its own credit refusal.
+/// Only pass previously authorized rows here.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Strict {
+    Ordinary,
+    Restore(Vec<usize>),
+    Held(usize),
+}
+
+pub(super) fn upstream<'a>(c: &Candidate, model: &'a str) -> &'a str {
+    if !c.provider.is_remote() {
+        ""
+    } else if model.starts_with("group/") {
+        model
+    } else {
+        model.split_once('/').map_or("", |v| v.0)
+    }
+}
+impl Answer {
+    pub fn same_vendor(&self, c: &Candidate) -> bool {
+        self.key == c.row.key
+            && (self.model.is_empty()
+                || upstream(c, &self.model) == upstream(c, &c.row.member.model))
+    }
+    fn exact(&self, c: &Candidate) -> bool {
+        self.key == c.row.key
+            && self.model == c.row.member.model
+            && self.effort == c.row.member.effort
+    }
+    fn position(&self, cs: &[Candidate]) -> Option<usize> {
+        cs.iter()
+            .position(|c| self.exact(c))
+            .or_else(|| {
+                cs.iter()
+                    .position(|c| self.key == c.row.key && self.model == c.row.member.model)
+            })
+            .or_else(|| cs.iter().position(|c| self.same_vendor(c)))
+    }
+    pub fn strict(
+        &self,
+        live: &[Candidate],
+        capped: &[Candidate],
+        credit_held: &[Candidate],
+    ) -> Strict {
+        if live.iter().any(|c| self.same_vendor(c)) {
+            return Strict::Ordinary;
+        }
+        let restore: Vec<_> = capped
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| self.same_vendor(c).then_some(i))
+            .collect();
+        if !restore.is_empty() {
+            return Strict::Restore(restore);
+        }
+        credit_held
+            .iter()
+            .position(|c| self.same_vendor(c))
+            .map_or(Strict::Ordinary, Strict::Held)
+    }
+}
+
+impl Decision {
+    /// Call on the same expanded rows that were passed to decide. Apply rules
+    /// to the resulting order. A strict choice may still have several models.
+    pub fn apply(&self, scheduler: &mut Scheduler, cs: &mut Vec<Candidate>) {
+        let Some(at) = self.kept.or(self.promote).filter(|&i| i < cs.len()) else {
+            return;
+        };
+        if self.kept.is_some() {
+            let plan = Plan {
+                rows: cs.iter().map(|c| c.row.clone()).collect(),
+                ..Default::default()
+            };
+            scheduler.kept(&plan, at);
+        }
+        cs[..=at].rotate_right(1);
+        if self.why == "strict" {
+            let owner = Answer::new(&cs[0], 0, 0);
+            cs.retain(|c| owner.same_vendor(c));
+        }
+        if self.kept.is_some() || self.rotate {
+            for (i, c) in cs.iter_mut().enumerate() {
+                c.row.turn = self.rotate && i == 0;
+            }
+        }
+    }
+    /// A compact-only request and a strict binding survive a broken stream.
+    pub fn interrupted(&self, state: &Affinity, key: SessionKey, c: &Candidate, compact: bool) {
+        if !compact && self.why != "strict" {
+            state.forget(key, c);
+        } else {
+            state.opened(key);
+        }
+    }
+}
+
+fn spent(c: &Candidate) -> bool {
+    let strategy = Strategy::builtin(&c.row.routing).unwrap_or(Strategy::Smart);
+    c.row.seat.known && c.row.seat.used >= strategy.spent_share()
+}
+pub fn stands_in(c: &Candidate, planned: &[Candidate]) -> bool {
+    c.place > 1
+        && planned
+            .iter()
+            .any(|p| p.place > 0 && p.place < c.place && (p.row.rest.is_some() || spent(p)))
+}
+fn other_member(a: &Candidate, b: &Candidate) -> bool {
+    let a = &a.row.member;
+    let b = &b.row.member;
+    match (a.via.first(), b.via.first()) {
+        (Some(x), Some(y)) => x.id != y.id,
+        (None, None) => a.provider != b.provider || a.model != b.model || a.effort != b.effort,
+        _ => true,
+    }
+}
+fn ready(first: &Candidate, c: &Candidate, spread: bool) -> bool {
+    c.row.rest.is_none()
+        && !c.row.aside
+        && (!c.fallback || first.fallback)
+        && (!c.row.credits_last || first.row.credits_last)
+        && (!c.row.busy || first.row.busy)
+        && !(spread && c.row.seat.known && c.row.seat.used >= 90.)
+}
+
+impl Affinity {
+    pub fn decide(
+        &self,
+        key: SessionKey,
+        turn: Turn,
+        policy: Policy<'_>,
+        cs: &[Candidate],
+        now: i64,
+    ) -> Decision {
+        let mut decision = Decision {
+            why: "first",
+            kept: None,
+            main: None,
+            promote: None,
+            rotate: false,
+        };
+        if policy.mode == "off" {
+            decision.why = "off";
+            return decision;
+        }
+        let mut table = self.lock();
+        let rotate = policy.routing == "rotate";
+        let Some(last) = table.answers.get(key, now).cloned() else {
+            let spread = matches!(policy.mode, "session" | "strict")
+                && matches!(policy.routing, "" | "usage" | "pace");
+            if cs.len() > 1
+                && (rotate || spread)
+                && (!policy.independent || (!rotate && key.lead.is_some()))
+            {
+                decision.promote = opening(&mut table, key, cs, now, !rotate);
+                decision.rotate = rotate;
+            }
+            return decision;
+        };
+        drop(table);
+        let Some(at) = last.position(cs) else {
+            decision.why = "gone";
+            return decision;
+        };
+        let (first, c) = (&cs[0], &cs[at]);
+        let start = at > 0 && !turn.within;
+        let back = start && first.row.rest.is_none();
+        let main = back && c.fallback && !first.fallback;
+        let ordered = policy.routing == "order";
+        let automatic = back && !first.row.aside && policy.mode.is_empty();
+        decision.why = match policy.mode {
+            "strict" => {
+                decision.main = main.then_some(0);
+                "strict"
+            }
+            _ if c.row.reserve > 0 => "reserve",
+            _ if c.row.rest.is_some() => "resting",
+            _ if at > 0 && c.row.credits_last && !first.row.credits_last => "credits",
+            _ if start && c.row.busy && !first.row.busy => "busy",
+            _ if main => "main",
+            _ if automatic
+                && ordered
+                && if policy.group {
+                    other_member(first, c)
+                } else {
+                    !first.fallback
+                        && !c.fallback
+                        && first.row.key != c.row.key
+                        && last.warm(c, now)
+                } =>
+            {
+                "order"
+            }
+            _ if automatic
+                && !ordered
+                && !rotate
+                && last.stood_in
+                && first.place > 0
+                && first.place < c.place =>
+            {
+                "back"
+            }
+            _ if at > 0 && spent(c) => "spent",
+            "session" => "session",
+            _ if turn.within => "turn",
+            _ if policy.mode == "turn" || rotate => "new-turn",
+            _ if last.read.saturating_add(last.written) < WORTH => "no-cache",
+            _ if !last.warm(c, now) => "cold",
+            _ => "cache",
+        };
+        match decision.why {
+            "session" | "strict" | "turn" | "cache" => decision.kept = Some(at),
+            "new-turn" if rotate => {
+                decision.rotate = true;
+                decision.promote = (1..cs.len())
+                    .map(|d| (at + d) % cs.len())
+                    .find(|&i| ready(first, &cs[i], false));
+            }
+            _ => {}
+        }
+        decision
+    }
+}
+
+fn opening(
+    t: &mut Table,
+    key: SessionKey,
+    cs: &[Candidate],
+    now: i64,
+    spread: bool,
+) -> Option<usize> {
+    if spread && let Some(conversation) = key.lead {
+        let lead = t.answers.get(
+            SessionKey {
+                conversation,
+                lead: None,
+                ..key
+            },
+            now,
+        )?;
+        if !recent(now, lead.at, HELD_FOR) {
+            return None;
+        }
+        return (1..cs.len()).find(|&i| lead.exact(&cs[i]) && ready(&cs[0], &cs[i], true));
+    }
+    let mut held = HashMap::new();
+    for (k, (_, answer)) in t.answers.entries.iter().chain(&t.opening.entries) {
+        if k.scope == key.scope && recent(now, answer.at, HELD_FOR) && !(spread && k.lead.is_some())
+        {
+            *held
+                .entry((&answer.key, &answer.model, &answer.effort))
+                .or_insert(0usize) += 1;
+        }
+    }
+    let best = if held.is_empty() {
+        0
+    } else {
+        cs.iter()
+            .enumerate()
+            .filter(|(i, c)| ready(&cs[0], c, spread && *i > 0))
+            .min_by_key(|(_, c)| {
+                held.get(&(&c.row.key, &c.row.member.model, &c.row.member.effort))
+                    .copied()
+                    .unwrap_or_default()
+            })
+            .map_or(0, |(i, _)| i)
+    };
+    t.opening.put(key, now, Answer::new(&cs[best], 0, now));
+    (best > 0).then_some(best)
+}

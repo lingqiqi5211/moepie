@@ -1,0 +1,269 @@
+use super::*;
+use moepie_core::routes::groups::{Group, RuleRequest};
+use moepie_gateway::affinity::{Affinity, RuleInput};
+use moepie_protocol::ir::Usage;
+use serde_json::{Value, json};
+use std::{fs, time::Duration};
+
+const MONTH: i64 = 30 * 24 * 3600 * 1000;
+
+#[tokio::test(start_paused = true)]
+async fn coalesced_and_shutdown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("sessions");
+    let t = Affinity::open(path.clone(), 0).await;
+    let h = headers(&[
+        ("session_id", "private-session"),
+        ("x-claude-code-agent-id", "private-agent"),
+    ]);
+    let body = br#"{"input":"private-words"}"#;
+    let req = parse(Protocol::Responses, body).unwrap();
+    let k = Session::identify(&h, body, &req).key("private-caller", "g");
+    let c = route("a");
+    for i in 0..20 {
+        t.remember(k, &c, i, &Usage::default(), true, i as i64);
+    }
+    tokio::time::advance(Duration::from_millis(1999)).await;
+    assert!(!path.exists());
+    tokio::time::advance(Duration::from_millis(1)).await;
+    // Wait on the actual atomic rename, without forcing a manual flush.
+    let watch = path.clone();
+    tokio::task::spawn_blocking(move || {
+        let start = std::time::Instant::now();
+        while !watch.exists() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::yield_now();
+        }
+    })
+    .await
+    .unwrap();
+    let file = fs::read_to_string(&path).unwrap();
+    assert!(!file.contains("private-"));
+    let json: Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(json["version"], 1);
+    assert_eq!(json["answers"][0][1]["turn"], 19);
+    let again = Affinity::open(path.clone(), 0).await;
+    let last = again.get(k, 0).unwrap();
+    assert!(last.stood_in);
+    assert_eq!(last.at, 0);
+    again.forget(k, &c);
+    again.flush().await.unwrap();
+    assert!(Affinity::open(path, 0).await.get(k, 0).is_none());
+}
+
+#[tokio::test]
+async fn corrupt_and_inaccessible_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("sessions");
+    let k = session("s").key("", "m");
+    let c = route("a");
+    for (i, bytes) in [
+        b"{broken".as_slice(),
+        br#"{"version":42,"answers":[],"rules":[]}"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fs::write(&path, bytes).unwrap();
+        let t = Affinity::open(path.clone(), 42).await;
+        assert!(t.get(k, 42).is_none());
+        t.remember(k, &c, 1, &Usage::default(), false, 42);
+        t.flush().await.unwrap();
+        assert_eq!(
+            fs::read(tmp.path().join(format!("sessions.bad-42-{i}"))).unwrap(),
+            bytes
+        );
+        assert!(Affinity::open(path.clone(), 43).await.get(k, 43).is_some());
+    }
+    let t = Affinity::open(tmp.path().into(), 0).await;
+    t.remember(k, &c, 1, &Usage::default(), false, 0);
+    assert!(t.get(k, 0).is_some());
+    assert!(t.flush().await.is_err());
+}
+
+#[tokio::test]
+async fn eviction_restart_and_rollback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("sessions");
+    let t = Affinity::open(path.clone(), 0).await;
+    let s = session("s");
+    let key = |i: usize| s.key("one", &i.to_string());
+    let c = route("a");
+    for i in 0..4097 {
+        t.remember(key(i), &c, i, &Usage::default(), false, 10);
+    }
+    assert!(t.get(key(0), 10).is_none());
+    assert!(t.get(key(1), 10).is_some());
+    t.remember(key(4097), &c, 4097, &Usage::default(), false, -10);
+    assert!(t.get(key(4097), -10).is_some());
+    t.flush().await.unwrap();
+    let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(stored["answers"].as_array().unwrap().len(), 4096);
+    let t = Affinity::open(path.clone(), 100).await;
+    assert!(t.get(key(1), 100).is_none());
+    assert_eq!(t.get(key(4096), MONTH + 10).unwrap().turn, 4096);
+    assert!(t.get(key(4096), MONTH + 11).is_none());
+    assert!(
+        Affinity::open(path, MONTH + 11)
+            .await
+            .get(key(4096), 0)
+            .is_none()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_remember_forget_and_flush() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("sessions");
+    let t = Affinity::open(path.clone(), 0).await;
+    let mut jobs = tokio::task::JoinSet::new();
+    for i in 0..8 {
+        let t = t.clone();
+        let c = route("a");
+        jobs.spawn(async move {
+            let key = session("same").key(&i.to_string(), "g");
+            for n in 1..=100 {
+                t.remember(key, &c, n, &Usage::default(), false, n as i64);
+                assert_eq!(t.get(key, 101).unwrap().turn, n);
+                if n % 3 == 0 {
+                    t.forget(key, &c);
+                }
+                if n == 50 {
+                    t.flush().await.unwrap();
+                }
+            }
+            if i % 2 == 0 {
+                t.forget(key, &c);
+            }
+        });
+    }
+    jobs.join_all().await;
+    t.flush().await.unwrap();
+    let again = Affinity::open(path, 102).await;
+    for i in 0..8 {
+        assert_eq!(
+            again
+                .get(session("same").key(&i.to_string(), "g"), 102)
+                .map(|a| a.turn),
+            (i % 2 == 1).then_some(100)
+        );
+    }
+}
+
+#[tokio::test]
+async fn rules_hold_grow_and_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("sessions");
+    let t = Affinity::open(path.clone(), 0).await;
+    let k = session("s").rule_key("one", "g");
+    let group:Group=serde_json::from_value(json!({"rules":[{"use":"compact","compact":true},{"use":"large","tokens":80,"intent":"code"},{"use":"small","tokens":1}]})).unwrap();
+    let ctx = [("small".into(), 100), ("large".into(), 2000)].into();
+    let decide = |t: &Affinity, g: &Group, n, within, tokens, compact| {
+        let q = RuleRequest {
+            at: Some(Timestamp::UNIX_EPOCH),
+            tokens,
+            compact,
+            thinking: true,
+            intent: if within { "other" } else { "code" }.into(),
+            ..Default::default()
+        };
+        t.rule(
+            k,
+            Turn { number: n, within },
+            RuleInput {
+                group: g,
+                query: &q,
+                contexts: &ctx,
+                pick: "high",
+            },
+        )
+    };
+    assert!(decide(&t, &group, 1, true, 5, false).hit.waits);
+    assert_eq!(
+        decide(&t, &group, 1, false, 5, false).hit.targets,
+        ["small"]
+    );
+    assert_eq!(
+        decide(&t, &group, 1, true, 90, true).hit.targets,
+        ["compact"]
+    );
+    let held = decide(&t, &group, 1, true, 90, false);
+    assert!(held.hit.held);
+    assert_eq!(held.hit.targets, ["small"]);
+    assert!(decide(&t, &group, 2, true, 5, false).hit.waits);
+    let mut changed = group.clone();
+    changed.rules[2].target = "other".into();
+    assert!(decide(&t, &changed, 1, true, 5, false).hit.waits);
+    t.rule_answered(
+        k,
+        &route("a"),
+        &Usage {
+            input: Some(95),
+            cache_read: Some(90),
+            ..Default::default()
+        },
+        0,
+    );
+    t.flush().await.unwrap();
+    let t = Affinity::open(path, 1).await;
+    assert_eq!(
+        t.previous_rule(k, 1),
+        Some(("code".into(), "high".into(), 95))
+    );
+    let grown = decide(&t, &group, 1, true, 5, false);
+    assert!(grown.hit.grown);
+    assert_eq!(grown.hit.targets, ["large"]);
+    assert_eq!(decide(&t, &group, 1, true, 5, false).hit.targets, ["large"]);
+    assert!(t.previous_rule(k, MONTH + 1).is_none());
+}
+
+#[test]
+fn auto_effort_respects_warmth_and_compaction() {
+    let k = session("s").rule_key("", "g");
+    let g: Group = serde_json::from_value(json!({"effort":"auto"})).unwrap();
+    for (agent, at, size, want) in [
+        ("other", 300001, 100, "low"),
+        ("codex", 300001, 100, "high"),
+        ("codex", 1, 49, "low"),
+        ("codex", 3600001, 100, "low"),
+    ] {
+        let t = Affinity::default();
+        let ask = |n, ms, tokens, pick| {
+            let q = RuleRequest {
+                at: Some(Timestamp::from_millisecond(ms).unwrap()),
+                tokens,
+                thinking: true,
+                ..Default::default()
+            };
+            t.rule(
+                k,
+                Turn {
+                    number: n,
+                    within: false,
+                },
+                RuleInput {
+                    group: &g,
+                    query: &q,
+                    contexts: &Default::default(),
+                    pick,
+                },
+            )
+        };
+        assert_eq!(ask(1, 0, 100, "high").effort, "high");
+        let mut c = route("a");
+        c.credential = account(agent);
+        t.rule_answered(
+            k,
+            &c,
+            &Usage {
+                input: Some(100),
+                ..Default::default()
+            },
+            0,
+        );
+        let d = ask(2, at, size, "low");
+        assert_eq!(d.effort, want);
+        assert_eq!(d.wanted, if want == "high" { "low" } else { "" });
+        assert_eq!(ask(3, at + 1, 100, "max").effort, "max");
+    }
+}

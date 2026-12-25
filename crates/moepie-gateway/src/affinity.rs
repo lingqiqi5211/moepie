@@ -1,15 +1,65 @@
 //! Gateway-owned state across catalog generations. Times are Unix milliseconds.
+mod policy;
+mod store;
+
 use crate::{
-    plan::Candidate,
-    session::{SessionKey, Turn},
+    plan::{Candidate, Credential},
+    session::{SessionKey, Turn, host},
+};
+use moepie_core::routes::{
+    self,
+    groups::{Group, RuleRequest},
 };
 use moepie_protocol::ir::Usage;
-use std::path::PathBuf;
+pub use policy::{Decision, Policy, Strict, stands_in};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, Mutex, MutexGuard},
+};
 
-#[derive(Default)]
-pub struct Affinity;
+const HOUR: i64 = 3_600_000;
+const KEEP: i64 = 30 * 24 * HOUR;
+const WORTH: u64 = 1024;
+const LIMIT: usize = 4096;
+const DEFAULT_COLD: i64 = 300_000;
 
-#[derive(Clone, Debug)]
+pub fn cold_after(c: &Candidate) -> i64 {
+    if matches!(&c.credential,Credential::Account{agent,..} if agent=="codex")
+        || host(&c.provider) == "api.deepseek.com"
+    {
+        HOUR
+    } else {
+        DEFAULT_COLD
+    }
+}
+
+fn recent(now: i64, at: i64, limit: i64) -> bool {
+    now.saturating_sub(at) <= limit
+}
+
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+struct HourCache {
+    tokens: u64,
+    at: i64,
+}
+impl HourCache {
+    fn update(&mut self, u: &Usage, now: i64) {
+        let read = u.cache_read.unwrap_or_default();
+        let write = u.cache_write_1h.unwrap_or_default();
+        if write > 0 {
+            self.tokens = read.saturating_add(write);
+        } else if read < self.tokens || !recent(now, self.at, HOUR) {
+            self.tokens = 0;
+        }
+        self.at = now;
+    }
+    fn warm(&self, now: i64) -> bool {
+        self.tokens >= WORTH && recent(now, self.at, HOUR)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Answer {
     pub key: String,
     pub model: String,
@@ -19,62 +69,294 @@ pub struct Answer {
     pub read: u64,
     pub written: u64,
     pub stood_in: bool,
+    hour: HourCache,
+}
+impl Answer {
+    fn new(c: &Candidate, turn: usize, now: i64) -> Self {
+        Self {
+            key: c.row.key.clone(),
+            model: c.row.member.model.clone(),
+            effort: c.row.member.effort.clone(),
+            turn,
+            at: now,
+            read: 0,
+            written: 0,
+            stood_in: false,
+            hour: HourCache::default(),
+        }
+    }
+    fn warm(&self, c: &Candidate, now: i64) -> bool {
+        self.read.saturating_add(self.written) >= WORTH
+            && (recent(now, self.at, cold_after(c)) || self.hour.warm(now))
+    }
+}
+
+// Sequence breaks timestamp ties. A clock rollback must not turn a negative
+// interval into a huge unsigned age or discard an answer just recorded.
+struct Recent<T> {
+    entries: HashMap<SessionKey, ((i64, u64), T)>,
+    order: BTreeMap<(i64, u64), SessionKey>,
+    sequence: u64,
+}
+impl<T> Default for Recent<T> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: BTreeMap::new(),
+            sequence: 0,
+        }
+    }
+}
+impl<T> Recent<T> {
+    fn get(&self, key: SessionKey, now: i64) -> Option<&T> {
+        let ((at, _), item) = self.entries.get(&key)?;
+        recent(now, *at, KEEP).then_some(item)
+    }
+    fn remove(&mut self, key: SessionKey) {
+        if let Some((rank, _)) = self.entries.remove(&key) {
+            self.order.remove(&rank);
+        }
+    }
+    fn put(&mut self, key: SessionKey, at: i64, item: T) {
+        self.remove(key);
+        while let Some((&(oldest, _), &first)) = self.order.first_key_value() {
+            if self.order.len() < LIMIT && recent(at, oldest, KEEP) {
+                break;
+            }
+            self.remove(first);
+        }
+        self.sequence = self.sequence.wrapping_add(1);
+        let rank = (at, self.sequence);
+        self.order.insert(rank, key);
+        self.entries.insert(key, (rank, item));
+    }
 }
 
 #[derive(Default)]
-pub struct Policy<'a> {
-    pub mode: &'a str,
-    pub routing: &'a str,
-    pub group: bool,
-    /// Disable opening reservations for nested or independently routed groups.
-    pub independent: bool,
+struct Table {
+    answers: Recent<Answer>,
+    opening: Recent<Answer>,
+    rules: Recent<RuleState>,
+    revision: u64,
 }
 
-#[derive(Debug)]
-pub struct Decision {
-    pub why: &'static str,
-    /// Index in the original plan. Refund via Scheduler::kept before reordering.
-    pub kept: Option<usize>,
-    pub main: Option<usize>,
+#[derive(Clone, Default)]
+pub struct Affinity {
+    table: Arc<Mutex<Table>>,
+    writer: Option<store::Writer>,
 }
 
 impl Affinity {
-    pub async fn open(_path: PathBuf, _now: i64) -> Self {
-        unimplemented!()
+    fn lock(&self) -> MutexGuard<'_, Table> {
+        self.table.lock().unwrap_or_else(|e| e.into_inner())
     }
-
-    pub fn get(&self, _key: SessionKey, _now: i64) -> Option<Answer> {
-        unimplemented!()
+    fn changed(&self, t: &mut Table) {
+        t.revision = t.revision.wrapping_add(1);
+        if let Some(w) = &self.writer {
+            w.notify();
+        }
+    }
+    pub fn get(&self, key: SessionKey, now: i64) -> Option<Answer> {
+        self.lock().answers.get(key, now).cloned()
     }
 
     pub fn remember(
         &self,
-        _key: SessionKey,
-        _candidate: &Candidate,
-        _turn: usize,
-        _usage: &Usage,
-        _stood_in: bool,
-        _now: i64,
+        key: SessionKey,
+        candidate: &Candidate,
+        turn: usize,
+        usage: &Usage,
+        stood_in: bool,
+        now: i64,
     ) {
-        unimplemented!()
+        let mut answer = Answer::new(candidate, turn, now);
+        answer.read = usage.cache_read.unwrap_or_default();
+        answer.written = usage.cache_write.unwrap_or_default();
+        if answer.read == 0 && answer.written == 0 {
+            answer.written = usage.input.unwrap_or_default();
+        }
+        answer.stood_in = stood_in;
+        let mut t = self.lock();
+        if let Some(last) = t.answers.get(key, now)
+            && last.key == answer.key
+            && last.model == answer.model
+        {
+            answer.stood_in |= last.stood_in;
+            answer.hour = last.hour.clone();
+        }
+        answer.hour.update(usage, now);
+        t.opening.remove(key);
+        t.answers.put(key, now, answer);
+        self.changed(&mut t);
     }
 
-    pub fn forget(&self, _key: SessionKey, _candidate: &Candidate) {
-        unimplemented!()
+    /// Release the opening reservation even when no candidate answered.
+    pub fn opened(&self, key: SessionKey) {
+        self.lock().opening.remove(key);
     }
 
-    pub fn decide(
-        &self,
-        _key: SessionKey,
-        _turn: Turn,
-        _policy: Policy<'_>,
-        _candidates: &[Candidate],
-        _now: i64,
-    ) -> Decision {
-        unimplemented!()
+    pub fn forget(&self, key: SessionKey, candidate: &Candidate) {
+        let mut t = self.lock();
+        t.opening.remove(key);
+        if let Some((_, last)) = t.answers.entries.get(&key)
+            && last.same_vendor(candidate)
+        {
+            t.answers.remove(key);
+            self.changed(&mut t);
+        }
     }
+}
 
-    pub async fn flush(&self) -> std::io::Result<()> {
-        unimplemented!()
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct RuleState {
+    turn: usize,
+    number: usize,
+    target: String,
+    intent: String,
+    effort: String,
+    wanted: String,
+    at: i64,
+    input: i64,
+    size: i64,
+    answered: Option<i64>,
+    hour: HourCache,
+    cold: i64,
+}
+
+pub struct RuleDecision {
+    pub hit: routes::RuleHit,
+    pub effort: String,
+    pub wanted: String,
+    pub compact: bool,
+}
+
+impl RuleState {
+    fn keep_effort(&self, pick: &str, tokens: i64, now: i64) -> bool {
+        let rank = |s: &str| {
+            [
+                "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+            ]
+            .iter()
+            .position(|v| *v == s)
+        };
+        let last = self.answered.unwrap_or(self.at).max(self.at);
+        let cold = if self.cold > 0 {
+            self.cold
+        } else {
+            DEFAULT_COLD
+        };
+        !pick.is_empty()
+            && !self.effort.is_empty()
+            && pick != self.effort
+            && rank(pick) <= rank(&self.effort)
+            && tokens >= self.size / 2
+            && (recent(now, last, cold) || self.hour.warm(now))
+    }
+}
+
+/// Classify outside the table lock. Pass the group's optional automatic effort
+/// in `pick` and the classifier result in `query.intent`. Set `query.at` once.
+pub struct RuleInput<'a> {
+    pub group: &'a Group,
+    pub query: &'a RuleRequest,
+    pub contexts: &'a HashMap<String, i64>,
+    pub pick: &'a str,
+}
+impl Affinity {
+    pub fn previous_rule(&self, key: SessionKey, now: i64) -> Option<(String, String, i64)> {
+        self.lock()
+            .rules
+            .get(key, now)
+            .map(|r| (r.intent.clone(), r.effort.clone(), r.input))
+    }
+    pub fn rule(&self, key: SessionKey, turn: Turn, input: RuleInput<'_>) -> RuleDecision {
+        let RuleInput {
+            group,
+            query,
+            contexts,
+            pick,
+        } = input;
+        let now = query
+            .at
+            .expect("rule planning requires the request timestamp")
+            .as_millisecond();
+        let mut t = self.lock();
+        let old = t.rules.get(key, now).cloned();
+        let mut state = old.clone().unwrap_or_default();
+        let compact = query.compact && group.live().iter().any(|r| r.compact);
+        let phase = if !turn.within {
+            routes::Turn::Start
+        } else if old.is_some() && (turn.number == 0 || state.turn == turn.number) {
+            routes::Turn::Held {
+                number: state.number,
+                target: &state.target,
+                intent: &state.intent,
+            }
+        } else {
+            routes::Turn::Unseen
+        };
+        let hit = routes::decide_rule(group, query, phase, state.input, contexts);
+        if compact || !group.ruled() || group.routing == "manual" {
+            return RuleDecision {
+                hit,
+                compact,
+                effort: String::new(),
+                wanted: String::new(),
+            };
+        }
+        let thinking = query.thinking || !matches!(query.effort.as_str(), "" | "none" | "off");
+        if !turn.within {
+            state.intent = query.intent.clone();
+            let pick = if thinking { pick } else { "" };
+            if state.keep_effort(pick, query.tokens, now) {
+                state.wanted = pick.into();
+            } else {
+                state.effort = pick.into();
+                state.wanted.clear();
+            }
+        }
+        if !turn.within || hit.grown {
+            state.turn = turn.number;
+            state.number = hit.number;
+            state.target = hit.targets.first().cloned().unwrap_or_default();
+        }
+        if !turn.within || hit.grown || old.is_some() {
+            state.at = now;
+            state.size = query.tokens;
+            t.rules.put(key, now, state.clone());
+            self.changed(&mut t);
+        }
+        if !thinking || hit.waits {
+            state.effort.clear();
+            state.wanted.clear();
+        }
+        RuleDecision {
+            hit,
+            compact,
+            effort: state.effort,
+            wanted: state.wanted,
+        }
+    }
+    pub fn rule_answered(&self, key: SessionKey, c: &Candidate, u: &Usage, now: i64) {
+        // Unlike the Go counters, IR input already includes cached tokens.
+        let tokens = u.input.unwrap_or_default().max(
+            u.cache_read
+                .unwrap_or_default()
+                .saturating_add(u.cache_write.unwrap_or_default()),
+        );
+        if tokens == 0 {
+            return;
+        }
+        let cold = cold_after(c);
+        let mut t = self.lock();
+        if let Some((_, state)) = t.rules.entries.get_mut(&key)
+            && recent(now, state.at, KEEP)
+        {
+            state.input = tokens.min(i64::MAX as u64) as i64;
+            state.answered = Some(now);
+            state.cold = cold;
+            state.hour.update(u, now);
+            self.changed(&mut t);
+        }
     }
 }
