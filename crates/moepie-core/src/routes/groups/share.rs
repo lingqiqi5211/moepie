@@ -27,7 +27,7 @@ fn read(text: &str) -> Result<Group, Error> {
     }
     match envelope.version.unwrap_or_default() {
         1 => {}
-        n if n > 1 => return Err(Error::Share("newer")),
+        n if n > 1 => return Err(Error::ShareVersion(n)),
         _ => return Err(Error::Share("no_format")),
     }
     let err = Error::Share("unreadable");

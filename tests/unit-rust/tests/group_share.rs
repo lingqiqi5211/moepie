@@ -53,7 +53,6 @@ fn share_errors() {
         ("xxx", "not_shared"),
         ("{broken}", "not_shared"),
         (r#"{"magpie":"other","version":1}"#, "not_shared"),
-        (r#"{"magpie":"routing-group","version":2}"#, "newer"),
         (r#"{"magpie":"routing-group"}"#, "no_format"),
         (
             r#"{"magpie":"routing-group","version":1,"group":{"members":"a/x"}}"#,
@@ -67,5 +66,12 @@ fn share_errors() {
             .unwrap_err(),
         Error::NoModels(vec!["gone/n".into()])
     );
+    for version in [2, 123] {
+        assert_eq!(
+            s.import(&json!({"magpie":"routing-group","version":version}).to_string())
+                .unwrap_err(),
+            Error::ShareVersion(version)
+        );
+    }
     assert!(s.config().groups.is_empty());
 }

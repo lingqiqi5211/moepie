@@ -255,7 +255,10 @@ fn parent_edits() {
         ["b/z", "a/x"]
     );
     parent.members.push("group/lost".into());
-    assert!(s.check(parent).is_err());
+    assert_eq!(
+        s.check(parent).unwrap_err(),
+        Error::MissingGroup("lost".into())
+    );
     assert_eq!(
         s.check(group(json!({"id":"loop","members":["group/parent"]}))),
         Err(Error::Invalid("circular group"))

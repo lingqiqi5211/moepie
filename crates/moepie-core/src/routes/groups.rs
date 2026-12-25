@@ -130,6 +130,14 @@ pub enum Error {
     Rule(usize, &'static str),
     #[error("unknown group")]
     Missing,
+    #[error("unknown group: {0}")]
+    MissingGroup(String),
+    #[error("unoffered draft members: {0}")]
+    DraftMembers(String),
+    #[error("invalid draft routing: {0}")]
+    DraftRouting(String),
+    #[error("newer shared group format: {0}")]
+    ShareVersion(i64),
     #[error("group is still referenced")]
     InUse,
     #[error("group id is already in use")]

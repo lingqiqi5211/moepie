@@ -199,7 +199,7 @@ impl Snapshot {
                 if let Some(child) = self.group(&id) {
                     self.check_tree(child, path)?;
                 } else if path.len() == 1 {
-                    return Err(Error::Missing);
+                    return Err(Error::MissingGroup(self.diagnostic_id(&id)));
                 }
             }
         }

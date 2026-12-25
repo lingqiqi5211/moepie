@@ -42,6 +42,30 @@ fn draft_validation() {
     assert_eq!(s.config().groups.len(), 1);
 }
 #[test]
+fn draft_errors() {
+    let s = snap(json!({}));
+    let fail = |v: serde_json::Value| {
+        s.draft(&v.to_string(), &["a/x".into()], "", None)
+            .unwrap_err()
+    };
+    assert_eq!(
+        fail(
+            json!({"members":["a/y","a/y","a/x"],"rules":[{"use":"a/y","more":["b/z:low"]}],"classifier":"gone/judge"})
+        ),
+        Error::DraftMembers("a/y, b/z:low, gone/judge".into())
+    );
+    assert_eq!(
+        fail(json!({"members":["a/x"],"routing":"missing"})),
+        Error::DraftRouting("missing".into())
+    );
+    let e = fail(json!({"members":["example","x/sk-dummy","a".repeat(1000)]}));
+    assert!(!format!("{e:?}").contains("example") && !e.to_string().contains("dummy"));
+    assert!(e.to_string().ends_with('…') && e.to_string().len() < 160);
+    let many: Vec<_> = (0..15).map(|i| format!("missing/{i}")).collect();
+    let e = fail(json!({"members":many})).to_string();
+    assert!(e.contains("missing/7") && !e.contains("missing/8"));
+}
+#[test]
 fn template_choices() {
     let i = inputs(
         vec![
