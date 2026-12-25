@@ -6,7 +6,9 @@ mod translation;
 pub use body::Options;
 mod headers;
 mod vendor;
-pub use headers::{Auth, both_refused, claude_header, coding_refused};
+pub use headers::{
+    Auth, LITE, bili_header, both_refused, claude_header, codex_header, coding_refused,
+};
 pub use vendor::Rules;
 use vendor::azure;
 

@@ -69,34 +69,9 @@ impl Rules<'_> {
         }
         result
     }
-    /// Identity supplied by a Codex client using an API key relay. Never
-    /// project account credentials or state from a previous upstream turn.
     pub fn codex_header(self, wire: Protocol, k: &str) -> bool {
-        if k == "x-openai-internal-codex-responses-lite" {
-            return wire == Protocol::Responses && self.vendor == Vendor::OpenAi;
-        }
-        if ["authorization", "api-key", "cookie", "token", "secret"]
-            .iter()
-            .any(|s| k.contains(s))
-            || matches!(
-                k,
-                "x-openai-codex-luna-reserve" | "x-codex-turn-state" | "x-openai-attestation"
-            )
-        {
-            return false;
-        }
-        matches!(
-            k,
-            "originator"
-                | "user-agent"
-                | "session-id"
-                | "session_id"
-                | "thread-id"
-                | "conversation_id"
-                | "x-client-request-id"
-                | "version"
-        ) || k.starts_with("x-codex-")
-            || k.starts_with("x-openai-")
+        codex_header(k)
+            && (k != LITE || wire == Protocol::Responses && self.vendor == Vendor::OpenAi)
     }
     pub fn gzip(self) -> bool {
         self.vendor == Vendor::OpenCode
@@ -227,6 +202,42 @@ fn session_id(seed: &str) -> String {
         return seed.into();
     }
     format!("ses_{}", &hash(seed)[..26])
+}
+
+/// Marks a Codex request in the Responses Lite shape, which only OpenAI reads.
+pub const LITE: &str = "x-openai-internal-codex-responses-lite";
+
+/// Identity supplied by a Codex client using an API key relay. Never
+/// project account credentials or state from a previous upstream turn.
+pub fn codex_header(k: &str) -> bool {
+    if ["authorization", "api-key", "cookie", "token", "secret"]
+        .iter()
+        .any(|s| k.contains(s))
+        || matches!(
+            k,
+            "x-openai-codex-luna-reserve" | "x-codex-turn-state" | "x-openai-attestation"
+        )
+    {
+        return false;
+    }
+    matches!(
+        k,
+        "originator"
+            | "user-agent"
+            | "session-id"
+            | "session_id"
+            | "thread-id"
+            | "conversation_id"
+            | "x-client-request-id"
+            | "version"
+    ) || k.starts_with("x-codex-")
+        || k.starts_with("x-openai-")
+}
+
+/// A billion-context proxy in front of the provider keys a session on these.
+/// Only a URL in its `/bili/<upstream>` form names one.
+pub fn bili_header(path: &str, k: &str) -> bool {
+    path.starts_with("/bili/") && k.starts_with("x-bili-")
 }
 
 pub fn claude_header(key: &str) -> bool {

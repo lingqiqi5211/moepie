@@ -1,7 +1,10 @@
 use super::*;
 use axum::{body::to_bytes, response::Response};
 use futures_util::StreamExt;
-use moepie_protocol::continuation::{Event, Events, Response as Reply};
+use moepie_protocol::{
+    continuation::{Event, Events, Response as Reply},
+    quirks,
+};
 use serde_json::{Value, value::RawValue};
 use std::net::IpAddr;
 
@@ -122,10 +125,11 @@ impl Session {
             self.keep(id, items);
             return Ok(());
         }
+        let headers = post_headers(headers, q.field("client_metadata"));
         drop(q);
         drop(frame);
         let mut out = Output::default();
-        let post = chat::turn(g, peer, post_headers(headers), body.into());
+        let post = chat::turn(g, peer, headers, body.into());
         let response = self.wait(&[], post).await?;
         match self.relay(response, &mut out).await {
             Err(End::Interrupt(id)) => {
@@ -282,14 +286,30 @@ impl Session {
 #[path = "../../../../tests/unit-rust/src/post_headers.rs"]
 mod tests;
 
-fn post_headers(source: &HeaderMap) -> HeaderMap {
-    // Only the per-request protocol options used by the HTTP handlers. Never
-    // forward a socket upgrade, a browser cookie or caller credentials.
+fn post_headers(source: &HeaderMap, metadata: Option<&str>) -> HeaderMap {
+    // Only what the HTTP handlers read: session, client identity and protocol
+    // options. Never forward a socket upgrade, a browser cookie or caller
+    // credentials. The vendor layer still decides what goes upstream.
     let mut headers = HeaderMap::new();
-    for key in crate::lineage::allowed().chain(["anthropic-version", "anthropic-beta"]) {
-        for value in source.get_all(key) {
+    for (key, value) in source {
+        let k = key.as_str();
+        if crate::lineage::allowed().any(|s| s == k)
+            || quirks::codex_header(k)
+            || k.starts_with("x-bili-")
+            || matches!(k, "anthropic-version" | "anthropic-beta")
+        {
             headers.append(key, value.clone());
         }
+    }
+    // Codex repeats per-turn headers in the body because a socket has none.
+    let lite = metadata
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .is_some_and(|m| {
+            let v = &m["ws_request_header_x_openai_internal_codex_responses_lite"];
+            v == true || v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("true"))
+        });
+    if lite {
+        headers.insert(quirks::LITE, axum::http::HeaderValue::from_static("true"));
     }
     headers.insert(
         "content-type",
