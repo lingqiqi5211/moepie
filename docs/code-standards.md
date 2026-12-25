@@ -38,6 +38,10 @@ the rest is held by tests and review.
   redirect hosts) come from its source or a capture, never from the field's name.
 - **R-PROTO-06** Fix the class: check all four protocols and the sibling agents
   for the same fault.
+- **R-PROTO-07** Match vendor hosts in `moepie-protocol/src/vendor.rs`. Keep preset
+  data in `configs/`. The guard checks host and URL literals in source files and
+  lists exceptions by file and value for default addresses, fixed headers and
+  security checks. **[guard]**
 
 ## Security and privacy
 
