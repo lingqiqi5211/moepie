@@ -21,6 +21,7 @@ pub(super) struct Content {
 pub(super) struct Event {
     pub value: Value,
     pub has_data: bool,
+    pub truncated: bool,
     pub kind: String,
     pub content: Content,
     pub fault: Option<Fault>,
@@ -57,6 +58,10 @@ impl Event {
         let sse::Event { name, data } = sse::event(raw, sse::Format::Joined);
         let parsed = serde_json::from_slice::<Value>(&data);
         let opaque = parsed.is_err() && !data.is_empty();
+        let truncated = opaque
+            && data.as_ref() != b"[DONE]"
+            && (parsed.as_ref().is_err_and(serde_json::Error::is_eof)
+                || b"[DONE]".starts_with(data.as_ref()));
         let v = parsed.unwrap_or_default();
         let kind = v["type"]
             .as_str()
@@ -109,6 +114,7 @@ impl Event {
         };
         Self {
             has_data: !data.is_empty(),
+            truncated,
             kind: kind.to_owned(),
             value: v,
             content: c,

@@ -27,6 +27,30 @@ async fn truncated_stream_is_not_json() {
     }
 }
 
+#[tokio::test]
+async fn truncated_first_data_line_is_a_cut() {
+    for raw in [
+        "data:",
+        "event: response.created",
+        "data: {\"choices\":[",
+        "data: [DON",
+        ": keepalive\n\n",
+    ] {
+        let mut r = rules(Chat);
+        r.last = true;
+        let f = failed(hold(declared(raw), r, &mut KeepAlive::default()).await);
+        assert_eq!((f.kind, f.effective_status), (Failed::Cut, 502));
+        assert_eq!(f.body, raw);
+    }
+    for raw in [TEXT.trim_end(), "data: [DONE]"] {
+        let mut r = rules(Chat);
+        r.last = true;
+        let p = ready(hold(declared(raw), r, &mut KeepAlive::default()).await);
+        assert!(p.streaming);
+        assert_eq!(collect(p).await.0, raw);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn silent_json_headers_count_as_started() {
     let mut r = rules(Chat);

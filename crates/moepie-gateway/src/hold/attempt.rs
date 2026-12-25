@@ -69,6 +69,12 @@ pub(super) async fn start(
                 }
                 let (e, problem) = a.observe(&b);
                 a.output.extend_from_slice(&b);
+                // EOF can flush one record without a blank line. Accept a
+                // complete payload, but never commit a cut first JSON value.
+                if a.reader.declared_stream && !a.pending_event && a.reader.at_eof() && e.truncated
+                {
+                    return a.reject(Failed::Cut, None, alive);
+                }
                 if let Some(k) = problem {
                     if k == Failed::Refused && e.content.stop && !e.content.terminal {
                         // Already a refusal: a stalled relay cannot delay the
@@ -89,6 +95,7 @@ pub(super) async fn start(
                     a.joined.extend_from_slice(&forwarded);
                 }
                 if !a.rules.whole
+                    && (!a.reader.declared_stream || a.pending_event)
                     && (!a.join.continuing() || !a.joined.is_empty())
                     && (a.visible
                         || e.content.stop
@@ -100,7 +107,7 @@ pub(super) async fn start(
                 }
             }
             Piece::End => {
-                if !a.finished() {
+                if !a.finished() || a.reader.declared_stream && !a.pending_event {
                     return a.reject(Failed::Cut, None, alive);
                 }
                 if !a.visible && !a.thinking && !a.terminal && a.rules.empty_fails && !a.rules.last

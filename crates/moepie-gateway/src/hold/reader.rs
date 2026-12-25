@@ -84,6 +84,9 @@ impl Reader {
         self.limit = n;
     }
 
+    pub fn at_eof(&self) -> bool {
+        self.eof
+    }
     pub fn waiting(&self) -> bool {
         self.deadline.is_some()
     }
