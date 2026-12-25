@@ -6,6 +6,9 @@ pub fn address_of<'a>(urls: impl IntoIterator<Item = &'a str>) -> Option<String>
     urls.into_iter().find_map(|raw| {
         let url = Url::parse(raw).ok()?;
         url.host()?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return None;
+        }
         Some(url.origin().ascii_serialization())
     })
 }

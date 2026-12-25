@@ -2,6 +2,10 @@ use moepie_core::providers::{ProviderSettings, address_of, presets};
 
 #[test]
 fn local_origins_move_every_protocol_and_leave_presets_alone() {
+    assert_eq!(
+        address_of(["plugin://custom", "http://box.invalid/v1"]).as_deref(),
+        Some("http://box.invalid")
+    );
     for id in ["ollama", "lmstudio", "omlx", "mlx-serve", "llamacpp"] {
         let pr = presets().get(id).unwrap();
         let original = pr.chat.clone();

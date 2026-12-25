@@ -37,7 +37,7 @@ async fn fetch(preset: &str, chat: &str, feed: Option<String>) -> (Snapshot, Liv
 
 #[tokio::test]
 async fn ollama_uses_tags_vision_and_exact_tags_without_guessing_jev() {
-    let tags = r#"{"models":[{"model":"judge","name":"other","capabilities":["decision"],"details":{"context_length":8192}},{"name":"vision:one","remote_host":"cloud.invalid","capabilities":["vision","decision"]},{"model":"old"}]}"#;
+    let tags = r#"{"models":[{"model":"judge","name":"other","capabilities":["decision",null],"details":{"context_length":8192}},{"name":"vision:one","remote_host":"cloud.invalid","capabilities":["vision","decision"]},{"model":"old"}]}"#;
     let (snap, live, requests) = fetch("ollama", CHAT, Some(ok(tags))).await;
     assert!(requests[1].starts_with("get /api/tags "));
     let list = snap.listing("ollama").unwrap();

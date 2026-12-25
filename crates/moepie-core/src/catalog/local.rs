@@ -122,6 +122,10 @@ fn first(a: String, b: String) -> String {
 fn positive(a: i64, b: i64) -> i64 {
     if a > 0 { a } else { b }
 }
+fn strings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let items: Vec<Option<String>> = super::null_default(d)?;
+    Ok(items.into_iter().flatten().collect())
+}
 fn has(list: &[String], value: &str) -> bool {
     list.iter().any(|s| s == value)
 }
@@ -168,7 +172,7 @@ struct Ollama {
     model: String,
     #[serde(deserialize_with = "super::null_default")]
     remote_host: String,
-    #[serde(deserialize_with = "super::null_default")]
+    #[serde(deserialize_with = "strings")]
     capabilities: Vec<String>,
     #[serde(deserialize_with = "super::null_default")]
     details: Details,
@@ -202,9 +206,9 @@ struct Omlx {
 struct Mlx {
     #[serde(deserialize_with = "super::null_default")]
     id: String,
-    #[serde(deserialize_with = "super::null_default")]
+    #[serde(deserialize_with = "strings")]
     capabilities: Vec<String>,
-    #[serde(deserialize_with = "super::null_default")]
+    #[serde(deserialize_with = "strings")]
     input_modalities: Vec<String>,
     #[serde(deserialize_with = "super::null_default")]
     max_model_len: i64,
@@ -224,9 +228,9 @@ struct Llama {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Architecture {
-    #[serde(deserialize_with = "super::null_default")]
+    #[serde(deserialize_with = "strings")]
     input_modalities: Vec<String>,
-    #[serde(deserialize_with = "super::null_default")]
+    #[serde(deserialize_with = "strings")]
     output_modalities: Vec<String>,
 }
 #[derive(Default, Deserialize)]
