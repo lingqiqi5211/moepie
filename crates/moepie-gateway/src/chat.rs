@@ -49,7 +49,17 @@ pub(super) async fn forward(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    infer(g, headers, body, Protocol::Chat, false).await
+    infer(
+        g,
+        headers,
+        body,
+        Entry {
+            protocol: Protocol::Chat,
+            beta: false,
+            pending: None,
+        },
+    )
+    .await
 }
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
@@ -98,7 +108,17 @@ pub(super) async fn turn(g: Gateway, peer: IpAddr, headers: HeaderMap, body: Byt
     let Some((body, pending)) = g.listener.history.begin(peer, body) else {
         return crate::error(StatusCode::PAYLOAD_TOO_LARGE, "request exceeds 512 MiB");
     };
-    parsed(g, headers, body, Protocol::Responses, pending, false).await
+    infer(
+        g,
+        headers,
+        Ok(body),
+        Entry {
+            protocol: Protocol::Responses,
+            beta: false,
+            pending,
+        },
+    )
+    .await
 }
 
 pub(super) async fn post_only() -> Response {
@@ -109,70 +129,84 @@ pub(super) async fn post_only() -> Response {
         .into_response()
 }
 
+pub(super) struct Entry {
+    pub protocol: Protocol,
+    pub beta: bool,
+    pub pending: Option<crate::history::Pending>,
+}
+
 pub(super) async fn infer(
     g: Gateway,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
-    client: Protocol,
-    beta: bool,
+    entry: Entry,
 ) -> Response {
+    let Entry {
+        protocol: client,
+        beta,
+        pending,
+    } = entry;
     let error = |status, message| crate::failure(status, message, client);
     let body = match body {
         Ok(body) => body,
         Err(e) => return error(e.status(), "cannot read request body"),
     };
-    parsed(g, headers, body, client, None, beta).await
-}
-
-async fn parsed(
-    g: Gateway,
-    headers: HeaderMap,
-    body: Bytes,
-    client: Protocol,
-    pending: Option<crate::history::Pending>,
-    beta: bool,
-) -> Response {
-    let error = |status, message| crate::failure(status, message, client);
     let Some(input) = Request::parse(&body) else {
         return error(StatusCode::BAD_REQUEST, "invalid request or missing model");
     };
     if client == Protocol::Messages && input.names_thread() {
         return crate::messages::refuse_thread();
     }
-    generate(
-        g,
-        headers,
-        &body,
-        client,
-        &input.model,
-        input.streaming(),
-        Some(Parsed {
-            input: &input,
-            pending,
-            beta,
-        }),
-    )
-    .await
+    let ask = Ask {
+        protocol: client,
+        model: &input.model,
+        body: &body,
+        headers: &headers,
+        stream: input.streaming(),
+        beta,
+        input: Some(&input),
+        purpose: Purpose::Generate,
+    };
+    generate(g, ask, pending).await
 }
 
-pub(super) struct Parsed<'a> {
-    pub input: &'a Request<'a>,
-    pub pending: Option<crate::history::Pending>,
+pub(super) enum Purpose {
+    Generate,
+}
+
+/// A logical request, borrowed for the lifetime of all its attempts. The
+/// parsed view is absent when the model was supplied by the URL.
+pub(super) struct Ask<'a> {
+    pub protocol: Protocol,
+    pub model: &'a str,
+    pub body: &'a [u8],
+    pub headers: &'a HeaderMap,
+    pub stream: bool,
     pub beta: bool,
+    pub input: Option<&'a Request<'a>>,
+    pub purpose: Purpose,
 }
 
 pub(super) async fn generate(
     g: Gateway,
-    headers: HeaderMap,
-    body: &[u8],
-    client: Protocol,
-    asked: &str,
-    stream: bool,
-    request: Option<Parsed<'_>>,
+    ask: Ask<'_>,
+    pending: Option<crate::history::Pending>,
 ) -> Response {
-    let prepared = match crate::prepare::prepare(&g, &headers, body, client, asked, stream, request)
-    {
-        Ok(prepared) => prepared,
+    let Purpose::Generate = ask.purpose;
+    // Single candidate until the routing plan replaces this lookup.
+    let Some(model) = g.catalog.resolve(ask.model).or_else(|| {
+        (ask.protocol == Protocol::Gemini)
+            .then(|| crate::gemini::auto(&g.catalog, ask.model))
+            .flatten()
+    }) else {
+        return crate::failure(
+            StatusCode::NOT_FOUND,
+            "unknown model, see /v1/models",
+            ask.protocol,
+        );
+    };
+    let prepared = match crate::prepare::prepare(&g, model, &ask, pending) {
+        Ok(p) => p,
         Err(reply) => return *reply,
     };
     let upstream = prepared
@@ -184,7 +218,7 @@ pub(super) async fn generate(
             prepared.delta,
         )
         .await;
-    crate::deliver::finish(upstream, prepared.delivery, client, asked, stream).await
+    crate::deliver::finish(upstream, prepared.delivery, &ask).await
 }
 
 // Inspect small objects before committing HTTP 200. Larger native Chat

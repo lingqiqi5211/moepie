@@ -5,10 +5,9 @@ use moepie_protocol::Protocol;
 pub(super) async fn finish(
     upstream: Result<reqwest::Response, SendError>,
     p: Delivery<'_>,
-    client: Protocol,
-    asked: &str,
-    stream: bool,
+    ask: &crate::chat::Ask<'_>,
 ) -> Response {
+    let client = ask.protocol;
     let error = |status, message| crate::failure(status, message, client);
     let provider = p.provider;
     let upstream = match upstream {
@@ -28,10 +27,9 @@ pub(super) async fn finish(
     if !status.is_success() {
         return error(StatusCode::BAD_GATEWAY, "unexpected provider status");
     }
-    let received =
-        translate::receive(upstream, client, p.dest, p.tools, asked, stream, provider).await;
+    let received = translate::receive(upstream, ask, p.dest, p.tools, provider).await;
     let response = match received {
-        Ok(reply) => reply.write(asked, provider, None).await,
+        Ok(reply) => reply.write(ask.model, provider, None).await,
         Err(e) => translate::rejected(e, provider, client, false),
     };
     let native = (client == Protocol::Responses && p.dest == client).then_some(provider.as_ref());

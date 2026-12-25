@@ -150,6 +150,19 @@ fn count(body: &[u8]) -> Response {
     }
 }
 
+fn ask<'a>(headers: &'a HeaderMap, body: &'a [u8], model: &'a str, stream: bool) -> chat::Ask<'a> {
+    chat::Ask {
+        protocol: Gemini,
+        body,
+        headers,
+        model,
+        stream,
+        beta: false,
+        input: None,
+        purpose: chat::Purpose::Generate,
+    }
+}
+
 #[utoipa::path(post,path="/v1beta/models/{model}:streamGenerateContent",operation_id="streamGenerateContent",
     params(("model"=String,Path,description="Model name including any provider prefix"),("alt"=Option<String>,Query,description="Optional sse")),
     request_body=Object,responses(
@@ -163,7 +176,7 @@ fn count(body: &[u8]) -> Response {
         (status="default",description="Upstream error",body=GoogleError)
 ))]
 async fn stream(g: Gateway, headers: HeaderMap, body: &[u8], model: &str) -> Response {
-    chat::generate(g, headers, body, Gemini, model, true, None).await
+    chat::generate(g, ask(&headers, body, model, true), None).await
 }
 
 #[utoipa::path(post,path="/v1beta/models/{model}:generateContent",operation_id="generateContent",
@@ -204,7 +217,7 @@ pub(super) async fn call(
     match method {
         "countTokens" => count(&body),
         "streamGenerateContent" => stream(g, headers, &body, model).await,
-        "generateContent" => chat::generate(g, headers, &body, Gemini, model, false, None).await,
+        "generateContent" => chat::generate(g, ask(&headers, &body, model, false), None).await,
         _ => error(StatusCode::NOT_FOUND, "unknown method".into()),
     }
 }

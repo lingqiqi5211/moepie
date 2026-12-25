@@ -58,13 +58,12 @@ enum Codec {
 
 impl Codec {
     fn new(
-        client: Protocol,
+        ask: &crate::chat::Ask<'_>,
         dest: Protocol,
-        model: &str,
-        stream: bool,
         tools: Tools,
         provider: &Provider,
     ) -> (Self, Option<Written>) {
+        let (client, model, stream) = (ask.protocol, ask.model, ask.stream);
         let (id, created) = identity();
         let names = match tools {
             Tools::Cross(names, aliases) => {
@@ -355,15 +354,14 @@ pub(super) fn rejected(
 
 pub(super) async fn receive(
     upstream: reqwest::Response,
-    client: Protocol,
+    ask: &crate::chat::Ask<'_>,
     dest: Protocol,
     tools: Tools,
-    model: &str,
-    stream: bool,
     provider: &Arc<Provider>,
 ) -> Result<Received, Error> {
     let native = matches!(&tools, Tools::Native(_));
-    let (codec, written) = Codec::new(client, dest, model, stream, tools, provider);
+    let (client, stream) = (ask.protocol, ask.stream);
+    let (codec, written) = Codec::new(ask, dest, tools, provider);
     let mut input = Input {
         source: upstream,
         first: None,

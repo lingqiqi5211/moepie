@@ -86,7 +86,17 @@ pub(super) async fn forward(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let beta = beta_query(&headers, &uri);
-    chat::infer(g, headers, body, Protocol::Messages, beta).await
+    chat::infer(
+        g,
+        headers,
+        body,
+        chat::Entry {
+            protocol: Protocol::Messages,
+            beta,
+            pending: None,
+        },
+    )
+    .await
 }
 
 fn beta_query(headers: &HeaderMap, uri: &axum::http::Uri) -> bool {

@@ -1,13 +1,13 @@
 //! Turn a single resolved request into a replayable HTTP attempt.
 use crate::{
-    Gateway, GatewayError, chat::Parsed, history::Pending, send::Backend, translate::Tools, vendor,
+    Gateway, GatewayError, chat::Ask, history::Pending, send::Backend, translate::Tools, vendor,
 };
 use axum::{
     body::Bytes,
-    http::{HeaderMap, StatusCode, header::CONTENT_TYPE},
+    http::{StatusCode, header::CONTENT_TYPE},
     response::{IntoResponse, Response},
 };
-use moepie_core::providers::Provider;
+use moepie_core::providers::{Model, Provider};
 use moepie_protocol::{Protocol, quirks::Rules, request, textcalls::Names};
 
 pub(super) struct Prepared<'a> {
@@ -61,27 +61,15 @@ fn select<'a>(
         })
 }
 
-pub(super) fn prepare<'a>(
-    g: &'a Gateway,
-    headers: &HeaderMap,
-    body: &[u8],
-    client: Protocol,
-    asked: &str,
-    stream: bool,
-    request: Option<Parsed<'_>>,
-) -> Result<Prepared<'a>, Box<Response>> {
-    let (input, pending, beta) = request
-        .map(|r| (Some(r.input), r.pending, r.beta))
-        .unwrap_or_default();
-    let error = |status, message| Err(Box::new(crate::failure(status, message, client)));
-    let Some(model) = g.catalog.resolve(asked).or_else(|| {
-        (client == Protocol::Gemini)
-            .then(|| crate::gemini::auto(&g.catalog, asked))
-            .flatten()
-    }) else {
-        return error(StatusCode::NOT_FOUND, "unknown model, see /v1/models");
-    };
+struct Endpoint<'a> {
+    model: &'a Model,
+    dest: Protocol,
+    url: &'a reqwest::Url,
+    rules: Rules<'a>,
+}
 
+fn endpoint<'a>(model: &'a Model, ask: &Ask<'_>) -> Option<Endpoint<'a>> {
+    let (client, stream, body) = (ask.protocol, ask.stream, ask.body);
     let provider = &model.provider;
     // generateContent assembles an upstream stream. Prefer the normal
     // translation order unless the request needs Gemini's image settings.
@@ -91,10 +79,7 @@ pub(super) fn prepare<'a>(
         } else {
             client
         };
-    let Some((dest, url, rules)) = select(model, preferred) else {
-        return error(StatusCode::BAD_GATEWAY, "no configured endpoint");
-    };
-    let load = |key: &str| provider.signatures.as_ref()?.load(key);
+    let (dest, url, rules) = select(model, preferred)?;
     let rules = if dest == Protocol::Messages {
         rules.messages_endpoint(
             provider.chat.as_ref().and_then(|u| u.host_str()),
@@ -103,6 +88,21 @@ pub(super) fn prepare<'a>(
     } else {
         rules
     };
+    Some(Endpoint {
+        model,
+        dest,
+        url,
+        rules,
+    })
+}
+
+fn rewrite(e: &Endpoint<'_>, ask: &Ask<'_>) -> Result<(Vec<u8>, Tools), Box<Response>> {
+    let (client, stream, body, input) = (ask.protocol, ask.stream, ask.body, ask.input);
+    let Endpoint {
+        model, dest, rules, ..
+    } = *e;
+    let load = |key: &str| model.provider.signatures.as_ref()?.load(key);
+    let error = |status, message| Err(Box::new(crate::failure(status, message, client)));
     let native_request = dest == client
         && (stream
             || match client {
@@ -172,6 +172,18 @@ pub(super) fn prepare<'a>(
             ..Default::default()
         },
     );
+    Ok((payload, tools))
+}
+
+fn backend(g: &Gateway, e: &Endpoint<'_>, ask: &Ask<'_>, payload: &[u8]) -> Backend {
+    let Endpoint {
+        model,
+        dest,
+        url,
+        rules,
+    } = *e;
+    let (headers, beta) = (ask.headers, ask.beta);
+    let provider = &model.provider;
     let mut target = url.clone();
     if beta && dest == Protocol::Messages {
         target.query_pairs_mut().append_pair("beta", "true");
@@ -190,8 +202,6 @@ pub(super) fn prepare<'a>(
             .push(&format!("{name}:streamGenerateContent"));
         target.set_query(Some("alt=sse"));
     }
-    let native = (client == Protocol::Responses && dest == client).then_some(provider.as_ref());
-    let delta = native.and_then(|p| pending.as_ref()?.delta(p, &payload));
     let transport = vendor::Transport::new(rules, target.path());
     let bili = vendor::bili(target.path(), headers);
     let request = vendor::headers(
@@ -200,12 +210,34 @@ pub(super) fn prepare<'a>(
         headers,
         dest,
         provider.key(),
-        &payload,
+        payload,
     )
     .headers(bili)
     .header(CONTENT_TYPE, "application/json");
+    Backend::Http(request, transport)
+}
+
+pub(super) fn prepare<'a>(
+    g: &Gateway,
+    model: &'a Model,
+    ask: &Ask<'_>,
+    pending: Option<Pending>,
+) -> Result<Prepared<'a>, Box<Response>> {
+    let e = endpoint(model, ask).ok_or_else(|| {
+        Box::new(crate::failure(
+            StatusCode::BAD_GATEWAY,
+            "no configured endpoint",
+            ask.protocol,
+        ))
+    })?;
+    let (payload, tools) = rewrite(&e, ask)?;
+    let provider = &model.provider;
+    let dest = e.dest;
+    let native =
+        (ask.protocol == Protocol::Responses && dest == ask.protocol).then_some(provider.as_ref());
+    let delta = native.and_then(|p| pending.as_ref()?.delta(p, &payload));
     Ok(Prepared {
-        backend: Backend::Http(request, transport),
+        backend: backend(g, &e, ask, &payload),
         body: payload.into(),
         delta: delta.map(Into::into),
         delivery: Delivery {
