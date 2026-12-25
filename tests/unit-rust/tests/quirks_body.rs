@@ -318,6 +318,28 @@ fn messages_clean_billing_betas_and_deferred_tools() {
 }
 
 #[test]
+fn billing_follows_the_target_wire_even_for_claude() {
+    let data=br#"{"system":"x-anthropic-billing-header: a=b;\n<block>","max_tokens":500,"messages":[{"role":"user","content":"<transcript> hi"}]}"#;
+    for wire in [Chat, Responses, Gemini, Messages] {
+        for model in ["claude-sonnet-4-6", "ordinary"] {
+            let mut req = request::for_upstream(Messages, wire, data).unwrap();
+            let rules = Rules::new("relay.example", "", model);
+            rules.prepare(&mut req, wire);
+            let body = String::from_utf8(request::encode_for(&req, wire, rules)).unwrap();
+            assert_eq!(
+                body.contains("x-anthropic-billing-header"),
+                wire == Messages && model != "ordinary"
+            );
+            assert!(body.contains("<block>"));
+            assert_eq!(
+                req.max_tokens,
+                Some(if model == "ordinary" { 2548 } else { 500 })
+            );
+        }
+    }
+}
+
+#[test]
 fn translated_thoughts_follow_the_target() {
     let q=br#"{"input":[{"type":"reasoning","summary":[{"text":"why"}]},{"role":"assistant","content":"ok"},{"role":"user","content":"again"}],"reasoning":{"effort":"high"}}"#;
     let run = |host, m| {

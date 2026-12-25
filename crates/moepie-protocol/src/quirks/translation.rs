@@ -49,13 +49,8 @@ impl Rules<'_> {
         }
     }
     pub fn prepare(self, req: &mut Request, dest: Protocol) {
-        if matches!(self.vendor, Vendor::Other | Vendor::Local)
-            && !self.deepseek()
-            && !self.gemini_chat()
-        {
-            return;
-        }
-        if !anthropic_model(self.model) {
+        let claude = anthropic_model(self.model);
+        if dest != Protocol::Messages || !claude {
             let mut classifier = false;
             for p in &mut req.instructions {
                 if let Content::Text(s) = &mut p.content {
@@ -66,7 +61,7 @@ impl Rules<'_> {
                     }
                 }
             }
-            if classifier && req.tools.is_empty() && req.turns.iter().any(|m|m.role==Role::User && m.parts.iter().any(|p|matches!(&p.content,Content::Text(t) if t.trim_start().starts_with("<transcript>")))) {
+            if !claude && classifier && req.tools.is_empty() && req.turns.iter().any(|m|m.role==Role::User && m.parts.iter().any(|p|matches!(&p.content,Content::Text(t) if t.trim_start().starts_with("<transcript>")))) {
                 if let Some(n @ 1..=2047)=req.max_tokens {req.max_tokens=Some(n+2048);}
                 req.effort.get_or_insert_with(||"none".into());
             }
