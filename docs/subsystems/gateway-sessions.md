@@ -670,7 +670,12 @@ those only accounts `AllowsAccount` lets it use, matched by the card's
 both; a card no account is known by, only where the list names none of
 the provider's). Remote cards (`From`) are never told. A refresh of a
 card outside the scope is refused, one naming none reads the scope's
-cards only, and a scope with no card answers the cards routes as held.
+cards only, and a scope with no card answers the cards routes as held. What
+was routed through an account in a window (`routed`) and the whole reckoned
+from it (`holds`, `spend`) count every key's calls, so `quotaScope.quotas`
+leaves them out (`TestHeldKeyToldNoRoutedUse`,
+`TestHeldKeyToldNoWindowHolds`); the kept cards and the history never have
+them.
 `TestHeldKeyToldItsOwnQuotas` covers each route for a provider-wide key,
 a key with some of a provider's models, an account-held key, a provider's
 only key, and a key told nothing, each red when its check is removed.

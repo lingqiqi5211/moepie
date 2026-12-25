@@ -146,10 +146,12 @@ func writeCards(w http.ResponseWriter, r *http.Request, s *quotaScope) {
 	writeJSON(w, 200, map[string]any{"object": "list", "data": cs})
 }
 
-// quotas is qs as the key may be told them. A window's whole (Holds,
-// #2333, and Spend) is left out: it is reckoned from every call routed
-// through the account, other keys' and the owner's too, which a held key
-// is not told.
+// quotas is qs as the key may be told them. What was routed through the
+// account in a window (Routed: calls, tokens and cost) and its whole
+// reckoned from that (Holds, #2333, and Spend) are left out: they count
+// every call, other keys' and the owner's too, which a held key is not
+// told. The cards and the history hold none of these: only quotaReport
+// reckons them, on copies, so what CachedCards keeps never has them.
 func (s *quotaScope) quotas(qs []provider.Quota) []provider.Quota {
 	if s == nil {
 		return qs
@@ -159,7 +161,7 @@ func (s *quotaScope) quotas(qs []provider.Quota) []provider.Quota {
 		if q.From == "" && s.card(q.Provider, q.User) {
 			ws := make([]provider.QuotaSpan, len(q.Windows))
 			for i, w := range q.Windows {
-				w.Holds, w.HoldsWhy, w.Spend, w.SpendWhy = nil, "", nil, ""
+				w.Holds, w.HoldsWhy, w.Spend, w.SpendWhy, w.Routed = nil, "", nil, "", nil
 				ws[i] = w
 			}
 			q.Windows = ws
