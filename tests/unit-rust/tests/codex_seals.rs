@@ -326,6 +326,41 @@ fn reasoning_scope() {
 }
 
 #[test]
+fn conflicting_case_cannot_hide_a_task() {
+    for raw in [
+        r#"{"Type":"message","type":"agent_message","content":[{"type":"encrypted_content","encrypted_content":"gAAAAAb"}]}"#,
+        r#"{"type":"agent_message","Type":"message","content":[{"type":"encrypted_content","encrypted_content":"gAAAAAb"}]}"#,
+        r#"{"type":"agent_message","Content":[],"content":[{"Type":"message","type":"encrypted_content","Encrypted_Content":"plain","encrypted_content":"gAAAAAb"}]}"#,
+        r#"{"type":"agent_message","content":[{"type":"input_text","text":"Message Type: MESSAGE\n"}],"Content":[{"type":"encrypted_content","encrypted_content":"gAAAAAb"}]}"#,
+    ] {
+        let b = format!(r#"{{"input":[{raw}]}}"#).into_bytes();
+        assert!(has_sealed_agent(&b), "{raw}");
+        assert_eq!(
+            relay().for_vendor(b, Default::default()),
+            Err(AgentError::SealedTask)
+        );
+    }
+}
+
+#[test]
+fn folded_reasoning_and_missing_ids() {
+    let items = json!([{"Type":"reasoning"},{"type":"reasoning","Encrypted_Content":"s"},{"type":"reasoning","encrypted_content":"s","Content":[1]},{"type":"reasoning","encrypted_content":"s","Content":[]},{"type":"reasoning","ENCRYPTED_CONTENT":42},{"type":"message","ID":"msg_1"}]);
+    let b = bytes(&json!({"input":items}));
+    let strict = target("api.openai.com", Account::None);
+    assert_eq!(
+        parse(strict.for_vendor(b.clone(), Default::default()).unwrap())["input"],
+        json!([items[1], items[3], items[4], items[5]])
+    );
+    let retry = without_unreadable(&b, Refusal::NotFound("msg_1"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        parse(retry)["input"].as_array().unwrap(),
+        &items.as_array().unwrap()[..5]
+    );
+}
+
+#[test]
 fn narrow_refusals() {
     let a = json!({"type":"reasoning","id":"rs_a"});
     let b = json!({"type":"reasoning","id":"rs_b"});

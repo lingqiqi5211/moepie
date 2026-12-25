@@ -50,27 +50,38 @@ pub enum AgentError {
     SealedTask,
 }
 
-fn folded(m: &Object, key: &str) -> String {
-    m.iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(key))
-        .and_then(|(_, v)| serde_json::from_str(v.get()).ok())
-        .unwrap_or_default()
+// Go decodes these fields into structs, accepting case variants. Prefer the
+// canonical spelling for ordinary fields. Inspect every spelling for seals so
+// an unrelated alias cannot hide a task from the reader check.
+fn aliases<'a>(m: &'a Object, key: &'static str) -> impl Iterator<Item = &'a str> {
+    m.keys()
+        .filter(move |k| k.eq_ignore_ascii_case(key))
+        .map(String::as_str)
 }
+
+fn field_name<'a>(m: &'a Object, key: &'static str) -> &'a str {
+    if m.contains_key(key) {
+        key
+    } else {
+        aliases(m, key).next().unwrap_or(key)
+    }
+}
+
 fn encrypted(part: &Object) -> bool {
-    folded(part, "type") == "encrypted_content" && sealed(&folded(part, "encrypted_content"))
+    aliases(part, "type").any(|k| text(part, k) == "encrypted_content")
+        && aliases(part, "encrypted_content").any(|k| sealed(&text(part, k)))
 }
 fn agent_parts(item: &Object) -> Option<List> {
-    if folded(item, "type") != "agent_message" {
+    if !aliases(item, "type").any(|k| text(item, k) == "agent_message") {
         return None;
     }
-    let (_, raw) = item
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("content"))?;
-    let parts = serde_json::from_str::<List>(raw.get()).ok()?;
-    parts
-        .iter()
-        .any(|p| serde_json::from_str::<Object>(p.get()).is_ok_and(|m| encrypted(&m)))
-        .then_some(parts)
+    aliases(item, "content")
+        .filter_map(|k| get::<List>(item, k))
+        .find(|parts| {
+            parts
+                .iter()
+                .any(|p| serde_json::from_str::<Object>(p.get()).is_ok_and(|m| encrypted(&m)))
+        })
 }
 
 pub fn has_sealed_agent(body: &[u8]) -> bool {
@@ -102,7 +113,12 @@ fn substitute(item: &mut Object, mut parts: List) -> Result<Action, AgentError> 
             kind(&m) == "input_text" && text(&m, "text").starts_with("Message Type: MESSAGE\n")
         })
     });
-    if !message || kind(item) != "agent_message" || !item.contains_key("content") {
+    if !message
+        || kind(item) != "agent_message"
+        || !item.contains_key("content")
+        || aliases(item, "content").count() != 1
+        || aliases(item, "type").count() != 1
+    {
         return Err(AgentError::SealedTask);
     }
     let from = get::<String>(item, "author")
@@ -157,7 +173,9 @@ impl Target<'_> {
                     }
                 }
                 let typ = kind(item);
-                if typ == "reasoning" && self.omit_reasoning(item, store, options) {
+                if text(item, field_name(item, "type")) == "reasoning"
+                    && self.omit_reasoning(item, store, options)
+                {
                     return Action::Drop;
                 }
                 if private {
@@ -201,11 +219,11 @@ impl Target<'_> {
             return false;
         }
         let strict = matches!(self.rules.vendor, Vendor::OpenAi | Vendor::Azure);
-        let bare = null(item, "encrypted_content")
-            || get::<String>(item, "encrypted_content").is_some_and(|v| v.is_empty());
+        let enc = field_name(item, "encrypted_content");
+        let bare = null(item, enc) || get::<String>(item, enc).is_some_and(|v| v.is_empty());
         !store && bare && (strict || o.bare_refused)
             || (strict || self.account == Account::Codex || o.text_refused)
-                && get::<List>(item, "content").is_some_and(|v| !v.is_empty())
+                && get::<List>(item, field_name(item, "content")).is_some_and(|v| !v.is_empty())
     }
 }
 
@@ -269,7 +287,7 @@ pub fn without_unreadable(
             Refusal::NotFound(id) | Refusal::ForeignReasoning(Some(id)) => id,
             Refusal::ForeignReasoning(None) => return Action::Keep,
         };
-        if !id.is_empty() && text(item, "id") == id {
+        if !id.is_empty() && text(item, field_name(item, "id")) == id {
             blocked |= agent_parts(item).is_some();
             return Action::Drop;
         }
