@@ -1,6 +1,241 @@
 use super::*;
+use refs::slug;
+
+pub(super) fn unique(ids: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    ids.into_iter()
+        .filter(|s| !s.is_empty() && seen.insert(s.clone()))
+        .collect()
+}
+fn trimmed(ids: &[String]) -> Vec<String> {
+    unique(ids.iter().map(|m| m.trim().to_owned()))
+}
+fn valid_routing(s: &str) -> bool {
+    matches!(
+        s,
+        "order"
+            | "rotate"
+            | "usage"
+            | "pace"
+            | "weight"
+            | "free"
+            | "fast"
+            | "cheap"
+            | "drain"
+            | "manual"
+    ) || s.split_once('/').is_some_and(|(a, b)| {
+        !a.is_empty()
+            && b.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            && a.bytes()
+                .chain(b.bytes())
+                .all(|x| x.is_ascii_alphanumeric() || b"._-".contains(&x))
+    })
+}
 impl Snapshot {
-    pub fn check(&self, g: Group) -> Result<Group, Error> {
-        todo!()
+    fn normal(&self, id: &str) -> String {
+        let c = self.canonical_ref(id.trim());
+        let (m, e) = self.member_effort(&c);
+        member::suffix(m, &e)
     }
+    fn key(&self, id: &str) -> String {
+        self.normal(self.fast_suffix(id.trim()).0)
+    }
+    pub fn check(&self, mut g: Group) -> Result<Group, Error> {
+        g.id = g.id.trim().to_lowercase();
+        g.name = g.name.trim().into();
+        if g.id.is_empty() {
+            g.id = slug(&g.name, true)
+        }
+        if g.id.is_empty() || g.id != slug(&g.id, true) {
+            return Err(Error::Invalid("group id"));
+        }
+        if g.name.is_empty() {
+            g.name.clone_from(&g.id)
+        }
+        g.first_token = g.first_token.max(-1);
+        g.patience = g.patience.clamp(-1, 240);
+        g.context = g.context.max(-1);
+        if g.sink {
+            g.no_sink = false
+        }
+        let prior = self.config.groups.iter().find(|o| o.id == g.id);
+        if let Some(old) = prior {
+            if g.former.is_empty() {
+                g.former.clone_from(&old.former)
+            }
+            if g.placed.is_empty() {
+                g.placed.clone_from(&old.placed)
+            }
+        }
+        g.former = trimmed(&g.former);
+        g.former.retain(|s| s != &g.id);
+        g.own_members();
+        g.patterns = pattern::clean(g.patterns)?;
+        g.members = unique(g.members.iter().map(|id| self.canonical_ref(id)));
+        if g.members.is_empty() && g.patterns.is_empty() {
+            return Err(Error::Invalid("empty group"));
+        }
+        let given = g.members.clone();
+        let hits = self.matches(&g);
+        g.members.extend(hits);
+        let named = given.len();
+        for id in &mut g.members {
+            let (m, fast) = self.fast_suffix(id);
+            if fast {
+                g.fast.push(m.to_string())
+            }
+            let (base, effort) = self.member_effort(m);
+            if !effort.is_empty() && self.group_id(base).is_some() {
+                return Err(Error::Invalid("group effort suffix"));
+            }
+            *id = self.normal(m);
+        }
+        let mut own = trimmed(&g.members[..named]);
+        g.members = trimmed(&g.members);
+        let keys = |ids: &[String]| ids.iter().map(|id| self.key(id)).collect::<Vec<_>>();
+        g.placed = pattern::over(&g.members, &keys(&g.placed), &keys(&given));
+        if !g.placed.is_empty() {
+            own = g
+                .placed
+                .iter()
+                .filter(|m| own.contains(m))
+                .cloned()
+                .collect()
+        }
+        let kept = |ids: &[String]| {
+            unique(
+                ids.iter()
+                    .map(|m| self.normal(m))
+                    .filter(|m| g.members.contains(m)),
+            )
+        };
+        g.off = kept(&g.off);
+        g.fast = kept(&g.fast);
+        for m in &g.fast {
+            let base = self.member_effort(m).0;
+            if self.group_id(base).is_some()
+                || self
+                    .resolve(base)
+                    .is_some_and(|(p, id)| !self.can_fast(&p, &id))
+            {
+                return Err(Error::Invalid("unsupported fast member"));
+            }
+        }
+        for (id, w) in std::mem::take(&mut g.weights) {
+            if !(0..=1000).contains(&w) {
+                return Err(Error::Invalid("member weight"));
+            }
+            let id = self.key(&id);
+            if w > 1 && g.members.contains(&id) {
+                g.set_weight(&id, w.max(g.weight(&id)))
+            }
+        }
+        if g.routing != "manual" && !g.members.is_empty() && g.off.len() == g.members.len() {
+            return Err(Error::Invalid("all members disabled"));
+        }
+        self.check_tree(&g, &mut vec![])?;
+        g.classifier = self.canonical_ref(unprefix(&g.classifier));
+        g.effort = g.effort.trim().to_lowercase();
+        self.check_decisions(&g)?;
+        if !valid_routing(&g.routing) {
+            g.routing.clear()
+        }
+        if !matches!(g.affinity.as_str(), "session" | "turn" | "strict" | "off") {
+            g.affinity.clear()
+        }
+        g.pick = self.normal(unprefix(&g.pick));
+        if !g.members.contains(&g.pick) {
+            g.pick = if g.routing == "manual" {
+                g.members.first().cloned().unwrap_or_default()
+            } else {
+                String::new()
+            }
+        }
+        for (i, r) in g.rules.iter_mut().enumerate() {
+            r.map_targets(|m| self.normal(m));
+            r.clean(&g.members).map_err(|s| Error::Rule(i + 1, s))?;
+        }
+        let levels = unique(g.levels.iter().map(|l| l.trim().to_lowercase()));
+        g.levels = member::levels(&levels);
+        if g.levels.len() != levels.len() {
+            return Err(Error::Invalid("group reasoning levels"));
+        }
+        if !matches!(g.effort.as_str(), "" | "auto") {
+            return Err(Error::Invalid("effort"));
+        }
+        if g.classifier == format!("group/{}", g.id) {
+            return Err(Error::Invalid("recursive classifier"));
+        }
+        if g.effort.is_empty() && !g.rules.iter().any(|r| !r.intent.is_empty()) {
+            g.classifier.clear()
+        } else if let Some(id) = self.group_id(&g.classifier) {
+            if self.group(&id).is_none_or(|c| c.disabled) {
+                return Err(Error::Invalid("missing or disabled classifier group"));
+            }
+        } else if g.classifier.is_empty() || self.resolve(&g.classifier).is_none() {
+            return Err(Error::Invalid("classifier required"));
+        }
+        g.auto = false;
+        g.hidden = false;
+        g.spelled.clear();
+        g.members = own;
+        Ok(g)
+    }
+    fn check_tree<'a>(&'a self, g: &'a Group, path: &mut Vec<&'a str>) -> Result<(), Error> {
+        if path.contains(&g.id.as_str()) {
+            return Err(Error::Invalid("circular group"));
+        }
+        if path.len() > expand::MAX_DEPTH {
+            return Err(Error::Invalid("group depth"));
+        }
+        path.push(&g.id);
+        for m in &g.members {
+            if let Some(id) = self.group_id(m) {
+                if path.contains(&id.as_str()) {
+                    return Err(Error::Invalid("circular group"));
+                }
+                let child = self.group(&id).ok_or(Error::Missing)?;
+                self.check_tree(child, path)?;
+            }
+        }
+        path.pop();
+        Ok(())
+    }
+    fn check_decisions(&self, g: &Group) -> Result<(), Error> {
+        let decides = |id: &String| {
+            self.member_effort(id)
+                .0
+                .split_once('/')
+                .is_some_and(|(p, m)| self.decision(p, m))
+        };
+        if g.members.iter().any(decides) {
+            if !g.members.iter().all(decides)
+                || !g.patterns.is_empty()
+                || !g.rules.is_empty()
+                || !g.classifier.is_empty()
+                || !g.effort.is_empty()
+                || !g.levels.is_empty()
+                || !g.fast.is_empty()
+                || g.members
+                    .iter()
+                    .any(|m| !self.member_effort(m).1.is_empty())
+            {
+                return Err(Error::Invalid(
+                    "decision group cannot mix conversation settings",
+                ));
+            }
+        } else if g
+            .members
+            .iter()
+            .filter_map(|id| self.group_id(id))
+            .filter_map(|id| self.group(&id))
+            .any(|g| !g.members.is_empty() && g.members.iter().all(decides))
+        {
+            return Err(Error::Invalid("nested decision group"));
+        }
+        Ok(())
+    }
+}
+fn unprefix(s: &str) -> &str {
+    s.trim().strip_prefix("magpie/").unwrap_or(s.trim())
 }

@@ -1,0 +1,238 @@
+mod groups;
+use groups::*;
+use moepie_core::{catalog::Preferences, routes::groups::*};
+use serde_json::json;
+fn empty() -> Snapshot {
+    snap(json!({}))
+}
+fn build(c: Config) -> Snapshot {
+    Snapshot::build(sample(), c)
+}
+#[test]
+fn auto_switch() {
+    let s = empty();
+    let mut c = s.set_auto(false).unwrap();
+    assert_eq!(build(c.clone()).stand_in("auto/x"), Some("a/x"));
+    assert!(s.stand_in("auto/x").is_none());
+    c.no_auto_groups = false;
+    c.set_skip(&[" A ".into(), "a".into()]);
+    assert_eq!(c.auto_group_skip, ["a"]);
+    let t = build(c.clone());
+    assert_eq!(t.stand_in("auto/x"), Some("b/x"));
+    assert!(t.stand_in("auto/y").is_none());
+    c.rename_provider("a", "bee");
+    assert_eq!(c.auto_group_skip, ["bee"]);
+    let t = build(
+        s.save(group(json!({"id":"outer","members":["auto/x"]})))
+            .unwrap(),
+    );
+    assert_eq!(t.set_auto(false), Err(Error::InUse));
+    let c = t.save(t.find("auto/x").unwrap().0.clone()).unwrap();
+    let u = build(c);
+    assert!(build(u.set_auto(false).unwrap()).find("auto/x").is_some());
+}
+#[test]
+fn pattern_members() {
+    let s = empty();
+    let g = group(
+        json!({"name":"Pool","members":["a/x:high","*/X","re:B/(x|z)"],"off":["b/x"],"rules":[{"use":"b/z","tokens":1}]}),
+    );
+    let t = build(s.save(g).unwrap());
+    let (g, ms) = t.find("group/pool").unwrap();
+    assert_eq!(g.matched, ["b/x", "b/z"]);
+    assert_eq!(paths(ms), ["a/x:high", "b/z"]);
+    assert_eq!(t.pattern_hits(g), [2, 2]);
+    assert_eq!(t.save(g.clone()).unwrap().groups[0].members, ["a/x:high"]);
+    assert_eq!(
+        t.rename("pool", "renamed").unwrap().groups[0].members,
+        ["a/x:high"]
+    );
+    for bad in ["literal", "re:", "re:(([", "re:*x"] {
+        assert!(
+            s.check(group(json!({"id":"a","match":[bad]}))).is_err(),
+            "{bad}"
+        );
+    }
+    let t = build(
+        s.save(group(json!({"name":"none","match":["zzz/*"]})))
+            .unwrap(),
+    );
+    assert!(t.find("group/none").unwrap().1.is_empty());
+}
+#[test]
+fn pattern_placement() {
+    let s = empty();
+    let g = group(json!({"id":"g","members":["b/z"],"match":["a/*"],"placed":["a/y","b/z","a/x"]}));
+    let t = build(s.save(g).unwrap());
+    let (g, _) = t.find("group/g").unwrap();
+    assert_eq!(&g.members[..3], ["a/y", "b/z", "a/x"]);
+    let mut new = t.config().groups[0].clone();
+    new.placed.clear();
+    new.members.push("b/x".into());
+    let mut c = t.save(new).unwrap();
+    c.rename_provider("a", "x");
+    assert_eq!(&c.groups[0].placed[..4], ["x/y", "b/z", "b/x", "x/x"]);
+}
+#[test]
+fn manual_and_off() {
+    let s = empty();
+    let mut g = group(
+        json!({"id":"pick","members":["a/x","b/z"],"off":["a/x","b/z","ghost"],"rules":[{"use":"a/x","tokens":3}]}),
+    );
+    assert!(s.save(g.clone()).is_err());
+    g.routing = "manual".into();
+    let mut c = s.save(g).unwrap();
+    assert_eq!(c.groups[0].pick, "a/x");
+    assert!(c.pick("pick", "bad").is_err());
+    c.pick("pick", "b/z").unwrap();
+    let t = build(c);
+    let (g, ms) = t.find("group/pick").unwrap();
+    assert!(g.live().is_empty() && !g.rules.is_empty());
+    assert_eq!(paths(ms), ["b/z"]);
+}
+#[test]
+fn member_weights() {
+    let s = empty();
+    let mut g = group(
+        json!({"id":"w","members":["a/x:high","b/z"],"weights":{"a/x:HIGH":4,"b/z":1,"ghost":7}}),
+    );
+    let mut clean = s.check(g.clone()).unwrap();
+    assert_eq!(clean.weights.len(), 1);
+    assert_eq!(clean.weight("a/x:high"), 4);
+    clean.rename_member("a/x:high", "a/x");
+    assert_eq!(clean.weight("a/x"), 4);
+    for bad in [-1, 1001] {
+        g.weights.insert("b/z".into(), bad);
+        assert!(s.check(g.clone()).is_err())
+    }
+    g.set_weight("b/z", 1000);
+    assert_eq!(s.check(g).unwrap().weight("b/z"), 1000);
+}
+#[test]
+fn fast_members() {
+    let s = empty();
+    let g = group(json!({"id":"g","members":["a/gpt-demo:high:fast","a/odd:fast"]}));
+    let t = build(s.save(g).unwrap());
+    let (g, ms) = t.find("group/g").unwrap();
+    assert_eq!(g.fast, ["a/gpt-demo:high"]);
+    assert!(ms[0].fast && !ms[1].fast);
+    assert_eq!(ms[1].model, "odd:fast");
+    for m in ["auto/x:fast", "a/x:fast", "group/auto-x:fast"] {
+        assert!(s.check(group(json!({"id":"g","members":[m]}))).is_err())
+    }
+    let mut p = provider("vendor", &["claude-opus-5"]);
+    p.endpoints.anthropic = Some("https://api.anthropic.com".into());
+    let u = Snapshot::build(
+        inputs(
+            vec![p, provider("other", &["claude-opus-5"])],
+            Preferences::default(),
+        ),
+        Config::default(),
+    );
+    assert!(u.can_fast("vendor", "claude-opus-4-8-20260501"));
+    assert!(!u.can_fast("other", "claude-opus-4-8-20260501"));
+    assert!(!u.can_fast("vendor", "claude-sonnet-5"));
+}
+#[test]
+fn identity_and_rename() {
+    let s = snap(
+        json!({"groups":[{"id":"inner","members":["a/x"]},{"id":"outer","members":["group/inner","b/z"],"weights":{"group/inner":7},"rules":[{"use":"b/z","more":["group/inner"],"images":true}]}],"groupOrder":["inner"]}),
+    );
+    assert_eq!(s.rename("inner", "outer"), Err(Error::Exists));
+    let t = build(s.rename("inner", "New.1").unwrap());
+    assert_eq!(t.find("group/inner").unwrap().0.id, "new.1");
+    let outer = t.find("group/outer").unwrap().0;
+    assert_eq!(outer.weight("group/new.1"), 7);
+    assert_eq!(outer.rules[0].more, ["group/new.1"]);
+    let u = build(
+        t.save(group(json!({"id":"inner","members":["b/z"]})))
+            .unwrap(),
+    );
+    assert_eq!(paths(u.find("group/inner").unwrap().1), ["b/z"]);
+    assert!(u.find("group/new.1").unwrap().0.former.is_empty());
+    assert_eq!(
+        empty()
+            .check(group(json!({"name":"Line..v1.2","members":["a/x"]})))
+            .unwrap()
+            .id,
+        "line.v1.2"
+    );
+}
+#[test]
+fn rename_preferences() {
+    let mut p = Preferences::default();
+    let ids = vec!["group/old".into(), "a".into(), "group/new".into()];
+    p.hidden_models.insert("test".into(), ids.clone());
+    p.ordered_models.insert("test".into(), ids.clone());
+    let mut d = Defaults {
+        fallback: ids,
+        ..Default::default()
+    };
+    moepie_core::routes::groups::rename_preferences(&mut p, &mut d, "old", "new");
+    assert_eq!(p.hidden_models["test"], ["a", "group/new"]);
+    assert_eq!(p.ordered_models["test"], ["group/new", "a"]);
+    assert_eq!(d.fallback, p.ordered_models["test"]);
+}
+#[test]
+fn order_and_copy() {
+    let s = snap(
+        json!({"groups":[{"id":"a","name":"A","members":["a/y"]},{"id":"b","members":["b/z"]}]}),
+    );
+    assert!(s.set_order(&["b".into(), "b".into()]).is_err());
+    assert!(s.set_order(&["unknown".into()]).is_err());
+    let t = build(s.set_order(&["b".into()]).unwrap());
+    assert_eq!(t.groups()[0].id, "b");
+    let mut c = t.copy("a", "A").unwrap();
+    assert_eq!(c.group_order, ["b", "a", "a-2", "auto-x"]);
+    c.mirror_order(&["a-2".into(), "missing".into()]);
+    assert_eq!(c.group_order, ["a-2", "missing", "b", "a", "auto-x"]);
+    assert_eq!(c.groups[2].name, "A 2");
+}
+#[test]
+fn group_switch() {
+    let mut c = snap(
+        json!({"groups":[{"id":"a","members":["a/x"]},{"id":"b","members":["group/a","b/z"]}]}),
+    )
+    .config()
+    .clone();
+    assert!(c.switch("auto-x", false).is_err());
+    c.switch("a", false).unwrap();
+    let s = build(c);
+    assert!(s.find("group/a").is_none() && s.disabled("a").is_some());
+    assert_eq!(paths(s.find("group/b").unwrap().1), ["b/z"]);
+    let mut c = s.save(s.disabled("a").unwrap().clone()).unwrap();
+    assert!(c.groups[0].disabled);
+    c.switch("a", true).unwrap();
+    assert!(build(c).find("group/a").is_some());
+}
+#[test]
+fn bulk_delete() {
+    let s = snap(
+        json!({"groups":[{"id":"a","members":["group/auto-x"]},{"id":"b","members":["group/a"]}]}),
+    );
+    assert_eq!(s.delete(&["a".into()]), Err(Error::InUse));
+    let mut c = s
+        .delete(&["a".into(), "b".into(), "auto-x".into()])
+        .unwrap();
+    assert_eq!(c.groups.len(), 1);
+    assert!(c.groups[0].hidden && build(c.clone()).find("auto/x").is_none());
+    c.show("auto-x");
+    assert!(build(c).find("auto/x").is_some());
+}
+#[test]
+fn classifier_validation() {
+    let s = snap(json!({"groups":[{"id":"a","members":["a/x"]},{"id":"b","members":["group/a"]}]}));
+    for id in ["group/a", "group/b", "group/missing", "auto/x:high"] {
+        assert!(s.check(group(json!({"id":"a","members":[id]}))).is_err())
+    }
+    let mut g =
+        group(json!({"id":"intent","members":["a/y"],"rules":[{"use":"a/y","intent":"small"}]}));
+    assert!(s.check(g.clone()).is_err());
+    g.classifier = "group/a".into();
+    let mut c = s.save(g).unwrap();
+    assert_eq!(c.switch("a", false), Err(Error::InUse));
+    assert_eq!(
+        build(c).delete(&["a".into(), "b".into()]),
+        Err(Error::InUse)
+    );
+}

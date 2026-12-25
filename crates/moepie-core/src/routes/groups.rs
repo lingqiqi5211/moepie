@@ -20,6 +20,7 @@ use crate::{
     catalog::{self, Entry, Metadata, Preferences},
     providers::{Protocol, ProviderSet},
 };
+pub use edit::rename_preferences;
 use jiff::Timestamp;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
