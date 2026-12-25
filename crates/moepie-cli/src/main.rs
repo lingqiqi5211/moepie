@@ -4,8 +4,16 @@ use clap::Parser;
 use moepie_cli::{Cli, Command};
 use moepie_server::{DEFAULT_ADDR, healthcheck, local_addr, serve};
 
+mod migrate;
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if matches!(
+        cli.command,
+        Command::ImportLegacy { .. } | Command::Rollback
+    ) {
+        return migrate::run(&cli.command);
+    }
     match run(cli.command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -25,6 +33,9 @@ async fn run(command: Command) -> io::Result<()> {
     match command {
         Command::Serve { config } => serve(addr, config, shutdown()).await,
         Command::Healthcheck => healthcheck(addr).await,
+        Command::ImportLegacy { .. } | Command::Rollback => {
+            unreachable!("handled before runtime startup")
+        }
     }
 }
 
