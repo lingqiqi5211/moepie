@@ -26,6 +26,34 @@ fn probed_rest(table: &mut RestTable, at: Timestamp) -> Rest {
 }
 
 #[test]
+fn failed_probe_steps() {
+    let mut table = RestTable::default();
+    let mut at = now();
+    for _ in 0..4 {
+        let r = decide(LISTED, 503, "down", at, &table).rest.unwrap();
+        table.record(r.clone(), at);
+        at = r.until;
+    }
+    // Rests of 1, 2, 4 and 8 minutes. The fifth lasts ten.
+    let r = decide(LISTED, 503, "down", at, &table).rest.unwrap();
+    assert_eq!(r.until, at + secs(600));
+    table.record(r.clone(), at);
+    for minute in [1, 3, 8] {
+        let due = at + secs(minute * 60);
+        assert!(table.due(due - secs(1)).is_empty(), "{minute}");
+        assert_eq!(
+            table.due(due),
+            [(LISTED.key.to_string(), r.until)],
+            "{minute}"
+        );
+        assert!(!table.probed(LISTED.key, r.until, false, due));
+        assert_eq!(table.active(LISTED, due).unwrap().until, r.until);
+    }
+    // The next step is past the end of the rest.
+    assert!(table.due(r.until - secs(1)).is_empty());
+}
+
+#[test]
 fn only_an_outage_spends_the_probe() {
     let mut table = RestTable::default();
     let r = probed_rest(&mut table, now());
@@ -55,7 +83,94 @@ fn only_an_outage_spends_the_probe() {
     assert_eq!(r.probe, Some(later + secs(120)));
 }
 
+#[test]
+fn held_and_lifted() {
+    let t = target();
+    let at = now();
+    let mut table = RestTable::default();
+    let words = "WorkBuddy restricted this account for unusual activity; it stays out until WorkBuddy lifts that, which an appeal (Submit feedback in WorkBuddy) asks for";
+    let d = decide(t, 403, words, at, &table);
+    assert_eq!(d.reason, Reason::Restricted);
+    let r = d.rest.unwrap();
+    table.record(r.clone(), at);
+    let (status, said) = table.held(t, r.until - secs(1)).unwrap();
+    assert_eq!((status, said), (403, r.message.as_str()));
+    assert!(table.held(t, r.until).is_none());
+    assert!(table.lift(t.key, at + secs(5)));
+    assert!(table.held(t, at + secs(5)).is_none());
+    assert!(!table.lift(t.key, at + secs(6)));
+    assert_eq!(table.lifted().get(t.key), Some(&(at + secs(6))));
+    table.lift("other", at + secs(36 * 86400));
+    assert_eq!(table.lifted().get(t.key), None);
 
+    // Only an overload is forgotten, with its ladder.
+    let busy = decide(t, 529, "overloaded", at, &table).rest.unwrap();
+    table.record(busy.clone(), at);
+    table.forget_overload(t, at);
+    assert!(table.active(t, at).is_none());
+    let next = decide(t, 529, "overloaded", busy.until, &table)
+        .rest
+        .unwrap();
+    assert_eq!(next.failures, 1);
+    table.record(one(429, "too many requests").rest.unwrap(), at);
+    table.forget_overload(t, at);
+    assert_eq!(table.active(t, at).unwrap().reason, Reason::Rate);
+}
+
+#[test]
+fn slow_starts_climb() {
+    let mut table = RestTable::default();
+    let t = target();
+    let o = Options::default();
+    let mut at = now();
+    assert!(table.slow_start(t, at, &o).is_none());
+    for (n, by, minutes) in [
+        (2, By::Cooldown, 1),
+        (3, By::Backoff, 2),
+        (4, By::Backoff, 4),
+    ] {
+        let r = table.slow_start(t, at, &o).unwrap();
+        assert_eq!((r.failures, r.by), (n, by));
+        assert_eq!((r.reason, r.scope()), (Reason::Slow, Scope::Model));
+        assert_eq!(r.until, at + secs(minutes * 60));
+        // A slow start during the rest leaves the count alone.
+        assert_eq!(table.slow_start(t, at, &o).unwrap().failures, n);
+        at = r.until;
+    }
+    assert!(table.slow_start(t, at + secs(1800), &o).is_none());
+    let off = Options {
+        no_fail_rest: true,
+        ..Default::default()
+    };
+    assert!(table.slow_start(t, at + secs(1800), &off).is_none());
+}
+
+#[test]
+fn retry_after_caps() {
+    let t = now();
+    for (value, cap, shown) in [
+        ("Thu, 01 Jan 2026 00:10:00 GMT", 60, "60"),
+        ("90", 60, "60"),
+        ("30", 60, "30"),
+        ("0", 60, "0"),
+        ("90", 0, "90"),
+        (
+            "Thu, 01 Jan 2026 00:00:30 GMT",
+            60,
+            "Thu, 01 Jan 2026 00:00:30 GMT",
+        ),
+    ] {
+        let mut h = HeaderMap::new();
+        h.insert("retry-after", value.parse().unwrap());
+        cap_retry_after(&mut h, cap, t);
+        assert_eq!(h["retry-after"], shown, "{value} capped at {cap}");
+    }
+    let mut h = HeaderMap::new();
+    h.insert("retry-after-ms", "500".parse().unwrap());
+    cap_retry_after(&mut h, 1, t);
+    assert_eq!(h["retry-after-ms"], "500");
+    assert!(!h.contains_key("retry-after"));
+}
 
 #[test]
 fn unknown_models_do_not_pile_up() {

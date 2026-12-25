@@ -174,3 +174,35 @@ fn overlapping_model_names() {
         assert_eq!(r.scope(), scope, "{model} in {body}");
     }
 }
+
+#[test]
+fn comparable_outages() {
+    let said = |status, words: &str| {
+        one(
+            status,
+            &serde_json::json!({"error":{"message":words}}).to_string(),
+        )
+        .plain
+    };
+    let first = said(503, "AIError AI服务异常 req 9f8e7d6c5b4a3f2e1d0c");
+    assert!(first.is_some());
+    assert_eq!(
+        first,
+        said(503, "AIError AI服务异常 req 0a1b2c3d4e5f60718293")
+    );
+    assert_ne!(
+        first,
+        said(502, "AIError AI服务异常 req 0a1b2c3d4e5f60718293")
+    );
+    for (status, words, plain) in [
+        (500, "Internal error", true),
+        (502, "bad upstream", true),
+        (504, "timed out", false),
+        (503, "The model is overloaded", false),
+        (529, "busy", false),
+        (429, "slow down", false),
+    ] {
+        assert_eq!(said(status, words).is_some(), plain, "{status} {words}");
+    }
+    assert_eq!(one(503, "").plain, None);
+}
