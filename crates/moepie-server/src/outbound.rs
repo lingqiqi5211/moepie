@@ -119,7 +119,8 @@ fn lan(ip: IpAddr) -> bool {
     }
 }
 
-const LIMIT: usize = 32;
+// Budget two health policies each for 64 active origin/proxy pairs.
+const LIMIT: usize = 128;
 
 /// Keyed by origin, effective proxy and HTTP/2 health policy. Eviction
 /// drops just the cache's handle.
@@ -475,17 +476,19 @@ impl Outbound for Clients {
 
 impl Clients {
     fn cached(&self, route: Route) -> Result<DirectClient, FetchError> {
-        let find = |pool: &VecDeque<(Route, DirectClient)>| {
-            pool.iter()
-                .find(|(key, _)| key == &route)
-                .map(|(_, c)| c.clone())
+        let find = |pool: &mut VecDeque<(Route, DirectClient)>| {
+            let index = pool.iter().rposition(|(key, _)| key == &route)?;
+            let entry = pool.remove(index)?;
+            let client = entry.1.clone();
+            pool.push_back(entry);
+            Some(client)
         };
-        if let Some(client) = find(&self.pool.lock().unwrap()) {
+        if let Some(client) = find(&mut self.pool.lock().unwrap()) {
             return Ok(client);
         }
         let client = DirectClient::build(route.builder()?)?;
         let mut pool = self.pool.lock().unwrap();
-        if let Some(other) = find(&pool) {
+        if let Some(other) = find(&mut pool) {
             return Ok(other);
         }
         if pool.len() == LIMIT {

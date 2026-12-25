@@ -140,7 +140,7 @@ async fn changing_proxy_keeps_an_inflight_response_and_the_cache_is_bounded() {
         assert_eq!(next().await.unwrap().text().await.unwrap(), "answer");
     }
     assert_eq!(b.count(), 1);
-    for i in 0..32 {
+    for i in 0..128 {
         let target = format!("https://test-{i}.invalid/").parse().unwrap();
         pool.get(&target, None).unwrap();
     }
@@ -154,6 +154,35 @@ async fn changing_proxy_keeps_an_inflight_response_and_the_cache_is_bounded() {
     assert_eq!(a.count(), 1);
     a.stop().await;
     b.stop().await;
+}
+
+#[tokio::test]
+async fn recent_hit_survives_a_full_pool_but_an_idle_origin_is_evicted() {
+    let hot = Server::start().await;
+    let cold = Server::start().await;
+    let pool = Clients::new("direct");
+    let hit = |s: &Server| {
+        let url: Url = s.base.parse().unwrap();
+        pool.get(&url, None).unwrap().get(url).send()
+    };
+    for s in [&hot, &cold] {
+        assert_eq!(hit(s).await.unwrap().text().await.unwrap(), "answer");
+    }
+    for i in 0..127 {
+        if i == 126 {
+            assert_eq!(hit(&hot).await.unwrap().text().await.unwrap(), "answer");
+            assert_eq!(hot.count(), 1);
+        }
+        let target = format!("https://test-{i}.invalid/").parse().unwrap();
+        pool.get(&target, None).unwrap();
+    }
+    for s in [&hot, &cold] {
+        assert_eq!(hit(s).await.unwrap().text().await.unwrap(), "answer");
+    }
+    assert_eq!(hot.count(), 1);
+    assert_eq!(cold.count(), 2);
+    hot.stop().await;
+    cold.stop().await;
 }
 
 #[test]
@@ -230,7 +259,7 @@ async fn compare_legacy_transport_decisions() {
         Some(path) => {
             let data: Vec<serde_json::Value> =
                 serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-            assert_eq!(data.len(), 120);
+            assert_eq!(data.len(), 140);
             data
         }
         None => vec![
@@ -240,6 +269,27 @@ async fn compare_legacy_transport_decisions() {
     let server = Server::start().await;
     let target: Url = format!("{}/redirect", server.base).parse().unwrap();
     for row in rows {
+        if row.get("first").is_some() {
+            redirect::compare_chain(&row).await;
+            continue;
+        }
+        if let Some(raw) = row["setting"].as_str() {
+            use moepie_core::gateway_settings::{Error, GatewayFile, GatewaySettings};
+            let dir = tempfile::tempdir().unwrap();
+            let result = GatewayFile::create(
+                dir.path(),
+                GatewaySettings {
+                    proxy: raw.into(),
+                    ..Default::default()
+                },
+            );
+            if row["accepted"] == true {
+                assert_eq!(result.unwrap().snapshot().settings.proxy, raw);
+            } else {
+                assert!(matches!(result, Err(Error::Invalid)));
+            }
+            continue;
+        }
         let value = |name: &str| row[name].as_str().unwrap();
         let pool = Clients::with_proxies(value("global"), Proxies::default());
         let url = value("url").parse().unwrap();

@@ -157,6 +157,56 @@ async fn never_replay_streams_or_cross_an_origin_or_report_the_query() {
 }
 
 #[tokio::test]
+async fn streamed_post_then_bodyless_redirect_checks_original_replayability() {
+    let pool = Clients::new("direct");
+    for first in [301, 302, 303] {
+        for second in [307, 308] {
+            let s = Vendor::start(vec![(first, "/status".into()), (second, "/end".into())]).await;
+            let stream = Body::wrap_stream(futures_util::stream::iter([Ok::<_, std::io::Error>(
+                "upload",
+            )]));
+            let result = pool.send(s.request(Method::POST, stream), None).await;
+            let hits = s.hits.lock().unwrap();
+            assert_eq!(hits[0].data, "upload");
+            assert_eq!(hits[1].method, Method::GET);
+            assert!(hits[1].data.is_empty() && !hits[1].typed);
+            assert_eq!(result.unwrap_err(), SendError::Redirect(second));
+            assert_eq!(hits.len(), 2);
+        }
+    }
+}
+
+pub(super) async fn compare_chain(row: &serde_json::Value) {
+    let first = row["first"].as_u64().unwrap() as u16;
+    let second = row["second"].as_u64().unwrap() as u16;
+    let s = Vendor::start(vec![(first, "/status".into()), (second, "/end".into())]).await;
+    let body = if row["stream"].as_bool().unwrap() {
+        Body::wrap_stream(futures_util::stream::iter([Ok::<_, std::io::Error>(
+            "upload",
+        )]))
+    } else {
+        Body::from("upload")
+    };
+    let status = match Clients::new("direct")
+        .send(s.request(Method::POST, body), None)
+        .await
+    {
+        Ok(reply) => reply.status().as_u16(),
+        Err(SendError::Redirect(status)) => status,
+        Err(err) => panic!("{err}"),
+    };
+    let actual: Vec<_> = s
+        .hits
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|hit| format!("{}:{}", hit.method, std::str::from_utf8(&hit.data).unwrap()))
+        .collect();
+    assert_eq!(row["hits"], serde_json::json!(actual));
+    assert_eq!(row["status"], status);
+}
+
+#[tokio::test]
 async fn nine_hops_only() {
     let pool = Clients::new("direct");
     for n in [9, 10] {

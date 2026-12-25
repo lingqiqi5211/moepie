@@ -24,6 +24,9 @@ import (
     "context"
     "crypto/tls"
     "encoding/json"
+    "fmt"
+    "io"
+    "slices"
     "math/rand"
     "net"
     "net/http"
@@ -78,6 +81,36 @@ func main() {
             }
         }
     }
+    for _, raw := range []string{"", "direct", " host.invalid:8123 ", "https://host.invalid", "socks5://a:b%40c@host.invalid:1080", "socks5h://host.invalid:1080", "ftp://bad.invalid", "http://[bad"} {
+        rows = append(rows, map[string]any{"setting":raw, "accepted":CheckProxy(raw)==nil})
+    }
+    client := &http.Client{Transport:transport, Timeout:5*time.Second}
+    for _, first := range []int{301,302,303} {
+        for _, second := range []int{307,308} {
+            for _, stream := range []bool{false,true} {
+                var hits []string
+                s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request) {
+                    data, err := io.ReadAll(r.Body)
+                    if err != nil { panic(err) }
+                    hits = append(hits, r.Method+":"+string(data))
+                    switch r.URL.Path {
+                    case "/": http.Redirect(w,r,"/status",first)
+                    case "/status": http.Redirect(w,r,"/end",second)
+                    default: w.WriteHeader(200)
+                    }
+                }))
+                var body io.Reader = strings.NewReader("upload")
+                if stream { body = io.NopCloser(body) }
+                ask, _ := http.NewRequest("POST",s.URL,body)
+                if ask.URL.Port()=="3425" || ask.URL.Port()=="3430" { panic("reserved test port") }
+                res, err := client.Do(ask)
+                if err != nil { panic(err) }
+                res.Body.Close()
+                s.Close()
+                rows = append(rows,map[string]any{"first":first,"second":second,"stream":stream,"hits":hits,"status":res.StatusCode})
+            }
+        }
+    }
     random.Shuffle(len(rows), func(i,j int){rows[i],rows[j] = rows[j],rows[i]})
     if err := json.NewEncoder(os.Stdout).Encode(rows); err != nil { panic(err) }
 }
@@ -97,6 +130,8 @@ def main():
         "envOf", "noProxy", "loopback", "bypassed",
     )]
     proxy_type = re.search(r"^type Proxy struct \{.*?^\}", proxy, re.M | re.S).group()
+    settings = (args.internal / "settings/settings.go").read_text(encoding="utf-8")
+    functions.append(extract(settings, "CheckProxy"))
     source = "\n".join([HEADER, proxy_type, *functions, lan[lan.index("var lanLookup"):],
                         extract(upstream, "plainVendorTransport"), MAIN])
     env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
