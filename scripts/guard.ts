@@ -25,9 +25,19 @@ const RAW_PROCESS = /\bprocess::(Command\b|\{[^}]*\bCommand\b)|(?<!clap::)\bComm
 // Limit bare names to domain endings so protocol keys like response.completed
 // and model names like anthropic.claude are not treated as hostnames.
 const VENDOR_SOURCE = "crates/moepie-protocol/src/vendor.rs";
-const ENDPOINT = /(["'`])((?:https?:\/\/)?\.?(?:[\w{}-]+\.)+[a-z]{2,}\.?(?:[/:?#][^\s"'`]*)?)\1/gi;
-const DOMAIN_END = /\.(?:ai|com|cn|io|bot|aws|net|org|dev|app|cloud|co|xyz|tech|me|us|eu|run|pro|online|one|site|world)\.?$/i;
-const HOST_CHECK = /\b(?:h|host|hostname|domain|url|endpoint)\b/i;
+const ENDPOINT = /(["'`])((?:(?:https?|wss?):\/\/)?\.?(?:[\w{}-]+\.)+[a-z]{2,}\.?(?:[/:?#][^\s"'`]*)?)\1/gi;
+const DOMAIN_END = /\.(?:ai|com|cn|io|bot|aws|net|org|dev|app|cloud|co|xyz|tech|me|us|eu|run|pro|online|one|site|world)\.?$/;
+// Reserved for documentation (RFC 2606), so never a vendor.
+const EXAMPLE_HOST = /(?:^|\.)example(?:\.(?:com|net|org))?$/;
+// Other domain endings count only where the literal is compared with a host:
+// what comes right before it, or the open match block whose pattern it is.
+const HOST_NAME = String.raw`\b(?:h|host|hostname|domain|url|endpoint)\b`;
+const HOST_COMPARED = new RegExp(
+  HOST_NAME + String.raw`(?:\s*\.\s*\w+\([^()"]*\))*\s*(?:[!=]==?|\.\s*(?:eq|eq_ignore_ascii_case|contains|includes|(?:starts|ends)(?:_with|With)|strip_(?:prefix|suffix))\()\s*&?(?:Some\()?r?#*$`,
+);
+const HOST_MATCHES = new RegExp(String.raw`\bmatches!\([^,;]*${HOST_NAME}[^,;]*,[^;)]*$`);
+const HOST_MATCH = new RegExp(String.raw`\bmatch\s[^{};]*${HOST_NAME}[^{};]*\{`, "g");
+const PATTERN_END = /^#*\)?\s*(?:=>|\||if\b)/;
 const CORE = "crates/moepie-core/src";
 const REFERRERS = ["https://cline.bot", "https://kilocode.ai"];
 // Each exception is tied to a file and an exact value. These are destinations,
@@ -45,16 +55,40 @@ const ENDPOINT_VALUES: Record<string, string[]> = {
   [`${CORE}/outage/body.rs`]: ["google.com", ".google.com"],
 };
 
-function vendorLiteral(path: string, code: string): string | undefined {
+// Blank comments but not strings, which can hold "//" themselves. A lone quote
+// is a lifetime in Rust, so only scripts have single-quoted strings.
+const RUST_TOKENS = /r(#*)"[\s\S]*?"\1|'(?:\\.|[^\\'\n])'|"(?:\\[\s\S]|[^\\"])*"|\/\/.*|\/\*[\s\S]*?\*\//g;
+const SCRIPT_TOKENS = /(["'])(?:\\.|(?!\1)[^\\\n])*\1|`(?:\\[\s\S]|[^\\`])*`|\/\/.*|\/\*[\s\S]*?\*\//g;
+const blankComments = (path: string, text: string) =>
+  text.replace(path.endsWith(".rs") ? RUST_TOKENS : SCRIPT_TOKENS, (token) => (/^\/[/*]/.test(token) ? " " : token));
+
+function inHostMatch(before: string, after: string): boolean {
+  if (!PATTERN_END.test(after)) return false;
+  return [...before.matchAll(HOST_MATCH)].some((m) => {
+    let depth = 1;
+    for (const c of before.slice(m.index + m[0].length)) {
+      if (c === "{") depth++;
+      else if (c === "}" && --depth === 0) return false;
+    }
+    return true;
+  });
+}
+
+function vendorLiteral(path: string, text: string): string | undefined {
   if (path === VENDOR_SOURCE) return;
   const allowed = ENDPOINT_VALUES[path];
-  for (const line of code.split("\n")) {
-    for (const match of line.matchAll(ENDPOINT)) {
-      const literal = match[2];
-      if (!literal || literal.endsWith(".localhost") || allowed?.includes(literal)) continue;
-      if (literal.includes("://") || DOMAIN_END.test(literal) || HOST_CHECK.test(line.slice(0, match.index))) {
-        return literal;
-      }
+  const code = blankComments(path, text);
+  for (const match of code.matchAll(ENDPOINT)) {
+    const literal = match[2];
+    if (!literal || allowed?.includes(literal)) continue;
+    const host = literal.replace(/^\w+:\/\//, "").replace(/[/:?#].*$/, "");
+    if (host.endsWith(".localhost") || EXAMPLE_HOST.test(host)) continue;
+    const before = code.slice(0, match.index);
+    if (
+      literal.includes("://") || (DOMAIN_END.test(host) && host === host.toLowerCase()) || HOST_COMPARED.test(before.slice(-300)) ||
+      HOST_MATCHES.test(before.slice(-1000)) || inHostMatch(before, code.slice(match.index + match[0].length))
+    ) {
+      return literal;
     }
   }
 }
@@ -86,7 +120,7 @@ export function checkSources(sources: Sources): string[] {
     }
 
     const code = withoutComments(text);
-    const vendor = vendorLiteral(path, code);
+    const vendor = vendorLiteral(path, text);
     if (vendor) problems.push(`${path}: move vendor matching for ${vendor} to ${VENDOR_SOURCE} (R-PROTO-07)`);
 
     if (!path.endsWith(".rs")) continue;
