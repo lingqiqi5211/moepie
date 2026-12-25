@@ -91,3 +91,129 @@ fn calls_of_a_sign_in_are_never_a_providers() {
     assert_eq!(call.provider, "claude");
     assert_eq!(call.provider_key_id, "53eb0d7e56");
 }
+
+#[test]
+fn portable_data_yields_only_where_0_1_x_did() {
+    let (_tmp, env) = sandbox("portable");
+    let installed = env.config.join("moepie");
+    let old = env.config.join("magpie");
+    fs::remove_file(env.beside.join("moepie-data.json")).unwrap();
+    let portable = env.beside.join("data");
+    let fill = |dir: &std::path::Path| {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("settings.json"), "{}").unwrap();
+    };
+    fill(&old);
+    assert_eq!(env.locate(), Ok(Some(portable.clone())));
+    fill(&installed);
+    assert_eq!(env.locate(), Ok(Some(portable.clone())));
+
+    // Beside a download, installed data wins, but not a folder that 0.1.17
+    // itself no longer reads.
+    let mut shared = env.clone();
+    shared.beside = env.home.join("Downloads");
+    let data = shared.beside.join("data");
+    fill(&data);
+    assert_eq!(shared.locate(), Ok(Some(installed.clone())));
+    fs::write(shared.beside.join(".portable"), "").unwrap();
+    assert_eq!(shared.locate(), Ok(Some(data.clone())));
+    fs::remove_file(shared.beside.join(".portable")).unwrap();
+    fs::remove_dir_all(&installed).unwrap();
+    assert_eq!(shared.locate(), Ok(Some(data.clone())));
+
+    // Someone else's `data`: an unrelated folder, then a file.
+    fs::remove_file(data.join("settings.json")).unwrap();
+    fs::write(data.join("notes.txt"), "").unwrap();
+    assert_eq!(shared.locate(), Ok(Some(old.clone())));
+    fs::remove_dir_all(&data).unwrap();
+    fs::write(&data, "").unwrap();
+    assert_eq!(shared.locate(), Ok(Some(old.clone())));
+    fill(&installed);
+    assert_eq!(shared.locate(), Ok(Some(installed.clone())));
+    #[cfg(unix)]
+    {
+        fs::remove_file(&data).unwrap();
+        let other = env.home.join("other");
+        fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&other, &data).unwrap();
+        assert_eq!(shared.locate(), Ok(Some(installed.clone())));
+        // Ours behind a link is refused, not passed over for older data.
+        fill(&other);
+        assert_eq!(shared.locate(), Err(Error::Conflict));
+        fs::remove_file(&data).unwrap();
+    }
+
+    for dir in [&installed, &old] {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    let c = Control::default();
+    let report = c.job(&shared).import_legacy(false).unwrap();
+    assert_eq!(report, "No legacy data found.\n");
+    assert!(c.events.borrow().is_empty());
+}
+
+#[test]
+fn only_an_unfinished_move_blocks_the_upgrade() {
+    let (_tmp, env) = sandbox("portable");
+    let record = env.beside.join("moepie-data-migration.json");
+    for (text, allowed) in [
+        (r#"{"version":1,"state":"complete"}"#, true),
+        (r#"{"version":1,"state":"failed"}"#, true),
+        (r#"{"version":1,"state":"copying"}"#, false),
+        (r#"{"version":2,"state":"complete"}"#, false),
+        ("\0\0", false),
+    ] {
+        fs::write(&record, text).unwrap();
+        let expected = if allowed {
+            Ok(Some(env.beside.join("data")))
+        } else {
+            Err(Error::Moving)
+        };
+        assert_eq!(env.locate(), expected, "{text}");
+    }
+}
+
+#[test]
+fn program_and_configuration_folders_follow_0_1_x() {
+    use moepie_cli::{beside, config_home, plain};
+    use std::path::{Path, PathBuf};
+    let base = std::env::temp_dir();
+    let home = base.join("home");
+    for ignored in [None, Some(""), Some("cfg")] {
+        assert_eq!(
+            config_home(&home, ignored.map(Into::into)),
+            home.join(".config")
+        );
+    }
+    let chosen = base.join("cfg");
+    assert_eq!(config_home(&home, Some(chosen.clone().into())), chosen);
+
+    let near =
+        |exe: &Path, image: &Path, mount: &Path| beside(exe, Some(image), Some(mount)).unwrap();
+    let (image, mount) = (base.join("apps/M.AppImage"), base.join("mount"));
+    let inside = mount.join("usr/bin/magpie");
+    assert_eq!(near(&inside, &image, &mount), base.join("apps"));
+    // Started from another AppImage's terminal, or with the variable empty.
+    let exe = base.join("tools/moepie");
+    assert_eq!(near(&exe, &image, &mount), base.join("tools"));
+    assert_eq!(near(&exe, Path::new(""), &base), base.join("tools"));
+    assert_eq!(beside(&exe, None, None).unwrap(), base.join("tools"));
+    for name in ["Moepie.app", "moepie.APP"] {
+        let exe = base.join(name).join("Contents/MacOS/moepie");
+        assert_eq!(beside(&exe, None, None).unwrap(), base);
+    }
+    let exe = base.join("plain/Contents/MacOS/moepie");
+    assert_eq!(
+        beside(&exe, None, None).unwrap(),
+        base.join("plain/Contents/MacOS")
+    );
+    assert_eq!(plain(base.clone()), base);
+    if cfg!(windows) {
+        for (from, to) in [
+            (r"\\?\C:\a\b.exe", r"C:\a\b.exe"),
+            (r"\\?\UNC\srv\share\a", r"\\srv\share\a"),
+        ] {
+            assert_eq!(plain(from.into()), PathBuf::from(to));
+        }
+    }
+}

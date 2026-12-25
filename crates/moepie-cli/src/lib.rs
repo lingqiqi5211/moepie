@@ -1,6 +1,9 @@
 //! The command line. Parse all arguments before reading settings or starting IO.
 
-use std::path::PathBuf;
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use clap::{Parser, Subcommand};
 
@@ -42,4 +45,60 @@ pub fn migration(
         Command::Rollback => Some(job.rollback()),
         _ => None,
     }
+}
+
+/// The configuration folder of 0.1.x. An empty or relative variable is unset.
+pub fn config_home(home: &Path, xdg: Option<OsString>) -> PathBuf {
+    xdg.map(PathBuf::from)
+        .filter(|path| path.has_root())
+        .unwrap_or_else(|| home.join(".config"))
+}
+
+/// Where 0.1.x keeps portable data: beside the program, its `.app` or its
+/// AppImage. Every program that an AppImage starts inherits `image` and
+/// `mount`, so they count only for one that runs from inside the mount.
+pub fn beside(exe: &Path, image: Option<&Path>, mount: Option<&Path>) -> Option<PathBuf> {
+    if let (Some(image), Some(mount)) = (image, mount)
+        && !image.as_os_str().is_empty()
+        && mount.is_absolute()
+        && exe.starts_with(mount)
+    {
+        return image.parent().map(Path::to_owned);
+    }
+    let dir = exe.parent()?;
+    if dir.ends_with("Contents/MacOS")
+        && let Some(app) = dir.ancestors().nth(2)
+        && app
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+    {
+        return app.parent().map(Path::to_owned);
+    }
+    Some(dir.to_owned())
+}
+
+/// Resolving a link on Windows gives a `\\?\` path, unlike every other path
+/// that the result is compared with.
+pub fn plain(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        if let Some(Component::Prefix(prefix)) = path.components().next() {
+            let start = match prefix.kind() {
+                Prefix::VerbatimDisk(letter) => format!("{}:", char::from(letter)).into(),
+                Prefix::VerbatimUNC(server, share) => {
+                    let mut start = OsString::from(r"\\");
+                    start.push(server);
+                    start.push(r"\");
+                    start.push(share);
+                    start
+                }
+                _ => return path,
+            };
+            let mut out = PathBuf::from(start);
+            out.extend(path.components().skip(1));
+            return out;
+        }
+    }
+    path
 }

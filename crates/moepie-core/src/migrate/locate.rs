@@ -54,33 +54,71 @@ pub(super) fn journal(root: &Path) -> Result<PathBuf> {
     sibling(root, ".moepie-upgrade.json")
 }
 
+/// Any of these shows that a folder is ours.
+const FILES: [&str; 15] = [
+    "providers.json",
+    "settings.json",
+    "logins.json",
+    "usage.jsonl",
+    "caller-keys.json",
+    "moepie-upgraded.json",
+    "plugins.json",
+    "library.json",
+    "usage-others",
+    "profiles.json",
+    "stash.json",
+    "plugin-auth.json",
+    "providers.json.bak",
+    "settings.json.bak",
+    "caller-keys.json.bak",
+];
+
 fn populated(root: &Path) -> Result<bool> {
     validate(root)?;
     if exists(&journal(root)?)? {
         return Ok(true);
     }
-    for name in [
-        "providers.json",
-        "settings.json",
-        "logins.json",
-        "usage.jsonl",
-        "caller-keys.json",
-        "moepie-upgraded.json",
-        "plugins.json",
-        "library.json",
-        "usage-others",
-        "profiles.json",
-        "stash.json",
-        "plugin-auth.json",
-        "providers.json.bak",
-        "settings.json.bak",
-        "caller-keys.json.bak",
-    ] {
+    for name in FILES {
         if exists(&root.join(name))? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Anything may be called `data`. A file or an unrelated folder says nothing,
+/// and our own folder behind a link cannot be upgraded.
+fn beside_data(data: &Path) -> Result<bool> {
+    let plain = match fs::symlink_metadata(data) {
+        Ok(meta) => meta.is_dir() && regular(&meta).is_ok(),
+        // Also absent for a moment during a rollback.
+        Err(e) if e.kind() == ErrorKind::NotFound => true,
+        Err(e) => return Err(e.into()),
+    };
+    if plain || exists(&journal(data)?)? {
+        return populated(data);
+    }
+    if FILES.iter().any(|name| data.join(name).exists()) {
+        return Err(Error::Conflict);
+    }
+    Ok(false)
+}
+
+/// 0.1.x keeps the record of a finished move until its result was shown. A
+/// record that cannot be read counts as a move that is still going on.
+fn moving(base: &Path) -> Result<bool> {
+    #[derive(serde::Deserialize)]
+    struct Move {
+        version: u32,
+        state: String,
+    }
+    let path = base.join("moepie-data-migration.json");
+    if !exists(&path)? {
+        return Ok(false);
+    }
+    let over = serde_json::from_slice::<Move>(&fs::read(path)?)
+        .is_ok_and(|m| m.version == 1 && matches!(m.state.as_str(), "complete" | "failed"));
+    Ok(!over)
 }
 
 #[derive(serde::Deserialize)]
@@ -98,7 +136,7 @@ impl Locate for Environment {
             validate(path)?;
         }
         let base = &self.beside;
-        if exists(&base.join("moepie-data-migration.json"))? {
+        if moving(base)? {
             return Err(Error::Moving);
         }
         let portable = base.join("data");
@@ -125,21 +163,17 @@ impl Locate for Environment {
         if exists(&base.join(".portable"))? {
             return Ok(populated(&portable)?.then_some(portable));
         }
-        let shared = [
-            self.home.clone(),
-            self.home.join("Downloads"),
-            self.home.join("Desktop"),
-            self.home.join("Documents"),
-            self.home.join("Applications"),
-            PathBuf::from("/Applications"),
-        ]
-        .iter()
-        .any(|p| {
+        // In a folder that every download or app shares, installed data wins.
+        let mut places = vec![self.home.clone()];
+        places.extend(["Downloads", "Desktop", "Documents"].map(|name| self.home.join(name)));
+        if cfg!(target_os = "macos") {
+            places.extend([self.home.join("Applications"), "/Applications".into()]);
+        }
+        let shared = places.iter().any(|p| {
             p.to_string_lossy()
                 .eq_ignore_ascii_case(&base.to_string_lossy())
         });
-        let has_portable = populated(&portable)?;
-        if has_portable && !shared {
+        if beside_data(&portable)? && (!shared || !populated(&installed)?) {
             return Ok(Some(portable));
         }
         for target in [installed, old] {
@@ -147,6 +181,6 @@ impl Locate for Environment {
                 return Ok(Some(target));
             }
         }
-        Ok(has_portable.then_some(portable))
+        Ok(None)
     }
 }

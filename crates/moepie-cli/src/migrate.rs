@@ -1,4 +1,4 @@
-use moepie_cli::{Command, migration};
+use moepie_cli::{Command, beside, config_home, migration, plain};
 use moepie_core::migrate::{Environment, Error, Migration, Progress, Result, Stage, SystemHost};
 use std::{
     env,
@@ -24,35 +24,29 @@ fn required(key: &str) -> Result<PathBuf> {
 }
 fn run_command(cmd: &Command) -> Result<String> {
     let home = required(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
-    let config = match env::var_os("XDG_CONFIG_HOME") {
-        None => home.join(".config"),
-        Some(value) => PathBuf::from(value),
-    };
+    let config = config_home(&home, env::var_os("XDG_CONFIG_HOME"));
     let app_data = if cfg!(windows) {
         required("APPDATA")?
     } else {
         config.clone()
     };
-    let exe = if cfg!(target_os = "linux") && env::var_os("APPIMAGE").is_some() {
-        required("APPIMAGE")?
-    } else {
-        env::current_exe()?
+    // The program itself, also when it was started through a link.
+    let exe = env::current_exe()?;
+    let exe = plain(exe.canonicalize().unwrap_or(exe));
+    let of_image = |key: &str| {
+        cfg!(target_os = "linux")
+            .then(|| env::var_os(key).map(PathBuf::from))
+            .flatten()
     };
-    let mut beside = exe.parent().ok_or(Error::Environment)?;
-    if cfg!(target_os = "macos")
-        && beside.ends_with("Contents/MacOS")
-        && let Some(bundle) = beside.ancestors().nth(2)
-        && bundle.extension().is_some_and(|e| e == "app")
-    {
-        beside = bundle.parent().ok_or(Error::Environment)?;
-    }
+    let (image, mount) = (of_image("APPIMAGE"), of_image("APPDIR"));
+    let beside = beside(&exe, image.as_deref(), mount.as_deref()).ok_or(Error::Environment)?;
     let docker =
         (cfg!(target_os = "linux") && config == Path::new("/config")).then(|| config.clone());
     let paths = Environment {
         home,
         app_data,
         config,
-        beside: beside.into(),
+        beside,
         docker,
     };
     let host = SystemHost {
