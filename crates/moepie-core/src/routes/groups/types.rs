@@ -109,6 +109,10 @@ pub struct Rule {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TimeWindow {
+    /// Prepared once when publishing a snapshot, including failed zone lookups.
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub resolved: Option<(String, Option<jiff::tz::TimeZone>)>,
     #[serde(deserialize_with = "null_default")]
     pub from: String,
     #[serde(deserialize_with = "null_default")]

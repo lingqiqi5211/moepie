@@ -2,6 +2,7 @@
 #![allow(unused_variables, dead_code)]
 mod draft;
 mod edit;
+mod folder;
 mod member;
 mod pattern;
 mod refs;
