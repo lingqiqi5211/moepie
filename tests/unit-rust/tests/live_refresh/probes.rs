@@ -17,7 +17,15 @@ fn only_the_outstanding_claim_can_be_dispatched_or_lifted() {
     use moepie_core::outage::{By, Reason};
     let now = Timestamp::UNIX_EPOCH;
     let due = now + SECOND * 60;
-    for change in ["rate", "unclaimed", "reason", "by", "deadline", "expired"] {
+    for change in [
+        "rate",
+        "unclaimed",
+        "reason",
+        "by",
+        "rescheduled",
+        "deadline",
+        "expired",
+    ] {
         let host = probes(now, true);
         let mut fresh = host
             .state
@@ -39,6 +47,7 @@ fn only_the_outstanding_claim_can_be_dispatched_or_lifted() {
             "unclaimed" => r = fresh,
             "reason" => r.reason = Reason::Rate,
             "by" => r.by = By::RetryAfter,
+            "rescheduled" => r.probe = Some(due + SECOND),
             "deadline" => r.until += SECOND,
             _ => (),
         }
@@ -55,14 +64,16 @@ fn only_the_outstanding_claim_can_be_dispatched_or_lifted() {
 
 #[tokio::test(start_paused = true)]
 async fn an_overproducing_host_cannot_overbook_the_eight_slots() {
-    struct Excess(AtomicUsize);
+    struct Excess(AtomicUsize, Mutex<Vec<String>>);
     impl ProbeHost for Excess {
         fn due(&self, now: Timestamp, slots: usize) -> Vec<(String, Timestamp)> {
             (0..=slots)
                 .map(|i| (i.to_string(), now + SECOND * 60))
                 .collect()
         }
-        fn cancel(&self, _: String, _: Timestamp) {}
+        fn cancel(&self, key: String, _: Timestamp) {
+            self.1.lock().unwrap().push(key);
+        }
         async fn ask(&self, _: String) -> bool {
             self.0.fetch_add(1, Ordering::SeqCst);
             pending().await
@@ -76,11 +87,12 @@ async fn an_overproducing_host_cannot_overbook_the_eight_slots() {
     let runtime = Arc::new(Runtime::create(dir.path(), Default::default(), clock.clone()).unwrap());
     let (tcp, base) = listener().await;
     let mut workers = Workers::with_metadata(runtime, base);
-    let host = Arc::new(Excess(AtomicUsize::new(0)));
+    let host = Arc::new(Excess(AtomicUsize::new(0), Mutex::default()));
     workers.probes(clock, host.clone());
     yield_now().await;
     step(1).await;
     wait_for("full batch", || host.0.load(Ordering::SeqCst) >= 8).await;
+    assert_eq!(*host.1.lock().unwrap(), ["8"]);
     step(1).await;
     workers.shutdown().await.unwrap();
     assert_eq!(host.0.load(Ordering::SeqCst), 8);
