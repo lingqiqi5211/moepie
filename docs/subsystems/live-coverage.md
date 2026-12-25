@@ -46,8 +46,9 @@ redirects fail with `SendError::Redirect(status)` and disclose no URL.
 The `redirect` tests cover these cases. The origin restriction intentionally
 tightens Go's default to protect custom credentials and request data.
 
-Use `Clients::for_target` for single exchanges with inherited proxies. The pool keeps 32 origin and
-proxy pairs, evicts the oldest, and allows eight idle connections per host for
+Use `Clients::for_target` for single exchanges with inherited proxies. The pool
+keeps 32 entries keyed by origin, effective proxy and HTTP/2 health policy.
+It evicts the oldest and allows eight idle connections per host for
 90 seconds. LAN decisions expire in a minute and clear at 256 names. Explicit
 provider choices override LAN bypass except for loopback. The application can
 supply system settings through `Proxies`. The default reads the environment.
@@ -83,7 +84,10 @@ Rust names refer to `tests/unit-rust/tests`. Go names omit the `Test` prefix.
 | `RegionRefusalDropsItsConnection` | `remote_calls_reuse_tcp_do_not_follow_and_retire_after_region_failure`. 5d-5 must call `retire` on a classified region refusal. |
 | `AntigravityRegionRefusalAsksTheNextOnANewConnection`, `AntigravityRegionRefusalAsksTheLastAgain`, `RegionRefusalRestsNoAccount`, `RegionRefusalOfTheModelEndsAfterOneMoreAsk`, `RegionNote` | 5d-5 needs the attempt result, next candidate and rest table. |
 | `DroppedKeepAliveIsAskedAgainAtOnce`, `ClosedBeforeSentIsSentAgain`, `EndedBeforeWriteBeganIsSentAgain`, `EndedAfterWriteIsNotSentAgain`, `ClosedBeforeSentEveryTimeSaysWhy`, `ClosedAfterSentIsNotSentAgain`, `ClosedUnsentFailureScoped` | 5d-5 send and retry policy. The pool cannot prove that a failed POST was never delivered. |
-| `LongSilenceIsNotPingedIntoGoaway`, `TryAfterGoawayDialsAnew`, `SilentHTTP2ConnectionIsDropped`, `GroupMovesOnFromSilentHTTP2Connection`, `UploadStillUnderwayIsNotCutByHealthPing`, `SlowUplinkSkipsTheLostTry`, `LargeBodyOnSilentConnectionIsSentAgain` | Deferred pending HTTP/2 dependency and upload heartbeat decision. Current workspace uses HTTP/1.1. |
+| `SilentHTTP2ConnectionIsDropped`, `UploadStillUnderwayIsNotCutByHealthPing` | `live_outbound::http2::alpn_silence_reconnect_and_slow_upload` checks ALPN, missing PING ACK, a new connection and continuing upload progress. See the timing differences below. |
+| `LongSilenceIsNotPingedIntoGoaway`, `TryAfterGoawayDialsAnew` | Fixed five-minute spacing. The fixture exercises reconnection after a missing ACK. It does not emulate an explicit GOAWAY. |
+| `SlowUplinkSkipsTheLostTry`, `LargeBodyOnSilentConnectionIsSentAgain` | Large and unknown-length bodies skip health pings from the first attempt. No automatic replay after lost progress. |
+| `GroupMovesOnFromSilentHTTP2Connection` | 5d-5 selects the next group member on a transport failure. |
 | `OnlyDrawingsWaitPastTheHeaderWait`, `ImageTimeoutSettingReachesTheVendor`, `LongImageTimeoutLetsASlowVendorFinish`, `ImageDownloadGetsTheSetMinutes` | Drawing and send handlers own operation deadlines. The pool sets no whole-response timeout. |
 
 ## Differential check
@@ -110,5 +114,27 @@ refusal. Both spellings use `socks5h` for dialing. An inherited SOCKS proxy
 skips the local DNS probe to avoid leaking the vendor name. Literal LAN
 addresses and `.local` names still bypass inherited proxies. A private address
 known only by a regular DNS name may therefore need an explicit direct route.
-The old `codex_http1.go` restricts the ChatGPT backend to HTTP/1.1 and allows
-other hosts to negotiate HTTP/2. This build uses HTTP/1.1 for both.
+
+## HTTP/2 health and uploads
+
+As in `provider/codex_http1.go`, the exact ChatGPT backend uses HTTP/1.1.
+Other TLS origins negotiate via ALPN. The loopback fixture in
+`tests/support/live_tls.py` requires Python 3 with ALPN and the OpenSSL CLI.
+It generates and trusts a short-lived certificate only for the test client.
+No vendor names are dialed. Tokio's paused clock drives all health deadlines.
+
+Go's `netproxy/calm.go` probes after ten seconds of silence and repeats after
+five minutes. reqwest offers one interval. Active requests use five minutes
+and a ten-second ACK timeout to avoid frequent pings during long responses.
+Detection on a newly silent connection can take about 310 seconds instead of
+20. Idle connections do not send health pings.
+
+For `Clients::send`, an unknown length or at least 64 KiB selects a separate
+client without HTTP/2 pings immediately. This protects a slow upload from a
+PING timeout behind queued data. Go's `gateway/upstream_transport.go` first
+tries the regular connection, then retries a replayable upload after a lost
+PING and remembers a slow link for 30 minutes. reqwest exposes neither a
+reliable lost-PING classification nor Go's one-minute write-progress timer.
+There is no speculative POST replay. A stalled upload or a silent peer after
+upload may wait until the caller's deadline or a socket failure. The caller
+must supply a deadline if a bounded wait is required.

@@ -120,7 +120,8 @@ fn lan(ip: IpAddr) -> bool {
 
 const LIMIT: usize = 32;
 
-/// Keyed by origin and effective proxy. Eviction drops just the cache's handle.
+/// Keyed by origin, effective proxy and HTTP/2 health policy. Eviction
+/// drops just the cache's handle.
 #[derive(Default)]
 pub struct Clients {
     global: String,
@@ -135,9 +136,39 @@ pub struct Clients {
 struct Route {
     origin: String,
     proxy: Option<Url>,
+    health: Health,
+}
+
+#[derive(PartialEq)]
+enum Health {
+    Http1,
+    Normal,
+    Upload,
 }
 
 impl Route {
+    fn for_body(mut self, request: &Request) -> Self {
+        // A PING queued behind a slow upload can time out on a healthy link.
+        // reqwest cannot detect write progress or safely replay a lost POST.
+        if self.health == Health::Normal
+            && request.body().is_some_and(|body| {
+                let length = body.as_bytes().map(<[u8]>::len).or_else(|| {
+                    request
+                        .headers()
+                        .get(header::CONTENT_LENGTH)?
+                        .to_str()
+                        .ok()?
+                        .parse()
+                        .ok()
+                });
+                length.is_none_or(|n| n >= 64 * 1024)
+            })
+        {
+            self.health = Health::Upload;
+        }
+        self
+    }
+
     fn builder(&self) -> Result<ClientBuilder, FetchError> {
         let mut b = Client::builder()
             .no_proxy()
@@ -145,6 +176,16 @@ impl Route {
             .pool_max_idle_per_host(8)
             .pool_idle_timeout(Duration::from_secs(90))
             .connect_timeout(Duration::from_secs(10));
+        // reqwest has one fixed ping interval. Use Go's repeat interval to
+        // avoid too_many_pings on long, healthy gRPC responses.
+        b = match self.health {
+            Health::Http1 => b.http1_only(),
+            Health::Normal => b
+                .http2_keep_alive_interval(Duration::from_secs(300))
+                .http2_keep_alive_timeout(Duration::from_secs(10))
+                .http2_keep_alive_while_idle(false),
+            Health::Upload => b,
+        };
         if let Some(proxy) = &self.proxy {
             b = b.proxy(Proxy::all(proxy.clone()).map_err(|_| FetchError::Invalid)?);
         }
@@ -167,7 +208,7 @@ impl Clients {
     pub fn retire(&self, url: &Url, choice: Option<&str>) -> Result<(), FetchError> {
         let route = self.route(url, choice)?;
         self.pool.lock().unwrap().retain(|(key, _)| {
-            key != &route && !(key.origin == route.origin && key.proxy.is_none())
+            key.origin != route.origin || (key.proxy.is_some() && key.proxy != route.proxy)
         });
         Ok(())
     }
@@ -175,7 +216,38 @@ impl Clients {
         Ok(Route {
             origin: url.origin().ascii_serialization(),
             proxy: self.proxy(url, choice, &[])?,
+            health: if url.domain() == Some("chatgpt.com") && url.port().is_none() {
+                Health::Http1
+            } else {
+                Health::Normal
+            },
         })
+    }
+    async fn resolved(&self, url: &Url, choice: Option<&str>) -> Result<Route, FetchError> {
+        let mut route = self.route(url, choice)?;
+        if choice.is_none_or(|s| s.trim().is_empty())
+            && route
+                .proxy
+                .as_ref()
+                .is_some_and(|p| p.scheme() != "socks5h")
+            && let Some(name) = url.domain()
+            && self.on_lan(name).await
+        {
+            route.proxy = None;
+        }
+        Ok(route)
+    }
+    /// For callers that need to supply their own TLS trust roots. Ordinary
+    /// requests should use send to reuse connections and apply redirect rules.
+    pub async fn builder_for(
+        &self,
+        request: &Request,
+        choice: Option<&str>,
+    ) -> Result<ClientBuilder, FetchError> {
+        self.resolved(request.url(), choice)
+            .await?
+            .for_body(request)
+            .builder()
     }
     /// For trusted dispatch only. A proxy URL may contain credentials.
     pub fn proxy(
@@ -349,10 +421,14 @@ impl Clients {
         let can_replay = request.body().is_none_or(|body| body.as_bytes().is_some());
         let mut hops = 0;
         loop {
-            let client = self
-                .for_target(request.url(), choice)
+            let route = self
+                .resolved(request.url(), choice)
                 .await
                 .map_err(|_| SendError::Policy)?;
+            let client = self
+                .cached(route.for_body(&request))
+                .map_err(|_| SendError::Policy)?
+                .into_client();
             if let Some(limit) = budget {
                 *request.timeout_mut() = Some(
                     limit
@@ -389,21 +465,15 @@ impl Outbound for Clients {
     }
 
     fn for_request<'a>(&'a self, url: &'a Url, choice: Option<&'a str>) -> ClientFuture<'a> {
-        Box::pin(async move {
-            if choice.is_none_or(|s| s.trim().is_empty())
-                && self
-                    .proxy(url, choice, &[])?
-                    .is_some_and(|p| p.scheme() != "socks5h")
-                && let Some(name) = url.domain()
-                && self.on_lan(name).await
-            {
-                return self.shared(url, Some("direct"));
-            }
-            self.shared(url, choice)
-        })
+        Box::pin(async move { self.cached(self.resolved(url, choice).await?) })
     }
     fn shared(&self, url: &Url, proxy: Option<&str>) -> Result<DirectClient, FetchError> {
-        let route = self.route(url, proxy)?;
+        self.cached(self.route(url, proxy)?)
+    }
+}
+
+impl Clients {
+    fn cached(&self, route: Route) -> Result<DirectClient, FetchError> {
         let find = |pool: &VecDeque<(Route, DirectClient)>| {
             pool.iter()
                 .find(|(key, _)| key == &route)

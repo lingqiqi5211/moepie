@@ -1,3 +1,5 @@
+#[path = "live_outbound/http2.rs"]
+mod http2;
 #[path = "live_outbound/redirect.rs"]
 mod redirect;
 #[path = "live_outbound/socks.rs"]
