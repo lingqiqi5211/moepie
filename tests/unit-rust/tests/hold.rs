@@ -26,6 +26,8 @@ mod oracle;
 mod regressions;
 #[path = "hold/splice.rs"]
 mod splice;
+#[path = "hold/thinking.rs"]
+mod thinking;
 #[path = "hold/whole.rs"]
 mod whole;
 

@@ -153,12 +153,7 @@ impl Attempt {
                 break;
             };
             self.output.extend_from_slice(&bytes);
-            let e = Event::read(
-                &bytes,
-                &self.rules,
-                &mut self.usage,
-                self.visible || self.thinking,
-            );
+            let e = Event::read(&bytes, &self.rules, &mut self.usage, self.visible);
             if e.content.terminal || e.fault.is_some() {
                 break;
             }
@@ -181,12 +176,8 @@ impl Attempt {
     }
 
     fn observe(&mut self, b: &[u8]) -> (Event, Option<Failed>) {
-        let e = Event::read(
-            b,
-            &self.rules,
-            &mut self.usage,
-            self.visible || self.thinking,
-        );
+        // Releasing reasoning does not make an empty or failed answer usable.
+        let e = Event::read(b, &self.rules, &mut self.usage, self.visible);
         // EOF can flush one last event without a blank line. A preamble or
         // a previous attempt's output cannot complete a partial JSON value.
         if e.truncated && self.reader.at_eof() && !self.terminal {
