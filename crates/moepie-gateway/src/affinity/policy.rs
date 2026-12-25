@@ -9,6 +9,7 @@ use std::collections::HashMap;
 const HELD_FOR: i64 = 1_800_000;
 #[derive(Default)]
 pub struct Policy<'a> {
+    pub turn: Turn,
     /// Empty uses cache affinity. Other values are off, session, turn and strict.
     pub mode: &'a str,
     pub routing: &'a str,
@@ -156,11 +157,11 @@ impl Affinity {
     pub fn decide(
         &self,
         key: SessionKey,
-        turn: Turn,
         policy: Policy<'_>,
         cs: &[Candidate],
         now: i64,
     ) -> Decision {
+        let turn = policy.turn;
         let mut decision = Decision {
             why: "first",
             kept: None,

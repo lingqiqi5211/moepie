@@ -21,7 +21,7 @@ async fn coalesced_and_shutdown() {
     let k = Session::identify(&h, body, &req).key("private-caller", "g");
     let c = route("a");
     for i in 0..20 {
-        t.remember(k, &c, i, &Usage::default(), true, i as i64);
+        t.remember(k, &c, completion(i, &Usage::default(), true, i as i64));
     }
     tokio::time::advance(Duration::from_millis(1999)).await;
     assert!(!path.exists());
@@ -67,7 +67,7 @@ async fn corrupt_and_inaccessible_state() {
         fs::write(&path, bytes).unwrap();
         let t = Affinity::open(path.clone(), 42).await;
         assert!(t.get(k, 42).is_none());
-        t.remember(k, &c, 1, &Usage::default(), false, 42);
+        t.remember(k, &c, completion(1, &Usage::default(), false, 42));
         t.flush().await.unwrap();
         assert_eq!(
             fs::read(tmp.path().join(format!("sessions.bad-42-{i}"))).unwrap(),
@@ -76,7 +76,7 @@ async fn corrupt_and_inaccessible_state() {
         assert!(Affinity::open(path.clone(), 43).await.get(k, 43).is_some());
     }
     let t = Affinity::open(tmp.path().into(), 0).await;
-    t.remember(k, &c, 1, &Usage::default(), false, 0);
+    t.remember(k, &c, completion(1, &Usage::default(), false, 0));
     assert!(t.get(k, 0).is_some());
     assert!(t.flush().await.is_err());
 }
@@ -90,11 +90,15 @@ async fn eviction_restart_and_rollback() {
     let key = |i: usize| s.key("one", &i.to_string());
     let c = route("a");
     for i in 0..4097 {
-        t.remember(key(i), &c, i, &Usage::default(), false, 10);
+        t.remember(key(i), &c, completion(i, &Usage::default(), false, 10));
     }
     assert!(t.get(key(0), 10).is_none());
     assert!(t.get(key(1), 10).is_some());
-    t.remember(key(4097), &c, 4097, &Usage::default(), false, -10);
+    t.remember(
+        key(4097),
+        &c,
+        completion(4097, &Usage::default(), false, -10),
+    );
     assert!(t.get(key(4097), -10).is_some());
     t.flush().await.unwrap();
     let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -123,7 +127,7 @@ async fn concurrent_remember_forget_and_flush() {
         jobs.spawn(async move {
             let key = session("same").key(&i.to_string(), "g");
             for n in 1..=100 {
-                t.remember(key, &c, n, &Usage::default(), false, n as i64);
+                t.remember(key, &c, completion(n, &Usage::default(), false, n as i64));
                 assert_eq!(t.get(key, 101).unwrap().turn, n);
                 if n % 3 == 0 {
                     t.forget(key, &c);
@@ -158,18 +162,18 @@ async fn rules_hold_grow_and_restart() {
     let k = session("s").rule_key("one", "g");
     let group:Group=serde_json::from_value(json!({"rules":[{"use":"compact","compact":true},{"use":"large","tokens":80,"intent":"code"},{"use":"small","tokens":1}]})).unwrap();
     let ctx = [("small".into(), 100), ("large".into(), 2000)].into();
-    let decide = |t: &Affinity, g: &Group, n, within, tokens, compact| {
+    let decide = |t: &Affinity, g: &Group, turn: Turn, tokens, compact| {
         let q = RuleRequest {
             at: Some(Timestamp::UNIX_EPOCH),
             tokens,
             compact,
             thinking: true,
-            intent: if within { "other" } else { "code" }.into(),
+            intent: if turn.within { "other" } else { "code" }.into(),
             ..Default::default()
         };
         t.rule(
             k,
-            Turn { number: n, within },
+            turn,
             RuleInput {
                 group: g,
                 query: &q,
@@ -178,22 +182,92 @@ async fn rules_hold_grow_and_restart() {
             },
         )
     };
-    assert!(decide(&t, &group, 1, true, 5, false).hit.waits);
+    assert!(
+        decide(
+            &t,
+            &group,
+            Turn {
+                number: 1,
+                within: true
+            },
+            5,
+            false
+        )
+        .hit
+        .waits
+    );
     assert_eq!(
-        decide(&t, &group, 1, false, 5, false).hit.targets,
+        decide(
+            &t,
+            &group,
+            Turn {
+                number: 1,
+                within: false
+            },
+            5,
+            false
+        )
+        .hit
+        .targets,
         ["small"]
     );
     assert_eq!(
-        decide(&t, &group, 1, true, 90, true).hit.targets,
+        decide(
+            &t,
+            &group,
+            Turn {
+                number: 1,
+                within: true
+            },
+            90,
+            true
+        )
+        .hit
+        .targets,
         ["compact"]
     );
-    let held = decide(&t, &group, 1, true, 90, false);
+    let held = decide(
+        &t,
+        &group,
+        Turn {
+            number: 1,
+            within: true,
+        },
+        90,
+        false,
+    );
     assert!(held.hit.held);
     assert_eq!(held.hit.targets, ["small"]);
-    assert!(decide(&t, &group, 2, true, 5, false).hit.waits);
+    assert!(
+        decide(
+            &t,
+            &group,
+            Turn {
+                number: 2,
+                within: true
+            },
+            5,
+            false
+        )
+        .hit
+        .waits
+    );
     let mut changed = group.clone();
     changed.rules[2].target = "other".into();
-    assert!(decide(&t, &changed, 1, true, 5, false).hit.waits);
+    assert!(
+        decide(
+            &t,
+            &changed,
+            Turn {
+                number: 1,
+                within: true
+            },
+            5,
+            false
+        )
+        .hit
+        .waits
+    );
     t.rule_answered(
         k,
         &route("a"),
@@ -210,10 +284,33 @@ async fn rules_hold_grow_and_restart() {
         t.previous_rule(k, 1),
         Some(("code".into(), "high".into(), 95))
     );
-    let grown = decide(&t, &group, 1, true, 5, false);
+    let grown = decide(
+        &t,
+        &group,
+        Turn {
+            number: 1,
+            within: true,
+        },
+        5,
+        false,
+    );
     assert!(grown.hit.grown);
     assert_eq!(grown.hit.targets, ["large"]);
-    assert_eq!(decide(&t, &group, 1, true, 5, false).hit.targets, ["large"]);
+    assert_eq!(
+        decide(
+            &t,
+            &group,
+            Turn {
+                number: 1,
+                within: true
+            },
+            5,
+            false
+        )
+        .hit
+        .targets,
+        ["large"]
+    );
     assert!(t.previous_rule(k, MONTH + 1).is_none());
 }
 

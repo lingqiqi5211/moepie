@@ -11,15 +11,14 @@ fn key() -> SessionKey {
 fn choose(
     t: &Affinity,
     cs: &[Candidate],
-    mode: &str,
-    routing: &str,
+    (mode, routing): (&str, &str),
     within: bool,
     now: i64,
 ) -> Decision {
     t.decide(
         key(),
-        Turn { number: 1, within },
         Policy {
+            turn: Turn { number: 1, within },
             mode,
             routing,
             ..Default::default()
@@ -50,21 +49,21 @@ fn cold_boundaries_and_silent_usage() {
         if !agent.is_empty() {
             cs[1].credential = account(agent);
         }
-        t.remember(key(), &cs[1], 1, &tokens(1023), false, 0);
-        assert_eq!(choose(&t, &cs, "", "", false, 1).why, "no-cache");
-        t.remember(key(), &cs[1], 1, &tokens(1024), false, 0);
+        t.remember(key(), &cs[1], completion(1, &tokens(1023), false, 0));
+        assert_eq!(choose(&t, &cs, ("", ""), false, 1).why, "no-cache");
+        t.remember(key(), &cs[1], completion(1, &tokens(1024), false, 0));
         for now in [i64::MIN, -1, 0, cold] {
-            assert_eq!(choose(&t, &cs, "", "", false, now).kept, Some(1));
+            assert_eq!(choose(&t, &cs, ("", ""), false, now).kept, Some(1));
         }
-        assert_eq!(choose(&t, &cs, "", "", false, cold + 1).why, "cold");
+        assert_eq!(choose(&t, &cs, ("", ""), false, cold + 1).why, "cold");
     }
     let u = Usage {
         input: Some(3000),
         cache_read: Some(100),
         ..Default::default()
     };
-    t.remember(key(), &cs[1], 1, &u, false, 0);
-    assert_eq!(choose(&t, &cs, "", "", false, 0).why, "no-cache");
+    t.remember(key(), &cs[1], completion(1, &u, false, 0));
+    assert_eq!(choose(&t, &cs, ("", ""), false, 0).why, "no-cache");
 }
 
 #[test]
@@ -80,15 +79,15 @@ fn hour_cache_refreshes_only_for_full_reads() {
         cache_write_1h: Some(1200),
         ..read(60)
     };
-    t.remember(key(), &cs[1], 1, &write, false, 0);
-    assert_eq!(choose(&t, &cs, "", "", false, 3600000).why, "cache");
-    t.remember(key(), &cs[1], 2, &read(1260), false, 3600000);
-    assert_eq!(choose(&t, &cs, "", "", false, 7200000).why, "cache");
-    t.remember(key(), &cs[1], 3, &read(1259), false, 7200000);
-    assert_eq!(choose(&t, &cs, "", "", false, 7500001).why, "cold");
-    t.remember(key(), &cs[1], 4, &write, false, 8000000);
-    t.remember(key(), &cs[0], 5, &read(2000), false, 8100000);
-    assert_eq!(choose(&t, &cs, "", "", false, 8500000).why, "cold");
+    t.remember(key(), &cs[1], completion(1, &write, false, 0));
+    assert_eq!(choose(&t, &cs, ("", ""), false, 3600000).why, "cache");
+    t.remember(key(), &cs[1], completion(2, &read(1260), false, 3600000));
+    assert_eq!(choose(&t, &cs, ("", ""), false, 7200000).why, "cache");
+    t.remember(key(), &cs[1], completion(3, &read(1259), false, 7200000));
+    assert_eq!(choose(&t, &cs, ("", ""), false, 7500001).why, "cold");
+    t.remember(key(), &cs[1], completion(4, &write, false, 8000000));
+    t.remember(key(), &cs[0], completion(5, &read(2000), false, 8100000));
+    assert_eq!(choose(&t, &cs, ("", ""), false, 8500000).why, "cold");
 }
 
 #[test]
@@ -96,17 +95,17 @@ fn main_only_at_turn_boundary_and_interruptions() {
     let t = Affinity::default();
     let mut cs = vec![route("a"), route("b")];
     cs[1].fallback = true;
-    t.remember(key(), &cs[1], 1, &tokens(3000), false, 0);
+    t.remember(key(), &cs[1], completion(1, &tokens(3000), false, 0));
     for routing in ["", "order", "rotate", "usage", "weight"] {
         for mode in ["", "session", "turn"] {
-            assert_eq!(choose(&t, &cs, mode, routing, false, 9).why, "main");
-            assert_eq!(choose(&t, &cs, mode, routing, true, 9).kept, Some(1));
+            assert_eq!(choose(&t, &cs, (mode, routing), false, 9).why, "main");
+            assert_eq!(choose(&t, &cs, (mode, routing), true, 9).kept, Some(1));
         }
     }
-    let strict = choose(&t, &cs, "strict", "", false, 9);
+    let strict = choose(&t, &cs, ("strict", ""), false, 9);
     assert_eq!(strict.main, Some(0));
     strict.interrupted(&t, key(), &cs[1], false);
-    let d = choose(&t, &cs, "", "", true, 10);
+    let d = choose(&t, &cs, ("", ""), true, 10);
     assert_eq!(d.why, "turn");
     d.interrupted(&t, key(), &cs[1], true);
     d.interrupted(&t, key(), &cs[0], false);
@@ -135,7 +134,7 @@ fn strict_owner_and_remote_vendor() {
         lower,
         owner.clone(),
     ];
-    t.remember(key(), &owner, 1, &tokens(0), false, 0);
+    t.remember(key(), &owner, completion(1, &tokens(0), false, 0));
     let answer = t.get(key(), 9).unwrap();
     assert_eq!(
         answer.strict(&cs[..2], &cs[2..], &[]),
@@ -143,8 +142,8 @@ fn strict_owner_and_remote_vendor() {
     );
     assert_eq!(answer.strict(&cs[..2], &[], &cs), Strict::Held(2));
     assert_eq!(answer.strict(&cs, &[], &cs), Strict::Ordinary);
-    assert_eq!(choose(&t, &cs[..2], "strict", "", false, 9).why, "gone");
-    let d = choose(&t, &cs, "strict", "", false, 9);
+    assert_eq!(choose(&t, &cs[..2], ("strict", ""), false, 9).why, "gone");
+    let d = choose(&t, &cs, ("strict", ""), false, 9);
     assert_eq!(d.kept, Some(4));
     d.apply(&mut Scheduler::default(), &mut cs);
     assert_eq!(cs.len(), 3);
@@ -152,7 +151,7 @@ fn strict_owner_and_remote_vendor() {
     assert_eq!(cs[0].row.member.effort, "high");
     t.forget(key(), &other);
     assert!(t.get(key(), 9).is_some());
-    assert_eq!(choose(&t, &cs[1..], "strict", "", false, 9).kept, Some(1));
+    assert_eq!(choose(&t, &cs[1..], ("strict", ""), false, 9).kept, Some(1));
 }
 
 #[test]
@@ -160,8 +159,8 @@ fn availability_precedes_retention() {
     use moepie_core::outage::{Options, Reply, Target, classify};
     let t = Affinity::default();
     let mut cs = [route("a"), route("b")];
-    t.remember(key(), &cs[1], 1, &tokens(4096), false, 0);
-    let why = |cs: &[Candidate], within| choose(&t, cs, "session", "", within, 1).why;
+    t.remember(key(), &cs[1], completion(1, &tokens(4096), false, 0));
+    let why = |cs: &[Candidate], within| choose(&t, cs, ("session", ""), within, 1).why;
     cs[1].row.reserve = 1;
     assert_eq!(why(&cs, true), "reserve");
     cs[1].row.reserve = 0;
@@ -195,8 +194,8 @@ fn availability_precedes_retention() {
     .unwrap()
     .rest;
     assert_eq!(why(&cs, true), "resting");
-    assert_eq!(choose(&t, &cs, "strict", "", true, 1).kept, Some(1));
-    assert_eq!(choose(&t, &cs, "off", "", true, 1).why, "off");
+    assert_eq!(choose(&t, &cs, ("strict", ""), true, 1).kept, Some(1));
+    assert_eq!(choose(&t, &cs, ("off", ""), true, 1).why, "off");
 }
 
 #[test]
@@ -208,18 +207,17 @@ fn ordered_and_stand_in() {
     cs[0].row.seat.known = true;
     cs[0].row.seat.used = 99.;
     assert!(stands_in(&cs[1], &cs));
-    t.remember(key(), &cs[1], 1, &tokens(1024), true, 0);
+    t.remember(key(), &cs[1], completion(1, &tokens(1024), true, 0));
     cs[0].row.seat.used = 92.;
     assert!(!stands_in(&cs[1], &cs));
-    t.remember(key(), &cs[1], 2, &tokens(1024), false, 1);
-    assert_eq!(choose(&t, &cs, "", "", false, 2).why, "back");
-    assert_eq!(choose(&t, &cs, "", "", true, 2).why, "turn");
-    assert_eq!(choose(&t, &cs, "", "order", false, 2).why, "order");
-    assert_eq!(choose(&t, &cs, "", "order", false, 400000).why, "cold");
+    t.remember(key(), &cs[1], completion(2, &tokens(1024), false, 1));
+    assert_eq!(choose(&t, &cs, ("", ""), false, 2).why, "back");
+    assert_eq!(choose(&t, &cs, ("", ""), true, 2).why, "turn");
+    assert_eq!(choose(&t, &cs, ("", "order"), false, 2).why, "order");
+    assert_eq!(choose(&t, &cs, ("", "order"), false, 400000).why, "cold");
     assert_eq!(
         t.decide(
             key(),
-            Turn::default(),
             Policy {
                 group: true,
                 routing: "order",
@@ -231,7 +229,7 @@ fn ordered_and_stand_in() {
         .why,
         "order"
     );
-    assert_eq!(choose(&t, &cs, "turn", "", false, 2).why, "new-turn");
+    assert_eq!(choose(&t, &cs, ("turn", ""), false, 2).why, "new-turn");
 }
 
 #[test]
@@ -241,7 +239,6 @@ fn spread_reserves_and_rotates() {
     let spread = |k, cs: &[Candidate], routing| {
         t.decide(
             k,
-            Turn::default(),
             Policy {
                 mode: "session",
                 routing,
@@ -263,15 +260,15 @@ fn spread_reserves_and_rotates() {
     assert_eq!(spread(other, &cs, "pace"), None);
     t.opened(other);
     cs[1].row.seat.used = 0.;
-    t.remember(key(), &cs[1], 1, &tokens(1), false, 0);
+    t.remember(key(), &cs[1], completion(1, &tokens(1), false, 0));
     let h = headers(&[("session_id", "thread"), ("x-claude-code-agent-id", "sub")]);
     let sub = Session::identify(&h, b"", &Request::default()).key("one", "p");
     assert_eq!(spread(sub, &cs, ""), Some(1));
-    let d = choose(&t, &cs, "", "rotate", false, 1);
+    let d = choose(&t, &cs, ("", "rotate"), false, 1);
     assert_eq!(d.promote, Some(0));
     cs[2].fallback = false;
-    choose(&t, &cs, "", "rotate", false, 1).apply(&mut Scheduler::default(), &mut cs);
+    choose(&t, &cs, ("", "rotate"), false, 1).apply(&mut Scheduler::default(), &mut cs);
     assert_eq!(cs[0].row.key, "c");
     assert!(cs[0].row.turn);
-    assert_eq!(choose(&t, &cs, "", "rotate", true, 1).kept, Some(2));
+    assert_eq!(choose(&t, &cs, ("", "rotate"), true, 1).kept, Some(2));
 }

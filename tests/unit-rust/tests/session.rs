@@ -20,6 +20,19 @@ use moepie_gateway::{
 use moepie_protocol::{Protocol, ir::Request, request::parse};
 use std::sync::Arc;
 
+fn completion(
+    turn: usize,
+    usage: &moepie_protocol::ir::Usage,
+    stood_in: bool,
+    now: i64,
+) -> moepie_gateway::affinity::Completion<'_> {
+    moepie_gateway::affinity::Completion {
+        turn,
+        usage,
+        stood_in,
+        now,
+    }
+}
 fn route(id: &str) -> Candidate {
     let mut p = ProviderSettings::new(id);
     p.endpoints.chat = Some("https://relay.invalid/v1".into());

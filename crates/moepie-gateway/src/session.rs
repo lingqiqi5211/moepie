@@ -178,12 +178,10 @@ impl Session {
         }
         let preset = p.preset.as_deref().unwrap_or_default();
         let host = host(p);
-        if matches!(preset, "bedrock" | "bedrock-mantle")
-            || (host.starts_with("bedrock-runtime.") && host.ends_with(".amazonaws.com"))
-            || (host.starts_with("bedrock-mantle.") && host.ends_with(".api.aws"))
-            || ((p.id.is_empty() || !preset.is_empty())
-                && host != "api.openai.com"
-                && !host.ends_with(".api.openai.com"))
+        let endpoint = moepie_protocol::quirks::Rules::new(&host, "", "");
+        if endpoint.is_bedrock()
+            || moepie_protocol::quirks::Rules::new("", preset, "").is_bedrock()
+            || ((p.id.is_empty() || !preset.is_empty()) && !endpoint.is_openai_api())
         {
             return None;
         }

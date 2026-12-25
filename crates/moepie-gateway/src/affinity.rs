@@ -26,7 +26,7 @@ const DEFAULT_COLD: i64 = 300_000;
 
 pub fn cold_after(c: &Candidate) -> i64 {
     if matches!(&c.credential,Credential::Account{agent,..} if agent=="codex")
-        || host(&c.provider) == "api.deepseek.com"
+        || moepie_protocol::quirks::Rules::new(&host(&c.provider), "", "").is_deepseek_api()
     {
         HOUR
     } else {
@@ -140,6 +140,18 @@ struct Table {
     revision: u64,
 }
 
+/// Completion facts for one successfully delivered answer.
+pub struct Completion<'a> {
+    pub turn: usize,
+    pub usage: &'a Usage,
+    pub stood_in: bool,
+    pub now: i64,
+}
+
+/// Each table is keyed by the caller, scope, conversation and optional agent
+/// digests. Each retains at most 4096 entries. Writes evict expired and then
+/// oldest entries. Answers and rule decisions expire after 30 days, opening
+/// reservations are released on completion and ignored after 30 minutes.
 #[derive(Clone, Default)]
 pub struct Affinity {
     table: Arc<Mutex<Table>>,
@@ -160,15 +172,13 @@ impl Affinity {
         self.lock().answers.get(key, now).cloned()
     }
 
-    pub fn remember(
-        &self,
-        key: SessionKey,
-        candidate: &Candidate,
-        turn: usize,
-        usage: &Usage,
-        stood_in: bool,
-        now: i64,
-    ) {
+    pub fn remember(&self, key: SessionKey, candidate: &Candidate, completion: Completion<'_>) {
+        let Completion {
+            turn,
+            usage,
+            stood_in,
+            now,
+        } = completion;
         let mut answer = Answer::new(candidate, turn, now);
         answer.read = usage.cache_read.unwrap_or_default();
         answer.written = usage.cache_write.unwrap_or_default();
