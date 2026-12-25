@@ -84,10 +84,10 @@ impl Snapshot {
         let mut res = Imported::default();
         let mut here = HashMap::new();
         g.own_members();
-        for id in g.members.iter().chain([&g.classifier]) {
+        let mut place = |id: &str| {
             let id = id.trim();
-            if here.contains_key(id) || id.is_empty() {
-                continue;
+            if let Some(local) = here.get(id) {
+                return String::clone(local);
             }
             let local = self.local_member(id);
             if local.is_empty() {
@@ -95,14 +95,23 @@ impl Snapshot {
             } else if id != local {
                 res.instead.push(format!("{id} → {local}"))
             }
-            here.insert(id.to_string(), local);
-        }
-        let mapped = |s: &str| here.get(s.trim()).cloned().unwrap_or_default();
-        let kept = |v: &[String]| unique(v.iter().map(|s| mapped(s)));
-        g.members = kept(&g.members);
+            here.insert(id.to_string(), local.clone());
+            local
+        };
+        g.members = unique(
+            g.members
+                .iter()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| place(s)),
+        );
         if g.members.is_empty() && g.patterns.is_empty() {
             return Err(Error::NoModels(res.missing));
         }
+        if !g.classifier.trim().is_empty() {
+            g.classifier = place(&g.classifier);
+        }
+        let mapped = |s: &str| here.get(s.trim()).cloned().unwrap_or_default();
+        let kept = |v: &[String]| unique(v.iter().map(|s| mapped(s)));
         g.off = kept(&g.off);
         if g.routing != "manual" && g.off.len() == g.members.len() {
             g.off.clear()
@@ -119,8 +128,7 @@ impl Snapshot {
             }
         }
         g.pick = mapped(&g.pick);
-        g.classifier = mapped(&g.classifier);
-        if g.classifier == format!("group/{}", g.id) {
+        if g.classifier.trim().is_empty() || g.classifier == format!("group/{}", g.id) {
             g.classifier.clear()
         }
         if g.classifier.is_empty() {

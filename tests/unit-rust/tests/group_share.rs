@@ -62,7 +62,7 @@ fn share_errors() {
         assert_eq!(s.import(text).unwrap_err(), Error::Share(why))
     }
     assert_eq!(
-        s.import(r#"{"magpie":"routing-group","version":1,"group":{"members":["gone/n"]}}"#)
+        s.import(r#"{"magpie":"routing-group","version":1,"group":{"members":["gone/n"],"classifier":"gone/judge"}}"#)
             .unwrap_err(),
         Error::NoModels(vec!["gone/n".into()])
     );
