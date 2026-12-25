@@ -598,12 +598,12 @@ fn shared_days_are_read_in_a_fixed_order() {
     let (_tmp, env) = sandbox("portable");
     let root = env.locate().unwrap().unwrap();
     // Made last to first. Some file systems list them in that order, others by
-    // a hash, and the frozen copy is written first to last.
+    // a hash, which a few names could match by chance. Windows sorts them.
     for id in ["abcdef02", "abcdef01"] {
         let dir = root.join("usage-others").join(id);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("name"), format!("computer {id}")).unwrap();
-        for day in [3, 2, 1] {
+        for day in (1..=9).rev() {
             fs::write(
                 dir.join(format!("2026-01-0{day}.json")),
                 format!(
@@ -615,16 +615,16 @@ fn shared_days_are_read_in_a_fixed_order() {
     }
     let c = Control::default();
     let report = c.job(&env).import_legacy(false).unwrap();
-    assert!(report.contains("6 records, 0 bad lines"), "{report}");
+    assert!(report.contains("18 records, 0 bad lines"), "{report}");
     let db = SqliteLedger::open(&root.join("v2")).unwrap();
-    let read: Vec<_> = (1..=6)
+    let read: Vec<_> = (1..=18)
         .map(|id| db.request(id).unwrap().unwrap().record)
         .map(|r| format!("{} {}", r.computer, &r.time[..10]))
         .collect();
     db.close().unwrap();
     let expected: Vec<_> = ["abcdef01", "abcdef02"]
         .iter()
-        .flat_map(|id| (1..=3).map(move |day| format!("{id} 2026-01-0{day}")))
+        .flat_map(|id| (1..=9).map(move |day| format!("{id} 2026-01-0{day}")))
         .collect();
     assert_eq!(read, expected);
     assert_eq!(
