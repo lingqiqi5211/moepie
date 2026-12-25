@@ -169,6 +169,7 @@ impl Rules<'_> {
                     super::history::chat(self, &mut v);
                     if self.collect_chat() && v["stream"] != true {
                         v["stream"] = true.into();
+                        v["stream_options"] = json!({"include_usage":true});
                     }
                     if self.vendor == Cline && options.pin_upstream {
                         pin(self.model, &mut v);

@@ -48,9 +48,13 @@ fn token_names_stream_and_thinking_are_targeted() {
     );
     let both = json!({"max_tokens":10,"max_completion_tokens":8});
     assert_eq!(send("api.deepseek.com", "m", Chat, both.clone()), both);
+    let collected = send("dashscope.aliyuncs.com", "qwen", Chat, chat);
+    assert_eq!(collected["stream"], true);
+    assert_eq!(collected["stream_options"]["include_usage"], true);
+    let stream = json!({"stream":true,"stream_options":{"include_usage":false}});
     assert_eq!(
-        send("dashscope.aliyuncs.com", "qwen", Chat, chat)["stream"],
-        true
+        send("dashscope.aliyuncs.com", "qwen", Chat, stream.clone()),
+        stream
     );
     for host in [
         "openrouter.ai",

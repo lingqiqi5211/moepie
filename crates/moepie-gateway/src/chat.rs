@@ -226,19 +226,20 @@ pub(super) async fn generate(
     } else {
         rules
     };
-    let native_request = dest == client && (client != Protocol::Gemini || stream);
+    let native_request = dest == client
+        && (stream
+            || match client {
+                Protocol::Gemini => false,
+                Protocol::Chat => !rules.collect_chat(),
+                _ => true,
+            });
     let (payload, tools) = if native_request {
         let payload = match input {
             Some(input) => input.native(&model.upstream, client),
             None => body.to_vec(),
         };
         let names = Names::native(client, &payload);
-        let tools = if client == Protocol::Chat && !stream && rules.collect_chat() {
-            crate::translate::Tools::Cross(names, Default::default())
-        } else {
-            crate::translate::Tools::Native(names)
-        };
-        (payload, tools)
+        (payload, crate::translate::Tools::Native(names))
     } else {
         let mut ir = match request::for_upstream(client, dest, body) {
             Ok(ir) => ir,
