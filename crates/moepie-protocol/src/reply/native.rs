@@ -88,6 +88,14 @@ impl Responses {
         self
     }
 
+    /// Resume the identity and numbering already delivered to the client.
+    pub fn resume(mut self, id: &str, created: u64, next: u64) -> Self {
+        self.id = id.to_owned();
+        self.created = created;
+        self.next = next;
+        self
+    }
+
     pub fn failure(&mut self, out: &mut Vec<u8>, detail: &Value) {
         // A held item.done still belongs before the failure, without a
         // speculative final_answer phase.
