@@ -1,14 +1,11 @@
-//! Capabilities of the native Responses endpoint, independent of routing.
+//! API-key compatibility decisions. Keep transport and per-provider state in the gateway.
+mod headers;
+mod vendor;
+pub use headers::{Auth, both_refused, claude_header, coding_refused};
+pub use vendor::Rules;
+use vendor::azure;
+
 pub fn stores_responses(host: &str, path: &str, chat: Option<&str>) -> bool {
-    let azure = |name: &str| {
-        [
-            ".openai.azure.com",
-            ".cognitiveservices.azure.com",
-            ".services.ai.azure.com",
-        ]
-        .iter()
-        .any(|suffix| name.len() > suffix.len() && name.ends_with(suffix))
-    };
     host == "api.openai.com"
         || azure(host)
         || chat.is_some_and(azure)
