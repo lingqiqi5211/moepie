@@ -80,8 +80,8 @@ impl Event {
         counters(r.protocol, &v, usage);
         let mut c = Content::default();
         if data == b"[DONE]" {
-            c.terminal = true;
-            c.stop = true;
+            c.terminal = matches!(r.protocol, Protocol::Chat | Protocol::Messages);
+            c.stop = c.terminal;
         } else if opaque {
             c.visible = true;
         } else {

@@ -62,6 +62,9 @@ impl Reader {
         self.limit = n;
     }
 
+    pub fn waiting(&self) -> bool {
+        self.deadline.is_some()
+    }
     pub fn started(&mut self) {
         self.deadline = None;
     }

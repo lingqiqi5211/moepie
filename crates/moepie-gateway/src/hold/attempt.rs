@@ -30,6 +30,8 @@ struct Attempt {
     join: Join,
     guard: super::loops::Guard,
     looped: Option<Bytes>,
+    filter_stop: Option<(Fault, Bytes)>,
+    buffered: bool,
 }
 
 pub(super) async fn start(
@@ -45,6 +47,8 @@ pub(super) async fn start(
         join: Join::new(&rules),
         guard: Default::default(),
         looped: None,
+        filter_stop: None,
+        buffered: false,
         rules,
         usage: UsageAccumulator::default(),
         clock: Clock::default(),
@@ -54,6 +58,7 @@ pub(super) async fn start(
         closed: false,
         output: Vec::new(),
     };
+    let since = super::Instant::now();
     if a.join.continuing() {
         alive.mark_open();
     }
@@ -90,7 +95,8 @@ pub(super) async fn start(
                     && (a.visible
                         || e.content.stop
                         || a.thinking && (a.rules.last || !a.rules.hold_thinking)
-                        || a.output.len() > PREFIX)
+                        || a.output.len() > PREFIX
+                        || a.expired(since.elapsed()))
                 {
                     return a.pass(true);
                 }
@@ -111,6 +117,18 @@ pub(super) async fn start(
 }
 
 impl Attempt {
+    fn expired(&self, elapsed: super::Duration) -> bool {
+        let long = self.buffered
+            || self.thinking
+            || self.rules.streaming && self.rules.protocol != Protocol::Gemini;
+        let mut limit = super::Duration::from_secs(if long { 240 } else { 15 });
+        if self.reader.waiting()
+            && let Some(wait) = self.rules.first_wait
+        {
+            limit = limit.max(wait.saturating_add(super::Duration::from_secs(1)));
+        }
+        elapsed > limit
+    }
     fn finished(&self) -> bool {
         self.terminal || !self.rules.whole && self.rules.protocol == Protocol::Chat
     }
@@ -126,6 +144,9 @@ impl Attempt {
         if c.text || c.tool || c.thought || c.terminal {
             self.reader.started();
         }
+        self.buffered |= e.kind == "response.metadata"
+            && b.windows(b"\"safety_buffering\"".len())
+                .any(|w| w == b"\"safety_buffering\"");
         self.visible |= c.visible;
         self.thinking |= c.thinking;
         self.terminal |= c.terminal;
@@ -136,9 +157,21 @@ impl Attempt {
         self.closed = true;
         let error = self.status >= 400;
         let marked = self.headers.contains_key("x-magpie-named-status");
-        let inspect = error || marked || b.len() <= PREFIX;
-        if inspect && let Ok(v) = serde_json::from_slice(&b) {
+        let mut inspect = error || marked || b.len() <= PREFIX;
+        if !inspect {
+            // Skip generated values without decoding them. Only an error envelope
+            // warrants handing a large body to the outage parser.
+            match super::whole::metadata(&b, self.rules.protocol, &mut self.usage) {
+                Some(problem) => inspect = problem,
+                None if self.rules.whole => {
+                    return Held::Failed(self.failure(Failed::Cut, None, b, alive.committed()));
+                }
+                None => (),
+            }
+        } else if let Ok(v) = serde_json::from_slice(&b) {
             events::counters(self.rules.protocol, &v, &mut self.usage);
+        } else if !error && self.rules.whole && !b.is_empty() {
+            return Held::Failed(self.failure(Failed::Cut, None, b, alive.committed()));
         }
         if inspect && let Some(mut f) = fault(self.rules.vendor, self.status, &self.headers, &b) {
             if self
@@ -285,6 +318,12 @@ struct Delivery {
 }
 impl Delivery {
     fn finish(&mut self, ended: Ended, failure: Option<Failure>) {
+        if ended == Ended::Complete
+            && let Some((f, b)) = self.attempt.filter_stop.take()
+        {
+            let refusal = self.attempt.failure(Failed::Refused, Some(f), b, false);
+            return self.finish(Ended::Failed, Some(refusal));
+        }
         if let Some(done) = self.done.take() {
             let a = &self.attempt;
             let usage = a.usage.snapshot();
@@ -333,9 +372,16 @@ impl Delivery {
         match a.reader.next(true).await {
             Piece::Event(b) => {
                 a.reader.passing();
-                let (e, problem) = a.observe(&b);
+                let (mut e, problem) = a.observe(&b);
                 if problem == Some(Failed::Looped) {
                     a.looped = Some(b.clone());
+                } else if problem == Some(Failed::Refused)
+                    && e.content.stop
+                    && !a.join.can_hand_over()
+                    && let Some(f) = e.fault.take()
+                {
+                    // No successor. Preserve the native stop and any trailing usage.
+                    a.filter_stop = Some((f, b.clone()));
                 } else if let Some(k) = problem {
                     return self.fail(k, e.fault, b);
                 }

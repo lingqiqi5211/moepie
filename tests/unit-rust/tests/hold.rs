@@ -8,6 +8,8 @@ use moepie_protocol::Protocol::{self, *};
 use std::{io, time::Duration};
 use tokio::{sync::oneshot, time::Instant};
 
+#[path = "hold/http.rs"]
+mod http;
 #[path = "hold/lifecycle.rs"]
 mod lifecycle;
 #[path = "hold/loops.rs"]
@@ -257,7 +259,7 @@ async fn held_thinking_last_member_and_after_text() {
     let mut r = rules(Chat);
     r.last = true;
     let (out, o) = collect(ready(attempt(b, r).await)).await;
-    assert!(out.starts_with(THINK.as_bytes()));
+    assert_eq!(out, format!("{THINK}{FILTER}"));
     assert_eq!(o.ended, Ended::Failed);
     assert!(o.splice.is_none());
     let mut last = rules(Chat);
@@ -294,13 +296,18 @@ async fn open_error_and_large_success() {
     );
     drop(p);
     let large = format!(
-        "{{\"choices\":[{{\"message\":{{\"content\":\"{}\"}}}}]}}",
+        "{{\"choices\":[{{\"message\":{{\"content\":\"{}\"}}}}],\"usage\":{{\"completion_tokens\":33}}}}",
         "y".repeat(2 << 20)
     );
+    let (out, o) = collect(ready(attempt(large.clone(), rules(Chat)).await)).await;
+    assert_eq!(out, large);
+    assert_eq!(o.usage.output, Some(33));
+    let huge = format!(
+        "{{\"padding\":\"{}\",\"error\":{{\"code\":429}}}}",
+        "z".repeat(1 << 20)
+    );
     assert_eq!(
-        collect(ready(attempt(large.clone(), rules(Chat)).await))
-            .await
-            .0,
-        large
+        failed(attempt(huge, rules(Chat)).await).effective_status,
+        429
     );
 }

@@ -38,4 +38,4 @@ This is a test plan for `53919f2f82` (0.1.17). Rust names below are planned test
 
 ## Resume here
 
-Native JSON after keepalive now uses the existing stream, with an output limit. Next verify Go differential results, cancellation over HTTP, mutation checks, and the two platform gates.
+Native JSON after keepalive, late filter stops, large JSON counters, cancellation over HTTP and safety buffering are covered. Next compare the Go oracle and run the mutation and platform checks.

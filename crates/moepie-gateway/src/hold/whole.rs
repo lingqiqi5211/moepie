@@ -5,6 +5,46 @@ use serde_json::{Value, json};
 use std::io::{self, Write};
 
 type Result<T> = std::result::Result<T, Failed>;
+
+/// Borrow large fields so successful output never enters error-text matching.
+pub(super) fn metadata(
+    b: &[u8],
+    wire: Protocol,
+    counts: &mut moepie_protocol::reply::UsageAccumulator,
+) -> Option<bool> {
+    use serde_json::value::RawValue;
+    #[derive(serde::Deserialize)]
+    struct Envelope<'a> {
+        #[serde(borrow)]
+        usage: Option<&'a RawValue>,
+        #[serde(rename = "usageMetadata", borrow)]
+        gemini: Option<&'a RawValue>,
+        #[serde(borrow)]
+        error: Option<&'a RawValue>,
+        #[serde(borrow)]
+        status: Option<&'a RawValue>,
+        #[serde(borrow)]
+        stop_reason: Option<&'a RawValue>,
+        #[serde(borrow, rename = "promptFeedback")]
+        feedback: Option<&'a RawValue>,
+    }
+    let env: Envelope = serde_json::from_slice(b).ok()?;
+    if let Some(c) = env.usage.or(env.gemini)
+        && let Ok(v) = serde_json::from_str(c.get())
+    {
+        counts.update(wire, &v);
+    }
+    Some(
+        env.error.is_some()
+            || env
+                .status
+                .is_some_and(|s| matches!(s.get(), "\"failed\"" | "\"incomplete\""))
+            || env.stop_reason.is_some_and(|s| s.get() == "\"refusal\"")
+            || env
+                .feedback
+                .is_some_and(|s| s.get().contains("\"blockReason\"")),
+    )
+}
 struct Stream<'a> {
     out: Vec<u8>,
     limit: usize,
