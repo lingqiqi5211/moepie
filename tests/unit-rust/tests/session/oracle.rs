@@ -110,14 +110,24 @@ fn session_reference() {
     let mut reverse = HashMap::new();
     for line in data.lines() {
         let r: Row = serde_json::from_str(line).unwrap();
-        let s = r.identify();
-        let key = s.key("", "p");
-        assert_eq!(*forward.entry(r.id.clone()).or_insert(key), key);
-        assert_eq!(reverse.entry(key).or_insert_with(|| r.id.clone()), &r.id);
-        if let Some(id) = &r.ruled {
-            let routed = s.routing_key("", "group/root", true);
-            assert_eq!(*forward.entry(id.clone()).or_insert(routed), routed);
-            assert_eq!(reverse.entry(routed).or_insert_with(|| id.clone()), id);
+        let mut s = r.identify();
+        let key = s.routing_key("", "p", false);
+        // The old ID ignored helper metadata. Verify that partition too,
+        // then require a one-to-one match for (old ID, helper kind).
+        let kind = std::mem::take(&mut s.kind);
+        let plain = s.key("", "p");
+        let routed = s.routing_key("", "group/root", true);
+        s.kind = kind;
+        for (id, base, actual) in std::iter::once((&r.id, plain, key)).chain(
+            r.ruled
+                .as_ref()
+                .map(|id| (id, routed, s.routing_key("", "group/root", true))),
+        ) {
+            for (kind, value) in [("", base), (r.kind.as_str(), actual)] {
+                let pair = (id.clone(), kind.to_owned());
+                assert_eq!(*forward.entry(pair.clone()).or_insert(value), value);
+                assert_eq!(reverse.entry(value).or_insert_with(|| pair.clone()), &pair);
+            }
         }
         r.check_policy(key, s.turn);
     }

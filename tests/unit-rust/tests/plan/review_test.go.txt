@@ -1,0 +1,133 @@
+package gateway
+
+import (
+	"encoding/json"
+	"fmt"
+	"math/rand"
+	"net/http"
+	"os"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/yetone/magpie/internal/provider"
+)
+
+// Keep the inputs alongside the observations. The differences concern
+// cross-request state that cannot be seen in one serve response.
+type planReview struct {
+	ID, Helper, Agent, Lead, Spread, First, Next string
+	ImageA, ImageB                              string
+	Tokens, Write, Input, Hour                 int
+	Answered, Cold, Age                        int64
+	Rotate, Collision, Auto, Ruled             bool
+}
+
+func TestPlanReview(t *testing.T) {
+	seed, _ := strconv.ParseInt(os.Getenv("PLAN_SEED"), 10, 64)
+	if seed == 0 {
+		seed = 5391904
+	}
+	rng := rand.New(rand.NewSource(seed))
+	f, err := os.Create(os.Getenv("PLAN_OUT") + ".review")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	enc := json.NewEncoder(f)
+	for i := range 8 {
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			fresh(t)
+			x := planReview{ID: fmt.Sprintf("case%d", i), Helper: []string{"thread_title", "summary"}[i%2],
+				Agent: fmt.Sprint("worker", rng.Intn(100)), Tokens: 150000 + rng.Intn(500), Write: 4096 + rng.Intn(500),
+				Rotate: i%2 == 0, Auto: i%4 < 2, Age: 1800001 + rng.Int63n(500)}
+			x.history(t)
+			x.openings()
+			x.weight()
+			if err := enc.Encode(x); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func (x *planReview) history(t *testing.T) {
+	g := provider.Group{ID: x.ID, Rules: []provider.Rule{{Use: "a/x", Tokens: 1}}}
+	image := func(id string) string {
+		return fmt.Sprintf(`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://image.invalid/%s"}}]}]}`, id)
+	}
+	parse := func(body string) *Request {
+		r, err := parseRequest(provider.Chat, []byte(body), false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	x.ImageA, x.ImageB = image(x.ID+"a"), image(x.ID+"b")
+	x.Collision = ruleKey(g, nil, parse(x.ImageA)) == ruleKey(g, nil, parse(x.ImageB))
+	req := parse(`{"messages":[{"role":"user","content":"build"}]}`)
+	key := ruleKey(g, nil, req)
+	clock := ruleClock
+	defer func() { ruleClock, planComplete = clock, nil }()
+	at := int64(1)
+	ruleClock = func() time.Time { return time.UnixMilli(at) }
+	ruleFor(key, g, nil, req, "", nil)
+	at = 2
+	planComplete = func() {
+		at = 3
+		ruleAnswered(key, Usage{Input: x.Tokens, CacheWrite1h: x.Write}, time.Hour)
+	}
+	ruleFor(key, g, nil, req, "", nil)
+	turnRules.Lock()
+	tr := turnRules.m[key]
+	turnRules.Unlock()
+	x.Input, x.Hour, x.Answered, x.Cold = tr.input, tr.hour.tokens, tr.answered.UnixMilli(), tr.cold.Milliseconds()
+	g.Routing = provider.Manual
+	if x.Auto {
+		g.Effort = provider.EffortAuto
+	}
+	x.Ruled = g.Live().Ruled()
+}
+
+func (x *planReview) openings() {
+	h := http.Header{}
+	h.Set("x-claude-code-session-id", x.ID)
+	cs := []candidate{{rest: "a", model: "m"}, {rest: "b", model: "m"}}
+	pl := planned{order: []Weighed{{}, {}}}
+	scope := "group/" + x.ID
+	now := time.Now()
+	sticks.Lock()
+	sticks.m = map[string]stick{stickKey(scope+"|build", h, nil): {who: "b", model: "m", at: now}}
+	h.Set("x-codex-turn-metadata", fmt.Sprintf(`{"thread_source":%q}`, x.Helper))
+	sticks.m[stickKey(scope+"|summary", h, nil)] = stick{who: "a", model: "m", at: now.Add(time.Millisecond)}
+	sticks.m[stickKey(scope+"|old", h, nil)] = stick{who: "a", model: "m", at: now.Add(-time.Duration(x.Age)*time.Millisecond)}
+	sticks.Unlock()
+	h.Del("x-codex-turn-metadata")
+	h.Set("x-claude-code-agent-id", x.Agent)
+	lead, _ := withLead(stickKey(scope+"|build", h, nil), cs, pl)
+	x.Lead = lead[0].rest
+	sticks.Lock()
+	sticks.m = map[string]stick{scope + "|build|one": {who: "a", model: "m", at: now}}
+	sticks.opening = map[string]stick{}
+	sticks.Unlock()
+	spread, _ := leastHeld(scope+"|different", scope+"|different|two", cs, pl, !x.Rotate)
+	x.Spread = spread[0].rest
+}
+
+func (x *planReview) weight() {
+	ids := []string{"a/x", "b/z"}
+	g := provider.Group{ID: x.ID, Routing: provider.Weighted, Members: ids}
+	cs := []candidate{{rest: "a", model: "x"}, {rest: "b", model: "z"}}
+	var ms []provider.Member
+	for i, id := range ids {
+		cs[i].p.ID = cs[i].rest
+		cs[i].seats = []wrrSeat{{"group/" + x.ID, id}}
+		ms = append(ms, provider.Member{ID: id, Path: []string{id}, Provider: cs[i].p, Model: cs[i].model})
+	}
+	picked := weightedUnits(g, ids, cs, false)[0]
+	weightedKept(cs[picked], cs[1])
+	kept := []candidate{cs[1], cs[0]}
+	out, _ := ruleOver(&RuleHit{Use: ids[0]}, ms, kept, planned{order: []Weighed{{}, {}}}, &Affinity{Kept: true})
+	x.First = out[0].rest
+	x.Next = cs[weightedUnits(g, ids, cs, true)[0]].rest
+}

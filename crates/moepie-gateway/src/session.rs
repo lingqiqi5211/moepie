@@ -49,7 +49,7 @@ pub struct Session {
     pub turn_id: String,
     pub thread_id: String,
     pub installation_id: String,
-    native: String,
+    rule_conversation: [u8; 32],
     conversation: [u8; 32],
     words: [u8; 32],
     prompt: [u8; 32],
@@ -103,7 +103,13 @@ impl Session {
         let kind = call_kind(headers, &meta.thread_source);
         let agent = short(get("x-claude-code-agent-id"), 128);
         let parent_agent = short(get("x-claude-code-parent-agent-id"), 128);
-        let (turn, words) = inspect(request);
+        let (turn, words, text_opening) = inspect(request);
+        // A later caption must not change the identity of an image opening.
+        let rule_conversation = if native.is_empty() && !text_opening {
+            conversation
+        } else {
+            digest(&[native.as_bytes(), &words])
+        };
         Self {
             turn,
             words,
@@ -111,7 +117,7 @@ impl Session {
             subagent_parent: subagent_parent(headers, &meta, id),
             kind,
             conversation,
-            native: native.into(),
+            rule_conversation,
             agent: (!agent.is_empty()).then(|| agent.to_owned()),
             parent_agent: (!agent.is_empty() && !parent_agent.is_empty())
                 .then(|| parent_agent.to_owned()),
@@ -130,7 +136,14 @@ impl Session {
     /// Opening words partition ruled routes, never the conversation digest
     /// or the scope used to look up the lead of a subagent.
     pub fn routing_key(&self, key_id: &str, scope: &str, ruled: bool) -> SessionKey {
-        let mut key = self.key(key_id, scope);
+        // A helper may reuse both the main conversation ID and its first
+        // words. Its separate routing identity cannot replace the lead.
+        let root = if self.kind.is_empty() {
+            self.conversation
+        } else {
+            digest(&[b"helper", &self.conversation, self.kind.as_bytes()])
+        };
+        let mut key = self.scoped(key_id, scope, root);
         if ruled {
             key.lead_scope = Some(key.scope);
             key.scope = digest(&[&key.scope, &self.words]);
@@ -149,11 +162,7 @@ impl Session {
     }
 
     pub fn rule_key(&self, key_id: &str, group: &str) -> SessionKey {
-        self.scoped(
-            key_id,
-            group,
-            digest(&[self.native.as_bytes(), &self.words]),
-        )
+        self.scoped(key_id, group, self.rule_conversation)
     }
 
     fn scoped(&self, key_id: &str, scope: &str, root: [u8; 32]) -> SessionKey {
@@ -431,7 +440,7 @@ fn prompt_digest(id: &str, req: &Request) -> [u8; 32] {
     hash.finalize().into()
 }
 
-fn inspect(req: &Request) -> (Turn, [u8; 32]) {
+fn inspect(req: &Request) -> (Turn, [u8; 32], bool) {
     let mut turn = Turn::default();
     let (mut answered, mut results) = (false, false);
     let mut first = None;
@@ -494,7 +503,12 @@ fn inspect(req: &Request) -> (Turn, [u8; 32]) {
         }
         h.finalize().into()
     });
-    (turn, words)
+    let text_opening = first.is_some_and(|m| {
+        m.parts
+            .iter()
+            .any(|p| matches!(&p.content, Content::Text(t) if !t.trim().is_empty()))
+    });
+    (turn, words, text_opening)
 }
 
 fn user_words(text: &str) -> Cow<'_, str> {

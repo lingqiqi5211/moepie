@@ -4,6 +4,10 @@ mod seals;
 pub use seals::SealKind;
 mod store;
 
+#[cfg(test)]
+#[path = "../../../tests/unit-rust/src/private/affinity.rs"]
+mod tests;
+
 use crate::{
     plan::{Candidate, Credential},
     session::{SessionKey, Turn, host},
@@ -115,18 +119,24 @@ impl<T, K: Copy + Eq + std::hash::Hash> Recent<T, K> {
         let ((at, _), item) = self.entries.get(&key)?;
         recent(now, *at, KEEP).then_some(item)
     }
-    fn remove(&mut self, key: K) {
-        if let Some(((_, rank), _)) = self.entries.remove(&key) {
-            self.order.remove(&rank);
-        }
+    fn remove(&mut self, key: K) -> Option<i64> {
+        let ((at, rank), _) = self.entries.remove(&key)?;
+        self.order.remove(&rank);
+        Some(at)
     }
     fn put(&mut self, key: K, at: i64, item: T) {
-        self.remove(key);
+        self.put_with(key, at, item, |_, _| {});
+    }
+    fn put_with(&mut self, key: K, at: i64, item: T, mut removed: impl FnMut(K, i64)) {
+        if let Some(old) = self.remove(key) {
+            removed(key, old);
+        }
         while let Some((_, &first)) = self.order.first_key_value() {
             if self.order.len() < LIMIT && self.get(first, at).is_some() {
                 break;
             }
-            self.remove(first);
+            let old = self.remove(first).expect("ordered entry");
+            removed(first, old);
         }
         self.sequence = self.sequence.wrapping_add(1);
         self.order.insert(self.sequence, key);
@@ -137,10 +147,20 @@ impl<T, K: Copy + Eq + std::hash::Hash> Recent<T, K> {
 #[derive(Default)]
 struct Table {
     answers: Recent<Answer>,
+    leads: policy::Leads,
     opening: Recent<Answer>,
     rules: Recent<RuleState>,
     refused: seals::Refusals,
     revision: u64,
+}
+
+impl Table {
+    fn answer(&mut self, key: SessionKey, answer: Answer) {
+        let at = answer.at;
+        self.answers
+            .put_with(key, at, answer, |k, time| self.leads.remove(k, time));
+        self.leads.insert(key, at);
+    }
 }
 
 /// Completion facts for one successfully delivered answer.
@@ -199,7 +219,7 @@ impl Affinity {
         }
         answer.hour.update(usage, now);
         t.opening.remove(key);
-        t.answers.put(key, now, answer);
+        t.answer(key, answer);
         self.changed(&mut t);
     }
 
@@ -214,7 +234,8 @@ impl Affinity {
         if let Some((_, last)) = t.answers.entries.get(&key)
             && last.same_vendor(candidate)
         {
-            t.answers.remove(key);
+            let at = t.answers.remove(key).expect("matched answer");
+            t.leads.remove(key, at);
             self.changed(&mut t);
         }
     }
@@ -386,7 +407,15 @@ impl Affinity {
             t.opening.put(key, answer.at, answer);
         }
         for rule in rules {
-            if let (Some(key), Some(state)) = (rule.key, rule.decision.pending.take()) {
+            if let (Some(key), Some(mut state)) = (rule.key, rule.decision.pending.take()) {
+                // A previous request can finish after the preview. Only
+                // rule_answered owns these fields, including cache expiry.
+                if let Some(current) = t.rules.get(key, state.at) {
+                    state.input = current.input;
+                    state.answered = current.answered;
+                    state.cold = current.cold;
+                    state.hour = current.hour.clone();
+                }
                 t.rules.put(key, state.at, state);
                 self.changed(&mut t);
             }

@@ -41,7 +41,7 @@ impl Saved {
             if !answer.key.is_empty() && recent(now, answer.at, KEEP) {
                 answer.at = answer.at.min(now);
                 answer.hour.at = answer.hour.at.min(now);
-                table.answers.put(key, answer.at, answer);
+                table.answer(key, answer);
             }
         }
         for (key, mut state) in self.rules {

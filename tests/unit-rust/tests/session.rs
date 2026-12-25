@@ -1,3 +1,5 @@
+#[path = "session/leads.rs"]
+mod leads;
 #[path = "session/oracle.rs"]
 mod oracle;
 #[path = "session/ownership.rs"]
@@ -24,6 +26,7 @@ use moepie_gateway::{
     session::{Session, Turn},
 };
 use moepie_protocol::{Protocol, ir::Request, request::parse};
+use serde_json::json;
 use std::sync::Arc;
 
 fn completion(
@@ -110,6 +113,41 @@ fn ruled_openings_and_paths_are_distinct() {
     };
     let route = |s: Session| s.routing_key("caller", "group/team", true);
     assert_ne!(route(image("one")), route(image("two")));
+    let (a, b) = (image("one"), image("two"));
+    assert_ne!(a.rule_key("caller", "team"), b.rule_key("caller", "team"));
+    let nested = |s: &Session| s.rule_path_key("caller", "team", &["child".into()]);
+    assert_ne!(nested(&a), nested(&b));
+    assert_eq!(nested(&a), nested(&image("one")));
+}
+
+#[test]
+fn whitespace_image_openings_use_the_original_item() {
+    let key = |url| {
+        let body = json!({"messages":[{"role":"user","content":[{"type":"text","text":"  "},{"type":"image_url","image_url":{"url":url}}]}]});
+        identify(Protocol::Chat, &body.to_string()).rule_key("", "team")
+    };
+    assert_ne!(
+        key("https://image.invalid/a"),
+        key("https://image.invalid/b")
+    );
+}
+
+#[test]
+fn a_text_followup_keeps_the_image_opening_history() {
+    let image = json!({"role":"user","content":[{"type":"image_url","image_url":{"url":"https://image.invalid/one"}}]});
+    let key = |messages| {
+        identify(
+            Protocol::Chat,
+            &serde_json::json!({"messages":messages}).to_string(),
+        )
+        .rule_key("", "team")
+    };
+    assert_eq!(
+        key(json!([image])),
+        key(
+            json!([image,{"role":"assistant","content":"ok"},{"role":"user","content":"describe"}])
+        )
+    );
 }
 
 #[test]

@@ -4,7 +4,36 @@ use crate::{
     session::{SessionKey, Turn},
 };
 use moepie_core::routes::{Mode, Plan, Scheduler, Strategy};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+
+type Digest = [u8; 32];
+
+// One entry per ruled, non-agent answer. Rebuilt on load, removed with the
+// answer on replacement, eviction or forget, so it shares the 4096 limit.
+#[derive(Default)]
+pub(super) struct Leads(BTreeSet<(Digest, Digest, i64, Digest)>);
+
+impl Leads {
+    pub(super) fn insert(&mut self, key: SessionKey, at: i64) {
+        if let Some(scope) = key.lead_scope
+            && key.lead.is_none()
+        {
+            self.0.insert((scope, key.conversation, at, key.scope));
+        }
+    }
+    pub(super) fn remove(&mut self, key: SessionKey, at: i64) {
+        if let Some(scope) = key.lead_scope {
+            self.0.remove(&(scope, key.conversation, at, key.scope));
+        }
+    }
+    fn latest(&self, mut key: SessionKey) -> Option<SessionKey> {
+        let scope = key.lead_scope?;
+        let first = (scope, key.conversation, i64::MIN, [0; 32]);
+        let last = (scope, key.conversation, i64::MAX, [255; 32]);
+        key.scope = self.0.range(first..=last).next_back()?.3;
+        Some(key)
+    }
+}
 
 const HELD_FOR: i64 = 1_800_000;
 #[derive(Default)]
@@ -263,22 +292,26 @@ impl Affinity {
 
 fn opening(t: &Table, key: SessionKey, cs: &[Candidate], now: i64, spread: bool) -> Option<usize> {
     if spread && let Some(conversation) = key.lead {
-        // Ruled conversations can have different opening words. Look up the
-        // most recent lead in the same caller/group without storing aliases.
-        let lead_key = t.answers.order.values().rev().find(|k| {
-            k.conversation == conversation
-                && k.lead.is_none()
-                && k.lead_scope.unwrap_or(k.scope) == key.lead_scope.unwrap_or(key.scope)
-        })?;
-        let lead = t.answers.get(*lead_key, now)?;
-        if !recent(now, lead.at, HELD_FOR) {
-            return None;
-        }
+        let parent = SessionKey {
+            conversation,
+            lead: None,
+            ..key
+        };
+        let lookup = |k| {
+            t.answers
+                .get(k, now)
+                .filter(|a| recent(now, a.at, HELD_FOR))
+        };
+        // Keep the old exact opening when available. Different opening
+        // words share a parent only in a ruled group.
+        let lead = lookup(parent).or_else(|| lookup(t.leads.latest(parent)?))?;
         return (1..cs.len()).find(|&i| lead.exact(&cs[i]) && ready(&cs[0], &cs[i], true));
     }
     let mut held = HashMap::new();
     for (k, (_, answer)) in t.answers.entries.iter().chain(&t.opening.entries) {
-        if k.scope == key.scope && recent(now, answer.at, HELD_FOR) && !(spread && k.lead.is_some())
+        if k.lead_scope.unwrap_or(k.scope) == key.lead_scope.unwrap_or(key.scope)
+            && recent(now, answer.at, HELD_FOR)
+            && !(spread && k.lead.is_some())
         {
             *held
                 .entry((&answer.key, &answer.model, &answer.effort))

@@ -47,8 +47,15 @@ inject('provider/codex_credits.go', [
     ('user != "" && !CodexCredits(user)', 'user == "owner" && PlanCredits'),
     ('func CodexCreditsLast(user string) bool {', '''func CodexCreditsLast(user string) bool {
     if PlanProviders != nil { return PlanLast && user == "owner" }''')])
-inject('provider/models.go', [('func (p Provider) Efforts(model string) []string {', '''func (p Provider) Efforts(model string) []string {
-    if PlanProviders != nil { return []string{"low", "high"} }''')])
+# Supply an observed listing and deliver the preceding turn after the read.
+inject('gateway/rules.go', [('defer noteRules() // once turnRules is let go\n\tturnRules.Lock()\n\tdefer turnRules.Unlock()\n\tinput, answered, hour :=', '''if planComplete != nil { planComplete() }
+    defer noteRules() // once turnRules is let go
+    turnRules.Lock()
+    defer turnRules.Unlock()
+    input, answered, hour :=''')], 'var planComplete func()')
+inject('provider/models.go', [('func (p Provider) Serving(model string) func(KeyAccount) bool {', '''func (p Provider) Serving(model string) func(KeyAccount) bool {
+    if PlanUnlisted && p.ID == "a" { return func(KeyAccount) bool { return false } }'''), ('func (p Provider) Efforts(model string) []string {', '''func (p Provider) Efforts(model string) []string {
+    if PlanProviders != nil { return []string{"low", "high"} }''')], 'var PlanUnlisted bool')
 inject('gateway/cap_careful.go', [('func readCareful(ctx context.Context, ps []provider.Provider, models []string) {', '''func readCareful(ctx context.Context, ps []provider.Provider, models []string) {
     if provider.PlanProviders != nil { return }''')])
 inject('gateway/provider_budget.go', [('bs := p.BudgetsOn()', '''if provider.PlanProviders != nil { return planReads }
@@ -83,6 +90,6 @@ var planLeft func([]Weighed)
 var planObserve func([]candidate, string, *RuleHit, []NestedRule, []provider.Member)
 var planError func(int, string)
 ''')
-for name in ['reference', 'matrix']:
+for name in ['reference', 'matrix', 'review']:
     replace[str(root / 'gateway' / ('plan_' + name + '_test.go'))] = str(here / (name + '_test.go.txt'))
 (out / 'overlay.json').write_text(json.dumps({'Replace': replace}))
