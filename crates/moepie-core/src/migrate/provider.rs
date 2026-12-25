@@ -1,6 +1,6 @@
 //! Project a legacy file through the same validation as an ordinary 4a edit.
 use super::{Error, Result, attribution::subscriptions, locate::exists};
-use crate::providers::{Protocol, ProviderSet, ProviderSettings};
+use crate::providers::{Protocol, ProviderError, ProviderKey, ProviderSet, ProviderSettings};
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
@@ -39,7 +39,7 @@ pub(super) struct Clear {
 pub(super) struct Converted {
     pub bytes: Vec<u8>,
     pub links: Links,
-    pub paused: BTreeMap<String, Vec<Value>>,
+    pub paused: BTreeMap<String, Vec<ProviderKey>>,
     pub attribution: super::Attribution,
     pub metadata: Vec<u8>,
     pub disabled: Vec<(usize, Raw)>,
@@ -203,7 +203,8 @@ fn isolated(id: &str, raw: &RawValue) -> Option<ProviderSettings> {
             }
         }
     }
-    validate(&draft).is_some().then_some(draft)
+    validate(&draft).ok()?;
+    Some(draft)
 }
 
 /// How 0.1.x names an account or a key in its settings.
@@ -289,13 +290,16 @@ fn unsafe_address(p: &Value) -> bool {
     })
 }
 
-fn validate(p: &ProviderSettings) -> Option<ProviderSettings> {
+fn validate(p: &ProviderSettings) -> std::result::Result<ProviderSettings, ProviderError> {
     let bytes = serde_json::to_vec(&ProviderSet {
         version: ProviderSet::VERSION,
         providers: vec![p.clone()],
     })
-    .ok()?;
-    ProviderSet::parse(&bytes).ok()?.providers.pop()
+    .map_err(|_| ProviderError::Invalid)?;
+    ProviderSet::parse(&bytes)?
+        .providers
+        .pop()
+        .ok_or(ProviderError::Invalid)
 }
 
 fn project(p: &Value, fields: &str) -> Value {
@@ -313,7 +317,7 @@ fn project(p: &Value, fields: &str) -> Value {
 struct One {
     provider: ProviderSettings,
     map: BTreeMap<String, String>,
-    paused: Vec<Value>,
+    paused: Vec<ProviderKey>,
     notes: Vec<&'static str>,
 }
 fn convert_one(raw: &RawValue, p: &Value) -> Option<One> {
@@ -330,7 +334,6 @@ fn convert_one(raw: &RawValue, p: &Value) -> Option<One> {
     let listed = listed_keys(p)?;
     let mut map = BTreeMap::new();
     let mut notes = Vec::new();
-    let mut paused = Vec::new();
     if vertex {
         if !listed.is_empty() {
             notes.push("dropped Vertex API keys (project credentials only)");
@@ -349,23 +352,24 @@ fn convert_one(raw: &RawValue, p: &Value) -> Option<One> {
         if repeated {
             notes.push("dropped repeated API keys");
         }
-        let all_off = unique.first().is_some_and(|(_, on)| !on);
-        let keys = convert_keys(p, unique, &mut map, &aliases, &mut notes)?;
-        // Version 1 requires an enabled first key. Keep the endpoint and
-        // retain every stopped credential privately without promoting one.
-        if all_off {
-            notes.push("all keys paused, kept privately in paused-keys.json");
-            paused = keys;
-        } else {
-            doc["keys"] = Value::Array(keys);
-        }
+        doc["keys"] = Value::Array(convert_keys(p, unique, &mut map, &aliases, &mut notes)?);
     }
     let mut out: ProviderSettings = serde_json::from_slice(&serde_json::to_vec(&doc).ok()?).ok()?;
     let mut fields: Fields = serde_json::from_str(raw.get()).ok()?;
     keep_extra_body(&mut out, &mut fields);
     keep_later_settings(&mut out, &mut fields);
     keep_account_settings(&mut out, p, &map)?;
-    let provider = validate(&out)?;
+    let (provider, paused) = match validate(&out) {
+        Ok(provider) => (provider, Vec::new()),
+        // check_keys returns LastKey only after checking every credential.
+        // Resume validation of the provider without activating any of them.
+        Err(error) if matches!(error.kind(), ProviderError::LastKey) => {
+            let paused = std::mem::take(&mut out.keys);
+            notes.push("all keys paused, kept privately in paused-keys.json");
+            (validate(&out).ok()?, paused)
+        }
+        Err(_) => return None,
+    };
     attributable(&provider).then_some(One {
         provider,
         map,
@@ -527,7 +531,7 @@ fn keep_extra_body(out: &mut ProviderSettings, fields: &mut Fields) {
         };
         draft.extra_body.insert(format!("{force}{name}"), value);
         // Unusable names were ignored before as well.
-        if let Some(draft) = validate(&draft) {
+        if let Ok(draft) = validate(&draft) {
             out.extra_body = draft.extra_body;
         }
     }

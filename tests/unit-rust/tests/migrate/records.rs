@@ -133,6 +133,24 @@ fn padded_key_keeps_its_proxy_and_history() {
 }
 
 #[test]
+fn padded_key_prefers_overrides_under_the_trimmed_fingerprint() {
+    let raw = "f2ec3a6612";
+    let p = json!({"id":"r","chat":CHAT,"keys":[{"key":" synthetic-value-one "}],
+        "accountProxies":{raw:"http://raw.invalid",ID:"direct"},
+        "accountModels":{raw:["raw"],ID:["trimmed"]},
+        "accountConcurrency":{raw:7,ID:3}});
+    let (_tmp, v2) = import(p, "r", &[]);
+    let data = json(v2.join("providers.json"));
+    let key = &data["providers"][0]["keys"][0];
+    assert_eq!(key["proxy"], "direct");
+    assert_eq!(key["models"], json!(["trimmed"]));
+    assert_eq!(key["maxConcurrency"], 3);
+    let ids = json(v2.join("key-ids.json"));
+    assert_eq!(ids["r"][raw], key["id"]);
+    assert_eq!(ids["r"][ID], key["id"]);
+}
+
+#[test]
 fn account_settings_use_the_cleaned_values() {
     let p = json!({"id":"claude","accountModels":{"Alice":[],"Bob":[" m1 ","","m1"]},"accountProxies":{"Alice":"  ","Bob":" direct "},"accountConcurrency":{"Alice":5000,"Bob":-3}});
     let (_tmp, v2) = import(p, "claude", &[]);
@@ -193,6 +211,67 @@ fn paused_only_keys_never_become_active_or_erase_endpoints() {
             .unwrap()
             .contains("paused-keys.json")
     );
+}
+
+#[test]
+fn paused_keys_round_trip_through_provider_key() {
+    use moepie_core::providers::ProviderKey;
+    let until = "2030-01-02T00:00:00Z";
+    let p = json!({"id":"r","chat":CHAT,"keys":[
+        {"key":"synthetic-value-one","off":true,"offUntil":until,"weight":4},
+        {"key":"synthetic-two","off":true}],"accountProxies":{ID:"direct"}});
+    let (_tmp, v2) = import(p, "r", &[]);
+    let paused: std::collections::BTreeMap<String, Vec<ProviderKey>> =
+        serde_json::from_slice(&fs::read(v2.join("paused-keys.json")).unwrap()).unwrap();
+    let keys = &paused["r"];
+    assert_eq!(keys.len(), 2);
+    assert!(keys.iter().all(|k| !k.enabled));
+    assert_eq!(keys[0].id, key_of_call(&v2));
+    assert_eq!(keys[0].weight, 4);
+    assert_eq!(keys[0].off_until.as_deref(), Some(until));
+    assert_eq!(keys[0].proxy.as_deref(), Some("direct"));
+    assert_eq!(keys[1].weight, 0);
+    assert!(keys[1].off_until.is_none());
+    assert_eq!(
+        json(v2.join("providers.json"))["providers"][0]["keys"],
+        json!([])
+    );
+}
+
+#[test]
+fn invalid_paused_keys_isolate_the_entire_provider() {
+    for issue in [
+        "weight",
+        "protocol",
+        "control",
+        "proxy",
+        "provider proxy",
+        "models",
+    ] {
+        let mut bad = json!({"key":"synthetic-value-one","off":true});
+        let mut p = json!({"id":"r","chat":CHAT});
+        match issue {
+            "weight" => bad[issue] = json!("oops"),
+            "protocol" => bad[issue] = json!("unknown"),
+            "control" => bad["key"] = json!("synthetic-value-one\nbad"),
+            "proxy" => p["accountProxies"] = json!({ID:"ftp://bad.invalid"}),
+            "provider proxy" => p["proxy"] = json!("ftp://bad.invalid"),
+            _ => p["accountModels"] = json!({ID:["a\nb"]}),
+        }
+        for off in [false, true] {
+            p["keys"] = json!([{"key":"synthetic-first","off":off},bad]);
+            let (_tmp, v2) = import(p.clone(), "r", &[]);
+            let data = json(v2.join("providers.json"));
+            assert_eq!(data["providers"][0]["enabled"], false, "{issue} {off}");
+            assert_eq!(data["providers"][0]["keys"], json!([]));
+            assert!(!v2.join("paused-keys.json").exists());
+            assert!(json(v2.join("disabled/0.json")) == p);
+            assert_eq!(json(v2.join("key-ids.json")), json!({}));
+            let report = fs::read_to_string(v2.join("migration.txt")).unwrap();
+            assert!(report.contains("Provider #0 disabled"));
+            assert!(!report.contains("synthetic") && !report.contains(ID));
+        }
+    }
 }
 
 #[test]
