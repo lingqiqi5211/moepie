@@ -9,6 +9,7 @@ mod member;
 mod pattern;
 mod refs;
 mod rule;
+mod ruled;
 mod share;
 mod snapshot;
 mod store;

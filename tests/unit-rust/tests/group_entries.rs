@@ -68,6 +68,30 @@ fn entry_capabilities() {
 }
 #[test]
 fn ruled_capabilities() {
+    let s = Snapshot::build(data(), Config::default());
+    let run = |rules| {
+        let g = group(json!({"id":"g","members":["a/x","a/y"],"rules":rules}));
+        let mut m = catalog::Model {
+            context: 32000,
+            ..Default::default()
+        };
+        s.apply_rules(&g, &s.members_of(&g), &mut m);
+        (m.context, m.images)
+    };
+    assert_eq!(
+        run(json!([{"use":"a/y","tokens":32000},{"use":"a/y","images":true}])),
+        (96000, true)
+    );
+    for rules in [
+        json!([{"use":"a/y","tokens":32001}]),
+        json!([{"use":"a/y","more":["a/x"],"tokens":1}]),
+        json!([{"use":"a/y","tokens":1,"intent":"code"}]),
+        json!([{"use":"a/x","agents":["cli"]},{"use":"a/y","tokens":1},{"use":"a/y","images":true}]),
+        json!([{"use":"a/y","more":["a/x"],"images":true}]),
+        json!([{"use":"gone/z","agents":["a"]},{"use":"a/y","images":true}]),
+    ] {
+        assert_eq!(run(rules), (32000, false))
+    }
     let e = entries(
         json!([{"id":"long","members":["a/x","a/y"],"rules":[{"use":"a/y","tokens":1000}]},{"id":"multi","members":["a/x","a/y"],"rules":[{"use":"a/y","more":["a/x"],"images":true}],"context":-1}]),
     );

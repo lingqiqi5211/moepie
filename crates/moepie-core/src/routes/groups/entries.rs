@@ -171,15 +171,15 @@ impl Snapshot {
         let agents_v2 = !codex && v.efforts.iter().any(|l| l == "ultra");
         v.reasoning |= !v.efforts.is_empty();
         v.images &= v.image_input != Some(false);
-        // The initial window is already the largest, so no length rule can raise it.
+        // The initial window is already the largest. Only an image rule can add a capability.
+        if !v.images && g.live().iter().any(|r| r.images) {
+            self.apply_rules(g, ms, v);
+        }
         if g.context > 0 {
             v.context = g.context as u32;
             e.context_set = true
         } else if g.context == -1 && smallest.0 > 0 {
             (v.context, e.context_set) = smallest
-        }
-        if !v.images {
-            self.image_rules(g, ms, v)
         }
         e.images = v.images;
         e.preferred_api = (responses && !blocked).then_some(Responses);
@@ -192,46 +192,5 @@ impl Snapshot {
             agents_v2,
             endpoints,
         })
-    }
-    fn image_rules(&self, g: &Group, ms: &[Member], v: &mut catalog::Model) {
-        for r in g.live().iter().filter(|r| !r.pause) {
-            let mut known = true;
-            for id in r.uses() {
-                let mut found = false;
-                for m in ms
-                    .iter()
-                    .filter(|m| m.id == id || m.also.iter().any(|a| a.id == id))
-                {
-                    if let Some(e) = self
-                        .inputs
-                        .catalog
-                        .lookup(&format!("{}/{}", m.provider, m.model))
-                    {
-                        if !e.images || e.model.image_input == Some(false) {
-                            return;
-                        }
-                        found = true;
-                        known &= e.model.image_input.is_some();
-                    }
-                }
-                if !found {
-                    return;
-                }
-            }
-            if r.images
-                && r.tokens == 0
-                && r.effort.is_empty()
-                && r.agents.is_empty()
-                && r.intent.is_empty()
-                && !r.compact
-                && r.time.is_none()
-                && !r.by_folder()
-                && !r.target.is_empty()
-            {
-                v.images = true;
-                v.image_input = known.then_some(true);
-                return;
-            }
-        }
     }
 }
