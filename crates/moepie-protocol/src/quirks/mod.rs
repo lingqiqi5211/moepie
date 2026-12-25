@@ -1,8 +1,14 @@
 //! API-key compatibility decisions. Keep transport and per-provider state in the gateway.
+#[doc(hidden)]
+pub mod antigravity;
 mod body;
+#[doc(hidden)]
+pub mod code_assist;
 #[doc(hidden)]
 pub mod codex;
 mod envelope;
+#[doc(hidden)]
+pub mod vertex;
 pub use envelope::Envelope;
 mod history;
 mod recall;
