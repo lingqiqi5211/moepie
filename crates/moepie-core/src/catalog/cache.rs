@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     clock::{Clock, SystemClock},
-    fs_store::{Access, FileLock, Loaded, StateFile, StoreError, write_atomic},
+    fs_store::{self, Access, FileLock, Loaded, StateFile, StoreError, write_atomic},
     providers::ProviderSettings,
 };
 use jiff::Timestamp;
@@ -95,7 +95,7 @@ where
     // Supply a valid backup only if no process has repaired the cache since
     // the failed update. StateFile then archives the bad bytes and rechecks
     // the timestamp under the same lock as any ordinary writer.
-    let path = file.path().canonicalize().map_err(|_| FetchError::Cache)?;
+    let path = fs_store::resolve(file.path()).map_err(|_| FetchError::Cache)?;
     {
         let _lock = FileLock::take(&path.with_added_extension("lock"), Duration::from_secs(10))
             .map_err(|_| FetchError::Cache)?;
