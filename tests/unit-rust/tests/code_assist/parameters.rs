@@ -19,6 +19,10 @@ fn schema_positions() {
         parameters(&json!({"type":"string","enum":["  "],"const":""})),
         json!({"type":"string"})
     );
+    assert_eq!(
+        parameters(&json!({"type":"array","items":[{"type":"string","title":"remove"}]})),
+        json!({"type":"array","items":{"type":"string"}})
+    );
     assert_eq!(parameters(&json!(false)), false);
 }
 
