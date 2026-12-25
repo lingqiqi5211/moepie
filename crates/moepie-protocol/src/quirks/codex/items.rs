@@ -293,17 +293,19 @@ fn orphan(item: &Object, id: &str) -> Box<RawValue> {
 }
 
 fn declares(tools: &List) -> bool {
+    const NAMESPACE: &str = "web";
+    const FUNCTION: &str = "run";
     tools.iter().any(|raw| {
         let Ok(t) = serde_json::from_str::<Object>(raw.get()) else {
             return false;
         };
         match kind(&t).as_str() {
-            "function" => text(&t, "name") == "web.run",
-            "namespace" if text(&t, "name") == "web" => {
+            "function" => text(&t, "name").split_once('.') == Some((NAMESPACE, FUNCTION)),
+            "namespace" if text(&t, "name") == NAMESPACE => {
                 get::<List>(&t, "tools").is_some_and(|list| {
                     list.iter().any(|v| {
                         serde_json::from_str::<Object>(v.get())
-                            .is_ok_and(|f| kind(&f) == "function" && text(&f, "name") == "run")
+                            .is_ok_and(|f| kind(&f) == "function" && text(&f, "name") == FUNCTION)
                     })
                 })
             }
