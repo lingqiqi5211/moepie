@@ -1,3 +1,6 @@
+#[path = "live_outbound/redirect.rs"]
+mod redirect;
+
 use axum::{
     Router,
     extract::{ConnectInfo, Request},

@@ -37,13 +37,22 @@ the list request, resolves the stable key and handles a successful lift. There
 are at most eight simultaneous probes and one schedule per current provider.
 Removed provider schedules expire on the next beat. Shutdown joins all workers.
 
-Use `Clients::for_target` for inherited proxies. The pool keeps 32 origin and
+Use `Clients::send` for ordinary vendor requests. It follows at most nine
+same-origin redirects. Scheme, host and effective port must all match. For
+301/302/303, HEAD stays HEAD and all other methods become GET, with no body or
+body headers. For 307/308 only a replayable body can be sent again. A dropped
+body never comes back. Cross-origin, invalid, excessive and non-replayable
+redirects fail with `SendError::Redirect(status)` and disclose no URL.
+The `redirect` tests cover these cases. The origin restriction intentionally
+tightens Go's default to protect custom credentials and request data.
+
+Use `Clients::for_target` for single exchanges with inherited proxies. The pool keeps 32 origin and
 proxy pairs, evicts the oldest, and allows eight idle connections per host for
 90 seconds. LAN decisions expire in a minute and clear at 256 names. Explicit
 provider choices override LAN bypass except for loopback. The application can
 supply system settings through `Proxies`. The default reads the environment.
 Platform proxy discovery and SOCKS support in the workspace build remain open.
-The pool never follows a redirect. It is restricted to configured destinations.
+Single-exchange clients never follow a redirect. They are restricted to configured destinations.
 User-supplied download URLs require their separate address policy.
 
 ## Test inventory
@@ -88,9 +97,8 @@ order. Only the redirect check uses a socket, on a random loopback port. Both
 sides compare a single transport exchange. The reference returned 307 in all
 120 cases, with 82 direct routes and 38 proxied routes. This does not exercise
 Go's higher-level `http.Client` in `gateway.go`. It follows up to nine redirects
-by default, subject to method and request body replay rules. A Rust client from
-this pool always returns the first response. An intermediary that requires a
-redirect therefore needs a separate policy for ordinary upstream requests.
+by default, subject to method and request body replay rules. `Clients::send`
+applies the additional origin restriction above.
 Credential-bearing peer, Vertex and catalog requests stop at the first response.
 Without a reference file the test runs a single fixed smoke case.
 

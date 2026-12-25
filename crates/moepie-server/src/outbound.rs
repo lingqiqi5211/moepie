@@ -1,7 +1,7 @@
 //! Connection pools for configured upstreams. Never use these for arbitrary
 //! download URLs. The same instance serves listing, peer and Vertex requests.
 use moepie_core::catalog::{ClientFuture, DirectClient, FetchError, Outbound};
-use reqwest::{Client, ClientBuilder, Proxy, Url};
+use reqwest::{Client, ClientBuilder, Method, Proxy, Request, Response, Url, header};
 use std::collections::HashMap;
 use std::{collections::VecDeque, net::IpAddr, sync::Mutex, time::Duration};
 use tokio::time::{Instant, timeout};
@@ -258,6 +258,121 @@ impl Clients {
     }
     pub fn get(&self, url: &Url, choice: Option<&str>) -> Result<Client, FetchError> {
         self.shared(url, choice).map(DirectClient::into_client)
+    }
+}
+
+/// Failures deliberately carry no request, proxy, Location or response body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendError {
+    Policy,
+    Network,
+    Timeout,
+    Redirect(u16),
+}
+
+impl std::fmt::Display for SendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Policy => f.write_str("upstream destination or proxy rejected"),
+            Self::Network => f.write_str("upstream connection failed"),
+            Self::Timeout => f.write_str("upstream request timed out"),
+            Self::Redirect(code) => write!(f, "upstream redirect rejected (HTTP {code})"),
+        }
+    }
+}
+impl std::error::Error for SendError {}
+
+/// Keep the method and headers for a possible bodyless redirect even when the
+/// original upload is a stream and cannot be replayed for 307 or 308.
+fn redirect_template(request: &Request) -> Request {
+    let mut next = Request::new(request.method().clone(), request.url().clone());
+    *next.headers_mut() = request.headers().clone();
+    *next.version_mut() = request.version();
+    next
+}
+
+fn follow(response: &Response, mut next: Request, hops: usize) -> Result<Request, SendError> {
+    let code = response.status().as_u16();
+    let denied = SendError::Redirect(code);
+    if hops >= 9 || !matches!(code, 301 | 302 | 303 | 307 | 308) {
+        return Err(denied);
+    }
+    let location = response
+        .headers()
+        .get(header::LOCATION)
+        .and_then(|h| h.to_str().ok())
+        .filter(|s| !s.is_empty())
+        .ok_or(denied)?;
+    let mut url = next.url().join(location).map_err(|_| denied)?;
+    if url.origin() != next.url().origin() || !url.username().is_empty() || url.password().is_some()
+    {
+        return Err(denied);
+    }
+    url.set_fragment(None);
+    *next.url_mut() = url;
+    if matches!(code, 301..=303) {
+        if next.method() != Method::HEAD {
+            *next.method_mut() = Method::GET;
+        }
+        *next.body_mut() = None;
+        for h in [
+            header::CONTENT_ENCODING,
+            header::CONTENT_LANGUAGE,
+            header::CONTENT_LOCATION,
+            header::CONTENT_TYPE,
+            header::CONTENT_LENGTH,
+            header::TRANSFER_ENCODING,
+        ] {
+            next.headers_mut().remove(h);
+        }
+    }
+    Ok(next)
+}
+
+impl Clients {
+    /// Ordinary vendor traffic only. Peer, catalog and token requests use the
+    /// non-following client directly. No cross-origin redirect can reach it.
+    pub async fn send(
+        &self,
+        mut request: Request,
+        choice: Option<&str>,
+    ) -> Result<Response, SendError> {
+        let started = Instant::now();
+        let budget = request.timeout().copied();
+        let can_replay = request.body().is_none_or(|body| body.as_bytes().is_some());
+        let mut hops = 0;
+        loop {
+            let client = self
+                .for_target(request.url(), choice)
+                .await
+                .map_err(|_| SendError::Policy)?;
+            if let Some(limit) = budget {
+                *request.timeout_mut() = Some(
+                    limit
+                        .checked_sub(started.elapsed())
+                        .ok_or(SendError::Timeout)?,
+                );
+            }
+            let next = request
+                .try_clone()
+                .unwrap_or_else(|| redirect_template(&request));
+            let response = client.execute(request).await.map_err(|e| {
+                if e.is_timeout() {
+                    SendError::Timeout
+                } else {
+                    SendError::Network
+                }
+            })?;
+            let code = response.status().as_u16();
+            if !matches!(code, 301 | 302 | 303 | 307 | 308) {
+                return Ok(response);
+            }
+            if !can_replay && matches!(code, 307 | 308) {
+                return Err(SendError::Redirect(code));
+            }
+            request = follow(&response, next, hops)?;
+            hops += 1;
+        }
     }
 }
 
