@@ -470,6 +470,9 @@ impl Migration<'_> {
         tree::put(&providers, &config.bytes, p)?;
         receipt.provider_hash = tree::hash(&providers)?;
         tree::put(&v2.join("key-ids.json"), &json(&config.links)?, p)?;
+        if !config.paused.is_empty() {
+            tree::put(&v2.join("paused-keys.json"), &json(&config.paused)?, p)?;
+        }
         tree::put(&v2.join("history.json"), &config.metadata, p)?;
         tree::put(&v2.join("attribution.json"), &json(&config.attribution)?, p)?;
         if !config.disabled.is_empty() {

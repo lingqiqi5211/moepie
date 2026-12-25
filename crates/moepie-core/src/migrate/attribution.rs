@@ -13,27 +13,30 @@ use std::{
     path::Path,
 };
 
-/// The subscriptions built into 0.1.17.
-const ACCOUNTS: [&str; 19] = [
-    "antigravity",
-    "claude",
-    "codex",
+/// These thirteen retired built-ins kept their IDs when their plugins took
+/// over. All other built-ins still reserve a name against plugins.
+const RETIRED: [&str; 13] = [
     "commandcode-plan",
-    "copilot",
     "cursor",
     "devin",
     "factory",
-    "gemini",
     "grok",
     "kiro",
     "mimo-app",
-    "chatgpt-api",
     "qoder",
     "qoder-cn",
     "workbuddy",
     "workbuddy-ai",
     "zcode",
     "zed",
+];
+const BUILTINS: [&str; 6] = [
+    "antigravity",
+    "claude",
+    "codex",
+    "copilot",
+    "gemini",
+    "chatgpt-api",
 ];
 
 #[derive(Default, Serialize, Deserialize)]
@@ -79,10 +82,16 @@ fn listed<T: DeserializeOwned + Default>(root: &Path, name: &str) -> T {
     if !locate::exists(&path).unwrap_or(false) {
         return T::default();
     }
-    fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    let Some(bytes) = fs::read(path).ok() else {
+        return T::default();
+    };
+    // lastgood.JSON ignores a BOM for validation, but plugin.Load passes
+    // the original bytes to Go's decoder. A valid BOM file uses no backup.
+    let payload = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    if name == "plugins.json" && serde_json::from_slice::<serde::de::IgnoredAny>(payload).is_err() {
+        return listed(root, "plugins.json.bak");
+    }
+    serde_json::from_slice(&bytes).unwrap_or_default()
 }
 
 /// IDs that belong to a sign-in, as `subscriptionID` in 0.1.17. `own` are the
@@ -94,12 +103,16 @@ pub(super) fn subscriptions(root: &Path, own: &BTreeSet<String>) -> BTreeSet<Str
         .filter(|p| !p.off)
         .map(|p| p.spec)
         .collect();
-    let mut ids: BTreeSet<_> = ACCOUNTS.iter().map(|id| (*id).to_owned()).collect();
+    let mut ids: BTreeSet<_> = BUILTINS
+        .into_iter()
+        .chain(RETIRED)
+        .map(str::to_owned)
+        .collect();
     for p in listed::<Vec<Plugin>>(root, "plugin-providers.json") {
-        if !on.contains(&p.spec) {
+        if !on.contains(&p.spec) || RETIRED.contains(&p.id.as_str()) {
             continue;
         }
-        let taken = ACCOUNTS.contains(&p.id.as_str())
+        let taken = BUILTINS.contains(&p.id.as_str())
             || matches!(p.id.as_str(), "magpie" | "auto" | "group")
             || presets().get(&p.id).is_some()
             || own.contains(&p.id);

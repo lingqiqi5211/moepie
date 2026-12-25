@@ -39,6 +39,7 @@ pub(super) struct Clear {
 pub(super) struct Converted {
     pub bytes: Vec<u8>,
     pub links: Links,
+    pub paused: BTreeMap<String, Vec<Value>>,
     pub attribution: super::Attribution,
     pub metadata: Vec<u8>,
     pub disabled: Vec<(usize, Raw)>,
@@ -103,6 +104,7 @@ pub(super) fn convert(root: &Path) -> Result<Converted> {
         providers: vec![],
     };
     let mut links = Links::new();
+    let mut paused = BTreeMap::new();
     let mut disabled = Vec::new();
     let mut used = BTreeSet::new();
     let mut own = BTreeSet::new();
@@ -113,14 +115,17 @@ pub(super) fn convert(root: &Path) -> Result<Converted> {
         if has_address(&parsed) {
             own.insert(id.to_owned());
         }
-        if let Some((provider, map, dropped)) = convert_one(&raw, &parsed)
-            && used.insert(provider.id.clone())
+        if let Some(one) = convert_one(&raw, &parsed)
+            && used.insert(one.provider.id.clone())
         {
-            if let Some(dropped) = dropped {
-                notes.push(format!("Provider #{index}: dropped {dropped}."));
+            for note in one.notes {
+                notes.push(format!("Provider #{index}: {note}."));
             }
-            links.insert(provider.id.clone(), map);
-            set.providers.push(provider);
+            if !one.paused.is_empty() {
+                paused.insert(one.provider.id.clone(), one.paused);
+            }
+            links.insert(one.provider.id.clone(), one.map);
+            set.providers.push(one.provider);
         } else {
             // Never use a label, URL, key fingerprint or an input field name in diagnostics.
             let why = if unsafe_address(&parsed) {
@@ -156,6 +161,7 @@ pub(super) fn convert(root: &Path) -> Result<Converted> {
     Ok(Converted {
         bytes,
         links,
+        paused,
         attribution,
         metadata,
         disabled,
@@ -304,11 +310,12 @@ fn project(p: &Value, fields: &str) -> Value {
     )
 }
 
-type One = (
-    ProviderSettings,
-    BTreeMap<String, String>,
-    Option<&'static str>,
-);
+struct One {
+    provider: ProviderSettings,
+    map: BTreeMap<String, String>,
+    paused: Vec<Value>,
+    notes: Vec<&'static str>,
+}
 fn convert_one(raw: &RawValue, p: &Value) -> Option<One> {
     if unsafe_address(p)
         || !p["protocol"].is_null()
@@ -322,20 +329,49 @@ fn convert_one(raw: &RawValue, p: &Value) -> Option<One> {
     let mut doc = basics(p, vertex)?;
     let listed = listed_keys(p)?;
     let mut map = BTreeMap::new();
-    let dropped = if vertex {
-        (!listed.is_empty()).then_some("Vertex API keys (project credentials only)")
+    let mut notes = Vec::new();
+    let mut paused = Vec::new();
+    if vertex {
+        if !listed.is_empty() {
+            notes.push("dropped Vertex API keys (project credentials only)");
+        }
     } else {
+        let mut aliases = BTreeMap::<String, Vec<String>>::new();
+        for item in &listed {
+            if let Some(raw) = item["key"].as_str().filter(|s| *s != s.trim()) {
+                aliases
+                    .entry(fingerprint(raw.trim()))
+                    .or_default()
+                    .push(fingerprint(raw));
+            }
+        }
         let (unique, repeated) = unique_keys(listed)?;
-        doc["keys"] = Value::Array(convert_keys(p, unique, &mut map)?);
-        repeated.then_some("repeated API keys")
-    };
+        if repeated {
+            notes.push("dropped repeated API keys");
+        }
+        let all_off = unique.first().is_some_and(|(_, on)| !on);
+        let keys = convert_keys(p, unique, &mut map, &aliases, &mut notes)?;
+        // Version 1 requires an enabled first key. Keep the endpoint and
+        // retain every stopped credential privately without promoting one.
+        if all_off {
+            notes.push("all keys paused, kept privately in paused-keys.json");
+            paused = keys;
+        } else {
+            doc["keys"] = Value::Array(keys);
+        }
+    }
     let mut out: ProviderSettings = serde_json::from_slice(&serde_json::to_vec(&doc).ok()?).ok()?;
     let mut fields: Fields = serde_json::from_str(raw.get()).ok()?;
     keep_extra_body(&mut out, &mut fields);
     keep_later_settings(&mut out, &mut fields);
-    keep_account_settings(&mut out, &mut fields, &map)?;
-    let out = validate(&out)?;
-    attributable(&out).then_some((out, map, dropped))
+    keep_account_settings(&mut out, p, &map)?;
+    let provider = validate(&out)?;
+    attributable(&provider).then_some(One {
+        provider,
+        map,
+        paused,
+        notes,
+    })
 }
 
 /// Everything version 1 has a place for, except the keys.
@@ -417,24 +453,40 @@ fn unique_keys(input: Vec<Value>) -> Option<(Vec<(Value, bool)>, bool)> {
     Some((unique, repeated))
 }
 
-/// Give every key an ID and record which old fingerprint it replaces.
+fn fingerprint(secret: &str) -> String {
+    format!("{:x}", Sha256::digest(secret.as_bytes()))[..10].to_owned()
+}
+
+/// Give every key an ID and record which old fingerprints it replaces.
 fn convert_keys(
     p: &Value,
     unique: Vec<(Value, bool)>,
     map: &mut BTreeMap<String, String>,
+    aliases: &BTreeMap<String, Vec<String>>,
+    notes: &mut Vec<&'static str>,
 ) -> Option<Vec<Value>> {
     let mut keys = Vec::new();
+    let mut clamped = false;
     for (k, on) in unique {
-        let secret = k["key"].as_str()?;
-        let fingerprint = format!("{:x}", Sha256::digest(secret.as_bytes()))[..10].to_owned();
-        let secret = secret.trim();
+        let secret = k["key"].as_str()?.trim();
+        let canonical = fingerprint(secret);
+        let ids = std::iter::once(&canonical).chain(aliases.get(&canonical).into_iter().flatten());
         let mut nonce = [0u8; 16];
         getrandom::fill(&mut nonce).ok()?;
         let id = format!("{:032x}", u128::from_le_bytes(nonce));
-        if map.insert(fingerprint.clone(), id.clone()).is_some() {
-            return None;
+        for old in ids.clone() {
+            if map
+                .insert(old.clone(), id.clone())
+                .is_some_and(|prior| prior != id)
+            {
+                return None;
+            }
         }
         let mut key = project(&k, "protocol weight plan");
+        if let Some(n) = k["weight"].as_i64() {
+            clamped |= n > 1000;
+            key["weight"] = json!(if n < 0 { 1 } else { n.min(1000) });
+        }
         if !on && k["offUntil"] != "" {
             key["offUntil"] = k["offUntil"].clone();
         }
@@ -447,11 +499,14 @@ fn convert_keys(
             ("accountProxies", "proxy"),
             ("accountConcurrency", "maxConcurrency"),
         ] {
-            if let Some(val) = p[from].get(&fingerprint) {
+            if let Some(val) = ids.clone().find_map(|id| p[from].get(id)) {
                 key[to] = val.clone();
             }
         }
         keys.push(key);
+    }
+    if clamped {
+        notes.push("limited key weights above 1000 to 1000");
     }
     Some(keys)
 }
@@ -518,16 +573,15 @@ fn keep_later_settings(out: &mut ProviderSettings, fields: &mut Fields) {
 /// Per-key settings of accounts that are not among the converted keys.
 fn keep_account_settings(
     out: &mut ProviderSettings,
-    fields: &mut Fields,
+    p: &Value,
     map: &BTreeMap<String, String>,
 ) -> Option<()> {
     for field in ["accountModels", "accountProxies", "accountConcurrency"] {
-        if let Some(v) = fields.remove(field).filter(|r| r.get() != "null") {
-            let entries: Fields = serde_json::from_str::<Fields>(v.get())
-                .ok()?
-                .into_iter()
-                .map(|(id, v)| (account_key(&id), v))
-                .filter(|(id, _)| !id.is_empty() && !map.contains_key(id))
+        if !p[field].is_null() {
+            let entries: BTreeMap<_, _> = p[field]
+                .as_object()?
+                .iter()
+                .filter(|(id, _)| !map.contains_key(*id))
                 .collect();
             if !entries.is_empty() {
                 out.accounts.insert(

@@ -7,6 +7,8 @@ use std::fs;
 
 #[path = "migrate/locations.rs"]
 mod locations;
+#[path = "migrate/records.rs"]
+mod records;
 #[path = "migrate/support.rs"]
 mod support;
 use support::*;
