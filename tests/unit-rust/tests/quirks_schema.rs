@@ -131,3 +131,41 @@ fn gemini_shapes_only_declarations_and_preserves_negative_constraints() {
     );
     assert_eq!(rewrite("relay.test", "gemini/m", &body), body);
 }
+
+// Both rules edit the byte after a compact schema's brace: one renames the
+// first key, the other inserts a type in front of it.
+#[test]
+fn compact_unions_on_routers_take_a_type_and_the_new_keyword() {
+    let schema = r#"{"properties":{"x":{"oneOf":[{"type":"string"}]},"y":{ "oneOf" : [{"items":{"oneOf":[{"const":1}]}}]},"z":{"title":"t","oneOf":[{"type":"null"},{"type":"integer"}]}}}"#;
+    let want = r#"{"type":"object","properties":{"x":{"type":"string","anyOf":[{"type":"string"}]},"y":{"type":"array", "anyOf" : [{"type":"array","items":{"type":"integer","anyOf":[{"type":"integer","const":1}]}}]},"z":{"type":"integer","title":"t","anyOf":[{"type":"null"},{"type":"integer"}]}}}"#;
+    for host in ["openrouter.ai", "api.cline.bot", "api.kilo.ai"] {
+        for (wire, tool) in [
+            (
+                Chat,
+                r#"{"type":"function","function":{"name":"f","parameters":@}}"#,
+            ),
+            (
+                Responses,
+                r#"{"type":"function","name":"f","parameters":@}"#,
+            ),
+            (Messages, r#"{"name":"f","input_schema":@}"#),
+        ] {
+            let body = |schema| {
+                format!(
+                    r#"{{"model":"google/gemini-2.5-pro","tools":[{}]}}"#,
+                    tool.replace('@', schema)
+                )
+            };
+            let sent = Rules::new(host, "", "google/gemini-2.5-pro").body(
+                wire,
+                body(schema).into_bytes(),
+                Default::default(),
+            );
+            assert_eq!(
+                String::from_utf8(sent).unwrap(),
+                body(want),
+                "{host} {wire:?}"
+            );
+        }
+    }
+}

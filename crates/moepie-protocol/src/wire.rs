@@ -117,17 +117,25 @@ pub(crate) fn visit(root: &Fields<'_>, kind: Protocol, mut call: impl FnMut(&Raw
     }
 }
 
-pub(crate) fn apply(body: &[u8], mut changes: Edits) -> Vec<u8> {
-    changes.sort_unstable_by_key(|(range, _)| range.start);
+pub(crate) fn apply(body: &[u8], changes: Edits) -> Vec<u8> {
+    try_apply(body, changes).unwrap_or_else(|| body.to_vec())
+}
+
+fn try_apply(body: &[u8], mut changes: Edits) -> Option<Vec<u8>> {
+    // Insert before renaming the first key. Stable ties preserve insertion order.
+    changes.sort_by_key(|(range, _)| (range.start, range.end));
     let mut out = Vec::with_capacity(body.len());
     let mut start = 0;
     for (range, value) in changes {
-        out.extend_from_slice(&body[start..range.start]);
+        if range.start > range.end || range.end > body.len() {
+            return None;
+        }
+        out.extend_from_slice(body.get(start..range.start)?);
         out.extend_from_slice(&value);
         start = range.end;
     }
     out.extend_from_slice(&body[start..]);
-    out
+    Some(out)
 }
 
 // Results become model-visible text. Re-encode each JSON string (including
@@ -238,5 +246,12 @@ pub(crate) fn objects(value: &Value, kind: Protocol) -> Option<Vec<u8>> {
             edits.push((span(&bytes, raw), s.into_bytes()));
         }
     });
-    valid.then(|| apply(&bytes, edits))
+    if !valid {
+        return None;
+    }
+    try_apply(&bytes, edits)
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit-rust/src/private/wire.rs"]
+mod tests;
