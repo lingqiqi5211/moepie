@@ -19,7 +19,7 @@ pub use written::Written;
 pub(crate) mod usage;
 
 use crate::{Protocol, ir::Event, sse};
-use decode::Decoder;
+pub(crate) use decode::Decoder;
 use encode::Encoder;
 pub use failure::chat_failure;
 pub use native::Responses;

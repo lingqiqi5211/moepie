@@ -61,7 +61,7 @@ impl Decoder {
         Ok(())
     }
 
-    pub(super) fn gemini(&mut self, v: &Value, out: &mut Vec<Event>) -> Result<(), Error> {
+    pub(crate) fn gemini(&mut self, v: &Value, out: &mut Vec<Event>) -> Result<(), Error> {
         let v = v.get("response").filter(|s| s.is_object()).unwrap_or(v);
         if !self.started {
             out.push(Event::Start(string(&v["responseId"]).into()));

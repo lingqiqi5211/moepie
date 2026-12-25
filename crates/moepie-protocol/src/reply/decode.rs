@@ -48,7 +48,7 @@ impl Stop {
     }
 }
 
-pub(super) struct Decoder {
+pub(crate) struct Decoder {
     pub(super) wire: Protocol,
     pub(super) repairs: super::Repairs,
     id: String,
@@ -106,7 +106,7 @@ impl Decoder {
     // Claude can legitimately end a tool loop with no text. A prompt count
     // alone is evidence of an answer. Reasoning alone is not. Chat does not
     // promise usage, and none of the raw relays use this decoder.
-    fn check_reply(&mut self, events: Vec<Event>) -> Result<Vec<Event>, Error> {
+    pub(crate) fn check_reply(&mut self, events: Vec<Event>) -> Result<Vec<Event>, Error> {
         if self.wire != Protocol::Chat && !self.answered {
             self.answered = events.iter().any(|event| match event {
                 Event::Text(s) => !s.is_empty(),
@@ -155,7 +155,7 @@ impl Decoder {
         Ok(out)
     }
 
-    pub(super) fn object(&mut self, data: &[u8]) -> Result<Value, Error> {
+    pub(crate) fn object(&mut self, data: &[u8]) -> Result<Value, Error> {
         let mut v = checked(crate::wire::parse(data, self.wire).map_err(|_| Error::Invalid)?)?;
         self.repairs.translated(self.wire, &mut v, &self.id)?;
         Ok(v)
