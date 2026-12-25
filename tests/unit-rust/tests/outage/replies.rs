@@ -75,6 +75,7 @@ fn same_chat_as_a_whole_and_as_events() {
     let last = json!({"choices":[{"delta":{},"finish_reason":"error"}]});
     for (message, expected) in [
         (json!({"content":"partial answer"}), None),
+        (json!({"content":false}), None),
         (json!({"tool_calls":[{"id":"a"}]}), None),
         (json!({"role":"assistant"}), Some(502)),
         (json!({"reasoning_content":"let me think"}), Some(502)),
@@ -212,6 +213,57 @@ fn thinking_before_an_empty_completion() {
         assert_eq!(verdict(first, &h), None);
         let stream = format!("data: {first}\n\ndata: {end}\n\n");
         assert_eq!(verdict(&stream, &h), whole, "{first}");
+    }
+}
+
+#[test]
+fn nim_string_error_uses_the_envelope() {
+    let nim = Target {
+        vendor: Vendor::Nim,
+        ..target()
+    };
+    let screened = "input rejected by content safety screening";
+    let bare = serde_json::json!({"error":screened}).to_string();
+    let object = serde_json::json!({"error":{"message":screened}}).to_string();
+    let note = format!("safety filter: content_safety — {screened}");
+    for body in [&object, &bare] {
+        let nested = format!(r#"{{"type":"response.failed","response":{body}}}"#);
+        let failed = event_fault(Vendor::Nim, None, nested.as_bytes()).unwrap();
+        assert_eq!((failed.status, failed.refusal.as_ref()), (400, Some(&note)));
+        let direct = body.replacen('{', r#"{"type":"response.failed","response":{},"#, 1);
+        let event = event_fault(Vendor::Nim, None, direct.as_bytes()).unwrap();
+        assert_eq!((event.status, event.refusal.as_ref()), (400, Some(&note)));
+        let event = event_fault(Vendor::Nim, None, body.as_bytes()).unwrap();
+        assert_eq!((event.status, event.refusal.as_ref()), (400, Some(&note)));
+        for (status, wire) in [
+            (422, body.clone()),
+            (200, body.clone()),
+            (200, format!("data: {body}\n\n")),
+        ] {
+            let d = decide(nim, status, &wire, now(), &RestTable::default());
+            assert_eq!(d.status, if status == 422 { 422 } else { 400 });
+            assert_eq!(
+                (d.reason, d.class),
+                (Reason::Refused, FailureClass::Request)
+            );
+            assert_eq!(d.message, note);
+            assert!(d.rest.is_none());
+        }
+    }
+    for (t, body) in [
+        (target(), bare.as_str()),
+        (nim, r#"{"error":"content safety screening unavailable"}"#),
+        (
+            nim,
+            r#"{"error":{"message":"down"},"message":"input rejected by content safety screening"}"#,
+        ),
+    ] {
+        let d = decide(t, 200, body, now(), &RestTable::default());
+        assert_eq!(
+            (d.status, d.reason, d.class),
+            (502, Reason::Other, FailureClass::Account)
+        );
+        assert_eq!(d.rest.unwrap().until, now() + secs(60));
     }
 }
 

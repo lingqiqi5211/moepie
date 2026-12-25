@@ -177,14 +177,9 @@ impl Content {
                 self.thinking = true
             }
             "response.output_text.delta" => self.words.push_str(s(d)),
-            "response.output_text.done" => self.visible = v["text"] != "",
-            "response.refusal.delta" => {
-                self.text = filled(d);
-                self.visible = true;
-            }
+            "response.refusal.delta" => self.text = filled(d),
             "response.function_call_arguments.delta" | "response.custom_tool_call_input.delta" => {
                 self.tool = filled(d);
-                self.visible = true;
             }
             "" => {
                 for choice in rows(&v["choices"]) {
@@ -215,27 +210,16 @@ impl Content {
                 }
                 self.terminal = self.stop && v["candidates"].is_array();
             }
-            _ => {
-                if let Some(t) = kind.strip_prefix("response.") {
-                    self.visible = t.contains("_call")
-                        || [
-                            "mcp_",
-                            "output_text.",
-                            "refusal.",
-                            "output_item.",
-                            "content_part.",
-                            "audio",
-                            "output_audio",
-                        ]
-                        .iter()
-                        .any(|p| t.starts_with(p));
-                }
-            }
+            _ => (),
         }
         self.text |= !self.words.is_empty();
         self.thought = !self.thoughts.is_empty();
         self.thinking |= self.thought;
-        self.visible |= self.text || self.tool;
+        if kind.starts_with("response.") {
+            self.visible = Fault::response_output(kind, v);
+        } else {
+            self.visible |= self.text || self.tool;
+        }
     }
 
     fn part(&mut self, v: &Value) {

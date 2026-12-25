@@ -209,9 +209,12 @@ fn chat_output(m: &Value) -> bool {
     !m["content"].is_null() && m["content"] != "" || some(&m["tool_calls"])
 }
 pub(super) fn delta_output(c: &Value) -> bool {
-    c["delta"].as_object().is_some_and(|d| {
-        d.iter().any(|(k, v)| {
-            !matches!(k.as_str(), "role" | "reasoning" | "reasoning_content") && some(v)
+    let d = &c["delta"];
+    d.as_object().is_some_and(|fields| {
+        fields.iter().any(|(k, v)| match k.as_str() {
+            "role" | "reasoning" | "reasoning_content" => false,
+            "content" => v.is_boolean() || some(v),
+            _ => some(v),
         })
     })
 }
@@ -427,15 +430,36 @@ fn output(name: &str, v: &Value) -> bool {
     if rows(&v["choices"]).iter().any(delta_output) {
         return true;
     }
-    match v["type"].as_str().filter(|s| !s.is_empty()).unwrap_or(name) {
-        "response.output_text.delta"
-        | "response.refusal.delta"
-        | "response.function_call_arguments.delta"
-        | "response.custom_tool_call_input.delta" => some(&v["delta"]),
-        "response.output_text.done" => some(&v["text"]),
-        "response.output_item.added" | "response.output_item.done" => visible(&v["item"]),
-        "response.content_part.added" | "response.content_part.done" => visible(&v["part"]),
-        _ => false,
+    let kind = v["type"].as_str().filter(|s| !s.is_empty()).unwrap_or(name);
+    super::Fault::response_output(kind, v)
+}
+
+impl super::Fault {
+    /// Shared by the buffered SSE reader and the live stream observer.
+    pub fn response_output(kind: &str, v: &Value) -> bool {
+        let Some(event) = kind.strip_prefix("response.") else {
+            return false;
+        };
+        match event {
+            "output_text.done" => some(&v["text"]),
+            "output_item.added" | "output_item.done" => visible(&v["item"]),
+            "content_part.added" | "content_part.done" => visible(&v["part"]),
+            _ => {
+                let reply = event.contains("_call")
+                    || [
+                        "mcp_",
+                        "audio",
+                        "output_audio",
+                        "refusal.",
+                        "output_text.",
+                        "output_item.",
+                        "content_part.",
+                    ]
+                    .iter()
+                    .any(|p| event.starts_with(p));
+                reply && (!event.ends_with(".delta") || some(&v["delta"]))
+            }
+        }
     }
 }
 
@@ -493,11 +517,12 @@ pub(super) fn assess(
             || kind == "response.failed"
             || kind == "error" && (event.is_some() || some(&v["error"]));
         let nested = &v["response"]["error"];
-        let e = if explicit && some(nested) {
-            nested
+        let envelope = if explicit && some(nested) {
+            &v["response"]
         } else {
-            &v["error"]
+            v
         };
+        let e = &envelope["error"];
         let has_error = e.as_str().is_some_and(|s| !s.trim().is_empty())
             || ["type", "message", "status", "code"]
                 .iter()
@@ -515,7 +540,7 @@ pub(super) fn assess(
                 (words, cut) = (FINISH_FAILED.into(), false);
             }
         } else if explicit || has_error || event.is_some() && some(e) {
-            refusal = policy(vendor, if e.is_null() { v } else { e });
+            refusal = policy(vendor, if e.is_object() { e } else { envelope });
             status = named(e).unwrap_or_else(|| {
                 if event.is_some() {
                     event_status(body, explicit && some(nested), v)
