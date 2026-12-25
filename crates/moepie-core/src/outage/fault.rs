@@ -1,6 +1,6 @@
 use super::{
     Vendor,
-    body::{self, ErrorBody, parse},
+    body::{self, ErrorBody},
 };
 use reqwest::header::HeaderMap;
 use serde_json::Value;
@@ -40,8 +40,7 @@ impl Fault {
         raw: &[u8],
         value: &Value,
     ) -> Option<Self> {
-        let status = body::effective_status(status, headers);
-        body::assess(vendor, status, raw, None, value).map(Self::from)
+        body::whole(vendor, status, headers, raw, value).map(Self::from)
     }
 }
 
@@ -68,5 +67,6 @@ pub fn fault(vendor: Vendor, status: u16, headers: &HeaderMap, body: &[u8]) -> O
 
 /// Inspect one SSE record. Even an unnamed record uses stream semantics.
 pub fn event_fault(vendor: Vendor, event: Option<&str>, data: &[u8]) -> Option<Fault> {
-    parse(vendor, 200, data, Some(event.unwrap_or_default())).map(summary)
+    let (wire, value) = super::wire::parse(data);
+    Fault::event(vendor, event, wire.as_bytes(), &value, false)
 }

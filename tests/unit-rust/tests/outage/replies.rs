@@ -35,6 +35,151 @@ fn whole_reply_ended_by_error() {
     assert!(d.rest.is_none());
 }
 
+fn verdict(body: &str, h: &HeaderMap) -> Option<u16> {
+    let raw = body.as_bytes();
+    let status = fault(Vendor::Other, 200, h, raw).map(|f| f.status);
+    let d = classify(
+        target(),
+        Reply {
+            status: 200,
+            body: raw,
+            headers: h,
+            now: now(),
+        },
+        &Options::default(),
+        &RestTable::default(),
+    );
+    assert_eq!(d.as_ref().map(|d| d.status), status);
+    if status == Some(400) {
+        let d = d.unwrap();
+        assert_eq!(d.reason, Reason::Refused);
+        assert!(d.rest.is_none());
+    }
+    if body.starts_with('{') {
+        let v = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            Fault::whole(Vendor::Other, 200, h, raw, &v).map(|f| f.status),
+            status
+        );
+    }
+    status
+}
+
+#[test]
+fn same_chat_as_a_whole_and_as_events() {
+    use serde_json::json;
+    let h = HeaderMap::new();
+    let last = json!({"choices":[{"delta":{},"finish_reason":"error"}]});
+    for (message, expected) in [
+        (json!({"content":"partial answer"}), None),
+        (json!({"tool_calls":[{"id":"a"}]}), None),
+        (json!({"role":"assistant"}), Some(502)),
+        (json!({"content":""}), Some(502)),
+    ] {
+        let whole = json!({"choices":[{"message":message,"finish_reason":"error"}]});
+        let first = json!({"choices":[{"delta":message}]});
+        let stream = format!("data: {first}\n\ndata: {{}}\n\ndata: {last}\n\n");
+        let prior = Fault::chat_output(&first["choices"][0]);
+        let single = Fault::event(
+            Vendor::Other,
+            None,
+            last.to_string().as_bytes(),
+            &last,
+            prior,
+        );
+        let full = verdict(&whole.to_string(), &h);
+        assert_eq!(full, expected);
+        assert_eq!(
+            [verdict(&stream, &h), single.map(|f| f.status)],
+            [full; 2],
+            "{stream}"
+        );
+    }
+    assert_eq!(
+        verdict(
+            r#"data: {"choices":[{"finish_reason":"error"},{"delta":{"content":"ok"}}]}"#,
+            &h
+        ),
+        None
+    );
+    let explicit = json!({"error":{"status":503}});
+    assert_eq!(
+        Fault::event(Vendor::Other, None, b"", &explicit, true)
+            .unwrap()
+            .status,
+        503
+    );
+}
+
+#[test]
+fn output_precedes_empty_summary() {
+    let end = r#"data: {"type":"response.completed","response":{"status":"completed","output":[],"usage":{"input_tokens":0,"output_tokens":0}}}"#;
+    let h = HeaderMap::new();
+    for (first, expected) in [
+        (
+            r#"data: {"type":"response.output_text.delta","delta":"hello"}"#,
+            None,
+        ),
+        (
+            "event: response.output_text.delta\ndata: {\"delta\":\"hello\"}",
+            None,
+        ),
+        (
+            r#"data: {"type":"response.output_item.added","item":{"type":"function_call"}}"#,
+            None,
+        ),
+        (
+            r#"data: {"type":"response.output_text.delta","delta":""}"#,
+            Some(502),
+        ),
+        (
+            r#"data: {"type":"response.output_text.done","text":"ok"}"#,
+            None,
+        ),
+        (
+            r#"data: {"type":"response.content_part.done","part":{"type":"output_text","text":"ok"}}"#,
+            None,
+        ),
+        (
+            r#"data: {"type":"response.output_item.added","item":{"type":"message","content":[]}}"#,
+            Some(502),
+        ),
+        (r#"data: {"type":"response.created"}"#, Some(502)),
+    ] {
+        assert_eq!(
+            verdict(&format!("{first}\n\ndata: {{}}\n\n{end}\n\n"), &h),
+            expected,
+            "{first}"
+        );
+    }
+}
+
+#[test]
+fn named_refusals_agree() {
+    let mut h = HeaderMap::new();
+    h.insert("x-magpie-named-status", 403.into());
+    let cases = [
+        r#"{"error":{"code":"content_filter","message":"blocked"}}"#,
+        r#"{"choices":[{"finish_reason":"content_filter"}]}"#,
+        r#"{"stop_reason":"refusal","content":[]}"#,
+        r#"{"promptFeedback":{"blockReason":"SAFETY"}}"#,
+        r#"{"status":"incomplete","incomplete_details":{"reason":"content_filter"}}"#,
+    ];
+    let statuses = cases.map(|body| [verdict(body, &h), verdict(&format!("data: {body}"), &h)]);
+    assert_eq!(statuses, [[Some(400); 2]; 5]);
+    assert_eq!(
+        verdict(r#"{"error":{"message":"too many requests"}}"#, &h),
+        Some(403)
+    );
+    assert_eq!(verdict("{}", &h), Some(403));
+    assert_eq!(
+        fault(Vendor::Other, 403, &HeaderMap::new(), cases[0].as_bytes())
+            .unwrap()
+            .status,
+        403
+    );
+}
+
 #[test]
 fn escaped_stream_errors() {
     for (message, status, reason, until) in [

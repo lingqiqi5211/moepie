@@ -316,8 +316,24 @@ fn named_status(headers: &HeaderMap) -> Option<u16> {
         .ok()
         .filter(|n| (400..600).contains(n))
 }
-pub(super) fn effective_status(status: u16, headers: &HeaderMap) -> u16 {
-    named_status(headers).unwrap_or(status)
+pub(super) fn whole(
+    vendor: Vendor,
+    status: u16,
+    headers: &HeaderMap,
+    body: &[u8],
+    json: &Value,
+) -> Option<Verdict> {
+    let Some(marked) = named_status(headers) else {
+        return assess(vendor, status, body, None, json);
+    };
+    let mut found = assess(vendor, marked, body, None, json)?;
+    if (200..400).contains(&status) {
+        found.refusal = found.refusal.or_else(|| refused(json, None));
+        if found.refusal.is_some() {
+            found.status = 400;
+        }
+    }
+    Some(found)
 }
 impl ErrorBody {
     pub fn read(vendor: Vendor, status: u16, headers: &HeaderMap, body: &[u8]) -> Option<Self> {
@@ -343,15 +359,24 @@ impl ErrorBody {
                 return None;
             }
         }
-        parse(vendor, named.unwrap_or(status), body, None)
+        let (wire, json) = super::wire::parse(body);
+        Some(whole(vendor, status, headers, wire.as_bytes(), &json)?.with_json(json))
     }
 }
 fn events(vendor: Vendor, body: &[u8]) -> Option<ErrorBody> {
     let mut found = None;
+    let mut prior = false;
     sse::records(body, |record| {
         let e = sse::event(record, sse::Format::Joined);
         if !e.data.is_empty() {
-            found = parse(vendor, 200, &e.data, Some(e.name.unwrap_or_default()));
+            let name = e.name.unwrap_or_default();
+            let (wire, json) = super::wire::parse(&e.data);
+            let event = StreamEvent { name, prior };
+            if let Some(v) = assess(vendor, 200, wire.as_bytes(), Some(event), &json) {
+                found = Some(v.with_json(json));
+            } else if !prior {
+                prior = output(name, &json);
+            }
         }
         found.is_some()
     });
@@ -390,22 +415,32 @@ fn event_status(body: &[u8], nested: bool, v: &Value) -> u16 {
         &format!("{} {message}", decoded(raw.as_bytes(), error)),
     )
 }
-pub(super) fn parse(
-    vendor: Vendor,
-    status: u16,
-    body: &[u8],
-    event: Option<&str>,
-) -> Option<ErrorBody> {
-    let (wire, json) = super::wire::parse(body);
-    let event = event.map(|name| StreamEvent { name, prior: false });
-    let found = assess(vendor, status, wire.as_bytes(), event, &json)?;
-    Some(ErrorBody {
-        status: found.status,
-        words: found.words,
-        cut: found.cut,
-        json,
-        refusal: found.refusal,
-    })
+fn output(name: &str, v: &Value) -> bool {
+    if rows(&v["choices"]).iter().any(delta_output) {
+        return true;
+    }
+    match v["type"].as_str().filter(|s| !s.is_empty()).unwrap_or(name) {
+        "response.output_text.delta"
+        | "response.refusal.delta"
+        | "response.function_call_arguments.delta"
+        | "response.custom_tool_call_input.delta" => some(&v["delta"]),
+        "response.output_text.done" => some(&v["text"]),
+        "response.output_item.added" | "response.output_item.done" => said(&v["item"]),
+        "response.content_part.added" | "response.content_part.done" => said(&v["part"]),
+        _ => false,
+    }
+}
+
+impl Verdict {
+    fn with_json(self, json: Value) -> ErrorBody {
+        ErrorBody {
+            status: self.status,
+            words: self.words,
+            cut: self.cut,
+            json,
+            refusal: self.refusal,
+        }
+    }
 }
 
 /// What `assess` finds. The caller keeps the JSON it was read from.
@@ -482,11 +517,7 @@ pub(super) fn assess(
                     inferred(&words, &words)
                 }
             });
-        } else if rows(&v["choices"])
-            .iter()
-            .take_while(|c| event.is_none() || !delta_output(c))
-            .any(|c| c["finish_reason"] == "error")
-        {
+        } else if !prior && ended_by_error(v) && !rows(&v["choices"]).iter().any(delta_output) {
             status = 502;
             (words, cut) = (FINISH_FAILED.into(), false);
         } else if !prior
