@@ -55,26 +55,31 @@ fn read<T: serde::de::DeserializeOwned + Default>(
 ) -> Result<T> {
     let file = root.join(name);
     let backup = root.join(format!("{name}.bak"));
-    if !exists(&file)? && !exists(&backup)? {
+    // 0.1.x replaces these files whole. One that is gone was removed on
+    // purpose, so a backup must not bring its contents back.
+    if !exists(&file)? {
         return Ok(T::default());
     }
     for path in [&file, &backup] {
-        if let Ok(bytes) = fs::read(path) {
-            let data = bytes
-                .strip_prefix(b"\xef\xbb\xbf")
-                .unwrap_or(&bytes)
-                .trim_ascii();
-            let valid = if name == "caller-keys.json" {
-                data.starts_with(b"[") || data == b"null"
-            } else {
-                data.starts_with(b"{")
-            };
-            if valid && let Ok(v) = serde_json::from_slice(data) {
-                if path == &backup {
-                    notes.push(format!("Using {name}.bak. Original left in place."));
-                }
-                return Ok(v);
+        if !exists(path)? {
+            continue;
+        }
+        // Failing to read is not damage. Never fall back to older data for it.
+        let bytes = fs::read(path)?;
+        let data = bytes
+            .strip_prefix(b"\xef\xbb\xbf")
+            .unwrap_or(&bytes)
+            .trim_ascii();
+        let valid = if name == "caller-keys.json" {
+            data.starts_with(b"[") || data == b"null"
+        } else {
+            data.starts_with(b"{")
+        };
+        if valid && let Ok(v) = serde_json::from_slice(data) {
+            if path == &backup {
+                notes.push(format!("Using {name}.bak. Original left in place."));
             }
+            return Ok(v);
         }
     }
     Err(Error::Config)
@@ -101,15 +106,14 @@ pub(super) fn convert(root: &Path) -> Result<Converted> {
     let mut disabled = Vec::new();
     let mut used = BTreeSet::new();
     for (index, raw) in file.providers.unwrap_or_default().into_iter().enumerate() {
-        let parsed = serde_json::from_str::<Value>(raw.get()).map_err(|_| Error::Config)?;
+        let mut parsed = serde_json::from_str::<Value>(raw.get()).map_err(|_| Error::Config)?;
+        clean(&mut parsed);
         let id = parsed["id"].as_str().unwrap_or_default();
-        if let Some((provider, map, ignored)) = convert_one(&raw, &parsed)
+        if let Some((provider, map, dropped)) = convert_one(&raw, &parsed)
             && used.insert(provider.id.clone())
         {
-            if ignored {
-                notes.push(format!(
-                    "Provider #{index}: dropped Vertex API keys (project credentials only)."
-                ));
+            if let Some(dropped) = dropped {
+                notes.push(format!("Provider #{index}: dropped {dropped}."));
             }
             links.insert(provider.id.clone(), map);
             set.providers.push(provider);
@@ -158,6 +162,60 @@ pub(super) fn convert(root: &Path) -> Result<Converted> {
     })
 }
 
+/// 0.1.x tidies hand-edited values on every load, so such a provider works
+/// there. Do the same before the strict checks could switch it off.
+fn clean(p: &mut Value) {
+    let trim = |v: &mut Value| {
+        if let Some(s) = v.as_str() {
+            *v = json!(s.trim());
+        }
+    };
+    let list = |v: &mut Value| {
+        if let Some(items) = v.as_array_mut() {
+            items.iter_mut().for_each(trim);
+            let mut seen = BTreeSet::new();
+            items.retain(|m| m != "" && m.as_str().is_none_or(|m| seen.insert(m.to_owned())));
+        }
+    };
+    let Some(p) = p.as_object_mut() else { return };
+    for (field, v) in p {
+        match field.as_str() {
+            "id" => {
+                if let Some(s) = v.as_str() {
+                    *v = json!(s.trim().to_lowercase());
+                }
+            }
+            "name" | "key" | "proxy" => trim(v),
+            "models" => list(v),
+            "firstToken" | "patience" => {
+                if let Some(n) = v.as_i64() {
+                    *v = json!(if field == "patience" {
+                        n.clamp(-1, 240)
+                    } else {
+                        n.clamp(0, 600)
+                    });
+                }
+            }
+            "authHeader" if !matches!(v.as_str(), Some("x-api-key" | "bearer")) => *v = json!(""),
+            "accountModels" | "accountProxies" | "accountConcurrency" => {
+                let Some(entries) = v.as_object_mut() else {
+                    continue;
+                };
+                for v in entries.values_mut() {
+                    match field.as_str() {
+                        "accountModels" => list(v),
+                        "accountProxies" => trim(v),
+                        _ => *v = v.as_i64().map_or(v.take(), |n| json!(n.max(0))),
+                    }
+                }
+                // Nothing chosen means the provider's own setting, not "none".
+                entries.retain(|_, v| !v.is_null() && v != "" && *v != json!([]));
+            }
+            _ => (),
+        }
+    }
+}
+
 fn unsafe_address(p: &Value) -> bool {
     [
         "chat",
@@ -198,10 +256,12 @@ fn project(p: &Value, fields: &str) -> Value {
     )
 }
 
-fn convert_one(
-    raw: &RawValue,
-    p: &Value,
-) -> Option<(ProviderSettings, BTreeMap<String, String>, bool)> {
+type One = (
+    ProviderSettings,
+    BTreeMap<String, String>,
+    Option<&'static str>,
+);
+fn convert_one(raw: &RawValue, p: &Value) -> Option<One> {
     if unsafe_address(p)
         || p.get("protocol").is_some_and(|v| {
             !matches!(
@@ -249,37 +309,60 @@ fn convert_one(
                 .cloned(),
         );
     }
-    let ignored = vertex && !input.is_empty();
+    let mut dropped =
+        (vertex && !input.is_empty()).then_some("Vertex API keys (project credentials only)");
     if !vertex {
-        let mut keys = Vec::new();
+        let mut unique: Vec<(Value, bool)> = Vec::new();
+        let mut places = BTreeMap::new();
         for k in input {
-            let secret = k["key"].as_str()?;
+            let secret = k["key"].as_str()?.trim().to_owned();
             if secret.is_empty() {
                 continue;
             }
+            let on = !optional_off(&k)?;
+            // One listed twice is one key, used where it is first on.
+            if let Some(&at) = places.get(&secret) {
+                dropped = Some("repeated API keys");
+                let old: &mut (Value, bool) = &mut unique[at];
+                if old.1 || !on {
+                    continue;
+                }
+                old.0 = Value::Null;
+            }
+            places.insert(secret, unique.len());
+            unique.push((k, on));
+        }
+        unique.retain(|(k, _)| !k.is_null());
+        // Requests go to the first key, which is always one that is on.
+        if let Some(first) = unique.iter().position(|(_, on)| *on) {
+            unique[..=first].rotate_right(1);
+        }
+        let mut keys = Vec::new();
+        for (k, on) in unique {
+            let secret = k["key"].as_str()?;
             let fingerprint = format!("{:x}", Sha256::digest(secret.as_bytes()))[..10].to_owned();
+            let secret = secret.trim();
             let mut nonce = [0u8; 16];
             getrandom::fill(&mut nonce).ok()?;
             let id = format!("{:032x}", u128::from_le_bytes(nonce));
             if map.insert(fingerprint.clone(), id.clone()).is_some() {
                 return None;
             }
-            let mut key = project(&k, "offUntil protocol weight plan");
+            let mut key = project(&k, "protocol weight plan");
+            if !on && k["offUntil"] != "" {
+                key["offUntil"] = k["offUntil"].clone();
+            }
             key["id"] = json!(id);
             key["label"] = k["name"].clone();
             key["secret"] = json!(secret);
-            key["enabled"] = json!(!optional_off(&k)?);
+            key["enabled"] = json!(on);
             for (from, to) in [
                 ("accountModels", "models"),
                 ("accountProxies", "proxy"),
                 ("accountConcurrency", "maxConcurrency"),
             ] {
                 if let Some(val) = p[from].get(&fingerprint) {
-                    key[to] = if val.is_null() && to == "models" {
-                        json!([])
-                    } else {
-                        val.clone()
-                    };
+                    key[to] = val.clone();
                 }
             }
             keys.push(key);
@@ -289,7 +372,21 @@ fn convert_one(
     let mut out: ProviderSettings = serde_json::from_slice(&serde_json::to_vec(&doc).ok()?).ok()?;
     let mut fields: Fields = serde_json::from_str(raw.get()).ok()?;
     if let Some(extra) = fields.remove("extraBody").filter(|r| r.get() != "null") {
-        out.extra_body = serde_json::from_str(extra.get()).ok()?;
+        let extra: Fields = serde_json::from_str(extra.get()).ok()?;
+        for (name, value) in extra {
+            let mut draft = ProviderSettings::new("draft");
+            draft.account_only = true;
+            draft.extra_body.clone_from(&out.extra_body);
+            let (name, force) = match name.trim().strip_prefix('!') {
+                Some(rest) => (rest.trim(), "!"),
+                None => (name.trim(), ""),
+            };
+            draft.extra_body.insert(format!("{force}{name}"), value);
+            // Unusable names were ignored before as well.
+            if let Some(draft) = validate(&draft) {
+                out.extra_body = draft.extra_body;
+            }
+        }
     }
     for (dest, names) in [
         (
@@ -346,7 +443,7 @@ fn convert_one(
         None,
     )
     .ok()?;
-    Some((out, map, ignored))
+    Some((out, map, dropped))
 }
 fn optional_off(p: &Value) -> Option<bool> {
     if p["off"].is_null() {

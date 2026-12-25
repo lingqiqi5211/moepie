@@ -509,3 +509,54 @@ fn attribution_respects_renames_and_reused_ids() {
     );
     ledger.close().unwrap();
 }
+
+#[test]
+fn hand_edited_providers_keep_working() {
+    let (_tmp, env) = sandbox("portable");
+    let root = env.locate().unwrap().unwrap();
+    let file = serde_json::json!({"providers": [
+        {"id": " Relay ", "chat": "relay.invalid/v1/", "key": " synthetic-a ",
+         "keys": [{"key": "synthetic-b", "off": true, "offUntil": "2026-01-01T00:00:00Z"},
+                  {"key": "synthetic-a"}, {"key": "synthetic-b", "weight": 3}],
+         "models": ["m", "m ", ""], "firstToken": 9000, "patience": -7, "authHeader": "other",
+         "accountModels": {"3b0a7ca3a0": []}, "extraBody": {" top_k ": 5, "model": "no", "!seed": 1}},
+        {"id": "late", "chat": "https://late.invalid",
+         "keys": [{"key": "synthetic-c", "off": true}, {"key": "synthetic-d", "offUntil": "x"}]},
+    ]});
+    fs::write(root.join("providers.json"), file.to_string()).unwrap();
+    let c = Control::default();
+    let report = c.job(&env).import_legacy(false).unwrap();
+    assert!(
+        report.contains("Providers: 2. Keys: 4. Isolated: 0."),
+        "{report}"
+    );
+    assert!(report.contains("Provider #0: dropped repeated API keys."));
+    let data = json(root.join("v2/providers.json"));
+    let relay = &data["providers"][0];
+    assert_eq!(relay["id"], "relay");
+    assert_eq!(relay["enabled"], true);
+    assert_eq!(relay["models"], serde_json::json!(["m"]));
+    assert_eq!(relay["options"]["firstTokenSeconds"], 600);
+    assert_eq!(relay["options"]["patienceSeconds"], -1);
+    assert_eq!(
+        relay["extraBody"],
+        serde_json::json!({"!seed": 1, "top_k": 5})
+    );
+    assert_eq!(relay["keys"][0]["secret"], "synthetic-a");
+    assert!(relay["keys"][0]["models"].is_null());
+    assert_eq!(relay["keys"][1]["weight"], 3);
+    assert_eq!(relay["keys"][1]["enabled"], true);
+    let late = &data["providers"][1]["keys"];
+    assert_eq!(late[0]["secret"], "synthetic-d");
+    assert_eq!(late[1]["enabled"], false);
+}
+
+#[test]
+fn removed_configuration_stays_removed() {
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    fs::rename(root.join("providers.json"), root.join("providers.json.bak")).unwrap();
+    let c = Control::default();
+    let report = c.job(&env).import_legacy(false).unwrap();
+    assert!(report.contains("Providers: 0. Keys: 0."), "{report}");
+}
