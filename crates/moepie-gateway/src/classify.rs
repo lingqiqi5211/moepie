@@ -329,6 +329,14 @@ fn insert<K: Eq + std::hash::Hash + Clone, V>(
     }
     map.insert(key, value);
 }
+/// The routing context of a single classification. The budget belongs to
+/// the incoming request and is shared by all its nested groups.
+pub struct Inquiry<'a> {
+    pub agent: &'a str,
+    pub group: &'a str,
+    pub question: &'a Question,
+}
+
 pub struct Classifier {
     clock: Arc<dyn Clock>,
     state: Mutex<State>,
@@ -455,17 +463,22 @@ impl Classifier {
             }
         }
     }
-    /// Pass the internal user agent on classifier subrequests. Copy verdict.intent into RuleRequest.
+    /// Mark Wait::Classifier around this whole call, including shared waits.
+    /// The callback performs transport only. Internal calls use ROUTER_AGENT.
     pub async fn classify<F>(
         &self,
-        agent: &str,
-        group: &str,
-        q: &Question,
+        inquiry: Inquiry<'_>,
+        budget: &mut Budget,
         ask: impl FnOnce() -> F,
     ) -> Decision
     where
         F: Future<Output = Result<Verdict, Failure>>,
     {
+        let Inquiry {
+            agent,
+            group,
+            question: q,
+        } = inquiry;
         if agent == ROUTER_AGENT
             || q.model.is_empty()
             || q.text.is_empty()
@@ -478,12 +491,16 @@ impl Classifier {
             Lookup::Hit(v) => (Ok(v), true),
             Lookup::Rest => (Err(Failure::Resting), false),
             Lookup::Wait(mut rx) => {
-                let _ = rx.changed().await;
-                let answer = rx.borrow().clone().unwrap_or(Err(Failure::Cancelled));
+                let answer = budget
+                    .run(async {
+                        rx.changed().await.map_err(|_| Failure::Cancelled)?;
+                        rx.borrow().clone().unwrap_or(Err(Failure::Cancelled))
+                    })
+                    .await;
                 (answer, true)
             }
             Lookup::Lead(leader) => {
-                let answer = ask().await;
+                let answer = budget.run(async { ask().await }).await;
                 self.record(leader.key, model, &answer);
                 let _ = leader.send.send_replace(Some(answer.clone()));
                 (answer, false)

@@ -21,6 +21,16 @@ fn setup() -> (Classifier, Arc<ManualClock>, Question) {
 fn never() -> std::future::Ready<Result<Verdict, Failure>> {
     panic!("unexpected classifier call")
 }
+fn cli<'a>(group: &'a str, question: &'a Question) -> Inquiry<'a> {
+    Inquiry {
+        agent: "cli",
+        group,
+        question,
+    }
+}
+fn fresh_budget() -> Budget {
+    Budget::new(Duration::from_secs(30))
+}
 #[tokio::test]
 async fn thinking_without_a_level_requests_auto_effort() {
     let (c, _, _) = setup();
@@ -38,7 +48,9 @@ async fn thinking_without_a_level_requests_auto_effort() {
     assert!(!question(true).effort);
     let q = question(false);
     let decision = c
-        .classify("cli", "g", &q, || async { q.parse("", "3") })
+        .classify(cli("g", &q), &mut fresh_budget(), || async {
+            q.parse("", "3")
+        })
         .await;
     assert_eq!(decision.verdict.effort, "high");
 }
@@ -58,11 +70,22 @@ async fn rules_receive_intent_only_when_it_matters() {
     let mut query = RuleRequest::default();
     let q = Question::for_group(&group, &query, Before::default(), "code".into(), false);
     assert_eq!(
-        c.classify(ROUTER_AGENT, "g", &q, never).await.verdict,
+        c.classify(
+            Inquiry {
+                agent: ROUTER_AGENT,
+                ..cli("g", &q)
+            },
+            &mut fresh_budget(),
+            never
+        )
+        .await
+        .verdict,
         Verdict::default()
     );
     query.intent = c
-        .classify("cli", "g", &q, || async { q.parse("1", "") })
+        .classify(cli("g", &q), &mut fresh_budget(), || async {
+            q.parse("1", "")
+        })
         .await
         .verdict
         .intent;
@@ -83,7 +106,9 @@ async fn rules_receive_intent_only_when_it_matters() {
     let q = Question::for_group(&group, &query, Before::default(), "code".into(), true);
     assert!(q.intents.is_empty() && !q.effort);
     assert_eq!(
-        c.classify("cli", "g", &q, never).await.verdict,
+        c.classify(cli("g", &q), &mut fresh_budget(), never)
+            .await
+            .verdict,
         Verdict::default()
     );
 }
@@ -101,8 +126,12 @@ async fn concurrent_answers_and_failures_are_shared() {
                 Err(Failure::Transport)
             }
         };
-        let (a, b) =
-            tokio::join!(biased;c.classify("cli","g",&q,ask),c.classify("cli","g2",&q,ask));
+        let (mut first, mut second) = (fresh_budget(), fresh_budget());
+        let (a, b) = tokio::join!(
+            biased;
+            c.classify(cli("g", &q), &mut first, ask),
+            c.classify(cli("g2", &q), &mut second, ask)
+        );
         assert_eq!(calls.get(), 1);
         assert!(!a.cached);
         assert_eq!(b.cached, success);
@@ -120,10 +149,14 @@ async fn distinct_questions_can_start_while_the_first_is_pending() {
     let (c, _, first) = setup();
     let mut second = first.clone();
     second.text = "new question".into();
-    let waiting = c.classify("cli", "g", &first, pending);
+    let mut waiting_budget = fresh_budget();
+    let waiting = c.classify(cli("g", &first), &mut waiting_budget, pending);
     tokio::pin!(waiting);
     assert!(futures_util::poll!(&mut waiting).is_pending());
-    let answer = c.classify("cli", "g", &second, || async { second.parse("2", "") });
+    let mut answer_budget = fresh_budget();
+    let answer = c.classify(cli("g", &second), &mut answer_budget, || async {
+        second.parse("2", "")
+    });
     tokio::pin!(answer);
     let std::task::Poll::Ready(answer) = futures_util::poll!(&mut answer) else {
         panic!("distinct question waited on the first one");
@@ -143,7 +176,7 @@ async fn cancellation_and_panic_release_waiters() {
             let c = c.clone();
             let q = q.clone();
             async move {
-                c.classify("cli", "g", &q, || async move {
+                c.classify(cli("g", &q), &mut fresh_budget(), || async move {
                     ready.send(()).unwrap();
                     gate.await.unwrap();
                     panic!("classifier aborted");
@@ -152,7 +185,8 @@ async fn cancellation_and_panic_release_waiters() {
             }
         });
         started.await.unwrap();
-        let follower = c.classify("cli", "g", &q, never);
+        let mut follower_budget = fresh_budget();
+        let follower = c.classify(cli("g", &q), &mut follower_budget, never);
         tokio::pin!(follower);
         assert!(futures_util::poll!(&mut follower).is_pending());
         if panic {
@@ -169,10 +203,12 @@ async fn cancellation_and_panic_release_waiters() {
             Some(Failure::Cancelled)
         );
         assert_eq!(
-            c.classify("cli", "g", &q, || async { q.parse("2", "") })
-                .await
-                .verdict
-                .intent,
+            c.classify(cli("g", &q), &mut fresh_budget(), || async {
+                q.parse("2", "")
+            })
+            .await
+            .verdict
+            .intent,
             "read"
         );
     }
@@ -181,7 +217,7 @@ async fn cancellation_and_panic_release_waiters() {
 async fn cache_key_and_expiry() {
     let (c, time, mut q) = setup();
     let first = c
-        .classify("cli", "g", &q, || async {
+        .classify(cli("g", &q), &mut fresh_budget(), || async {
             time.advance(SignedDuration::from_secs(3));
             q.parse("2", "")
         })
@@ -189,7 +225,11 @@ async fn cache_key_and_expiry() {
     assert!(!first.cached);
     time.advance(SignedDuration::from_secs(599));
     q.intents[0] = "BUILD".into();
-    assert!(c.classify("cli", "g", &q, never).await.cached);
+    assert!(
+        c.classify(cli("g", &q), &mut fresh_budget(), never)
+            .await
+            .cached
+    );
     for mut other in [q.clone(), q.clone()].into_iter().enumerate() {
         if other.0 == 0 {
             other.1.previous.reply = "other".into();
@@ -197,17 +237,21 @@ async fn cache_key_and_expiry() {
             other.1.scope = "restricted".into();
         }
         assert!(
-            !c.classify("cli", "g", &other.1, || async { q.parse("1", "") })
-                .await
-                .cached
+            !c.classify(cli("g", &other.1), &mut fresh_budget(), || async {
+                q.parse("1", "")
+            })
+            .await
+            .cached
         );
     }
     time.advance(SignedDuration::from_secs(1));
     assert_eq!(
-        c.classify("cli", "g", &q, || async { q.parse("1", "") })
-            .await
-            .verdict
-            .intent,
+        c.classify(cli("g", &q), &mut fresh_budget(), || async {
+            q.parse("1", "")
+        })
+        .await
+        .verdict
+        .intent,
         "BUILD"
     );
 }
@@ -216,7 +260,9 @@ async fn model_rest_group_failure_and_previous_fallback() {
     let (c, time, mut q) = setup();
     q.previous.intent = "build".into();
     let answer = c
-        .classify("cli", "g", &q, || async { Err(Failure::Timeout) })
+        .classify(cli("g", &q), &mut fresh_budget(), || async {
+            Err(Failure::Timeout)
+        })
         .await;
     assert_eq!(answer.verdict.intent, "build");
     let problem = c.failure(&q.scope, &q.model).unwrap();
@@ -227,28 +273,38 @@ async fn model_rest_group_failure_and_previous_fallback() {
     q.text = "other question".into();
     time.advance(SignedDuration::from_secs(29));
     assert_eq!(
-        c.classify("cli", "g", &q, never).await.failure,
+        c.classify(cli("g", &q), &mut fresh_budget(), never)
+            .await
+            .failure,
         Some(Failure::Resting)
     );
     time.advance(SignedDuration::from_secs(1));
     for failure in [Failure::InvalidAnswer, Failure::Spent] {
         assert_eq!(
-            c.classify("cli", "other", &q, || async { Err(failure) })
-                .await
-                .failure,
+            c.classify(cli("other", &q), &mut fresh_budget(), || async {
+                Err(failure)
+            })
+            .await
+            .failure,
             Some(failure)
         );
     }
     assert_eq!(
-        c.classify("cli", "other", &q, || async { q.parse("0", "") })
-            .await
-            .verdict
-            .intent,
+        c.classify(cli("other", &q), &mut fresh_budget(), || async {
+            q.parse("0", "")
+        })
+        .await
+        .verdict
+        .intent,
         ""
     );
     assert_eq!(c.failure(&q.scope, &q.model), None);
     assert_eq!(c.group_failure(&q.scope, "g", &q.model), Some(problem));
-    assert!(c.classify("cli", "g", &q, never).await.cached);
+    assert!(
+        c.classify(cli("g", &q), &mut fresh_budget(), never)
+            .await
+            .cached
+    );
     assert_eq!(c.group_failure(&q.scope, "g", &q.model), None);
 }
 #[tokio::test]
@@ -256,19 +312,25 @@ async fn failures_and_cooldown_are_scoped() {
     let (c, _, mut q) = setup();
     q.scope = "guest".into();
     let guest = c
-        .classify("cli", "g", &q, || async { Err(Failure::Transport) })
+        .classify(cli("g", &q), &mut fresh_budget(), || async {
+            Err(Failure::Transport)
+        })
         .await;
     assert_eq!(guest.failure, Some(Failure::Transport));
     q.scope.clear();
     let owner = c
-        .classify("cli", "g", &q, || async { q.parse("1", "") })
+        .classify(cli("g", &q), &mut fresh_budget(), || async {
+            q.parse("1", "")
+        })
         .await;
     assert_eq!(owner.verdict.intent, "build");
     assert_eq!(c.failure(&q.scope, &q.model), None);
     assert_eq!(c.group_failure(&q.scope, "g", &q.model), None);
     q.scope = "guest".into();
     assert_eq!(
-        c.classify("cli", "g", &q, never).await.failure,
+        c.classify(cli("g", &q), &mut fresh_budget(), never)
+            .await
+            .failure,
         Some(Failure::Resting)
     );
     let problem = c.failure(&q.scope, &q.model).unwrap();
@@ -282,7 +344,9 @@ async fn scoped_failure_tables_evict_the_oldest_entry() {
     for i in 0..=4096 {
         q.scope = i.to_string();
         let failure = c
-            .classify("cli", "g", &q, || async { Err(Failure::Transport) })
+            .classify(cli("g", &q), &mut fresh_budget(), || async {
+                Err(Failure::Transport)
+            })
             .await
             .failure;
         assert_eq!(failure, Some(Failure::Transport), "scope {i}");
@@ -292,10 +356,12 @@ async fn scoped_failure_tables_evict_the_oldest_entry() {
     assert_eq!(c.failure(&q.scope, &q.model), None);
     assert_eq!(c.group_failure(&q.scope, "g", &q.model), None);
     assert_eq!(
-        c.classify("cli", "g", &q, || async { q.parse("2", "") })
-            .await
-            .verdict
-            .intent,
+        c.classify(cli("g", &q), &mut fresh_budget(), || async {
+            q.parse("2", "")
+        })
+        .await
+        .verdict
+        .intent,
         "read"
     );
     q.scope = "1".into();
@@ -308,9 +374,65 @@ async fn scoped_failure_tables_evict_the_oldest_entry() {
         c.failure(&q.scope, &q.model)
     );
     assert_eq!(
-        c.classify("cli", "g", &q, never).await.failure,
+        c.classify(cli("g", &q), &mut fresh_budget(), never)
+            .await
+            .failure,
         Some(Failure::Resting)
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn shared_wait_respects_remaining_budget_without_cancelling_leader() {
+    for elapsed in [4, 3, 0] {
+        let (c, _, mut q) = setup();
+        q.previous.intent = "build".into();
+        let mut budget = Budget::new(Duration::from_secs(4));
+        if elapsed > 0 {
+            let mut outer = q.clone();
+            outer.text = "outer".into();
+            let first = c
+                .classify(cli("outer", &outer), &mut budget, || async {
+                    outer.parse("1", "")
+                })
+                .await;
+            assert_eq!(first.verdict.intent, "build");
+        }
+        tokio::time::advance(Duration::from_secs(elapsed)).await;
+        let (release, gate) = tokio::sync::oneshot::channel();
+        let mut leader_budget = fresh_budget();
+        let leader = c.classify(cli("g", &q), &mut leader_budget, || async {
+            gate.await.unwrap();
+            q.parse("2", "")
+        });
+        tokio::pin!(leader);
+        assert!(futures_util::poll!(&mut leader).is_pending());
+        let start = tokio::time::Instant::now();
+        let waiter = c.classify(cli("inner", &q), &mut budget, never);
+        let decision = tokio::time::timeout(Duration::from_secs(5), waiter)
+            .await
+            .expect("wait exceeded budget");
+        assert_eq!(start.elapsed(), Duration::from_secs(4 - elapsed));
+        let expected = if elapsed == 0 {
+            Failure::Timeout
+        } else {
+            Failure::Spent
+        };
+        assert_eq!(decision.failure, Some(expected));
+        assert_eq!(decision.verdict.intent, "build");
+        assert_eq!(c.failure(&q.scope, &q.model), None);
+        let mut other_budget = fresh_budget();
+        let other = c.classify(cli("other", &q), &mut other_budget, never);
+        tokio::pin!(other);
+        assert!(futures_util::poll!(&mut other).is_pending());
+        release.send(()).unwrap();
+        assert_eq!(leader.await.verdict.intent, "read");
+        assert_eq!(other.await.verdict.intent, "read");
+        assert!(
+            c.classify(cli("inner", &q), &mut budget, never)
+                .await
+                .cached
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]
