@@ -1,5 +1,7 @@
 //! Stage 6 edits for Codex Responses traffic. No routing, sign-in or I/O.
 mod ids;
+mod items;
+pub use items::instructions_after_input;
 
 use super::Rules;
 use crate::vendor::Vendor;
@@ -39,8 +41,16 @@ fn put(m: &mut Object, key: &str, value: impl Serialize) {
     m.insert(key.into(), to_raw_value(&value).expect("JSON field"));
 }
 
+fn null(m: &Object, key: &str) -> bool {
+    m.get(key).is_none_or(|v| v.get() == "null")
+}
+
+fn text(m: &Object, key: &str) -> String {
+    get(m, key).unwrap_or_default()
+}
+
 fn kind(item: &Object) -> String {
-    get(item, "type").unwrap_or_default()
+    text(item, "type")
 }
 
 fn edit(body: Vec<u8>, change: impl FnOnce(&mut Object) -> bool) -> Vec<u8> {
