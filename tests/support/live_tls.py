@@ -111,6 +111,10 @@ def main(directory):
                 else:
                     assert stream.selected_alpn_protocol() == "h2"
                     serve_h2(stream, action)
+                # Closing with unread SETTINGS or DATA can reset the socket on
+                # Windows. Wait until the client has consumed this response.
+                if action != "silent":
+                    assert sys.stdin.buffer.read(1) == b"!"
 
 
 if __name__ == "__main__":

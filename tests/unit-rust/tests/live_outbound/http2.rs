@@ -1,7 +1,7 @@
 use moepie_server::outbound::Clients;
 use reqwest::{Body, Certificate, Client, Method, Request, Version};
 use std::{
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
     process::{Child, Command, Stdio},
     time::Duration,
 };
@@ -29,6 +29,7 @@ impl Peer {
                 "/../support/live_tls.py"
             ))
             .arg(dir.path())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -56,6 +57,9 @@ impl Peer {
             cert,
         }
     }
+    fn consumed(&mut self) {
+        self.child.stdin.as_mut().unwrap().write_all(b"!").unwrap();
+    }
     async fn expect(&mut self, event: &str) {
         assert_eq!(self.events.recv().await.as_deref(), Some(event));
     }
@@ -82,6 +86,7 @@ impl Peer {
         assert_eq!(recovered.status(), 200);
         self.expect("headers").await;
         self.expect("done 0").await;
+        self.consumed();
     }
     async fn acknowledged_silence(&mut self) {
         let mut request = Request::new(Method::POST, self.url.parse().unwrap());
@@ -102,6 +107,7 @@ impl Peer {
         tx.send(vec![b'!']).unwrap();
         self.expect("marker").await;
         assert_eq!(quiet.bytes().await.unwrap().as_ref(), b"still here");
+        self.consumed();
     }
     async fn upload(&mut self) {
         let (data, rx) = mpsc::channel(1);
@@ -127,6 +133,7 @@ impl Peer {
         let response = pending.await.unwrap().unwrap();
         assert_eq!(response.version(), Version::HTTP_2);
         assert_eq!(response.status(), 200);
+        self.consumed();
     }
 }
 
@@ -152,6 +159,7 @@ async fn alpn_silence_reconnect_and_slow_upload() {
         .await
         .unwrap();
     assert_eq!(response.version(), Version::HTTP_11);
+    peer.consumed();
     peer.silent().await;
     peer.acknowledged_silence().await;
     peer.upload().await;
