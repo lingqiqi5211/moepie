@@ -2,6 +2,7 @@
 //! sending a classifier request are separate operations.
 use super::{Entry, Kind, Listing, Live, Model, merge};
 use crate::providers::ProviderSettings;
+use moepie_protocol::vendor::Vendor;
 use url::Url;
 
 fn host(p: &ProviderSettings) -> String {
@@ -11,20 +12,19 @@ fn host(p: &ProviderSettings) -> String {
         .unwrap_or_default()
 }
 pub(super) fn router(p: &ProviderSettings) -> bool {
-    !p.is_remote() && super::local::Service::of(p).is_none() && host(p) == "openrouter.ai"
+    !p.is_remote()
+        && super::local::Service::of(p).is_none()
+        && Vendor::from_host(&host(p)) == Vendor::OpenRouter
 }
 pub(super) fn jev(id: &str) -> bool {
     id.split('/').any(|s| {
         s.eq_ignore_ascii_case("jev") || s.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("jev-"))
     })
 }
-fn fixed(host: &str) -> Option<(&'static str, &'static str)> {
-    if host.ends_with(".maas.aliyuncs.com")
-        || host == "maas.qianwenaiapi.com"
-        || host.ends_with(".maas.qianwenaiapi.com")
-    {
+fn fixed(host: &str, source: Vendor) -> Option<(&'static str, &'static str)> {
+    if moepie_protocol::vendor::decision_maas(host) {
         Some(("decision-model-preview", "Decision model (preview)"))
-    } else if host.starts_with("ark.") && host.ends_with(".volces.com") {
+    } else if source == Vendor::Ark {
         Some(("doubao-seed-2-1-lite-260915", "Doubao Seed 2.1 Lite"))
     } else {
         None
@@ -81,16 +81,17 @@ pub(super) fn separate(
         return feed;
     }
     let hostname = host(p);
-    let mut feed = if hostname == "openrouter.ai" {
+    let source = Vendor::from_host(&hostname);
+    let mut feed = if source == Vendor::OpenRouter {
         live.map(|l| l.decisions.clone())
             .filter(|ms| !ms.is_empty())
             .unwrap_or_else(|| vec![decision("~typesafe/jev-latest", "Jev")])
-    } else if let Some((id, name)) = fixed(&hostname) {
+    } else if let Some((id, name)) = fixed(&hostname, source) {
         vec![decision(id, name)]
     } else {
         for m in models.iter_mut() {
             if jev(&m.id)
-                || hostname == "api.cloudflare.com"
+                || source == Vendor::Cloudflare
                     && matches!(
                         m.id.as_str(),
                         "@cf/cloudflare/clef" | "@cf/cloudflare/clef-flash"
@@ -137,7 +138,7 @@ impl Live {
                 .get("modelsURL")
                 .and_then(|r| serde_json::from_str::<String>(r.get()).ok())
                 .and_then(|s| Url::parse(&s).ok())
-                .is_some_and(|u| u.host_str() == Some("openrouter.ai"));
+                .is_some_and(|u| u.host_str().map(Vendor::from_host) == Some(Vendor::OpenRouter));
         let feed = if only { &self.models } else { &self.decisions };
         p.enabled
             && (router(p) || explicit)

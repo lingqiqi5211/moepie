@@ -1,6 +1,7 @@
 //! Provider facts for a model. Selecting a route is left to the caller.
 use super::{Entry, Metadata, Model};
 use crate::providers::{Protocol, ProviderSettings};
+use moepie_protocol::vendor::Vendor as HostVendor;
 use url::Url;
 
 fn bases(p: &ProviderSettings) -> impl Iterator<Item = &str> {
@@ -19,7 +20,7 @@ pub(super) fn opencode(p: &ProviderSettings) -> Option<&'static str> {
     for base in bases(p) {
         let Ok(u) = Url::parse(base) else { continue };
         let h = u.host_str()?.trim_end_matches('.');
-        if h != "opencode.ai" && !h.ends_with(".opencode.ai") {
+        if HostVendor::from_host(h) != HostVendor::OpenCode {
             return None;
         }
         let path = u.path().trim_end_matches('/');
@@ -60,17 +61,18 @@ impl<'a> Vendor<'a> {
             .next()
             .or(p.decide.as_deref())
             .and_then(|s| Url::parse(s).ok());
-        let h = first.as_ref().and_then(Url::host_str).unwrap_or_default();
+        let vendor = first
+            .as_ref()
+            .and_then(Url::host_str)
+            .map(HostVendor::from_host)
+            .unwrap_or_default();
         Self {
             bedrock: matches!(p.preset.as_deref(), Some("bedrock" | "bedrock-mantle"))
-                || h.starts_with("bedrock-runtime.") && h.ends_with(".amazonaws.com")
-                || h.starts_with("bedrock-mantle.") && h.ends_with(".api.aws"),
+                || vendor.is_bedrock(),
             responses: p.endpoints.responses.is_some(),
             zen: opencode(p),
             cline: p.options.pin_upstream
-                && (p.preset.as_deref() == Some("clinepass")
-                    || h == "cline.bot"
-                    || h.ends_with(".cline.bot")),
+                && (p.preset.as_deref() == Some("clinepass") || vendor == HostVendor::Cline),
             db,
         }
     }

@@ -9,6 +9,7 @@ use super::{
 use crate::providers::Protocol::{Gemini, Messages, Responses};
 use crate::providers::{Conversation, ProviderKey, ProviderSettings};
 use jiff::Timestamp;
+use moepie_protocol::vendor::Vendor;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Default)]
@@ -49,8 +50,11 @@ impl Union {
         }
     }
 }
-fn host(base: &str, expect: &str) -> bool {
-    url(base).ok().is_some_and(|u| u.host_str() == Some(expect))
+fn vendor(base: &str) -> Vendor {
+    url(base)
+        .ok()
+        .and_then(|u| u.host_str().map(Vendor::from_host))
+        .unwrap_or_default()
 }
 fn versioned(base: &str) -> bool {
     url(base).ok().is_some_and(|u| {
@@ -128,7 +132,7 @@ fn request<'a>(
             .endpoints
             .anthropic
             .as_deref()
-            .is_some_and(|b| !host(b, "api.anthropic.com"))
+            .is_some_and(|b| vendor(b) != Vendor::Anthropic)
             && !matches!(p.preset.as_deref(), Some("bedrock" | "azure")),
     })
 }
@@ -364,7 +368,7 @@ impl Fetcher<'_> {
                 .as_deref()
                 .ok_or(FetchError::Invalid)?
                 .trim_end_matches('/');
-            let suffix = if host(decide, "openrouter.ai") {
+            let suffix = if vendor(decide) == Vendor::OpenRouter {
                 "?output_modalities=decisions"
             } else {
                 ""
@@ -428,14 +432,14 @@ impl Fetcher<'_> {
             && ep
                 .anthropic
                 .as_deref()
-                .is_some_and(|b| host(b, "openrouter.ai"))
+                .is_some_and(|b| vendor(b) == Vendor::OpenRouter)
         {
             return Err(FetchError::OpenRouterNamespace);
         }
         for proto in protocols {
             let base = ep.get(proto).unwrap_or_default().trim_end_matches('/');
             let anth = proto == Messages;
-            if anth && host(base, "openrouter.ai")
+            if anth && vendor(base) == Vendor::OpenRouter
                 || proto == Gemini && super::vendor::opencode(p).is_some()
             {
                 continue;
@@ -537,7 +541,7 @@ impl Fetcher<'_> {
                 }
             }
         }
-        if host(chat, "aihubmix.com")
+        if vendor(chat) == Vendor::AiHubMix
             && let Ok(rows) = self
                 .pages(
                     req,

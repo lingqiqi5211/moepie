@@ -2,19 +2,13 @@ use super::*;
 use crate::providers::ProviderSettings;
 use Protocol::{Chat, Messages, Responses};
 
-fn azure(host: &str) -> bool {
-    [
-        ".openai.azure.com",
-        ".cognitiveservices.azure.com",
-        ".services.ai.azure.com",
-    ]
-    .iter()
-    .any(|suffix| host.len() > suffix.len() && host.ends_with(suffix))
-}
+use moepie_protocol::vendor::{Vendor, azure, openai_api};
+
 fn responses_first(p: &ProviderSettings, model: &str, leaf: &str) -> bool {
     let host = member::host(&p.endpoints.responses);
+    let vendor = Vendor::from_host(&host);
     if p.endpoints.chat.is_some()
-        && (p.preset.as_deref() == Some("modelscope") || host == "api-inference.modelscope.cn")
+        && (p.preset.as_deref() == Some("modelscope") || vendor == Vendor::ModelScope)
     {
         return true;
     }
@@ -24,9 +18,10 @@ fn responses_first(p: &ProviderSettings, model: &str, leaf: &str) -> bool {
     }
     (member::openai(leaf) || leaf.starts_with("codex"))
         && (p.id == "copilot"
-            || matches!(host.as_str(), "api.openai.com" | "api.pipellm.ai")
+            || openai_api(&host)
+            || vendor == Vendor::PipeLlm
             || p.preset.as_deref() == Some("azure")
-            || azure(&host)
+            || vendor == Vendor::Azure
             || azure(&member::host(&p.endpoints.chat)))
 }
 

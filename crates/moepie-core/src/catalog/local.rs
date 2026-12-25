@@ -6,6 +6,7 @@ use super::{
     transport::{Request, url},
 };
 use crate::providers::ProviderSettings;
+use moepie_protocol::vendor::Vendor;
 use serde::Deserialize;
 use tokio::time::timeout;
 
@@ -49,7 +50,10 @@ impl Service {
         if status != 200 {
             return Err(FetchError::Status(status));
         }
-        self.read(&bytes, at.host_str() == Some("ollama.com"))
+        self.read(
+            &bytes,
+            at.host_str().map(Vendor::from_host) == Some(Vendor::OllamaCloud),
+        )
     }
     fn read(self, bytes: &[u8], cloud: bool) -> Result<Vec<Model>, FetchError> {
         let mut models = Vec::new();

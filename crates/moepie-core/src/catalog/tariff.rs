@@ -8,6 +8,7 @@ use crate::{
 };
 use index::{Index, decode, membership};
 use jiff::{Timestamp, tz::TimeZone};
+use moepie_protocol::vendor::Vendor;
 use serde::Deserialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -69,6 +70,7 @@ impl Provider {
             .flatten()
             .filter_map(|s| url::Url::parse(s).ok())
             .filter(|u| u.scheme() != "plugin")
+            .map(|u| (u.host_str().map(Vendor::from_host).unwrap_or_default(), u))
             .collect();
         if cats.is_empty() && !p.account_only {
             let mut found = HashSet::new();
@@ -89,7 +91,7 @@ impl Provider {
             }
         }
         let id = p.preset.as_deref().unwrap_or(&p.id);
-        let has = |domain| urls.iter().any(|u| u.host_str() == Some(domain));
+        let has = |vendor| urls.iter().any(|(v, _)| *v == vendor);
         let account = |field: &str| {
             p.accounts
                 .get(field)
@@ -123,29 +125,24 @@ impl Provider {
                 String::new()
             },
             plan: account("plan"),
-            kilo: id == "kilo" || has("api.kilo.ai") || has("api.kilocode.ai"),
-            cline: id == "clinepass"
-                || urls.iter().any(|u| {
-                    u.host_str()
-                        .is_some_and(|h| h == "cline.bot" || h.ends_with(".cline.bot"))
-                }),
+            kilo: id == "kilo" || has(Vendor::Kilo),
+            cline: id == "clinepass" || has(Vendor::Cline),
             deepseek: if urls.is_empty() {
                 id == "deepseek"
             } else {
-                has("api.deepseek.com")
+                has(Vendor::DeepSeek)
             },
             command: if urls.is_empty() {
                 matches!(id, "commandcode" | "commandcode-plan")
             } else {
-                has("api.commandcode.ai")
+                has(Vendor::CommandCode)
             },
             go: if urls.is_empty() {
                 id == "opencode-go"
             } else {
-                urls.iter().any(|u| {
+                urls.iter().any(|(vendor, u)| {
                     let mut segments = u.path().trim_matches('/').split('/');
-                    u.host_str()
-                        .is_some_and(|h| h == "opencode.ai" || h.ends_with(".opencode.ai"))
+                    *vendor == Vendor::OpenCode
                         && matches!(segments.next(), Some("inference" | "zen"))
                         && segments.next() == Some("go")
                 })

@@ -1,5 +1,6 @@
 use super::*;
 use crate::providers::ProviderSettings;
+use moepie_protocol::vendor::Vendor;
 use url::Url;
 
 pub(super) const LEVELS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -38,19 +39,18 @@ pub(super) fn bedrock(p: &ProviderSettings) -> bool {
         .map(host)
         .unwrap_or_default();
     matches!(p.preset.as_deref(), Some("bedrock" | "bedrock-mantle"))
-        || first.starts_with("bedrock-runtime.") && first.ends_with(".amazonaws.com")
-        || first.starts_with("bedrock-mantle.") && first.ends_with(".api.aws")
+        || Vendor::from_host(&first).is_bedrock()
 }
 fn fast_api(p: &ProviderSettings, model: &str) -> bool {
     let ep = &p.endpoints;
     if bedrock(p) {
         return false;
     }
-    let official = host(&ep.responses) == "api.openai.com";
+    let official = moepie_protocol::vendor::openai_api(&host(&ep.responses));
     if official && openai(model) {
         return true;
     }
-    if host(&ep.anthropic) == "api.anthropic.com" {
+    if Vendor::from_host(&host(&ep.anthropic)) == Vendor::Anthropic {
         let m = model.to_ascii_lowercase();
         let slug = m
             .rsplit_once('-')

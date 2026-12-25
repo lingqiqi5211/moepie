@@ -146,9 +146,8 @@ pub(super) fn listed(
             .flatten()
             .filter_map(|s| url::Url::parse(s).ok())
             .any(|u| {
-                u.host_str().is_some_and(|h| {
-                    h.ends_with(".openai.azure.com") || h.ends_with(".services.ai.azure.com")
-                })
+                u.host_str()
+                    .is_some_and(moepie_protocol::vendor::azure_catalog)
             });
     let mut out = if let Some(l) = live.filter(|l| !l.models.is_empty()) {
         let mut ms: Vec<_> = l
