@@ -156,7 +156,11 @@ impl Decoder {
     }
 
     pub(crate) fn object(&mut self, data: &[u8]) -> Result<Value, Error> {
-        let mut v = checked(crate::wire::parse(data, self.wire).map_err(|_| Error::Invalid)?)?;
+        self.prepare_object(crate::wire::parse(data, self.wire).map_err(|_| Error::Invalid)?)
+    }
+
+    pub(crate) fn prepare_object(&mut self, value: Value) -> Result<Value, Error> {
+        let mut v = checked(value)?;
         self.repairs.translated(self.wire, &mut v, &self.id)?;
         Ok(v)
     }

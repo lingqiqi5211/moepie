@@ -197,7 +197,11 @@ fn off(v: &Value) -> bool {
 }
 
 fn effort(v: &Value) -> Option<String> {
-    let value = v.as_str()?.trim().to_ascii_lowercase();
+    normalized_effort(v.as_str()?)
+}
+
+pub(crate) fn normalized_effort(s: &str) -> Option<String> {
+    let value = s.trim().to_ascii_lowercase();
     match value.as_str() {
         "minimal" | "none" => Some("low".into()),
         "ultra" => Some("max".into()),

@@ -141,7 +141,7 @@ pub(super) fn parse(req: &mut Request, gc: &Value) -> Option<()> {
     Some(())
 }
 
-fn generation(model: &str) -> u32 {
+pub(crate) fn generation(model: &str) -> u32 {
     model
         .split('/')
         .filter_map(|s| s.strip_prefix("gemini-"))
