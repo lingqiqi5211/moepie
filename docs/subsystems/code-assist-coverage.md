@@ -133,3 +133,23 @@ relays, pseudo-call history, audio and PDF attachments, compaction prompts,
 name overrides, extreme expansion and long signatures. The shared request
 reader handles developer messages before this comparison. Live model lists,
 status classification, retry, authentication and HTTP delivery are outside it.
+
+### Review regressions
+
+`code_assist/review.rs` adds a 512-case malformed-frame test and checks the
+following cases. The second comparison replayed both original sets and added
+64 cases per row with seed `3262026`. An absent model and an empty model name
+compare equally, as do absent and empty search hit lists.
+
+| Case | Additional inputs and result |
+| --- | --- |
+| Split written calls | 33 empty and 31 repeated grounding records. Only the first search with queries or links releases the buffered prefix. |
+| Model name | 36 bare and 28 wrapped streams. Rust records the first nonempty name even when Go already sent an unnamed start. |
+| Invalid content | 34 bare and 30 wrapped streams. Both skip the malformed chunk and finish the split call. |
+| Default RPC status | 29 wrapped replies agree. Rust also accepts 35 bare replies that Go rejected for the presence of the outer error object. Only the account adapter clears a default status. Shared Chat, Responses, Messages and native Gemini errors stay unchanged. |
+| Vertex ultra | 31 Gemini 3 and 33 Flash 2.5 requests fit the remaining levels after removing ultra. |
+| Image effort | 35 budget and 29 level models with minimal or none. |
+| Recursive properties | 16 allOf, 28 anyOf and 20 oneOf declarations with sibling references. |
+| Interleaved results | 11 text and 10 image cases agree. Claude omits 20 audio payloads. Rust adds the attachment note to the supplied result text, which the Go builder expects its caller to provide. Rust keeps 15 PDF and 8 text files that the old result IR cannot represent. |
+| Tier overrides | 17 Claude and 16 Gemini 2.5 budgets remain unchanged. 18 Pro Agent and 13 Gemini 3 levels use the override. |
+| Trailing text | 33 bare and 31 wrapped replies. After a stop Rust releases the remaining text once at normal EOF. Go left the suffix buffered. Interrupted streams are tested separately. |
