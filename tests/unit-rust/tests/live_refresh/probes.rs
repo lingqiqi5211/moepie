@@ -60,6 +60,20 @@ async fn free_slots_fill_while_an_earlier_probe_is_still_waiting() {
     drop(tcp);
 }
 
+#[test]
+fn cancelled_claims_for_changed_or_lifted_rests_are_discarded() {
+    let now = Timestamp::UNIX_EPOCH;
+    let host = probes(now, true);
+    let due = now + SECOND * 60;
+    let [(key, until)]: [(String, Timestamp); 1] = host.due(due, 1).try_into().unwrap();
+    host.cancel(key.clone(), until);
+    extend(&host, due);
+    assert!(host.due(due, 1).is_empty());
+    host.cancel(key.clone(), due + SECOND * 1000);
+    host.state.lock().unwrap().0.lift(&key, due);
+    assert!(host.due(due, 1).is_empty());
+}
+
 #[tokio::test(start_paused = true)]
 async fn cancellation_returns_the_claim_without_advancing_backoff() {
     let dir = tempfile::tempdir().unwrap();

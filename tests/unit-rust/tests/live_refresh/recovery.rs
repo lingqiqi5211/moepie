@@ -88,6 +88,10 @@ async fn metadata_damage_never_blocks_config_or_postpones_repair() {
         }
         let runtime = open(root);
         fs::write(&path, r#"{"api":false}"#).unwrap();
+        // Even if the backup contains identical data, the scheduler needs
+        // to learn that the primary must be repaired.
+        assert!(runtime.poll().unwrap());
+        assert_eq!(runtime.current().serial, 2);
         let gateway = GatewayFile::open(root).unwrap();
         gateway
             .replace(
@@ -116,7 +120,7 @@ async fn metadata_damage_never_blocks_config_or_postpones_repair() {
         let workers = Workers::with_metadata(runtime.clone(), format!("{base}/api"));
         yield_now().await;
         step(5).await;
-        wait_for("metadata repair", || runtime.current().serial > 2).await;
+        wait_for("metadata repair", || runtime.current().serial > 3).await;
         workers.shutdown().await.unwrap();
         let saved = MetadataCache::new(&root.join("v2")).load().unwrap();
         assert!(saved.problem.is_none());
@@ -204,6 +208,84 @@ async fn a_slow_fetch_cannot_advance_the_baseline_past_a_concurrent_edit() {
     server.abort();
     let _ = server.await;
 }
+#[tokio::test(start_paused = true)]
+async fn stale_reply_cannot_apply_after_proxy_switch_or_a_newer_directory() {
+    for change in ["proxy", "newer", "rule", "stop"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (tcp, base) = listener().await;
+        let file = setup(root);
+        let mut a = provider("a", &base);
+        if change == "rule" {
+            a.discovery.remove("autoInclude");
+        }
+        file.insert(a).unwrap();
+        file.insert(provider("end", &base)).unwrap();
+        let runtime = open(root);
+        let gate = Arc::new(Gate::default());
+        let server = serve(tcp, gate.router());
+        let workers = Workers::with_metadata(runtime.clone(), base);
+        yield_now().await;
+        step(30).await;
+        wait_for("first request", || !gate.seen.lock().unwrap().is_empty()).await;
+        let cache = LiveCache::new(&root.join("v2"), "a");
+        match change {
+            "proxy" | "stop" => {
+                let gateway = GatewayFile::open(root).unwrap();
+                let mut settings = GatewaySettings::default();
+                if change == "stop" {
+                    settings
+                        .provider_off_until
+                        .insert("a".into(), Timestamp::UNIX_EPOCH + SECOND * 100);
+                } else {
+                    settings.proxy = "direct".into();
+                }
+                gateway
+                    .replace(&gateway.snapshot().revision(), settings)
+                    .unwrap();
+                runtime.reload().unwrap();
+            }
+            "rule" => {
+                let rev = file.snapshot().get("a").unwrap().revision();
+                file.update("a", &rev, |p| {
+                    p.discovery
+                        .insert("autoInclude".into(), to_raw_value(&["gpt-*"]).unwrap());
+                    Ok(())
+                })
+                .unwrap();
+            }
+            _ => cache
+                .store(moepie_core::catalog::Live {
+                    fetched_at: Some((Timestamp::UNIX_EPOCH + SECOND * 31).to_string()),
+                    models: vec![Model {
+                        id: "newer".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+                .unwrap(),
+        }
+        gate.release.notify_one();
+        wait_for("end marker", || {
+            runtime.current().catalog.lookup("end/gpt-5").is_some()
+        })
+        .await;
+        workers.shutdown().await.unwrap();
+        server.abort();
+        let _ = server.await;
+        assert_eq!(
+            file.reload().unwrap().get("a").unwrap().models,
+            ["gpt-4"],
+            "{change}"
+        );
+        if change == "newer" {
+            assert_eq!(cache.load().unwrap().unwrap().value.models[0].id, "newer");
+        } else {
+            assert!(!cache.path().exists(), "{change}");
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn shutdown_while_opening_provider_store_does_not_apply_list_changes() {
     use super::stop::Pause;

@@ -192,12 +192,19 @@ async fn lists(runtime: Arc<Runtime>, wake: Arc<Notify>, mut stop: Stop) {
         state = next;
     }
 }
+#[cfg(test)]
+#[path = "../../../tests/unit-rust/tests/live_refresh/schedules.rs"]
+mod tests;
+
 impl Lists {
-    fn beat(&mut self, runtime: &Runtime, stop: &mut Stop, wake: &Notify) {
-        let providers = runtime.pin().generation.providers.clone();
+    fn retain_current(&mut self, providers: &moepie_core::providers::ProviderSet) {
         let present: std::collections::HashSet<_> =
             providers.providers.iter().map(|p| p.id.as_str()).collect();
         self.schedules.retain(|id, _| present.contains(id.as_str()));
+    }
+    fn beat(&mut self, runtime: &Runtime, stop: &mut Stop, wake: &Notify) {
+        let providers = runtime.pin().generation.providers.clone();
+        self.retain_current(&providers);
         let regular = self.regular.is_none_or(|at| Instant::now() >= at);
         if regular {
             self.regular = Some(Instant::now() + LIST_CHECK);
@@ -252,9 +259,21 @@ fn refresh_list(
     let file = ProviderFile::open(&dir.join("providers.json")).map_err(|_| FetchError::Cache)?;
     // Even a no-op apply can consume the auto-include delta. Do not advance
     // the baseline after an edit, a shutdown, or a failed provider commit.
+    let cache = LiveCache::new(&dir, &p.id);
+    let baseline = cache
+        .load()
+        .ok()
+        .flatten()
+        .and_then(|v| v.value.timestamp());
     let latest = runtime.pin();
     let now = runtime.clock.now();
-    if latest.deadline().is_some_and(|at| at <= now)
+    if baseline != old.and_then(|v| v.timestamp())
+        || latest
+            .generation
+            .providers
+            .get(&p.id)
+            .is_none_or(|row| !row.enabled)
+        || latest.deadline().is_some_and(|at| at <= now)
         || !Arc::ptr_eq(&latest.connections, &frame.connections)
         || file
             .snapshot()
@@ -276,7 +295,7 @@ fn refresh_list(
     if stopping(stop) {
         return Err(FetchError::Conflict);
     }
-    LiveCache::new(&dir, &p.id).store(result.live)
+    cache.store(result.live)
 }
 
 /// Keep alongside the listener's RestTable under the same lock. `due` on
