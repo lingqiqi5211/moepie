@@ -472,6 +472,11 @@ fn preview() {
             p.mode = Mode::Peek;
             let got = s.group(&g, ms, &Default::default(), &p, pool);
             assert_eq!(got.stays, "session");
+            if strategy == "weight" {
+                for row in &got.rows {
+                    assert_eq!(row.share, if row.key == "ax" { 0.5 } else { 0.25 });
+                }
+            }
             assert_eq!(
                 keys(&got),
                 keys(&s.group(&g, ms, &Default::default(), &p, pool))
@@ -667,6 +672,9 @@ fn rule_priority() {
     plan.apply_rule(ms, &mut hit, true);
     assert_eq!(keys(&plan), ["kept", "fresh", "bz", "bx", "ax"]);
 }
+
+#[path = "routing/rule_paths.rs"]
+mod rule_paths;
 
 #[test]
 fn nested_rules() {

@@ -202,15 +202,14 @@ impl Plan {
                     .iter()
                     .find(|m| same(m, &row.member))
                     .map_or(0, |m| row.member.path.len().saturating_sub(m.path.len()));
-                if depth == 0
-                    && let Some(mut home) = row
-                        .member
-                        .homed(&n.member.path[..n.member.path.len().saturating_sub(1)])
-                    && home.at == n.member.at
-                {
-                    home.fast = n.member.fast;
-                    row.member = home;
-                } else {
+                // below() strips the prefix but preserves the global leaf index.
+                // Move the complete leaf so a later rule can return to this home.
+                if let Some(index) = row.member.also.iter().position(|m| m.at == n.member.at) {
+                    let mut others = std::mem::take(&mut row.member.also);
+                    let picked = others.remove(index);
+                    others.insert(0, std::mem::replace(&mut row.member, picked));
+                    row.member.also = others;
+                } else if row.member.at != n.member.at {
                     if depth == 0 {
                         row.member.id.clone_from(&n.member.id);
                     }
@@ -218,8 +217,8 @@ impl Plan {
                     row.member.path.extend_from_slice(&n.member.path);
                     row.member.via.truncate(depth);
                     row.member.via.extend_from_slice(&n.member.via);
-                    row.member.fast = n.member.fast;
                 }
+                row.member.fast = n.member.fast;
             }
         }
     }

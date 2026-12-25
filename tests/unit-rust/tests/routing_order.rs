@@ -305,8 +305,26 @@ fn probe_turns() {
                 assert_eq!(o.indices[0], 0);
             }
         }
+        for _ in 0..4 {
+            for id in ["other", "p"] {
+                assert_eq!(s.order(id, Fastest, &xs, Advance).probe, Some(false));
+            }
+        }
+        s.forget(&["p"]);
+        assert_eq!(s.order("p", Fastest, &xs, Advance).probe, Some(false));
+        assert_eq!(s.order("other", Fastest, &xs, Advance).probe, Some(true));
         assert_eq!(s.order("p", Fastest, &xs[..1], Advance).probe, None);
     }
+}
+
+#[test]
+fn usage_clock_rollback() {
+    let mut s = Samples::default();
+    s.served("a", 1000, at(7200));
+    assert_eq!(s.tokens("a", at(0)), 1000.);
+    s.served("a", 1, at(0));
+    assert_eq!(s.tokens("a", at(-4_000_000)), 1001.);
+    assert_eq!(s.tokens("a", at(3600)), 500.5);
 }
 
 #[test]

@@ -330,19 +330,109 @@ async fn attempt_ticket() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn rpm_reverse_poll_at_deadline() {
+    let a = lane(0, 2);
+    a.configure(
+        "id",
+        Limits {
+            wait: secs(61),
+            ..limits(0, 2)
+        },
+    );
+    for _ in 0..2 {
+        a.meter("id").await.unwrap();
+    }
+    let mut head = Box::pin(a.meter("id"));
+    let mut next = Box::pin(a.meter("id"));
+    assert!(poll(&mut head).is_pending());
+    assert!(poll(&mut next).is_pending());
+    advance(secs(61)).await;
+    assert_eq!(poll(&mut next), Poll::Ready(Ok(secs(61))));
+    assert_eq!(head.await, Ok(secs(61)));
+    assert_eq!(a.rpm_used("id"), 2);
+    assert!(!a.ready("id"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn rpm_lift_with_shorter_wait() {
+    for rpm in [0, 3] {
+        let a = lane(0, 1);
+        a.meter("id").await.unwrap();
+        let mut head = Box::pin(a.meter("id"));
+        assert!(poll(&mut head).is_pending());
+        advance(secs(2)).await;
+        let mut next = Box::pin(a.meter("id"));
+        assert!(poll(&mut next).is_pending());
+        advance(secs(8)).await;
+        a.configure(
+            "id",
+            Limits {
+                wait: secs(5),
+                ..limits(0, rpm)
+            },
+        );
+        assert_eq!(poll(&mut next), Poll::Ready(Ok(secs(8))));
+        assert_eq!(head.await, Ok(secs(10)));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn rpm_late_wake() {
+    for lift in [false, true] {
+        let a = lane(0, 1);
+        a.meter("id").await.unwrap();
+        let mut head = Box::pin(a.meter("id"));
+        assert!(poll(&mut head).is_pending());
+        advance(secs(2)).await;
+        let mut next = Box::pin(a.meter("id"));
+        assert!(poll(&mut next).is_pending());
+        let late = Duration::from_millis(5);
+        advance(secs(59) + late).await;
+        assert_eq!(head.await, Ok(secs(61) + late));
+        assert!(poll(&mut next).is_pending());
+        advance(secs(60) - late).await;
+        assert!(poll(&mut next).is_pending());
+        if lift {
+            a.configure("id", limits(0, 2));
+            assert_eq!(next.await, Ok(secs(119)));
+        } else {
+            advance(secs(1)).await;
+            assert_eq!(
+                poll(&mut next),
+                Poll::Ready(Err(Refusal::Rpm {
+                    limit: 1,
+                    after: late,
+                    wait: secs(120)
+                }))
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn interleavings() {
-    for mut seed in 53919u64..53951 {
+    let seed = std::env::var("MOEPIE_RPM_SEED").map_or(53919u64, |v| v.parse().unwrap());
+    for mut seed in seed..seed.saturating_add(32) {
         let a = lane(3, 5);
         let mut pending = Vec::new();
         let mut held = Vec::new();
         let mut limit = 3;
+        let mut rpm = 5;
+        let mut sent = Vec::<Instant>::new();
         for _ in 0..512 {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
             let n = (seed >> 32) as usize;
             match n % 8 {
                 0 => {
                     limit = n % 5;
-                    a.configure("id", limits(limit, n % 13));
+                    rpm = n % 13;
+                    a.configure(
+                        "id",
+                        Limits {
+                            wait: secs(90),
+                            ..limits(limit, rpm)
+                        },
+                    );
                 }
                 1 => advance(secs((n % 65) as u64)).await,
                 2 if !pending.is_empty() => {
@@ -356,10 +446,19 @@ async fn interleavings() {
                 _ => pending.push(Box::pin(a.acquire("p", "id"))),
             }
             let before = a.lanes().get("id").copied().unwrap_or_default().busy;
+            if n & 8 != 0 {
+                pending.reverse();
+            }
+            let now = Instant::now();
+            sent.retain(|&t| now.duration_since(t) < secs(61));
             pending.retain_mut(|f| match poll(f) {
                 Poll::Pending => true,
                 Poll::Ready(result) => {
                     if let Ok(p) = result {
+                        if rpm > 0 {
+                            assert!(sent.len() < rpm, "seed {seed}, sent {sent:?}, rpm {rpm}");
+                            sent.push(now);
+                        }
                         held.push(p);
                     }
                     false

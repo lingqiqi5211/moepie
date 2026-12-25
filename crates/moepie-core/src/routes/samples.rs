@@ -106,6 +106,6 @@ impl Samples {
     pub fn tokens(&self, key: &str, now: Timestamp) -> f64 {
         self.usage
             .get(key)
-            .map_or(0., |&(n, at)| n * (-age(now, at) / 3600.).exp2())
+            .map_or(0., |&(n, at)| n * (-age(now, at).max(0.) / 3600.).exp2())
     }
 }

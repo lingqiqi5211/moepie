@@ -1,6 +1,6 @@
 //! Per-identity concurrency and rolling RPM reservations.
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -14,6 +14,10 @@ use tokio::{
 
 const WINDOW: Duration = Duration::from_secs(61);
 const LONGEST: Duration = Duration::from_secs(120);
+
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/admission.rs"]
+mod tests;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -87,7 +91,15 @@ pub struct Lane {
 #[derive(Clone)]
 pub struct Admission {
     now: fn() -> Instant,
-    lanes: Arc<Mutex<HashMap<String, State>>>,
+    lanes: Arc<Mutex<Lanes>>,
+}
+
+#[derive(Default)]
+struct Lanes {
+    states: HashMap<String, State>,
+    // At most one expiry per retired identity and last metered send. A
+    // reconfigured lane is checked again under the same lock before removal.
+    retired: BTreeSet<(Instant, String)>,
 }
 
 #[must_use = "hold until the response stream ends"]
@@ -197,7 +209,7 @@ struct Slot {
 }
 impl Drop for Slot {
     fn drop(&mut self) {
-        let mut lanes = self.owner.lock();
+        let lanes = &mut self.owner.lock().states;
         if let Some(st) = lanes.get_mut(&self.who) {
             st.release();
             if st.idle() {
@@ -220,7 +232,7 @@ impl Drop for Waiter<'_> {
         let Some(id) = self.id else {
             return;
         };
-        let mut lanes = self.owner.lock();
+        let lanes = &mut self.owner.lock().states;
         if let Some(st) = lanes.get_mut(self.who) {
             let q = st.queue(self.kind);
             let head = q.first_key_value().is_some_and(|(&k, _)| k == id);
@@ -243,7 +255,7 @@ enum Action {
 }
 impl Waiter<'_> {
     fn check(&mut self) -> Result<Action, Refusal> {
-        let mut lanes = self.owner.lock();
+        let lanes = &mut self.owner.lock().states;
         let now = (self.owner.now)();
         let st = lanes.entry(self.who.into()).or_default();
         let limits = st.limits;
@@ -286,7 +298,9 @@ impl Waiter<'_> {
                 } else {
                     limits.wait.min(LONGEST)
                 };
-                if head && due <= now {
+                // A ready place already accounts for every earlier reservation.
+                // Poll order must not turn a simultaneous opening into a timeout.
+                if due <= now {
                     if limits.rpm > 0 {
                         st.sent.push_back(now);
                     }
@@ -299,7 +313,8 @@ impl Waiter<'_> {
                     }
                     return Ok(Action::Granted(waited));
                 }
-                if !retry && (due > self.start + wait || waited >= wait) {
+                let deadline = self.start + wait;
+                if !retry && (waited >= wait || self.id.is_none() && due > deadline) {
                     return Err(Refusal::Rpm {
                         limit: limits.rpm,
                         after: due.duration_since(now),
@@ -307,11 +322,11 @@ impl Waiter<'_> {
                     });
                 }
                 if head {
-                    Some(due)
+                    Some(if retry { due } else { due.min(deadline) })
                 } else if retry {
                     None
                 } else {
-                    Some(self.start + wait)
+                    Some(deadline)
                 }
             }
         };
@@ -333,13 +348,24 @@ impl Admission {
             lanes: Default::default(),
         }
     }
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, State>> {
-        self.lanes.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock(&self) -> MutexGuard<'_, Lanes> {
+        let mut lanes = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
+        let now = (self.now)();
+        while lanes.retired.first().is_some_and(|(at, _)| *at <= now) {
+            let (_, key) = lanes.retired.pop_first().expect("expiry present");
+            if let Some(st) = lanes.states.get_mut(&key) {
+                st.prune(now);
+                if st.idle() {
+                    lanes.states.remove(&key);
+                }
+            }
+        }
+        lanes
     }
     /// Configure once per identity and on change, including while requests wait.
     pub fn configure(&self, who: &str, limits: Limits) {
         let mut lanes = self.lock();
-        let st = lanes.entry(who.into()).or_default();
+        let st = lanes.states.entry(who.into()).or_default();
         if limits != st.limits {
             let old = std::mem::replace(&mut st.limits, limits);
             st.prune((self.now)());
@@ -356,11 +382,16 @@ impl Admission {
             }
         }
         if st.idle() {
-            lanes.remove(who);
+            lanes.states.remove(who);
+        } else if limits == Limits::default()
+            && let Some(&last) = st.sent.back()
+        {
+            lanes.retired.insert((last + WINDOW, who.into()));
         }
     }
     pub fn lanes(&self) -> HashMap<String, Lane> {
         self.lock()
+            .states
             .iter()
             .filter(|(_, s)| s.busy > 0 || !s.slots.is_empty())
             .map(|(k, s)| {
@@ -376,13 +407,13 @@ impl Admission {
             .collect()
     }
     pub fn rpm_used(&self, who: &str) -> usize {
-        self.lock().get_mut(who).map_or(0, |st| {
+        self.lock().states.get_mut(who).map_or(0, |st| {
             st.prune((self.now)());
             st.sent.len() + st.minute.len()
         })
     }
     pub fn ready(&self, who: &str) -> bool {
-        self.lock().get_mut(who).is_none_or(|st| {
+        self.lock().states.get_mut(who).is_none_or(|st| {
             st.prune((self.now)());
             st.room()
                 && st.slots.is_empty()

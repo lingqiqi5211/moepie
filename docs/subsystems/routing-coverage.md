@@ -62,9 +62,15 @@ Keep one `routes::Scheduler` and one `routes::admission::Admission` per gateway.
 | rules_pause, rules_pause_folder | PauseKeepsAMemberOutInItsHours, EveryMemberPaused, PauseOutranksASendToRule, PauseByFolder | `paused_members` plus 5a rule predicates |
 | rules, rules_time | RuleDecidesAtTurnStartAndHolds, RuleTokensFloorFromUsage, RuleWaitsForATurnItDidNotSeeBegin, RuleTurnOutgrowsItsModel, RuleTurnOutgrowsUnlistedMember, RuleTurnOutgrowsAnOverriddenWindow, RuleTurnOutgrowsNinetyFivePercentOfAnOverriddenWindow, RuleTimeWindowAtTurnStart, RuleTimeWindowInItsZoneAtTurnStart | `held_rules` for turn inputs, 95% and larger context. Clock zones in 5a. Session history, token counting and context lookup in 5d. |
 | rules, rules_more, rules_failover | RuleFailover, RuleUnreadyMember, RuleImages, RuleEffortAndAgent, NoRulesUnchanged, RuleFirstAndOfMember, RuleImagesUnlistedMember, RuleTurnHoldsItsModelOnASharedAccount, RuleFailsOverToTheNextRule, RuleSeveralModelsInOrder, RuleEffortReachesTheRulesNextModel, RuleCompactPassesOverTheRulesSmallModel, HeldRuleFailsOverWithinItsMember | `rule_priority`, `held_rules` for multiple targets, subsequent rules, effort, compact and held leaders. Request rewriting belongs to 5d. |
-| rule_named, rule_shared, rule_nested_rotate | RuleNamesAModelAGroupInItHasToo, RuleNamesAGroupSharingModelsWithOneAhead, RuleNamesAGroupSharingSomeModels, RuleGroupSharingModelsKeepsItsRulesAndTurn, RuleNamingARotateGroupKeepsItsTurns | `nested_rules` checks duplicate paths and internal turns |
+| rule_named, rule_shared, rule_nested_rotate | RuleNamesAModelAGroupInItHasToo, RuleNamesAGroupSharingModelsWithOneAhead, RuleNamesAGroupSharingSomeModels, RuleGroupSharingModelsKeepsItsRulesAndTurn, RuleNamingARotateGroupKeepsItsTurns | `nested_rules`, `named_and_partly_shared_rules`, `three_level_rule_keeps_alternate_paths` check direct names, partial overlap, alternate homes and internal turns |
 | rules | RuleSubagentHasItsOwnTurn, RuleEveryProtocol, TurnInPastTrailingSystem, ImageRuleDoesNotLeakImageToTextOnlyFallback, ImageRuleFallbackCantHaveTheImageDescribedByTheFailedMember, ImageRuleFallbackOmitsOlderImages | 5d message inspection, session identity, image fallback and protocol integration |
 | rule_effort | RuleSetsItsModelsEffort, IntentRuleSetsEffort, RuleEffortUnsetOrUnknownLevels, IntentEffortSurvivesTheGroupsFailover, NestedRuleEffortStaysInItsGroup, RuleEffortAnthropicMember | `rule_priority` for requested effort. Classifier, available levels and outgoing body go to 5d. |
+
+## Live changes and trace differences
+
+- `usage_clock_rollback` clamps negative elapsed time before decaying the usage sample.
+- `kept_outsider_reports_unready_targets` records an intentional trace difference. If a held turn keeps an unrelated leader while every named target rests, `unready` is true. The old trace left the flag false. The leader stays the same.
+- The initial RPM estimate still rejects requests outside the wait budget. A queued request uses actual send times. It can consume a free place if every earlier waiter also fits. A late wake can move the next opening past the deadline. Only the deadline itself can then cause refusal. The Go implementation reserved projected times up front.
 
 ## Admission
 
@@ -78,6 +84,6 @@ Keep one `routes::Scheduler` and one `routes::admission::Admission` per gateway.
 | gateway/concurrency_account, gateway/rpm | FullMemberGivesWay, MaxRPMGroupPrefersMemberWithRoom | `ready_alternative` checks group, provider and reserve boundaries |
 | gateway/accounts_at_once | AtOnceKeepsFirstInUserOrder, AtOnceFullLaneWaitsForTheKept, AtOnceReserveTakesOverAndGivesBack | `selection_reasons`, `ready_alternative` for user ranks and reserves. 5d decides when to try another member. |
 | gateway/rpm | MaxRPMWaitsForRoomInTheMinute, MaxRPMTooLongIs429WithRetryAfter, RPMReserve, RPMReserveKeepsTheSlack | `rpm_window` checks rolling slots, 61 seconds, cap and rounded retry time. 5d writes the response. |
-| gateway/rpm | MaxRPMAgentGoneWhileWaiting, RPMWaitsAndGiveBacksTogether | `rpm_cancel`, `interleavings` check refunds, contention, reconfiguration and cleanup |
+| gateway/rpm | MaxRPMAgentGoneWhileWaiting, RPMWaitsAndGiveBacksTogether | `rpm_cancel`, `interleavings`, `rpm_reverse_poll_at_deadline`, `rpm_lift_with_shorter_wait`, `rpm_late_wake` check refunds, reverse polling, actual sends per 61 seconds, reconfiguration and deadlines. `retired_lanes_expire_on_unrelated_activity` checks reclamation. |
 | gateway/rpm | MaxRPMCountsRetriesAndCounts, RPMTicketOfATry | `attempt_ticket` checks no double counting, retries and cross-provider charges. 5d meters transport calls and token counts. |
 | gateway/lane_usage, gateway/plugin_extra_queue | QueueRefusalIsInTheUsageLedger, UnknownModelRefusalIsInTheUsageLedger, PluginSecondAccountKeepsTheQueue | 5d refusal accounting and T2 plugin account loading |
