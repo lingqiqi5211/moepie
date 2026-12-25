@@ -4,6 +4,7 @@ use super::{Duration, Instant, Protocol, Timing, Usage};
 
 #[derive(Default)]
 pub(super) struct Clock {
+    ended: Option<Duration>,
     first: Option<Duration>,
     text: Option<Duration>,
     reasoning: Option<Duration>,
@@ -16,6 +17,12 @@ pub(super) struct Clock {
 
 impl Clock {
     pub fn observe(&mut self, c: &Content, start: Instant, n: usize) {
+        if self.ended.is_some() {
+            return;
+        }
+        if c.terminal {
+            self.ended = Some(start.elapsed());
+        }
         self.bytes = self.bytes.saturating_add(n);
         if self.bytes > 8 << 20 {
             return;
@@ -72,7 +79,7 @@ impl Clock {
         Timing {
             first: self.first,
             first_text: self.text,
-            elapsed: start.elapsed(),
+            elapsed: self.ended.unwrap_or_else(|| start.elapsed()),
             flow: from.filter(|_| measured).and_then(|t| self.span(t)),
             hidden_reasoning: self.hidden || self.reasoning.is_some() && (!counted || opaque),
             reasoning_start: self.reasoning.filter(|t| {

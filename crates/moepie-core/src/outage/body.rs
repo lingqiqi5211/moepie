@@ -158,7 +158,9 @@ fn said(part: &Value) -> bool {
 /// Reports a terminal marker with no content in a whole reply. The gateway
 /// decides whether an empty turn is legitimate using the original request.
 pub fn empty_reply(body: &[u8]) -> bool {
-    let (_, v) = super::wire::parse(body);
+    empty(&super::wire::parse(body).1)
+}
+pub(super) fn empty(v: &Value) -> bool {
     if matches!(
         v["stop_reason"].as_str(),
         Some("end_turn" | "stop_sequence" | "tool_use")
@@ -189,12 +191,10 @@ pub fn empty_reply(body: &[u8]) -> bool {
 fn chat_output(m: &Value) -> bool {
     !m["content"].is_null() && m["content"] != "" || some(&m["tool_calls"])
 }
-fn delta_output(c: &Value) -> bool {
+pub(super) fn delta_output(c: &Value) -> bool {
     c["delta"].as_object().is_some_and(|d| {
         d.iter().any(|(k, v)| {
-            !matches!(k.as_str(), "role" | "reasoning" | "reasoning_content")
-                && !v.is_null()
-                && v != ""
+            !matches!(k.as_str(), "role" | "reasoning" | "reasoning_content") && some(v)
         })
     })
 }
@@ -280,13 +280,16 @@ pub(super) struct ErrorBody {
     pub json: Value,
     pub refusal: Option<String>,
 }
+pub(super) fn effective_status(status: u16, headers: &HeaderMap) -> u16 {
+    header(headers, "x-magpie-named-status")
+        .parse()
+        .ok()
+        .filter(|n| (400..600).contains(n))
+        .unwrap_or(status)
+}
 impl ErrorBody {
     pub fn read(vendor: Vendor, status: u16, headers: &HeaderMap, body: &[u8]) -> Option<Self> {
-        let named = header(headers, "x-magpie-named-status")
-            .parse()
-            .ok()
-            .filter(|n| (400..600).contains(n));
-        let status = named.unwrap_or(status);
+        let status = effective_status(status, headers);
         if (200..400).contains(&status) {
             let start = body.trim_ascii_start();
             if start.starts_with(b"event:")
@@ -351,18 +354,41 @@ fn event_status(body: &[u8], nested: bool, v: &Value) -> u16 {
 }
 pub(super) fn parse(
     vendor: Vendor,
-    mut status: u16,
+    status: u16,
     body: &[u8],
     event: Option<&str>,
 ) -> Option<ErrorBody> {
-    let (wire, v) = super::wire::parse(body);
-    let body = wire.as_bytes();
+    let (wire, json) = super::wire::parse(body);
+    let event = event.map(|name| StreamEvent { name, prior: false });
+    let (status, words, refusal) = assess(vendor, status, wire.as_bytes(), event, &json)?;
+    Some(ErrorBody {
+        status,
+        words,
+        json,
+        refusal,
+    })
+}
+
+pub(super) struct StreamEvent<'a> {
+    pub name: &'a str,
+    pub prior: bool,
+}
+
+pub(super) fn assess(
+    vendor: Vendor,
+    mut status: u16,
+    body: &[u8],
+    event: Option<StreamEvent<'_>>,
+    v: &Value,
+) -> Option<(u16, String, Option<String>)> {
+    let prior = event.as_ref().is_some_and(|e| e.prior);
+    let event = event.map(|e| e.name);
     let mut refusal = if status >= 400 {
-        policy(vendor, &v)
+        policy(vendor, v)
     } else {
         None
     };
-    let mut words = decoded(body, &v);
+    let mut words = decoded(body, v);
     if (200..400).contains(&status) {
         if !v.is_object() {
             return None;
@@ -372,8 +398,9 @@ pub(super) fn parse(
             .filter(|s| !s.is_empty())
             .or(event)
             .unwrap_or_default();
-        let explicit =
-            kind == "response.failed" || kind == "error" && (event.is_some() || some(&v["error"]));
+        let explicit = matches!(event, Some("error" | "response.failed"))
+            || kind == "response.failed"
+            || kind == "error" && (event.is_some() || some(&v["error"]));
         let nested = &v["response"]["error"];
         let e = if explicit && some(nested) {
             nested
@@ -391,7 +418,7 @@ pub(super) fn parse(
                 .any(|k| some(&v[*k]))
                 || some(&v["output"]) && v["status"] != "failed")
         {
-            refusal = refused(&v, event);
+            refusal = refused(v, event);
             if refusal.is_none()
                 && rows(&v["choices"])
                     .iter()
@@ -402,11 +429,11 @@ pub(super) fn parse(
             }
         } else if explicit || has_error || event.is_some() && some(e) {
             if event.is_some() {
-                refusal = policy(vendor, if e.is_null() { &v } else { e });
+                refusal = policy(vendor, if e.is_null() { v } else { e });
             }
             status = named(e).unwrap_or_else(|| {
                 if event.is_some() {
-                    event_status(body, explicit && some(nested), &v)
+                    event_status(body, explicit && some(nested), v)
                 } else {
                     inferred(&words)
                 }
@@ -418,7 +445,8 @@ pub(super) fn parse(
         {
             status = 502;
             words = "the reply ended with finish_reason \"error\"".into();
-        } else if kind == "response.completed"
+        } else if !prior
+            && kind == "response.completed"
             && v["response"]["status"] != "incomplete"
             && v["response"].get("output").is_some_and(|o| !some(o))
             && v["response"]["usage"]
@@ -428,7 +456,7 @@ pub(super) fn parse(
             status = 502;
             words = "the reply completed with nothing in it and counted no tokens".into();
         } else {
-            refusal = refusal.or_else(|| refused(&v, event));
+            refusal = refusal.or_else(|| refused(v, event));
         }
         if refusal.is_some() {
             status = 400
@@ -436,12 +464,7 @@ pub(super) fn parse(
             return None;
         }
     }
-    Some(ErrorBody {
-        status,
-        words,
-        json: v,
-        refusal,
-    })
+    Some((status, words, refusal))
 }
 
 pub(super) fn verification(s: &str, v: &Value) -> bool {

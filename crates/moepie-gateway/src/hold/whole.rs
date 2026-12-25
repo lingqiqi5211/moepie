@@ -7,45 +7,6 @@ use std::io::{self, Write};
 
 type Result<T> = std::result::Result<T, Failed>;
 
-/// Borrow large fields so successful output never enters error-text matching.
-pub(super) fn metadata(
-    b: &[u8],
-    wire: Protocol,
-    counts: &mut moepie_protocol::reply::UsageAccumulator,
-) -> Option<bool> {
-    use serde_json::value::RawValue;
-    #[derive(serde::Deserialize)]
-    struct Envelope<'a> {
-        #[serde(borrow)]
-        usage: Option<&'a RawValue>,
-        #[serde(rename = "usageMetadata", borrow)]
-        gemini: Option<&'a RawValue>,
-        #[serde(borrow)]
-        error: Option<&'a RawValue>,
-        #[serde(borrow)]
-        status: Option<&'a RawValue>,
-        #[serde(borrow)]
-        stop_reason: Option<&'a RawValue>,
-        #[serde(borrow, rename = "promptFeedback")]
-        feedback: Option<&'a RawValue>,
-    }
-    let env: Envelope = serde_json::from_slice(b).ok()?;
-    if let Some(c) = env.usage.or(env.gemini)
-        && let Ok(v) = serde_json::from_str(c.get())
-    {
-        counts.update(wire, &v);
-    }
-    Some(
-        env.error.is_some()
-            || env
-                .status
-                .is_some_and(|s| matches!(s.get(), "\"failed\"" | "\"incomplete\""))
-            || env.stop_reason.is_some_and(|s| s.get() == "\"refusal\"")
-            || env
-                .feedback
-                .is_some_and(|s| s.get().contains("\"blockReason\"")),
-    )
-}
 struct Stream<'a> {
     out: Vec<u8>,
     limit: usize,
@@ -73,11 +34,10 @@ fn items(v: &Value) -> Result<&Vec<Value>> {
 
 pub(super) fn encode(
     protocol: Protocol,
-    b: &[u8],
+    v: &Value,
     limit: usize,
     join: &mut Join,
 ) -> Result<Vec<u8>> {
-    let v: Value = serde_json::from_slice(b).map_err(|_| Failed::StreamError)?;
     let mut stream = Stream {
         out: Vec::new(),
         limit,
@@ -85,9 +45,9 @@ pub(super) fn encode(
         join,
     };
     match protocol {
-        Protocol::Chat => stream.chat(&v)?,
-        Protocol::Messages if v["type"] == "message" => stream.messages(&v)?,
-        Protocol::Responses if v["object"] == "response" => stream.responses(&v)?,
+        Protocol::Chat => stream.chat(v)?,
+        Protocol::Messages if v["type"] == "message" => stream.messages(v)?,
+        Protocol::Responses if v["object"] == "response" => stream.responses(v)?,
         _ => return Err(Failed::StreamError),
     }
     Ok(stream.out)

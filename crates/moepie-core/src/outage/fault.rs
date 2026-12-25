@@ -1,13 +1,50 @@
 use super::{
     Vendor,
-    body::{ErrorBody, parse},
+    body::{self, ErrorBody, parse},
 };
 use reqwest::header::HeaderMap;
+use serde_json::Value;
 
 /// What a reply says went wrong, before anyone decides whom to blame.
 pub struct Fault {
     pub status: u16,
     pub refusal: Option<String>,
+}
+
+impl Fault {
+    pub fn chat_output(choice: &Value) -> bool {
+        body::delta_output(choice)
+    }
+    pub fn empty(value: &Value) -> bool {
+        body::empty(value)
+    }
+    /// Inspect a record already decoded by the stream observer. Earlier output
+    /// makes an empty completion summary legitimate, never an explicit error.
+    pub fn event(
+        vendor: Vendor,
+        name: Option<&str>,
+        raw: &[u8],
+        value: &Value,
+        prior: bool,
+    ) -> Option<Self> {
+        let event = body::StreamEvent {
+            name: name.unwrap_or_default(),
+            prior,
+        };
+        let (status, _, refusal) = body::assess(vendor, 200, raw, Some(event), value)?;
+        Some(Self { status, refusal })
+    }
+    pub fn whole(
+        vendor: Vendor,
+        status: u16,
+        headers: &HeaderMap,
+        raw: &[u8],
+        value: &Value,
+    ) -> Option<Self> {
+        let status = body::effective_status(status, headers);
+        let (status, _, refusal) = body::assess(vendor, status, raw, None, value)?;
+        Some(Self { status, refusal })
+    }
 }
 
 fn summary(error: ErrorBody) -> Fault {

@@ -23,6 +23,8 @@ impl Join {
                 protocol: r.protocol,
                 offset: 0,
                 sequence: 0,
+                response_id: String::new(),
+                created: 0,
             }),
             base: previous.map(|s| s.offset),
             open: BTreeSet::new(),
@@ -37,6 +39,18 @@ impl Join {
     }
     pub fn resume(&self) -> Splice {
         self.next.clone()
+    }
+    pub fn responses(&self, model: &str) -> moepie_protocol::reply::Responses {
+        let id = if self.next.response_id.is_empty() {
+            "resp_hold"
+        } else {
+            &self.next.response_id
+        };
+        moepie_protocol::reply::Responses::new(model).resume(
+            id,
+            self.next.created,
+            self.next.sequence,
+        )
     }
     pub fn close(&self) -> Bytes {
         let mut stops = String::new();
@@ -64,6 +78,16 @@ impl Join {
             )
         {
             return Bytes::new();
+        }
+        if p == Protocol::Responses
+            && self.next.response_id.is_empty()
+            && let Some(id) = v["response"]["id"]
+                .as_str()
+                .or_else(|| v["response_id"].as_str())
+                .filter(|s| !s.is_empty() && s.len() <= 256)
+        {
+            self.next.response_id = id.to_owned();
+            self.next.created = v["response"]["created_at"].as_u64().unwrap_or_default();
         }
         let mut edits = Vec::new();
         let key = if p == Protocol::Messages {
@@ -99,7 +123,7 @@ impl Join {
             } else {
                 seq
             };
-            self.next.sequence = n.saturating_add(1);
+            self.next.sequence = self.next.sequence.max(n.saturating_add(1));
             if seq != n {
                 edits.push(("sequence_number", n));
             }

@@ -23,9 +23,12 @@ pub(super) struct Reader {
     line_start: usize,
     sniff: Option<usize>,
     json: bool,
+    declared_stream: bool,
+    declared_json: bool,
     eof: bool,
     broken: bool,
     deadline: Option<Instant>,
+    tail: Option<Instant>,
     comment: Option<Instant>,
     heard: Instant,
     limit: usize,
@@ -44,6 +47,13 @@ impl Reader {
             .headers()
             .get(CONTENT_TYPE)
             .is_some_and(|v| v.as_bytes().starts_with(b"application/json"));
+        let declared_stream = !error
+            && source.headers().get(CONTENT_TYPE).is_some_and(|v| {
+                v.as_bytes()
+                    .split(|&c| c == b';')
+                    .next()
+                    .is_some_and(|s| s.trim_ascii().eq_ignore_ascii_case(b"text/event-stream"))
+            });
         let quiet = r.streaming && !error && r.protocol != Protocol::Gemini;
         Self {
             source,
@@ -52,14 +62,16 @@ impl Reader {
             line_start: 0,
             sniff: (!error).then_some(0),
             json: error,
+            declared_stream,
+            declared_json,
             eof: false,
             broken: false,
+            tail: None,
             deadline: r
                 .first_wait
-                .filter(|t| !t.is_zero() && !error && !declared_json)
+                .filter(|t| !t.is_zero() && !error)
                 .and_then(|t| r.started.checked_add(t)),
-            comment: (quiet && !declared_json)
-                .then(|| last.map_or(r.started + FIRST_COMMENT, |t| t + HELD)),
+            comment: quiet.then(|| last.map_or(r.started + FIRST_COMMENT, |t| t + HELD)),
             heard: Instant::now(),
             limit: r.whole_limit,
         }
@@ -76,11 +88,15 @@ impl Reader {
         self.deadline = None;
     }
     pub fn ended(&mut self) {
+        self.tail.get_or_insert_with(|| Instant::now() + HELD);
         self.comment = None;
         self.started();
     }
     pub fn passing(&mut self) {
         self.started();
+        if self.tail.is_some() {
+            self.tail = Some(Instant::now() + HELD);
+        }
         if self.comment.is_some() {
             self.comment = Some(Instant::now() + OPEN);
         }
@@ -142,6 +158,9 @@ impl Reader {
 
     pub async fn next(&mut self, passing: bool) -> Piece {
         loop {
+            if !passing && self.tail.is_some_and(|at| Instant::now() >= at) {
+                return Piece::End;
+            }
             if !self.chunk.is_empty() {
                 if let Some(p) = self.consume() {
                     return p;
@@ -159,6 +178,9 @@ impl Reader {
                 if self.broken {
                     return Piece::Error(Failed::Cut);
                 }
+                if self.declared_stream && self.sniff.is_some() && self.pending.is_empty() {
+                    return Piece::Error(Failed::Cut);
+                }
                 if self.json || self.sniff.is_some() {
                     self.json = false;
                     self.sniff = None;
@@ -166,10 +188,13 @@ impl Reader {
                 }
                 return Piece::End;
             }
-            let comment = self.comment.filter(|t| *t < self.heard + IDLE);
+            // A JSON hint suspends timers only while the wire is unknown.
+            let active = !self.declared_json || self.sniff.is_none();
+            let comment = self.comment.filter(|t| active && *t < self.heard + IDLE);
             tokio::select! {
                 biased;
-                _ = wait(self.deadline) => return Piece::Error(Failed::Slow),
+                _ = wait(self.tail) => return Piece::End,
+                _ = wait(self.deadline.filter(|_| active)) => return Piece::Error(Failed::Slow),
                 _ = wait(comment) => {
                     self.comment=Some(Instant::now()+if passing {OPEN} else {HELD});
                     return Piece::Comment;

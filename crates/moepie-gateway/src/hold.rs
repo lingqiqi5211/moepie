@@ -2,6 +2,7 @@
 mod attempt;
 mod events;
 mod loops;
+mod metadata;
 mod reader;
 mod splice;
 mod timing;
@@ -127,6 +128,8 @@ pub struct Splice {
     protocol: Protocol,
     offset: u64,
     sequence: u64,
+    response_id: String,
+    created: u64,
 }
 impl Splice {
     pub fn protocol(&self) -> Protocol {
@@ -146,6 +149,8 @@ pub struct KeepAlive {
     sender: Option<mpsc::Sender<Bytes>>,
     committed: bool,
     last: Option<Instant>,
+    // One Responses request across all attempted providers, dropped with it.
+    quiet_since: Option<Instant>,
 }
 impl KeepAlive {
     pub fn channel() -> (Self, mpsc::Receiver<Bytes>) {
@@ -153,8 +158,7 @@ impl KeepAlive {
         (
             Self {
                 sender: Some(tx),
-                committed: false,
-                last: None,
+                ..Self::default()
             },
             rx,
         )
@@ -163,6 +167,7 @@ impl KeepAlive {
         self.committed
     }
     pub fn mark_open(&mut self) {
+        self.quiet_since.get_or_insert_with(Instant::now);
         self.committed = true;
     }
     /// The route runner may also call this during a queue or send wait.

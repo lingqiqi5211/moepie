@@ -1,6 +1,6 @@
 //! Facts about one complete record. Error codes and safety decisions stay in core.
 use super::{Failed, HoldRules, Protocol};
-use moepie_core::outage::{Fault, empty_reply, event_fault};
+use moepie_core::outage::{Fault, event_fault};
 use moepie_protocol::{array as rows, reply::UsageAccumulator, sse, string as s};
 use serde_json::Value;
 
@@ -52,7 +52,7 @@ pub(super) fn counters(p: Protocol, v: &Value, u: &mut UsageAccumulator) {
 }
 
 impl Event {
-    pub fn read(raw: &[u8], r: &HoldRules, usage: &mut UsageAccumulator) -> Self {
+    pub fn read(raw: &[u8], r: &HoldRules, usage: &mut UsageAccumulator, prior: bool) -> Self {
         let sse::Event { name, data } = sse::event(raw, sse::Format::Joined);
         let parsed = serde_json::from_slice::<Value>(&data);
         let opaque = parsed.is_err() && !data.is_empty();
@@ -62,6 +62,15 @@ impl Event {
             .filter(|t| !t.is_empty())
             .or(name)
             .unwrap_or_default();
+        let kind = if matches!(name, Some("error" | "response.failed")) {
+            name.unwrap_or_default()
+        } else if matches!(r.protocol, Protocol::Chat | Protocol::Gemini)
+            && !matches!(kind, "error" | "response.failed")
+        {
+            ""
+        } else {
+            kind
+        };
         counters(r.protocol, &v, usage);
         let mut c = Content::default();
         if data.as_ref() == b"[DONE]" {
@@ -79,20 +88,21 @@ impl Event {
             && !c.visible
             && !c.thinking
             && match kind {
-                "message_delta" => empty_reply(v["delta"].to_string().as_bytes()),
+                "message_delta" => Fault::empty(&v["delta"]),
                 "response.completed" => response["status"] == "completed",
-                "" => empty_reply(&data),
+                "" => Fault::empty(&v),
                 _ => false,
             };
         // Ordinary deltas have no fault fields. Never ask core to scan accumulated output.
-        let fault = if c.stop
+        let fault = if opaque {
+            event_fault(r.vendor, name, &data)
+        } else if c.stop
             || matches!(kind, "error" | "response.failed")
             || ["error", "code", "message", "detail", "promptFeedback"]
                 .iter()
                 .any(|k| v.get(k).is_some())
-            || opaque
         {
-            event_fault(r.vendor, name, &data)
+            Fault::event(r.vendor, name, &data, &v, prior)
         } else {
             None
         };
@@ -180,14 +190,8 @@ impl Content {
                     } else {
                         reason
                     });
-                    self.visible |= d.as_object().is_some_and(|map| {
-                        map.iter().any(|(k, x)| {
-                            !matches!(k.as_str(), "role" | "reasoning" | "reasoning_content")
-                                && !x.is_null()
-                                && x != ""
-                        })
-                    });
-                    self.stop |= !choice["finish_reason"].is_null();
+                    self.visible |= Fault::chat_output(choice);
+                    self.stop |= !s(&choice["finish_reason"]).is_empty();
                 }
                 for candidate in rows(&v["candidates"]) {
                     for part in rows(&candidate["content"]["parts"]) {

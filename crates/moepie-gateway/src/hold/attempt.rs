@@ -9,7 +9,7 @@ use super::{
 };
 use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use futures_util::stream;
-use moepie_core::outage::{Fault, empty_reply, fault};
+use moepie_core::outage::{Fault, fault};
 use moepie_protocol::reply::{self, UsageAccumulator};
 use serde_json::json;
 use std::convert::Infallible;
@@ -39,34 +39,35 @@ pub(super) async fn start(
     rules: HoldRules,
     alive: &mut KeepAlive,
 ) -> Held {
-    let mut a = Attempt {
-        status: reply.status().as_u16(),
-        headers: reply.headers().clone(),
-        reader: Reader::new(reply, &rules, alive.last),
-        joined: Vec::new(),
-        join: Join::new(&rules),
-        guard: Default::default(),
-        looped: None,
-        filter_stop: None,
-        buffered: false,
-        rules,
-        usage: UsageAccumulator::default(),
-        clock: Clock::default(),
-        visible: false,
-        thinking: false,
-        terminal: false,
-        closed: false,
-        output: Vec::new(),
-    };
+    let mut a = Attempt::new(reply, rules, alive);
     let since = super::Instant::now();
+    let quiet = (a.rules.streaming && !a.rules.whole && a.rules.protocol == Protocol::Responses)
+        .then(|| {
+            *alive.quiet_since.get_or_insert(a.rules.started) + super::Duration::from_secs(240)
+        });
     if a.join.continuing() {
         alive.mark_open();
     }
     loop {
         a.reader
             .remaining(a.rules.whole_limit.saturating_sub(a.output.len()));
-        match a.reader.next(false).await {
+        let piece = if let Some(at) = quiet.filter(|_| !a.output.is_empty()) {
+            if super::Instant::now() >= at {
+                return a.pass(true);
+            }
+            match tokio::time::timeout_at(at, a.reader.next(false)).await {
+                Ok(piece) => piece,
+                Err(_) => return a.pass(true),
+            }
+        } else {
+            a.reader.next(false).await
+        };
+        match piece {
             Piece::Comment => alive.comment(a.rules.protocol),
+            Piece::Error(Failed::Cut) if a.terminal => {
+                a.closed = true;
+                return a.pass(true);
+            }
             Piece::Error(kind) => {
                 a.output.extend(a.reader.partial());
                 return a.reject(kind, None, alive);
@@ -82,7 +83,7 @@ pub(super) async fn start(
                     if k == Failed::Refused && e.content.stop && !e.content.terminal {
                         // Already a refusal: a stalled relay cannot delay the
                         // next attempt indefinitely waiting for optional usage.
-                        let _ = tokio::time::timeout(super::reader::HELD, a.refusal_tail()).await;
+                        a.refusal_tail().await;
                     }
                     if k != Failed::Looped || a.rules.whole || !a.visible && !a.rules.last {
                         return a.reject(k, e.fault, alive);
@@ -122,6 +123,28 @@ pub(super) async fn start(
 }
 
 impl Attempt {
+    fn new(reply: reqwest::Response, rules: HoldRules, alive: &KeepAlive) -> Self {
+        Self {
+            status: reply.status().as_u16(),
+            headers: reply.headers().clone(),
+            reader: Reader::new(reply, &rules, alive.last),
+            joined: Vec::new(),
+            join: Join::new(&rules),
+            guard: Default::default(),
+            looped: None,
+            filter_stop: None,
+            buffered: false,
+            rules,
+            usage: UsageAccumulator::default(),
+            clock: Clock::default(),
+            visible: false,
+            thinking: false,
+            terminal: false,
+            closed: false,
+            output: Vec::new(),
+        }
+    }
+
     // A native refusal stop is still a reply. Preserve the provider's usage
     // and terminator for billing and for a caller returning the last refusal.
     // Never wait for more on an error event; some relays leave it open.
@@ -137,7 +160,12 @@ impl Attempt {
                 break;
             };
             self.output.extend_from_slice(&bytes);
-            let e = Event::read(&bytes, &self.rules, &mut self.usage);
+            let e = Event::read(
+                &bytes,
+                &self.rules,
+                &mut self.usage,
+                self.visible || self.thinking,
+            );
             if e.content.terminal || e.fault.is_some() {
                 break;
             }
@@ -160,7 +188,12 @@ impl Attempt {
     }
 
     fn observe(&mut self, b: &[u8]) -> (Event, Option<Failed>) {
-        let e = Event::read(b, &self.rules, &mut self.usage);
+        let e = Event::read(
+            b,
+            &self.rules,
+            &mut self.usage,
+            self.visible || self.thinking,
+        );
         let mut problem = e.problem(&self.rules, self.visible, self.thinking);
         let c = &e.content;
         if problem.is_none() && self.rules.loop_guard && self.guard.trips(c) {
@@ -185,23 +218,25 @@ impl Attempt {
         self.closed = true;
         let error = self.status >= 400;
         let marked = self.headers.contains_key("x-magpie-named-status");
-        let mut inspect = error || marked || b.len() <= PREFIX;
-        if !inspect {
-            // Skip generated values without decoding them. Only an error envelope
-            // warrants handing a large body to the outage parser.
-            match super::whole::metadata(&b, self.rules.protocol, &mut self.usage) {
-                Some(problem) => inspect = problem,
-                None if self.rules.whole => {
-                    return self.failure(Failed::Cut, None, b, alive.committed()).into();
-                }
-                None => (),
+        // Only a committed stream needs every generated field to encode JSON
+        // as events. Reuse its parsed object for counters and classification.
+        let parsed = if b.len() > PREFIX && !alive.committed() && !error && !marked {
+            super::metadata::read(&b)
+        } else {
+            serde_json::from_slice(&b)
+        };
+        let problem = match &parsed {
+            Ok(v) => {
+                events::counters(self.rules.protocol, v, &mut self.usage);
+                Fault::whole(self.rules.vendor, self.status, &self.headers, &b, v)
             }
-        } else if let Ok(v) = serde_json::from_slice(&b) {
-            events::counters(self.rules.protocol, &v, &mut self.usage);
-        } else if !error && !marked && self.rules.whole && !b.is_empty() {
-            return self.failure(Failed::Cut, None, b, alive.committed()).into();
-        }
-        if inspect && let Some(mut f) = fault(self.rules.vendor, self.status, &self.headers, &b) {
+            Err(_) if error || marked => fault(self.rules.vendor, self.status, &self.headers, &b),
+            Err(_) if self.rules.whole && !b.is_empty() => {
+                return self.failure(Failed::Cut, None, b, alive.committed()).into();
+            }
+            Err(_) => None,
+        };
+        if let Some(mut f) = problem {
             if self
                 .headers
                 .get("x-magpie-refused")
@@ -220,16 +255,19 @@ impl Attempt {
         }
         if self.rules.empty_fails
             && !self.rules.last
-            && (b.trim_ascii_start().is_empty() || inspect && empty_reply(&b))
+            && (b.trim_ascii_start().is_empty() || parsed.as_ref().is_ok_and(Fault::empty))
         {
             return self
                 .failure(Failed::Empty, None, b, alive.committed())
                 .into();
         }
         if alive.committed() {
+            let Ok(value) = parsed else {
+                return self.failure(Failed::StreamError, None, b, true).into();
+            };
             self.output = match super::whole::encode(
                 self.rules.protocol,
-                &b,
+                &value,
                 self.rules.whole_limit,
                 &mut self.join,
             ) {
@@ -291,8 +329,9 @@ impl Attempt {
             Protocol::Chat => reply::chat_failure(&mut out, &detail, kind == Failed::Cut),
             Protocol::Gemini => reply::gemini_failure(&mut out, &detail),
             Protocol::Messages => reply::messages_failure(&mut out, &detail),
-            Protocol::Responses => reply::Responses::new(&self.rules.model)
-                .with_identity("hold", 0)
+            Protocol::Responses => self
+                .join
+                .responses(&self.rules.model)
                 .failure(&mut out, &detail),
         }
         out.into()
@@ -367,14 +406,15 @@ impl Delivery {
         }
     }
     fn fail(&mut self, k: Failed, f: Option<Fault>, b: Bytes) -> Option<Bytes> {
-        let failure = self.attempt.failure(k, f, b, true);
-        let retry_loop = k == Failed::Looped
-            && self.attempt.rules.protocol == Protocol::Chat
-            && !self.attempt.rules.last
-            && self.attempt.rules.streaming;
-        if (k == Failed::Refused && self.attempt.join.can_hand_over() || retry_loop)
+        let native = matches!(k, Failed::StreamError | Failed::Refused);
+        let mut failure = self.attempt.failure(k, f, b, !native);
+        if native {
+            failure.stream_error = Some(failure.body.clone());
+        }
+        let retry_loop = k == Failed::Looped && self.attempt.rules.protocol == Protocol::Chat;
+        if (k == Failed::Refused || retry_loop)
+            && self.attempt.join.can_hand_over()
             && !self.attempt.visible
-            && self.attempt.thinking
         {
             let stops = self.attempt.join.close();
             self.finish(Ended::HandOver, Some(failure));
@@ -399,14 +439,7 @@ impl Delivery {
             self.finish(Ended::Complete, None);
             return None;
         }
-        // A few relays keep the socket open after their terminal event.
-        let next = if a.terminal {
-            tokio::time::timeout(super::reader::HELD, a.reader.next(true))
-                .await
-                .unwrap_or(Piece::End)
-        } else {
-            a.reader.next(true).await
-        };
+        let next = a.reader.next(true).await;
         match next {
             Piece::Event(b) => {
                 a.reader.passing();
@@ -415,6 +448,7 @@ impl Delivery {
                     a.looped = Some(b.clone());
                 } else if problem == Some(Failed::Refused)
                     && e.content.stop
+                    && !matches!(e.kind.as_str(), "error" | "response.failed")
                     && !a.join.can_hand_over()
                     && let Some(f) = e.fault.take()
                 {
