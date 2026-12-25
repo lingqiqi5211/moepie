@@ -25,6 +25,8 @@ pub(super) const GUARDS: [(&str, &[u8]); 2] = [
         b"{\"version\":\"0.2.0\",\"rollback\":\"moepie rollback\"}\n",
     ),
 ];
+/// Whole files that a rollback can bring back with a newer sign-in.
+pub(super) const CREDENTIALS: [&str; 3] = ["logins.json", "plugin-auth.json", "mcp-signins.json"];
 const RUNTIME: &str = ".moepie-runtime";
 const GATE: &str = ".moepie-runtime/gate";
 const RECEIPT: &str = "v2/migration.json";
@@ -89,10 +91,34 @@ pub(super) fn remove(path: &Path, p: &dyn Progress) -> Result<()> {
     Ok(())
 }
 
+/// A copied folder can be read-only, and Unix then keeps everything in it. The
+/// original stays as it is: this only enters our own copy and follows no link.
+#[cfg(unix)]
+fn make_removable(work: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut todo = vec![work.to_owned()];
+    while let Some(dir) = todo.pop() {
+        let mode = fs::symlink_metadata(&dir)?.permissions().mode();
+        if mode & 0o700 != 0o700 {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(mode | 0o700))?;
+        }
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                todo.push(entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Remove a folder that this transaction made.
 pub(super) fn cleanup(path: &Path, p: &dyn Progress) -> Result<()> {
     if exists(path)? {
         validate(path)?;
         p.checkpoint("cleanup.before")?;
+        #[cfg(unix)]
+        make_removable(path)?;
         fs::remove_dir_all(path)?;
         tree::sync_parent(path)?;
         p.checkpoint("cleanup.after")?;
@@ -119,7 +145,7 @@ pub(super) fn drop_runtime(root: &Path, had: Had) {
 }
 
 /// Every running version holds an OS lock on a `run-` file until it exits.
-pub(super) fn idle(root: &Path) -> Result<()> {
+fn idle(root: &Path) -> Result<()> {
     let runtime = root.join(RUNTIME);
     if !exists(&runtime)? {
         return Ok(());
@@ -129,7 +155,13 @@ pub(super) fn idle(root: &Path) -> Result<()> {
         if item.file_name().to_string_lossy().starts_with("run-") {
             let path = item.path();
             exists(&path)?;
-            fs::File::open(path)?.try_lock().map_err(|_| Error::Busy)?;
+            let lease = match fs::File::open(path) {
+                Ok(lease) => lease,
+                // Its process has just ended and taken it along.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            lease.try_lock().map_err(|_| Error::Busy)?;
         }
     }
     Ok(())
@@ -198,6 +230,10 @@ impl Migration<'_> {
         if exists(&root.join("v2"))? || exists(&root.join(PENDING))? || exists(&root.join(MARK))? {
             return Err(Error::Conflict);
         }
+        // Rollback may replace these, which must not reach through a link.
+        for name in CREDENTIALS {
+            exists(&root.join(name))?;
+        }
         let config = provider::convert(root)?;
         let counts = ledger::scan(root, None, &config, self.progress)?;
         // One full copy, then the log once more and as an indexed database.
@@ -259,6 +295,9 @@ impl Migration<'_> {
     fn upgrade(&self, root: &Path, mut tx: Transaction) -> Result<String> {
         let p = self.progress;
         self.stop(root, &tx)?;
+        // An old version may have made these while it was being stopped.
+        tx.runtime = exists(&root.join(RUNTIME))?;
+        tx.gate = exists(&root.join(GATE))?;
         let _gate = self.enter(root)?;
         // The live application could have appended calls during the preview.
         let mut plan = self.plan(root)?;
@@ -308,7 +347,7 @@ impl Migration<'_> {
     }
 
     /// Hold the gate datamove.Enter takes, so that no old version can start.
-    fn enter(&self, root: &Path) -> Result<FileLock> {
+    pub(super) fn enter(&self, root: &Path) -> Result<FileLock> {
         let p = self.progress;
         let runtime = root.join(RUNTIME);
         if !exists(&runtime)? {

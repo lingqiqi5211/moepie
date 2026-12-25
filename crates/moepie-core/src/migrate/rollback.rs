@@ -1,7 +1,7 @@
 use super::{
     engine::{
-        GUARDS, Had, MARK, PENDING, Receipt, Transaction, adjacent, cleanup, drop_runtime, idle,
-        json, load, remove,
+        CREDENTIALS, GUARDS, Had, MARK, PENDING, Receipt, Transaction, adjacent, cleanup,
+        drop_runtime, json, load, remove,
     },
     locate::{exists, validate},
     tree::{self, Manifest},
@@ -28,16 +28,20 @@ fn saved_startup(snapshot: &Path, receipt: &Receipt) -> Result<Vec<u8>> {
     load(&path)
 }
 
+fn saved_manifest(snapshot: &Path, receipt: &Receipt) -> Result<Manifest> {
+    let path = snapshot.join("manifest.json");
+    if !exists(&path)? || tree::hash(&path)? != receipt.manifest {
+        return Err(Error::Verify);
+    }
+    load(&path)
+}
+
 /// The legacy files of the snapshot, checked before the current tree moves.
 fn original(root: &Path, receipt: &Receipt) -> Result<(PathBuf, Manifest)> {
     let snapshot = adjacent(root, "0.1.x", &receipt.id)?;
     validate(&snapshot)?;
-    let manifest = snapshot.join("manifest.json");
-    if !exists(&manifest)? || tree::hash(&manifest)? != receipt.manifest {
-        return Err(Error::Verify);
-    }
     saved_startup(&snapshot, receipt)?;
-    let files: Manifest = load(&manifest)?;
+    let files = saved_manifest(&snapshot, receipt)?;
     let original = snapshot.join("data");
     tree::verify(&original, &files)?;
     Ok((original, files))
@@ -113,9 +117,9 @@ impl Migration<'_> {
             return Err(Error::Conflict);
         }
         self.stop(root, &tx)?;
-        idle(root)?;
+        // No writer may start until the last calls are in the log.
+        let gate = self.enter(root)?;
         p.stage(Stage::Rollback);
-        let exported = finish_export(&root.join("v2"));
         let current = tree::walk(root)?;
         let needed = tree::size(&files)
             .saturating_add(tree::usage(&current))
@@ -123,7 +127,10 @@ impl Migration<'_> {
         if self.host.available(root)? < needed {
             return Err(Error::Space);
         }
+        let exported = finish_export(&root.join("v2"));
         tree::directory(&work, p)?;
+        // Windows cannot rename a folder with an open file in it.
+        drop(gate);
         tree::rename(root, &moved, p)?;
         let restored = work.join("restored");
         tree::copy_tree(&original, &restored, &files, p)?;
@@ -167,15 +174,15 @@ impl Migration<'_> {
             let rel = &cred.relative;
             if rel.components().count() != 1
                 || !matches!(rel.components().next(), Some(Component::Normal(_)))
-                || !matches!(
-                    rel.to_str(),
-                    Some("logins.json" | "plugin-auth.json" | "mcp-signins.json")
-                )
+                || !rel.to_str().is_some_and(|name| CREDENTIALS.contains(&name))
             {
                 return Err(Error::Conflict);
             }
+            // The writer follows a link, and this file is the user's then.
+            let target = restored.join(rel);
+            exists(&target)?;
             self.progress.checkpoint("rollback.credentials")?;
-            fs_store::write_atomic(&restored.join(rel), &cred.bytes, Access::Private)?;
+            fs_store::write_atomic(&target, &cred.bytes, Access::Private)?;
             updated += 1;
         }
         Ok(updated)
@@ -199,7 +206,8 @@ impl Migration<'_> {
                 let snapshot = adjacent(root, "0.1.x", &receipt.id)?;
                 validate(&snapshot)?;
                 let saved = saved_startup(&snapshot, &receipt)?;
-                tree::relink(&moved, root, &load(&snapshot.join("manifest.json"))?, p)?;
+                let files = saved_manifest(&snapshot, &receipt)?;
+                tree::relink(&moved, root, &files, p)?;
                 p.checkpoint("startup.restore")?;
                 self.host.restore(root, Version::Legacy, &saved)?;
                 remove(&root.join(PENDING), p)?;
@@ -277,7 +285,12 @@ fn carry_log(moved: &Path, restored: &Path, p: &dyn Progress) -> Result<u64> {
     }
     let mut reader = fs::File::open(&latest)?;
     let now = reader.metadata()?.len();
-    if now == old {
+    reader.seek(SeekFrom::Start(old))?;
+    // The ledger ends an open last line before it adds to the log. That alone
+    // is not a call.
+    let mut start = Vec::new();
+    reader.by_ref().take(2).read_to_end(&mut start)?;
+    if start.is_empty() || start == b"\n" {
         return Ok(0);
     }
     reader.seek(SeekFrom::Start(old))?;

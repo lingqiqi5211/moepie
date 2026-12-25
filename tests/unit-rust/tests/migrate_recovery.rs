@@ -610,3 +610,136 @@ fn shared_usage_is_never_read_through_a_link() {
     assert!(!root.join("v2").exists());
     assert_eq!(image(&outside), before);
 }
+
+#[test]
+fn runtime_folder_made_while_stopping_is_kept() {
+    let (_tmp, env) = sandbox("portable");
+    let root = env.locate().unwrap().unwrap();
+    let runtime = root.join(".moepie-runtime");
+    assert!(!runtime.exists());
+    let c = Control::default();
+    let dir = runtime.clone();
+    let write = move || {
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("gate"), "").unwrap();
+        fs::write(dir.join("run-01"), "").unwrap();
+    };
+    *c.hook.borrow_mut() = Some(("startup.disabled", Box::new(write)));
+    let job = c.job(&env);
+    job.import_legacy(false).unwrap();
+    let snapshot = sibling(&root, "moepie-0.1.x-");
+    assert!(snapshot.join("data/.moepie-runtime/run-01").exists());
+    job.rollback().unwrap();
+    assert!(runtime.join("run-01").exists() && runtime.join("gate").exists());
+    assert!(!runtime.join("pending").exists());
+}
+
+#[test]
+fn recovery_checks_the_manifest_before_using_it() {
+    let (tmp, env) = sandbox("standard");
+    let c = Control::default();
+    let job = c.job(&env);
+    job.import_legacy(false).unwrap();
+    c.events.borrow_mut().clear();
+    job.rollback().unwrap();
+    let events = c.events.borrow().clone();
+    let published = 1 + events.iter().rposition(|e| *e == "rename.after").unwrap();
+    drop(tmp);
+
+    let (tmp, env) = sandbox("standard");
+    let c = Control::default();
+    let job = c.job(&env);
+    job.import_legacy(false).unwrap();
+    let root = env.locate().unwrap().unwrap();
+    assert!(run(tmp.path(), "rollback", published));
+    let path = sibling(&root, "moepie-0.1.x-").join("manifest.json");
+    let original = fs::read(&path).unwrap();
+    let mut doc = json(path.clone());
+    doc["../outside"] = serde_json::json!({"size": 0, "mode": 0, "hash": null, "link": "x"});
+    fs::write(&path, doc.to_string()).unwrap();
+    assert_eq!(job.recover(), Err(Error::Verify));
+    assert!(root.join("moepie-upgraded.json").exists());
+    fs::write(&path, original).unwrap();
+    assert!(job.recover().unwrap());
+    assert!(!root.join("moepie-upgraded.json").exists());
+    finished(&c, &root);
+}
+
+/// Without this the temporary folder could not be removed afterwards.
+#[cfg(unix)]
+fn release(base: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut todo = vec![base.to_owned()];
+    while let Some(dir) = todo.pop() {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                todo.push(entry.path());
+            }
+        }
+    }
+}
+
+/// Shows the fault only for a user whom permissions stop, so not for root.
+#[cfg(unix)]
+#[test]
+fn read_only_folders_do_not_block_recovery() {
+    use std::os::unix::fs::PermissionsExt;
+    let prepare = || {
+        let (tmp, env) = sandbox("standard");
+        let root = env.locate().unwrap().unwrap();
+        let dir = root.join("library/locked");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.txt"), "keep").unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        (tmp, env, root)
+    };
+    // The boundary after the copy has got its final permissions.
+    let copied = |c: &Control| {
+        let events = c.events.borrow();
+        2 + events
+            .iter()
+            .rposition(|e| *e == "copy.permissions")
+            .unwrap()
+    };
+    let (tmp, env, root) = prepare();
+    let before = image(&root);
+    let c = Control::default();
+    c.job(&env).import_legacy(false).unwrap();
+    let upgrade = copied(&c);
+    c.events.borrow_mut().clear();
+    c.job(&env).rollback().unwrap();
+    let rollback = copied(&c);
+    assert_eq!(image(&root), before);
+    release(tmp.path());
+
+    for killed in [false, true] {
+        let (tmp, env, root) = prepare();
+        let c = Control::default();
+        let job = c.job(&env);
+        if killed {
+            assert!(run(tmp.path(), "import", upgrade));
+            assert!(job.recover().unwrap());
+        } else {
+            c.fail_at.set(upgrade);
+            assert_eq!(job.import_legacy(false), Err(Error::Storage));
+            c.fail_at.set(0);
+        }
+        finished(&c, &root);
+        assert_eq!(image(&root), before);
+
+        job.import_legacy(false).unwrap();
+        let upgraded = image(&root);
+        if killed {
+            assert!(run(tmp.path(), "rollback", rollback));
+            assert!(job.recover().unwrap());
+        } else {
+            c.events.borrow_mut().clear();
+            c.fail_at.set(rollback);
+            assert_eq!(job.rollback(), Err(Error::Storage));
+        }
+        assert_eq!(image(&root), upgraded);
+        release(tmp.path());
+    }
+}

@@ -11,7 +11,7 @@ use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::Read,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -118,6 +118,9 @@ pub(super) fn relink(moved: &Path, root: &Path, files: &Manifest, p: &dyn Progre
         .iter()
         .filter_map(|(rel, f)| Some((rel, f.link.as_ref()?)))
     {
+        if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+            return Err(Error::Conflict);
+        }
         let (from, to) = (moved.join(rel), root.join(rel));
         if fs::symlink_metadata(&to).is_err()
             && fs::read_link(&from).is_ok_and(|now| now == *target)

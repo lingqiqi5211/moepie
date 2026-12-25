@@ -670,3 +670,55 @@ fn oversized_and_misshapen_calls_are_skipped() {
     let batches = batches.iter().filter(|e| **e == "ledger.committed").count();
     assert_eq!(batches, 2);
 }
+
+#[test]
+fn a_refused_rollback_leaves_the_log_alone() {
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    let log = root.join("usage.jsonl");
+    // 0.1.x can stop inside a line, and its last one can lack the line end.
+    let text = fs::read_to_string(&log).unwrap().trim_end().to_owned();
+    fs::write(&log, &text).unwrap();
+    let before = image(&root);
+    let c = Control::default();
+    let job = c.job(&env);
+    job.import_legacy(false).unwrap();
+    c.full.set(true);
+    assert_eq!(job.rollback(), Err(Error::Space));
+    c.full.set(false);
+    assert_eq!(fs::read_to_string(&log).unwrap(), text);
+    // Something is just starting here.
+    let gate = root.join(".moepie-runtime/gate");
+    let gate = moepie_core::fs_store::FileLock::take(&gate, Duration::ZERO).unwrap();
+    assert_eq!(job.rollback(), Err(Error::Busy));
+    drop(gate);
+    let report = job.rollback().unwrap();
+    assert!(report.contains("Usage bytes carried back: 0."), "{report}");
+    assert_eq!(image(&root), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn sign_ins_are_never_written_through_a_link() {
+    let (tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    let outside = tmp.path().join("outside.json");
+    fs::write(&outside, "mine").unwrap();
+    let login = root.join("logins.json");
+    std::os::unix::fs::symlink(&outside, &login).unwrap();
+    let c = Control::default();
+    let mut job = c.job(&env);
+    job.credentials = Some(&Refresh);
+    // Going back could not replace it, so it must not get that far.
+    assert_eq!(job.import_legacy(true), Err(Error::Conflict));
+    assert_eq!(job.import_legacy(false), Err(Error::Conflict));
+    fs::remove_file(&login).unwrap();
+    fs::write(&login, "old").unwrap();
+    job.import_legacy(false).unwrap();
+    fs::remove_file(&login).unwrap();
+    std::os::unix::fs::symlink(&outside, &login).unwrap();
+    job.rollback().unwrap();
+    assert!(!fs::symlink_metadata(&login).unwrap().is_symlink());
+    assert_eq!(fs::read(&login).unwrap(), b"rotated");
+    assert_eq!(fs::read(&outside).unwrap(), b"mine");
+}
