@@ -47,6 +47,11 @@ pub enum FetchError {
     Conflict,
 }
 
+/// Asynchronous destination policy, including bounded DNS lookups where needed.
+pub type ClientFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DirectClient, FetchError>> + Send + 'a>,
+>;
+
 /// Authorize this destination and supply a client with DNS and proxy policy
 /// already applied. No implicit client is available for user-supplied URLs.
 pub trait Outbound: Send + Sync {
@@ -56,6 +61,10 @@ pub trait Outbound: Send + Sync {
     /// share connections but must never redirect a credential-bearing request.
     fn shared(&self, url: &Url, proxy: Option<&str>) -> Result<DirectClient, FetchError> {
         DirectClient::build(self.client(url, proxy)?)
+    }
+
+    fn for_request<'a>(&'a self, url: &'a Url, proxy: Option<&'a str>) -> ClientFuture<'a> {
+        Box::pin(async move { self.shared(url, proxy) })
     }
 }
 
@@ -223,7 +232,7 @@ impl Fetcher<'_> {
         headers: HeaderMap,
         max: usize,
     ) -> Result<(u16, Vec<u8>), FetchError> {
-        let client = self.http.shared(at, proxy)?.into_client();
+        let client = self.http.for_request(at, proxy).await?.into_client();
         let mut response = client
             .get(at.clone())
             .headers(headers)
