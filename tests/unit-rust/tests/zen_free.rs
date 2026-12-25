@@ -130,10 +130,11 @@ fn real_names_win_and_ambiguous_bindings_fail() {
         tool("Read", json!({})),
         tool("", json!({})),
     ];
+    // No declared name can mask the empty-wire check as a collision.
+    assert!(Reply::new(&[], &[("", None)]).is_none());
     for pairs in [
         vec![("shell", Some("Bash"))],
         vec![("shell", None)],
-        vec![("", None)],
         vec![("a", Some("Read")), ("a", None)],
         vec![("a", Some("Read")), ("b", Some("Read"))],
         vec![("a", Some("Unknown"))],
