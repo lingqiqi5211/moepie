@@ -71,6 +71,75 @@ async fn bad_upgrade() {
 }
 
 #[tokio::test]
+async fn hold_reads_complete_and_cut_streams() {
+    use moepie_gateway::hold::{Ended, Failed, Held, HoldRules, KeepAlive, hold};
+    use moepie_protocol::Protocol;
+    for complete in [true, false] {
+        let site = Site::new().await;
+        site.both(
+            async {
+                let rules = HoldRules::new(Protocol::Responses, tokio::time::Instant::now());
+                let reply = site.send(site.turn(FIRST)).await;
+                let held = hold(reply.response, rules, &mut KeepAlive::default()).await;
+                let Held::Ready(pass) = held else {
+                    panic!("missing delta")
+                };
+                assert!(pass.streaming);
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let body = pass.into_body(move |outcome| assert!(tx.send(outcome).is_ok()));
+                let bytes = axum::body::to_bytes(body, 4096).await.unwrap();
+                assert!(std::str::from_utf8(&bytes).unwrap().contains(DELTA));
+                let outcome = rx.await.unwrap();
+                if complete {
+                    assert_eq!(outcome.ended, Ended::Complete);
+                } else {
+                    assert_eq!(outcome.ended, Ended::Failed);
+                    assert_eq!(outcome.failure.unwrap().kind, Failed::Cut);
+                }
+                site.transport.shutdown().await;
+            },
+            async {
+                let (mut peer, _) = site.upgrade().await;
+                peer.recv().await;
+                peer.send(DELTA).await;
+                if complete {
+                    peer.send(DONE).await;
+                    peer.gone().await;
+                }
+            },
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn idle_timing_and_ping() {
+    let site = Site::new().await;
+    site.both(
+        async {
+            let r = site.send(site.turn(FIRST)).await;
+            assert!(r.response.text().await.unwrap().contains(DONE));
+        },
+        async {
+            let (mut peer, _) = site.upgrade().await;
+            peer.recv().await;
+            peer.send(DONE).await;
+            peer.send(r#"{"type":"responsesapi.websocket_timing"}"#)
+                .await;
+            peer.0.send(Message::Ping(vec![9].into())).await.unwrap();
+            assert_eq!(
+                peer.0.next().await.unwrap().unwrap(),
+                Message::Pong(vec![9].into())
+            );
+            assert_eq!(site.transport.idle(), 1);
+            site.transport.shutdown().await;
+            peer.gone().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn terminal_without_history() {
     for (first, last) in [
         (DELTA, r#"{"type":"response.failed","response":{"id":"r"}}"#),
