@@ -64,7 +64,16 @@ async fn disabled_rows_never_allocate_a_schedule() {
     let (_sender, mut stop) = watch::channel(());
     let lists = spawn_blocking(move || {
         let mut lists = Lists::default();
-        lists.beat(&runtime, &mut stop, &Notify::new(), &Reports::default());
+        let report = Reports::default();
+        lists.beat(&runtime, &mut stop, &Notify::new(), &report);
+        report.update(&runtime, |errors| {
+            errors.listings = HashSet::from(["deleted".into(), "enabled".into()]);
+        });
+        lists.beat(&runtime, &mut stop, &Notify::new(), &report);
+        assert_eq!(
+            report.failures.lock().unwrap().listings,
+            HashSet::from(["enabled".to_owned()])
+        );
         lists
     })
     .await
