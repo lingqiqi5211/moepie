@@ -2,6 +2,34 @@ use super::*;
 use crate::providers::ProviderSettings;
 use Protocol::{Anthropic, Chat, Responses};
 
+fn azure(host: &str) -> bool {
+    [
+        ".openai.azure.com",
+        ".cognitiveservices.azure.com",
+        ".services.ai.azure.com",
+    ]
+    .iter()
+    .any(|suffix| host.len() > suffix.len() && host.ends_with(suffix))
+}
+fn responses_first(p: &ProviderSettings, model: &str, leaf: &str) -> bool {
+    let host = member::host(&p.endpoints.responses);
+    if p.endpoints.chat.is_some()
+        && (p.preset.as_deref() == Some("modelscope") || host == "api-inference.modelscope.cn")
+    {
+        return true;
+    }
+    if member::bedrock(p) {
+        let id = model.to_ascii_lowercase();
+        return id.contains("openai.gpt-") && !id.contains("gpt-oss");
+    }
+    (member::openai(leaf) || leaf.starts_with("codex"))
+        && (p.id == "copilot"
+            || matches!(host.as_str(), "api.openai.com" | "api.pipellm.ai")
+            || p.preset.as_deref() == Some("azure")
+            || azure(&host)
+            || azure(&member::host(&p.endpoints.chat)))
+}
+
 fn native(p: &ProviderSettings, m: &str, x: Option<&Entry>) -> (Vec<Protocol>, Option<Protocol>) {
     if p.account_only && matches!(p.id.as_str(), "claude" | "devin") {
         return (vec![], None);
@@ -11,28 +39,12 @@ fn native(p: &ProviderSettings, m: &str, x: Option<&Entry>) -> (Vec<Protocol>, O
         .into_iter()
         .filter(|&a| p.endpoints.get(a).is_some() && (apis.is_empty() || apis.contains(&a)))
         .collect();
-    let host = p
-        .endpoints
-        .responses
-        .as_deref()
-        .and_then(|v| url::Url::parse(v).ok())
-        .and_then(|v| v.host_str().map(str::to_owned))
-        .unwrap_or_default();
     let name = m
         .rsplit('/')
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let responses = p.endpoints.chat.is_some()
-        && (p.preset.as_deref() == Some("modelscope") || host == "api-inference.modelscope.cn")
-        || (p.id == "copilot"
-            || matches!(host.as_str(), "api.openai.com" | "api.pipellm.ai")
-            || host.ends_with(".openai.azure.com")
-            || host.ends_with(".services.ai.azure.com"))
-            && member::openai(&name)
-        || host.starts_with("bedrock-")
-            && name.contains("openai.gpt-")
-            && !name.contains("gpt-oss");
+    let responses = list.contains(&Responses) && responses_first(p, m, &name);
     let base = match p.base_api.as_deref() {
         Some("chat") => Some(Chat),
         Some("responses") => Some(Responses),

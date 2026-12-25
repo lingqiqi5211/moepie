@@ -115,3 +115,86 @@ fn entry_protocols() {
     assert_eq!(get("both").endpoints, [Protocol::Chat, Protocol::Responses]);
     assert_eq!(get("both").entry.preferred_api, None);
 }
+fn protocol(
+    preset: Option<&str>,
+    chat: &str,
+    responses: &str,
+    model: &str,
+) -> (Option<Protocol>, bool) {
+    let mut p = provider("test", &[model]);
+    p.preset = preset.map(str::to_owned);
+    p.endpoints.chat = Some(format!("https://{chat}/v1"));
+    p.endpoints.responses = Some(format!("https://{responses}/v1"));
+    let s = Snapshot::build(
+        inputs(vec![p], Default::default()),
+        from_value(json!({"groups":[{"id":"g","members":[format!("test/{model}")]}]})).unwrap(),
+    );
+    (
+        s.entries()[0].entry.preferred_api,
+        s.can_fast("test", model),
+    )
+}
+#[test]
+fn codex_protocol() {
+    assert_eq!(
+        protocol(None, "relay.invalid", "api.openai.com", "codex-mini-latest"),
+        (Some(Protocol::Responses), false)
+    );
+    assert_eq!(
+        protocol(None, "relay.invalid", "other.invalid", "codex-mini-latest"),
+        (None, false)
+    );
+}
+#[test]
+fn azure_protocol() {
+    for (preset, chat, responses) in [
+        (None, "relay.invalid", "lab.cognitiveservices.azure.com"),
+        (None, "lab.openai.azure.com", "relay.invalid"),
+        (None, "lab.services.ai.azure.com", "relay.invalid"),
+        (Some("azure"), "relay.invalid", "relay.invalid"),
+    ] {
+        assert_eq!(
+            protocol(preset, chat, responses, "gpt-demo").0,
+            Some(Protocol::Responses)
+        );
+        assert_eq!(protocol(preset, chat, responses, "other").0, None);
+    }
+    assert_eq!(
+        protocol(
+            None,
+            "lab.openai.azure.com.invalid",
+            "relay.invalid",
+            "gpt-demo"
+        )
+        .0,
+        None
+    );
+}
+#[test]
+fn bedrock_protocol() {
+    for (preset, chat) in [
+        (Some("bedrock"), "relay.invalid"),
+        (Some("bedrock-mantle"), "relay.invalid"),
+        (None, "bedrock-runtime.example.amazonaws.com"),
+        (None, "bedrock-mantle.example.api.aws"),
+    ] {
+        assert_eq!(
+            protocol(preset, chat, "relay.invalid", "us.openai.gpt-demo").0,
+            Some(Protocol::Responses)
+        );
+        assert_eq!(
+            protocol(preset, chat, "relay.invalid", "openai.gpt-oss-20b").0,
+            None
+        );
+    }
+    assert_eq!(
+        protocol(
+            None,
+            "relay.invalid",
+            "bedrock-other.invalid",
+            "openai.gpt-demo"
+        )
+        .0,
+        None
+    );
+}

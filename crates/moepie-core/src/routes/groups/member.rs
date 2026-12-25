@@ -23,24 +23,27 @@ pub(super) fn openai(model: &str) -> bool {
             .strip_prefix('o')
             .is_some_and(|v| v.as_bytes().first().is_some_and(u8::is_ascii_digit))
 }
-fn host(endpoint: &Option<String>) -> String {
+pub(super) fn host(endpoint: &Option<String>) -> String {
     endpoint
         .as_ref()
         .and_then(|s| Url::parse(s).ok())
         .and_then(|u| u.host_str().map(str::to_owned))
         .unwrap_or_default()
 }
-fn fast_api(p: &ProviderSettings, model: &str) -> bool {
+pub(super) fn bedrock(p: &ProviderSettings) -> bool {
     let ep = &p.endpoints;
     let first = [&ep.chat, &ep.responses, &ep.anthropic, &ep.gemini]
         .into_iter()
         .find(|v| v.is_some())
         .map(host)
         .unwrap_or_default();
-    if matches!(p.preset.as_deref(), Some("bedrock" | "bedrock-mantle"))
+    matches!(p.preset.as_deref(), Some("bedrock" | "bedrock-mantle"))
         || first.starts_with("bedrock-runtime.") && first.ends_with(".amazonaws.com")
         || first.starts_with("bedrock-mantle.") && first.ends_with(".api.aws")
-    {
+}
+fn fast_api(p: &ProviderSettings, model: &str) -> bool {
+    let ep = &p.endpoints;
+    if bedrock(p) {
         return false;
     }
     let official = host(&ep.responses) == "api.openai.com";
