@@ -40,9 +40,96 @@ Names omit the `Test` prefix. The map separates library assertions from HTTP che
 | VertexGeminiClients, VertexUpstreamName, VertexPartnerModel, VertexClaudeModel | `native_and_other_targets` for scope. 4c owns protocol, path and sign-in, 3c-4 owns actual forwarding and trace. |
 | gemini_first_turn, gemini_model_last — GeminiHistoryOpeningWithModel, GeminiHistoryOpeningWithUserUnchanged, NonGeminiHistoryOpeningWithModelUntouched, GeminiContentsNeverEndWithModel, GeminiToolResponseTurnHoldsNoText, AgyBackgroundTextAfterToolResultStaysUser | `history_edges`, `parallel_results`, existing Gemini tests. VertexNeverAskedEndingWithModel and VertexRelayNeverEndsWithModel need HTTP in 3c-4. |
 | gemini_pending_call — GeminiInterruptedCallIsAnswered, GeminiParallelCallsOneAnswered, GeminiMessagesClientInterruptedCall, GeminiAnsweredCallsUnchanged, PairFunctionTurnsShapes, GeminiDropsASecondAnswer, SecondAnswerDroppedWithItsImages, GeminiClientUnnamedCallsAnsweredInOrder | `history_edges`, `parallel_results` and shared Gemini history tests |
-| gemini_function_parts, gemini_signature, gemini_call_names, gemini_tools — GeminiFunctionResponseImage, ShortenedIDGoesUnsigned, GeminiFunctionPartsAlwaysNamed, ParseGeminiAllowedFunctionNames | `parallel_results`, `signature_refusal`, `history_edges`, `google_tools` and shared Gemini request/signature tests |
-| gemini_bool_schema — AntigravityBooleanSchemaAndXKeys, PlainSchemaBooleansAndXKeysEverywhere | `schema_positions`, `schema_unions`, `schema_references` |
+| gemini_call_id_stable — GeminiIdlessCallIDsDeterministicPrefix, GeminiIdlessCallIDsSkipExplicitCollisions | `gemini_requests::idless_calls_pair_fifo_and_reserve_future_ids` before account conversion |
+| gemini_function_parts, gemini_signature, gemini_call_names, gemini_tools — GeminiFunctionResponseImage, ShortenedIDGoesUnsigned, GeminiFunctionPartsAlwaysNamed, ParseGeminiAllowedFunctionNames | `parallel_results`, `signature_refusal`, `history_edges`, `google_tools`, `gemini_requests::{result_json_and_image_follow_the_call,schema_keywords_and_allowed_names}`, `gemini_signatures::length_marks_and_legacy_ids` |
+| gemini_bool_schema — AntigravityBooleanSchemaAndXKeys, PlainSchemaBooleansAndXKeysEverywhere | `schema_positions`, `schema_unions`, `schema_references`, `referenced_false_forbids_array_items` |
+| antigravity_array_items, antigravity_display_items, antigravity_enum_blank, antigravity_root_union — AntigravityArrayGetsItems, PlainSchemaArraysAllHaveItems, AntigravityItemsOnlyOnArrays, PlainSchemaDropsBlankEnumValues, AntigravityRootOneOfKeepsObject, AntigravityChatToolRootOneOfKeepsObject, PlainSchemaUnionKeepsOwnShape | `schema_positions`, `explicit_shape_controls_union_merges`, `schema_unions`, `schema_references`. GroupFailsOverGoogleSchema400 is a 5d routing decision. |
 | gemini_image_config, gemini_gen_config — GeminiImageConfigReachesCodeAssist, GeminiGenConfigDrawModelKeepsMagpiesModalities | `google_tools`, `native_and_other_targets` |
 | gemini_native_tools, gemini_image — CodeAssistSendsGoogleTools, CodeAssistDecodesRanCode, CodeAssistStreamsImages | `google_tools`, `grounding_and_media` |
 | gemini_upstream_cut, gemini_empty_reply — GeminiEnds, GeminiUpstreamEndedShort, GeminiNonStreamEndedShort, GeminiEmptyReplyIsAnError | `stream_boundaries`. GeminiEmptyRepliesAskedAgain, LateRestsEmptyReply and GeminiEmptyReplyGroupFailover require retry and routing in 5d/3c-4. |
-| antigravity_turned_away, antigravity_cloak | `prompt_refusal`, `prompt_scope` cover prompt, account and wording together. Foreseen skips and HTTP hints belong to 3c-4. |
+| gemini_signature — SignedID, ShortenedIDHasNoSignature, OldSignedIDsStillRead, LongSignatureGivesShortID, UnkeptSignatureRidesInTheID | `stored_signatures_only_after_success`, `gemini_signatures::length_marks_and_legacy_ids`. 3c-4 supplies the persistence callback and restores stored signatures before building the request. |
+| gemini_level, gemini_image, gemini_function_parts, gemini_gen_config, gemini_image_config, gemini_native_tools — GeminiLaterGenerationsToldALevel, GeminiImageModelReturnsItsImage, GeminiFunctionResponseImageReachesUpstream, GeminiGenConfigReachesTheGeminiAPI, GeminiImageConfigReachesTheGeminiAPI, ChatGoogleTools | Shared Gemini behavior in `gemini_requests::{levels_and_budgets,tools_and_generation_config,result_json_and_image_follow_the_call}`, `gemini_replies::media_between_blocks_keeps_indices_and_order`. Account behavior in `account_levels`, `google_tools`, `grounding_and_media`, `parallel_results`. |
+| gemini_relay_cut, gemini_schema — GeminiRelayEndedShort, GeminiToolTypes | Native relay and API-key rules are covered by `quirks-coverage.md`. |
+| antigravity_turned_away, antigravity_cloak — AntigravityTurnsAwayClaudeCodesSystemPrompt, AntigravityCloakClaudeCode2316, AntigravityCloakRewordsEveryLineItTurnsAway, AntigravityHermesHint, AntigravityAnswersHermesAndCodexByDefault, OnlyAntigravityIsSentThePromptReworded, AntigravityDSHAtPathsGoReworded, AntigravityCloakOmpLine, AntigravityCloakLineWrappedOrWidened, AntigravityCloaksTheLineInAUsersTurn | `prompt_refusal`, `prompt_scope`, `path_instructions_only_change_in_system_text` cover prompt, account and wording together. Foreseen skips and HTTP hints belong to 3c-4. |
+
+## Differential checks
+
+Seed `3262026` generated 2,400 requests and 2,400 replies. The harness passes
+an equivalent per-attempt IR to the Go builders and the Rust adapters. It
+uses the original `buildCodeAssistSent`, prompt rewrite functions, `buildVertex`,
+`vertexEffort`, `withoutSignatures` and `codeAssistDecoder.decode`. The variant
+level comes from the input. Go sees the payloads of SSE records. Rust also
+receives the wire framing. JSON key order, generated call IDs and the timing
+of usage snapshots are normalized. Input totals include cache reads. Output
+totals include reasoning. No account, file-backed signature store or live API
+is involved.
+
+| Request inputs | Occurrences |
+| --- | --- |
+| Gemini CLI, Antigravity, Vertex | 821, 825, 754 |
+| Gemini 1.5, 2.0, 2.5 Flash, Flash Lite, Pro | 192, 216, 213, 189, 186 |
+| Gemini 3 Flash, Pro, Image, 4 Argon, Pro Agent | 205, 182, 202, 218, 196 |
+| Claude, Claude Thinking, GPT OSS | 128, 146, 127 |
+| Effort absent, none, minimal, low, medium, high, xhigh, max | 282, 294, 297, 278, 296, 315, 319, 319 |
+| Thinking unspecified, off, on | 881, 588, 931 |
+| Antigravity tier minimal, low, medium, high | 34, 30, 29, 36 |
+| Vertex levels unknown, low/high, low/xhigh, minimal/medium/high | 182, 196, 181, 195 |
+| Vertex signature removal requested, signed history present in those attempts | 381, 105 |
+| Output limit absent, 500, 1024, 1025, 4096, 8192, 40000 | 1180, 190, 203, 213, 209, 203, 202 |
+| Temperature, top P, stop, response schema, image config, top K | 1243, 1221, 1242, 1147, 1206, 1168 |
+| Web search, Google tools, function tools | 1200, 1238, 1195 |
+| Auto, required, named, none | 305, 268, 309, 313 |
+| Boolean properties, false items, tuple prefix, self reference, nullable union | 124, 147, 127, 133, 121 |
+| allOf, object union, mixed types, bounds and const, definitions | 106, 110, 100, 104, 123 |
+| Declarations reaching the Antigravity subset converter | 299 |
+| Safe IDs, punctuation, Unicode with punctuation, signed calls | 418, 384, 393, 608 |
+| Parallel batches, pending calls, duplicate results, follow-up text | 592, 421, 696, 595 |
+| Successful results, failed results, one image, two images | 644, 722, 351, 328 |
+| Codex agent, OpenCode, Hermes, Codex CLI, Claude SDK, old Hermes | 195, 205, 220, 196, 202, 188 |
+| pi, codemode, RFC, billing, Codex coding agent, plain | 191, 216, 185, 197, 203, 202 |
+| Spacing variations, Antigravity original, Antigravity rewrite enabled | 1181, 421, 404 |
+
+| Observed request outputs | Occurrences |
+| --- | --- |
+| Gemini CLI level, budget, include only, omitted | 361, 367, 17, 76 |
+| Antigravity level, budget, include only, omitted | 188, 318, 3, 316 |
+| Vertex level, budget, include only, omitted | 370, 201, 22, 161 |
+| Antigravity changed system prompt, changed user text, cleaned ID, VALIDATED | 377, 72, 249, 41 |
+| Claude Thinking added limit, reduced budget, omitted budget, unchanged | 68, 31, 25, 22 |
+
+| Replies | Success | Outer error | Inner error |
+| --- | ---: | ---: | ---: |
+| Whole bare | 485 | 96 | 0 |
+| Whole wrapped | 451 | 98 | 98 |
+| SSE bare | 398 | 94 | 0 |
+| SSE wrapped | 460 | 107 | 113 |
+
+| Reply inputs | Occurrences |
+| --- | --- |
+| SSE chunks of 1, 7, 64, 4096 bytes | 290, 280, 304, 298 |
+| Outer object error, outer string error | 209, 186 |
+| Signed thinking, images, executable code, code results | 912, 847, 917, 961 |
+| Native name, dotted namespace, colon namespace with escaped name | 309, 291, 310 |
+| Null arguments, object arguments, signed calls | 468, 442, 451 |
+| Written calls, split written calls, finish messages with calls | 856, 413, 238 |
+| Grounding, repeated grounding, usage on finish, late usage | 911, 206, 716, 218 |
+| STOP, MAX_TOKENS, OTHER, SAFETY, SPII, MALFORMED_FUNCTION_CALL, UNEXPECTED_TOOL_CALL | 272, 263, 248, 257, 277, 230, 247 |
+| Calls emitted from native parts, printed text, finish messages | 910, 856, 57 |
+| Stop emitted as normal, tool, length, filter | 209, 788, 263, 534 |
+
+A second run with the same seed added 512 matching cases. In 256 array
+requests the reference named `$defs` 109 times and `definitions` 147 times,
+with 128 true and 128 false schemas. The starting maxima 1, 5 and 9 occurred
+82, 78 and 96 times. Another 256 streams ended twice, 133 wrapped and 123
+bare. A later malformed call appeared 124 times and an unexpected call 132
+times. `referenced_false_forbids_array_items` and `finish_across_frames_only_once`
+cover both regressions. These counts are separate from the tables above.
+
+In the first run all requests and 2,189 replies agreed. In 211 cases Go ignored a valid
+`response.error` object. The shared Rust decoder reports the failure and
+keeps any preceding SSE events. `stream_boundaries` asserts this difference.
+The random run excludes malformed JSON, empty or truncated streams, native
+relays, pseudo-call history, audio and PDF attachments, compaction prompts,
+name overrides, extreme expansion and long signatures. The shared request
+reader handles developer messages before this comparison. Live model lists,
+status classification, retry, authentication and HTTP delivery are outside it.
