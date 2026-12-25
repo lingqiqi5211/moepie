@@ -1,0 +1,126 @@
+mod groups;
+use groups::*;
+use moepie_core::{catalog::Preferences, routes::groups::*};
+use serde_json::{json, value::to_raw_value};
+#[test]
+fn auto_identity() {
+    let mut prefs = Preferences::default();
+    prefs.model_same_as.insert("b/alias".into(), "m-1.2".into());
+    let s = Snapshot::build(
+        inputs(
+            vec![
+                provider("a", &["m-1.2", "m-1-2"]),
+                provider("b", &["alias"]),
+            ],
+            prefs,
+        ),
+        Config::default(),
+    );
+    assert_eq!(s.groups().len(), 1);
+    let (g, ms) = s.find("auto/m-1.2[1m]").unwrap();
+    assert_eq!(g.id, "auto-m-1-2");
+    assert!(g.auto && s.config().groups.is_empty());
+    assert_eq!(paths(ms), ["a/m-1.2", "b/alias"]);
+    assert_eq!(s.group_for("m-1.2[1m]").unwrap(), "group/auto-m-1-2");
+    assert_eq!(
+        s.canonical_ref("auto/m-1.2:High[1m]"),
+        "group/auto-m-1-2:high[1m]"
+    );
+    assert_eq!(
+        s.public_ref("group/auto-m-1-2:high[1m]"),
+        "auto/m-1.2:high[1m]"
+    );
+}
+#[test]
+fn auto_availability() {
+    let mut a = provider("a", &["x"]);
+    a.enabled = false;
+    let mut b = provider("b", &["x"]);
+    for enabled in [false, true] {
+        b.enabled = enabled;
+        let s = Snapshot::build(
+            inputs(vec![a.clone(), b.clone()], Preferences::default()),
+            Config::default(),
+        );
+        let (g, ms) = s.find("auto/x").unwrap();
+        assert_eq!(g.members, ["a/x", "b/x"]);
+        assert_eq!(ms.len(), usize::from(enabled));
+    }
+    let s = snap(
+        json!({"groups":[{"id":"auto-x","members":["a/x","gone/m","gone/kept"],"rules":[{"use":"gone/kept","images":true}],"weights":{"gone/m":4},"off":["gone/m"]}]}),
+    );
+    let (g, _) = s.find("auto/x").unwrap();
+    assert_eq!(g.members, ["a/x", "gone/kept"]);
+    assert!(g.off.is_empty() && g.weights.is_empty());
+    assert_eq!(s.config().groups[0].members.len(), 3);
+}
+#[test]
+fn snapshot_reuse() {
+    let s = snap(json!({"groups":[{"id":"new","members":["a/y","b/x"],"former":["old"]}]}));
+    let (g, a) = s.find("group/new").unwrap();
+    let (old, b) = s.find("group/old[1m]").unwrap();
+    assert!(std::ptr::eq(g, old) && std::ptr::eq(a, b));
+    let mut draft = g.clone();
+    draft.members.clear();
+    assert!(s.members_of(&draft).is_empty());
+    assert_eq!(paths(a), ["a/y", "b/x"]);
+}
+#[test]
+fn nested_paths() {
+    let s = snap(
+        json!({"groups":[{"id":"left","routing":"rotate","members":["group/right","a/x","b/x"]},{"id":"right","members":["group/left","b/x"],"weights":{"b/x":7}}]}),
+    );
+    let (_, ms) = s.find("group/left").unwrap();
+    assert_eq!(paths(ms), ["b/x", "a/x"]);
+    let m = &ms[0];
+    assert_eq!(m.via[0].routing, "rotate");
+    assert_eq!((m.at, m.weight, m.also[0].at), (0, 7, 2));
+    assert_eq!(m.path, ["group/right", "b/x"]);
+    assert_eq!(m.below(1).unwrap().id, "b/x");
+    assert_eq!(m.member_in("b/x").unwrap().at, 2);
+    assert_eq!(m.homed(&["group/right".into()]).unwrap().id, "group/right");
+}
+#[test]
+fn provider_fallbacks() {
+    let mut p = provider("p", &["a", "b"]);
+    p.routing.insert(
+        "fallback".into(),
+        to_raw_value(&["p/b[1m]", "group/fail"]).unwrap(),
+    );
+    let mut i = inputs(vec![p, provider("q", &["z"])], Preferences::default());
+    i.defaults.fallback = vec!["group/fail".into(), "p/missing".into(), "q/z".into()];
+    let s = Snapshot::build(
+        i,
+        Config {
+            groups: vec![group(json!({"id":"fail","members":["p/b","p/a"]}))],
+            ..Default::default()
+        },
+    );
+    assert_eq!(paths(&s.fallbacks("p")), ["p/b", "p/a", "q/z"]);
+    assert_eq!(s.groups_after("p/b"), ["group/fail"]);
+}
+#[test]
+fn unlisted_members() {
+    let s = snap(
+        json!({"groups":[{"id":"quiet","name":"Quiet","members":["a/x:high","b/x"],"unlists":true,"off":["b/x"]}]}),
+    );
+    assert_eq!(s.unlisted("a/x"), ["Quiet"]);
+    assert_eq!(s.unlisted("b/x"), ["Quiet"]);
+    assert_eq!(s.route("b/x").unwrap().0, "b");
+    assert!(s.unlisted("a/y").is_empty());
+}
+#[test]
+fn effort_suffix() {
+    let s = snap(
+        json!({"groups":[{"id":"g","members":["a/tag:low","a/x:HIGH+low+high","a/x:medium","a/x:none"]}]}),
+    );
+    let (_, ms) = s.find("group/g").unwrap();
+    assert_eq!(
+        paths(ms),
+        ["a/tag:low", "a/x:low+high", "a/x:medium", "a/x:none"]
+    );
+    assert_eq!(ms[0].model, "tag:low");
+    assert_eq!(ms[1].levels, ["low", "high"]);
+    assert_eq!(ms[2].effort, "medium");
+    assert_eq!(s.member_effort("model:free").0, "model:free");
+}

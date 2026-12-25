@@ -1,0 +1,159 @@
+use super::*;
+use refs::auto_id;
+impl Snapshot {
+    pub(super) fn build_groups(&mut self) {
+        let mut candidates = vec![];
+        for (at, p) in self.inputs.providers.providers.iter().enumerate() {
+            self.providers.insert(p.id.clone(), at);
+            let Some(list) = self.inputs.catalog.listing(&p.id) else {
+                continue;
+            };
+            if !p.ready(self.inputs.now) {
+                continue;
+            }
+            let d = catalog::Discovery::read(p).unwrap_or_default();
+            if p.enabled && !(d.no_models && p.models.is_empty()) {
+                self.routable.insert(p.id.clone());
+                for e in &list.available {
+                    if list.decision(&e.model.id).is_none() {
+                        self.listed
+                            .entry(e.model.id.clone())
+                            .and_modify(|v| {
+                                if v.as_ref() != Some(&p.id) {
+                                    *v = None
+                                }
+                            })
+                            .or_insert_with(|| Some(p.id.clone()));
+                    }
+                }
+            }
+            // The directory keeps the exposed list of an idle provider for group identity.
+            for e in &list.exposed {
+                if e.model.kind == catalog::Kind::Decision
+                    || self.inputs.preferences.disabled(&p.id, &e.model.id)
+                {
+                    continue;
+                }
+                if !p.enabled || d.unlisted || self.inputs.catalog.lookup(&e.id).is_some() {
+                    candidates.push(e.clone());
+                }
+            }
+        }
+        let skipped = |e: &Entry| self.config.auto_group_skip.contains(&e.provider);
+        let mut preferred = HashSet::new();
+        for e in self.inputs.catalog.models() {
+            let gid = auto_id(self.merge(&e.provider, &e.model.id));
+            if !skipped(e) && preferred.insert(gid.clone()) {
+                self.stand_ins.insert(gid, e.id.clone());
+            } else {
+                self.stand_ins.entry(gid).or_insert_with(|| e.id.clone());
+            }
+        }
+        let mut hidden = HashSet::new();
+        let mut saved = HashSet::new();
+        for original in &self.config.groups {
+            if original.hidden {
+                hidden.insert(original.id.clone());
+                continue;
+            }
+            let mut g = original.clone();
+            g.strip_matches();
+            if g.id.starts_with("auto-") {
+                self.prune_missing(&mut g)
+            }
+            g = self.with_matches(g);
+            g.spelled = self.spelling(&g);
+            for w in g.rules.iter_mut().filter_map(|r| r.time.as_mut()) {
+                w.prepare()
+            }
+            saved.insert(g.id.clone());
+            self.groups.push(Arc::new(g));
+        }
+        let mut buckets: HashMap<String, Vec<&Entry>> = HashMap::new();
+        let mut seen = HashSet::new();
+        let mut order = vec![];
+        for e in &candidates {
+            let key = catalog::same_model(self.merge(&e.provider, &e.model.id)).into_owned();
+            if !seen.insert((key.clone(), &e.provider)) {
+                continue;
+            }
+            let bucket = buckets.entry(key.clone()).or_default();
+            if bucket.is_empty() {
+                order.push(key)
+            }
+            bucket.push(e);
+        }
+        let mut found = vec![];
+        for key in order {
+            let mut es = buckets.remove(&key).unwrap_or_default();
+            if es.len() < 2 {
+                continue;
+            }
+            let id = format!("auto-{}", refs::slug(&key, false));
+            self.all_auto.insert(id.clone());
+            es.retain(|e| !skipped(e));
+            if es.len() < 2 {
+                continue;
+            }
+            self.found.insert(id.clone());
+            if self.config.no_auto_groups || !saved.insert(id.clone()) {
+                continue;
+            }
+            let mut g = Group {
+                auto: true,
+                hidden: hidden.contains(&id),
+                id,
+                members: es.iter().map(|e| e.id.clone()).collect(),
+                ..Default::default()
+            };
+            g.spelled = self.spelling(&g);
+            let label = |e: &Entry| {
+                if e.model.plain.is_empty() {
+                    e.model.name.clone()
+                } else {
+                    e.model.plain.clone()
+                }
+            };
+            g.name = label(es[0]);
+            if g.name == es[0].model.id
+                && let Some(e) = es.iter().find(|e| label(e) != e.model.id)
+            {
+                g.name = label(e)
+            }
+            if !g.spelled.is_empty() {
+                let name = self.inputs.metadata.name(&g.spelled);
+                if !name.is_empty() {
+                    g.name = name
+                } else if g.name == es[0].model.id {
+                    g.name = g.spelled.clone()
+                }
+            }
+            found.push(Arc::new(g));
+        }
+        self.groups.extend(found);
+        let mut rank = HashMap::new();
+        for (i, id) in self.config.group_order.iter().enumerate() {
+            rank.entry(id).or_insert(i);
+        }
+        self.groups
+            .sort_by_key(|g| rank.get(&g.id).copied().unwrap_or(usize::MAX));
+    }
+    fn prune_missing(&self, g: &mut Group) {
+        let pick = g.picked().to_owned();
+        let gone = |m: &String| {
+            !m.starts_with("group/")
+                && !pattern::pattern(m)
+                && m.split_once('/')
+                    .is_some_and(|(p, _)| !self.providers.contains_key(p))
+                && !(g.routing == "manual" && *m == pick)
+                && !g.rules.iter().any(|r| r.targets().any(|t| t == m))
+        };
+        if !g.members.iter().any(gone) || g.patterns.is_empty() && g.members.iter().all(gone) {
+            return;
+        }
+        g.members.retain(|m| !gone(m));
+        g.off.retain(|m| !gone(m));
+        g.fast.retain(|m| !gone(m));
+        g.weights.retain(|m, _| !gone(m));
+    }
+}

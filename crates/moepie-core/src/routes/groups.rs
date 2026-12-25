@@ -1,7 +1,9 @@
 //! One immutable generation of routing groups, backed by a matching catalog.
 #![allow(unused_variables, dead_code)]
+mod auto;
 mod draft;
 mod edit;
+mod expand;
 mod folder;
 mod member;
 mod pattern;
@@ -19,7 +21,11 @@ use crate::{
     providers::{Protocol, ProviderSet},
 };
 use jiff::Timestamp;
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::Path,
+    sync::Arc,
+};
 pub use types::*;
 
 #[derive(Clone)]
@@ -143,6 +149,18 @@ pub enum Error {
 pub struct Snapshot {
     inputs: Inputs,
     config: Config,
+    providers: HashMap<String, usize>,
+    routable: HashSet<String>,
+    listed: HashMap<String, Option<String>>,
+    groups: Vec<Arc<Group>>,
+    by_id: HashMap<String, usize>,
+    aliases: HashMap<String, usize>,
+    members: Vec<Vec<Member>>,
+    entries: Vec<GroupEntry>,
+    unlisted: HashMap<String, Vec<String>>,
+    found: HashSet<String>,
+    all_auto: HashSet<String>,
+    stand_ins: HashMap<String, String>,
 }
 pub struct GroupFile {
     path: std::path::PathBuf,
