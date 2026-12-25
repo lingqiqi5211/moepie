@@ -88,7 +88,7 @@ fn attachment(media_type: &str, file_id: &str) -> String {
     }
 }
 
-pub(super) fn plain(parts: &[Part]) -> String {
+pub(crate) fn plain(parts: &[Part]) -> String {
     let mut text = String::new();
     for part in parts {
         match &part.content {

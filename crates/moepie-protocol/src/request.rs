@@ -1,5 +1,5 @@
 //! Decode only when the caller and upstream speak different protocols.
-mod encode;
+pub(crate) mod encode;
 pub mod gemini;
 pub(crate) mod history;
 mod messages;
