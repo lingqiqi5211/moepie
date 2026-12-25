@@ -615,6 +615,21 @@ fn named_and_nested_groups() {
 }
 
 #[test]
+fn decision_only_provider_ignores_chat_aliases() {
+    let (_h, s, k) = setup();
+    let mut p = groups::provider("a", &["own"]);
+    p.endpoints = Default::default();
+    p.decide = Some("https://relay.invalid/v1".into());
+    let mut prefs = Preferences::default();
+    prefs.model_ids.insert("a/local".into(), "own".into());
+    let g = Snapshot::build(groups::inputs(vec![p], prefs), Config::default());
+    edit(&s, &k, Edit::Models(strings(&["a/local"]))).unwrap();
+    let w = who(&s, &k);
+    assert!(w.allows_model(&g, "a", "local"));
+    assert!(!w.allows_model(&g, "a", "own"));
+}
+
+#[test]
 fn patterns_and_renames() {
     let (_h, s, k) = setup();
     let mut prefs = Preferences::default();

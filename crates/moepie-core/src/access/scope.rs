@@ -141,7 +141,7 @@ impl Identity {
             return true;
         }
         let names = groups.model_ids();
-        if names.is_empty() {
+        if names.is_empty() || !groups.takes_model_ids(provider) {
             return false;
         }
         let prefix = format!("{provider}/");
