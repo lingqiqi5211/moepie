@@ -1,16 +1,22 @@
 //! Request planning. All input is borrowed from one generation and one
 //! observation of gateway state. Only the scheduler may advance its turns.
+mod expand;
+mod explain;
+mod rules;
+
 use crate::{affinity, live::Generation, session::Session};
+use expand::Expansion;
 use moepie_core::{
     access::Identity,
     allowance::Allowance,
-    providers::{ProviderKey, ProviderSettings},
+    providers::{ProviderKey, ProviderSet, ProviderSettings},
     routes::{
-        PlanRow, Planning, RuleHit, Scheduler, Skip,
-        groups::{Policy, RuleRequest},
+        self, PlanRow, Planning, RuleHit, Scheduler, Skip, TimeZone,
+        groups::{Group, Member, Policy, RuleRequest},
     },
 };
 use moepie_protocol::{Protocol, ir::Request};
+pub use rules::work_dir;
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone)]
@@ -46,6 +52,9 @@ pub struct Plan {
     pub unlisted: Vec<Candidate>,
     pub pinned: Option<String>,
     pub scope: String,
+    pub asked_effort: String,
+    /// Context-limited alternatives retained for the attempt loop.
+    pub small: Vec<Candidate>,
     pub affinity: Option<affinity::Decision>,
     pub rules: Vec<(String, RuleHit)>,
 }
@@ -59,6 +68,8 @@ pub struct LeftOut {
     pub reason: Skip,
     pub detail: String,
     pub until_ms: Option<i64>,
+    /// Usage and threshold of the fullest window holding this account.
+    pub window: Option<(f64, u8)>,
 }
 
 #[derive(Debug, Default)]
@@ -99,11 +110,37 @@ pub struct Account {
     pub id: String,
     pub agent: String,
     pub user: String,
+    pub plan: String,
     pub disabled: bool,
     pub expires_ms: Option<i64>,
     pub models: Option<Vec<String>>,
     pub listed: Option<Vec<String>>,
     pub weight: i32,
+}
+
+/// Prepared once with the generation. ProviderSet stores settings by value,
+/// while candidates must retain shared ownership after scheduling.
+pub struct Directory {
+    source: Arc<ProviderSet>,
+    groups: Arc<routes::groups::Snapshot>,
+    aliases: rules::Aliases,
+    providers: HashMap<String, Arc<ProviderSettings>>,
+}
+impl Directory {
+    pub fn new(generation: &Generation) -> Self {
+        let source = generation.providers.clone();
+        let providers = source
+            .providers
+            .iter()
+            .map(|p| (p.id.clone(), Arc::new(p.clone())))
+            .collect();
+        Self {
+            source,
+            providers,
+            groups: generation.groups.clone(),
+            aliases: rules::Aliases::new(generation),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -112,6 +149,7 @@ pub struct Readings {
     pub accounts: HashMap<String, Vec<Account>>,
     /// Stable outage key to the latest usage and lane observations.
     pub allowances: HashMap<String, Allowance>,
+    pub credits_last: std::collections::HashSet<String>,
     pub busy: std::collections::HashSet<String>,
     pub budgets: HashMap<String, Budget>,
     pub caps: HashMap<String, Cap>,
@@ -131,6 +169,8 @@ pub struct Budget {
 #[derive(Default)]
 pub struct Cap {
     pub percent: u8,
+    /// Per-window overrides keyed by normalized window name. 100 lifts the cap.
+    pub windows: HashMap<String, u8>,
     pub no_credits: bool,
     pub unread: String,
 }
@@ -139,6 +179,8 @@ pub struct Cap {
 /// `planning.now` is the only clock. Use Peek for previews, Advance once per call.
 pub struct View<'a> {
     pub planning: Planning<'a>,
+    pub directory: &'a Directory,
+    pub zone: &'a TimeZone,
     pub readings: &'a Readings,
     pub identity: Option<&'a Identity>,
     pub session: Option<(&'a Session, &'a affinity::Affinity)>,
@@ -153,10 +195,104 @@ pub fn plan(
     view: &View<'_>,
     ask: &Query<'_>,
 ) -> Result<Plan, NoRoute> {
-    let _ = (generation, scheduler, view, ask);
-    Err(NoRoute {
-        status: 503,
-        message: "planner unavailable".into(),
+    if !Arc::ptr_eq(&generation.providers, &view.directory.source)
+        || !Arc::ptr_eq(&generation.groups, &view.directory.groups)
+    {
+        return Err(explain::error(503, "provider snapshot unavailable"));
+    }
+    let (name, effort) = rules::name(generation, view.directory, ask)?;
+    let groups = &generation.groups;
+    let target = groups
+        .group_for(&name)
+        .or_else(|| groups.stand_in(&name).map(str::to_owned))
+        .unwrap_or_else(|| name.clone());
+    let facts = rules::facts(view, ask);
+    let mut work = Expansion::new(generation, view, ask.protocol, facts);
+    let mut result = Plan {
+        asked_effort: effort,
         ..Default::default()
-    })
+    };
+    let root = groups.find(&target);
+    let (mode, routing) = if let Some((group, members)) = root {
+        if view
+            .identity
+            .is_some_and(|who| !who.allows_group(groups, group, members))
+        {
+            return Err(explain::denied(false));
+        }
+        if members.is_empty() {
+            return Err(explain::empty(generation, view, &name, group));
+        }
+        if members.iter().all(|m| work.decision(m)) {
+            return Err(explain::decision(group, view));
+        }
+        result.scope = format!("group/{}", group.id);
+        work.add(scheduler, Some(group), members, false);
+        (group.affinity.clone(), group.routing.clone())
+    } else {
+        let member = work.direct(&target, &name)?;
+        result.scope = member.id.clone();
+        let p = &view.directory.providers[&member.provider];
+        work.provider(scheduler, &member, p);
+        (
+            expand::setting(p, "affinity"),
+            expand::setting(p, "routing"),
+        )
+    };
+    work.finish(&mut result);
+    apply_affinity(&mut work, scheduler, &mut result, &mode, &routing);
+    if result.order.is_empty() {
+        return Err(work.refusal(&name, result.left));
+    }
+    if let Some((group, members)) = root {
+        rules::apply(&mut result, group, members, &work);
+    }
+    if !ask.pin.trim().is_empty() {
+        work.pin(&mut result, ask.pin.trim())?;
+    }
+    rules::roomy(&mut result, &work);
+    work.probe(&mut result);
+    Ok(result)
+}
+
+fn apply_affinity(
+    work: &mut Expansion<'_>,
+    scheduler: &mut Scheduler,
+    result: &mut Plan,
+    mode: &str,
+    routing: &str,
+) {
+    let view = work.view;
+    let Some((session, table)) = view.session else {
+        return;
+    };
+    let key = session.key(view.identity.map_or("", |id| &id.key_id), &result.scope);
+    let now = view.planning.now.as_millisecond();
+    if mode == "strict"
+        && let Some(owner) = table.get(key, now)
+    {
+        work.strict(&owner, result);
+    }
+    if result.order.is_empty() {
+        return;
+    }
+    // Opening a new conversation is a reservation. Do not insert it while
+    // computing the plan. Existing answers and the read-only lead lookup
+    // still use the normal affinity decision, including rotation within turns.
+    let policy = affinity::Policy {
+        turn: session.turn,
+        mode,
+        routing,
+        group: result.scope.starts_with("group/"),
+        independent: true,
+    };
+    let decision = table.decide(key, policy, &result.order, now);
+    decision.apply(scheduler, &mut result.order);
+    if decision.why == "strict" {
+        let owner = &result.order[0];
+        result
+            .unlisted
+            .retain(|c| c.row.key == owner.row.key && c.row.member.model == owner.row.member.model);
+    }
+    result.affinity = Some(decision);
 }
