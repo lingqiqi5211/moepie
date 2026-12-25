@@ -201,6 +201,125 @@ fn azure_protocol() {
     );
 }
 #[test]
+fn azure_requires_a_label_boundary() {
+    for suffix in [
+        "openai.azure.com",
+        "cognitiveservices.azure.com",
+        "services.ai.azure.com",
+    ] {
+        for host in [suffix.to_owned(), format!("fake{suffix}")] {
+            assert_eq!(
+                protocol(None, &host, "relay.invalid", "gpt-demo").0,
+                None,
+                "{host}"
+            );
+            assert_eq!(
+                protocol(None, "relay.invalid", &host, "gpt-demo").0,
+                None,
+                "{host}"
+            );
+        }
+        assert_eq!(
+            protocol(None, "relay.invalid", &format!("lab.{suffix}"), "gpt-demo").0,
+            Some(Protocol::Responses)
+        );
+    }
+}
+
+fn with_discovery(mut i: Inputs, live: serde_json::Value, groups: serde_json::Value) -> Snapshot {
+    i.catalog = catalog::Snapshot::build(
+        &i.providers,
+        &i.preferences,
+        Default::default(),
+        &from_value(live).unwrap(),
+        i.now,
+    )
+    .unwrap()
+    .into();
+    Snapshot::build(i, from_value(json!({"groups":groups})).unwrap())
+}
+
+#[test]
+fn bedrock_oss_with_both_protocols() {
+    let mut p = provider("aws", &["openai.gpt-oss-20b", "openai.gpt-demo"]);
+    // The Bedrock preset ignores live discovery. Match by host instead so
+    // both models reach the group's preference check with both APIs enabled.
+    p.endpoints.chat = Some("https://bedrock-runtime.example.amazonaws.com/openai/v1".into());
+    p.endpoints.responses = p.endpoints.chat.clone();
+    let s = with_discovery(
+        inputs(vec![p], Default::default()),
+        json!({"aws":{"models":[
+            {"id":"openai.gpt-oss-20b","apis":["chat","responses"]},
+            {"id":"openai.gpt-demo","apis":["chat","responses"]}
+        ]}}),
+        json!([
+            {"id":"oss","members":["aws/openai.gpt-oss-20b"]},
+            {"id":"gpt","members":["aws/openai.gpt-demo"]}
+        ]),
+    );
+    for entry in s.entries() {
+        assert_eq!(entry.endpoints, [Protocol::Chat, Protocol::Responses]);
+    }
+    assert_eq!(s.entries()[0].entry.preferred_api, None);
+    assert_eq!(
+        s.entries()[1].entry.preferred_api,
+        Some(Protocol::Responses)
+    );
+}
+
+#[test]
+fn context_override_follows_the_winning_window() {
+    for (context, expected) in [(32000, true), (64000, true), (96000, false)] {
+        let mut a = provider("a", &["x"]);
+        a.discovery.insert(
+            "contexts".into(),
+            serde_json::value::to_raw_value(&json!({"x":64000})).unwrap(),
+        );
+        let s = with_discovery(
+            inputs(vec![a, provider("b", &["x"])], Default::default()),
+            json!({"b":{"models":[{"id":"x","context":context}]}}),
+            json!([{"id":"ab","members":["a/x","b/x"]},{"id":"ba","members":["b/x","a/x"]}]),
+        );
+        for id in ["ab", "ba", "auto-x"] {
+            let e = &s.entries().iter().find(|e| e.group == id).unwrap().entry;
+            assert_eq!(
+                (e.model.context, e.context_set),
+                (64000.max(context), expected),
+                "{id} {context}"
+            );
+        }
+    }
+}
+
+#[test]
+fn always_thinks_requires_every_member() {
+    for first in [false, true] {
+        for later in [false, true] {
+            let s = with_discovery(
+                inputs(
+                    vec![provider("a", &["x"]), provider("b", &["x"])],
+                    Default::default(),
+                ),
+                json!({"a":{"models":[{"id":"x","alwaysThinks":first}]},"b":{"models":[{"id":"x","alwaysThinks":later}]}}),
+                json!([{"id":"first","members":["a/x"]},{"id":"both","members":["a/x","b/x"]}]),
+            );
+            let thinks = |id: &str| {
+                s.entries()
+                    .iter()
+                    .find(|e| e.group == id)
+                    .unwrap()
+                    .entry
+                    .model
+                    .always_thinks
+            };
+            assert_eq!(thinks("first"), first);
+            assert_eq!(thinks("both"), first && later);
+            assert_eq!(thinks("auto-x"), first && later);
+        }
+    }
+}
+
+#[test]
 fn bedrock_protocol() {
     for (preset, chat) in [
         (Some("bedrock"), "relay.invalid"),
