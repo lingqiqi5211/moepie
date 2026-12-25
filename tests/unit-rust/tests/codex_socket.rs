@@ -101,6 +101,33 @@ fn history() {
 
 const EVENT: &str = r#"{"type":"codex.rate_limits","rate_limits":{"primary":{"used_percent":97.5,"window_minutes":300,"reset_at":1800003600,"reset_after_seconds":12},"secondary":{"used_percent":0,"window_minutes":10080,"reset_after_seconds":10}}}"#;
 
+#[test]
+fn quota_header_precedence_and_invalid_values() {
+    let mut h = HeaderMap::new();
+    h.insert("x-codex-plan-type", "existing".parse().unwrap());
+    let mut v: Value = serde_json::from_str(EVENT).unwrap();
+    v["plan_type"] = json!("new");
+    v["credits"] = json!({"balance":42});
+    v["metered_limit_name"] = json!("");
+    v["limit_name"] = json!("Fallback_Meter");
+    limits::fill(&mut h, &v);
+    assert_eq!(h["x-codex-plan-type"], "existing");
+    assert_eq!(h["x-codex-credits-balance"], "42");
+    assert_eq!(h["x-fallback-meter-primary-used-percent"], "97.5");
+    h.insert("x-codex-primary-used-percent", "NaN".parse().unwrap());
+    h.insert("x-codex-primary-window-minutes", "300".parse().unwrap());
+    let now = Timestamp::from_second(100).unwrap();
+    assert!(limits::headers(&h, now).is_empty());
+    v["type"] = json!("other");
+    assert!(limits::event(v.to_string().as_bytes(), now).is_empty());
+    v["type"] = json!("codex.rate_limits");
+    v["rate_limits"]["primary"]["reset_at"] = json!(0);
+    v["rate_limits"]["secondary"]["reset_after_seconds"] = json!(-1);
+    let windows = limits::event(v.to_string().as_bytes(), now);
+    assert_eq!(windows[0].resets.unwrap().as_second(), 112);
+    assert_eq!(windows[1].resets, None);
+}
+
 #[tokio::test]
 async fn limits_heard() {
     let now = Timestamp::from_second(100).unwrap();
