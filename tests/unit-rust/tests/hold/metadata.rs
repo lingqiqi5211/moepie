@@ -59,6 +59,21 @@ async fn long_error_keeps_status_and_context_limit() {
 }
 
 #[tokio::test]
+async fn status_hints_end_at_a_decoded_character_boundary() {
+    let hint = "(HTTP 503)";
+    for prefix in ["a", "\""] {
+        for (extra, expected) in [(0, 503), (1, 502)] {
+            let pad = "a".repeat(32768 + extra - hint.len() - prefix.len());
+            let message = format!("{prefix}{pad}{hint}界");
+            let raw =
+                json!({"padding":"z".repeat(1 << 20), "error":{"message":message}}).to_string();
+            let f = failed(attempt(raw, rules(Chat)).await);
+            assert_eq!(f.effective_status, expected);
+        }
+    }
+}
+
+#[tokio::test]
 async fn chat_output_has_the_same_shape_at_both_sizes() {
     for n in [40, 1 << 20] {
         for content in [json!([]), json!({}), json!(false)] {

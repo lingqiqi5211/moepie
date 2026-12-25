@@ -21,6 +21,11 @@ async fn zero_budget_preserves_prior_records_even_on_cache_hits() {
     .await;
     let prior = c.failure(&q.scope, &q.model).unwrap();
     assert_eq!(prior.failure, Failure::Transport);
+    let empty = c
+        .classify(cli("g", &q), &mut Budget::new(Duration::ZERO), never)
+        .await;
+    assert_eq!(empty.failure, Some(Failure::Spent));
+    assert_eq!(c.group_failure(&q.scope, "g", &q.model), Some(prior));
     advance(Duration::from_secs(4)).await;
     for elapsed in [0, 35] {
         time.advance(SignedDuration::from_secs(elapsed));
@@ -129,6 +134,47 @@ async fn waiter_timeout_uses_its_own_timestamp() {
 }
 
 #[tokio::test]
+async fn cancelled_transport_does_not_mark_the_model() {
+    let (c, _, q) = setup();
+    let answer = c
+        .classify(cli("a", &q), &mut fresh_budget(), || async {
+            Err(Failure::Cancelled)
+        })
+        .await;
+    assert_eq!(answer.failure, Some(Failure::Cancelled));
+    assert_eq!(c.failure(&q.scope, &q.model), None);
+}
+
+#[tokio::test]
+async fn overlapping_bad_answer_keeps_the_transport_cooldown() {
+    let (c, time, q) = setup();
+    let mut other = q.clone();
+    other.text = "another question".into();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut budget = fresh_budget();
+    let mut late = Box::pin(c.classify(cli("bad", &other), &mut budget, || async {
+        rx.await.unwrap();
+        Err(Failure::InvalidAnswer)
+    }));
+    assert!(poll!(&mut late).is_pending());
+    c.classify(cli("a", &q), &mut fresh_budget(), || async {
+        Err(Failure::Transport)
+    })
+    .await;
+    let cause = c.failure(&q.scope, &q.model).unwrap();
+    time.advance(SignedDuration::from_secs(1));
+    tx.send(()).unwrap();
+    assert_eq!(late.await.failure, Some(Failure::InvalidAnswer));
+    assert_eq!(
+        c.failure(&q.scope, &q.model).unwrap().failure,
+        Failure::InvalidAnswer
+    );
+    let stopped = c.classify(cli("b", &q), &mut fresh_budget(), never).await;
+    assert_eq!(stopped.failure, Some(Failure::Resting));
+    assert_eq!(c.group_failure(&q.scope, "b", &q.model), Some(cause));
+}
+
+#[tokio::test]
 async fn invalid_answers_cannot_displace_a_cooling_models_cause() {
     let (c, time, mut q) = setup();
     q.scope = "0".into();
@@ -154,6 +200,14 @@ async fn invalid_answers_cannot_displace_a_cooling_models_cause() {
     assert_eq!(c.failure("0", &q.model), Some(cause));
     assert_eq!(c.group_failure("0", "g2", &q.model), Some(cause));
     assert_eq!(c.failure("1", &q.model), None);
+    q.scope = "next".into();
+    time.advance(SignedDuration::from_millis(1));
+    c.classify(cli("g", &q), &mut fresh_budget(), || async {
+        Err(Failure::Transport)
+    })
+    .await;
+    assert_eq!(c.failure("0", &q.model), Some(cause));
+    assert_eq!(c.failure("2", &q.model), None);
     assert_eq!(
         c.failure("4096", &q.model).unwrap().failure,
         Failure::InvalidAnswer
