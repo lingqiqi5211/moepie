@@ -208,6 +208,83 @@ fn refusal_fields_are_safe_before_classification() {
 }
 
 #[test]
+fn readable_paths_and_mask_boundaries() {
+    for text in [
+        "404 Not Found: /v1beta/models/gemini-flash/generateContent",
+        "upstream /v1/providers/OpenRouter/models/claude-sonnet-4 failed",
+        "upstream /api/providers/OpenRouter/models/claude-sonnet-4 failed",
+        "see https://docs.claude.com/en/api/RateLimits/tier-configuration",
+        "see https://docs.example.org/guide/RateLimits/account-configuration",
+        "OpenAI/[redacted]/RateLimits failed",
+    ] {
+        assert_eq!(said(text), text);
+    }
+    assert_eq!(
+        said("OpenAI/key=mysecret failed"),
+        "OpenAI/key=[redacted] failed"
+    );
+    assert_eq!(
+        said("OpenAI/key=mysecret,RateLimits"),
+        "OpenAI/key=[redacted],RateLimits"
+    );
+}
+
+#[test]
+fn escaped_credentials_in_unknown_fields() {
+    for (text, secret) in [
+        (r#"password is "My$ecret!Pass""#, "My$ecret!Pass"),
+        (r#"{"api_key":"MyPass123"}"#, "MyPass123"),
+        (r#"{"password":"onlylower"}"#, "onlylower"),
+        (r#"{"api_key":"left\\right"}"#, r"left\\\\right"),
+        (r#"Basic "QUJDREVG==""#, "QUJDREVG=="),
+    ] {
+        let body = serde_json::json!({"err":text}).to_string();
+        let d = one(500, &body);
+        assert!(
+            d.message.ends_with(&body.replace(secret, "[redacted]")),
+            "{}",
+            d.message
+        );
+        assert_eq!(d.rest.unwrap().message, d.message);
+    }
+}
+
+#[test]
+fn basic_and_labelled_passwords() {
+    for value in [
+        "QUJDREVG==",
+        "QUJDREVGR0hJ",
+        "QUJDREVG",
+        "YTo=",
+        "ab/cdefg",
+        "ajow",
+    ] {
+        assert_eq!(
+            said(&format!("auth failed: Basic {value}")),
+            "auth failed: Basic [redacted]"
+        );
+    }
+    for value in [
+        "my:secret:pass",
+        "foo+bar=baz",
+        "foo+bar",
+        "foo=bar",
+        "foo:bar",
+        "foo=",
+        "foo+",
+        "a+b",
+        "a:b",
+        "a=b",
+        "abc+de==",
+    ] {
+        assert_eq!(
+            said(&format!("password is {value} now")),
+            "password is [redacted] now"
+        );
+    }
+}
+
+#[test]
 fn ordinary_words_stay() {
     for text in [
         "password is 'expired' now",
