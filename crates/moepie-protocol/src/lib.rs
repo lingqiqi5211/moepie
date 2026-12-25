@@ -11,14 +11,16 @@ pub mod quirks;
 pub mod reply;
 pub mod request;
 pub mod signature;
-mod sse;
+pub mod sse;
 pub mod textcalls;
 mod wire;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Protocol {
     Chat,
     Responses,
+    #[serde(rename = "anthropic")]
     Messages,
     Gemini,
 }
@@ -43,10 +45,10 @@ fn anthropic_model(model: &str) -> bool {
         .any(|(at, _)| at == 0 || matches!(name.as_bytes()[at - 1], b'/' | b'.' | b':' | b'-'))
 }
 
-fn string(v: &serde_json::Value) -> &str {
+pub fn string(v: &serde_json::Value) -> &str {
     v.as_str().unwrap_or_default()
 }
 
-fn array(v: &serde_json::Value) -> &[serde_json::Value] {
+pub fn array(v: &serde_json::Value) -> &[serde_json::Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }

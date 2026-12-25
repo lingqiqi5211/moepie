@@ -134,7 +134,7 @@ async fn project_locations_have_static_lists_and_one_native_api_per_model() {
         for e in snap.models() {
             let id = &e.model.id;
             let api = if id.starts_with("claude-") {
-                Protocol::Anthropic
+                Protocol::Messages
             } else if id.starts_with("gemini-") {
                 Protocol::Gemini
             } else {

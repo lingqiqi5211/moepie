@@ -222,7 +222,7 @@ async fn plan_key_learns_from_its_own_anthropic_endpoint() {
     p.endpoints.chat = Some(format!("{}/custom", s.base));
     let id = p.add_key("fixture-plan", None).unwrap();
     p.set_key_plan(&id, Some("api")).unwrap();
-    p.keys[0].protocol = Some(Protocol::Anthropic);
+    p.keys[0].protocol = Some(Protocol::Messages);
     let result = Fetcher::new(&Local)
         .fetch(&p, &Metadata::default(), None, at(1))
         .await

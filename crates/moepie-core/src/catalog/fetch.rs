@@ -6,7 +6,7 @@ use super::{
     page::Format,
     transport::{FetchError, Fetcher, Request, url},
 };
-use crate::providers::Protocol::{Anthropic, Gemini, Responses};
+use crate::providers::Protocol::{Gemini, Messages, Responses};
 use crate::providers::{Conversation, ProviderKey, ProviderSettings};
 use jiff::Timestamp;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -424,7 +424,7 @@ impl Fetcher<'_> {
         let mut dead = vec![];
         let mut codex = None;
         let protocols = protocols(p);
-        if protocols == [Anthropic]
+        if protocols == [Messages]
             && ep
                 .anthropic
                 .as_deref()
@@ -434,7 +434,7 @@ impl Fetcher<'_> {
         }
         for proto in protocols {
             let base = ep.get(proto).unwrap_or_default().trim_end_matches('/');
-            let anth = proto == Anthropic;
+            let anth = proto == Messages;
             if anth && host(base, "openrouter.ai")
                 || proto == Gemini && super::vendor::opencode(p).is_some()
             {

@@ -15,14 +15,7 @@ use thiserror::Error;
 /// Keep number precision and embedded objects across unrelated edits.
 pub type JsonFields = BTreeMap<String, Box<RawValue>>;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum Protocol {
-    Chat,
-    Responses,
-    Anthropic,
-    Gemini,
-}
+pub use moepie_protocol::Protocol;
 
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

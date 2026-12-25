@@ -119,7 +119,7 @@ impl ProviderSettings {
             for (protocol, url) in [
                 (Protocol::Chat, &mut endpoints.chat),
                 (Protocol::Responses, &mut endpoints.responses),
-                (Protocol::Anthropic, &mut endpoints.anthropic),
+                (Protocol::Messages, &mut endpoints.anthropic),
                 (Protocol::Gemini, &mut endpoints.gemini),
             ] {
                 if protocol != only {

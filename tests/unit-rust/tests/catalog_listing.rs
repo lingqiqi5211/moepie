@@ -279,7 +279,7 @@ fn bedrock_and_cline_hints_follow_the_vendor_and_respect_an_api_choice() {
         ids.into_iter().map(model).collect(),
     );
     let entry = |pid: &str, i: usize| s.lookup(&format!("{pid}/{}", ids[i])).unwrap();
-    assert_eq!(entry("aws", 0).model.apis, [Protocol::Anthropic]);
+    assert_eq!(entry("aws", 0).model.apis, [Protocol::Messages]);
     assert_eq!(
         entry("aws", 1).model.apis,
         [Protocol::Responses, Protocol::Chat]
@@ -331,7 +331,7 @@ fn zen_offers_are_scoped_to_the_gateway_and_do_not_shadow_go() {
     assert!(!l.available[0].zen_free);
     assert_eq!(l.available[1].original, "extra-free");
     assert!(l.available[1].zen_free);
-    assert_eq!(l.available[1].model.apis, [Protocol::Anthropic]);
+    assert_eq!(l.available[1].model.apis, [Protocol::Messages]);
     assert_eq!(
         s.listing("custom").unwrap().available[1].original,
         "retired"

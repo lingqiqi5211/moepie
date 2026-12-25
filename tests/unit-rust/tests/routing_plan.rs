@@ -270,8 +270,8 @@ fn provider_units() {
             Pool {
                 candidates: vec![
                     api("c", Protocol::Chat),
-                    api("a", Protocol::Anthropic),
-                    api("b", Protocol::Anthropic),
+                    api("a", Protocol::Messages),
+                    api("b", Protocol::Messages),
                 ],
                 ..Default::default()
             },

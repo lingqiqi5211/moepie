@@ -75,7 +75,7 @@ impl<'a> Vendor<'a> {
         }
     }
     pub fn apply(&self, e: &mut Entry) {
-        use Protocol::{Anthropic, Chat, Responses};
+        use Protocol::{Chat, Messages, Responses};
         let m = &mut e.model;
         if self.cline && !e.original.starts_with("cline-free/") {
             let leaf = e
@@ -94,7 +94,7 @@ impl<'a> Vendor<'a> {
         if self.bedrock && m.apis.is_empty() {
             let id = e.original.to_ascii_lowercase();
             if id.contains("anthropic.claude") {
-                m.apis.push(Anthropic);
+                m.apis.push(Messages);
             } else {
                 if self.responses && id.contains("openai.gpt-") && !id.contains("gpt-oss") {
                     m.apis.push(Responses);

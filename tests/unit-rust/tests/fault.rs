@@ -2,6 +2,32 @@ use moepie_core::outage::{Fault, Vendor, event_fault, fault};
 use reqwest::header::HeaderMap;
 
 #[test]
+fn multiline_event_preserves_raw_spans() {
+    use moepie_protocol::sse::{self, Format};
+    let raw = b": ok\r\nevent: error\r\ndata: {\"error\":\r\ndata:  {\"code\":429}}\r\n\r\n";
+    let mut spans = Vec::new();
+    let e = sse::mapped(raw, Format::Joined, |r, at| spans.push((r, at)));
+    assert_eq!(e.name, Some("error"));
+    assert_eq!(e.data.as_ref(), br#"{"error":{"code":429}}"#);
+    assert_eq!(spans.len(), 2);
+    for (range, start) in spans {
+        assert_eq!(raw[start..start + range.len()], e.data[range]);
+    }
+    assert_eq!(
+        fault(Vendor::Other, 200, &HeaderMap::new(), raw)
+            .unwrap()
+            .status,
+        429
+    );
+    let e = sse::event(
+        b"event: first\nevent: second\ndata: a\ndata:  b\n",
+        Format::Lines,
+    );
+    assert_eq!(e.name, Some("first"));
+    assert_eq!(e.data.as_ref(), b"a\n b");
+}
+
+#[test]
 fn single_events_agree_with_received_prefixes() {
     let facts = |f: Fault| (f.status, f.refusal.is_some());
     for (name, data, expected) in [

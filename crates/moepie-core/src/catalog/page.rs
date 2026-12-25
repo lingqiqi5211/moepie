@@ -1,6 +1,7 @@
 //! Decode a complete page before recording its cursor or any model.
 use super::{Kind, Model, kinds, metadata::Record, transport::FetchError};
 use crate::providers::Protocol;
+use moepie_protocol::{array as list, string};
 use serde_json::{Value, value::to_raw_value};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -20,16 +21,10 @@ pub(super) struct Page {
     pub models: Vec<Model>,
     pub next: Option<String>,
 }
-fn string(v: &Value) -> &str {
-    v.as_str().unwrap_or_default()
-}
 fn number(v: &Value) -> u32 {
     v.as_f64()
         .filter(|&n| n > 0. && n <= u32::MAX as f64)
         .unwrap_or_default() as u32
-}
-fn list(v: &Value) -> &[Value] {
-    v.as_array().map_or(&[], Vec::as_slice)
 }
 fn strings(v: &Value, field: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -56,7 +51,7 @@ fn apis(v: &Value) -> Vec<Protocol> {
         let api = match path.strip_prefix("/v1").unwrap_or(path) {
             "/chat/completions" => Protocol::Chat,
             "/responses" => Protocol::Responses,
-            "/messages" => Protocol::Anthropic,
+            "/messages" => Protocol::Messages,
             _ => continue,
         };
         if !out.contains(&api) {
@@ -155,7 +150,7 @@ fn standard(r: &Value, format: Format) -> Option<Model> {
     if m.apis.is_empty() {
         m.apis = match string(&r["type_target"]) {
             "openai" => vec![Protocol::Chat, Protocol::Responses],
-            "anthropic" => vec![Protocol::Anthropic],
+            "anthropic" => vec![Protocol::Messages],
             "gemini" => vec![Protocol::Chat],
             _ => vec![],
         };

@@ -966,6 +966,7 @@ dependencies = [
  "httpdate",
  "jiff",
  "libc",
+ "moepie-protocol",
  "percent-encoding",
  "process-wrap",
  "regex",

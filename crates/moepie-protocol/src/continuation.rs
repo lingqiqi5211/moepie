@@ -222,14 +222,9 @@ impl Events {
         mut emit: impl FnMut(&str, Vec<u8>),
     ) -> Result<(), crate::reply::Error> {
         self.0.read(chunk, |record| {
-            let data = sse::data(record);
+            let sse::Event { name, data } = sse::event(record, sse::Format::Lines);
             if !data.trim_ascii().is_empty() && data.trim_ascii() != b"[DONE]" {
-                let kind = record
-                    .split(|b| *b == b'\n')
-                    .find_map(|line| str::from_utf8(line.strip_prefix(b"event:")?).ok())
-                    .unwrap_or_default()
-                    .trim();
-                emit(kind, data.into_owned());
+                emit(name.unwrap_or_default().trim(), data.into_owned());
             }
             Ok(false)
         })

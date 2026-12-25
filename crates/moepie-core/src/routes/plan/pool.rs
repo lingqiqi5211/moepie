@@ -17,7 +17,7 @@ fn key_fit(c: &Candidate<'_>, model: &str) -> u8 {
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let anthropic = protocol == Protocol::Anthropic;
+    let anthropic = protocol == Protocol::Messages;
     if name.starts_with("claude") {
         return if anthropic { 0 } else { 2 };
     }

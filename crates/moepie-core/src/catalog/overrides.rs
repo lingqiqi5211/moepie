@@ -13,7 +13,7 @@ pub(super) fn protocols(p: &ProviderSettings) -> Vec<Protocol> {
     [
         Protocol::Chat,
         Protocol::Responses,
-        Protocol::Anthropic,
+        Protocol::Messages,
         Protocol::Gemini,
     ]
     .into_iter()

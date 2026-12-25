@@ -264,7 +264,7 @@ impl Endpoints {
         match protocol {
             Protocol::Chat => self.chat.as_deref(),
             Protocol::Responses => self.responses.as_deref(),
-            Protocol::Anthropic => self.anthropic.as_deref(),
+            Protocol::Messages => self.anthropic.as_deref(),
             Protocol::Gemini => self.gemini.as_deref(),
         }
     }
@@ -285,7 +285,7 @@ impl Endpoints {
             ),
             (
                 &mut self.anthropic,
-                Protocol::Anthropic,
+                Protocol::Messages,
                 "endpoints.anthropic",
             ),
             (&mut self.gemini, Protocol::Gemini, "endpoints.gemini"),
@@ -352,7 +352,7 @@ pub(super) fn normalize_base(
         }
     } else if url.query().is_some() {
         return Err(ProviderError::Endpoint);
-    } else if protocol == Some(Protocol::Anthropic) {
+    } else if protocol == Some(Protocol::Messages) {
         for suffix in ["/v1/messages", "/v1"] {
             if url.path().ends_with(suffix) && base.ends_with(suffix) {
                 base.truncate(base.len() - suffix.len());

@@ -21,7 +21,7 @@ impl Listing {
                 let name = id.rsplit('/').next().unwrap_or_default();
                 match api {
                     Protocol::Chat => !name.starts_with("claude"),
-                    Protocol::Anthropic => name.starts_with("claude"),
+                    Protocol::Messages => name.starts_with("claude"),
                     Protocol::Gemini => id.contains("gemini"),
                     Protocol::Responses => {
                         name.starts_with("gpt-")
@@ -56,7 +56,7 @@ impl Listing {
             let model = &e.upstream;
             let base = p.endpoints.get(api).ok_or(ProviderError::Endpoint)?;
             let (suffix, body) = match api {
-                Protocol::Chat | Protocol::Anthropic => (
+                Protocol::Chat | Protocol::Messages => (
                     if api == Protocol::Chat {
                         "/chat/completions"
                     } else {

@@ -236,7 +236,7 @@ async fn peer_keeps_labels_prices_media_and_only_explicit_decisions() {
         assert_eq!(e.model.name, "Talk · Relay");
         assert_eq!(prefs.labels("", &[e]), ["Talk"]);
         assert_eq!(e.model.context, 8192);
-        assert_eq!(e.model.apis, [Protocol::Anthropic]);
+        assert_eq!(e.model.apis, [Protocol::Messages]);
         assert_eq!(e.model.web_search, "native");
         assert!(e.model.cost.as_ref().unwrap().get().contains("4000"));
         assert_eq!(list.media.len(), 2);

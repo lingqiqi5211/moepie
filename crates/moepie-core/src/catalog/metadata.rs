@@ -131,7 +131,7 @@ impl Record {
         use crate::providers::Protocol;
         match self.provider.as_ref()?.npm.as_str() {
             "@ai-sdk/openai" => Some(Protocol::Responses),
-            "@ai-sdk/anthropic" => Some(Protocol::Anthropic),
+            "@ai-sdk/anthropic" => Some(Protocol::Messages),
             "@ai-sdk/google" => Some(Protocol::Gemini),
             _ => None,
         }

@@ -1,5 +1,6 @@
 //! Frame complete SSE records as bytes. UTF-8 decoding belongs after framing.
 use crate::reply::{Error, LIMIT};
+use std::{borrow::Cow, ops::Range};
 
 #[derive(Default)]
 pub(crate) struct Frames {
@@ -84,10 +85,7 @@ impl Frames {
 }
 
 pub(crate) fn check_error(record: &[u8], data: &[u8]) -> Result<(), Error> {
-    if record.split(|b| *b == b'\n').any(|line| {
-        line.strip_prefix(b"event:")
-            .is_some_and(|v| v.trim_ascii() == b"error")
-    }) {
+    if fields(record).any(|f| matches!(f, Field::Name(Some("error")))) {
         let error = serde_json::from_slice(data).unwrap_or_else(|_| {
             serde_json::Value::String(String::from_utf8_lossy(data).into_owned())
         });
@@ -97,19 +95,71 @@ pub(crate) fn check_error(record: &[u8], data: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn data(record: &[u8]) -> std::borrow::Cow<'_, [u8]> {
-    use std::borrow::Cow;
-    let mut out: Cow<'_, [u8]> = Cow::Borrowed(&[]);
-    for line in record.split(|b| *b == b'\n') {
-        if let Some(value) = line.strip_prefix(b"data:") {
-            let value = value.strip_prefix(b" ").unwrap_or(value);
-            if out.is_empty() {
-                out = Cow::Borrowed(value);
-            } else {
-                out.to_mut().push(b'\n');
-                out.to_mut().extend_from_slice(value);
+enum Field<'a> {
+    Name(Option<&'a str>),
+    Data(&'a [u8]),
+}
+fn fields(raw: &[u8]) -> impl Iterator<Item = Field<'_>> {
+    raw.split(|&b| b == b'\n').filter_map(|line| {
+        if let Some(name) = line.strip_prefix(b"event:") {
+            Some(Field::Name(str::from_utf8(name.trim_ascii()).ok()))
+        } else {
+            line.strip_prefix(b"data:").map(Field::Data)
+        }
+    })
+}
+
+/// Codecs read newline-separated fields. The gateway also accepts relays
+/// which split one JSON token across trimmed data fields.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Lines,
+    Joined,
+}
+
+pub struct Event<'a> {
+    pub name: Option<&'a str>,
+    pub data: Cow<'a, [u8]>,
+}
+
+pub fn event(raw: &[u8], format: Format) -> Event<'_> {
+    mapped(raw, format, |_, _| {})
+}
+
+/// Report each data span and its original byte offset for surgical edits.
+pub fn mapped(raw: &[u8], format: Format, mut span: impl FnMut(Range<usize>, usize)) -> Event<'_> {
+    let mut name = None;
+    let mut data: Cow<'_, [u8]> = Cow::Borrowed(&[]);
+    for field in fields(raw) {
+        match field {
+            Field::Name(value) => {
+                if format == Format::Joined || name.is_none() {
+                    name = value;
+                }
+            }
+            Field::Data(bytes) => {
+                let value = match format {
+                    Format::Joined => bytes.trim_ascii(),
+                    Format::Lines => bytes.strip_prefix(b" ").unwrap_or(bytes),
+                };
+                if data.is_empty() {
+                    data = Cow::Borrowed(value);
+                } else {
+                    if format == Format::Lines {
+                        data.to_mut().push(b'\n');
+                    }
+                    data.to_mut().extend_from_slice(value);
+                }
+                span(
+                    data.len() - value.len()..data.len(),
+                    value.as_ptr() as usize - raw.as_ptr() as usize,
+                );
             }
         }
     }
-    out
+    Event { name, data }
+}
+
+pub(crate) fn data(record: &[u8]) -> Cow<'_, [u8]> {
+    event(record, Format::Lines).data
 }

@@ -104,7 +104,7 @@ fn ordering_uses_a_complete_permutation_without_enabling_a_stopped_key() {
     let b = p.add_key("paused", None).unwrap();
     let c = p.add_key("third", Some("Extra".into())).unwrap();
     let d = p.add_key("fourth", None).unwrap();
-    p.key_mut(&c).unwrap().protocol = Some(Protocol::Anthropic);
+    p.key_mut(&c).unwrap().protocol = Some(Protocol::Messages);
     p.set_key_enabled(&b, false, time()).unwrap();
     p.routing = serde_json::from_str(r#"{"mode":"rotate"}"#).unwrap();
     let original = store.insert(p).unwrap().providers[0].revision();
@@ -120,7 +120,7 @@ fn ordering_uses_a_complete_permutation_without_enabling_a_stopped_key() {
         ["third", "fourth", "first"]
     );
     assert_eq!(p.keys[0].label.as_deref(), Some("Extra"));
-    assert_eq!(p.keys[0].protocol, Some(Protocol::Anthropic));
+    assert_eq!(p.keys[0].protocol, Some(Protocol::Messages));
     assert_eq!(p.routing["mode"].get(), r#""rotate""#);
     assert!(!p.keys[2].enabled);
     let bytes = std::fs::read(&path).unwrap();

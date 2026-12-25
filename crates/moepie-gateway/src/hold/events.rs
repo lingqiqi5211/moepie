@@ -1,7 +1,7 @@
 //! Facts about one complete record. Error codes and safety decisions stay in core.
 use super::{Failed, HoldRules, Protocol};
 use moepie_core::outage::{Fault, empty_reply, event_fault};
-use moepie_protocol::reply::UsageAccumulator;
+use moepie_protocol::{array as rows, reply::UsageAccumulator, sse, string as s};
 use serde_json::Value;
 
 #[derive(Default)]
@@ -27,12 +27,6 @@ pub(super) struct Event {
     pub incomplete: bool,
 }
 
-fn rows(v: &Value) -> &[Value] {
-    v.as_array().map_or(&[], Vec::as_slice)
-}
-fn s(v: &Value) -> &str {
-    v.as_str().unwrap_or_default()
-}
 fn filled(v: &Value) -> bool {
     match v {
         Value::Null => false,
@@ -59,16 +53,7 @@ pub(super) fn counters(p: Protocol, v: &Value, u: &mut UsageAccumulator) {
 
 impl Event {
     pub fn read(raw: &[u8], r: &HoldRules, usage: &mut UsageAccumulator) -> Self {
-        let mut name = None;
-        let mut data = Vec::new();
-        for line in raw.split(|b| *b == b'\n') {
-            if let Some(b) = line.strip_prefix(b"event:") {
-                name = std::str::from_utf8(b.trim_ascii()).ok();
-            }
-            if let Some(b) = line.strip_prefix(b"data:") {
-                data.extend_from_slice(b.trim_ascii());
-            }
-        }
+        let sse::Event { name, data } = sse::event(raw, sse::Format::Joined);
         let parsed = serde_json::from_slice::<Value>(&data);
         let opaque = parsed.is_err() && !data.is_empty();
         let v = parsed.unwrap_or_default();
@@ -79,7 +64,7 @@ impl Event {
             .unwrap_or_default();
         counters(r.protocol, &v, usage);
         let mut c = Content::default();
-        if data == b"[DONE]" {
+        if data.as_ref() == b"[DONE]" {
             c.terminal = matches!(r.protocol, Protocol::Chat | Protocol::Messages);
             c.stop = c.terminal;
         } else if opaque {

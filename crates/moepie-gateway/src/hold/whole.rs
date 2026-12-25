@@ -1,6 +1,7 @@
 //! The client already received SSE headers. Preserve provider fields when a
 //! streaming request gets a native JSON reply instead of a sequence of events.
 use super::{Failed, Protocol, splice::Join};
+use moepie_protocol::array as rows;
 use serde_json::{Value, json};
 use std::io::{self, Write};
 
@@ -68,9 +69,6 @@ fn fields(v: &mut Value) -> Result<&mut serde_json::Map<String, Value>> {
 }
 fn items(v: &Value) -> Result<&Vec<Value>> {
     v.as_array().ok_or(Failed::StreamError)
-}
-fn rows(v: &Value) -> &[Value] {
-    v.as_array().map_or(&[], Vec::as_slice)
 }
 
 pub(super) fn encode(

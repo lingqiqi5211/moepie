@@ -1,6 +1,6 @@
 use super::*;
 use crate::providers::ProviderSettings;
-use Protocol::{Anthropic, Chat, Responses};
+use Protocol::{Chat, Messages, Responses};
 
 fn azure(host: &str) -> bool {
     [
@@ -35,7 +35,7 @@ fn native(p: &ProviderSettings, m: &str, x: Option<&Entry>) -> (Vec<Protocol>, O
         return (vec![], None);
     }
     let apis = x.map_or(&[][..], |x| x.model.apis.as_slice());
-    let list: Vec<_> = [Chat, Responses, Anthropic]
+    let list: Vec<_> = [Chat, Responses, Messages]
         .into_iter()
         .filter(|&a| p.endpoints.get(a).is_some() && (apis.is_empty() || apis.contains(&a)))
         .collect();
@@ -48,12 +48,12 @@ fn native(p: &ProviderSettings, m: &str, x: Option<&Entry>) -> (Vec<Protocol>, O
     let base = match p.base_api.as_deref() {
         Some("chat") => Some(Chat),
         Some("responses") => Some(Responses),
-        Some("anthropic") => Some(Anthropic),
+        Some("anthropic") => Some(Messages),
         _ => None,
     };
     let preferred = [
         responses.then_some(Responses),
-        (name.starts_with("claude") || name.contains("anthropic.claude")).then_some(Anthropic),
+        (name.starts_with("claude") || name.contains("anthropic.claude")).then_some(Messages),
         base,
     ]
     .into_iter()

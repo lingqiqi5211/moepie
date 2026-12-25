@@ -22,6 +22,17 @@ fn parse(p: &ProviderSettings) -> Result<ProviderSettings, ProviderError> {
 }
 
 #[test]
+fn protocol_uses_the_persisted_name() {
+    let protocol: Protocol = moepie_protocol::Protocol::Messages;
+    assert_eq!(serde_json::to_string(&protocol).unwrap(), r#""anthropic""#);
+    assert_eq!(
+        serde_json::from_str::<Protocol>(r#""anthropic""#).unwrap(),
+        protocol
+    );
+    assert!(serde_json::from_str::<Protocol>(r#""messages""#).is_err());
+}
+
+#[test]
 fn f2_edits_keep_private_fields_and_only_explicit_keys_replace() {
     let mut p = relay();
     let first = p.keys[0].id.clone();
@@ -151,7 +162,7 @@ fn rotated_credentials_keep_their_id_position_and_restrictions() {
     p.keys[0].weight = 2;
     let b = p.add_key("sample-b", Some("Team".into())).unwrap();
     let key = p.key_mut(&b).unwrap();
-    key.protocol = Some(Protocol::Anthropic);
+    key.protocol = Some(Protocol::Messages);
     key.weight = 3;
     key.models = Some(vec!["m".into()]);
     key.proxy = Some("direct".into());
@@ -173,7 +184,7 @@ fn rotated_credentials_keep_their_id_position_and_restrictions() {
     assert_eq!(key.max_concurrency, Some(4));
     assert_eq!(p.proxy_for(key), Some("direct"));
     assert_eq!(key.effective_weight(), 3);
-    assert_eq!(key.protocol, Some(Protocol::Anthropic));
+    assert_eq!(key.protocol, Some(Protocol::Messages));
     assert!(!key.enabled);
     let same = p.revision();
     for (id, value) in [(&b[..], "rotated-a"), (&a, "  "), ("missing", "new")] {
@@ -268,7 +279,7 @@ fn plans_select_endpoints_keep_the_mirror_and_narrow_protocols() {
         p.endpoints_for(&p.keys[2]).chat.as_deref(),
         Some("http://127.0.0.1:9001/api/plan/v3")
     );
-    p.keys[2].protocol = Some(Protocol::Anthropic);
+    p.keys[2].protocol = Some(Protocol::Messages);
     p.use_key(&c).unwrap();
     let custom = p.endpoints_for(&p.keys[0]);
     assert_eq!(

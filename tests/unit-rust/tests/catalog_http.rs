@@ -29,7 +29,7 @@ async fn pages_preserve_query_native_apis_and_kimi_facts() {
         .unwrap();
     let ms = out.live.models;
     assert_eq!(ms.len(), 3);
-    assert_eq!(ms[0].apis, [Protocol::Anthropic]);
+    assert_eq!(ms[0].apis, [Protocol::Messages]);
     assert_eq!(ms[0].name, "A");
     assert!(ms[0].always_thinks && ms[0].dynamic_tools && ms[0].images);
     assert_eq!(ms[0].efforts, ["high"]);

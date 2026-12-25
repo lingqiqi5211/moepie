@@ -19,6 +19,7 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "test-util"] }
 
 [dependencies]
+moepie-protocol.workspace = true
 base64.workspace = true
 percent-encoding.workspace = true
 ring.workspace = true

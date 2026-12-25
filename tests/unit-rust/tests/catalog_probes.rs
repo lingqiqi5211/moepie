@@ -86,7 +86,7 @@ async fn probes_prefer_the_target_family_then_the_first_enabled_id() {
     for (api, want) in [
         (Chat, "other"),
         (Responses, "vendor/O3"),
-        (Anthropic, "vendor/Claude-demo"),
+        (Messages, "vendor/Claude-demo"),
         (Gemini, "Gemini-demo"),
     ] {
         assert_eq!(list.probe_model(api, &prefs).unwrap().model.id, want);

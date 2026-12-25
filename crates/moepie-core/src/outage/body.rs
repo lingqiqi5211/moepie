@@ -4,6 +4,7 @@ use super::{
     timing::{decoded, header, reset},
     words::*,
 };
+use moepie_protocol::{array as rows, sse};
 use reqwest::header::HeaderMap;
 use serde_json::Value;
 
@@ -140,9 +141,6 @@ fn some(v: &Value) -> bool {
         Value::Object(o) => !o.is_empty(),
         _ => true,
     }
-}
-fn rows(v: &Value) -> &[Value] {
-    v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 fn said(part: &Value) -> bool {
     match part["type"].as_str().unwrap_or_default() {
@@ -307,22 +305,18 @@ impl ErrorBody {
     }
 }
 fn events(vendor: Vendor, body: &[u8]) -> Option<ErrorBody> {
-    let mut name = "";
-    let mut data = Vec::new();
-    for line in body.split(|b| *b == b'\n').chain([&[][..]]) {
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        if let Some(s) = line.strip_prefix(b"event:") {
-            name = std::str::from_utf8(s).unwrap_or_default().trim()
-        } else if let Some(s) = line.strip_prefix(b"data:") {
-            data.extend_from_slice(s.trim_ascii())
-        } else if line.is_empty() {
-            if !data.is_empty()
-                && let Some(e) = parse(vendor, 200, &data, Some(name))
+    let mut start = 0;
+    let mut end = 0;
+    for line in body.split_inclusive(|&b| b == b'\n').chain([&[][..]]) {
+        end += line.len();
+        if matches!(line, b"" | b"\n" | b"\r\n") {
+            let e = sse::event(&body[start..end], sse::Format::Joined);
+            if !e.data.is_empty()
+                && let Some(f) = parse(vendor, 200, &e.data, Some(e.name.unwrap_or_default()))
             {
-                return Some(e);
+                return Some(f);
             }
-            name = "";
-            data.clear();
+            start = end;
         }
     }
     None

@@ -137,7 +137,7 @@ impl Vertex {
             .get(..7)
             .is_some_and(|s| s.eq_ignore_ascii_case("claude-"))
         {
-            Protocol::Anthropic
+            Protocol::Messages
         } else {
             Protocol::Gemini
         }
@@ -156,7 +156,7 @@ impl Vertex {
         }
         let (suffix, body) = match Self::protocol(model) {
             Protocol::Chat => ("/endpoints/openapi/chat/completions".into(), body),
-            Protocol::Anthropic => claude(model, path, &body)?,
+            Protocol::Messages => claude(model, path, &body)?,
             _ => (gemini_path(model, stream), body),
         };
         let url = Url::parse(&format!("{}{suffix}", self.base()?))

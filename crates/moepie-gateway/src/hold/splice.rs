@@ -1,6 +1,7 @@
 //! Only a continuation edits records. Locate numeric fields in the original JSON
 //! so whitespace, unknown keys, nested indices and opaque signatures survive.
 use super::{Bytes, HoldRules, Protocol, Splice, events::Event};
+use moepie_protocol::sse;
 use serde_json::value::RawValue;
 use std::collections::{BTreeSet, HashMap};
 
@@ -112,18 +113,11 @@ impl Join {
 }
 
 fn rewrite(raw: &[u8], edits: &[(&str, u64)]) -> Option<Bytes> {
-    let mut data = Vec::new();
     let mut ranges = Vec::new();
-    for line in raw.split(|b| *b == b'\n') {
-        if let Some(d) = line.strip_prefix(b"data:") {
-            let d = d.trim_ascii();
-            ranges.push((
-                data.len()..data.len() + d.len(),
-                d.as_ptr() as usize - raw.as_ptr() as usize,
-            ));
-            data.extend_from_slice(d);
-        }
-    }
+    let data = sse::mapped(raw, sse::Format::Joined, |range, offset| {
+        ranges.push((range, offset));
+    })
+    .data;
     let values: HashMap<String, &RawValue> = serde_json::from_slice(&data).ok()?;
     let mut changes = Vec::new();
     for &(key, n) in edits {
