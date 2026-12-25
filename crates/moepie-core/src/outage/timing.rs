@@ -4,7 +4,7 @@ use jiff::{
     civil::DateTime,
     tz::{Offset, TimeZone},
 };
-use regex_lite::Captures;
+use regex::Captures;
 use reqwest::header::HeaderMap;
 use serde_json::{Value, value::RawValue};
 use std::{collections::BTreeMap, time::Duration};

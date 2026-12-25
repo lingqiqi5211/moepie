@@ -480,6 +480,20 @@ fn bounded_scan() {
 }
 
 #[test]
+fn mixed_script_limits() {
+    // Adjacent Chinese characters are outside an ASCII word. The wildcard
+    // between the model and the failure counts characters, not UTF-8 bytes.
+    let advice = "错误user location is not supported for the API use。";
+    assert_eq!(one(403, advice).reason, Reason::Region);
+    for n in [12, 13] {
+        let msg = format!("模型{}不存在", "试".repeat(n));
+        assert_eq!(one(400, &msg).reason == Reason::Unserved, n == 12);
+    }
+    assert_eq!(one(400, "prompt is too long").reason, Reason::Overflow);
+    assert_ne!(one(400, "prompt iſ too long").reason, Reason::Overflow);
+}
+
+#[test]
 fn overflow_phrases() {
     for (status, msg) in [
         (
