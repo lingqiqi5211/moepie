@@ -13,14 +13,14 @@ The table tracks the core library in `routes/groups`. Gateway model list scenari
 | groupeffort.go | member and entries, literal vs fixed and selectable suffixes |
 | groupfast.go | member, per-model opt-in and supported providers |
 | groupmatch.go | pattern, expansion and persistent placement |
-| grouprule.go | rule, window and entries, including nested pauses and intent candidates |
+| grouprule.go | rule, window and ruled, including nested pauses and intent candidates |
 | grouptemplate.go | template, ranking and suggestions |
 | groupweight.go | member, normalization and remapping |
 | autoref.go, native_endpoints.go, decide_group.go, rulefolder.go | refs, entries, validate, folder |
 
 ## Test destinations
 
-Each row gives the Rust test names under `tests/unit-rust/tests` for that file. CLI word parsing and pretty-print round trips from `ruleparse.go` (all `TestParse*` below) belong to batch 9. Tests using model calls cover only the pure decoding and validation path here.
+Each row gives the Rust test names under `tests/unit-rust/tests` for that file. The five `TestParse*` cases cover CLI syntax in `ruleparse.go` and belong to batch 9. Batch 9 also owns `RuleInZoneHere`, which fills in the local zone for a CLI rule with no explicit zone. `BenchmarkGroupEntries` and `BenchmarkGroupLooksHeld` measure Go hold caches. Rust builds entries and indexes once per snapshot. `snapshot_reuse` checks their lifetime. Timing the integrated request path belongs to 5d.
 
 | Go file and tests (without Test) | Rust tests or owner | Assertions and limits |
 | --- | --- | --- |
@@ -33,8 +33,9 @@ Each row gives the Rust test names under `tests/unit-rust/tests` for that file. 
 | `group_serve_test.go` OwnGroupsWaitOnThePlugin, NamedGroupsUnreadable, OwnGroupRefreshesTheGate | `group_store` | Unreadable configuration. Plugin activation and refresh callbacks belong to the plugin host in T2 |
 | `group_share_test.go` SharedGroupRoundTrip, SharedGroupMissingMembers, SharedGroupBadText | `share_roundtrip`, `share_missing`, `share_errors` | Private fields, substitutions, omitted rules and format errors |
 | `group_test.go` AutoGroupsSameModel, GroupImages, GroupImagesFromAMemberThatSees, CodexListedKeepsGroups, GroupSharesKimiFacts | `auto_identity`, `entry_capabilities` | Equivalent IDs, images and common Kimi facts. Codex list serialization belongs to 7 |
-| `group_unlists_test.go` GroupUnlistsItsModels | `unlisted_members` | Hide leaves from listing while keeping them routable |
-| `groupdraft_test.go` DraftGroupIsCheckedNotSaved, DraftGroupAsksAgainWithWhy, DraftGroupChangesADraft, DraftGroupChangesASavedGroup, DraftGroupNeedsWordsAndModels, DraftModelsCutARouter | `draft_validation` | Parse, filter roles, edit saved or new drafts, validate without saving. Model prompts, retries, prompt truncation and invocation belong to the drafting caller outside 5a |
+| `group_unlists_test.go` GroupUnlistsItsModels | `unlisted_members` | Hide direct members, skip nested or disabled owners, keep group-only providers routable and include their capabilities. Filtering each agent's list belongs to 7. |
+| `groupdraft_test.go` DraftGroupIsCheckedNotSaved, DraftGroupChangesADraft, DraftGroupChangesASavedGroup | `draft_validation` | Decode one answer, filter roles, preserve IDs and validate without saving |
+| `groupdraft_test.go` DraftGroupAsksAgainWithWhy, DraftGroupNeedsWordsAndModels, DraftModelsCutARouter | `draft_validation` for invalid answers, T2 drafting caller for request construction | Prompts, retries, offer truncation and model invocation require the drafting service |
 | `groupeffort_test.go` MemberEffortParsing, SaveGroupMemberEfforts, GroupMemberWithEffort, GroupLevelsWithFixedMembers, MemberEffortLooksOncePerHold, MemberSeveralLevels | `effort_suffix`, `entry_reasoning` | Fixed and multiple levels, literal suffixes and snapshot reuse. CLI shorthand belongs to 9 |
 | `groupfast_test.go` CanFast, OwnFast, SaveGroupFast | `fast_members` | Service tiers, address vs official hosts, suffix, rename and refusal. Subscription and plugin discovery belong to T2 |
 | `groupfound_off_test.go` FoundGroupStaysWithAProviderOff, FoundGroupRemovedWithAProviderOff | `auto_availability` | Disabled, removed, returned and hidden providers |
@@ -43,14 +44,15 @@ Each row gives the Rust test names under `tests/unit-rust/tests` for that file. 
 | `grouplevels_test.go` GroupLevelsOverride | `entry_reasoning` | Group override, shared levels and nested inheritance |
 | `grouplevels_unknown_test.go` GroupLevelsWithUnknownMember | `entry_reasoning` | Unknown and quiet members keep known levels |
 | `groupmatch_test.go` GroupPatterns, GroupPatternMembersKeepTheirPlace, GroupPatternMembersOffAndRules, GroupPatternMatchingNothing, PatternSyntax, RegexpPatternIgnoresCase | `pattern_members`, `pattern_placement` | Syntax, whole-ID case folding, empty results, named exclusions, counts, placement, off and rules |
-| `groupnest_test.go` GroupsInGroups | `nested_paths` | Cycle and depth checks, duplicate paths, removal and first leaf |
+| `groupnest_test.go` GroupsInGroups | `nested_paths`, `classifier_validation`, `bulk_delete` | Cycle and depth checks, duplicate paths, removal and first leaf |
 | `groupoff_test.go` GroupMemberOff | `manual_and_off` | Off list, renaming, all off and manual override |
 | `grouppick_test.go` PickGroup | `manual_and_off` | Validate and change a pick without changing other fields |
 | `groupremoved_test.go` FoundGroupFollowsItsProviders | `auto_availability` | Saved automatic groups prune only missing unreferenced providers |
 | `grouprename_picks_test.go` RenameGroupKeepsPicks | `rename_preferences` | Move selections, ordering and fallback. Persisting host settings belongs to 7 |
 | `grouprename_test.go` RenameGroup, RenamedGroupKeepsItsOldID | `identity_and_rename` | References, collisions, aliases and reclaiming IDs |
-| `grouprule_more_test.go` CleanRulesSeveralModels, RuleMoreOnDisk, RuleWithout, ParseRuleSeveralModels, ThenUsesLeavesOutTheRulesOwn, RuledEntrySeveralModels, SharedGroupRuleSeveralModels, RuleMoreRenamedAndKept | `rule_targets`, `ruled_capabilities`, `share_missing` | Multiple targets, removal, serialization, later matches, rename and import |
-| `grouprule_pause_test.go` PauseRuleCleanAndMatch, ParsePauseRule, PausedOut | `pause_paths` | Pause validation, nested sources and filters |
+| `grouprule_more_test.go` CleanRulesSeveralModels, RuleWithout, ParseRuleSeveralModels, ThenUsesLeavesOutTheRulesOwn | `rule_targets`, `classifier_validation`, batch 9 | Normalize multiple targets, remove targets and exclude prior ones |
+| `grouprule_more_test.go` RuleMoreOnDisk, RuledEntrySeveralModels, SharedGroupRuleSeveralModels, RuleMoreRenamedAndKept | `group_store`, `ruled_capabilities`, `share_missing`, `identity_and_rename` | Persistence, shared capabilities, import and rename |
+| `grouprule_pause_test.go` PauseRuleCleanAndMatch, ParsePauseRule, PausedOut | `classifier_validation`, `pause_paths`, batch 9 | Pause validation, nested sources and filters |
 | `grouprule_test.go` CleanRules, RuleMatches, MatchRuleFirstWins, RuleIntent, RuleConditions, RuledEntry, SaveGroupRules, SaveGroupClassifier, ThenUses | `rule_predicates`, `rule_targets`, `ruled_capabilities`, `classifier_validation` | Conditions, first match, subsequent uses, intent candidates, advertised capabilities and classifier dependencies |
 | `grouprule_time_test.go` RuleTimeWindow, RuleTimeCleanAndConditions, RuleTimeMatches, RuleTimeJSON, ParseRuleTime | `rule_windows` | Boundary minutes, weekdays, overnight, validation and JSON |
 | `grouprule_useeffort_test.go` CleanRulesUseEffort, ParseRuleUseEffort | `rule_targets` | Requested effort validation |
@@ -59,4 +61,10 @@ Each row gives the Rust test names under `tests/unit-rust/tests` for that file. 
 | `groupskip_test.go` AutoGroupSkip | `auto_switch` | Normalized skip list, provider rename and replacement priority |
 | `groupswitch_test.go` SwitchGroup | `group_switch` | Disabled lookup, nested suppression and classifier protection |
 | `grouptemplate_test.go` SizeOfReadsWords, TemplatesPickStrongAndCheap, TemplatesSayWhatIsMissing, TemplateNameNeverReplacesAGroup | `template_choices` | Size heuristics, strong and cheap picks, failure reasons and unique names |
-| `groupweight_test.go` SaveGroupWeights | `member_weights` | Limits, defaults, remapping and import |
+| `groupweight_test.go` SaveGroupWeights | `member_weights`, `share_missing` | Limits, defaults, remapping and import |
+
+## Integration contract
+
+Build a new `routes::groups::Snapshot` whenever the catalog, provider set, preferences, defaults, or group file changes. Keep those inputs together for the lifetime of a request. `find` accepts a qualified group reference. `group_for` resolves a bare name. `entries` returns the conversation groups in display order. `member_groups` reports direct references in that order, including disabled groups. `groups_after` filters these for fallback. Group-only providers participate in the routing index without being added to the public provider catalog. The default context is the largest known member window, `-1` selects the smallest positive window, and a positive override wins. `apply_rules` also supports checking a narrower initial estimate against all earlier targets.
+
+`groups.json` version 1 contains `generation`, `groups`, `groupOrder`, `noAutoGroups` and `autoGroupSkip`. Use `GroupFile::create` only for initial creation. Apply edits to the original configuration, then pass its original revision and the edited configuration to `replace`. Reload and reconcile conflicts before retrying. `group_store` covers backups, immutable generations and invalid files. `group_store_race` exercises independent writers. Host settings such as fallback lists move separately through `rename_preferences`.
