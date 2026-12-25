@@ -82,6 +82,14 @@ impl Snapshot {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Source<'a> {
+    p: &'a ProviderSettings,
+    d: &'a Discovery,
+    prefs: &'a Preferences,
+    db: &'a Metadata,
+}
+
 impl Listing {
     pub(super) fn build(
         p: &ProviderSettings,
@@ -91,6 +99,7 @@ impl Listing {
         live: Option<&Live>,
         now: Timestamp,
     ) -> Self {
+        let source = Source { p, d, prefs, db };
         let mixed = p.plans_mixed(now);
         let live = live.filter(|_| mixed || !merge::static_plan(p, d) || merge::decisions_only(p));
         let cats = catalogs(&d.catalog);
@@ -111,38 +120,18 @@ impl Listing {
         if mixed {
             listing.plan_limits(p);
         }
-        let mut by_plan = HashMap::new();
-        for key in p.enabled_keys(now) {
-            let region = p
-                .key_region(key)
-                .or_else(|| merge::preset(p)?.region_for(&p.endpoints));
-            let bases = region.map(|r| (&r.chat, &r.anthropic));
-            let i = *by_plan.entry(bases).or_insert_with(|| {
-                listing.plan_keys.push(Vec::new());
-                listing.plan_keys.len() - 1
-            });
-            listing.plan_keys[i].push(key.id.clone());
-        }
-        if let Some(l) = live {
-            for m in &l.models {
-                for key in &m.keys {
-                    let ids = listing.membership.entry(key.clone()).or_default();
-                    if ids.is_empty() {
-                        listing.listed_keys.push(key.clone());
-                    }
-                    ids.insert(m.id.clone());
-                }
-            }
-        }
+        listing.index_keys(p, now, live);
         let mut by_id = HashMap::new();
         let mut servable = HashSet::new();
+        let compatible = |e: &super::Entry| {
+            apis.is_empty()
+                || e.model.apis.is_empty()
+                || apis.iter().any(|a| e.model.apis.contains(a))
+        };
         for m in &models {
             let mut e = prefs.entry(p, d, db, m.clone());
             vendor.apply(&mut e);
-            if apis.is_empty()
-                || e.model.apis.is_empty()
-                || apis.iter().any(|a| e.model.apis.contains(a))
-            {
+            if compatible(&e) {
                 servable.insert(m.id.as_str());
             }
             let e = Arc::new(e);
@@ -160,6 +149,94 @@ impl Listing {
                 _ => {}
             }
         }
+        listing.add_media(source, live);
+        let allowed: Vec<_> = models
+            .iter()
+            .filter(|m| servable.contains(m.id.as_str()))
+            .cloned()
+            .collect();
+        listing.newest = best_in_family(&allowed)
+            .iter()
+            .map(|m| by_id[m.id.as_str()].clone())
+            .collect();
+        if p.models.is_empty() {
+            listing.expose_defaults(source, &allowed, &by_id);
+        } else {
+            let picks = with_new(&p.models, d, &models);
+            let extra = listing.extra_models(
+                source,
+                &cats,
+                &models,
+                picks.iter().filter(|id| !by_id.contains_key(id.as_str())),
+            );
+            let extra: HashMap<_, _> = extra
+                .into_iter()
+                .filter_map(|m| {
+                    let mut e = prefs.entry(p, d, db, m);
+                    vendor.apply(&mut e);
+                    compatible(&e).then(|| (e.model.id.clone(), Arc::new(e)))
+                })
+                .collect();
+            for id in &picks {
+                if let Some(e) = extra.get(id).or_else(|| {
+                    by_id
+                        .get(id.as_str())
+                        .filter(|_| servable.contains(id.as_str()))
+                }) {
+                    listing.exposed.push(e.clone());
+                }
+            }
+        }
+        listing
+    }
+    fn expose_defaults(
+        &mut self,
+        source: Source<'_>,
+        allowed: &[Model],
+        by_id: &HashMap<&str, Arc<super::Entry>>,
+    ) {
+        let Source { p, d, prefs, .. } = source;
+        if !d.no_models && d.delisted.is_empty() {
+            self.exposed = if d.best_in_family {
+                self.newest.clone()
+            } else {
+                allowed
+                    .iter()
+                    .map(|m| by_id[m.id.as_str()].clone())
+                    .collect()
+            };
+            if !p.is_remote() && prefs.model_limit() != 0 {
+                self.exposed.truncate(prefs.model_limit());
+            }
+        }
+    }
+    fn index_keys(&mut self, p: &ProviderSettings, now: Timestamp, live: Option<&Live>) {
+        let mut by_plan = HashMap::new();
+        for key in p.enabled_keys(now) {
+            let region = p
+                .key_region(key)
+                .or_else(|| merge::preset(p)?.region_for(&p.endpoints));
+            let bases = region.map(|r| (&r.chat, &r.anthropic));
+            let i = *by_plan.entry(bases).or_insert_with(|| {
+                self.plan_keys.push(Vec::new());
+                self.plan_keys.len() - 1
+            });
+            self.plan_keys[i].push(key.id.clone());
+        }
+        if let Some(l) = live {
+            for m in &l.models {
+                for key in &m.keys {
+                    let ids = self.membership.entry(key.clone()).or_default();
+                    if ids.is_empty() {
+                        self.listed_keys.push(key.clone());
+                    }
+                    ids.insert(m.id.clone());
+                }
+            }
+        }
+    }
+    fn add_media(&mut self, source: Source<'_>, live: Option<&Live>) {
+        let Source { p, d, prefs, db } = source;
         let mut media = Vec::new();
         for m in live
             .into_iter()
@@ -187,82 +264,43 @@ impl Listing {
             }
         }
         merge::local_ids(p, prefs, &mut media);
-        listing.media.extend(
+        self.media.extend(
             media
                 .into_iter()
                 .map(|m| Arc::new(prefs.entry(p, d, db, m))),
         );
-        listing
-            .media
+        self.media
             .retain(|m| m.model.kind != Kind::Image || !d.hidden_drawers.contains(&m.model.id));
-        let allowed: Vec<_> = models
-            .iter()
-            .filter(|m| servable.contains(m.id.as_str()))
-            .cloned()
-            .collect();
-        listing.newest = best_in_family(&allowed)
-            .iter()
-            .map(|m| by_id[m.id.as_str()].clone())
-            .collect();
-        if p.models.is_empty() {
-            if !d.no_models && d.delisted.is_empty() {
-                listing.exposed = if d.best_in_family {
-                    listing.newest.clone()
+    }
+    fn extra_models<'a>(
+        &self,
+        source: Source<'_>,
+        cats: &[String],
+        models: &[Model],
+        ids: impl Iterator<Item = &'a String>,
+    ) -> Vec<Model> {
+        let Source { p, db, .. } = source;
+        let mut extra: Vec<_> = ids
+            .map(|id| Model {
+                id: id.clone(),
+                name: id.clone(),
+                kind: if merge::decisions_only(p) || self.decision(id).is_some() {
+                    Kind::Decision
                 } else {
-                    allowed
-                        .iter()
-                        .map(|m| by_id[m.id.as_str()].clone())
-                        .collect()
-                };
-                if !p.is_remote() && prefs.model_limit() != 0 {
-                    listing.exposed.truncate(prefs.model_limit());
-                }
-            }
-        } else {
-            let picks = with_new(&p.models, d, &models);
-            let mut extra: Vec<_> = picks
-                .iter()
-                .filter(|id| !by_id.contains_key(id.as_str()))
-                .map(|id| Model {
-                    id: id.clone(),
-                    name: id.clone(),
-                    kind: if merge::decisions_only(p) || listing.decision(id).is_some() {
-                        Kind::Decision
-                    } else {
-                        Kind::Chat
-                    },
-                    provider: cats.first().cloned().unwrap_or_default(),
-                    efforts: db
-                        .listed_levels(&cats, id, false)
-                        .unwrap_or_else(|| db.borrowed_levels(id)),
-                    ..Model::default()
-                })
-                .collect();
-            if p.preset.as_deref() != Some("azure") {
-                merge::names(db, &mut extra, &models);
-            }
-            let extra: HashMap<_, _> = extra
-                .into_iter()
-                .filter_map(|m| {
-                    let mut e = prefs.entry(p, d, db, m);
-                    vendor.apply(&mut e);
-                    (apis.is_empty()
-                        || e.model.apis.is_empty()
-                        || apis.iter().any(|a| e.model.apis.contains(a)))
-                    .then(|| (e.model.id.clone(), Arc::new(e)))
-                })
-                .collect();
-            for id in &picks {
-                if let Some(e) = extra.get(id).or_else(|| {
-                    by_id
-                        .get(id.as_str())
-                        .filter(|_| servable.contains(id.as_str()))
-                }) {
-                    listing.exposed.push(e.clone());
-                }
-            }
+                    Kind::Chat
+                },
+                provider: cats.first().cloned().unwrap_or_default(),
+                efforts: db
+                    .listed_levels(cats, id, false)
+                    .unwrap_or_else(|| db.borrowed_levels(id)),
+                ..Model::default()
+            })
+            .collect();
+        if p.preset.as_deref() != Some("azure") {
+            merge::names(db, &mut extra, models);
         }
-        listing
+
+        extra
     }
     fn plan_limits(&mut self, p: &ProviderSettings) {
         let Some(pr) = merge::preset(p) else { return };
