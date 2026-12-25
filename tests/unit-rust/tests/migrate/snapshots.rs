@@ -13,13 +13,15 @@ fn index(root: &Path) -> PathBuf {
     root.with_file_name("moepie.moepie-failures.json")
 }
 fn failed(env: &Environment) -> PathBuf {
+    failed_with(env, &Control::default())
+}
+fn failed_with(env: &Environment, c: &Control) -> PathBuf {
     let root = env.locate().unwrap().unwrap();
     let before = copies(&root);
-    let c = Control::default();
     let mut job = c.job(env);
     job.steps = &[&Reject];
     assert_eq!(job.import_legacy(false), Err(Error::Verify));
-    finished(&c, &root);
+    finished(c, &root);
     let new: Vec<_> = copies(&root).difference(&before).cloned().collect();
     assert_eq!(new.len(), 1);
     new.into_iter().next().unwrap()
@@ -65,6 +67,105 @@ fn unpublished_snapshot_stays_unregistered_after_two_interruptions() {
         assert_eq!(fs::read(index(&root)).ok(), prior);
         assert!(!c.events.borrow().contains(&"snapshot.cleanup.warning"));
         finished(&c, &root);
+    }
+}
+
+#[test]
+fn missing_failure_leaves_the_index_without_a_warning() {
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    fs::remove_dir_all(failed(&env)).unwrap();
+    let c = Control::default();
+    let latest = failed_with(&env, &c);
+    let doc = json(index(&root));
+    assert_eq!(
+        doc["entries"],
+        serde_json::json!([json(latest.join("failed.json"))])
+    );
+    assert_eq!(doc["retiring"], serde_json::json!([]));
+    assert_eq!(doc["report"], "Latest failed snapshot retained.");
+    assert!(!c.events.borrow().contains(&"snapshot.cleanup.warning"));
+}
+
+#[test]
+fn missing_original_does_not_authorize_a_pruning_directory() {
+    for redirect in [false, true] {
+        let (tmp, env) = sandbox("standard");
+        let root = env.locate().unwrap().unwrap();
+        let old = failed(&env);
+        let proof = json(old.join("failed.json"));
+        let id = proof["id"].as_str().unwrap();
+        let retired = old.with_file_name(format!("moepie-pruning-{id}"));
+        let saved = if redirect {
+            let outside = tmp.path().join("outside");
+            fs::rename(&old, &outside).unwrap();
+            link(&outside, &retired);
+            outside
+        } else {
+            fs::rename(&old, &retired).unwrap();
+            retired.clone()
+        };
+        let original = image(&saved);
+        let c = Control::default();
+        failed_with(&env, &c);
+        assert_eq!(image(&saved), original);
+        assert_eq!(fs::read_link(retired).is_ok(), redirect);
+        assert_eq!(json(index(&root))["entries"][0], proof);
+        assert_eq!(json(index(&root))["retiring"], serde_json::json!([]));
+        assert!(c.events.borrow().contains(&"snapshot.cleanup.warning"));
+        incomplete(&root);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_snapshot_keeps_its_proof() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    let old = failed(&env);
+    let proof = json(old.join("failed.json"));
+    let original = image(&old);
+    let mode = fs::metadata(&old).unwrap().permissions();
+    fs::set_permissions(&old, fs::Permissions::from_mode(0)).unwrap();
+    let denied = fs::read_dir(&old).is_err();
+    let c = Control::default();
+    failed_with(&env, &c);
+    if denied {
+        fs::set_permissions(&old, mode).unwrap();
+        assert_eq!(image(&old), original);
+        assert_eq!(json(index(&root))["entries"][0], proof);
+        assert!(c.events.borrow().contains(&"snapshot.cleanup.warning"));
+    } else {
+        // A privileged test runner can still verify and delete this copy.
+        assert!(!old.exists());
+        assert_eq!(json(index(&root))["entries"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn failure_root_case_follows_platform_rules() {
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    let old = failed(&env);
+    let mut doc = json(index(&root));
+    doc["root"] = root.to_str().unwrap().to_ascii_uppercase().into();
+    fs::write(index(&root), doc.to_string()).unwrap();
+    let c = Control::default();
+    let latest = failed_with(&env, &c);
+    assert_eq!(
+        c.events.borrow().contains(&"snapshot.cleanup.warning"),
+        !cfg!(windows)
+    );
+    if cfg!(windows) {
+        assert!(!old.exists());
+        assert_eq!(
+            json(index(&root))["entries"],
+            serde_json::json!([json(latest.join("failed.json"))])
+        );
+    } else {
+        assert!(old.exists());
+        assert_eq!(json(index(&root)), doc);
     }
 }
 
@@ -175,6 +276,10 @@ fn snapshots_require_independent_matching_proofs() {
         assert_eq!(image(&old), kept, "{name}");
         assert_eq!(image(&root), before);
         assert_eq!(image(&latest.join("data")), before);
+        if name == "owner" {
+            assert_eq!(json(index(&root))["root"], "elsewhere");
+            assert!(!latest.join("failed.json").exists());
+        }
     }
 }
 

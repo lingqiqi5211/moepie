@@ -99,6 +99,10 @@ impl Proof {
         Ok(())
     }
 
+    fn gone(&self, root: &Path) -> Result<bool> {
+        Ok(!exists(&self.path(root, "0.1.x")?)? && !exists(&self.path(root, "pruning")?)?)
+    }
+
     fn ready(&self, root: &Path) -> Result<()> {
         let old = self.path(root, "0.1.x")?;
         self.matches(&old.join(RECORD))?;
@@ -167,7 +171,13 @@ fn collect(root: &Path, id: &str, proof: Proof, p: &dyn Progress) -> Result<()> 
             report: String::new(),
         }
     };
-    if failures.root != root || id != proof.id {
+    let same_root = failures.root == root
+        || cfg!(windows)
+            && failures
+                .root
+                .as_os_str()
+                .eq_ignore_ascii_case(root.as_os_str());
+    if !same_root || id != proof.id {
         return Err(Error::Conflict);
     }
     failures.report = INCOMPLETE.into();
@@ -175,7 +185,11 @@ fn collect(root: &Path, id: &str, proof: Proof, p: &dyn Progress) -> Result<()> 
         tree::atomic(&path, &json(&failures)?, p)?;
         return Err(error);
     }
-    failures.entries.retain(|entry| entry.id != id);
+    // Forget missing backups without granting permission to prune anything.
+    // Inaccessible or redirected paths keep their proof for a later retry.
+    failures
+        .entries
+        .retain(|entry| entry.id != id && !entry.gone(root).unwrap_or(false));
     failures.retiring.remove(id);
     for entry in &failures.entries {
         if entry.ready(root).is_ok() {
