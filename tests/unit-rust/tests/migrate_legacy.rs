@@ -1,5 +1,8 @@
 //! What 0.1.17 accepted, where it looked and whose calls it counted.
-use moepie_core::{migrate::*, usage::SqliteLedger};
+use moepie_core::{
+    migrate::*,
+    usage::{Filter, Ledger, SqliteLedger},
+};
 use std::fs;
 
 #[path = "migrate/support.rs"]
@@ -216,4 +219,76 @@ fn program_and_configuration_folders_follow_0_1_x() {
             assert_eq!(plain(from.into()), PathBuf::from(to));
         }
     }
+}
+
+#[test]
+fn damaged_settings_use_their_backup_and_clears_keep_their_model() {
+    let (_tmp, env) = sandbox("portable");
+    let root = env.locate().unwrap().unwrap();
+    let call = |model: &str| {
+        format!(
+            "{{\"t\":\"2026-01-01T00:00:00Z\",\"provider\":\"east\",\"model\":\"{model}\",\"in\":1}}\n"
+        )
+    };
+    let log = format!("{}{}", call("m"), call("other"));
+    fs::write(root.join("usage.jsonl"), log).unwrap();
+    let c = Control::default();
+    let job = c.job(&env);
+    // 0.1.x never writes a clear of a provider without its model.
+    let settings = root.join("settings.json");
+    let clear = |more: &str| {
+        format!(r#"{{"usageCleared":[{{"provider":"east",{more}"at":1767312000000}}]}}"#)
+    };
+    fs::write(&settings, clear("")).unwrap();
+    assert_eq!(job.import_legacy(true), Err(Error::Config));
+
+    fs::write(&settings, "broken").unwrap();
+    let backup = format!("\u{feff}{}", clear(r#""model":"m","#));
+    fs::write(root.join("settings.json.bak"), backup).unwrap();
+    fs::write(root.join("caller-keys.json"), "\0\0").unwrap();
+    fs::write(root.join("caller-keys.json.bak"), "\u{feff}[]").unwrap();
+    let report = job.import_legacy(false).unwrap();
+    for name in ["settings", "caller-keys"] {
+        assert!(
+            report.contains(&format!("Using {name}.json.bak.")),
+            "{report}"
+        );
+    }
+    let db = SqliteLedger::open(&root.join("v2")).unwrap();
+    assert_eq!(db.totals(&Filter::default()).unwrap().requests, 1);
+    db.close().unwrap();
+}
+
+#[test]
+fn rollback_leaves_its_report_and_survives_a_damaged_ledger() {
+    let (_tmp, env) = sandbox("portable");
+    let root = env.locate().unwrap().unwrap();
+    fs::write(
+        root.join("usage.jsonl"),
+        "{\"t\":\"2026-01-01T00:00:00Z\",\"source\":\"probe\",\"kind\":\"model_list\",\"rejected\":true}\n",
+    )
+    .unwrap();
+    let before = image(&root);
+    let c = Control::default();
+    let job = c.job(&env);
+    job.import_legacy(false).unwrap();
+    let v2 = root.join("v2");
+    let db = SqliteLedger::open(&v2).unwrap();
+    let call = db.request(1).unwrap().unwrap().record;
+    db.close().unwrap();
+    assert_eq!((call.source.as_str(), call.rejected), ("probe", true));
+    assert_eq!(call.kind, "model_list");
+
+    fs::write(v2.join("usage.sqlite3"), "broken").unwrap();
+    let report = job.rollback().unwrap();
+    assert!(
+        report.contains("The usage database could not be read"),
+        "{report}"
+    );
+    let moved = sibling(&root, "moepie-0.2.x-");
+    assert_eq!(
+        fs::read_to_string(moved.join("v2/rollback.txt")).unwrap(),
+        report
+    );
+    assert_eq!(image(&root), before);
 }
