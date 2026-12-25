@@ -454,14 +454,10 @@ pub(super) fn verification(s: &str, v: &Value) -> bool {
     rows(&v["error"]["details"])
         .iter()
         .any(|d| d["reason"] == "VALIDATION_REQUIRED")
-        || verify_advice(s)
+        || VERIFY_ADVICE.is_match(s)
         || ["verify your account", "account verification required"]
             .iter()
             .any(|p| s.to_ascii_lowercase().contains(p))
-}
-pub(super) fn verify_advice(s: &str) -> bool {
-    s.to_ascii_lowercase()
-        .contains(&VERIFY.to_ascii_lowercase())
 }
 fn google_link(link: &str) -> bool {
     !link.contains(['\\', '"', '<', '>'])
@@ -475,9 +471,12 @@ fn google_link(link: &str) -> bool {
         })
 }
 fn advice_link(s: &str) -> Option<&str> {
-    let (prefix, tail) = s.split_once(": open ")?;
-    let (url, _) = tail.split_once(" in a browser")?;
-    verify_advice(prefix).then_some(url)
+    Some(
+        VERIFY_LINK
+            .captures(super::wire::prefix(s))?
+            .get(1)?
+            .as_str(),
+    )
 }
 pub(super) fn verify_link(b: &ErrorBody) -> Option<&str> {
     let details = rows(&b.json["error"]["details"]);
@@ -512,19 +511,22 @@ pub(super) fn verify_link(b: &ErrorBody) -> Option<&str> {
 }
 pub(super) fn verify_message(b: &ErrorBody, msg: &str) -> String {
     let fallback = "open the Antigravity app (or Gemini CLI) signed in to it and do what it asks, then try again";
+    let advice = VERIFY_ADVICE.find(msg);
     if let Some(url) = verify_link(b) {
-        let prefix =
-            if verify_advice(msg) || msg.contains("://") || msg == "Upstream request failed" {
-                String::new()
-            } else {
-                format!("{msg} — ")
-            };
+        let said = advice.map_or(msg, |m| &msg[..m.start()]);
+        let prefix = if said.contains("://") || said == "Upstream request failed" {
+            String::new()
+        } else if advice.is_some() {
+            said.into()
+        } else {
+            format!("{said} — ")
+        };
         format!(
             "{prefix}{VERIFY}: open {url} in a browser signed in to it, verify it, then try again"
         )
     } else if msg.contains("://") || msg == "Upstream request failed" {
         format!("{VERIFY}: {fallback}")
-    } else if verify_advice(msg) {
+    } else if advice.is_some() {
         msg.to_owned()
     } else {
         format!("{msg} — {VERIFY}: {fallback}")

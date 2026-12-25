@@ -27,9 +27,49 @@ fn verification_links() {
         "https://accounts.google.com/signin/continue?sarp=1&scc=1&continue=https://developers.google.com/{}%3Fx%3D1",
         "a".repeat(320)
     );
-    for body in [serde_json::json!({"error":{"message":"Verify your account", "details":[{"reason":"VALIDATION_REQUIRED","metadata":{"validation_url":url}}]}}).to_string(),serde_json::json!({"error":{"message":format!("agy bridge: this Google account needs to be verified: open {url} in a browser")}}).to_string()] {
-   let d=one(403,&body);assert!(d.message.contains(&url));assert_eq!(d.rest.unwrap().link,Some(url.clone()));assert_eq!(one(403,&d.message).rest.unwrap().link,Some(url.clone()));
- }
+    let refusal = |url: &str| {
+        serde_json::json!({"error":{"message":"Verify your account", "details":[{"reason":"VALIDATION_REQUIRED","metadata":{"validation_url":url}}]}}).to_string()
+    };
+    // The agy-cli plugin puts Google's refusal in words, with its own before them.
+    let said = "agy bridge: open it: open the app (agy: \"Verification Required\") — ";
+    let advice = format!(
+        "{said}this Google account needs to be verified: open {url} in a browser signed in to it, verify it, then try again"
+    );
+    let relayed = serde_json::json!({"error":{"message":advice}}).to_string();
+    let escaped = relayed.replace('&', r"\u0026");
+    for (body, prefix) in [
+        (refusal(&url), "Verify your account — "),
+        (relayed, said),
+        (escaped, said),
+    ] {
+        let d = one(403, &body);
+        assert!(
+            d.message
+                .starts_with(&format!("{prefix}this Google account"))
+        );
+        assert!(d.message.contains(&format!(": open {url} in a browser")));
+        assert_eq!(d.rest.unwrap().link, Some(url.clone()));
+        // Another magpie passes the words on, and the link is read back.
+        let passed = serde_json::json!({"error":{"message":d.message}}).to_string();
+        let again = one(403, &passed);
+        assert_eq!(again.message, d.message);
+        assert_eq!(again.rest.unwrap().link, Some(url.clone()));
+    }
+    let remote = Target {
+        vendor: Vendor::Remote,
+        ..target()
+    };
+    let mut table = RestTable::default();
+    let d = decide(remote, 403, &refusal(&url), now(), &table);
+    table.record(d.rest.unwrap(), now());
+    let (status, held) = table.held(remote, now()).unwrap();
+    assert_eq!(status, 403);
+    assert!(held.contains(&url));
+    let other = Target {
+        model: "beta",
+        ..remote
+    };
+    assert!(table.active(other, now()).is_none());
     for url in [
         "https://google.com.invalid/path",
         "https://example.invalid/path",
@@ -123,14 +163,25 @@ fn relayed_restrictions() {
 fn relay_quota() {
     for s in [
         "agy bridge: Antigravity quota reached: individual quota reached. Resets in 115h0m0s.",
+        "agy-tui: Antigravity quota reached: Third-party quota reached. Resets in 4h41m53s.",
         "You exhausted your capacity on this model",
     ] {
         assert_eq!(one(429, s).class, FailureClass::Model);
     }
-    assert_eq!(
-        one(429, "individual quota reached").class,
-        FailureClass::Account
-    );
+    let r = one(
+        429,
+        "agy bridge: Antigravity quota reached: individual quota reached. Resets in 115h0m0s.",
+    )
+    .rest
+    .unwrap();
+    assert_eq!(r.until, now() + secs(115 * 3600));
+    for s in [
+        "individual quota reached",
+        "Quota exceeded for this API key. Resets in 1h.",
+        "agy bridge: request failed: upstream closed. Individual quota reached? no",
+    ] {
+        assert_eq!(one(429, s).class, FailureClass::Account, "{s}");
+    }
 }
 
 #[test]
@@ -158,6 +209,25 @@ fn organization_retry() {
             assert_eq!(d.reason, Reason::Restricted);
         }
     }
+    let text = "Your account can’t receive replies from Claude right now.";
+    for (vendor, agent, status, restricted) in [
+        (Vendor::Claude, "", 403, true),
+        (Vendor::Claude, "claude", 502, false),
+        (Vendor::Codex, "codex", 403, false),
+        (Vendor::Other, "", 403, false),
+    ] {
+        let t = Target {
+            vendor,
+            agent,
+            ..target()
+        };
+        let d = decide(t, status, text, now(), &RestTable::default());
+        assert!(d.retryable);
+        assert_eq!(d.reason == Reason::Restricted, restricted, "{vendor:?}");
+    }
+    // About the request, so every account would answer the same.
+    let same = "Third-party apps now draw from your extra usage, not your plan.";
+    assert!(!one(400, same).retryable);
 }
 
 #[test]
@@ -209,27 +279,36 @@ fn policy_codes() {
         let d = one(503, &body);
         assert_eq!(d.reason, Reason::Refused, "{code}");
         assert!(d.rest.is_none());
-    let text = "Your account can’t receive replies from Claude right now.";
-    for (vendor, agent, status, restricted) in [
-        (Vendor::Claude, "", 403, true),
-        (Vendor::Claude, "claude", 502, false),
-        (Vendor::Codex, "codex", 403, false),
-        (Vendor::Other, "", 403, false),
-    ] {
-        let t = Target {
-            vendor,
-            agent,
-            ..target()
-        };
-        let d = decide(t, status, text, now(), &RestTable::default());
-        assert!(d.retryable);
-        assert_eq!(d.reason == Reason::Restricted, restricted, "{vendor:?}");
-    }
-    // About the request, so every account would answer the same.
-    let same = "Third-party apps now draw from your extra usage, not your plan.";
-    assert!(!one(400, same).retryable);
         assert!(d.message.contains("filtered"));
     }
+    for (code, message, refused) in [
+        ("bio_policy", "x", true),
+        ("OutputImageSensitiveContentDetected", "x", true),
+        (
+            "invalid_prompt",
+            "Your prompt was flagged as violating our usage policy",
+            true,
+        ),
+        ("invalid_prompt", "The prompt is not valid", false),
+        (
+            "bad_request",
+            "The request was rejected because it was considered high risk",
+            true,
+        ),
+        ("policy_error", "x", false),
+    ] {
+        let body = serde_json::json!({"error":{"code":code,"message":message}}).to_string();
+        assert_eq!(
+            one(400, &body).reason == Reason::Refused,
+            refused,
+            "{code}: {message}"
+        );
+    }
+    // The vendor's advice comes after its reason, past the usual limit.
+    let long = format!("{} start a new session", "why ".repeat(150));
+    let body = serde_json::json!({"error":{"code":"refusal","message":long}}).to_string();
+    let message = one(403, &body).message;
+    assert!(message.ends_with("start a new session"), "{message}");
 }
 
 #[test]
@@ -287,6 +366,56 @@ fn partial_redaction() {
             d.message
         );
         assert!(!format!("{d:?}").contains("hidden"), "{}", d.message);
+    }
+}
+
+#[test]
+fn readable_redaction() {
+    for (said, shown) in [
+        (
+            "Incorrect API key provided: sk-abcdefghijklmnop1234.",
+            "Incorrect API key provided: [redacted]",
+        ),
+        (
+            "invalid access token or token expired",
+            "invalid access token or token expired",
+        ),
+        (
+            "Authentication Fails, Your api key: ****1234 is invalid",
+            "Authentication Fails, Your api key: [redacted] is invalid",
+        ),
+        ("your token is abcdef123456.", "your token is [redacted]"),
+        (
+            r#"Unrecognized key: "store""#,
+            r#"Unrecognized key: "store""#,
+        ),
+        (
+            "token: someone@example.invalid expired",
+            "token: [redacted] expired",
+        ),
+        (
+            "max_tokens must be <= 8192, valid range: [1, 8192]",
+            "max_tokens must be <= 8192, valid range: [1, 8192]",
+        ),
+        (
+            "metric: example.invalid/generate_content_paid_tier_input_token_count, limit: 2",
+            "metric: example.invalid/generate_content_paid_tier_input_token_count, limit: 2",
+        ),
+        (
+            "No route for /v1beta/models/alpha:generateContent or /api/v3/chat/completions",
+            "No route for /v1beta/models/alpha:generateContent or /api/v3/chat/completions",
+        ),
+        (
+            "No route for /api/v3/0123456789abcdef0123456789abcdef",
+            "No route for [redacted]",
+        ),
+        (
+            "bad id 0123456789abcdef0123456789abcdef01234567",
+            "bad id [redacted]",
+        ),
+    ] {
+        let body = serde_json::json!({"error":{"message":said}}).to_string();
+        assert_eq!(one(400, &body).message, shown);
     }
 }
 
@@ -388,56 +517,6 @@ fn overflow_phrases() {
             "prompt too long; exceeded max context length by 100 tokens",
         ),
         (400, "Range of input length should be [1, 98304]"),
-#[test]
-fn readable_redaction() {
-    for (said, shown) in [
-        (
-            "Incorrect API key provided: sk-abcdefghijklmnop1234.",
-            "Incorrect API key provided: [redacted]",
-        ),
-        (
-            "invalid access token or token expired",
-            "invalid access token or token expired",
-        ),
-        (
-            "Authentication Fails, Your api key: ****1234 is invalid",
-            "Authentication Fails, Your api key: [redacted] is invalid",
-        ),
-        ("your token is abcdef123456.", "your token is [redacted]"),
-        (
-            r#"Unrecognized key: "store""#,
-            r#"Unrecognized key: "store""#,
-        ),
-        (
-            "token: someone@example.invalid expired",
-            "token: [redacted] expired",
-        ),
-        (
-            "max_tokens must be <= 8192, valid range: [1, 8192]",
-            "max_tokens must be <= 8192, valid range: [1, 8192]",
-        ),
-        (
-            "metric: example.invalid/generate_content_paid_tier_input_token_count, limit: 2",
-            "metric: example.invalid/generate_content_paid_tier_input_token_count, limit: 2",
-        ),
-        (
-            "No route for /v1beta/models/alpha:generateContent or /api/v3/chat/completions",
-            "No route for /v1beta/models/alpha:generateContent or /api/v3/chat/completions",
-        ),
-        (
-            "No route for /api/v3/0123456789abcdef0123456789abcdef",
-            "No route for [redacted]",
-        ),
-        (
-            "bad id 0123456789abcdef0123456789abcdef01234567",
-            "bad id [redacted]",
-        ),
-    ] {
-        let body = serde_json::json!({"error":{"message":said}}).to_string();
-        assert_eq!(one(400, &body).message, shown);
-    }
-}
-
         (400, "token limit exceeded"),
         (400, "内容太长了，请精简输入或开启新对话"),
         (

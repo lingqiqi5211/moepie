@@ -197,3 +197,11 @@ pattern!(
 );
 
 pattern!(COMMAND_GO, r"(?i)\bGo plan doesn.t include API access");
+pattern!(
+    VERIFY_ADVICE,
+    r"(?i)this Google account needs to be verified"
+);
+pattern!(
+    VERIFY_LINK,
+    r#"(?i)this Google account needs to be verified: open (https://[^\s"\\]+) in a browser"#
+);
