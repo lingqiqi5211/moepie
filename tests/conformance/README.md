@@ -36,7 +36,7 @@ separate runner test checks that 256 KiB of diagnostics cannot block exit.
 
 `gateway_contract` is **one** Rust integration test. The reference runs 473
 scenarios (392 shared and 81 reference only). The workspace CLI and gateway fixture run the same
-390 and 393 local checks, plus one SIGTERM check on Unix. Each scenario is
+392 and 393 local checks, plus one SIGTERM check on Unix. Each scenario is
 recorded once after its assertions.
 Readiness polls, retries, individual stream frames and assertions do not count
 as additional scenarios. Paths in the tables refer to `internal/gateway/` at
@@ -44,6 +44,7 @@ the pinned revision unless noted.
 
 | Shared checks | Variants | Reference |
 | --- | ---: | --- |
+| Z.ai error envelope and unrelated host control | 2 | `zhipu_envelope_test.go`, `internal/provider/zhipu_envelope_test.go` |
 | Zhipu Coding Plan retry and reuse | 2 | `glm_coding_key_test.go` |
 | A relay rejects dual credentials and the next call reuses the learned header | 2 | `authheader_test.go` (`TestOneAuthHeaderRelay`) |
 | Healthy and stopped process | 2 | `internal/cli/` |
