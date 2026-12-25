@@ -126,7 +126,17 @@ fn unreadable_cache_path_and_replaced_backup_do_not_block_publication() {
     assert!(runtime.reload().unwrap());
     coherent(&runtime.current());
     std::fs::write(&backup, br#"{"fetched":"1970-01-01T00:00:00Z","api":{"maker":{"models":{"model":{"limit":{"context":12345}}}}}}"#).unwrap();
-    assert!(runtime.reload().unwrap());
+    assert!(runtime.poll().unwrap());
+    assert_eq!(
+        runtime
+            .current()
+            .catalog
+            .lookup("p/model")
+            .unwrap()
+            .model
+            .context,
+        12345
+    );
     assert_eq!(runtime.current().serial, 3);
     assert_eq!(
         runtime
@@ -138,6 +148,40 @@ fn unreadable_cache_path_and_replaced_backup_do_not_block_publication() {
         "p"
     );
     assert!(!runtime.reload().unwrap());
+}
+
+#[test]
+fn poll_tracks_a_listing_backup_and_primary_recovery_with_identical_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut p = provider("p");
+    p.models.clear();
+    initialize(root, p, Default::default());
+    let cache = LiveCache::new(&root.join("v2"), "p");
+    let listing = |id: &str| moepie_core::catalog::Live {
+        fetched_at: Some(Timestamp::UNIX_EPOCH.to_string()),
+        models: vec![Model {
+            id: id.into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    cache.store(listing("first")).unwrap();
+    fs::write(cache.path(), "{").unwrap();
+    let runtime = Runtime::open(root, Arc::new(Time::default())).unwrap();
+    assert!(runtime.current().catalog.lookup("p/first").is_some());
+    let backup = cache.path().with_added_extension("bak");
+    fs::write(
+        &backup,
+        serde_json::to_vec(&listing("replacement")).unwrap(),
+    )
+    .unwrap();
+    assert!(runtime.poll().unwrap());
+    assert!(runtime.current().catalog.lookup("p/first").is_none());
+    assert!(runtime.current().catalog.lookup("p/replacement").is_some());
+    fs::copy(&backup, cache.path()).unwrap();
+    assert!(runtime.poll().unwrap(), "repair must clear the warning");
+    assert!(!runtime.poll().unwrap());
 }
 
 #[test]

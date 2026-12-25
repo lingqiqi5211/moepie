@@ -108,6 +108,8 @@ pub struct Inputs {
     pub version: Version,
     /// Indices into the source array. Never include credentials or parse text.
     pub skipped: Vec<usize>,
+    /// Includes a damaged primary even when a usable backup exists.
+    pub listing_problem: bool,
 }
 
 impl Inputs {
@@ -137,11 +139,13 @@ impl Inputs {
             File::inspect(provider_path.clone())?,
             File::inspect(group_path.clone())?,
             File::cache(metadata.clone()),
+            File::cache(metadata.with_added_extension("bak")),
         ];
         let settings = Arc::new(GatewayFile::open(root)?.snapshot().settings.clone());
         let mut groups = (*groups::GroupFile::open(&group_path)?.snapshot()).clone();
         let (mut providers, mut skipped) = load_providers(&provider_path)?;
         let mut listings = HashMap::new();
+        let mut listing_problem = false;
         let mut hash = Sha256::new();
         let mut next: Option<Timestamp> = None;
         let mut source = 0;
@@ -155,14 +159,22 @@ impl Inputs {
             source += 1;
             let cache = LiveCache::new(&dir, &p.id);
             files.push(File::cache(cache.path().to_owned()));
+            files.push(File::cache(cache.path().with_added_extension("bak")));
             if Discovery::read(&p).is_err() {
                 skipped.push(index);
                 continue;
             }
             // A missing listing must leave the configured routes and the refresh owner alive.
-            if let Ok(Some(v)) = cache.load() {
-                hash.update(serde_json::to_vec(&(&p.id, &*v.value)).map_err(|_| Problem::Catalog)?);
-                listings.insert(p.id.clone(), (*v.value).clone());
+            match cache.load() {
+                Ok(Some(v)) => {
+                    listing_problem |= v.problem.is_some();
+                    hash.update(
+                        serde_json::to_vec(&(&p.id, &*v.value)).map_err(|_| Problem::Catalog)?,
+                    );
+                    listings.insert(p.id.clone(), (*v.value).clone());
+                }
+                Err(_) => listing_problem = true,
+                Ok(None) => (),
             }
             let transition = effective(&mut p, &settings, now, &mut hash);
             next = next.into_iter().chain(transition).min();
@@ -174,7 +186,10 @@ impl Inputs {
             .map_err(|_| Problem::Metadata)?;
         // Hash the selected source, including recovery from a backup with
         // identical bytes. A damaged primary must not defer its own repair.
-        hash.update([u8::from(sources.problem.is_some())]);
+        hash.update([
+            u8::from(sources.problem.is_some()),
+            u8::from(listing_problem),
+        ]);
         let source = if sources.problem.is_some() {
             metadata.with_added_extension("bak")
         } else {
@@ -202,6 +217,7 @@ impl Inputs {
             groups,
             sources,
             listings,
+            listing_problem,
             version,
             skipped,
         })
