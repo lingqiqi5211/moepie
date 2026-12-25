@@ -13,6 +13,8 @@ These gateway helpers have no HTTP entry point yet. The table maps 0.1.17 test n
 
 ## Trace and active calls (`trace.rs`)
 
+`folder_and_order_metadata` distinguishes a drive component from a two-letter folder or a longer name ending in a colon. `tiers_are_wire_facts` checks both sides of the 32-byte boundary. `live_history_accepts_the_exact_byte_limit` checks eviction at 8 MiB and one byte over with 61 live requests. `empty_poll_respects_request_and_server_deadlines` checks a one-second wait and the 25-second cap.
+
 | Old test | Unit test | Integration boundary |
 | --- | --- | --- |
 | TraceTellsTheRoute, SessionRoute | `session_follows_handoff_and_completion`, `owner_only_and_scoped_session` | 5d-5 supplies attempts, 7-5 exposes queries and parses headers |
@@ -47,7 +49,7 @@ These gateway helpers have no HTTP entry point yet. The table maps 0.1.17 test n
 
 ## Intent (`classify.rs`)
 
-`zero_budget_preserves_prior_records_even_on_cache_hits`, `fresh_waiters_share_one_retry_after_spent_or_cancelled_leader`, `cancelled_leader_does_not_extend_waiters_deadline` and `waiter_timeout_uses_its_own_timestamp` use paused time to separate request deadlines from model health. `invalid_answers_cannot_displace_a_cooling_models_cause` fills the model table with non-transport failures. `unicode_cut_and_prompt_and_numbers` compares all four prompt level numbers with their decoded answers.
+`zero_budget_preserves_prior_records_even_on_cache_hits`, `fresh_waiters_share_one_retry_after_spent_or_cancelled_leader`, `cancelled_leader_does_not_extend_waiters_deadline` and `waiter_timeout_uses_its_own_timestamp` use paused time to separate request deadlines from model health. `invalid_answers_cannot_displace_a_cooling_models_cause` fills the model table with non-transport failures. `unicode_cut_and_prompt_and_numbers` compares all four prompt level numbers with their decoded answers. `followup_prompt_only_mentions_available_context` drops a stale intent and omits an absent assistant reply.
 
 | Old test | Unit test | Integration boundary |
 | --- | --- | --- |
@@ -66,6 +68,8 @@ These gateway helpers have no HTTP entry point yet. The table maps 0.1.17 test n
 | JevIsToldWhatCameBefore, JevSeesTheTurnBefore, JevIsToldTheTurnMaskedWhenTheGroupGoesUnmasked | `prior_text_only_across_protocols` covers prior extraction | Provider-specific classifier and masking integration supply the callback and its masked input |
 
 ## Repeated tools (`tool_loop.rs`)
+
+`timing_in_user_text_is_progress` keeps ordinary user text verbatim. `incomplete_timing_labels_are_distinct_results` distinguishes missing durations and chunk IDs from actual values. `fewer_than_eight_wire_markers_pass_through` checks the legacy raw marker threshold with an escaped key that decodes to the same JSON.
 
 | Old test | Unit test | Integration boundary |
 | --- | --- | --- |

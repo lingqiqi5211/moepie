@@ -67,6 +67,53 @@ fn assert_guard_only(p: Protocol, body: &Value, error: InputError) {
 }
 
 #[test]
+fn incomplete_timing_labels_are_distinct_results() {
+    let p = Protocol::Chat;
+    for (complete, incomplete) in [
+        ("Chunk ID: abc output", "Chunk ID:  output"),
+        ("Wall time: 2 seconds", "Wall time:  seconds"),
+    ] {
+        let mut body = history(p, 0, 8);
+        for i in (2..=16).step_by(2) {
+            body["messages"][i]["content"] = json!(complete);
+        }
+        let run = |b: &Value| detect(p, b.to_string().as_bytes(), true).map(|l| l.turns);
+        assert_eq!(run(&body), Some(8));
+        body["messages"][16]["content"] = json!(incomplete);
+        assert_eq!(run(&body), None);
+    }
+}
+
+#[test]
+fn fewer_than_eight_wire_markers_pass_through() {
+    let p = Protocol::Chat;
+    let raw = history(p, 0, 8).to_string();
+    assert_eq!(detect(p, raw.as_bytes(), true).unwrap().turns, 8);
+    let escaped = raw.replacen("tool_call_id", r"tool_call_\u0069d", 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&escaped).unwrap(),
+        history(p, 0, 8)
+    );
+    assert!(detect(p, escaped.as_bytes(), true).is_none());
+}
+
+#[test]
+fn timing_in_user_text_is_progress() {
+    let p = Protocol::Messages;
+    let mut body = history(p, 0, 8);
+    for i in (2..=16).step_by(2) {
+        body["messages"][i]["content"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"text","text":"Wall time: 1.1 seconds"}));
+    }
+    let run = |b: &Value| detect(p, b.to_string().as_bytes(), true).map(|l| l.turns);
+    assert_eq!(run(&body), Some(8));
+    body["messages"][16]["content"][1]["text"] = json!("Wall time: 2.1 seconds");
+    assert_eq!(run(&body), None);
+}
+
+#[test]
 fn responses_previous_id_keeps_visible_exchanges() {
     let p = Protocol::Responses;
     let mut body = history(p, 40, 8);

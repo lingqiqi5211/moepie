@@ -508,6 +508,50 @@ async fn coalesces_updates_without_missing_wake() {
     assert!(t.snapshot(OWNER, st.seq).unwrap().routes.is_empty());
     assert_eq!(t.snapshot(OWNER, u64::MAX).unwrap().ids, st.ids);
 }
+#[tokio::test(start_paused = true)]
+async fn empty_poll_respects_request_and_server_deadlines() {
+    let t = Trace::new(clock());
+    for seconds in [1, 30] {
+        let start = tokio::time::Instant::now();
+        let snapshot = t
+            .poll(OWNER, 0, Duration::from_secs(seconds))
+            .await
+            .unwrap();
+        assert!(snapshot.routes.is_empty());
+        assert_eq!(start.elapsed(), Duration::from_secs(seconds.min(25)));
+    }
+}
+
+#[test]
+fn live_history_accepts_the_exact_byte_limit() {
+    // Measure one empty row via public eviction behavior so this also works
+    // with different pointer widths and timestamp representations.
+    let (mut lo, mut hi) = (0, 8192);
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2;
+        let t = Trace::bounded(clock(), 1, mid);
+        let _row = routed(&t);
+        if t.snapshot(OWNER, 0).unwrap().ids.is_empty() {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    for extra in [0, 1] {
+        let t = Trace::new(clock());
+        let live = (0..60).map(|_| routed(&t)).collect::<Vec<_>>();
+        let mut last = t.begin(Start::default());
+        last.routed(Plan {
+            group: String::with_capacity((8 << 20) - 61 * hi + extra),
+            ..Default::default()
+        });
+        let ids = t.snapshot(OWNER, 0).unwrap().ids;
+        assert_eq!(ids.len(), 61 - extra);
+        assert_eq!(ids[0], live[extra].id());
+        assert_eq!(ids.last(), Some(&last.id()));
+    }
+}
+
 #[test]
 fn default_history_keeps_live_rows_up_to_hard_limit() {
     let t = Trace::new(clock());
@@ -616,6 +660,8 @@ async fn budget_limits_local_and_shared_reads() {
 
 #[test]
 fn folder_and_order_metadata() {
+    assert_eq!(short_folder("go/src"), "go/src");
+    assert_eq!(short_folder("repo:/src"), "repo:/src");
     assert_eq!(short_folder(r"D:\"), "");
     assert_eq!(short_folder(r"C:\private\src\tool"), "src/tool");
     let t = Trace::new(clock());
@@ -656,6 +702,8 @@ fn tiers_are_wire_facts() {
     ] {
         assert_eq!(served_tier(&v, false), "priority");
     }
+    let full = "x".repeat(32);
+    assert_eq!(served_tier(&json!({"service_tier":full}), false), full);
     let auto = json!({"response":{"service_tier":"auto"}});
     assert_eq!(served_tier(&auto, true), "");
     assert_eq!(served_tier(&auto, false), "auto");

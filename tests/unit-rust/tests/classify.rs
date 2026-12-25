@@ -58,6 +58,39 @@ async fn thinking_without_a_level_requests_auto_effort() {
     assert_eq!(decision.verdict.effort, "high");
 }
 
+#[test]
+fn followup_prompt_only_mentions_available_context() {
+    let group = Group {
+        rules: vec![Rule {
+            target: "p/m".into(),
+            intent: "build".into(),
+            ..Default::default()
+        }],
+        classifier: "c".into(),
+        ..Default::default()
+    };
+    for (intent, expected) in [("build", "build"), ("removed", "")] {
+        let prior = Before {
+            intent: intent.into(),
+            user: "fix this".into(),
+            ..Default::default()
+        };
+        let q = Question::for_group(
+            &group,
+            &RuleRequest::default(),
+            prior,
+            "go on".into(),
+            false,
+        );
+        assert_eq!(q.previous.intent, expected);
+        let prompt = q.body(Task::Intent, "");
+        let text = prompt["messages"][1]["content"].as_str().unwrap();
+        assert!(text.contains("<previous_user_message>\nfix this\n</previous_user_message>"));
+        assert!(!text.contains("previous_assistant_reply"));
+        assert_eq!(text.contains("was of kind 1"), intent == "build");
+    }
+}
+
 #[tokio::test]
 async fn rules_receive_intent_only_when_it_matters() {
     let (c, _, _) = setup();
