@@ -1,0 +1,180 @@
+//! Hold one upstream attempt. The caller owns routing, retry policy and accounting.
+use std::time::Duration;
+
+use axum::{
+    body::{Body, Bytes},
+    http::HeaderMap,
+};
+use moepie_core::outage::Vendor;
+use moepie_protocol::{Protocol, ir::Usage};
+use tokio::{sync::mpsc, time::Instant};
+
+pub enum Held {
+    Ready(Passing),
+    Failed(Failure),
+}
+
+pub struct HoldRules {
+    /// Protocol of the reply being held. Splice only like protocols.
+    pub protocol: Protocol,
+    pub vendor: Vendor,
+    pub model: String,
+    pub streaming: bool,
+    pub last: bool,
+    pub hold_thinking: bool,
+    pub empty_fails: bool,
+    pub whole: bool,
+    pub loop_guard: bool,
+    /// Set only while another attempt is permitted by the refusal budget.
+    pub handover: bool,
+    pub splice: Option<Splice>,
+    /// Capture at send time so waiting for headers counts towards the deadline.
+    pub started: Instant,
+    pub first_wait: Option<Duration>,
+    pub whole_limit: usize,
+}
+
+impl HoldRules {
+    pub fn new(protocol: Protocol, started: Instant) -> Self {
+        Self {
+            protocol,
+            started,
+            vendor: Vendor::Other,
+            model: String::new(),
+            streaming: true,
+            last: false,
+            hold_thinking: true,
+            empty_fails: true,
+            whole: false,
+            loop_guard: true,
+            handover: false,
+            splice: None,
+            first_wait: None,
+            whole_limit: moepie_protocol::reply::LIMIT,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failed {
+    Http,
+    StreamError,
+    Refused,
+    Empty,
+    Slow,
+    Looped,
+    Cut,
+    Limit,
+}
+
+pub struct Failure {
+    /// Original HTTP facts for outage::classify. Never forward these headers wholesale.
+    pub status: u16,
+    pub headers: HeaderMap,
+    pub body: Bytes,
+    pub effective_status: u16,
+    pub kind: Failed,
+    pub refusal: Option<String>,
+    pub usage: Option<Usage>,
+    pub timing: Timing,
+    /// If present, append this to the open stream if no other attempt will answer.
+    /// Never start another HTTP response in that case.
+    pub stream_error: Option<Bytes>,
+}
+
+#[derive(Default, Debug, Clone, Copy)]
+pub struct Timing {
+    pub first: Option<Duration>,
+    pub first_text: Option<Duration>,
+    pub elapsed: Duration,
+    pub flow: Option<Duration>,
+    pub reasoning_start: Option<Duration>,
+    pub hidden_reasoning: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Complete,
+    Failed,
+    Disconnected,
+    HandOver,
+}
+
+pub struct Outcome {
+    pub usage: Usage,
+    pub timing: Timing,
+    pub ended: Ended,
+    pub failure: Option<Failure>,
+    /// Feed this to the next hold on the same open stream. Never replay after text.
+    pub splice: Option<Splice>,
+}
+
+#[derive(Clone)]
+pub struct Splice {
+    protocol: Protocol,
+    offset: u64,
+    sequence: u64,
+}
+impl Splice {
+    pub fn protocol(&self) -> Protocol {
+        self.protocol
+    }
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+    pub fn sequence(&self) -> u64 {
+        self.sequence
+    }
+}
+
+/// Share across attempts. Drain pending comments before writing the passing body.
+#[derive(Default)]
+pub struct KeepAlive {
+    sender: Option<mpsc::Sender<Bytes>>,
+    committed: bool,
+}
+impl KeepAlive {
+    pub fn channel() -> (Self, mpsc::Receiver<Bytes>) {
+        let (tx, rx) = mpsc::channel(1);
+        (
+            Self {
+                sender: Some(tx),
+                committed: false,
+            },
+            rx,
+        )
+    }
+    pub fn committed(&self) -> bool {
+        self.committed
+    }
+    pub fn mark_open(&mut self) {
+        self.committed = true;
+    }
+    /// The route runner may also call this during a queue or send wait.
+    pub fn comment(&mut self, protocol: Protocol) {
+        if protocol != Protocol::Gemini
+            && let Some(tx) = &self.sender
+            && tx.try_send(Bytes::from_static(b": keepalive\n")).is_ok()
+        {
+            self.mark_open();
+        }
+    }
+}
+
+pub struct Passing {
+    pub status: u16,
+    pub headers: HeaderMap,
+    pub streaming: bool,
+    deliver: Box<dyn FnOnce(Done) -> Body + Send>,
+}
+type Done = Box<dyn FnOnce(Outcome) + Send>;
+impl Passing {
+    /// Install the callback before returning the body, including for an unpolled drop.
+    pub fn into_body(self, done: impl FnOnce(Outcome) + Send + 'static) -> Body {
+        (self.deliver)(Box::new(done))
+    }
+}
+
+pub async fn hold(_reply: reqwest::Response, _rules: HoldRules, _alive: &mut KeepAlive) -> Held {
+    todo!("implement the attempt reader before wiring the request path")
+}

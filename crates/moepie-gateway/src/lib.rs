@@ -7,6 +7,8 @@ mod diagnostics;
 mod discovery;
 mod gemini;
 mod history;
+#[doc(hidden)]
+pub mod hold;
 mod interactions;
 mod lineage;
 mod messages;
