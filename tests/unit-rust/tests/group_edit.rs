@@ -222,6 +222,26 @@ fn bulk_delete() {
     assert!(build(c).find("auto/x").is_some());
 }
 #[test]
+fn parent_edits() {
+    let s = snap(
+        json!({"groups":[{"id":"parent","members":["group/sub"]},{"id":"sub","members":["group/lost","group/loop","a/x"]},{"id":"loop","members":["group/sub","b/z"]}]}),
+    );
+    let mut parent = s.find("group/parent").unwrap().0.clone();
+    parent.name = "Edited".into();
+    let edited = build(s.save(parent.clone()).unwrap());
+    assert_eq!(edited.groups()[0].name, "Edited");
+    assert_eq!(
+        paths(edited.find("group/parent").unwrap().1),
+        ["b/z", "a/x"]
+    );
+    parent.members.push("group/lost".into());
+    assert!(s.check(parent).is_err());
+    assert_eq!(
+        s.check(group(json!({"id":"loop","members":["group/parent"]}))),
+        Err(Error::Invalid("circular group"))
+    );
+}
+#[test]
 fn classifier_validation() {
     let mut deep = empty();
     for i in 0..=9 {

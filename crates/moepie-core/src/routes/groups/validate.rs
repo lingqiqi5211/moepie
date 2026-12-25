@@ -182,8 +182,10 @@ impl Snapshot {
         Ok(g)
     }
     fn check_tree<'a>(&'a self, g: &'a Group, path: &mut Vec<&'a str>) -> Result<(), Error> {
+        // An unrelated cycle already on disk is cut during expansion. It
+        // must not prevent the owner from editing a parent of that cycle.
         if path.contains(&g.id.as_str()) {
-            return Err(Error::Invalid("circular group"));
+            return Ok(());
         }
         if path.len() > expand::MAX_DEPTH {
             return Err(Error::Invalid("group depth"));
@@ -191,11 +193,14 @@ impl Snapshot {
         path.push(&g.id);
         for m in &g.members {
             if let Some(id) = self.group_id(m) {
-                if path.contains(&id.as_str()) {
+                if path.first() == Some(&id.as_str()) {
                     return Err(Error::Invalid("circular group"));
                 }
-                let child = self.group(&id).ok_or(Error::Missing)?;
-                self.check_tree(child, path)?;
+                if let Some(child) = self.group(&id) {
+                    self.check_tree(child, path)?;
+                } else if path.len() == 1 {
+                    return Err(Error::Missing);
+                }
             }
         }
         path.pop();
