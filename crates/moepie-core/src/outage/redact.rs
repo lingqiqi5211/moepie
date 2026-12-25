@@ -7,7 +7,9 @@ use std::sync::LazyLock;
 static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
  r#"(?i)\b(?:x-[a-z0-9-]+|[a-z0-9]+-(?:type|length|encoding|language|agent|control|id|token|key|secret|policy|version|signature|location|authorization|request-id|request-key)|sec-[a-z0-9-]+|accept-[a-z0-9-]+|host|origin|referer|accept|headers?|authorization|cookie|connection|forwarded|trailer|via|proxy-authorization)["']*\s*[:=][^\r\n]*"#,
- r#"|(?P<label>(?:api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|password|secret|token|key)[\s"']*[:=]\s*["']?)(?P<value>[^\s"'&,}]+)"#,
+ r#"|(?P<field>\b(?:unrecognized|unexpected|unknown) key:\s*["'][a-z_]{1,32}["'])"#,
+ r#"|(?P<label>(?:api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|password|secret|token|key)[\s"']*[:=]\s*["']?)(?:bearer\s+)?[^\s"'&,}]+"#,
+ r#"|\b(?:api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|token|key)\s+(?:is\s+)?bearer\s+\S+"#,
  r#"|(?P<noun>\b(?:api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|secret|password|token|key)\s+(?:is\s+)?)(?P<word>[a-z0-9_.-]{6,})"#,
  r#"|\bbearer\s+\S+|\b(?:sk-|gh[pousr]_|github_pat_|AIza|eyJ)[a-z0-9_.-]+"#,
  r#"|https?://[^\s"']*[?@][^\s"']*|[a-z0-9_.%+-]+@[a-z0-9.-]+|(?P<run>[a-z0-9_+=-]{40,})"#,
@@ -25,7 +27,7 @@ fn api_path(s: &str) -> bool {
         && !s.contains(['?', '=', '@', '%'])
         && !s
             .split('/')
-            .any(|p| p.len() >= 20 && opaque(p, 40) && !p.contains('.'))
+            .any(|p| PRIVATE.is_match(p) || p.len() >= 20 && opaque(p, 40) && !p.contains('.'))
 }
 fn shown(s: &str) -> String {
     PRIVATE.replace_all(s, mask).into_owned()
@@ -38,13 +40,10 @@ fn tag(s: &str) -> bool {
 fn mask(m: &Captures<'_>) -> String {
     const HIDDEN: &str = "[redacted]";
     let raw = &m[0];
-    if let (Some(label), Some(value)) = (m.name("label"), m.name("value")) {
-        let bare = ["key", "token"].iter().any(|k| {
-            label.as_str().len() > k.len() && label.as_str().to_ascii_lowercase().starts_with(k)
-        });
-        if bare && !label.as_str().contains('=') && !opaque(value.as_str(), 20) {
-            return format!("{}{}", label.as_str(), shown(value.as_str()));
-        }
+    if m.name("field").is_some() {
+        return raw.into();
+    }
+    if let Some(label) = m.name("label") {
         return format!("{}{HIDDEN}", label.as_str());
     }
     if let (Some(noun), Some(word)) = (m.name("noun"), m.name("word")) {
