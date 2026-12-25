@@ -1,24 +1,28 @@
 use super::{history::MISSING, tools};
-use crate::{Protocol, ir::*, string};
+use crate::{Protocol, ir::*, quirks::Rules, string};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 /// Request a stream even for a JSON consumer. Both paths then use the same
 /// usage accounting, stop conditions and tool-call assembly.
 pub fn upstream(req: &Request, dest: Protocol, model: &str) -> Vec<u8> {
+    encode_for(req, dest, Rules::new("", "", model))
+}
+pub fn encode_for(req: &Request, dest: Protocol, rules: Rules<'_>) -> Vec<u8> {
+    let model = rules.model_name();
     if dest == Protocol::Gemini {
         return super::gemini::encode(req, model);
     }
     if dest == Protocol::Messages {
-        return super::messages::encode(req, model);
+        return super::messages::encode(req, model, rules.replay(dest));
     }
     let chat = dest == Protocol::Chat;
     let mut out = json!({"model":model,"stream":true});
     if chat {
-        out["messages"] = Value::Array(chat_messages(req));
+        out["messages"] = Value::Array(chat_messages(req, rules));
         out["stream_options"] = json!({"include_usage":true});
     } else {
-        out["input"] = Value::Array(responses_input(req));
+        out["input"] = Value::Array(responses_input(req, rules.replay(dest)));
         out["store"] = false.into();
         if !req.instructions.is_empty() {
             out["instructions"] = plain(&req.instructions).into();
@@ -68,6 +72,9 @@ pub fn upstream(req: &Request, dest: Protocol, model: &str) -> Vec<u8> {
         } else {
             out["response_format"] = format.clone();
         }
+    }
+    if chat {
+        rules.chat_settings(req, &mut out);
     }
     tools::write(req, dest, &mut out);
     serde_json::to_vec(&out).expect("JSON value")
@@ -155,7 +162,7 @@ fn content(parts: &[Part], chat: bool) -> Value {
     }
 }
 
-fn responses_input(req: &Request) -> Vec<Value> {
+fn responses_input(req: &Request, replay: bool) -> Vec<Value> {
     let mut out = Vec::new();
     let mut pending = Vec::new();
     let mut answers = HashSet::new();
@@ -199,6 +206,10 @@ fn responses_input(req: &Request) -> Vec<Value> {
                         pending.push(id);
                     }
                 }
+                Content::Thinking(s) if replay && !s.is_empty() => {
+                    flush(&mut out, &mut parts);
+                    out.push(json!({"type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":s}]}));
+                }
                 Content::Result {
                     call_id,
                     parts: result,
@@ -224,7 +235,7 @@ fn missing(out: &mut Vec<Value>, pending: &mut Vec<String>) {
     }
 }
 
-fn chat_messages(req: &Request) -> Vec<Value> {
+fn chat_messages(req: &Request, rules: Rules<'_>) -> Vec<Value> {
     let mut out = Vec::new();
     if !req.instructions.is_empty() {
         out.push(json!({"role":"system","content":plain(&req.instructions)}));
@@ -249,7 +260,9 @@ fn chat_messages(req: &Request) -> Vec<Value> {
                     } else {
                         id.clone()
                     };
-                    calls.push(json!({"id":id,"type":"function","function":{"name":name,"arguments":arguments}}));
+                    let mut call = json!({"id":id,"type":"function","function":{"name":name,"arguments":arguments}});
+                    rules.call(&mut call, part);
+                    calls.push(call);
                     pending.push(id);
                 }
             }
@@ -265,6 +278,7 @@ fn chat_messages(req: &Request) -> Vec<Value> {
             if !calls.is_empty() {
                 msg["tool_calls"] = Value::Array(calls);
             }
+            rules.assistant(&turn.parts, &mut msg);
             out.push(msg);
         } else {
             let before = out.len();

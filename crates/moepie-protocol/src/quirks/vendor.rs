@@ -128,6 +128,9 @@ impl<'a> Rules<'a> {
         }
     }
 
+    pub(crate) fn model_name(self) -> &'a str {
+        self.model
+    }
     pub fn prefill(self) -> Option<&'static str> {
         let local = self.vendor == Vendor::Local;
         if self.vendor == Vendor::DeepSeek

@@ -340,7 +340,7 @@ fn tools(out: &mut Value, req: &Request, boundary: &Value) {
     out["tool_choice"] = choice;
 }
 
-fn version(model: &str) -> (u32, u32) {
+pub(crate) fn version(model: &str) -> (u32, u32) {
     let lower = model.to_ascii_lowercase();
     let fields: Vec<_> = lower.split(|c: char| !c.is_ascii_alphanumeric()).collect();
     for (i, s) in fields.iter().enumerate() {
@@ -414,10 +414,23 @@ fn generation(out: &mut Value, req: &Request, model: &str) {
     }
 }
 
-pub(super) fn encode(req: &Request, model: &str) -> Vec<u8> {
+pub(super) fn encode(req: &Request, model: &str, replay: bool) -> Vec<u8> {
     let mut turns: Vec<Value> = Vec::new();
     for t in &req.turns {
-        let blocks: Vec<_> = t.parts.iter().filter_map(block).collect();
+        let blocks: Vec<_> = t
+            .parts
+            .iter()
+            .filter_map(|p| {
+                if replay
+                    && let Content::Thinking(s) = &p.content
+                    && !s.is_empty()
+                    && p.signature.as_ref().is_none_or(|x| x.issuer != "anthropic")
+                {
+                    return Some(json!({"type":"thinking","thinking":s}));
+                }
+                block(p)
+            })
+            .collect();
         if blocks.is_empty() {
             continue;
         }

@@ -217,16 +217,20 @@ pub(super) async fn generate(
         return error(StatusCode::BAD_GATEWAY, "no configured endpoint");
     };
     let load = |key: &str| provider.signatures.as_ref()?.load(key);
-    let (payload, tools) = if dest == client && (client != Protocol::Gemini || stream) {
-        let mut payload = match input {
+    let rules = Rules::new(url.host_str().unwrap_or_default(), "", &model.upstream);
+    let native_request = dest == client && (client != Protocol::Gemini || stream);
+    let (payload, tools) = if native_request {
+        let payload = match input {
             Some(input) => input.native(&model.upstream, client),
             None => body.to_vec(),
         };
-        if client == Protocol::Chat {
-            payload = moepie_protocol::signature::strip_chat(payload, load);
-        }
         let names = Names::native(client, &payload);
-        (payload, crate::translate::Tools::Native(names))
+        let tools = if client == Protocol::Chat && !stream && rules.collect_chat() {
+            crate::translate::Tools::Cross(names, Default::default())
+        } else {
+            crate::translate::Tools::Native(names)
+        };
+        (payload, tools)
     } else {
         let mut ir = match request::for_upstream(client, dest, body) {
             Ok(ir) => ir,
@@ -256,18 +260,30 @@ pub(super) async fn generate(
                 return error(StatusCode::BAD_REQUEST, "invalid input for translation");
             }
         };
-        // Every translated request needs the original call IDs. Only the
-        // Gemini encoder consumes the recovered Google signature.
+        // Restore call IDs before encoding, including Google-compatible Chat.
         moepie_protocol::gemini::restore(&mut ir, load);
+        rules.prepare(&mut ir, dest);
         (
-            request::upstream(&ir, dest, &model.upstream),
+            request::encode_for(&ir, dest, rules),
             crate::translate::Tools::Cross(Names::from_tools(&ir.tools), ir.aliases),
         )
     };
 
     // Construct a fresh request. Neither gateway credentials nor auxiliary
     // headers (cookies, working directories, proxy data) belong at the vendor.
-    let rules = Rules::new(url.host_str().unwrap_or_default(), "", &model.upstream);
+    let payload = if dest == Protocol::Chat && (native_request || rules.gemini_chat()) {
+        rules.signatures(payload, load)
+    } else {
+        payload
+    };
+    let payload = rules.body(
+        dest,
+        payload,
+        moepie_protocol::quirks::Options {
+            translated: !native_request,
+            ..Default::default()
+        },
+    );
     let mut target = url.clone();
     if let Some(path) = rules.mantle_path(url.path()) {
         target.set_path(&path);

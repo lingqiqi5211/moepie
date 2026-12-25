@@ -1,4 +1,9 @@
 //! API-key compatibility decisions. Keep transport and per-provider state in the gateway.
+mod body;
+mod history;
+mod messages;
+mod translation;
+pub use body::Options;
 mod headers;
 mod vendor;
 pub use headers::{Auth, both_refused, claude_header, coding_refused};
