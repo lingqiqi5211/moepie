@@ -368,6 +368,23 @@ async fn online_vendor_and_labs_updates_fall_back_independently() {
     assert_eq!(s.finish().await.len(), 6);
 }
 #[test]
+fn missing_labs_obeys_failure_backoff_then_resumes_six_hour_cadence() {
+    let mut s = Schedule::default();
+    let mut now = 21600;
+    assert!(!s.metadata_due(Some(at(0)), true, at(now - 1)));
+    assert!(s.metadata_due(Some(at(0)), true, at(now)));
+    for retry in [120, 240, 480, 960, 1920, 3600, 3600] {
+        assert_eq!(s.metadata_finished(false).as_secs(), retry as u64);
+        now += retry;
+        assert!(!s.metadata_due(Some(at(0)), true, at(now - 1)));
+        assert!(s.metadata_due(Some(at(0)), true, at(now)), "retry {retry}");
+    }
+    assert_eq!(s.metadata_finished(true).as_secs(), 3600);
+    assert!(!s.metadata_due(Some(at(0)), true, at(now + 21599)));
+    assert!(s.metadata_due(Some(at(0)), true, at(now + 21600)));
+}
+
+#[test]
 fn retry_windows_are_independent_and_respect_an_explicit_off() {
     assert_eq!(
         refresh_interval("1h30m").unwrap(),

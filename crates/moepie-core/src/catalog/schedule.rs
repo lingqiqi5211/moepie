@@ -131,7 +131,11 @@ impl Schedule {
     }
     pub fn metadata_due(&mut self, last: Option<Timestamp>, missing: bool, now: Timestamp) -> bool {
         let age = Duration::from_secs(if missing { 21600 } else { 86400 });
-        let threshold = if missing { age } else { self.retry };
+        let threshold = if missing && self.retry.is_zero() {
+            age
+        } else {
+            self.retry
+        };
         if !elapsed(now, last, age) || !elapsed(now, self.last_metadata, threshold) {
             return false;
         }
