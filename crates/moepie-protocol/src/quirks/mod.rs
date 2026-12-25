@@ -17,6 +17,8 @@ pub use recall::recall;
 mod messages;
 mod schema;
 mod translation;
+#[doc(hidden)]
+pub mod zen_free;
 pub use body::Options;
 mod headers;
 mod vendor;
