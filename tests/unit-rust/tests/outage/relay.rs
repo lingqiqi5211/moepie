@@ -84,3 +84,37 @@ fn refusal_headers() {
         assert!(d.rest.is_none());
     }
 }
+
+#[test]
+fn relayed_restrictions() {
+    for text in [
+        "WorkBuddy restricted this account for unusual activity; it stays out until WorkBuddy lifts that, which an appeal (Submit feedback in WorkBuddy) asks for",
+        "ZCode's risk control blocked this account for unusual activity (code 3012); it rests, and the group's other providers are used. If the ZCode app fails on this account too, only ZCode support can lift the block",
+    ] {
+        let body =
+            serde_json::json!({"error":{"message":format!("Remote magpie: {text}")}}).to_string();
+        for code in [403, 429, 502] {
+            for vendor in [Vendor::Other, Vendor::Remote] {
+                let d = decide(
+                    Target { vendor, ..target() },
+                    code,
+                    &body,
+                    now(),
+                    &RestTable::default(),
+                );
+                assert_eq!(d.reason, Reason::Restricted);
+                let r = d.rest.unwrap();
+                assert_eq!(
+                    r.scope(),
+                    if vendor == Vendor::Remote {
+                        Scope::Model
+                    } else {
+                        Scope::Account
+                    }
+                );
+                assert_eq!(r.until, now() + secs(7200));
+            }
+        }
+    }
+    assert_ne!(one(403, r#"{"code":11140}"#).reason, Reason::Restricted);
+}

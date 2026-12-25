@@ -93,13 +93,6 @@ fn vendor_scope() {
             Refused,
         ),
         (OpenCode, "", 401, "Model alpha is not supported", Unserved),
-        (
-            Zcode,
-            "",
-            403,
-            "ZCode's risk control blocked this account for unusual activity (code 3012)",
-            Restricted,
-        ),
     ] {
         let t = Target {
             vendor: v,

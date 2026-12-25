@@ -71,19 +71,12 @@ fn vendor_reason(t: Target<'_>, b: &ErrorBody) -> Option<Reason> {
             Some(Restricted)
         }
         Vendor::WorkBuddy
-            if t.account()
+            if code >= 400
+                && t.account()
                 && (WB_RESTRICTED_WORDS.is_match(s)
                     || [v, &v["data"], &v["error"]]
                         .iter()
-                        .any(|e| e["code"] == 11140 || e["code"] == "11140")
-                    || s.contains("WorkBuddy restricted this account for unusual activity")) =>
-        {
-            Some(Restricted)
-        }
-        Vendor::Zcode
-            if s.contains(
-                "ZCode's risk control blocked this account for unusual activity (code 3012)",
-            ) =>
+                        .any(|e| e["code"] == 11140 || e["code"] == "11140")) =>
         {
             Some(Restricted)
         }
@@ -125,6 +118,13 @@ fn generic(b: &ErrorBody) -> Reason {
     }
     if CUT_WORDS.is_match(s) {
         return Cut;
+    }
+    const RESTRICTIONS: [&str; 2] = [
+        "WorkBuddy restricted this account for unusual activity; it stays out until WorkBuddy lifts that, which an appeal (Submit feedback in WorkBuddy) asks for",
+        "ZCode's risk control blocked this account for unusual activity (code 3012); it rests, and the group's other providers are used. If the ZCode app fails on this account too, only ZCode support can lift the block",
+    ];
+    if code >= 400 && RESTRICTIONS.iter().any(|text| s.contains(text)) {
+        return Restricted;
     }
     if matches!(code, 400 | 413 | 422) && too_long(s) {
         return Overflow;
