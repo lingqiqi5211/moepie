@@ -1,4 +1,9 @@
 //! Stage 6 edits for Codex Responses traffic. No routing, sign-in or I/O.
+mod compact;
+pub use compact::{
+    InputMode, PreparedInput, compact_key, local_summary, local_turn, plain_compact, prepare_input,
+    previous_model,
+};
 mod ids;
 mod items;
 pub use items::instructions_after_input;
@@ -73,15 +78,22 @@ enum Action {
 }
 
 fn edit_items(root: &mut Object, mut change: impl FnMut(&mut Object) -> Action) -> bool {
+    edit_indexed(root, |_, item| change(item))
+}
+
+fn edit_indexed(root: &mut Object, mut change: impl FnMut(usize, &mut Object) -> Action) -> bool {
     let Some(mut items) = get::<List>(root, "input") else {
         return false;
     };
     let mut changed = false;
+    let mut index = 0;
     items.retain_mut(|raw| {
+        let at = index;
+        index += 1;
         let Ok(mut item) = serde_json::from_str(raw.get()) else {
             return true;
         };
-        let action = change(&mut item);
+        let action = change(at, &mut item);
         match action {
             Action::Keep => return true,
             Action::Update => *raw = to_raw_value(&item).expect("JSON item"),
