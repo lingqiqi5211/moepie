@@ -30,6 +30,25 @@ fn auto_identity() {
         s.public_ref("group/auto-m-1-2:high[1m]"),
         "auto/m-1.2:high[1m]"
     );
+    // Excluding the first provider also removes its influence on discovery order.
+    let mut cfg = Config::default();
+    cfg.set_skip(&["a".into()]);
+    let s = Snapshot::build(
+        inputs(
+            vec![
+                provider("a", &["x", "y"]),
+                provider("b", &["y", "x"]),
+                provider("c", &["x", "y"]),
+            ],
+            Preferences::default(),
+        ),
+        cfg,
+    );
+    assert_eq!(
+        s.groups().iter().map(|g| g.id.as_str()).collect::<Vec<_>>(),
+        ["auto-y", "auto-x"]
+    );
+    assert_eq!(s.find("auto/x").unwrap().0.members, ["b/x", "c/x"]);
 }
 #[test]
 fn auto_availability() {

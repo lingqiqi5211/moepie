@@ -71,17 +71,24 @@ impl Snapshot {
         }
         let mut buckets: HashMap<String, Vec<&Entry>> = HashMap::new();
         let mut seen = HashSet::new();
+        let mut first_visible = HashSet::new();
         let mut order = vec![];
         for e in &candidates {
             let key = catalog::same_model(self.merge(&e.provider, &e.model.id)).into_owned();
             if !seen.insert((key.clone(), &e.provider)) {
                 continue;
             }
+            // Stand-ins need the unfiltered membership. Only a participating
+            // provider can establish a group's position in the visible list.
             let bucket = buckets.entry(key.clone()).or_default();
-            if bucket.is_empty() {
+            bucket.push(e);
+            if bucket.len() == 2 {
+                self.all_auto
+                    .insert(format!("auto-{}", refs::slug(&key, false)));
+            }
+            if !skipped(e) && first_visible.insert(key.clone()) {
                 order.push(key)
             }
-            bucket.push(e);
         }
         let mut found = vec![];
         for key in order {
@@ -90,7 +97,6 @@ impl Snapshot {
                 continue;
             }
             let id = format!("auto-{}", refs::slug(&key, false));
-            self.all_auto.insert(id.clone());
             es.retain(|e| !skipped(e));
             if es.len() < 2 {
                 continue;
