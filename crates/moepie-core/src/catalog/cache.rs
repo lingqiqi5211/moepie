@@ -248,6 +248,17 @@ impl MetadataCache {
         api: &str,
         now: Timestamp,
     ) -> Result<SourcesResult, FetchError> {
+        self.refresh_if(f, api, now, || Ok(())).await
+    }
+    /// Check the host's current policy after the final download and validation,
+    /// before taking the cache write lock. No lock is held across the callback.
+    pub async fn refresh_if(
+        &self,
+        f: &Fetcher<'_>,
+        api: &str,
+        now: Timestamp,
+        before_publish: impl FnOnce() -> Result<(), FetchError>,
+    ) -> Result<SourcesResult, FetchError> {
         let _flight = Flight::begin(&self.busy)?;
         let file = self.file();
         let previous = previous(&file)?;
@@ -268,6 +279,7 @@ impl MetadataCache {
         }
         let metadata = sources.decode()?;
         let has_labs = sources.labs.is_some();
+        before_publish()?;
         publish(&file, sources, Sources::time)?;
         Ok(SourcesResult {
             metadata,
