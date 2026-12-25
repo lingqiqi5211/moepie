@@ -19,6 +19,15 @@ fn draft_validation() {
     assert_eq!(d.roles.len(), 1);
     assert_eq!(d.roles["b/z"], "spare");
     assert_eq!(d.summary, "OK");
+    let custom = s
+        .draft(
+            r#"{"members":["a/x"],"routing":"addon/choose"}"#,
+            &offered,
+            "",
+            None,
+        )
+        .unwrap();
+    assert_eq!(custom.group.routing, "addon/choose");
     assert!(d.group.routing.is_empty());
     for bad in [
         "no JSON",
@@ -84,6 +93,28 @@ fn draft_errors() {
     let e = fail(json!({"members":many})).to_string();
     assert!(e.contains("missing/7") && !e.contains("missing/8"));
 }
+#[test]
+fn incomplete_prices_use_model_size() {
+    let s = Snapshot::build(
+        inputs(
+            vec![provider("p", &["pro", "other", "mini"])],
+            Default::default(),
+        ),
+        Config::default(),
+    );
+    for (strong, cheap) in [(40., 0.), (0., 4.)] {
+        let prices = [
+            ("p/pro".into(), (strong, true)),
+            ("p/mini".into(), (cheap, false)),
+        ]
+        .into_iter()
+        .collect();
+        let t = s.templates(&prices, &[]);
+        assert_eq!(t[0].group.members, ["p/pro", "p/mini"]);
+        assert_eq!(t[1].group.members, ["p/mini", "p/pro"]);
+    }
+}
+
 #[test]
 fn template_choices() {
     let i = inputs(

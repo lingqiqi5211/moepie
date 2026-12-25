@@ -51,6 +51,20 @@ fn auto_identity() {
     assert_eq!(s.find("auto/x").unwrap().0.members, ["b/x", "c/x"]);
 }
 #[test]
+fn auto_ref_prefers_catalog_spelling() {
+    let mut i = inputs(
+        vec![provider("a", &["m-1-2"]), provider("b", &["m-1-2"])],
+        Preferences::default(),
+    );
+    i.metadata =
+        moepie_core::catalog::Metadata::parse(br#"{"vendor":{"models":{"m-1.2":{}}}}"#, None)
+            .unwrap()
+            .into();
+    let s = Snapshot::build(i, Config::default());
+    assert_eq!(s.public_ref("group/auto-m-1-2"), "auto/m-1.2");
+}
+
+#[test]
 fn auto_names() {
     let mut prefs = Preferences::default();
     prefs

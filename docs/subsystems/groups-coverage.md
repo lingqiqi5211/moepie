@@ -20,6 +20,8 @@ The table tracks the core library in `routes/groups`. Gateway model list scenari
 
 ## Test destinations
 
+`ultra_requires_max_and_is_never_duplicated` checks the published effort list and agent support after group caps. `incomplete_prices_use_model_size` checks both template orders with one unknown price. `draft_validation` preserves a qualified routing name. `auto_ref_prefers_catalog_spelling` checks that a matching catalog spelling wins over the first member's spelling.
+
 Each row gives the Rust test names under `tests/unit-rust/tests` for that file. The five `TestParse*` cases cover CLI syntax in `ruleparse.go` and belong to batch 9. Batch 9 also owns `RuleInZoneHere`, which fills in the local zone for a CLI rule with no explicit zone. `BenchmarkGroupEntries` and `BenchmarkGroupLooksHeld` measure Go hold caches. Rust builds entries and indexes once per snapshot. `snapshot_reuse` checks their lifetime. Timing the integrated request path belongs to 5d.
 
 | Go file and tests (without Test) | Rust tests or owner | Assertions and limits |

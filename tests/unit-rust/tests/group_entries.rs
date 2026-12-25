@@ -22,6 +22,25 @@ fn entries(v: serde_json::Value) -> Vec<GroupEntry> {
         .to_vec()
 }
 #[test]
+fn ultra_requires_max_and_is_never_duplicated() {
+    let prefs = from_value(json!({"modelEfforts":{"p/gpt-6-astra":["high","max"]}})).unwrap();
+    let inputs = inputs(vec![provider("p", &["gpt-6-astra"])], prefs);
+    let config = from_value(json!({"groups":[
+        {"id":"all","members":["p/gpt-6-astra"]},
+        {"id":"cap","members":["p/gpt-6-astra"],"levels":["high"]},
+        {"id":"top","members":["p/gpt-6-astra"],"levels":["max"]}
+    ]}))
+    .unwrap();
+    let snapshot = Snapshot::build(inputs, config);
+    let entries = snapshot.entries();
+    assert_eq!(entries[0].entry.model.efforts, ["high", "max", "ultra"]);
+    assert_eq!(entries[1].entry.model.efforts, ["high"]);
+    assert_eq!(entries[2].entry.model.efforts, ["max", "ultra"]);
+    assert!(!entries[1].agents_v2);
+    assert!(entries[2].agents_v2);
+}
+
+#[test]
 fn entry_reasoning() {
     let e = entries(json!([
     {"id":"both","members":["a/x","a/y","b/z"],"levels":["medium"]},
