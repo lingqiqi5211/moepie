@@ -414,7 +414,9 @@ fn generation(out: &mut Value, req: &Request, model: &str) {
     }
 }
 
-pub(super) fn encode(req: &Request, model: &str, replay: bool) -> Vec<u8> {
+pub(super) fn encode(req: &Request, rules: crate::quirks::Rules<'_>) -> Vec<u8> {
+    let model = rules.model_name();
+    let replay = rules.replay(crate::Protocol::Messages);
     let mut turns: Vec<Value> = Vec::new();
     for t in &req.turns {
         let blocks: Vec<_> = t
@@ -488,6 +490,7 @@ pub(super) fn encode(req: &Request, model: &str, replay: bool) -> Vec<u8> {
         out["system"] = json!([{"type":"text","text":system,"cache_control":sys}]);
     }
     generation(&mut out, req, model);
+    rules.translated_level(&mut out, req.effort.as_deref());
     tools(&mut out, req, &boundary);
     crate::wire::messages(&out).expect("validated request arguments")
 }

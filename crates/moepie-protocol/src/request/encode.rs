@@ -14,7 +14,7 @@ pub fn encode_for(req: &Request, dest: Protocol, rules: Rules<'_>) -> Vec<u8> {
         return super::gemini::encode(req, model);
     }
     if dest == Protocol::Messages {
-        return super::messages::encode(req, model, rules.replay(dest));
+        return super::messages::encode(req, rules);
     }
     let chat = dest == Protocol::Chat;
     let mut out = json!({"model":model,"stream":true});

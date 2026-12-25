@@ -232,6 +232,35 @@ fn messages_fit_budget_sampling_and_disabled_modes() {
         json!({"type":"adaptive","display":"omitted"})
     );
     assert!(v.get("top_k").is_none());
+    let limited = br#"{"input":"hello","max_output_tokens":8192,"reasoning":{"effort":"max"}}"#;
+    for (host, model) in [
+        ("api.deepseek.com", "deepseek-v4"),
+        ("api.z.ai", "glm-5.3"),
+        ("api.minimax.io", "MiniMax-M3.1-flash"),
+    ] {
+        let encode = |h| {
+            let r = Rules::new(h, "", model);
+            let mut ir = request::for_upstream(Responses, Messages, limited).unwrap();
+            r.prepare(&mut ir, Messages);
+            serde_json::from_slice::<Value>(&r.body(
+                Messages,
+                request::encode_for(&ir, Messages, r),
+                Options {
+                    translated: true,
+                    ..Default::default()
+                },
+            ))
+            .unwrap()
+        };
+        let v = encode(host);
+        assert_eq!(v["thinking"]["budget_tokens"], 7168);
+        assert_eq!(v["output_config"]["effort"], "max");
+        assert!(
+            encode(&format!("{host}.example"))
+                .get("output_config")
+                .is_none()
+        );
+    }
     let off = json!({"thinking":{"type":"disabled"},"output_config":{"effort":"max"}});
     let a = send(h, "claude-sonnet-5-5", Messages, off.clone());
     assert_eq!(a["thinking"]["type"], "between_tools");

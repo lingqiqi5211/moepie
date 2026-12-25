@@ -25,6 +25,31 @@ fn room(v: &mut Value) {
     }
 }
 
+fn output_effort(model: &str) -> bool {
+    ["glm-5.2", "glm-5.3", "minimax-m3.1-flash"]
+        .iter()
+        .any(|&m| {
+            model
+                .split_once(m)
+                .is_some_and(|(_, s)| s.is_empty() || s.starts_with(['-', '.', ':', '/', '[']))
+        })
+}
+
+impl Rules<'_> {
+    // Keep the requested level even when the client's token cap reduced the
+    // budget. Deriving it from the fitted budget would change max to medium.
+    pub(crate) fn translated_level(self, out: &mut Value, level: Option<&str>) {
+        if let Some(level) = level
+            && out["thinking"]["type"] == "enabled"
+            && (self.vendor == Vendor::DeepSeek
+                || !matches!(self.vendor, Vendor::Other | Vendor::Local)
+                    && output_effort(&self.model.to_ascii_lowercase()))
+        {
+            set_effort(out, level);
+        }
+    }
+}
+
 fn generation(r: Rules<'_>, v: &mut Value) {
     let model = r.model.to_ascii_lowercase();
     let version = request::version(&model);
@@ -69,11 +94,6 @@ fn generation(r: Rules<'_>, v: &mut Value) {
         remove(th, &["display"]);
     }
     if matches!(kind.as_str(), "enabled" | "adaptive") {
-        let marker = |m: &str| {
-            model
-                .split_once(m)
-                .is_some_and(|(_, s)| s.is_empty() || s.starts_with(['-', '.', ':', '/', '[']))
-        };
         let e = if level.is_empty() { budget } else { &level };
         if r.vendor == Vendor::DeepSeek {
             set_effort(
@@ -85,7 +105,7 @@ fn generation(r: Rules<'_>, v: &mut Value) {
                     _ => "",
                 },
             );
-        } else if marker("glm-5.2") || marker("glm-5.3") || marker("minimax-m3.1-flash") {
+        } else if output_effort(&model) {
             set_effort(v, e);
         }
     }
