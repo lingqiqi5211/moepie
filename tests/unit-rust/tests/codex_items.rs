@@ -107,6 +107,35 @@ fn instruction_order_and_cache() {
 }
 
 #[test]
+fn empty_base_keeps_one_client_instruction() {
+    let user = json!({"role":"user","content":"hi"});
+    let developer = json!({"role":"developer","type":"message","content":[{"type":"input_text","text":"client"}]});
+    for model in ["gpt-6.2-sol", "gpt-7", "gpt-6.1", "custom"] {
+        let raw = bytes(&json!({"model":model,"instructions":"client","input":[user]}));
+        let out = parse(account().account_body(raw, ""));
+        if matches!(model, "gpt-6.2-sol" | "gpt-7") {
+            assert!(out.get("instructions").is_none(), "{out}");
+            assert_eq!(out["input"], json!([developer, user]));
+        } else {
+            assert_eq!(out["instructions"], "client");
+            assert_eq!(out["input"], json!([user]));
+        }
+    }
+}
+
+#[test]
+fn cache_key_matches_go_control_escapes() {
+    for (content, expected) in [
+        ("a\u{8}b", "2668a5bd-bd65-6a41-3af3-bbe6e7ba5885"),
+        ("a\u{c}b", "ebf9131b-2563-89db-7e00-24490ddf7699"),
+        (r"a\bb\f", "1ea4968a-b920-dc19-1866-3c06c0766b7f"),
+    ] {
+        let body = json!({"model":"gpt-6-sol","input":[{"role":"user","content":content}]});
+        assert_eq!(prepare(body)["prompt_cache_key"], expected);
+    }
+}
+
+#[test]
 fn stateless_history() {
     let input = json!([1,{"role":"system","id":"a","status":"done"},{"type":"message","role":"system","status":"done"},{"type":"reasoning","status":"x"},{"type":"item_reference","id":"a"},{"type":"function_call_output","id":"n","namespace":"ns"},{"type":"custom_tool_call_output","call_id":"","id":"n"},{"type":"function_call_output","call_id":null,"id":"n"},{"type":"custom_tool_call_output","call_id":"x","output":{"foo":1}},{"type":"local_shell_call_output","output":"z"},{"type":"other","role":"system","status":"s","id":"a"}]);
     assert_eq!(

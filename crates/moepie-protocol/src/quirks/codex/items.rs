@@ -129,7 +129,7 @@ fn instructions(root: &mut Object, input: &mut List, base: &str) {
     }
     let mut prompt = base;
     if !own.trim().is_empty() {
-        if own.trim().split('\n').next() == base.trim().split('\n').next() {
+        if base.is_empty() || own.trim().split('\n').next() == base.trim().split('\n').next() {
             prompt = &own;
         } else {
             input.insert(0, message("developer", &own));
