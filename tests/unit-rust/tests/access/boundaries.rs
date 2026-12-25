@@ -76,8 +76,40 @@ fn a_model_called_auto_is_not_a_group() {
     let ms = g.fallbacks("relay");
     assert_eq!(groups::paths(&ms), ["relay/auto/x"]);
     assert_eq!(ms[0].path, ["auto/x"]);
-    for id in ["group/auto-x", "group/*"] {
-        assert!(!models(&s, &k, &[id]).allows_member(&g, &ms[0]), "{id}");
+    for id in ["group/auto-x", "group/*", "auto/x", "auto/*"] {
+        let w = models(&s, &k, &[id]);
+        assert!(!w.allows_candidate(&g, None, &ms[0], ""), "{id}");
+        assert!(!w.allows_member(&g, &ms[0]), "{id}");
+    }
+}
+
+#[test]
+fn a_bare_model_cannot_grant_another_provider_access() {
+    let (_h, s, k) = setup();
+    let inputs = groups::inputs(
+        vec![groups::provider("openrouter", &["openai/gpt-4"])],
+        Preferences::default(),
+    );
+    let config = serde_json::from_value(json!({"groups":[
+        {"id":"outer","members":["group/inner"]},
+        {"id":"inner","members":["openai/gpt-4"]}
+    ]}))
+    .unwrap();
+    let g = Snapshot::build(inputs, config);
+    let (root, ms) = g.find("group/outer").unwrap();
+    assert_eq!(groups::paths(ms), ["openrouter/openai/gpt-4"]);
+    let m = &ms[0];
+    assert_eq!(m.path, ["group/inner", "openai/gpt-4"]);
+    for (id, allowed) in [
+        ("openai/*", false),
+        ("openai/gpt-4", false),
+        ("openrouter/openai/gpt-4", true),
+        ("group/inner", true),
+        ("group/outer", true),
+    ] {
+        let w = models(&s, &k, &[id]);
+        assert_eq!(w.allows_candidate(&g, Some(root), m, ""), allowed, "{id}");
+        assert_eq!(w.allows_group(&g, root, ms), allowed, "{id}");
     }
 }
 

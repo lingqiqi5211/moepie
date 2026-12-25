@@ -25,6 +25,13 @@ request or socket turn. Use its groups for every policy decision in the plan.
   a serving account allowed by `allows_account`, passing `""` for an anonymous
   provider. Never infer permission from `accounts.is_empty()`. For internal
   side calls that bypass model checks, keep the account check.
+* **Intentional restriction.** 0.1.17 `memberAllowed` also checked the leaf
+  spelling of a route. A bare `openai/gpt-4` on `openrouter` could then match
+  `openai/*`, and `relay/auto/x` could match `auto/x`. Check the serving
+  provider's model and aliases, plus only groups traversed on the way to it
+  (`a_bare_model_cannot_grant_another_provider_access`,
+  `a_model_called_auto_is_not_a_group`). Root grants still require the caller
+  to supply that root. Account checks apply to both kinds of grant.
 * **Intentional restriction.** In 0.1.17 `foldAccounts` substitutes the parent's
   accounts when the two lists name a provider but have no common ID. This
   would grant the child new accounts. `blocked_providers` denies every account

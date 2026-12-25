@@ -165,13 +165,9 @@ impl Identity {
     /// Check model and nested group scope. The root group is not in Member.path.
     pub fn allows_member(&self, groups: &Snapshot, m: &Member) -> bool {
         self.allows_model(groups, &m.provider, &m.model)
-            || m.path.iter().any(|v| self.allows(groups, v))
-            // A parent may list a found group as auto/<model>. `via` has the
-            // groups that `path` went through, never a model with that name.
-            || m.path.iter().zip(&m.via).any(|(v, g)| {
-                v.trim_start().starts_with("auto/")
-                    && self.allows(groups, &format!("group/{}", g.id))
-            })
+            // A bare leaf like openai/gpt-4 can belong to another provider.
+            // Only groups actually traversed grant access by another name.
+            || m.via.iter().any(|g| self.names_group(groups, g))
     }
 
     /// `allows` takes a found group's auto/<model> too, unless a provider
