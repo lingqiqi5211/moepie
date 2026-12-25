@@ -1,2 +1,12 @@
 //! Routing configuration and request planning.
+pub mod admission;
 pub mod groups;
+mod order;
+mod plan;
+mod rules;
+mod samples;
+
+pub use order::{Mode, Order, Scheduler, Seat, Strategy};
+pub use plan::{Candidate, Plan, PlanRow, Planning, Pool, Skip, Skipped};
+pub use rules::{RuleHit, Turn, decide_rule};
+pub use samples::{Samples, Speed};
