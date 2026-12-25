@@ -156,18 +156,11 @@ pub fn classify(
 ) -> Option<Decision> {
     todo!()
 }
-pub fn retry_after(_headers: &HeaderMap, _now: Timestamp) -> Option<Duration> {
-    todo!()
-}
-pub fn cap_retry_after(_headers: &mut HeaderMap, _seconds: u32, _now: Timestamp) {
-    todo!()
-}
-pub fn token_floor(_message: &str) -> Option<u32> {
-    todo!()
-}
-pub fn with_token_floor(_body: &[u8], _floor: u32) -> Option<Vec<u8>> {
-    todo!()
-}
+mod timing;
+mod timing_words;
+pub use timing::{
+    cap_retry_after, held_clock, next_reset, resets_at, retry_after, token_floor, with_token_floor,
+};
 #[derive(Default)]
 pub struct RestTable {}
 impl RestTable {
