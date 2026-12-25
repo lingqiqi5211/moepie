@@ -27,7 +27,7 @@ mod wire;
 mod words;
 pub use body::{empty_reply, retry_headers, text_status};
 pub use classify::classify;
-pub use table::RestTable;
+pub use table::{ProbeQueue, RestTable};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureClass {
     Account,

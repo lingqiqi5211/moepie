@@ -415,31 +415,7 @@ impl Lists {
     }
 }
 
-/// Keep alongside the listener's RestTable under the same lock. `due` on
-/// that table takes all eligible claims at once. Retain excess and cancelled
-/// work here so neither consumes a backoff step. At most one pending claim
-/// per current rest, pruned on the next dispatch or dropped with the table.
-#[derive(Default)]
-pub struct ProbeQueue(std::collections::VecDeque<(String, Timestamp)>);
-impl ProbeQueue {
-    pub fn take(
-        &mut self,
-        table: &mut moepie_core::outage::RestTable,
-        now: Timestamp,
-        slots: usize,
-    ) -> Vec<(String, Timestamp)> {
-        self.0
-            .retain(|(key, until)| table.awaiting_probe(key, *until, now));
-        self.0.extend(table.due(now));
-        self.0.drain(..slots.min(self.0.len())).collect()
-    }
-    pub fn cancel(&mut self, key: String, until: Timestamp) {
-        let claim = (key, until);
-        if !self.0.contains(&claim) {
-            self.0.push_front(claim);
-        }
-    }
-}
+pub use moepie_core::outage::ProbeQueue;
 
 /// The listener delegates to ProbeQueue and RestTable under a short lock.
 /// Only it can resolve a stable rest key to a current credential.

@@ -41,8 +41,9 @@ impl Rest {
 /// One owner per gateway. The two indexes each have one item per rest in
 /// their pool. A flood of unknown models neither scans nor displaces other
 /// rests. Failure counts have their own lifetime, even after a rest ends.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct RestTable {
+    pending: ProbeQueue,
     pub(super) entries: HashMap<String, Rest>,
     expiry: Expiry,
     unknown: Expiry,
@@ -64,7 +65,43 @@ pub(super) fn probe_at(now: Timestamp, until: Timestamp, step: usize) -> Option<
 fn provider(key: &str) -> &str {
     key.split(['@', '#']).next().unwrap_or(key)
 }
+/// Keep alongside the listener's RestTable under the same lock. `due` on
+/// that table takes all eligible claims at once. Retain excess and cancelled
+/// work here so neither consumes a backoff step. At most one pending claim
+/// per current rest, pruned on the next dispatch or dropped with the table.
+#[derive(Default, Clone)]
+pub struct ProbeQueue(std::collections::VecDeque<(String, Timestamp)>);
+impl ProbeQueue {
+    pub fn take(
+        &mut self,
+        table: &mut RestTable,
+        now: Timestamp,
+        slots: usize,
+    ) -> Vec<(String, Timestamp)> {
+        self.0
+            .retain(|(key, until)| table.awaiting_probe(key, *until, now));
+        self.0.extend(table.due(now));
+        self.0.drain(..slots.min(self.0.len())).collect()
+    }
+    pub fn cancel(&mut self, key: String, until: Timestamp) {
+        let claim = (key, until);
+        if !self.0.contains(&claim) {
+            self.0.push_front(claim);
+        }
+    }
+}
+
 impl RestTable {
+    pub fn claim_probes(&mut self, now: Timestamp, slots: usize) -> Vec<(String, Timestamp)> {
+        let mut queue = std::mem::take(&mut self.pending);
+        let jobs = queue.take(self, now, slots);
+        self.pending = queue;
+        jobs
+    }
+    pub fn cancel_probe(&mut self, key: String, until: Timestamp) {
+        self.pending.cancel(key, until);
+    }
+
     /// Keys held in memory, across every map.
     pub fn size(&self) -> usize {
         self.entries.len()
