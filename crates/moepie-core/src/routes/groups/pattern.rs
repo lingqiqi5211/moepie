@@ -59,14 +59,23 @@ impl Group {
     }
 }
 impl Snapshot {
-    pub fn pattern_hits(&self, g: &Group) -> Vec<usize> {
+    /// Report each original expression separately. An unsupported expression
+    /// in an imported file must be distinguishable from a valid empty match.
+    pub fn pattern_report<'a>(&self, g: &'a Group) -> Vec<(&'a str, Result<usize, Error>)> {
         g.patterns
             .iter()
             .map(|p| {
-                compile(p).map_or(0, |x| {
-                    self.models.iter().filter(|e| x.is_match(&e.id)).count()
-                })
+                let hits =
+                    compile(p).map(|x| self.models.iter().filter(|e| x.is_match(&e.id)).count());
+                (p.as_str(), hits)
             })
+            .collect()
+    }
+    /// Count-only view for validated patterns. Use `pattern_report` for files.
+    pub fn pattern_hits(&self, g: &Group) -> Vec<usize> {
+        self.pattern_report(g)
+            .into_iter()
+            .map(|(_, hits)| hits.unwrap_or_default())
             .collect()
     }
     pub(super) fn matches(&self, g: &Group) -> Vec<String> {

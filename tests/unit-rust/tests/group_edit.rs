@@ -60,6 +60,22 @@ fn pattern_members() {
     assert!(t.find("group/none").unwrap().1.is_empty());
 }
 #[test]
+fn unsupported_patterns() {
+    let patterns = [r"re:a/\p{Han}+", r"re:\Qa/x\E", "missing/*", "a/y*"];
+    let s = snap(json!({"groups":[{"id":"old","match":patterns}]}));
+    let (g, ms) = s.find("group/old").unwrap();
+    assert_eq!(paths(ms), ["a/y"]);
+    assert_eq!(s.config().groups[0].patterns, patterns);
+    let report = s.pattern_report(g);
+    assert_eq!(report.iter().map(|r| r.0).collect::<Vec<_>>(), patterns);
+    assert!(report[0].1.is_err() && report[1].1.is_err());
+    assert_eq!(report[2].1, Ok(0));
+    assert_eq!(report[3].1, Ok(1));
+    assert!(s.check(g.clone()).is_err());
+    let cfg = s.rename("old", "renamed").unwrap();
+    assert_eq!(cfg.groups[0].patterns, patterns);
+}
+#[test]
 fn pattern_placement() {
     let s = empty();
     let g = group(json!({"id":"g","members":["b/z"],"match":["a/*"],"placed":["a/y","b/z","a/x"]}));
