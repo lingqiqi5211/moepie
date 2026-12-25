@@ -22,7 +22,13 @@ pub fn build(
     }
     if !level.is_empty() {
         level = if !levels.is_empty() {
-            nearest(&level, levels).into()
+            if level == "ultra" {
+                let offered: Vec<_> = levels.iter().filter(|s| *s != "ultra").cloned().collect();
+                let want = request::normalized_effort(&level).expect("known effort");
+                nearest(&want, &offered).into()
+            } else {
+                nearest(&level, levels).into()
+            }
         } else {
             match level.as_str() {
                 "low" | "medium" => level,

@@ -12,15 +12,15 @@ pub fn parameters(root: &Value) -> Value {
     }
     Walker {
         root,
-        stack: Vec::new(),
+        expanding: HashSet::new(),
         left: 16384,
     }
-    .walk(root, 0)
+    .walk(root, 0, "")
 }
 
 struct Walker<'a> {
     root: &'a Value,
-    stack: Vec<*const Value>,
+    expanding: HashSet<String>,
     left: usize,
 }
 
@@ -103,7 +103,26 @@ impl<'a> Walker<'a> {
         }
         .filter(|v| v.is_object())
     }
-    fn walk(&mut self, v: &Value, depth: usize) -> Value {
+    fn reference(&mut self, r: &str, depth: usize, path: &str) -> Value {
+        let Some(target) = self.lookup(r).filter(|t| t.is_object() || t.is_boolean()) else {
+            return json!({"type":"object"});
+        };
+        let pointer = r.strip_prefix('#');
+        let ancestor = pointer.is_some_and(|p| {
+            path == p
+                || path
+                    .strip_prefix(p)
+                    .is_some_and(|tail| tail.starts_with('/'))
+        });
+        if ancestor || !self.expanding.insert(r.to_owned()) {
+            let ty = kind(target);
+            return json!({"type":if ty.is_empty(){"object"}else{ty}});
+        }
+        let value = self.walk(target, depth + 1, pointer.unwrap_or(path));
+        self.expanding.remove(r);
+        value
+    }
+    fn walk(&mut self, v: &Value, depth: usize, path: &str) -> Value {
         if depth > 32 || self.left == 0 {
             return json!({"type":"object"});
         }
@@ -113,39 +132,29 @@ impl<'a> Walker<'a> {
                 Value::Bool(true) => json!({}),
                 Value::Bool(false) => Value::Null,
                 Value::Array(a) => {
-                    Value::Array(a.iter().map(|v| self.walk(v, depth + 1)).collect())
+                    Value::Array(a.iter().map(|v| self.walk(v, depth + 1, path)).collect())
                 }
                 _ => v.clone(),
             };
         }
-        self.stack.push(std::ptr::from_ref(v));
-        let out = if let Some(r) = v["$ref"].as_str() {
-            match self.lookup(r) {
-                Some(t) if self.stack.contains(&std::ptr::from_ref(t)) => {
-                    let ty = kind(t);
-                    json!({"type":if ty.is_empty(){"object"}else{ty}})
-                }
-                Some(t) if t.is_object() || t.is_boolean() => self.walk(t, depth + 1),
-                _ => json!({"type":"object"}),
-            }
+        if let Some(r) = v["$ref"].as_str() {
+            self.reference(r, depth, path)
         } else if v["allOf"].is_array() {
-            let merged = self.all(v, depth);
-            self.walk(&merged, depth + 1)
+            let merged = self.all(v, depth, path);
+            self.walk(&merged, depth + 1, path)
         } else if v["anyOf"].is_array() || v["oneOf"].is_array() {
             if shaped(v) {
                 let merged = self.union(v);
-                self.walk(&merged, depth + 1)
+                self.walk(&merged, depth + 1, path)
             } else {
-                self.pick(v, depth)
+                self.pick(v, depth, path)
             }
         } else {
-            self.fields(v, depth)
-        };
-        self.stack.pop();
-        out
+            self.fields(v, depth, path)
+        }
     }
 
-    fn all(&mut self, v: &Value, depth: usize) -> Value {
+    fn all(&mut self, v: &Value, depth: usize, path: &str) -> Value {
         let mut out = v.clone();
         out.as_object_mut().unwrap().remove("allOf");
         let mut required = names(v);
@@ -153,7 +162,7 @@ impl<'a> Walker<'a> {
             if let Some(s) = self.resolve(b) {
                 required.extend(names(s));
             }
-            let Value::Object(branch) = self.walk(b, depth + 1) else {
+            let Value::Object(branch) = self.walk(b, depth + 1, &format!("{path}/allOf")) else {
                 continue;
             };
             for (k, val) in branch {
@@ -209,14 +218,17 @@ impl<'a> Walker<'a> {
         out
     }
 
-    fn pick(&mut self, v: &Value, depth: usize) -> Value {
-        let branches = v["anyOf"]
-            .as_array()
-            .unwrap_or_else(|| v["oneOf"].as_array().unwrap());
+    fn pick(&mut self, v: &Value, depth: usize, path: &str) -> Value {
+        let key = if v["anyOf"].is_array() {
+            "anyOf"
+        } else {
+            "oneOf"
+        };
+        let branches = array(&v[key]);
         let mut out = branches
             .iter()
             .find(|b| b.is_object() && b["type"] != "null")
-            .map(|b| self.walk(b, depth + 1))
+            .map(|b| self.walk(b, depth + 1, &format!("{path}/{key}")))
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({}));
         if out["description"].is_null() && v["description"].is_string() {
@@ -231,7 +243,7 @@ impl<'a> Walker<'a> {
         out
     }
 
-    fn fields(&mut self, v: &Value, depth: usize) -> Value {
+    fn fields(&mut self, v: &Value, depth: usize, path: &str) -> Value {
         let mut out = json!({});
         let ty = kind(v);
         if !ty.is_empty() {
@@ -288,7 +300,8 @@ impl<'a> Walker<'a> {
                     if name.is_empty() {
                         continue;
                     }
-                    let item = self.walk(s, depth + 1);
+                    let segment = name.replace('~', "~0").replace('/', "~1");
+                    let item = self.walk(s, depth + 1, &format!("{path}/properties/{segment}"));
                     if !item.is_null() {
                         fields.insert(name.clone(), item);
                     }
@@ -307,14 +320,15 @@ impl<'a> Walker<'a> {
             );
         }
         if ty == "array" {
-            let items = self.walk(&v["items"], depth + 1);
+            let path = format!("{path}/items");
+            let items = self.walk(&v["items"], depth + 1, &path);
             if v.get("items").is_some() && items.is_null() {
                 out["maxItems"] = 0.into();
                 out["items"] = json!({});
             } else if items.is_array() || items.is_null() {
                 out["items"] = tuple(&items)
                     .cloned()
-                    .or_else(|| tuple(&v["prefixItems"]).map(|p| self.walk(p, depth + 1)))
+                    .or_else(|| tuple(&v["prefixItems"]).map(|p| self.walk(p, depth + 1, &path)))
                     .unwrap_or_else(|| json!({}));
             } else {
                 out["items"] = items;

@@ -111,9 +111,12 @@ pub(super) struct Written {
     pub tools: bool,
 }
 impl Written {
+    pub fn take_tail(&mut self) -> Option<String> {
+        (!self.held.is_empty()).then(|| std::mem::take(&mut self.held))
+    }
     pub fn flush(&mut self, out: &mut Vec<Value>) {
-        if !self.held.is_empty() {
-            out.push(json!({"text":std::mem::take(&mut self.held)}));
+        if let Some(text) = self.take_tail() {
+            out.push(json!({"text":text}));
         }
     }
     pub fn finish(&mut self, message: &str, out: &mut Vec<Value>) {

@@ -18,6 +18,8 @@ mod history_cases;
 mod parameters_cases;
 #[path = "code_assist/replies.rs"]
 mod reply_cases;
+#[path = "code_assist/review.rs"]
+mod review;
 
 fn parse(v: Value) -> Request {
     request::for_upstream(Gemini, Gemini, v.to_string().as_bytes()).unwrap()

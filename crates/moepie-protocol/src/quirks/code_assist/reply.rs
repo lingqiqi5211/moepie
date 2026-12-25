@@ -2,10 +2,10 @@
 //! caller's buffer. A clean end still needs a candidate finish reason.
 use super::written::Written;
 use crate::{
-    Protocol, gemini,
+    Protocol, array, gemini,
     ir::{Event, Opaque},
     reply::{self, Decoder, Error},
-    sse, string,
+    sse, string, wire,
 };
 use serde_json::{Value, json};
 
@@ -83,21 +83,59 @@ impl Reply {
     }
 }
 
+// Google can serialize a successful RPC status with all defaults present.
+// Explicit failure markers are still checked by the shared decoder.
+fn empty_status(v: &Value) -> bool {
+    match v {
+        Value::Number(n) => n.as_f64() == Some(0.0),
+        Value::Array(a) => a.is_empty(),
+        Value::Object(m) => m.values().all(empty_status),
+        Value::Null | Value::Bool(false) => true,
+        _ => v == "",
+    }
+}
+
+fn envelope(data: &[u8]) -> Result<Value, Error> {
+    let mut v = wire::parse(data, Protocol::Gemini).map_err(|_| Error::Invalid)?;
+    for path in ["/error", "/response/error"] {
+        if let Some(status) = v.pointer_mut(path)
+            && empty_status(status)
+        {
+            *status = Value::Null;
+        }
+    }
+    Ok(v)
+}
+
 impl State {
     fn end(&mut self, out: &mut Vec<Event>) -> Result<(), Error> {
+        if self.decoder.gemini.stopped
+            && let Some(text) = self.calls.take_tail()
+        {
+            out.extend(self.decoder.check_reply(vec![Event::Text(text)])?);
+        }
         out.extend(self.decoder.eof()?);
         self.done = true;
         Ok(())
     }
     fn chunk(&mut self, data: &[u8], out: &mut Vec<Event>) -> Result<(), Error> {
-        let mut v = self.decoder.object(data)?;
+        let mut v = self.decoder.prepare_object(envelope(data)?)?;
         let root = if v["response"].is_object() {
             &mut v["response"]
         } else {
             &mut v
         };
-        self.model
-            .get_or_insert_with(|| string(&root["modelVersion"]).to_owned());
+        // Reject the whole malformed chunk before touching buffered text or model state.
+        if array(&root["candidates"])
+            .iter()
+            .any(|c| !c["content"].is_null() && !c["content"].is_object())
+        {
+            return Ok(());
+        }
+        let model = string(&root["modelVersion"]);
+        if !model.is_empty() {
+            self.model.get_or_insert_with(|| model.to_owned());
+        }
         let mut events = Vec::new();
         let mut signatures = std::collections::VecDeque::new();
         if let Some(Value::Array(candidates)) = root.get_mut("candidates") {
@@ -106,7 +144,7 @@ impl State {
             let mut stopped = self.decoder.gemini.stopped;
             for mut c in std::mem::take(candidates) {
                 if c.is_object() {
-                    self.candidate(&mut c, &mut signatures);
+                    self.candidate(&mut c, &mut signatures, stopped);
                     let reason = string(&c["finishReason"]);
                     if !stopped
                         && matches!(reason, "MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL")
@@ -125,9 +163,6 @@ impl State {
             }
         }
         self.decoder.gemini(root, &mut events)?;
-        events.retain(|e| {
-            !matches!(e, Event::Search(_)) || !std::mem::replace(&mut self.searched, true)
-        });
         for e in &mut events {
             if let Event::TextSignature(sig) = e
                 && signatures.pop_front() == Some(true)
@@ -141,7 +176,12 @@ impl State {
         out.extend(self.decoder.check_reply(events)?);
         Ok(())
     }
-    fn candidate(&mut self, c: &mut Value, signatures: &mut std::collections::VecDeque<bool>) {
+    fn candidate(
+        &mut self,
+        c: &mut Value,
+        signatures: &mut std::collections::VecDeque<bool>,
+        stopped: bool,
+    ) {
         let mut out = Vec::new();
         if let Some(Value::Array(parts)) = c.pointer_mut("/content/parts") {
             for part in std::mem::take(parts) {
@@ -180,8 +220,22 @@ impl State {
                 }
             }
         }
-        let reason = string(&c["finishReason"]);
-        if !reason.is_empty() || c["groundingMetadata"].is_object() {
+        let search = if self.searched {
+            if let Some(meta) = c.get_mut("groundingMetadata") {
+                *meta = Value::Null;
+            }
+            false
+        } else {
+            let meta = &c["groundingMetadata"];
+            array(&meta["webSearchQueries"])
+                .iter()
+                .any(Value::is_string)
+                || array(&meta["groundingChunks"])
+                    .iter()
+                    .any(|h| !string(&h["web"]["uri"]).is_empty())
+        };
+        self.searched |= search;
+        if search || !stopped && !string(&c["finishReason"]).is_empty() {
             self.calls.flush(&mut out);
         }
         if !out.is_empty() {

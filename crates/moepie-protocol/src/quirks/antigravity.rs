@@ -52,12 +52,17 @@ fn tool(part: &mut Value) {
 fn images(parts: &mut Vec<Value>) {
     let mut iter = std::mem::take(parts).into_iter().peekable();
     let mut after = Vec::new();
+    let mut files = Vec::new();
     while let Some(p) = iter.next() {
         let fr = &p["functionResponse"];
         let mut media = Vec::new();
         while let Some(item) = iter.next_if(|v| v["functionResponse"].is_null()) {
-            if !string(&item["inlineData"]["mimeType"]).starts_with("audio/") {
+            let data = item.get("inlineData").unwrap_or(&item["fileData"]);
+            let mime = string(&data["mimeType"]);
+            if mime.starts_with("image/") {
                 media.push(item);
+            } else if !mime.starts_with("audio/") {
+                files.push(item);
             }
         }
         if !media.is_empty() {
@@ -77,6 +82,7 @@ fn images(parts: &mut Vec<Value>) {
         parts.push(p);
     }
     parts.extend(after);
+    parts.extend(files);
 }
 
 pub(super) fn adapt(body: &mut Value, claude: bool) {
@@ -100,16 +106,28 @@ pub(super) fn adapt(body: &mut Value, claude: bool) {
     let Some(turns) = body["contents"].as_array_mut() else {
         return;
     };
-    let mut iter = std::mem::take(turns).into_iter().peekable();
-    while let Some(mut turn) = iter.next() {
-        let parts = turn["parts"].as_array_mut().unwrap();
+    let mut result_turn = false;
+    for mut turn in std::mem::take(turns) {
+        let user = turn["role"] == "user";
+        let Some(parts) = turn.get_mut("parts").and_then(Value::as_array_mut) else {
+            continue;
+        };
         parts.iter_mut().for_each(tool);
-        if claude && parts[0]["functionResponse"].is_object() {
+        let results = claude
+            && parts
+                .first()
+                .is_some_and(|p| p["functionResponse"].is_object());
+        if results {
             images(parts);
-            if let Some(mut next) = iter.next_if(|n| n["role"] == "user") {
-                parts.append(next["parts"].as_array_mut().unwrap());
-            }
         }
-        turns.push(turn);
+        if result_turn
+            && user
+            && let Some(previous) = turns.last_mut()
+        {
+            previous["parts"].as_array_mut().unwrap().append(parts);
+        } else {
+            result_turn = results;
+            turns.push(turn);
+        }
     }
 }

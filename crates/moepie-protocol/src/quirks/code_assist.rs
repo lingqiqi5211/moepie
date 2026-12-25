@@ -21,6 +21,7 @@ pub enum Account<'a> {
 pub fn build(mut req: Request, account: Account<'_>, sent: &str, wire_name: &str) -> Vec<u8> {
     let model = sent.to_ascii_lowercase();
     let claude = model.contains("claude");
+    let levels = request::gemini::generation(&model) >= 3 || model.starts_with("gemini-pro-agent");
     req.generation.retain(|k, _| k == "imageConfig");
     if let Account::Antigravity {
         tier,
@@ -31,7 +32,8 @@ pub fn build(mut req: Request, account: Account<'_>, sent: &str, wire_name: &str
         if !claude {
             req.max_tokens = None;
         }
-        if let Some(level) = tier.filter(|v| !v.is_empty())
+        if levels
+            && let Some(level) = tier.filter(|v| !v.is_empty())
             && (req.effort.is_some() || req.thinking == Some(true))
         {
             req.effort = Some(level.into());
@@ -40,7 +42,7 @@ pub fn build(mut req: Request, account: Account<'_>, sent: &str, wire_name: &str
     // A catalog can fit an off request back to minimal. Gemini 3 text
     // models take low in that case, image variants can require high.
     match req.effort.as_deref() {
-        Some("none" | "minimal") if !request::gemini::draws(sent) => {
+        Some("none" | "minimal") if !levels || !request::gemini::draws(sent) => {
             req.effort = Some("low".into())
         }
         Some("light") => req.effort = Some("low".into()),
@@ -62,7 +64,8 @@ pub fn build(mut req: Request, account: Account<'_>, sent: &str, wire_name: &str
     }
     if let Account::Antigravity { tier, .. } = account {
         antigravity::adapt(&mut body, claude);
-        if tier == Some("minimal")
+        if levels
+            && tier == Some("minimal")
             && body["generationConfig"]["thinkingConfig"]["thinkingLevel"].is_string()
         {
             body["generationConfig"]["thinkingConfig"]["thinkingLevel"] =

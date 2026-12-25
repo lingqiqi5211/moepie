@@ -1,7 +1,7 @@
 use super::*;
 
 fn chunk(parts: Value, reason: &str) -> Value {
-    json!({"responseId":"rid","modelVersion":"sent","candidates":[{"content":{"parts":parts},"finishReason":reason}]})
+    json!({"responseId":"rid","candidates":[{"content":{"parts":parts},"finishReason":reason}]})
 }
 fn read(v: &Value) -> Result<Vec<Event>, Error> {
     Reply::new(Chat, "seed").whole(v.to_string().as_bytes())
@@ -15,7 +15,7 @@ fn stream(parts: &[Value]) -> Vec<Event> {
         }
     }
     reply.read(None, &mut events).unwrap();
-    assert_eq!(reply.model(), Some("sent"));
+    assert_eq!(reply.model(), None);
     events
 }
 #[test]
