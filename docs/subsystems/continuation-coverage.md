@@ -29,6 +29,17 @@ Use these short names for the longer tests.
 | `continuation.go`, `prefill.go` | Protocol ends and cut detection, plus automatic upstream attempts to continue text. | Existing codecs and 3a for the client stream, 3b for vendor modes, 5 for retry policy. |
 | `codex_backend.go`, `codex_socket.go`, `codex_socket_keep.go` | ChatGPT account turn over an upstream WebSocket, reuse and HTTP fallback. | 3c. No upstream socket for ordinary HTTP providers. |
 
+The additional boundary checks pin six cases independently of helper calculations.
+
+| Behavior | Rust test |
+| --- | --- |
+| Charge each handle a fixed 384 bytes and its UTF-8 key length | `history_charges_384_bytes_plus_the_utf8_key_even_for_an_empty_turn` |
+| Strip top-level generate even on an actual generation | `generate_true_is_only_a_socket_control` |
+| Limit the sum of queued messages and accept exact capacity | `queue_limit_counts_all_frames_and_allows_exactly_the_budget` |
+| A delivered call requires a nonempty call_id | `missing_call_id_cannot_commit_an_interrupted_step` |
+| Return the current refusal's Retry-After in the error frame | `retry_after_reaches_only_the_refused_socket_turn` |
+| Listener shutdown waits until the active turn finishes, without starting queued work | `server_shutdown_waits_for_the_active_socket_before_returning` |
+
 ## HTTP and client sockets
 
 | Test file and Go test | Assertion | Rust check or owner |

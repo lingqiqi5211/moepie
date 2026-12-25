@@ -17,6 +17,23 @@ fn local() -> IpAddr {
 }
 
 #[test]
+fn history_charges_384_bytes_plus_the_utf8_key_even_for_an_empty_turn() {
+    let mut store = Store::default();
+    let now = Instant::now();
+    let first = key(local(), "aaa");
+    let other = key(local(), "中x");
+    let cap = 384 * 2 + 3 + 4;
+    store.put(first.clone(), entry(now, vec![]), 0, cap);
+    assert_eq!(store.bytes, 387);
+    store.put(other.clone(), entry(now, vec![]), 0, cap);
+    assert_eq!(store.bytes, cap);
+    store.put(key(local(), "b"), entry(now, vec![]), 0, cap);
+    assert!(store.get(&first, now).is_none());
+    assert!(store.get(&other, now).is_some());
+    assert_eq!(store.bytes, 388 + 385);
+}
+
+#[test]
 fn history_expires_evicts_and_charges_shared_input_until_its_last_owner() {
     let mut store = Store::default();
     let now = Instant::now();

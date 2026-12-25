@@ -282,6 +282,48 @@ async fn interrupted_text_is_discarded_and_only_current_instructions_reach_the_p
 }
 
 #[tokio::test]
+async fn generate_true_is_only_a_socket_control() {
+    let mut f = Fixture::start().await;
+    let mut ws = f.connect().await;
+    let mut req = turn("go", None);
+    req["generate"] = true.into();
+    req["metadata"] = json!({"generate":"user data"});
+    send(&mut ws, req).await;
+    let (_, q, reply) = f.call().await;
+    assert!(q.get("generate").is_none());
+    assert_eq!(q["metadata"]["generate"], "user data");
+    reply.send(sse(complete("ok")).0).unwrap();
+    assert_eq!(next(&mut ws).await["type"], "response.completed");
+}
+
+#[tokio::test]
+async fn retry_after_reaches_only_the_refused_socket_turn() {
+    let mut f = Fixture::start().await;
+    let mut ws = f.connect().await;
+    for delay in [Some("37"), None] {
+        send(&mut ws, turn("try", None)).await;
+        let (_, _, reply) = f.call().await;
+        let mut error = Response::builder()
+            .status(429)
+            .header("content-type", "application/json");
+        if let Some(delay) = delay {
+            error = error.header("retry-after", delay);
+        }
+        reply
+            .send(
+                error
+                    .body(Body::from(r#"{"error":{"message":"slow down"}}"#))
+                    .unwrap(),
+            )
+            .unwrap();
+        let event = next(&mut ws).await;
+        assert_eq!(event["type"], "error");
+        assert_eq!(event["status"], 429);
+        assert_eq!(event["headers"]["retry-after"].as_str(), delay);
+    }
+}
+
+#[tokio::test]
 async fn invalid_completed_event_closes_the_socket() {
     let mut f = Fixture::start().await;
     let mut ws = f.connect().await;
@@ -379,6 +421,67 @@ async fn drain_closes_idle_and_finishes_only_the_active_turn() {
     assert_eq!(next(&mut ws).await["type"], "response.completed");
     assert_eq!(close_code(&mut ws).await, 1001);
     within(f.sockets.empty()).await;
+}
+
+#[tokio::test]
+async fn server_shutdown_waits_for_the_active_socket_before_returning() {
+    let up = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = format!("http://{}/v1", up.local_addr().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.json");
+    std::fs::write(
+        &path,
+        json!({"providers":[{"id":"r","models":["m"],"responses":root}]}).to_string(),
+    )
+    .unwrap();
+    let (tx, mut rx) = mpsc::channel(2);
+    let mock = Router::new().fallback(post(move || {
+        let (r, up) = sse(created("active"));
+        tx.try_send(up).unwrap();
+        async move { r }
+    }));
+    let upstream = tokio::spawn(axum::serve(up, mock).into_future());
+    let addr = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let url = format!("ws://{addr}/responses");
+    let (stop, stopped) = oneshot::channel();
+    let mut server = tokio::spawn(moepie_server::serve(addr, Some(path), async {
+        let _ = stopped.await;
+    }));
+    let mut ws = within(async {
+        loop {
+            if let Ok((ws, _)) = connect_async(&url).await {
+                break ws;
+            }
+            assert!(!server.is_finished());
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let (mut idle, _) = within(connect_async(&url)).await.unwrap();
+    send(&mut ws, turn("busy", None)).await;
+    let stream = within(rx.recv()).await.unwrap();
+    assert_eq!(next(&mut ws).await["type"], "response.created");
+    send(&mut ws, turn("queued", None)).await;
+    send(
+        &mut ws,
+        json!({"type":"response.interrupt","response_id":"wrong"}),
+    )
+    .await;
+    assert_eq!(next(&mut ws).await["type"], "response.interrupt.failed");
+    stop.send(()).unwrap();
+    assert_eq!(close_code(&mut idle).await, 1001);
+    assert!(futures_util::poll!(&mut server).is_pending());
+    stream.send(complete("active")).await.unwrap();
+    assert_eq!(next(&mut ws).await["type"], "response.completed");
+    assert_eq!(close_code(&mut ws).await, 1001);
+    within(server).await.unwrap().unwrap();
+    assert!(rx.try_recv().is_err());
+    upstream.abort();
+    let _ = upstream.await;
 }
 
 #[tokio::test]
