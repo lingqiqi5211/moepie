@@ -114,6 +114,55 @@ fn invalid_access_never_becomes_an_empty_list() {
 }
 
 #[test]
+fn global_proxy_is_validated_before_publication() {
+    for raw in [
+        "ftp://bad.invalid",
+        "http://[bad",
+        "  ftp://name:sample@bad.invalid ",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let settings = GatewaySettings {
+            proxy: raw.into(),
+            ..Default::default()
+        };
+        assert!(matches!(
+            GatewayFile::create(root, settings.clone()),
+            Err(Error::Invalid)
+        ));
+        let path = GatewayFile::path(root);
+        assert!(!path.exists());
+        let store = GatewayFile::create(root, Default::default()).unwrap();
+        let before = fs::read(&path).unwrap();
+        assert!(matches!(
+            store.replace(&store.snapshot().revision(), settings),
+            Err(Error::Invalid)
+        ));
+        assert_eq!(store.snapshot().settings.proxy, "");
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let mut doc: Value = serde_json::from_slice(&before).unwrap();
+        doc["settings"]["proxy"] = json!(raw);
+        write_atomic(&path, &serde_json::to_vec(&doc).unwrap(), Access::Private).unwrap();
+        assert!(matches!(store.reload(), Err(Error::Invalid)));
+        assert_eq!(store.snapshot().settings.proxy, "");
+    }
+    for raw in [
+        " direct ",
+        "host.invalid:8123",
+        "socks5://a:b%40c@host.invalid:1080",
+        "socks5h://host.invalid:1080",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = GatewaySettings {
+            proxy: raw.into(),
+            ..Default::default()
+        };
+        let store = GatewayFile::create(dir.path(), settings).unwrap();
+        assert_eq!(store.reload().unwrap().settings.proxy, raw);
+    }
+}
+
+#[test]
 fn failed_discovery_export_is_explicit_and_repairable() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

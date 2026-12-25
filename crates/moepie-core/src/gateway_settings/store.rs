@@ -82,6 +82,7 @@ impl Document {
 
     fn validate(&self) -> Result<(), Error> {
         let s = &self.settings;
+        crate::providers::config::check_proxy(Some(s.proxy.trim())).map_err(|_| Error::Invalid)?;
         if self.revision == 0
             || s.group_first_token < 0
             || !(-1..=240).contains(&s.group_patience)
