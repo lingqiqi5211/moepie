@@ -6,6 +6,7 @@ pub mod budget;
 pub mod catalog;
 pub mod clock;
 pub mod fs_store;
+pub mod migrate;
 pub mod outage;
 pub mod pricing;
 pub mod proc;

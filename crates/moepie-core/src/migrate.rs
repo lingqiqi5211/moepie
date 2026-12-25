@@ -1,0 +1,121 @@
+//! In-place 0.1.x upgrade. All entry points are blocking. Resolve the user's
+//! environment at the application boundary and pass it explicitly.
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    #[error("missing or unsafe migration directory")]
+    Environment,
+    #[error("invalid data pointer or missing target")]
+    Pointer,
+    #[error("resolve the previous data move before upgrading")]
+    Moving,
+    #[error("unsafe file or conflicting migration state")]
+    Conflict,
+    #[error("unreadable legacy configuration and backup")]
+    Config,
+    #[error("insufficient space for migration")]
+    Space,
+    #[error("could not stop or isolate the running application")]
+    Busy,
+    #[error("migration storage failure")]
+    Storage,
+    #[error("usage import failed")]
+    Usage,
+    #[error("migration verification failed")]
+    Verify,
+    #[error("recovery required before startup")]
+    Recovery,
+    #[error("no upgrade to roll back")]
+    NotUpgraded,
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone)]
+pub struct Environment {
+    pub home: PathBuf,
+    pub app_data: PathBuf,
+    pub config: PathBuf,
+    /// Directory beside the resolved executable, application bundle or AppImage.
+    pub beside: PathBuf,
+    /// The volume parent, when running in a container.
+    pub docker: Option<PathBuf>,
+}
+
+pub trait Locate {
+    fn locate(&self) -> Result<Option<PathBuf>>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Version {
+    Legacy,
+    Current,
+}
+
+/// `saved` is private, opaque and persisted before changing any startup item.
+/// Operations must tolerate a retry after a power failure.
+pub trait Host {
+    fn available(&self, root: &Path) -> Result<u64>;
+    fn startup(&self, root: &Path, version: Version) -> Result<Vec<u8>>;
+    fn stop(&self, root: &Path, version: Version, saved: &[u8], limit: Duration) -> Result<()>;
+    fn restore(&self, root: &Path, version: Version, saved: &[u8]) -> Result<()>;
+}
+
+/// Steps read the frozen input and write only inside the unpublished v2 tree.
+pub trait Step {
+    fn check(&self, source: &Path) -> Result<u64>;
+    fn install(&self, source: &Path, v2: &Path) -> Result<()>;
+    fn verify(&self, v2: &Path) -> Result<()>;
+}
+
+pub struct Credential {
+    pub relative: PathBuf,
+    pub previous_revision: u64,
+    pub current_revision: u64,
+    pub bytes: Vec<u8>,
+}
+
+pub trait Credentials {
+    fn changes(&self, snapshot: &Path, current: &Path) -> Result<Vec<Credential>>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Locate,
+    Preview,
+    Stop,
+    Snapshot,
+    Install,
+    Verify,
+    Mark,
+    Rollback,
+    Recover,
+}
+
+pub trait Progress {
+    fn stage(&self, stage: Stage);
+    fn usage(&self, bytes: u64, total: u64);
+    /// A storage boundary. Names are constants, never paths or input values.
+    fn checkpoint(&self, _operation: &'static str) -> Result<()> {
+        Ok(())
+    }
+}
+
+pub struct Migration<'a> {
+    pub source: &'a dyn Locate,
+    pub host: &'a dyn Host,
+    pub progress: &'a dyn Progress,
+    pub credentials: Option<&'a dyn Credentials>,
+    pub steps: &'a [&'a dyn Step],
+}
+
+pub trait Upgrade {
+    /// A preview never starts recovery, stops processes or creates files.
+    fn import_legacy(&self, check_only: bool) -> Result<String>;
+    fn recover(&self) -> Result<bool>;
+    fn rollback(&self) -> Result<String>;
+}
