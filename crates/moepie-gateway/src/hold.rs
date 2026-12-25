@@ -18,7 +18,13 @@ use tokio::{sync::mpsc, time::Instant};
 
 pub enum Held {
     Ready(Passing),
-    Failed(Failure),
+    Failed(Box<Failure>),
+}
+
+impl From<Failure> for Held {
+    fn from(failure: Failure) -> Self {
+        Self::Failed(Box::new(failure))
+    }
 }
 
 pub struct HoldRules {

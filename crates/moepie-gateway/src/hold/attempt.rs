@@ -192,14 +192,14 @@ impl Attempt {
             match super::whole::metadata(&b, self.rules.protocol, &mut self.usage) {
                 Some(problem) => inspect = problem,
                 None if self.rules.whole => {
-                    return Held::Failed(self.failure(Failed::Cut, None, b, alive.committed()));
+                    return self.failure(Failed::Cut, None, b, alive.committed()).into();
                 }
                 None => (),
             }
         } else if let Ok(v) = serde_json::from_slice(&b) {
             events::counters(self.rules.protocol, &v, &mut self.usage);
         } else if !error && !marked && self.rules.whole && !b.is_empty() {
-            return Held::Failed(self.failure(Failed::Cut, None, b, alive.committed()));
+            return self.failure(Failed::Cut, None, b, alive.committed()).into();
         }
         if inspect && let Some(mut f) = fault(self.rules.vendor, self.status, &self.headers, &b) {
             if self
@@ -216,13 +216,15 @@ impl Attempt {
             } else {
                 Failed::StreamError
             };
-            return Held::Failed(self.failure(k, Some(f), b, alive.committed()));
+            return self.failure(k, Some(f), b, alive.committed()).into();
         }
         if self.rules.empty_fails
             && !self.rules.last
             && (b.trim_ascii_start().is_empty() || inspect && empty_reply(&b))
         {
-            return Held::Failed(self.failure(Failed::Empty, None, b, alive.committed()));
+            return self
+                .failure(Failed::Empty, None, b, alive.committed())
+                .into();
         }
         if alive.committed() {
             self.output = match super::whole::encode(
@@ -232,7 +234,7 @@ impl Attempt {
                 &mut self.join,
             ) {
                 Ok(bytes) => bytes,
-                Err(k) => return Held::Failed(self.failure(k, None, b, true)),
+                Err(k) => return self.failure(k, None, b, true).into(),
             };
         } else {
             self.output = b.to_vec();
@@ -242,7 +244,7 @@ impl Attempt {
 
     fn reject(mut self, k: Failed, f: Option<Fault>, alive: &KeepAlive) -> Held {
         let b = std::mem::take(&mut self.output);
-        Held::Failed(self.failure(k, f, b.into(), alive.committed()))
+        self.failure(k, f, b.into(), alive.committed()).into()
     }
     fn failure(&self, kind: Failed, f: Option<Fault>, body: Bytes, open: bool) -> Failure {
         let usage = self.usage.snapshot();
@@ -383,9 +385,7 @@ impl Delivery {
         error
     }
     async fn next(&mut self) -> Option<Bytes> {
-        if self.done.is_none() {
-            return None;
-        }
+        self.done.as_ref()?;
         let a = &mut self.attempt;
         if !a.output.is_empty() {
             return Some(std::mem::take(&mut a.output).into());

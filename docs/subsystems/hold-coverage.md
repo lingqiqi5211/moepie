@@ -46,4 +46,4 @@ Case 11 differs for Chat, Messages, Responses and Gemini: the isolated Go writer
 
 ## Resume here
 
-All 22 initial mutations were detected. Recheck failure facts and open streams after the named-status and refusal-tail changes. Run the platform checks and stop for 5d-2 acceptance. The caller still owns wiring.
+All 22 implementation mutations were detected, including a second check for the updated failure tests. `Held::Failed` boxes the failure facts to keep the success path small. Verify both platforms after the layout change, then stop for 5d-2 acceptance. The caller still owns wiring.

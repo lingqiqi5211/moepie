@@ -47,7 +47,7 @@ fn ready(h: Held) -> Passing {
 fn failed(h: Held) -> Failure {
     match h {
         Held::Ready(_) => panic!("unexpected release"),
-        Held::Failed(f) => f,
+        Held::Failed(f) => *f,
     }
 }
 async fn collect(p: Passing) -> (Bytes, Outcome) {
