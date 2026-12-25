@@ -30,26 +30,40 @@ var PlanGroups []Group
 var PlanDisabled []string
 func PlanWake(ps []Provider, now time.Time) { wakeKeysDue(ps, now) }
 var PlanCredits bool
+var PlanLast bool
+var PlanDefault []string
 var PlanLogins []Login
 func PlanCaps(percent int) map[string]int { return normalAccountCaps(map[string]int{"owner":percent}) }
 ''')
 inject('provider/logins.go', [('func Logins(agent string) []Login {', '''func Logins(agent string) []Login {
     if PlanProviders != nil && agent == "codex" { return PlanLogins }''')])
-inject('provider/group.go', [('groupsBuilt.Add(1)\n\tf := heldOf("file", load)', '''groupsBuilt.Add(1)
+inject('provider/group.go', [('every := settings.Shared().Fallback', '''every := settings.Shared().Fallback
+    if PlanProviders != nil { every = PlanDefault }'''), ('groupsBuilt.Add(1)\n\tf := heldOf("file", load)', '''groupsBuilt.Add(1)
     f := heldOf("file", load)
     if PlanProviders != nil { f.Groups = PlanGroups }''')])
 inject('provider/disabled.go', [('func disabledList() (list []string, unknown bool) {', '''func disabledList() (list []string, unknown bool) {
     if PlanProviders != nil { return PlanDisabled, false }''')])
-inject('provider/codex_credits.go', [('user != "" && !CodexCredits(user)', 'user != "" && PlanCredits')])
+inject('provider/codex_credits.go', [
+    ('user != "" && !CodexCredits(user)', 'user == "owner" && PlanCredits'),
+    ('func CodexCreditsLast(user string) bool {', '''func CodexCreditsLast(user string) bool {
+    if PlanProviders != nil { return PlanLast && user == "owner" }''')])
 inject('provider/models.go', [('func (p Provider) Efforts(model string) []string {', '''func (p Provider) Efforts(model string) []string {
     if PlanProviders != nil { return []string{"low", "high"} }''')])
 inject('gateway/cap_careful.go', [('func readCareful(ctx context.Context, ps []provider.Provider, models []string) {', '''func readCareful(ctx context.Context, ps []provider.Provider, models []string) {
     if provider.PlanProviders != nil { return }''')])
-inject('gateway/provider_budget.go', [('reads := budgetReads(p, now)\n\tbudgetFlight.Lock()\n\tdefer budgetFlight.Unlock()\n\treturn budgetHoldOf(p, reads, now)', '''return budgetHoldOf(p, planReads, now)''')], 'var planReads []budgetRead\n')
+inject('gateway/provider_budget.go', [('bs := p.BudgetsOn()', '''if provider.PlanProviders != nil { return planReads }
+    bs := p.BudgetsOn()''')], 'var planReads []budgetRead\n')
 inject('gateway/fallback.go', [
+    # Simulate discovery losing the login after the group snapshot and
+    # supply the external plugin load reading before restLast ranks it.
+    ('out, aside, left, barred = perKeyEvery(p, model, from)', '''if planSignedOut && p.ID == "a" { return }
+    out, aside, left, barred = perKeyEvery(p, model, from)'''),
+    ('load, isBusy := busyOf(c, over, now)', '''load, isBusy := busyOf(c, over, now)
+        if planBusy && c.p.ID == "b" { load, isBusy = 99, true }'''),
+    ('c.creditsLast(now):', 'c.creditsLast(planNow):'),
     ('capHeld(p, c.p, model, time.Now())', 'capHeld(p, c.p, model, planNow)'),
     ('budgetHeld(p, time.Now())', 'budgetHeld(p, planNow)'),
-], 'var planNow = time.Unix(0, 0).UTC()\n')
+], 'var planNow = time.Unix(0, 0).UTC()\nvar planSignedOut, planBusy bool\n')
 # Observe the original serve path, including error precedence and nested rules.
 # Stop before transport. Capture the exact error before protocol encoding.
 inject('gateway/gateway.go', [

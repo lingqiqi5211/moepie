@@ -120,7 +120,7 @@ struct Output {
     left: Vec<LeftOut>,
     unlisted: Vec<Candidate>,
     capped: Vec<Candidate>,
-    credit: Vec<Candidate>,
+    held: Vec<Candidate>,
     credentials: HashMap<String, Credential>,
     fallback: HashSet<(String, String)>,
     places: HashMap<String, usize>,
@@ -224,7 +224,8 @@ impl<'a> Expansion<'a> {
                 || !setting::<bool>(p, "noSink") && self.view.planning.defaults.sink,
             slots: vec![],
         };
-        if let Some(accounts) = self.view.readings.accounts.get(&p.id) {
+        let logins = self.view.readings.accounts.get(&p.id);
+        if let Some(accounts) = logins {
             for account in accounts {
                 if self.allows(m, &account.id) {
                     b.slots.push(self.account(m, account));
@@ -251,7 +252,8 @@ impl<'a> Expansion<'a> {
             }
         }
         // One budget covers all the provider's credentials. Report it once.
-        if !b.slots.is_empty()
+        if logins.is_none()
+            && !b.slots.is_empty()
             && let Some(budget) = self.view.readings.budgets.get(&p.id)
         {
             let now = self.view.planning.now.as_millisecond();
@@ -260,7 +262,13 @@ impl<'a> Expansion<'a> {
                     || budget.renew_ms.is_none_or(|t| t > now)
                         && budget.spent + budget.flight >= budget.limit)
             {
-                let mut hold = Slot::new(p.id.clone(), Credential::None, 1);
+                // Keep the authorized credential identity for strict binding. A
+                // provider-wide budget is still reported once, even with many keys.
+                let mut hold = b
+                    .slots
+                    .into_iter()
+                    .find(|s| s.skip.is_none())
+                    .unwrap_or_else(|| Slot::new(p.id.clone(), Credential::None, 1));
                 hold.exclude(
                     Skip::Capped,
                     if budget.unread {
@@ -472,7 +480,13 @@ impl<'a> Expansion<'a> {
                 self.output.places.entry(m.id.clone()).or_insert(n);
             }
         }
-        if !fallback {
+        // Check omitted paths before reporting a full pause. Their names
+        // never enter the diagnostic, even when they too are paused.
+        if !fallback
+            && !plan.paused.is_empty()
+            && (members.len() == ms.len()
+                || g.is_some_and(|group| group.paused_out(ms, &self.facts).0.is_empty()))
+        {
             self.paused = plan.paused;
         }
         for skipped in plan.out {
@@ -493,14 +507,12 @@ impl<'a> Expansion<'a> {
             left.detail.clone_from(&slot.detail);
             left.until_ms = slot.until;
             left.window = slot.window;
-            if s.reason == Skip::Unlisted
-                || s.reason == Skip::Capped && !slot.detail.starts_with("budget")
-            {
+            if matches!(s.reason, Skip::Unlisted | Skip::Capped) {
                 let row =
                     scheduler.row(&s.member, &slot.core(self), &b.routing, &self.view.planning);
                 let c = self.candidate(row);
                 match slot.detail.as_str() {
-                    "credits" => self.output.credit.push(c),
+                    "credits" | "budget" | "budget unread" => self.output.held.push(c),
                     "not listed" => self.output.unlisted.push(c),
                     _ => self.output.capped.push(c),
                 }
@@ -555,7 +567,7 @@ impl<'a> Expansion<'a> {
         result.unlisted = std::mem::take(&mut self.output.unlisted);
     }
     pub fn strict(&mut self, owner: &affinity::Answer, result: &mut Plan) {
-        match owner.strict(&result.order, &self.output.capped, &self.output.credit) {
+        match owner.strict(&result.order, &self.output.capped, &self.output.held) {
             affinity::Strict::Ordinary => {}
             affinity::Strict::Restore(indices) => {
                 for i in indices.into_iter().rev() {
@@ -569,11 +581,12 @@ impl<'a> Expansion<'a> {
                 }
             }
             affinity::Strict::Held(i) => {
-                self.strict_held = true;
+                let key = &self.output.held[i].row.key;
                 result.order.clear();
                 result
                     .left
-                    .retain(|l| l.key == self.output.credit[i].row.key && l.detail == "credits");
+                    .retain(|l| &l.key == key && l.reason == Skip::Capped);
+                self.strict_held = result.left.iter().any(|l| l.detail == "credits");
             }
         }
     }

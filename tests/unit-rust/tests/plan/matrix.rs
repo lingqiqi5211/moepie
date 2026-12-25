@@ -82,14 +82,25 @@ impl Sample {
             a.keys.clear();
             a.billing
                 .insert("capStop".into(), to_raw_value(&self.stop).unwrap());
-            if self.strict {
+            if self.strict || self.login == "last" {
                 a.models.push("other".into());
             }
         }
         match self.key.as_str() {
             "" => (),
             "all-off" => a.keys[0].enabled = false,
-            "no-url" => a.keys[0].protocol = Some(Protocol::Messages),
+            "no-url" | "barred-url" => a.keys[0].protocol = Some(Protocol::Messages),
+            "barred-url-good" => {
+                a.keys[0].protocol = Some(Protocol::Messages);
+                a.add_key("second", Some("second".into())).unwrap();
+            }
+            "off-url" | "off-barred" => {
+                if self.key == "off-url" {
+                    a.keys[0].protocol = Some(Protocol::Messages);
+                }
+                a.add_key("second", Some("second".into())).unwrap();
+                a.keys[1].enabled = false;
+            }
             other => {
                 let id = a.add_key("second", Some("second".into())).unwrap();
                 match other {
@@ -122,52 +133,89 @@ impl Sample {
         } else {
             "y"
         };
-        let mut f = Fixture::with_accounts(
-            vec![self.primary(), provider("b", &[b]), provider("c", &["w"])],
+        let mut defaults = Defaults::default();
+        if self.case == "budget-default" {
+            defaults.fallback.push("c/w".into());
+        }
+        let mut providers = vec![self.primary(), provider("b", &[b]), provider("c", &["w"])];
+        if self.login == "last" {
+            providers.push(provider("d", &["slow"]));
+        }
+        let mut f = Fixture::configured(
+            providers,
             json!({"groups":self.groups}),
             Preferences {
                 disabled_models: self.disabled.clone(),
                 ..Default::default()
             },
             if self.login.is_empty() { &[] } else { &["a"] },
+            defaults,
         );
-        if !self.cool.is_empty() {
+        if self.login == "last" {
+            f.readings.busy.insert(f.key("b"));
+            f.readings.credits_last.insert("a@owner".into());
+            if self.case == "lanes" {
+                cool_model(&mut f, "d", "slow");
+            } else {
+                cool_model(&mut f, "a@owner", &self.model);
+            }
+        } else if !self.cool.is_empty() {
             f.cool(&self.cool, 3600);
         }
         if !self.budget.is_empty() {
             f.readings.budgets.insert(
-                "a".into(),
+                if self.budget == "second" { "b" } else { "a" }.into(),
                 Budget {
                     period: "day".into(),
                     limit: 5.,
                     spent: f64::from(self.spent),
-                    renew_ms: Some(self.reset * 1000),
+                    renew_ms: Some(if self.budget == "second" {
+                        60_000
+                    } else {
+                        self.reset * 1000
+                    }),
                     unread: self.budget == "unread",
                     ..Default::default()
                 },
             );
         }
         if !self.login.is_empty() {
-            let mut accounts = vec![Account {
-                user: "owner".into(),
-                ..login("owner")
-            }];
-            if self.login != "owner" {
-                accounts.push(Account {
-                    user: "user-off".into(),
-                    disabled: self.login == "off",
-                    expires_ms: (self.login == "expired").then_some(0),
-                    ..login("inactive")
-                });
-            }
-            f.readings.accounts.insert("a".into(), accounts);
+            self.logins(&mut f);
+        }
+        f
+    }
+    fn logins(&self, f: &mut Fixture) {
+        let mut accounts = vec![Account {
+            user: "owner".into(),
+            ..login("owner")
+        }];
+        if self.case == "pause-empty" {
+            accounts.clear();
+        }
+        if self.login == "pair" {
+            accounts.push(Account {
+                user: "peer".into(),
+                ..login("peer")
+            });
+            f.readings.caps.insert(
+                "a@peer".into(),
+                Cap {
+                    percent: 85,
+                    unread: if self.unread {
+                        "its usage hasn't been read yet".into()
+                    } else {
+                        String::new()
+                    },
+                    ..Default::default()
+                },
+            );
             if !self.unread {
                 f.readings.allowances.insert(
-                    "a@owner".into(),
+                    "a@peer".into(),
                     Allowance {
                         limits: vec![Limit {
                             name: "Week".into(),
-                            used: f64::from(self.used),
+                            used: 90.,
                             resets: Some(Timestamp::from_second(self.reset).unwrap()),
                             ..Default::default()
                         }],
@@ -175,21 +223,43 @@ impl Sample {
                     },
                 );
             }
-            f.readings.caps.insert(
+        } else if matches!(self.login.as_str(), "off" | "expired") {
+            accounts.push(Account {
+                user: "user-off".into(),
+                disabled: self.login == "off",
+                expires_ms: (self.login == "expired").then_some(0),
+                ..login("inactive")
+            });
+        }
+        f.readings.accounts.insert("a".into(), accounts);
+        if !self.unread || self.login == "pair" {
+            f.readings.allowances.insert(
                 "a@owner".into(),
-                Cap {
-                    percent: self.percent,
-                    no_credits: self.credits,
-                    windows: [("week".into(), self.window)].into(),
-                    unread: if self.unread {
-                        "its usage hasn't been read yet".into()
-                    } else {
-                        String::new()
-                    },
+                Allowance {
+                    limits: vec![Limit {
+                        name: "Week".into(),
+                        used: f64::from(self.used),
+                        credits: self.login == "last",
+                        resets: Some(Timestamp::from_second(self.reset).unwrap()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
                 },
             );
         }
-        f
+        f.readings.caps.insert(
+            "a@owner".into(),
+            Cap {
+                percent: self.percent,
+                no_credits: self.credits,
+                windows: [("week".into(), self.window)].into(),
+                unread: if self.unread && self.login != "pair" {
+                    "its usage hasn't been read yet".into()
+                } else {
+                    String::new()
+                },
+            },
+        );
     }
 
     fn observe(&self) -> Observation {
@@ -197,9 +267,11 @@ impl Sample {
         let session = Session::identify(&Default::default(), b"{}", &Request::default());
         let table = Affinity::default();
         if self.strict {
+            let budgets = std::mem::take(&mut f.readings.budgets);
             let caps = std::mem::take(&mut f.readings.caps);
             let owner = f.run(&format!("a/{}", self.model)).unwrap().order.remove(0);
             f.readings.caps = caps;
+            f.readings.budgets = budgets;
             table.remember(
                 session.key("", &self.asked),
                 &owner,
@@ -213,6 +285,9 @@ impl Sample {
         }
         let mut view = f.view();
         view.facts.tokens = 1;
+        if self.case.starts_with("pause-") {
+            view.facts.agent = "cursor-local".into();
+        }
         if self.strict {
             view.session = Some((&session, &table));
         }
@@ -220,6 +295,11 @@ impl Sample {
         if !self.scope.is_empty() {
             who = identity();
             match self.scope.as_str() {
+                "team" => {
+                    who.models = vec!["group/team".into()];
+                    who.accounts = vec!["a/other".into()];
+                }
+                "ac" => who.models = vec![format!("a/{}", self.model), "c/w".into()],
                 "model" => who.models = vec![format!("a/{}", self.model)],
                 "other" => who.models = vec!["b/y".into()],
                 "restrict-account" => who.accounts = vec!["a/other".into()],
@@ -271,6 +351,34 @@ impl Sample {
     }
 }
 
+fn cool_model(f: &mut Fixture, id: &str, model: &str) {
+    let key = if id.contains('@') {
+        id.to_owned()
+    } else {
+        f.key(id)
+    };
+    let mut rest = classify(
+        Target {
+            key: &key,
+            model,
+            ..Default::default()
+        },
+        Reply {
+            status: 404,
+            headers: &Default::default(),
+            body: b"model not found",
+            now: NOW,
+        },
+        &Options::default(),
+        &f.rests,
+    )
+    .unwrap()
+    .rest
+    .unwrap();
+    rest.until = Timestamp::from_second(3600).unwrap();
+    f.rests.record(rest, NOW);
+}
+
 impl Row {
     // Old traces omitted inactive and planless keys. Check the exact extra
     // diagnostics as well as the old order. Never mask a change in status.
@@ -287,7 +395,19 @@ impl Row {
                 };
                 expected.left.push(format!("a/{m}:{detail}"));
             }
-            "restrict-account" => {
+            "pause-empty" => {
+                assert!(expected.left.is_empty());
+                expected.left.push("b/y:Paused".into());
+            }
+            "off-url" | "off-barred" => {
+                assert_eq!(expected.left.len(), usize::from(self.input.barred));
+                expected.left.push(format!("a/{m}:key disabled"));
+            }
+            "barred-url-good" => {
+                assert!(expected.left.is_empty());
+                expected.left.push(format!("a/{m}:barred"));
+            }
+            "restrict-account" | "pause-denied" => {
                 assert_eq!(expected.left, [format!("a/{m}:outside scope")]);
                 assert!(
                     expected
@@ -295,6 +415,9 @@ impl Row {
                         .contains("is not allowed to use the accounts behind")
                 );
                 expected.left.clear();
+                if self.input.case == "pause-denied" {
+                    expected.left.push("b/y:Paused".into());
+                }
                 expected.message =
                     "The gateway key is not allowed to use any account or key behind this model."
                         .into();
@@ -325,7 +448,41 @@ fn reference_53919_matrix() {
         let Row { input, expected } = row;
         let got = input.observe();
         *cases.entry(input.case.clone()).or_insert(0) += 1;
-        if got != expected {
+        if input.case == "barred-url" {
+            assert_eq!(
+                expected,
+                Observation {
+                    status: 200,
+                    order: vec![format!("a/{}:example", input.model)],
+                    efforts: vec![String::new()],
+                    ..Default::default()
+                }
+            );
+            assert_eq!(got.status, 403);
+            assert_eq!(got.left, [format!("a/{}:barred", input.model)]);
+            assert!(
+                got.message
+                    .contains("each one's own list of models leaves it out")
+            );
+            assert!(got.order.is_empty());
+        } else if input.case == "scope-fallback" {
+            assert_eq!(
+                (expected.status, expected.retry),
+                (429, (input.reset + 1) as u64)
+            );
+            assert!(expected.message.starts_with("usage cap reached:"));
+            assert_eq!(expected.left, [format!("a/{}:usage cap", input.model)]);
+            assert_eq!(
+                got,
+                Observation {
+                    status: 200,
+                    order: vec!["c/w:example".into()],
+                    efforts: vec![String::new()],
+                    left: expected.left,
+                    ..Default::default()
+                }
+            );
+        } else if got != expected {
             let n = errors.entry(input.case.clone()).or_insert(0);
             *n += 1;
             if *n == 1 {
@@ -338,6 +495,6 @@ fn reference_53919_matrix() {
     }
     eprintln!("coverage {cases:?}");
     assert!(errors.is_empty(), "mismatches {errors:?}");
-    assert_eq!(cases.len(), 65);
+    assert_eq!(cases.len(), 83);
     assert!(cases.values().all(|n| *n == 8));
 }

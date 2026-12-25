@@ -44,25 +44,30 @@ func TestPlanMatrix(t *testing.T) {
 	}
 	defer f.Close()
 	enc := json.NewEncoder(f)
-	cases := strings.Fields(`uncapped hundred window-off window-cap careful cap cap-group credits credits-group credits-stop
+	cases := `uncapped hundred window-off window-cap careful cap cap-group credits credits-group credits-stop
         budget spent-group spent-fallback unread-budget renewed unread-renewed
         login-off login-expired pin-ok pin-missing pin-key key-off key-wait key-due
         fallback restricted-barred restricted-off restricted-ok restrict-model restrict-account allowed-account
         flat flat-high flat-off group-high bare suffix desktop mythos claude infix typo
         hidden-flat hidden-dash hidden-desktop hidden-login visible-login off-bare
         disabled-bare disabled-group disabled-pattern disabled-nested disabled-member pattern auto
-        then shared use direct then-inert shared-inert strict no-url protocols planless`)
+        then shared use direct then-inert shared-inert strict no-url protocols planless`
 	old := allowances
 	defer func() { allowances = old }()
-	for i := range 8 {
-		for _, j := range rng.Perm(len(cases)) {
-			x := makeSample(cases[j], i, rng)
-			t.Run(fmt.Sprintf("%s-%d", x.Case, i), func(t *testing.T) {
-				fresh(t)
-				if err := enc.Encode(replay(t, x)); err != nil {
-					t.Fatal(err)
-				}
-			})
+	for _, batch := range []string{cases, `pause-denied pause-empty strict-budget cap-budget unread-credits credits-cap
+        lanes pin-busy pin-credits pin-other pin-owner off-barred off-url budget-default
+        login-budget scope-fallback barred-url barred-url-good`} {
+		for i := range 8 {
+			variants := strings.Fields(batch)
+			for _, j := range rng.Perm(len(variants)) {
+				x := makeSample(variants[j], i, rng)
+				t.Run(fmt.Sprintf("%s-%d", x.Case, i), func(t *testing.T) {
+					fresh(t)
+					if err := enc.Encode(replay(t, x)); err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
 		}
 	}
 }
@@ -163,10 +168,66 @@ func makeSample(name string, i int, rng *rand.Rand) sample {
 			x.Scope = name
 			x.Login = "owner"
 		}
+	case "pause-denied", "pause-empty", "strict-budget", "cap-budget", "unread-credits", "credits-cap", "lanes", "pin-busy", "pin-credits", "pin-other", "pin-owner", "off-barred", "off-url", "budget-default", "login-budget", "scope-fallback", "barred-url", "barred-url-good":
+		x.combined(team)
 	default:
 		x.namesAndGroups(team, group("inner", x.Asked, "c/w"))
 	}
 	return x
+}
+
+func (x *sample) combined(team provider.Group) {
+	x.Login = "owner"
+	switch x.Case {
+	case "pause-denied", "pause-empty":
+		team.Rules = []provider.Rule{{Use: "b/y", Agents: []string{"cursor-local"}, Pause: true}}
+		if x.Case == "pause-denied" {
+			x.Scope = "team"
+		}
+	case "strict-budget":
+		x.Login, x.Budget, x.Strict, team.Affinity = "", "spent", true, "strict"
+	case "cap-budget":
+		x.Budget, x.Percent, x.Used, x.Reset = "second", 85, 90, 120
+	case "unread-credits", "credits-cap":
+		x.Login, x.Credits, x.Used = "pair", true, 100
+		x.Unread = x.Case == "unread-credits"
+		if !x.Unread {
+			x.Groups = []provider.Group{team}
+		}
+		return
+	case "lanes", "pin-busy", "pin-credits":
+		x.Login, x.Used, x.Cool = "last", 100, "a@owner/"+x.Model
+		team.Members = []string{x.Asked, "a/other", "b/y", "c/w"}
+		if x.Case == "lanes" {
+			x.Cool = "d/slow"
+			team.Members = append(team.Members, x.Cool)
+		}
+		if x.Case == "pin-busy" {
+			x.Pin = "b"
+		}
+		if x.Case == "pin-credits" {
+			x.Pin = "owner"
+		}
+	case "pin-other", "pin-owner":
+		x.Strict, team.Affinity, x.Pin = true, "strict", "b"
+		if x.Case == "pin-owner" {
+			x.Percent, x.Pin = 70, "owner"
+		}
+	case "off-barred", "off-url", "barred-url", "barred-url-good":
+		x.Login, x.Key, x.Barred = "", x.Case, x.Case != "off-url"
+		return
+	case "budget-default":
+		x.Login, x.Budget, x.Groups = "", "spent", []provider.Group{team}
+		return
+	case "login-budget":
+		x.Budget = "spent"
+		return
+	case "scope-fallback":
+		team.Members = []string{x.Asked, "c/w"}
+		x.Percent, x.Fallback, x.Scope, x.Groups = 70, true, "ac", []provider.Group{team}
+		return
+	}
+	x.Asked, x.Groups = "group/team", []provider.Group{team}
 }
 
 func (x *sample) namesAndGroups(team, inner provider.Group) {
@@ -283,13 +344,20 @@ func (x sample) providers() []provider.Provider {
 		if x.Window > 0 {
 			a.AccountWindowCaps = map[string]map[string]int{"owner": {"week": x.Window}}
 		}
-		if x.Strict {
+		if x.Strict || x.Login == "last" {
 			a.Models = append(a.Models, "other")
+		}
+		if x.Login == "pair" {
+			a.AccountCaps = map[string]int{"peer": 85}
 		}
 	}
 	if x.Budget != "" {
-		a.Budgets = []provider.SpendCap{{Period: "day", USD: 5}}
-		planReads = []budgetRead{{b: a.Budgets[0], reset: planNow.Add(time.Second * time.Duration(x.Reset)), spent: float64(x.Spent), ok: x.Budget != "unread"}}
+		p, reset := &a, x.Reset
+		if x.Budget == "second" {
+			p, reset = &b, 60
+		}
+		p.Budgets = []provider.SpendCap{{Period: "day", USD: 5}}
+		planReads = []budgetRead{{b: p.Budgets[0], reset: planNow.Add(time.Second * time.Duration(reset)), spent: float64(x.Spent), ok: x.Budget != "unread"}}
 	}
 	k := provider.KeyAccount{Key: "second", Name: "second", Off: true}
 	switch x.Key {
@@ -304,6 +372,14 @@ func (x sample) providers() []provider.Provider {
 			k.OffUntil = planNow.Add(time.Hour).Format(time.RFC3339)
 		}
 		a.Keys = []provider.KeyAccount{k}
+	case "off-barred", "off-url", "barred-url", "barred-url-good":
+		if x.Key != "off-barred" {
+			a.KeyProtocol = provider.Anthropic
+		}
+		k.Off = x.Key != "barred-url-good"
+		if x.Key != "barred-url" {
+			a.Keys = []provider.KeyAccount{k}
+		}
 	case "no-url":
 		a.KeyProtocol = provider.Anthropic
 	case "protocols":
@@ -323,6 +399,9 @@ func (x sample) providers() []provider.Provider {
 		a.Keys = []provider.KeyAccount{k}
 	}
 	ps := []provider.Provider{a, b, c}
+	if x.Login == "last" {
+		ps = append(ps, makeProvider("d", "slow"))
+	}
 	provider.PlanWake(ps, planNow)
 	return ps
 }
@@ -333,6 +412,12 @@ func replay(t *testing.T, x sample) observation {
 	provider.PlanDisabled = x.Disabled
 	provider.PlanGroups = x.Groups
 	provider.PlanCredits = x.Credits
+	provider.PlanLast, planBusy = x.Login == "last", x.Login == "last"
+	planSignedOut = x.Case == "pause-empty"
+	provider.PlanDefault = nil
+	if x.Case == "budget-default" {
+		provider.PlanDefault = []string{"c/w"}
+	}
 	// Discovery supplies saved login states. AlsoOn decides which to include.
 	provider.PlanLogins = nil
 	if x.Login == "off" || x.Login == "expired" {
@@ -342,11 +427,22 @@ func replay(t *testing.T, x sample) observation {
 		}
 		provider.PlanLogins = []provider.Login{other}
 	}
+	if x.Login == "pair" {
+		provider.PlanLogins = []provider.Login{{Agent: "codex", User: "peer", On: true}}
+	}
 	allowances = func(string) map[string]provider.Allowance {
-		if x.Unread || x.Login == "" {
+		if x.Login == "" {
 			return nil
 		}
-		return map[string]provider.Allowance{"owner": {{Name: "Week", Used: float64(x.Used), Resets: planNow.Add(time.Duration(x.Reset) * time.Second)}}}
+		values := map[string]provider.Allowance{}
+		reset := planNow.Add(time.Duration(x.Reset) * time.Second)
+		if !x.Unread || x.Login == "pair" {
+			values["owner"] = provider.Allowance{{Name: "Week", Used: float64(x.Used), Resets: reset, Credits: x.Login == "last"}}
+		}
+		if x.Login == "pair" && !x.Unread {
+			values["peer"] = provider.Allowance{{Name: "Week", Used: 90, Resets: reset}}
+		}
+		return values
 	}
 	if x.Cool != "" {
 		restingUntil.Lock()
@@ -355,6 +451,10 @@ func replay(t *testing.T, x sample) observation {
 	}
 	who := access.Identity{KeyID: "caller"}
 	switch x.Scope {
+	case "team":
+		who.Models, who.Accounts = []string{"group/team"}, []string{"a/other"}
+	case "ac":
+		who.Models = []string{"a/" + x.Model, "c/w"}
 	case "model":
 		who.Models = []string{"a/" + x.Model}
 	case "other":
@@ -369,9 +469,16 @@ func replay(t *testing.T, x sample) observation {
 	r := httptest.NewRequest("POST", "/v1/chat/completions", nil)
 	r = r.WithContext(access.WithIdentity(r.Context(), who))
 	r.Header.Set(AccountHeader, x.Pin)
+	if strings.HasPrefix(x.Case, "pause-") {
+		r.Header.Set("User-Agent", "Cursor")
+	}
 	if x.Strict {
+		owner := "a@owner"
+		if x.Login == "" {
+			owner = "a#" + provider.KeyID("example")
+		}
 		sticks.Lock()
-		sticks.m[stickKey(x.Asked, r.Header, body)] = stick{who: "a@owner", model: x.Model, at: time.Now()}
+		sticks.m[stickKey(x.Asked, r.Header, body)] = stick{who: owner, model: x.Model, at: time.Now()}
 		sticks.Unlock()
 	}
 	got := observation{Input: x, Left: []string{}, Order: []string{}, Efforts: []string{}}
@@ -401,6 +508,22 @@ func replay(t *testing.T, x sample) observation {
 		}
 	}
 	planObserve = func(cs []candidate, e string, hit *RuleHit, nested []NestedRule, ms []provider.Member) {
+		if x.Case == "strict-budget" {
+			if len(cs) != 1 || cs[0].p.ID != "a" {
+				t.Fatalf("strict lost owner: %v", cs)
+			}
+			c := cs[0]
+			_, hold := budgetTake(c.p, c.model, int64(len(body)), planNow)
+			if hold == nil {
+				t.Fatal("budget not held")
+			}
+			c.capped = hold
+			ws := barredOf([]candidate{c}, c.p, false, from, nil)
+			planLeft(ws)
+			msg, back := cappedError(x.Asked, ws, planNow)
+			got.Message, got.Status, got.Retry = msg, 429, int(back.Sub(planNow).Seconds())+1
+			return
+		}
 		got.Status = 200
 		got.Effort = e
 		for _, c := range cs {
@@ -417,6 +540,8 @@ func replay(t *testing.T, x sample) observation {
 	if got.Status == 0 {
 		t.Fatalf("serve bypassed observation: %d %s", w.Code, w.Body.String())
 	}
-	got.Retry, _ = strconv.Atoi(w.Header().Get("Retry-After"))
+	if got.Retry == 0 {
+		got.Retry, _ = strconv.Atoi(w.Header().Get("Retry-After"))
+	}
 	return got
 }

@@ -28,7 +28,7 @@ pub struct Decision {
     rotate: bool,
 }
 
-/// Before ordering, restore a capped owner or surface its own credit refusal.
+/// Before ordering, restore a usage-capped owner or surface its non-bypassable hold.
 /// Only pass previously authorized rows here.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Strict {
@@ -70,7 +70,7 @@ impl Answer {
         &self,
         live: &[Candidate],
         capped: &[Candidate],
-        credit_held: &[Candidate],
+        held: &[Candidate],
     ) -> Strict {
         if live.iter().any(|c| self.same_vendor(c)) {
             return Strict::Ordinary;
@@ -83,8 +83,7 @@ impl Answer {
         if !restore.is_empty() {
             return Strict::Restore(restore);
         }
-        credit_held
-            .iter()
+        held.iter()
             .position(|c| self.same_vendor(c))
             .map_or(Strict::Ordinary, Strict::Held)
     }
