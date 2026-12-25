@@ -90,7 +90,7 @@ impl Row {
             routing: &self.routing,
             ..Default::default()
         };
-        let decision = t.decide(key, policy, &cs, self.age * 1000);
+        let decision = t.decide(key, policy, &cs, (self.age * 1000, Mode::Advance));
         assert_eq!(decision.why, self.why);
         assert_eq!(decision.kept.is_some(), self.kept);
         decision.apply(&mut Scheduler::default(), &mut cs);

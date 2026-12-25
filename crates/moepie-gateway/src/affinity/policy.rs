@@ -3,7 +3,7 @@ use crate::{
     plan::Candidate,
     session::{SessionKey, Turn},
 };
-use moepie_core::routes::{Plan, Scheduler, Strategy};
+use moepie_core::routes::{Mode, Plan, Scheduler, Strategy};
 use std::collections::HashMap;
 
 const HELD_FOR: i64 = 1_800_000;
@@ -164,7 +164,7 @@ impl Affinity {
         key: SessionKey,
         policy: Policy<'_>,
         cs: &[Candidate],
-        now: i64,
+        (now, mode): (i64, Mode),
     ) -> Decision {
         let turn = policy.turn;
         let mut decision = Decision {
@@ -187,7 +187,7 @@ impl Affinity {
                 && (rotate || spread)
                 && (!policy.independent || (!rotate && key.lead.is_some()))
             {
-                decision.promote = opening(&mut table, key, cs, now, !rotate);
+                decision.promote = opening(&mut table, key, cs, (now, mode), !rotate);
                 decision.rotate = rotate;
             }
             return decision;
@@ -261,7 +261,7 @@ fn opening(
     t: &mut Table,
     key: SessionKey,
     cs: &[Candidate],
-    now: i64,
+    (now, mode): (i64, Mode),
     spread: bool,
 ) -> Option<usize> {
     if spread && let Some(conversation) = key.lead {
@@ -300,6 +300,8 @@ fn opening(
             })
             .map_or(0, |(i, _)| i)
     };
-    t.opening.put(key, now, Answer::new(&cs[best], 0, now));
+    if mode == Mode::Advance {
+        t.opening.put(key, now, Answer::new(&cs[best], 0, now));
+    }
     (best > 0).then_some(best)
 }

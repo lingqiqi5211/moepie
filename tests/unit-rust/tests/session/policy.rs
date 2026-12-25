@@ -24,7 +24,7 @@ fn choose(
             ..Default::default()
         },
         cs,
-        now,
+        (now, Mode::Advance),
     )
 }
 fn tokens(n: u64) -> Usage {
@@ -227,7 +227,7 @@ fn ordered_and_stand_in() {
                 ..Default::default()
             },
             &cs,
-            400000
+            (400000, Mode::Advance)
         )
         .why,
         "order"
@@ -248,7 +248,7 @@ fn spread_reserves_and_rotates() {
                 ..Default::default()
             },
             cs,
-            0,
+            (0, Mode::Advance),
         )
         .promote
     };

@@ -1,5 +1,5 @@
 //! Request planning. All input is borrowed from one generation and one
-//! observation of gateway state. Only the scheduler may advance its turns.
+//! observation of gateway state. Advance consumes turns and reserves openings.
 mod expand;
 mod explain;
 mod rules;
@@ -240,7 +240,7 @@ pub fn plan(
         )
     };
     work.finish(&mut result);
-    apply_affinity(&mut work, scheduler, &mut result, &mode, &routing);
+    apply_affinity(&mut work, scheduler, &mut result, (&mode, &routing), root);
     if result.order.is_empty() {
         return Err(work.refusal(&name, result.left));
     }
@@ -259,8 +259,8 @@ fn apply_affinity(
     work: &mut Expansion<'_>,
     scheduler: &mut Scheduler,
     result: &mut Plan,
-    mode: &str,
-    routing: &str,
+    (mode, routing): (&str, &str),
+    root: Option<(&Group, &[Member])>,
 ) {
     let view = work.view;
     let Some((session, table)) = view.session else {
@@ -276,17 +276,20 @@ fn apply_affinity(
     if result.order.is_empty() {
         return;
     }
-    // Opening a new conversation is a reservation. Do not insert it while
-    // computing the plan. Existing answers and the read-only lead lookup
-    // still use the normal affinity decision, including rotation within turns.
+    let independent = root.is_some_and(|(_, members)| {
+        members.iter().any(|m| {
+            let own: String = expand::setting(&view.directory.providers[&m.provider], "routing");
+            m.path.len() > 1 || !own.is_empty() && own != routing
+        })
+    });
     let policy = affinity::Policy {
         turn: session.turn,
         mode,
         routing,
-        group: result.scope.starts_with("group/"),
-        independent: true,
+        group: root.is_some(),
+        independent,
     };
-    let decision = table.decide(key, policy, &result.order, now);
+    let decision = table.decide(key, policy, &result.order, (now, view.planning.mode));
     decision.apply(scheduler, &mut result.order);
     if decision.why == "strict" {
         let owner = &result.order[0];

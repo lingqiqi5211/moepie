@@ -632,6 +632,40 @@ fn unknown_and_pinned_cooldown() {
     );
 }
 #[test]
+fn preview_reads_openings_without_reserving_them() {
+    let f = Fixture::sample(json!([
+        {"id":"both","members":["a/x","b/x"],"affinity":"session"},
+        {"id":"outer","members":["group/both"],"affinity":"session"}
+    ]));
+    let table = Affinity::default();
+    let mut scheduler = Scheduler::default();
+    let mut pick = |model, id: &str, mode| {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("session_id", id.parse().unwrap());
+        let session = Session::identify(&headers, b"{}", &Request::default());
+        let mut v = f.view();
+        v.session = Some((&session, &table));
+        v.planning.mode = mode;
+        plan(&f.generation, &mut scheduler, &v, &query(model))
+            .unwrap()
+            .order[0]
+            .provider
+            .id
+            .clone()
+    };
+    for id in ["one", "two", "three"] {
+        assert_eq!(pick("both", id, Mode::Peek), "a");
+    }
+    assert_eq!(pick("both", "one", Mode::Advance), "a");
+    assert_eq!(pick("both", "two", Mode::Peek), "b");
+    assert_eq!(pick("both", "three", Mode::Peek), "b");
+    assert_eq!(pick("both", "two", Mode::Advance), "b");
+    assert_eq!(pick("both", "three", Mode::Peek), "a");
+    assert_eq!(pick("outer", "one", Mode::Advance), "a");
+    assert_eq!(pick("outer", "two", Mode::Advance), "a");
+}
+
+#[test]
 fn rotating_preview_does_not_advance() {
     let f = Fixture::sample(json!([{"id":"both","members":["a/x","b/x"],"routing":"rotate"}]));
     let mut scheduler = Scheduler::default();
