@@ -330,6 +330,7 @@ fn signed_in_providers_join_saved_and_auto_groups() {
             ["account disabled", "account expired"]
         );
     }
+    assert_eq!(ids(&f.run("codex~x").unwrap()), ["codex"]);
     f.readings.accounts.clear();
     assert_eq!(ids(&f.run("team").unwrap()), ["a"]);
 }

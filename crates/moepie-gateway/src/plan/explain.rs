@@ -164,12 +164,9 @@ fn missing(generation: &Generation, name: &str) -> NoRoute {
         .iter()
         .map(|g| (&g.entry, Some(g.group.as_str())))
         .chain(
-            generation
-                .catalog
-                .models()
-                .iter()
+            rules::models(generation)
                 .filter(|e| groups.unlisted(&e.id).is_empty())
-                .map(|e| (e.as_ref(), None)),
+                .map(|e| (e, None)),
         );
     for (e, g) in entries {
         ids.push(e.id.as_str());

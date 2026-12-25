@@ -17,6 +17,26 @@ fn insert(map: &mut HashMap<String, Option<String>>, alias: String, id: &str) {
         })
         .or_insert_with(|| Some(id.into()));
 }
+/// The catalog publishes key providers. Account providers become routable
+/// only in the matching group snapshot, once the host supplies login IDs.
+pub(super) fn models(
+    generation: &Generation,
+) -> impl Iterator<Item = &moepie_core::catalog::Entry> {
+    let accounts = generation
+        .providers
+        .providers
+        .iter()
+        .filter(|p| p.account_only && p.enabled)
+        .filter_map(|p| generation.catalog.listing(&p.id))
+        .flat_map(|list| &list.exposed)
+        .filter_map(|e| generation.groups.lookup(&e.id));
+    generation
+        .catalog
+        .models()
+        .iter()
+        .map(Arc::as_ref)
+        .chain(accounts)
+}
 impl Aliases {
     pub fn new(generation: &Generation) -> Self {
         let mut aliases = Self::default();
@@ -25,7 +45,7 @@ impl Aliases {
             .entries()
             .iter()
             .map(|g| &g.entry)
-            .chain(generation.catalog.models().iter().map(Arc::as_ref))
+            .chain(models(generation))
         {
             let id = &entry.id;
             insert(&mut aliases.flat, id.replace('/', "~"), id);
