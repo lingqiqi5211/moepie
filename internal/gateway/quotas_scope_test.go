@@ -308,3 +308,45 @@ func TestHeldKeyToldNoWindowHolds(t *testing.T) {
 		t.Errorf("the caller's windows were written to: %+v", qs[0].Windows)
 	}
 }
+
+// A window's routed use (calls, tokens and cost) counts every call through
+// the account, so a held key let see its quotas is told the card without it,
+// while this machine's owner and a key held to nothing are told it; the
+// caller's windows are left as they are.
+func TestHeldKeyToldNoRoutedUse(t *testing.T) {
+	fresh(t)
+	seedKeptBalances(t)
+	qs := []provider.Quota{{Provider: "alpha", User: "One", Windows: []provider.QuotaSpan{
+		{Name: "5 hours", Used: 40, Routed: &provider.WindowRouted{Calls: 41, Tokens: 900000, Cost: 225, Priced: true}},
+	}}}
+	for _, x := range []struct {
+		name string
+		who  access.Identity
+		told bool
+	}{
+		{"this machine's owner", access.Identity{}, true},
+		{"a key held to nothing", access.Identity{KeyID: "k1"}, true},
+		{"a held key let see its quotas", access.Identity{KeyID: "k2", Models: []string{"alpha/*"}, Quotas: true}, false},
+	} {
+		r := httptest.NewRequest("GET", "/v1/magpie/quotas", nil)
+		s, ok := scopeQuotas(httptest.NewRecorder(), r.WithContext(access.WithIdentity(r.Context(), x.who)))
+		if !ok {
+			t.Errorf("%s was refused its quotas", x.name)
+			continue
+		}
+		got := s.quotas(qs)
+		if len(got) != 1 || len(got[0].Windows) != 1 || got[0].Windows[0].Used != 40 {
+			t.Errorf("%s wasn't told its card: %+v", x.name, got)
+			continue
+		}
+		if w := got[0].Windows[0]; (w.Routed != nil) != x.told {
+			t.Errorf("%s: routed %+v, want told %v", x.name, w.Routed, x.told)
+		}
+		if b := string(mustJSON(got)); strings.Contains(b, `"routed"`) != x.told {
+			t.Errorf("%s: want routed told %v in %s", x.name, x.told, b)
+		}
+	}
+	if qs[0].Windows[0].Routed == nil {
+		t.Error("the caller's windows were written to")
+	}
+}

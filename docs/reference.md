@@ -2327,7 +2327,9 @@ again, or no argument to see which). The four quota routes then tell it
 the cards of the providers whose every model it may use — a key held to
 some of a provider's models is told nothing of that provider, since the
 models it may not use spend the same quota — and of those only the
-accounts and keys it may use, account names and balances included. A
+accounts and keys it may use, account names and balances included, but
+not what was routed through them in a window (`routed`) nor the whole
+reckoned from it (`holds`, `spend`), which count everyone's calls. A
 card it isn't told is refused a refresh (403 `gateway_key_held`), and a
 refresh that names none reads again only the cards it is told. A key
 told none of the cards is answered `/v1/magpie/quotas/cards` 403
