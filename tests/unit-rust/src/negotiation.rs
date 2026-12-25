@@ -241,6 +241,66 @@ async fn negotiation_survives_catalog_replacement_only_for_the_same_provider_and
     }
 }
 
+async fn diagnostic(body: reqwest::Body) -> String {
+    let res = axum::http::Response::builder()
+        .status(401)
+        .header("Content-Type", "text/plain")
+        .header("Retry-After", "7")
+        .body(body)
+        .unwrap();
+    let (r, retry) = inspect(res.into(), quirks::both_refused).await;
+    assert!(!retry);
+    let rejection =
+        crate::diagnostics::rejected(r, Some("fixture-secret-token"), Protocol::Messages).await;
+    assert_eq!(rejection.status(), 401);
+    assert_eq!(rejection.headers()["Retry-After"], "7");
+    let body = axum::body::to_bytes(rejection.into_body(), 8192)
+        .await
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    json["error"]["message"].as_str().unwrap().to_owned()
+}
+
+const PARTIAL: &[u8] = b"denied: fixture-secr";
+const GENERIC: &str = "provider rejected the request";
+
+#[tokio::test]
+async fn inspection_reset_hides_the_secret_prefix() {
+    let stream = futures_util::stream::iter([Ok(PARTIAL), Err(std::io::Error::other("reset"))]);
+    assert_eq!(
+        diagnostic(reqwest::Body::wrap_stream(stream)).await,
+        GENERIC
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn inspection_timeout_hides_the_secret_prefix() {
+    use futures_util::{StreamExt, stream};
+    let stream = stream::iter([Ok::<_, std::io::Error>(PARTIAL)]).chain(stream::pending());
+    assert_eq!(
+        diagnostic(reqwest::Body::wrap_stream(stream)).await,
+        GENERIC
+    );
+}
+
+#[tokio::test]
+async fn inspection_requires_eof_even_after_a_complete_json_prefix() {
+    let mut bytes = br#"{"error":{"message":"denied"}}"#.to_vec();
+    bytes.resize(65536, b' ');
+    assert_eq!(diagnostic(bytes.clone().into()).await, "denied");
+    for cut in [1, 65535, 65536] {
+        let stream = futures_util::stream::iter([
+            Ok::<_, std::io::Error>(bytes[..cut].to_vec()),
+            Ok(bytes[cut..].to_vec()),
+            Ok(vec![b'x']),
+        ]);
+        assert_eq!(
+            diagnostic(reqwest::Body::wrap_stream(stream)).await,
+            GENERIC
+        );
+    }
+}
+
 #[tokio::test]
 async fn inspection_retains_the_first_64_kib() {
     for (status, prefix, check) in [
@@ -257,9 +317,10 @@ async fn inspection_retains_the_first_64_kib() {
             .status(status)
             .body(reqwest::Body::from(bytes.clone()))
             .unwrap();
-        let (r, retry) = inspect(res.into(), check).await;
+        let (mut r, retry) = inspect(res.into(), check).await;
         assert!(retry);
         assert_eq!(r.status(), status);
-        assert_eq!(r.bytes().await.unwrap(), &bytes[..65536]);
+        assert_eq!(r.chunk().await.unwrap().unwrap(), &bytes[..65536]);
+        assert!(r.chunk().await.is_err());
     }
 }

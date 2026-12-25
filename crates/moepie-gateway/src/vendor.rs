@@ -228,18 +228,34 @@ async fn inspect(mut response: Response, test: fn(u16, &[u8]) -> bool) -> (Respo
     let status = response.status();
     let mut raw = Vec::new();
     let read = async {
-        while let Ok(Some(chunk)) = response.chunk().await {
+        loop {
+            let chunk = match response.chunk().await {
+                Ok(None) => return true,
+                Ok(Some(chunk)) => chunk,
+                Err(_) => return false,
+            };
             let take = chunk.len().min(65536 - raw.len());
             raw.extend_from_slice(&chunk[..take]);
-            if raw.len() == 65536 {
-                break;
+            if take < chunk.len() {
+                return false;
             }
         }
     };
-    // A timeout or disconnect still leaves a useful diagnostic prefix.
-    let _ = tokio::time::timeout(Duration::from_secs(5), read).await;
+    // Only EOF proves completeness, even at exactly 64 KiB. Negotiation can
+    // use a prefix, but downstream diagnostics must see the read failure.
+    let complete = tokio::time::timeout(Duration::from_secs(5), read)
+        .await
+        .unwrap_or(false);
     let retry = test(status.as_u16(), &raw);
-    let mut r = axum::http::Response::new(reqwest::Body::from(raw));
+    let body = if complete {
+        reqwest::Body::from(raw)
+    } else {
+        reqwest::Body::wrap_stream(futures_util::stream::iter([
+            Ok(raw),
+            Err(std::io::Error::other("incomplete negotiation response")),
+        ]))
+    };
+    let mut r = axum::http::Response::new(body);
     *r.headers_mut() = std::mem::take(response.headers_mut());
     r.headers_mut().remove(axum::http::header::CONTENT_LENGTH);
     *r.status_mut() = status;
