@@ -37,6 +37,9 @@ pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases
     content::shared(&g, up, cases).await;
     written::shared(&g, up, cases).await;
     socket::responses(&g, up, cases).await;
+    drop(g);
+    policy::headers(target, up, cases).await;
+    vendors::coding(target, up, cases).await;
     up.assert_idle();
 }
 

@@ -12,6 +12,11 @@ pub enum Auth {
 }
 
 impl Rules<'_> {
+    pub fn fast(self, body: &[u8]) -> bool {
+        self.host == "api.anthropic.com"
+            && serde_json::from_slice::<crate::messages::Fields>(body)
+                .is_ok_and(|f| crate::messages::field(&f, "speed") == "fast")
+    }
     pub fn auth(self, wire: Protocol) -> Auth {
         match (self.vendor, wire) {
             (

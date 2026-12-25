@@ -11,7 +11,6 @@ use moepie_protocol::{Protocol, chat::Request, reply, request};
 use reqwest::RequestBuilder;
 use serde::Serialize;
 use serde_json::Value;
-use std::time::Duration;
 use utoipa::ToSchema;
 
 #[derive(Serialize, ToSchema)]
@@ -89,38 +88,20 @@ pub(super) async fn forward(
 }
 
 pub(super) fn headers(
-    mut req: RequestBuilder,
+    req: RequestBuilder,
     url: &reqwest::Url,
     incoming: &HeaderMap,
     key: Option<&str>,
 ) -> RequestBuilder {
-    let version = incoming
-        .get("anthropic-version")
-        .and_then(|s| s.to_str().ok())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("2023-06-01");
-    req = req.header("anthropic-version", version);
-    let mut betas = Vec::new();
-    for value in incoming.get_all("anthropic-beta") {
-        let Ok(value) = value.to_str() else {
-            continue;
-        };
-        for b in value.split(',').map(str::trim) {
-            if !b.is_empty() && !b.starts_with("oauth-") && !betas.contains(&b) {
-                betas.push(b);
-            }
-        }
-    }
-    if !betas.is_empty() {
-        req = req.header("anthropic-beta", betas.join(","));
-    }
-    if let Some(key) = key {
-        req = req.header("x-api-key", key);
-        if url.host_str() != Some("api.anthropic.com") {
-            req = req.bearer_auth(key);
-        }
-    }
-    req
+    crate::vendor::headers(
+        req,
+        moepie_protocol::quirks::Rules::new(url.host_str().unwrap_or_default(), "", ""),
+        incoming,
+        Protocol::Messages,
+        key,
+        false,
+        "",
+    )
 }
 
 #[cfg(test)]
@@ -171,11 +152,11 @@ pub(super) async fn count(
         .expect("validated endpoint")
         .push("count_tokens");
     let key = model.provider.key();
-    let req = headers(g.client.post(url.clone()), &url, &incoming, key)
+    let req = headers((g.post)(&g.client, url.clone()), &url, &incoming, key)
         .header(CONTENT_TYPE, "application/json")
         .body(payload.clone());
-    let mut upstream = match tokio::time::timeout(Duration::from_secs(600), req.send()).await {
-        Ok(Ok(up)) => up,
+    let mut upstream = match g.learned.send(&model.provider.id, req).await {
+        Ok(up) => up,
         _ => {
             return crate::rejection(
                 StatusCode::BAD_GATEWAY,

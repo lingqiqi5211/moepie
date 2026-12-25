@@ -26,7 +26,10 @@ pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cas
     up.assert_idle();
 }
 
-async fn glm(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
+pub(super) async fn coding(target: &Target, up: &mut Upstream, cases: &mut Cases) {
+    let scheme = if target.legacy { "http" } else { "https" };
+    let providers = json!([{"id":"z","name":"GLM","key":"fixture-z","models":["m1"],"chat":format!("{scheme}://open.bigmodel.cn/api/paas/v4")}]);
+    let g = target.vendor(providers, &up.url).await;
     let ask = || g.post(CHAT, &Chat.input("z/m1", false).to_string());
     let problem = reply(
         429,
@@ -49,6 +52,10 @@ async fn glm(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     assert_eq!(r.status(), 200);
     cases.record("Zhipu remembers the working plan".into());
 
+    up.assert_idle();
+}
+
+async fn glm(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     let envelope = r#"{"code":1000,"msg":"bad credential","success":false}"#;
     let request = g.post(
         "/v1/responses",

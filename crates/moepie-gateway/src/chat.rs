@@ -1,15 +1,9 @@
-use std::{
-    net::{IpAddr, SocketAddr},
-    time::Duration,
-};
+use std::net::{IpAddr, SocketAddr};
 
 use axum::{
     body::{Body, Bytes},
     extract::{ConnectInfo, State, rejection::BytesRejection},
-    http::{
-        HeaderMap, StatusCode,
-        header::{ACCEPT, CONTENT_TYPE},
-    },
+    http::{HeaderMap, StatusCode, header::CONTENT_TYPE},
     response::{IntoResponse, Response},
 };
 use futures_util::{StreamExt, stream};
@@ -21,7 +15,8 @@ use moepie_protocol::{
     textcalls::Names,
 };
 
-use crate::{Gateway, GatewayError, messages};
+use crate::{Gateway, GatewayError, vendor};
+use moepie_protocol::quirks::Rules;
 
 /// The gateway reads this subset. Provider-specific fields and tool arguments
 /// travel in the original request bytes, without serializing this projection.
@@ -123,7 +118,14 @@ fn select(
 ) -> Option<(Protocol, &reqwest::Url)> {
     use Protocol::{Chat, Gemini, Messages, Responses};
     let p = &model.provider;
-    let preferred = if moepie_protocol::claude_model(&model.upstream) && p.anthropic.is_some() {
+    let preferred = if let Some(wire) = p
+        .chat
+        .iter()
+        .chain(&p.responses)
+        .find_map(|u| Rules::new(u.host_str()?, "", &model.upstream).preferred())
+    {
+        wire
+    } else if moepie_protocol::claude_model(&model.upstream) && p.anthropic.is_some() {
         Messages
     } else {
         client
@@ -265,7 +267,11 @@ pub(super) async fn generate(
 
     // Construct a fresh request. Neither gateway credentials nor auxiliary
     // headers (cookies, working directories, proxy data) belong at the vendor.
+    let rules = Rules::new(url.host_str().unwrap_or_default(), "", &model.upstream);
     let mut target = url.clone();
+    if let Some(path) = rules.mantle_path(url.path()) {
+        target.set_path(&path);
+    }
     if dest == Protocol::Gemini {
         let name = model
             .upstream
@@ -279,25 +285,35 @@ pub(super) async fn generate(
     }
     let native = (client == Protocol::Responses && dest == client).then_some(provider.as_ref());
     let delta = native.and_then(|p| pending.as_ref()?.delta(p, &payload));
-    let mut request = g
-        .client
-        .post(target)
-        .header(CONTENT_TYPE, "application/json")
-        .header(ACCEPT, "application/json, text/event-stream");
-    if dest == Protocol::Messages {
-        request = messages::headers(request, url, &headers, provider.key());
-    } else if let Some(key) = provider.key() {
-        request = if dest == Protocol::Gemini {
-            request.header("x-goog-api-key", key)
-        } else {
-            request.bearer_auth(key)
-        };
-    }
+    let fast = dest == Protocol::Messages && rules.fast(&payload);
+    let request = vendor::headers(
+        (g.post)(&g.client, target),
+        rules,
+        &headers,
+        dest,
+        provider.key(),
+        fast,
+        &provider.id,
+    )
+    .header(CONTENT_TYPE, "application/json");
+    let send = |builder| async {
+        g.learned
+            .send(&provider.id, builder)
+            .await
+            .map_err(|e| match e {
+                vendor::SendError::Timeout => {
+                    error(StatusCode::GATEWAY_TIMEOUT, "provider timed out")
+                }
+                vendor::SendError::Transport => {
+                    error(StatusCode::BAD_GATEWAY, "cannot reach provider")
+                }
+            })
+    };
     // 0.1.17's upstreamHeaderWait applies before the response starts. A
     // provider may be silent much longer while producing the next body chunk.
     let first = if let Some(delta) = delta {
         let attempt = request.try_clone().expect("no body yet").body(delta);
-        let upstream = match send(attempt, client).await {
+        let upstream = match send(attempt).await {
             Ok(r) => r,
             Err(r) => return r,
         };
@@ -314,7 +330,7 @@ pub(super) async fn generate(
     };
     let upstream = match first {
         Some(r) => r,
-        None => match send(request.body(payload), client).await {
+        None => match send(request.body(payload)).await {
             Ok(r) => r,
             Err(r) => return r,
         },
@@ -326,17 +342,6 @@ pub(super) async fn generate(
     }
 }
 
-async fn send(
-    request: reqwest::RequestBuilder,
-    client: Protocol,
-) -> Result<reqwest::Response, Response> {
-    let error = |status, message| Err(crate::failure(status, message, client));
-    match tokio::time::timeout(Duration::from_secs(600), request.send()).await {
-        Ok(Ok(response)) => Ok(response),
-        Ok(Err(e)) if !e.is_timeout() => error(StatusCode::BAD_GATEWAY, "cannot reach provider"),
-        _ => error(StatusCode::GATEWAY_TIMEOUT, "provider timed out"),
-    }
-}
 async fn finish(
     upstream: reqwest::Response,
     provider: &std::sync::Arc<moepie_core::providers::Provider>,

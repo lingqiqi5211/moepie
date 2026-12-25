@@ -35,8 +35,8 @@ separate runner test checks that 256 KiB of diagnostics cannot block exit.
 ## What the test counts
 
 `gateway_contract` is **one** Rust integration test. The reference runs 473
-scenarios (386 shared and 87 reference only). The workspace CLI runs the same
-386 and 393 local checks, plus one SIGTERM check on Unix. Each scenario is
+scenarios (390 shared and 83 reference only). The workspace CLI and gateway fixture run the same
+390 and 393 local checks, plus one SIGTERM check on Unix. Each scenario is
 recorded once after its assertions.
 Readiness polls, retries, individual stream frames and assertions do not count
 as additional scenarios. Paths in the tables refer to `internal/gateway/` at
@@ -44,6 +44,8 @@ the pinned revision unless noted.
 
 | Shared checks | Variants | Reference |
 | --- | ---: | --- |
+| Zhipu Coding Plan retry and reuse | 2 | `glm_coding_key_test.go` |
+| A relay rejects dual credentials and the next call reuses the learned header | 2 | `authheader_test.go` (`TestOneAuthHeaderRelay`) |
 | Healthy and stopped process | 2 | `internal/cli/` |
 | Identity, catalog, single model and missing routes | 10 | `gateway_test.go` (`TestModelsList`, `TestErrorsAndUnknownModel`) |
 | Invalid payloads, origins, host, forwarding headers and guard order | 27 | `cors_test.go`, `lan_rebind_test.go`, `lan_proxy_test.go`, `lan_test.go` |
@@ -152,18 +154,20 @@ format is needed.
 | --- | ---: | --- |
 | Catalogs, quota and usage views, session routing, `/me` | 20 | `gateway.go`, `ollama_test.go`, `caller_usage_test.go` |
 | Method, body and protocol errors | 15 | `gateway_test.go`, `count_tokens_test.go` |
-| Zhipu Coding Plan retry and reuse, Z.ai error envelope and unrelated host control | 4 | `internal/provider/zhipu_coding.go`, `glm_coding_key_test.go` |
+| Z.ai error envelope and unrelated host control | 2 | `internal/provider/zhipu_coding.go`, `glm_coding_key_test.go` |
 | Antigravity region refusal vs quota exhaustion, fallback and next selection | 2 | `region_fallback_test.go`, `agy_quota_test.go` |
 | Codex 272K catalog, effort updates for two protocols, native and summarized compaction | 5 | `codex_catalog.go`, `codex_effort_change_test.go`, `native_compaction.go` |
 | Ollama chat and generation, JSON and streaming | 4 | `ollama_chat_test.go` |
 | Held and restricted keys, charging, budgets and provider RPM | 15 | `key_limit_test.go`, `key_limits_test.go`, `rpm_test.go` |
 | Fallback for ten HTTP statuses and a follow-up during cooldown | 11 | `fallback_test.go` |
-| A relay rejects dual credentials and the next call reuses the learned header | 2 | `authheader_test.go` (`TestOneAuthHeaderRelay`) |
 | Web cookie exchange, provider list and three login actions before and after sign-in | 9 | `internal/gui/web_test.go`, `internal/gui/web.go` |
 
 [Vendor checks](tests/baseline/vendors.rs) use synthetic keys. A loopback
 HTTP proxy receives the two GLM host names as absolute URIs for host matching.
 It never forwards traffic and rejects CONNECT, including balance probes.
+The workspace Coding Plan cases launch the gateway test executable with the
+same router, a loopback proxy and an HTTP transport substitution. The normal
+CLI still requires HTTPS outside loopback and ignores proxy environment variables.
 The Codex catalog check uses an explicit context limit. The Antigravity checks
 use local providers that reproduce the region and quota replies.
 

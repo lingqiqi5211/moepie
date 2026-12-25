@@ -9,7 +9,6 @@ const KEY: &str = "sk-contract-sandbox-key-011";
 pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cases) {
     caller(target, up, cases).await;
     fallback(target, up, cases).await;
-    headers(target, up, cases).await;
 }
 
 async fn caller(target: &Target, up: &mut Upstream, cases: &mut Cases) {
@@ -153,7 +152,7 @@ async fn fallback(target: &Target, up: &mut Upstream, cases: &mut Cases) {
     }
 }
 
-async fn headers(target: &Target, up: &mut Upstream, cases: &mut Cases) {
+pub(super) async fn headers(target: &Target, up: &mut Upstream, cases: &mut Cases) {
     let g = target.launch(catalog(&up.url), None, false).await;
     let refusal = reply(
         401,

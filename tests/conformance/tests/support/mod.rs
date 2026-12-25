@@ -21,19 +21,20 @@ pub mod upstream;
 // Cargo doesn't provide CARGO_BIN_EXE_* across packages. Ask it for the exact
 // executable so that `cargo test -p moepie-conformance` can't test a stale CLI.
 fn build_next() -> PathBuf {
+    build("build", "moepie", &["-p", "moepie-cli", "--bin", "moepie"])
+}
+
+fn build(command: &str, target: &str, args: &[&str]) -> PathBuf {
     let mut cargo = Command::new(env!("CARGO"));
-    cargo.arg("build");
+    cargo.arg(command);
     if !cfg!(debug_assertions) {
         cargo.arg("--release");
     }
     let build = cargo
+        .args(args)
         .args([
             "--locked",
             "--offline",
-            "-p",
-            "moepie-cli",
-            "--bin",
-            "moepie",
             "--message-format=json-render-diagnostics",
         ])
         .stderr(Stdio::inherit())
@@ -45,12 +46,12 @@ fn build_next() -> PathBuf {
         .lines()
         .find_map(|line| {
             let msg: Value = serde_json::from_str(line).ok()?;
-            if msg["target"]["name"] != "moepie" {
+            if msg["target"]["name"] != target {
                 return None;
             }
             Some(PathBuf::from(msg["executable"].as_str()?))
         })
-        .expect("Cargo did not report the moepie binary")
+        .expect("Cargo did not report the requested binary")
 }
 
 pub struct Target {
@@ -134,13 +135,43 @@ impl Target {
         self.launch(providers, None, false).await
     }
 
+    pub async fn vendor(&self, mut providers: Value, proxy: &str) -> Gateway {
+        if self.legacy {
+            providers[0]["proxy"] = json!(proxy);
+            return self.launch(providers, None, false).await;
+        }
+        let fixture = Self {
+            binary: build(
+                "test",
+                "moepie_gateway",
+                &["--no-run", "-p", "moepie-gateway", "--lib"],
+            ),
+            legacy: false,
+        };
+        fixture
+            .start_config(providers, None, false, Some(proxy))
+            .await
+    }
+
     /// Every launch resets the config, budget, learned headers and routing state.
     pub async fn launch(&self, providers: Value, keys: Option<Value>, web: bool) -> Gateway {
+        self.start_config(providers, keys, web, None).await
+    }
+    async fn start_config(
+        &self,
+        providers: Value,
+        keys: Option<Value>,
+        web: bool,
+        proxy: Option<&str>,
+    ) -> Gateway {
         let home = TestSandbox::create();
         let mut cmd = self.command(&home);
         let page = web.then(|| TcpListener::bind("127.0.0.1:0").unwrap());
         let web_addr = page.as_ref().map(|s| s.local_addr().unwrap());
-        if let Some(web_addr) = web_addr {
+        if let Some(url) = proxy {
+            cmd.args(["--ignored", "--exact", "tests::vendor_fixture"])
+                .env("MOEPIE_FIXTURE_PROXY", url.strip_prefix("http://").unwrap());
+        } else if let Some(web_addr) = web_addr {
             cmd.args(["web", "--no-open", "--addr", &web_addr.to_string()])
                 .env("MAGPIE_WEB_KEY", "web-contract-fixture");
         } else {
@@ -150,7 +181,9 @@ impl Target {
             home.path(".config/moepie/providers.json")
         } else {
             let file = home.path("gateway.json");
-            cmd.arg("--config").arg(&file);
+            if proxy.is_none() {
+                cmd.arg("--config").arg(&file);
+            }
             file
         };
         fs::create_dir_all(config.parent().unwrap()).unwrap();

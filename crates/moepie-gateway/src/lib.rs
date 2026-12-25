@@ -10,7 +10,11 @@ mod history;
 mod interactions;
 mod messages;
 mod socket;
+#[cfg(test)]
+#[path = "../../../tests/unit-rust/src/vendor_fixture.rs"]
+mod tests;
 mod translate;
+mod vendor;
 pub use socket::Sockets;
 
 use std::{sync::Arc, time::Duration};
@@ -44,6 +48,8 @@ const SHORT_CHAT: &str = "/chat/completions";
 struct Gateway {
     catalog: Arc<Catalog>,
     client: Client,
+    post: fn(&Client, reqwest::Url) -> reqwest::RequestBuilder,
+    learned: vendor::Learned,
     history: history::History,
     sockets: Sockets,
 }
@@ -60,13 +66,22 @@ pub fn with_sockets(catalog: Catalog, sockets: Sockets) -> Result<Router, reqwes
         .no_proxy()
         .connect_timeout(Duration::from_secs(10))
         .build()?;
-    let state = Gateway {
-        catalog: Arc::new(catalog),
-        client,
-        history: Default::default(),
-        sockets,
-    };
-    Ok(Router::new()
+    Ok(routes(Gateway::new(catalog, sockets, client)))
+}
+impl Gateway {
+    fn new(catalog: Catalog, sockets: Sockets, client: Client) -> Self {
+        Self {
+            catalog: Arc::new(catalog),
+            client,
+            post: Client::post,
+            learned: Default::default(),
+            history: Default::default(),
+            sockets,
+        }
+    }
+}
+fn routes(state: Gateway) -> Router {
+    Router::new()
         .route("/", get(discovery::info))
         .route(INFO_ALIASES[0], get(discovery::info))
         .route(INFO_ALIASES[1], get(discovery::info))
@@ -88,7 +103,7 @@ pub fn with_sockets(catalog: Catalog, sockets: Sockets) -> Result<Router, reqwes
         .fallback(missing)
         .layer(DefaultBodyLimit::max(access::BODY_LIMIT))
         .layer(middleware::from_fn(access::guard))
-        .with_state(state))
+        .with_state(state)
 }
 
 async fn missing() -> Response {

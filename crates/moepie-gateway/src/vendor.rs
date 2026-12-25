@@ -1,0 +1,230 @@
+//! Same-endpoint key negotiation. A learned preference belongs to this
+//! immutable catalog only. It cannot follow a key into a different catalog.
+use axum::http::{
+    HeaderMap, StatusCode,
+    header::{ACCEPT, AUTHORIZATION},
+};
+use moepie_protocol::{
+    Protocol,
+    quirks::{self, Auth, Rules},
+};
+use reqwest::{RequestBuilder, Response};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+#[derive(Clone, Default)]
+pub(super) struct Learned(Arc<Mutex<Preferences>>);
+#[derive(Default)]
+struct Preferences {
+    auth: HashMap<String, Auth>,
+    coding: HashSet<String>,
+}
+
+pub(super) fn headers(
+    mut req: RequestBuilder,
+    rules: Rules<'_>,
+    incoming: &HeaderMap,
+    wire: Protocol,
+    key: Option<&str>,
+    fast: bool,
+    seed: &str,
+) -> RequestBuilder {
+    let get = |k: &str| {
+        incoming
+            .get(k)
+            .and_then(|s| s.to_str().ok())
+            .unwrap_or_default()
+    };
+    let mut map = HeaderMap::new();
+    map.insert(
+        ACCEPT,
+        "application/json, text/event-stream".parse().unwrap(),
+    );
+    if wire == Protocol::Messages {
+        let version = incoming
+            .get("anthropic-version")
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| "2023-06-01".parse().unwrap());
+        map.insert("anthropic-version", version);
+        if get("user-agent").starts_with("claude-cli/") {
+            for (k, v) in incoming {
+                if quirks::claude_header(k.as_str()) {
+                    map.append(k, v.clone());
+                }
+            }
+        }
+        let list = rules.betas(
+            incoming
+                .get_all("anthropic-beta")
+                .iter()
+                .filter_map(|s| s.to_str().ok()),
+            fast,
+        );
+        if !list.is_empty() {
+            req = req.header("anthropic-beta", list.join(","));
+        }
+    }
+    if !rules.client_headers().is_empty() {
+        for &(k, v) in rules.client_headers() {
+            map.insert(k, v.parse().unwrap());
+        }
+        let first = |keys: &[&str]| {
+            keys.iter()
+                .map(|k| get(k))
+                .find(|v| !v.is_empty())
+                .unwrap_or_default()
+        };
+        let session = first(&[
+            "x-opencode-session-id",
+            "x-magpie-session",
+            "session-id",
+            "x-session-id",
+        ]);
+        let parent = first(&["x-opencode-parent-session-id", "x-parent-session-id"]);
+        let session = if session.is_empty() { seed } else { session };
+        for (k, v) in rules.session_headers(
+            session,
+            parent,
+            get("x-opencode-project"),
+            &crate::translate::identity().0,
+        ) {
+            req = req.header(k, v);
+        }
+    }
+    if let Some(key) = key {
+        let auth = rules.auth(wire);
+        if matches!(auth, Auth::Both | Auth::Bearer) {
+            req = req.bearer_auth(key);
+        }
+        req = match auth {
+            Auth::Both | Auth::ApiKey => req.header("x-api-key", key),
+            Auth::Google => req.header("x-goog-api-key", key),
+            Auth::Azure => req.header("api-key", key),
+            Auth::Bearer => req,
+        };
+    }
+    req.headers(map)
+}
+
+fn single(request: &mut reqwest::Request, mode: Auth) {
+    if mode == Auth::ApiKey {
+        request.headers_mut().remove(AUTHORIZATION);
+    } else {
+        request.headers_mut().remove("x-api-key");
+    }
+}
+
+#[derive(Debug)]
+pub(super) enum SendError {
+    Timeout,
+    Transport,
+}
+async fn execute(
+    client: &reqwest::Client,
+    request: reqwest::Request,
+) -> Result<Response, SendError> {
+    match tokio::time::timeout(Duration::from_secs(600), client.execute(request)).await {
+        Ok(Ok(r)) => Ok(r),
+        Ok(Err(e)) if !e.is_timeout() => Err(SendError::Transport),
+        _ => Err(SendError::Timeout),
+    }
+}
+
+// Only read a possible negotiation failure. Return a replayable response
+// so the existing error filter still owns diagnostic sanitization and delay.
+async fn inspect(mut response: Response, test: fn(u16, &[u8]) -> bool) -> (Response, bool) {
+    let status = response.status();
+    let mut raw = Vec::new();
+    let read = async {
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if chunk.len() > 65536 - raw.len() {
+                return None;
+            }
+            raw.extend_from_slice(&chunk);
+        }
+        Some(())
+    };
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(5), read).await,
+        Ok(Some(()))
+    ) {
+        raw.clear();
+    }
+    let retry = test(status.as_u16(), &raw);
+    let mut r = axum::http::Response::new(reqwest::Body::from(raw));
+    *r.headers_mut() = std::mem::take(response.headers_mut());
+    *r.status_mut() = status;
+    (r.into(), retry)
+}
+
+impl Learned {
+    pub(super) async fn send(
+        &self,
+        id: &str,
+        builder: RequestBuilder,
+    ) -> Result<Response, SendError> {
+        let (client, request) = builder.build_split();
+        let mut request = request.map_err(|_| SendError::Transport)?;
+        let url = request.url();
+        let rules = Rules::new(url.host_str().unwrap_or_default(), "", "");
+        let coding = rules.coding_path(url.path());
+        let both = request.headers().contains_key(AUTHORIZATION)
+            && request.headers().contains_key("x-api-key");
+        if !both && coding.is_none() {
+            return execute(&client, request).await;
+        }
+        let (auth, plan) = {
+            let prefs = self.0.lock().unwrap();
+            (prefs.auth.get(id).copied(), prefs.coding.contains(id))
+        };
+        if both && let Some(mode) = auth {
+            single(&mut request, mode);
+            return execute(&client, request).await;
+        }
+        if plan && let Some(path) = &coding {
+            request.url_mut().set_path(path);
+            return execute(&client, request).await;
+        }
+        // Request bodies here are Bytes. Cloning shares the same allocation.
+        let first = execute(&client, request.try_clone().expect("buffered request")).await?;
+        if first.status() == StatusCode::UNAUTHORIZED && both {
+            let (first, retry) = inspect(first, quirks::both_refused).await;
+            if !retry {
+                return Ok(first);
+            }
+            for mode in [Auth::ApiKey, Auth::Bearer] {
+                let mut attempt = request.try_clone().expect("buffered request");
+                single(&mut attempt, mode);
+                let r = execute(&client, attempt).await?;
+                if !matches!(r.status().as_u16(), 401 | 403) {
+                    self.0.lock().unwrap().auth.insert(id.to_owned(), mode);
+                    return Ok(r);
+                }
+                if mode == Auth::Bearer {
+                    return Ok(r);
+                }
+            }
+            unreachable!()
+        }
+        if first.status() == StatusCode::TOO_MANY_REQUESTS
+            && let Some(path) = coding
+        {
+            let (first, retry) = inspect(first, quirks::coding_refused).await;
+            if retry {
+                request.url_mut().set_path(&path);
+                if let Ok(r) = execute(&client, request).await
+                    && r.status().is_success()
+                {
+                    self.0.lock().unwrap().coding.insert(id.to_owned());
+                    return Ok(r);
+                }
+            }
+            return Ok(first);
+        }
+        Ok(first)
+    }
+}
