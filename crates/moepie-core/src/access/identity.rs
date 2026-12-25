@@ -1,0 +1,181 @@
+use super::*;
+use ring::hmac;
+use std::collections::HashSet;
+
+// Use ring's constant-time verification of fixed-size tags, even for custom
+// values. The public domain separator is not a storage encryption key.
+fn comparator() -> hmac::Key {
+    hmac::Key::new(hmac::HMAC_SHA256, b"gateway key comparison v1")
+}
+
+pub(super) fn find<'a>(records: &'a [Record], secret: &str) -> Option<&'a Record> {
+    let key = comparator();
+    let expected = hmac::sign(&key, secret.as_bytes());
+    let mut found = None;
+    for r in records {
+        if hmac::verify(&key, r.secret.as_bytes(), expected.as_ref()).is_ok() {
+            found = Some(r);
+        }
+    }
+    found
+}
+
+pub(super) fn current(record: &Record, who: &Identity) -> bool {
+    hmac::verify(&comparator(), record.secret.as_bytes(), who.digest.as_ref()).is_ok()
+}
+
+impl KeyStore {
+    /// Unknown, refused and unreadable are distinct so an unavailable file or
+    /// a known revoked credential never turns into a keyless local request.
+    pub fn check(&self, secret: &str, now: Timestamp) -> Result<Identity, Denied> {
+        let records = self.read().map_err(|_| Denied::Unreadable)?;
+        let record = find(&records, secret).ok_or(Denied::Unknown)?;
+        identity(record, &records, now)
+    }
+
+    pub fn named(&self, secret: &str) -> Result<bool, Error> {
+        Ok(secret.starts_with(MANAGED)
+            || (!secret.is_empty() && find(&self.read()?, secret).is_some()))
+    }
+
+    /// Checks connection liveness only. Use `refresh` to authorize a new turn.
+    pub fn still_valid(&self, who: &Identity, now: Timestamp) -> bool {
+        self.refresh(who, now).is_ok()
+    }
+
+    pub fn refresh(&self, who: &Identity, now: Timestamp) -> Result<Identity, Denied> {
+        let records = self.read().map_err(|_| Denied::Unreadable)?;
+        let record = records
+            .iter()
+            .find(|r| r.key.id == who.key_id)
+            .ok_or(Denied::Unknown)?;
+        if !current(record, who) {
+            return Err(Denied::Unknown);
+        }
+        identity(record, &records, now)
+    }
+
+    pub fn on(&self, id: &str, now: Timestamp) -> bool {
+        self.read().is_ok_and(|records| {
+            records
+                .iter()
+                .any(|r| r.key.id == id && identity(r, &records, now).is_ok())
+        })
+    }
+
+    pub fn sharing(&self, enabled: bool, now: Timestamp) -> Result<Option<Credential>, Error> {
+        if !enabled {
+            return Ok(None);
+        }
+        let records = self.read()?;
+        Ok(records
+            .iter()
+            .find(|r| r.key.lan && identity(r, &records, now).is_ok())
+            .map(Record::credential))
+    }
+}
+
+impl Key {
+    pub(super) fn active(&self, now: Timestamp) -> bool {
+        !self.off && self.expires.is_none_or(|t| now < t)
+    }
+}
+
+impl Identity {
+    pub fn limited(&self) -> bool {
+        !self.limits.as_slice().is_empty()
+            || self
+                .issuer
+                .as_ref()
+                .is_some_and(|p| !p.limits.as_slice().is_empty())
+    }
+}
+
+fn identity(record: &Record, records: &[Record], now: Timestamp) -> Result<Identity, Denied> {
+    let k = &record.key;
+    if k.off {
+        return Err(Denied::Refused("gateway key disabled".into()));
+    }
+    if !k.active(now) {
+        return Err(Denied::Refused("gateway key expired".into()));
+    }
+    let mut who = Identity {
+        key_id: k.id.clone(),
+        key_name: k.name.clone(),
+        limits: k.limits.clone(),
+        models: scope::held(k),
+        accounts: k.accounts.clone(),
+        blocked_providers: vec![],
+        expires: k.expires,
+        issues: k.issues && k.issuer.is_empty() && !k.browser,
+        quotas: k.quotas,
+        browser: k.browser,
+        default: k.lan,
+        issuer: None,
+        digest: hmac::sign(&comparator(), record.secret.as_bytes()),
+    };
+    if k.issuer.is_empty() {
+        return Ok(who);
+    }
+    // Turning off permission to issue more keys does not revoke existing ones.
+    let p = records
+        .iter()
+        .map(|r| &r.key)
+        .find(|p| p.id == k.issuer && p.issuer.is_empty() && p.active(now))
+        .ok_or_else(|| Denied::Refused("issuer unavailable".into()))?;
+    let parent = scope::held(p);
+    if !parent.is_empty() {
+        let mut seen = HashSet::new();
+        who.models = who
+            .models
+            .iter()
+            .filter(|m| scope::allowed(&parent, m))
+            .chain(parent.iter().filter(|m| scope::allowed(&who.models, m)))
+            .filter(|m| seen.insert(m.to_lowercase()))
+            .cloned()
+            .collect();
+        if who.models.is_empty() {
+            return Err(Denied::Refused(
+                "issuer permits none of these models".into(),
+            ));
+        }
+    }
+    fold_accounts(&mut who, &p.accounts);
+    who.browser |= p.browser;
+    who.quotas &= p.quotas;
+    who.expires = who.expires.into_iter().chain(p.expires).min();
+    who.issuer = Some(Issuer {
+        key_id: p.id.clone(),
+        key_name: p.name.clone(),
+        limits: p.limits.clone(),
+    });
+    Ok(who)
+}
+
+// For each provider independently: absent means any account, while present
+// on both sides with no common ID means no account, including anonymous.
+fn fold_accounts(who: &mut Identity, parent: &[String]) {
+    if parent.is_empty() {
+        return;
+    }
+    let provider = |s: &String| s.split_once('/').unwrap_or_default().0.to_lowercase();
+    let child_providers: HashSet<_> = who.accounts.iter().map(provider).collect();
+    let parent_providers: HashSet<_> = parent.iter().map(provider).collect();
+    let allowed: HashSet<_> = parent.iter().map(|a| a.to_lowercase()).collect();
+    who.accounts.retain(|a| {
+        !parent_providers.contains(&provider(a)) || allowed.contains(&a.to_lowercase())
+    });
+    let remaining: HashSet<_> = who.accounts.iter().map(provider).collect();
+    who.blocked_providers = child_providers
+        .intersection(&parent_providers)
+        .filter(|p| !remaining.contains(*p))
+        .cloned()
+        .collect();
+    who.blocked_providers.sort();
+    who.accounts.extend(
+        parent
+            .iter()
+            .filter(|a| !child_providers.contains(&provider(a)))
+            .cloned(),
+    );
+}
