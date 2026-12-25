@@ -309,9 +309,7 @@ fn reason(
 ) -> Reason {
     let s = &b.words;
     let code = b.status;
-    if b.refusal.is_some() && matches!(code, 400 | 403 | 422)
-        || !header(reply.headers, "x-magpie-refused").is_empty()
-    {
+    if b.refusal.is_some() && code >= 400 || !header(reply.headers, "x-magpie-refused").is_empty() {
         return Refused;
     }
     if !header(reply.headers, "x-magpie-zdr-refused").is_empty()

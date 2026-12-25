@@ -187,3 +187,28 @@ fn damaged_unicode() {
         }
     }
 }
+
+#[test]
+fn policy_codes() {
+    for code in [
+        "refusal",
+        "content_filter",
+        "content-filter",
+        "content_policy_violation",
+        "content_policy_rejected",
+        "sensitive",
+        "data_inspection_failed",
+        "DataInspectionFailed",
+        "SAFETY",
+        "PROHIBITED_CONTENT",
+        "BLOCKLIST",
+        "SPII",
+        "IMAGE_SAFETY",
+    ] {
+        let body = serde_json::json!({"error":{"code":code,"message":"filtered"}}).to_string();
+        let d = one(503, &body);
+        assert_eq!(d.reason, Reason::Refused, "{code}");
+        assert!(d.rest.is_none());
+        assert!(d.message.contains("filtered"));
+    }
+}
