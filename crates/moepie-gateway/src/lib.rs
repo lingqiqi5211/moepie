@@ -2,6 +2,8 @@
 //! outside this router.
 
 mod access;
+#[doc(hidden)]
+pub mod affinity;
 mod chat;
 mod diagnostics;
 mod discovery;
@@ -12,6 +14,10 @@ pub mod hold;
 mod interactions;
 mod lineage;
 mod messages;
+#[doc(hidden)]
+pub mod plan;
+#[doc(hidden)]
+pub mod session;
 mod socket;
 #[cfg(test)]
 #[path = "../../../tests/unit-rust/src/vendor_fixture.rs"]
