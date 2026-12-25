@@ -86,33 +86,7 @@ impl Blocks {
         };
         let i = v["index"].as_u64().unwrap_or(0);
         match string(&v["type"]) {
-            BLOCK_START => {
-                self.release(out);
-                self.next = self.next.max(i.saturating_add(1));
-                match string(&v["content_block"]["type"]) {
-                    "tool_use" | "server_tool_use" => self.lane.native(),
-                    "text" => {
-                        self.text = Some(i);
-                        let s = string(&v["content_block"]["text"]);
-                        let prefix = self.lane.push(s.into())?;
-                        if prefix.is_empty() {
-                            if s.is_empty() {
-                                self.start.extend_from_slice(record);
-                            } else {
-                                v["content_block"]["text"] = "".into();
-                                replace(record, &mut self.start, &v);
-                            }
-                            return Ok(true);
-                        }
-                        if prefix != s {
-                            v["content_block"]["text"] = prefix.into();
-                            replace(record, out, &v);
-                            return Ok(true);
-                        }
-                    }
-                    _ => (),
-                }
-            }
+            BLOCK_START => return self.start_block(record, v, i, out),
             BLOCK_DELTA if self.text == Some(i) && v["delta"]["type"] == "text_delta" => {
                 let s = string(&v["delta"]["text"]);
                 let prefix = self.lane.push(s.into())?;
@@ -134,52 +108,88 @@ impl Blocks {
                 out.append(&mut self.start);
                 self.text = None;
             }
-            MESSAGE_DELTA if self.lane.pending() => {
-                let reason = v["delta"]["stop_reason"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| string(&v["stop_reason"]));
-                if reason.is_empty() {
-                    return Ok(false);
-                }
-                let settled = self
-                    .lane
-                    .stop(Stop::reason(Protocol::Messages, reason, false));
-                if !self.start.is_empty() && settled.text.is_empty() {
-                    // The client has never seen this block. A call can take
-                    // its index without an empty start/stop pair.
-                    self.next = self.text.take().expect("pending text");
-                    self.start.clear();
-                    self.stop.clear();
-                } else {
-                    self.close(out, settled.text, !settled.calls.is_empty());
-                }
-                if !settled.calls.is_empty() {
-                    for c in settled.calls {
-                        let i = self.next;
-                        self.next = i.saturating_add(1);
-                        send(
-                            out,
-                            BLOCK_START,
-                            json!({"index":i,"content_block":{"type":"tool_use","id":format!("toolu_{}_{i}",self.id),"name":c.name,"input":{}}}),
-                        );
-                        send(
-                            out,
-                            BLOCK_DELTA,
-                            json!({"index":i,"delta":{"type":"input_json_delta","partial_json":c.arguments}}),
-                        );
-                        send(out, BLOCK_STOP, json!({"index":i}));
-                    }
-                    if v["delta"].is_object() {
-                        v["delta"]["stop_reason"] = "tool_use".into();
-                        replace(record, out, &v);
-                        return Ok(true);
-                    }
-                }
-            }
+            MESSAGE_DELTA if self.lane.pending() => return Ok(self.settle(record, v, out)),
             MESSAGE_STOP => self.release(out),
             _ => (),
         }
         Ok(false)
+    }
+    fn start_block(
+        &mut self,
+        record: &[u8],
+        mut v: Value,
+        i: u64,
+        out: &mut Vec<u8>,
+    ) -> Result<bool, Error> {
+        self.release(out);
+        self.next = self.next.max(i.saturating_add(1));
+        match string(&v["content_block"]["type"]) {
+            "tool_use" | "server_tool_use" => self.lane.native(),
+            "text" => {
+                self.text = Some(i);
+                let s = string(&v["content_block"]["text"]);
+                let prefix = self.lane.push(s.into())?;
+                if prefix.is_empty() {
+                    if s.is_empty() {
+                        self.start.extend_from_slice(record);
+                    } else {
+                        v["content_block"]["text"] = "".into();
+                        replace(record, &mut self.start, &v);
+                    }
+                    return Ok(true);
+                }
+                if prefix != s {
+                    v["content_block"]["text"] = prefix.into();
+                    replace(record, out, &v);
+                    return Ok(true);
+                }
+            }
+            _ => (),
+        }
+        Ok(false)
+    }
+    fn settle(&mut self, record: &[u8], mut v: Value, out: &mut Vec<u8>) -> bool {
+        let reason = v["delta"]["stop_reason"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| string(&v["stop_reason"]));
+        if reason.is_empty() {
+            return false;
+        }
+        let settled = self
+            .lane
+            .stop(Stop::reason(Protocol::Messages, reason, false));
+        if !self.start.is_empty() && settled.text.is_empty() {
+            // The client has never seen this block. A call can take
+            // its index without an empty start/stop pair.
+            self.next = self.text.take().expect("pending text");
+            self.start.clear();
+            self.stop.clear();
+        } else {
+            self.close(out, settled.text, !settled.calls.is_empty());
+        }
+        if !settled.calls.is_empty() {
+            for c in settled.calls {
+                let i = self.next;
+                self.next = i.saturating_add(1);
+                send(
+                    out,
+                    BLOCK_START,
+                    json!({"index":i,"content_block":{"type":"tool_use","id":format!("toolu_{}_{i}",self.id),"name":c.name,"input":{}}}),
+                );
+                send(
+                    out,
+                    BLOCK_DELTA,
+                    json!({"index":i,"delta":{"type":"input_json_delta","partial_json":c.arguments}}),
+                );
+                send(out, BLOCK_STOP, json!({"index":i}));
+            }
+            if v["delta"].is_object() {
+                v["delta"]["stop_reason"] = "tool_use".into();
+                replace(record, out, &v);
+                return true;
+            }
+        }
+        false
     }
 }
