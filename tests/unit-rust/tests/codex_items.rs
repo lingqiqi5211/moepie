@@ -189,6 +189,24 @@ fn search_placement() {
 }
 
 #[test]
+fn search_choice_tracks_tools_offered_only_in_history() {
+    let cached = json!({"type":"web_search","external_web_access":false});
+    let call = json!({"type":"web_search_call"});
+    let function = json!({"type":"function","name":"read"});
+    for (tools, choice) in [(json!([]), "none"), (json!([function]), "auto")] {
+        let additional = json!({"type":"additional_tools","tools":tools});
+        let body = json!({"input":[call,additional],"tool_choice":"auto"});
+        let out = parse(account().declare_search(bytes(&body), false));
+        let mut expected = tools;
+        expected.as_array_mut().unwrap().push(cached.clone());
+        assert_eq!(
+            out,
+            json!({"input":[call,{"type":"additional_tools","tools":expected}],"tool_choice":choice})
+        );
+    }
+}
+
+#[test]
 fn search_exclusions() {
     let call = json!({"type":"web_search_call"});
     for tool in [
