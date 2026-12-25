@@ -441,13 +441,17 @@ pub fn classify(
     let b = ErrorBody::read(target.vendor, reply.status, reply.headers, reply.body)?;
     let base = generic(&b);
     let retired = retired(target, &b);
-    let why = reason(target, &reply, &b, options, base, retired);
-    let walled = b.json["error"]["code"] == "user_model_rate_limited";
-    let retryable = retryable(&b, base, retired);
-    let message = explanation(target, &b, options, why, base);
     let no_room = b.status == 503
         && b.words
             .contains("Claude Code processes are running, as many as may run at once");
+    let why = if no_room {
+        Other // also for a prompt that looks too long: it was never asked
+    } else {
+        reason(target, &reply, &b, options, base, retired)
+    };
+    let walled = b.json["error"]["code"] == "user_model_rate_limited";
+    let retryable = retryable(&b, base, retired);
+    let message = explanation(target, &b, options, why, base);
     let mut class = match why {
         // All Claude accounts share the local process limit.
         _ if no_room => FailureClass::Transient,

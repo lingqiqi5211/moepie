@@ -91,7 +91,23 @@ fn a_full_claude_process_pool_rests_nobody() {
         assert_eq!(d.plain, None);
         assert!(!d.late_rests);
         assert!(d.retryable);
+        assert_eq!(d.reason, Reason::Other);
     }
+    // A prompt that looks too long does not hide what really happened.
+    let long = Options {
+        context: 200_000,
+        tokens: 250_000,
+        ..Options::default()
+    };
+    let reply = Reply {
+        status: 503,
+        body: full.as_bytes(),
+        headers: &HeaderMap::new(),
+        now: now(),
+    };
+    let d = classify(claude, reply, &long, &RestTable::default()).unwrap();
+    assert_eq!(d.reason, Reason::Other);
+    assert_eq!(d.message, format!("Service Unavailable: {full}"));
     for (status, body) in [
         (502, full),
         (503, "Claude Code processes are running"),
