@@ -1,5 +1,8 @@
 use moepie_gateway::tool_loop::{detect, tail};
-use moepie_protocol::Protocol;
+use moepie_protocol::{
+    Protocol,
+    request::{self, InputError},
+};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 
@@ -57,6 +60,56 @@ fn history(p: Protocol, progress: usize, repeats: usize) -> Value {
     }
     json!({"model":"m","max_tokens":1000,(key(p)):items})
 }
+fn assert_guard_only(p: Protocol, body: &Value, error: InputError) {
+    let raw = body.to_string();
+    assert_eq!(request::parse(p, raw.as_bytes()).err(), Some(error));
+    assert_eq!(detect(p, raw.as_bytes(), true).map(|l| l.turns), Some(8));
+}
+
+#[test]
+fn responses_previous_id_keeps_visible_exchanges() {
+    let p = Protocol::Responses;
+    let mut body = history(p, 40, 8);
+    body["previous_response_id"] = json!("prev");
+    assert_guard_only(p, &body, InputError::PreviousResponse("prev".into()));
+    body["input"].as_array_mut().unwrap().pop();
+    assert!(detect(p, body.to_string().as_bytes(), true).is_none());
+}
+
+#[test]
+fn responses_user_image_handle_keeps_visible_exchanges() {
+    let p = Protocol::Responses;
+    let mut body = history(p, 0, 8);
+    body["input"][0]["content"] = json!([{"type":"input_image","file_id":"file-a"}]);
+    assert_guard_only(p, &body, InputError::ImageHandle);
+}
+
+#[test]
+fn responses_output_handles_distinguish_progress() {
+    let p = Protocol::Responses;
+    let mut body = history(p, 0, 8);
+    for i in (2..=16).step_by(2) {
+        body["input"][i]["output"] = json!([{"type":"input_image","file_id":"file-a"}]);
+    }
+    assert_guard_only(p, &body, InputError::ImageHandle);
+    body["previous_response_id"] = json!("prev");
+    assert_guard_only(p, &body, InputError::PreviousResponse("prev".into()));
+    body["input"][16]["output"][0]["file_id"] = json!("file-b");
+    assert!(detect(p, body.to_string().as_bytes(), true).is_none());
+}
+
+#[test]
+fn gemini_allowlist_does_not_hide_past_calls() {
+    let p = Protocol::Gemini;
+    let mut body = history(p, 0, 8);
+    body["tools"] = json!([{"functionDeclarations":[{"name":"read"}]}]);
+    body["toolConfig"] =
+        json!({"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["other"]}});
+    assert_guard_only(p, &body, InputError::NoCallableTools);
+    body["contents"][16]["parts"][0]["functionResponse"]["response"]["output"] = json!("new");
+    assert!(detect(p, body.to_string().as_bytes(), true).is_none());
+}
+
 #[test]
 fn after_eight_whole_and_streaming() {
     for p in PROTOCOLS {

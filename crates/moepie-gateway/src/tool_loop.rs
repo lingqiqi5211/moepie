@@ -1,7 +1,7 @@
 //! Inspect only the conversation tail, before planning. Route local replies through the codecs.
 use moepie_protocol::{
     Protocol,
-    ir::{Content, Part, Role, Turn},
+    ir::{Content, Part, Request, Role, Turn},
     reply, request,
 };
 use serde::de::{Deserializer, SeqAccess, Visitor};
@@ -262,11 +262,53 @@ fn called(asked: &[Turn]) -> String {
         .join("; ")
 }
 
+// A native history can contain handles which cannot be translated. Only
+// adapt the inspection copy. Keep distinct file IDs as distinct results.
+fn preserve_handles(items: &mut [Value]) {
+    for item in items {
+        for field in ["content", "output"] {
+            let Some(parts) = item.get_mut(field).and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for part in parts {
+                if part["type"] == "input_image"
+                    && part["image_url"].as_str().is_none_or(str::is_empty)
+                    && let Some(id) = part["file_id"].as_str()
+                {
+                    *part = json!({"type":"file", "file":{"file_id":id}});
+                }
+            }
+        }
+    }
+}
+
+fn conversation(source: Protocol, body: &[u8]) -> Option<Request> {
+    use request::InputError;
+    let field = match request::parse(source, body) {
+        Ok(req) => return Some(req),
+        Err(InputError::PreviousResponse(_) | InputError::ImageHandle) => "input",
+        Err(InputError::NoCallableTools) => "contents",
+        Err(InputError::Invalid) => return None,
+    };
+    // The previous response and the allowlist govern the next call. Only
+    // the visible exchanges count. Preserve raw tool arguments when possible.
+    let fields: HashMap<String, &RawValue> = serde_json::from_slice(body).ok()?;
+    let history = fields.get(field)?;
+    let bytes = if source == Protocol::Responses {
+        let mut items: Vec<Value> = serde_json::from_str(history.get()).ok()?;
+        preserve_handles(&mut items);
+        serde_json::to_vec(&HashMap::from([(field, items)])).ok()?
+    } else {
+        serde_json::to_vec(&HashMap::from([(field, history)])).ok()?
+    };
+    request::parse(source, &bytes).ok()
+}
+
 pub fn detect(source: Protocol, body: &[u8], enabled: bool) -> Option<Loop> {
     if !enabled || !enough(source, body) {
         return None;
     }
-    let req = request::parse(source, &tail(source, body)).ok()?;
+    let req = conversation(source, &tail(source, body))?;
     let mut runs = req.turns.chunk_by(|a, b| a.role == b.role).rev();
     let mut last = None;
     let mut turns = 0;
