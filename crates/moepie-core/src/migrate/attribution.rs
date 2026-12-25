@@ -1,13 +1,40 @@
 //! Ownership changes are time-dependent. Preserve original provider names in
 //! the ledger for pricing, and resolve display names through the 6b view.
 use super::{Error, Result, engine, locate};
-use crate::{providers::ProviderSet, usage::UsageNames};
+use crate::{
+    providers::{ProviderSet, presets},
+    usage::UsageNames,
+};
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs,
     path::Path,
 };
+
+/// The subscriptions built into 0.1.17.
+const ACCOUNTS: [&str; 19] = [
+    "antigravity",
+    "claude",
+    "codex",
+    "commandcode-plan",
+    "copilot",
+    "cursor",
+    "devin",
+    "factory",
+    "gemini",
+    "grok",
+    "kiro",
+    "mimo-app",
+    "chatgpt-api",
+    "qoder",
+    "qoder-cn",
+    "workbuddy",
+    "workbuddy-ai",
+    "zcode",
+    "zed",
+];
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Attribution {
@@ -29,6 +56,60 @@ struct Deleted {
 struct Gave {
     id: String,
     until: String,
+}
+
+/// An entry of `plugins.json` or `plugin-providers.json`.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Plugin {
+    id: String,
+    spec: String,
+    off: bool,
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Plugins {
+    plugins: Vec<Plugin>,
+}
+
+/// Neither file is converted here. One that is missing, damaged or a link
+/// names no plugin.
+fn listed<T: DeserializeOwned + Default>(root: &Path, name: &str) -> T {
+    let path = root.join(name);
+    if !locate::exists(&path).unwrap_or(false) {
+        return T::default();
+    }
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// IDs that belong to a sign-in, as `subscriptionID` in 0.1.17. `own` are the
+/// providers with an address, which keep their ID when a plugin has the same.
+pub(super) fn subscriptions(root: &Path, own: &BTreeSet<String>) -> BTreeSet<String> {
+    let on: BTreeSet<String> = listed::<Plugins>(root, "plugins.json")
+        .plugins
+        .into_iter()
+        .filter(|p| !p.off)
+        .map(|p| p.spec)
+        .collect();
+    let mut ids: BTreeSet<_> = ACCOUNTS.iter().map(|id| (*id).to_owned()).collect();
+    for p in listed::<Vec<Plugin>>(root, "plugin-providers.json") {
+        if !on.contains(&p.spec) {
+            continue;
+        }
+        let taken = ACCOUNTS.contains(&p.id.as_str())
+            || matches!(p.id.as_str(), "magpie" | "auto" | "group")
+            || presets().get(&p.id).is_some()
+            || own.contains(&p.id);
+        ids.insert(if taken {
+            format!("{}-plugin", p.id)
+        } else {
+            p.id
+        });
+    }
+    ids
 }
 
 fn time(s: &str) -> Result<Timestamp> {
@@ -60,6 +141,7 @@ impl Attribution {
     pub(super) fn build(
         set: &ProviderSet,
         deleted: Option<&serde_json::value::RawValue>,
+        subscriptions: &BTreeSet<String>,
     ) -> Result<Self> {
         let mut a = Self::default();
         let ids: BTreeSet<_> = set.providers.iter().map(|p| p.id.as_str()).collect();
@@ -93,7 +175,10 @@ impl Attribution {
                 }
             }
             for w in d.was.iter().flatten() {
-                a.give(w.clone(), &d.at, &owner)?;
+                // A provider once had it, but the calls are the sign-in's.
+                if !subscriptions.contains(w) {
+                    a.give(w.clone(), &d.at, &owner)?;
+                }
             }
             for g in d.gave.iter().flatten() {
                 a.give(g.id.clone(), &g.until, &owner)?;
@@ -104,7 +189,7 @@ impl Attribution {
                 for w in
                     serde_json::from_str::<Vec<String>>(raw.get()).map_err(|_| Error::Config)?
                 {
-                    if !ids.contains(w.as_str()) {
+                    if !ids.contains(w.as_str()) && !subscriptions.contains(&w) {
                         a.current.insert(w, p.id.clone());
                     }
                 }

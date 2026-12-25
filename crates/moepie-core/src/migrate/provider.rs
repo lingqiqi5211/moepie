@@ -1,6 +1,6 @@
 //! Project a legacy file through the same validation as an ordinary 4a edit.
-use super::{Error, Result, locate::exists};
-use crate::providers::{ProviderSet, ProviderSettings};
+use super::{Error, Result, attribution::subscriptions, locate::exists};
+use crate::providers::{Protocol, ProviderSet, ProviderSettings};
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
@@ -105,10 +105,14 @@ pub(super) fn convert(root: &Path) -> Result<Converted> {
     let mut links = Links::new();
     let mut disabled = Vec::new();
     let mut used = BTreeSet::new();
+    let mut own = BTreeSet::new();
     for (index, raw) in file.providers.unwrap_or_default().into_iter().enumerate() {
         let mut parsed = serde_json::from_str::<Value>(raw.get()).map_err(|_| Error::Config)?;
         clean(&mut parsed);
         let id = parsed["id"].as_str().unwrap_or_default();
+        if has_address(&parsed) {
+            own.insert(id.to_owned());
+        }
         if let Some((provider, map, dropped)) = convert_one(&raw, &parsed)
             && used.insert(provider.id.clone())
         {
@@ -127,10 +131,9 @@ pub(super) fn convert(root: &Path) -> Result<Converted> {
             notes.push(format!(
                 "Provider #{index} disabled ({why}). Private original in disabled/{index}.json."
             ));
-            let mut draft = ProviderSettings::new(id);
-            draft.enabled = false;
-            draft.account_only = true;
-            if validate(&draft).is_some() && used.insert(id.into()) {
+            if let Some(draft) = isolated(id, &raw)
+                && used.insert(id.into())
+            {
                 set.providers.push(draft);
             }
             disabled.push((index, raw));
@@ -143,7 +146,8 @@ pub(super) fn convert(root: &Path) -> Result<Converted> {
         order: Option<Vec<String>>,
         deleted: Option<Raw>,
     }
-    let attribution = super::Attribution::build(&set, file.deleted.as_deref())?;
+    let subscriptions = subscriptions(root, &own);
+    let attribution = super::Attribution::build(&set, file.deleted.as_deref(), &subscriptions)?;
     let metadata = serde_json::to_vec(&History {
         order: file.order,
         deleted: file.deleted,
@@ -160,6 +164,45 @@ pub(super) fn convert(root: &Path) -> Result<Converted> {
         providers: set.providers.len(),
         keys: set.providers.iter().map(|p| p.keys.len()).sum(),
     })
+}
+
+fn has_address(p: &Value) -> bool {
+    p["preset"] == "google-vertex"
+        || ["chat", "responses", "anthropic", "gemini", "decide"]
+            .iter()
+            .any(|field| p[*field].as_str().is_some_and(|s| !s.is_empty()))
+}
+
+/// Broken rename metadata must not reach the other providers.
+fn attributable(p: &ProviderSettings) -> bool {
+    let set = ProviderSet {
+        version: ProviderSet::VERSION,
+        providers: vec![p.clone()],
+    };
+    super::Attribution::build(&set, None, &BTreeSet::new()).is_ok()
+}
+
+/// Stands in, switched off, for a record that cannot be used. Calls made under
+/// its earlier IDs stay with it.
+fn isolated(id: &str, raw: &RawValue) -> Option<ProviderSettings> {
+    let mut draft = ProviderSettings::new(id);
+    draft.enabled = false;
+    draft.account_only = true;
+    let mut fields: Fields = serde_json::from_str(raw.get()).unwrap_or_default();
+    for field in ["was", "gave"] {
+        if let Some(v) = fields.remove(field).filter(|r| r.get() != "null") {
+            draft.history.insert(field.into(), v);
+            if !attributable(&draft) {
+                draft.history.remove(field);
+            }
+        }
+    }
+    validate(&draft).is_some().then_some(draft)
+}
+
+/// How 0.1.x names an account or a key in its settings.
+fn account_key(id: &str) -> String {
+    id.trim().to_lowercase()
 }
 
 /// 0.1.x tidies hand-edited values on every load, so such a provider works
@@ -201,15 +244,20 @@ fn clean(p: &mut Value) {
                 let Some(entries) = v.as_object_mut() else {
                     continue;
                 };
+                *entries = std::mem::take(entries)
+                    .into_iter()
+                    .map(|(id, v)| (account_key(&id), v))
+                    .collect();
                 for v in entries.values_mut() {
                     match field.as_str() {
                         "accountModels" => list(v),
                         "accountProxies" => trim(v),
-                        _ => *v = v.as_i64().map_or(v.take(), |n| json!(n.max(0))),
+                        _ => *v = v.as_i64().map_or(v.take(), |n| json!(n.clamp(0, 1000))),
                     }
                 }
                 // Nothing chosen means the provider's own setting, not "none".
-                entries.retain(|_, v| !v.is_null() && v != "" && *v != json!([]));
+                entries
+                    .retain(|id, v| !id.is_empty() && !v.is_null() && v != "" && *v != json!([]));
             }
             _ => (),
         }
@@ -263,12 +311,10 @@ type One = (
 );
 fn convert_one(raw: &RawValue, p: &Value) -> Option<One> {
     if unsafe_address(p)
-        || p.get("protocol").is_some_and(|v| {
-            !matches!(
-                v.as_str(),
-                Some("" | "chat" | "responses" | "anthropic" | "gemini")
-            ) && !v.is_null()
-        })
+        || !p["protocol"].is_null()
+            && !p["protocol"]
+                .as_str()
+                .is_some_and(|s| s.is_empty() || Protocol::deserialize(&p["protocol"]).is_ok())
     {
         return None;
     }
@@ -285,20 +331,11 @@ fn convert_one(raw: &RawValue, p: &Value) -> Option<One> {
     };
     let mut out: ProviderSettings = serde_json::from_slice(&serde_json::to_vec(&doc).ok()?).ok()?;
     let mut fields: Fields = serde_json::from_str(raw.get()).ok()?;
-    keep_extra_body(&mut out, &mut fields)?;
+    keep_extra_body(&mut out, &mut fields);
     keep_later_settings(&mut out, &mut fields);
     keep_account_settings(&mut out, &mut fields, &map)?;
     let out = validate(&out)?;
-    // Broken rename metadata belongs to this provider only.
-    super::Attribution::build(
-        &ProviderSet {
-            version: ProviderSet::VERSION,
-            providers: vec![out.clone()],
-        },
-        None,
-    )
-    .ok()?;
-    Some((out, map, dropped))
+    attributable(&out).then_some((out, map, dropped))
 }
 
 /// Everything version 1 has a place for, except the keys.
@@ -352,7 +389,10 @@ fn unique_keys(input: Vec<Value>) -> Option<(Vec<(Value, bool)>, bool)> {
     let mut unique: Vec<(Value, bool)> = Vec::new();
     let mut places = BTreeMap::new();
     for k in input {
-        let secret = k["key"].as_str()?.trim().to_owned();
+        let secret = match k.as_object()?.get("key") {
+            None | Some(Value::Null) => continue,
+            Some(v) => v.as_str()?.trim().to_owned(),
+        };
         if secret.is_empty() {
             continue;
         }
@@ -416,25 +456,26 @@ fn convert_keys(
     Some(keys)
 }
 
-fn keep_extra_body(out: &mut ProviderSettings, fields: &mut Fields) -> Option<()> {
-    if let Some(extra) = fields.remove("extraBody").filter(|r| r.get() != "null") {
-        let extra: Fields = serde_json::from_str(extra.get()).ok()?;
-        for (name, value) in extra {
-            let mut draft = ProviderSettings::new("draft");
-            draft.account_only = true;
-            draft.extra_body.clone_from(&out.extra_body);
-            let (name, force) = match name.trim().strip_prefix('!') {
-                Some(rest) => (rest.trim(), "!"),
-                None => (name.trim(), ""),
-            };
-            draft.extra_body.insert(format!("{force}{name}"), value);
-            // Unusable names were ignored before as well.
-            if let Some(draft) = validate(&draft) {
-                out.extra_body = draft.extra_body;
-            }
+fn keep_extra_body(out: &mut ProviderSettings, fields: &mut Fields) {
+    // Anything but an object counted as none before.
+    let extra: Fields = fields
+        .remove("extraBody")
+        .and_then(|raw| serde_json::from_str(raw.get()).ok())
+        .unwrap_or_default();
+    for (name, value) in extra {
+        let mut draft = ProviderSettings::new("draft");
+        draft.account_only = true;
+        draft.extra_body.clone_from(&out.extra_body);
+        let (name, force) = match name.trim().strip_prefix('!') {
+            Some(rest) => (rest.trim(), "!"),
+            None => (name.trim(), ""),
+        };
+        draft.extra_body.insert(format!("{force}{name}"), value);
+        // Unusable names were ignored before as well.
+        if let Some(draft) = validate(&draft) {
+            out.extra_body = draft.extra_body;
         }
     }
-    Some(())
 }
 
 /// Settings later parts of 0.2 will read stay as they were written.
@@ -482,8 +523,12 @@ fn keep_account_settings(
 ) -> Option<()> {
     for field in ["accountModels", "accountProxies", "accountConcurrency"] {
         if let Some(v) = fields.remove(field).filter(|r| r.get() != "null") {
-            let mut entries: Fields = serde_json::from_str(v.get()).ok()?;
-            entries.retain(|id, _| !map.contains_key(id));
+            let entries: Fields = serde_json::from_str::<Fields>(v.get())
+                .ok()?
+                .into_iter()
+                .map(|(id, v)| (account_key(&id), v))
+                .filter(|(id, _)| !id.is_empty() && !map.contains_key(id))
+                .collect();
             if !entries.is_empty() {
                 out.accounts.insert(
                     field.into(),
