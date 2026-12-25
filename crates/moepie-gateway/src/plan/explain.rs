@@ -60,9 +60,72 @@ pub(super) fn disabled(
         ),
     )
 }
+fn available(p: &ProviderSettings, view: &View<'_>) -> bool {
+    let now = view.planning.now;
+    p.ready(now)
+        || p.account_only
+            && view.readings.accounts.get(&p.id).is_some_and(|accounts| {
+                accounts.iter().any(|a| {
+                    !a.disabled && a.expires_ms.is_none_or(|end| end > now.as_millisecond())
+                })
+            })
+}
+
+/// GroupDisabledOut runs the ordinary expansion without disabled-model filters.
+/// A private snapshot uses each listing's exposed rows instead of the filtered
+/// public index. It is built only for a failed, unrestricted group lookup.
+fn disabled_members(generation: &Generation, view: &View<'_>, g: &Group) -> Vec<String> {
+    use routes::groups::{Inputs, Snapshot};
+    if generation.groups.disabled_patterns().is_empty() {
+        return vec![];
+    }
+    let mut providers = (*generation.providers).clone();
+    let mut signed_in = std::collections::HashSet::new();
+    for p in &mut providers.providers {
+        if p.account_only {
+            if available(p, view) {
+                signed_in.insert(p.id.clone());
+            }
+        } else {
+            p.discovery.insert(
+                "unlisted".into(),
+                serde_json::value::to_raw_value(&true).expect("boolean"),
+            );
+        }
+    }
+    let inputs = Inputs {
+        providers: providers.into(),
+        catalog: generation.catalog.clone(),
+        preferences: Arc::default(),
+        metadata: Arc::default(),
+        now: view.planning.now,
+        defaults: view.planning.defaults.clone(),
+    };
+    let whole =
+        Snapshot::build_with_accounts(inputs, generation.groups.config().clone(), &signed_in);
+    whole
+        .members_of(g)
+        .into_iter()
+        .filter(|m| generation.groups.model_disabled(&m.provider, &m.model))
+        .map(|m| format!("{}/{}", m.provider, m.model))
+        .collect()
+}
+
 pub(super) fn empty(generation: &Generation, view: &View<'_>, name: &str, g: &Group) -> NoRoute {
     if restricted(view) {
         return denied(false);
+    }
+    let off = disabled_members(generation, view, g);
+    if !off.is_empty() {
+        return error(
+            403,
+            format!(
+                "model group/{} is disabled in magpie: every model of the routing group {} is ({}); enable one in Settings › Models › Disabled models or with `magpie model enable`. Only requests through magpie are refused",
+                g.id,
+                g.name,
+                off.join(", ")
+            ),
+        );
     }
     if g.members.is_empty() {
         if g.patterns.is_empty() {
@@ -75,25 +138,6 @@ pub(super) fn empty(generation: &Generation, view: &View<'_>, name: &str, g: &Gr
                 g.name,
                 g.patterns.join(", "),
                 g.id
-            ),
-        );
-    }
-    let mut off = vec![];
-    for id in &g.members {
-        let base = generation.groups.member_effort(id).0;
-        if let Some((p, m)) = base.split_once('/')
-            && generation.groups.model_disabled(p, m)
-        {
-            off.push(base);
-        }
-    }
-    if !off.is_empty() {
-        return error(
-            403,
-            format!(
-                "model {name} is disabled in magpie: every model of the routing group {} is ({}); enable one in Settings › Models › Disabled models or with `magpie model enable`. Only requests through magpie are refused",
-                g.name,
-                off.join(", ")
             ),
         );
     }
@@ -226,8 +270,48 @@ pub(super) fn unknown(work: &Expansion<'_>, target: &str, name: &str) -> NoRoute
             },
         );
     }
-    if let Some(provider) = work.view.directory.providers.get(p)
-        && !provider.enabled
+    let providers = &work.generation.providers.providers;
+    let exposed = |p: &ProviderSettings| {
+        work.generation
+            .catalog
+            .listing(&p.id)
+            .into_iter()
+            .flat_map(|l| &l.exposed)
+    };
+    if !groups.disabled_patterns().is_empty() {
+        for provider in providers
+            .iter()
+            .filter(|p| p.enabled && available(p, work.view))
+        {
+            if let Some(e) = exposed(provider).find(|e| {
+                e.model.id.eq_ignore_ascii_case(target)
+                    && groups.model_disabled(&provider.id, &e.model.id)
+            }) {
+                return disabled(
+                    groups,
+                    work.view,
+                    name,
+                    &Member {
+                        provider: provider.id.clone(),
+                        model: e.model.id.clone(),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+    }
+    if let Some(provider) = work
+        .view
+        .directory
+        .providers
+        .get(p)
+        .filter(|p| !p.enabled)
+        .map(AsRef::as_ref)
+        .or_else(|| {
+            providers.iter().find(|p| {
+                !p.enabled && available(p, work.view) && exposed(p).any(|e| e.model.id == target)
+            })
+        })
     {
         return error(
             404,
