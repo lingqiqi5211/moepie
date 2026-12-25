@@ -2,6 +2,71 @@ use moepie_protocol::{Protocol::*, reply::UsageAccumulator};
 use serde_json::json;
 
 #[test]
+fn gemini_thoughts_and_candidates_arrive_separately() {
+    for reverse in [false, true] {
+        let mut frames = [
+            json!({"promptTokenCount":100,"thoughtsTokenCount":50}),
+            json!({"promptTokenCount":100,"candidatesTokenCount":30}),
+        ];
+        if reverse {
+            frames.reverse();
+        }
+        let mut counts = UsageAccumulator::default();
+        for frame in frames {
+            counts.update(Gemini, &frame);
+            counts.update(Gemini, &frame);
+        }
+        let u = counts.snapshot();
+        assert_eq!(
+            (u.input, u.output, u.reasoning),
+            (Some(100), Some(80), Some(50))
+        );
+        counts.update(
+            Gemini,
+            &json!({"thoughtsTokenCount":0,"candidatesTokenCount":0,"promptTokenCount":0}),
+        );
+        let merged = counts.snapshot();
+        assert_eq!(
+            (merged.input, merged.output, merged.reasoning),
+            (Some(100), Some(80), Some(50))
+        );
+    }
+}
+
+#[test]
+fn zero_filled_usage_is_not_a_reset() {
+    for (wire, input, output, detail) in [
+        (
+            Chat,
+            "prompt_tokens",
+            "completion_tokens",
+            "completion_tokens_details",
+        ),
+        (
+            Responses,
+            "input_tokens",
+            "output_tokens",
+            "output_tokens_details",
+        ),
+    ] {
+        let mut counts = UsageAccumulator::default();
+        counts.update(
+            wire,
+            &json!({(input):19,(output):7,(detail):{"reasoning_tokens":3}}),
+        );
+        counts.update(
+            wire,
+            &json!({(input):0,(output):0,(detail):{"reasoning_tokens":0}}),
+        );
+        let u = counts.snapshot();
+        assert_eq!(
+            (u.input, u.output, u.reasoning),
+            (Some(19), Some(7), Some(3))
+        );
+    }
+}
+
+#[test]
 fn attempt_counters_merge_without_counting_the_cache_twice() {
     for (wire, start, end, expected) in [
         (

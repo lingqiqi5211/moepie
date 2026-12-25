@@ -10,9 +10,8 @@ pub(crate) fn read(v: &Value, wire: Protocol) -> Usage {
             let output = v["candidatesTokenCount"].as_u64();
             return Usage {
                 input: v["promptTokenCount"].as_u64().max(cache),
-                output: output
-                    .or(thought)
-                    .map(|_| output.unwrap_or(0).saturating_add(thought.unwrap_or(0))),
+                // Keep candidate and thought counts separate until both frames arrive.
+                output,
                 cache_read: cache,
                 reasoning: thought,
                 ..Usage::default()
