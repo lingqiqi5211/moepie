@@ -254,6 +254,20 @@ async fn peer_keeps_labels_prices_media_and_only_explicit_decisions() {
     }
 }
 #[tokio::test]
+async fn bad_threshold_invalidates_the_entire_peer_quote() {
+    let data: Vec<_> = [json!({}),json!({"above":null}),json!({"above":0}),json!({"above":-1})].into_iter().enumerate().map(|(i,t)|json!({"id":format!("model-{i}"),"magpie_price":{"input":3,"tiers":[{"above":10,"output":5},t]}})).collect();
+    let s = Server::new([ok(&json!({"data":data}).to_string())]).await;
+    let rows = Fetcher::new(&Local)
+        .fetch(&remote(&s.base), &Metadata::default(), None, NOW)
+        .await
+        .unwrap()
+        .live
+        .models;
+    s.finish().await;
+    assert_eq!(rows.len(), 4);
+    assert!(rows.iter().all(|m| m.cost.is_none()));
+}
+#[tokio::test]
 async fn remote_schedule_and_refresh_preserve_manual_picks_on_failure() {
     let s = Server::new([
         ok(r#"{"data":[{"id":"gone"},{"id":"kept"},{"id":"judge","kind":"decision"}]}"#),

@@ -214,7 +214,7 @@ fn remote_price(v: &Value) -> Option<Box<serde_json::value::RawValue>> {
     }
     if !v["tiers"].is_null() {
         for tier in v["tiers"].as_array()? {
-            if !sane(tier) || (!tier["above"].is_null() && !tier["above"].is_i64()) {
+            if !sane(tier) || tier["above"].as_i64().is_none_or(|n| n <= 0) {
                 return None;
             }
         }
