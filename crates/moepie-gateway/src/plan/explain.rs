@@ -23,6 +23,15 @@ pub(super) fn denied(account: bool) -> NoRoute {
         },
     )
 }
+pub(super) fn decision_model(name: &str, view: &View<'_>) -> NoRoute {
+    if restricted(view) {
+        return denied(false);
+    }
+    error(
+        400,
+        format!("{name} only decides a routing group's model and effort; it holds no conversation"),
+    )
+}
 pub(super) fn decision(g: &Group, view: &View<'_>) -> NoRoute {
     if restricted(view) {
         return denied(false);
@@ -396,6 +405,7 @@ impl Expansion<'_> {
     fn capped(&self, name: &str, left: &[LeftOut]) -> NoRoute {
         let mut reasons = vec![];
         let mut budgets = vec![];
+        let mut reported = std::collections::HashSet::new();
         let mut back = None;
         let (mut capped, mut credits, mut unread, mut spent) = (false, false, false, false);
         for l in left.iter().filter(|l| l.reason == Skip::Capped) {
@@ -404,7 +414,9 @@ impl Expansion<'_> {
             }
             if l.detail.starts_with("budget") {
                 spent |= l.detail == "budget";
-                budgets.push(self.held_reason(l));
+                if reported.insert(&l.provider) {
+                    budgets.push(self.held_reason(l));
+                }
             } else {
                 credits |= l.detail == "credits";
                 capped |= l.detail != "credits";

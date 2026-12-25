@@ -1,0 +1,264 @@
+use super::*;
+
+fn capped() -> Budget {
+    Budget {
+        spent: 5.,
+        limit: 5.,
+        renew_ms: Some(60_000),
+        ..Default::default()
+    }
+}
+
+fn listed(models: Vec<catalog::Model>) -> Fixture {
+    let mut a = provider("a", &[]);
+    a.keys[0].id = "one".into();
+    let live = catalog::Live {
+        models,
+        ..Default::default()
+    };
+    Fixture::with_live(
+        vec![a, provider("b", &["y"])],
+        json!({"groups":[{"id":"team","members":["a/x","b/y"],"affinity":"strict"}]}),
+        Preferences::default(),
+        (&[], Defaults::default()),
+        &[("a".into(), live)].into(),
+    )
+}
+
+#[test]
+fn strict_unlisted_owner_stays_held() {
+    let model = |id: &str, key: &str| catalog::Model {
+        id: id.into(),
+        name: id.into(),
+        keys: vec![key.into()],
+        ..Default::default()
+    };
+    let mut f = listed(vec![model("x", "former"), model("other", "one")]);
+    let entry = f.generation.groups.lookup("a/x").unwrap();
+    let p = f.generation.providers.get("a").unwrap();
+    assert!(
+        !f.generation
+            .catalog
+            .listing("a")
+            .unwrap()
+            .serves(&p.keys[0], entry)
+    );
+    let owner = f.run("a/x").unwrap().order.remove(0);
+    assert_eq!(owner.row.key, "a#one");
+    let session = Session::identify(&Default::default(), b"{}", &Request::default());
+    let table = Affinity::default();
+    table.remember(
+        session.key("", "group/team"),
+        &owner,
+        Completion {
+            now: 0,
+            turn: 1,
+            usage: &Usage::default(),
+            stood_in: false,
+        },
+    );
+    f.readings.budgets.insert("a".into(), capped());
+    let mut v = f.view();
+    v.session = Some((&session, &table));
+    let e = plan(&f.generation, &mut Scheduler::default(), &v, &query("team"))
+        .err()
+        .expect("strict must not switch to b");
+    assert_eq!((e.status, e.retry_after), (429, Some(61)));
+    assert_eq!(e.left[0].key, "a#one");
+}
+
+#[test]
+fn budget_pins_keep_every_eligible_key_and_one_explanation() {
+    let mut a = provider("a", &["x"]);
+    a.add_key("second", None).unwrap();
+    for (k, id) in a.keys.iter_mut().zip(["first", "second"]) {
+        k.id = id.into();
+        k.label = Some(id.into());
+    }
+    let mut f = Fixture::build(
+        vec![a, provider("b", &["y"])],
+        json!({"groups":[{"id":"team","members":["a/x","b/y"]},{"id":"only","members":["a/x"]}]}),
+        Preferences::default(),
+    );
+    for unread in [false, true] {
+        f.readings
+            .budgets
+            .insert("a".into(), Budget { unread, ..capped() });
+        for pin in ["first", "a#first", "second", "a#second"] {
+            let q = Query {
+                pin,
+                ..query("team")
+            };
+            let e = plan(&f.generation, &mut Scheduler::default(), &f.view(), &q)
+                .err()
+                .unwrap();
+            assert_eq!(
+                (e.status, e.recover_at_ms),
+                (429, Some(60_000)),
+                "{pin} {e:?}"
+            );
+            assert!(e.message.starts_with("X-Magpie-Account: budget"));
+        }
+        let e = f.refusal("group/only");
+        assert_eq!(e.left.len(), 2);
+        assert_eq!(
+            e.message
+                .matches(if unread { "budget of" } else { "has spent $" })
+                .count(),
+            1,
+            "{}",
+            e.message
+        );
+    }
+}
+
+#[test]
+fn a_budget_preserves_model_exclusions_and_plan_fallback() {
+    let mut p = ProviderSettings::from_preset("volcengine", None).unwrap();
+    p.models = vec!["api-only".into()];
+    p.add_key("coding", None).unwrap();
+    let id = p.add_key("metered", None).unwrap();
+    p.set_key_plan(&id, Some("api")).unwrap();
+    p.keys[1].models = Some(vec!["other".into()]);
+    let mut f = Fixture::build(vec![p], json!({}), Preferences::default());
+    let owner = f.run("volcengine/api-only").unwrap().order.remove(0);
+    f.readings.budgets.insert("volcengine".into(), capped());
+    let e = f.refusal("volcengine/api-only");
+    assert_eq!(e.status, 429);
+    assert!(
+        e.left
+            .iter()
+            .any(|l| l.key == owner.row.key && l.detail == "budget")
+    );
+    assert!(
+        e.left
+            .iter()
+            .any(|l| l.key == format!("volcengine#{id}") && l.detail == "barred")
+    );
+}
+
+#[test]
+fn restricted_decision_model_is_redacted() {
+    let f = listed(vec![catalog::Model {
+        id: "decider".into(),
+        name: "decider".into(),
+        kind: catalog::Kind::Decision,
+        ..Default::default()
+    }]);
+    let mut who = identity();
+    who.accounts = vec!["b/only".into()];
+    let mut v = f.view();
+    v.identity = Some(&who);
+    let e = f.refusal("a/decider");
+    assert_eq!(e.status, 400);
+    assert!(e.message.contains("only decides"));
+    let e = plan(
+        &f.generation,
+        &mut Scheduler::default(),
+        &v,
+        &query("a/decider"),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(
+        (e.status, e.message.as_str()),
+        (403, "The gateway key may not use this model.")
+    );
+}
+
+#[test]
+fn dormant_manual_groups_do_not_partition_sessions() {
+    let f = Fixture::sample(json!([
+        {"id":"manual","members":["a/x","b/z"],"pick":"a/x","routing":"manual","rules":[{"use":"b/z","tokens":1}]},
+        {"id":"auto","members":["a/x","b/z"],"pick":"a/x","routing":"manual","effort":"auto"},
+        {"id":"outer","members":["group/auto"]}
+    ]));
+    let table = Affinity::default();
+    let session = Session::identify(&Default::default(), b"{}", &Request::default());
+    let mut v = f.view();
+    v.session = Some((&session, &table));
+    for name in ["manual", "auto", "outer"] {
+        let p = plan(&f.generation, &mut Scheduler::default(), &v, &query(name)).unwrap();
+        assert_eq!(ids(&p), ["a"]);
+        assert!(p.rules.is_empty());
+        assert_eq!(
+            p.routing_key,
+            Some(session.key("", &format!("group/{name}"))),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn rule_override_cancels_the_kept_weight() {
+    weight_override(10, "b/z");
+    weight_override(10, "a/y");
+}
+
+fn weight_override(tokens: i64, previous: &str) {
+    let f = Fixture::sample(
+        json!([{"id":"root","routing":"weight","members":["a/x",previous],"affinity":"session","rules":[{"use":"a/x","tokens":1}]}]),
+    );
+    let table = Affinity::default();
+    let body = br#"{"input":"hello"}"#;
+    let session = Session::identify(
+        &Default::default(),
+        body,
+        &parse(Protocol::Responses, body).unwrap(),
+    );
+    let owner = f.run(previous).unwrap().order.remove(0);
+    table.remember(
+        session.routing_key("", "group/root", true),
+        &owner,
+        Completion {
+            turn: 1,
+            now: 0,
+            usage: &Usage::default(),
+            stood_in: false,
+        },
+    );
+    let mut scheduler = Scheduler::default();
+    let mut v = f.view();
+    v.session = Some((&session, &table));
+    v.turns
+        .insert(vec!["root".into()], Classification::default());
+    v.facts.tokens = tokens;
+    v.planning.mode = Mode::Advance;
+    let p = plan(&f.generation, &mut scheduler, &v, &query("root")).unwrap();
+    assert_eq!(p.order[0].row.member.id, "a/x");
+    assert_eq!(p.affinity.unwrap().why, "rule");
+    let next = plan(&f.generation, &mut scheduler, &f.view(), &query("root")).unwrap();
+    assert_eq!(next.order[0].row.member.id, previous);
+}
+
+#[test]
+#[ignore = "requires PLAN_OUT.review from the 53919f2f82 overlay"]
+fn reference_53919_rule_groups() {
+    let path = std::env::var("MOEPIE_PLAN_REFERENCE").unwrap();
+    let body = std::fs::read_to_string(format!("{path}.review")).unwrap();
+    assert_eq!(body.lines().count(), 8);
+    for line in body.lines() {
+        let x: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(
+            (x["First"].as_str(), x["Next"].as_str()),
+            (Some("a"), Some("a"))
+        );
+        weight_override(x["Tokens"].as_i64().unwrap(), "b/z");
+        // Live drops rules but leaves automatic effort set in Go.
+        assert_eq!(x["Ruled"], x["Auto"]);
+        let effort = if x["Auto"] == true { "auto" } else { "" };
+        let f = Fixture::sample(
+            json!([{"id":x["ID"],"routing":"manual","pick":"a/x","members":["a/x","b/z"],"effort":effort,"rules":[{"use":"a/x","tokens":1}]}]),
+        );
+        let session = Session::identify(&Default::default(), b"{}", &Request::default());
+        let table = Affinity::default();
+        let mut v = f.view();
+        v.session = Some((&session, &table));
+        let name = x["ID"].as_str().unwrap();
+        let p = plan(&f.generation, &mut Scheduler::default(), &v, &query(name)).unwrap();
+        assert_eq!(
+            p.routing_key,
+            Some(session.key("", &format!("group/{name}")))
+        );
+    }
+}

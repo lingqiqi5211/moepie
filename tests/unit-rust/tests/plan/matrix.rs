@@ -88,6 +88,10 @@ impl Sample {
         }
         match self.key.as_str() {
             "" => (),
+            "pair" => {
+                a.keys[0].label = Some("first".into());
+                a.add_key("second", Some("second".into())).unwrap();
+            }
             "all-off" => a.keys[0].enabled = false,
             "no-url" | "barred-url" => a.keys[0].protocol = Some(Protocol::Messages),
             "barred-url-good" => {
@@ -141,15 +145,16 @@ impl Sample {
         if self.login == "last" {
             providers.push(provider("d", &["slow"]));
         }
-        let mut f = Fixture::configured(
+        let live = self.listing(&providers[0]);
+        let mut f = Fixture::with_live(
             providers,
             json!({"groups":self.groups}),
             Preferences {
                 disabled_models: self.disabled.clone(),
                 ..Default::default()
             },
-            if self.login.is_empty() { &[] } else { &["a"] },
-            defaults,
+            (if self.login.is_empty() { &[] } else { &["a"] }, defaults),
+            &live,
         );
         if self.login == "last" {
             f.readings.busy.insert(f.key("b"));
@@ -184,6 +189,41 @@ impl Sample {
         }
         f
     }
+    fn listing(&self, a: &ProviderSettings) -> std::collections::HashMap<String, catalog::Live> {
+        let mut model = catalog::Model {
+            id: self.model.clone(),
+            name: self.model.clone(),
+            ..Default::default()
+        };
+        let models = match self.case.as_str() {
+            "strict-unlisted" => {
+                model.keys = vec!["former".into()];
+                vec![
+                    model,
+                    catalog::Model {
+                        id: "other".into(),
+                        name: "other".into(),
+                        keys: vec![a.keys[0].id.clone()],
+                        ..Default::default()
+                    },
+                ]
+            }
+            "decision-private" => {
+                model.kind = catalog::Kind::Decision;
+                vec![model]
+            }
+            _ => return Default::default(),
+        };
+        [(
+            "a".into(),
+            catalog::Live {
+                models,
+                ..Default::default()
+            },
+        )]
+        .into()
+    }
+
     fn logins(&self, f: &mut Fixture) {
         let mut accounts = vec![Account {
             user: "owner".into(),
@@ -386,6 +426,10 @@ impl Row {
         let expected = &mut self.expected;
         let m = &self.input.model;
         match self.input.case.as_str() {
+            "budget-many" => {
+                assert_eq!(expected.left, [format!("a/{m}:budget")]);
+                expected.left.push(format!("a/{m}:budget"));
+            }
             "key-off" | "key-wait" | "planless" => {
                 assert!(expected.left.is_empty());
                 let detail = if self.input.key == "planless" {
@@ -448,7 +492,17 @@ fn reference_53919_matrix() {
         let Row { input, expected } = row;
         let got = input.observe();
         *cases.entry(input.case.clone()).or_insert(0) += 1;
-        if input.case == "barred-url" {
+        if input.case == "decision-private" {
+            assert_eq!(expected.status, 400);
+            assert!(expected.message.contains("only decides"));
+            assert_eq!(got.status, 403);
+            assert_eq!(got.message, "The gateway key may not use this model.");
+        } else if matches!(input.case.as_str(), "budget-first" | "budget-second") {
+            assert_eq!(expected.status, 404, "{expected:?}");
+            assert!(expected.message.contains("no account"));
+            assert_eq!(got.status, 429);
+            assert!(got.message.starts_with("X-Magpie-Account: budget reached"));
+        } else if input.case == "barred-url" {
             assert_eq!(
                 expected,
                 Observation {
@@ -495,6 +549,6 @@ fn reference_53919_matrix() {
     }
     eprintln!("coverage {cases:?}");
     assert!(errors.is_empty(), "mismatches {errors:?}");
-    assert_eq!(cases.len(), 83);
+    assert_eq!(cases.len(), 88);
     assert!(cases.values().all(|n| *n == 8));
 }

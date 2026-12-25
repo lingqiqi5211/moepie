@@ -207,12 +207,7 @@ impl<'a> Expansion<'a> {
             return Err(explain::disabled(groups, self.view, name, &member));
         }
         if self.decision(&member) {
-            return Err(explain::error(
-                400,
-                format!(
-                    "{name} only decides a routing group's model and effort; it holds no conversation"
-                ),
-            ));
+            return Err(explain::decision_model(name, self.view));
         }
         Ok(member)
     }
@@ -266,7 +261,8 @@ impl<'a> Expansion<'a> {
                 s.free = true;
             }
         }
-        // One budget covers all the provider's credentials. Report it once.
+        // Preserve eligible key IDs for strict owners and account pins. Only
+        // the client-facing explanation combines holds by provider.
         if logins.is_none()
             && !b.slots.is_empty()
             && let Some(budget) = self.view.readings.budgets.get(&p.id)
@@ -277,28 +273,17 @@ impl<'a> Expansion<'a> {
                     || budget.renew_ms.is_none_or(|t| t > now)
                         && budget.spent + budget.flight >= budget.limit)
             {
-                // Keep the authorized credential identity for strict binding. A
-                // provider-wide budget is still reported once, even with many keys.
-                let mut hold = b
-                    .slots
-                    .into_iter()
-                    .filter(|s| s.skip.is_none())
-                    .max_by_key(|s| self.owner.as_ref().is_some_and(|o| o.key == s.key))
-                    .unwrap_or_else(|| Slot::new(p.id.clone(), Credential::None, 1));
-                hold.exclude(
-                    Skip::Capped,
-                    if budget.unread {
-                        "budget unread"
-                    } else {
-                        "budget"
-                    },
-                );
-                hold.until = if budget.unread {
-                    Some(now.saturating_add(60_000))
+                let (reason, until) = if budget.unread {
+                    ("budget unread", Some(now.saturating_add(60_000)))
                 } else {
-                    budget.renew_ms
+                    ("budget", budget.renew_ms)
                 };
-                b.slots = vec![hold];
+                for slot in &mut b.slots {
+                    if matches!(slot.skip, None | Some(Skip::Unlisted | Skip::Planless)) {
+                        slot.exclude(Skip::Capped, reason);
+                        slot.until = until;
+                    }
+                }
             }
         }
         b
@@ -549,12 +534,14 @@ impl<'a> Expansion<'a> {
     }
     // Repeat only the scheduler pass, under the same exclusive borrow. Its
     // Advance rows carry the probe/weight bookkeeping absent from a preview.
-    pub fn advance(&mut self, scheduler: &mut Scheduler) {
+    pub fn advance(&mut self, scheduler: &mut Scheduler, decision: &affinity::Decision) {
         let Some(p) = self.pending.take() else { return };
         let plan = scheduler.group(p.group, &p.members, &self.facts, &self.view.planning, |m| {
             p.bundles[&m.at].pool(self)
         });
-        if let Some((at, key)) = p.kept
+        // A later rule can cancel the original affinity choice.
+        if decision.kept.is_some()
+            && let Some((at, key)) = p.kept
             && let Some(i) = plan
                 .rows
                 .iter()

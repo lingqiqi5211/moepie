@@ -399,10 +399,10 @@ fn apply_one(
 ) -> bool {
     let hit = &mut rule.decision.hit;
     let kept = result.affinity.as_ref().is_some_and(|a| a.kept.is_some());
-    let prior = kept.then(|| core.rows[0].key.clone());
+    let prior = kept.then(|| (core.rows[0].member.at, core.rows[0].key.clone()));
     core.apply_rule(ms, hit, kept);
     let lead = &core.rows[0];
-    if prior.is_some_and(|k| k != lead.key)
+    if prior.is_some_and(|(at, k)| at != lead.member.at || k != lead.key)
         && let Some(a) = &mut result.affinity
     {
         a.kept = None;
@@ -413,6 +413,10 @@ fn apply_one(
     result.rules.push(rule);
     direct
 }
+pub(super) fn active(g: &Group) -> bool {
+    g.routing != "manual" && g.ruled()
+}
+
 pub(super) fn apply(
     result: &mut Plan,
     g: &Group,
@@ -424,15 +428,13 @@ pub(super) fn apply(
     }
     let mut core = expand::rows(result);
     let mut path = vec![g.id.clone()];
-    let direct = g.ruled()
-        && g.routing != "manual"
-        && apply_one(result, &mut core, decide(work, g, ms, &path)?, ms);
+    let direct = active(g) && apply_one(result, &mut core, decide(work, g, ms, &path)?, ms);
     if !direct {
         let mut depth = 0;
         while let Some(sub) = core.rows[0].member.via.get(depth).cloned() {
             depth += 1;
             path.push(sub.id.clone());
-            if !sub.ruled() || sub.routing == "manual" {
+            if !active(&sub) {
                 continue;
             }
             let prefix = &core.rows[0].member.path[..depth];

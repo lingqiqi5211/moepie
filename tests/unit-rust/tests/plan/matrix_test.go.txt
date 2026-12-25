@@ -56,7 +56,8 @@ func TestPlanMatrix(t *testing.T) {
 	defer func() { allowances = old }()
 	for _, batch := range []string{cases, `pause-denied pause-empty strict-budget cap-budget unread-credits credits-cap
         lanes pin-busy pin-credits pin-other pin-owner off-barred off-url budget-default
-        login-budget scope-fallback barred-url barred-url-good`} {
+        login-budget scope-fallback barred-url barred-url-good`,
+		`strict-unlisted budget-first budget-second budget-many decision-private`} {
 		for i := range 8 {
 			variants := strings.Fields(batch)
 			for _, j := range rng.Perm(len(variants)) {
@@ -84,6 +85,20 @@ func makeSample(name string, i int, rng *rand.Rand) sample {
 	}
 	team := group("team", x.Asked, "b/y")
 	switch name {
+	case "decision-private":
+		x.Scope = "restrict-account"
+	case "strict-unlisted", "budget-first", "budget-second", "budget-many":
+		x.Budget = "spent"
+		if name == "strict-unlisted" {
+			x.Strict, team.Affinity = true, "strict"
+		} else {
+			x.Key = "pair"
+			if name == "budget-many" {
+				break
+			}
+			x.Pin = strings.TrimPrefix(name, "budget-")
+		}
+		x.Asked, x.Groups = "group/team", []provider.Group{team}
 	case "uncapped", "hundred", "window-off", "window-cap", "careful", "cap", "cap-group", "credits", "credits-group", "credits-stop", "strict":
 		x.Login = "owner"
 		x.Unread = name == "uncapped" || name == "hundred" || name == "window-off" || name == "careful"
@@ -360,7 +375,13 @@ func (x sample) providers() []provider.Provider {
 		planReads = []budgetRead{{b: p.Budgets[0], reset: planNow.Add(time.Second * time.Duration(reset)), spent: float64(x.Spent), ok: x.Budget != "unread"}}
 	}
 	k := provider.KeyAccount{Key: "second", Name: "second", Off: true}
+	if x.Case == "decision-private" {
+		a.Decide, a.Chat = a.Chat, ""
+	}
 	switch x.Key {
+	case "pair":
+		k.Off, a.KeyName = false, "first"
+		a.Keys = []provider.KeyAccount{k}
 	case "all-off":
 		a.Key = ""
 		a.Keys = []provider.KeyAccount{k}
@@ -408,6 +429,8 @@ func (x sample) providers() []provider.Provider {
 
 func replay(t *testing.T, x sample) observation {
 	provider.Changed()
+	provider.PlanUnlisted = x.Case == "strict-unlisted"
+	defer func() { provider.PlanUnlisted = false }()
 	provider.PlanProviders = x.providers()
 	provider.PlanDisabled = x.Disabled
 	provider.PlanGroups = x.Groups
@@ -508,7 +531,7 @@ func replay(t *testing.T, x sample) observation {
 		}
 	}
 	planObserve = func(cs []candidate, e string, hit *RuleHit, nested []NestedRule, ms []provider.Member) {
-		if x.Case == "strict-budget" {
+		if x.Case == "strict-budget" || x.Case == "strict-unlisted" {
 			if len(cs) != 1 || cs[0].p.ID != "a" {
 				t.Fatalf("strict lost owner: %v", cs)
 			}

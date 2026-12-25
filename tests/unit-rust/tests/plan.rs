@@ -6,6 +6,8 @@ mod matrix;
 mod paths;
 #[path = "plan/reference.rs"]
 mod reference;
+#[path = "plan/regression.rs"]
+mod regression;
 #[path = "plan/review.rs"]
 mod review;
 
@@ -78,18 +80,28 @@ impl Fixture {
         ids: &[&str],
         defaults: Defaults,
     ) -> Self {
+        Self::with_live(
+            providers,
+            config,
+            prefs,
+            (ids, defaults),
+            &Default::default(),
+        )
+    }
+    fn with_live(
+        providers: Vec<ProviderSettings>,
+        config: Value,
+        prefs: Preferences,
+        (ids, defaults): (&[&str], Defaults),
+        live: &std::collections::HashMap<String, catalog::Live>,
+    ) -> Self {
         let providers = Arc::new(ProviderSet {
             version: 1,
             providers,
         });
-        let (catalog, metadata) = catalog::Snapshot::build_shared(
-            &providers,
-            &prefs,
-            Metadata::default(),
-            &Default::default(),
-            NOW,
-        )
-        .unwrap();
+        let (catalog, metadata) =
+            catalog::Snapshot::build_shared(&providers, &prefs, Metadata::default(), live, NOW)
+                .unwrap();
         let catalog = Arc::new(catalog);
         let input = Inputs {
             catalog: catalog.clone(),

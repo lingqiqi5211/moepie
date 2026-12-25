@@ -296,7 +296,10 @@ pub fn plan(
             return Err(explain::decision(group, view).into());
         }
         result.scope = format!("group/{}", group.id);
-        work.ruled = group.ruled() || members.iter().any(|m| m.via.iter().any(|g| g.ruled()));
+        work.ruled = rules::active(group)
+            || members
+                .iter()
+                .any(|m| m.via.iter().any(|g| rules::active(g)));
         bind(&mut work, &mut result, &group.affinity);
         work.add(scheduler, Some(group), members, false);
         (group.affinity.clone(), group.routing.clone())
@@ -327,7 +330,7 @@ pub fn plan(
         && let (Some((_, table)), Some(key), Some(decision)) =
             (view.session, result.routing_key, &mut result.affinity)
     {
-        work.advance(scheduler);
+        work.advance(scheduler, decision);
         table.commit(key, decision, &mut result.rules);
     }
     Ok(result)
