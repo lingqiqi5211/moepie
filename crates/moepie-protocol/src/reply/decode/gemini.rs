@@ -5,10 +5,10 @@ use crate::{gemini, ir::Search, request::arguments, signature};
 
 type Sink = Box<dyn Fn(&str) -> bool + Send + Sync>;
 #[derive(Default)]
-pub(in crate::reply) struct State {
-    pub(in crate::reply) keep: Option<Sink>,
+pub(crate) struct State {
+    pub(crate) keep: Option<Sink>,
     candidate: bool,
-    stopped: bool,
+    pub(crate) stopped: bool,
 }
 
 fn name(raw: &str) -> &str {

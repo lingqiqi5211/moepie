@@ -54,7 +54,7 @@ pub(crate) struct Decoder {
     id: String,
     started: bool,
     answered: bool,
-    pub(super) gemini: gemini::State,
+    pub(crate) gemini: gemini::State,
     pub(super) client: Protocol,
     media: media::State,
     messages: messages::State,
