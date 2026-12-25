@@ -1,5 +1,92 @@
 use super::*;
 
+#[test]
+fn repeated_cancel_returns_a_single_claim() {
+    let now = Timestamp::UNIX_EPOCH;
+    let host = probes(now, true);
+    let due = now + SECOND * 60;
+    let [(key, until)]: [(String, Timestamp); 1] = host.due(due, 1).try_into().unwrap();
+    for _ in 0..3 {
+        host.cancel(key.clone(), until);
+    }
+    assert_eq!(host.due(due, 8), [(key, until)]);
+}
+
+#[test]
+fn only_the_outstanding_claim_can_be_dispatched_or_lifted() {
+    use moepie_core::outage::{By, Reason};
+    let now = Timestamp::UNIX_EPOCH;
+    let due = now + SECOND * 60;
+    for change in ["rate", "unclaimed", "reason", "by", "deadline", "expired"] {
+        let host = probes(now, true);
+        let mut fresh = host
+            .state
+            .lock()
+            .unwrap()
+            .0
+            .get("sample#id", now)
+            .unwrap()
+            .clone();
+        let [(key, until)]: [(String, Timestamp); 1] = host.due(due, 1).try_into().unwrap();
+        let mut r = host.state.lock().unwrap().0.get(&key, due).unwrap().clone();
+        fresh.probe = None;
+        match change {
+            "rate" => {
+                r = fresh;
+                r.reason = Reason::Rate;
+                r.status = 429;
+            }
+            "unclaimed" => r = fresh,
+            "reason" => r.reason = Reason::Rate,
+            "by" => r.by = By::RetryAfter,
+            "deadline" => r.until += SECOND,
+            _ => (),
+        }
+        host.state.lock().unwrap().0.record(r, due);
+        let at = if change == "expired" { until } else { due };
+        host.cancel(key.clone(), until);
+        assert!(host.due(at, 1).is_empty(), "{change}");
+        assert!(
+            !host.state.lock().unwrap().0.probed(&key, until, true, at),
+            "{change}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_overproducing_host_cannot_overbook_the_eight_slots() {
+    struct Excess(AtomicUsize);
+    impl ProbeHost for Excess {
+        fn due(&self, now: Timestamp, slots: usize) -> Vec<(String, Timestamp)> {
+            (0..=slots)
+                .map(|i| (i.to_string(), now + SECOND * 60))
+                .collect()
+        }
+        fn cancel(&self, _: String, _: Timestamp) {}
+        async fn ask(&self, _: String) -> bool {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            pending().await
+        }
+        fn probed(&self, _: &str, _: Timestamp, _: bool, _: Timestamp) {
+            panic!()
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(Time(Instant::now()));
+    let runtime = Arc::new(Runtime::create(dir.path(), Default::default(), clock.clone()).unwrap());
+    let (tcp, base) = listener().await;
+    let mut workers = Workers::with_metadata(runtime, base);
+    let host = Arc::new(Excess(AtomicUsize::new(0)));
+    workers.probes(clock, host.clone());
+    yield_now().await;
+    step(1).await;
+    wait_for("full batch", || host.0.load(Ordering::SeqCst) >= 8).await;
+    step(1).await;
+    workers.shutdown().await.unwrap();
+    assert_eq!(host.0.load(Ordering::SeqCst), 8);
+    drop(tcp);
+}
+
 fn extend(host: &Probes, now: Timestamp) {
     let mut state = host.state.lock().unwrap();
     let mut r = state.0.get("sample#id", now).unwrap().clone();

@@ -381,18 +381,21 @@ impl RestTable {
             })
             .collect()
     }
+    /// Both dispatch and completion must still refer to the claimed outage.
+    pub fn awaiting_probe(&self, key: &str, until: Timestamp, now: Timestamp) -> bool {
+        self.get(key, now).is_some_and(|r| {
+            r.until == until
+                && r.reason == Reason::Other
+                && r.by == By::Backoff
+                && r.probing
+                && r.probe.is_none()
+        })
+    }
     pub fn probed(&mut self, key: &str, until: Timestamp, success: bool, now: Timestamp) -> bool {
-        let Some(r) = self.entries.get_mut(key) else {
-            return false;
-        };
-        if r.until != until
-            || now >= until
-            || r.reason != Reason::Other
-            || r.by != By::Backoff
-            || !r.probing
-        {
+        if !self.awaiting_probe(key, until, now) {
             return false;
         }
+        let r = self.entries.get_mut(key).expect("checked probe claim");
         r.probing = false;
         if !success {
             r.step = r.step.saturating_add(1);

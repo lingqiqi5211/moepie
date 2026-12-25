@@ -322,16 +322,16 @@ impl ProbeQueue {
         now: Timestamp,
         slots: usize,
     ) -> Vec<(String, Timestamp)> {
-        self.0.retain(|(key, until)| {
-            table
-                .get(key, now)
-                .is_some_and(|r| r.until == *until && r.probe.is_none())
-        });
+        self.0
+            .retain(|(key, until)| table.awaiting_probe(key, *until, now));
         self.0.extend(table.due(now));
         self.0.drain(..slots.min(self.0.len())).collect()
     }
     pub fn cancel(&mut self, key: String, until: Timestamp) {
-        self.0.push_front((key, until));
+        let claim = (key, until);
+        if !self.0.contains(&claim) {
+            self.0.push_front(claim);
+        }
     }
 }
 
@@ -360,7 +360,12 @@ async fn probe_loop(clock: Arc<dyn Clock>, host: Arc<impl ProbeHost>, mut stop: 
         if asks.len() == SLOTS {
             continue;
         }
-        for (key, until) in host.due(clock.now(), SLOTS - asks.len()) {
+        let slots = SLOTS - asks.len();
+        let mut claims = host.due(clock.now(), slots);
+        for (key, until) in claims.drain(slots.min(claims.len())..).rev() {
+            host.cancel(key, until);
+        }
+        for (key, until) in claims {
             let (host, clock, mut signal) = (host.clone(), clock.clone(), stop.clone());
             asks.spawn(async move {
                 tokio::select! { biased;
