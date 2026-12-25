@@ -257,6 +257,17 @@ fn counts_expire_without_a_sweep() {
         let later = last + Duration::from_nanos(1);
         let new = decide(target(), code, body, later, &table).rest.unwrap();
         assert_eq!((new.failures, new.until), (1, later + secs(60)));
+        // The same boundary applies if another key triggers a sweep.
+        table.lift("other", last);
+        assert_eq!(
+            decide(target(), code, body, last, &table)
+                .rest
+                .unwrap()
+                .failures,
+            5
+        );
+        table.lift("other", later);
+        assert_eq!(table.size(), 1);
     }
 }
 

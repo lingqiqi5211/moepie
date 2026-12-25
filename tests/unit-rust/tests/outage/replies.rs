@@ -189,7 +189,15 @@ fn thinking_before_an_empty_completion() {
         Fault::event(Vendor::Other, None, s.as_bytes(), &v, false).map(|f| f.status)
     };
     let whole = verdict(end, &h);
-    assert!(!empty_reply(br#"{"status":"completed","output":[{"type":"reasoning","summary":[{"type":"summary_text","text":"thinking"}]}]}"#));
+    for item in [
+        r#"{"type":"reasoning","summary":[{"type":"summary_text","text":"thinking"}]}"#,
+        r#"{"type":"message","content":[{"type":"output_text","text":"hello"}]}"#,
+        r#"{"type":"message","content":[{"type":"refusal","refusal":"no"}]}"#,
+        r#"{"type":"function_call"}"#,
+    ] {
+        let turn = format!(r#"{{"status":"completed","output":[{item}]}}"#);
+        assert!(!empty_reply(turn.as_bytes()), "{turn}");
+    }
     assert_eq!(whole, Some(502));
     assert_eq!(frame(end), whole);
     for first in [
