@@ -37,7 +37,7 @@ fn reclaim_idle_sink_keeps_planned_keys_and_model_order() {
     for n in 0..4093 {
         s.sink(&format!("gone-{n}/x"), day(0));
     }
-    let plan = |s: &mut Scheduler, model: &str| {
+    let plan = |s: &mut Scheduler, model: &str, mode| {
         s.provider(
             &Member {
                 model: model.into(),
@@ -56,15 +56,15 @@ fn reclaim_idle_sink_keeps_planned_keys_and_model_order() {
             },
             &Planning {
                 now: day(50),
-                mode: Mode::Advance,
+                mode,
                 rests: &RestTable::default(),
                 defaults: &Defaults::default(),
                 prices: None,
             },
         )
     };
-    let order = |s: &mut Scheduler, model| {
-        plan(s, model)
+    let order = |s: &mut Scheduler, model, mode| {
+        plan(s, model, mode)
             .rows
             .into_iter()
             .map(|r| (r.key, r.sunk))
@@ -75,9 +75,29 @@ fn reclaim_idle_sink_keeps_planned_keys_and_model_order() {
         ("b".into(), Some(day(1))),
         ("a".into(), Some(day(2))),
     ];
-    assert_eq!(order(&mut s, "x"), expected);
+    assert_eq!(order(&mut s, "x", Mode::Peek), expected);
+    assert_eq!(
+        order(&mut s, "y", Mode::Peek)[2],
+        ("a".into(), Some(day(0)))
+    );
     s.sink("new", day(50));
-    assert_eq!(s.sunk.len(), 4);
-    assert_eq!(order(&mut s, "x"), expected);
-    assert_eq!(order(&mut s, "y")[2], ("a".into(), Some(day(0))));
+    assert_eq!(s.sunk.len(), 1);
+    assert_eq!(
+        order(&mut s, "x", Mode::Peek),
+        [("a".into(), None), ("b".into(), None), ("c".into(), None)]
+    );
+    s.sink("a", day(0));
+    s.sink("b/x", day(1));
+    s.sink("a/x", day(2));
+    for n in 0..4092 {
+        s.sink(&format!("gone-{n}/x"), day(0));
+    }
+    assert_eq!(order(&mut s, "x", Mode::Advance), expected);
+    s.sink("another", day(50));
+    assert_eq!(s.sunk.len(), 5);
+    assert_eq!(order(&mut s, "x", Mode::Advance), expected);
+    assert_eq!(
+        order(&mut s, "y", Mode::Advance)[2],
+        ("a".into(), Some(day(0)))
+    );
 }

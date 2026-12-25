@@ -26,7 +26,7 @@ Keep one `routes::Scheduler` and one `routes::admission::Admission` per gateway.
 | routes/cheapest | CheapestOrdersByPriceNow | `free_and_price` checks unknown prices, tolerance and cache ties |
 | routes/freefirst | FreeFirstPutsFreeAheadOfPaid, FreeFirstIsByFree, FreeFirstIsABuiltin | `free_and_price`, `builtins` check stable partition and strategy selection |
 | routes/drain | DrainStaysOnTheNextWhenTheFirstRenews, DrainStaysThroughARateLimit, DrainAllSpentAndGone, DrainedGoesOnThoughItRenewed, DrainIsBuiltin | `drain`, `builtins` check 100%, refusal, renewal, removal, reset and wrap |
-| routes/peek | PeekMovesNothing | `turns_and_peek` checks all four stateful strategies |
+| routes/peek | PeekMovesNothing | `turns_and_peek` checks all four stateful strategies. `reclaim_idle_sink_keeps_planned_keys_and_model_order` checks that preview leaves idle sink history eligible for eviction while actual planning refreshes it. |
 | routes/wallet | WalletsGoByWhatTheyHaveLeft, WalletLeftWithinItsTier, WalletsOfSeveralProvidersEachGoByWhatTheyHaveLeft | `wallets` checks currency, owner, empty wallet, tiers and usage ties |
 | routes/fastest | FastestOrdersBySpeedLately, FastestIsBuiltinFast | `fast_bands`, `builtins` check median, missing speed, 200-token estimate, ten percent bands, rests and exhaustion |
 | routes/fastest | FastestGivesTheUnmeasuredATurn, FastestProbesWhenNoneMeasured, ProbeKeptGivesTheTurnBack | `probe_turns` checks every fifth, pool isolation and refunds |
