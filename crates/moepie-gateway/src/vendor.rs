@@ -71,38 +71,7 @@ pub(super) fn headers(
         for &(k, v) in rules.client_headers() {
             map.insert(k, v.parse().unwrap());
         }
-        let first = |keys: &[&str]| {
-            keys.iter()
-                .map(|k| get(k))
-                .find(|v| !v.is_empty())
-                .unwrap_or_default()
-        };
-        let session = first(&[
-            "x-opencode-session-id",
-            "x-opencode-session",
-            "x-magpie-session",
-            "x-session-affinity",
-            "x-session-id",
-            "session_id",
-            "session-id",
-            "x-claude-code-session-id",
-            "x-conversation-id",
-            "x-deepseek-harness-session-id",
-        ]);
-        let parent = first(&["x-opencode-parent-session-id", "x-parent-session-id"]);
-        let seed;
-        let session = if session.is_empty() {
-            seed = rules.session_seed(body);
-            &seed
-        } else {
-            session
-        };
-        for (k, v) in rules.session_headers(
-            session,
-            parent,
-            get("x-opencode-project"),
-            &crate::translate::identity().0,
-        ) {
+        for (k, v) in crate::lineage::headers(rules, incoming, body) {
             req = req.header(k, v);
         }
     }

@@ -8,6 +8,7 @@ mod discovery;
 mod gemini;
 mod history;
 mod interactions;
+mod lineage;
 mod messages;
 mod socket;
 #[cfg(test)]
