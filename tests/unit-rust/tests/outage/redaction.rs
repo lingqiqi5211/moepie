@@ -227,6 +227,10 @@ fn readable_paths_and_mask_boundaries() {
         said("OpenAI/key=mysecret,RateLimits"),
         "OpenAI/key=[redacted],RateLimits"
     );
+    assert_eq!(
+        said("OpenAI/key=AbCdEfGh12/IjKlMnOp34/QrStUvWx56/YzAbCdEf78= failed"),
+        "OpenAI/key=[redacted] failed"
+    );
 }
 
 #[test]
@@ -291,6 +295,10 @@ fn ordinary_words_stay() {
         "token is INVALID here",
         "token is \"Invalid\" here",
         "Basic authentication (required)",
+        "Basic Authentication required",
+        "Basic plan required",
+        "Basic plan is invalid",
+        "basic help is available",
         "password is missing: please sign in",
         "Models/organizations/settings/billing/overview/latest is gone",
         "invalid API key provided",

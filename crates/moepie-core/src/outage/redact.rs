@@ -20,7 +20,7 @@ static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
 // Inspect intact tokens before PRIVATE can mask a suffix as an email or a
 // long run. A replacement marker must never join unrelated words together.
 static SLASHED: LazyLock<Regex> = LazyLock::new(|| {
-    super::words::compile(r#"(?i)https?://(?u-i:[^[:space:]"'])*|(?P<token>[a-z0-9_+=/-]{40,})(?:[a-z0-9_.%+-]*@[a-z0-9.-]+)?"#).unwrap()
+    super::words::compile(r#"(?i)https?://(?u-i:[^[:space:]"'])*|(?P<token>[a-z0-9_+/-]{38,}={0,2})(?:[a-z0-9_.%+-]*@[a-z0-9.-]+)?"#).unwrap()
 });
 fn has(s: &str, kind: fn(&char) -> bool) -> bool {
     s.chars().any(|c| kind(&c))
@@ -28,18 +28,21 @@ fn has(s: &str, kind: fn(&char) -> bool) -> bool {
 fn encoded(token: &str) -> bool {
     // A slash is a base64 character too. Look across short segments, but
     // leave ordinary paths made of lower case or title case words readable.
-    token.split('/').any(|s| {
-        has(s, char::is_ascii_lowercase)
-            && (s.chars().skip(1).any(|c| c.is_ascii_uppercase())
-                || has(s, char::is_ascii_uppercase) && has(s, char::is_ascii_digit))
-    })
+    // Up to two trailing padding bytes count towards the threshold. An
+    // assignment before the token belongs to the diagnostic, not the value.
+    token.len() >= 40
+        && token.split('/').any(|s| {
+            has(s, char::is_ascii_lowercase)
+                && (s.chars().skip(1).any(|c| c.is_ascii_uppercase())
+                    || has(s, char::is_ascii_uppercase) && has(s, char::is_ascii_digit))
+        })
 }
 /// After a word such as "password", mixed case or a symbol inside the next
 /// word gives a credential away. A first capital or a full stop does not.
 fn credential(word: &str, basic: bool) -> bool {
     let inner = word.trim_end_matches(|c: char| c.is_ascii_punctuation());
     if basic
-        && (has(word, char::is_ascii_uppercase)
+        && (word.chars().skip(1).any(|c| c.is_ascii_uppercase())
             || word.contains('/')
             || STANDARD_NO_PAD
                 .decode(word)
