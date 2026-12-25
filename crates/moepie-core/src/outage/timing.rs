@@ -90,7 +90,14 @@ pub fn retry_after(headers: &HeaderMap, now: Timestamp) -> Option<Duration> {
                     .ok()
                     .and_then(|t| remaining(t, now))
                     .or_else(|| duration(v))
-                    .or_else(|| epoch(v.parse().ok().filter(|n| *n > 1_000_000_000)?, now))
+                    .or_else(|| {
+                        let n = v.parse::<i64>().ok()?;
+                        if n > 1_000_000_000_000 {
+                            remaining(Timestamp::from_millisecond(n).ok()?, now)
+                        } else {
+                            epoch(n, now).filter(|_| n > 1_000_000_000)
+                        }
+                    })
             })
         })
         .map(|d| d.min(HOUR))

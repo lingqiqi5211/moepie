@@ -212,3 +212,15 @@ fn policy_codes() {
         assert!(d.message.contains("filtered"));
     }
 }
+
+#[test]
+fn epoch_millis() {
+    let mut h = HeaderMap::new();
+    h.insert(
+        "x-ratelimit-reset",
+        (now().as_millisecond() + 12_345).into(),
+    );
+    assert_eq!(retry_after(&h, now()), Some(Duration::from_millis(12_345)));
+    h.insert("x-ratelimit-reset", (now().as_millisecond() - 1).into());
+    assert_eq!(retry_after(&h, now()), None);
+}
