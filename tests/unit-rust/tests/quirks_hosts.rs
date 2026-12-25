@@ -102,6 +102,7 @@ fn coding_plan_requires_exact_host_path_and_balance_code() {
             Some("/api/coding/paas/v4/chat/completions")
         );
         assert_eq!(r.coding_path("/api/paas/v40/chat/completions"), None);
+        assert_eq!(r.coding_path("/api/paas/v4/responses"), None);
         assert_eq!(
             Rules::new(&format!("{h}.example"), "", "glm").coding_path(path),
             None

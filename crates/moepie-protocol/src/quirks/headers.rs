@@ -35,13 +35,8 @@ impl Rules<'_> {
         }
     }
     pub fn coding_path(self, path: &str) -> Option<String> {
-        if self.vendor != Vendor::Zhipu {
-            return None;
-        }
-        Some(format!(
-            "/api/coding/paas/v4/{}",
-            path.strip_prefix("/api/paas/v4/")?
-        ))
+        (self.vendor == Vendor::Zhipu && path == "/api/paas/v4/chat/completions")
+            .then(|| "/api/coding/paas/v4/chat/completions".into())
     }
     pub(super) fn reviewed(self) -> bool {
         self.host == "api.anthropic.com" || self.model.is_empty() || anthropic_model(self.model)
