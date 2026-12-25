@@ -121,20 +121,18 @@ fn rung(prev: Option<&Rest>, now: Timestamp) -> u32 {
     prev.filter(|p| p.failures > 0)
         .map_or(1, |p| p.failures.saturating_add(u32::from(p.until <= now)))
 }
-struct Times {
+struct Times<'a> {
+    now: Timestamp,
+    table: &'a RestTable,
+    credits: bool,
     retry: Option<Duration>,
     noted: Option<Duration>,
     body: Option<Duration>,
     window: Option<Duration>,
 }
-impl Times {
-    fn rate(
-        &self,
-        r: &mut Rest,
-        prev: Option<&Rest>,
-        now: Timestamp,
-        cap: Option<Duration>,
-    ) -> Duration {
+impl Times<'_> {
+    fn rate(&self, r: &mut Rest, prev: Option<&Rest>, cap: Option<Duration>) -> Duration {
+        let now = self.now;
         let n = prev
             .filter(|p| p.reason == Rate && now < p.until.after(MINUTE * 30))
             .map_or(1, |p| {
@@ -164,8 +162,8 @@ impl Times {
         r: &mut Rest,
         s: &str,
         prev: Option<&Rest>,
-        now: Timestamp,
     ) -> (Duration, bool) {
+        let now = self.now;
         r.by = By::Credit;
         if t.agent == "codex" {
             let d = if let Some(w) = self.body.or(self.noted) {
@@ -200,10 +198,10 @@ impl Times {
         t: Target<'_>,
         r: &mut Rest,
         s: &str,
-        history: &RestTable,
         own: Option<Duration>,
-        now: Timestamp,
     ) -> (Duration, bool) {
+        let history = self.table;
+        let now = self.now;
         let own = own.filter(|d| !d.is_zero());
         let mut guessed = false;
         let cline = || {
@@ -286,14 +284,10 @@ impl Rest {
         self.key = t.model_key();
         self.model = t.model.into()
     }
-    fn other(
-        &mut self,
-        t: Target<'_>,
-        table: &RestTable,
-        o: &Options<'_>,
-        now: Timestamp,
-        window: Option<Duration>,
-    ) -> Duration {
+    fn other(&mut self, t: Target<'_>, times: &Times<'_>, o: &Options<'_>) -> Duration {
+        let Times {
+            table, now, window, ..
+        } = *times;
         let mut keys = vec![t.model_key()];
         if self.reason != Unserved && !t.model.is_empty() {
             keys.insert(0, t.key.into())
@@ -383,6 +377,9 @@ pub(super) fn plan(
         r.scope_to(t)
     }
     let times = Times {
+        now,
+        table,
+        credits,
         retry: retry_after(h, now),
         noted: header(h, "x-magpie-resets-at")
             .parse()
@@ -391,72 +388,81 @@ pub(super) fn plan(
         body: reset(t.vendor, s, &b.json, now),
         window: full,
     };
-    let prev = table.entries.get(&r.key);
-    let mut guess = false;
-    let d = match why {
-        Credit => {
-            let (d, g) = times.credit(t, &mut r, s, prev, now);
-            guess = g;
-            d
-        }
-        Quota if credits => {
-            r.by = By::Credits;
-            MINUTE
-        }
-        Quota => {
-            let (d, g) = times.quota(t, &mut r, s, table, o.quota_rest, now);
-            guess = g;
-            d
-        }
-        Rate => times.rate(&mut r, prev, now, o.rest_cap),
-        Restricted if t.google() && GOOGLE_TO_S.is_match(s) => {
-            r.by = By::Disabled;
-            DAY * 30
-        }
-        Restricted => {
-            r.by = By::Restricted;
-            HOUR * 2
-        }
-        Verify => {
-            r.by = By::Verify;
-            r.link = super::body::verify_link(b).map(str::to_owned);
-            MINUTE * 30
-        }
-        Overloaded => {
-            r.by = By::Overloaded;
-            r.failures = table.run(&r.key, now, Overloaded);
-            let n = (1u32 << r.failures.saturating_sub(1).min(10)).min(20);
-            let jitter = o
-                .overload_jitter
-                .filter(|j| j.is_finite())
-                .unwrap_or(1.)
-                .clamp(0.8, 1.2);
-            let delay = Duration::from_secs_f64(30. * n as f64 * jitter);
-            if let Some(wait) = times.retry.filter(|w| *w > delay) {
-                r.vendor_time = true;
-                wait.min(MINUTE * 10)
-            } else {
-                delay
+    Some(times.schedule(t, r, o, b))
+}
+impl Times<'_> {
+    fn schedule(&self, t: Target<'_>, mut r: Rest, o: &Options<'_>, b: &ErrorBody) -> Rest {
+        let now = self.now;
+        let table = self.table;
+        let s = &b.words;
+        let why = r.reason;
+        let prev = table.entries.get(&r.key);
+        let mut guess = false;
+        let d = match why {
+            Credit => {
+                let (d, g) = self.credit(t, &mut r, s, prev);
+                guess = g;
+                d
             }
+            Quota if self.credits => {
+                r.by = By::Credits;
+                MINUTE
+            }
+            Quota => {
+                let (d, g) = self.quota(t, &mut r, s, o.quota_rest);
+                guess = g;
+                d
+            }
+            Rate => self.rate(&mut r, prev, o.rest_cap),
+            Restricted if t.google() && GOOGLE_TO_S.is_match(s) => {
+                r.by = By::Disabled;
+                DAY * 30
+            }
+            Restricted => {
+                r.by = By::Restricted;
+                HOUR * 2
+            }
+            Verify => {
+                r.by = By::Verify;
+                r.link = super::body::verify_link(b).map(str::to_owned);
+                MINUTE * 30
+            }
+            Overloaded => {
+                r.by = By::Overloaded;
+                r.failures = table.run(&r.key, now, Overloaded);
+                let n = (1u32 << r.failures.saturating_sub(1).min(10)).min(20);
+                let jitter = o
+                    .overload_jitter
+                    .filter(|j| j.is_finite())
+                    .unwrap_or(1.)
+                    .clamp(0.8, 1.2);
+                let delay = Duration::from_secs_f64(30. * n as f64 * jitter);
+                if let Some(wait) = self.retry.filter(|w| *w > delay) {
+                    r.vendor_time = true;
+                    wait.min(MINUTE * 10)
+                } else {
+                    delay
+                }
+            }
+            _ => r.other(t, self, o),
+        };
+        r.until = now.after(d);
+        r.vendor_time |= matches!(r.by, By::RetryAfter | By::Resets | By::Window);
+        if guess {
+            r.first = prev.is_none_or(|p| !matches!(p.reason, Credit | Quota));
+            r.ask_at = Some(now.after(MINUTE));
         }
-        _ => r.other(t, table, o, now, full),
-    };
-    r.until = now.after(d);
-    r.vendor_time |= matches!(r.by, By::RetryAfter | By::Resets | By::Window);
-    if guess {
-        r.first = prev.is_none_or(|p| !matches!(p.reason, Credit | Quota));
-        r.ask_at = Some(now.after(MINUTE));
+        if self.retry.is_none()
+            && !t.account()
+            && t.list_probe
+            && r.key == t.key
+            && why == Other
+            && r.by == By::Backoff
+            && matches!(r.status, 0 | 408 | 500..)
+            && !table.missed(t.key, now)
+        {
+            r.probe = table::probe_at(now, r.until, 0);
+        }
+        r
     }
-    if times.retry.is_none()
-        && !t.account()
-        && t.list_probe
-        && r.key == t.key
-        && why == Other
-        && r.by == By::Backoff
-        && matches!(r.status, 0 | 408 | 500..)
-        && !table.missed(t.key, now)
-    {
-        r.probe = table::probe_at(now, r.until, 0);
-    }
-    Some(r)
 }
