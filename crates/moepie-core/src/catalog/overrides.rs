@@ -87,10 +87,6 @@ impl Preferences {
             .filter(|s| !s.is_empty())
             .map_or_else(|| own.into(), |s| s.replace('*', own))
     }
-    #[expect(
-        clippy::too_many_lines,
-        reason = "keep existing override precedence together until model overrides are split"
-    )]
     pub(super) fn entry(
         &self,
         p: &ProviderSettings,
