@@ -279,11 +279,20 @@ fn safe_explanations() {
         r"X:\private\hidden",
         "api_key=hidden",
         "access_token: hidden",
+        "X-Request-State:hidden",
+        "<html><title>api&#95;key=hidden</title></html>",
+        "<body><script>hidden()</script>Request blocked</body>",
     ] {
         let body = serde_json::json!({"error":{"message":s}}).to_string();
         let d = one(503, &body);
-        assert!(!format!("{d:?}").contains("hidden"), "{s}")
+        assert!(!format!("{d:?}").contains("hidden"), "{s}");
+        assert!(!format!("{:?}", one(503, s)).contains("hidden"), "{s}");
     }
+    assert!(one(503, "").message.contains("refused with no details"));
+    assert_eq!(
+        one(502, "<!DOCTYPE html><title>Proxy &amp; firewall</title>").message,
+        "Bad Gateway: a web page, not an API reply: “Proxy & firewall”"
+    );
     assert_eq!(
         one(400, r#"{"error":{"message":"输入有误"}}"#).message,
         "输入有误"

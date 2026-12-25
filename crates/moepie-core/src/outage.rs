@@ -14,6 +14,7 @@ impl Deadline for Timestamp {
 mod backoff;
 mod body;
 mod classify;
+mod details;
 mod store;
 mod table;
 pub use store::Served;

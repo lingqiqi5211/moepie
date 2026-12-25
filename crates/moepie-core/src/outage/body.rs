@@ -437,11 +437,11 @@ pub(super) fn clip(s: &str, max: usize) -> String {
 }
 // Drop the entire quote if it could include credentials, a header dump or a local path.
 static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)bearer\s|(?:authorization|cookie|api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|password|secret|token|key)[\s"']*[:=]|\b(sk-|gh[pousr]_|github_pat_|AIza|eyJ)[a-z0-9_-]+|(?:^|[^a-z])[a-z]:[\\/]|\\\\|(?:^|[\s"'(=:])(?:~/|/[^/\s]+/)|\b[a-z][a-z0-9]*-[a-z0-9-]+:\s|[a-z0-9_+=-]{40,}|https?://\S*[?@]|(?:host|origin|referer|accept|headers?|proxy-authorization)["']*\s*:"#).unwrap()
+    Regex::new(r#"(?i)bearer\s|(?:authorization|cookie|api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|password|secret|token|key)[\s"']*[:=]|\b(sk-|gh[pousr]_|github_pat_|AIza|eyJ)[a-z0-9_-]+|(?:^|[^a-z])[a-z]:[\\/]|\\\\|(?:^|[\s"'(=:])(?:~/|/[^/\s]+/)|\b[a-z][a-z0-9]*-[a-z0-9-]+["']*\s*:|\b(?:api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|secret|password|token|key)\s+(?:is\s+)?[a-z0-9_.-]{6,}|[a-z0-9_+=-]{40,}|https?://\S*[?@]|(?:host|origin|referer|accept|headers?|authorization|cookie|connection|forwarded|range|trailer|via|proxy-authorization)["']*\s*:"#).unwrap()
 });
 pub(super) fn safe(s: &str) -> String {
     let s = s.trim();
-    if PRIVATE.is_match(s) || s.contains(['\r', '\n', '\0']) {
+    if PRIVATE.is_match(s) || s.contains(['\r', '\n', '\0', '<']) || s.contains("&#") {
         "Upstream request failed".into()
     } else {
         clip(s, 300)
@@ -453,11 +453,27 @@ pub(super) fn message(b: &ErrorBody) -> String {
         .ok()
         .and_then(|s| s.canonical_reason())
         .unwrap_or_default();
-    if EDGE_BLOCKED.is_match(&b.words)
+    let blocked = EDGE_BLOCKED.is_match(&b.words)
         && !b.words.contains("restricted this account")
-        && !b.words.contains("ZCode's risk control")
-    {
-        return format!("{fallback} — {BLOCKED}");
+        && !b.words.contains("ZCode's risk control");
+    if let Some(page) = super::details::markup(&b.words, blocked) {
+        let hint = if blocked {
+            format!(" — {BLOCKED}")
+        } else {
+            String::new()
+        };
+        return if page.is_empty() {
+            fallback.into()
+        } else {
+            clip(&format!("{fallback}: {page}{hint}"), 300)
+        };
+    }
+    if blocked {
+        return if fallback.is_empty() {
+            BLOCKED.into()
+        } else {
+            format!("{fallback} — {BLOCKED}")
+        };
     }
     let e = v.get("detail").unwrap_or(&v["error"]);
     let msg = [
@@ -474,10 +490,16 @@ pub(super) fn message(b: &ErrorBody) -> String {
     if let Some(s) = msg {
         return safe(s);
     }
-    if b.words.trim().is_empty() || b.words.trim_start().starts_with('<') {
-        return fallback.into();
+    if b.words.trim().is_empty() {
+        if fallback.is_empty() {
+            return String::new();
+        }
+        return format!(
+            "{fallback}: refused with no details (an empty reply, often from a firewall or proxy in front of the API rather than the API itself)"
+        );
     }
-    safe(&format!("{fallback}: {}", b.words))
+    let line = b.words.split_whitespace().collect::<Vec<_>>().join(" ");
+    safe(&format!("{fallback}: {line}"))
 }
 
 /// Preserve the retry facts before a protocol adapter replaces the body.
