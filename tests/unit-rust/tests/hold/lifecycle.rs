@@ -57,6 +57,28 @@ async fn finish_once() {
         assert_eq!(o.ended, Ended::Disconnected);
         assert_eq!(o.timing.elapsed, Duration::from_secs(30));
     }
+    // Clients may close on the terminal record without polling EOF.
+    for consumed in [false, true] {
+        let (up, closed, _) = stalled(Some(DONE));
+        let pass = ready(hold(up, rules(Chat), &mut KeepAlive::default()).await);
+        let (tx, rx) = oneshot::channel();
+        let mut body = pass
+            .into_body(move |o| tx.send(o.ended).unwrap())
+            .into_data_stream();
+        if consumed {
+            assert_eq!(body.next().await.unwrap().unwrap(), DONE);
+        }
+        drop(body);
+        assert!(closed.await.is_err());
+        assert_eq!(
+            rx.await.unwrap(),
+            if consumed {
+                Ended::Complete
+            } else {
+                Ended::Disconnected
+            }
+        );
+    }
     let (up, closed, _) = stalled(None);
     let mut alive = KeepAlive::default();
     let mut fut = Box::pin(hold(up, rules(Chat), &mut alive));

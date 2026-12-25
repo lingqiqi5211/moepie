@@ -1,0 +1,386 @@
+[
+  {
+    "body": "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n",
+    "case": 0,
+    "kind": "ready",
+    "out": "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n",
+    "status": 200,
+    "wire": "Chat"
+  },
+  {
+    "body": ": pre\n\ndata: {\"error\":{\"message\":\"busy\",\"code\":429}}\n\n",
+    "case": 1,
+    "kind": "error",
+    "out": "",
+    "status": 429,
+    "wire": "Chat"
+  },
+  {
+    "body": "data: {\"choices\":[{\"delta\":{\"reasoning\":\"why\"}}]}\n\ndata: {\"choices\":[{\"finish_reason\":\"content_filter\"}]}\n\n",
+    "case": 2,
+    "kind": "refused",
+    "out": "",
+    "status": 400,
+    "wire": "Chat"
+  },
+  {
+    "body": "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n",
+    "case": 3,
+    "kind": "empty",
+    "out": "",
+    "status": 502,
+    "wire": "Chat"
+  },
+  {
+    "body": "data: {\"choices\":[{\"delta\":{\"reasoning\":\"why\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n",
+    "case": 4,
+    "kind": "ready",
+    "out": "data: {\"choices\":[{\"delta\":{\"reasoning\":\"why\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n",
+    "status": 200,
+    "wire": "Chat"
+  },
+  {
+    "body": "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: {\"choices\":[{\"finish_reason\":\"content_filter\"}]}\n\ndata: [DONE]\n\n",
+    "case": 5,
+    "kind": "ready",
+    "out": "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: {\"choices\":[{\"finish_reason\":\"content_filter\"}]}\n\ndata: [DONE]\n\n",
+    "status": 200,
+    "wire": "Chat"
+  },
+  {
+    "body": "{\"choices\":[{\"message\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}",
+    "case": 6,
+    "kind": "ready",
+    "out": "{\"choices\":[{\"message\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}",
+    "status": 200,
+    "wire": "Chat"
+  },
+  {
+    "body": "{\"error\":{\"code\":503,\"message\":\"down\"}}",
+    "case": 7,
+    "kind": "error",
+    "out": "",
+    "status": 503,
+    "wire": "Chat"
+  },
+  {
+    "body": "data: {\"choices\":[{\"finish_reason\":\"content_filter\"}]}\n\n",
+    "case": 8,
+    "kind": "refused",
+    "out": "",
+    "status": 400,
+    "wire": "Chat"
+  },
+  {
+    "body": "data: {\"choices\":[{\"delta\":{\"reasoning\":\"why\"}}]}\n\ndata: {\"error\":{\"message\":\"busy\",\"code\":429}}\n\n",
+    "case": 9,
+    "kind": "error",
+    "out": "",
+    "status": 429,
+    "wire": "Chat"
+  },
+  {
+    "body": "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+    "case": 10,
+    "kind": "cut",
+    "out": "",
+    "status": 502,
+    "wire": "Chat"
+  },
+  {
+    "body": "data: {\"error\":{\"message\":\"busy\",\"code\":429}}\n\n",
+    "case": 11,
+    "kind": "ready",
+    "out": "data: {\"error\":{\"message\":\"busy\",\"code\":429}}\n\n",
+    "status": 200,
+    "wire": "Chat"
+  },
+  {
+    "body": "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+    "case": 0,
+    "kind": "ready",
+    "out": "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+    "status": 200,
+    "wire": "Messages"
+  },
+  {
+    "body": ": pre\n\ndata: {\"error\":{\"message\":\"busy\",\"code\":429}}\n\n",
+    "case": 1,
+    "kind": "error",
+    "out": "",
+    "status": 429,
+    "wire": "Messages"
+  },
+  {
+    "body": "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"why\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"}}\n\n",
+    "case": 2,
+    "kind": "refused",
+    "out": "",
+    "status": 400,
+    "wire": "Messages"
+  },
+  {
+    "body": "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+    "case": 3,
+    "kind": "empty",
+    "out": "",
+    "status": 502,
+    "wire": "Messages"
+  },
+  {
+    "body": "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"why\"}}\n\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+    "case": 4,
+    "kind": "ready",
+    "out": "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"why\"}}\n\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+    "status": 200,
+    "wire": "Messages"
+  },
+  {
+    "body": "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+    "case": 5,
+    "kind": "ready",
+    "out": "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+    "status": 200,
+    "wire": "Messages"
+  },
+  {
+    "body": "{\"type\":\"message\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"stop_reason\":\"end_turn\"}",
+    "case": 6,
+    "kind": "ready",
+    "out": "{\"type\":\"message\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"stop_reason\":\"end_turn\"}",
+    "status": 200,
+    "wire": "Messages"
+  },
+  {
+    "body": "{\"error\":{\"code\":503,\"message\":\"down\"}}",
+    "case": 7,
+    "kind": "error",
+    "out": "",
+    "status": 503,
+    "wire": "Messages"
+  },
+  {
+    "body": "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"}}\n\n",
+    "case": 8,
+    "kind": "refused",
+    "out": "",
+    "status": 400,
+    "wire": "Messages"
+  },
+  {
+    "body": "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"why\"}}\n\ndata: {\"error\":{\"message\":\"busy\",\"code\":429}}\n\n",
+    "case": 9,
+    "kind": "error",
+    "out": "",
+    "status": 429,
+    "wire": "Messages"
+  },
+  {
+    "body": "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n",
+    "case": 10,
+    "kind": "cut",
+    "out": "",
+    "status": 502,
+    "wire": "Messages"
+  },
+  {
+    "body": "data: {\"error\":{\"message\":\"busy\",\"code\":429}}\n\n",
+    "case": 11,
+    "kind": "ready",
+    "out": "data: {\"error\":{\"message\":\"busy\",\"code\":429}}\n\n",
+    "status": 200,
+    "wire": "Messages"
+  },
+  {
+    "body": "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n",
+    "case": 0,
+    "kind": "ready",
+    "out": "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n",
+    "status": 200,
+    "wire": "Responses"
+  },
+  {
+    "body": ": pre\n\ndata: {\"error\":{\"message\":\"busy\",\"code\":429}}\n\n",
+    "case": 1,
+    "kind": "error",
+    "out": "",
+    "status": 429,
+    "wire": "Responses"
+  },
+  {
+    "body": "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"why\"}\n\ndata: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"content_filter\"}}}\n\n",
+    "case": 2,
+    "kind": "refused",
+    "out": "",
+    "status": 400,
+    "wire": "Responses"
+  },
+  {
+    "body": "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n",
+    "case": 3,
+    "kind": "empty",
+    "out": "",
+    "status": 502,
+    "wire": "Responses"
+  },
+  {
+    "body": "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"why\"}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n",
+    "case": 4,
+    "kind": "ready",
+    "out": "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"why\"}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n",
+    "status": 200,
+    "wire": "Responses"
+  },
+  {
+    "body": "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\ndata: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"content_filter\"}}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n",
+    "case": 5,
+    "kind": "ready",
+    "out": "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\ndata: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"content_filter\"}}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n",
+    "status": 200,
+    "wire": "Responses"
+  },
+  {
+    "body": "{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"text\":\"ok\"}]}]}",
+    "case": 6,
+    "kind": "ready",
+    "out": "{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"text\":\"ok\"}]}]}",
+    "status": 200,
+    "wire": "Responses"
+  },
+  {
+    "body": "{\"error\":{\"code\":503,\"message\":\"down\"}}",
+    "case": 7,
+    "kind": "error",
+    "out": "",
+    "status": 503,
+    "wire": "Responses"
+  },
+  {
+    "body": "data: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"content_filter\"}}}\n\n",
+    "case": 8,
+    "kind": "refused",
+    "out": "",
+    "status": 400,
+    "wire": "Responses"
+  },
+  {
+    "body": "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"why\"}\n\ndata: {\"error\":{\"message\":\"busy\",\"code\":429}}\n\n",
+    "case": 9,
+    "kind": "error",
+    "out": "",
+    "status": 429,
+    "wire": "Responses"
+  },
+  {
+    "body": "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n",
+    "case": 10,
+    "kind": "cut",
+    "out": "",
+    "status": 502,
+    "wire": "Responses"
+  },
+  {
+    "body": "data: {\"error\":{\"message\":\"busy\",\"code\":429}}\n\n",
+    "case": 11,
+    "kind": "ready",
+    "out": "data: {\"error\":{\"message\":\"busy\",\"code\":429}}\n\n",
+    "status": 200,
+    "wire": "Responses"
+  },
+  {
+    "body": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}\n\ndata: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n",
+    "case": 0,
+    "kind": "ready",
+    "out": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}\n\ndata: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n",
+    "status": 200,
+    "wire": "Gemini"
+  },
+  {
+    "body": ": pre\n\ndata: {\"error\":{\"message\":\"busy\",\"code\":429}}\n\n",
+    "case": 1,
+    "kind": "error",
+    "out": "",
+    "status": 429,
+    "wire": "Gemini"
+  },
+  {
+    "body": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"why\"}]}}]}\n\ndata: {\"candidates\":[{\"finishReason\":\"SAFETY\"}]}\n\n",
+    "case": 2,
+    "kind": "refused",
+    "out": "",
+    "status": 400,
+    "wire": "Gemini"
+  },
+  {
+    "body": "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n",
+    "case": 3,
+    "kind": "empty",
+    "out": "",
+    "status": 502,
+    "wire": "Gemini"
+  },
+  {
+    "body": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"why\"}]}}]}\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}\n\ndata: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n",
+    "case": 4,
+    "kind": "ready",
+    "out": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"why\"}]}}]}\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}\n\ndata: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n",
+    "status": 200,
+    "wire": "Gemini"
+  },
+  {
+    "body": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}\n\ndata: {\"candidates\":[{\"finishReason\":\"SAFETY\"}]}\n\ndata: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n",
+    "case": 5,
+    "kind": "ready",
+    "out": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}\n\ndata: {\"candidates\":[{\"finishReason\":\"SAFETY\"}]}\n\ndata: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n",
+    "status": 200,
+    "wire": "Gemini"
+  },
+  {
+    "body": "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]},\"finishReason\":\"STOP\"}]}",
+    "case": 6,
+    "kind": "ready",
+    "out": "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]},\"finishReason\":\"STOP\"}]}",
+    "status": 200,
+    "wire": "Gemini"
+  },
+  {
+    "body": "{\"error\":{\"code\":503,\"message\":\"down\"}}",
+    "case": 7,
+    "kind": "error",
+    "out": "",
+    "status": 503,
+    "wire": "Gemini"
+  },
+  {
+    "body": "data: {\"candidates\":[{\"finishReason\":\"SAFETY\"}]}\n\n",
+    "case": 8,
+    "kind": "refused",
+    "out": "",
+    "status": 400,
+    "wire": "Gemini"
+  },
+  {
+    "body": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"why\"}]}}]}\n\ndata: {\"error\":{\"message\":\"busy\",\"code\":429}}\n\n",
+    "case": 9,
+    "kind": "error",
+    "out": "",
+    "status": 429,
+    "wire": "Gemini"
+  },
+  {
+    "body": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}\n\n",
+    "case": 10,
+    "kind": "cut",
+    "out": "",
+    "status": 502,
+    "wire": "Gemini"
+  },
+  {
+    "body": "data: {\"error\":{\"message\":\"busy\",\"code\":429}}\n\n",
+    "case": 11,
+    "kind": "ready",
+    "out": "data: {\"error\":{\"message\":\"busy\",\"code\":429}}\n\n",
+    "status": 200,
+    "wire": "Gemini"
+  }
+]

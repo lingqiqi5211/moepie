@@ -365,7 +365,9 @@ impl Delivery {
         if let Some(b) = a.looped.take() {
             return self.fail(Failed::Looped, None, b);
         }
-        if a.closed || a.terminal && a.rules.protocol != Protocol::Gemini {
+        // A terminal record makes a subsequent disconnect harmless. It does
+        // not authorize dropping later upstream records (including usage).
+        if a.closed {
             self.finish(Ended::Complete, None);
             return None;
         }
@@ -406,6 +408,15 @@ impl Delivery {
 }
 impl Drop for Delivery {
     fn drop(&mut self) {
-        self.finish(Ended::Disconnected, None);
+        let a = &self.attempt;
+        let delivered = a.terminal && a.output.is_empty() && a.looped.is_none();
+        self.finish(
+            if delivered {
+                Ended::Complete
+            } else {
+                Ended::Disconnected
+            },
+            None,
+        );
     }
 }

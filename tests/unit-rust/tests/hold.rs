@@ -14,6 +14,8 @@ mod http;
 mod lifecycle;
 #[path = "hold/loops.rs"]
 mod loops;
+#[path = "hold/oracle.rs"]
+mod oracle;
 #[path = "hold/splice.rs"]
 mod splice;
 #[path = "hold/whole.rs"]
