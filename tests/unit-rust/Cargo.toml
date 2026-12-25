@@ -31,6 +31,9 @@ tempfile.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+flate2.workspace = true
+ring.workspace = true
+url.workspace = true
 clap.workspace = true
 futures-util.workspace = true
 moepie-gateway.workspace = true

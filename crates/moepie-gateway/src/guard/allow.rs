@@ -1,0 +1,228 @@
+//! Connection policy. Nothing here interprets a forwarded address as a peer.
+use axum::http::HeaderMap;
+use moepie_core::fs_store::{self, Access, FileLock};
+use ring::{
+    hmac,
+    rand::{SecureRandom, SystemRandom},
+};
+use std::{io, net::IpAddr, path::Path, time::Duration};
+use tokio::time::Instant;
+
+#[derive(Clone, Copy)]
+struct Network {
+    address: IpAddr,
+    bits: u32,
+}
+impl Network {
+    fn parse(value: &str) -> Option<Self> {
+        let value = value.trim();
+        let (host, prefix) = match value.split_once('/') {
+            Some((host, prefix)) if prefix.bytes().all(|b| b.is_ascii_digit()) => {
+                (host, Some(prefix.parse::<u32>().ok()?))
+            }
+            _ => (
+                value
+                    .strip_prefix('[')
+                    .and_then(|s| s.strip_suffix(']'))
+                    .unwrap_or(value),
+                None,
+            ),
+        };
+        let ip = host.parse::<IpAddr>().ok()?;
+        let width = if ip.is_ipv4() { 32 } else { 128 };
+        let mut bits = prefix.unwrap_or(width);
+        if bits > width {
+            return None;
+        }
+        let address = ip.to_canonical();
+        if address != ip {
+            bits = bits.checked_sub(96)?;
+        }
+        Some(Self { address, bits })
+    }
+    fn contains(self, ip: IpAddr) -> bool {
+        match (self.address, ip.to_canonical()) {
+            (IpAddr::V4(net), IpAddr::V4(a)) => {
+                (net.to_bits() ^ a.to_bits()).leading_zeros() >= self.bits
+            }
+            (IpAddr::V6(net), IpAddr::V6(a)) => {
+                (net.to_bits() ^ a.to_bits()).leading_zeros() >= self.bits
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Allow {
+    open: bool,
+    networks: Vec<Network>,
+}
+impl Allow {
+    /// None means there is no last-known-good settings snapshot. A nonempty
+    /// override takes precedence. Even an all-invalid list stays restrictive.
+    pub fn new(saved: Option<&[String]>, env: &str) -> Self {
+        let env = env.trim();
+        let networks = if env.is_empty() {
+            saved
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|s| Network::parse(s))
+                .collect()
+        } else {
+            env.split([',', ';', ' ', '\t', '\n'])
+                .filter_map(Network::parse)
+                .collect()
+        };
+        Self {
+            open: env.is_empty() && saved.is_some_and(<[String]>::is_empty),
+            networks,
+        }
+    }
+    pub fn permits(&self, peer: IpAddr, own: &[IpAddr]) -> bool {
+        let ip = peer.to_canonical();
+        !ip.is_unspecified()
+            && !ip.is_multicast()
+            && (self.open
+                || ip.is_loopback()
+                || self.networks.iter().any(|n| n.contains(ip))
+                || own.contains(&ip))
+    }
+    pub(super) fn indirect_loopback(&self, ip: IpAddr) -> bool {
+        !self.open && ip.is_loopback()
+    }
+}
+
+/// Owned by the listener's refresh task. Publish a copy of the result in the
+/// policy. A failed refresh drops stale addresses, including on clock rollback.
+#[derive(Default)]
+pub struct Interfaces {
+    at: Option<Instant>,
+    addresses: Vec<IpAddr>,
+}
+impl Interfaces {
+    pub fn refresh(
+        &mut self,
+        now: Instant,
+        read: impl FnOnce() -> io::Result<Vec<IpAddr>>,
+    ) -> &[IpAddr] {
+        let age = self.at.and_then(|at| now.checked_duration_since(at));
+        if !age.is_some_and(|elapsed| elapsed < Duration::from_secs(1)) {
+            self.addresses = read()
+                .unwrap_or_default()
+                .into_iter()
+                .take(256)
+                .map(|a| a.to_canonical())
+                .collect();
+            self.at = Some(now);
+        }
+        &self.addresses
+    }
+}
+
+pub(super) fn forwarded(h: &HeaderMap) -> bool {
+    h.keys().any(|name| {
+        name.as_str().starts_with("x-forwarded-")
+            || matches!(
+                name.as_str(),
+                "forwarded"
+                    | "x-real-ip"
+                    | "cf-connecting-ip"
+                    | "true-client-ip"
+                    | "tailscale-user-login"
+            )
+    })
+}
+
+/// Set by the accept loop from the connected socket, never from Host.
+#[derive(Clone, Copy)]
+pub struct Destination(pub IpAddr);
+
+pub struct WslKey(hmac::Tag);
+fn comparator() -> hmac::Key {
+    hmac::Key::new(hmac::HMAC_SHA256, b"gateway WSL comparison v1")
+}
+impl WslKey {
+    /// Explicit setup only, in a blocking worker. Never create a key on a request.
+    pub fn provision(dir: &Path) -> io::Result<String> {
+        use std::fmt::Write;
+        let _lock = FileLock::take(&dir.join("wsl-key.lock"), Duration::from_secs(2))?;
+        if let Some(key) = Self::read(dir)? {
+            return Ok(key);
+        }
+        let mut random = [0; 24];
+        SystemRandom::new()
+            .fill(&mut random)
+            .map_err(|_| io::Error::other("randomness unavailable"))?;
+        let mut key = String::from("wsl-");
+        for b in random {
+            write!(key, "{b:02x}").expect("string output");
+        }
+        fs_store::write_atomic(
+            &dir.join("wsl-key"),
+            format!("{key}\n").as_bytes(),
+            Access::Private,
+        )?;
+        Ok(key)
+    }
+    fn read(dir: &Path) -> io::Result<Option<String>> {
+        let Some(data) = fs_store::read(&dir.join("wsl-key"))? else {
+            return Ok(None);
+        };
+        let key = std::str::from_utf8(&data).unwrap_or_default().trim();
+        if !key
+            .strip_prefix("wsl-")
+            .is_some_and(|s| s.len() == 48 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(Some(key.to_owned()))
+    }
+    pub fn load(dir: &Path) -> io::Result<Option<Self>> {
+        Ok(Self::read(dir)?.map(|key| Self(hmac::sign(&comparator(), key.as_bytes()))))
+    }
+    fn token<'a>(&self, value: &'a str) -> Option<&'a str> {
+        let (key, rest) = value.split_at_checked(52)?;
+        hmac::verify(&comparator(), key.as_bytes(), self.0.as_ref()).ok()?;
+        if rest.is_empty() {
+            return Some("");
+        }
+        rest.strip_prefix('-').and_then(super::caller::label)
+    }
+}
+
+pub struct Wsl {
+    key: WslKey,
+    interfaces: Vec<Network>,
+    via: Vec<IpAddr>,
+}
+impl Wsl {
+    pub fn new(key: WslKey, networks: &[&str], via: Vec<IpAddr>) -> Self {
+        Self {
+            key,
+            interfaces: networks.iter().filter_map(|v| Network::parse(v)).collect(),
+            via,
+        }
+    }
+    pub(super) fn agent<'a>(
+        &self,
+        peer: IpAddr,
+        dest: Destination,
+        keys: &'a [String],
+    ) -> Option<&'a str> {
+        let local = dest.0.to_canonical();
+        if local.is_loopback() || local.is_unspecified() || peer.is_loopback() {
+            return None;
+        }
+        let via = self.via.contains(&local);
+        if !(via && local == peer
+            || self
+                .interfaces
+                .iter()
+                .any(|n| (via || n.address == local) && n.contains(peer)))
+        {
+            return None;
+        }
+        keys.iter().find_map(|v| self.key.token(v))
+    }
+}
