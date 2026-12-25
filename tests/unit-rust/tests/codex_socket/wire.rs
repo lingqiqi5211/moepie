@@ -19,6 +19,8 @@ use tokio_tungstenite::{
     },
 };
 
+#[path = "wire/edges.rs"]
+mod edges;
 #[path = "wire/lifecycle.rs"]
 mod lifecycle;
 const DONE: &str = r#"{"type":"response.completed","response":{"id":"r1"}}"#;
