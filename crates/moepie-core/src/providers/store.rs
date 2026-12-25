@@ -145,7 +145,7 @@ fn checked_index(set: &ProviderSet, id: &str, revision: &str) -> Result<usize, P
     Ok(i)
 }
 
-fn target(path: &Path) -> Result<PathBuf, ProviderError> {
+pub(crate) fn target(path: &Path) -> Result<PathBuf, ProviderError> {
     match path.canonicalize() {
         Ok(p) => Ok(p),
         Err(e) if e.kind() == ErrorKind::NotFound && !path.is_symlink() => {
@@ -161,7 +161,7 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
     name.into()
 }
 
-fn lock(path: &Path) -> Result<FileLock, ProviderError> {
+pub(crate) fn lock(path: &Path) -> Result<FileLock, ProviderError> {
     let lock =
         FileLock::take(&beside(path, ".lock"), Duration::from_secs(10)).map_err(|e| {
             match e.kind() {
@@ -176,7 +176,7 @@ fn lock(path: &Path) -> Result<FileLock, ProviderError> {
     Ok(lock)
 }
 
-fn read(path: &Path) -> Result<Option<Vec<u8>>, ProviderError> {
+pub(crate) fn read(path: &Path) -> Result<Option<Vec<u8>>, ProviderError> {
     fs_store::read(path).map_err(|_| ProviderError::Io)
 }
 
@@ -192,7 +192,7 @@ fn load(path: &Path) -> Result<(ProviderSet, Vec<u8>), ProviderError> {
     }
 }
 
-fn keep_invalid(path: &Path, bytes: &[u8]) -> Result<(), ProviderError> {
+pub(crate) fn keep_invalid(path: &Path, bytes: &[u8]) -> Result<(), ProviderError> {
     // Repeated polls on the same malformed edit keep one copy. Never reuse
     // another edit's slot, even if making a fresh backup is impossible.
     for n in 1..=100 {
@@ -218,12 +218,20 @@ fn private_copy(path: &Path, bytes: &[u8]) -> Result<(), ProviderError> {
 fn save(path: &Path, previous: Option<&[u8]>, set: &ProviderSet) -> Result<(), ProviderError> {
     let mut bytes = serde_json::to_vec_pretty(set).map_err(|_| ProviderError::Invalid)?;
     bytes.push(b'\n');
+    save_bytes(path, previous, &bytes)
+}
+
+pub(crate) fn save_bytes(
+    path: &Path,
+    previous: Option<&[u8]>,
+    bytes: &[u8],
+) -> Result<(), ProviderError> {
     if let Some(old) = previous
         && old != bytes
     {
         private_copy(&beside(path, ".bak"), old)?;
     }
-    replace(path, previous, &bytes)
+    replace(path, previous, bytes)
 }
 
 fn replace(path: &Path, previous: Option<&[u8]>, bytes: &[u8]) -> Result<(), ProviderError> {

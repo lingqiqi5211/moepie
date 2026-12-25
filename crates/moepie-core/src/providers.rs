@@ -10,7 +10,7 @@ mod presets;
 pub(crate) mod remote;
 mod request;
 mod settings;
-mod store;
+pub(crate) mod store;
 
 pub mod vertex;
 pub use keys::split_keys;

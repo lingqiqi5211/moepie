@@ -1,5 +1,4 @@
 //! One immutable generation of routing groups, backed by a matching catalog.
-#![allow(unused_variables, dead_code)]
 mod auto;
 mod draft;
 mod edit;
