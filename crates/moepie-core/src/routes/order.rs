@@ -86,8 +86,15 @@ pub struct Scheduler {
     pub samples: Samples,
     pub rotation_off: bool,
     states: HashMap<String, State>,
-    pub(super) sunk: HashMap<String, (u64, Timestamp)>,
+    pub(super) sunk: HashMap<String, Sunk>,
     pub(super) sequence: u64,
+    pub(super) next_sweep: usize,
+}
+
+pub(super) struct Sunk {
+    pub sequence: u64,
+    pub at: Timestamp,
+    pub seen: Timestamp,
 }
 
 #[derive(Default, Clone)]

@@ -6,6 +6,9 @@ mod plan;
 mod rules;
 mod samples;
 
+// Amortize a history sweep over a batch of new routing identities.
+const HISTORY_BATCH: usize = 4096;
+
 pub use jiff::{Timestamp, tz::TimeZone};
 pub use order::{Mode, Order, Scheduler, Seat, Strategy};
 pub use plan::{Candidate, Plan, PlanRow, Planning, Pool, Skip, Skipped};

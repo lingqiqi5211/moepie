@@ -69,6 +69,7 @@ Keep one `routes::Scheduler` and one `routes::admission::Admission` per gateway.
 ## Live changes and trace differences
 
 - `usage_clock_rollback` clamps negative elapsed time before decaying the usage sample.
+- `reclaim_zero_usage_only` and `reclaim_idle_sink_keeps_planned_keys_and_model_order` cover two history sweeps. Each table checks for stale entries after 4096 new identities. Usage keeps every nonzero decayed count by credential. Sink keeps account and account/model entries for 45 days after the last sink or participation in an advancing plan. Both identities are refreshed even when the model masks the account. Previews leave history unchanged. This differs from `gateway/sink.go`, which kept unused entries until a manual lift or restart. Returning after that idle interval and a sweep can reset a retired identity's position. Live rows retain their sequence and original sink timestamp.
 - `kept_outsider_reports_unready_targets` records an intentional trace difference. If a held turn keeps an unrelated leader while every named target rests, `unready` is true. The old trace left the flag false. The leader stays the same.
 - The initial RPM estimate still rejects requests outside the wait budget. A queued request uses actual send times. It can consume a free place if every earlier waiter also fits. A late wake can move the next opening past the deadline. Only the deadline itself can then cause refusal. The Go implementation reserved projected times up front.
 

@@ -1,6 +1,7 @@
 use super::{
     Mode, Scheduler, Seat, Speed, Strategy,
     groups::{Defaults, Group, Member, Paused, RuleRequest},
+    order::Sunk,
 };
 use crate::{
     allowance::Allowance,
@@ -364,8 +365,25 @@ impl Scheduler {
         }
     }
     pub fn sink(&mut self, key: &str, now: Timestamp) {
+        if self.sunk.len() >= self.next_sweep.max(super::HISTORY_BATCH)
+            && !self.sunk.contains_key(key)
+        {
+            // Retire identities absent from plans for 45 days, the point at
+            // which the hourly usage multiplier has also fallen to zero.
+            const IDLE: i64 = 45 * 86400;
+            self.sunk
+                .retain(|_, s| now.as_second() - s.seen.as_second() < IDLE);
+            self.next_sweep = self.sunk.len() + super::HISTORY_BATCH;
+        }
         self.sequence += 1;
-        self.sunk.insert(key.into(), (self.sequence, now));
+        self.sunk.insert(
+            key.into(),
+            Sunk {
+                sequence: self.sequence,
+                at: now,
+                seen: now,
+            },
+        );
     }
     pub fn unsink(&mut self, key: &str, all_models: bool) {
         self.sunk.remove(key);
@@ -382,7 +400,7 @@ impl Scheduler {
             self.sunk
                 .get(&format!("{}/{}", r.key, r.member.model))
                 .or_else(|| self.sunk.get(&r.key))
-                .copied()
+                .map(|s| (s.sequence, s.at))
         };
         for row in rows.iter_mut() {
             row.sunk = sunk(row).map(|s| s.1);

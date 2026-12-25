@@ -141,6 +141,15 @@ impl Scheduler {
             .flatten();
         let mut live = vec![];
         for c in &pool.candidates {
+            // A model-specific sink can mask a still-live account sink.
+            // Refresh both without changing their sequence or trace time.
+            if !self.sunk.is_empty() && p.mode == Mode::Advance {
+                for key in [c.key, &format!("{}/{}", c.key, m.model)] {
+                    if let Some(s) = self.sunk.get_mut(key) {
+                        s.seen = s.seen.max(p.now);
+                    }
+                }
+            }
             if let Some(reason) = c.skip
                 && c.skip != fallback
             {
