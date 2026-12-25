@@ -1,7 +1,7 @@
 //! Provider settings and the separate read-only catalog for `serve --config`.
 
 mod addresses;
-mod config;
+pub(crate) mod config;
 mod diagnostics;
 mod keys;
 mod local;

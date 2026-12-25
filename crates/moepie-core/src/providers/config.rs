@@ -374,7 +374,7 @@ pub(super) fn check_models(models: &[String]) -> Result<(), ProviderError> {
     Ok(())
 }
 
-pub(super) fn check_proxy(proxy: Option<&str>) -> Result<(), ProviderError> {
+pub(crate) fn check_proxy(proxy: Option<&str>) -> Result<(), ProviderError> {
     let Some(value) = proxy else { return Ok(()) };
     if matches!(value, "" | "direct") {
         return Ok(());
