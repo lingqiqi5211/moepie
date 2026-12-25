@@ -123,7 +123,9 @@ pub(super) fn responses(rules: Rules<'_>, v: &mut Value) {
     let Some(items) = v.get_mut("input").and_then(Value::as_array_mut) else {
         return;
     };
-    if matches!(rules.vendor, Vendor::OpenAi | Vendor::Azure) {
+    if rules.replay(crate::Protocol::Responses) {
+        lead(items);
+    } else if matches!(rules.vendor, Vendor::OpenAi | Vendor::Azure) {
         items.retain(|m| {
             m["type"] != "reasoning"
                 || (store || !string(&m["encrypted_content"]).is_empty())
@@ -131,14 +133,11 @@ pub(super) fn responses(rules: Rules<'_>, v: &mut Value) {
         });
         return;
     }
-    if !xai && rules.deepseek() && rules.model.to_ascii_lowercase().contains("deepseek") {
-        lead(items);
-    }
     for m in items {
         if xai && m["type"] == "reasoning" && m["content"].is_null() {
             remove(m, &["content"]);
         }
-        if rules.vendor == Vendor::DeepSeek || rules.host == "chatgpt.com" {
+        if matches!(rules.vendor, Vendor::DeepSeek | Vendor::Azure) || rules.host == "chatgpt.com" {
             continue;
         }
         let key = match string(&m["type"]) {

@@ -21,7 +21,10 @@ impl Rules<'_> {
                     self.vendor != Vendor::Anthropic && !anthropic_model(self.model)
                 }
                 Protocol::Responses => {
-                    !matches!(self.vendor, Vendor::Azure | Vendor::OpenAi | Vendor::Xai)
+                    !matches!(
+                        self.host,
+                        "api.openai.com" | "chatgpt.com" | "api.x.ai" | "api.githubcopilot.com"
+                    ) && !self.host.ends_with(".openai.azure.com")
                         && self.model.to_ascii_lowercase().contains("deepseek")
                 }
                 _ => false,

@@ -131,7 +131,8 @@ impl Rules<'_> {
                     || self.collect_chat()
             }
             Responses => {
-                self.vendor != Other && (self.vendor != Local || self.deepseek())
+                !matches!(self.vendor, Other | Local)
+                    || self.deepseek()
                     || memchr::memmem::find(&body, b"original").is_some()
             }
             Messages => true,

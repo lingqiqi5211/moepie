@@ -199,13 +199,51 @@ fn deepseek_visible_history_covers_all_three_wires() {
         assert_eq!(v["messages"][i]["content"][0]["thinking"], " ");
     }
     assert_eq!(
-        Rules::new("api.deepseek.com.example", "", m).body(
+        Rules::new("api.deepseek.com.example", "", "ordinary").body(
             Messages,
             data.to_vec(),
             Options::default()
         ),
         data
     );
+    for host in [
+        "relay.example",
+        "api.deepseek.com.example",
+        "a.services.ai.azure.com",
+        "a.cognitiveservices.azure.com",
+        "a.openai.azure.com",
+    ] {
+        let r = Rules::new(host, "", m);
+        let v = send(
+            host,
+            m,
+            Responses,
+            json!({"input":[{"type":"function_call"}]}),
+        );
+        assert_eq!(
+            v["input"][0]["type"] == "reasoning",
+            host != "a.openai.azure.com"
+        );
+        assert_eq!(r.body(Messages, data.to_vec(), Default::default()), out);
+        assert_eq!(
+            send(
+                host,
+                m,
+                Chat,
+                json!({"messages":[{"role":"assistant","tool_calls":[{}]}]})
+            )["messages"][0]["reasoning_content"],
+            " "
+        );
+        assert_eq!(
+            send(
+                host,
+                "other",
+                Responses,
+                json!({"input":[{"type":"function_call"}]})
+            )["input"][0]["type"],
+            "function_call"
+        );
+    }
 }
 
 #[test]
@@ -444,7 +482,11 @@ fn translated_thoughts_follow_the_target() {
         "api.deepseek.com.example",
         "generativelanguage.googleapis.com.example",
     ] {
-        let v = run(h, "deepseek-gemini");
+        assert_eq!(
+            run(h, "deepseek")["messages"][0]["reasoning_content"],
+            "why"
+        );
+        let v = run(h, "ordinary-gemini");
         assert!(v.get("extra_body").is_none());
         assert_eq!(v["messages"][0], json!({"role":"assistant","content":"ok"}));
     }

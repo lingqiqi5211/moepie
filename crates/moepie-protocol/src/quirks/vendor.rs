@@ -166,9 +166,7 @@ impl<'a> Rules<'a> {
             || self.vendor == Vendor::Local && self.model.to_ascii_lowercase().contains("gemini")
     }
     pub(super) fn deepseek(self) -> bool {
-        self.vendor != Vendor::Other
-            && (self.vendor == Vendor::DeepSeek
-                || self.model.to_ascii_lowercase().contains("deepseek"))
+        self.vendor == Vendor::DeepSeek || self.model.to_ascii_lowercase().contains("deepseek")
     }
     pub fn collect_chat(self) -> bool {
         self.vendor == Vendor::DashScope
