@@ -1,0 +1,317 @@
+//! A passing body owns the reader and the sole completion token. No pump task.
+use super::{
+    Body, Bytes, Done, Ended, Failed, Failure, HeaderMap, Held, HoldRules, KeepAlive, Outcome,
+    Passing, Protocol,
+    events::{self, Event},
+    reader::{PREFIX, Piece, Reader},
+    timing::Clock,
+};
+use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
+use futures_util::stream;
+use moepie_core::outage::{Fault, empty_reply, fault};
+use moepie_protocol::reply::{self, UsageAccumulator};
+use serde_json::json;
+use std::convert::Infallible;
+
+struct Attempt {
+    status: u16,
+    headers: HeaderMap,
+    reader: Reader,
+    rules: HoldRules,
+    usage: UsageAccumulator,
+    clock: Clock,
+    visible: bool,
+    thinking: bool,
+    terminal: bool,
+    closed: bool,
+    output: Vec<u8>,
+}
+
+pub(super) async fn start(
+    reply: reqwest::Response,
+    rules: HoldRules,
+    alive: &mut KeepAlive,
+) -> Held {
+    let mut a = Attempt {
+        status: reply.status().as_u16(),
+        headers: reply.headers().clone(),
+        reader: Reader::new(reply, &rules, alive.last),
+        rules,
+        usage: UsageAccumulator::default(),
+        clock: Clock::default(),
+        visible: false,
+        thinking: false,
+        terminal: false,
+        closed: false,
+        output: Vec::new(),
+    };
+    loop {
+        a.reader
+            .remaining(a.rules.whole_limit.saturating_sub(a.output.len()));
+        match a.reader.next(false).await {
+            Piece::Comment => alive.comment(a.rules.protocol),
+            Piece::Error(kind) => {
+                a.output.extend(a.reader.partial());
+                return a.reject(kind, None, alive);
+            }
+            Piece::Json(b) => return a.whole(b, alive),
+            Piece::Event(b) => {
+                if b.len() > a.rules.whole_limit.saturating_sub(a.output.len()) {
+                    return a.reject(Failed::Limit, None, alive);
+                }
+                let (e, problem) = a.observe(&b);
+                a.output.extend_from_slice(&b);
+                if let Some(k) = problem {
+                    return a.reject(k, e.fault, alive);
+                }
+                if !a.rules.whole
+                    && (a.visible
+                        || e.content.stop
+                        || a.thinking && (a.rules.last || !a.rules.hold_thinking)
+                        || a.output.len() > PREFIX)
+                {
+                    return a.pass(true);
+                }
+            }
+            Piece::End => {
+                if !a.finished() {
+                    return a.reject(Failed::Cut, None, alive);
+                }
+                if !a.visible && !a.thinking && !a.terminal && a.rules.empty_fails && !a.rules.last
+                {
+                    return a.reject(Failed::Empty, None, alive);
+                }
+                a.closed = true;
+                return a.pass(true);
+            }
+        }
+    }
+}
+
+impl Attempt {
+    fn finished(&self) -> bool {
+        self.terminal || !self.rules.whole && self.rules.protocol == Protocol::Chat
+    }
+
+    fn observe(&mut self, b: &[u8]) -> (Event, Option<Failed>) {
+        let e = Event::read(b, &self.rules, &mut self.usage);
+        let problem = e.problem(&self.rules, self.visible, self.thinking);
+        let c = &e.content;
+        self.clock.observe(c, self.rules.started, b.len());
+        if c.text || c.tool || c.thought || c.terminal {
+            self.reader.started();
+        }
+        self.visible |= c.visible;
+        self.thinking |= c.thinking;
+        self.terminal |= c.terminal;
+        (e, problem)
+    }
+
+    fn whole(mut self, b: Bytes, alive: &KeepAlive) -> Held {
+        self.closed = true;
+        let error = self.status >= 400;
+        let marked = self.headers.contains_key("x-magpie-named-status");
+        let inspect = error || marked || b.len() <= PREFIX;
+        if inspect && let Ok(v) = serde_json::from_slice(&b) {
+            events::counters(self.rules.protocol, &v, &mut self.usage);
+        }
+        if inspect && let Some(mut f) = fault(self.rules.vendor, self.status, &self.headers, &b) {
+            if self
+                .headers
+                .get("x-magpie-refused")
+                .is_some_and(|v| !v.is_empty())
+            {
+                f.refusal.get_or_insert_with(|| "content_filter".into());
+            }
+            let k = if f.refusal.is_some() {
+                Failed::Refused
+            } else if error {
+                Failed::Http
+            } else {
+                Failed::StreamError
+            };
+            return Held::Failed(self.failure(k, Some(f), b, alive.committed()));
+        }
+        if self.rules.empty_fails
+            && !self.rules.last
+            && (b.trim_ascii_start().is_empty() || inspect && empty_reply(&b))
+        {
+            return Held::Failed(self.failure(Failed::Empty, None, b, alive.committed()));
+        }
+        if alive.committed() {
+            let p = self.rules.protocol;
+            let mut encoder = reply::Translation::new(p, p, &self.rules.model, true, "hold", 0);
+            let Ok(output) = encoder.whole(&b) else {
+                return Held::Failed(self.failure(Failed::StreamError, None, b, true));
+            };
+            self.output = output;
+        } else {
+            self.output = b.to_vec();
+        }
+        self.pass(alive.committed())
+    }
+
+    fn reject(mut self, k: Failed, f: Option<Fault>, alive: &KeepAlive) -> Held {
+        let b = std::mem::take(&mut self.output);
+        Held::Failed(self.failure(k, f, b.into(), alive.committed()))
+    }
+    fn failure(&self, kind: Failed, f: Option<Fault>, body: Bytes, open: bool) -> Failure {
+        let usage = self.usage.snapshot();
+        let status = f
+            .as_ref()
+            .map_or(if kind == Failed::Slow { 504 } else { 502 }, |e| e.status);
+        Failure {
+            status: self.status,
+            headers: self.headers.clone(),
+            body,
+            effective_status: status,
+            kind,
+            refusal: f.and_then(|e| e.refusal),
+            usage: [
+                usage.input,
+                usage.output,
+                usage.cache_read,
+                usage.cache_write,
+                usage.reasoning,
+                usage.cache_write_1h,
+            ]
+            .iter()
+            .any(Option::is_some)
+            .then_some(usage),
+            timing: self
+                .clock
+                .timing(self.rules.protocol, self.rules.started, usage),
+            stream_error: open.then(|| self.error_bytes(kind, status)),
+        }
+    }
+    fn error_bytes(&self, kind: Failed, status: u16) -> Bytes {
+        let message = match kind {
+            Failed::Slow => "Timed out waiting for the first token",
+            Failed::Cut => "The upstream stream ended early",
+            Failed::Limit => "Reply exceeded the hold limit",
+            Failed::Looped => "magpie ended this reply: the model was stuck in a loop",
+            Failed::Empty => "The upstream reply was empty",
+            Failed::Refused => "The provider refused this reply",
+            _ => "Upstream request failed",
+        };
+        let detail = json!({"message":format!("{message} (HTTP {status})"),"type":"server_error","code":status});
+        let mut out = Vec::new();
+        match self.rules.protocol {
+            Protocol::Chat => reply::chat_failure(&mut out, &detail, kind == Failed::Cut),
+            Protocol::Gemini => reply::gemini_failure(&mut out, &detail),
+            Protocol::Messages => reply::messages_failure(&mut out, &detail),
+            Protocol::Responses => reply::Responses::new(&self.rules.model)
+                .with_identity("hold", 0)
+                .failure(&mut out, &detail),
+        }
+        out.into()
+    }
+    fn pass(mut self, streaming: bool) -> Held {
+        let mut headers = self.headers.clone();
+        for key in [
+            "x-magpie-resets-at",
+            "x-magpie-refused",
+            "x-magpie-zdr-refused",
+            "x-magpie-shape-told",
+            "x-magpie-answered-there",
+            "x-magpie-key-limit-there",
+            "x-magpie-named-status",
+            "transfer-encoding",
+            "connection",
+        ] {
+            headers.remove(key);
+        }
+        if streaming {
+            headers.remove(CONTENT_LENGTH);
+            headers.insert(
+                CONTENT_TYPE,
+                "text/event-stream; charset=utf-8".parse().unwrap(),
+            );
+        }
+        self.reader.remaining(self.rules.whole_limit);
+        self.reader.passing();
+        Held::Ready(Passing {
+            status: self.status,
+            headers,
+            streaming,
+            deliver: Box::new(move |done| {
+                let state = Delivery {
+                    attempt: self,
+                    done: Some(done),
+                };
+                Body::from_stream(stream::unfold(state, |mut d| async move {
+                    let b = d.next().await?;
+                    Some((Ok::<Bytes, Infallible>(b), d))
+                }))
+            }),
+        })
+    }
+}
+
+struct Delivery {
+    attempt: Attempt,
+    done: Option<Done>,
+}
+impl Delivery {
+    fn finish(&mut self, ended: Ended, failure: Option<Failure>) {
+        if let Some(done) = self.done.take() {
+            let a = &self.attempt;
+            let usage = a.usage.snapshot();
+            done(Outcome {
+                usage,
+                timing: a.clock.timing(a.rules.protocol, a.rules.started, usage),
+                ended,
+                failure,
+                splice: None,
+            });
+        }
+    }
+    fn fail(&mut self, k: Failed, f: Option<Fault>, b: Bytes) -> Option<Bytes> {
+        let failure = self.attempt.failure(k, f, b, true);
+        let error = failure.stream_error.clone();
+        self.finish(Ended::Failed, Some(failure));
+        error
+    }
+    async fn next(&mut self) -> Option<Bytes> {
+        if self.done.is_none() {
+            return None;
+        }
+        let a = &mut self.attempt;
+        if !a.output.is_empty() {
+            return Some(std::mem::take(&mut a.output).into());
+        }
+        if a.closed || a.terminal && a.rules.protocol != Protocol::Gemini {
+            self.finish(Ended::Complete, None);
+            return None;
+        }
+        match a.reader.next(true).await {
+            Piece::Event(b) => {
+                a.reader.passing();
+                let (e, problem) = a.observe(&b);
+                if let Some(k) = problem {
+                    return self.fail(k, e.fault, b);
+                }
+                Some(b)
+            }
+            Piece::Comment => Some(Bytes::from_static(b": keepalive\n")),
+            Piece::End | Piece::Error(Failed::Cut) if a.terminal => {
+                self.finish(Ended::Complete, None);
+                None
+            }
+            Piece::End if a.finished() => {
+                self.finish(Ended::Complete, None);
+                None
+            }
+            Piece::Error(k) => {
+                let b = a.reader.partial();
+                self.fail(k, None, b.into())
+            }
+            _ => self.fail(Failed::Cut, None, Bytes::new()),
+        }
+    }
+}
+impl Drop for Delivery {
+    fn drop(&mut self) {
+        self.finish(Ended::Disconnected, None);
+    }
+}

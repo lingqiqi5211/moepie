@@ -1,4 +1,8 @@
 //! Hold one upstream attempt. The caller owns routing, retry policy and accounting.
+mod attempt;
+mod events;
+mod reader;
+mod timing;
 use std::time::Duration;
 
 use axum::{
@@ -132,6 +136,7 @@ impl Splice {
 pub struct KeepAlive {
     sender: Option<mpsc::Sender<Bytes>>,
     committed: bool,
+    last: Option<Instant>,
 }
 impl KeepAlive {
     pub fn channel() -> (Self, mpsc::Receiver<Bytes>) {
@@ -140,6 +145,7 @@ impl KeepAlive {
             Self {
                 sender: Some(tx),
                 committed: false,
+                last: None,
             },
             rx,
         )
@@ -153,9 +159,11 @@ impl KeepAlive {
     /// The route runner may also call this during a queue or send wait.
     pub fn comment(&mut self, protocol: Protocol) {
         if protocol != Protocol::Gemini
+            && self.last.is_none_or(|t| t.elapsed() >= reader::HELD)
             && let Some(tx) = &self.sender
             && tx.try_send(Bytes::from_static(b": keepalive\n")).is_ok()
         {
+            self.last = Some(Instant::now());
             self.mark_open();
         }
     }
@@ -175,6 +183,7 @@ impl Passing {
     }
 }
 
-pub async fn hold(_reply: reqwest::Response, _rules: HoldRules, _alive: &mut KeepAlive) -> Held {
-    todo!("implement the attempt reader before wiring the request path")
+/// Read only until a decision is possible. Dropping this future cancels the read.
+pub async fn hold(reply: reqwest::Response, rules: HoldRules, alive: &mut KeepAlive) -> Held {
+    attempt::start(reply, rules, alive).await
 }

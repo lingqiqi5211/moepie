@@ -38,4 +38,4 @@ This is a test plan for `53919f2f82` (0.1.17). Rust names below are planned test
 
 ## Resume here
 
-Core facts, protocol usage and the gateway contract are in place. Next implement bounded event framing, hold decisions, completion and the split matrix. Then add timers, splicing, loop detection, the Go comparison and both platform checks.
+First pass of bounded framing, early decisions, timing, delivery and the split and lifecycle tests is in place. Verify the queued checks. Next implement splicing, loop detection and native whole-to-stream delivery, then compare Go and run both platform checks.
