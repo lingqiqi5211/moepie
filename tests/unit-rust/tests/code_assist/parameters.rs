@@ -52,6 +52,34 @@ fn schema_unions() {
 }
 
 #[test]
+fn explicit_shape_controls_union_merges() {
+    for (schema, expected) in [
+        (
+            json!({"allOf":[{"type":"integer","minimum":1,"description":"lo"},{"maximum":9,"description":"hi"}]}),
+            json!({"type":"integer","minimum":1,"maximum":9,"description":"lo"}),
+        ),
+        (
+            json!({"type":["string"],"anyOf":[{"type":"integer","minimum":2}]}),
+            json!({"type":"string"}),
+        ),
+        (
+            json!({"type":["string","object"],"oneOf":[{"properties":{"x":true}}]}),
+            json!({"type":"object","properties":{"x":{}}}),
+        ),
+        (
+            json!({"type":"number","oneOf":[{"type":"string","description":"ignored"}]}),
+            json!({"type":"number"}),
+        ),
+        (
+            json!({"type":["null"],"oneOf":[{"type":"number"}]}),
+            json!({"type":"number"}),
+        ),
+    ] {
+        assert_eq!(parameters(&schema), expected, "{schema}");
+    }
+}
+
+#[test]
 fn referenced_false_forbids_array_items() {
     let v =
         json!({"$defs":{"None":false},"type":"array","items":{"$ref":"#/$defs/None"},"maxItems":5});
@@ -124,6 +152,22 @@ fn prompt_refusal() {
             .contains("GPT-5")
     );
     assert!(hint("Youare OpenCode").is_none());
+}
+
+#[test]
+fn path_instructions_only_change_in_system_text() {
+    let paths = r#"Tokens prefixed with @ are paths the user explicitly referenced. Relative paths resolve from the workspace root; absolute paths identify files or directories on the host. A trailing slash marks a directory: list it when its contents matter. Anything else is a file: use the read tool when its contents are needed, and do not claim to have inspected it before reading. @"..." quotes a path containing spaces."#;
+    let v =
+        json!({"systemInstruction":paths,"contents":[{"role":"user","parts":[{"text":paths}]}]});
+    let b = envelope(parse(v), ag(None), "gemini");
+    let request = &b["request"];
+    assert!(
+        request["systemInstruction"]["parts"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("When the user writes @ followed by a path")
+    );
+    assert_eq!(request["contents"][0]["parts"][0]["text"], paths);
 }
 
 #[test]

@@ -102,7 +102,14 @@ fn account_envelopes() {
 }
 
 #[test]
-fn low_budget_aliases() {
+fn budget_aliases() {
+    for effort in ["extra_high", "ultra"] {
+        let b = envelope(thinking(effort, None, None), ag(None), "claude-thinking");
+        assert_eq!(
+            b["request"]["generationConfig"],
+            json!({"maxOutputTokens":64000,"thinkingConfig":{"includeThoughts":true,"thinkingBudget":32000}})
+        );
+    }
     for effort in ["minimal", "none", "light"] {
         let b = envelope(thinking(effort, None, None), ag(None), "claude-thinking");
         assert_eq!(

@@ -95,7 +95,15 @@ fn stored_signatures_only_after_success() {
 fn finish_across_frames_only_once() {
     let mut last = chunk(json!([]), "MALFORMED_FUNCTION_CALL");
     last["candidates"][0]["finishMessage"] = json!("call:default_api:f{} ");
-    let events = stream(&[chunk(json!([{"text":"answer"}]), "STOP"), last]);
+    let mut first = chunk(json!([{"text":"answer"}]), "STOP");
+    let events = stream(&[first.clone(), last.clone()]);
+    first["candidates"]
+        .as_array_mut()
+        .unwrap()
+        .push(last["candidates"][0].clone());
+    assert!(
+        matches!(read(&first).unwrap().as_slice(), [Event::Start(_),Event::Text(t),Event::Stop(Stop::End),Event::Complete] if t=="answer")
+    );
     assert!(
         matches!(events.as_slice(),[Event::Start(_),Event::Text(t),Event::Stop(Stop::End),Event::Complete] if t=="answer")
     );
@@ -171,6 +179,17 @@ fn search_precedes_finish_message_call() {
     let v = json!({"candidates":[{"groundingMetadata":{"webSearchQueries":["q"]},"finishReason":"MALFORMED_FUNCTION_CALL","finishMessage":"bad call:default_api:f{x:2}"}]});
     assert!(
         matches!(read(&v).unwrap().as_slice(),[Event::Start(_),Event::Search(_),Event::Call{name,..},Event::Arguments{..},Event::Stop(Stop::Tools),Event::Complete] if name=="f")
+    );
+}
+
+#[test]
+fn preserve_prose_around_printed_calls() {
+    let v = chunk(
+        json!([{"text":"before call:default_api:f{} after"}]),
+        "STOP",
+    );
+    assert!(
+        matches!(read(&v).unwrap().as_slice(),[Event::Start(_),Event::Text(first),Event::Call{name,..},Event::Arguments{delta,..},Event::Text(last),Event::Stop(Stop::Tools),Event::Complete] if first=="before " && name=="f" && delta=="{}" && last==" after")
     );
 }
 
