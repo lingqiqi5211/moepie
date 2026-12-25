@@ -670,13 +670,14 @@ pub fn retry_headers(vendor: Vendor, reply: &super::Reply<'_>, outward: bool) ->
         let name = k.as_str();
         if matches!(name, "retry-after" | "retry-after-ms")
             || name.contains("ratelimit") && name.contains("reset")
+            || !outward && name.contains("ratelimit-unified") && name.ends_with("-status")
         {
             result.append(k, v.clone());
         }
     }
     let (_, json) = super::wire::parse(reply.body);
     let words = decoded(reply.body, &json);
-    if let Some(d) = reset(vendor, &words, &json, reply.now)
+    if let Some(d) = reset(&words, &json, reply.now)
         && let Ok(t) = reply.now.checked_add(d)
     {
         result.insert("x-magpie-resets-at", t.as_second().into());

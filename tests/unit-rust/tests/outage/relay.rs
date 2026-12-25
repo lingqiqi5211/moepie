@@ -252,7 +252,7 @@ fn damaged_unicode() {
             assert_eq!(d.status, 429);
             assert_eq!(d.message, r"quota �😀\ud800");
             if prefix.is_empty() {
-                assert_eq!(resets_at(Vendor::Other, &body, now()), Some(secs(120)));
+                assert_eq!(resets_at(&body, now()), Some(secs(120)));
             }
         }
     }
@@ -443,11 +443,7 @@ fn transport_hints() {
             .contains("Command Code plugin")
     );
     assert_eq!(
-        resets_at(
-            Vendor::Zhipu,
-            b"Your limit will reset at 2026-01-01 08:01\n123",
-            now()
-        ),
+        resets_at(b"Your limit will reset at 2026-01-01 08:01\n123", now()),
         Some(secs(60))
     );
     assert_eq!(one(0, "insufficient_quota").reason, Reason::Credit);
@@ -464,7 +460,7 @@ fn bounded_scan() {
         "题".repeat(45_000)
     );
     assert_eq!(one(429, &tail).reason, Reason::Rate);
-    assert_eq!(resets_at(Vendor::Other, tail.as_bytes(), now()), None);
+    assert_eq!(resets_at(tail.as_bytes(), now()), None);
     assert_eq!(
         one(429, &format!("quota exceeded {tail}")).reason,
         Reason::Quota

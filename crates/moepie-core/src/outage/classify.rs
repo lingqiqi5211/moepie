@@ -482,7 +482,7 @@ pub fn classify(
                 .ok()
                 .and_then(|n| timing::epoch(n, reply.now))
                 .is_some()
-            || timing::reset(target.vendor, &b.words, &b.json, reply.now).is_some(),
+            || timing::reset(&b.words, &b.json, reply.now).is_some(),
         late_rests: !too_long(&b.words)
             && !REFUSED_WORDS.is_match(&b.words)
             && !PROTECTION_WORDS.is_match(&b.words)

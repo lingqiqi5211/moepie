@@ -1,4 +1,4 @@
-use super::{Vendor, timing_words::*};
+use super::timing_words::*;
 use jiff::{
     Timestamp,
     civil::DateTime,
@@ -190,7 +190,7 @@ fn written(s: &str, now: Timestamp, zhipu: bool) -> Option<Duration> {
     remaining(t, now).filter(|d| *d <= DAY * if MONTHLY_WORDS.is_match(s) { 35 } else { 7 })
 }
 
-pub(super) fn reset(vendor: Vendor, s: &str, json: &Value, now: Timestamp) -> Option<Duration> {
+pub(super) fn reset(s: &str, json: &Value, now: Timestamp) -> Option<Duration> {
     if let Some(m) = RESETS_WORDS.captures(s)
         && let Some(d) = epoch(number(&m, 1) as i64, now)
     {
@@ -213,19 +213,13 @@ pub(super) fn reset(vendor: Vendor, s: &str, json: &Value, now: Timestamp) -> Op
         }
     }
     written(s, now, false)
-        .or_else(|| {
-            if vendor == Vendor::Zhipu {
-                written(s, now, true)
-            } else {
-                None
-            }
-        })
+        .or_else(|| written(s, now, true))
         .or_else(|| after(s))
 }
-pub fn resets_at(vendor: Vendor, body: &[u8], now: Timestamp) -> Option<Duration> {
+pub fn resets_at(body: &[u8], now: Timestamp) -> Option<Duration> {
     let (_, json) = super::wire::parse(body);
     let s = decoded(body, &json);
-    reset(vendor, &s, &json, now)
+    reset(&s, &json, now)
 }
 pub(super) fn decoded(body: &[u8], json: &Value) -> String {
     fn append(v: &Value, out: &mut String) {

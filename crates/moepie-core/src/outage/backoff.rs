@@ -389,7 +389,7 @@ pub(super) fn plan(
             .parse()
             .ok()
             .and_then(|n| epoch(n, now)),
-        body: reset(t.vendor, s, &b.json, now),
+        body: reset(s, &b.json, now),
         window: full,
     };
     Some(times.schedule(t, r, o, b))

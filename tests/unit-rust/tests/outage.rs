@@ -667,6 +667,34 @@ fn retry_headers() {
     }
 }
 #[test]
+fn rejected_window_survives_translation() {
+    let t = now();
+    for (status, kept) in [("rejected", Some(secs(600))), ("allowed_warning", None)] {
+        let mut h = HeaderMap::new();
+        h.insert(
+            "anthropic-ratelimit-unified-5h-reset",
+            (t.as_second() + 600).into(),
+        );
+        h.insert(
+            "anthropic-ratelimit-unified-5h-status",
+            status.parse().unwrap(),
+        );
+        let reply = Reply {
+            status: 429,
+            headers: &h,
+            body: b"rate limited",
+            now: t,
+        };
+        assert_eq!(retry_after(&h, t), kept);
+        let marked = moepie_core::outage::retry_headers(Vendor::Claude, &reply, false);
+        assert_eq!(retry_after(&marked, t), kept, "{status}");
+        // The client gets what 0.1.17 sent it.
+        let outward = moepie_core::outage::retry_headers(Vendor::Claude, &reply, true);
+        assert!(outward.contains_key("anthropic-ratelimit-unified-5h-reset"));
+        assert!(!outward.contains_key("anthropic-ratelimit-unified-5h-status"));
+    }
+}
+#[test]
 fn written_resets() {
     let t = now();
     for (s, n) in [
@@ -679,18 +707,34 @@ fn written_resets() {
         (r#"{"error":{"resets_at":123,"resets_in_seconds":12}}"#, 12),
         ("monthly resets at 2026-01-31 00:00:00 UTC+0.", 2592000),
     ] {
-        assert_eq!(
-            resets_at(Vendor::Other, s.as_bytes(), t),
-            Some(secs(n)),
-            "{s}"
-        );
+        assert_eq!(resets_at(s.as_bytes(), t), Some(secs(n)), "{s}");
     }
     for s in [
         "Your limit will reset at 2026-01-01 08:01",
         "您的限额将在2026-01-01 08:01:00重置",
     ] {
-        assert_eq!(resets_at(Vendor::Zhipu, s.as_bytes(), t), Some(secs(60)));
-        assert_eq!(resets_at(Vendor::Other, s.as_bytes(), t), None);
+        for vendor in [Vendor::Zhipu, Vendor::Other, Vendor::Remote] {
+            assert_eq!(resets_at(s.as_bytes(), t), Some(secs(60)));
+            let d = decide(
+                Target { vendor, ..target() },
+                429,
+                s,
+                t,
+                &RestTable::default(),
+            );
+            assert!(d.vendor_said_when, "{vendor:?}");
+            let r = d.rest.unwrap();
+            assert_eq!((r.by, r.until), (By::Resets, t + secs(60)), "{vendor:?}");
+            let reply = Reply {
+                status: 429,
+                headers: &HeaderMap::new(),
+                body: s.as_bytes(),
+                now: t,
+            };
+            let kept = moepie_core::outage::retry_headers(vendor, &reply, true);
+            assert_eq!(kept["retry-after"], "60");
+            assert_eq!(kept["x-magpie-resets-at"], "1767225660");
+        }
     }
     for s in [
         "Your limit will reset at 2026-01-01 08:01Z",
@@ -699,7 +743,7 @@ fn written_resets() {
         "resets in 8 days",
         "Your limit will reset at 2026-01-01 24:01",
     ] {
-        assert_eq!(resets_at(Vendor::Zhipu, s.as_bytes(), t), None, "{s}");
+        assert_eq!(resets_at(s.as_bytes(), t), None, "{s}");
     }
     assert_eq!(
         next_reset("08:00+08:00", t, &TimeZone::UTC),
