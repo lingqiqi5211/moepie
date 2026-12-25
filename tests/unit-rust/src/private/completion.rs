@@ -1,0 +1,78 @@
+use super::*;
+use crate::{
+    chat::{Ask, Purpose},
+    translate::{Tools, receive},
+};
+use axum::body::{Bytes, to_bytes};
+use moepie_protocol::textcalls::Names;
+
+async fn relay(input: String, width: usize) -> Usage {
+    let config = br#"{"providers":[{"id":"p","chat":"https://relay.example/v1","models":["m"]}]}"#;
+    let catalog = moepie_core::providers::Catalog::parse(config).unwrap();
+    let provider = &catalog.resolve("m").unwrap().provider;
+    let ask = Ask {
+        protocol: Protocol::Chat,
+        model: "p/m",
+        body: b"{}",
+        headers: &Default::default(),
+        stream: input.starts_with("data:"),
+        input: None,
+        purpose: Purpose::Generate,
+        beta: false,
+        socket_caller: None,
+    };
+    let chunks: Vec<_> = input
+        .as_bytes()
+        .chunks(width)
+        .map(|s| Ok::<_, std::io::Error>(Bytes::copy_from_slice(s)))
+        .collect();
+    let body = reqwest::Body::wrap_stream(futures_util::stream::iter(chunks));
+    let response = axum::http::Response::new(body);
+    let tools = Tools::Native(Names::native(Protocol::Chat, b"{}"));
+    let reply = receive(
+        response.into(),
+        &ask,
+        Protocol::Chat,
+        (tools, Default::default()),
+        provider,
+    )
+    .await
+    .unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let done: Done = Box::new(move |usage, ended| {
+        assert!(matches!(ended, Ended::Complete));
+        assert!(tx.send(usage).is_ok());
+    });
+    let r = reply.write(provider, Some(done), None).await;
+    assert_eq!(r.status(), 200);
+    let bytes = to_bytes(r.into_body(), 10 << 20).await.unwrap();
+    let expected = input.replace(r#""model":"m""#, r#""model":"p/m""#);
+    assert!(bytes == expected.as_bytes());
+    rx.await.unwrap()
+}
+
+#[tokio::test]
+async fn large_chat_replies_report_usage_after_the_preview() {
+    let raw = r#"{"choices":[{"message":{"content":"@"}}],"model":"m","usage":{"prompt_tokens":500,"completion_tokens":18000}}"#;
+    for width in [1, 65536, 65537, 1 << 20] {
+        let usage = relay(raw.replace('@', &"字".repeat(24000)), width).await;
+        assert_eq!((usage.input, usage.output), (Some(500), Some(18000)));
+    }
+    let cap = crate::recall::WHOLE;
+    for len in [cap, cap + 1] {
+        let usage = relay(raw.replace('@', &"x".repeat(len - raw.len() + 1)), 65537).await;
+        assert_eq!(usage.input, (len == cap).then_some(500));
+    }
+}
+
+#[tokio::test]
+async fn chat_usage_survives_adjacent_data_lines() {
+    let data = r#"{"model":"m","choices":[],"usage":{"prompt_tokens":13,"completion_tokens":17}}"#;
+    for sep in ["\n", "\r\n", "\n\n"] {
+        let input = format!("data: {data}{sep}data: [DONE]\n\n");
+        for width in [1, input.len()] {
+            let usage = relay(input.clone(), width).await;
+            assert_eq!((usage.input, usage.output), (Some(13), Some(17)));
+        }
+    }
+}

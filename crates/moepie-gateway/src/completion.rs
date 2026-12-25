@@ -34,43 +34,55 @@ impl Completion {
         }))
     }
 
+    pub fn accounting(&self) -> bool {
+        self.0.as_ref().is_some_and(|o| o.done.is_some())
+    }
     pub fn recalling(&self) -> bool {
         self.0.as_ref().is_some_and(|o| o.tap.is_some())
     }
     pub fn observe(&mut self, data: Option<&[u8]>) {
         let Some(o) = self.0.as_mut() else { return };
-        let mut update = |bytes: &[u8]| {
-            if o.tap.is_some() && bytes.len() > crate::recall::WHOLE {
+        let mut record = |bytes: &[u8]| {
+            if bytes.len() > crate::recall::WHOLE {
                 o.tap = None;
             }
             if o.tap.is_none() && (o.done.is_none() || !bytes.windows(5).any(|s| s == b"usage")) {
                 return;
             }
-            let Ok(v) = serde_json::from_slice::<Value>(bytes) else {
-                return;
+            let mut update = |v: Value| {
+                if let Some(tap) = &mut o.tap {
+                    tap.observe(&v);
+                }
+                if o.done.is_none() {
+                    return;
+                }
+                let u = match o.wire {
+                    Protocol::Gemini => &v["usageMetadata"],
+                    Protocol::Messages if v["message"].is_object() => &v["message"]["usage"],
+                    Protocol::Responses if v["response"].is_object() => &v["response"]["usage"],
+                    _ => &v["usage"],
+                };
+                if u.is_object() {
+                    o.counters.update(o.wire, u);
+                }
             };
-            if let Some(tap) = &mut o.tap {
-                tap.observe(&v);
-            }
-            if o.done.is_none() {
-                return;
-            }
-            let u = match o.wire {
-                Protocol::Gemini => &v["usageMetadata"],
-                Protocol::Messages if v["message"].is_object() => &v["message"]["usage"],
-                Protocol::Responses if v["response"].is_object() => &v["response"]["usage"],
-                _ => &v["usage"],
-            };
-            if u.is_object() {
-                o.counters.update(o.wire, u);
+            if let Ok(v) = serde_json::from_slice(bytes) {
+                update(v);
+            } else if o.wire == Protocol::Chat && bytes.contains(&b'\n') {
+                // Native Chat also accepts adjacent data lines without a blank separator.
+                for line in bytes.split(|&b| b == b'\n') {
+                    if let Ok(v) = serde_json::from_slice(line) {
+                        update(v);
+                    }
+                }
             }
         };
         if let Some(events) = &mut o.events {
-            if events.feed(data, |_, data| update(&data)).is_err() {
+            if events.feed(data, |_, data| record(&data)).is_err() {
                 o.tap = None;
             }
         } else if let Some(data) = data {
-            update(data);
+            record(data);
         }
     }
 
@@ -87,6 +99,10 @@ impl Completion {
         }
     }
 }
+#[cfg(test)]
+#[path = "../../../tests/unit-rust/src/private/completion.rs"]
+mod tests;
+
 impl Drop for Completion {
     fn drop(&mut self) {
         self.finish(Ended::Disconnected);

@@ -121,6 +121,25 @@ fn recall_survives_a_translated_tool_loop() {
 }
 
 #[test]
+fn adjacent_chat_lines_restore_reasoning_once() {
+    let store = Recall::default();
+    let scope = [2; 32];
+    let mut observed = Completion::new(None, Protocol::Chat, true, Some(store.tap(scope)));
+    let data = concat!(
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"one\"}}]}\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"a\",\"function\":{\"name\":\"read\"}}]}}]}\n",
+        "data: [DONE]\n\n"
+    );
+    for byte in data.as_bytes() {
+        observed.observe(Some(std::slice::from_ref(byte)));
+    }
+    observed.finish(Ended::Complete);
+    let result = store.tap(scope).restore(RAW.to_vec(), Instant::now());
+    let v: Value = serde_json::from_slice(&result).unwrap();
+    assert_eq!(v["messages"][0]["reasoning_content"], "one");
+}
+
+#[test]
 fn only_successful_primary_choice_contributes_split_reasoning() {
     let store = Recall::default();
     let mut data = String::new();

@@ -285,18 +285,37 @@ pub(super) async fn relay_json(
     }
     Reply::check_prefix(&preview[..64 * 1024]).inspect_err(|_| done.finish(Ended::Failed))?;
     let first = rewrite.push(&preview);
+    // Keep forwarding immediately. Only a usage callback needs a copy, and
+    // only a complete object within the reference sniffer's 8 MiB budget counts.
+    let mut capture =
+        (done.accounting() && preview.len() <= crate::recall::WHOLE).then_some(preview);
     let rest = response
         .bytes_stream()
-        .map(move |chunk| chunk.map(|bytes| rewrite.push(&bytes)))
         .map(Some)
         .chain(stream::iter([None]))
         .filter_map(move |item| {
-            match &item {
-                None => done.finish(Ended::Complete),
-                Some(Err(_)) => done.finish(Ended::Failed),
-                _ => {}
-            }
-            std::future::ready(item)
+            let result = match item {
+                None => {
+                    done.observe(capture.as_deref());
+                    done.finish(Ended::Complete);
+                    None
+                }
+                Some(Err(e)) => {
+                    done.finish(Ended::Failed);
+                    Some(Err(e))
+                }
+                Some(Ok(bytes)) => {
+                    if let Some(buf) = &mut capture {
+                        if bytes.len() <= crate::recall::WHOLE - buf.len() {
+                            buf.extend_from_slice(&bytes);
+                        } else {
+                            capture = None;
+                        }
+                    }
+                    Some(Ok(rewrite.push(&bytes)))
+                }
+            };
+            std::future::ready(result)
         });
     Ok(Body::from_stream(stream::iter([Ok(first)]).chain(rest)))
 }
