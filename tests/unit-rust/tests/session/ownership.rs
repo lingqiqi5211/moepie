@@ -102,6 +102,23 @@ fn an_address_nothing_can_be_sent_to_is_passed_over() {
 }
 
 #[test]
+fn a_decision_url_cannot_stand_in_for_a_plugin_or_a_filtered_endpoint() {
+    let relay = "https://relay.invalid/v1";
+    let decide = "https://api.deepseek.com/v1";
+    for (chat, only, expected) in [
+        ("plugin://example", None, (false, 5 * MINUTE)),
+        (relay, Some(Protocol::Responses), (false, 5 * MINUTE)),
+        ("ftp://invalid", None, (false, 5 * MINUTE)),
+        ("", None, (true, 60 * MINUTE)),
+        (relay, None, (true, 5 * MINUTE)),
+    ] {
+        let mut c = keyed([chat, "", ""], None, only);
+        Arc::make_mut(&mut c.provider).decide = Some(decide.into());
+        assert_eq!((prompt_key(&c), cold_after(&c)), expected, "{chat:?}");
+    }
+}
+
+#[test]
 fn a_title_and_a_subagent_have_separate_parents() {
     let title = r#"{"thread_source":"thread_title","forked_from_thread_id":"main"}"#;
     let codex = r#"{"thread_source":"subagent","parent_thread_id":"main"}"#;

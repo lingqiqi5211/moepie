@@ -188,8 +188,14 @@ pub(crate) fn host(c: &Candidate) -> Option<String> {
         Credential::Key(key) => Cow::Owned(p.endpoints_for(key)),
         _ => Cow::Borrowed(&p.endpoints),
     };
-    [&e.chat, &e.responses, &e.anthropic, &e.gemini, &p.decide]
+    // Only a decision-only provider uses this address as its host. A key
+    // restriction can hide every protocol without making it decision-only.
+    let decision_only = p.endpoints == Default::default()
+        && *e == Default::default()
+        && !matches!(&c.credential, Credential::Key(k) if k.protocol.is_some());
+    [&e.chat, &e.responses, &e.anthropic, &e.gemini]
         .into_iter()
+        .chain(decision_only.then_some(&p.decide))
         .flatten()
         .filter_map(|s| reqwest::Url::parse(s).ok())
         .filter(|u| matches!(u.scheme(), "http" | "https"))
