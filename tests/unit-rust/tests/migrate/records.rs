@@ -69,6 +69,25 @@ fn retired_plugins_do_not_claim_suffixed_aliases() {
     plugin_owner(Some(PLUGINS), "cursor-plugin", "my-relay");
     plugin_owner(Some(PLUGINS), "claude-plugin", "claude-plugin");
     plugin_owner(Some(PLUGINS), "cursor", "cursor");
+    // Even a custom endpoint under the retired name cannot force a suffix.
+    for (name, alias) in [("cursor", "cursor-plugin"), ("sample", "sample-plugin")] {
+        let providers = if name == "cursor" {
+            r#"[{"id":"cursor","spec":"one"}]"#
+        } else {
+            r#"[{"id":"sample","spec":"one"},{"id":"sample","spec":"one"}]"#
+        };
+        let id = if name == "cursor" { name } else { "relay" };
+        let p = json!({"id":id,"chat":CHAT,"key":"synthetic-value-one","was":[alias]});
+        let (_tmp, v2) = import(
+            p,
+            alias,
+            &[
+                ("plugins.json", PLUGINS),
+                ("plugin-providers.json", providers),
+            ],
+        );
+        assert_eq!(key_of_call(&v2), json(v2.join("key-ids.json"))[id][ID]);
+    }
 }
 #[test]
 fn damaged_plugin_list_uses_backup_but_missing_does_not() {
@@ -80,6 +99,17 @@ fn damaged_plugin_list_uses_backup_but_missing_does_not() {
 fn plugin_list_with_bom_matches_the_legacy_decoder() {
     // A real 0.1.17 plugin.Load returns zero plugins here, even with a backup.
     plugin_owner(Some(&format!("\u{feff}{PLUGINS}")), "sample", "my-relay");
+}
+
+#[test]
+fn padded_key_keeps_one_id_for_repeated_raw_spellings() {
+    let p = json!({"id":"r","chat":CHAT,"keys":[{"key":" synthetic-value-one "},{"key":" synthetic-value-one "}]});
+    let (_tmp, v2) = import(p, "r", &[]);
+    let id = key_of_call(&v2);
+    let ids = json(v2.join("key-ids.json"));
+    assert_eq!(ids["r"]["f2ec3a6612"], id);
+    assert_eq!(ids["r"][ID], id);
+    assert_eq!(id.len(), 32);
 }
 
 #[test]

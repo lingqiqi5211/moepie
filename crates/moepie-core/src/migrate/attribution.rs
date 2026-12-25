@@ -75,8 +75,8 @@ struct Plugins {
     plugins: Vec<Plugin>,
 }
 
-/// Neither file is converted here. One that is missing, damaged or a link
-/// names no plugin.
+/// Plugin lists use a last-good backup for invalid JSON. The provider cache
+/// has no such fallback. Missing files and links name no plugin.
 fn listed<T: DeserializeOwned + Default>(root: &Path, name: &str) -> T {
     let path = root.join(name);
     if !locate::exists(&path).unwrap_or(false) {

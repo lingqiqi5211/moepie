@@ -106,6 +106,32 @@ impl Credentials for Rotate {
 }
 
 #[test]
+fn readonly_sign_ins_can_also_be_new_files() {
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    let c = Control::default();
+    let mut job = c.job(&env);
+    job.credentials = Some(&Rotate);
+    job.import_legacy(false).unwrap();
+    for name in SIGN_INS {
+        assert!(!root.join(name).exists());
+    }
+    let report = job.rollback().unwrap();
+    assert!(report.contains("Newer credential files: 3."));
+    for name in SIGN_INS {
+        let path = root.join(name);
+        assert_eq!(fs::read_to_string(&path).unwrap(), format!("new {name}"));
+        let mode = fs::metadata(path).unwrap().permissions();
+        assert!(!mode.readonly());
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+            0o600
+        );
+    }
+}
+
+#[test]
 fn readonly_sign_ins_rotate_privately() {
     let (_tmp, env) = sandbox("standard");
     let root = env.locate().unwrap().unwrap();
