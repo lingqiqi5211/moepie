@@ -64,7 +64,7 @@ fn a_key_is_judged_by_the_endpoint_it_uses() {
         let t = Affinity::default();
         let k = session("s").key("", "a");
         t.remember(k, &c, completion(1, &tokens(4096), false, 0));
-        let d = t.decide(k, Policy::default(), &[c], 5 * MINUTE + 1);
+        let d = t.decide(k, Policy::default(), &[c], (5 * MINUTE + 1, Mode::Advance));
         assert_eq!(d.why, if cold == hour { "cache" } else { "cold" });
     }
     // Only OpenAI's own API gets the field from a preset.
@@ -299,7 +299,7 @@ fn an_account_is_spent_by_its_providers_own_choice() {
             mode: "session",
             ..Default::default()
         };
-        let why = t.decide(k, policy, &cs, 1).why;
+        let why = t.decide(k, policy, &cs, (1, Mode::Advance)).why;
         let name = format!("{group}/{own} at {used}");
         assert_eq!(why, if spent { "spent" } else { "session" }, "{name}");
         assert_eq!(stands_in(&cs[1], &cs), spent, "{name}");
@@ -452,7 +452,7 @@ fn an_ordered_group_keeps_a_member_through_a_change_of_key() {
                 group: true,
                 ..Default::default()
             };
-            t.decide(k, policy, &cs, 1).why
+            t.decide(k, policy, &cs, (1, Mode::Advance)).why
         };
         assert_eq!(why(false), if moves { "order" } else { "cache" }, "{name}");
         assert_eq!(why(true), "turn", "{name}");
