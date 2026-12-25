@@ -110,6 +110,7 @@ fn a_decision_url_cannot_stand_in_for_a_plugin_or_a_filtered_endpoint() {
         (relay, Some(Protocol::Responses), (false, 5 * MINUTE)),
         ("ftp://invalid", None, (false, 5 * MINUTE)),
         ("", None, (true, 60 * MINUTE)),
+        ("", Some(Protocol::Responses), (false, 5 * MINUTE)),
         (relay, None, (true, 5 * MINUTE)),
     ] {
         let mut c = keyed([chat, "", ""], None, only);

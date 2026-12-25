@@ -117,10 +117,17 @@ fn main() {
         for c in row["checks"].as_array().unwrap() {
             let p = c["provider"].as_str().unwrap();
             let m = c["model"].as_str().unwrap();
+            let path: Vec<String> = serde_json::from_value(c["path"].clone()).unwrap();
+            let via = path.iter().filter_map(|v| v.strip_prefix("group/"));
+            let via = via.map(|id| Group {
+                id: id.into(),
+                ..Default::default()
+            });
             let member = Member {
                 provider: p.into(),
                 model: m.into(),
-                path: serde_json::from_value(c["path"].clone()).unwrap(),
+                via: via.map(Into::into).collect(),
+                path,
                 ..Default::default()
             };
             assert_eq!(
