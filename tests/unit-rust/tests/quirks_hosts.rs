@@ -51,6 +51,11 @@ fn key_modes_and_conflict_evidence_are_specific() {
         if host.ends_with("azure.com") {
             assert_eq!(r.auth(Chat), Auth::Azure);
             assert_eq!(r.auth(Responses), Auth::Azure);
+            assert_eq!(r.messages_endpoint(None, None).auth(Messages), Auth::Both);
+            assert_eq!(
+                r.messages_endpoint(Some(host), None).auth(Messages),
+                Auth::ApiKey
+            );
         }
         let fake = format!("{host}.example");
         let r = Rules::new(&fake, "", "m");

@@ -89,20 +89,12 @@ pub(super) async fn forward(
 
 pub(super) fn headers(
     req: RequestBuilder,
-    url: &reqwest::Url,
+    rules: moepie_protocol::quirks::Rules<'_>,
     incoming: &HeaderMap,
     key: Option<&str>,
-    model: &str,
     body: &[u8],
 ) -> RequestBuilder {
-    crate::vendor::headers(
-        req,
-        moepie_protocol::quirks::Rules::new(url.host_str().unwrap_or_default(), "", model),
-        incoming,
-        Protocol::Messages,
-        key,
-        body,
-    )
+    crate::vendor::headers(req, rules, incoming, Protocol::Messages, key, body)
 }
 
 #[cfg(test)]
@@ -157,14 +149,17 @@ pub(super) async fn count(
         url.host_str().unwrap_or_default(),
         "",
         &model.upstream,
+    )
+    .messages_endpoint(
+        model.provider.chat.as_ref().and_then(|u| u.host_str()),
+        model.provider.responses.as_ref().and_then(|u| u.host_str()),
     );
     let count = rules.body(Protocol::Messages, payload.clone(), Default::default());
     let req = headers(
         (g.post)(&g.client, url.clone()),
-        &url,
+        rules,
         &incoming,
         key,
-        &model.upstream,
         &count,
     )
     .header(CONTENT_TYPE, "application/json")

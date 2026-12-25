@@ -128,6 +128,20 @@ impl<'a> Rules<'a> {
         }
     }
 
+    // In 0.1.17 both IsAzure and isArk look at the Chat and Responses
+    // configuration. A lone Messages URL does not establish either profile.
+    pub fn messages_endpoint(mut self, chat: Option<&str>, responses: Option<&str>) -> Self {
+        if matches!(self.vendor, Vendor::Azure | Vendor::Ark)
+            && ![chat, responses]
+                .into_iter()
+                .flatten()
+                .any(|h| identify(h, "") == self.vendor)
+        {
+            self.vendor = Vendor::Other;
+        }
+        self
+    }
+
     pub(crate) fn model_name(self) -> &'a str {
         self.model
     }

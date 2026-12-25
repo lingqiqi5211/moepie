@@ -106,6 +106,18 @@ fn output_limits_include_budget_and_do_not_fill_unrelated_native_requests() {
 
 #[test]
 fn kimi_locks_only_new_models_and_recovers_details() {
+    let ark = "ark.cn-beijing.volces.com";
+    let body = br#"{"temperature":0.5}"#;
+    for (h, base, locked) in [
+        (ark, None, false),
+        (ark, Some(ark), true),
+        ("ark.cn-beijing.volces.com.example", Some(ark), false),
+    ] {
+        let result = Rules::new(h, "", "kimi-k2.5")
+            .messages_endpoint(base, None)
+            .body(Messages, body.to_vec(), Default::default());
+        assert_eq!(result != body, locked);
+    }
     for h in [
         "api.moonshot.ai",
         "api.moonshot.cn",

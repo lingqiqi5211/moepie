@@ -218,6 +218,14 @@ pub(super) async fn generate(
     };
     let load = |key: &str| provider.signatures.as_ref()?.load(key);
     let rules = Rules::new(url.host_str().unwrap_or_default(), "", &model.upstream);
+    let rules = if dest == Protocol::Messages {
+        rules.messages_endpoint(
+            provider.chat.as_ref().and_then(|u| u.host_str()),
+            provider.responses.as_ref().and_then(|u| u.host_str()),
+        )
+    } else {
+        rules
+    };
     let native_request = dest == client && (client != Protocol::Gemini || stream);
     let (payload, tools) = if native_request {
         let payload = match input {
