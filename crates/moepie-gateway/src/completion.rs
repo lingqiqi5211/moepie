@@ -42,6 +42,7 @@ impl Completion {
     }
     pub fn observe(&mut self, data: Option<&[u8]>) {
         let Some(o) = self.0.as_mut() else { return };
+        let chat_stream = o.wire == Protocol::Chat && o.events.is_some();
         let mut record = |bytes: &[u8]| {
             if bytes.len() > crate::recall::WHOLE {
                 o.tap = None;
@@ -68,7 +69,7 @@ impl Completion {
             };
             if let Ok(v) = serde_json::from_slice(bytes) {
                 update(v);
-            } else if o.wire == Protocol::Chat && bytes.contains(&b'\n') {
+            } else if chat_stream && bytes.contains(&b'\n') {
                 // Native Chat also accepts adjacent data lines without a blank separator.
                 for line in bytes.split(|&b| b == b'\n') {
                     if let Ok(v) = serde_json::from_slice(line) {

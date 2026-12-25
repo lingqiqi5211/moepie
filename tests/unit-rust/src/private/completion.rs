@@ -65,6 +65,17 @@ async fn large_chat_replies_report_usage_after_the_preview() {
     }
 }
 
+#[test]
+fn non_streaming_chat_does_not_charge_an_isolated_line_in_broken_json() {
+    let done: Done = Box::new(|usage, ended| {
+        assert!(matches!(ended, Ended::Complete));
+        assert_eq!(usage.input, None);
+    });
+    let mut observed = Completion::new(Some(done), Protocol::Chat, false, None);
+    observed.observe(Some(b"{\n{\"usage\":{\"prompt_tokens\":13}}\n"));
+    observed.finish(Ended::Complete);
+}
+
 #[tokio::test]
 async fn chat_usage_survives_adjacent_data_lines() {
     let data = r#"{"model":"m","choices":[],"usage":{"prompt_tokens":13,"completion_tokens":17}}"#;
