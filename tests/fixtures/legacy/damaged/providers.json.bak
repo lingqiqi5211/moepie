@@ -1,0 +1,1 @@
+{"providers":[{"id":"unsafe","chat":"https://example.invalid/v1?secret=synthetic-token"},{"id":"missing","chat":"https://example.invalid/{WorkspaceId}"},{"id":"bad","key":"synthetic-hidden","keyProtocol":"future","chat":"https://example.invalid"},{"id":"ok","gemini":"https://example.invalid/v1beta"}]}

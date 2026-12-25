@@ -33,6 +33,14 @@ pub enum Error {
     NotUpgraded,
 }
 
+mod locate;
+
+impl From<std::io::Error> for Error {
+    fn from(_: std::io::Error) -> Self {
+        Self::Storage
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone)]

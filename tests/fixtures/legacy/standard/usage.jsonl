@@ -1,0 +1,2 @@
+{"t":"2026-01-02T00:00:00Z","agent":"test","provider":"east","model":"m","providerKeyId":"53eb0d7e56","in":20,"out":4,"status":200,"source":"reported","rid":"sample1","cost":0.125}
+{"t":"2026-01-02T00:00:01Z","agent":"test","provider":"west","model":"m","in":2,"out":5,"status":200,"source":"reported","rid":"sample2","cost":0.375}
