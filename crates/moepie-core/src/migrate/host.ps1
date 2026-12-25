@@ -32,6 +32,16 @@ if ($env:M_ACTION -eq 'read') {
     Get-EntryDigest (Read-StartupEntry $run)
     exit 0
 }
+# Only the entry that this move set aside, never one that is in use.
+if ($env:M_ACTION -eq 'discard') {
+    $old = Read-StartupEntry $stash
+    if ($null -ne $old) {
+        if ((Get-EntryDigest $old) -ne $env:M_SAVED) {exit 9}
+        $key = $hk.OpenSubKey($stash, $true)
+        try {$key.DeleteValue($name, $false); $key.Flush()} finally {$key.Close()}
+    }
+    exit 0
+}
 # The snapshot never supplies an executable or command. The original Run
 # value remains in HKCU, outside Run. Leave StartupApproved as it was.
 if ($env:M_SAVED -ne '-') {
@@ -58,4 +68,9 @@ $targets = @(Get-Process -Name magpie,moepie -ErrorAction SilentlyContinue | Whe
     [IO.Path]::GetDirectoryName($_.Path) -eq $env:M_BASE
 })
 foreach ($app in $targets) {if (!$app.HasExited) {[void]$app.CloseMainWindow()}}
-foreach ($app in $targets) {if (!$app.WaitForExit(27000)) {exit 8}}
+# One deadline for all of them, inside the caller's 30 seconds.
+$until = [DateTime]::UtcNow.AddSeconds(25)
+foreach ($app in $targets) {
+    $left = [int][Math]::Max(0, ($until - [DateTime]::UtcNow).TotalMilliseconds)
+    if (!$app.WaitForExit($left)) {exit 8}
+}

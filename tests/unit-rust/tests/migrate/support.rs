@@ -58,6 +58,34 @@ pub struct Control {
     pub stopped: Cell<bool>,
     pub full: Cell<bool>,
     pub busy: Cell<bool>,
+    /// Startup entries as files, under the rules of the real adapters:
+    /// `<name>` starts at sign-in, `<name>.off` was set aside by `stop`.
+    pub login: Option<PathBuf>,
+    /// Runs once at the named storage boundary.
+    pub hook: RefCell<Option<(&'static str, Box<dyn FnOnce()>)>>,
+}
+fn entry(dir: &Path, v: Version) -> (PathBuf, PathBuf) {
+    let name = if v == Version::Legacy {
+        "magpie"
+    } else {
+        "moepie"
+    };
+    (dir.join(name), dir.join(format!("{name}.off")))
+}
+/// Idempotent, as after a power failure between the two halves of a move.
+fn switch(from: &Path, to: &Path, saved: &[u8]) -> Result<()> {
+    if saved != [1] {
+        return Ok(());
+    }
+    if from.exists() {
+        assert!(!to.exists());
+        fs::rename(from, to)?;
+    }
+    if to.exists() {
+        Ok(())
+    } else {
+        Err(Error::Busy)
+    }
 }
 impl Control {
     pub fn job<'a>(&'a self, source: &'a Environment) -> Migration<'a> {
@@ -75,11 +103,23 @@ impl Host for Control {
         Ok(if self.full.get() { 0 } else { u64::MAX })
     }
     fn startup(&self, _: &Path, v: Version) -> Result<Vec<u8>> {
+        if let Some(dir) = &self.login {
+            let (on, off) = entry(dir, v);
+            if off.exists() {
+                return Err(Error::Busy);
+            }
+            return Ok(vec![u8::from(on.exists())]);
+        }
         Ok(vec![v as u8])
     }
     fn stop(&self, _: &Path, v: Version, saved: &[u8], limit: Duration) -> Result<()> {
         assert_eq!(limit, Duration::from_secs(30));
-        assert_eq!(saved, &[v as u8]);
+        if let Some(dir) = &self.login {
+            let (on, off) = entry(dir, v);
+            switch(&on, &off, saved)?;
+        } else {
+            assert_eq!(saved, &[v as u8]);
+        }
         self.stopped.set(true);
         if self.busy.get() {
             return Err(Error::Busy);
@@ -87,8 +127,25 @@ impl Host for Control {
         Ok(())
     }
     fn restore(&self, _: &Path, v: Version, saved: &[u8]) -> Result<()> {
-        assert_eq!(saved, &[v as u8]);
+        if let Some(dir) = &self.login {
+            let (on, off) = entry(dir, v);
+            switch(&off, &on, saved)?;
+        } else {
+            assert_eq!(saved, &[v as u8]);
+        }
         self.stopped.set(v != Version::Legacy);
+        Ok(())
+    }
+    fn discard(&self, _: &Path, v: Version, saved: &[u8]) -> Result<()> {
+        assert_eq!(v, Version::Current);
+        if let Some(dir) = &self.login {
+            let (_, off) = entry(dir, v);
+            if saved == [1] && off.exists() {
+                fs::remove_file(off)?;
+            }
+        } else {
+            assert_eq!(saved, &[v as u8]);
+        }
         Ok(())
     }
 }
@@ -101,6 +158,14 @@ impl Progress for Control {
     }
     fn checkpoint(&self, name: &'static str) -> Result<()> {
         self.events.borrow_mut().push(name);
+        let due = self
+            .hook
+            .borrow()
+            .as_ref()
+            .is_some_and(|(at, _)| *at == name);
+        if due && let Some((_, run)) = self.hook.take() {
+            run();
+        }
         if name == "rename.after" && self.crash_on_rename.get() > 0 {
             self.crash_on_rename.set(self.crash_on_rename.get() - 1);
             assert_ne!(self.crash_on_rename.get(), 0, "power loss after rename");

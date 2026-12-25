@@ -36,7 +36,11 @@ fn child() {
     let base = std::env::var_os("MIGRATE_BASE").map(PathBuf::from).unwrap();
     let env = environment(&base);
     let (action, at) = order.split_once(' ').unwrap();
-    let c = Control::default();
+    let login = base.join("login");
+    let c = Control {
+        login: login.is_dir().then_some(login),
+        ..Default::default()
+    };
     c.fail_at.set(at.parse().unwrap());
     c.crash.set(true);
     let job = c.job(&env);
@@ -458,4 +462,97 @@ fn links_and_times_return_and_targets_are_not_touched() {
     link(&skill, &root.join("usage-others"));
     assert_eq!(job.import_legacy(false), Err(Error::Conflict));
     assert_eq!(image(&skill), outside);
+}
+
+#[test]
+fn startup_entries_allow_another_upgrade_and_rollback() {
+    let prepare = || {
+        let (tmp, env) = sandbox("standard");
+        let login = tmp.path().join("login");
+        fs::create_dir(&login).unwrap();
+        fs::write(login.join("magpie"), "").unwrap();
+        let c = Control {
+            login: Some(login.clone()),
+            ..Default::default()
+        };
+        (tmp, env, c, login)
+    };
+    let entries = |login: &Path| {
+        let mut names: Vec<_> = fs::read_dir(login)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let (_tmp, env, c, login) = prepare();
+    let job = c.job(&env);
+    for _ in 0..2 {
+        job.import_legacy(false).unwrap();
+        assert_eq!(entries(&login), ["magpie.off"]);
+        // The user has 0.2.0 start at sign-in.
+        fs::write(login.join("moepie"), "").unwrap();
+        c.events.borrow_mut().clear();
+        job.rollback().unwrap();
+        assert_eq!(entries(&login), ["magpie"]);
+    }
+    // The same when the way back is cut off just before or after that.
+    let events = c.events.borrow().clone();
+    let discard = events.iter().position(|e| *e == "startup.discard").unwrap();
+    for at in [discard, discard + 1, discard + 2] {
+        let (tmp, env, c, login) = prepare();
+        let job = c.job(&env);
+        job.import_legacy(false).unwrap();
+        fs::write(login.join("moepie"), "").unwrap();
+        assert!(run(tmp.path(), "rollback", at), "{at}");
+        assert!(job.recover().unwrap());
+        assert_eq!(entries(&login), ["magpie"], "{at}");
+        job.import_legacy(false).unwrap();
+        fs::write(login.join("moepie"), "").unwrap();
+        job.rollback().unwrap();
+        assert_eq!(entries(&login), ["magpie"], "{at}");
+    }
+}
+
+/// The scripts act on the signed-in user, so they are read here, never run.
+#[test]
+fn host_scripts_keep_their_safeguards() {
+    let sh = include_str!("../../../crates/moepie-core/src/migrate/host.sh");
+    let ps = include_str!("../../../crates/moepie-core/src/migrate/host.ps1");
+    for part in [
+        "if [ \"$M_ACTION\" = discard ]",
+        "rm -f \"$desktop.moepie-disabled\"",
+        "rm -f \"$unit.moepie-disabled\"",
+        "ps -x -ww -o pid= -o comm=",
+        "ps -ww -p \"$1\" -o comm=",
+        "\"$M_BASE\"/[Mm]agpie.app/Contents/MacOS/[Mm]agpie",
+        "from_image \"$pid\" \"$exe\" || continue",
+        "masked|masked-runtime) service=0",
+        "[ \"$(owned_executable \"$pid\" || true)\" != \"$exe\" ] || exit 10",
+        "/^[0-9]+%$/",
+    ] {
+        assert!(sh.contains(part), "{part}");
+    }
+    // No removal but of entries set aside.
+    assert_eq!(sh.matches("rm -").count(), 2);
+    for part in [
+        "$env:M_ACTION -eq 'discard'",
+        "(Get-EntryDigest $old) -ne $env:M_SAVED",
+        "$until = [DateTime]::UtcNow.AddSeconds(25)",
+        "$app.WaitForExit($left)",
+    ] {
+        assert!(ps.contains(part), "{part}");
+    }
+}
+
+/// There is no PowerShell at this path, so nothing is started.
+#[cfg(windows)]
+#[test]
+fn unknown_free_space_is_not_a_running_program() {
+    let (tmp, env) = sandbox("standard");
+    let host = SystemHost {
+        paths: &env,
+        system_root: tmp.path().join("missing"),
+    };
+    assert_eq!(host.available(tmp.path()), Err(Error::Storage));
 }

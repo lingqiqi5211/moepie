@@ -210,6 +210,8 @@ impl Migration<'_> {
                 drop_runtime(root, had);
                 remove(&root.join(MARK), p)?;
             }
+            p.checkpoint("startup.discard")?;
+            self.host.discard(root, Version::Current, &tx.startup)?;
         } else {
             if exists(&moved)? {
                 // Something made a new folder while the path was free. Leave

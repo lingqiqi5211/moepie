@@ -82,6 +82,9 @@ pub trait Host {
     fn startup(&self, root: &Path, version: Version) -> Result<Vec<u8>>;
     fn stop(&self, root: &Path, version: Version, saved: &[u8], limit: Duration) -> Result<()>;
     fn restore(&self, root: &Path, version: Version, saved: &[u8]) -> Result<()>;
+    /// Forget what `stop` set aside, once that version no longer runs here.
+    /// Left behind, it would make every later `startup` of it refuse.
+    fn discard(&self, root: &Path, version: Version, saved: &[u8]) -> Result<()>;
 }
 
 /// Steps read the frozen input and write only inside the unpublished v2 tree.

@@ -10,6 +10,10 @@ pub struct SystemHost<'a> {
     pub system_root: PathBuf,
 }
 
+/// The last one is where NixOS keeps the same tools.
+#[cfg(unix)]
+const PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin:/run/current-system/sw/bin";
+
 impl SystemHost<'_> {
     fn invoke(
         &self,
@@ -44,7 +48,7 @@ impl SystemHost<'_> {
         #[cfg(unix)]
         let cmd = Tool::new("/bin/sh")
             .args(["-c", include_str!("host.sh")])
-            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+            .env("PATH", PATH);
         let cmd = cmd
             .env("HOME", &self.paths.home)
             .env("APPDATA", &self.paths.app_data)
@@ -85,11 +89,14 @@ impl SystemHost<'_> {
 const QUERY: Duration = Duration::from_secs(10);
 impl Host for SystemHost<'_> {
     fn available(&self, root: &Path) -> Result<u64> {
-        let bytes = self.invoke(root, "space", Version::Legacy, &[], QUERY)?;
+        // Not knowing the free space says nothing about a running program.
+        let bytes = self
+            .invoke(root, "space", Version::Legacy, &[], QUERY)
+            .map_err(|e| if e == Error::Busy { Error::Storage } else { e })?;
         std::str::from_utf8(&bytes)
             .ok()
             .and_then(|s| s.parse().ok())
-            .ok_or(Error::Space)
+            .ok_or(Error::Storage)
     }
     fn startup(&self, root: &Path, version: Version) -> Result<Vec<u8>> {
         self.invoke(root, "read", version, &[], QUERY)
@@ -99,6 +106,10 @@ impl Host for SystemHost<'_> {
     }
     fn restore(&self, root: &Path, version: Version, saved: &[u8]) -> Result<()> {
         self.invoke(root, "restore", version, saved, QUERY)
+            .map(drop)
+    }
+    fn discard(&self, root: &Path, version: Version, saved: &[u8]) -> Result<()> {
+        self.invoke(root, "discard", version, saved, QUERY)
             .map(drop)
     }
 }
