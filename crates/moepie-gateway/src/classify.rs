@@ -167,7 +167,7 @@ impl Question {
         let intents = group.intents(query);
         let effort = group.routing != "manual"
             && group.effort == "auto"
-            && !query.effort.is_empty()
+            && (query.thinking || !query.effort.is_empty())
             && !think_off;
         if !intents.contains(&previous.intent) {
             previous.intent.clear();

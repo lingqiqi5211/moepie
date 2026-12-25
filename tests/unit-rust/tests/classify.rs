@@ -22,6 +22,28 @@ fn never() -> std::future::Ready<Result<Verdict, Failure>> {
     panic!("unexpected classifier call")
 }
 #[tokio::test]
+async fn thinking_without_a_level_requests_auto_effort() {
+    let (c, _, _) = setup();
+    let group = Group {
+        routing: "order".into(),
+        effort: "auto".into(),
+        classifier: "p/router".into(),
+        ..Default::default()
+    };
+    let query = RuleRequest {
+        thinking: true,
+        ..Default::default()
+    };
+    let question = |off| Question::for_group(&group, &query, Before::default(), "fix".into(), off);
+    assert!(!question(true).effort);
+    let q = question(false);
+    let decision = c
+        .classify("cli", "g", &q, || async { q.parse("", "3") })
+        .await;
+    assert_eq!(decision.verdict.effort, "high");
+}
+
+#[tokio::test]
 async fn rules_receive_intent_only_when_it_matters() {
     let (c, _, _) = setup();
     let mut group = Group {
