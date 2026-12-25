@@ -24218,20 +24218,30 @@ window.noteAccounts = noteAccounts;
   // one to hide
   function names() {
     const all = new Set(accountNames), not = new Set(NOT_ACCOUNTS);
+    const add = (u) => {
+      u = String(u || "").trim();
+      if (!u) return;
+      all.add(u);
+      for (const s of u.split(" · ")) all.add(s.trim());
+    };
     for (const p of providers?.providers || []) {
-      for (const n of [p.id, p.name, p.account?.agentName, p.account?.agent]) if (n) not.add(String(n).toLowerCase());
-      if (p.account) { all.add((p.account.user || "").trim()); for (const l of p.account.logins || []) all.add((l.user || "").trim()); }
+      for (const n of [p.id, p.name, p.account?.agentName, p.account?.agent, p.account?.plan]) if (n) not.add(String(n).toLowerCase());
+      if (p.account) {
+        add(p.account.user);
+        for (const l of p.account.logins || []) {
+          if (l.plan) not.add(String(l.plan).toLowerCase());
+          add(l.user);
+        }
+      }
       // a plugin's name for one (#4416), not the user's (#3656)
-      for (const n of Object.values(p.accountUsers || {})) all.add(String(n).trim());
+      for (const n of Object.values(p.accountUsers || {})) add(n);
     }
     // a plugin's provider, signed in or not, is a provider too: its name
     // on the Plugins page and the add sheet is no account (lileo0668)
     for (const p of providers?.plugins || []) for (const n of [p.id, p.pid, p.name]) if (n) not.add(String(n).toLowerCase());
     for (const q of quotas || []) {
       for (const n of [q.provider, q.name, q.plan]) if (n) not.add(String(n).toLowerCase());
-      const u = (q.user || "").trim();
-      all.add(u);
-      for (const s of u.split(" · ")) all.add(s.trim());
+      add(q.user);
       if (q.alias && !q.named && q.alias !== q.seat) all.add(q.alias.trim());
     }
     for (const a of state?.agents || []) for (const n of [a.id, a.name]) if (n) not.add(String(n).toLowerCase());
@@ -24257,13 +24267,34 @@ window.noteAccounts = noteAccounts;
   const joined = (s, i, step) => WORD.test(s[i] || "") || (JOIN.test(s[i] || "") && WORD.test(s[i + step] || ""));
   // accounts shown while the rest stay hidden (yogurt36), this page's
   // only: the window and the tray panel are pages of their own, so one
-  // shown in either never shows in the other; kept by provider
-  // (outloudvi: one address on two services showed on both)
+  // shown in either never shows in the other; kept by provider and exact
+  // account (outloudvi: one address on two services showed on both; two
+  // accounts sharing an email or a workspace suffix stay independent)
   const shown = new Set(), low = (x) => String(x).trim().toLowerCase(), sk = (p, k) => p + "\n" + low(k);
-  // by an eye, its provider's only; elsewhere, shown under any
+  const seg = (s) => String(s || "").split(" · ").map((x) => x.trim());
+  const exactKin = (u, pid) => {
+    const k = [u];
+    for (const p of providers?.providers || []) if (p.id === pid) for (const m of [p.accountNames, p.accountUsers]) for (const [a, n] of Object.entries(m || {})) if (a === low(u) || n === u) k.push(a, n);
+    for (const q of quotas || []) if (q.provider === pid && (q.user === u || q.alias === u)) k.push(q.user, q.alias);
+    return [...new Set(k.filter(Boolean).map((x) => sk(pid, x)))];
+  };
+  const eyeOn = (p, u) => exactKin(u, p).some((k) => shown.has(k));
+  const rowHas = (k, p, u) => {
+    const lk = low(k);
+    for (const id of exactKin(u, p)) {
+      const raw = id.slice(p.length + 1);
+      if (raw === lk || seg(raw).includes(lk)) return true;
+    }
+    return false;
+  };
+  // by an eye, that exact account's row only; elsewhere, full shown accounts
   const isShown = (k, e) => {
     if (!shown.size) return false;
-    for (; e && e !== document.body; e = e.parentElement) { const b = e.querySelector?.(":scope>.acct-eye,:scope>*>.acct-eye"); if (b?._p) return shown.has(sk(b._p, k)); }
+    for (; e && e !== document.body; e = e.parentElement) {
+      const bs = e.querySelectorAll?.(":scope>.acct-eye,:scope>*>.acct-eye");
+      if (bs?.length === 1 && bs[0]._p) return eyeOn(bs[0]._p, bs[0]._u) && rowHas(k, bs[0]._p, bs[0]._u);
+      if (bs?.length > 1) break;
+    }
     return [...shown].some((s) => s.endsWith("\n" + low(k)));
   };
   function* hits(s, re, at) {
@@ -24393,15 +24424,8 @@ window.noteAccounts = noteAccounts;
     clearTimeout(btn._t);
     btn._t = setTimeout(() => document.body.classList.remove("masking"), 450);
   };
-  const seg = (s) => String(s || "").split(" · ").map((x) => x.trim());
-  const kin = (u, pid) => {
-    const k = [u, ...seg(u)];
-    for (const p of providers?.providers || []) if (p.id === pid) for (const m of [p.accountNames, p.accountUsers]) for (const [a, n] of Object.entries(m || {})) if (a === low(u) || n === u) k.push(a, n);
-    for (const q of quotas || []) if (q.provider === pid && (q.user === u || q.alias === u)) k.push(q.user, q.alias, ...seg(q.user));
-    return k.filter(Boolean).map((x) => sk(pid, x));
-  };
   const paintEye = (b) => {
-    const on = shown.has(sk(b._p, b._u));
+    const on = eyeOn(b._p, b._u);
     b.setAttribute("aria-pressed", on);
     b.title = t(on ? "Hide this account" : "Show this account");
     b.querySelector("path").setAttribute("d", on ? EYE : EYE_OFF);
@@ -24422,8 +24446,8 @@ window.noteAccounts = noteAccounts;
       paintEye(b);
       b.onclick = (e) => {
         e.stopPropagation();
-        const on = !shown.has(sk(p, u));
-        for (const k of kin(u, p)) on ? shown.add(k) : shown.delete(k);
+        const on = !eyeOn(p, u);
+        for (const k of exactKin(u, p)) on ? shown.add(k) : shown.delete(k);
         redraw();
       };
       return b;
@@ -24435,8 +24459,16 @@ window.noteAccounts = noteAccounts;
     // all: personal data masked from now, so every page's switch too
     set: (on, all) => { for (const s of all ? sw : [sw[0]]) setMasked(s, on); },
     follow: (personal) => { for (const s of sw) if (s.c === null && personal !== s.on) setMasked(s, personal, true); },
-    // another page in sight: its own switch
-    page: () => { if (cur().on !== masked) page(cur().on); },
+    // another page in sight: its own switch, and re-mask if new names arrived
+    page: () => {
+      const want = cur().on;
+      if (want !== masked) page(want);
+      else if (want) {
+        const prev = findKey;
+        finder();
+        if (findKey !== prev) page(true);
+      }
+    },
   };
   // turned in the window: the tray panel (or another window) follows
   window.addEventListener("storage", (e) => {
