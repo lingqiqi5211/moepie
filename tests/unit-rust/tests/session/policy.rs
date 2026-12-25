@@ -264,6 +264,10 @@ fn spread_reserves_and_rotates() {
     let h = headers(&[("session_id", "thread"), ("x-claude-code-agent-id", "sub")]);
     let sub = Session::identify(&h, b"", &Request::default()).key("one", "p");
     assert_eq!(spread(sub, &cs, ""), Some(1));
+    t.remember(sub, &cs[0], completion(1, &tokens(1), false, 0));
+    assert_eq!(t.get(key(), 0).unwrap().key, "b");
+    assert_eq!(t.get(sub, 0).unwrap().key, "a");
+    assert!(t.get(session("thread").key("two", "p"), 0).is_none());
     let d = choose(&t, &cs, ("", "rotate"), false, 1);
     assert_eq!(d.promote, Some(0));
     cs[2].fallback = false;

@@ -132,6 +132,62 @@ fn native_scope_and_agents() {
 }
 
 #[test]
+fn header_order_and_length_limits() {
+    let id = "n".repeat(128);
+    let longer = format!("{id}x");
+    let read = |h: &HeaderMap| Session::identify(h, b"{}", &Request::default());
+    let h = headers(&[
+        ("x-session-id", &longer),
+        ("x-conversation-id", "other"),
+        ("x-claude-code-parent-agent-id", "no-child"),
+    ]);
+    let s = read(&h);
+    assert!(s.parent_agent.is_none());
+    assert_eq!(s.key("", "m"), session(&longer).key("", "m"));
+    assert_ne!(s.key("", "m"), session(&id).key("", "m"));
+    let prompt = |s: &Session| {
+        s.prompt_cache_key(&route("a"), &Request::default())
+            .unwrap()
+    };
+    assert_eq!(prompt(&s), prompt(&session(&id)));
+    let noise = headers(&[
+        ("x-conversation-request-id", "r"),
+        ("x-conversation-message-id", "mid"),
+        ("x-parent-conversation-id", "parent"),
+    ]);
+    assert_eq!(
+        read(&noise).key("", "m"),
+        read(&HeaderMap::new()).key("", "m")
+    );
+}
+
+#[test]
+fn trailing_system_preserves_tool_turn() {
+    let tool = r#"{"messages":[{"role":"user","content":"read"},{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"read","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"result"}]},{"role":"system","content":"note"}]}"#;
+    let s = identify(Protocol::Messages, tool);
+    assert_eq!(
+        s.turn,
+        Turn {
+            number: 1,
+            within: true
+        }
+    );
+    let next = tool.replace(
+        r#"{"role":"system""#,
+        r#"{"role":"assistant","content":"ok"},{"role":"user","content":"again"},{"role":"system""#,
+    );
+    let n = identify(Protocol::Messages, &next);
+    assert_eq!(
+        n.turn,
+        Turn {
+            number: 2,
+            within: false
+        }
+    );
+    assert_eq!(s.rule_key("k", "g"), n.rule_key("k", "g"));
+}
+
+#[test]
 fn first_user_across_protocols() {
     for (proto, a, b) in [
         (
