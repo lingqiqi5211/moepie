@@ -23,15 +23,23 @@ const SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Credentials {
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "super::string")]
     kind: String,
+    #[serde(deserialize_with = "super::string")]
     client_id: String,
+    #[serde(deserialize_with = "super::string")]
     client_secret: String,
+    #[serde(deserialize_with = "super::string")]
     refresh_token: String,
+    #[serde(deserialize_with = "super::string")]
     private_key: String,
+    #[serde(deserialize_with = "super::string")]
     private_key_id: String,
+    #[serde(deserialize_with = "super::string")]
     client_email: String,
+    #[serde(deserialize_with = "super::string")]
     universe_domain: String,
+    #[serde(deserialize_with = "super::string")]
     service_account_impersonation_url: String,
     delegates: Option<Vec<String>>,
     source_credentials: Option<Box<RawValue>>,

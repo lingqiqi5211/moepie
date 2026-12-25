@@ -15,10 +15,18 @@ use std::{path::Path, sync::LazyLock};
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Vertex {
+    #[serde(deserialize_with = "string")]
     pub project: String,
+    #[serde(deserialize_with = "string")]
     pub location: String,
+    #[serde(deserialize_with = "string")]
     pub credentials: String,
+    #[serde(deserialize_with = "string")]
     pub impersonate: String,
+}
+
+fn string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
 
 static PROJECT: LazyLock<Regex> =

@@ -58,7 +58,7 @@ type Stamp = (u64, SystemTime);
 type Identity = (PathBuf, String);
 #[derive(Default)]
 struct State {
-    cached: Option<(Stamp, Arc<Token>)>,
+    cached: Option<(Stamp, i64, Arc<Token>)>,
     running: Option<watch::Receiver<Option<ResultToken>>>,
 }
 
@@ -189,15 +189,17 @@ impl VertexClient {
                         st.len(),
                         st.modified().map_err(|_| VertexError::File(source))?,
                     );
-                    if let Some((old, token)) = cached
+                    let now = self.clock.now().as_second();
+                    if let Some((old, issued, token)) = cached
                         && old == stamp
-                        && self.clock.now().as_second().saturating_add(300) < token.expires
+                        && now >= issued
+                        && now.saturating_add(300) < token.expires
                     {
                         return Ok(token);
                     }
                     let token = Arc::new(self.mint(&key.0, source, &key.1, proxy).await?);
                     self.tokens.lock().unwrap().get_mut(&key).unwrap().cached =
-                        Some((stamp, token.clone()));
+                        Some((stamp, self.clock.now().as_second(), token.clone()));
                     Ok(token)
                 })
                 .await

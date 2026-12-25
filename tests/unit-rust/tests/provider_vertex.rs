@@ -30,6 +30,16 @@ fn body(r: &Request) -> Value {
     serde_json::from_slice(r.body().unwrap().as_bytes().unwrap()).unwrap()
 }
 #[test]
+fn missing_and_null_optional_project_fields_agree() {
+    let v =
+        draft(json!({"project":"demo-42","credentials":null,"impersonate":null,"location":null}))
+            .vertex()
+            .unwrap()
+            .unwrap();
+    assert_eq!(v.location, "global");
+    assert!(v.credentials.is_empty() && v.impersonate.is_empty());
+}
+#[test]
 fn project_save_normalizes_and_copies_only_its_own_settings() {
     let dir = tempfile::tempdir().unwrap();
     let store = ProviderFile::create(&dir.path().join("p.json")).unwrap();

@@ -404,6 +404,84 @@ async fn hung_grants_have_a_deadline_and_can_retry() {
     check(r.answer(200, TOKEN).await, "Bearer sample-access");
 }
 #[tokio::test]
+async fn optional_nulls_in_credentials_allow_a_user_grant() {
+    let r = Rig::new().await;
+    let mut c = user();
+    for field in [
+        "private_key_id",
+        "universe_domain",
+        "client_secret",
+        "private_key",
+        "client_email",
+        "service_account_impersonation_url",
+    ] {
+        c[field] = Value::Null;
+    }
+    r.save(c);
+    check(r.answer(200, TOKEN).await, "Bearer sample-access");
+}
+#[tokio::test]
+async fn clock_rollback_renews_the_grant() {
+    let r = Rig::new().await;
+    check(r.answer(200, TOKEN).await, "Bearer sample-access");
+    r.clock.0.store(TIME - 1, Ordering::SeqCst);
+    check(
+        r.answer(200, r#"{"access_token":"again"}"#).await,
+        "Bearer again",
+    );
+}
+#[tokio::test]
+async fn timestamp_alone_invalidates_and_failed_rotation_never_reuses_the_token() {
+    let r = Rig::new().await;
+    check(r.answer(200, TOKEN).await, "Bearer sample-access");
+    let file = std::fs::File::options()
+        .write(true)
+        .open(r.dir.path().join("application_default_credentials.json"))
+        .unwrap();
+    file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+        .unwrap();
+    drop(file);
+    check(
+        r.answer(200, r#"{"access_token":"fresh"}"#).await,
+        "Bearer fresh",
+    );
+    let mut c = user();
+    c["refresh_token"] = json!("changed-sample");
+    r.save(c);
+    assert!(matches!(
+        r.answer(503, "{}").await,
+        Err(VertexError::Status(503))
+    ));
+}
+#[tokio::test]
+async fn foreign_universe_oversized_oauth_and_iam_forbidden_are_distinct() {
+    let mut r = Rig::new().await;
+    let mut c = user();
+    c["universe_domain"] = json!("foreign.invalid");
+    r.save(c);
+    assert!(matches!(
+        r.token().await,
+        Err(VertexError::Credentials("expected googleapis.com"))
+    ));
+    r.save(user());
+    let oversized = format!("{TOKEN}{}", " ".repeat((1 << 20) + 1 - TOKEN.len()));
+    assert!(matches!(
+        r.answer(200, &oversized).await,
+        Err(VertexError::Response)
+    ));
+    r.v.impersonate = "sample@example.invalid".into();
+    let (res, ()) = tokio::join!(r.token(), async {
+        r.next().await.reply(200, TOKEN).await;
+        r.next().await.reply(403, "{}").await;
+    });
+    assert!(
+        res.err()
+            .unwrap()
+            .to_string()
+            .contains("roles/iam.serviceAccountTokenCreator")
+    );
+}
+#[tokio::test]
 async fn wrong_destinations_are_rejected_before_mint_and_redirects_stop() {
     let r = Rig::new().await;
     let mut p = ProviderSettings::from_preset("google-vertex", None).unwrap();
@@ -433,11 +511,20 @@ async fn wrong_destinations_are_rejected_before_mint_and_redirects_stop() {
         &r.v.probe("gemini-demo").unwrap().url().clone(),
         &base
     ));
+    for id in ["bad/model", "bad%2Fmodel", "bad%2fmodel"] {
+        let at = format!("{base}/publishers/google/models/{id}:generateContent");
+        assert!(!allowed(&at.parse().unwrap(), &base));
+    }
     let root = format!("{}/v1/projects/demo-42/locations/global", r.root);
     let mut req = Request::new(Method::POST, format!("{root}{tail}").parse().unwrap());
     req.headers_mut()
         .insert("x-api-key", HeaderValue::from_static("wrong"));
+    req.headers_mut()
+        .insert("anthropic-beta", HeaderValue::from_static("client-flag"));
+    p.headers
+        .insert("Anthropic-Beta".into(), "vendor-flag".into());
     for name in [
+        "x-goog-user-project",
         "host",
         "Authorization",
         "x-goog-api-key",
@@ -458,6 +545,8 @@ async fn wrong_destinations_are_rejected_before_mint_and_redirects_stop() {
             assert!(
                 call.head.contains("authorization: bearer sample-access")
                     && call.head.contains("x-vertex-ai-llm-request-type: shared")
+                    && call.head.contains("anthropic-beta: client-flag")
+                    && call.head.contains("anthropic-beta: vendor-flag")
                     && !call.head.contains("wrong")
             );
             call.reply(307, "{}").await;
