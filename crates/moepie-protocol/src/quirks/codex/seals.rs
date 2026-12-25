@@ -439,7 +439,9 @@ impl<'de> Visitor<'de> for Programs<'de> {
             } else {
                 let mut part = &body[at..end];
                 if out.is_empty() && at > start {
-                    part = &part[part.iter().position(|&b| b == b',').unwrap() + 1..];
+                    // Remove the leading field's separator, including its trailing space.
+                    part = part[part.iter().position(|&b| b == b',').unwrap() + 1..]
+                        .trim_ascii_start();
                 }
                 out.extend_from_slice(part);
             }
