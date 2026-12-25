@@ -36,14 +36,14 @@ Names on the left omit the Go `Test` prefix. Rust names refer to `codex`, `codex
 | CodexPromptCacheKey, InstructionsAfterInput, CodexBodyInstructionsFirstInInputOnGPT62 | `instruction_order_and_cache` |
 | CodexStandaloneNotifications, CodexInputDropsStatusWithID | `stateless_history` |
 | CodexBodyShortensForeignCallIDs | `call_types_and_aliases` |
-| DeclareSearch | `search_placement`, `search_exclusions` |
+| DeclareSearch | `search_placement`, `search_exclusions`, `search_choice_tracks_tools_offered_only_in_history` |
 | CodexSignSessionHeaders, CodexUserAgent | 3c-4 signs and sets HTTP headers. |
 | CodexInstructionsSaved, CodexPromptsSameMtime | T2-2 loads saved prompts and watches timestamps. |
 | SiwcBodyInstructionsFirstInInputOnGPT62 | Other subscription adapter, outside the ChatGPT account body. The shared version test is `instruction_order_and_cache`. |
 | CustomToolCallHasCtcID, MagpieModelOpenAICallIDs, ResponsesRelayCallIDs, CodexOwnModelCustomCallIDs, ToolSearchCallHasTscID, CodexOwnModelSearchCallIDs, CodexRelayBoundsLongCallIDs | `prefixes_and_pairs` |
 | CustomCallIDsUntouched, SearchCallIDsUntouched, CopilotTakesAnotherVendorsItemIDs, RelayRefusingItemIDsAskedAgain, MuseKeepsItsOwnItemIDs, CodexOwnModelTakesAnotherVendorsItemIDs | `strict_destinations_and_raw_fields`, `prefixes_and_pairs`. 5d-6 retries the refusal. |
 | CopilotTakesAnotherVendorsOverlongItemIDs, PlainItemIDsBoundItemIDs, CopilotTakesItsOwnOpaqueCallID, PlainItemIDsBindsOtherKinds, CopilotTakesItsOwnOpaqueSearchCallID | `optional_and_required_handles`, `prefixes_and_pairs` |
-| HasSealedAgentMessageAsListed, CodexSealedAgentHandoffDoesNotAffectOtherMessages | `native_agent_detection` |
+| HasSealedAgentMessageAsListed, CodexSealedAgentHandoffDoesNotAffectOtherMessages | `native_agent_detection`, `conflicting_case_cannot_hide_a_task` |
 | CodexSealedAgentHandoffGuidesBeforeRouting, CodexSealedAgentHandoffNativePassthrough, CodexSealedAgentHandoffGoesToGroupsChatGPTAccount, SealedTaskGoesBackToTheRelayThatSealedIt, SealedTaskRefusedByAnotherRelay, SealedReplyGoesBackToTheProviderThatAnsweredTheLead, SealedReplyRefusedWhereTheLeadWasNotAnswered, SealedTaskFromChatGPTLeadStillRefused, SealedTaskOnAChatProviderStillTurnedAway, CodexSubagentSealedTaskStaysOffAChatProvider | `tasks_require_their_reader`. 3c-4 must obtain affinity and check the full candidate set. |
 | SealedMessageToALeadOnAChatProviderIsLeftOut, SealedMessageToASubagentOnAChatProviderIsLeftOut | `ordinary_message_explains_omission` |
 | LiveCodexSealedAgentGuidance | 3c-4 live integration requires approved account access. |
@@ -51,7 +51,7 @@ Names on the left omit the Go `Test` prefix. Rust names refer to `codex`, `codex
 | AccessProgramsGoToOpenAIAlone, WithoutTopMember, CodexAccessProgramsReachBackend, AccessProgramsNullKept | `access_scope_and_bytes`. 3c-4 verifies incoming headers. |
 | CodexAccountTakesExtraBody, CodexAccountLoadsInPlace | 3c-4 owns account settings and extra body injection. |
 | BareReasoningLeftOutWhereRefused, BareReasoningKeptWhereTaken, BareReasoningKeptOverAnotherRefusal, ReasoningTextLeftOutWhereRefused, ReasoningTextKeptWhereTaken, ReasoningTextNotSentToCodexAccount, ForeignReasoningNeverReachesOpenAI, AzureCompactionWithoutMagpiesReasoning | `reasoning_scope`, `portable_summaries_and_foreign_reasoning` |
-| RelayRefusedReasoningItemReadAsUnreadable, PassthroughMemberLeftOutWhereRefused, WithoutPassthrough | `narrow_refusals` |
+| RelayRefusedReasoningItemReadAsUnreadable, PassthroughMemberLeftOutWhereRefused, WithoutPassthrough | `narrow_refusals`, `folded_reasoning_and_missing_ids`, `strict_relay_checks_the_remaining_seal` |
 | RefusesInput, PassthroughRefusalWordings | 5d-6 classifies response errors. |
 | CodexOwnModelPassesThrough, CodexOwnModelOmitsNonemptyReasoning, CodexOwnModelAfterAnotherVendor, CodexMagpieModelKeepsReasoningInput, CodexOwnModelKeepsReasoningWithNullContent, PortedCompactionReadsTheSame, ClaudeBlocksNeverGoToAResponsesAPI | `portable_summaries_and_foreign_reasoning`, `trigger_and_native_input` |
 | CodexToolLoopGivesClaudeItsThinkingBack, GeminiSignatureIsNotSealedAsClaudes | Existing protocol translation and replay tests own non-Responses signatures. 3c-4 verifies the complete loop. |
@@ -73,6 +73,12 @@ Names on the left omit the Go `Test` prefix. Rust names refer to `codex`, `codex
 
 ### Seeded comparison
 
-Seed `311017` generated 768 requests with 31 string inputs and 737 arrays of nine items. A local driver compared decoded JSON and flags against extracted 0.1.17 functions, using a fixed base prompt and an ordinary relay with reader affinity. The account body, strict and prefix-only IDs, both search modes, ordinary and compact vendor fields, learned reasoning removals, sealed detection, guard key, previous-model predicate and all three input modes agreed. For the 593 requests without sealed agents the plain transcript and the local summary after the introduction agreed. The introduction omits the old product name. For the 175 with a native sealed agent, both flattening functions return `SealedTask` to prevent silent loss. Resolve a readable destination or substitute eligible ordinary messages first.
+Seed `311017` produced 944 requests. The first 768 had 31 string inputs and 737 arrays of nine items. Another 144 combined reasoning, agent handoffs and message IDs with different key spellings. The last 32 offered tools only through history, with 16 empty lists and 16 functions. A local driver compared decoded JSON and flags from extracted 0.1.17 functions with the Rust output. Each request exercised 22 results including both ID policies, both search modes, three input modes and flags, routed model, account body, relay field and reasoning policies, agent detection, fallback, missing ID, guard key, previous model, plain transcript and local summary.
+
+The following differences overlap. No other differences remained.
+
+- For 48 conflicting `type` and `Type` pairs the old decoder missed a sealed task when the last field said `message`. Rust checks all aliases and refuses unreadable tasks.
+- Both transcript paths refuse 319 requests with sealed agents. Resolve the reader or replace eligible ordinary messages first. Missing-ID recovery also refuses to drop a sealed task in 17 requests.
+- The 625 local transcript introductions and 79 ordinary fallback notices omit the old product name. Their remaining content matched.
 
 This comparison does not exercise network or account selection, refusal classification, reply parsing, image processing, malformed JSON, duplicate keys, byte limits or the full target matrix. The unit tests cover target selection facts, fallback notes, byte limits, escaped names and duplicate access fields.
