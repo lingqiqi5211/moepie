@@ -6,15 +6,33 @@ Reference `53919f2f82` (0.1.17), paths relative to `internal/`. The index names 
 
 Supply a stable key ID, the resolved vendor (including the vendor behind a relay), the account agent and the actual upstream model in `Target`. Set `Options::antigravity_turn` only when the request adapter recognizes the relevant system prompt. Pass the original response to `classify` or preserve the marked status, pool and retry facts before translation. Input consists of a whole body or received SSE events. The caller keeps partial frames. A normal body returns `None`. Check `empty_reply` separately when the request permits empty turns.
 
-Pass one complete event at a time. Only the gateway knows whether a previous event has already sent visible content or a tool call to the client. A late `content_filter` describes how that reply ended. Once output has been released, never replay the request or start a second answer based on this decision. Before release, 5d applies its refusal and retry policy.
+For a live stream call `Fault::event` with the prior output flag from the delivery loop. Keep it set across metadata and empty frames. For a buffered SSE body `fault` and `classify` carry that state across records themselves. Visible text or a tool call protects a partial answer from a late `finish_reason: "error"` or an empty completion summary. Explicit errors and safety refusals still count. A late `content_filter` describes how that reply ended. Once output has been released, never replay the request or start a second answer based on this decision. Before release, 5d applies its refusal and retry policy.
 
 Text matching scans the first 32 KiB of the error body or event, because the patterns are slow on a long body. JSON is parsed whole, so an error code or message behind a long echo of the request still counts. The caller bounds what it holds. Within that limit a body with `\u` escapes also contributes its decoded strings. When they do not fit, the error message goes first. Pass original bytes to retain escaped stream status hints. Markers `X-Magpie-Refused` and `X-Magpie-Zdr-Refused` carry `1` across an adapter. Preserve the explanation separately. Only Google HTTPS verification links are retained in `Rest.link`, including their query string. Keep links out of logs. `Decision.plain` is an opaque comparison value for one request. Ordinary 403 responses compare by status. For 5xx errors the value includes a digest of up to 512 normalized bytes before redaction.
 
 A decision carries a rest only when it says something about the account or the model. A lost sign-in (`Reason::Auth`) has no rest and no moment to wait for, so skip the account until it signs in again. A failure that is not `retryable` never has a rest either. An empty reply, a reply ended by `finish_reason: "error"`, an uncounted empty `response.completed` and a Codex connection reset are `Transient`: ask the next member and leave the account alone.
 
-A decision is a proposal. Record its rest once under the gateway's state lock. The route runner decides whether to try another member. After success call `RestTable::success` and `Served::note`. Supply a fresh clock reading on every call. Use one owner per data directory. Load snapshots once. After a change call `RestTable::take_unsaved` under the lock, release the lock and then call `RestFile::write`. Do the same with `Served::take_due` and `ServedFile::write` at the due time and before shutdown. Keep writes on one task so copies reach the disk in order, and call `save_failed` when one fails. Drive probes from the gateway, claim them with `due` and return the original deadline with the result. The core never makes a probe request.
+## Wiring the store in 5d-5
 
-Only credit ladders and Google suspensions survive restart in `rests.json`. `served.json` stores last success times by stable ID. Invalid JSON does not schedule a write. In memory each map forgets a key 35 days after its last event and drops its oldest quarter beyond 4,096 keys. `RestTable::size` reports the total. The caller supplies known key IDs and a preloaded allowance. Use `renewed` with the restart flag for explicit reset events and without it for an ordinary new reading.
+1. Before accepting requests, load `RestTable` with known key IDs and `Served` with the same directory and time. Invalid JSON alone schedules no write. Propagate a load error, including `InvalidData` for more than 4,096 eligible durable records. Starting with a partial table could overwrite valid history.
+2. In the Tokio runtime create one `OutageStore::new(dir, rests, served, clock)` for the listener. Share it across requests and provider reloads. Only one owner writes `rests.json` per directory. Separate processes that share `served.json` must all use `served.lock`. The writer holds `fs_store::FileLock` from the read through atomic replacement, merging by latest timestamp. Filesystems without lock support provide process-local exclusion only.
+3. Call `with` for synchronous table operations. Use a fresh time and preloaded allowances. A decision is a proposal. Record its rest once. On success call `RestTable::success` and `Served::note`. Use `renewed` with the restart flag for explicit reset events and without it for an ordinary new reading. Claim probes with `due` and return the original deadline to `probed`. Keep network requests and file access outside `with`.
+4. The writer takes a snapshot under the lock, releases it and waits for replacement before taking another snapshot. Credit ladders and Google suspensions trigger an immediate write. Last success times by stable ID batch for two seconds and expire after 30 days. Failed writes schedule another attempt after two seconds without a request. `next_write` reports pending deadlines and excludes in-flight writes.
+5. Stop admission, drain requests and probe updates, then await `shutdown()` once before dropping the runtime. This waits for any active write and flushes pending changes even before their deadline. Report a final IO error to the caller. The writer exits after this attempt.
+
+## Capacity and regression tests
+
+`RestTable` has 4,096 ordinary rest slots and 1,024 separate `Unserved` slots for client-supplied model names. Each pool has a matching limit for failure counts. Each expiry index has one record per rest. Slow starts, overloads, recent answers, lifts, successful probes and probe misses each have at most 4,096 keys. `size()` counts at most 34,816 logical entries across these maps. The limits count keys. The byte size depends on the input.
+
+On mutation, release expired rests when they no longer affect a decision. Rate history affects the next 30 minutes. Credit and quota history stays through day 35 after expiry. Failure counts outlive short rests, with 35 days of history for backoff and 30 minutes for slow starts and overloads. The next mutation at or after expiry reclaims the slots. If every slot in a pool is needed, preserve existing keys and decline new entries in that pool. The current decision still reaches the caller, but a later request may retry an unrecorded key or start a fresh ladder. Removing transient entries alone never schedules a durable write.
+
+| Case | Rust tests |
+|---|---|
+| In-flight changes, shutdown, lock contention and retry without traffic | `persistence::{files_written_after_the_lock,shared_file_busy,retry_without_a_new_change,served_has_its_own_timer,shutdown_forces_retry_before_deadline}`, `state::served_batches` |
+| Model floods, retained rungs, expiry, full pools and untouched missing or malformed files | `pressure::{short_rest_survives,backoff_survives,durable_rung_survives,at_capacity_only_expired_slots_are_reused,unknown_names_have_their_own_slots,retained_credit_expires_after_the_last_day,oversize_file_is_not_partially_loaded,transient_pressure_never_writes}` |
+| Counter expiry, error kind changes and replacement of an indexed rest | `pressure::{expired_slow_starts_free_slots_immediately,staggered_runs_expire_at_their_own_deadlines,rate_history_survives_an_unrelated_sweep,counters_follow_the_same_model_across_error_kinds,stale_expiry_cannot_remove_a_replacement}` |
+| Equivalent Chat replies, multi-event summaries and HTTP 200 refusals with a named status | `replies::{same_chat_as_a_whole_and_as_events,output_precedes_empty_summary,named_refusals_agree}` |
+| Quoted and symbolic credentials, slash-separated Base64, readable prose and refusal fields before classification | `redaction::{quoted_and_symbol_credentials,ordinary_words_stay,refusal_fields_are_safe_before_classification}` |
 
 ## Functions
 
@@ -49,7 +67,7 @@ Only credit ladders and Google suspensions survive restart in `rests.json`. `ser
 | `provider/routing.go` | `OnCredits`, `Left`, `Lapse`, `Pooled`, `restartedBy`, `routedAllowance`, `allowanceOf` | pools_and_balances |
 | `provider/routing.go` | `WeekUsedUp`, `applies`, `For`, `Fullest`, `Count`, `Renewal`, `renewing`, `Unreached`, `Full` | window_math |
 | `provider/routing.go` | `Restarts`, `heldUp`, `restarted`, `Pace` | pace_and_restart |
-| `gateway/rest_store.go` | `restsPath`, `ladderRest`, `disabledKept`, `keptRest`, `saveRests`, `loadRests`, `restKeysStored` | durable_rests, state::files_written_after_the_lock |
+| `gateway/rest_store.go` | `restsPath`, `ladderRest`, `disabledKept`, `keptRest`, `saveRests`, `loadRests`, `restKeysStored` | durable_rests, persistence::files_written_after_the_lock |
 | `gateway/rest_probe.go` | `probeable`, `probeBefore`, `probeMissed`, `probeAnswered`, `probeLater`, `probeDue`, `restingAt`, `probed` | probe_timing, state::failed_probe_steps, state::only_an_outage_spends_the_probe |
 | `gateway/rest_probe.go` | `keepProbingRests` | 7 (outer guards and service wiring) |
 | `gateway/retry_after_cap.go` | `retryCapped` | 5d (route selection, retries and stream delivery) |
@@ -61,7 +79,7 @@ Only credit ladders and Google suspensions survive restart in `rests.json`. `ser
 
 ## Tests
 
-Each row lists the matched Go test functions without the `Test` prefix. Rust tests live in `tests/unit-rust/tests/allowance.rs`, `outage.rs` and `outage/{blame,cases,edges,redaction,relay,replies,state}.rs`. A test name identifies a representative assertion for that rule. The route runner in 5d owns request fingerprinting, hold decisions and protocol-specific delivery. The account adapters in T2-5 own reading windows and applying them to quota cards.
+Each row lists the matched Go test functions without the `Test` prefix. Rust tests live in `tests/unit-rust/tests/allowance.rs`, `outage.rs` and `outage/{blame,cases,edges,persistence,pressure,redaction,relay,replies,state}.rs`. A test name identifies a representative assertion for that rule. The route runner in 5d owns request fingerprinting, hold decisions and protocol-specific delivery. The account adapters in T2-5 own reading windows and applying them to quota cards.
 
 | Go test file | Cases | Rule or owner |
 |---|---|---|
