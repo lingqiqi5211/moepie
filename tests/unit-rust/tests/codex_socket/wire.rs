@@ -190,28 +190,67 @@ async fn wire_turn() {
     }
     let quota = r#"{"type":"codex.rate_limits","plan_type":"pro","rate_limits":{"primary":{"used_percent":99,"window_minutes":300}},"credits":{"balance":"1.25","has_credits":true,"unlimited":false}}"#;
     let meta = r#"{"type":"codex.response.metadata","headers":{"x-models-etag":"tag","x-source":"override","content-length":"9","bad\n":"x"}}"#;
-    site.both(async {
-        let r=site.send(turn).await;
-        let h=r.response.headers();
-        assert_eq!(h["x-source"],"handshake");
-        assert_eq!(h["x-models-etag"],"tag");
-        assert_eq!(h["content-type"],"text/event-stream");
-        for k in ["connection","upgrade","sec-websocket-accept","content-length"] {assert!(!h.contains_key(k));}
-        for (k,v) in [("plan-type","pro"),("primary-used-percent","99"),("credits-balance","1.25"),("credits-has-credits","True"),("credits-unlimited","False")] {assert_eq!(h[format!("x-codex-{k}")],v);}
-        assert_eq!(r.response.text().await.unwrap(),format!("event: codex.rate_limits\ndata: {quota}\n\nevent: codex.response.metadata\ndata: {meta}\n\nevent: response.output_text.delta\ndata: {DELTA}\n\nevent: response.completed\ndata: {DONE}\n\n"));
+    let client = async {
+        let r = site.send(turn).await;
+        let h = r.response.headers();
+        assert_eq!(h["x-source"], "handshake");
+        assert_eq!(h["x-models-etag"], "tag");
+        assert_eq!(h["content-type"], "text/event-stream");
+        for k in [
+            "connection",
+            "upgrade",
+            "sec-websocket-accept",
+            "content-length",
+        ] {
+            assert!(!h.contains_key(k));
+        }
+        for (k, v) in [
+            ("plan-type", "pro"),
+            ("primary-used-percent", "99"),
+            ("credits-balance", "1.25"),
+            ("credits-has-credits", "True"),
+            ("credits-unlimited", "False"),
+        ] {
+            assert_eq!(h[format!("x-codex-{k}")], v);
+        }
+        assert_eq!(
+            r.response.text().await.unwrap(),
+            format!(
+                "event: codex.rate_limits\ndata: {quota}\n\nevent: codex.response.metadata\ndata: {meta}\n\nevent: response.output_text.delta\ndata: {DELTA}\n\nevent: response.completed\ndata: {DONE}\n\n"
+            )
+        );
         site.transport.shutdown().await;
-    },async {
-        let (mut peer,h)=site.upgrade().await;
-        assert_eq!(h["authorization"],"Bearer fake-credential");
-        assert_eq!(h["chatgpt-account-id"],"fake-seat");
-        assert_eq!(h["openai-beta"],"responses_websockets=2026-02-06");
-        assert!(!h.values().any(|v|v=="drop-me"));
-        for k in ["x-codex-turn-state","content-encoding","sec-websocket-extensions"] {assert!(!h.contains_key(k));}
-        assert_eq!(peer.recv().await,r#"{"type":"response.create","stream":true,"input":[{"q":"x"}],"client_metadata":{"x-codex-turn-state":"state"}}"#);
-        peer.0.send(Message::binary(vec![1,2])).await.unwrap();
-        for frame in [r#"{"type":"responsesapi.websocket_timing"}"#,quota,meta,DELTA,DONE]{peer.send(frame).await;}
+    };
+    let server = async {
+        let (mut peer, h) = site.upgrade().await;
+        assert_eq!(h["authorization"], "Bearer fake-credential");
+        assert_eq!(h["chatgpt-account-id"], "fake-seat");
+        assert_eq!(h["openai-beta"], "responses_websockets=2026-02-06");
+        assert!(!h.values().any(|v| v == "drop-me"));
+        for k in [
+            "x-codex-turn-state",
+            "content-encoding",
+            "sec-websocket-extensions",
+        ] {
+            assert!(!h.contains_key(k));
+        }
+        assert_eq!(
+            peer.recv().await,
+            r#"{"type":"response.create","stream":true,"input":[{"q":"x"}],"client_metadata":{"x-codex-turn-state":"state"}}"#
+        );
+        peer.0.send(Message::binary(vec![1, 2])).await.unwrap();
+        for frame in [
+            r#"{"type":"responsesapi.websocket_timing"}"#,
+            quota,
+            meta,
+            DELTA,
+            DONE,
+        ] {
+            peer.send(frame).await;
+        }
         peer.gone().await;
-    }).await;
+    };
+    site.both(client, server).await;
 }
 
 #[tokio::test]
@@ -223,14 +262,15 @@ async fn handshake_statuses() {
         let bypass = !matches!(code, 401 | 402 | 429 | 500..);
         for n in 0..2 {
             let skip = bypass && n == 1;
-            let (r,())=site.both(site.send(site.turn(FIRST)),async {
+            let server = async {
                 if !skip {
-                    let (mut sock,line,_)=site.accept().await;
+                    let (mut sock, line, _) = site.accept().await;
                     assert!(line.starts_with("GET "));
                     sock.write_all(format!("HTTP/1.1 {code} refused\r\nLocation: /other\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").as_bytes()).await.unwrap();
                 }
                 site.post(FIRST).await;
-            }).await;
+            };
+            let (r, ()) = site.both(site.send(site.turn(FIRST)), server).await;
             assert_eq!(
                 r.sent,
                 Sent::Http(if skip {
@@ -294,8 +334,8 @@ async fn error_status() {
 async fn early_end() {
     let site = Site::new().await;
     for n in 0..5 {
-        let (r,())=site.both(site.send(site.turn(FIRST)),async {
-            let (mut peer,_)=site.upgrade().await;
+        let server = async {
+            let (mut peer, _) = site.upgrade().await;
             peer.recv().await;
             match n {
                 0=>peer.close(CloseCode::Normal).await,
@@ -306,7 +346,8 @@ async fn early_end() {
             }
             drop(peer);
             site.post(FIRST).await;
-        }).await;
+        };
+        let (r, ()) = site.both(site.send(site.turn(FIRST)), server).await;
         assert_eq!(
             r.sent,
             Sent::Http(match n {

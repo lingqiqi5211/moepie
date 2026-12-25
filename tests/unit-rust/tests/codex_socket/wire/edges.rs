@@ -48,26 +48,56 @@ async fn only_configured_posts() {
 async fn bad_upgrade() {
     for mode in 0..6 {
         let site = Site::new().await;
-        let (r,())=site.both(site.send(site.turn(FIRST)),async {
-            let (mut sock,_,h)=site.accept().await;
-            let key=derive_accept_key(h["sec-websocket-key"].as_bytes());
-            let accept=if mode==0{"wrong"}else{&key};
-            let connection=if mode==1{"other"}else{"upgrade"};
-            let protocol=if mode==2{"other"}else{"websocket"};
-            let extra=match mode {
-                3=>"Sec-WebSocket-Extensions: permessage-deflate\r\n".to_owned(),
-                4=>"Sec-WebSocket-Protocol: unrequested\r\n".to_owned(),
-                5=>format!("Sec-WebSocket-Accept: {key}\r\n"),
-                _=>String::new(),
+        let server = async {
+            let (mut sock, _, h) = site.accept().await;
+            let key = derive_accept_key(h["sec-websocket-key"].as_bytes());
+            let accept = if mode == 0 { "wrong" } else { &key };
+            let connection = if mode == 1 { "other" } else { "upgrade" };
+            let protocol = if mode == 2 { "other" } else { "websocket" };
+            let extra = match mode {
+                3 => "Sec-WebSocket-Extensions: permessage-deflate\r\n".to_owned(),
+                4 => "Sec-WebSocket-Protocol: unrequested\r\n".to_owned(),
+                5 => format!("Sec-WebSocket-Accept: {key}\r\n"),
+                _ => String::new(),
             };
-            let reply=format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: {protocol}\r\nConnection: {connection}\r\nSec-WebSocket-Accept: {accept}\r\n{extra}\r\n");
+            let reply = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: {protocol}\r\nConnection: {connection}\r\nSec-WebSocket-Accept: {accept}\r\n{extra}\r\n"
+            );
             sock.write_all(reply.as_bytes()).await.unwrap();
             drop(sock);
             site.post(FIRST).await;
-        }).await;
+        };
+        let (r, ()) = site.both(site.send(site.turn(FIRST)), server).await;
         assert_eq!(r.sent, Sent::Http(Failure::Protocol));
         assert_eq!(r.response.text().await.unwrap(), "post");
     }
+}
+
+#[tokio::test]
+async fn eight_skipped_frames_commit_the_stream() {
+    let site = Site::new().await;
+    let (ready, wait) = tokio::sync::oneshot::channel();
+    site.both(
+        async {
+            let reply = site.send(site.turn(FIRST)).await;
+            assert_eq!(reply.response.status(), 200);
+            ready.send(()).unwrap();
+            assert!(reply.response.bytes().await.is_err());
+        },
+        async {
+            let (mut peer, _) = site.upgrade().await;
+            peer.recv().await;
+            for _ in 0..8 {
+                peer.send(r#"{"type":"responsesapi.websocket_timing"}"#)
+                    .await;
+            }
+            wait.await.unwrap();
+            peer.close(CloseCode::Size).await;
+        },
+    )
+    .await;
+    assert_eq!(site.transport.idle(), 0);
+    site.transport.shutdown().await;
 }
 
 #[tokio::test]

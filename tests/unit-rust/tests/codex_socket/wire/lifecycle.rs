@@ -19,41 +19,81 @@ async fn whole(site: &Site, t: Turn<'_>) -> Peer {
 async fn reuse_and_retry() {
     for fail_fresh in [false, true] {
         let site = Site::new().await;
-        let ((first,second),(a,b))=site.both(async {
-            let a=site.send(site.turn(FIRST)).await;
+        let client = async {
+            let a = site.send(site.turn(FIRST)).await;
             assert!(a.response.text().await.unwrap().contains(ITEM));
-            let b=site.send(site.turn(SECOND)).await;
+            let b = site.send(site.turn(SECOND)).await;
             assert!(b.response.text().await.unwrap().contains(DONE));
-            let last=site.send(site.turn(SECOND)).await;
+            let last = site.send(site.turn(SECOND)).await;
             if fail_fresh {
-                assert_eq!(last.sent,Sent::Http(Failure::Cut));
-                assert_eq!(last.response.text().await.unwrap(),"post");
-            }else{assert!(last.response.text().await.unwrap().contains(DONE));}
+                assert_eq!(last.sent, Sent::Http(Failure::Cut));
+                assert_eq!(last.response.text().await.unwrap(), "post");
+            } else {
+                assert!(last.response.text().await.unwrap().contains(DONE));
+            }
             site.transport.shutdown().await;
-            (a.sent,b.sent)
-        },async {
-            let (mut peer,_)=site.upgrade().await;
-            let first=peer.recv().await;
+            (a.sent, b.sent)
+        };
+        let server = async {
+            let (mut peer, _) = site.upgrade().await;
+            let first = peer.recv().await;
             peer.send(ITEM).await;
             peer.send(DONE).await;
-            let second=peer.recv().await;
-            assert_eq!(second,r#"{"type":"response.create","previous_response_id":"r1","stream":true,"input":[{"q":"y"}]}"#);
+            let second = peer.recv().await;
+            assert_eq!(
+                second,
+                r#"{"type":"response.create","previous_response_id":"r1","stream":true,"input":[{"q":"y"}]}"#
+            );
             peer.send(DONE).await;
-            let third=peer.recv().await;
+            let third = peer.recv().await;
             assert!(third.contains(r#""input":[]"#));
-            if fail_fresh {drop(peer);} else {
+            if fail_fresh {
+                drop(peer);
+            } else {
                 peer.send(r#"{"type":"error","status":400,"error":{"code":"previous_response_not_found"}}"#).await;
                 peer.gone().await;
             }
-            let (mut fresh,_)=site.upgrade().await;
-            let msg=fresh.recv().await;
-            assert_eq!(msg,format!("{{\"type\":\"response.create\",{}",&SECOND[1..]));
-            if fail_fresh {drop(fresh);site.post(SECOND).await;} else {fresh.send(DONE).await;fresh.gone().await;}
-            (first.len(),second.len())
-        }).await;
+            let (mut fresh, _) = site.upgrade().await;
+            let msg = fresh.recv().await;
+            assert_eq!(
+                msg,
+                format!("{{\"type\":\"response.create\",{}", &SECOND[1..])
+            );
+            if fail_fresh {
+                drop(fresh);
+                site.post(SECOND).await;
+            } else {
+                fresh.send(DONE).await;
+                fresh.gone().await;
+            }
+            (first.len(), second.len())
+        };
+        let ((first, second), (a, b)) = site.both(client, server).await;
         assert_eq!(first, Sent::Socket { bytes: a });
         assert_eq!(second, Sent::Socket { bytes: b });
     }
+}
+
+#[tokio::test]
+async fn changed_history_uses_whole_message_on_same_socket() {
+    let site = Site::new().await;
+    let mut peer = whole(&site, site.turn(FIRST)).await;
+    let changed = FIRST.replace("\"x\"", "\"edited\"");
+    let (reply, sent) = site
+        .both(site.send(site.turn(&changed)), async {
+            let msg = peer.recv().await;
+            assert_eq!(
+                msg,
+                r#"{"type":"response.create","stream":true,"input":[{"q":"edited"}]}"#
+            );
+            peer.send(DONE).await;
+            msg.len()
+        })
+        .await;
+    assert_eq!(reply.sent, Sent::Socket { bytes: sent });
+    assert!(reply.response.text().await.unwrap().contains(DONE));
+    site.transport.shutdown().await;
+    peer.gone().await;
 }
 
 #[tokio::test]
