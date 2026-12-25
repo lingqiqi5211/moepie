@@ -287,6 +287,52 @@ async fn stale_reply_cannot_apply_after_proxy_switch_or_a_newer_directory() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn expired_deadline_rejects_an_answer_before_the_watcher_publishes() {
+    struct Manual(AtomicUsize);
+    impl Clock for Manual {
+        fn now(&self) -> Timestamp {
+            Timestamp::UNIX_EPOCH + SECOND * self.0.load(Ordering::SeqCst) as u32
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (tcp, base) = listener().await;
+    let file = setup(root);
+    for id in ["a", "other", "end"] {
+        file.insert(provider(id, &base)).unwrap();
+    }
+    let gateway = GatewayFile::open(root).unwrap();
+    let mut settings = GatewaySettings::default();
+    settings
+        .provider_off_until
+        .insert("other".into(), Timestamp::UNIX_EPOCH + SECOND * 10);
+    gateway
+        .replace(&gateway.snapshot().revision(), settings)
+        .unwrap();
+    let clock = Arc::new(Manual(AtomicUsize::new(0)));
+    let runtime = Arc::new(Runtime::open(root, clock.clone()).unwrap());
+    let gate = Arc::new(Gate::default());
+    let server = serve(tcp, gate.router());
+    let workers = Workers::with_metadata(runtime.clone(), base);
+    yield_now().await;
+    step(30).await;
+    wait_for("first request", || !gate.seen.lock().unwrap().is_empty()).await;
+    assert_eq!(
+        runtime.pin().deadline(),
+        Some(Timestamp::UNIX_EPOCH + SECOND * 10)
+    );
+    clock.0.store(10, Ordering::SeqCst);
+    gate.release.notify_one();
+    // A second marker request proves that the response was processed before shutdown.
+    wait_for("second request", || gate.seen.lock().unwrap().len() >= 2).await;
+    workers.shutdown().await.unwrap();
+    assert_eq!(file.reload().unwrap().get("a").unwrap().models, ["gpt-4"]);
+    assert!(!LiveCache::new(&root.join("v2"), "a").path().exists());
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn shutdown_while_opening_provider_store_does_not_apply_list_changes() {
     use super::stop::Pause;
     use std::sync::mpsc;

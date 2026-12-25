@@ -70,6 +70,18 @@ fn cancelled_claims_for_changed_or_lifted_rests_are_discarded() {
     extend(&host, due);
     assert!(host.due(due, 1).is_empty());
     host.cancel(key.clone(), due + SECOND * 1000);
+    {
+        let mut state = host.state.lock().unwrap();
+        let mut replacement = state.0.get(&key, due).unwrap().clone();
+        replacement.probe = Some(due + SECOND * 10);
+        state.0.record(replacement, due);
+    }
+    assert!(host.due(due, 1).is_empty());
+    assert_eq!(
+        host.due(due + SECOND * 10, 1),
+        [(key.clone(), due + SECOND * 1000)]
+    );
+    host.cancel(key.clone(), due + SECOND * 1000);
     host.state.lock().unwrap().0.lift(&key, due);
     assert!(host.due(due, 1).is_empty());
 }

@@ -84,6 +84,63 @@ fn coherent(g: &Generation) {
     assert_eq!(g.catalog.lookup("p/model").unwrap().provider, "p");
 }
 #[test]
+fn unreadable_metadata_path_keeps_bundled_data_and_manual_routes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    initialize(root, provider("p"), priced(5001));
+    let primary = root.join("v2/models.dev.json");
+    std::fs::remove_file(&primary).unwrap();
+    std::fs::create_dir(&primary).unwrap();
+    std::fs::create_dir(primary.with_added_extension("bak")).unwrap();
+    let runtime = Runtime::open(root, Arc::new(Time::default())).unwrap();
+    coherent(&runtime.current());
+    let inputs = Inputs::read(root, Timestamp::UNIX_EPOCH).unwrap();
+    assert!(inputs.sources.problem.is_some());
+    assert!(inputs.sources.metadata.lists("gpt-5.5"));
+    let gateway = GatewayFile::open(root).unwrap();
+    gateway
+        .replace(&gateway.snapshot().revision(), priced(5002))
+        .unwrap();
+    assert!(runtime.reload().unwrap());
+    coherent(&runtime.current());
+}
+
+#[test]
+fn unreadable_cache_path_and_replaced_backup_do_not_block_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    initialize(root, provider("p"), priced(5001));
+    // A file in place of the directory can fail stat itself, before decoding.
+    std::fs::write(root.join("v2/live"), "blocked").unwrap();
+    let primary = root.join("v2/models.dev.json");
+    let backup = primary.with_added_extension("bak");
+    std::fs::copy(&primary, &backup).unwrap();
+    std::fs::write(&primary, "{").unwrap();
+    let runtime = Runtime::open(root, Arc::new(Time::default())).unwrap();
+    coherent(&runtime.current());
+    assert!(!runtime.poll().unwrap());
+    let gateway = GatewayFile::open(root).unwrap();
+    gateway
+        .replace(&gateway.snapshot().revision(), priced(5002))
+        .unwrap();
+    assert!(runtime.reload().unwrap());
+    coherent(&runtime.current());
+    std::fs::write(&backup, br#"{"fetched":"1970-01-01T00:00:00Z","api":{"maker":{"models":{"model":{"limit":{"context":12345}}}}}}"#).unwrap();
+    assert!(runtime.reload().unwrap());
+    assert_eq!(runtime.current().serial, 3);
+    assert_eq!(
+        runtime
+            .current()
+            .catalog
+            .lookup("p/model")
+            .unwrap()
+            .provider,
+        "p"
+    );
+    assert!(!runtime.reload().unwrap());
+}
+
+#[test]
 fn readers_pin_complete_generations_while_a_writer_is_building() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
