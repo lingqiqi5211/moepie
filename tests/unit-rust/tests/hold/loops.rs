@@ -62,6 +62,10 @@ async fn run_on() {
             Failed::Looped
         );
     }
+    let digits = frame(Chat, false, &"01234567".repeat(1024));
+    let (out, outcome) = collect(ready(attempt(digits.clone(), rules(Chat)).await)).await;
+    assert_eq!(out, digits);
+    assert_eq!(outcome.ended, Ended::Complete);
     let diverse = (0..5000)
         .map(|i| format!("record id={i} "))
         .collect::<String>();

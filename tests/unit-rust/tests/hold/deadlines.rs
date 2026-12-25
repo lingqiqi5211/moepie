@@ -52,6 +52,14 @@ async fn truncated_first_data_line_is_a_cut() {
 }
 
 #[tokio::test]
+async fn delimited_opaque_data_is_not_an_eof_cut() {
+    let raw = format!("data: {{\n\n{TEXT}{DONE}");
+    let (out, outcome) = collect(ready(attempt(raw.clone(), rules(Chat)).await)).await;
+    assert_eq!(out, raw);
+    assert_eq!(outcome.ended, Ended::Complete);
+}
+
+#[tokio::test]
 async fn cut_after_preamble_is_retryable() {
     for (protocol, preamble) in [
         (

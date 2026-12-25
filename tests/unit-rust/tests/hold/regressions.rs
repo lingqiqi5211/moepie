@@ -71,6 +71,31 @@ async fn late_errors_keep_the_wire() {
 }
 
 #[tokio::test]
+async fn cut_bounds_response_id_in_bytes() {
+    for (suffix, keep) in [("a", true), ("ab", false)] {
+        let id = format!("{}{suffix}", "界".repeat(85));
+        let created = CREATED.replace("resp_first", &id);
+        let prefix = format!("{created}{DELTA}");
+        let (wire, outcome) = collect(ready(attempt(prefix.clone(), rules(Responses)).await)).await;
+        let failure = outcome.failure.unwrap();
+        assert_eq!(failure.kind, Failed::Cut);
+        let error = failure.stream_error.unwrap();
+        assert_eq!(wire, [prefix.as_bytes(), &error].concat());
+        let value: Value = serde_json::from_slice(
+            error
+                .strip_prefix(b"event: response.failed\ndata: ")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            value["response"]["id"],
+            if keep { id.as_str() } else { "resp_hold" }
+        );
+        assert_eq!(value["sequence_number"], 8);
+    }
+}
+
+#[tokio::test]
 async fn cut_continues_response_identity() {
     let prefix = format!("{CREATED}{DELTA}");
     let (b, o) = collect(ready(attempt(prefix.clone(), rules(Responses)).await)).await;

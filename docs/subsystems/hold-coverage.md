@@ -32,6 +32,10 @@ Comparison with `53919f2f82` (0.1.17). Rust test names below are in `tests/unit-
 
 ## Additional checks
 
+- `held_chat`, `released_chat`, `held_responses` and `released_responses` check both settings of `hold_thinking`. Reasoning alone still permits a 502 for a Chat error finish or an empty Responses completion. Before release the entire attempt can be retried. After release the failure keeps the original event and ends delivery. `text_or_tool_before_stop_protects_partial_output` checks the Responses exception for actual output.
+- `disconnect_after_a_named_stop_keeps_the_spliced_wire` checks that a disconnected relay cannot reintroduce a suppressed opening frame. `cut_bounds_response_id_in_bytes` checks the 256-byte limit and fallback ID on a synthesized failure. `delimited_opaque_data_is_not_an_eof_cut` preserves an opaque record with a complete SSE delimiter.
+- `only_signed_thinking_has_a_signature_delta` checks the exact signature and block index. `run_on` keeps long numeric sequences intact. `first_token_kinds_and_burst_timing` excludes instantaneous bursts from measured reasoning.
+
 - `cut_after_preamble_is_retryable`, `truncated_continuation_can_try_another_route` and `cut_after_delivery_needs_a_terminal_event` check an EOF inside JSON after a Chat, Messages or Responses preamble. A previous handover does not commit the next attempt. After release the client gets a cut error unless a terminal event arrived first.
 - `held_tail_drains_entire_chunk_at_deadline` checks that both whole replies and refusal tails keep all complete events from the last read, including usage. `passing_tail_stops_after_4096_ready_chunks` compares the delivered bytes through the last allowed chunk.
 - `long_error_keeps_status_and_context_limit` checks explicit HTTP hints and context overflow in large and small JSON errors. The projection keeps the first 32 KiB of decoded error text up to a character boundary. `chat_output_has_the_same_shape_at_both_sizes` checks empty arrays, empty objects and false under both stop and filter finishes.

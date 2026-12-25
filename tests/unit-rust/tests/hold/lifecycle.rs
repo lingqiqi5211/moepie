@@ -190,6 +190,7 @@ async fn first_token_kinds_and_burst_timing() {
     assert_eq!(o.timing.elapsed, Duration::from_millis(800));
     let (_, burst) = collect(ready(attempt(frames.concat(), rules(Chat)).await)).await;
     assert_eq!(burst.timing.flow, ms(1));
+    assert_eq!(burst.timing.reasoning_start, None);
     let (_, o) = collect(ready(
         attempt(r#"{"choices":[{"message":{"content":"hi"}}]}"#, rules(Chat)).await,
     ))

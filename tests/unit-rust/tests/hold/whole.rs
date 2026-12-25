@@ -22,6 +22,25 @@ async fn stream(p: Protocol, v: Value) -> (Vec<Value>, Outcome) {
 }
 
 #[tokio::test]
+async fn only_signed_thinking_has_a_signature_delta() {
+    let (events, _) = stream(
+        Messages,
+        json!({"type":"message","content":[
+        {"type":"thinking","thinking":"why"},
+        {"type":"text","text":"answer","signature":"stray"},
+        {"type":"thinking","thinking":"more","signature":"proof"}
+    ],"stop_reason":"end_turn"}),
+    )
+    .await;
+    let signatures = events
+        .iter()
+        .filter(|e| e["delta"]["type"] == "signature_delta")
+        .map(|e| (&e["index"], &e["delta"]["signature"]))
+        .collect::<Vec<_>>();
+    assert_eq!(signatures, [(&json!(2), &json!("proof"))]);
+}
+
+#[tokio::test]
 async fn whole_after_keepalive() {
     let (v,o)=stream(Chat,json!({"id":"c","choices":[{"index":3,"message":{"role":"assistant","tool_calls":[{"function":{}},{"index":3,"function":{"name":"read"}}]},"finish_reason":"tool_calls"},{"message":{"tool_calls":[{"function":{}}]},"finish_reason":"tool_calls"}],"usage":{"completion_tokens":4}})).await;
     assert_eq!(v.len(), 2);
