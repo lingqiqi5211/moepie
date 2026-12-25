@@ -75,8 +75,10 @@ pub(super) fn walk(root: &Path) -> Result<Manifest> {
 pub(super) fn untouched(root: &Path, files: &Manifest) -> Result<bool> {
     let mut now = list(root, true)?;
     for added in [".moepie-runtime/gate", ".moepie-runtime", "usage.jsonl"] {
-        if !files.contains_key(Path::new(added)) {
-            now.remove(Path::new(added));
+        let added = Path::new(added);
+        // Ours are empty. Anything inside came from someone else.
+        if !files.contains_key(added) && now.remove(added).is_some_and(|f| f.size != 0) {
+            return Ok(false);
         }
     }
     Ok(now == *files)

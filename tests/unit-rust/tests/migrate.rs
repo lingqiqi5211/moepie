@@ -592,3 +592,81 @@ fn damaged_usage_is_counted_without_stopping_the_upgrade() {
     assert_eq!(db.totals(&Filter::default()).unwrap().input, 12);
     db.close().unwrap();
 }
+
+#[test]
+fn shared_days_are_read_in_a_fixed_order() {
+    let (_tmp, env) = sandbox("portable");
+    let root = env.locate().unwrap().unwrap();
+    // Made last to first. Some file systems list them in that order, others by
+    // a hash, and the frozen copy is written first to last.
+    for id in ["abcdef02", "abcdef01"] {
+        let dir = root.join("usage-others").join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("name"), format!("computer {id}")).unwrap();
+        for day in [3, 2, 1] {
+            fs::write(
+                dir.join(format!("2026-01-0{day}.json")),
+                format!(
+                    r#"{{"calls":[{{"t":"2026-01-0{day}T00:00:00Z","in":1,"cost":0.{day}}}]}}"#
+                ),
+            )
+            .unwrap();
+        }
+    }
+    let c = Control::default();
+    let report = c.job(&env).import_legacy(false).unwrap();
+    assert!(report.contains("6 records, 0 bad lines"), "{report}");
+    let db = SqliteLedger::open(&root.join("v2")).unwrap();
+    let read: Vec<_> = (1..=6)
+        .map(|id| db.request(id).unwrap().unwrap().record)
+        .map(|r| format!("{} {}", r.computer, &r.time[..10]))
+        .collect();
+    db.close().unwrap();
+    let expected: Vec<_> = ["abcdef01", "abcdef02"]
+        .iter()
+        .flat_map(|id| (1..=3).map(move |day| format!("{id} 2026-01-0{day}")))
+        .collect();
+    assert_eq!(read, expected);
+    assert_eq!(
+        fs::read_to_string(root.join("usage-others/abcdef01/name")).unwrap(),
+        "computer abcdef01"
+    );
+}
+
+#[test]
+fn oversized_and_misshapen_calls_are_skipped() {
+    let (_tmp, env) = sandbox("portable");
+    let root = env.locate().unwrap().unwrap();
+    let call = r#"{"t":"2026-01-02T00:00:00Z","in":1}"#;
+    let long = "a".repeat(33 * 1024 * 1024);
+    let part = &long[..3 * 512 * 1024];
+    let row = format!(r#"{{"t":"2026-01-02T00:00:00Z","in":1,"extra":"{part}"}}"#);
+    fs::write(
+        root.join("usage.jsonl"),
+        format!("{call}\n{{\"extra\":\"{long}\"}}\n{row}\n{row}\n{row}\n{call}\n"),
+    )
+    .unwrap();
+    let peer = root.join("usage-others/abcdef01");
+    fs::create_dir_all(&peer).unwrap();
+    for (day, calls) in [
+        // The record over the limit ends the day. The one before it stays.
+        (1, format!(r#"[{call},"{long}",{call}]"#)),
+        (2, call.into()),
+        (3, format!(r#"{{"calls":[{call}]}}"#)),
+        (4, "null".into()),
+        (5, format!("[{call}]")),
+    ] {
+        let text = format!(r#"{{"id":"abcdef01","calls":{calls}}}"#);
+        fs::write(peer.join(format!("2026-01-0{day}.json")), text).unwrap();
+    }
+    let c = Control::default();
+    let report = c.job(&env).import_legacy(false).unwrap();
+    assert!(
+        report.contains("7 records, 4 bad lines") && report.contains("Input 7,"),
+        "{report}"
+    );
+    // Far fewer than 512 rows, so the size is what ended the first batch.
+    let batches = c.events.borrow();
+    let batches = batches.iter().filter(|e| **e == "ledger.committed").count();
+    assert_eq!(batches, 2);
+}

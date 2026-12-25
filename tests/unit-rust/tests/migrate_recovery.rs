@@ -5,6 +5,7 @@ use moepie_core::{
 };
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, SystemTime},
@@ -298,6 +299,27 @@ fn writes_during_the_upgrade_cancel_it_and_stay() {
 }
 
 #[test]
+fn first_calls_written_beside_the_new_log_cancel_the_upgrade() {
+    let (_tmp, env) = sandbox("portable");
+    let root = env.locate().unwrap().unwrap();
+    let log = root.join("usage.jsonl");
+    assert!(!log.exists());
+    let c = Control::default();
+    let late = log.clone();
+    let write = move || {
+        let mut file = fs::OpenOptions::new().append(true).open(late).unwrap();
+        file.write_all(ROW.as_bytes()).unwrap();
+    };
+    *c.hook.borrow_mut() = Some(("export.linked", Box::new(write)));
+    let job = c.job(&env);
+    assert_eq!(job.import_legacy(false), Err(Error::Busy));
+    assert_eq!(fs::read_to_string(&log).unwrap(), ROW);
+    assert!(!root.join("v2").exists() && !root.join("moepie-upgraded.json").exists());
+    finished(&c, &root);
+    assert!(job.import_legacy(false).unwrap().contains("1 records"));
+}
+
+#[test]
 fn calls_missing_from_the_public_log_still_go_back() {
     let (_tmp, env) = sandbox("standard");
     let root = env.locate().unwrap().unwrap();
@@ -555,4 +577,36 @@ fn unknown_free_space_is_not_a_running_program() {
         system_root: tmp.path().join("missing"),
     };
     assert_eq!(host.available(tmp.path()), Err(Error::Storage));
+}
+
+#[test]
+fn shared_usage_is_never_read_through_a_link() {
+    let (tmp, env) = sandbox("portable");
+    let root = env.locate().unwrap().unwrap();
+    let outside = tmp.path().join("elsewhere");
+    fs::create_dir(&outside).unwrap();
+    let day = outside.join("2026-01-02.json");
+    fs::write(&day, format!("{{\"calls\":[{ROW}]}}")).unwrap();
+    let before = image(&outside);
+    fs::create_dir(root.join("usage-others")).unwrap();
+    let peer = root.join("usage-others/abcdef01");
+    link(&outside, &peer);
+    let c = Control::default();
+    let job = c.job(&env);
+    assert_eq!(job.import_legacy(true), Err(Error::Conflict));
+    assert_eq!(job.import_legacy(false), Err(Error::Conflict));
+    #[cfg(unix)]
+    {
+        fs::remove_file(&peer).unwrap();
+        fs::create_dir(&peer).unwrap();
+        for target in [day, outside.join("missing.json")] {
+            let at = peer.join("2026-01-02.json");
+            std::os::unix::fs::symlink(target, &at).unwrap();
+            assert_eq!(job.import_legacy(true), Err(Error::Conflict));
+            assert_eq!(job.import_legacy(false), Err(Error::Conflict));
+            fs::remove_file(at).unwrap();
+        }
+    }
+    assert!(!root.join("v2").exists());
+    assert_eq!(image(&outside), before);
 }

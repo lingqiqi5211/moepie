@@ -8,12 +8,13 @@ use crate::usage::{CompletedCall, Record, SqliteLedger, database};
 use rusqlite::Connection;
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use std::{
+    cell::Cell,
     fs::{self, File},
-    io::{BufRead, BufReader, Read},
-    path::Path,
+    io::{self, BufRead, BufReader, Read},
+    path::{Path, PathBuf},
 };
 
-#[derive(Default, PartialEq, Debug)]
+#[derive(Default, Debug)]
 pub(super) struct Counts {
     pub calls: u64,
     pub bad: u64,
@@ -21,8 +22,20 @@ pub(super) struct Counts {
     pub output: i128,
     pub read: i128,
     pub write: i128,
+    /// For the report. Its last digits depend on the order of the calls.
     pub cost: f64,
     pub priced: u64,
+    /// The amounts bit by bit, whatever their order.
+    amounts: u64,
+}
+impl PartialEq for Counts {
+    fn eq(&self, other: &Self) -> bool {
+        let exact = |c: &Self| {
+            let tokens = (c.input, c.output, c.read, c.write);
+            (c.calls, c.bad, tokens, c.priced, c.amounts)
+        };
+        exact(self) == exact(other)
+    }
 }
 impl Counts {
     fn add(&mut self, r: &Record) {
@@ -34,6 +47,7 @@ impl Counts {
         if let Some(cost) = r.cost {
             self.cost += cost;
             self.priced += 1;
+            self.amounts = self.amounts.wrapping_add(cost.to_bits());
         }
     }
 }
@@ -156,12 +170,11 @@ impl Import<'_> {
         } else {
             String::new()
         };
-        for entry in fs::read_dir(peers)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let Some(id) = name.to_str() else { continue };
-            if !entry.file_type()?.is_dir()
-                || id == me
+        for dir in sorted(&peers)? {
+            let Some(id) = dir.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if id == me
                 || !(8..=64).contains(&id.len())
                 || !id
                     .bytes()
@@ -169,40 +182,68 @@ impl Import<'_> {
             {
                 continue;
             }
-            for day in fs::read_dir(entry.path())? {
-                let day = day?;
-                let path = day.path();
-                if day.file_type()?.is_dir() || path.extension().is_none_or(|ext| ext != "json") {
-                    continue;
-                }
-                let mut decoder =
-                    serde_json::Deserializer::from_reader(BufReader::new(File::open(path)?));
-                let read = serde::Deserializer::deserialize_map(&mut decoder, Day(self, id))
-                    .and_then(|()| decoder.end());
-                if let Some(e) = self.failed.take() {
-                    return Err(e);
-                }
-                match read {
-                    Err(e) if e.is_io() => return Err(Error::Storage),
-                    // Another computer's copy, cut short or edited. Keep the
-                    // records before the damage and go on.
-                    Err(_) => self.counts.bad += 1,
-                    Ok(()) => (),
+            // `exists` refuses a link, which could lead anywhere.
+            if !exists(&dir)? || !dir.is_dir() {
+                continue;
+            }
+            for path in sorted(&dir)? {
+                if path.extension().is_some_and(|ext| ext == "json")
+                    && exists(&path)?
+                    && path.is_file()
+                {
+                    self.day(id, &path)?;
                 }
             }
         }
         Ok(())
     }
+
+    fn day(&mut self, id: &str, path: &Path) -> Result<()> {
+        let left = Cell::new(LINE_LIMIT);
+        let input = Limited(BufReader::new(File::open(path)?), &left);
+        let mut decoder = serde_json::Deserializer::from_reader(input);
+        let read = serde::Deserializer::deserialize_map(&mut decoder, Day(self, id, &left))
+            .and_then(|()| decoder.end());
+        if let Some(e) = self.failed.take() {
+            return Err(e);
+        }
+        match read {
+            Err(e) if e.is_io() && left.get() > 0 => return Err(Error::Storage),
+            // Another computer's copy, cut short, edited or with a record over
+            // the limit. Keep the records before the damage and go on.
+            Err(_) => self.counts.bad += 1,
+            Ok(()) => (),
+        }
+        Ok(())
+    }
+}
+
+/// In the order 0.1.x reads them, which also decides the IDs in the ledger.
+fn sorted(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut paths = fs::read_dir(dir)?
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    paths.sort();
+    Ok(paths)
+}
+
+/// Fails once a single record took more than what is left of the limit.
+struct Limited<'a, R>(R, &'a Cell<usize>);
+impl<R: Read> Read for Limited<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.1.get();
+        if left == 0 {
+            return Err(io::Error::other("record over the limit"));
+        }
+        let size = buf.len().min(left);
+        let n = self.0.read(&mut buf[..size])?;
+        self.1.set(left - n);
+        Ok(n)
+    }
 }
 
 // A peer day contains an array. Feed it one record at a time too.
-struct Day<'a, 'b>(&'a mut Import<'b>, &'a str);
-impl<'de> DeserializeSeed<'de> for Day<'_, '_> {
-    type Value = ();
-    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<(), D::Error> {
-        d.deserialize_any(self)
-    }
-}
+struct Day<'a, 'b>(&'a mut Import<'b>, &'a str, &'a Cell<usize>);
 impl<'de> Visitor<'de> for Day<'_, '_> {
     type Value = ();
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -211,19 +252,35 @@ impl<'de> Visitor<'de> for Day<'_, '_> {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<(), A::Error> {
         while let Some(key) = map.next_key::<String>()? {
             if key == "calls" {
-                map.next_value_seed(Day(self.0, self.1))?;
+                map.next_value_seed(Calls(self.0, self.1, self.2))?;
             } else {
                 map.next_value::<IgnoredAny>()?;
             }
         }
         Ok(())
     }
+}
+
+struct Calls<'a, 'b>(&'a mut Import<'b>, &'a str, &'a Cell<usize>);
+impl<'de> DeserializeSeed<'de> for Calls<'_, '_> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<(), D::Error> {
+        d.deserialize_any(self)
+    }
+}
+impl<'de> Visitor<'de> for Calls<'_, '_> {
+    type Value = ();
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a list of calls")
+    }
     fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<(), E> {
         Ok(())
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<(), A::Error> {
+        self.2.set(LINE_LIMIT);
         while let Some(row) = seq.next_element()? {
-            if let Err(e) = self.0.row(row, self.1, 8192) {
+            let size = LINE_LIMIT - self.2.replace(LINE_LIMIT);
+            if let Err(e) = self.0.row(row, self.1, size) {
                 self.0.failed = Some(e);
                 return Err(serde::de::Error::custom("import stopped"));
             }
