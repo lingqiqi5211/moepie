@@ -467,3 +467,33 @@ fn quota_bounds() {
         assert_eq!(d.rest.unwrap().until, now() + secs(days * 86400));
     }
 }
+
+#[test]
+fn model_ladder() {
+    let mut table = RestTable::default();
+    let t = target();
+    let at = now();
+    let r = decide(t, 404, "model not found", at, &table).rest.unwrap();
+    assert_eq!(r.scope(), Scope::Model);
+    assert_eq!(r.failures, 1);
+    table.record(r.clone(), at);
+    let duplicate = decide(t, 404, "model not found", at, &table).rest.unwrap();
+    assert_eq!(duplicate.failures, 1);
+    table.record(duplicate, at);
+    let second = decide(t, 503, "down", r.until, &table).rest.unwrap();
+    assert_eq!(second.scope(), Scope::Model);
+    assert_eq!(second.failures, 2);
+    assert_eq!(second.until, r.until + secs(120));
+    table.record(second.clone(), r.until);
+    let sibling = decide(
+        Target { model: "beta", ..t },
+        503,
+        "down",
+        second.until,
+        &table,
+    )
+    .rest
+    .unwrap();
+    assert_eq!(sibling.scope(), Scope::Account);
+    assert_eq!(sibling.failures, 2);
+}
