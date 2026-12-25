@@ -148,6 +148,10 @@ impl Snapshot {
         }
         out
     }
+    /// Configuration order determines which matching pattern a refusal names.
+    pub fn disabled_patterns(&self) -> &[String] {
+        &self.inputs.preferences.disabled_models
+    }
     pub fn model_disabled(&self, provider: &str, model: &str) -> bool {
         self.inputs.preferences.disabled(provider, model)
     }
