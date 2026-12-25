@@ -169,3 +169,33 @@ fn compact_unions_on_routers_take_a_type_and_the_new_keyword() {
         }
     }
 }
+
+// A type inside a negation or a condition would turn the rule round. What
+// Vertex cannot hold is still removed there.
+#[test]
+fn gemini_shapes_negations_and_conditions_without_typing_them() {
+    let body =
+        |v: &str| format!(r#"{{"tools":[{{"parameters":{{"type":"object","properties":{v}}}}}]}}"#);
+    for (from, to) in [
+        (
+            r#"{"a":{"type":"string","not":{"x-extra":1,"enum":["a"]}}}"#,
+            r#"{"a":{"type":"string","not":{"enum":["a"]}}}"#,
+        ),
+        (
+            r#"{"a":{"type":"string","if":true,"then":true}}"#,
+            r#"{"a":{"type":"string","if":{},"then":{"type":"string"}}}"#,
+        ),
+        (
+            r#"{"a":{"type":"string","if":false,"not":false}}"#,
+            r#"{"a":{"type":"string"}}"#,
+        ),
+        (
+            r#"{"a":{"type":"string","not":{"properties":{"b":true,"c":false}}}}"#,
+            r#"{"a":{"type":"string","not":{"properties":{"b":{}}}}}"#,
+        ),
+    ] {
+        let sent: Value =
+            serde_json::from_str(&rewrite("relay.test", "google/gemini-3", &body(from))).unwrap();
+        assert_eq!(sent, serde_json::from_str::<Value>(&body(to)).unwrap());
+    }
+}

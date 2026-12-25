@@ -1,4 +1,5 @@
 use moepie_protocol::{
+    Protocol,
     Protocol::{Chat, Gemini, Messages, Responses},
     quirks::Rules,
     reply::{Responses as Native, Translation},
@@ -112,6 +113,58 @@ fn frames(bytes: &[u8]) -> impl Iterator<Item = Value> + '_ {
         .filter_map(|s| s.strip_prefix("data: "))
         .filter(|s| *s != "[DONE]")
         .map(|s| serde_json::from_str(s).unwrap())
+}
+
+fn translated_stream(client: Protocol, wire: Protocol, input: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let rules = Rules::new("relay.test", "", "glm-5.3-flash");
+    let mut reply =
+        Translation::new(client, wire, "m", true, "id", 0).with_repairs(rules.repairs(wire, b"{}"));
+    for byte in input.as_bytes() {
+        reply
+            .read(Some(std::slice::from_ref(byte)), &mut out)
+            .unwrap();
+    }
+    reply.read(None, &mut out).unwrap();
+    assert!(reply.complete());
+    out
+}
+
+fn stream_args(client: Protocol, bytes: &[u8]) -> Value {
+    let mut args = String::new();
+    for v in frames(bytes) {
+        let field = match client {
+            Chat => &v["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"],
+            Messages => &v["delta"]["partial_json"],
+            Responses if v["type"] == "response.function_call_arguments.delta" => &v["delta"],
+            Gemini => {
+                let call = &v["candidates"][0]["content"]["parts"][0]["functionCall"];
+                if !call.is_null() {
+                    assert_eq!(call["name"], "run");
+                    return call["args"].clone();
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        if let Some(delta) = field.as_str() {
+            args.push_str(delta);
+        }
+    }
+    serde_json::from_str(&args).unwrap_or_else(|_| panic!("{client:?} arguments: {args:?}"))
+}
+
+#[test]
+fn gemini_wrapped_calls_repair_arguments_in_json_and_sse() {
+    let rules = Rules::new("relay.test", "", "glm-5.3-flash");
+    let raw = r#"{"response":{"candidates":[{"content":{"parts":[{"functionCall":{"name":"run","args":{"n":8.0,"line":"x\ry"}}}]},"finishReason":"STOP"}]}}"#;
+    let fixed = r#"{"n":8,"line":"xy"}"#;
+    let mut reply = Translation::new(Responses, Gemini, "m", false, "id", 0)
+        .with_repairs(rules.repairs(Gemini, b"{}"));
+    let value: Value = serde_json::from_slice(&reply.whole(raw.as_bytes()).unwrap()).unwrap();
+    assert_eq!(value["output"][0]["arguments"], fixed);
+    let output = translated_stream(Responses, Gemini, &format!("data: {raw}\n\n"));
+    assert_eq!(stream_args(Responses, &output), json!({"n":8,"line":"xy"}));
 }
 
 #[test]

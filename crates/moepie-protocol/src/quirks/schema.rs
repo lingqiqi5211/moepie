@@ -223,7 +223,7 @@ fn walk(s: &mut Value, a: Action, visit: &mut impl FnMut(&mut Value)) {
             "additionalProperties" | "unevaluatedItems" | "unevaluatedProperties" => {
                 walk(v, a, visit)
             }
-            "not" | "if" if matches!(a, Shape | Gemini) => (),
+            "not" | "if" if a == Gemini => (),
             "items" | "contains" | "propertyNames" | "not" | "if" | "then" | "else"
             | "contentSchema" => {
                 if !child(v, visit) {

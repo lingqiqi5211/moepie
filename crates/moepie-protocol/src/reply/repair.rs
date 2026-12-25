@@ -200,7 +200,12 @@ impl Repairs {
                 self.responses(v, id)?;
             }
             Protocol::Gemini => {
-                for c in list(v, "candidates") {
+                let root = if v["response"].is_object() {
+                    &mut v["response"]
+                } else {
+                    v
+                };
+                for c in list(root, "candidates") {
                     if let Some(content) = c.get_mut("content") {
                         for p in list(content, "parts") {
                             if let Some(f) = p.get_mut("functionCall") {
