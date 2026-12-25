@@ -195,3 +195,5 @@ pattern!(
     AGY_BRIDGE_QUOTA,
     r##"(?i)\bagy(?: bridge|-tui): antigravity quota reached: (?:individual|third-party) quota reached\b|\bexhausted your capacity on this model\b"##
 );
+
+pattern!(COMMAND_GO, r"(?i)\bGo plan doesn.t include API access");

@@ -47,7 +47,7 @@ fn revoked(t: Target<'_>, b: &ErrorBody) -> bool {
         "its sign-in is gone; sign in again",
         "sign in to this account again in magpie",
     ];
-    (t.claude() && SIGN_IN.iter().any(|s| b.words.contains(s)))
+    (b.status >= 400 && t.claude() && SIGN_IN.iter().any(|s| b.words.contains(s)))
         || (b.status == 401
             && t.account()
             && !t.plugin
@@ -107,9 +107,6 @@ fn vendor_reason(t: Target<'_>, b: &ErrorBody) -> Option<Reason> {
 fn generic(b: &ErrorBody) -> Reason {
     let s = &b.words;
     let code = b.status;
-    if code == 0 {
-        return Other;
-    }
     if code == 502 && (PROXY_DOWN.is_match(s) || s.contains("closed before sent")) {
         return Proxy;
     }
@@ -326,7 +323,7 @@ fn reason(
     {
         return Zdr;
     }
-    if REGION_WORDS.is_match(s) {
+    if code >= 400 && REGION_WORDS.is_match(s) {
         return Region;
     }
     if t.vendor == Vendor::Antigravity
@@ -338,10 +335,10 @@ fn reason(
     {
         return Prompt;
     }
-    if REFUSED_WORDS.is_match(s) {
+    if code >= 400 && REFUSED_WORDS.is_match(s) {
         return Prompt;
     }
-    if PROTECTION_WORDS.is_match(s) {
+    if code >= 400 && PROTECTION_WORDS.is_match(s) {
         return Protection;
     }
     if code == 502 && o.offline && CONN_FAILED.is_match(s) && base != Proxy {

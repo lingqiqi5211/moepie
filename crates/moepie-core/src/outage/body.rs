@@ -290,6 +290,8 @@ impl ErrorBody {
             let start = body.trim_ascii_start();
             if start.starts_with(b"event:")
                 || start.starts_with(b"data:")
+                || start.starts_with(b"id:")
+                || start.starts_with(b"retry:")
                 || start.starts_with(b":")
             {
                 return events(vendor, body);
@@ -529,6 +531,14 @@ pub(super) fn clip(s: &str, max: usize) -> String {
 }
 pub(super) use super::redact::safe;
 pub(super) fn message(b: &ErrorBody) -> String {
+    let msg = detail(b);
+    if COMMAND_GO.is_match(&b.words) {
+        let hint = "a Go plan's key works in magpie through the Command Code plugin (Plugins › Command Code, then sign in with the key), which asks Command Code as its CLI does; a Command Code API-key provider can't use it";
+        return clip(&format!("{msg} — {hint}"), 300);
+    }
+    msg
+}
+fn detail(b: &ErrorBody) -> String {
     let v = &b.json;
     let fallback = reqwest::StatusCode::from_u16(b.status)
         .ok()

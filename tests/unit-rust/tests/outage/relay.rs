@@ -270,3 +270,32 @@ fn partial_redaction() {
         assert!(!format!("{d:?}").contains("hidden"), "{}", d.message);
     }
 }
+
+#[test]
+fn transport_hints() {
+    for start in ["id: abc", "retry: 1500"] {
+        assert_eq!(
+            one(
+                200,
+                &format!("{start}\ndata: {{\"error\":{{\"status\":503}}}}\n\n")
+            )
+            .status,
+            503
+        );
+    }
+    assert!(
+        one(403, "Your Go plan doesn't include API access.")
+            .message
+            .contains("Command Code plugin")
+    );
+    assert_eq!(
+        resets_at(
+            Vendor::Zhipu,
+            b"Your limit will reset at 2026-01-01 08:01\n123",
+            now()
+        ),
+        Some(secs(60))
+    );
+    assert_eq!(one(0, "insufficient_quota").reason, Reason::Credit);
+    assert_eq!(one(0, "quota exceeded").reason, Reason::Quota);
+}

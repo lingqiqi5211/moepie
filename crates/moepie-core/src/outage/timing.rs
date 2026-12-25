@@ -158,7 +158,7 @@ fn written(s: &str, now: Timestamp, zhipu: bool) -> Option<Duration> {
         RESETS_WHEN.captures(s)?
     };
     let offset = if zhipu {
-        let suffix = m[7].trim_start().to_ascii_uppercase();
+        let suffix = m[7].trim_start_matches(' ').to_ascii_uppercase();
         if suffix.starts_with([':', '+', '-', 'Z'])
             || suffix.starts_with("UTC")
             || suffix.starts_with("GMT")
