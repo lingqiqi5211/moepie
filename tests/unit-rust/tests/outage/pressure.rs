@@ -147,6 +147,34 @@ fn unknown_names_have_their_own_slots() {
 }
 
 #[test]
+fn full_failure_map_leaves_the_unknown_pool_available() {
+    let mut table = RestTable::default();
+    let at = now();
+    // A 503 uses one account and one model counter. Fill all 4,096, then
+    // carry on to 3,073 ordinary rests so a shared rest pool would also fill.
+    for i in 0..3073 {
+        let t = Target {
+            key: &format!("p{i}"),
+            ..target()
+        };
+        table.record(decide(t, 503, "down", at, &table).rest.unwrap(), at);
+    }
+    assert_eq!(table.size(), 3073 + 4096);
+    flood(&mut table, at);
+    assert!(table.get("other/unknown-1023", at + secs(5)).is_some());
+    assert_eq!(table.size(), 3073 + 4096 + 2 * 1024);
+    let t = Target {
+        key: "other",
+        model: "unknown-0",
+        ..target()
+    };
+    let next = decide(t, 404, "model not found", at + secs(60), &table)
+        .rest
+        .unwrap();
+    assert_eq!(next.failures, 2);
+}
+
+#[test]
 fn retained_credit_expires_after_the_last_day() {
     let mut table = RestTable::default();
     let end = climb(&mut table, 402, "out of credit");

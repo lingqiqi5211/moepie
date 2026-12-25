@@ -79,6 +79,7 @@ fn same_chat_as_a_whole_and_as_events() {
         let whole = json!({"choices":[{"message":message,"finish_reason":"error"}]});
         let first = json!({"choices":[{"delta":message}]});
         let stream = format!("data: {first}\n\ndata: {{}}\n\ndata: {last}\n\n");
+        assert_eq!(verdict(&format!("data: {first}\n\n"), &h), None);
         let prior = Fault::chat_output(&first["choices"][0]);
         let single = Fault::event(
             Vendor::Other,
