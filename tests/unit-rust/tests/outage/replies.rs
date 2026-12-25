@@ -144,6 +144,26 @@ fn output_precedes_empty_summary() {
             r#"data: {"type":"response.output_item.added","item":{"type":"message","content":[]}}"#,
             Some(502),
         ),
+        (
+            r#"data: {"type":"response.refusal.delta","delta":"no"}"#,
+            None,
+        ),
+        (
+            r#"data: {"type":"response.function_call_arguments.delta","delta":"{}"}"#,
+            None,
+        ),
+        (
+            r#"data: {"type":"response.custom_tool_call_input.delta","delta":"x"}"#,
+            None,
+        ),
+        (
+            r#"data: {"type":"response.output_item.done","item":{"type":"function_call"}}"#,
+            None,
+        ),
+        (
+            r#"data: {"type":"response.content_part.added","part":{"type":"output_text","text":"ok"}}"#,
+            None,
+        ),
         (r#"data: {"type":"response.created"}"#, Some(502)),
     ] {
         assert_eq!(

@@ -127,6 +127,14 @@ fn quoted_and_symbol_credentials() {
             "auth failed: Basic \"dXNlcjpwYXNz\"",
             "auth failed: Basic \"[redacted]\"",
         ),
+        (
+            "bad id Abcdefgh12/Abcdefgh34/Abcdefgh56/Abcdefgh78=",
+            "bad id [redacted]",
+        ),
+        (
+            "bad id ZxYwVuTsRqPoN/gHijklmnopqrstuvwxyzabcdefg1234567890@example.invalid",
+            "bad id [redacted]",
+        ),
         ("password is Pa(ss)word", "password is [redacted]"),
         ("password is my:Pass", "password is [redacted]"),
         ("password is My[Secret]Pass", "password is [redacted]"),
@@ -203,6 +211,7 @@ fn refusal_fields_are_safe_before_classification() {
 fn ordinary_words_stay() {
     for text in [
         "password is 'expired' now",
+        "token is INVALID here",
         "token is \"Invalid\" here",
         "Basic authentication (required)",
         "password is missing: please sign in",
