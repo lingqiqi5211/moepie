@@ -52,9 +52,7 @@ impl Rules<'_> {
         {
             if b.is_empty()
                 || b.starts_with("oauth-")
-                || b.starts_with("dangerous-tool-use-")
-                    && self.vendor != Vendor::Other
-                    && !self.reviewed()
+                || b.starts_with("dangerous-tool-use-") && !self.reviewed()
             {
                 continue;
             }

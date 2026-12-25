@@ -41,9 +41,7 @@ impl Rules<'_> {
     pub(crate) fn translated_level(self, out: &mut Value, level: Option<&str>) {
         if let Some(level) = level
             && out["thinking"]["type"] == "enabled"
-            && (self.vendor == Vendor::DeepSeek
-                || !matches!(self.vendor, Vendor::Other | Vendor::Local)
-                    && output_effort(&self.model.to_ascii_lowercase()))
+            && (self.vendor == Vendor::DeepSeek || output_effort(&self.model.to_ascii_lowercase()))
         {
             set_effort(out, level);
         }
@@ -106,7 +104,14 @@ fn generation(r: Rules<'_>, v: &mut Value) {
                 },
             );
         } else if output_effort(&model) {
-            set_effort(v, e);
+            // The bundled GLM-5.2 profile starts at high, GLM-5.3 adds low.
+            let level = match e {
+                "minimal" | "low" if model.contains("glm-5.2") => "high",
+                "medium" if model.contains("glm-5.") => "high",
+                "xhigh" if model.contains("glm-5.") => "max",
+                _ => e,
+            };
+            set_effort(v, level);
         }
     }
     if !matches!(kind.as_str(), "disabled" | "between_tools") {

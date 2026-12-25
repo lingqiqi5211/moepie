@@ -130,13 +130,11 @@ impl Rules<'_> {
                     || self.vendor == Cline && options.pin_upstream
                     || self.collect_chat()
             }
-            Responses => self.vendor != Other && (self.vendor != Local || self.deepseek()),
-            Messages => {
-                self.vendor != Other
-                    && (self.vendor != Local
-                        || self.deepseek()
-                        || crate::anthropic_model(self.model))
+            Responses => {
+                self.vendor != Other && (self.vendor != Local || self.deepseek())
+                    || memchr::memmem::find(&body, b"original").is_some()
             }
+            Messages => true,
             Gemini => false,
         };
         let actions = ACTIONS

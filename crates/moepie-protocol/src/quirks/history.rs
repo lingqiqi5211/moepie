@@ -138,7 +138,7 @@ pub(super) fn responses(rules: Rules<'_>, v: &mut Value) {
         if xai && m["type"] == "reasoning" && m["content"].is_null() {
             remove(m, &["content"]);
         }
-        if rules.vendor == Vendor::DeepSeek {
+        if rules.vendor == Vendor::DeepSeek || rules.host == "chatgpt.com" {
             continue;
         }
         let key = match string(&m["type"]) {

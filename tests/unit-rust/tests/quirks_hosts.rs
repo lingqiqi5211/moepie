@@ -133,14 +133,18 @@ fn beta_lists_merge_without_login_or_foreign_flags() {
         "bedrock-runtime.eu.amazonaws.com.example",
         "api.anthropic.com.example",
     ] {
+        assert!(
+            Rules::new(h, "", "claude-opus-4-7")
+                .betas(lines, false)
+                .contains(&"dangerous-tool-use-test")
+        );
         assert_eq!(
             Rules::new(h, "", "m").betas(lines, true),
             [
                 "a",
                 "advanced-tool-use-2025-11-20",
                 "prompt-caching-scope-2026-01-05",
-                "redact-thinking-2026-02-12",
-                "dangerous-tool-use-test"
+                "redact-thinking-2026-02-12"
             ]
         );
     }

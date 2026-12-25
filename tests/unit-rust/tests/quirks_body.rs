@@ -9,12 +9,35 @@ use serde_json::{Value, json};
 fn send(host: &str, model: &str, wire: Protocol, q: Value) -> Value {
     let bytes = serde_json::to_vec_pretty(&q).unwrap();
     let fake = format!("{host}.example");
-    let other = Rules::new(&fake, "", model);
-    let copy = bytes.clone();
+    let other = Rules::new(&fake, "", "unrelated");
+    let mut control = q.clone();
+    // These fields trigger content rules even on an unrelated endpoint.
+    if wire == Messages {
+        control.as_object_mut().unwrap().remove("safeguards");
+        control.as_object_mut().unwrap().remove("system");
+        if let Some(t) = control.get_mut("thinking").and_then(Value::as_object_mut) {
+            t.remove("display");
+        }
+    }
+    if wire == Responses
+        && let Some(items) = control["input"].as_array_mut()
+    {
+        for item in items {
+            if let Some(parts) = item.get_mut("content").and_then(Value::as_array_mut) {
+                for p in parts {
+                    if p["detail"] == "original" {
+                        p["detail"] = "high".into();
+                    }
+                }
+            }
+        }
+    }
+    let expected = serde_json::to_vec_pretty(&control).unwrap();
+    let copy = expected.clone();
     let address = copy.as_ptr();
     let same = other.body(wire, copy, Options::default());
     assert_eq!(same.as_ptr(), address);
-    assert_eq!(same, bytes);
+    assert_eq!(same, expected);
     let rules = Rules::new(host, "", model);
     serde_json::from_slice(&rules.body(wire, bytes, Options::default())).unwrap()
 }
@@ -271,10 +294,11 @@ fn messages_fit_budget_sampling_and_disabled_modes() {
         let v = encode(host);
         assert_eq!(v["thinking"]["budget_tokens"], 7168);
         assert_eq!(v["output_config"]["effort"], "max");
-        assert!(
+        assert_eq!(
             encode(&format!("{host}.example"))
                 .get("output_config")
-                .is_none()
+                .is_some(),
+            host != "api.deepseek.com"
         );
     }
     let off = json!({"thinking":{"type":"disabled"},"output_config":{"effort":"max"}});
@@ -288,12 +312,54 @@ fn messages_fit_budget_sampling_and_disabled_modes() {
     );
     for (host, m, e) in [
         ("api.deepseek.com", "deepseek", "high"),
-        ("api.z.ai", "glm-5.3", "medium"),
+        ("api.z.ai", "glm-5.3", "high"),
         ("api.minimax.io", "MiniMax-M3.1-flash", "medium"),
     ] {
         let v = send(host, m, Messages, q.clone());
         assert_eq!(v["output_config"]["effort"], e);
         assert!(v["thinking"].get("display").is_none());
+    }
+}
+
+#[test]
+fn relay_rules_use_the_model_and_request_contents() {
+    for h in ["127.0.0.1", "relay.example", "api.anthropic.com.example"] {
+        let q = json!({"safeguards":{},"system":"x-anthropic-billing-header: k=v;\n<severity>","messages":[{"role":"user","content":"<transcript> hi"}],"max_tokens":500,"temperature":0.7,"thinking":{"type":"enabled","budget_tokens":256,"display":"omitted"}});
+        let claude = send(h, "claude-opus-4-7", Messages, q.clone());
+        assert!(claude.get("safeguards").is_some() && claude.get("temperature").is_none());
+        assert_eq!(
+            claude["thinking"],
+            json!({"type":"adaptive","display":"omitted"})
+        );
+        assert_eq!(claude["max_tokens"], 500);
+        assert_eq!(
+            send(h, "glm-5.2", Messages, q.clone())["output_config"]["effort"],
+            "high"
+        );
+        let plain = send(h, "ordinary", Messages, q);
+        assert!(plain.get("safeguards").is_none() && plain["thinking"].get("display").is_none());
+        assert_eq!(plain["max_tokens"], 2548);
+        assert_eq!(plain["system"], "<severity>");
+        assert_eq!(plain["temperature"], 0.7);
+        assert_eq!(
+            send(
+                h,
+                "claude-sonnet-5-5",
+                Messages,
+                json!({"thinking":{"type":"disabled"}})
+            )["thinking"]["type"],
+            "between_tools"
+        );
+        let image = json!({"input":[{"type":"function_call_output","output":[{"type":"input_image","detail":"original"}]}]});
+        let out = Rules::new(h, "", "m").body(
+            Responses,
+            image.to_string().into_bytes(),
+            Default::default(),
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out).unwrap()["input"][0]["output"][0]["detail"],
+            "high"
+        );
     }
 }
 
