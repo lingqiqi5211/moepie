@@ -23,12 +23,13 @@ pub(super) struct Reader {
     line_start: usize,
     sniff: Option<usize>,
     json: bool,
-    declared_stream: bool,
+    pub(super) declared_stream: bool,
     declared_json: bool,
     eof: bool,
     broken: bool,
     deadline: Option<Instant>,
     tail: Option<Instant>,
+    late_reads: usize,
     comment: Option<Instant>,
     heard: Instant,
     limit: usize,
@@ -67,6 +68,7 @@ impl Reader {
             eof: false,
             broken: false,
             tail: None,
+            late_reads: 0,
             deadline: r
                 .first_wait
                 .filter(|t| !t.is_zero() && !error)
@@ -94,9 +96,6 @@ impl Reader {
     }
     pub fn passing(&mut self) {
         self.started();
-        if self.tail.is_some() {
-            self.tail = Some(Instant::now() + HELD);
-        }
         if self.comment.is_some() {
             self.comment = Some(Instant::now() + OPEN);
         }
@@ -178,7 +177,7 @@ impl Reader {
                 if self.broken {
                     return Piece::Error(Failed::Cut);
                 }
-                if self.declared_stream && self.sniff.is_some() && self.pending.is_empty() {
+                if self.declared_stream && self.sniff.is_some() {
                     return Piece::Error(Failed::Cut);
                 }
                 if self.json || self.sniff.is_some() {
@@ -188,12 +187,20 @@ impl Reader {
                 }
                 return Piece::End;
             }
+            // Backpressure can keep us from polling until the tail deadline
+            // has passed. Drain ready chunks without waiting or extending it.
+            // Even an always-ready relay must eventually release the body.
+            if self.tail.is_some_and(|at| Instant::now() >= at) {
+                if self.late_reads >= 4096 {
+                    return Piece::End;
+                }
+                self.late_reads += 1;
+            }
             // A JSON hint suspends timers only while the wire is unknown.
             let active = !self.declared_json || self.sniff.is_none();
             let comment = self.comment.filter(|t| active && *t < self.heard + IDLE);
             tokio::select! {
                 biased;
-                _ = wait(self.tail) => return Piece::End,
                 _ = wait(self.deadline.filter(|_| active)) => return Piece::Error(Failed::Slow),
                 _ = wait(comment) => {
                     self.comment=Some(Instant::now()+if passing {OPEN} else {HELD});
@@ -202,7 +209,8 @@ impl Reader {
                 part = self.source.chunk() => match part {
                     Ok(Some(b)) => {self.chunk=b; self.heard=Instant::now();}
                     ended => {self.eof=true;self.broken=ended.is_err();}
-                }
+                },
+                _ = wait(self.tail) => return Piece::End,
             }
         }
     }

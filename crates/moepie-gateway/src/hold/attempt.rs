@@ -231,7 +231,7 @@ impl Attempt {
                 Fault::whole(self.rules.vendor, self.status, &self.headers, &b, v)
             }
             Err(_) if error || marked => fault(self.rules.vendor, self.status, &self.headers, &b),
-            Err(_) if self.rules.whole && !b.is_empty() => {
+            Err(_) if self.reader.declared_stream || self.rules.whole && !b.is_empty() => {
                 return self.failure(Failed::Cut, None, b, alive.committed()).into();
             }
             Err(_) => None,
