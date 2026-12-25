@@ -95,6 +95,8 @@ fn copy_and_mask() {
     assert!(s.copy(&k.key.id).unwrap().secret() == raw);
     assert!(s.named(raw).unwrap() && !s.named("unknown-value").unwrap());
     assert!(s.named(first.secret()).unwrap());
+    assert!(s.add(" ", NewKey::Generated).is_err());
+    assert!(s.add(&"中".repeat(121), NewKey::Generated).is_err());
     let duplicate = s.add("other", NewKey::Custom(raw)).unwrap_err();
     let dump = format!("{info:?} {k:?} {:?} {duplicate:?} {duplicate}", who(&s, &k));
     assert!(!dump.contains(raw));
@@ -116,6 +118,16 @@ fn copy_and_mask() {
     );
     edit(&s, &k, Edit::Move(0)).unwrap();
     assert_eq!(s.list().unwrap().keys[0].id, k.key.id);
+    edit(&s, &k, Edit::Enabled(false)).unwrap();
+    let rotated = s.rotate(&k.key.id, &s.list().unwrap().revision).unwrap();
+    assert!(rotated.key.off && rotated.secret().starts_with(PREFIX));
+    assert!(!s.named(raw).unwrap());
+    assert_eq!(s.check(raw, NOW).unwrap_err(), Denied::Unknown);
+    assert!(matches!(
+        s.check(rotated.secret(), NOW),
+        Err(Denied::Refused(_))
+    ));
+    assert_eq!(who(&s, &first).key_id, first.key.id);
     let mut bad = data(&h);
     bad["keys"][0]["key"]["limits"] = json!([{"period":raw,"tokens":12}]);
     replace(&h, &bad);
@@ -341,8 +353,9 @@ fn expiry_and_pruning() {
     assert!(s.still_valid(&w, NOW + MIN_TTL - Duration::from_nanos(1)));
     assert!(matches!(
         s.check(child.secret(), NOW + MIN_TTL),
-        Err(Denied::Refused(_))
+        Err(Denied::Refused(why)) if why.contains("expired at 1970-01-01T00:01:00Z")
     ));
+    assert!(!s.on(&child.key.id, NOW + MIN_TTL));
     assert!(!s.still_valid(&w, NOW + MIN_TTL));
     assert!(edit(&s, &child, Edit::Issues(true)).is_err());
     assert_eq!(s.prune(NOW + Duration::from_secs(3659)).unwrap(), 0);
@@ -409,6 +422,10 @@ fn issuer_changes_immediately() {
 fn revoke_only_own() {
     let (_h, s, k) = setup();
     let p = issuer(&s, &k);
+    edit(&s, &k, Edit::Models(strings(&["a/*"]))).unwrap();
+    let inherited = s.issue(Some(&p), request(), NOW).unwrap();
+    assert_eq!(who(&s, &inherited).models, ["a/*"]);
+    s.revoke_issued(&inherited.key.id, Some(&p), NOW).unwrap();
     let q = issuer(&s, &s.add("other", NewKey::Generated).unwrap());
     let a = s.issue(Some(&p), request(), NOW).unwrap();
     let b = s.issue(Some(&q), request(), NOW).unwrap();

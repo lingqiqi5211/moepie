@@ -96,8 +96,8 @@ fn identity(record: &Record, records: &[Record], now: Timestamp) -> Result<Ident
     if k.off {
         return Err(Denied::Refused("gateway key disabled".into()));
     }
-    if !k.active(now) {
-        return Err(Denied::Refused("gateway key expired".into()));
+    if let Some(end) = k.expires.filter(|end| now >= *end) {
+        return Err(Denied::Refused(format!("gateway key expired at {end}")));
     }
     let mut who = Identity {
         key_id: k.id.clone(),
