@@ -283,19 +283,30 @@ fn refresh_list(
     {
         return Err(FetchError::Conflict);
     }
-    result
-        .apply(
-            &file,
-            p,
-            old,
-            &frame.generation.settings.preferences,
-            &frame.db,
-        )
-        .map_err(|_| FetchError::Conflict)?;
+    commit_pair(&cache, stop, || {
+        result
+            .apply(
+                &file,
+                p,
+                old,
+                &frame.generation.settings.preferences,
+                &frame.db,
+            )
+            .map_err(|_| FetchError::Conflict)?;
+        Ok(result.live)
+    })
+}
+
+fn commit_pair(
+    cache: &LiveCache,
+    stop: &Stop,
+    apply: impl FnOnce() -> Result<moepie_core::catalog::Live, FetchError>,
+) -> Result<(), FetchError> {
+    // Once apply has committed, shutdown must drain the matching baseline.
     if stopping(stop) {
         return Err(FetchError::Conflict);
     }
-    cache.store(result.live)
+    cache.store(apply()?)
 }
 
 /// Keep alongside the listener's RestTable under the same lock. `due` on

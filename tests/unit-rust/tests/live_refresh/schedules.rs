@@ -1,6 +1,51 @@
 use super::*;
 use moepie_core::providers::ProviderSet;
 
+#[test]
+fn a_committed_provider_keeps_its_listing_during_shutdown() {
+    use moepie_core::{
+        catalog::{Live, Model},
+        gateway_settings::Inputs,
+    };
+    let root = std::env::temp_dir().join(format!("live-pair-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    Inputs::initialize(&root, Default::default()).unwrap();
+    let path = root.join("v2/providers.json");
+    let file = ProviderFile::open(&path).unwrap();
+    let mut p = ProviderSettings::new("p");
+    p.endpoints.chat = Some("http://127.0.0.1/v1".into());
+    let set = file.insert(p).unwrap();
+    let cache = LiveCache::new(&root.join("v2"), "p");
+    let (sender, stop) = watch::channel(());
+    let live = Live {
+        fetched_at: Some(Timestamp::UNIX_EPOCH.to_string()),
+        models: vec![Model {
+            id: "added".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let result = commit_pair(&cache, &stop, || {
+        file.update("p", &set.get("p").unwrap().revision(), |row| {
+            row.models.push("added".into());
+            Ok(())
+        })
+        .unwrap();
+        drop(sender);
+        Ok(live)
+    });
+    let saved = cache.load().unwrap();
+    let providers = file.reload().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(providers.get("p").unwrap().models, ["added"]);
+    assert_eq!(result, Ok(()));
+    assert_eq!(saved.unwrap().value.models[0].id, "added");
+    assert_eq!(
+        commit_pair(&cache, &stop, || panic!("already stopped")),
+        Err(FetchError::Conflict)
+    );
+}
+
 #[tokio::test]
 async fn disabled_rows_never_allocate_a_schedule() {
     use moepie_core::{clock::SystemClock, gateway_settings::Inputs};
