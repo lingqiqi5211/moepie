@@ -22,7 +22,7 @@ enum Action {
 }
 use Action::*;
 use Protocol::*;
-use Vendor::*;
+use Vendor::{Ark, Azure, Bedrock, Cline, DeepSeek, Kimi, Local, Mantle, Mistral, OpenAi, Other};
 const ACTIONS: &[(Vendor, Protocol, Action)] = &[
     (DeepSeek, Chat, LegacyTokens),
     (Azure, Chat, CompletionTokens),

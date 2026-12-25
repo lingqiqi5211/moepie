@@ -13,7 +13,7 @@ pub enum Auth {
 
 impl Rules<'_> {
     pub fn fast(self, body: &[u8]) -> bool {
-        self.host == "api.anthropic.com"
+        self.vendor == Vendor::Anthropic
             && serde_json::from_slice::<crate::messages::Fields>(body)
                 .is_ok_and(|f| crate::messages::field(&f, "speed") == "fast")
     }
@@ -23,11 +23,7 @@ impl Rules<'_> {
                 Vendor::Azure | Vendor::Bedrock | Vendor::Mantle | Vendor::Anthropic,
                 Protocol::Messages,
             ) => Auth::ApiKey,
-            (_, Protocol::Messages)
-                if self.host == "anthropic.com" || self.host.ends_with(".anthropic.com") =>
-            {
-                Auth::ApiKey
-            }
+            (_, Protocol::Messages) if crate::vendor::anthropic_domain(self.host) => Auth::ApiKey,
             (_, Protocol::Messages) => Auth::Both,
             (Vendor::Azure, _) => Auth::Azure,
             (_, Protocol::Gemini) => Auth::Google,
@@ -39,11 +35,11 @@ impl Rules<'_> {
             .then(|| "/api/coding/paas/v4/chat/completions".into())
     }
     pub(super) fn reviewed(self) -> bool {
-        self.host == "api.anthropic.com" || self.model.is_empty() || anthropic_model(self.model)
+        self.vendor == Vendor::Anthropic || self.model.is_empty() || anthropic_model(self.model)
     }
     pub fn betas<'b>(self, lines: impl IntoIterator<Item = &'b str>, fast: bool) -> Vec<&'b str> {
         let mut result = Vec::new();
-        let extra = (fast && self.host == "api.anthropic.com").then_some("fast-mode-2026-02-01");
+        let extra = (fast && self.vendor == Vendor::Anthropic).then_some("fast-mode-2026-02-01");
         for mut b in lines
             .into_iter()
             .flat_map(|s| s.split(','))
@@ -56,7 +52,7 @@ impl Rules<'_> {
             {
                 continue;
             }
-            if matches!(self.vendor, Vendor::Bedrock | Vendor::Mantle) {
+            if self.vendor.is_bedrock() {
                 match b {
                     "advanced-tool-use-2025-11-20" => b = "tool-search-tool-2025-10-19",
                     "prompt-caching-scope-2026-01-05" | "redact-thinking-2026-02-12" => continue,

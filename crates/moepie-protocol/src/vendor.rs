@@ -49,6 +49,9 @@ fn domain(host: &str, suffix: &str) -> bool {
     host == suffix || host.strip_suffix(suffix).is_some_and(|s| s.ends_with('.'))
 }
 
+const OPENAI_API: &str = "api.openai.com";
+const XAI_API: &str = "api.x.ai";
+const CHATGPT: &str = "chatgpt.com";
 const AZURE_OPENAI: &str = ".openai.azure.com";
 const AZURE_AI: &str = ".services.ai.azure.com";
 
@@ -68,7 +71,34 @@ pub fn decision_maas(host: &str) -> bool {
 }
 
 pub fn openai_api(host: &str) -> bool {
-    host == "api.openai.com"
+    host == OPENAI_API
+}
+
+pub(crate) fn openai_api_domain(host: &str) -> bool {
+    domain(host, OPENAI_API)
+}
+
+pub(crate) fn anthropic_domain(host: &str) -> bool {
+    domain(host, "anthropic.com")
+}
+
+pub(crate) fn deepseek_subdomain(host: &str) -> bool {
+    host.ends_with(".deepseek.com")
+}
+
+pub(crate) fn ark_beijing(host: &str) -> bool {
+    host == "ark.cn-beijing.volces.com"
+}
+
+pub(crate) fn chatgpt(host: &str) -> bool {
+    host == CHATGPT
+}
+
+pub(crate) fn excludes_reasoning_replay(host: &str) -> bool {
+    matches!(
+        host,
+        OPENAI_API | CHATGPT | XAI_API | "api.githubcopilot.com"
+    ) || host.ends_with(AZURE_OPENAI)
 }
 
 fn local(host: &str) -> bool {
@@ -90,7 +120,7 @@ impl Vendor {
             "api.anthropic.com" => Anthropic,
             "api.deepseek.com" => DeepSeek,
             "api.kimi.ai" | "api.kimi.com" | "api.moonshot.ai" | "api.moonshot.cn" => Kimi,
-            "api.x.ai" => Xai,
+            XAI_API => Xai,
             "openrouter.ai" => OpenRouter,
             "api.mistral.ai" => Mistral,
             "api.kilo.ai" | "api.kilocode.ai" => Kilo,

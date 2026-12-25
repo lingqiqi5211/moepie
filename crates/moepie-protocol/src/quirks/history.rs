@@ -141,7 +141,9 @@ pub(super) fn responses(rules: Rules<'_>, v: &mut Value) {
         if xai && m["type"] == "reasoning" && m["content"].is_null() {
             remove(m, &["content"]);
         }
-        if matches!(rules.vendor, Vendor::DeepSeek | Vendor::Azure) || rules.host == "chatgpt.com" {
+        if matches!(rules.vendor, Vendor::DeepSeek | Vendor::Azure)
+            || crate::vendor::chatgpt(rules.host)
+        {
             continue;
         }
         let key = match string(&m["type"]) {

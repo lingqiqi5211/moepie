@@ -12,11 +12,11 @@ mod translation;
 pub use body::Options;
 mod headers;
 mod vendor;
+use crate::vendor::{Vendor, ark_beijing, azure, openai_api, openai_api_domain};
 pub use headers::{
     Auth, LITE, bili_header, both_refused, claude_header, codex_header, coding_refused,
 };
 pub use vendor::Rules;
-use vendor::{Vendor, azure};
 
 impl Rules<'_> {
     /// Pass an endpoint host without a preset to test the official API alone.
@@ -25,18 +25,18 @@ impl Rules<'_> {
     }
 
     pub fn is_bedrock(self) -> bool {
-        matches!(self.vendor, Vendor::Bedrock | Vendor::Mantle)
+        self.vendor.is_bedrock()
     }
 
     /// The API and its subdomains, excluding other OpenAI services.
     pub fn is_openai_api(self) -> bool {
-        self.host == "api.openai.com" || self.host.ends_with(".api.openai.com")
+        openai_api_domain(self.host)
     }
 }
 
 pub fn stores_responses(host: &str, path: &str, chat: Option<&str>) -> bool {
-    host == "api.openai.com"
+    openai_api(host)
         || azure(host)
         || chat.is_some_and(azure)
-        || (host == "ark.cn-beijing.volces.com" && path.contains("/api/v3"))
+        || (ark_beijing(host) && path.contains("/api/v3"))
 }

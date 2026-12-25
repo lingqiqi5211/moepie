@@ -1,94 +1,14 @@
 use crate::Protocol;
-use std::net::IpAddr;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Vendor {
-    Other,
-    Local,
-    DeepSeek,
-    Kimi,
-    Ark,
-    MiniMax,
-    DashScope,
-    Mistral,
-    Xai,
-    OpenRouter,
-    Cline,
-    Kilo,
-    OpenCode,
-    Azure,
-    Anthropic,
-    OpenAi,
-    Bedrock,
-    Mantle,
-    Zhipu,
-    Google,
-    SiliconFlow,
-    Nim,
-}
-
-fn domain(host: &str, suffix: &str) -> bool {
-    host == suffix || host.strip_suffix(suffix).is_some_and(|s| s.ends_with('.'))
-}
-
-pub(super) fn azure(name: &str) -> bool {
-    [
-        ".openai.azure.com",
-        ".cognitiveservices.azure.com",
-        ".services.ai.azure.com",
-    ]
-    .iter()
-    .any(|suffix| name.len() > suffix.len() && name.ends_with(suffix))
-}
-
-fn local(host: &str) -> bool {
-    host == "localhost"
-        || host.ends_with(".local")
-        || host
-            .trim_matches(['[', ']'])
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| match ip.to_canonical() {
-                IpAddr::V4(v) => v.is_loopback() || v.is_private(),
-                IpAddr::V6(v) => v.is_loopback() || v.is_unique_local(),
-            })
-}
+pub(super) use crate::vendor::Vendor;
 
 fn identify(h: &str, preset: &str) -> Vendor {
     use Vendor::*;
-    match h {
-        "api.anthropic.com" => return Anthropic,
-        "api.deepseek.com" => return DeepSeek,
-        "api.kimi.ai" | "api.kimi.com" | "api.moonshot.ai" | "api.moonshot.cn" => return Kimi,
-        "api.x.ai" => return Xai,
-        "openrouter.ai" => return OpenRouter,
-        "api.mistral.ai" => return Mistral,
-        "api.kilo.ai" | "api.kilocode.ai" => return Kilo,
-        "api.z.ai" | "open.bigmodel.cn" => return Zhipu,
-        "generativelanguage.googleapis.com" => return Google,
-        "api.siliconflow.cn" | "api.siliconflow.com" => return SiliconFlow,
-        "integrate.api.nvidia.com" => return Nim,
-        _ if azure(h) => return Azure,
-        _ if domain(h, "openai.com") => return OpenAi,
-        _ if domain(h, "cline.bot") => return Cline,
-        _ if domain(h, "opencode.ai") => return OpenCode,
-        _ if h.starts_with("bedrock-runtime.") && h.ends_with(".amazonaws.com") => return Bedrock,
-        _ if h.starts_with("bedrock-mantle.") && h.ends_with(".api.aws") => return Mantle,
-        _ if h.starts_with("ark.") && h.ends_with(".volces.com") => return Ark,
-        _ if ["minimax.io", "minimaxi.com", "minimax.cn"]
-            .iter()
-            .any(|s| domain(h, s)) =>
-        {
-            return MiniMax;
-        }
-        _ if h.starts_with("dashscope") && h.ends_with(".aliyuncs.com")
-            || h.ends_with(".maas.aliyuncs.com")
-            || domain(h, "maas.qianwenaiapi.com")
-            || domain(h, "maas.qwencloudapi.com") =>
-        {
-            return DashScope;
-        }
-        _ => (),
-    }
+    // Catalog-only endpoints used to fall through to the preset, as did local hosts.
+    let fallback = match Vendor::from_host(h) {
+        Local => Local,
+        Other | AiHubMix | Cloudflare | CommandCode | ModelScope | OllamaCloud | PipeLlm => Other,
+        vendor => return vendor,
+    };
     match preset {
         "deepseek" => DeepSeek,
         "azure" => Azure,
@@ -104,8 +24,7 @@ fn identify(h: &str, preset: &str) -> Vendor {
         | "qwencloud"
         | "qwencloud-token-plan" => DashScope,
         s if s.starts_with("moonshot") || s.starts_with("kimi") => Kimi,
-        _ if local(h) => Local,
-        _ => Other,
+        _ => fallback,
     }
 }
 
@@ -148,7 +67,7 @@ impl<'a> Rules<'a> {
     pub fn prefill(self) -> Option<&'static str> {
         let local = self.vendor == Vendor::Local;
         if self.vendor == Vendor::DeepSeek
-            || self.host.ends_with(".deepseek.com")
+            || crate::vendor::deepseek_subdomain(self.host)
             || local && self.deepseek()
         {
             Some("prefix")
