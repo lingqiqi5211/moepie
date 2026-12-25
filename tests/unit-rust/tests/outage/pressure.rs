@@ -1,0 +1,239 @@
+use super::*;
+const DAY: u64 = 86400;
+
+fn flood(table: &mut RestTable, at: Timestamp) {
+    let rest = one(404, "model not found").rest.unwrap();
+    assert_eq!(rest.reason, Reason::Unserved);
+    for i in 0..4097 {
+        let model = format!("unknown-{i}");
+        let t = Target {
+            key: "other",
+            model: &model,
+            ..target()
+        };
+        let when = at + Duration::from_millis(i);
+        table.record(
+            decide(t, 404, "model not found", when, table).rest.unwrap(),
+            when,
+        );
+    }
+}
+
+#[test]
+fn short_rest_survives() {
+    let mut table = RestTable::default();
+    let r = one(529, "overloaded").rest.unwrap();
+    table.record(r.clone(), now());
+    flood(&mut table, now() + secs(1));
+    assert_eq!(
+        table.active(target(), now() + secs(20)).map(|p| p.until),
+        Some(r.until)
+    );
+}
+
+fn climb(table: &mut RestTable, status: u16, body: &str) -> Timestamp {
+    let mut at = now();
+    for i in 1..=4 {
+        let r = decide(target(), status, body, at, table).rest.unwrap();
+        assert_eq!(r.failures, i);
+        table.record(r.clone(), at);
+        at = r.until;
+    }
+    at
+}
+
+#[test]
+fn backoff_survives() {
+    let mut table = RestTable::default();
+    let end = climb(&mut table, 503, "down");
+    flood(&mut table, end - secs(470));
+    let next = decide(target(), 503, "down", end, &table).rest.unwrap();
+    assert_eq!((next.failures, next.until), (5, end + secs(600)));
+}
+
+#[test]
+fn durable_rung_survives() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut table = RestTable::default();
+    let at = climb(&mut table, 402, "out of credit") + secs(DAY);
+    save(&mut table, tmp.path(), at);
+    flood(&mut table, at);
+    let t = Target {
+        key: "second",
+        ..target()
+    };
+    table.record(
+        decide(t, 402, "out of credit", at, &table).rest.unwrap(),
+        at,
+    );
+    save(&mut table, tmp.path(), at);
+    let mut loaded = RestTable::default();
+    loaded.load(tmp.path(), |_| true, at).unwrap();
+    let next = decide(target(), 402, "out of credit", at, &loaded)
+        .rest
+        .unwrap();
+    assert_eq!((next.failures, next.until), (5, at + secs(3 * DAY)));
+}
+
+#[test]
+fn at_capacity_only_expired_slots_are_reused() {
+    let at = now();
+    let mut table = RestTable::default();
+    let example = one(529, "overloaded").rest.unwrap();
+    for n in 0..4097 {
+        let mut r = example.clone();
+        r.key = format!("p{n}/alpha");
+        if n != 0 {
+            r.until = at + secs(60);
+        }
+        table.record(r, at);
+    }
+    assert_eq!(
+        table.get("p0/alpha", at).map(|r| r.until),
+        Some(at + secs(30))
+    );
+    assert!(table.get("p4096/alpha", at).is_none());
+    let mut new = example.clone();
+    new.key = "new/alpha".into();
+    new.until = at + secs(80);
+    table.record(new, at + secs(30));
+    assert_eq!(
+        table.get("new/alpha", at + secs(30)).unwrap().until,
+        at + secs(80)
+    );
+    assert!(table.get("p1/alpha", at + secs(30)).is_some());
+    assert!(!table.needs_save());
+}
+
+#[test]
+fn unknown_names_have_their_own_slots() {
+    let mut table = RestTable::default();
+    let at = now();
+    flood(&mut table, at);
+    assert_eq!(table.size(), 2048);
+    assert!(table.get("other/unknown-1023", at).is_some());
+    assert!(table.get("other/unknown-1024", at).is_none());
+    table.record(one(503, "down").rest.unwrap(), at);
+    let r = decide(target(), 503, "down", at + secs(60), &table)
+        .rest
+        .unwrap();
+    assert_eq!(r.failures, 2);
+    let unknown = Target {
+        key: "other",
+        model: "unknown-0",
+        ..target()
+    };
+    let r = decide(unknown, 404, "model not found", at + secs(60), &table)
+        .rest
+        .unwrap();
+    assert_eq!(r.failures, 2);
+    table.record(r.clone(), at + secs(60));
+    table.undo(&r);
+    assert_eq!(
+        decide(unknown, 404, "model not found", at + secs(60), &table)
+            .rest
+            .unwrap()
+            .failures,
+        2
+    );
+    table.success(unknown, at + secs(60));
+    assert_eq!(
+        decide(unknown, 404, "model not found", at + secs(60), &table)
+            .rest
+            .unwrap()
+            .failures,
+        1
+    );
+}
+
+#[test]
+fn retained_credit_expires_after_the_last_day() {
+    let mut table = RestTable::default();
+    let end = climb(&mut table, 402, "out of credit");
+    let at = end + secs(35 * DAY);
+    let tmp = tempfile::tempdir().unwrap();
+    save(&mut table, tmp.path(), at);
+    table.success(
+        Target {
+            key: "other",
+            ..target()
+        },
+        at,
+    );
+    assert!(!table.needs_save());
+    assert_eq!(
+        decide(target(), 402, "out of credit", at, &table)
+            .rest
+            .unwrap()
+            .failures,
+        5
+    );
+    let later = at + Duration::from_nanos(1);
+    table.success(
+        Target {
+            key: "other",
+            ..target()
+        },
+        later,
+    );
+    assert!(table.needs_save());
+    assert_eq!(
+        decide(target(), 402, "out of credit", later, &table)
+            .rest
+            .unwrap()
+            .failures,
+        1
+    );
+}
+
+#[test]
+fn oversize_file_is_not_partially_loaded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("rests.json");
+    let entry = serde_json::json!({"until":now().to_string(),"status":402,"why":"credit","by":"credit","failures":4});
+    let data: serde_json::Map<_, _> = (0..4097)
+        .map(|i| (format!("k{i}"), entry.clone()))
+        .collect();
+    let bytes = serde_json::to_vec(&data).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let mut table = RestTable::default();
+    assert_eq!(
+        table.load(tmp.path(), |_| true, now()).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    assert_eq!(table.size(), 0);
+    assert!(!table.needs_save());
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+    table.load(tmp.path(), |id| id != "k0", now()).unwrap();
+    assert_eq!(table.size(), 4096);
+    table.record(one(429, "too many requests").rest.unwrap(), now());
+    assert!(table.active(target(), now()).is_none());
+    let t = Target {
+        key: "k1",
+        ..target()
+    };
+    let next = decide(t, 402, "out of credit", now(), &table).rest.unwrap();
+    assert_eq!(next.failures, 5);
+    table.record(next, now());
+    assert_eq!(table.get("k1", now()).unwrap().failures, 5);
+}
+
+#[test]
+fn transient_pressure_never_writes() {
+    for damaged in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("rests.json");
+        if damaged {
+            std::fs::write(&path, b"{").unwrap();
+        }
+        let mut table = RestTable::default();
+        table.load(tmp.path(), |_| true, now()).unwrap();
+        flood(&mut table, now());
+        save(&mut table, tmp.path(), now() + secs(5));
+        assert_eq!(std::fs::read(&path).ok(), damaged.then(|| b"{".to_vec()));
+        let later = now() + secs(36 * DAY);
+        table.success(target(), later);
+        save(&mut table, tmp.path(), later);
+        assert_eq!(std::fs::read(path).ok(), damaged.then(|| b"{".to_vec()));
+    }
+}

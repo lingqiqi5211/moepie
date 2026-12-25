@@ -193,16 +193,17 @@ fn unknown_models_do_not_pile_up() {
         // One entry, one failure count and one slow run each.
         assert!(table.size() <= 3 * 4096 + 1, "{}", table.size());
     }
-    // The newest and the longest rests are the ones that stay.
-    let newest = Target {
+    // All slots are still active. New names cannot take one away.
+    let model = Target {
         key: "provider",
-        model: "unknown-19999",
+        model: "unknown-0",
         ..target()
     };
-    let r = table.active(newest, at).unwrap().clone();
+    assert!(table.get("provider/unknown-19999", at).is_none());
+    let r = table.active(model, at).unwrap().clone();
     assert_eq!(table.active(target(), at).unwrap().until, credit.until);
     // Its next failure climbs on, and a month of silence forgets it.
-    let next = decide(newest, 404, "model not found", r.until, &table);
+    let next = decide(model, 404, "model not found", r.until, &table);
     assert_eq!(next.rest.unwrap().failures, 2);
     let later = at + secs(36 * 86400);
     table.success(target(), later);

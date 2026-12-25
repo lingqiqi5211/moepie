@@ -98,10 +98,22 @@ impl RestTable {
         known: impl Fn(&str) -> bool,
         now: Timestamp,
     ) -> io::Result<()> {
+        let mut restored = Vec::new();
         for (key, v) in read(&dir.join("rests.json"))? {
-            if let Some(r) = Rest::restore(&key, &v, now, &known) {
-                self.entries.entry(key).or_insert(r);
+            if !self.entries.contains_key(&key)
+                && let Some(r) = Rest::restore(&key, &v, now, &known)
+            {
+                restored.push(r);
             }
+        }
+        if self.entries.len() + restored.len() > table::MOST {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "too many durable rests",
+            ));
+        }
+        for r in restored {
+            self.insert(r);
         }
         Ok(())
     }

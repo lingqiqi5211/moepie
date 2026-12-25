@@ -303,12 +303,7 @@ impl Rest {
         });
         self.by = By::Backoff;
         for k in keys {
-            let n = table
-                .failures
-                .get(&k)
-                .map_or(0, |(_, n)| *n)
-                .saturating_add(u32::from(!again))
-                .max(1);
+            let n = table.failures(&k).saturating_add(u32::from(!again)).max(1);
             if !again {
                 self.counted.push((k.clone(), n))
             }

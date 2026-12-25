@@ -4,6 +4,8 @@ mod blame;
 mod cases;
 #[path = "outage/edges.rs"]
 mod edges;
+#[path = "outage/pressure.rs"]
+mod pressure;
 #[path = "outage/redaction.rs"]
 mod redaction;
 #[path = "outage/relay.rs"]
