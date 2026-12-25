@@ -278,11 +278,15 @@ impl Session {
     }
 }
 
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/post_headers.rs"]
+mod tests;
+
 fn post_headers(source: &HeaderMap) -> HeaderMap {
     // Only the per-request protocol options used by the HTTP handlers. Never
     // forward a socket upgrade, a browser cookie or caller credentials.
     let mut headers = HeaderMap::new();
-    for key in ["anthropic-version", "anthropic-beta"] {
+    for key in crate::lineage::allowed().chain(["anthropic-version", "anthropic-beta"]) {
         for value in source.get_all(key) {
             headers.append(key, value.clone());
         }
