@@ -168,26 +168,27 @@ async fn inspect(mut response: Response, test: fn(u16, &[u8]) -> bool) -> (Respo
     let status = response.status();
     let mut raw = Vec::new();
     let read = async {
-        while let Some(chunk) = response.chunk().await.ok()? {
-            if chunk.len() > 65536 - raw.len() {
-                return None;
+        while let Ok(Some(chunk)) = response.chunk().await {
+            let take = chunk.len().min(65536 - raw.len());
+            raw.extend_from_slice(&chunk[..take]);
+            if raw.len() == 65536 {
+                break;
             }
-            raw.extend_from_slice(&chunk);
         }
-        Some(())
     };
-    if !matches!(
-        tokio::time::timeout(Duration::from_secs(5), read).await,
-        Ok(Some(()))
-    ) {
-        raw.clear();
-    }
+    // A timeout or disconnect still leaves a useful diagnostic prefix.
+    let _ = tokio::time::timeout(Duration::from_secs(5), read).await;
     let retry = test(status.as_u16(), &raw);
     let mut r = axum::http::Response::new(reqwest::Body::from(raw));
     *r.headers_mut() = std::mem::take(response.headers_mut());
+    r.headers_mut().remove(axum::http::header::CONTENT_LENGTH);
     *r.status_mut() = status;
     (r.into(), retry)
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit-rust/src/negotiation.rs"]
+mod tests;
 
 impl Learned {
     pub(super) async fn send(

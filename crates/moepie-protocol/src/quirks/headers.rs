@@ -250,7 +250,10 @@ pub fn coding_refused(status: u16, body: &[u8]) -> bool {
     status == 429
         && serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|v| {
             let e = &v["error"];
-            let code = e.get("code").unwrap_or(&e["type"]);
+            let code = e
+                .get("code")
+                .or_else(|| e.get("type"))
+                .unwrap_or(&v["code"]);
             code == 1113 || code == "1113"
         })
 }

@@ -115,6 +115,7 @@ fn coding_plan_requires_exact_host_path_and_balance_code() {
     }
     let body = br#"{"error":{"code":"1113"}}"#;
     assert!(coding_refused(429, body));
+    assert!(coding_refused(429, br#"{"code":1113}"#));
     assert!(!coding_refused(401, body));
     assert!(!coding_refused(429, br#"{"error":{"code":1302}}"#));
 }
