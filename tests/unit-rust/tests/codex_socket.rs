@@ -131,7 +131,9 @@ fn quota_header_precedence_and_invalid_values() {
 #[tokio::test]
 async fn limits_heard() {
     let now = Timestamp::from_second(100).unwrap();
-    let body = format!("event: msg\ndata: x\n\ndata: {EVENT}\r\n\r\ndata: {EVENT}\n\n");
+    let body = format!(
+        "event: msg\ndata: {{\"type\":\"response.created\"}}\n\ndata: {EVENT}\r\n\r\ndata: {EVENT}\n\n"
+    );
     let mut h = HeaderMap::new();
     let mut v: Value = serde_json::from_str(EVENT).unwrap();
     limits::fill(&mut h, &v);

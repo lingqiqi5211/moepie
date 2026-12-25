@@ -20,6 +20,10 @@ const IDLE: Duration = Duration::from_secs(600);
 const AGE: Duration = Duration::from_secs(55 * 60);
 const CAP: usize = 32;
 const HINTS: usize = 256;
+
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/tests/codex_socket/hints.rs"]
+mod tests;
 pub(super) type Key = [u8; 32];
 pub(super) type Wire = WebSocketStream<reqwest::Upgraded>;
 
