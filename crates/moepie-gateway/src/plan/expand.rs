@@ -126,7 +126,19 @@ struct Output {
     places: HashMap<String, usize>,
 }
 
+// Hold only the current request's authorized pools while a rule can still
+// suspend planning. The public plan never owns them.
+struct PendingGroup<'a> {
+    group: &'a Group,
+    members: Vec<Member>,
+    bundles: HashMap<usize, Bundle>,
+    kept: Option<(usize, String)>,
+}
+
 pub(super) struct Expansion<'a> {
+    pub ruled: bool,
+    pub owner: Option<affinity::Answer>,
+    pending: Option<PendingGroup<'a>>,
     pub generation: &'a Generation,
     pub view: &'a View<'a>,
     pub facts: RuleRequest,
@@ -162,6 +174,9 @@ impl<'a> Expansion<'a> {
             view,
             protocol,
             facts,
+            ruled: false,
+            owner: None,
+            pending: None,
             root: None,
             output: Output::default(),
             denied: false,
@@ -267,7 +282,8 @@ impl<'a> Expansion<'a> {
                 let mut hold = b
                     .slots
                     .into_iter()
-                    .find(|s| s.skip.is_none())
+                    .filter(|s| s.skip.is_none())
+                    .max_by_key(|s| self.owner.as_ref().is_some_and(|o| o.key == s.key))
                     .unwrap_or_else(|| Slot::new(p.id.clone(), Credential::None, 1));
                 hold.exclude(
                     Skip::Capped,
@@ -415,19 +431,7 @@ impl<'a> Expansion<'a> {
             self.add(scheduler, None, &[direct_member(p, m)], true);
         }
     }
-    pub fn add(
-        &mut self,
-        scheduler: &mut Scheduler,
-        g: Option<&'a Group>,
-        ms: &[Member],
-        fallback: bool,
-    ) {
-        if ms.is_empty() {
-            return;
-        }
-        if !fallback {
-            self.root = g;
-        }
+    fn authorized(&mut self, ms: &[Member]) -> (Vec<Member>, HashMap<usize, Bundle>) {
         // Filter before even a paused rule can add an unauthorized name.
         let groups = &self.generation.groups;
         let mut bundles = HashMap::new();
@@ -449,15 +453,41 @@ impl<'a> Expansion<'a> {
             bundles.insert(m.at, b);
             members.push(m.clone());
         }
+        (members, bundles)
+    }
+    pub fn add(
+        &mut self,
+        scheduler: &mut Scheduler,
+        g: Option<&'a Group>,
+        ms: &[Member],
+        fallback: bool,
+    ) {
+        if ms.is_empty() {
+            return;
+        }
+        if !fallback {
+            self.root = g;
+        }
+        let (members, bundles) = self.authorized(ms);
         let Some(first) = members.first() else {
             return;
         };
         let input = &self.view.planning;
         let work: &Self = self;
+        let defer =
+            self.ruled && self.view.session.is_some() && input.mode == routes::Mode::Advance;
         let mut plan = if let Some(group) = g {
-            scheduler.group(group, &members, &self.facts, input, |m| {
-                bundles[&m.at].pool(work)
-            })
+            let preview = Planning {
+                mode: routes::Mode::Peek,
+                ..*input
+            };
+            scheduler.group(
+                group,
+                &members,
+                &self.facts,
+                if defer { &preview } else { input },
+                |m| bundles[&m.at].pool(work),
+            )
         } else {
             scheduler.provider(first, bundles[&first.at].pool(self), input)
         };
@@ -500,6 +530,38 @@ impl<'a> Expansion<'a> {
             }
         }
         self.output.core.rows.append(&mut plan.rows);
+        if defer && let Some(group) = g {
+            self.pending = Some(PendingGroup {
+                group,
+                members,
+                bundles,
+                kept: None,
+            });
+        }
+    }
+    pub fn retain_for_advance(&mut self, kept: Option<usize>, order: &[Candidate]) {
+        if let Some(pending) = &mut self.pending
+            && let Some(i) = kept
+        {
+            let row = &order[i].row;
+            pending.kept = Some((row.member.at, row.key.clone()));
+        }
+    }
+    // Repeat only the scheduler pass, under the same exclusive borrow. Its
+    // Advance rows carry the probe/weight bookkeeping absent from a preview.
+    pub fn advance(&mut self, scheduler: &mut Scheduler) {
+        let Some(p) = self.pending.take() else { return };
+        let plan = scheduler.group(p.group, &p.members, &self.facts, &self.view.planning, |m| {
+            p.bundles[&m.at].pool(self)
+        });
+        if let Some((at, key)) = p.kept
+            && let Some(i) = plan
+                .rows
+                .iter()
+                .position(|r| r.member.at == at && r.key == key)
+        {
+            scheduler.kept(&plan, i);
+        }
     }
     fn defer(&mut self, scheduler: &Scheduler, b: &Bundle, s: routes::Skipped) {
         let mut left = left(&s);
@@ -566,7 +628,10 @@ impl<'a> Expansion<'a> {
         result.left = std::mem::take(&mut self.output.left);
         result.unlisted = std::mem::take(&mut self.output.unlisted);
     }
-    pub fn strict(&mut self, owner: &affinity::Answer, result: &mut Plan) {
+    pub fn strict(&mut self, result: &mut Plan) {
+        let Some(owner) = self.owner.as_ref() else {
+            return;
+        };
         match owner.strict(&result.order, &self.output.capped, &self.output.held) {
             affinity::Strict::Ordinary => {}
             affinity::Strict::Restore(indices) => {

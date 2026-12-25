@@ -71,6 +71,11 @@ func TestSessionReference(t *testing.T) {
 		if busy {
 			pl.order[1].Busy = 1
 		}
+		scope := "group/root"
+		if words := firstWords(req); words != "" {
+			scope += "|" + words
+		}
+		ruled := stickKey(scope, h, body)
 		k := stickKey("p", h, body)
 		owner := []string{"a", "b", "b", "gone", ""}[r.Intn(5)]
 		sticks.m = map[string]stick{}
@@ -82,7 +87,7 @@ func TestSessionReference(t *testing.T) {
 		md := requestSessionMetadata(h, body)
 		kind := requestCallKind(h, md)
 		p := []provider.Provider{{ID: "p", Chat: "https://relay.invalid"}, {ID: "p", Preset: "openai", Chat: "https://api.openai.com"}, {ID: "p", Preset: "deepseek", Chat: "https://api.deepseek.com"}, {ID: "p", Chat: "https://bedrock-runtime.region.amazonaws.com"}}[r.Intn(4)]
-		if err := enc.Encode(map[string]any{"protocol": c.pr, "body": string(body), "headers": h, "kind": kind, "parent": titleParentSession(h, md, kind), "turnid": md.Turn, "id": k, "prompt": cacheKeyOf(h, req), "preset": p.Preset, "url": p.Chat, "eligible": ownCacheKey(p), "mode": mode, "routing": routing, "fallback": fallback, "busy": busy, "age": age, "cache": cache, "owner": owner, "turn": a.Turn, "within": a.Within, "why": a.Why, "kept": a.Kept, "first": order[0].rest, "count": len(order)}); err != nil {
+		if err := enc.Encode(map[string]any{"protocol": c.pr, "body": string(body), "headers": h, "kind": kind, "parent": titleParentSession(h, md, kind), "turnid": md.Turn, "id": k, "ruled": ruled, "prompt": cacheKeyOf(h, req), "preset": p.Preset, "url": p.Chat, "eligible": ownCacheKey(p), "mode": mode, "routing": routing, "fallback": fallback, "busy": busy, "age": age, "cache": cache, "owner": owner, "turn": a.Turn, "within": a.Within, "why": a.Why, "kept": a.Kept, "first": order[0].rest, "count": len(order)}); err != nil {
 			t.Fatal(err)
 		}
 	}

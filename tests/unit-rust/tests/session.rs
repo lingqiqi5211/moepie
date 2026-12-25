@@ -101,6 +101,35 @@ fn identify(proto: Protocol, body: &str) -> Session {
 }
 
 #[test]
+fn ruled_openings_and_paths_are_distinct() {
+    let image = |id: &str| {
+        let body = format!(
+            r#"{{"messages":[{{"role":"user","content":[{{"type":"image_url","image_url":{{"url":"{id}"}}}}]}}]}}"#
+        );
+        Session::identify(&HeaderMap::new(), body.as_bytes(), &Request::default())
+    };
+    let route = |s: Session| s.routing_key("caller", "group/team", true);
+    assert_ne!(route(image("one")), route(image("two")));
+}
+
+#[test]
+fn nested_history_is_local_to_its_parent() {
+    let s = session("main");
+    let nested = |parent: &str| s.rule_path_key("caller", parent, &["inner".into()]);
+    assert_ne!(nested("root-a"), nested("root-b"));
+    assert_ne!(nested("root-a"), s.rule_key("caller", "inner"));
+    assert_ne!(nested("root-a"), s.rule_key("caller", "root-a"));
+    assert_ne!(
+        nested("root-a"),
+        s.rule_path_key("caller", "root-a", &["other".into()])
+    );
+    assert_ne!(
+        nested("root-a"),
+        s.rule_path_key("other", "root-a", &["inner".into()])
+    );
+}
+
+#[test]
 fn native_scope_and_agents() {
     let lead = session("main");
     let key = lead.key("one", "scope");

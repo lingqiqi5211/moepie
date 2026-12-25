@@ -31,6 +31,8 @@ pub struct SessionKey {
     pub(crate) scope: [u8; 32],
     pub(crate) conversation: [u8; 32],
     pub(crate) lead: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) lead_scope: Option<[u8; 32]>,
 }
 
 /// Raw ancestry is request-local. Do not log or serialize this structure.
@@ -125,6 +127,27 @@ impl Session {
         self.scoped(key_id, scope, self.conversation)
     }
 
+    /// Opening words partition ruled routes, never the conversation digest
+    /// or the scope used to look up the lead of a subagent.
+    pub fn routing_key(&self, key_id: &str, scope: &str, ruled: bool) -> SessionKey {
+        let mut key = self.key(key_id, scope);
+        if ruled {
+            key.lead_scope = Some(key.scope);
+            key.scope = digest(&[&key.scope, &self.words]);
+        }
+        key
+    }
+
+    /// Include every ancestor, even the groups without rules. Each path
+    /// component is length-delimited, just like the other identity fields.
+    pub fn rule_path_key(&self, key_id: &str, root: &str, nested: &[String]) -> SessionKey {
+        let mut key = self.rule_key(key_id, root);
+        for group in nested {
+            key.scope = digest(&[b"nested", &key.scope, group.as_bytes()]);
+        }
+        key
+    }
+
     pub fn rule_key(&self, key_id: &str, group: &str) -> SessionKey {
         self.scoped(
             key_id,
@@ -144,6 +167,7 @@ impl Session {
             scope,
             conversation,
             lead,
+            lead_scope: None,
         }
     }
 

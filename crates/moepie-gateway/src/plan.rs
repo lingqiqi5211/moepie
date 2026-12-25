@@ -4,14 +4,18 @@ mod expand;
 mod explain;
 mod rules;
 
-use crate::{affinity, live::Generation, session::Session};
+use crate::{
+    affinity,
+    live::Generation,
+    session::{Session, SessionKey},
+};
 use expand::Expansion;
 use moepie_core::{
     access::Identity,
     allowance::Allowance,
     providers::{ProviderKey, ProviderSet, ProviderSettings},
     routes::{
-        self, PlanRow, Planning, RuleHit, Scheduler, Skip, TimeZone,
+        self, PlanRow, Planning, Scheduler, Skip, TimeZone,
         groups::{Group, Member, Policy, RuleRequest},
     },
 };
@@ -56,7 +60,41 @@ pub struct Plan {
     /// Context-limited alternatives retained for the attempt loop.
     pub small: Vec<Candidate>,
     pub affinity: Option<affinity::Decision>,
-    pub rules: Vec<(String, RuleHit)>,
+    pub routing_key: Option<SessionKey>,
+    pub rules: Vec<AppliedRule>,
+}
+
+pub struct AppliedRule {
+    pub path: Vec<String>,
+    pub key: Option<SessionKey>,
+    pub decision: affinity::RuleDecision,
+}
+
+/// Request-local classifier output. An empty value means no classifier was needed.
+#[derive(Default)]
+pub struct Classification {
+    pub intent: String,
+    pub effort: String,
+}
+
+#[derive(Debug)]
+pub struct RuleNeed {
+    pub path: Vec<String>,
+    pub key: SessionKey,
+    pub group: Group,
+    pub members: Vec<Member>,
+    pub facts: RuleRequest,
+}
+
+#[derive(Debug)]
+pub enum PlanError {
+    Refused(NoRoute),
+    Need(Box<RuleNeed>),
+}
+impl From<NoRoute> for PlanError {
+    fn from(value: NoRoute) -> Self {
+        Self::Refused(value)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -185,83 +223,129 @@ pub struct View<'a> {
     pub identity: Option<&'a Identity>,
     pub session: Option<(&'a Session, &'a affinity::Affinity)>,
     pub facts: RuleRequest,
-    /// Already decided turns, keyed by canonical group ID.
-    pub turns: HashMap<String, RuleHit>,
+    /// Classifier results for this request only, indexed by RuleNeed.path.
+    pub turns: HashMap<Vec<String>, Classification>,
 }
 
-pub fn plan(
-    generation: &Generation,
-    scheduler: &mut Scheduler,
-    view: &View<'_>,
+pub struct Target<'a> {
+    pub name: String,
+    pub target: String,
+    pub effort: String,
+    pub root: Option<(&'a Group, &'a [Member])>,
+}
+
+/// Resolve spelling and stand-ins without touching the scheduler or session.
+/// This is internal discovery. Authorization still happens in plan.
+pub fn resolve<'a>(
+    generation: &'a Generation,
+    directory: &Directory,
     ask: &Query<'_>,
-) -> Result<Plan, NoRoute> {
-    if !Arc::ptr_eq(&generation.providers, &view.directory.source)
-        || !Arc::ptr_eq(&generation.groups, &view.directory.groups)
+) -> Result<Target<'a>, NoRoute> {
+    if !Arc::ptr_eq(&generation.providers, &directory.source)
+        || !Arc::ptr_eq(&generation.groups, &directory.groups)
     {
         return Err(explain::error(503, "provider snapshot unavailable"));
     }
-    let (name, effort) = rules::name(generation, view.directory, ask)?;
+    let (name, effort) = rules::name(generation, directory, ask)?;
     let groups = &generation.groups;
     let target = groups
         .group_for(&name)
         .or_else(|| groups.stand_in(&name).map(str::to_owned))
         .unwrap_or_else(|| name.clone());
+    let root = groups.find(&target);
+    Ok(Target {
+        name,
+        target,
+        effort,
+        root,
+    })
+}
+
+/// A missing classification returns just the reached path. Fill view.turns
+/// outside the scheduler lock and retry, even if Advance saw a new leader.
+pub fn plan(
+    generation: &Generation,
+    scheduler: &mut Scheduler,
+    view: &View<'_>,
+    ask: &Query<'_>,
+) -> Result<Plan, PlanError> {
+    let Target {
+        name,
+        target,
+        effort,
+        root,
+    } = resolve(generation, view.directory, ask)?;
+    let groups = &generation.groups;
     let facts = rules::facts(view, ask);
     let mut work = Expansion::new(generation, view, ask.protocol, facts);
     let mut result = Plan {
         asked_effort: effort,
         ..Default::default()
     };
-    let root = groups.find(&target);
     let (mode, routing) = if let Some((group, members)) = root {
         if view
             .identity
             .is_some_and(|who| !who.allows_group(groups, group, members))
         {
-            return Err(explain::denied(false));
+            return Err(explain::denied(false).into());
         }
         if members.is_empty() {
-            return Err(explain::empty(generation, view, &name, group));
+            return Err(explain::empty(generation, view, &name, group).into());
         }
         if members.iter().all(|m| work.decision(m)) {
-            return Err(explain::decision(group, view));
+            return Err(explain::decision(group, view).into());
         }
         result.scope = format!("group/{}", group.id);
+        work.ruled = group.ruled() || members.iter().any(|m| m.via.iter().any(|g| g.ruled()));
+        bind(&mut work, &mut result, &group.affinity);
         work.add(scheduler, Some(group), members, false);
         (group.affinity.clone(), group.routing.clone())
     } else {
         let member = work.direct(&target, &name)?;
         result.scope = member.id.clone();
         let p = &view.directory.providers[&member.provider];
+        let mode: String = expand::setting(p, "affinity");
+        bind(&mut work, &mut result, &mode);
         work.provider(scheduler, &member, p);
-        (
-            expand::setting(p, "affinity"),
-            expand::setting(p, "routing"),
-        )
+        (mode, expand::setting(p, "routing"))
     };
     work.finish(&mut result);
     apply_affinity(&mut work, scheduler, &mut result, (&mode, &routing), root);
     if result.order.is_empty() {
-        return Err(work.refusal(&name, result.left));
+        return Err(work.refusal(&name, result.left).into());
     }
     if let Some((group, members)) = root {
-        rules::apply(&mut result, group, members, &work);
+        rules::apply(&mut result, group, members, &work)?;
     }
     let pin = ask.pin.trim();
-    if !pin.is_empty()
-        && let Err(refusal) = work.pin(&mut result, pin)
-    {
-        // A rejected request never reaches the attempt loop's release path.
-        if view.planning.mode == routes::Mode::Advance
-            && let Some((session, table)) = view.session
-        {
-            table.opened(session.key(view.identity.map_or("", |id| &id.key_id), &result.scope));
-        }
-        return Err(refusal);
+    if !pin.is_empty() {
+        work.pin(&mut result, pin)?;
     }
     rules::roomy(&mut result, &work);
     work.probe(&mut result);
+    if view.planning.mode == routes::Mode::Advance
+        && let (Some((_, table)), Some(key), Some(decision)) =
+            (view.session, result.routing_key, &mut result.affinity)
+    {
+        work.advance(scheduler);
+        table.commit(key, decision, &mut result.rules);
+    }
     Ok(result)
+}
+
+fn bind(work: &mut Expansion<'_>, result: &mut Plan, mode: &str) {
+    let view = work.view;
+    if let Some((session, table)) = view.session {
+        let key = session.routing_key(
+            view.identity.map_or("", |id| &id.key_id),
+            &result.scope,
+            work.ruled,
+        );
+        result.routing_key = Some(key);
+        if mode == "strict" {
+            work.owner = table.get(key, view.planning.now.as_millisecond());
+        }
+    }
 }
 
 fn apply_affinity(
@@ -272,16 +356,11 @@ fn apply_affinity(
     root: Option<(&Group, &[Member])>,
 ) {
     let view = work.view;
-    let Some((session, table)) = view.session else {
+    let (Some((session, table)), Some(key)) = (view.session, result.routing_key) else {
         return;
     };
-    let key = session.key(view.identity.map_or("", |id| &id.key_id), &result.scope);
     let now = view.planning.now.as_millisecond();
-    if mode == "strict"
-        && let Some(owner) = table.get(key, now)
-    {
-        work.strict(&owner, result);
-    }
+    work.strict(result);
     if result.order.is_empty() {
         return;
     }
@@ -298,7 +377,8 @@ fn apply_affinity(
         group: root.is_some(),
         independent,
     };
-    let decision = table.decide(key, policy, &result.order, (now, view.planning.mode));
+    let decision = table.decide(key, policy, &result.order, (now, routes::Mode::Peek));
+    work.retain_for_advance(decision.kept, &result.order);
     decision.apply(scheduler, &mut result.order);
     if decision.why == "strict" {
         let owner = &result.order[0];

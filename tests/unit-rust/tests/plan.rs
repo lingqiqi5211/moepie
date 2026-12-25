@@ -2,6 +2,8 @@
 mod combined;
 #[path = "plan/matrix.rs"]
 mod matrix;
+#[path = "plan/paths.rs"]
+mod paths;
 #[path = "plan/reference.rs"]
 mod reference;
 #[path = "plan/review.rs"]
@@ -190,6 +192,17 @@ impl Fixture {
     fn refusal(&self, model: &str) -> NoRoute {
         self.run(model).err().expect("expected refusal")
     }
+}
+fn plan(
+    g: &Generation,
+    scheduler: &mut Scheduler,
+    view: &View<'_>,
+    query: &Query<'_>,
+) -> Result<Plan, NoRoute> {
+    moepie_gateway::plan::plan(g, scheduler, view, query).map_err(|error| match error {
+        PlanError::Refused(e) => e,
+        PlanError::Need(need) => panic!("missing classification for {:?}", need.path),
+    })
 }
 fn query(model: &str) -> Query<'_> {
     Query {
@@ -695,7 +708,7 @@ fn rule_facts_for_all_protocols() {
         };
         let p = plan(&f.generation, &mut Scheduler::default(), &f.view(), &q).unwrap();
         assert_eq!(ids(&p), ["b", "a"]);
-        assert_eq!(p.rules[0].1.number, 1);
+        assert_eq!(p.rules[0].decision.hit.number, 1);
     }
 }
 #[test]

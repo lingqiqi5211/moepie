@@ -368,9 +368,9 @@ fn then_does_not_suppress_the_inner_rule() {
         &query("root"),
     )
     .unwrap();
-    assert_eq!(p.rules[0].1.then, ["a/x"]);
+    assert_eq!(p.rules[0].decision.hit.then, ["a/x"]);
     assert_eq!(p.order[0].row.member.model, "y");
-    assert_eq!(p.rules[1].0, "inner");
+    assert_eq!(p.rules[1].path, ["root", "inner"]);
 }
 
 #[test]
@@ -390,7 +390,7 @@ fn shared_fallback_effort_follows_the_primary_path() {
     )
     .unwrap();
     assert_eq!(ids(&p), ["b", "a"]);
-    assert_eq!(p.rules[0].1.use_effort, "high");
+    assert_eq!(p.rules[0].decision.hit.use_effort, "high");
     let levels = ["low".into(), "high".into()];
     assert_eq!(p.rule_effort(&p.order[0], &levels), "high");
     assert_eq!(p.order[1].row.member.also[0].via[0].id, "inner");

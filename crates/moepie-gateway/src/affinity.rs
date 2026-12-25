@@ -221,7 +221,7 @@ impl Affinity {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-struct RuleState {
+pub(crate) struct RuleState {
     turn: usize,
     number: usize,
     target: String,
@@ -236,11 +236,13 @@ struct RuleState {
     cold: i64,
 }
 
+#[derive(Default)]
 pub struct RuleDecision {
     pub hit: routes::RuleHit,
     pub effort: String,
     pub wanted: String,
     pub compact: bool,
+    pub(crate) pending: Option<RuleState>,
 }
 
 impl RuleState {
@@ -286,6 +288,16 @@ impl Affinity {
             .map(|r| (r.intent.clone(), r.effort.clone(), r.input))
     }
     pub fn rule(&self, key: SessionKey, turn: Turn, input: RuleInput<'_>) -> RuleDecision {
+        self.decide_rule(key, turn, input, routes::Mode::Advance)
+    }
+
+    pub(crate) fn decide_rule(
+        &self,
+        key: SessionKey,
+        turn: Turn,
+        input: RuleInput<'_>,
+        mode: routes::Mode,
+    ) -> RuleDecision {
         let RuleInput {
             now,
             group,
@@ -318,6 +330,7 @@ impl Affinity {
             return RuleDecision {
                 hit,
                 compact,
+                pending: None,
                 effort: String::new(),
                 wanted: String::new(),
             };
@@ -337,11 +350,16 @@ impl Affinity {
             state.number = hit.number;
             state.target = hit.targets.first().cloned().unwrap_or_default();
         }
+        let mut pending = None;
         if !turn.within || hit.grown || old.is_some() {
             state.at = now;
             state.size = query.tokens;
-            t.rules.put(key, now, state.clone());
-            self.changed(&mut t);
+            if mode == routes::Mode::Advance {
+                t.rules.put(key, now, state.clone());
+                self.changed(&mut t);
+            } else {
+                pending = Some(state.clone());
+            }
         }
         if !query.thinking || hit.waits {
             state.effort.clear();
@@ -352,6 +370,26 @@ impl Affinity {
             compact,
             effort: state.effort,
             wanted: state.wanted,
+            pending,
+        }
+    }
+
+    /// Only a complete advancing plan publishes the decisions it actually used.
+    pub(crate) fn commit(
+        &self,
+        key: SessionKey,
+        decision: &mut Decision,
+        rules: &mut [crate::plan::AppliedRule],
+    ) {
+        let mut t = self.lock();
+        if let Some(answer) = decision.opening.take() {
+            t.opening.put(key, answer.at, answer);
+        }
+        for rule in rules {
+            if let (Some(key), Some(state)) = (rule.key, rule.decision.pending.take()) {
+                t.rules.put(key, state.at, state);
+                self.changed(&mut t);
+            }
         }
     }
     pub fn rule_answered(&self, key: SessionKey, c: &Candidate, u: &Usage, now: i64) {

@@ -100,6 +100,48 @@ fn strict_budget_keeps_the_owner() {
         assert_eq!(e.left.len(), 1);
         assert_eq!(e.left[0].provider, "a");
     }
+    f.readings.budgets.get_mut("a").unwrap().unread = true;
+    f.readings.budgets.remove("b");
+    let mut v = f.view();
+    v.session = Some((&session, &table));
+    let e = plan(&f.generation, &mut Scheduler::default(), &v, &query("team"))
+        .err()
+        .expect("unread budget must keep the same strict owner");
+    assert_eq!((e.status, e.retry_after), (429, Some(61)));
+    assert_eq!(e.left[0].detail, "budget unread");
+}
+
+#[test]
+fn strict_budget_covers_a_later_authorized_key() {
+    let mut a = provider("a", &["x"]);
+    a.add_key("second", None).unwrap();
+    let mut f = Fixture::build(
+        vec![a, provider("b", &["z"])],
+        json!({"groups":[{"id":"team","members":["a/x","b/z"],"affinity":"strict"}]}),
+        Preferences::default(),
+    );
+    let owner = f.run("a/x").unwrap().order.remove(1);
+    let session = Session::identify(&Default::default(), b"{}", &Request::default());
+    let table = Affinity::default();
+    table.remember(
+        session.key("", "group/team"),
+        &owner,
+        Completion {
+            now: 0,
+            turn: 1,
+            usage: &Usage::default(),
+            stood_in: false,
+        },
+    );
+    f.readings.budgets.insert("a".into(), spent());
+    let mut v = f.view();
+    v.session = Some((&session, &table));
+    let e = plan(&f.generation, &mut Scheduler::default(), &v, &query("team"))
+        .err()
+        .expect("strict must not leave the second key");
+    assert_eq!((e.status, e.retry_after), (429, Some(61)));
+    assert_eq!(e.left.len(), 1);
+    assert_eq!(e.left[0].key, owner.row.key);
 }
 
 #[test]

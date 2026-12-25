@@ -18,6 +18,7 @@ struct Row {
     parent: String,
     turnid: String,
     id: String,
+    ruled: Option<String>,
     prompt: String,
     preset: String,
     url: String,
@@ -113,6 +114,11 @@ fn session_reference() {
         let key = s.key("", "p");
         assert_eq!(*forward.entry(r.id.clone()).or_insert(key), key);
         assert_eq!(reverse.entry(key).or_insert_with(|| r.id.clone()), &r.id);
+        if let Some(id) = &r.ruled {
+            let routed = s.routing_key("", "group/root", true);
+            assert_eq!(*forward.entry(id.clone()).or_insert(routed), routed);
+            assert_eq!(reverse.entry(routed).or_insert_with(|| id.clone()), id);
+        }
         r.check_policy(key, s.turn);
     }
     assert!(forward.len() > 1);

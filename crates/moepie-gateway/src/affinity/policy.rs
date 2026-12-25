@@ -18,7 +18,7 @@ pub struct Policy<'a> {
     pub independent: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Decision {
     pub why: &'static str,
     /// Index in the original plan, before reordering.
@@ -26,6 +26,7 @@ pub struct Decision {
     pub main: Option<usize>,
     pub promote: Option<usize>,
     rotate: bool,
+    pub(super) opening: Option<Answer>,
 }
 
 /// Before ordering, restore a usage-capped owner or surface its non-bypassable hold.
@@ -66,12 +67,7 @@ impl Answer {
             })
             .or_else(|| cs.iter().position(|c| self.same_vendor(c)))
     }
-    pub fn strict(
-        &self,
-        live: &[Candidate],
-        capped: &[Candidate],
-        held: &[Candidate],
-    ) -> Strict {
+    pub fn strict(&self, live: &[Candidate], capped: &[Candidate], held: &[Candidate]) -> Strict {
         if live.iter().any(|c| self.same_vendor(c)) {
             return Strict::Ordinary;
         }
@@ -114,6 +110,14 @@ impl Decision {
             }
         }
     }
+    fn reserve(&mut self, table: &mut Table, key: SessionKey, answer: Answer, mode: Mode) {
+        if mode == Mode::Advance {
+            table.opening.put(key, answer.at, answer);
+        } else {
+            self.opening = Some(answer);
+        }
+    }
+
     /// A compact-only request and a strict binding survive a broken stream.
     pub fn interrupted(&self, state: &Affinity, key: SessionKey, c: &Candidate, compact: bool) {
         if !compact && self.why != "strict" {
@@ -168,10 +172,7 @@ impl Affinity {
         let turn = policy.turn;
         let mut decision = Decision {
             why: "first",
-            kept: None,
-            main: None,
-            promote: None,
-            rotate: false,
+            ..Default::default()
         };
         if policy.mode == "off" {
             decision.why = "off";
@@ -186,7 +187,11 @@ impl Affinity {
                 && (rotate || spread)
                 && (!policy.independent || (!rotate && key.lead.is_some()))
             {
-                decision.promote = opening(&mut table, key, cs, (now, mode), !rotate);
+                decision.promote = opening(&table, key, cs, now, !rotate);
+                if !(spread && key.lead.is_some()) {
+                    let answer = Answer::new(&cs[decision.promote.unwrap_or(0)], 0, now);
+                    decision.reserve(&mut table, key, answer, mode);
+                }
                 decision.rotate = rotate;
             }
             return decision;
@@ -256,22 +261,16 @@ impl Affinity {
     }
 }
 
-fn opening(
-    t: &mut Table,
-    key: SessionKey,
-    cs: &[Candidate],
-    (now, mode): (i64, Mode),
-    spread: bool,
-) -> Option<usize> {
+fn opening(t: &Table, key: SessionKey, cs: &[Candidate], now: i64, spread: bool) -> Option<usize> {
     if spread && let Some(conversation) = key.lead {
-        let lead = t.answers.get(
-            SessionKey {
-                conversation,
-                lead: None,
-                ..key
-            },
-            now,
-        )?;
+        // Ruled conversations can have different opening words. Look up the
+        // most recent lead in the same caller/group without storing aliases.
+        let lead_key = t.answers.order.values().rev().find(|k| {
+            k.conversation == conversation
+                && k.lead.is_none()
+                && k.lead_scope.unwrap_or(k.scope) == key.lead_scope.unwrap_or(key.scope)
+        })?;
+        let lead = t.answers.get(*lead_key, now)?;
         if !recent(now, lead.at, HELD_FOR) {
             return None;
         }
@@ -299,8 +298,5 @@ fn opening(
             })
             .map_or(0, |(i, _)| i)
     };
-    if mode == Mode::Advance {
-        t.opening.put(key, now, Answer::new(&cs[best], 0, now));
-    }
     (best > 0).then_some(best)
 }

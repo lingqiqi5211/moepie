@@ -60,6 +60,20 @@ async fn coalesced_and_shutdown() {
 }
 
 #[tokio::test]
+async fn ruled_scope_survives_a_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("sessions");
+    let table = Affinity::open(path.clone(), 0).await;
+    let s = session("thread");
+    let key = s.routing_key("caller", "group/team", true);
+    table.remember(key, &route("b"), completion(1, &Usage::default(), false, 0));
+    table.flush().await.unwrap();
+    let restored = Affinity::open(path, 0).await;
+    assert_eq!(restored.get(key, 0).unwrap().key, "b");
+    assert!(restored.get(s.key("caller", "group/team"), 0).is_none());
+}
+
+#[tokio::test]
 async fn corrupt_and_inaccessible_state() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("sessions");

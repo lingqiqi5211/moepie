@@ -339,32 +339,68 @@ fn contexts(work: &Expansion<'_>, ms: &[Member]) -> HashMap<String, i64> {
     }
     result
 }
-fn decide(work: &Expansion<'_>, group: &Group, ms: &[Member]) -> RuleHit {
-    if let Some(hit) = work.view.turns.get(&group.id) {
-        return hit.clone();
-    }
-    let within = work.view.session.is_some_and(|(s, _)| s.turn.within);
-    let phase = if within {
-        routes::Turn::Unseen
-    } else {
-        routes::Turn::Start
+fn decide(
+    work: &Expansion<'_>,
+    group: &Group,
+    ms: &[Member],
+    path: &[String],
+) -> Result<AppliedRule, PlanError> {
+    let Some((session, table)) = work.view.session else {
+        let hit = routes::decide_rule(
+            group,
+            &work.facts,
+            routes::Turn::Start,
+            0,
+            &contexts(work, ms),
+        );
+        return Ok(AppliedRule {
+            path: path.to_vec(),
+            key: None,
+            decision: affinity::RuleDecision {
+                hit,
+                ..Default::default()
+            },
+        });
     };
-    routes::decide_rule(group, &work.facts, phase, 0, &contexts(work, ms))
+    let caller = work.view.identity.map_or("", |id| &id.key_id);
+    let key = session.rule_path_key(caller, &path[0], &path[1..]);
+    let Some(classified) = work.view.turns.get(path) else {
+        return Err(PlanError::Need(Box::new(RuleNeed {
+            path: path.to_vec(),
+            key,
+            group: group.clone(),
+            members: ms.to_vec(),
+            facts: work.facts.clone(),
+        })));
+    };
+    let query = RuleRequest {
+        intent: classified.intent.clone(),
+        ..work.facts.clone()
+    };
+    let input = affinity::RuleInput {
+        now: work.view.planning.now,
+        group,
+        query: &query,
+        contexts: &contexts(work, ms),
+        pick: &classified.effort,
+    };
+    let decision = table.decide_rule(key, session.turn, input, routes::Mode::Peek);
+    Ok(AppliedRule {
+        path: path.to_vec(),
+        key: Some(key),
+        decision,
+    })
 }
 fn apply_one(
     result: &mut Plan,
     core: &mut routes::Plan,
-    g: &Group,
+    mut rule: AppliedRule,
     ms: &[Member],
-    work: &Expansion<'_>,
 ) -> bool {
-    if !g.ruled() || g.routing == "manual" {
-        return false;
-    }
-    let mut hit = decide(work, g, ms);
+    let hit = &mut rule.decision.hit;
     let kept = result.affinity.as_ref().is_some_and(|a| a.kept.is_some());
     let prior = kept.then(|| core.rows[0].key.clone());
-    core.apply_rule(ms, &mut hit, kept);
+    core.apply_rule(ms, hit, kept);
     let lead = &core.rows[0];
     if prior.is_some_and(|k| k != lead.key)
         && let Some(a) = &mut result.affinity
@@ -374,20 +410,29 @@ fn apply_one(
     }
     let named = hit.targets.iter().find(|id| lead.member.path.contains(id));
     let direct = named.is_some_and(|id| !id.starts_with("group/"));
-    result.rules.push((g.id.clone(), hit));
+    result.rules.push(rule);
     direct
 }
-pub(super) fn apply(result: &mut Plan, g: &Group, ms: &[Member], work: &Expansion<'_>) {
-    if !g.ruled() && !result.order[0].row.member.via.iter().any(|g| g.ruled()) {
-        return;
+pub(super) fn apply(
+    result: &mut Plan,
+    g: &Group,
+    ms: &[Member],
+    work: &Expansion<'_>,
+) -> Result<(), PlanError> {
+    if !work.ruled {
+        return Ok(());
     }
     let mut core = expand::rows(result);
-    let direct = apply_one(result, &mut core, g, ms, work);
+    let mut path = vec![g.id.clone()];
+    let direct = g.ruled()
+        && g.routing != "manual"
+        && apply_one(result, &mut core, decide(work, g, ms, &path)?, ms);
     if !direct {
         let mut depth = 0;
         while let Some(sub) = core.rows[0].member.via.get(depth).cloned() {
             depth += 1;
-            if !sub.ruled() {
+            path.push(sub.id.clone());
+            if !sub.ruled() || sub.routing == "manual" {
                 continue;
             }
             let prefix = &core.rows[0].member.path[..depth];
@@ -395,12 +440,14 @@ pub(super) fn apply(result: &mut Plan, g: &Group, ms: &[Member], work: &Expansio
                 .iter()
                 .filter_map(|m| m.homed(prefix)?.below(depth))
                 .collect();
-            if apply_one(result, &mut core, &sub, &relative, work) {
+            let rule = decide(work, &sub, &relative, &path)?;
+            if apply_one(result, &mut core, rule, &relative) {
                 break;
             }
         }
     }
     result.order = core.rows.into_iter().map(|r| work.candidate(r)).collect();
+    Ok(())
 }
 impl Plan {
     /// A rule naming this member wins over an inherited failover effort.
@@ -410,9 +457,15 @@ impl Plan {
         }
         let mut pick = "";
         let m = &c.row.member;
-        for (id, hit) in &self.rules {
+        for rule in &self.rules {
+            let hit = &rule.decision.hit;
             if hit.use_effort.is_empty()
-                || self.scope != format!("group/{id}") && !m.via.iter().any(|g| g.id == *id)
+                || !m
+                    .via
+                    .iter()
+                    .map(|g| &g.id)
+                    .take(rule.path.len() - 1)
+                    .eq(&rule.path[1..])
             {
                 continue;
             }
