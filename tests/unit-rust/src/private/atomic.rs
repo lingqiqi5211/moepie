@@ -44,6 +44,94 @@ fn a_missing_file_has_no_name() {
     );
 }
 
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+
+    fn linked(result: io::Result<()>) -> bool {
+        match result {
+            Ok(()) => true,
+            Err(e) if e.raw_os_error() == Some(1314) || e.kind() == ErrorKind::PermissionDenied => {
+                writeln!(io::stderr(), "SKIP Windows symlink test: {e}").unwrap();
+                false
+            }
+            Err(e) => panic!("cannot make test link: {e}"),
+        }
+    }
+
+    fn check(path: &Path, root: &Path) {
+        let outer = root.join("keys");
+        let inner = root.join(r"real\keys");
+        fs::write(&outer, "outside").unwrap();
+        fs::write(&inner, "inside").unwrap();
+        // Ask Windows while both files are stable. A junction and a directory
+        // symlink can give different answers for the same relative target.
+        let expected = path.canonicalize().unwrap();
+        let other = if expected == inner.canonicalize().unwrap() {
+            outer
+        } else {
+            inner
+        };
+        let untouched = fs::read(&other).unwrap();
+        assert_eq!(resolve(path).unwrap(), expected, "{path:?}");
+        assert_eq!(link_target(path).unwrap().canonicalize().unwrap(), expected);
+        write_atomic(path, b"updated", Access::Private).unwrap();
+        assert_eq!(fs::read(&expected).unwrap(), b"updated", "{path:?}");
+        assert_eq!(fs::read(path).unwrap(), b"updated");
+        assert_eq!(fs::read(other).unwrap(), untouched);
+        assert!(path.is_symlink());
+    }
+
+    #[test]
+    fn directory_links_and_verbatim_names_follow_windows() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let deep = root.join(r"real\deep");
+        fs::create_dir_all(&deep).unwrap();
+        let made = std::process::Command::new("cmd.exe")
+            .current_dir(root)
+            .args(["/d", "/c", "mklink", "/j", "junction", r"real\deep"])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let direct = root.join(r"junction\plain");
+        write_atomic(&direct, b"plain", Access::Private).unwrap();
+        assert_eq!(
+            resolve(&direct).unwrap(),
+            deep.join("plain").canonicalize().unwrap()
+        );
+        if !linked(symlink_file(r"..\keys", deep.join("second"))) {
+            return;
+        }
+        symlink_file(r".\second", deep.join("first")).unwrap();
+        if !linked(symlink_dir(&deep, root.join("sym"))) {
+            return;
+        }
+        symlink_dir(r"real\deep", root.join("local")).unwrap();
+        let verbatim = root.canonicalize().unwrap();
+        assert!(verbatim.as_os_str().to_string_lossy().starts_with(r"\\?\"));
+        for (name, dir) in [
+            ("direct", r"real\deep"),
+            ("junction", "junction"),
+            ("sym", "sym"),
+            ("local", "local"),
+        ] {
+            let second = Path::new(dir).join("second");
+            let relative = format!("relative-{name}");
+            let absolute = format!("absolute-{name}");
+            symlink_file(&second, root.join(&relative)).unwrap();
+            symlink_file(root.join(&second), root.join(&absolute)).unwrap();
+            for base in [root, &verbatim] {
+                check(&base.join(&second), root);
+                check(&base.join(dir).join("first"), root);
+                check(&base.join(&relative), root);
+                check(&base.join(&absolute), root);
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn links_lead_where_the_system_says() {

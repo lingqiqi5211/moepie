@@ -107,14 +107,94 @@ fn is_sharing_violation(e: &io::Error) -> bool {
 pub(super) fn link_target(path: &Path) -> io::Result<PathBuf> {
     let mut path = path.to_path_buf();
     for _ in 0..40 {
-        match fs::read_link(&path) {
-            // joined as it is: cleaning a ".." away would step out of the wrong
-            // folder when the one before it is a link too
-            Ok(next) => path = path.parent().unwrap_or(Path::new("")).join(next),
-            Err(_) => return Ok(path),
+        let Ok(next) = fs::read_link(&path) else {
+            return Ok(path);
+        };
+        #[cfg(windows)]
+        if next.is_relative()
+            && next
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+        {
+            path = relative_target(&path, &next)?;
+            continue;
         }
+        // On Unix the filesystem must see every directory before `..`.
+        path = path.parent().unwrap_or(Path::new("")).join(next);
     }
     Err(io::Error::other("too many symbolic links"))
+}
+
+// Keep `..` out of Win32 normalization until Windows expands the link.
+#[cfg(windows)]
+fn verbatim(path: &Path) -> io::Result<PathBuf> {
+    use std::path::{Component, Prefix};
+    let path = std::path::absolute(path)?;
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return Err(ErrorKind::InvalidInput.into());
+    };
+    Ok(match prefix.kind() {
+        Prefix::Disk(_) => {
+            let mut raw = OsString::from(r"\\?\");
+            raw.push(path);
+            raw.into()
+        }
+        Prefix::UNC(server, share) => {
+            let mut raw = PathBuf::from(r"\\?\UNC");
+            raw.push(server);
+            raw.push(share);
+            raw.extend(path.components().skip(2));
+            raw
+        }
+        _ => path,
+    })
+}
+
+// Through a junction Windows interprets `..` from the alias. Through a
+// directory symlink it uses the destination. Ask for the directory in the
+// same reparse operation, without opening the replaceable file for its name.
+#[cfg(windows)]
+fn relative_target(link: &Path, next: &Path) -> io::Result<PathBuf> {
+    use std::path::Component;
+    let path = verbatim(link)?;
+    // An earlier relative directory link consumes trailing dots first.
+    // Expand one such link per iteration of the bounded link walk.
+    let mut current = PathBuf::new();
+    let mut parts = path.components();
+    while let Some(part) = parts.next() {
+        current.push(part);
+        if !parts.as_path().as_os_str().is_empty()
+            && matches!(part, Component::Normal(_))
+            && let Ok(target) = fs::read_link(&current)
+            && target.is_relative()
+        {
+            return Ok(expanded(&current, &target)?.join(parts.as_path()));
+        }
+    }
+    expanded(&path, next)
+}
+
+#[cfg(windows)]
+fn expanded(link: &Path, next: &Path) -> io::Result<PathBuf> {
+    use std::path::Component;
+    let mut probe = link.as_os_str().to_owned();
+    // Remove the target's remaining names in the same expansion. They may
+    // include a dangling leaf or a directory that write_atomic must create.
+    let mut suffix = PathBuf::new();
+    for component in next.components() {
+        match component {
+            Component::Normal(name) => suffix.push(name),
+            Component::ParentDir => {
+                suffix.pop();
+            }
+            Component::CurDir => {}
+            _ => return Err(ErrorKind::InvalidInput.into()),
+        }
+    }
+    for _ in suffix.components() {
+        probe.push(r"\..");
+    }
+    Ok(fs::canonicalize(probe)?.join(suffix))
 }
 
 #[cfg(unix)]
