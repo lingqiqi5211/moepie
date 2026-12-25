@@ -213,3 +213,52 @@ async fn invalid_answers_cannot_displace_a_cooling_models_cause() {
         Failure::InvalidAnswer
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_table_full_of_cooldowns_gives_up_the_one_ending_first() {
+    let (c, time, mut q) = setup();
+    q.scope = "0".into();
+    let mut late = q.clone();
+    late.text = "asked before the cooldown".into();
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    let mut late_budget = fresh_budget();
+    let mut late = Box::pin(c.classify(cli("g", &late), &mut late_budget, || async {
+        answer.await.unwrap()
+    }));
+    assert!(poll!(&mut late).is_pending());
+    for i in 0..4096 {
+        q.scope = i.to_string();
+        c.classify(cli("g", &q), &mut fresh_budget(), || async {
+            Err(Failure::Transport)
+        })
+        .await;
+        time.advance(SignedDuration::from_millis(1));
+    }
+    // A later bad answer renews the cause, not the cooldown.
+    reply.send(Err(Failure::InvalidAnswer)).unwrap();
+    assert_eq!(late.await.failure, Some(Failure::InvalidAnswer));
+    let last = |scope: &str| c.failure(scope, &q.model).map(|p| p.failure);
+    assert_eq!(last("0"), Some(Failure::InvalidAnswer));
+
+    let mut next = q.clone();
+    next.scope = "bad".into();
+    c.classify(cli("g", &next), &mut fresh_budget(), || async {
+        Err(Failure::InvalidAnswer)
+    })
+    .await;
+    assert_eq!(last("bad"), None);
+    assert_eq!(last("0"), Some(Failure::InvalidAnswer));
+
+    next.scope = "next".into();
+    c.classify(cli("g", &next), &mut fresh_budget(), || async {
+        Err(Failure::Transport)
+    })
+    .await;
+    assert_eq!(last("next"), Some(Failure::Transport));
+    assert_eq!(last("0"), None);
+    next.scope = "1".into();
+    let kept = c
+        .classify(cli("g", &next), &mut fresh_budget(), never)
+        .await;
+    assert_eq!(kept.failure, Some(Failure::Resting));
+}

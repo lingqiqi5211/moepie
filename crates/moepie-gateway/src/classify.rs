@@ -331,12 +331,16 @@ impl State {
             return;
         }
         if self.models.len() >= MAX {
-            // Prefer inactive rows. A bad answer cannot displace a live cooldown.
+            // Prefer inactive rows, then the cooldown that ends first. A bad
+            // answer cannot displace a live cooldown.
             let victim = self
                 .models
                 .iter()
                 .filter(|(_, v)| rest.is_some() || v.cooling(now).is_none())
-                .min_by_key(|(_, v)| (v.cooling(now).is_some(), v.last.at_ms))
+                .min_by_key(|(_, v)| {
+                    let rest = v.cooling(now);
+                    (rest.is_some(), rest.unwrap_or(v.last).at_ms)
+                })
                 .map(|(k, _)| *k);
             let Some(old) = victim else { return };
             self.models.remove(&old);
