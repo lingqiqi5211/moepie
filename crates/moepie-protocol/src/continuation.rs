@@ -177,13 +177,19 @@ impl<'de> Visitor<'de> for Tail<'de> {
     }
 }
 
+fn null_default<'de, T: Deserialize<'de> + Default, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
 #[derive(Deserialize)]
 pub struct Response<'a> {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub status: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub object: String,
     #[serde(borrow)]
     pub output: Option<&'a RawValue>,
@@ -203,7 +209,7 @@ pub struct Event<'a> {
     pub response: Option<Response<'a>>,
     #[serde(borrow)]
     pub item: Option<&'a RawValue>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub output_index: usize,
 }
 

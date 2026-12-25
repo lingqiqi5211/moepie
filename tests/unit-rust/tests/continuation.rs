@@ -6,6 +6,16 @@ use serde_json::{Value, json};
 use std::{future::IntoFuture, net::SocketAddr, time::Duration};
 use tokio::net::TcpListener;
 
+#[test]
+fn null_response_fields_are_empty_but_wrong_types_are_invalid() {
+    use moepie_protocol::continuation::Event;
+    let e:Event=serde_json::from_str(r#"{"type":"response.completed","output_index":null,"response":{"id":null,"status":null,"object":null}}"#).unwrap();
+    let r = e.response.unwrap();
+    assert!(r.id.is_empty() && r.status.is_empty() && r.object.is_empty());
+    assert_eq!(e.output_index, 0);
+    assert!(serde_json::from_str::<Event>(r#"{"response":{"id":1}}"#).is_err());
+}
+
 #[tokio::test]
 async fn responses_restore_before_translation_and_retry_only_refused_handles() {
     let up = TcpListener::bind("127.0.0.1:0").await.unwrap();
