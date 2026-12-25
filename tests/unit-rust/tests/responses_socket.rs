@@ -282,6 +282,30 @@ async fn interrupted_text_is_discarded_and_only_current_instructions_reach_the_p
 }
 
 #[tokio::test]
+async fn invalid_completed_event_closes_the_socket() {
+    let mut f = Fixture::start().await;
+    let mut ws = f.connect().await;
+    send(&mut ws, turn("invalid", None)).await;
+    let (_, _, reply) = f.call().await;
+    reply
+        .send(
+            sse(frame(
+                json!({"type":"response.completed","response":{"id":42}}),
+            ))
+            .0,
+        )
+        .unwrap();
+    let Message::Close(Some(frame)) = within(ws.next()).await.unwrap().unwrap() else {
+        panic!("missing error close")
+    };
+    assert_eq!(u16::from(frame.code), 1011);
+    assert_eq!(
+        frame.reason.as_str(),
+        "the reply ended before response.completed"
+    );
+}
+
+#[tokio::test]
 async fn failed_stream_is_not_a_handle_and_disconnect_cancels_the_next_turn() {
     let mut f = Fixture::start().await;
     let mut ws = f.connect().await;
