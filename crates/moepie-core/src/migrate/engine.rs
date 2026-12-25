@@ -527,11 +527,13 @@ impl Migration<'_> {
                 remove(&root.join(PENDING), p)?;
                 remove(&root.join(MARK), p)?;
             }
-            let published = !exists(&work.join("snapshot"))?;
             cleanup(&work, p)?;
             p.checkpoint("startup.restore")?;
             self.host.restore(root, Version::Legacy, &tx.startup)?;
-            if published && let Some(proof) = tx.snapshot {
+            // A previous recovery may already have discarded the staging tree.
+            if let Some(proof) = tx.snapshot
+                && exists(&adjacent(root, "0.1.x", &tx.id)?)?
+            {
                 failed::retain(root, &tx.id, proof, p);
             }
         }

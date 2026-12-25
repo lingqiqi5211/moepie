@@ -37,6 +37,38 @@ impl Step for Reject {
     }
 }
 #[test]
+fn unpublished_snapshot_stays_unregistered_after_two_interruptions() {
+    for previous in [false, true] {
+        let (tmp, env) = sandbox("standard");
+        let root = env.locate().unwrap().unwrap();
+        if previous {
+            failed(&env);
+        }
+        let prior = fs::read(index(&root)).ok();
+        assert_eq!(prior.is_some(), previous);
+        let before = copies(&root);
+        assert!(run(
+            tmp.path(),
+            "import",
+            import_boundary("rename.before", previous)
+        ));
+        let work = sibling(&root, "moepie-work-");
+        assert!(work.join("snapshot/manifest.json").exists());
+        let journal = root.with_file_name("moepie.moepie-upgrade.json");
+        assert!(json(journal.clone())["snapshot"].is_object());
+        // The only recovery operation before restoring startup is work cleanup.
+        assert!(run(tmp.path(), "recover", 2));
+        assert!(!work.exists() && journal.exists());
+        let c = Control::default();
+        assert_eq!(c.job(&env).recover(), Ok(true));
+        assert_eq!(copies(&root), before);
+        assert_eq!(fs::read(index(&root)).ok(), prior);
+        assert!(!c.events.borrow().contains(&"snapshot.cleanup.warning"));
+        finished(&c, &root);
+    }
+}
+
+#[test]
 fn snapshots_keep_only_the_latest_failure_and_all_successes() {
     let (_tmp, env) = sandbox("standard");
     let root = env.locate().unwrap().unwrap();
