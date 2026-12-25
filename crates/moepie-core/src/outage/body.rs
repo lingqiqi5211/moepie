@@ -456,40 +456,71 @@ pub(super) fn verify_advice(s: &str) -> bool {
     s.to_ascii_lowercase()
         .contains(&VERIFY.to_ascii_lowercase())
 }
-pub(super) fn verify_message(v: &Value, msg: &str) -> String {
-    let details = rows(&v["error"]["details"]);
-    let link = details
-        .iter()
-        .filter(|d| d["reason"] == "VALIDATION_REQUIRED")
-        .find_map(|d| {
-            let meta = &d["metadata"];
-            meta["validation_url"]
-                .as_str()
-                .or_else(|| meta["validationUrl"].as_str())
-        })
-        .or_else(|| {
-            details
-                .iter()
-                .flat_map(|d| rows(&d["links"]))
-                .find_map(|l| l["url"].as_str())
-        });
-    if let Some(url) = link.filter(|s| {
-        reqwest::Url::parse(s).is_ok_and(|u| {
+fn google_link(link: &str) -> bool {
+    !link.contains(['\\', '"', '<', '>'])
+        && !link.contains(char::is_whitespace)
+        && reqwest::Url::parse(link).is_ok_and(|u| {
             u.scheme() == "https"
-                && u.host_str().is_some()
                 && u.username().is_empty()
                 && u.password().is_none()
-                && u.query().is_none()
-                && u.fragment().is_none()
-        }) && safe(s) == *s
-    }) {
+                && u.host_str()
+                    .is_some_and(|h| h == "google.com" || h.ends_with(".google.com"))
+        })
+}
+fn advice_link(s: &str) -> Option<&str> {
+    let (prefix, tail) = s.split_once(": open ")?;
+    let (url, _) = tail.split_once(" in a browser")?;
+    verify_advice(prefix).then_some(url)
+}
+pub(super) fn verify_link(b: &ErrorBody) -> Option<&str> {
+    let details = rows(&b.json["error"]["details"]);
+    let required = |d: &&Value| d["reason"] == "VALIDATION_REQUIRED";
+    let metadata = details
+        .iter()
+        .filter(required)
+        .flat_map(|d| ["validation_url", "validationUrl"].map(|k| &d["metadata"][k]));
+    let help = details
+        .iter()
+        .any(|d| required(&d))
+        .then_some(details)
+        .into_iter()
+        .flatten()
+        .flat_map(|d| rows(&d["links"]))
+        .map(|l| &l["url"]);
+    metadata
+        .chain(help)
+        .filter_map(Value::as_str)
+        .find(|s| google_link(s))
+        .or_else(|| {
+            [
+                b.json["error"]["message"].as_str(),
+                b.json["message"].as_str(),
+                Some(b.words.as_str()),
+            ]
+            .into_iter()
+            .flatten()
+            .find_map(advice_link)
+            .filter(|s| google_link(s))
+        })
+}
+pub(super) fn verify_message(b: &ErrorBody, msg: &str) -> String {
+    let fallback = "open the Antigravity app (or Gemini CLI) signed in to it and do what it asks, then try again";
+    if let Some(url) = verify_link(b) {
+        let prefix =
+            if verify_advice(msg) || msg.contains("://") || msg == "Upstream request failed" {
+                String::new()
+            } else {
+                format!("{msg} — ")
+            };
         format!(
-            "{msg} — {VERIFY}: open {url} in a browser signed in to it, verify it, then try again"
+            "{prefix}{VERIFY}: open {url} in a browser signed in to it, verify it, then try again"
         )
+    } else if msg.contains("://") || msg == "Upstream request failed" {
+        format!("{VERIFY}: {fallback}")
+    } else if verify_advice(msg) {
+        msg.to_owned()
     } else {
-        format!(
-            "{msg} — {VERIFY}: open the Antigravity app (or Gemini CLI) signed in to it and do what it asks, then try again"
-        )
+        format!("{msg} — {VERIFY}: {fallback}")
     }
 }
 pub(super) fn clip(s: &str, max: usize) -> String {

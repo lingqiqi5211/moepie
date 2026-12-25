@@ -166,6 +166,8 @@ pub struct Rest {
     pub failures: u32,
     pub vendor_time: bool,
     pub message: String,
+    /// Validated Google verification URL, including the original query. Never logged.
+    pub link: Option<String>,
     pub remote: bool,
     pub probe: Option<Timestamp>,
     pub first: bool,

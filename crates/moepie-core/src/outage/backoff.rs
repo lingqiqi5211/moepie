@@ -270,6 +270,7 @@ impl Rest {
             failures: 0,
             vendor_time: false,
             message: String::new(),
+            link: None,
             remote: false,
             probe: None,
             first: false,
@@ -418,6 +419,7 @@ pub(super) fn plan(
         }
         Verify => {
             r.by = By::Verify;
+            r.link = super::body::verify_link(b).map(str::to_owned);
             MINUTE * 30
         }
         Overloaded => {

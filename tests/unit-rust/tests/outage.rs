@@ -328,12 +328,12 @@ fn safe_explanations() {
 fn retry_facts() {
     let verify = one(
         403,
-        r#"{"error":{"message":"verify","details":[{"reason":"VALIDATION_REQUIRED","metadata":{"validationUrl":"https://example.invalid/verify"}}]}}"#,
+        r#"{"error":{"message":"verify","details":[{"reason":"VALIDATION_REQUIRED","metadata":{"validationUrl":"https://accounts.google.com/verify"}}]}}"#,
     );
     assert!(
         verify
             .message
-            .contains("open https://example.invalid/verify in a browser")
+            .contains("open https://accounts.google.com/verify in a browser")
     );
     assert_eq!(verify.reason, Reason::Verify);
     let mut table = RestTable::default();

@@ -395,7 +395,7 @@ fn explanation(t: Target<'_>, b: &ErrorBody, o: &Options<'_>, why: Reason, base:
                 " — {who} doesn't serve {model} to requests from the region this one left from: a regional restriction on the model, not on the account, so no account rests for it and the provider's other models may still answer. Use another provider for {model}, or give the provider a proxy in a region {who} serves (its Proxy setting)"
             )
         }
-        Verify if !verify_advice(&msg) => msg = verify_message(&b.json, &msg),
+        Verify => msg = verify_message(b, &msg),
         Overflow if base != Overflow => {
             msg = format!(
                 "prompt is too long: about {} tokens, more than {}'s context window of {} ({})",
