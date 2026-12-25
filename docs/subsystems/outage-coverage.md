@@ -58,7 +58,7 @@ Only credit ladders and Google suspensions survive restart in `rests.json`. `ser
 
 ## Tests
 
-Each row lists the matched Go test functions without the `Test` prefix. Rust tests live in `tests/unit-rust/tests/allowance.rs`, `outage.rs` and `outage/edges.rs`. A test name identifies a representative assertion for that rule. The route runner in 5d owns request fingerprinting, hold decisions and protocol-specific delivery. The account adapters in T2-5 own reading windows and applying them to quota cards.
+Each row lists the matched Go test functions without the `Test` prefix. Rust tests live in `tests/unit-rust/tests/allowance.rs`, `outage.rs` and `outage/{edges,relay,cases}.rs`. A test name identifies a representative assertion for that rule. The route runner in 5d owns request fingerprinting, hold decisions and protocol-specific delivery. The account adapters in T2-5 own reading windows and applying them to quota cards.
 
 | Go test file | Cases | Rule or owner |
 |---|---|---|
@@ -69,19 +69,19 @@ Each row lists the matched Go test functions without the `Test` prefix. Rust tes
 | `gateway/affinity_fallback_test.go` | FallbackGivesTheConversationBackOnceTheMainIsReady, GroupMemberGivesTheConversationBackOnceTheOneAheadIsBack | 5d (route selection, retries and stream delivery) |
 | `gateway/affinity_kept_again_test.go` | KeptConversationAskedAgainBeforeItMoves | 5d (route selection, retries and stream delivery) |
 | `gateway/affinity_restart_test.go` | AffinitySurvivesRestart | 5d (route selection, retries and stream delivery) |
-| `gateway/agy_cli_suspended_test.go` | AgyCLISuspendedAskedOnce | vendor_scope, edges::vendor_boundaries |
-| `gateway/agy_quota_test.go` | AgyCLIQuotaNoticeRestsUntilItsResetAndFallsOver, AgyCLIQuotaNoticeMidReplyStillRests, AgyQuotaNoticeResetIsRead, AgyCLIQuotaRestsTheModelNotTheAccount, AgyCLIQuotaLeavesTheOtherPoolAsked, AgyThirdPartyQuotaRestsTheModelUntilItsReset, AgyThirdPartyQuotaThroughThePlugin, AgyTUIQuotaRestsTheModelNotTheAccount, AgyTUIQuotaThroughThePlugin | vendor_scope, edges::vendor_boundaries |
+| `gateway/agy_cli_suspended_test.go` | AgyCLISuspendedAskedOnce | vendor_scope |
+| `gateway/agy_quota_test.go` | AgyCLIQuotaNoticeRestsUntilItsResetAndFallsOver, AgyCLIQuotaNoticeMidReplyStillRests, AgyQuotaNoticeResetIsRead, AgyCLIQuotaRestsTheModelNotTheAccount, AgyCLIQuotaLeavesTheOtherPoolAsked, AgyThirdPartyQuotaRestsTheModelUntilItsReset, AgyThirdPartyQuotaThroughThePlugin, AgyTUIQuotaRestsTheModelNotTheAccount, AgyTUIQuotaThroughThePlugin | model_scope, relay::relay_quota |
 | `gateway/allowance_stale_test.go` | RefusedMidReadRestsByWindow | rest_lifecycle |
 | `gateway/antigravity_acp_mode_test.go` | AntigravityACPModeRoutesViaPluginAndMixesCleanly | 5d (route selection, retries and stream delivery) |
 | `gateway/antigravity_array_items_test.go` | GroupFailsOverGoogleSchema400 | request_or_model |
 | `gateway/antigravity_codex_test.go` | AntigravityTurnsCodexsGPT5ThreadAwayOnce | 5d (route selection, retries and stream delivery) |
-| `gateway/antigravity_draw_test.go` | AntigravityDrawingQuotaRestsTheImageModel | vendor_scope |
+| `gateway/antigravity_draw_test.go` | AntigravityDrawingQuotaRestsTheImageModel | model_scope |
 | `gateway/antigravity_rest_test.go` | AntigravityTurnedAwayRestsNobody, AntigravityTurnedAwayIsForeseen, AntigravityQuotaStillRests, AntigravityTurnedAwayIsOnlyTheRefusal, AntigravityTurnedAwayLeavesItsMatesForLast, AntigravityTurnedAwaySaidInsideTheReply, AntigravityTurnedAwayLastIsNoQuota, AntigravityTurnedAwayInsideTheReplyLast, AntigravityTurnedAwayThenAQuota, AntigravityQuotaOnAClaudeCodeTurnStaysQuota, AntigravityTurnedAwayHintIsTheRoutingPages, AntigravityQuotaRestsUntilItsReset | request_or_model, edges::adapter_facts |
 | `gateway/antigravity_suspended_test.go` | AntigravitySuspendedRestsAsDisabled, AntigravitySuspendedAloneRestsAndHolds, AntigravitySuspendedIsGooglesAlone | vendor_scope |
 | `gateway/antigravity_suspended_test.go` | AntigravityDisabledOutlivesRestart | durable_rests |
 | `gateway/antigravity_unlisted_test.go` | UnlistedAccountAskedAfterModelRefused, UnlistedAccountNotAskedForOtherRefusals | 5d (route selection, retries and stream delivery) |
 | `gateway/auththrottle_test.go` | AuthThrottleBurstThenRefills, AuthThrottleSparesValidAndLocal | 7 (outer guards and service wiring) |
-| `gateway/backoff_one_request_test.go` | OneRequestDoesNotClimbTheBackoff | failure_runs |
+| `gateway/backoff_one_request_test.go` | OneRequestDoesNotClimbTheBackoff | relay::model_ladder |
 | `gateway/bare_test.go` | BareIDIsTheGroups | 5d (route selection, retries and stream delivery) |
 | `gateway/body_arrival_group_test.go` | GroupFailsOverPersistentBodyArrivalTimeoutWithoutResting | retry_facts, edges::local_policy_limits |
 | `gateway/body_arrival_timeout_test.go` | BodyArrivalTimeoutPassing | retry_facts, edges::local_policy_limits |
@@ -92,22 +92,22 @@ Each row lists the matched Go test functions without the `Test` prefix. Rust tes
 | `gateway/canceled_usage_test.go` | CanceledRouteUsageKeepsAttemptedModel | 6a/6b (ledger, client reporting) |
 | `gateway/cap_pool_test.go` | CarefulEveryAccountUnread, CapStopSkipsTheFallbacks | 5b (strategy, queues and ranking) |
 | `gateway/carried_error_test.go` | CarriedErrorFailsAsItsStatus, CarriedMinuteLimitRestsAMinute, ErrorReply, SnifferBooksA200Error, CarriedErrorBodyRetriedAsRate, CarriedErrorBodyRetriedAsRateOnResponses, CarriedStreamErrorRestsAsRate, CarriedStreamErrorTranslatedAsRate | carried_errors |
-| `gateway/chatgpt_credit_rest_test.go` | ChatGPTOutOfCreditsRestsLong | vendor_scope, edges::vendor_boundaries |
-| `gateway/claude_account_off_test.go` | ClaudeAccountOffMovesToNextAccount, ClaudeOrgDisabledGroupMovesOn, ClaudeAccountOffScoped | vendor_scope |
-| `gateway/claude_auth_test.go` | ClaudeAuthFailureFallsBackWithoutRetryingTheLogin, ClaudeCodeNotLoggedInIsNotAskedAgain, ClaudeCodeTemporaryAuthErrorIsAskedAgain, SignInWordsFromAnotherVendorRest | vendor_scope, edges::vendor_boundaries |
+| `gateway/chatgpt_credit_rest_test.go` | ChatGPTOutOfCreditsRestsLong | edges::vendor_boundaries |
+| `gateway/claude_account_off_test.go` | ClaudeAccountOffMovesToNextAccount, ClaudeOrgDisabledGroupMovesOn, ClaudeAccountOffScoped | vendor_scope, relay::organization_retry |
+| `gateway/claude_auth_test.go` | ClaudeAuthFailureFallsBackWithoutRetryingTheLogin, ClaudeCodeNotLoggedInIsNotAskedAgain, ClaudeCodeTemporaryAuthErrorIsAskedAgain, SignInWordsFromAnotherVendorRest | edges::vendor_boundaries |
 | `gateway/claude_cache_account_test.go` | ClaudeConversationKeepsItsAccountsCache | 5d (route selection, retries and stream delivery) |
 | `gateway/claude_codex_fallback_test.go` | ClaudeAccountsSpentFallBackToCodex | 5d (route selection, retries and stream delivery) |
 | `gateway/claude_made_first_test.go` | ClaudeMadeFirstSpentGoesToTheOther | 5d (route selection, retries and stream delivery) |
-| `gateway/claude_model_access_test.go` | AnthropicModelNoAccessIsTheModels | request_or_model |
-| `gateway/claude_model_limit_rest_test.go` | ClaudeNamedModelLimitRestsThatModelOnly | vendor_scope, edges::vendor_boundaries |
-| `gateway/claude_model_rate_rest_test.go` | ClaudeModelRateRestsThatModelOnly | vendor_scope, model_scope |
+| `gateway/claude_model_access_test.go` | AnthropicModelNoAccessIsTheModels | cases::refusal_words |
+| `gateway/claude_model_limit_rest_test.go` | ClaudeNamedModelLimitRestsThatModelOnly | edges::vendor_boundaries |
+| `gateway/claude_model_rate_rest_test.go` | ClaudeModelRateRestsThatModelOnly | model_scope |
 | `gateway/claude_ratelimit_headers_test.go` | ClaudeSubscriptionReplySaysTheAllowance, ClaudeAllowanceHeadersThroughTheGateway | T2-5 (reading, refreshing and displaying quotas) |
 | `gateway/claude_renewed_test.go` | ClaudeAccountBackOnceItsWindowRenews | rest_lifecycle |
 | `gateway/claude_signin_test.go` | ClaudeSignInNotToldItsSignInFailed | 5d (route selection, retries and stream delivery) |
 | `gateway/claude_subscription_test.go` | ClaudeLimits | T2-5 (reading, refreshing and displaying quotas) |
-| `gateway/cline_free_limit_test.go` | ClineFreeLimitRestsTheModel | vendor_scope, model_scope |
-| `gateway/codearts_overflow_test.go` | CodeArtsPromptLengthIsAnOverflow | request_or_model |
-| `gateway/codeassist_missing_test.go` | CodeAssistMissingModelRestsTheModel | vendor_scope, edges::vendor_boundaries |
+| `gateway/cline_free_limit_test.go` | ClineFreeLimitRestsTheModel | model_scope |
+| `gateway/codearts_overflow_test.go` | CodeArtsPromptLengthIsAnOverflow | relay::overflow_phrases |
+| `gateway/codeassist_missing_test.go` | CodeAssistMissingModelRestsTheModel | edges::vendor_boundaries |
 | `gateway/codeassist_names_test.go` | EmptyReplyAskedAgainOnce | retry_facts |
 | `gateway/codex_accounts_test.go` | CodexOwnModelMovesToNextAccount, CodexOwnModelOneAccountRelayed, CodexPausedOwnAccountPassedOver, CodexPoolForwardsCodexHeaders | 5d (route selection, retries and stream delivery) |
 | `gateway/codex_accounts_test.go` | ResetsIn | written_resets |
@@ -126,17 +126,17 @@ Each row lists the matched Go test functions without the `Test` prefix. Rust tes
 | `gateway/codex_timed_off_test.go` | CodexTimedStopComesBack | 5d (route selection, retries and stream delivery) |
 | `gateway/codex_workspaces_test.go` | CodexTeamSeatsOfOneEmailWeighedApart | 5d (route selection, retries and stream delivery) |
 | `gateway/concurrency_account_test.go` | AccountLimitSharedAcrossGroups, QueueFullAndWaitedOut | 5b (strategy, queues and ranking) |
-| `gateway/context_full_test.go` | ContextWindowFullIsAnOverflow | request_or_model |
+| `gateway/context_full_test.go` | ContextWindowFullIsAnOverflow | relay::overflow_phrases |
 | `gateway/copilot_quota_402_test.go` | Copilot402IsHeldAsQuota, Copilot402HandshakeLeavesTheHost, Copilot402RetryAfterNamesTheTime, Copilot402Climbs, Other402sStayTheirOwn | vendor_scope, quota_and_credit |
 | `gateway/count_tokens_test.go` | CountTokensUpstreamErrors, CountTokensKeyFailover, CountTokensTransportFailover | 5d (route selection, retries and stream delivery) |
-| `gateway/credit_400_test.go` | CreditRefusalIsRetryableAtAnyStatus, Credit400MovesToTheNextAccount | quota_and_credit |
-| `gateway/credit_scope_test.go` | CreditsExhaustedIsOutOfCredit, OutOfCreditLeavesFreeModels | quota_and_credit |
-| `gateway/custom_tool_test.go` | CustomToolRefusalWordings | request_or_model |
+| `gateway/credit_400_test.go` | CreditRefusalIsRetryableAtAnyStatus, Credit400MovesToTheNextAccount | cases::refusal_words |
+| `gateway/credit_scope_test.go` | CreditsExhaustedIsOutOfCredit, OutOfCreditLeavesFreeModels | cases::refusal_words, cases::pools_and_free_models |
+| `gateway/custom_tool_test.go` | CustomToolRefusalWordings | cases::refusal_words |
 | `gateway/daily_reset_test.go` | QuotaRestsUntilTheTimeOfDaySet | written_resets |
 | `gateway/drain_test.go` | DrainKeepsTheOneThatTookOver, DrainComesBackAfterARateLimit | 5b (strategy, queues and ranking) |
 | `gateway/draw_test.go` | EditSendsTheImages, CodexDrawMovesToNextAccount, GrokVendorFailuresAreSaid | T4-5 (media and search tools) |
 | `gateway/empty_end_test.go` | EmptyStopFailsOverToTheNextMember, EmptyWholeReplyFailsOverToTheNextMember, StreamEventEmptyEnd, ReadWholeEmpty | 5d (route selection, retries and stream delivery) |
-| `gateway/factory_pool_rest_test.go` | FactoryStandardOutLeavesCore, PaymentRequiredReadByItsWords, ResetsInWords | quota_and_credit |
+| `gateway/factory_pool_rest_test.go` | FactoryStandardOutLeavesCore, PaymentRequiredReadByItsWords, ResetsInWords | cases::pools_and_free_models, cases::refusal_words |
 | `gateway/fallback_plans_test.go` | SubscriptionAccountSkippedForModelItLacks | 5d (route selection, retries and stream delivery) |
 | `gateway/fallback_test.go` | FallbackWhenOutOfQuota, FallbackRestsTheFailedProvider, LastFallbackErrorReachesTheAgent, SeveralKeysOnTakeOverFromEachOther, EscapedWordsReadByTheOtherDeciders, EscapedWordsReadByEveryDecider, SubscriptionAccountsTakeOver, ClaudeAccountsTakeOver, KeysMadeForOneProtocol | request_or_model |
 | `gateway/fallback_test.go` | ModelNotInPlanRestsTheModelNotTheKey | model_scope |
@@ -145,8 +145,8 @@ Each row lists the matched Go test functions without the `Test` prefix. Rust tes
 | `gateway/foreign_carry_test.go` | ForeignCarriedReasoningAskedAgainWithout | 5d (route selection, retries and stream delivery) |
 | `gateway/foreign_seal_test.go` | ForeignReasoningWords | 5d (route selection, retries and stream delivery) |
 | `gateway/frequency_limit_test.go` | ShortResetIsARateLimit, ShortResetRestsWhatItSays, ReporterResetFitsTheDefaultPatience, SingleProviderWaitsOutAFrequencyLimit | written_resets |
-| `gateway/gateway_test.go` | WrongEndpoint | request_or_model |
-| `gateway/gemini_empty_reply_test.go` | LateRestsEmptyReply, GeminiEmptyReplyGroupFailover | retry_facts |
+| `gateway/gateway_test.go` | WrongEndpoint | cases::refusal_words |
+| `gateway/gemini_empty_reply_test.go` | LateRestsEmptyReply, GeminiEmptyReplyGroupFailover | cases::notes_for_the_caller |
 | `gateway/grok_balance_rest_test.go` | GrokBalanceExhaustedRestsToReset | vendor_scope |
 | `gateway/group_defaults_test.go` | GroupFirstTokenFollowsTheDefault, GroupSinkFollowsTheDefault | 5b (strategy, queues and ranking) |
 | `gateway/group_own_routing_test.go` | ProviderKeepsItsOwnRoutingInAGroup | 5b (strategy, queues and ranking) |
@@ -162,11 +162,11 @@ Each row lists the matched Go test functions without the `Test` prefix. Rust tes
 | `gateway/issue_keys_test.go` | IssuedKeysSpendTheirIssuersLimit | 7 (outer guards and service wiring) |
 | `gateway/key_credit_rest_test.go` | KeyOutOfCreditRestsLongerEachTime, KeyCreditSoonDoesNotClimb, CreditLadderIsKeysOnly | quota_and_credit |
 | `gateway/key_limit_test.go` | KeyLimitRefusesBeforeUpstream, KeyLimitHoldsParallelRequests, KeyLimitWindowResets, KeyLimitReservationsStayInTheirWindow, KeyLimitDaysCycleAndReset, KeyLimitCalendarReset, KeyLimitHoursCycle, KeyLimitSeveralLimits, KeyLimitWindowsThatStartTogetherCountACallOnce, KeyModelLimitHoldsGeminiCallsAtOnce | 7 (outer guards and service wiring) |
-| `gateway/key_limits_test.go` | Sub2APIKeyLimitIsQuota, KeyOutOfItsWindowRestsUntilReset, KeyPoolErrorDoesNotRestForWindow, KeyBackOnceItsWindowIsNotFull, RestingKeyReadAgainInAnOrderedGroup | quota_and_credit |
+| `gateway/key_limits_test.go` | Sub2APIKeyLimitIsQuota, KeyOutOfItsWindowRestsUntilReset, KeyPoolErrorDoesNotRestForWindow, KeyBackOnceItsWindowIsNotFull, RestingKeyReadAgainInAnOrderedGroup | cases::refusal_words, relay::quota_bounds |
 | `gateway/key_limits_test.go` | KeysWeighedByTheirWindows, GroupWeighsKeyWindows | 5b (strategy, queues and ranking) |
 | `gateway/key_plans_test.go` | KeyPlansEachToItsOwnEndpoint | 5d (route selection, retries and stream delivery) |
 | `gateway/key_usage_test.go` | UsageNamesTheKeyThatAnswered | 6a/6b (ledger, client reporting) |
-| `gateway/kimi_booster_test.go` | KimiKeyOnItsBoosterIsNotRestedToTheMonth | quota_and_credit |
+| `gateway/kimi_booster_test.go` | KimiKeyOnItsBoosterIsNotRestedToTheMonth | cases::pools_and_free_models |
 | `gateway/limit_rest_off_test.go` | LimitRestOffKeepsAsking, LimitRestOffRestsNothingForALimit | quota_and_credit, edges::local_policy_limits |
 | `gateway/limit_test.go` | TokenFloor | token_floor |
 | `gateway/login_switch_test.go` | LoginSwitchKeepsEachAccountItself | 5d (route selection, retries and stream delivery) |
@@ -174,7 +174,7 @@ Each row lists the matched Go test functions without the `Test` prefix. Rust tes
 | `gateway/loop_guard_test.go` | LoopEndsTheReplyOnEveryProtocol | 5d (route selection, retries and stream delivery) |
 | `gateway/mcp_calls_test.go` | MCPCallCountsInNoKeyLimit | 7 (outer guards and service wiring) |
 | `gateway/minute_limit_test.go` | MinuteLimitIsNotQuota, MinuteLimitRestsAMinute, DashScopeAllocationQuotaIsRate | vendor_scope, edges::vendor_boundaries |
-| `gateway/model_ladder_test.go` | ModelLadderClimbsPastSiblingAnswers | failure_runs |
+| `gateway/model_ladder_test.go` | ModelLadderClimbsPastSiblingAnswers | relay::model_ladder |
 | `gateway/model_named_rest_test.go` | ModelNamedLimitRestsTheModelNotTheKey, LimitNamingNoModelRestsTheKey, ModelNamedReads | model_scope |
 | `gateway/month_reach_test.go` | SmartSpendsAWeekTheMonthCantWait | pace_and_restart |
 | `gateway/offline_test.go` | OfflineRestsNobody | 5d (route selection, retries and stream delivery) |
@@ -188,20 +188,20 @@ Each row lists the matched Go test functions without the `Test` prefix. Rust tes
 | `gateway/overload_backoff_test.go` | OverloadedPoolNotHammered, OverloadedPoolHonoursRetryAfter, OverloadedRequestsEndWithinPatience | rate_and_overload |
 | `gateway/overload_rest_test.go` | OverloadRestsNoAccount, OverloadRestClimbsOnItsOwnLadder | rate_and_overload |
 | `gateway/overload_test.go` | LeadOnlyStreamHeldWhileKeptAlive, GroupWaitsOutEveryMemberOverloaded, GroupWaitsOutRelayLoadLimit, FramesThenOverloadedGoesToTheNext, StreamEventUnknownOnlyFrames | 5d (route selection, retries and stream delivery) |
-| `gateway/payload_too_large_test.go` | PayloadTooLargeIsNotContextOverflow, PayloadTooLargeTriesAnotherMember | request_or_model |
+| `gateway/payload_too_large_test.go` | PayloadTooLargeIsNotContextOverflow, PayloadTooLargeTriesAnotherMember | cases::refusal_words |
 | `gateway/pinned_account_test.go` | AccountPinnedResting | 5d (route selection, retries and stream delivery) |
-| `gateway/plain403_rest_test.go` | Plain403DoesNotRestUntilTheWindow, Plain403OnTwoMatesRestsNeither | retry_facts |
-| `gateway/plain5xx_rest_test.go` | Plain5xxOnTwoMatesRestsNeither, PlainUnavailableWords | retry_facts |
+| `gateway/plain403_rest_test.go` | Plain403DoesNotRestUntilTheWindow, Plain403OnTwoMatesRestsNeither | relay::refusal_identity |
+| `gateway/plain5xx_rest_test.go` | Plain5xxOnTwoMatesRestsNeither, PlainUnavailableWords | relay::refusal_identity, failure_runs |
 | `gateway/plugin_cap_pool_test.go` | PluginCarefulPool | 5b (strategy, queues and ranking) |
-| `gateway/plugin_cutshort_test.go` | PluginCutShortIsRetriedNotRested, PluginCutShortEveryMemberCutEndsTheTurn, PluginCutShortLeavesOtherErrorsAlone | request_or_model |
+| `gateway/plugin_cutshort_test.go` | PluginCutShortIsRetriedNotRested, PluginCutShortEveryMemberCutEndsTheTurn, PluginCutShortLeavesOtherErrorsAlone | cases::refusal_words |
 | `gateway/plugin_factory_cap_test.go` | PluginFactoryStandardOnlyCaps | 5b (strategy, queues and ranking) |
 | `gateway/plugin_failover_test.go` | PluginFailover, PluginSaysSignIn | 5d (route selection, retries and stream delivery) |
 | `gateway/plugin_fallback_test.go` | PluginToldAnotherFollows | 5d (route selection, retries and stream delivery) |
-| `gateway/plugin_nameless_test.go` | PluginNamelessCallFailsOverNotRested, PluginOrdinary502StillRests, PluginNamelessWords | request_or_model |
+| `gateway/plugin_nameless_test.go` | PluginNamelessCallFailsOverNotRested, PluginOrdinary502StillRests, PluginNamelessWords | cases::refusal_words |
 | `gateway/plugin_proxy_down_test.go` | PluginProxyDownDoesNotRest | request_or_model |
 | `gateway/plugin_test.go` | PluginProvider | 5d (route selection, retries and stream delivery) |
 | `gateway/plugin_zdr_test.go` | ZDRRefusalIsCommandCodesCodeOnly, ZDRRefusalNeverRests | request_or_model |
-| `gateway/pool_model_refusal_test.go` | PoolModelRefusalRestsTheModelNotTheKey, PoolLastErrorRead | request_or_model |
+| `gateway/pool_model_refusal_test.go` | PoolModelRefusalRestsTheModelNotTheKey, PoolLastErrorRead | cases::refusal_words |
 | `gateway/pool_rest_test.go` | PoolRefusalRestsTheModelOnly | model_scope |
 | `gateway/prompt_refused_test.go` | PromptRefusalRestsNobody | request_or_model |
 | `gateway/protection_test.go` | ProtectionBreakOffDoesNotRest | request_or_model |
@@ -215,40 +215,40 @@ Each row lists the matched Go test functions without the `Test` prefix. Rust tes
 | `gateway/quotas_scope_test.go` | HeldKeyToldItsOwnQuotas | 5d (route selection, retries and stream delivery) |
 | `gateway/rate_backoff_test.go` | RateLimitBacksOffWhenItComesBack | rate_and_overload |
 | `gateway/ratewords_test.go` | RateLimitIsNotQuota | rate_and_overload |
-| `gateway/refusal_accounts_test.go` | PolicyRefusalMovesToNextAccount, PolicyRefusalNobodyLeft, ClaudeRefusalMovesToNextKey, PolicyRefusalShapes | policy_events |
-| `gateway/refusal_details_test.go` | RefusalKeepsStopDetails | policy_events |
-| `gateway/refusal_error_test.go` | HighRiskErrorMessage | policy_events |
-| `gateway/refusal_forbidden_test.go` | FactoryPolicyRejectedIsARefusal, FactoryPolicyRefusalRestsNobody | policy_events |
-| `gateway/refusal_handover_test.go` | RefusalAfterShownThinkingGoesToTheNext, SensitiveContentRefusals, HyphenatedFilterFinishFailsOver | policy_events |
-| `gateway/refusal_nim_test.go` | NIMContentSafetyScreeningFailsOver, NIMContentSafetyScreeningIsAPolicyRefusal, NIMContentSafetyScreeningRestsNobody | policy_events |
+| `gateway/refusal_accounts_test.go` | PolicyRefusalMovesToNextAccount, PolicyRefusalNobodyLeft, ClaudeRefusalMovesToNextKey, PolicyRefusalShapes | relay::policy_codes, relay::refusal_headers |
+| `gateway/refusal_details_test.go` | RefusalKeepsStopDetails | cases::refusal_details |
+| `gateway/refusal_error_test.go` | HighRiskErrorMessage | relay::policy_codes |
+| `gateway/refusal_forbidden_test.go` | FactoryPolicyRejectedIsARefusal, FactoryPolicyRefusalRestsNobody | relay::policy_codes |
+| `gateway/refusal_handover_test.go` | RefusalAfterShownThinkingGoesToTheNext, SensitiveContentRefusals, HyphenatedFilterFinishFailsOver | policy_events, relay::policy_codes |
+| `gateway/refusal_nim_test.go` | NIMContentSafetyScreeningFailsOver, NIMContentSafetyScreeningIsAPolicyRefusal, NIMContentSafetyScreeningRestsNobody | vendor_scope |
 | `gateway/refusal_retries_test.go` | RefusalRetriesNoneHandsClaudeCodeTheRefusal | policy_events |
 | `gateway/refusal_test.go` | RefusalFailsOverToTheNextMember, RefusalMidReplyRestsNobody, StreamEventRefusals | policy_events |
 | `gateway/refusal_whole_test.go` | RestAfterPolicyRefusal | policy_events |
 | `gateway/region_fallback_test.go` | RegionRefusalIsRetryable, RegionRefusalIsNotTooLong, GroupFailsOverARegionRefusal | request_or_model |
-| `gateway/region_fresh_test.go` | AntigravityRegionRefusalAsksTheNextOnANewConnection, AntigravityRegionRefusalAsksTheLastAgain, RegionRefusalRestsNoAccount, RegionRefusalOfTheModelEndsAfterOneMoreAsk, RegionNote | request_or_model |
-| `gateway/relay_agy_quota_test.go` | RelayAgyQuotaRestsTheModelOnTheKey, RelayQuotaInOtherWordsRestsTheKey | vendor_scope, edges::vendor_boundaries |
-| `gateway/relay_upstream_failed_test.go` | UpstreamFailedWordsFailARelayOver | request_or_model |
+| `gateway/region_fresh_test.go` | AntigravityRegionRefusalAsksTheNextOnANewConnection, AntigravityRegionRefusalAsksTheLastAgain, RegionRefusalRestsNoAccount, RegionRefusalOfTheModelEndsAfterOneMoreAsk, RegionNote | request_or_model, cases::notes_for_the_caller |
+| `gateway/relay_agy_quota_test.go` | RelayAgyQuotaRestsTheModelOnTheKey, RelayQuotaInOtherWordsRestsTheKey | relay::relay_quota |
+| `gateway/relay_upstream_failed_test.go` | UpstreamFailedWordsFailARelayOver | cases::refusal_words |
 | `gateway/remote_key_limits_test.go` | RemoteMagpieKeyLimitCards, KeyLimitTellsOnlyTheCaller | T2-5 (reading, refreshing and displaying quotas) |
 | `gateway/remote_magpie_held_test.go` | RemoteMagpieQuotaIsAskedNotReplayed, HandAddedMagpieQuotaIsAskedNotReplayed | model_scope |
 | `gateway/remote_magpie_key_limit_test.go` | RemoteMagpieRestsTheModel, RemoteMagpieKeyLimitRestsTheKey, AnotherMagpieAddedByHandRestsTheModel, RemoteMagpieKeyLimitRestsTheRemote, RemoteMagpieKeyLimitMarkerStaysHere | model_scope, edges::adapter_facts |
 | `gateway/remote_magpie_rest_test.go` | RemoteMagpieQuotaRestsTheModel, RemoteMagpieRateLimitSinksTheModel, MagpieAddedByHandRateLimitSinksTheModel | model_scope |
 | `gateway/remote_magpie_rest_test.go` | UnrestAllUnsinksTheModels | 5b (strategy, queues and ranking) |
-| `gateway/remote_magpie_restricted_test.go` | RemoteMagpieRestrictedRestsTheModel, RemoteMagpieVerifyAndKeyLimitScoping | model_scope |
+| `gateway/remote_magpie_restricted_test.go` | RemoteMagpieRestrictedRestsTheModel, RemoteMagpieVerifyAndKeyLimitScoping, RemoteMagpieVerifyHeldOnTheModel | relay::relayed_restrictions, relay::verification_links, edges::adapter_facts |
 | `gateway/reqlog_test.go` | FailedRequestKeepsWhatTheVendorSaid, ErrorType | 6a/6b (ledger, client reporting) |
 | `gateway/request_encoding_test.go` | KeyLimitReservesDecodedBody | 7 (outer guards and service wiring) |
 | `gateway/reset_deadline_test.go` | ResetSpentIsTheDeadline | pace_and_restart |
 | `gateway/responses_ws_test.go` | ResponsesSocketGuards, ResponsesSocketDrains, CodexSocketServed | 5d (route selection, retries and stream delivery) |
 | `gateway/rest_all_test.go` | AllRestingAnswersFromRest, OwnQuotaRest, QuotaHeldOnlyForKeysOutOfAllowance | quota_and_credit, edges::local_policy_limits |
-| `gateway/rest_cap_test.go` | OwnRestCap, RestCapOr, RestCapOff | failure_runs |
-| `gateway/rest_error_test.go` | RestCarriesTheVendorsWords | safe_explanations |
+| `gateway/rest_cap_test.go` | OwnRestCap, RestCapOr, RestCapOff | cases::rest_caps, edges::local_policy_limits |
+| `gateway/rest_error_test.go` | RestCarriesTheVendorsWords | safe_explanations, relay::readable_redaction |
 | `gateway/rest_probe_serving_test.go` | RestProbeServingLifecycle | 7 (outer guards and service wiring) |
 | `gateway/rest_probe_test.go` | RestProbeLiftsAKeyBackUp, RestProbeLeavesOtherRests | probe_timing |
 | `gateway/rest_probe_test.go` | RestProbeOnlyByARunningLoop | 7 (outer guards and service wiring) |
 | `gateway/rest_resets_read_test.go` | ReadingKeepsARefusalsRest | rest_lifecycle |
 | `gateway/rest_retry_test.go` | RetryAfterALimitIsAsked, HeldLimitAskedAgainInAMinute | quota_and_credit |
-| `gateway/rest_store_test.go` | KeyCreditRestOutlivesRestart, KeyCreditRestFileForgets, KeyCreditRestFileCorrupt, KeyCreditRestProvidersUnreadable | durable_rests |
+| `gateway/rest_store_test.go` | KeyCreditRestOutlivesRestart, KeyCreditRestFileForgets, KeyCreditRestFileCorrupt, KeyCreditRestProvidersUnreadable | durable_rests, cases::files_from_the_last_release |
 | `gateway/rest_wall_test.go` | RestsKeepTheWallClock | rest_lifecycle |
-| `gateway/rest_write_test.go` | ShorterRestDoesNotReplaceLongerOne, NamedQuotaTimeReplacesAGuess | rest_lifecycle |
+| `gateway/rest_write_test.go` | ShorterRestDoesNotReplaceLongerOne, NamedQuotaTimeReplacesAGuess | rest_lifecycle, cases::shorter_rest_waits |
 | `gateway/resting_probe_test.go` | ProbeOne | 5d (route selection, retries and stream delivery) |
 | `gateway/retired_test.go` | RetiredWords, RefusalSayingRetiredRetiresNothing | request_or_model |
 | `gateway/retry_after_cap_test.go` | RetryAfterGoesOutWholeByDefault, RetryAfterCapBoundsTheAgentWait, RetryAfterCapLeavesTheRestWhole, RetryAfterCapBoundsTheVendorsOwn | retry_headers |
@@ -273,7 +273,7 @@ Each row lists the matched Go test functions without the `Test` prefix. Rust tes
 | `gateway/session_route_test.go` | SessionRoute | 5d (route selection, retries and stream delivery) |
 | `gateway/shape_fallback_test.go` | GroupFailsOverARequestShape, GroupFailsOverCommandCodesBare400 | request_or_model |
 | `gateway/side_spent_test.go` | AutoVisionPassesOverOneOut, SpentModelAcrossAccounts, VisionDoesNotAskSpentDescriber, SearcherPassesOverOneOut | T4-5 (media and search tools) |
-| `gateway/signin_revoked_test.go` | RevokedSignInPassedOverTillSignedInAgain, RevokedWordsFromAKeyRestAsBefore | vendor_scope, edges::vendor_boundaries |
+| `gateway/signin_revoked_test.go` | RevokedSignInPassedOverTillSignedInAgain, RevokedWordsFromAKeyRestAsBefore | edges::vendor_boundaries |
 | `gateway/single_busy_test.go` | SingleProviderWaitsOutAShortRateLimit, SingleProviderPassesALongLimitThrough, SingleProviderAgentGoneInTheWait, SingleProviderOwnPatienceWins | 5d (route selection, retries and stream delivery) |
 | `gateway/sink_test.go` | RateLimitedSinksToTheBack, GroupRateLimitedSinks, NestedGroupSinksItsOwnOrder | 5b (strategy, queues and ranking) |
 | `gateway/slow_probe_test.go` | SlowModelAskedOnceAcrossGroups | 5d (route selection, retries and stream delivery) |
@@ -286,8 +286,8 @@ Each row lists the matched Go test functions without the `Test` prefix. Rust tes
 | `gateway/stream_error_shape_test.go` | MalformedStreamErrorsFailTheReply | carried_errors |
 | `gateway/stream_frame_status_test.go` | RelayStreamErrorFrameSaysItsStatus, RelayStreamErrorFrameWithoutStatusAsBefore, NamedStatusOf | carried_errors |
 | `gateway/token_wall_test.go` | TokenWallIsNotRetriedInPlace, TokenWallFailsFast | retry_facts |
-| `gateway/toolong_ratelimit_test.go` | RateLimitNotContextOverflow, RateLimitReachesClaudeCodeAsRateLimit | request_or_model |
-| `gateway/toolong_test.go` | EveryVendorsOverflow, ChineseNotTooLong, OutOfBudgetIsntRetriedInPlace | request_or_model |
+| `gateway/toolong_ratelimit_test.go` | RateLimitNotContextOverflow, RateLimitReachesClaudeCodeAsRateLimit | relay::overflow_phrases |
+| `gateway/toolong_test.go` | EveryVendorsOverflow, ChineseNotTooLong, OutOfBudgetIsntRetriedInPlace | relay::overflow_phrases |
 | `gateway/toolong_unsaid_test.go` | OverflowTheVendorDidntSay | request_or_model, edges::local_policy_limits |
 | `gateway/tools_effort_none_test.go` | GroupPassesOverToolsRefusedOnChat | 5d (route selection, retries and stream delivery) |
 | `gateway/tools_mcp_test.go` | ToolsMCPHeldToKeyLimit | 7 (outer guards and service wiring) |
@@ -297,23 +297,23 @@ Each row lists the matched Go test functions without the `Test` prefix. Rust tes
 | `gateway/trace_test.go` | RetryAfterRests | retry_headers |
 | `gateway/try_now_test.go` | TryNowPutsASunkAccountBack, TryNowToldToTheRoutingPage, RenewedToldToTheRoutingPage | rest_lifecycle |
 | `gateway/unrest_all_test.go` | UnrestAllLiftsAKeysModels | rest_lifecycle |
-| `gateway/unserved_fallback_test.go` | GroupFailsOverAModelWithNoProvider, GroupFailsOverAModelTheRelayDoesNotKnow | request_or_model |
+| `gateway/unserved_fallback_test.go` | GroupFailsOverAModelWithNoProvider, GroupFailsOverAModelTheRelayDoesNotKnow | request_or_model, cases::refusal_words |
 | `gateway/upstream_closed_unsent_test.go` | ClosedBeforeSentEveryTimeSaysWhy, ClosedUnsentFailureScoped | request_or_model |
 | `gateway/usage_api_test.go` | UsageOverGateway | 7 (outer guards and service wiring) |
 | `gateway/usage_ingest_test.go` | UsageIngestTouchesNoLimit | 7 (outer guards and service wiring) |
 | `gateway/used_window_test.go` | UsedRenewsWithItsOwnWindow | window_math |
-| `gateway/verify_test.go` | VerifyRefusalRestsTheLastOne, VerifyRefusalFallsBack, AgyCLIVerifyWords | vendor_scope, retry_facts |
+| `gateway/verify_test.go` | VerifyRefusalRestsTheLastOne, VerifyRefusalFallsBack, AgyCLIVerifyWords, VerifyLinkWhole | relay::verification_words, relay::verification_links |
 | `gateway/vision_mcp_test.go` | VisionMCPHeldToKeyLimit | 7 (outer guards and service wiring) |
 | `gateway/wallet_balance_test.go` | WalletWithMoreLeftGoesFirst, GroupWalletsGoByWhatTheyHaveLeft | pools_and_balances |
 | `gateway/weekly_pace_test.go` | WeeklyPace | pace_and_restart |
 | `gateway/weighted_group_test.go` | WeightedGroup | 5b (strategy, queues and ranking) |
 | `gateway/weighted_keys_test.go` | WeightedKeys | 5b (strategy, queues and ranking) |
-| `gateway/window_rest_test.go` | RoutingHoldsAWindowRestToLongestQuota | quota_and_credit |
+| `gateway/window_rest_test.go` | RoutingHoldsAWindowRestToLongestQuota | relay::quota_bounds |
 | `gateway/workbuddy_restricted_test.go` | WorkBuddyRestrictedRestsHours, OnlyWorkBuddyRestrictedRestsAsRestricted, PluginRestrictedAccountSkipped | vendor_scope |
 | `gateway/workbuddy_runs_out_test.go` | SmartSpendsWorkBuddyCreditsRunningOutFirst, SmartSpendsCreditsLapsingFirstWhenRenewingTogether | pools_and_balances |
-| `gateway/written_reset_test.go` | ResetsWritten, WrittenResetRestsUntilThen, MonthlyWrittenResetRestsTheMonth, RateLimitBelievesItsReset, PluginWrittenResetRests, FailureReadsEscapedWords | written_resets |
-| `gateway/zcode_blocked_test.go` | ZCodeStartPlanBlockRestsRestricted, ZCodeRiskControlNotToldAsFirewall | vendor_scope |
-| `gateway/zcode_trial_test.go` | ZCodeTrialRefusalRestsTheTrialAlone | vendor_scope, edges::vendor_boundaries |
+| `gateway/written_reset_test.go` | ResetsWritten, WrittenResetRestsUntilThen, MonthlyWrittenResetRestsTheMonth, RateLimitBelievesItsReset, PluginWrittenResetRests, FailureReadsEscapedWords | written_resets, relay::quota_bounds |
+| `gateway/zcode_blocked_test.go` | ZCodeStartPlanBlockRestsRestricted, ZCodeRiskControlNotToldAsFirewall | relay::relayed_restrictions, cases::notes_for_the_caller |
+| `gateway/zcode_trial_test.go` | ZCodeTrialRefusalRestsTheTrialAlone | edges::vendor_boundaries |
 | `gateway/zenfree_key_test.go` | OpenCodeGoRefusedFreeModelAskedAtZenWithTheKey | 5d (route selection, retries and stream delivery) |
 | `gateway/zhipu_resets_test.go` | ResetsZhipu, HeldClock, ZhipuRestsUntilItsReset | written_resets |
 | `provider/account_caps_test.go` | CapHeld, WindowCapHeld, CapNeverSpendsACodexReset, CodexSwitchedAtCap | T2-5 (reading, refreshing and displaying quotas) |
