@@ -113,8 +113,100 @@ fn unusual_credentials() {
 }
 
 #[test]
+fn quoted_and_symbol_credentials() {
+    let cases = [
+        (
+            "password is \"My$ecret!Pass\"",
+            "password is \"[redacted]\"",
+        ),
+        (
+            "invalid token 'AbCdEfGhIjKlMnOpQrS'",
+            "invalid token '[redacted]'",
+        ),
+        (
+            "auth failed: Basic \"dXNlcjpwYXNz\"",
+            "auth failed: Basic \"[redacted]\"",
+        ),
+        ("password is Pa(ss)word", "password is [redacted]"),
+        ("password is my:Pass", "password is [redacted]"),
+        ("password is My[Secret]Pass", "password is [redacted]"),
+        (
+            "bad secret AbCdEfGh12/IjKlMnOp34/QrStUvWx56/YzAbCdEf78=",
+            "bad secret [redacted]",
+        ),
+        (
+            "bad secret YWJjZGVmZ2hpamtsbW5vcHFyc3R1/dnd4eXphYmNkZWZnaGlq=",
+            "bad secret [redacted]",
+        ),
+        (
+            "bad id AbCdEfGhIj/KlMnOpQrSt/UvWxYzAbCd/EfGhIjKlMn=",
+            "bad id [redacted]",
+        ),
+        (
+            "bad id AbCdEfGh12/IjKlMnOp34/QrStUvWx56/YzAbCdEf78=",
+            "bad id [redacted]",
+        ),
+        (
+            "bad id YWJjZGVmZ2hpamtsbW5vcHFyc3R1/dnd4eXphYmNkZWZnaGlq=",
+            "bad id [redacted]",
+        ),
+    ];
+    assert_eq!(
+        cases.map(|(text, _)| said(text)),
+        cases.map(|(_, shown)| shown)
+    );
+}
+
+#[test]
+fn refusal_fields_are_safe_before_classification() {
+    let messages = [
+        (
+            serde_json::json!({"content":[],"stop_reason":"refusal","stop_details":{"category":"u@example.invalid","explanation":"ok"}}),
+            "safety filter: refusal (category [redacted]: ok)",
+        ),
+        (
+            serde_json::json!({"error":{"code":"sk-abcdef123456SensitiveContentDetected"}}),
+            "safety filter: [redacted]",
+        ),
+        (
+            serde_json::json!({"error":{"code":"OutputImageSensitiveContentDetected"}}),
+            "safety filter: OutputImageSensitiveContentDetected",
+        ),
+    ];
+    let h = HeaderMap::new();
+    let actual = messages.each_ref().map(|(v, _)| {
+        let data = v.to_string();
+        let raw = data.as_bytes();
+        let status = if v["stop_reason"] == "refusal" {
+            200
+        } else {
+            403
+        };
+        [
+            fault(Vendor::Other, status, &h, raw),
+            Fault::whole(Vendor::Other, status, &h, raw, v),
+            Fault::event(Vendor::Other, None, raw, v, false),
+        ]
+        .map(|f| f.and_then(|f| f.refusal))
+    });
+    assert_eq!(
+        actual,
+        messages.map(|(_, s)| [
+            Some(s.to_string()),
+            Some(s.to_string()),
+            Some(s.to_string())
+        ])
+    );
+}
+
+#[test]
 fn ordinary_words_stay() {
     for text in [
+        "password is 'expired' now",
+        "token is \"Invalid\" here",
+        "Basic authentication (required)",
+        "password is missing: please sign in",
+        "Models/organizations/settings/billing/overview/latest is gone",
         "invalid API key provided",
         "the token expired!",
         "API key 已经过期，请重新登录",

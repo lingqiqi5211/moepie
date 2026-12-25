@@ -134,11 +134,12 @@ fn policy(vendor: Vendor, v: &Value) -> Option<String> {
         }
         _ => return None,
     };
+    let reason = clean(reason, 200);
     Some(if msg.is_empty() {
-        safety(reason)
+        safety(&reason)
     } else {
         // Redaction needs the whole message to see where it was cut.
-        format!("{} — {}", safety(reason), clean(full, 1000))
+        format!("{} — {}", safety(&reason), clean(full, 1000))
     })
 }
 fn some(v: &Value) -> bool {
@@ -240,7 +241,7 @@ fn refused(v: &Value, event: Option<&str>) -> Option<String> {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            details.push(format!("category {s}"))
+            details.push(format!("category {}", clean(s, 200)))
         }
         if let Some(s) = d["explanation"]
             .as_str()
