@@ -270,3 +270,59 @@ fn shorter_rest_waits() {
     let kept = table.active(t, now()).unwrap();
     assert_eq!((kept.reason, kept.until), (Reason::Credit, long.until));
 }
+
+#[test]
+fn files_from_the_last_release() {
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path();
+    for (name, text) in [
+        (
+            "rests.json",
+            include_str!("../../../fixtures/outage-0.1.17/rests.json"),
+        ),
+        (
+            "served.json",
+            include_str!("../../../fixtures/outage-0.1.17/served.json"),
+        ),
+    ] {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let until: Timestamp = "2027-01-01T02:00:00.123456789Z".parse().unwrap();
+    let before = until - secs(60);
+    let google = "antigravity@someone@example.invalid";
+    let mut table = RestTable::default();
+    table
+        .load(dir, |key| key == "fixture#sample", before)
+        .unwrap();
+    let r = table.get("fixture#sample", before).unwrap().clone();
+    assert_eq!(
+        (r.until, r.by, r.failures, r.status),
+        (until, By::Credit, 3, 402)
+    );
+    assert!(r.first && r.ask_at == Some(before));
+    assert_eq!(r.message.chars().count(), 301);
+    let held = table.get(google, before).unwrap().clone();
+    assert_eq!(held.until, until + secs(86400));
+    assert_eq!((held.reason, held.by), (Reason::Restricted, By::Disabled));
+    assert_eq!(held.agent, "antigravity");
+    assert_eq!(held.user, "someone@example.invalid");
+    assert!(held.message.ends_with("Please submit an appeal."));
+    // The next refusal climbs on from the rung the old version reached.
+    let t = Target {
+        key: "fixture#sample",
+        ..target()
+    };
+    let next = decide(t, 402, "out of credit", until, &table).rest.unwrap();
+    assert_eq!((next.failures, next.until), (4, until + secs(86400)));
+    table.record(next.clone(), until);
+    table.save(dir, until).unwrap();
+    let mut again = RestTable::default();
+    again.load(dir, |_| true, until).unwrap();
+    assert_eq!(again.get(t.key, until).unwrap().until, next.until);
+    let kept = again.get(google, until).unwrap();
+    assert_eq!((kept.until, &kept.message), (held.until, &held.message));
+
+    let mut served = Served::default();
+    served.load(dir, until).unwrap();
+    assert_eq!(served.latest("fixture", until), Some(until - secs(7200)));
+}
