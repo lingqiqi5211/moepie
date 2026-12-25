@@ -1,0 +1,83 @@
+package gateway
+
+import (
+	"encoding/json"
+	"fmt"
+	"math/rand"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yetone/magpie/internal/provider"
+)
+
+// Run in a disposable 53919f2f82 checkout, with an isolated home even at init.
+func TestPlanReference(t *testing.T) {
+	fresh(t)
+	seed, _ := strconv.ParseInt(os.Getenv("PLAN_SEED"), 10, 64)
+	if seed == 0 {
+		seed = 5391904
+	}
+	rng := rand.New(rand.NewSource(seed))
+	f, err := os.Create(os.Getenv("PLAN_OUT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	enc := json.NewEncoder(f)
+	for n := 0; n < 512; n++ {
+		group := provider.Group{ID: fmt.Sprintf("pool-%d", n), Routing: provider.Ordered}
+		proto := []provider.Protocol{provider.Chat, provider.Responses, provider.Anthropic, provider.Gemini}[n%4]
+		barred := map[string]bool{}
+		cool := map[string]int{}
+		var members []provider.Member
+		restingUntil.Lock()
+		restingUntil.m = map[string]time.Time{}
+		now := time.Now()
+		for i, j := range rng.Perm(1 + rng.Intn(7)) {
+			id := fmt.Sprintf("p%d", j)
+			model := fmt.Sprintf("m%d", rng.Intn(5))
+			ref := id + "/" + model
+			p := provider.Provider{ID: id, Name: id, Chat: "https://relay.invalid/v1", Models: []string{model}, Key: "example"}
+			if n%8 == 0 || rng.Intn(4) == 0 {
+				barred[id] = true
+				p.AccountModels = map[string][]string{strings.ToLower(provider.KeyID(p.Key)): {"other"}}
+			} else if rng.Intn(2) == 0 {
+				cool[id] = 3600 + rng.Intn(100)*10 + i
+				restingUntil.m[id] = now.Add(time.Duration(cool[id]) * time.Second)
+			}
+			group.Members = append(group.Members, ref)
+			members = append(members, provider.Member{ID: ref, Path: []string{ref}, Provider: p, Model: model})
+		}
+		restingUntil.Unlock()
+		cs, pl := planGroupAs(group, members, proto, true)
+		kept := probeOne(cs)
+		order, left := []string{}, []string{}
+		keep := map[string]bool{}
+		for _, c := range kept {
+			order = append(order, c.p.ID+"/"+c.model)
+			keep[c.rest] = true
+		}
+		for _, w := range pl.left {
+			if !w.Barred {
+				t.Fatalf("unexpected exclusion in %s", group.ID)
+			}
+			left = append(left, w.Provider+"/"+w.Model+":barred")
+		}
+		for _, c := range cs {
+			if !keep[c.rest] {
+				left = append(left, c.p.ID+"/"+c.model+":cooling")
+			}
+		}
+		asked := "group/" + group.ID
+		status, message := 200, ""
+		if len(cs) == 0 {
+			status, message = 403, barredError(asked, pl.left)
+		}
+		if err := enc.Encode(map[string]any{"seed":seed, "protocol":n%4, "asked":asked, "members":group.Members, "barred":barred, "cool":cool, "order":order, "left":left, "status":status, "message":message}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
