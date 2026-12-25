@@ -223,7 +223,7 @@ impl Events {
                     .find_map(|line| str::from_utf8(line.strip_prefix(b"event:")?).ok())
                     .unwrap_or_default()
                     .trim();
-                emit(kind, data);
+                emit(kind, data.into_owned());
             }
             Ok(false)
         })

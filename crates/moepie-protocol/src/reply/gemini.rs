@@ -1,8 +1,13 @@
 //! Native stream relay. Keep provider extensions, raw argument spelling and
 //! candidate layout intact, replacing only the advertised model version.
 use super::{Error, LIMIT, check_failure};
-use crate::{array, chat::span, messages::Fields, sse, string, wire};
-use serde_json::{Value, json};
+use crate::{
+    chat::span,
+    messages::{Fields, field},
+    sse,
+};
+use serde_json::{Value, json, value::RawValue};
+use std::ops::Range;
 
 pub fn failure(out: &mut Vec<u8>, detail: &Value) {
     let (code, status) = match detail["code"].as_u64() {
@@ -38,29 +43,39 @@ struct State {
 }
 
 impl State {
-    fn record(&mut self, data: &[u8]) -> Result<Vec<u8>, Error> {
-        let v: Value = serde_json::from_slice(data).map_err(|_| Error::Invalid)?;
-        check_failure(&v)?;
+    fn record(&mut self, data: &[u8]) -> Result<Option<Range<usize>>, Error> {
         let fields: Fields = serde_json::from_slice(data).map_err(|_| Error::Invalid)?;
-        let current = v.get("response").filter(|r| r.is_object()).unwrap_or(&v);
+        let nested = fields
+            .get("response")
+            .and_then(|s| serde_json::from_str::<Fields>(s.get()).ok());
+        let current = nested.as_ref().unwrap_or(&fields);
+        // Inspect the envelope without decoding inlineData into owned strings.
+        if [current, &fields].iter().any(|f| {
+            f.contains_key("error") || matches!(field(f, "status").as_str(), "failed" | "cancelled")
+        }) || fields.contains_key("type")
+        {
+            check_failure(&serde_json::from_slice(data).map_err(|_| Error::Invalid)?)?;
+        }
+        let candidates = current
+            .get("candidates")
+            .and_then(|s| serde_json::from_str::<Vec<&RawValue>>(s.get()).ok())
+            .unwrap_or_default();
         if !self.seen
-            && !string(&current["promptFeedback"]["blockReason"]).is_empty()
-            && array(&current["candidates"]).is_empty()
+            && candidates.is_empty()
+            && current
+                .get("promptFeedback")
+                .and_then(|s| serde_json::from_str::<Fields>(s.get()).ok())
+                .is_some_and(|f| !field(&f, "blockReason").is_empty())
         {
             return Err(Error::Blocked);
         }
         self.seen = true;
-        for c in array(&current["candidates"]) {
-            self.candidate = true;
-            self.stopped |= !string(&c["finishReason"]).is_empty();
-        }
-        if let Some(m) = fields.get("modelVersion") {
-            return Ok(wire::apply(
-                data,
-                vec![(span(data, m), json!(self.model).to_string().into_bytes())],
-            ));
-        }
-        Ok(data.to_vec())
+        self.candidate |= !candidates.is_empty();
+        self.stopped |= candidates.iter().any(|c| {
+            serde_json::from_str::<Fields>(c.get())
+                .is_ok_and(|f| !field(&f, "finishReason").is_empty())
+        });
+        Ok(fields.get("modelVersion").map(|m| span(data, m)))
     }
     fn end(&self) -> Result<(), Error> {
         if self.candidate && !self.stopped {
@@ -87,9 +102,17 @@ impl Gemini {
         if data.len() > LIMIT {
             return Err(Error::Limit);
         }
-        let bytes = self.state.record(data)?;
+        self.whole_owned(data.to_vec())
+    }
+    pub fn whole_owned(&mut self, mut data: Vec<u8>) -> Result<Vec<u8>, Error> {
+        if data.len() > LIMIT {
+            return Err(Error::Limit);
+        }
+        if let Some(at) = self.state.record(&data)? {
+            data.splice(at, serde_json::to_vec(&self.state.model).expect("model"));
+        }
         self.state.end()?;
-        Ok(bytes)
+        Ok(data)
     }
     pub fn read(&mut self, chunk: Option<&[u8]>, out: &mut Vec<u8>) -> Result<(), Error> {
         self.frames.read(chunk, |record| {
@@ -100,13 +123,20 @@ impl Gemini {
                     out.extend_from_slice(b": keepalive\n\n");
                 }
             } else if data.trim_ascii() != b"[DONE]" {
-                let bytes = match self.state.record(&data) {
-                    Ok(bytes) => bytes,
+                let model = match self.state.record(&data) {
+                    Ok(model) => model,
                     Err(Error::Invalid) => return Ok(false),
                     Err(e) => return Err(e),
                 };
+                out.reserve(data.len() + 8);
                 out.extend_from_slice(b"data: ");
-                out.extend(bytes);
+                if let Some(at) = model {
+                    out.extend_from_slice(&data[..at.start]);
+                    serde_json::to_writer(&mut *out, &self.state.model).expect("model");
+                    out.extend_from_slice(&data[at.end..]);
+                } else {
+                    out.extend_from_slice(&data);
+                }
                 out.extend_from_slice(b"\n\n");
             }
             Ok(false)

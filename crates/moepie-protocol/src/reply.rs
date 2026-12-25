@@ -23,7 +23,7 @@ use serde_json::Value;
 
 // Bound one SSE record, a whole JSON reply and retained generation data.
 // A healthy long-lived stream does not accumulate its raw event log.
-pub const LIMIT: usize = 16 * 1024 * 1024;
+pub const LIMIT: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {

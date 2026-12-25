@@ -296,7 +296,7 @@ impl Input {
             body.extend_from_slice(&bytes);
         }
         let bytes = match codec {
-            Codec::Gemini(g) => g.whole(&body),
+            Codec::Gemini(g) => g.whole_owned(body),
             Codec::Cross(t) => t.whole(&body),
             Codec::Messages(m) => m.whole(&body),
             Codec::Responses(n) => n.whole(&body),

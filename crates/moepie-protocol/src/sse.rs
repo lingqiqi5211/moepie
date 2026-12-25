@@ -3,7 +3,7 @@ use crate::reply::{Error, LIMIT};
 
 #[derive(Default)]
 pub(crate) struct Frames {
-    line: Vec<u8>,
+    line_start: usize,
     record: Vec<u8>,
     cr: bool,
 }
@@ -13,8 +13,7 @@ impl Frames {
     /// separator. Only salvage a whole nonterminal object. A truncated
     /// line or a protocol terminator must never turn the reset into success.
     pub fn recoverable(&self) -> bool {
-        let record = [&self.record[..], &self.line].concat();
-        serde_json::from_slice::<serde_json::Value>(&data(&record)).is_ok_and(|v| {
+        serde_json::from_slice::<serde_json::Value>(&data(&self.record)).is_ok_and(|v| {
             let has_reason = |value: &serde_json::Value| {
                 value["stop_reason"].as_str().is_some_and(|s| !s.is_empty())
             };
@@ -47,23 +46,31 @@ impl Frames {
                 }
             }
             let n = memchr::memchr2(b'\r', b'\n', bytes).unwrap_or(bytes.len());
-            if self.record.len() + self.line.len() + n > LIMIT {
+            if self.record.len() + n > LIMIT {
                 return Err(Error::Limit);
             }
-            self.line.extend_from_slice(&bytes[..n]);
+            self.record.extend_from_slice(&bytes[..n]);
             if n == bytes.len() {
                 break;
             }
             self.cr = bytes[n] == b'\r';
             bytes = &bytes[n + 1..];
-            if self.line.is_empty() {
-                if !self.record.is_empty() && emit(&self.record)? {
-                    break;
+            if self.record.len() == self.line_start {
+                if !self.record.is_empty() {
+                    let stop = emit(&self.record);
+                    self.record.clear();
+                    self.line_start = 0;
+                    // Don't pin an image for the remaining life of the stream.
+                    if self.record.capacity() > 1024 * 1024 {
+                        self.record = Vec::new();
+                    }
+                    if stop? {
+                        break;
+                    }
                 }
-                self.record.clear();
             } else {
-                self.record.append(&mut self.line);
                 self.record.push(b'\n');
+                self.line_start = self.record.len();
             }
         }
         Ok(())
@@ -84,14 +91,18 @@ pub(crate) fn check_error(record: &[u8], data: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn data(record: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
+pub(crate) fn data(record: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    use std::borrow::Cow;
+    let mut out: Cow<'_, [u8]> = Cow::Borrowed(&[]);
     for line in record.split(|b| *b == b'\n') {
         if let Some(value) = line.strip_prefix(b"data:") {
-            if !out.is_empty() {
-                out.push(b'\n');
+            let value = value.strip_prefix(b" ").unwrap_or(value);
+            if out.is_empty() {
+                out = Cow::Borrowed(value);
+            } else {
+                out.to_mut().push(b'\n');
+                out.to_mut().extend_from_slice(value);
             }
-            out.extend_from_slice(value.strip_prefix(b" ").unwrap_or(value));
         }
     }
     out

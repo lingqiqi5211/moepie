@@ -229,7 +229,7 @@ as a finished turn. An initial quota refusal can instead return 429.
 
 The [stream codecs](../contracts/sse-events.md) bound each translated or
 native Responses, Messages or Gemini SSE record, whole JSON input to the reply codec and retained
-translation state to 16 MiB per buffer. Reaching a limit produces a failure
+translation state to 64 MiB per buffer. Reaching a limit produces a failure
 event or returns 502 before headers. Native Chat uses a separate [wire path](01-protocol-and-quirks.md).
 
 See the [Messages test map](messages-coverage.md) and [Gemini test map](gemini-coverage.md) for deliberate differences
