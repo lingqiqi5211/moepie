@@ -1,4 +1,6 @@
 use super::*;
+#[path = "commits.rs"]
+mod commits;
 use moepie_core::catalog::{LiveCache, MetadataCache, Model};
 use serde_json::value::to_raw_value;
 use std::{fs, path::Path};
@@ -58,10 +60,12 @@ async fn corrupt_listing_keeps_manual_routes_and_heals_on_schedule() {
         Router::new().route("/p/v1/models", axum::routing::get(|| async { LIST })),
     );
     let workers = Workers::with_metadata(runtime.clone(), base);
+    let problems = workers.problems();
+    assert!(problems.borrow().as_deref().unwrap().contains("listing"));
     yield_now().await;
     step(30).await;
     wait_for("repaired listing", || {
-        runtime.current().catalog.lookup("p/gpt-5").is_some()
+        runtime.current().catalog.lookup("p/gpt-5").is_some() && problems.borrow().is_none()
     })
     .await;
     workers.shutdown().await.unwrap();
@@ -210,7 +214,15 @@ async fn a_slow_fetch_cannot_advance_the_baseline_past_a_concurrent_edit() {
 }
 #[tokio::test(start_paused = true)]
 async fn stale_reply_cannot_apply_after_proxy_switch_or_a_newer_directory() {
-    for change in ["proxy", "newer", "rule", "stop"] {
+    for change in [
+        "proxy",
+        "newer",
+        "older",
+        "rule",
+        "stop",
+        "disk-proxy",
+        "disk-stop",
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let (tcp, base) = listener().await;
@@ -230,10 +242,10 @@ async fn stale_reply_cannot_apply_after_proxy_switch_or_a_newer_directory() {
         wait_for("first request", || !gate.seen.lock().unwrap().is_empty()).await;
         let cache = LiveCache::new(&root.join("v2"), "a");
         match change {
-            "proxy" | "stop" => {
+            "proxy" | "stop" | "disk-proxy" | "disk-stop" => {
                 let gateway = GatewayFile::open(root).unwrap();
                 let mut settings = GatewaySettings::default();
-                if change == "stop" {
+                if change.ends_with("stop") {
                     settings
                         .provider_off_until
                         .insert("a".into(), Timestamp::UNIX_EPOCH + SECOND * 100);
@@ -243,7 +255,9 @@ async fn stale_reply_cannot_apply_after_proxy_switch_or_a_newer_directory() {
                 gateway
                     .replace(&gateway.snapshot().revision(), settings)
                     .unwrap();
-                runtime.reload().unwrap();
+                if !change.starts_with("disk-") {
+                    runtime.reload().unwrap();
+                }
             }
             "rule" => {
                 let rev = file.snapshot().get("a").unwrap().revision();
@@ -256,9 +270,12 @@ async fn stale_reply_cannot_apply_after_proxy_switch_or_a_newer_directory() {
             }
             _ => cache
                 .store(moepie_core::catalog::Live {
-                    fetched_at: Some((Timestamp::UNIX_EPOCH + SECOND * 31).to_string()),
+                    fetched_at: Some(
+                        (Timestamp::UNIX_EPOCH + SECOND * if change == "older" { 29 } else { 31 })
+                            .to_string(),
+                    ),
                     models: vec![Model {
-                        id: "newer".into(),
+                        id: change.into(),
                         ..Default::default()
                     }],
                     ..Default::default()
@@ -278,8 +295,8 @@ async fn stale_reply_cannot_apply_after_proxy_switch_or_a_newer_directory() {
             ["gpt-4"],
             "{change}"
         );
-        if change == "newer" {
-            assert_eq!(cache.load().unwrap().unwrap().value.models[0].id, "newer");
+        if matches!(change, "older" | "newer") {
+            assert_eq!(cache.load().unwrap().unwrap().value.models[0].id, change);
         } else {
             assert!(!cache.path().exists(), "{change}");
         }

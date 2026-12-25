@@ -2,13 +2,18 @@
 use crate::live::{Frame, Runtime};
 use moepie_core::{
     catalog::{
-        FIRST_LIST_CHECK, FetchError, Fetcher, LIST_CHECK, LiveCache, METADATA_CHECK,
+        FIRST_LIST_CHECK, FetchError, Fetcher, LIST_CHECK, Live, LiveCache, METADATA_CHECK,
         MetadataCache, Schedule,
     },
     clock::{Clock, Timestamp},
-    providers::{ProviderFile, ProviderSettings, ProviderStore},
+    providers::{ProviderError, ProviderFile, ProviderSettings, ProviderStore},
 };
-use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{
     runtime::Handle,
     sync::{Notify, watch},
@@ -35,17 +40,24 @@ impl Workers {
     /// `api` is a trusted service endpoint supplied by the embedding host.
     pub fn with_metadata(runtime: Arc<Runtime>, api: String) -> Self {
         let (stop, signal) = watch::channel(());
-        let (report, problems) = watch::channel(None);
+        let report = Arc::new(Reports::default());
+        let problems = report.output.subscribe();
+        report.update(&runtime, |_| ());
         let wake = Arc::new(Notify::new());
         let tasks = vec![
             tokio::spawn(watch_files(
                 runtime.clone(),
                 wake.clone(),
-                report,
+                report.clone(),
                 signal.clone(),
             )),
-            tokio::spawn(lists(runtime.clone(), wake.clone(), signal.clone())),
-            tokio::spawn(metadata(runtime, api, wake.clone(), signal)),
+            tokio::spawn(lists(
+                runtime.clone(),
+                wake.clone(),
+                report.clone(),
+                signal.clone(),
+            )),
+            tokio::spawn(metadata(runtime, api, wake.clone(), report, signal)),
         ];
         Self {
             stop,
@@ -82,10 +94,56 @@ fn stopping(stop: &Stop) -> bool {
     stop.has_changed().unwrap_or(true)
 }
 
+// One report per worker, so a clean poll cannot hide an outstanding write failure.
+#[derive(Default)]
+struct Failures {
+    assembly: Option<String>,
+    metadata: bool,
+    listings: HashSet<String>,
+}
+struct Reports {
+    failures: Mutex<Failures>,
+    output: watch::Sender<Option<String>>,
+}
+impl Default for Reports {
+    fn default() -> Self {
+        Self {
+            failures: Mutex::default(),
+            output: watch::channel(None).0,
+        }
+    }
+}
+impl Reports {
+    fn update(&self, runtime: &Runtime, change: impl FnOnce(&mut Failures)) {
+        let mut errors = self.failures.lock().unwrap();
+        change(&mut errors);
+        let frame = runtime.pin();
+        let mut messages = Vec::new();
+        messages.extend(errors.assembly.as_deref());
+        if !frame.skipped.is_empty() {
+            messages.push("invalid provider rows, some provider changes may be deferred");
+        }
+        if frame.metadata_problem || errors.metadata {
+            messages.push("cannot read or save model metadata");
+        }
+        if frame.listing_problem || !errors.listings.is_empty() {
+            messages.push("cannot read or save provider listing");
+        }
+        let message = (!messages.is_empty()).then(|| messages.join(", "));
+        self.output.send_if_modified(|old| {
+            if *old == message {
+                return false;
+            }
+            *old = message;
+            true
+        });
+    }
+}
+
 async fn watch_files(
     runtime: Arc<Runtime>,
     wake: Arc<Notify>,
-    report: watch::Sender<Option<String>>,
+    report: Arc<Reports>,
     mut stop: Stop,
 ) {
     let mut verify = Instant::now() + LIST_CHECK;
@@ -112,13 +170,7 @@ async fn watch_files(
             Err(_) => Some("gateway assembly worker failed".into()),
         };
         let failed = problem.is_some();
-        report.send_if_modified(|old| {
-            if *old == problem {
-                return false;
-            }
-            *old = problem;
-            true
-        });
+        report.update(&runtime, |errors| errors.assembly = problem);
         if failed && !wait(&mut stop, SECOND).await {
             break;
         }
@@ -134,7 +186,24 @@ fn run<T>(stop: &mut Stop, op: impl Future<Output = T>) -> Option<T> {
     })
 }
 
-async fn metadata(runtime: Arc<Runtime>, api: String, wake: Arc<Notify>, mut stop: Stop) {
+fn current_frame(runtime: &Runtime, frame: &Frame, stop: &Stop) -> Result<Arc<Frame>, FetchError> {
+    runtime
+        .refresh(true, || stopping(stop))
+        .map_err(|_| FetchError::Conflict)?;
+    let latest = runtime.pin();
+    if stopping(stop) || !Arc::ptr_eq(&latest.connections, &frame.connections) {
+        return Err(FetchError::Conflict);
+    }
+    Ok(latest)
+}
+
+async fn metadata(
+    runtime: Arc<Runtime>,
+    api: String,
+    wake: Arc<Notify>,
+    report: Arc<Reports>,
+    mut stop: Stop,
+) {
     let mut schedule = Schedule::default();
     let mut delay = Duration::from_secs(5);
     let cache = Arc::new(MetadataCache::new(&runtime.root.join("v2")));
@@ -151,16 +220,29 @@ async fn metadata(runtime: Arc<Runtime>, api: String, wake: Arc<Notify>, mut sto
             continue;
         }
         let (cache, api, mut signal) = (cache.clone(), api.clone(), stop.clone());
+        let source = runtime.clone();
+        let guard = stop.clone();
         let result = spawn_blocking(move || {
             let fetcher = Fetcher::new(frame.connections.clients.as_ref());
-            run(&mut signal, cache.refresh(&fetcher, &api, now)).map(|r| r.is_ok())
+            run(
+                &mut signal,
+                cache.refresh_if(&fetcher, &api, now, || {
+                    current_frame(&source, &frame, &guard).map(drop)
+                }),
+            )
         })
         .await;
-        let ok = match result {
-            Ok(Some(ok)) => ok,
+        let result = match result {
+            Ok(Some(result)) => result,
             Ok(None) => break,
-            Err(_) => false,
+            Err(_) => Err(FetchError::Cache),
         };
+        report.update(&runtime, |errors| match result {
+            Ok(_) => errors.metadata = false,
+            Err(FetchError::Cache) => errors.metadata = true,
+            Err(_) => (),
+        });
+        let ok = result.is_ok();
         delay = schedule.metadata_finished(ok);
         if ok {
             wake.notify_one();
@@ -175,15 +257,16 @@ struct Lists {
     schedules: HashMap<String, Schedule>,
     regular: Option<Instant>,
 }
-async fn lists(runtime: Arc<Runtime>, wake: Arc<Notify>, mut stop: Stop) {
+async fn lists(runtime: Arc<Runtime>, wake: Arc<Notify>, report: Arc<Reports>, mut stop: Stop) {
     let mut state = Lists {
         regular: Some(Instant::now() + FIRST_LIST_CHECK),
         ..Default::default()
     };
     while wait(&mut stop, INITIAL).await {
         let (source, mut signal, changed) = (runtime.clone(), stop.clone(), wake.clone());
+        let reports = report.clone();
         let job = spawn_blocking(move || {
-            state.beat(&source, &mut signal, &changed);
+            state.beat(&source, &mut signal, &changed, &reports);
             state
         });
         let Ok(next) = job.await else {
@@ -202,9 +285,12 @@ impl Lists {
             providers.providers.iter().map(|p| p.id.as_str()).collect();
         self.schedules.retain(|id, _| present.contains(id.as_str()));
     }
-    fn beat(&mut self, runtime: &Runtime, stop: &mut Stop, wake: &Notify) {
+    fn beat(&mut self, runtime: &Runtime, stop: &mut Stop, wake: &Notify, report: &Reports) {
         let providers = runtime.pin().generation.providers.clone();
         self.retain_current(&providers);
+        report.update(runtime, |errors| {
+            errors.listings.retain(|id| self.schedules.contains_key(id))
+        });
         let regular = self.regular.is_none_or(|at| Instant::now() >= at);
         if regular {
             self.regular = Some(Instant::now() + LIST_CHECK);
@@ -230,15 +316,30 @@ impl Lists {
             }
             let cache = LiveCache::new(&dir, &p.id);
             let now = runtime.clock.now();
-            let old = cache.load().ok().flatten().map(|v| v.value);
+            let loaded = cache.load().ok().flatten();
+            let old = loaded.as_ref().map(|v| v.value.as_ref());
             let s = self.schedules.entry(p.id.clone()).or_default();
-            let first = s.initial_due(p, old.as_deref(), p.ready(now), now);
-            let last = old.as_ref().and_then(|l| l.timestamp());
+            let first = s.initial_due(p, old, p.ready(now), now);
+            // A backup is still the auto-include baseline, but its timestamp
+            // must not postpone repair. Schedule retains the attempt backoff.
+            let last = loaded
+                .as_ref()
+                .filter(|v| v.problem.is_none())
+                .and_then(|v| v.value.timestamp());
             if !(first || regular && s.list_due(p, last, now)) {
                 continue;
             }
-            if refresh_list(runtime, &frame, p, old.as_deref(), stop).is_ok() {
-                wake.notify_one();
+            match refresh_list(runtime, &frame, p, old, stop) {
+                Ok(()) => {
+                    report.update(runtime, |errors| {
+                        errors.listings.remove(&p.id);
+                    });
+                    wake.notify_one();
+                }
+                Err(FetchError::Cache) => report.update(runtime, |errors| {
+                    errors.listings.insert(p.id.clone());
+                }),
+                Err(_) => (),
             }
         }
     }
@@ -255,58 +356,67 @@ fn refresh_list(
     let result = run(stop, timeout(LIST_CHECK, fetch))
         .ok_or(FetchError::Conflict)?
         .map_err(|_| FetchError::Timeout)??;
+    let latest = current_frame(runtime, frame, stop)?;
     let dir = runtime.root.join("v2");
-    let file = ProviderFile::open(&dir.join("providers.json")).map_err(|_| FetchError::Cache)?;
-    // Even a no-op apply can consume the auto-include delta. Do not advance
-    // the baseline after an edit, a shutdown, or a failed provider commit.
     let cache = LiveCache::new(&dir, &p.id);
     let baseline = cache
         .load()
         .ok()
         .flatten()
         .and_then(|v| v.value.timestamp());
-    let latest = runtime.pin();
     let now = runtime.clock.now();
-    if baseline != old.and_then(|v| v.timestamp())
+    if baseline != old.and_then(Live::timestamp)
+        || frame.deadline().is_some_and(|at| at <= now)
         || latest
             .generation
             .providers
             .get(&p.id)
-            .is_none_or(|row| !row.enabled)
-        || latest.deadline().is_some_and(|at| at <= now)
-        || !Arc::ptr_eq(&latest.connections, &frame.connections)
-        || file
-            .snapshot()
-            .get(&p.id)
-            .is_none_or(|current| current.revision() != p.revision())
-        || stopping(stop)
+            .is_none_or(|row| !row.enabled || row.revision() != p.revision())
     {
         return Err(FetchError::Conflict);
     }
-    commit_pair(&cache, stop, || {
+    // ProviderFile only writes complete, validated envelopes. Never pass
+    // the filtered runtime set to an editor or serialize the isolated rows.
+    let file = match ProviderFile::open(&dir.join("providers.json")) {
+        Ok(file) => file,
+        Err(ProviderError::Invalid | ProviderError::Field { .. }) if !latest.skipped.is_empty() => {
+            return commit_pair(&cache, result.live, stop, || Ok(()));
+        }
+        Err(_) => return Err(FetchError::Conflict),
+    };
+    if file
+        .snapshot()
+        .get(&p.id)
+        .is_none_or(|row| row.revision() != p.revision())
+    {
+        return Err(FetchError::Conflict);
+    }
+    commit_pair(&cache, result.live.clone(), stop, || {
         result
             .apply(
                 &file,
                 p,
                 old,
-                &frame.generation.settings.preferences,
-                &frame.db,
+                &latest.generation.settings.preferences,
+                &latest.db,
             )
-            .map_err(|_| FetchError::Conflict)?;
-        Ok(result.live)
+            .map_err(|_| FetchError::Conflict)
     })
 }
 
 fn commit_pair(
     cache: &LiveCache,
+    live: Live,
     stop: &Stop,
-    apply: impl FnOnce() -> Result<moepie_core::catalog::Live, FetchError>,
+    apply: impl FnOnce() -> Result<(), FetchError>,
 ) -> Result<(), FetchError> {
-    // Once apply has committed, shutdown must drain the matching baseline.
+    // Commit the real baseline (including its backup) before changing models.
+    // Once started, drain the pair even if the listener has begun shutdown.
     if stopping(stop) {
         return Err(FetchError::Conflict);
     }
-    cache.store(apply()?)
+    cache.store(live)?;
+    apply()
 }
 
 /// Keep alongside the listener's RestTable under the same lock. `due` on

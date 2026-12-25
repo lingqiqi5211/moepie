@@ -25,14 +25,15 @@ fn a_committed_provider_keeps_its_listing_during_shutdown() {
         }],
         ..Default::default()
     };
-    let result = commit_pair(&cache, &stop, || {
+    let result = commit_pair(&cache, live.clone(), &stop, || {
+        assert_eq!(cache.load().unwrap().unwrap().value.models[0].id, "added");
         file.update("p", &set.get("p").unwrap().revision(), |row| {
             row.models.push("added".into());
             Ok(())
         })
         .unwrap();
         drop(sender);
-        Ok(live)
+        Ok(())
     });
     let saved = cache.load().unwrap();
     let providers = file.reload().unwrap();
@@ -41,7 +42,7 @@ fn a_committed_provider_keeps_its_listing_during_shutdown() {
     assert_eq!(result, Ok(()));
     assert_eq!(saved.unwrap().value.models[0].id, "added");
     assert_eq!(
-        commit_pair(&cache, &stop, || panic!("already stopped")),
+        commit_pair(&cache, live, &stop, || panic!("already stopped")),
         Err(FetchError::Conflict)
     );
 }
@@ -63,7 +64,7 @@ async fn disabled_rows_never_allocate_a_schedule() {
     let (_sender, mut stop) = watch::channel(());
     let lists = spawn_blocking(move || {
         let mut lists = Lists::default();
-        lists.beat(&runtime, &mut stop, &Notify::new());
+        lists.beat(&runtime, &mut stop, &Notify::new(), &Reports::default());
         lists
     })
     .await

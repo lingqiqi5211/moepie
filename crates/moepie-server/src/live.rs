@@ -48,6 +48,8 @@ pub struct Frame {
     pub(crate) db: Arc<catalog::Metadata>,
     pub(crate) fetched: Option<Timestamp>,
     pub(crate) has_labs: bool,
+    pub(crate) listing_problem: bool,
+    pub(crate) metadata_problem: bool,
     version: Version,
 }
 impl Frame {
@@ -134,6 +136,8 @@ impl Runtime {
                     db: old.db.clone(),
                     fetched: old.fetched,
                     has_labs: old.has_labs,
+                    listing_problem: data.listing_problem,
+                    metadata_problem: data.sources.problem.is_some(),
                 }
             };
             if !frame.version.unchanged(self.clock.now())? {
@@ -214,5 +218,7 @@ fn assemble(
             .fetched
             .filter(|_| data.sources.problem.is_none()),
         has_labs: data.sources.has_labs,
+        listing_problem: data.listing_problem,
+        metadata_problem: data.sources.problem.is_some(),
     })
 }
