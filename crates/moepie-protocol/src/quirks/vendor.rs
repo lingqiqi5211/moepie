@@ -90,7 +90,7 @@ impl<'a> Rules<'a> {
     pub fn repairs(self, wire: Protocol, body: &[u8]) -> crate::reply::Repairs {
         let namespace = wire == Protocol::Responses
             && !matches!(self.vendor, Vendor::OpenAi | Vendor::Azure)
-            && self.host != "chatgpt.com";
+            && !crate::vendor::chatgpt(self.host);
         crate::reply::Repairs::new(
             self.model,
             namespace.then_some(body),
