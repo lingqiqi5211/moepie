@@ -116,3 +116,32 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     });
   }
 }
+
+// A name learnt after the page was masked is hidden everywhere on it, not
+// only in the part drawn again first: that part's masking used up the change
+// to the names, and the rest stayed bare even after switching views.
+for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(`${engine}: a name learnt late is hidden where nothing was drawn again`, async (t) => {
+    const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1100, height: 800 }, reducedMotion: "reduce" });
+    await page.route("**/*", serve("en", false));
+    await page.goto("http://magpie.test/?view=usage");
+    await page.locator(".subscription-account .ws-pill").first().waitFor();
+    await page.evaluate(() => {
+      hideAccounts.set(true, true);
+      const still = document.createElement("div"), drawn = document.createElement("div");
+      still.id = "still"; still.textContent = "used by late-seat today"; still.title = "late-seat";
+      drawn.id = "drawn";
+      document.querySelector("#view-usage").append(still, drawn);
+    });
+    const still = page.locator("#still");
+    assert.ok((await seen(still)).includes("late-seat"), "no account is named so yet");
+    await page.evaluate(() => { noteAccounts({ quotas: [{ user: "late-seat" }] }); document.querySelector("#drawn").textContent = "drawn"; });
+    await page.waitForFunction(() => document.querySelector("#still .pii"));
+    assert.ok(!(await seen(still)).includes("late-seat"), "hidden, its tooltip too: " + await seen(still));
+    await page.evaluate(() => hideAccounts.set(false, true));
+    assert.equal(await still.textContent(), "used by late-seat today");
+    assert.equal(await still.getAttribute("title"), "late-seat");
+  });
+}

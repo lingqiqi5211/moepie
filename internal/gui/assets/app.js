@@ -24247,7 +24247,7 @@ window.noteAccounts = noteAccounts;
     for (const a of state?.agents || []) for (const n of [a.id, a.name]) if (n) not.add(String(n).toLowerCase());
     return [...all].filter((n) => n.length >= 2 && !IS_EMAIL.test(n) && !not.has(n.toLowerCase().replace(/ \(\d+\)$/, ""))).sort((a, b) => b.length - a.length);
   }
-  let findKey = null, find = EMAIL;
+  let findKey = null, find = EMAIL, whole = null; // whole: the findKey the whole page was last masked by
   // finder is the pattern of everything to hide now: an address, or a name
   function finder() {
     const ns = names(), key = ns.join("\n");
@@ -24382,6 +24382,9 @@ window.noteAccounts = noteAccounts;
     // each tick of Routing's live view
     const watch = new MutationObserver((recs) => {
       if (!masked) return;
+      // a name learnt since may stand where nothing was redrawn too
+      finder();
+      if (findKey !== whole) return page(true);
       watch.disconnect();
       const roots = new Set();
       for (const r of recs) {
@@ -24395,7 +24398,7 @@ window.noteAccounts = noteAccounts;
       masked = on;
       view.classList.toggle("masked", on);
       // a name learnt since it was masked: hidden afresh
-      if (on) { watch.disconnect(); unmask(); mask(); watch.observe(view, OBS); }
+      if (on) { watch.disconnect(); unmask(); mask(); whole = findKey; watch.observe(view, OBS); }
       else { watch.disconnect(); unmask(); }
     };
   })();
@@ -24464,9 +24467,8 @@ window.noteAccounts = noteAccounts;
       const want = cur().on;
       if (want !== masked) page(want);
       else if (want) {
-        const prev = findKey;
         finder();
-        if (findKey !== prev) page(true);
+        if (findKey !== whole) page(true);
       }
     },
   };
