@@ -22,6 +22,25 @@ the rest is held by tests and review.
   code lines, five parameters and one boolean parameter. The unit and conformance
   test crates are exempt. **[clippy]**
 
+- **R-ARCH-07** Give each decision one implementation. The target owners are
+  `moepie-protocol` for `Protocol` and `Vendor`, its `vendor` module for host
+  recognition and `sse` for reading an event. Keep vendor header and body
+  changes in `protocol/quirks`, presets in `configs/` and failure attribution
+  in `core/outage`. Reuse a narrow interface when another stage needs the
+  same decision. A new vendor should require only recognition, quirks and
+  any presets. Review the boundary before adding a vendor branch to the flow.
+- **R-ARCH-08** Aim for 60 lines of code per function and stop at 100, excluding
+  comments and blank lines. Use at most five parameters and one boolean.
+  Group related inputs in a struct or express distinct choices with an enum.
+  Split by responsibility and name the operation each function performs.
+  Reserve `#[expect(clippy::too_many_lines, reason = "…")]` for existing
+  exceptions such as data tables. Remove it when splitting the function and
+  add no new exemptions.
+- **R-ARCH-09** Avoid speculative parameters, single-use layers and traits
+  with one implementation. Tests may substitute external dependencies such
+  as accounts, prices and clocks. See [request flow](architecture.md#request-flow)
+  for stage boundaries and state ownership.
+
 ## Protocols and vendors
 
 - **R-PROTO-01** A vendor quirk lives in `moepie-protocol/src/quirks/<vendor>.rs`

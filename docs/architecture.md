@@ -16,6 +16,43 @@ A dependency is declared when it is first used. `moepie-gateway` and
 agents, and `moepie-server` is where the two meet. It starts, routes and stops
 things, and holds no business rules.
 
+## Request flow
+
+This is the target flow for Chat, Messages, Responses, Gemini, Interactions
+and persistent connections. Their entry and delivery adapters differ. The
+middle stages share the same request and attempt contracts.
+
+| Step | Owner | Responsibility |
+| --- | --- | --- |
+| 1. Read | Protocol routes and `socket/` | Build `Ask` with the protocol, model, body, streaming mode, purpose and protocol-specific options. |
+| 2. Identify | `guard/` and `core/access` | Resolve the origin and key to a `Caller` without inspecting application fields. |
+| 3. Snapshot | `live.rs` | Pin one `Generation` for the entire request, including retries. |
+| 4. Plan | `plan.rs` and `core/routes` | Build a `Plan` from that snapshot, the request and current state. Only rotation counters advance. |
+| 5. Attempt | `serve.rs` | Visit candidates in order. Only this step decides whether to retry, switch or stop. It consumes typed outcomes and contains no vendor or body parsing. |
+| 6. Prepare | `prepare.rs` and `protocol/quirks` | Build an upstream request from the candidate and `Ask` without another catalog lookup or state change. |
+| 7. Send | `send.rs` and `backend/` | Dispatch through the selected `Backend` and return the transport result. |
+| 8. Hold | `hold/` | Inspect the reply prefix and report whether delivery can begin. |
+| 9. Deliver | `deliver.rs` and `translate.rs` | Translate and write the reply. Leave cooldowns and accounting to completion. |
+| 10. Complete | `completion.rs` | Record usage, cooldown, affinity and trace once per attempt, including a disconnected stream. The bytes already sent are final. |
+
+Token counting is an `Ask` purpose. It follows steps 1–7 and skips holding
+and ledger writes. Add future purposes such as compaction and probes to this
+flow. Pass protocol options in `Ask` for preparation to read.
+
+### State ownership
+
+- `Generation` holds immutable providers, catalog, groups and prices. Rebuild
+  and replace the whole snapshot when configuration changes. In-flight
+  requests keep their original generation.
+- `Listener` in `state.rs` owns cooldowns, affinity, admission, allowances,
+  learned authentication methods, history and persistent connections. Each
+  module exposes methods and keeps its locks private. Release locks before
+  waiting on network, disk or another lock. Key entries by stable IDs. Keep
+  display names, snapshot addresses and raw credentials out of keys. Document
+  the bound or eviction policy of every growing table.
+- Keep `Ask`, `Caller`, `Plan`, per-attempt counters and timing local to the
+  request. Pass time in from the caller. Avoid global mutable state.
+
 ## Processes
 
 | Process | Runs | When |
