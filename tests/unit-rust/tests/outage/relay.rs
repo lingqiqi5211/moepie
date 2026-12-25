@@ -299,3 +299,20 @@ fn transport_hints() {
     assert_eq!(one(0, "insufficient_quota").reason, Reason::Credit);
     assert_eq!(one(0, "quota exceeded").reason, Reason::Quota);
 }
+
+#[test]
+fn bounded_scan() {
+    let big = serde_json::json!({"a":"x".repeat(170_000),"error":{"status":503,"message":"busy"}})
+        .to_string();
+    assert_eq!(one(200, &big).status, 503);
+    let tail = format!(
+        "{} quota exceeded resets in 10 minutes",
+        "题".repeat(45_000)
+    );
+    assert_eq!(one(429, &tail).reason, Reason::Rate);
+    assert_eq!(resets_at(Vendor::Other, tail.as_bytes(), now()), None);
+    assert_eq!(
+        one(429, &format!("quota exceeded {tail}")).reason,
+        Reason::Quota
+    );
+}

@@ -15,7 +15,7 @@ static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub(super) fn safe(s: &str) -> String {
-    let s = s.trim();
+    let s = super::wire::prefix(s).trim();
     if s.contains(['\0', '<']) || s.contains("&#") {
         return "Upstream request failed".into();
     }

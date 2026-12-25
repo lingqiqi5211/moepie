@@ -223,6 +223,7 @@ pub(super) fn reset(vendor: Vendor, s: &str, json: &Value, now: Timestamp) -> Op
         .or_else(|| after(s))
 }
 pub fn resets_at(vendor: Vendor, body: &[u8], now: Timestamp) -> Option<Duration> {
+    let body = super::wire::bounded(body);
     let (_, json) = super::wire::parse(body);
     let s = decoded(body, &json);
     reset(vendor, &s, &json, now)
@@ -239,11 +240,11 @@ pub(super) fn decoded(body: &[u8], json: &Value) -> String {
             _ => {}
         }
     }
-    let mut s = String::from_utf8_lossy(body).into_owned();
-    if s.contains("\\u") {
+    let mut s = String::from_utf8_lossy(super::wire::bounded(body)).into_owned();
+    if s.contains("\\u") && body.len() == super::wire::bounded(body).len() {
         append(json, &mut s)
     }
-    s.replace(
+    super::wire::prefix(&s).replace(
         "while the credits route takes the same sign-in, so the account is not signed out",
         "",
     )

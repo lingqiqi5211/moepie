@@ -3,6 +3,14 @@
 use serde_json::Value;
 use std::borrow::Cow;
 
+// Bound pattern matching, including strings recovered from escaped JSON.
+const MAX_WORDS: usize = 128 * 1024;
+pub(super) fn prefix(s: &str) -> &str {
+    &s[..s.floor_char_boundary(MAX_WORDS.min(s.len()))]
+}
+pub(super) fn bounded(body: &[u8]) -> &[u8] {
+    &body[..body.len().min(MAX_WORDS)]
+}
 fn unit(bytes: &[u8]) -> Option<u16> {
     let digits = bytes.strip_prefix(br"\u")?.get(..4)?;
     if !digits.iter().all(u8::is_ascii_hexdigit) {

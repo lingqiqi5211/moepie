@@ -17,6 +17,7 @@ pub(super) fn local(s: &str) -> bool {
         .any(|p| s.contains(p))
 }
 pub(super) fn too_long(s: &str) -> bool {
+    let s = super::wire::prefix(s);
     let lower = s.to_ascii_lowercase();
     !["max_tokens", "max_output_tokens", "max_completion_tokens"]
         .iter()
@@ -25,6 +26,7 @@ pub(super) fn too_long(s: &str) -> bool {
         && TOO_LONG_RE.is_match(s)
 }
 pub fn text_status(s: &str) -> Option<u16> {
+    let s = super::wire::prefix(s);
     if local(s) || too_long(s) {
         return None;
     }
@@ -55,6 +57,7 @@ pub(super) fn demanded(s: &str) -> bool {
     DEMAND_WORDS.is_match(&s) && !BROKE_WORDS.is_match(&s) && !SPENT_SAID_WORDS.is_match(&s)
 }
 fn inferred(s: &str) -> u16 {
+    let s = super::wire::prefix(s);
     let l = s.to_ascii_lowercase();
     if too_long(s) {
         400
@@ -112,7 +115,7 @@ fn policy(vendor: Vendor, v: &Value) -> Option<String> {
         .filter(|c| !c.is_empty())
         .or_else(|| e["type"].as_str())
         .unwrap_or_default();
-    let msg = e["message"].as_str().unwrap_or_default().trim();
+    let msg = super::wire::prefix(e["message"].as_str().unwrap_or_default()).trim();
     let reason = match filter(code) {
         Some(r) => r,
         None if POLICY_CODE.is_match(code) || SENSITIVE_CODE.is_match(code) => code,
@@ -300,6 +303,11 @@ impl ErrorBody {
                 return None;
             }
         }
+        let body = if status >= 400 {
+            super::wire::bounded(body)
+        } else {
+            body
+        };
         parse(vendor, status, body, None)
     }
 }
@@ -347,8 +355,8 @@ fn event_status(body: &[u8], nested: bool, v: &Value) -> u16 {
     });
     let context = format!(
         "{} {}",
-        raw.map_or("", RawValue::get),
-        v["message"].as_str().unwrap_or_default()
+        super::wire::prefix(raw.map_or("", RawValue::get)),
+        super::wire::prefix(v["message"].as_str().unwrap_or_default())
     );
     inferred(&context)
 }
@@ -604,7 +612,7 @@ pub fn retry_headers(vendor: Vendor, reply: &super::Reply<'_>, outward: bool) ->
             result.append(k, v.clone());
         }
     }
-    let (_, json) = super::wire::parse(reply.body);
+    let (_, json) = super::wire::parse(super::wire::bounded(reply.body));
     let words = decoded(reply.body, &json);
     if let Some(d) = reset(vendor, &words, &json, reply.now)
         && let Ok(t) = reply.now.checked_add(d)
