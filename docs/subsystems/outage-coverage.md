@@ -35,8 +35,10 @@ On mutation, release expired rests when they no longer affect a decision. Rate h
 | Counter expiry, error kind changes and replacement of an indexed rest | `pressure::{expired_slow_starts_free_slots_immediately,staggered_runs_expire_at_their_own_deadlines,rate_history_survives_an_unrelated_sweep,counters_follow_the_same_model_across_error_kinds,stale_expiry_cannot_remove_a_replacement}` |
 | Read before sweep, exact deadlines, probe slot reuse and slow-start decisions at capacity | `pressure::{ladders_expire_without_a_sweep,counts_expire_without_a_sweep,answers_free_their_slots_in_five_minutes,slow_start_returns_its_own_decision}`, `state::{expired_misses_do_not_block_a_new_probe,successful_probe_reuses_a_slot_as_it_expires}` |
 | Equivalent Chat replies, thinking before completion and HTTP 200 refusals with and without a named status | `replies::{same_chat_as_a_whole_and_as_events,output_precedes_empty_summary,thinking_before_an_empty_completion,named_refusals_agree,policy_errors_agree_without_a_named_status}` |
-| API paths, document URLs and adjacent text, escaped quotes, Basic credentials and symbolic passwords | `redaction::{readable_paths_and_mask_boundaries,escaped_credentials_in_unknown_fields,basic_and_labelled_passwords,unusual_credentials}` |
-| Quoted and symbolic credentials, slash-separated Base64, readable prose and refusal fields before classification | `redaction::{quoted_and_symbol_credentials,ordinary_words_stay,refusal_fields_are_safe_before_classification}` |
+| API paths, document URLs and adjacent text, escaped quotes, Basic credentials and symbolic passwords | `redaction::{review_examples,escaped_credentials_in_unknown_fields,basic_and_labelled_passwords}` |
+| Overlapping secrets, slash-separated Base64, readable prose and refusal fields before classification | `redaction::{generated_secrets_and_prose,ordinary_words_stay,refusal_fields_are_safe_before_classification}` |
+
+Each detector scans the original error text. Overlapping and adjacent spans share one mask. An explicit assignment may hide ordinary words or punctuation up to the next quote or space. Short unlabelled passwords, keys that look like API paths and secrets containing whitespace can escape detection.
 
 ## Functions
 
@@ -54,7 +56,7 @@ On mutation, release expired rests when they no longer affect a decision. Rate h
 | `gateway/routing.go` | `init`, `allowance` | T2-5 (reading, refreshing and displaying quotas) |
 | `gateway/routing.go` | `resetsIn`, `resetsAt`, `heldClock`, `heldClockIn`, `resetsZhipu`, `resetsAfter`, `soonWritten`, `backIn`, `backSoon`, `clineModelLimited`, `clineBackIn`, `spanWritten`, `longestSaid`, `resetsWritten` | written_resets |
 | `gateway/claude_room.go` | `claudeNoRoom` | `blame::a_full_claude_process_pool_rests_nobody` checks the exact, case-sensitive 503 marker on both direct and relayed errors. The local process limit causes no rest or same-account retry. |
-| `gateway/routing.go` | `restError` | safe_explanations, redaction::cut_inside_a_secret, redaction::unusual_credentials |
+| `gateway/routing.go` | `restError` | safe_explanations, redaction::cut_inside_a_secret, redaction::review_examples |
 | `gateway/routing.go` | `vendorOverloaded`, `demandRefused`, `demanded`, `restFail`, `restOverload`, `overloadRest`, `forgetOverload`, `overloadRested`, `backingOff`, `freeRateAlone`, `rateRest` | rate_and_overload, state::held_and_lifted |
 | `gateway/routing.go` | `modelCooledDown`, `modelLimited`, `antigravityPoolSpent`, `modelLimitedBy`, `claudeModelRate`, `modelNamed`, `claudeFamilyLimit`, `namesModel`, `remoteModelRest` | model_scope, edges::adapter_facts, blame::overlapping_model_names |
 | `gateway/routing.go` | `vendorSaidWhen`, `keepRetry`, `keepRetryOut`, `resetsNoted`, `retryAfter` | retry_headers, rejected_window_survives_translation |

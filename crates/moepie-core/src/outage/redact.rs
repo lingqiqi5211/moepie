@@ -2,121 +2,154 @@
 //! beginning of a credential or the local part of an email address.
 use super::body::clip;
 use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
-use regex::{Captures, Regex};
-use std::sync::LazyLock;
+use regex::Regex;
+use std::{ops::Range, sync::LazyLock};
 
-static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
-    super::words::compile(concat!(
- r#"(?i)\b(?:x-[a-z0-9-]+|[a-z0-9]+-(?:type|length|encoding|language|agent|control|id|token|key|secret|policy|version|signature|location|authorization|request-id|request-key)|sec-[a-z0-9-]+|accept-[a-z0-9-]+|host|origin|referer|accept|headers?|authorization|cookie|connection|forwarded|trailer|via|proxy-authorization)["']*\s*[:=](?u-i:[^\r\n])*"#,
- r#"|(?P<field>\b(?:unrecognized|unexpected|unknown) key:\s*["'][a-z_]{1,32}["'])"#,
- r#"|(?P<label>(?:api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|password|secret|token|key)[\s\\"']*[:=]\s*(?:\\*["'])?)(?:bearer\s+)?(?u-i:[^[:space:]"'&,}])+"#,
- r#"|\b(?:api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|token|key)\s+(?:is\s+)?bearer\s+(?u-i:[^[:space:]])+"#,
- r#"|(?P<noun>\b(?:(?:api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|secret|password|token|key)\s+(?:is\s+)?|(?P<basic>basic\s+))(?:\\*["'])?)(?P<word>(?:[!#-&(-9;-\[\]-~]|:[!#-&(-.0-\[\]-~]){2,})"#,
- r#"|\bbearer\s+(?u-i:[^[:space:]])+|\b(?:sk-|gh[pousr]_|github_pat_|AIza|eyJ)[a-z0-9_.-]+"#,
- r#"|https?://(?u-i:[^[:space:]"'])*[?@](?u-i:[^[:space:]"'])*|[a-z0-9_.%+-]+@[a-z0-9.-]+|(?P<run>[a-z0-9_+=-]{40,})"#,
- r#"|(?:^|(?u-i:[^a-zA-Z]))[a-z]:[\\/](?u-i:[^\r\n"'])*|\\\\(?u-i:[^\r\n"'])*|(?P<path>(?:^|[\s"'(=:])(?:~/|/(?u-i:[^/[:space:]])+/)(?u-i:[^[:space:]"'])*)"#,
-)).unwrap()
-});
-// Inspect intact tokens before PRIVATE can mask a suffix as an email or a
-// long run. A replacement marker must never join unrelated words together.
-static SLASHED: LazyLock<Regex> = LazyLock::new(|| {
-    super::words::compile(r#"(?i)https?://(?u-i:[^[:space:]"'])*|(?P<token>[a-z0-9_+/-]{38,}={0,2})(?:[a-z0-9_.%+-]*@[a-z0-9.-]+)?"#).unwrap()
-});
-fn has(s: &str, kind: fn(&char) -> bool) -> bool {
-    s.chars().any(|c| kind(&c))
+const HIDDEN: &str = "[redacted]";
+macro_rules! rules {
+    ($($name:ident = $pattern:literal;)*) => {$(
+        static $name: LazyLock<Regex> = LazyLock::new(|| super::words::compile($pattern).expect(stringify!($name)));
+    )*};
 }
-fn encoded(token: &str) -> bool {
-    // A slash is a base64 character too. Look across short segments, but
-    // leave ordinary paths made of lower case or title case words readable.
-    // Up to two trailing padding bytes count towards the threshold. An
-    // assignment before the token belongs to the diagnostic, not the value.
-    token.len() >= 40
-        && token.split('/').any(|s| {
-            has(s, char::is_ascii_lowercase)
-                && (s.chars().skip(1).any(|c| c.is_ascii_uppercase())
-                    || has(s, char::is_ascii_uppercase) && has(s, char::is_ascii_digit))
-        })
+rules! {
+    HEADER = r#"(?i)\b(?:x-[a-z0-9-]+|[a-z0-9]+-(?:type|length|encoding|language|agent|control|id|token|key|secret|policy|version|signature|location|authorization|request-id|request-key)|sec-[a-z0-9-]+|accept-[a-z0-9-]+|host|origin|referer|accept|headers?|authorization|cookie|connection|forwarded|trailer|via|proxy-authorization)["']*\s*[:=](?u-i:[^\r\n])*"#;
+    EMAIL = r"(?i)[a-z0-9_.%+-]+@[a-z0-9.-]+";
+    KEY = r"(?i)\b(?:sk-|gh[pousr]_|github_pat_|AIza|eyJ)[a-z0-9_.-]+";
+    URL = r#"(?i)https?://(?u-i:[^[:space:]"'])*"#;
+    PATH = r#"(?i)(?:^|[\s"'(=:,])((?:[a-z]:[\\/]|\\\\|~/|/(?u-i:[^/[:space:]"'])+/)(?u-i:[^[:space:]"'])*)"#;
+    RUN = r#"(?i)https?://(?u-i:[^[:space:]"'])*|[a-z0-9_.+/-]{38,}={0,2}"#;
+    LABEL = r#"(?i)\b(?:unrecognized|unexpected|unknown) key:\s*["'][a-z_]{1,32}["']|(password|secret|token|key)([\s\\"']*[:=]\s*|\s+is\s+|\s+)(?:\\*["'])?"#;
+    BASIC = r#"(?i)\bbasic\s+(?:\\*["'])?([a-z0-9_+/-]+=*)"#;
+    BEARER = r#"(?i)\bbearer\s+(?:\\*["'])?(?u-i:[^[:space:]"'])+"#;
 }
-/// After a word such as "password", mixed case or a symbol inside the next
-/// word gives a credential away. A first capital or a full stop does not.
-fn credential(word: &str, basic: bool) -> bool {
-    let inner = word.trim_end_matches(|c: char| c.is_ascii_punctuation());
-    if basic
-        && (word.chars().skip(1).any(|c| c.is_ascii_uppercase())
-            || word.contains('/')
-            || STANDARD_NO_PAD
-                .decode(word)
-                .is_ok_and(|bytes| bytes.contains(&b':')))
-    {
-        return true;
-    }
-    opaque(word, 20)
-        || inner.contains(':')
-        || word.contains(['+', '='])
-        || inner.chars().skip(1).any(|c| c.is_ascii_uppercase())
-            && has(inner, char::is_ascii_lowercase)
-        || inner.contains(['$', '!', '#', '%', '^', '&', '*', '~', ')', ']', '}'])
-}
-/// Words and metric names carry no digits. Generated credentials do, or are long.
-fn opaque(s: &str, long: usize) -> bool {
-    s.len() >= long || s.contains(|c: char| c.is_ascii_digit())
-}
-fn api_path(s: &str) -> bool {
-    let s = s.trim_start_matches([' ', '\t', '\n', '\r', '"', '\'', '(', ':', '=']);
-    let version = |v: &str| v.starts_with(|c: char| c.is_ascii_digit());
-    (s.starts_with("/api/") || s.strip_prefix("/v").is_some_and(version))
+
+fn api_path(path: &str) -> bool {
+    let s = path.trim_start_matches('/');
+    let route = s.split_once('/').map_or("", |(prefix, _)| prefix);
+    (route == "api"
+        || route
+            .strip_prefix('v')
+            .is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit())))
         && !s.contains(['?', '=', '@', '%'])
         && !s
             .split('/')
-            .any(|p| PRIVATE.is_match(p) || p.len() >= 20 && opaque(p, 40) && !p.contains('.'))
+            .any(|p| p.len() >= 20 && !p.contains('.') && (p.len() >= 40 || digit(p)))
+}
+fn digit(s: &str) -> bool {
+    s.contains(|c: char| c.is_ascii_digit())
+}
+fn capitals(s: &str) -> bool {
+    s.chars().skip(1).any(|c| c.is_ascii_uppercase())
+}
+fn random_run(token: &str) -> bool {
+    if token.contains("://") || api_path(token) {
+        return false;
+    }
+    token.split('.').filter(|r| r.len() >= 40).any(|run| {
+        if !run.contains('/') {
+            return run.len() >= 100 || digit(run) || run.bytes().any(|b| b.is_ascii_uppercase());
+        }
+        run.split('/').any(|p| {
+            p.bytes().any(|b| b.is_ascii_lowercase())
+                && (capitals(p) || digit(p) && p.starts_with(|c: char| c.is_ascii_uppercase()))
+        })
+    })
+}
+fn basic(word: &str) -> bool {
+    STANDARD_NO_PAD
+        .decode(word.trim_end_matches('='))
+        .is_ok_and(|bytes| {
+            bytes.contains(&b':')
+                && std::str::from_utf8(&bytes).is_ok_and(|s| !s.contains(char::is_control))
+        })
+        || word.len() >= 8 && (capitals(word) || word.contains(['/', '+', '=']))
+}
+fn credential(word: &str, link: &str) -> bool {
+    if link.contains([':', '=']) {
+        return true;
+    }
+    let inner = word.trim_end_matches(|c: char| c.is_ascii_punctuation());
+    if !link.trim().is_empty() {
+        return !matches!(
+            inner.to_ascii_lowercase().as_str(),
+            "expired" | "invalid" | "missing" | "for"
+        );
+    }
+    !word.contains("://")
+        && inner.is_ascii()
+        && (inner.len() >= 20
+            || digit(inner) && (inner.len() >= 6 || !inner.bytes().all(|b| b.is_ascii_digit()))
+            || capitals(inner) && inner.contains(|c: char| c.is_ascii_lowercase())
+            || inner.contains([
+                ':', '+', '=', '$', '!', '#', '%', '^', '&', '*', '~', ')', ']', '}',
+            ]))
+}
+// Match prefixes only: a password label can start inside another value.
+fn labels(s: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut end = 0;
+    LABEL.captures_iter(s).filter_map(move |c| {
+        let link = c.get(2)?.as_str();
+        let start = c.get(0)?.end();
+        if start < end {
+            return None;
+        }
+        let tail = &s[start..];
+        let mut word = tail
+            .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\''))
+            .next()?;
+        if tail[word.len()..].starts_with(['"', '\'']) {
+            word = word.trim_end_matches('\\');
+        }
+        // A comma separates diagnostic key assignments from the next field.
+        if link.contains('=') && s[..c.get(1)?.start()].ends_with('/') {
+            word = word.split(',').next()?;
+        }
+        if word.is_empty() || !credential(word, link) {
+            return None;
+        }
+        end = start + word.len();
+        Some(start..end)
+    })
 }
 fn shown(s: &str) -> String {
-    let s = SLASHED.replace_all(s, |m: &Captures<'_>| {
-        if m.name("token")
-            .is_some_and(|t| encoded(t.as_str()) && !api_path(t.as_str()))
-        {
-            HIDDEN.to_owned()
-        } else {
-            m[0].to_owned()
+    // Every rule sees the original text. Exceptions suppress only their own range.
+    let mut spans = Vec::new();
+    for rule in [&HEADER, &EMAIL, &KEY, &BEARER] {
+        spans.extend(rule.find_iter(s).map(|m| m.range()));
+    }
+    for m in URL.find_iter(s).filter(|m| m.as_str().contains(['?', '@'])) {
+        spans.push(m.range());
+    }
+    spans.extend(BASIC.captures_iter(s).filter_map(|c| {
+        let m = c.get(1)?;
+        basic(m.as_str()).then(|| m.range())
+    }));
+    for m in RUN.find_iter(s).filter(|m| random_run(m.as_str())) {
+        spans.push(m.range());
+    }
+    spans.extend(PATH.captures_iter(s).filter_map(|c| {
+        let m = c.get(1)?;
+        let path = m.as_str().trim_end_matches([')', ',', ';', '\\']);
+        (!api_path(path)).then(|| m.start()..m.start() + path.len())
+    }));
+    spans.extend(labels(s));
+    spans.sort_unstable_by_key(|r| r.start);
+    let mut out = String::new();
+    let mut end = 0;
+    for r in spans {
+        if r.start > end || out.is_empty() {
+            out.push_str(&s[end..r.start]);
+            out.push_str(HIDDEN);
         }
-    });
-    PRIVATE.replace_all(&s, mask).into_owned()
+        end = end.max(r.end);
+    }
+    out.push_str(&s[end..]);
+    out
 }
 fn tag(s: &str) -> bool {
     s.split('<')
         .skip(1)
         .any(|t| t.starts_with(|c: char| c.is_ascii_alphabetic() || "/!?".contains(c)))
-}
-const HIDDEN: &str = "[redacted]";
-fn mask(m: &Captures<'_>) -> String {
-    let raw = &m[0];
-    if m.name("field").is_some() {
-        return raw.into();
-    }
-    if let Some(label) = m.name("label") {
-        let escapes = &raw[raw.trim_end_matches('\\').len()..];
-        return format!("{}{HIDDEN}{escapes}", label.as_str());
-    }
-    if let (Some(noun), Some(word)) = (m.name("noun"), m.name("word")) {
-        if !credential(word.as_str(), m.name("basic").is_some()) {
-            return format!("{}{}", noun.as_str(), shown(word.as_str()));
-        }
-        return format!("{}{HIDDEN}", noun.as_str());
-    }
-    if let Some(run) = m.name("run")
-        && !opaque(run.as_str(), 100)
-        && !run.as_str().contains(|c: char| c.is_ascii_uppercase())
-    {
-        return raw.into();
-    }
-    if m.name("path").is_some_and(|p| api_path(p.as_str())) {
-        return raw.into();
-    }
-    if raw.starts_with(char::is_whitespace) {
-        format!(" {HIDDEN}")
-    } else {
-        HIDDEN.into()
-    }
 }
 
 pub(super) fn safe(s: &str) -> String {

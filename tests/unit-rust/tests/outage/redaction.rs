@@ -70,99 +70,385 @@ fn refusal_note_cut_inside_a_secret() {
     }
 }
 
+// All review examples share an exact-output oracle, including the text on
+// both sides of a mask. Unknown JSON fields go through the raw-body fallback.
+const fn keep(text: &str) -> (&str, &str) {
+    (text, text)
+}
+
+const REVIEW: &[(&str, &str)] = &[
+    (
+        "your token is AbCdEfGhIjKlMnOpQrS",
+        "your token is [redacted]",
+    ),
+    ("password is my$ecret!Pass", "password is [redacted]"),
+    ("password is my$ecret!pass", "password is [redacted]"),
+    (
+        "password is Pa(ss)word,x1 now",
+        "password is [redacted] now",
+    ),
+    (
+        "auth failed: Basic dXNlcjpwYXNz",
+        "auth failed: Basic [redacted]",
+    ),
+    (
+        "auth failed: basic dGVzdDp0ZXN0==",
+        "auth failed: basic [redacted]",
+    ),
+    (
+        "bad secret YWJjZGVmZ2hpamtsbW5vcHFyc3R1/dnd4eXoxMjM0NTY=",
+        "bad secret [redacted]",
+    ),
+    (
+        "bad id YWJjZGVmZ2hpamtsbW5vcHFyc3R1/dnd4eXoxMjM0NTY= here",
+        "bad id [redacted] here",
+    ),
+    (
+        "bad id YWJjZGVmZ2hpamtsbW5vcHFyc3R1/dnd4eXoxMjM0NTY.tail@example.invalid",
+        "bad id [redacted]",
+    ),
+    (
+        "at https://u:p@example.com/YWJjZGVmZ2hpamtsbW5vcHFyc3R1/dnd4eXoxMjM0NTY?x=1",
+        "at [redacted]",
+    ),
+    (
+        "password is \"My$ecret!Pass\"",
+        "password is \"[redacted]\"",
+    ),
+    (
+        "invalid token 'AbCdEfGhIjKlMnOpQrS'",
+        "invalid token '[redacted]'",
+    ),
+    (
+        "auth failed: Basic \"dXNlcjpwYXNz\"",
+        "auth failed: Basic \"[redacted]\"",
+    ),
+    (
+        "bad id Abcdefgh12/Abcdefgh34/Abcdefgh56/Abcdefgh78=",
+        "bad id [redacted]",
+    ),
+    (
+        "bad id ZxYwVuTsRqPoN/gHijklmnopqrstuvwxyzabcdefg1234567890@example.invalid",
+        "bad id [redacted]",
+    ),
+    ("password is Pa(ss)word", "password is [redacted]"),
+    ("password is my:Pass", "password is [redacted]"),
+    ("password is My[Secret]Pass", "password is [redacted]"),
+    (
+        "bad secret AbCdEfGh12/IjKlMnOp34/QrStUvWx56/YzAbCdEf78=",
+        "bad secret [redacted]",
+    ),
+    (
+        "bad secret YWJjZGVmZ2hpamtsbW5vcHFyc3R1/dnd4eXphYmNkZWZnaGlq=",
+        "bad secret [redacted]",
+    ),
+    (
+        "bad id AbCdEfGhIj/KlMnOpQrSt/UvWxYzAbCd/EfGhIjKlMn=",
+        "bad id [redacted]",
+    ),
+    (
+        "bad id AbCdEfGh12/IjKlMnOp34/QrStUvWx56/YzAbCdEf78=",
+        "bad id [redacted]",
+    ),
+    (
+        "bad id YWJjZGVmZ2hpamtsbW5vcHFyc3R1/dnd4eXphYmNkZWZnaGlq=",
+        "bad id [redacted]",
+    ),
+    keep("404 Not Found: /v1beta/models/gemini-flash/generateContent"),
+    keep("upstream /v1/providers/OpenRouter/models/claude-sonnet-4 failed"),
+    keep("upstream /api/providers/OpenRouter/models/claude-sonnet-4 failed"),
+    keep("see https://docs.claude.com/en/api/RateLimits/tier-configuration"),
+    keep("see https://docs.example.org/guide/RateLimits/account-configuration"),
+    keep("OpenAI/[redacted]/RateLimits failed"),
+    ("OpenAI/key=mysecret failed", "OpenAI/key=[redacted] failed"),
+    (
+        "OpenAI/key=mysecret,RateLimits",
+        "OpenAI/key=[redacted],RateLimits",
+    ),
+    (
+        "OpenAI/key=AbCdEfGh12/IjKlMnOp34/QrStUvWx56/YzAbCdEf78= failed",
+        "OpenAI/key=[redacted] failed",
+    ),
+    (
+        r#"{"err":"password is \"My$ecret!Pass\""}"#,
+        r#"Internal Server Error: {"err":"password is \"[redacted]\""}"#,
+    ),
+    (
+        r#"{"err":"{\"api_key\":\"MyPass123\"}"}"#,
+        r#"Internal Server Error: {"err":"{\"api_key\":\"[redacted]\"}"}"#,
+    ),
+    (
+        "auth failed: Basic QUJDREVG==",
+        "auth failed: Basic [redacted]",
+    ),
+    (
+        "auth failed: Basic QUJDREVGR0hJ",
+        "auth failed: Basic [redacted]",
+    ),
+    ("password is my:secret:pass", "password is [redacted]"),
+    ("password is foo+bar=baz", "password is [redacted]"),
+    (
+        "open C:/Users/AliceSmith/AppData/Roaming/moepie.prod/tokens/secret.json failed",
+        "open [redacted] failed",
+    ),
+    (
+        "read /Users/AliceSmith/Library/ApplicationSupport/.config/moepie/accounts.json failed",
+        "read [redacted] failed",
+    ),
+    (
+        "read /Users/AliceSmith/Library/ApplicationSupport/.ssh/id_rsa_prod failed",
+        "read [redacted] failed",
+    ),
+    (
+        "x-organization-CustomAuthHeaderForGateway: mysecret",
+        "[redacted]",
+    ),
+    (
+        "myOrganizationProductionGateway_password=correcthorse",
+        "[redacted]",
+    ),
+    (
+        "key is https://api.example.com/oauth?code=secret_oauth_code",
+        "key is [redacted]",
+    ),
+    (
+        "token is https://example.com/download?sig=abc123def456",
+        "token is [redacted]",
+    ),
+    (
+        "secret is https://my_secret_user:p$ss@example.com",
+        "secret is [redacted]",
+    ),
+    keep("404 Not Found: /api/v1.0/providers/OpenRouter/models/claude-sonnet-4"),
+    keep("404 Not Found: /v1beta/models/gemini-2.5-pro-experimental/methods/generateContent"),
+    keep("route v1beta/models/gemini-flash/generateContent not found"),
+    keep("API key 401: unauthorized"),
+    keep("maximum output token 4096 exceeded"),
+    keep("parse error at token 12: unexpected"),
+    keep("Basic HTTP authentication required"),
+    keep("Basic API access is disabled"),
+    keep("Basic OAuth is not supported"),
+    keep("Basic Options are invalid"),
+    keep("Basic Overview unavailable"),
+    keep("Basic Open access"),
+    keep("Basic dGVzdA."),
+    keep("Basic YToK"),
+    keep("Basic Plan2024"),
+    ("Basic YTo=.", "Basic [redacted]."),
+    ("read /var/lib/app now", "read [redacted] now"),
+    (
+        "read /api/v1/abcdefghijklmnopqrstuvwxyzabcdefghijklmn now",
+        "read [redacted] now",
+    ),
+    (
+        "bad id abcdefghijklmnopqrstuvwxyzabcdefghijklm1",
+        "bad id [redacted]",
+    ),
+    keep("bad id ABCDEFGHIJK/ABCDEFGHIJKLM/ABCDEFGHIJKLMNO"),
+    keep("bad id abcdefghij1/abcdefghijklm/abcdefghijklmno"),
+    ("password=expired", "password=[redacted]"),
+    keep("password is missing: please sign in"),
+    keep("this key is for another protocol"),
+    ("key=for", "key=[redacted]"),
+    ("token x1", "token [redacted]"),
+    keep("token 12345"),
+    keep("key 1"),
+    keep("unexpected key: 'cache_control'"),
+    keep("path /api/v1/chat/AlphaBeta/v1.0/longer/generateContent"),
+    keep("bad id abcdefghijklmnopqrstuvwxyzabcdefghijklmn"),
+    keep("bad id AbCdEfGh12/IjKlMnOp34/QrStUvWx56/YzAbCd"),
+    (
+        "bad id AbCdEfGh12/IjKlMnOp34/QrStUvWx56/YzAbCd=",
+        "bad id [redacted]",
+    ),
+    (
+        "bad id ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMN",
+        "bad id [redacted]",
+    ),
+    (
+        "bad id abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuv",
+        "bad id [redacted]",
+    ),
+    ("invalid token AbCdEf", "invalid token [redacted]"),
+    ("token abc123", "token [redacted]"),
+    ("password my$pass", "password [redacted]"),
+    ("password is a,b&c}d", "password is [redacted]"),
+    ("password=a,b&c}d", "password=[redacted]"),
+    ("password is a", "password is [redacted]"),
+    ("password is a\\", "password is [redacted]"),
+    ("token is Bearer fakeword", "token is [redacted]"),
+    ("token=Bearer fakeword", "token=[redacted]"),
+    ("a=1 sk-fake@example.invalid b=2", "a=1 [redacted] b=2"),
+    (
+        "at https://fixture:word@example.invalid/file now",
+        "at [redacted] now",
+    ),
+    (
+        "see https://example.invalid/a?sig=fiction now",
+        "see [redacted] now",
+    ),
+    (
+        "called /v1beta/models/demo?sig=fiction again",
+        "called [redacted] again",
+    ),
+    ("bad /api/foo%20bar/route here", "bad [redacted] here"),
+    ("read /home/example/.config/file now", "read [redacted] now"),
+    (r"open \\server\share\file failed", "open [redacted] failed"),
+    ("at ~/fake/file now", "at [redacted] now"),
+    ("before X-Test: value\nafter", "before [redacted] after"),
+    ("auth failed: Basic ajow.", "auth failed: Basic [redacted]."),
+    ("auth failed (Basic ajow)", "auth failed (Basic [redacted])"),
+    (
+        r#"{"err":"password is \"left\\\\right\""}"#,
+        r#"Internal Server Error: {"err":"password is \"[redacted]\""}"#,
+    ),
+    (r#"password is "left\right""#, r#"password is "[redacted]""#),
+    ("password is my::secret", "password is [redacted]"),
+    ("password is abc:/def", "password is [redacted]"),
+    ("token is 4096", "token is [redacted]"),
+    ("key=401", "key=[redacted]"),
+    ("key: 401", "key: [redacted]"),
+    ("key=one,two", "key=[redacted]"),
+    ("key is 1", "key is [redacted]"),
+    ("token 123456", "token [redacted]"),
+    ("token abcdefghijklmnopqrst", "token [redacted]"),
+    ("key 401 is invalid", "key 401 is invalid"),
+    ("token ABC", "token ABC"),
+    keep("token Expired"),
+    keep("token 文本过长需要重新登录请检查"),
+    keep("key https://example.invalid/v1/api"),
+    keep("bad /api/v2/abcdefghijklmnopqrst"),
+    ("token abcDEF", "token [redacted]"),
+    ("key=foo=123 tail", "key=[redacted] tail"),
+    ("token=abc_password=def now", "token=[redacted] now"),
+    ("key=\"\" now", "key=\"\" now"),
+    ("key=one\u{2003}now", "key=[redacted]\u{2003}now"),
+    (
+        "key is one)(password is \"morewords\"",
+        "key is [redacted] is \"[redacted]\"",
+    ),
+    (
+        "read /api/v1/01234567890123456789 now",
+        "read [redacted] now",
+    ),
+    ("Basic abcd+efg", "Basic [redacted]"),
+    ("Basic abcdefg=", "Basic [redacted]"),
+    ("Basic QUJDREVG", "Basic [redacted]"),
+    ("password is correcthorse", "password is [redacted]"),
+    (
+        "unknown key: \"ghp_fakevalue\"",
+        "unknown key: \"[redacted]\"",
+    ),
+    keep("unknown key: \"x\""),
+    (
+        "read /api/v1/ghp_fakevalue now",
+        "read /api/v1/[redacted] now",
+    ),
+    (
+        "before (C:/private/file) after",
+        "before ([redacted]) after",
+    ),
+    (
+        "before (a@example.invalid) after",
+        "before ([redacted]) after",
+    ),
+    ("before Bearer fakepass after", "before [redacted] after"),
+    (
+        "before sk-fakevalue[redacted] after",
+        "before [redacted][redacted] after",
+    ),
+];
+
 #[test]
-fn unusual_credentials() {
-    for (text, shown) in [
-        (
-            "your token is AbCdEfGhIjKlMnOpQrS",
-            "your token is [redacted]",
-        ),
-        ("password is my$ecret!Pass", "password is [redacted]"),
-        ("password is my$ecret!pass", "password is [redacted]"),
-        (
-            "password is Pa(ss)word,x1 now",
-            "password is [redacted] now",
-        ),
-        (
-            "auth failed: Basic dXNlcjpwYXNz",
-            "auth failed: Basic [redacted]",
-        ),
-        (
-            "auth failed: basic dGVzdDp0ZXN0==",
-            "auth failed: basic [redacted]",
-        ),
-        (
-            "bad secret YWJjZGVmZ2hpamtsbW5vcHFyc3R1/dnd4eXoxMjM0NTY=",
-            "bad secret [redacted]",
-        ),
-        (
-            "bad id YWJjZGVmZ2hpamtsbW5vcHFyc3R1/dnd4eXoxMjM0NTY= here",
-            "bad id [redacted] here",
-        ),
-        (
-            "bad id YWJjZGVmZ2hpamtsbW5vcHFyc3R1/dnd4eXoxMjM0NTY.tail@example.invalid",
-            "bad id [redacted]",
-        ),
-        (
-            "at https://u:p@example.com/YWJjZGVmZ2hpamtsbW5vcHFyc3R1/dnd4eXoxMjM0NTY?x=1",
-            "at [redacted]",
-        ),
-    ] {
-        assert_eq!(said(text), shown);
+fn review_examples() {
+    let mut failures = Vec::new();
+    for &(text, expected) in REVIEW {
+        let actual = if text.starts_with('{') {
+            one(500, text).message
+        } else {
+            said(text)
+        };
+        if actual != expected {
+            failures.push((text, expected, actual));
+        }
     }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 #[test]
-fn quoted_and_symbol_credentials() {
-    let cases = [
-        (
-            "password is \"My$ecret!Pass\"",
-            "password is \"[redacted]\"",
-        ),
-        (
-            "invalid token 'AbCdEfGhIjKlMnOpQrS'",
-            "invalid token '[redacted]'",
-        ),
-        (
-            "auth failed: Basic \"dXNlcjpwYXNz\"",
-            "auth failed: Basic \"[redacted]\"",
-        ),
-        (
-            "bad id Abcdefgh12/Abcdefgh34/Abcdefgh56/Abcdefgh78=",
-            "bad id [redacted]",
-        ),
-        (
-            "bad id ZxYwVuTsRqPoN/gHijklmnopqrstuvwxyzabcdefg1234567890@example.invalid",
-            "bad id [redacted]",
-        ),
-        ("password is Pa(ss)word", "password is [redacted]"),
-        ("password is my:Pass", "password is [redacted]"),
-        ("password is My[Secret]Pass", "password is [redacted]"),
-        (
-            "bad secret AbCdEfGh12/IjKlMnOp34/QrStUvWx56/YzAbCdEf78=",
-            "bad secret [redacted]",
-        ),
-        (
-            "bad secret YWJjZGVmZ2hpamtsbW5vcHFyc3R1/dnd4eXphYmNkZWZnaGlq=",
-            "bad secret [redacted]",
-        ),
-        (
-            "bad id AbCdEfGhIj/KlMnOpQrSt/UvWxYzAbCd/EfGhIjKlMn=",
-            "bad id [redacted]",
-        ),
-        (
-            "bad id AbCdEfGh12/IjKlMnOp34/QrStUvWx56/YzAbCdEf78=",
-            "bad id [redacted]",
-        ),
-        (
-            "bad id YWJjZGVmZ2hpamtsbW5vcHFyc3R1/dnd4eXphYmNkZWZnaGlq=",
-            "bad id [redacted]",
-        ),
+fn generated_secrets_and_prose() {
+    let mut seed = 0x5c04_2026_u32;
+    let mut pick = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as usize % n
+    };
+    let words = [
+        "Basic Options",
+        "Basic HTTP error",
+        "Basic OAuth failed",
+        "key 401:",
+        "token 4096 exceeded",
+        "password is missing",
+        "token expired!",
+        "Basic Open",
+        "see https://docs.example.org/guide/RateLimits/account-configuration",
+        "route v1beta/models/gemini-2.5-pro-experimental/methods/generateContent",
+        "no route for /api/v1.0/providers/OpenRouter/models/claude-sonnet-4",
+        "unknown key: \"store\"",
+        "API key 已经过期",
+        "invalid access token or token expired",
     ];
-    assert_eq!(
-        cases.map(|(text, _)| said(text)),
-        cases.map(|(_, shown)| shown)
-    );
+    let alphabet = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    for i in 0..128 {
+        let secrets: [String; 4] = std::array::from_fn(|_| {
+            (0..16 + pick(10))
+                .map(|_| char::from(alphabet[pick(alphabet.len())]))
+                .collect()
+        });
+        let [key, password, path, user] = &secrets;
+        let mut items = [
+            format!("sk-{key}"),
+            format!(
+                "password is \"{password}{}{password}\"",
+                ["::", ":/", "\\", "+"][pick(4)]
+            ),
+            format!(
+                "{}{path}/.config/{path}.json",
+                ["/Users/", "C:/Users/", "~/"][pick(3)]
+            ),
+            format!("https://{user}:p$ss@example.invalid/oauth?code={user}"),
+        ];
+        items.rotate_left(pick(4));
+        let pair = items.join([" ", ",", "; ", "\"\"", " | ", ")("][pick(6)]);
+        let input = format!(
+            "{} ({pair}) failed",
+            ["open", "key is", "secret is", "invalid token"][pick(4)]
+        );
+        let body = serde_json::json!({"err":input}).to_string();
+        for output in [said(&input), one(500, &body).message] {
+            assert!(
+                output.contains("[redacted]") && output.contains("failed"),
+                "{i}: {output}"
+            );
+            for secret in &secrets {
+                for start in 0..=secret.len() - 6 {
+                    assert!(
+                        !output.contains(&secret[start..start + 6]),
+                        "{i}: {input} -> {output}"
+                    );
+                }
+            }
+        }
+        let normal = format!(
+            "{}{}{}",
+            words[pick(words.len())],
+            [". ", " — ", "; ", ", "][pick(4)],
+            words[pick(words.len())]
+        );
+        assert_eq!(said(&normal), normal);
+    }
 }
 
 #[test]
@@ -204,32 +490,6 @@ fn refusal_fields_are_safe_before_classification() {
             Some(s.to_string()),
             Some(s.to_string())
         ])
-    );
-}
-
-#[test]
-fn readable_paths_and_mask_boundaries() {
-    for text in [
-        "404 Not Found: /v1beta/models/gemini-flash/generateContent",
-        "upstream /v1/providers/OpenRouter/models/claude-sonnet-4 failed",
-        "upstream /api/providers/OpenRouter/models/claude-sonnet-4 failed",
-        "see https://docs.claude.com/en/api/RateLimits/tier-configuration",
-        "see https://docs.example.org/guide/RateLimits/account-configuration",
-        "OpenAI/[redacted]/RateLimits failed",
-    ] {
-        assert_eq!(said(text), text);
-    }
-    assert_eq!(
-        said("OpenAI/key=mysecret failed"),
-        "OpenAI/key=[redacted] failed"
-    );
-    assert_eq!(
-        said("OpenAI/key=mysecret,RateLimits"),
-        "OpenAI/key=[redacted],RateLimits"
-    );
-    assert_eq!(
-        said("OpenAI/key=AbCdEfGh12/IjKlMnOp34/QrStUvWx56/YzAbCdEf78= failed"),
-        "OpenAI/key=[redacted] failed"
     );
 }
 
