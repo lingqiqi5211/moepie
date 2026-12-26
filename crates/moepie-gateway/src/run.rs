@@ -271,6 +271,6 @@ impl Request {
             }
         }
         let reply = order.result(last.or(local), ask.protocol, self.now());
-        self.stop(reply, trace::Failure::Http)
+        stream::final_error(&ask, self.stop(reply, trace::Failure::Http)).await
     }
 }

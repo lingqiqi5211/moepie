@@ -101,6 +101,29 @@ async fn first_event_error_empty_completion_keeps_the_stream_envelope() {
     );
 }
 
+#[tokio::test]
+async fn first_event_error_is_billed_as_failed_even_when_delivered_in_band() {
+    let error = (
+        200,
+        "data: {\"error\":{\"message\":\"rejected b1 Bearer private\"}}\n\n",
+    );
+    let r = Rig::configured(&[error], |_| {}, true).await;
+    let mut body = request("b/m");
+    body["stream"] = true.into();
+    let reply = r.post(CHAT, body).await;
+    assert_eq!(reply.status(), 200);
+    assert_eq!(reply.headers()["content-type"], "text/event-stream");
+    let text = reply.text().await.unwrap();
+    assert!(
+        text.contains("rejected [redacted] Bearer [redacted]"),
+        "{text}"
+    );
+    assert!(!text.contains("private") && !text.contains("[DONE]"));
+    r.gateway.services().shutdown().await.unwrap();
+    let db = SqliteLedger::open(r.home.home()).unwrap();
+    assert_eq!(db.request(1).unwrap().unwrap().record.status, 502);
+}
+
 async fn scoped(r: &mut Rig, group: &str) {
     use moepie_core::access::{FILE_NAME, KeyStore, NewKey};
     let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();

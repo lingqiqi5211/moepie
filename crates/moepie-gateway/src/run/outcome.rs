@@ -80,7 +80,14 @@ pub(super) fn target(c: &Candidate, vendor: Vendor) -> outage::Target<'_> {
 }
 impl Request {
     pub(super) fn failure(&self, f: hold::Failure, p: &Provider, client: Protocol) -> Failure {
-        let mut problem = Failure::new(crate::diagnostics::held(&f, p, client));
+        let mut reply = crate::diagnostics::held(&f, p, client);
+        if f.kind == Failed::StreamError
+            && f.effective_status == 502
+            && hold::declared_stream(&f.headers)
+        {
+            reply.extensions_mut().insert(stream::InBand);
+        }
+        let mut problem = Failure::new(reply);
         problem.empty = f.kind == Failed::Empty;
         problem.status = f.effective_status;
         problem.reason = match f.kind {
@@ -214,6 +221,11 @@ impl Request {
                 f.rested = true;
             }
         });
+        if f.reason != Reason::Other
+            && let Some(reply) = &mut f.reply
+        {
+            reply.extensions_mut().remove::<stream::InBand>();
+        }
         f
     }
 }

@@ -34,7 +34,7 @@ pub(crate) async fn opening(
         let body = if response.status().is_success() {
             response.into_body()
         } else {
-            failure(client, response).await
+            failure(client, "", response).await
         };
         Some((body.into_data_stream(), None))
     });
@@ -43,7 +43,22 @@ pub(crate) async fn opening(
         .body(Body::from_stream(prefix.chain(body.flatten())))
         .unwrap()
 }
-async fn failure(client: Protocol, response: Response) -> Body {
+// Keep the original status through selection, cooling and accounting. A
+// generic in-band rejection still needs a failed event on a streaming client.
+#[derive(Clone)]
+pub(super) struct InBand;
+
+pub(super) async fn final_error(ask: &Ask<'_>, reply: Response) -> Response {
+    if ask.stream && reply.extensions().get::<InBand>().is_some() {
+        return Response::builder()
+            .header(CONTENT_TYPE, "text/event-stream")
+            .body(failure(ask.protocol, ask.model, reply).await)
+            .unwrap();
+    }
+    reply
+}
+
+async fn failure(client: Protocol, model: &str, response: Response) -> Body {
     let status = response.status().as_u16();
     let error = to_bytes(response.into_body(), 64 << 10)
         .await
@@ -55,6 +70,7 @@ async fn failure(client: Protocol, response: Response) -> Body {
         .cloned()
         .unwrap_or_else(|| serde_json::json!({"message":"upstream request failed","code":status}));
     let mut out = Vec::new();
-    Translation::new(client, client, "", true, "", 0).failure(&mut out, &detail);
+    let (id, created) = crate::translate::identity();
+    Translation::new(client, client, model, true, &id, created).failure(&mut out, &detail);
     Body::from(out)
 }
