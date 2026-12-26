@@ -270,8 +270,8 @@ pub(super) fn apply<'a>(p: &mut Provider, args: &'a [String]) -> io::Result<Opti
             k => metadata(p, k, v)?,
         }
     }
-    if p.options.native_compaction && p.endpoints.responses.is_none() && !p.account_only {
-        return Err(invalid());
+    if p.options.native_compaction {
+        p.check_native_compaction().map_err(error)?;
     }
     if !workspace.is_empty() {
         let base = p

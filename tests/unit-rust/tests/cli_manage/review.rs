@@ -27,3 +27,31 @@ fn preset_switch_moves_docs_catalog_and_key_page_together() {
         "my-catalog"
     );
 }
+
+#[test]
+fn native_compaction_requires_a_responses_endpoint_or_supported_account() {
+    let s = fixture();
+    for id in ["claude", "codex", "copilot"] {
+        let mut p = ProviderSettings::new(id);
+        p.account_only = true;
+        providers(&s).insert(p).unwrap();
+        let result = run(s.home(), &["provider", "set", id, "compaction=native"]);
+        assert_eq!(result.is_ok(), id != "claude", "{id} {result:?}");
+    }
+}
+
+#[test]
+fn remote_compaction_uses_the_completed_endpoints() {
+    let s = fixture();
+    let mut p = ProviderSettings::from_preset("remote-magpie", None).unwrap();
+    p.endpoints.chat = Some("https://relay.invalid/v1".into());
+    p.add_key("synthetic-remote", None).unwrap();
+    providers(&s).insert(p).unwrap();
+    invoke(
+        &s,
+        "provider set remote-magpie responses= compaction=native",
+    );
+    let stored = providers(&s).snapshot();
+    assert!(stored.providers[0].endpoints.responses.is_some());
+    assert!(stored.providers[0].options.native_compaction);
+}

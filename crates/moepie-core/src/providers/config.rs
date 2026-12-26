@@ -235,6 +235,28 @@ impl ProviderSettings {
             || urls.all(own_network)
     }
 
+    /// Check a draft only after completing preset and remote endpoints.
+    pub fn check_native_compaction(&mut self) -> Result<(), ProviderError> {
+        self.normalize_endpoints()?;
+        let supported = if self.account_only {
+            matches!(self.id.as_str(), "codex" | "copilot")
+        } else {
+            self.endpoints.responses.is_some()
+        };
+        supported.then_some(()).ok_or(ProviderError::Options)
+    }
+
+    fn normalize_endpoints(&mut self) -> Result<(), ProviderError> {
+        if self.is_remote() {
+            self.normalize_remote().map_err(|e| e.at("endpoints"))?;
+        } else {
+            self.endpoints.normalize(self.preset.as_deref())?;
+            normalize_base(&mut self.decide, None, None).map_err(|e| e.at("decide"))?;
+            presets().addresses.complete(self);
+        }
+        Ok(())
+    }
+
     pub(super) fn validate(&mut self) -> Result<(), ProviderError> {
         if !super::valid_name(&self.id)
             || self.id.contains('/')
@@ -250,13 +272,7 @@ impl ProviderSettings {
         check_proxy(self.proxy.as_deref()).map_err(|e| e.at("proxy"))?;
         self.check_request_fields()?;
         self.normalize_project()?;
-        if self.is_remote() {
-            self.normalize_remote().map_err(|e| e.at("endpoints"))?;
-        } else {
-            self.endpoints.normalize(self.preset.as_deref())?;
-            normalize_base(&mut self.decide, None, None).map_err(|e| e.at("decide"))?;
-            presets().addresses.complete(self);
-        }
+        self.normalize_endpoints()?;
         let project = self
             .preset
             .as_deref()
