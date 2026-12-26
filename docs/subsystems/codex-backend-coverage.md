@@ -1,13 +1,14 @@
-# Account backend crosswalk (3c-4a, 0.1.17)
+# Account backend crosswalk (3c-4a and 3c-4b, 0.1.17)
 
-This inventory precedes wiring. It describes the independent stage 4 eligibility,
-stage 6 preparation, stage 7 transport and stage 8 reply adapters. The runner
+The backend entry point dispatches requests at stage 1. The remaining adapters
+cover stage 4 eligibility, stage 6 preparation, stage 7 transport and stage 8
+reply handling. The runner
 owns retries across candidates, reservations, cooldowns, delivery and accounting.
 The host supplies credentials, resolved account settings, clock and evidence.
 
 | Legacy functions | Destination and boundary |
 | --- | --- |
-| codex_backend.go `codexBackend`, `codexAccounts`, `withModel`, `apiKey`, `callKind`, `threadSource` | `codex/routes.rs` dispatch, upgrade gate and model decisions. The next wiring stage uses the existing request decoder, session and model resolver. |
+| codex_backend.go `codexBackend`, `codexAccounts`, `withModel`, `apiKey`, `callKind`, `threadSource` | `codex/routes.rs` dispatch, upgrade gate and model decisions. `codex/backend.rs` uses the shared body reader, socket upgrade and Responses handler. The caller extension supplies the authenticated identity. |
 | `sealedTaskError`, `sealedWayOut`, `canSeal`, `sealedReader`, `sealedReaders`, `leadProvider`, `loggedAnswers`, `loggedAnswerers`, `leadFirst` | `codex/seals.rs` evaluates the recorded lead and thread, using protocol `reads_agent`. The host looks up evidence by authenticated scope. Planning applies the predicate to every lane before pins. |
 | `compactSigninHeld`, `compactHeldError`, `sealedCompactHeldError`, `compactOn`, `codexSealedFor`, `sealedCompact` | `codex/seals.rs` and `codex/compact.rs` check writer and reader identity. The host supplies current holds and a restricted plan. |
 | native_compaction.go `compactionTriggerIn`, `sealedCompactions`, `carriesCompaction`, `compactsNatively`, `nativeCompactionFor`, `plannedCarrier`, `keepsCompaction` | `codex/seals.rs` and protocol compact input. Inspect the group and listed carriers without advancing rotation. |
@@ -15,7 +16,7 @@ The host supplies credentials, resolved account settings, clock and evidence.
 | `checkpointsPath`, `checkpointKey`, `wroteCheckpoint`, `saveCheckpoints`, recorder `Header`, `WriteHeader`, `Unwrap`, `Write`, `Flush`, `sealed` | Return checkpoint evidence after a complete response. Persistence belongs to the account host, stream observation to the runner integration. No credential or checkpoint files here. |
 | codex_backend.go `codexUpstream`, `codexUpstreamOn`, `codexHeader`, `hopHeader`, `copyHeaders`, `codexRelayedAccount`, provider/codex_request.go sign and session headers, provider/codex_zstd.go `CodexCompressed`, `codexTurnURL` | `codex/upstream.rs` prepares the authenticated request, retains plaintext, uses the listener socket transport and the same HTTP policy. `codex/limits` observes replies. |
 | `relayOnCredits`, `codexBusy`, `codexFallsBack`, `codexFallBack`, `handedOnOf`, `fallbacksOnly`, `codexServed`, `codexKeyRefused`, `droppedUnanswered`, `codexUnreached`, `codexFailedEmpty`, `codexWho`, `codexSaidNothing`, `codexStreamCut`, `routeOf` | Runner integration and 5d-6 consume original status, errors and byte counts. Existing plan, hold, outage, retry, record and delivery own these decisions. Login refresh and credits belong to T2. |
-| `codexListKey`, `codexBackendList`, `askCodexList`, `codexModels`, `codexMerged`, `modelsEtag`, `codexOwnOnly`, `codexListTag`, codex_catalog.go `codexCatalog`, `codexTiers` | `codex/models.rs` merges the supplied backend list and scoped catalog. Host fetch, cache and revalidation attach during wiring. |
+| `codexListKey`, `codexBackendList`, `askCodexList`, `codexModels`, `codexMerged`, `modelsEtag`, `codexOwnOnly`, `codexListTag`, codex_catalog.go `codexCatalog`, `codexTiers` | `codex/models.rs` merges the supplied backend list and scoped catalog. `codex/listing.rs` projects the permitted catalog. `Accounts::catalog` supplies the caller's cached list, tiers and ordering. The host owns cache expiry. |
 | `codexCompact`, `compactFailed`, `lacksEndpoint`, `summaryEndedShort`, `upstreamFailed`, `summaryTooLarge`, `itemNotFound`, `inputKindRefused`, `compactFailure`, `summary`, `calledTool`, `answeredWith`, `compactReply`, codex_compact_guard.go | `codex/compact.rs` buffers the whole result, classifies retry and local summary decisions. The runner supplies attempts. Protocol compact owns the transcript. |
 | codex_relay.go `CodexRelay`, `relayRefuses`, `relayError`, codex_own_v1.go `codexOwnOffMagpie`, `codexOwnModel` | `codex/routes.rs` relay eligibility and native model choice. Listener guards, actual proxying and fallback selection stay with wiring. |
 | codeassist.go `codeAssistID`, `codeAssistBody`, `buildCodeAssistSent`, `decode`, `antigravityTurnedAway`, `antigravityForeseen`, `antigravityRound` | `code_assist.rs` supplies the account, variant, wire model, project, authorization and reply adapter. Protocol quirks own envelope and chunk conversion. Outage and runner own refusal history and search loops. |
@@ -59,9 +60,24 @@ checks the bounded error history. Model list fetches drop conditional validators
 (`backend_list_always_requests_full_metadata`). The gateway takes the current
 snapshot, including resolved tiers, per-key usage order and picks, as input.
 
-- W means deferred to 3c-4 wiring or 5d-6. The test requires the listener,
-  a running plan, retry/record side effects, or actual delivery to a client.
-  No route or runner is installed by this batch.
+### Runner and listener assertions
+
+The `run` test target uses loopback upstreams, injected sign-ins, a real listener
+and an isolated SQLite ledger. `account::backend` exercises the router before
+installation of the final caller guard. It also covers the body reader.
+
+| Legacy behavior | Integrated assertion |
+| --- | --- |
+| Account selection, quota, revoked sign-in and admission | `account::{signed_success,quota_uses_next_login,revoked_never_sends}` check all five credential paths, the signed request, completion, token totals and released reservations. `failed_refresh_does_not_use_stale_token` covers timeout and transport failures. |
+| Account holds and sealed items | `restricted_account_stays_invisible`, `readers_before_pin` and `message_replacement_cannot_open_task` enforce eligibility before pinning and inspect the actual outgoing history. |
+| Own model and pass-through | `backend::relay_and_scoped_denials` checks API routing, unknown paths, private headers, local denials and absence of network traffic after refusal. `backend::scoped_pool_keeps_model_and_resigns_compact` checks a restricted pool, signing and query preservation. |
+| Catalog and upgrade | `backend::merged_and_restricted_lists` checks scoped cache and upstream results. `backend::socket_routes_the_same_turn` checks the 426 boundary and the signed turn through the existing socket. |
+| Compaction and delivery | `backend::sealed_only_after_whole_delivery` checks failover after an incomplete event and the final writer. `discarded_body_has_no_writer` drops a response after the first chunk. `summary_and_plain_retry` checks prompt replacement and plain retry. `own_checkpoint_and_relay` checks local history expansion and native compaction. |
+
+- W marks a legacy integration case. The table above identifies the assertions
+  covered by this batch. Same-lane recovery belongs to 5d-6, listener guard
+  installation to 7-5/7-6, search execution to T4-5, host persistence and
+  sign-in state to T2. The loopback fixtures do not exercise real logins.
 - P means deferred to catalog/provider integration. Discovery, launches and
   per-provider flags are inputs here. The Google protocol cases are also
   indexed by `code-assist-coverage.md`. Socket cases retain their own index.
@@ -173,7 +189,7 @@ snapshot, including resolved tiers, per-key usage order and picks, as input.
 | `codex_resume` | `CodexResumedSubagentKeepsItsSpawnModel`, `CodexResumedSubagentHeldToTheModelSet`, `CodexSubagentThreadOf` | T4-1 (client extras) |
 | `codex_revoked_list` | `CodexModelListRevokedSignIn` | models::denial_cache_and_tag |
 | `codex_revoked_list` | `CodexDesktopCatalogRevokedSignIn` | T4-1 (desktop catalog) |
-| `codex_search` | `CodexWebRunSearchesOnChatGPTAccount`, `CodexWebRunChatGPTFailsSearchedByMagpie`, `CodexWebRunOnOtherModelSearchedByMagpie` | declare_only_native_post + W (search handler) |
+| `codex_search` | `CodexWebRunSearchesOnChatGPTAccount`, `CodexWebRunChatGPTFailsSearchedByMagpie`, `CodexWebRunOnOtherModelSearchedByMagpie` | declare_only_native_post + T4-5 (search handler) |
 | `codex_side` | `CodexSideTurnsOnThePickedModel`, `CodexSummaryOnMagpieProvider`, `SummaryJSON` | T4-1 (client extras) |
 | `codex_side_effort` | `CodexSideCallAskedAtAnEffortTheModelTakes`, `EffortRequiredRefusalAskedAgainAtLow`, `OtherBadRequestNotAskedAgainAtLow`, `EffortRequiredWords` | T4-1 (client extras) |
 | `codex_spawn_models` | `SpawnAgentNamesEveryModel`, `SpawnAgentNamesEveryModelAfterToolSearch`, `SpawnAgentModelsLeavesTheRestAsSent` | T4-1 (client extras) |
