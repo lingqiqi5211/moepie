@@ -20,6 +20,26 @@ impl Seed {
         (self.0 >> 32) % limit
     }
 }
+fn item_cases(root: &Path, n: usize, providers: &mut Value, settings: &mut Value) {
+    providers["groups"].as_array_mut().unwrap().extend([
+        json!({"id":"fast-code","name":"Code","members":["east/a"]}),
+        json!({"id":"deep-code","name":if n.is_multiple_of(2) {"Code"} else {"code"},"members":["east/b"]}),
+    ]);
+    settings["proxy"] = json!(["direct", "http://bad host", "ftp://bad.invalid", ""][n % 4]);
+    let bad = if n.is_multiple_of(2) {
+        json!({"provider":"east","model":" ","at":1767312000000_i64})
+    } else {
+        json!({"at":0})
+    };
+    settings["usageCleared"] = json!([bad,{"provider":"east","model":if n.is_multiple_of(2) {"a"} else {"b"},"at":1767312000000_i64}]);
+    fs::write(root.join("providers.json.bak"), r#"{"groups":[]}"#).unwrap();
+    fs::write(
+        root.join("settings.json.bak"),
+        r#"{"port":6137,"proxy":"direct","usageCleared":[{"at":1767312000000}]}"#,
+    )
+    .unwrap();
+    super::items::usage_rows(root);
+}
 fn case(root: &Path, n: usize, seed: &mut Seed) -> u64 {
     let mut providers: Value = serde_json::from_str(GROUPS).unwrap();
     providers["groups"].as_array_mut().unwrap().truncate(2);
@@ -85,7 +105,7 @@ fn case(root: &Path, n: usize, seed: &mut Seed) -> u64 {
     settings["groupSink"] = json!(n % 4 < 2);
     settings["noLoopGuard"] = json!(!first);
     settings["memberModel"] = json!(first);
-    settings["proxy"] = json!(if first { "direct" } else { "" });
+    item_cases(root, n, &mut providers, &mut settings);
     settings["modelIDs"] = json!({"east/c":format!("mapped-{}",seed.draw(100000))});
     let rules = json!([{"id":format!("ci-{}",seed.draw(9999)),"key":"owner","issuer":"https://issuer.invalid","audience":"ci","claims":{"repository":format!("org/{}",seed.draw(9999))},"ttl":600+seed.draw(3000)}]);
     let mut keys: Value = serde_json::from_str(KEYS).unwrap();
@@ -204,11 +224,16 @@ async fn current(root: &Path) -> Value {
             k.limits.as_slice().len()
         ])
     });
-    let extra = ["auto-shared", "auto-hidden", "pattern"].map(|id| {
-        match groups.find(&format!("group/{id}")) {
-            Some((_, ms)) => json!([true, ms.iter().map(|m| &m.path[0]).collect::<Vec<_>>()]),
-            None => json!([false, []]),
-        }
+    let extra = [
+        "auto-shared",
+        "auto-hidden",
+        "pattern",
+        "fast-code",
+        "deep-code",
+    ]
+    .map(|id| match groups.find(&format!("group/{id}")) {
+        Some((_, ms)) => json!([true, ms.iter().map(|m| &m.path[0]).collect::<Vec<_>>()]),
+        None => json!([false, []]),
     });
     let q = RuleRequest {
         at: Some(Fixed.now()),
@@ -218,7 +243,27 @@ async fn current(root: &Path) -> Value {
     };
     let decisions = guard(root, Policy::new(Some(s), "")).await;
     let mirror = keyring(root).check("synthetic-mirror", Fixed.now()).is_ok();
-    json!({"paths":paths,"extra":extra,
+    let direct = ["https://192.0.2.1/", "https://192.168.1.2/"].map(|url| {
+        !s.proxy.is_empty()
+            && matches!(
+                f.connections
+                    .clients
+                    .proxy(&url.parse().unwrap(), None, &[]),
+                Ok(None)
+            )
+    });
+    let db = SqliteLedger::open(&root.join("v2")).unwrap();
+    let visible = ["a", "b", "c"].map(|m| {
+        db.totals(&Filter {
+            model: Some(m.into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .requests
+            == 1
+    });
+    db.close().unwrap();
+    json!({"paths":paths,"extra":extra,"bare":groups.group_for("Code").is_some(),"direct":direct,"visible":visible,
         "group":[g.routing,policy.first_token,policy.patience,policy.sink,g.weights["group/sub"],g.rules[0].target,g.rules[0].images,g.rules[0].matches(&q),g.rules[1].pauses(&q)],
         "keys":keys,"mirror":mirror,"oidc":json(root.join("v2/oidc-rules.json")),"guard":decisions,
         "settings":[format!("127.0.0.1:{}",s.listen_port()),s.lan,s.allow_ips,s.cors_origins,s.proxy,s.retry_after_cap,s.refusal_retries,s.classify_wait().as_secs(),s.member_model,s.no_loop_guard,s.busy_load,s.fallback,s.preferences.hidden_models,s.preferences.model_ids,s.group_first_token,s.group_patience,s.group_sink]})
@@ -245,9 +290,10 @@ async fn differential() {
             fs::write(root.join("settings.json"), "{}").unwrap();
         }
         let expected = probe.as_ref().map(|p| old(p, &root, false));
-        standard(&Control::default(), &env)
+        let report = standard(&Control::default(), &env)
             .import_legacy(false)
             .unwrap();
+        assert!(!report.contains(".bak"));
         let actual = current(&root).await;
         if let Some(expected) = expected {
             assert_eq!(actual, expected, "case {n}");
@@ -257,12 +303,24 @@ async fn differential() {
         assert_eq!(actual["group"][4], weight);
         assert_eq!(actual["group"][8], n.is_multiple_of(2));
         assert_eq!(actual["mirror"], n % 4 == 2);
+        assert_eq!(actual["bare"], false);
+        assert_eq!(actual["extra"][3], json!([true, ["east/a"]]));
+        assert_eq!(actual["extra"][4], json!([true, ["east/b"]]));
         if n == 12 {
+            assert_eq!(actual["visible"], json!([true, true, true]));
             assert_eq!(actual["settings"][1], false);
             assert_eq!(actual["settings"][7], 8);
             assert_eq!(actual["guard"], json!([true, true, false, false]));
             continue;
         }
+        assert_eq!(
+            actual["direct"],
+            json!([n.is_multiple_of(4), n.is_multiple_of(2)])
+        );
+        assert_eq!(
+            actual["visible"],
+            json!([!n.is_multiple_of(2), n.is_multiple_of(2), true])
+        );
         assert_eq!(actual["extra"][0][0], n % 3 != 1);
         assert_eq!(actual["extra"][1][0], false);
         assert_eq!(actual["extra"][2][1].as_array().unwrap().len(), 1);
