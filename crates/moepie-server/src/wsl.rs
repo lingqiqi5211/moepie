@@ -9,7 +9,7 @@ use std::{
     io,
     net::{IpAddr, SocketAddr},
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 /// What one look at this computer found.
@@ -39,10 +39,17 @@ pub type Look = Arc<dyn Fn() -> io::Result<Seen> + Send + Sync>;
 /// None where there is no WSL.
 pub fn system(dir: PathBuf) -> Option<Look> {
     cfg!(windows).then(|| -> Look {
+        let last = Mutex::new(Vec::new());
         Arc::new(move || {
-            let text = fs_store::read(&dir.join("wsl-via"))?.unwrap_or_default();
-            let vias = parse_vias(&String::from_utf8_lossy(&text));
-            let all = vias.used.into_iter().chain(vias.trying).collect();
+            let mut last = last.lock().unwrap();
+            // A missing file clears the list. An unreadable one says nothing
+            // about the interfaces or the last successfully read list.
+            if let Ok(text) = fs_store::read(&dir.join("wsl-via")) {
+                let vias = parse_vias(&String::from_utf8_lossy(&text.unwrap_or_default()));
+                *last = vias.used.into_iter().chain(vias.trying).collect();
+            }
+            let all = last.clone();
+            drop(last);
             Ok(Seen::new(&interfaces::read()?, all))
         })
     })

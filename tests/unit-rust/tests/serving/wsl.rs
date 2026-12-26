@@ -66,6 +66,29 @@ fn a_prefix_list_gives_the_network_of_an_address() {
     assert_eq!(on_link(ip("2001:db8::1"), &prefixes).bits, 128);
 }
 
+#[cfg(windows)]
+#[test]
+fn an_unreadable_via_file_keeps_the_last_list_and_reads_interfaces() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("wsl-via");
+    let look = moepie_server::wsl::system(dir.path().to_owned()).unwrap();
+    fs::create_dir(&file).unwrap();
+    let cold = look().unwrap();
+    assert!(cold.vias.is_empty() && cold.own.contains(&ip("127.0.0.1")));
+    fs::remove_dir(&file).unwrap();
+    fs::write(&file, "10.0.0.4\ntry 10.0.0.5").unwrap();
+    let before = look().unwrap();
+    assert_eq!(before.vias, [ip("10.0.0.4"), ip("10.0.0.5")]);
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    let during = look().unwrap();
+    assert_eq!(during.vias, before.vias);
+    assert!(during.own.contains(&ip("127.0.0.1")));
+    fs::remove_dir(&file).unwrap();
+    assert!(look().unwrap().vias.is_empty());
+}
+
 #[test]
 fn the_via_file_has_one_address_a_line() {
     let text = "10.0.0.132\r\n try 10.0.0.133\n10.0.0.132\n0.0.0.0\nnonsense\n\ntry ::\nfd00::1\n";
