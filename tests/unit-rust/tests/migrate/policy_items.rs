@@ -1,4 +1,8 @@
 use super::*;
+use moepie_core::{
+    catalog::FetchError,
+    gateway_settings::{Error as SettingsError, GatewayFile},
+};
 
 fn with_backup(name: &str, value: serde_json::Value, check: impl FnOnce(&Path, &str)) {
     let (_tmp, env) = sandbox("standard");
@@ -65,4 +69,104 @@ fn names_are_not_routing_ids() {
             },
         );
     }
+}
+
+#[test]
+fn invalid_proxy_preserves_primary_and_blocks_outbound() {
+    for raw in [
+        "ftp://user:synthetic@bad.invalid",
+        "http://bad host",
+        "http://bad\thost",
+    ] {
+        with_backup(
+            "settings.json",
+            json!({"port":6200,"proxy":raw,"allowIPs":["192.0.2.1"]}),
+            |root, report| {
+                assert!(report.contains("Invalid global proxy"));
+                let runtime = Runtime::open(root, Arc::new(Fixed)).unwrap();
+                let frame = runtime.pin();
+                let s = &frame.generation.settings;
+                assert_eq!(s.port, 6200);
+                assert_eq!(s.allow_ips, ["192.0.2.1"]);
+                assert_eq!(s.proxy, raw);
+                let url = "https://192.0.2.1/".parse().unwrap();
+                let pool = &frame.connections.clients;
+                assert_eq!(pool.proxy(&url, None, &[]), Err(FetchError::Invalid));
+                assert_eq!(pool.proxy(&url, Some("direct"), &[]), Ok(None));
+                let local = "http://192.168.1.2/".parse().unwrap();
+                // Go returns a parse error before the LAN exemption. An
+                // unsupported but parseable scheme can still bypass for LAN.
+                if raw.starts_with("ftp:") {
+                    assert_eq!(pool.proxy(&local, None, &[]), Ok(None));
+                } else {
+                    assert_eq!(pool.proxy(&local, None, &[]), Err(FetchError::Invalid));
+                }
+                assert_eq!(
+                    pool.proxy(&local, Some("proxy.invalid:8888"), &[])
+                        .unwrap()
+                        .unwrap()
+                        .port(),
+                    Some(8888)
+                );
+                assert_eq!(
+                    pool.proxy(&"http://127.0.0.1/".parse().unwrap(), None, &[]),
+                    Ok(None)
+                );
+                let store = GatewayFile::open(root).unwrap();
+                let original = fs::read(GatewayFile::path(root)).unwrap();
+                let mut changed = json(GatewayFile::path(root));
+                changed["settings"]["proxy"] = json!("http://another bad host");
+                fs::write(GatewayFile::path(root), changed.to_string()).unwrap();
+                assert!(matches!(store.reload(), Err(SettingsError::Invalid)));
+                fs::write(GatewayFile::path(root), original).unwrap();
+                let mut edited = store.snapshot().settings.clone();
+                edited.port = 6300;
+                let saved = store
+                    .replace(&store.snapshot().revision(), edited.clone())
+                    .unwrap();
+                edited.proxy = "ftp://another.invalid".into();
+                assert!(matches!(
+                    store.replace(&saved.revision(), edited.clone()),
+                    Err(SettingsError::Invalid)
+                ));
+                edited.proxy = "direct".into();
+                store.replace(&saved.revision(), edited).unwrap();
+                assert_eq!(store.reload().unwrap().settings.proxy, "direct");
+                let mut doc = json(GatewayFile::path(root));
+                doc["settings"]["proxy"] = json!(raw);
+                fs::write(GatewayFile::path(root), doc.to_string()).unwrap();
+                assert!(matches!(store.reload(), Err(SettingsError::Invalid)));
+            },
+        );
+    }
+}
+#[test]
+fn valid_global_proxy_stays_active() {
+    with_backup(
+        "settings.json",
+        json!({"port":6200,"proxy":"proxy.invalid:8888"}),
+        |root, report| {
+            assert!(!report.contains("Invalid global proxy"));
+            let runtime = Runtime::open(root, Arc::new(Fixed)).unwrap();
+            let ip = "https://192.0.2.1/".parse().unwrap();
+            let proxy = runtime
+                .pin()
+                .connections
+                .clients
+                .proxy(&ip, None, &[])
+                .unwrap()
+                .unwrap();
+            assert_eq!(proxy.as_str(), "http://proxy.invalid:8888/");
+            let blank = moepie_server::outbound::Clients::with_proxies(
+                "",
+                moepie_server::outbound::Proxies {
+                    https: "proxy.invalid:8888".into(),
+                    ..Default::default()
+                },
+            );
+            let private = "https://192.168.1.2/".parse().unwrap();
+            assert_eq!(blank.proxy(&private, None, &[]), Ok(None));
+            assert_eq!(blank.proxy(&ip, None, &[]).unwrap(), Some(proxy));
+        },
+    );
 }

@@ -315,20 +315,27 @@ impl Clients {
         {
             return Ok(None);
         }
-        let raw = if let Some(own) = choice.map(str::trim).filter(|s| !s.is_empty()) {
+        let own = choice.map(str::trim).filter(|s| !s.is_empty());
+        let bypass = own.is_none()
+            && (hostname.ends_with(".local")
+                || ip.is_some_and(lan)
+                || (!resolved.is_empty() && resolved.iter().copied().all(lan)));
+        let raw = if let Some(own) = own {
             own
-        } else if hostname.ends_with(".local")
-            || ip.is_some_and(lan)
-            || (!resolved.is_empty() && resolved.iter().copied().all(lan))
-        {
-            return Ok(None);
         } else if !self.global.is_empty() {
             &self.global
+        } else if bypass {
+            return Ok(None);
         } else {
             self.proxies.for_url(url, name)
         };
         if matches!(raw, "" | "direct") {
             return Ok(None);
+        }
+        // URL parsing strips embedded tabs and newlines. An invalid saved
+        // proxy must fail instead of sending credentials to a different host.
+        if raw.chars().any(char::is_control) {
+            return Err(FetchError::Invalid);
         }
         let address = if raw.contains("://") {
             raw.to_owned()
@@ -336,6 +343,11 @@ impl Clients {
             format!("http://{raw}")
         };
         let mut proxy = Url::parse(&address).map_err(|_| FetchError::Invalid)?;
+        // netproxy.Func checks for a LAN destination only after parsing an
+        // explicit global proxy. A parse failure must not become direct access.
+        if bypass {
+            return Ok(None);
+        }
         // Go treats both spellings as proxy-side DNS. reqwest resolves the
         // shorter spelling locally, even if the vendor is only visible abroad.
         if proxy.scheme() == "socks5" {

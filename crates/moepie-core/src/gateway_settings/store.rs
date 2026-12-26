@@ -48,6 +48,10 @@ pub struct Document {
     version: u64,
     revision: u64,
     pub settings: GatewaySettings,
+    // Only migration may preserve an unusable proxy. Tie the exception to
+    // that exact value so an unrelated edit or reload cannot admit a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacy_proxy_hash: Option<String>,
 }
 
 impl Document {
@@ -81,10 +85,16 @@ impl Document {
         Ok(doc)
     }
 
+    fn invalid_proxy_hash(settings: &GatewaySettings) -> Option<String> {
+        crate::providers::config::check_proxy(Some(settings.proxy.trim()))
+            .err()
+            .map(|_| format!("{:x}", Sha256::digest(settings.proxy.as_bytes())))
+    }
+
     fn validate(&self) -> Result<(), Error> {
         let s = &self.settings;
-        crate::providers::config::check_proxy(Some(s.proxy.trim())).map_err(|_| Error::Invalid)?;
-        if self.revision == 0
+        if self.legacy_proxy_hash != Self::invalid_proxy_hash(s)
+            || self.revision == 0
             || s.group_first_token < 0
             || !(-1..=240).contains(&s.group_patience)
             || !(0..=60).contains(&s.classify_timeout)
@@ -107,6 +117,7 @@ impl GatewayFile {
         encode(&Document {
             version: 1,
             revision: 1,
+            legacy_proxy_hash: Document::invalid_proxy_hash(&settings),
             settings,
         })
     }
@@ -124,6 +135,7 @@ impl GatewayFile {
         let doc = Document {
             version: 1,
             revision: 1,
+            legacy_proxy_hash: None,
             settings,
         };
         write(&path, None, &doc)?;
@@ -181,6 +193,9 @@ impl GatewayFile {
         let (mut doc, bytes) = load(&self.path)?;
         if doc.revision() != revision {
             return Err(Error::Conflict);
+        }
+        if doc.settings.proxy != settings.proxy {
+            doc.legacy_proxy_hash = None;
         }
         doc.settings = settings;
         if doc.revision() != revision {

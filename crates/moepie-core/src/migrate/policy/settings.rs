@@ -1,4 +1,5 @@
 use super::*;
+use crate::providers::config::check_proxy;
 use serde_json::{Value, json};
 
 const INVALID: Error = Error::Config("settings.json");
@@ -67,6 +68,12 @@ fn project(old: &provider::Object, notes: &mut Vec<String>) -> Result<GatewaySet
         }
     }
     let mut settings: GatewaySettings = serde_json::from_value(doc).map_err(|_| INVALID)?;
+    if check_proxy(Some(settings.proxy.trim())).is_err() {
+        notes.push(
+            "Invalid global proxy retained. Requests using it will fail until it is corrected."
+                .into(),
+        );
+    }
     settings.classify_timeout = settings.classify_timeout.clamp(0, 60);
     settings.group_first_token = settings.group_first_token.max(0);
     settings.group_patience = settings.group_patience.clamp(-1, 240);
