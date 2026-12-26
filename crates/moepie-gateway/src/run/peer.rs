@@ -21,8 +21,7 @@ pub(crate) fn looped(protocol: Protocol) -> Response {
     )
 }
 impl Gateway {
-    /// The guarded host supplies only Caller::remote_headers and Caller::trail.
-    /// The local-only router still receives the trail on the original request.
+    /// Caller already validated the trail and removed relay headers at intake.
     #[doc(hidden)]
     pub fn with_caller(&self, agent: &str, trail: &[String], headers: HeaderMap) -> Self {
         Self {
@@ -35,47 +34,10 @@ impl Gateway {
     pub(super) fn full_trail(&self, c: &Candidate) -> bool {
         c.provider.is_remote() && self.trail.split(',').count() >= 32
     }
-    pub(super) fn check_hops(
-        &mut self,
-        headers: &HeaderMap,
-        protocol: Protocol,
-    ) -> Result<(), Box<Response>> {
-        let invalid = || {
-            Box::new(crate::failure(
-                StatusCode::FORBIDDEN,
-                "invalid forwarding trail",
-                protocol,
-            ))
-        };
-        let mut fields = headers.get_all(TRAIL).iter();
-        if let Some(value) = fields.next() {
-            if fields.next().is_some() || !self.trail.is_empty() {
-                return Err(invalid());
-            }
-            let raw = value.to_str().map_err(|_| invalid())?;
-            if raw.is_empty() || raw.len() > 32 * 66 {
-                return Err(invalid());
-            }
-            self.trail = raw.into();
-        }
-        if self.trail.is_empty() {
-            return Ok(());
-        }
-        for (i, part) in self.trail.split(',').enumerate() {
-            let hop = part.trim();
-            if hop.is_empty()
-                || hop.len() > 64
-                || !hop
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            {
-                return Err(invalid());
-            }
-            if hop == self.listener.instance || i >= 32 {
-                return Err(Box::new(looped(protocol)));
-            }
-        }
-        Ok(())
+    pub(super) fn returning(&self) -> bool {
+        self.trail
+            .split(',')
+            .any(|hop| hop == self.listener.instance)
     }
 }
 pub(crate) struct Peer<'a> {

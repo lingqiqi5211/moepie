@@ -97,14 +97,14 @@ pub(super) fn serve<'a>(
 }
 
 async fn run(
-    mut g: Gateway,
+    g: Gateway,
     frame: Arc<Frame>,
     ask: Ask<'_>,
     pending: Option<Pending>,
     alive: hold::KeepAlive,
 ) -> Response {
-    if let Err(reply) = g.check_hops(ask.headers, ask.protocol) {
-        return *reply;
+    if g.returning() {
+        return peer::looped(ask.protocol);
     }
     let mut call = Request::new(g, frame, &ask);
     if let Some(looped) = crate::tool_loop::detect(
