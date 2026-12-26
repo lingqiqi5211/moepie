@@ -224,6 +224,8 @@ async fn paid_attempt_exhausts_key_before_reacquiring_after_a_wait() {
     let end = ledger.request(2).unwrap().unwrap().record;
     assert_eq!((end.status, end.input, end.output), (429, 0, 0));
     assert!(end.rejected && !end.handed_on);
+    assert!(end.provider.is_empty() && end.provider_key_id.is_empty());
+    assert_eq!((end.tries, end.up_bytes, end.queued_ms), (0, 0, 0));
     assert_eq!(end.err_type, "gateway_key_limit");
     assert!(ledger.request(3).unwrap().is_none());
     ledger.close().unwrap();

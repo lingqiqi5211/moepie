@@ -107,6 +107,8 @@ impl Request {
     }
     pub(super) fn begin(&mut self, c: &Candidate, upstream: &str, bytes: usize) {
         self.hand_over();
+        // A new send keeps the full history for the final call.
+        self.row.handed_on = false;
         self.current = Some(c.clone());
         self.row.tries += 1;
         self.row.attempts.push(moepie_core::usage::Attempt {
@@ -200,9 +202,9 @@ impl Request {
             elapsed,
         }) = self.paid.take()
         {
+            self.row.handed_on = true;
             let mut row = self.row.clone();
             row.status = status.into();
-            row.handed_on = true;
             row.attempts = row.attempts.pop().into_iter().collect();
             row.tries = 1;
             tokens(&mut row, usage);
@@ -332,6 +334,23 @@ impl Request {
             tokens(&mut self.row, paid.usage);
         }
         if let Some(ticket) = self.key.take() {
+            // Cancelled, drained or refused between a paid handoff and the
+            // next send. The previous attempt belongs only to its paid row.
+            if self.row.handed_on {
+                let row = &mut self.row;
+                row.handed_on = false;
+                row.provider.clear();
+                row.provider_key_id.clear();
+                row.provider_key_name.clear();
+                row.provider_account.clear();
+                row.served.clear();
+                row.upstream.clear();
+                row.model.clone_from(&row.requested);
+                row.tries = 0;
+                row.attempts.clear();
+                row.queued_ms = 0;
+                row.up_bytes = 0;
+            }
             self.row.status = status.into();
             if self.row.err_type.is_empty() {
                 self.row.err_type = fail.map_or_else(String::new, |f| format!("{f:?}"));

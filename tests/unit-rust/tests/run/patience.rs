@@ -119,9 +119,30 @@ async fn paid_wait_writes_the_final_status_without_billing_twice() {
         r#"{"error":{"message":"paid wait"},"usage":{"prompt_tokens":6,"completion_tokens":2}}"#,
     );
     for drain in [true, false] {
-        let r = Rig::configured(&[paid], |_| {}, true).await;
+        use moepie_core::routes::admission::Limits;
+        let r = Rig::configured(
+            &[paid],
+            |p| {
+                p[1].routing.insert(
+                    "maxConcurrency".into(),
+                    serde_json::value::to_raw_value(&1).unwrap(),
+                );
+            },
+            true,
+        )
+        .await;
         let _clock = frozen();
+        let lane = format!(
+            "b#{}",
+            r.frame.generation.providers.get("b").unwrap().keys[0].id
+        );
+        let admission = r.gateway.admission();
+        admission.configure(&lane, Limits::checked(Some(1), 0, None, 0, 0, 0).unwrap());
+        let earlier = admission.acquire("b", &lane).await.unwrap();
         let task = send(&r, "b/m", true);
+        until(|| admission.lanes().values().any(|l| l.waiting == 1)).await;
+        advance(Duration::from_millis(250)).await;
+        drop(earlier);
         waiting(&r, 1).await;
         advance(Duration::from_secs(3)).await;
         until(|| task.is_finished()).await;
@@ -146,6 +167,14 @@ async fn paid_wait_writes_the_final_status_without_billing_twice() {
         assert!(first.handed_on);
         assert_eq!((first.input, first.output), (6, 2));
         let end = ledger.request(2).unwrap().unwrap().record;
+        assert_eq!((first.provider.as_str(), first.tries), ("b", 1));
+        assert!(first.up_bytes > 0);
+        assert_eq!(first.queued_ms, 252);
+        assert!(end.provider.is_empty() && end.provider_key_id.is_empty());
+        assert!(end.served.is_empty() && end.upstream.is_empty());
+        assert_eq!(end.requested, "b/m");
+        assert_eq!((end.tries, end.up_bytes, end.queued_ms), (0, 0, 0));
+        assert!(end.attempts.is_empty());
         assert!(!end.handed_on);
         assert_eq!(
             (end.status, end.input, end.output),
