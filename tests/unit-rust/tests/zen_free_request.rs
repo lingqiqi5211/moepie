@@ -115,125 +115,7 @@ fn chat_sse_frame(delta: Value, finish: Option<&str>) -> String {
 
 #[test]
 fn free_url_and_path_matching_match_opencode_2() {
-    for (input, proto, expected) in [
-        (
-            "https://opencode.ai/zen/v1",
-            Chat,
-            "https://opencode.ai/inference/openai/v1",
-        ),
-        (
-            "https://opencode.ai/zen/v1/",
-            Chat,
-            "https://opencode.ai/inference/openai/v1/",
-        ),
-        (
-            "https://opencode.ai/zen/v1/chat/completions",
-            Chat,
-            "https://opencode.ai/inference/openai/v1/chat/completions",
-        ),
-        (
-            "https://opencode.ai/zen/v1/responses",
-            Responses,
-            "https://opencode.ai/inference/openai/v1/responses",
-        ),
-        (
-            "https://opencode.ai/inference/v1",
-            Chat,
-            "https://opencode.ai/inference/openai/v1",
-        ),
-        (
-            "https://opencode.ai/inference/v1",
-            Responses,
-            "https://opencode.ai/inference/openai/v1",
-        ),
-        (
-            "https://opencode.ai/inference/openai/v1",
-            Chat,
-            "https://opencode.ai/inference/openai/v1",
-        ),
-        (
-            "https://opencode.ai/zen",
-            Messages,
-            "https://opencode.ai/inference/anthropic",
-        ),
-        (
-            "https://opencode.ai/zen/v1/messages",
-            Messages,
-            "https://opencode.ai/inference/anthropic/v1/messages",
-        ),
-        (
-            "https://opencode.ai/inference",
-            Messages,
-            "https://opencode.ai/inference/anthropic",
-        ),
-        (
-            "https://opencode.ai/inference/anthropic/v1",
-            Messages,
-            "https://opencode.ai/inference/anthropic/v1",
-        ),
-        (
-            "https://opencode.ai/zen/v1",
-            Gemini,
-            "https://opencode.ai/inference/v1",
-        ),
-        (
-            "https://opencode.ai/zenith/v1",
-            Chat,
-            "https://opencode.ai/zenith/v1",
-        ),
-        (
-            "https://opencode.ai/zen/go/v1",
-            Chat,
-            "https://opencode.ai/zen/go/v1",
-        ),
-        (
-            "https://opencode.ai/zen/go",
-            Messages,
-            "https://opencode.ai/zen/go",
-        ),
-        (
-            "https://opencode.ai/inference/go/openai/v1",
-            Chat,
-            "https://opencode.ai/inference/go/openai/v1",
-        ),
-        (
-            "https://opencode.ai/inference/custom/v1",
-            Chat,
-            "https://opencode.ai/inference/custom/v1",
-        ),
-        (
-            "https://opencode.ai/inference/systemone/v1",
-            Chat,
-            "https://opencode.ai/inference/systemone/v1",
-        ),
-        (
-            "https://opencode.ai/inference/google/v1beta",
-            Gemini,
-            "https://opencode.ai/inference/google/v1beta",
-        ),
-        (
-            "https://relay.example/zen/v1",
-            Chat,
-            "https://relay.example/zen/v1",
-        ),
-        (
-            "https://opencode.ai.example/zen/v1",
-            Chat,
-            "https://opencode.ai.example/zen/v1",
-        ),
-        (
-            "https://api.opencode.ai/zen/v1",
-            Chat,
-            "https://api.opencode.ai/inference/openai/v1",
-        ),
-        (
-            "https://OpenCode.AI:443/zen/v1?x=1",
-            Chat,
-            "https://OpenCode.AI:443/inference/openai/v1?x=1",
-        ),
-        ("not-a-url", Chat, "not-a-url"),
-        ("://opencode.ai/zen/v1", Chat, "://opencode.ai/zen/v1"),
-    ] {
+    for &(input, proto, expected) in PROTOCOL_URLS.iter().chain(URL_BOUNDARIES) {
         assert_eq!(free_url(input, proto), expected, "{input} on {proto:?}");
     }
     assert_eq!(free_path("/inference/v1", Gemini), None);
@@ -286,6 +168,129 @@ fn free_url_and_path_matching_match_opencode_2() {
         None
     );
 }
+
+const PROTOCOL_URLS: &[(&str, Protocol, &str)] = &[
+    (
+        "https://opencode.ai/zen/v1",
+        Chat,
+        "https://opencode.ai/inference/openai/v1",
+    ),
+    (
+        "https://opencode.ai/zen/v1/",
+        Chat,
+        "https://opencode.ai/inference/openai/v1/",
+    ),
+    (
+        "https://opencode.ai/zen/v1/chat/completions",
+        Chat,
+        "https://opencode.ai/inference/openai/v1/chat/completions",
+    ),
+    (
+        "https://opencode.ai/zen/v1/responses",
+        Responses,
+        "https://opencode.ai/inference/openai/v1/responses",
+    ),
+    (
+        "https://opencode.ai/inference/v1",
+        Chat,
+        "https://opencode.ai/inference/openai/v1",
+    ),
+    (
+        "https://opencode.ai/inference/v1",
+        Responses,
+        "https://opencode.ai/inference/openai/v1",
+    ),
+    (
+        "https://opencode.ai/inference/openai/v1",
+        Chat,
+        "https://opencode.ai/inference/openai/v1",
+    ),
+    (
+        "https://opencode.ai/zen",
+        Messages,
+        "https://opencode.ai/inference/anthropic",
+    ),
+    (
+        "https://opencode.ai/zen/v1/messages",
+        Messages,
+        "https://opencode.ai/inference/anthropic/v1/messages",
+    ),
+    (
+        "https://opencode.ai/inference",
+        Messages,
+        "https://opencode.ai/inference/anthropic",
+    ),
+    (
+        "https://opencode.ai/inference/anthropic/v1",
+        Messages,
+        "https://opencode.ai/inference/anthropic/v1",
+    ),
+    (
+        "https://opencode.ai/zen/v1",
+        Gemini,
+        "https://opencode.ai/inference/v1",
+    ),
+];
+
+const URL_BOUNDARIES: &[(&str, Protocol, &str)] = &[
+    (
+        "https://opencode.ai/zenith/v1",
+        Chat,
+        "https://opencode.ai/zenith/v1",
+    ),
+    (
+        "https://opencode.ai/zen/go/v1",
+        Chat,
+        "https://opencode.ai/zen/go/v1",
+    ),
+    (
+        "https://opencode.ai/zen/go",
+        Messages,
+        "https://opencode.ai/zen/go",
+    ),
+    (
+        "https://opencode.ai/inference/go/openai/v1",
+        Chat,
+        "https://opencode.ai/inference/go/openai/v1",
+    ),
+    (
+        "https://opencode.ai/inference/custom/v1",
+        Chat,
+        "https://opencode.ai/inference/custom/v1",
+    ),
+    (
+        "https://opencode.ai/inference/systemone/v1",
+        Chat,
+        "https://opencode.ai/inference/systemone/v1",
+    ),
+    (
+        "https://opencode.ai/inference/google/v1beta",
+        Gemini,
+        "https://opencode.ai/inference/google/v1beta",
+    ),
+    (
+        "https://relay.example/zen/v1",
+        Chat,
+        "https://relay.example/zen/v1",
+    ),
+    (
+        "https://opencode.ai.example/zen/v1",
+        Chat,
+        "https://opencode.ai.example/zen/v1",
+    ),
+    (
+        "https://api.opencode.ai/zen/v1",
+        Chat,
+        "https://api.opencode.ai/inference/openai/v1",
+    ),
+    (
+        "https://OpenCode.AI:443/zen/v1?x=1",
+        Chat,
+        "https://OpenCode.AI:443/inference/openai/v1?x=1",
+    ),
+    ("not-a-url", Chat, "not-a-url"),
+    ("://opencode.ai/zen/v1", Chat, "://opencode.ai/zen/v1"),
+];
 
 #[test]
 fn paid_go_and_unrelated_requests_stay_byte_exact() {
@@ -552,8 +557,7 @@ fn inference_url_and_all_twelve_opencode_244_schemas() {
     }
 }
 
-#[test]
-fn bash_stand_in_history_compatibility_strict_and_round_trip() {
+fn check_shell_schema_selection() {
     // 1. All 9 incompatible Bash schemas fall back to stub `shell`.
     for bad in [
         json!({"type": "array", "items": {"type": "string"}}),
@@ -591,7 +595,11 @@ fn bash_stand_in_history_compatibility_strict_and_round_trip() {
     assert!(!plan.is_stub("shell"));
     assert_eq!(plan.back("shell"), None);
     assert_ne!(req.tools[0].name, "shell");
+}
 
+#[test]
+fn bash_stand_in_history_compatibility_strict_and_round_trip() {
+    check_shell_schema_selection();
     // 3. Compatible `bAsH` with strict:true -> `shell`, strict:false, history and choice rewritten.
     let original = vec![
         tool("bAsH", "Run shell command", Some(bash_schema()), Some(true)),
@@ -633,25 +641,7 @@ fn bash_stand_in_history_compatibility_strict_and_round_trip() {
         _ => panic!("expected call"),
     }
 
-    // 4. Non-JSON historical args stay intact.
-    let mut req_bad_args = Request {
-        tools: vec![tool("Bash", "run", Some(bash_schema()), None)],
-        turns: vec![Turn {
-            role: Role::Assistant,
-            parts: vec![Part::from(Content::Call {
-                id: "c0".into(),
-                name: "Bash".into(),
-                arguments: "not-json".into(),
-            })],
-        }],
-        ..Default::default()
-    };
-    rewrite_tools(&mut req_bad_args);
-    match &req_bad_args.turns[0].parts[0].content {
-        Content::Call { arguments, .. } => assert_eq!(arguments, "not-json"),
-        _ => panic!("expected call"),
-    }
-
+    check_invalid_bash_history();
     // 5. Full round-trip with split shell args + workdir + mixed read & stub write.
     let mut reply = plan.reply(&original).unwrap();
     for d in [
@@ -682,6 +672,27 @@ fn bash_stand_in_history_compatibility_strict_and_round_trip() {
     assert_eq!(calls[1]["function"]["arguments"], r#"{"path":"a"}"#);
 }
 
+fn check_invalid_bash_history() {
+    // 4. Non-JSON historical args stay intact.
+    let mut req_bad_args = Request {
+        tools: vec![tool("Bash", "run", Some(bash_schema()), None)],
+        turns: vec![Turn {
+            role: Role::Assistant,
+            parts: vec![Part::from(Content::Call {
+                id: "c0".into(),
+                name: "Bash".into(),
+                arguments: "not-json".into(),
+            })],
+        }],
+        ..Default::default()
+    };
+    rewrite_tools(&mut req_bad_args);
+    match &req_bad_args.turns[0].parts[0].content {
+        Content::Call { arguments, .. } => assert_eq!(arguments, "not-json"),
+        _ => panic!("expected call"),
+    }
+}
+
 #[test]
 fn hides_client_tool_names_spaces_descriptions_and_round_trip() {
     let empty = HashSet::new();
@@ -705,65 +716,7 @@ fn hides_client_tool_names_spaces_descriptions_and_round_trip() {
         "Run\u{00a0}a\u{00a0}shell\u{00a0}command"
     );
 
-    let original = vec![
-        tool(
-            "RunCommand",
-            "Run a shell command",
-            Some(
-                json!({"type": "object", "properties": {"command": {"type": "string", "description": "the command to run"}}}),
-            ),
-            None,
-        ),
-        tool(
-            "ReportFindings",
-            "Report what you found",
-            Some(json!({})),
-            None,
-        ),
-        tool("ScheduleWakeup", "Wake up later", Some(json!({})), None),
-        tool("Read", "Read a file", Some(json!({})), None),
-    ];
-    let mut result_part = Part::from(Content::Result {
-        call_id: "t2".into(),
-        parts: vec![Part::from(Content::Text("ok".into()))],
-        failed: false,
-    });
-    result_part.result_name = "Gone".into();
-    let mut req = Request {
-        tools: original
-            .iter()
-            .map(|t| tool(&t.name, &t.description, t.schema.clone(), t.strict))
-            .collect(),
-        choice: Some(Choice::Named("ScheduleWakeup".into())),
-        turns: vec![
-            Turn {
-                role: Role::Assistant,
-                parts: vec![
-                    Part::from(Content::Call {
-                        id: "t0".into(),
-                        name: "RunCommand".into(),
-                        arguments: r#"{"command":"ls"}"#.into(),
-                    }),
-                    Part::from(Content::Call {
-                        id: "t1".into(),
-                        name: "Read".into(),
-                        arguments: r#"{"file_path":"a"}"#.into(),
-                    }),
-                    Part::from(Content::Call {
-                        id: "t2".into(),
-                        name: "Gone".into(),
-                        arguments: "{}".into(),
-                    }),
-                ],
-            },
-            Turn {
-                role: Role::User,
-                parts: vec![result_part],
-            },
-        ],
-        ..Default::default()
-    };
-
+    let (original, mut req) = client_tool_history();
     let rules = Rules::new("opencode.ai", "opencode", "mimo-v2.6-flash-free");
     let c = ctx("/zen/v1/chat/completions", "");
     let plan = rules.prepare_zen_free(&mut req, Chat, &c).unwrap();
@@ -822,8 +775,77 @@ fn hides_client_tool_names_spaces_descriptions_and_round_trip() {
     }
 }
 
+fn client_tool_history() -> (Vec<Tool>, Request) {
+    let original = vec![
+        tool(
+            "RunCommand",
+            "Run a shell command",
+            Some(
+                json!({"type": "object", "properties": {"command": {"type": "string", "description": "the command to run"}}}),
+            ),
+            None,
+        ),
+        tool(
+            "ReportFindings",
+            "Report what you found",
+            Some(json!({})),
+            None,
+        ),
+        tool("ScheduleWakeup", "Wake up later", Some(json!({})), None),
+        tool("Read", "Read a file", Some(json!({})), None),
+    ];
+    let mut result_part = Part::from(Content::Result {
+        call_id: "t2".into(),
+        parts: vec![Part::from(Content::Text("ok".into()))],
+        failed: false,
+    });
+    result_part.result_name = "Gone".into();
+    let req = Request {
+        tools: original
+            .iter()
+            .map(|t| tool(&t.name, &t.description, t.schema.clone(), t.strict))
+            .collect(),
+        choice: Some(Choice::Named("ScheduleWakeup".into())),
+        turns: vec![
+            Turn {
+                role: Role::Assistant,
+                parts: vec![
+                    Part::from(Content::Call {
+                        id: "t0".into(),
+                        name: "RunCommand".into(),
+                        arguments: r#"{"command":"ls"}"#.into(),
+                    }),
+                    Part::from(Content::Call {
+                        id: "t1".into(),
+                        name: "Read".into(),
+                        arguments: r#"{"file_path":"a"}"#.into(),
+                    }),
+                    Part::from(Content::Call {
+                        id: "t2".into(),
+                        name: "Gone".into(),
+                        arguments: "{}".into(),
+                    }),
+                ],
+            },
+            Turn {
+                role: Role::User,
+                parts: vec![result_part],
+            },
+        ],
+        ..Default::default()
+    };
+    (original, req)
+}
+
 #[test]
 fn opencode_244_prompt_date_environment_and_chat_body_order() {
+    check_prompt_environment();
+    check_agent_instructions();
+    check_chat_member_order();
+    check_output_limits();
+}
+
+fn check_prompt_environment() {
     let date = Date::from_unix_secs(1_796_198_400); // 2026-12-02T08:00:00Z
     assert_eq!(
         date,
@@ -893,7 +915,9 @@ fn opencode_244_prompt_date_environment_and_chat_body_order() {
         "mimo-v2.6-flash-free",
         &ctx("/zen/v1/chat/completions", "")
     ));
+}
 
+fn check_agent_instructions() {
     // Agent prompt goes after OpenCode's system message.
     let mut agent_req = Request {
         instructions: vec![Part::from(Content::Text("You are Claude Code.".into()))],
@@ -928,7 +952,9 @@ fn opencode_244_prompt_date_environment_and_chat_body_order() {
     assert_eq!(sent["max_completion_tokens"], 10);
     assert!(sent.get("max_tokens").is_none());
     assert!(sent.get("prompt_cache_key").is_none());
+}
 
+fn check_chat_member_order() {
     // Tool and function member order + raw `< > &` preserved without HTML escaping.
     let raw_chat = br#"{"temperature":0.5,"prompt_cache_key":"drop","max_tokens":50000,"stream":true,"tools":[{"function":{"strict":false,"parameters":{},"description":"a < b && c > d","name":"read"},"type":"function"}],"messages":[],"model":"m-free","stream_options":{"include_usage":true}}"#;
     let reordered = chat_body(raw_chat, output_limit(Some(65_536)));
@@ -959,7 +985,9 @@ fn opencode_244_prompt_date_environment_and_chat_body_order() {
         json_keys_in_order(fn_raw),
         vec!["name", "description", "parameters", "strict"]
     );
+}
 
+fn check_output_limits() {
     // Output limit clamping and non-object passthrough.
     assert_eq!(output_limit(None), 32_000);
     assert_eq!(output_limit(Some(0)), 32_000);
