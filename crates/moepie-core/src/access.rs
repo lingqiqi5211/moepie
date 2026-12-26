@@ -87,7 +87,7 @@ pub enum Error {
 /// and keys expired for an hour. There is no resident authentication cache.
 #[derive(Clone)]
 pub struct KeyStore {
-    path: PathBuf,
+    path: Option<PathBuf>,
     edits: Arc<AtomicU64>,
 }
 
@@ -260,7 +260,16 @@ impl KeyStore {
     /// The path names the new gateway key file, not the legacy caller file.
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
-            path: path.into(),
+            path: Some(path.into()),
+            edits: Arc::default(),
+        }
+    }
+
+    /// A host with an explicit provider catalog but no data directory. Treat
+    /// every lookup as a missing file, without consulting the working directory.
+    pub fn unconfigured() -> Self {
+        Self {
+            path: None,
             edits: Arc::default(),
         }
     }

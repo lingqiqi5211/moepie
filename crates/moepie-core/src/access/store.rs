@@ -166,13 +166,17 @@ impl KeyStore {
         Ok(Self::new(path))
     }
 
+    fn target(&self) -> Result<std::path::PathBuf, Error> {
+        files::target(self.path.as_deref().ok_or(Error::Missing)?).map_err(io)
+    }
+
     pub(super) fn read(&self) -> Result<Vec<Record>, Error> {
-        let path = files::target(&self.path).map_err(io)?;
+        let path = self.target()?;
         Ok(load_shared(&path)?.0.keys)
     }
 
     pub fn list(&self) -> Result<Listing, Error> {
-        let path = files::target(&self.path).map_err(io)?;
+        let path = self.target()?;
         let (doc, bytes) = load_shared(&path)?;
         Ok(Listing {
             revision: revision(&bytes),
@@ -185,7 +189,7 @@ impl KeyStore {
         expected: Option<&str>,
         edit: impl FnOnce(&mut Vec<Record>) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let path = files::target(&self.path).map_err(io)?;
+        let path = self.target()?;
         let _lock = files::lock(&path).map_err(io)?;
         let (mut doc, bytes) = load(&path)?;
         if expected.is_some_and(|v| v != revision(&bytes)) {

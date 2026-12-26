@@ -15,6 +15,19 @@ use serde_json::{Value, json};
 use std::{fs, thread, time::Duration};
 
 const NOW: Timestamp = Timestamp::UNIX_EPOCH;
+#[test]
+fn explicit_catalog_has_no_key_file() {
+    let store = KeyStore::unconfigured();
+    let check = |s: &str| store.check_request(&[s.to_owned()], NOW, false).0;
+    assert!(matches!(check("magpie"), Ok(None)));
+    assert!(matches!(check("sk-magpie-removed"), Err(Denied::Unknown)));
+    assert!(matches!(store.list(), Err(Error::Missing)));
+    assert!(matches!(
+        store.add("unused", NewKey::Generated),
+        Err(Error::Missing)
+    ));
+}
+
 fn setup() -> (TestSandbox, KeyStore, Credential) {
     let h = TestSandbox::new();
     let s = KeyStore::create(&h.path(FILE_NAME)).unwrap();
