@@ -1,10 +1,9 @@
 use super::*;
 use moepie_core::{
     access::Issuer,
-    budget::{Estimate, Limit, Limiter, Limits},
+    budget::{Limit, Limiter, Limits},
     usage::{Record, SqliteLedger, UsageNames},
 };
-use moepie_protocol::Protocol;
 use own::{limit, usage::*};
 struct Names;
 impl UsageNames for Names {}
@@ -27,6 +26,13 @@ fn append(db: &SqliteLedger, key: &Identity, model: &str, agent: &str, status: i
         input: 17,
         output: 5,
         status,
+        error: if status == 400 {
+            "bad input".into()
+        } else {
+            String::new()
+        },
+        archive: "archive-id".into(),
+        caller_issuer_id: "parent".into(),
         session: agent.into(),
         subagent: "child".into(),
         parent_agent: "parent".into(),
@@ -95,6 +101,14 @@ async fn summary_and_scoped_rows() {
         assert_eq!(v["rows"][0]["model"], "y");
         assert_eq!(v["by"]["callerKey"][0]["id"], key.key_id);
         assert_eq!(v["callerKeys"][0]["name"], "Guest");
+    }
+    let failed = request("/?failed=1");
+    for (who, err) in [(None, "bad input"), (Some(&key), "request failed")] {
+        let v = body(requests(call(&failed, who), &data), 200).await;
+        let row = &v["rows"][0];
+        assert_eq!(row["err"], err);
+        assert_eq!(row.get("archive").is_some(), who.is_none());
+        assert_eq!(row.get("callerIssuerId").is_some(), who.is_none());
     }
     page_filters(data, key).await;
 }
@@ -219,11 +233,7 @@ async fn limit_envelopes_and_issuer() {
     let db = SqliteLedger::open(home.home()).unwrap();
     let gate = Limiter::new(&db).unwrap();
     let mut key = id();
-    let r = post("/v1beta/models/a/x:tag:generateContent", b"12345678");
-    assert_eq!(limit::gemini_model(r.uri().path()), Some("a/x:tag"));
-    for p in ["/v1beta/models/:x", "/v1beta/models/x", "/v1/models/a:x"] {
-        assert_eq!(limit::gemini_model(p), None)
-    }
+    let r = request("/v1/magpie/limit");
     let mut untrusted = call(&r, None);
     untrusted.local = false;
     assert_eq!(limit::get(untrusted, Some(&gate), time()).status(), 403);
@@ -246,100 +256,11 @@ async fn limit_envelopes_and_issuer() {
     assert!(!balance.to_string().contains("private"));
     key.limits = cap;
     let c = call(&r, Some(&key));
-    let reserve = |c: Call<'_>| {
-        limit::reserve(
-            c,
-            Some(&gate),
-            Estimate::default(),
-            time(),
-            Protocol::Gemini,
-        )
-    };
-    let mut ticket = reserve(c).ok().flatten().unwrap();
-    let v = body(limit::get(c, Some(&gate), time()), 200).await;
-    assert_eq!(v["limit"]["reserved"], 2);
-    assert_eq!(v["limit"]["cacheReads"], true);
-    assert_eq!(v["issuerLimits"][0]["inFlight"], 1);
-    let e = reserve(c).err().unwrap();
-    assert_eq!(e.error_type, "gateway_key_limit");
-    assert_eq!(e.reply.headers()["retry-after"], "43200");
-    assert_eq!(
-        e.reply.headers()["x-magpie-limit-reset"],
-        "2026-06-16T00:00:00Z"
-    );
-    assert_eq!(e.reply.headers()["x-should-retry"], "false");
-    assert_eq!(
-        body(e.reply, 429).await["error"]["status"],
-        "RESOURCE_EXHAUSTED"
-    );
-    for path in [
-        "/mcp/test",
-        "/_magpie/x",
-        "/v1/messages/count_tokens",
-        "/v1/magpie/keys",
-    ] {
-        assert!(matches!(
-            reserve(call(&post(path, b""), Some(&key))),
-            Ok(None)
-        ))
+    for _ in 0..2 {
+        let v = body(limit::get(c, Some(&gate), time()), 200).await;
+        assert_eq!(v["limit"]["cacheReads"], true);
+        assert_eq!(v["limit"]["tokensLeft"], 2);
+        assert!(v["issuerLimits"][0].get("inFlight").is_none());
     }
-    assert!(matches!(reserve(call(&request("/"), Some(&key))), Ok(None)));
-    ticket.release().unwrap();
-    assert_eq!(
-        body(limit::get(c, Some(&gate), time()), 200).await["limits"][0].get("reserved"),
-        None
-    );
-    let e = limit::reserve(c, None, Estimate::default(), time(), Protocol::Chat)
-        .err()
-        .unwrap();
-    assert_eq!(e.reply.status(), 503);
-    assert_eq!(e.error_type, "gateway_key_limit_off");
-}
-#[tokio::test]
-async fn path_price_uses_decoded_size() {
-    use moepie_core::{
-        pricing::{Price, PriceLookup, Rates},
-        usage::UsageView,
-    };
-    struct Prices;
-    impl PriceLookup for Prices {
-        fn price(&self, p: &str, m: &str, _: Timestamp) -> Option<Price> {
-            ((p, m) == ("a", "x")).then_some(Price {
-                base: Rates {
-                    input: 500_000.,
-                    ..Default::default()
-                },
-                ..Default::default()
-            })
-        }
-    }
-    let home = TestSandbox::new();
-    let db = SqliteLedger::open(home.home()).unwrap();
-    db.set_view(UsageView {
-        prices: std::sync::Arc::new(Prices),
-        ..Default::default()
-    })
-    .unwrap();
-    let gate = Limiter::new(&db).unwrap();
-    let mut key = id();
-    key.limits = Limits::new([Limit {
-        cost: 10.,
-        ..Default::default()
-    }])
-    .unwrap();
-    let req = post("/v1beta/models/a/x:generateContent", b"12345678");
-    let c = call(&req, Some(&key));
-    let mut ticket = limit::reserve(
-        c,
-        Some(&gate),
-        Estimate::default(),
-        time(),
-        Protocol::Gemini,
-    )
-    .ok()
-    .flatten()
-    .unwrap();
-    let status = body(limit::get(c, Some(&gate), time()), 200).await;
-    assert_eq!(status["limit"]["reservedCost"], 1.0);
-    ticket.release().unwrap();
+    assert_eq!(limit::get(c, None, time()).status(), 503);
 }

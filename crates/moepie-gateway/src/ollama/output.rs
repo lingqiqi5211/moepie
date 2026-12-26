@@ -99,13 +99,21 @@ impl Writer {
         ([("content-type", self.content_type())], body).into_response()
     }
     /// Only forward known retry metadata. Never reflect a raw upstream body.
-    pub fn failure(status: StatusCode, headers: &HeaderMap) -> Response {
-        let mut r = super::error(status, "chat request failed");
+    pub fn failure(
+        status: StatusCode,
+        headers: &HeaderMap,
+        message: &str,
+        restricted: bool,
+    ) -> Response {
+        if restricted && matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND) {
+            return super::error(StatusCode::NOT_FOUND, "model not found");
+        }
+        let mut r = super::error(status, message);
         for k in ["retry-after", "x-should-retry", "x-magpie-limit-reset"] {
             let Some(v) = headers.get(k) else { continue };
             let Ok(s) = v.to_str() else { continue };
             let valid = match k {
-                "retry-after" => s.parse::<u64>().is_ok(),
+                "retry-after" => s.parse::<u64>().is_ok() || httpdate::parse_http_date(s).is_ok(),
                 "x-should-retry" => matches!(s, "true" | "false"),
                 _ => s.parse::<Timestamp>().is_ok(),
             };
@@ -207,7 +215,10 @@ impl Output {
             return Ok(());
         };
         if c.get("error").is_some() {
-            line(lines, json!({"error":"chat request failed"}));
+            line(
+                lines,
+                json!({"error":c["error"]["message"].as_str().unwrap_or("chat request failed")}),
+            );
             self.done = true;
             return Ok(());
         }

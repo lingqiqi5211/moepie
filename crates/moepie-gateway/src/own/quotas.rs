@@ -6,7 +6,12 @@ use axum::{
 };
 use moepie_core::{access::Identity, clock::Timestamp};
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Mutex, time::Duration};
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::Mutex,
+    time::Duration,
+};
+use tokio::time::Instant;
 
 pub enum Read<'a> {
     Live,
@@ -24,19 +29,42 @@ pub trait Source {
     fn remote(&self, provider: &str) -> bool;
     fn refresh(&self, provider: &str, user: &str);
 }
-/// One per listener. Provider and case-folded user, retained for thirty
-/// seconds. Saturation skips new refreshes and still serves cached cards.
+/// One per listener. No refresh extends an active claim. FIFO ties are
+/// deterministic even when a bulk request claims thousands of cards.
 #[derive(Default)]
-pub struct Cooldown(Mutex<HashMap<(String, String), Timestamp>>);
+pub struct Cooldown(Mutex<Claims>);
+type Card = (String, String);
+#[derive(Default)]
+struct Claims {
+    active: HashSet<Card>,
+    order: VecDeque<(Instant, Card)>,
+}
+impl Claims {
+    fn evict(&mut self) {
+        if let Some((_, id)) = self.order.pop_front() {
+            self.active.remove(&id);
+        }
+    }
+}
 impl Cooldown {
-    fn claim(&self, provider: &str, user: &str, now: Timestamp) -> bool {
-        let mut times = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        times.retain(|_, t| now.duration_since(*t).as_secs() < 30);
-        let key = (provider.to_owned(), user.to_lowercase());
-        if times.len() >= 4096 || times.contains_key(&key) {
+    fn claim(&self, provider: &str, user: &str, now: Instant) -> bool {
+        let mut c = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        while c
+            .order
+            .front()
+            .is_some_and(|(t, _)| now.saturating_duration_since(*t) >= Duration::from_secs(30))
+        {
+            c.evict();
+        }
+        let key = (provider.to_owned(), user.trim().to_lowercase());
+        if c.active.contains(&key) {
             return false;
         }
-        times.insert(key, now);
+        if c.active.len() >= 4096 {
+            c.evict();
+        }
+        c.active.insert(key.clone());
+        c.order.push_back((now, key));
         true
     }
 }
@@ -147,7 +175,7 @@ pub fn refresh(
     call: Call<'_>,
     inv: &Inventory<'_>,
     source: &dyn Source,
-    now: Timestamp,
+    now: Instant,
     gap: &Cooldown,
 ) -> Response {
     let scope = match scope(call, inv) {
@@ -156,22 +184,49 @@ pub fn refresh(
     };
     let id = call.query("provider");
     let user = call.query("user");
-    if id.contains('/') || source.remote(&id) {
+    if id.contains('/') {
         return crate::error(StatusCode::BAD_REQUEST, "refresh local cards only");
     }
-    if !id.is_empty() && !scope.card(&id, &user) {
-        return held_error(HELD);
+    if !id.is_empty() {
+        if !scope.card(&id, &user) {
+            return held_error(HELD);
+        }
+        if source.remote(&id) {
+            return if scope.who.is_some() {
+                held_error(HELD)
+            } else {
+                crate::error(StatusCode::BAD_REQUEST, "refresh local cards only")
+            };
+        }
     }
-    if gap.claim(&id, &user, now) {
-        if id.is_empty() && scope.who.is_some() {
-            for row in source.read(Read::Cards).iter().filter(|v| scope.visible(v)) {
-                let provider = field(row, "provider");
-                if !provider.contains('/') && !source.remote(provider) {
-                    source.refresh(provider, field(row, "user"))
-                }
+    if id.is_empty() && scope.who.is_none() {
+        if gap.claim("", "", now) {
+            source.refresh("", "")
+        }
+    } else {
+        let mut found = false;
+        for row in source.read(Read::Cards) {
+            let p = field(&row, "provider");
+            let u = field(&row, "user");
+            if p.is_empty()
+                || p.contains('/')
+                || !field(&row, "from").is_empty()
+                || !id.is_empty()
+                    && (p != id
+                        || !user.is_empty()
+                            && u.trim().to_lowercase() != user.trim().to_lowercase())
+                || !scope.visible(&row)
+                || source.remote(p)
+            {
+                continue;
             }
-        } else {
-            source.refresh(&id, &user)
+            found = true;
+            if gap.claim(p, u, now) {
+                source.refresh(p, u);
+            }
+        }
+        if !found && !id.is_empty() && scope.who.is_some() {
+            return held_error(HELD);
         }
     }
     scope.reply(source.read(Read::Cards), true)

@@ -33,7 +33,7 @@ pub struct Claim<'a> {
 #[derive(Default)]
 pub struct Replay(Mutex<HashMap<[u8; 32], i64>>);
 impl Replay {
-    fn claim(&self, iss: &str, id: &str, expiry: i64, now: i64) -> bool {
+    fn claim(&self, iss: &str, id: &str, expiry: i64, now: i64) -> Result<(), StatusCode> {
         let hash = Sha256::new()
             .chain_update(iss)
             .chain_update([0])
@@ -41,12 +41,17 @@ impl Replay {
             .finalize()
             .into();
         let mut used = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        used.retain(|_, end| *end > now);
-        if used.len() >= 16384 || used.contains_key(&hash) {
-            return false;
+        if used.get(&hash).is_some_and(|end| *end > now) {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        if used.len() >= 16384 {
+            used.retain(|_, end| *end > now);
+            if used.len() >= 16384 {
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
         }
         used.insert(hash, expiry);
-        true
+        Ok(())
     }
 }
 pub struct Exchange<'a> {
@@ -119,9 +124,12 @@ fn valid(rule: &Rule<'_>, c: &Value, now: i64) -> Option<i64> {
     Some(end)
 }
 impl<'a> Exchange<'a> {
-    fn authorize(&self, call: Call<'_>, now: Timestamp) -> Option<(&Rule<'a>, String)> {
+    fn authorize(&self, call: Call<'_>, now: Timestamp) -> Result<(&Rule<'a>, String), StatusCode> {
         let auth = call.header("authorization");
-        let (prefix, token) = auth.split_once(' ')?;
+        let (prefix, token) = auth
+            .trim()
+            .split_once(' ')
+            .ok_or(StatusCode::UNAUTHORIZED)?;
         let token = token.trim();
         if !prefix.eq_ignore_ascii_case("bearer")
             || token.is_empty()
@@ -134,7 +142,7 @@ impl<'a> Exchange<'a> {
                 .count()
                 != 1
         {
-            return None;
+            return Err(StatusCode::UNAUTHORIZED);
         }
         let now = now.as_second();
         let mut verified = HashMap::new();
@@ -154,21 +162,25 @@ impl<'a> Exchange<'a> {
                 continue;
             };
             if let Some(jti) = c.get("jti") {
-                let id = scalar(jti)?;
-                if !id.is_empty() && !self.replay.claim(rule.issuer, &id, end, now) {
-                    return None;
+                let id = scalar(jti).ok_or(StatusCode::UNAUTHORIZED)?;
+                if !id.is_empty() {
+                    self.replay.claim(rule.issuer, &id, end, now)?;
                 }
             }
-            return Some((rule, label(c)));
+            return Ok((rule, label(c)));
         }
-        None
+        Err(StatusCode::UNAUTHORIZED)
     }
 }
 pub fn issue(call: Call<'_>, data: &keys::Data<'_>, exchange: &Exchange<'_>) -> Response {
     if let Some(r) = keys::oversized(call) {
         return r;
     }
-    let Some((rule, name)) = exchange.authorize(call, data.now) else {
+    let result = exchange.authorize(call, data.now);
+    let Ok((rule, name)) = result else {
+        if matches!(result, Err(StatusCode::SERVICE_UNAVAILABLE)) {
+            return super::unavailable();
+        }
         if !call.local
             && let Some(retry) = exchange.throttle.failed(exchange.instant)
         {

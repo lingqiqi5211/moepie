@@ -78,7 +78,7 @@ fn info(call: Call<'_>, data: &Data<'_>) -> Result<Response, Error> {
         return Ok(forbidden());
     }
     let t = data.time;
-    let mut balance = limit::balance(Some(who), data.limiter, t)?;
+    let mut balance = limit::balance(Some(who), data.limiter, t, false)?;
     let limits = balance
         .get_mut("limits")
         .map(Value::take)

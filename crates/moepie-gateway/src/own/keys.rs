@@ -167,11 +167,15 @@ pub(super) fn exchange(
             input.models = models;
         }
     }
-    let Ok(parent) = data.store.copy(id) else {
-        return invalid();
+    let parent = match data.store.copy(id) {
+        Ok(p) => p,
+        Err(Error::NotFound) => return invalid(),
+        Err(_) => return unavailable(),
     };
-    let Ok(who) = data.store.check(parent.secret(), data.now) else {
-        return invalid();
+    let who = match data.store.check(parent.secret(), data.now) {
+        Ok(w) => w,
+        Err(moepie_core::access::Denied::Unreadable) => return unavailable(),
+        Err(_) => return invalid(),
     };
     create(data, Some(&who), input, lifetime)
 }

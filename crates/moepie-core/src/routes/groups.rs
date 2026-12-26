@@ -177,6 +177,7 @@ pub struct Snapshot {
     found: HashSet<String>,
     all_auto: HashSet<String>,
     stand_ins: HashMap<String, String>,
+    disabled_out: HashSet<String>,
 }
 pub struct GroupFile {
     path: std::path::PathBuf,

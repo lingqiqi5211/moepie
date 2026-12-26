@@ -10,6 +10,43 @@ impl Snapshot {
         config: Config,
         signed_in: &HashSet<String>,
     ) -> Self {
+        let mut s = Self::expand_snapshot(inputs, config, signed_in, false);
+        // Only retain the IDs of groups that lost every member. The unfiltered
+        // expansion is temporary and cannot be used for routing.
+        if !s.disabled_patterns().is_empty() && s.members.iter().any(Vec::is_empty) {
+            let mut raw = s.inputs.clone();
+            Arc::make_mut(&mut raw.preferences).disabled_models.clear();
+            let whole = Self::expand_snapshot(raw, s.config.clone(), signed_in, true);
+            for (g, ms) in s.groups.iter().zip(&s.members) {
+                if ms.is_empty()
+                    && whole
+                        .find(&format!("group/{}", g.id))
+                        .is_some_and(|(_, all)| !all.is_empty())
+                {
+                    s.disabled_out.insert(g.id.clone());
+                }
+            }
+        }
+        s
+    }
+    pub fn disabled_out(&self, group: &Group) -> bool {
+        self.disabled_out.contains(&group.id)
+    }
+    pub fn bare_disabled(&self, id: &str) -> bool {
+        self.routable.iter().any(|p| {
+            self.inputs.catalog.listing(p).is_some_and(|list| {
+                list.exposed.iter().any(|e| {
+                    e.model.id.eq_ignore_ascii_case(id) && self.model_disabled(p, &e.model.id)
+                })
+            })
+        })
+    }
+    fn expand_snapshot(
+        inputs: Inputs,
+        config: Config,
+        signed_in: &HashSet<String>,
+        restore: bool,
+    ) -> Self {
         let mut s = Self {
             inputs,
             config,
@@ -29,8 +66,9 @@ impl Snapshot {
             found: HashSet::new(),
             all_auto: HashSet::new(),
             stand_ins: HashMap::new(),
+            disabled_out: HashSet::new(),
         };
-        s.build_groups(signed_in);
+        s.build_groups(signed_in, restore);
         for (i, g) in s.groups.iter().enumerate() {
             if g.hidden {
                 continue;

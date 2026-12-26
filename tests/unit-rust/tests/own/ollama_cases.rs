@@ -66,13 +66,27 @@ async fn discovery_and_load() {
     let child = call(&deny, Some(&k));
     assert_eq!(ollama::show(child, &inv).status(), 404);
     for mode in [Mode::Generate, Mode::Chat] {
+        let missing = post("/", br#"{"model":"a/y"}"#);
         assert_eq!(
-            ollama::prepare(child, &inv, mode, now())
+            ollama::prepare(call(&missing, Some(&k)), &inv, mode, now())
                 .err()
                 .unwrap()
                 .status(),
             404
         );
+        for model in ["a/x:high", "pair", "a/missing", "a/y"] {
+            let raw = serde_json::to_vec(
+                &json!({"model":model,"prompt":"hi","messages":[{"role":"user","content":"hi"}]}),
+            )
+            .unwrap();
+            let f = ollama::prepare(call(&post("/", &raw), Some(&k)), &inv, mode, now())
+                .ok()
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&f.body).unwrap()["model"],
+                model
+            );
+        }
         let r = prepare(json!({"model":"a/explicit:latest"}), mode)
             .err()
             .unwrap();
@@ -218,26 +232,39 @@ async fn errors_are_terminal() {
     let data = b"data: {\"error\":{\"message\":\"private\"}}\n\n";
     assert_eq!(
         lines(&w.push(data, now()).unwrap()),
-        [json!({"error":"chat request failed"})]
+        [json!({"error":"private"})]
     );
     assert!(w.push(data, now()).unwrap().is_empty());
     assert!(w.finish(now()).unwrap().is_empty());
     let mut headers = HeaderMap::new();
     headers.insert("x-magpie-limit-reset", "private".parse().unwrap());
     headers.insert("x-should-retry", "false".parse().unwrap());
-    headers.insert("retry-after", "12".parse().unwrap());
+    let retry = "Wed, 21 Oct 2015 07:28:00 GMT";
+    headers.insert("retry-after", retry.parse().unwrap());
     headers.insert("x-api-key", "private".parse().unwrap());
-    let r = Writer::failure(StatusCode::TOO_MANY_REQUESTS, &headers);
-    assert_eq!(r.headers()["retry-after"], "12");
+    let r = Writer::failure(
+        StatusCode::TOO_MANY_REQUESTS,
+        &headers,
+        "limit reached",
+        true,
+    );
+    assert_eq!(r.headers()["retry-after"], retry);
     assert!(!r.headers().contains_key("x-api-key"));
     assert!(!r.headers().contains_key("x-magpie-limit-reset"));
     assert_eq!(r.headers()["x-should-retry"], "false");
-    assert_eq!(body(r, 429).await, json!({"error":"chat request failed"}));
+    assert_eq!(body(r, 429).await, json!({"error":"limit reached"}));
+    for code in [StatusCode::NOT_FOUND, StatusCode::FORBIDDEN] {
+        let r = Writer::failure(code, &headers, "detail", true);
+        assert_eq!(body(r, 404).await, json!({"error":"model not found"}));
+    }
 }
 #[tokio::test]
 async fn bare_names_are_scoped() {
     let src = groups::inputs(
-        vec![groups::provider("a", &["x", "y"])],
+        vec![
+            groups::provider("other", &["y"]),
+            groups::provider("a", &["x", "y"]),
+        ],
         Preferences {
             bare_model_ids: true,
             ..Default::default()

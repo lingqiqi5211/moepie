@@ -201,10 +201,13 @@ impl Snapshot {
             .map(|&i| self.entries[i].as_ref())
     }
 
+    pub fn without_window(id: &str) -> &str {
+        id.strip_suffix("[1m]").unwrap_or(id)
+    }
+
     /// Resolve a published ID. No provider selection or network fallback.
     pub fn resolve(&self, id: &str) -> Option<&Entry> {
-        let id = id.trim();
-        let id = id.strip_suffix("[1m]").unwrap_or(id);
+        let id = Self::without_window(id.trim());
         self.lookup(id)
             .or_else(|| self.bare.get(id).map(|&i| self.entries[i].as_ref()))
     }

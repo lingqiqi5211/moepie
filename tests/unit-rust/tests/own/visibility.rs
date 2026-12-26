@@ -144,13 +144,35 @@ async fn model_metadata_and_untrusted_calls() {
 }
 #[test]
 fn disabled_preflight() {
-    let src = groups::sample();
-    let snap =
-        groups::snap(json!({"groups":[{"id":"pair","name":"Pair","members":["a/x","b/z"]}]}));
-    let mut prefs = Preferences {
-        disabled_models: vec!["a/x".into(), "codex/fo*".into(), "embed-*".into()],
+    let prefs = Preferences {
+        disabled_models: vec![
+            "a/x".into(),
+            "b/z".into(),
+            "codex/fo*".into(),
+            "embed-*".into(),
+            "a/real".into(),
+            "a/alias2".into(),
+        ],
+        model_ids: [
+            ("a/alias".into(), "real".into()),
+            ("a/alias2".into(), "real2".into()),
+        ]
+        .into(),
         ..Default::default()
     };
+    let src = groups::inputs(
+        vec![
+            groups::provider("a", &["x", "y", "alias", "alias2"]),
+            groups::provider("b", &["z"]),
+        ],
+        prefs,
+    );
+    let snap = Snapshot::build(src.clone(), serde_json::from_value(json!({"groups":[
+        {"id":"pair","members":["a/x","b/z"]}, {"id":"live","members":["a/x","a/y"]}, {"id":"empty","members":["a/missing"]}
+    ]})).unwrap());
+    assert!(src.catalog.lookup("a/x").is_none());
+    assert!(snap.find("group/pair").unwrap().1.is_empty());
+    let prefs = &*src.preferences;
     let policy = |p| Policy {
         all: &src.catalog,
         groups: &snap,
@@ -158,7 +180,7 @@ fn disabled_preflight() {
     };
     assert!(policy(None).denied(Check::Requested("a/y")).is_some());
     assert_eq!(policy(None).denied(Check::Requested(" ")), None);
-    let d = policy(Some(&prefs));
+    let d = policy(Some(prefs));
     for check in [
         Check::Requested("a/x"),
         Check::Count("a/x"),
@@ -173,22 +195,57 @@ fn disabled_preflight() {
             403
         )
     }
-    let without_auto = Snapshot::build(src.clone(), snap.set_auto(false).unwrap());
-    let count = Policy {
-        all: &src.catalog,
-        groups: &without_auto,
-        preferences: Some(&prefs),
+    for id in [
+        "x",
+        "X",
+        "a/x:high",
+        "a/x[1m]",
+        "a/x[1m]:high",
+        "x:high[1m]",
+        "A/X",
+    ] {
+        assert!(d.denied(Check::Requested(id)).is_some(), "{id}");
+    }
+    for id in ["pair", "group/pair:high", "pair[1m]"] {
+        assert!(d.denied(Check::Count(id)).unwrap().contains("group"));
+    }
+    for id in ["live", "empty", "a/My-Alias", "a/real2", "b/x"] {
+        assert_eq!(d.denied(Check::Requested(id)), None, "{id}")
+    }
+}
+#[tokio::test]
+async fn agent_and_key_before_aliases() {
+    let mut prefs = Preferences {
+        bare_model_ids: true,
+        ..Default::default()
     };
-    assert!(count.denied(Check::Count("auto/x")).is_some());
-    assert_eq!(d.denied(Check::Requested("pair")), None);
-    assert_eq!(d.denied(Check::Resolved("b", "x")), None);
-    prefs.disabled_models.push("b/z".into());
-    let d = Policy {
-        all: &src.catalog,
-        groups: &snap,
-        preferences: Some(&prefs),
+    prefs
+        .hidden_models
+        .insert("codex".into(), vec!["a/x".into()]);
+    let src = groups::inputs(
+        vec![
+            groups::provider("a", &["x"]),
+            groups::provider("b", &["x", "z"]),
+        ],
+        prefs,
+    );
+    let snap = Snapshot::build(src.clone(), Default::default());
+    let inv = inventory(&src, &snap, &[]);
+    let req = request("/v1/models");
+    let mut key = id();
+    key.models = vec!["b/*".into()];
+    let c = call(&req, Some(&key));
+    let v = body(models::list(c, &inv), 200).await;
+    assert_eq!(v["first_id"], "b/x");
+    assert_eq!(v["last_id"], "z");
+    assert!(v["data"].as_array().unwrap().iter().any(|r| r["id"] == "x"));
+    assert_eq!(body(models::one(c, &inv, "x"), 200).await["id"], "b/x");
+    let c = Call {
+        agent: "codex",
+        ..call(&req, None)
     };
-    assert!(d.denied(Check::Count("pair")).unwrap().contains("group"));
+    assert_eq!(models::one(c, &inv, "a/x").status(), 404);
+    assert_eq!(body(models::one(c, &inv, "x"), 200).await["id"], "b/x");
 }
 #[derive(Default)]
 struct Cards {
@@ -224,6 +281,51 @@ impl quotas::Source for Cards {
     fn refresh(&self, p: &str, u: &str) {
         self.log.borrow_mut().push(format!("{p}/{u}"))
     }
+}
+#[test]
+fn cooldown_evicts_only_the_oldest_card() {
+    #[derive(Default)]
+    struct Many(RefCell<Vec<String>>);
+    impl quotas::Source for Many {
+        fn read(&self, _: Read<'_>) -> Vec<Value> {
+            (0..4097)
+                .map(|i| json!({"provider":"a","user":i.to_string()}))
+                .collect()
+        }
+        fn remote(&self, _: &str) -> bool {
+            false
+        }
+        fn refresh(&self, _: &str, u: &str) {
+            self.0.borrow_mut().push(u.to_string())
+        }
+    }
+    let src = groups::sample();
+    let snap = groups::snap(json!({}));
+    let inv = inventory(&src, &snap, &[]);
+    let mut key = id();
+    key.models = vec!["a/*".into()];
+    key.quotas = true;
+    let cards = Many::default();
+    let gap = quotas::Cooldown::default();
+    let start = tokio::time::Instant::now();
+    let run = |path: &str, t| {
+        quotas::refresh(
+            call(&post(path, b""), Some(&key)),
+            &inv,
+            &cards,
+            start + Duration::from_secs(t),
+            &gap,
+        )
+        .status()
+    };
+    assert_eq!(run("/?provider=a&user=0", 0), 200);
+    assert_eq!(run("/", 1), 200);
+    assert_eq!(cards.0.borrow().len(), 4097);
+    assert_eq!(run("/?provider=a&user=4096", 2), 200);
+    assert_eq!(cards.0.borrow().len(), 4097);
+    assert_eq!(run("/?provider=a&user=0", 2), 200);
+    assert_eq!(cards.0.borrow().len(), 4098);
+    assert_eq!(run("/?provider=a&user=unknown", 3), 403);
 }
 #[tokio::test]
 async fn scoped_cards_and_cooldown() {
@@ -261,24 +363,40 @@ async fn scoped_cards_and_cooldown() {
             json!([{"provider":"a","user":"First","kind":kind,"windows":[{"used":7}]}])
         );
     }
+    let start = tokio::time::Instant::now();
     let refresh = |path: &str, seconds| {
         quotas::refresh(
             call(&post(path, b""), Some(&key)),
             &inv,
             &cards,
-            now() + Duration::from_secs(seconds),
+            start + Duration::from_secs(seconds),
             &gap,
         )
         .status()
     };
-    assert_eq!(refresh("/?provider=remote", 0), 400);
+    assert_eq!(refresh("/?provider=remote", 0), 403);
     assert_eq!(refresh("/?provider=a/b", 0), 400);
     assert_eq!(refresh("/?provider=a&user=other", 0), 403);
     assert_eq!(refresh("/", 0), 200);
     assert_eq!(refresh("/?provider=a&user=First", 1), 200);
     assert_eq!(refresh("/?provider=a&user=first", 30), 200);
     assert_eq!(refresh("/?provider=a&user=first", 31), 200);
-    assert_eq!(&*cards.log.borrow(), &["a/First", "a/First", "a/first"]);
+    assert_eq!(&*cards.log.borrow(), &["a/First", "a/First"]);
+    assert_eq!(refresh("/?user=ignored", 32), 200);
+    assert_eq!(refresh("/?user=other", 32), 200);
+    assert_eq!(cards.log.borrow().len(), 2);
+    assert_eq!(
+        quotas::refresh(
+            call(&post("/?user=junk", b""), None),
+            &inv,
+            &cards,
+            start,
+            &gap
+        )
+        .status(),
+        200
+    );
+    assert_eq!(cards.log.borrow().last().unwrap(), "/");
     key.models = vec!["a/x".into()];
     assert_eq!(get(&req, Some(&key)).status(), 403);
     key.models = vec!["a/*".into()];

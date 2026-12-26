@@ -68,23 +68,32 @@ impl Inventory<'_> {
             return None;
         }
         let id = self.groups.canonical_ref(id);
-        let entry = self
-            .catalog
-            .lookup(&id)
+        let shown = self.shown(call);
+        shown
+            .iter()
+            .copied()
+            .find(|e| self.groups.canonical_ref(&e.id) == id)
             .or_else(|| {
-                self.groups
-                    .entries()
-                    .iter()
-                    .find(|e| self.groups.canonical_ref(&e.entry.id) == id)
-                    .map(|g| &g.entry)
+                self.aliases(&shown)
+                    .into_iter()
+                    .find(|(alias, _)| *alias == id)
+                    .map(|(_, e)| e)
             })
-            .or_else(|| {
-                self.preferences
-                    .bare_model_ids
-                    .then(|| self.catalog.resolve(&id))
-                    .flatten()
-            })?;
-        self.visible(call.who, entry).then_some(entry)
+    }
+    pub(crate) fn aliases<'a>(&self, shown: &[&'a Entry]) -> Vec<(&'a str, &'a Entry)> {
+        if !self.preferences.bare_model_ids {
+            return vec![];
+        }
+        let mut taken: std::collections::HashSet<_> = shown.iter().map(|e| e.id.as_str()).collect();
+        shown
+            .iter()
+            .copied()
+            .filter_map(|e| {
+                let id = e.model.id.as_str();
+                (!id.is_empty() && self.catalog.lookup(&e.id).is_some() && taken.insert(id))
+                    .then_some((id, e))
+            })
+            .collect()
     }
 }
 fn object(e: &Entry) -> Value {
@@ -177,7 +186,7 @@ pub fn list(call: Call<'_>, source: &Inventory<'_>) -> Response {
         })
         .collect();
     if source.preferences.bare_model_ids && call.header("x-magpie-drawers").is_empty() {
-        for (id, e) in source.catalog.bare_entries(&shown) {
+        for (id, e) in source.aliases(&shown) {
             let mut row = object(e);
             row["id"] = json!(id);
             if let Some(i) = shown.iter().position(|entry| entry.id == e.id) {

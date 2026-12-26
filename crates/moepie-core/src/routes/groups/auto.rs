@@ -1,8 +1,8 @@
 use super::*;
 use refs::auto_id;
 impl Snapshot {
-    pub(super) fn build_groups(&mut self, signed_in: &HashSet<String>) {
-        let candidates = self.index_models(signed_in);
+    pub(super) fn build_groups(&mut self, signed_in: &HashSet<String>, restore: bool) {
+        let candidates = self.index_models(signed_in, restore);
         self.index_stand_ins();
         let (hidden, saved) = self.saved_groups();
         self.auto_groups(&candidates, hidden, saved);
@@ -13,7 +13,7 @@ impl Snapshot {
         self.groups
             .sort_by_key(|g| rank.get(&g.id).copied().unwrap_or(usize::MAX));
     }
-    fn index_models(&mut self, signed_in: &HashSet<String>) -> Vec<Arc<Entry>> {
+    fn index_models(&mut self, signed_in: &HashSet<String>, restore: bool) -> Vec<Arc<Entry>> {
         let mut candidates = vec![];
         for (at, p) in self.inputs.providers.providers.iter().enumerate() {
             self.providers.insert(p.id.clone(), at);
@@ -54,6 +54,7 @@ impl Snapshot {
                 if p.account_only
                     || !p.enabled
                     || d.unlisted
+                    || restore
                     || self.inputs.catalog.lookup(&e.id).is_some()
                 {
                     candidates.push(e.clone());

@@ -138,15 +138,17 @@ fn or_none(s: &str) -> &str {
 fn named(id: &str) -> Value {
     json!({"id":id,"name":id,"icon":"generic"})
 }
-fn record(row: &Row, swapped: bool, label: &str) -> Value {
+fn record(row: &Row, swapped: bool, label: &str, call: super::Call<'_>) -> Value {
     let r = &row.record;
     let mut v = json!(r);
-    if let Some(fields) = v.as_object_mut() {
+    if call.held().is_some()
+        && let Some(fields) = v.as_object_mut()
+    {
         for k in ["err", "callerIssuerId", "archive", "attempts"] {
             fields.remove(k);
         }
     }
-    if !r.error.is_empty() {
+    if call.held().is_some() && !r.error.is_empty() {
         v["err"] = json!("request failed")
     }
     v["agentName"] = json!(r.agent);
@@ -255,7 +257,7 @@ impl Report {
                 .or_default()
                 .add(&row, swapped);
         } else if detail {
-            self.rows.push(record(&row, swapped, name))
+            self.rows.push(record(&row, swapped, name, q.call))
         }
         self.total += 1;
         Ok(())

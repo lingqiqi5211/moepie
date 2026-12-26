@@ -151,6 +151,9 @@ impl oidc::Provider for Signed {
         }
         let mut c = json!({"iss":issuer,"repository":"acme/app","ref":"refs/heads/main","run_id":42,"jti":bearer,"exp":now().as_second()+10,"aud":["other","jobs"]});
         match bearer {
+            "no-id" => {
+                c.as_object_mut().unwrap().remove("jti");
+            }
             "fork" => c["ref"] = json!("refs/heads/fork"),
             "future" => c["nbf"] = json!(now().as_second() + 61),
             "iat" => c["iat"] = json!(now().as_second() + 61),
@@ -262,8 +265,10 @@ async fn missing_policy_and_unverified_claims() {
     let throttle = Throttle::default();
     let auth = |token: &str, rules: &[oidc::Rule<'_>]| {
         let mut req = post("/v1/magpie/keys/oidc", b"");
-        req.headers_mut()
-            .insert("authorization", format!("Bearer {token}").parse().unwrap());
+        req.headers_mut().insert(
+            "authorization",
+            format!("  Bearer {token}").parse().unwrap(),
+        );
         let adapter = oidc::Exchange {
             provider: &Signed,
             rules,
@@ -310,6 +315,62 @@ async fn missing_policy_and_unverified_claims() {
     assert_eq!(v["expires"], "2026-06-15T12:10:00Z");
     assert_eq!(auth("id1", &[make_rule()]).status(), 401);
     assert_eq!(store.issued_by(Some(&owner), now()).unwrap().len(), 1);
+    for _ in 0..2 {
+        let later = oidc::Rule {
+            lifetime: Duration::from_secs(3600),
+            ..make_rule()
+        };
+        assert_eq!(
+            body(auth("no-id", &[make_rule(), later]), 201).await["expires"],
+            "2026-06-15T12:10:00Z"
+        );
+    }
+    std::fs::write(h.path("keys"), b"broken").unwrap();
+    assert_eq!(auth("unavailable", &[make_rule()]).status(), 503);
+}
+#[test]
+fn full_replay_cache_is_not_a_failed_login() {
+    let h = TestSandbox::new();
+    let store = KeyStore::create(&h.path("keys")).unwrap();
+    let source = data(&store);
+    let exchange = oidc::Exchange {
+        provider: &Signed,
+        rules: &[oidc::Rule {
+            issuer: "https://ci.invalid",
+            audience: "jobs",
+            parent: "missing",
+            lifetime: Duration::from_secs(600),
+            claims: &[oidc::Claim {
+                name: "repository",
+                accepts: &|_| true,
+            }],
+        }],
+        instant: tokio::time::Instant::now(),
+        replay: &Default::default(),
+        throttle: &Throttle::default(),
+    };
+    let login = |n: usize, local| {
+        let mut r = post("/", b"{");
+        r.headers_mut()
+            .insert("authorization", format!("Bearer id{n}").parse().unwrap());
+        oidc::issue(
+            Call {
+                local,
+                ..call(&r, None)
+            },
+            &source,
+            &exchange,
+        )
+        .status()
+    };
+    // Invalid body stops before disk writes, after the replay claim.
+    for i in 0..16384 {
+        assert_eq!(login(i, true), 400)
+    }
+    for _ in 0..55 {
+        assert_eq!(login(16384, false), 503)
+    }
+    assert_eq!(login(0, false), 401);
 }
 #[tokio::test]
 async fn private_totals_and_static_shell() {
@@ -323,13 +384,9 @@ async fn private_totals_and_static_shell() {
             .contains("connect-src 'self'")
     );
     let html = text(page, 200).await;
-    for bad in [
-        "sessionStorage",
-        "localStorage",
-        "withKey",
-        "sk-magpie-key-",
-        "innerHTML",
-    ] {
+    assert!(html.contains("sessionStorage.getItem") && html.contains("sessionStorage.removeItem"));
+    assert!(html.contains(r#"type="checkbox" id="withKey">"#));
+    for bad in ["localStorage", "sk-magpie-key-", "innerHTML"] {
         assert!(!html.contains(bad))
     }
     assert!(html.contains("YOUR_GATEWAY_KEY") && html.contains("/v1/magpie/me"));
@@ -367,6 +424,15 @@ async fn private_totals_and_static_shell() {
         db.try_append(r.recorded().unwrap()).unwrap()
     }
     db.flush().unwrap();
+    key.issuer = Some(moepie_core::access::Issuer {
+        key_id: "parent".into(),
+        key_name: "issuer".into(),
+        limits: moepie_core::budget::Limits::new([moepie_core::budget::Limit {
+            tokens: 9,
+            ..Default::default()
+        }])
+        .unwrap(),
+    });
     let reply = me::get(call(&req, Some(&key)), &d);
     assert_eq!(reply.headers()["cache-control"], "no-store");
     let out = body(reply, 200).await;

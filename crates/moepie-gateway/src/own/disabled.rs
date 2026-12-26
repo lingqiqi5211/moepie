@@ -1,5 +1,4 @@
-//! Use the pre-filter snapshot for resolution. A group absent from the filtered
-//! catalog is disabled only if it had members and every one was disabled.
+//! Explain refusals against the same filtered generation used for routing.
 use axum::{http::StatusCode, response::Response};
 use moepie_core::{
     catalog::{Preferences, Snapshot},
@@ -35,33 +34,28 @@ impl Policy<'_> {
         if p.disabled_models.is_empty() {
             return None;
         }
-        let off = |provider: &str, model: &str| {
-            p.disabled(provider, model) || p.disabled(provider, &p.upstream(provider, model))
-        };
+        let base = Snapshot::without_window(id);
+        let id = Snapshot::without_window(self.groups.member_effort(base).0);
         let disabled = match check {
-            Check::Resolved(provider, _) => off(provider, id),
-            Check::Codex(_) => off("codex", id),
+            Check::Resolved(provider, _) => p.disabled(provider, id),
+            Check::Codex(_) => p.disabled("codex", id),
             _ => {
                 let group = self.groups.group_for(id);
-                let name = group.as_deref().unwrap_or(id);
-                let name = if matches!(check, Check::Count(_)) {
-                    self.groups.stand_in(name).unwrap_or(name)
-                } else {
-                    name
-                };
-                if let Some((_, members)) = self.groups.find(name) {
-                    return (!members.is_empty()
-                        && members.iter().all(|m| off(&m.provider, &m.model)))
-                    .then_some("every model in the routing group is disabled");
+                let mut name = group.as_deref().unwrap_or(id);
+                if matches!(check, Check::Count(_)) {
+                    name = self.groups.stand_in(name).unwrap_or(name)
                 }
-                if let Some(e) = self.all.resolve(name) {
-                    off(&e.provider, &e.model.id)
+                if let Some((g, ms)) = self.groups.find(name) {
+                    return (ms.is_empty() && self.groups.disabled_out(g))
+                        .then_some("every model in the routing group is disabled");
+                }
+                let (pid, model) = name.split_once('/').unwrap_or(("", name));
+                if p.disabled(pid, model) {
+                    true
+                } else if let Some((provider, model)) = self.groups.resolve(name) {
+                    p.disabled(&provider, &model)
                 } else {
-                    let (provider, model) = name.split_once('/').unwrap_or(("", name));
-                    off(provider, model)
-                        || self.all.models().iter().any(|e| {
-                            e.model.id.eq_ignore_ascii_case(name) && off(&e.provider, &e.model.id)
-                        })
+                    self.groups.bare_disabled(name)
                 }
             }
         };

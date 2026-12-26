@@ -85,6 +85,8 @@ pre { margin: 0; background: var(--code); border-radius: 8px; padding: 12px 14px
   .kv { grid-template-columns: 1fr auto; }
   .kv .k { grid-column: 1 / -1; margin-bottom: -4px; }
 }
+.switch { display: inline-flex; align-items: center; gap: 8px; margin-top: 12px; cursor: pointer; user-select: none; }
+.switch input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
 </style>
 </head>
 <body>
@@ -132,6 +134,7 @@ pre { margin: 0; background: var(--code); border-radius: 8px; padding: 12px 14px
         <div class="segs" role="tablist" id="tabs"></div>
         <p class="note" id="tabNote"></p>
         <div id="snip"></div>
+        <label class="switch"><input type="checkbox" id="withKey"><span data-t="withKey">Put my key in the setup</span></label>
       </div>
 
       <h2 data-t="models">Models this key can use</h2>
@@ -156,7 +159,7 @@ const STR = {
     tokensOf: "{a} of {b} tokens", costOf: "{a} of {b}", resets: "Resets {t}", spent: "Used up until it resets",
     usage: "Usage", today: "Today", d7: "7 days", d30: "30 days", calls: "{n} requests", tokens: "tokens", cost: "≈ {c}",
     top: "Most used, last 30 days", none: "Nothing yet.",
-    setup: "Set up", models: "Models this key can use", filter: "Filter models",
+    setup: "Set up", withKey: "Put my key in the setup", models: "Models this key can use", filter: "Filter models",
     noModels: "This key can't use any model.", readOnly: "This key reads its usage only; it can't call models.",
     copy: "Copy", copied: "Copied",
     claudeNote: "Add this to ~/.claude/settings.json, then start claude.",
@@ -176,7 +179,7 @@ const STR = {
     tokensOf: "已用 {a} / {b} tokens", costOf: "已用 {a} / {b}", resets: "{t} 重置", spent: "已用完，重置后恢复",
     usage: "用量", today: "今天", d7: "7 天", d30: "30 天", calls: "{n} 次请求", tokens: "tokens", cost: "约 {c}",
     top: "最近 30 天最常用", none: "还没有用量。",
-    setup: "配置", models: "这个密钥可用的模型", filter: "筛选模型",
+    setup: "配置", withKey: "在配置里填入我的密钥", models: "这个密钥可用的模型", filter: "筛选模型",
     noModels: "这个密钥不能使用任何模型。", readOnly: "这个密钥只能查看用量，不能调用模型。",
     copy: "复制", copied: "已复制",
     claudeNote: "加到 ~/.claude/settings.json 里，然后启动 claude。",
@@ -196,7 +199,7 @@ const STR = {
     tokensOf: "已用 {a} / {b} tokens", costOf: "已用 {a} / {b}", resets: "{t} 重設", spent: "已用完，重設後恢復",
     usage: "用量", today: "今天", d7: "7 天", d30: "30 天", calls: "{n} 次請求", tokens: "tokens", cost: "約 {c}",
     top: "最近 30 天最常用", none: "還沒有用量。",
-    setup: "設定", models: "這個金鑰可用的模型", filter: "篩選模型",
+    setup: "設定", withKey: "在設定中填入我的金鑰", models: "這個金鑰可用的模型", filter: "篩選模型",
     noModels: "這個金鑰不能使用任何模型。", readOnly: "這個金鑰只能查看用量，不能呼叫模型。",
     copy: "複製", copied: "已複製",
     claudeNote: "加到 ~/.claude/settings.json 中，然後啟動 claude。",
@@ -216,7 +219,7 @@ const STR = {
     tokensOf: "{b} トークン中 {a}", costOf: "{b} 中 {a}", resets: "{t} にリセット", spent: "リセットまで使い切りました",
     usage: "使用量", today: "今日", d7: "7 日間", d30: "30 日間", calls: "{n} リクエスト", tokens: "トークン", cost: "約 {c}",
     top: "直近 30 日でよく使ったモデル", none: "まだありません。",
-    setup: "設定", models: "このキーで使えるモデル", filter: "モデルを絞り込む",
+    setup: "設定", withKey: "設定にキーを入れる", models: "このキーで使えるモデル", filter: "モデルを絞り込む",
     noModels: "このキーで使えるモデルはありません。", readOnly: "このキーは使用量の閲覧専用で、モデルは呼び出せません。",
     copy: "コピー", copied: "コピーしました",
     claudeNote: "~/.claude/settings.json に追加してから claude を起動します。",
@@ -236,7 +239,7 @@ const STR = {
     tokensOf: "{a} von {b} Tokens", costOf: "{a} von {b}", resets: "Zurückgesetzt {t}", spent: "Aufgebraucht bis zum Zurücksetzen",
     usage: "Nutzung", today: "Heute", d7: "7 Tage", d30: "30 Tage", calls: "{n} Anfragen", tokens: "Tokens", cost: "≈ {c}",
     top: "Am meisten genutzt, letzte 30 Tage", none: "Noch nichts.",
-    setup: "Einrichten", models: "Modelle für diesen Schlüssel", filter: "Modelle filtern",
+    setup: "Einrichten", withKey: "Meinen Schlüssel einsetzen", models: "Modelle für diesen Schlüssel", filter: "Modelle filtern",
     noModels: "Dieser Schlüssel kann kein Modell nutzen.", readOnly: "Dieser Schlüssel liest nur seine Nutzung; er kann keine Modelle aufrufen.",
     copy: "Kopieren", copied: "Kopiert",
     claudeNote: "In ~/.claude/settings.json einfügen, dann claude starten.",
@@ -266,13 +269,14 @@ $("filter").placeholder = t("filter");
 $("filter").setAttribute("aria-label", t("filter"));
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 
-// the gateway's address is where this page was opened, less "/me": a
-// reverse proxy that serves magpie under a path keeps it
 const BASE = location.origin + location.pathname.replace(/\/me\/?$/, "");
 const PLACEHOLDER = "YOUR_GATEWAY_KEY";
+const STORE = "magpie-key";
 let key = "", data = null, model = "", tab = "claude";
-
-
+const store = {
+  get() { try { return sessionStorage.getItem(STORE) || ""; } catch { return ""; } },
+  set(v) { try { v ? sessionStorage.setItem(STORE, v) : sessionStorage.removeItem(STORE); } catch {} },
+};
 const nf = new Intl.NumberFormat(LANG, { notation: "compact", maximumFractionDigits: 1 });
 const usd = (n) => "$" + (n >= 100 ? n.toFixed(0) : n.toFixed(2));
 const total = (u) => (u.input || 0) + (u.output || 0) + (u.cache_read || 0) + (u.cache_write || 0);
@@ -300,12 +304,13 @@ $("form").addEventListener("submit", async (e) => {
   try {
     const r = await load(k);
     if (!r.ok) { $("err").textContent = why(r.status); $("err").hidden = false; return; }
-    key = k;
+    key = k; store.set(k);
     show(r.body);
   } catch { $("err").textContent = t("net"); $("err").hidden = false; }
   finally { $("go").disabled = false; }
 });
 $("forget").onclick = () => {
+  store.set(""); $("withKey").checked = false;
   key = ""; data = null; model = ""; $("filter").value = "";
   for (const id of ["limits", "stats", "name", "snip", "models", "top"]) $(id).replaceChildren();
   $("info").hidden = true; $("signin").hidden = false; $("key").focus();
@@ -322,14 +327,14 @@ $("refresh").onclick = async () => {
   } catch { $("err2").textContent = t("net"); $("err2").hidden = false; }
 };
 $("filter").oninput = () => drawModels();
-
+$("withKey").onchange = () => drawSetup();
+$("withKey").checked = false;
 function show(d) {
   data = d;
   $("signin").hidden = true; $("info").hidden = false;
   $("name").textContent = d.name || "—";
   drawLimits(); drawUsage();
   const ids = (d.models || []).map((m) => m.id);
-  // the one it called most (its vendor's name for it) is picked first
   const used = (d.topModels || []).map((s) => ids.find((id) => id === s.id || id.endsWith("/" + s.id))).find(Boolean);
   if (!ids.includes(model)) model = used || ids[0] || "";
   $("setupBlock").hidden = !!d.readOnly; $("readOnly").hidden = !d.readOnly;
@@ -422,7 +427,7 @@ const q = (s) => JSON.stringify(s);
 function drawSetup() {
   const box = $("snip");
   box.replaceChildren();
-  const k = PLACEHOLDER;
+  const k = $("withKey").checked ? key : PLACEHOLDER;
   const m = model || "MODEL_ID";
   const v1 = BASE + "/v1";
   const block = (file, text) => {
@@ -478,8 +483,17 @@ function drawModels() {
     box.append(b);
   }
 }
-
-$("key").focus();
+(async () => {
+  const k = store.get();
+  if (!k) return $("key").focus();
+  $("go").disabled = true;
+  try {
+    const r = await load(k);
+    if (r.ok) { key = k; return show(r.body); }
+    if (r.status === 401) store.set("");
+  } catch {} finally { $("go").disabled = false; }
+  $("key").focus();
+})();
 </script>
 </body>
 </html>

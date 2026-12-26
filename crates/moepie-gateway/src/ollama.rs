@@ -32,7 +32,7 @@ fn capabilities(e: &Entry) -> Vec<&'static str> {
     }
     caps
 }
-fn error(status: StatusCode, message: &'static str) -> Response {
+fn error(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({"error":message}))).into_response()
 }
 pub fn version(call: Call<'_>) -> Response {
@@ -71,8 +71,7 @@ fn resolve<'a>(call: Call<'_>, inv: &'a Inventory<'_>, name: &str) -> Option<(&'
             if !inv.preferences.bare_model_ids {
                 return None;
             }
-            inv.catalog
-                .bare_entries(&shown)
+            inv.aliases(&shown)
                 .into_iter()
                 .find(|(id, _)| *id == s)
                 .map(|(_, e)| e)
@@ -139,7 +138,7 @@ pub fn prepare(
     }
     let resolved = resolve(call, inv, name);
     let empty = req.empty(mode);
-    if resolved.is_none() && (empty || call.who.is_some_and(|k| k.restricted())) {
+    if resolved.is_none() && empty {
         return Err(Box::new(error(StatusCode::NOT_FOUND, "model not found")));
     }
     req.model = resolved.map_or_else(|| name.into(), |(_, id)| id);
