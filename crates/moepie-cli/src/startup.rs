@@ -73,7 +73,9 @@ impl Installation<'_> {
                 "Interrupted migration recovered. Start moepie again.",
             ));
         }
-        let (root, mut data) = self.paths.data().map_err(io::Error::other)?;
+        let (root, mut data) = self.paths.data_with_notice(|| {
+            eprintln!("The adjacent data folder contains no Moepie files and was skipped. Place a .portable file beside the program to use it.");
+        }).map_err(io::Error::other)?;
         if data == Data::Legacy {
             self.require_steps()?;
             output(job.import_legacy(false).map_err(io::Error::other)?)?;

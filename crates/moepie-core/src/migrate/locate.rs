@@ -163,7 +163,7 @@ struct Pointer {
 
 impl Locate for Environment {
     fn locate(&self) -> Result<Option<PathBuf>> {
-        let (path, present) = self.selection()?;
+        let (path, present) = self.selection(|| {})?;
         Ok(present.then_some(path))
     }
 }
@@ -171,10 +171,10 @@ impl Locate for Environment {
 impl Environment {
     /// The selected location even on first use. Never creates the directory.
     pub fn data_root(&self) -> Result<PathBuf> {
-        self.selection().map(|(root, _)| root)
+        self.selection(|| {}).map(|(root, _)| root)
     }
 
-    pub(super) fn selection(&self) -> Result<(PathBuf, bool)> {
+    pub(super) fn selection(&self, ignored: impl FnOnce()) -> Result<(PathBuf, bool)> {
         for path in [&self.home, &self.app_data, &self.config, &self.beside]
             .into_iter()
             .chain(self.docker.as_ref())
@@ -212,12 +212,23 @@ impl Environment {
             return Ok((portable, present));
         }
         // In a folder that every download or app shares, installed data wins.
-        if beside_data(&portable)?
-            && (!shared_folder(&self.home, base)
+        let shared = shared_folder(&self.home, base);
+        if beside_data(&portable)? {
+            if !shared
                 || exists(&journal(&portable)?)?
-                || (shared_data(&portable)? && !shared_data(&installed)?))
+                || (shared_data(&portable)? && !shared_data(&installed)?)
+            {
+                return Ok((portable, true));
+            }
+        } else if !shared
+            && matches!(fs::symlink_metadata(&portable), Ok(meta) if meta.is_dir() && regular(&meta).is_ok())
         {
-            return Ok((portable, true));
+            // An empty directory is the documented opt-in. Never initialize
+            // another program's nonempty folder on its name alone.
+            if fs::read_dir(&portable)?.next().transpose()?.is_none() {
+                return Ok((portable, false));
+            }
+            ignored();
         }
         for target in [&installed, &old] {
             if populated(target)? {

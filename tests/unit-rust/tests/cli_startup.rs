@@ -193,6 +193,69 @@ fn environment_and_loopback_discovery() {
 }
 
 #[test]
+fn empty_portable_folder_wins_even_with_installed_data() {
+    use moepie_core::migrate::{Locate, Upgrade};
+    let (_temp, env) = support::sandbox("standard");
+    let host = Control::default();
+    let installed = env.config.join("moepie");
+    let before = support::image(&installed);
+    let portable = env.beside.join("data");
+    fs::create_dir_all(&portable).unwrap();
+    assert_eq!(env.data_root().unwrap(), portable);
+    assert_eq!(env.data().unwrap(), (portable.clone(), Data::Empty));
+    assert_eq!(env.locate().unwrap(), None);
+    let app = install(&env, &host);
+    assert_eq!(
+        app.migration().import_legacy(false).unwrap(),
+        "No legacy data found.\n"
+    );
+    assert!(!host.stopped.get());
+    let first = app.open().unwrap();
+    assert!(portable.join("v2/gateway.json").exists());
+    assert_eq!(env.locate().unwrap(), Some(portable.clone()));
+    assert_eq!(env.data().unwrap(), (portable, Data::Current));
+    assert_eq!(support::image(&installed), before);
+    drop(first);
+    assert!(app.open().is_ok());
+}
+
+#[test]
+fn empty_portable_first_use_and_unrelated_folders() {
+    use moepie_core::migrate::Locate;
+    let (_temp, mut env) = support::sandbox("standard");
+    env.config = env.home.join("new");
+    let portable = env.beside.join("data");
+    fs::create_dir_all(&portable).unwrap();
+    assert_eq!(env.data_root().unwrap(), portable);
+    fs::write(portable.join("notes.txt"), "keep").unwrap();
+    let mut ignored = 0;
+    assert_eq!(
+        env.data_with_notice(|| ignored += 1).unwrap(),
+        (env.config.join("moepie"), Data::Empty)
+    );
+    assert_eq!(ignored, 1);
+    assert_eq!(env.locate().unwrap(), None);
+    fs::write(env.beside.join(".portable"), "").unwrap();
+    assert_eq!(
+        env.data_with_notice(|| panic!("explicit marker"))
+            .unwrap()
+            .0,
+        portable
+    );
+    assert_eq!(fs::read(portable.join("notes.txt")).unwrap(), b"keep");
+    for base in [
+        env.home.clone(),
+        env.home.join("Downloads"),
+        env.home.join("Desktop"),
+        env.home.join("Documents"),
+    ] {
+        env.beside = base;
+        fs::create_dir_all(env.beside.join("data")).unwrap();
+        assert_eq!(env.data_root().unwrap(), env.config.join("moepie"));
+    }
+}
+
+#[test]
 fn current_and_offline_admission_are_serialized() {
     let (_tmp, env) = support::sandbox("standard");
     let host = Control::default();

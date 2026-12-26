@@ -16,7 +16,12 @@ pub enum Data {
 
 impl Environment {
     pub fn data(&self) -> Result<(PathBuf, Data)> {
-        let (root, present) = self.selection()?;
+        self.data_with_notice(|| {})
+    }
+
+    /// Notify the caller once if a nonempty unrelated `data` is passed over.
+    pub fn data_with_notice(&self, ignored: impl FnOnce()) -> Result<(PathBuf, Data)> {
+        let (root, present) = self.selection(ignored)?;
         if exists(&journal(&root)?)? {
             return Err(Error::Recovery);
         }
