@@ -98,6 +98,16 @@ fn vertex_paths() {
     p.headers.insert("x-goog-api-key".into(), "other".into());
     p.headers.insert("custom".into(), "ok".into());
     c.provider = Arc::new(p);
+    let mut outside = reqwest::Request::new(Method::POST,"https://aiplatform.googleapis.com/v1/projects/other/locations/global/endpoints/openapi/chat/completions".parse().unwrap());
+    assert!(matches!(
+        moepie_core::providers::vertex::VertexClient::prepare(
+            &c.provider,
+            &mut outside,
+            Default::default()
+        ),
+        Err(moepie_core::providers::vertex::VertexError::Address)
+    ));
+    assert!(outside.headers().is_empty());
     for (model, wire, path) in [
         (
             "gemini-3-flash",

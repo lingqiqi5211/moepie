@@ -275,6 +275,26 @@ fn native_and_api() {
 }
 
 #[test]
+fn backend_list_always_requests_full_metadata() {
+    let mut h = headers();
+    h.insert("if-none-match", "old+magpie-tag".parse().unwrap());
+    h.insert("if-modified-since", "yesterday".parse().unwrap());
+    for path in ["/models", "/misc"] {
+        let r = relay(
+            Relay {
+                method: Method::GET,
+                ..relay_input(&h, path)
+            },
+            vec![],
+            None,
+        )
+        .unwrap();
+        for name in ["if-none-match", "if-modified-since"] {
+            assert_eq!(r.request.headers().contains_key(name), path != "/models");
+        }
+    }
+}
+#[test]
 fn declare_only_native_post() {
     let mut h = headers();
     let body = br#"{"input":[{"type":"web_search_call"}]}"#;

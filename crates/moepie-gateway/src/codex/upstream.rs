@@ -194,6 +194,11 @@ pub fn relay(
             h.append(k, v.clone());
         }
     }
+    // The client's validators refer to the merged list, never the upstream one.
+    if r.rest == "/models" && req.method() == Method::GET {
+        req.headers_mut().remove(header::IF_NONE_MATCH);
+        req.headers_mut().remove(header::IF_MODIFIED_SINCE);
+    }
     if !api && r.rest == "/responses" && req.method() == Method::POST {
         let lite = r
             .headers

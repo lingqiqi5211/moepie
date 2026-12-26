@@ -111,24 +111,25 @@ fn denial_cache_and_tag() {
         }
     };
     let error = json!({"error":{"code":"access_denied","message":"no permission","type":"permission_error"}});
-    for code in [401, 403] {
-        let denied = o.reply(Some(upstream(code, error.clone())), own(), &[], false);
+    let revoked = json!({"error":{"code":"token_revoked","message":"The token has been revoked"}});
+    for (code, body) in [(401, &error), (403, &error), (403, &revoked)] {
+        let denied = o.reply(Some(upstream(code, body.clone())), own(), &[]);
         assert_eq!(denied.status.as_u16(), code);
-        assert_eq!(denied.body, error.to_string().as_bytes());
+        assert_eq!(denied.body, body.to_string().as_bytes());
     }
     for (code, v) in [
-        (401, error),
+        (401, revoked),
         (502, json!({"models":[]})),
         (200, json!({"models":null})),
     ] {
-        let fallback = o.reply(Some(upstream(code, v)), own(), &[], true);
+        let fallback = o.reply(Some(upstream(code, v)), own(), &[]);
         assert_eq!(fallback.headers["etag"], "+magpie-abc");
         assert_eq!(
             serde_json::from_slice::<Value>(&fallback.body).unwrap()["models"][0]["slug"],
             "b"
         );
     }
-    let ok = o.reply(Some(upstream(200, json!({"models":[]}))), own(), &[], false);
+    let ok = o.reply(Some(upstream(200, json!({"models":[]}))), own(), &[]);
     assert_eq!(ok.headers["etag"], "W/\"server+magpie-abc\"");
     assert_eq!(ok.body, br#"{"models":[]}"#);
     assert_eq!(o.tagged("\""), "\"+magpie-abc");
@@ -147,6 +148,33 @@ fn denial_cache_and_tag() {
     assert_eq!(o.tagged("u"), "u+magpie-abc");
 }
 #[test]
+fn sparse_vendor() {
+    let mut e = Entry {
+        id: "p/m".into(),
+        ..Default::default()
+    };
+    e.model.name = "Example".into();
+    e.model.efforts = vec!["high".into()];
+    e.model.codex = Some(
+        serde_json::value::to_raw_value(&json!({"description":"","supported_reasoning_levels":[]}))
+            .unwrap(),
+    );
+    let row = listed(&e, "fill", "", &[], 0);
+    assert_eq!(row["base_instructions"], "fill");
+    assert_eq!(row["default_reasoning_level"], "high");
+    assert_eq!(row["description"], "Example via magpie");
+    assert!(row.get("input_modalities").is_none());
+}
+#[test]
+fn escaped_tag() {
+    let o = Options {
+        tag: "t".into(),
+        used: vec!["x<y&z".into()],
+        ..Default::default()
+    };
+    assert_eq!(o.tagged(""), "+magpie-t.8d661d69fba0");
+}
+#[test]
 fn metadata() {
     let mut e = Entry {
         id: "deepseek/DEEPSEEK-v4".into(),
@@ -157,6 +185,7 @@ fn metadata() {
     e.model.context = 200;
     e.model.efforts = vec!["low".into(), "medium".into()];
     let row = listed(&e, "prompt", "high", &[], 120);
+    assert_eq!(row["supports_reasoning_summaries"], true);
     assert_eq!(row["auto_compact_token_limit"], 120);
     assert_eq!(row["default_reasoning_level"], "medium");
     assert_eq!(row["supports_image_detail_original"], true);

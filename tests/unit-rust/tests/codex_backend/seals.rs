@@ -85,6 +85,21 @@ fn checkpoints() {
     assert!(Denied::Checkpoint.to_string().contains("checkpoint"));
 }
 #[test]
+fn conflicting_writers_never_drop_a_checkpoint() {
+    let c = candidate("codex");
+    let relay = candidate("");
+    let mut writers = [Writer::of(&c), Writer::of(&relay)].into_iter();
+    let r=Requirements::inspect(br#"{"input":[{"type":"compaction","encrypted_content":"a"},{"type":"compaction_summary","encrypted_content":"b"}]}"#,|_|writers.next());
+    assert_eq!(r.checkpoints.len(), 2);
+    for target in [&c, &relay] {
+        assert!(matches!(
+            r.eligible(route(target), &[]),
+            Err(Denied::Checkpoint)
+        ));
+    }
+    assert_eq!(r.without_reader(vec![]), Err(Denied::Checkpoint));
+}
+#[test]
 fn carriers() {
     let mut c = candidate("copilot");
     let other = candidate("gemini");

@@ -142,7 +142,11 @@ impl Options {
         if !self.own_only && !self.used.is_empty() {
             let mut used = self.used.clone();
             used.sort();
-            let hash = Sha256::digest(serde_json::to_vec(&used).unwrap());
+            let entries = used
+                .iter()
+                .map(|s| moepie_protocol::quirks::codex::quote(s))
+                .collect::<Vec<_>>();
+            let hash = Sha256::digest(format!("[{}]", entries.join(",")));
             tag.push_str(&format!(".{hash:x}")[..13]);
         }
         if etag.len() > 1
@@ -170,12 +174,13 @@ impl Options {
         upstream: Option<Buffered>,
         cache: Vec<Value>,
         listed: &[Value],
-        revoked: bool,
     ) -> Buffered {
         let mut own = cache;
         let mut etag = String::new();
         if let Some(r) = upstream {
-            if matches!(r.status.as_u16(), 401 | 403) && !revoked {
+            if matches!(r.status.as_u16(), 401 | 403)
+                && !moepie_core::outage::revoked_sign_in(r.status.as_u16(), &r.body)
+            {
                 return r;
             }
             #[derive(serde::Deserialize)]
@@ -354,7 +359,10 @@ pub fn listed(e: &Entry, prompt: &str, effort: &str, tiers: &[Value], working: u
         row["auto_compact_token_limit"] = cap.into();
     }
     reasoning(&mut row, &m.efforts, effort, synthetic);
-    if let Some(input) = row["input_modalities"].as_array_mut() {
+    if let Some(input) = row
+        .get_mut("input_modalities")
+        .and_then(Value::as_array_mut)
+    {
         if !e.images {
             input.retain(|v| v != "image");
         } else if !input.iter().any(|v| v == "image") {
