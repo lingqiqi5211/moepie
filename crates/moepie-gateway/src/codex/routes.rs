@@ -1,6 +1,6 @@
 //! Stage 1 decisions for the Codex backend. The listener supplies the checked
 //! request and resolves the requested model once. Never fall through on denial.
-use super::upstream::{PIN, api_key};
+use super::upstream::{PIN, api_key, relay_url};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 
 pub const PREFIX: &str = "/backend-api/codex";
@@ -44,7 +44,11 @@ pub fn endpoint<'a>(
         (&Method::POST, "/alpha/search") => Endpoint::Search,
         (&Method::POST, "/responses") => Endpoint::Responses,
         (&Method::POST, "/responses/compact") => Endpoint::Compact,
-        _ => Endpoint::Relay(rest),
+        _ => {
+            relay_url(rest, headers)
+                .map_err(|_| Refusal(StatusCode::BAD_REQUEST, "Invalid Codex path"))?;
+            Endpoint::Relay(rest)
+        }
     })
 }
 #[derive(Default)]

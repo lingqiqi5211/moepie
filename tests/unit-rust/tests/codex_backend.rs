@@ -314,6 +314,55 @@ fn replacing_login_drops_only_account_state() {
     }
 }
 #[test]
+fn relay_preserves_wire_paths() {
+    let mut h = headers();
+    for (auth, base) in [
+        ("Bearer own", BASE),
+        ("Bearer sk-test", "https://api.openai.com/v1"),
+    ] {
+        h.insert("authorization", auth.parse().unwrap());
+        for path in [
+            "/",
+            "/a%20b",
+            "/x/.../.token",
+            "/a%2eb/",
+            "/v1/foo@x:bar",
+            "/a//b",
+            "/%E4%B8%AD",
+        ] {
+            let p = relay(relay_input(&h, path), vec![], None).unwrap();
+            assert_eq!(
+                p.request.url().as_str(),
+                format!("{base}{path}?key=a%2Fb&x=1")
+            );
+        }
+    }
+}
+#[test]
+fn relay_rejects_rewritten_paths() {
+    let mut h = headers();
+    for auth in ["Bearer own", "Bearer sk-test"] {
+        h.insert("authorization", auth.parse().unwrap());
+        for path in [
+            "/models ",
+            "/responses ",
+            "/./models",
+            "/./responses",
+            "/a/../responses",
+            "/%2e/models",
+            "/a/.%2E/responses",
+        ] {
+            assert!(
+                matches!(
+                    relay(relay_input(&h, path), vec![], None),
+                    Err(Error::Address)
+                ),
+                "{path:?}"
+            );
+        }
+    }
+}
+#[test]
 fn relay_rejects_ambiguous_paths() {
     let h = headers();
     for path in [
@@ -337,19 +386,16 @@ fn relay_rejects_ambiguous_paths() {
             "{path:?}"
         );
     }
-    let bad_query = Relay {
-        query: "key=ab\ncd",
-        ..relay_input(&h, "/misc")
-    };
-    assert!(matches!(
-        relay(bad_query, vec![], None),
-        Err(Error::Address)
-    ));
-    let p = relay(relay_input(&h, "/a%20b"), vec![], None).unwrap();
-    assert_eq!(
-        p.request.url().as_str(),
-        format!("{BASE}/a%20b?key=a%2Fb&x=1")
-    );
+    for query in ["key=ab\ncd", "key=ab#cd"] {
+        let bad_query = Relay {
+            query,
+            ..relay_input(&h, "/misc")
+        };
+        assert!(matches!(
+            relay(bad_query, vec![], None),
+            Err(Error::Address)
+        ));
+    }
 }
 #[test]
 fn backend_list_always_requests_full_metadata() {

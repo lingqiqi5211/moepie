@@ -166,26 +166,35 @@ pub struct Relay<'a> {
     pub headers: &'a HeaderMap,
 }
 
+/// Dispatch and signing must agree on the exact wire path, including escapes.
+pub(super) fn relay_url(rest: &str, headers: &HeaderMap) -> Result<(Url, bool), Error> {
+    if !rest.starts_with('/')
+        || rest.contains(['?', '#', '\\'])
+        || rest.chars().any(char::is_control)
+        || moepie_core::providers::encoded_separator(rest)
+    {
+        return Err(Error::Address);
+    }
+    let api = api_key(headers) && rest != "/models";
+    let mut url = Url::parse(if api { API } else { BASE }).map_err(|_| Error::Address)?;
+    let path = format!("{}{rest}", url.path());
+    url.set_path(&path);
+    if url.path() != path {
+        return Err(Error::Address);
+    }
+    Ok((url, api))
+}
+
 /// Pass through a native request, optionally replacing the sign-in. Keep Accept.
 pub fn relay(
     r: Relay<'_>,
     mut body: Vec<u8>,
     on: Option<(&Candidate, &Login<'_>)>,
 ) -> Result<Prepared, Error> {
-    if !r.rest.starts_with('/')
-        || r.rest.contains(['?', '#', '\\'])
-        || r.query.contains('#')
-        || r.rest.chars().chain(r.query.chars()).any(char::is_control)
-        || moepie_core::providers::encoded_separator(r.rest)
-    {
+    if r.query.contains('#') || r.query.chars().any(char::is_control) {
         return Err(Error::Address);
     }
-    let api = api_key(r.headers) && r.rest != "/models";
-    let base = if api { API } else { BASE };
-    let mut url = Url::parse(&format!("{base}{}", r.rest)).map_err(|_| Error::Address)?;
-    if !url.as_str().starts_with(&format!("{base}/")) {
-        return Err(Error::Address);
-    }
+    let (mut url, api) = relay_url(r.rest, r.headers)?;
     if !r.query.is_empty() {
         url.set_query(Some(r.query));
     }

@@ -43,6 +43,23 @@ fn paths() {
     }
 }
 #[test]
+fn rewritten_paths_cannot_relay() {
+    let h = HeaderMap::new();
+    for (method, path) in [
+        (Method::POST, "/./responses"),
+        (Method::POST, "/a/../responses"),
+        (Method::GET, "/%2e/models"),
+        (Method::GET, "/models "),
+    ] {
+        assert_eq!(
+            endpoint(&method, &format!("{PREFIX}{path}"), &h)
+                .unwrap_err()
+                .0,
+            400
+        );
+    }
+}
+#[test]
 fn route_native() {
     use Endpoint::{Compact, Responses, Search};
     let mut h = HeaderMap::new();
