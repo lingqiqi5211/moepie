@@ -9,7 +9,10 @@ use crate::{
     clock::Timestamp,
     routes::groups,
 };
-use moepie_protocol::quirks::{Auth, Rules};
+use moepie_protocol::{
+    quirks::{Auth, Rules},
+    sse::{Format, Frames, event},
+};
 use serde_json::json;
 use std::time::{Duration, Instant};
 
@@ -36,6 +39,7 @@ impl Probe<'_> {
         models: &[String],
     ) -> Vec<ResultRow> {
         let mut out = Vec::new();
+        let simulate = !client.is_empty();
         let apis = [
             Protocol::Chat,
             Protocol::Responses,
@@ -47,7 +51,9 @@ impl Probe<'_> {
             "codex" => [Protocol::Responses, Protocol::Chat]
                 .into_iter()
                 .find(supported),
-            "claude-code" => Some(Protocol::Messages).filter(supported),
+            // Without a captured, sanitized Claude Code request shape the
+            // original CLI declines the probe. Never invent agent credentials.
+            "claude-code" => None,
             _ => None,
         };
         let listing = self.catalog.listing(&p.id);
@@ -68,12 +74,28 @@ impl Probe<'_> {
                 })
                 .map_or(fallback, |e| e.model.id.as_str());
             if !client.is_empty() {
-                out.push(self.one(p, selected, model).await);
-            } else if p.is_vertex() {
-                out.push(self.one(p, Some(Protocol::Gemini), "").await);
+                out.push(self.one(p, selected, model, simulate).await);
+            } else if let Ok(Some(vertex)) = p.vertex() {
+                let model = vertex
+                    .models()
+                    .into_iter()
+                    .find(|id| Vertex::protocol(id) == Protocol::Gemini)
+                    .unwrap_or_default();
+                out.push(self.one(p, Some(Protocol::Gemini), &model, false).await);
             } else {
                 for api in apis.into_iter().filter(supported) {
-                    out.push(self.one(p, Some(api), model).await);
+                    let preferred = listing
+                        .and_then(|l| {
+                            l.exposed.iter().chain(&l.available).find(|e| {
+                                enabled(&e.model.id)
+                                    && (e.model.apis.contains(&api)
+                                        || e.model.apis.is_empty()
+                                            && (api != Protocol::Messages
+                                                || moepie_protocol::claude_model(&e.model.id)))
+                            })
+                        })
+                        .map_or(model, |e| e.model.id.as_str());
+                    out.push(self.one(p, Some(api), preferred, false).await);
                 }
             }
         }
@@ -95,7 +117,7 @@ impl Probe<'_> {
                     })
                     .or_else(|| apis.into_iter().find(supported))
             };
-            out.push(self.one(p, api, id).await);
+            out.push(self.one(p, api, id, simulate).await);
         }
         out
     }
@@ -104,6 +126,7 @@ impl Probe<'_> {
         p: &ProviderSettings,
         protocol: Option<Protocol>,
         model: &str,
+        simulate: bool,
     ) -> ResultRow {
         let start = Instant::now();
         let mut row = ResultRow {
@@ -117,34 +140,11 @@ impl Probe<'_> {
         if p.account_only || self.groups.model_disabled(&p.id, model) {
             return row;
         }
-        let Some(mut response) = self.request(p, api, model).await else {
+        let Some(response) = self.request(p, api, model, simulate).await else {
             return row;
         };
         row.status = Some(response.status().as_u16());
-        if response.status().is_success() {
-            let mut data = vec![];
-            while let Ok(Some(chunk)) = response.chunk().await {
-                if data.len() + chunk.len() > 1024 * 1024 {
-                    break;
-                }
-                data.extend_from_slice(&chunk);
-                if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&data) {
-                    row.available = value.is_object()
-                        && value["error"].is_null()
-                        && [
-                            "choices",
-                            "output",
-                            "output_text",
-                            "content",
-                            "candidates",
-                            "response",
-                        ]
-                        .iter()
-                        .any(|k| !value[k].is_null());
-                    break;
-                }
-            }
-        }
+        row.available = response.status().is_success() && answered(response).await;
         row.elapsed = start.elapsed();
         row
     }
@@ -153,6 +153,7 @@ impl Probe<'_> {
         p: &ProviderSettings,
         api: Protocol,
         id: &str,
+        simulate: bool,
     ) -> Option<reqwest::Response> {
         let entry = self.catalog.lookup(&format!("{}/{id}", p.id));
         let model = entry.map_or(id, |e| e.upstream.as_str());
@@ -166,19 +167,22 @@ impl Probe<'_> {
             return self.vertex.send(p, req, Conversation::default()).await.ok();
         }
         let listing = self.catalog.listing(&p.id);
-        let key = p.enabled_keys(self.now).find(|k| {
-            k.protocol.is_none_or(|wire| wire == api)
-                && k.models
-                    .as_ref()
-                    .is_none_or(|ids| ids.is_empty() || ids.iter().any(|s| s == id || s == model))
-                && listing.zip(entry).is_none_or(|(l, e)| l.serves(k, e))
-        });
+        let key = p
+            .enabled_keys(self.now)
+            .filter(|k| {
+                k.protocol.is_none_or(|wire| wire == api)
+                    && k.models.as_ref().is_none_or(|ids| {
+                        ids.is_empty() || ids.iter().any(|s| s == id || s == model)
+                    })
+                    && listing.zip(entry).is_none_or(|(l, e)| l.serves(k, e))
+            })
+            .min_by_key(|k| k.protocol.is_none());
         if key.is_none() && !p.keys.is_empty() {
             return None;
         }
         let proxy = key.map_or(p.proxy.as_deref(), |k| p.proxy_for(k));
         let target = Provider::selected(p, key, None)?;
-        let (url, payload) = match api {
+        let (url, mut payload) = match api {
             Protocol::Chat => (
                 target.chat.clone()?,
                 json!({"model":model,"messages":[{"role":"user","content":"hi"}],"max_tokens":16}),
@@ -208,6 +212,9 @@ impl Probe<'_> {
             model,
         );
         let http = self.http.for_request(&url, proxy).await.ok()?.into_client();
+        if simulate {
+            payload["stream"] = json!(true);
+        }
         let body = payload.to_string();
         let bytes = p
             .with_extra_body(body.as_bytes(), Conversation::default())
@@ -217,6 +224,17 @@ impl Probe<'_> {
             .timeout(Duration::from_secs(30))
             .header("content-type", "application/json")
             .body(bytes.into_owned());
+        if simulate {
+            req = req
+                .header("accept", "application/json, text/event-stream")
+                .header("originator", "codex_cli_rs");
+        }
+        if p.is_remote() {
+            return p
+                .send_remote(self.http, key, req.build().ok()?, Conversation::default())
+                .await
+                .ok();
+        }
         if api == Protocol::Messages {
             req = req.header("anthropic-version", "2023-06-01");
         }
@@ -244,4 +262,63 @@ impl Probe<'_> {
         }
         req.send().await.ok()
     }
+}
+
+fn usable(data: &[u8]) -> Option<bool> {
+    let value: serde_json::Value = serde_json::from_slice(data).ok()?;
+    if !value.is_object()
+        || !value["error"].is_null()
+        || matches!(value["type"].as_str(), Some("error" | "response.failed"))
+    {
+        return Some(false);
+    }
+    let content = ["choices", "output", "output_text", "content", "candidates"]
+        .iter()
+        .any(|k| !value[k].is_null());
+    (content
+        || matches!(
+            value["type"].as_str(),
+            Some(
+                "response.completed"
+                    | "response.output_text.delta"
+                    | "content_block_delta"
+                    | "message_stop"
+            )
+        ))
+    .then_some(true)
+}
+
+async fn answered(mut response: reqwest::Response) -> bool {
+    let mut frames = Frames::default();
+    let mut data = vec![];
+    let mut result = None;
+    while let Ok(chunk) = response.chunk().await {
+        if let Some(bytes) = &chunk {
+            if data.len() + bytes.len() > 1024 * 1024 {
+                return false;
+            }
+            data.extend_from_slice(bytes);
+        }
+        if frames
+            .read(chunk.as_deref(), |record| {
+                let e = event(record, Format::Joined);
+                result = if e.name == Some("error") {
+                    Some(false)
+                } else {
+                    usable(&e.data)
+                };
+                Ok(result.is_some())
+            })
+            .is_err()
+        {
+            return false;
+        }
+        if let Some(available) = result {
+            return available;
+        }
+        if chunk.is_none() {
+            return usable(&data) == Some(true);
+        }
+    }
+    false
 }
