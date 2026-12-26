@@ -55,6 +55,34 @@ async fn brief_write_lock_keeps_the_key_and_provider_candidate() {
 }
 
 #[tokio::test]
+async fn waiting_survives_another_callers_cancellation() {
+    let (r, url, db) = ledger::broken(&[OK]).await;
+    db.execute_batch("DROP TRIGGER fault; BEGIN IMMEDIATE")
+        .unwrap();
+    let first = blocked(&r, &url).await;
+    let post = r.client.post(format!("{url}{CHAT}")).json(&request("a/m"));
+    let second = tokio::spawn(async move { post.send().await.unwrap() });
+    patience::until(|| r.gateway.trace().busy().requests == 2).await;
+    contention(&r).await;
+    first.abort();
+    assert!(first.await.unwrap_err().is_cancelled());
+    patience::until(|| r.gateway.trace().busy().requests == 1).await;
+    db.execute_batch("ROLLBACK").unwrap();
+    let reply = second.await.unwrap();
+    assert_eq!(reply.status(), 200);
+    reply.bytes().await.unwrap();
+    r.gateway.services().shutdown().await.unwrap();
+    assert_eq!(r.keys(), ["a1"]);
+    assert_eq!(ledger::holds(&db), 0);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM calls WHERE status=499", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn corrupted_hold_table_fails_closed_without_waiting_for_a_retry() {
     let (r, url, db) = ledger::broken(&[]).await;
     db.execute_batch("DROP TRIGGER fault; CREATE TRIGGER damaged BEFORE INSERT ON usage_holds BEGIN SELECT RAISE(ABORT,'damaged'); END").unwrap();
