@@ -471,7 +471,7 @@ fn seed_rests(r: &Rig, held: bool) {
             .rest
             .unwrap();
             rest.first = false;
-            rest.until = now + Duration::from_secs(if i == 0 { 900 } else { 300 });
+            rest.until = now + Duration::from_secs([900, 300, 600][i]);
             rest.ask_at = (i == 0).then_some(now + Duration::from_secs(60));
             if held {
                 rest.reason = Reason::Restricted;
@@ -484,7 +484,16 @@ fn seed_rests(r: &Rig, held: bool) {
 }
 #[tokio::test]
 async fn earliest_ask_beats_shortest_rest() {
-    let r = Rig::new(&[]).await;
+    // probe_one keeps the 300s lane. Compare two skipped lanes as well as
+    // the probe to make the earlier ask on the 900s rest observable.
+    let r = Rig::configured(
+        &[],
+        |p| {
+            p[0].add_key("a3", None).unwrap();
+        },
+        false,
+    )
+    .await;
     seed_rests(&r, false);
     let reply = r.post(CHAT, request("a/m")).await;
     assert_eq!(reply.status(), 429);
