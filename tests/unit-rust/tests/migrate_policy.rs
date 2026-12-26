@@ -330,6 +330,71 @@ fn defaults_and_earlier_upgrades() {
     }
 }
 #[test]
+fn unique_sharing_marker_and_ambiguous_records() {
+    for (id, doc) in [
+        ("main", json!({"id":"main","secret":"synthetic-active"})),
+        (
+            "",
+            json!({"id":"main","secret":"synthetic-active","lan":true}),
+        ),
+    ] {
+        let (_tmp, env) = sandbox("portable");
+        let root = env.locate().unwrap().unwrap();
+        fs::write(
+            root.join("settings.json"),
+            json!({"lan":true,"lanKey":"synthetic-old-lan","lanKeyId":id}).to_string(),
+        )
+        .unwrap();
+        fs::write(root.join("caller-keys.json"),json!([doc,{"id":"disabled-2","secret":"synthetic-existing"},{"id":"bad","Secret":"synthetic-custom","models":["invalid"]}]).to_string()).unwrap();
+        let report = standard(&Control::default(), &env)
+            .import_legacy(false)
+            .unwrap();
+        assert!(report.contains("caller #2 disabled"));
+        let keys = keyring(&root);
+        assert!(keys.check("synthetic-active", Fixed.now()).unwrap().default);
+        assert!(keys.check("synthetic-old-lan", Fixed.now()).is_err());
+        assert!(
+            keys.check_request(&["synthetic-custom".into()], Fixed.now(), false)
+                .0
+                .is_err()
+        );
+        assert_eq!(
+            keys.check("synthetic-existing", Fixed.now())
+                .unwrap()
+                .key_id,
+            "disabled-2"
+        );
+    }
+}
+
+#[test]
+fn legacy_mirror_cannot_replace_a_named_key() {
+    for (id, secret) in [
+        ("lan-b22b0884a1614afec821f59c", "synthetic-other"),
+        ("named", "synthetic-old-lan"),
+    ] {
+        let (_tmp, env) = sandbox("standard");
+        let root = env.locate().unwrap().unwrap();
+        fs::write(
+            root.join("settings.json"),
+            r#"{"lan":true,"lanKey":"synthetic-old-lan"}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("caller-keys.json"),
+            json!([{"id":id,"secret":secret,"off":true}]).to_string(),
+        )
+        .unwrap();
+        standard(&Control::default(), &env)
+            .import_legacy(false)
+            .unwrap();
+        let keys = keyring(&root);
+        assert_eq!(keys.list().unwrap().keys.len(), 1);
+        assert!(keys.check("synthetic-old-lan", Fixed.now()).is_err());
+    }
+}
+
+#[test]
 fn settings_only_sharing_and_revocation() {
     for (enabled, id, secret, want) in [
         (true, "", "synthetic-old-lan", true),

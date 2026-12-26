@@ -14,7 +14,12 @@ fn case(root: &Path, n: usize) {
         json!(["east/c", "group/sub"])
     };
     providers["providers"][0]["models"] = json!(["a", "b", "c"]);
-    providers["groups"][0] = json!({"id":"main","name":"Main","members":members,"weights":{"group/sub":n+2},"routing":["order","rotate","weight","usage"][n%4],"patience":[0,9,-1,240][n%4],"firstToken":[0,3,-1][n%3],"noSink":n%3==0,"rules":[{"use":"east/c","images":true}]});
+    providers["groups"][0] = json!({
+        "id":"main", "name":"Main", "members":members, "weights":{"group/sub":n+2},
+        "routing": (["order","rotate","weight","usage"][n%4]),
+        "patience": ([0,9,-1,240][n%4]), "firstToken": ([0,3,-1][n%3]),
+        "noSink": n%3==0, "rules":[{"use":"east/c","images":true}]
+    });
     if n % 3 == 0 {
         providers["groups"][1]["members"] = json!(["east/a", "east/b"]);
     }
