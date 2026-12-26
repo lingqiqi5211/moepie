@@ -1,7 +1,10 @@
-//! Query one cursor snapshot. Apply caller scope in SQL before computing
-//! any page, chart, selector, or total. Imports use the ledger's transaction.
+//! Apply caller scope in SQL before computing facets or totals.
+mod chart;
 mod filter;
+mod groups;
 mod page;
+mod sum;
+mod summary;
 use super::{Call, Time, forbidden, held_error, unavailable};
 use axum::{
     Json,
@@ -11,12 +14,13 @@ use axum::{
 use filter::Query;
 use moepie_core::{
     clock::Timestamp,
-    usage::{self, Ledger, Page, SqliteLedger, UsageNames},
+    usage::{self, SqliteLedger, UsageNames},
 };
 use serde_json::json;
 
+pub use summary::Provider;
 pub struct Data<'a> {
-    pub ledger: &'a dyn Ledger,
+    pub ledger: &'a SqliteLedger,
     pub time: Time<'a>,
     pub names: &'a dyn UsageNames,
     pub path: &'a str,
@@ -25,20 +29,8 @@ pub struct Data<'a> {
 impl Data<'_> {
     fn read(&self, q: &Query<'_>) -> Result<page::Report, usage::Error> {
         let mut report = page::Report::default();
-        let mut page = Page {
-            limit: 500,
-            cursor: None,
-        };
-        loop {
-            let rows = self.ledger.requests(&q.filter, &page)?;
-            for row in rows.items {
-                report.add(row, q, self)?;
-            }
-            let Some(cursor) = rows.next_cursor else {
-                break;
-            };
-            page.cursor = Some(cursor);
-        }
+        self.ledger
+            .visit_requests(&q.filter, |at, row| report.add(at, &row, q, self))?;
         Ok(report)
     }
 }
@@ -49,12 +41,19 @@ pub fn requests(call: Call<'_>, data: &Data<'_>) -> Response {
     let Ok(q) = Query::new(call, data.time, false) else {
         return unavailable();
     };
-    match data.read(&q) {
-        Ok(report) => Json(report.page(&q, data)).into_response(),
+    match data.read(&q).and_then(|report| report.page(&q, data)) {
+        Ok(value) => Json(value).into_response(),
         Err(_) => unavailable(),
     }
 }
 pub fn summary(call: Call<'_>, data: &Data<'_>) -> Response {
+    summary_with_providers(call, data, &[])
+}
+pub fn summary_with_providers(
+    call: Call<'_>,
+    data: &Data<'_>,
+    providers: &[Provider<'_>],
+) -> Response {
     if !call.allowed() {
         return forbidden();
     }
@@ -66,8 +65,11 @@ pub fn summary(call: Call<'_>, data: &Data<'_>) -> Response {
     let Ok(q) = Query::new(call, data.time, true) else {
         return unavailable();
     };
-    match data.read(&q) {
-        Ok(report) => Json(report.summary(&q, data, call.local)).into_response(),
+    match data
+        .read(&q)
+        .and_then(|report| report.summary(&q, data, providers))
+    {
+        Ok(value) => Json(value).into_response(),
         Err(_) => unavailable(),
     }
 }

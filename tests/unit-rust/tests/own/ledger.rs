@@ -1,3 +1,7 @@
+#[path = "ledger/calendar.rs"]
+mod calendar;
+#[path = "ledger/replay.rs"]
+mod replay;
 use super::*;
 use moepie_core::{
     access::Issuer,
@@ -64,7 +68,7 @@ async fn summary_and_scoped_rows() {
     assert_eq!(s["path"], "ledger");
     assert_eq!(s["calls"], 3);
     assert_eq!(s["period"], "all");
-    assert_eq!(s["since"], "0001-01-01T00:00:00Z");
+    assert_eq!(s["since"], "2026-06-15T00:00:00Z");
     assert_eq!(s["callerKeys"].as_array().unwrap().len(), 2);
     c.local = false;
     assert_eq!(requests(c, &data).status(), 403);
@@ -94,7 +98,7 @@ async fn summary_and_scoped_rows() {
         }
         assert_eq!(v["accounts"][0]["id"], "agent");
         assert_eq!(v["series"][0]["time"], "2026-06-15T00:00:00Z");
-        assert_eq!(v["series"][0]["label"], "2026-06-15");
+        assert_eq!(v["series"][0]["label"], "Jun 15");
         assert_eq!(v["bucket"], "day");
         assert!(v.get("cache_unknown").is_none());
         assert_eq!(v["rows"][0]["parent_agent"], "parent");
@@ -143,11 +147,8 @@ async fn page_filters(data: Data<'_>, key: Identity) {
     )
     .await;
     assert_eq!(v["groups"][0]["rows"], 2);
-    assert_eq!(
-        v["accounts"],
-        json!([]),
-        "grouped pages expose no row accounts"
-    );
+    assert_eq!(v["accounts"][0]["id"], "agent");
+    assert_eq!(v["rows"].as_array().unwrap().len(), 2);
     assert_eq!(v["groups"][0]["last"], now().to_string());
     let grouped = body(
         requests(
@@ -158,9 +159,9 @@ async fn page_filters(data: Data<'_>, key: Identity) {
     )
     .await;
     assert_eq!(grouped["bucket"], "hour");
-    assert_eq!(grouped["groups"][0]["id"], "y");
-    assert_eq!(grouped["series"][1]["label"], "2026-06-15T12:00:00");
-    assert_eq!(grouped["series"][1]["time"], now().to_string());
+    assert_eq!(grouped["groups"][0]["id"], "x");
+    assert_eq!(grouped["series"][12]["label"], "12");
+    assert_eq!(grouped["series"][12]["time"], now().to_string());
     assert_eq!(
         body(requests(call(&request("/?session=none"), None), &data), 200).await["total"],
         0
