@@ -8,6 +8,44 @@ fn empty() -> ProviderSet {
 }
 
 #[test]
+fn direct_links_dispatch_only_from_the_registered_schemes_and_exact_origin() {
+    use moepie_cli::{Command, management::Commands, parse::parse};
+    use moepie_core::providers::import::is_link;
+    for prefix in [
+        "magpie://import?",
+        "MoEpIe://import?",
+        "https://usemagpie.ai/import#",
+        "HtTpS://UseMagpie.AI/import#",
+        "https://USEMAGPIE.AI/import#MAGPIE://import?",
+    ] {
+        let link = format!("{prefix}name=Relay&chat=https://relay.example&key=synthetic-private");
+        assert!(is_link(&link));
+        let cli = parse(vec![link.clone().into(), "-y".into()]).unwrap();
+        assert!(
+            matches!(cli.command, Command::Management(Commands::Import { link: ref url, yes:true }) if url==&link)
+        );
+        assert_eq!(empty().parse_import(&link).unwrap().id, "relay");
+        let help = parse(vec![link.into(), "--help".into()]).unwrap_err();
+        assert_eq!(help.code, 0);
+        assert!(!help.text.contains("synthetic-private"));
+    }
+    for origin in [
+        "https://usemagpie.ai.evil.com",
+        "https://evil.com/usemagpie.ai",
+        "https://user@usemagpie.ai",
+        "https://usemagpie.ai:443",
+        "http://usemagpie.ai",
+    ] {
+        let link = format!("{origin}/import#key=synthetic-private");
+        assert!(!is_link(&link));
+        assert!(empty().parse_import(&link).is_err());
+        let e = parse(vec![link.into()]).unwrap_err();
+        assert_eq!(e.code, 2);
+        assert!(!e.text.contains("synthetic-private"));
+    }
+}
+
+#[test]
 fn import_requires_an_exact_https_origin_without_even_default_ports() {
     let set = empty();
     let payload = "name=Relay&chat=https://relay.example/v1&key=synthetic-import";
