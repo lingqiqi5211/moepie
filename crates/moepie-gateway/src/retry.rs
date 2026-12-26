@@ -3,8 +3,11 @@ pub mod effort;
 mod fields;
 mod output;
 mod refusal;
+mod replay;
 use output::{cap, fit_output};
 pub use refusal::Parsed;
+use replay::Once;
+pub use replay::Replay;
 pub mod learned;
 pub mod prefill;
 pub mod resume;
@@ -34,6 +37,8 @@ pub struct Sent<'a> {
     pub count_tokens: bool,
     /// Only the gateway can supply these provenance markers.
     pub filled: Option<&'a str>,
+    /// Before protocol preparation, when it can convert enabled thinking to adaptive.
+    pub before_adaptive: Option<&'a [u8]>,
     pub before_updates: Option<&'a [u8]>,
     pub checkpoint: bool,
     pub native_compaction: bool,
@@ -74,6 +79,8 @@ pub struct Decision {
     pub seal: Option<SealKind>,
     /// Return the initial tools rejection when the speculative `none` also fails.
     pub restore_tools_error: bool,
+    /// Append to the request-local replay list only when the retry is sent.
+    pub replay: Replay,
     pub next: Budget,
 }
 fn remove(v: &mut Value, k: &str) -> bool {
@@ -168,6 +175,7 @@ fn edits(r: Route<'_>, sent: Sent<'_>, err: &Parsed, v: &mut Value, d: &mut Deci
                 .any(|i| i["type"] == "configuration_update")
         {
             d.next.plain = true;
+            d.replay.once = Some(Once::Rollback);
             d.body = resume::rollback(sent.body, body);
             d.on_success.push(Fact::NoUpdates);
             return;
@@ -175,9 +183,7 @@ fn edits(r: Route<'_>, sent: Sent<'_>, err: &Parsed, v: &mut Value, d: &mut Deci
         if wire == Protocol::Chat && effort::tools(v, &sent, msg, d) {
             return;
         }
-        if let Some(by_param) = effort::targeted(err) {
-            d.now = effort::correct(v, wire, msg, &sent, by_param);
-        }
+        d.now = effort::correct(v, wire, err, &sent, &mut d.replay);
     }
 }
 
@@ -295,6 +301,11 @@ impl Budget {
         }
         if d.body.is_none() || d.body.as_deref() == Some(sent.body) && d.betas == sent.betas {
             return resume::finish(r, sent, err, &before, stop());
+        }
+        d.replay.facts = facts;
+        d.replay.facts.extend_from_slice(&d.on_success);
+        if let Some(kind) = d.seal {
+            d.replay.once = Some(Once::Unseal(kind));
         }
         d.next.tries += 1;
         d

@@ -1,11 +1,15 @@
-//! Thread updates and interrupted replies. The caller owns framing and usage.
+//! Thread updates and interrupted replies. The caller owns framing. Echo merges per-attempt counters.
 use super::{
     Budget, Decision, Fact, Refusal, Route, Sent,
     effort::{self, LEVELS},
     learned::digest,
     prefill,
 };
-use moepie_protocol::{Protocol, ir::Event, quirks::Rules};
+use moepie_protocol::{
+    Protocol,
+    ir::{Event, Usage},
+    quirks::Rules,
+};
 use moepie_protocol::{string, vendor::Vendor};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -20,6 +24,8 @@ pub struct Cut<'a> {
     pub code: &'a str,
     pub retries: u8,
     pub refused: bool,
+    /// Total through the interrupted attempt, including earlier continuations.
+    pub usage: Usage,
 }
 
 pub struct Resume {
@@ -29,7 +35,7 @@ pub struct Resume {
     pub beta: bool,
 }
 
-/// Start with the original request every time, including on the second cut.
+/// Use the successful attempt's exact outbound body, before any continuation turn.
 pub fn plan(rules: Rules<'_>, wire: Protocol, original: &[u8], cut: Cut<'_>) -> Option<Resume> {
     if cut.tool_started
         || cut.cancelled
@@ -70,6 +76,8 @@ pub fn plan(rules: Rules<'_>, wire: Protocol, original: &[u8], cut: Cut<'_>) -> 
         echo: Echo {
             prefix: text.into(),
             matched: 0,
+            prior: cut.usage,
+            total: cut.usage,
         },
     })
 }
@@ -77,6 +85,8 @@ pub fn plan(rules: Rules<'_>, wire: Protocol, original: &[u8], cut: Cut<'_>) -> 
 pub struct Echo {
     prefix: String,
     matched: usize,
+    prior: Usage,
+    total: Usage,
 }
 
 impl Echo {
@@ -104,6 +114,24 @@ impl Echo {
         self.matched = 0;
         (!pending.is_empty()).then_some(Event::Text(pending))
     }
+    pub fn usage(&self) -> Usage {
+        self.total
+    }
+    fn accumulate(&mut self, snapshot: Usage) -> Usage {
+        fn add(previous: Option<u64>, current: Option<u64>) -> Option<u64> {
+            current.map(|n| previous.unwrap_or_default().saturating_add(n))
+        }
+        let p = self.prior;
+        self.total.update(Usage {
+            input: add(p.input, snapshot.input),
+            output: add(p.output, snapshot.output),
+            cache_read: add(p.cache_read, snapshot.cache_read),
+            cache_write: add(p.cache_write, snapshot.cache_write),
+            cache_write_1h: add(p.cache_write_1h, snapshot.cache_write_1h),
+            reasoning: add(p.reasoning, snapshot.reasoning),
+        });
+        self.total
+    }
     pub fn filter(&mut self, event: Event) -> impl Iterator<Item = Event> {
         let pair = match event {
             Event::ThinkingStart
@@ -116,7 +144,8 @@ impl Echo {
                     .map(Event::Text),
                 None,
             ],
-            other @ (Event::Start(_) | Event::Usage(_)) => [None, Some(other)],
+            Event::Start(_) => [None, None],
+            Event::Usage(snapshot) => [None, Some(Event::Usage(self.accumulate(snapshot)))],
             other => [self.finish(), Some(other)],
         };
         pair.into_iter().flatten()
@@ -209,17 +238,45 @@ impl Budget {
         err: Refusal<'_>,
         named: Option<u16>,
     ) -> Decision {
-        let mut parsed = err.parse();
-        if let Ok(v) = serde_json::from_slice(sent.body)
-            && effort::stream_for(&parsed, effort::sent(r.wire, &v), named)
+        self.stream_parsed(r, sent, err.parse(), named)
+    }
+    pub fn stream_parsed(
+        self,
+        r: Route<'_>,
+        sent: Sent<'_>,
+        mut parsed: super::Parsed,
+        named: Option<u16>,
+    ) -> Decision {
+        // An unnamed 502 can be a vendor refusal. Explicit failure statuses win.
+        let mut stop = Decision {
+            next: self,
+            ..Decision::default()
+        };
+        if !matches!(parsed.status, 400 | 502) || named.is_some_and(|n| n != 400) {
+            return stop;
+        }
+        if r.wire == Protocol::Responses && foreign(&parsed.text)
+            || (r.wire == Protocol::Messages || sent.translated_turn)
+                && effort::needs_enabled(&parsed.text)
         {
             parsed.status = 400;
             return self.decide_parsed(r, sent, &parsed);
         }
-        Decision {
-            next: self,
-            ..Decision::default()
+        if let Ok(v) = serde_json::from_slice(sent.body) {
+            let level = effort::sent(r.wire, &v);
+            if effort::stream_for(&parsed, level, named)
+                || self.tool_fallback && effort::refuses_off(&parsed)
+            {
+                parsed.status = 400;
+                return self.decide_parsed(r, sent, &parsed);
+            }
+            if !matches!(level, "none" | "minimal" | "") {
+                parsed.status = 400;
+                stop.now
+                    .extend(effort::account_for(r, &parsed, level, sent.levels));
+            }
         }
+        stop
     }
 }
 

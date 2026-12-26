@@ -29,6 +29,7 @@ pub(super) fn tools(v: &mut Value, sent: &Sent<'_>, msg: &str, d: &mut super::De
         return false;
     }
     d.next.tool_fallback = true;
+    d.replay.once = Some(super::Once::Effort("none".into()));
     v["reasoning_effort"] = "none".into();
     true
 }
@@ -53,7 +54,7 @@ pub fn sent(wire: Protocol, v: &Value) -> &str {
         Protocol::Gemini => string(&v["generationConfig"]["thinkingConfig"]["thinkingLevel"]),
     }
 }
-fn set(v: &mut Value, wire: Protocol, e: &str) {
+pub(super) fn set(v: &mut Value, wire: Protocol, e: &str) {
     match wire {
         Protocol::Chat => v["reasoning_effort"] = e.into(),
         Protocol::Responses => {
@@ -244,7 +245,32 @@ fn gemini(s: &str, e: &str) -> bool {
                 "thinking level is unsupported: thinking level {e}"
             )))
 }
-fn enable(v: &mut Value) {
+fn enable(v: &mut Value, before: Option<&[u8]>) {
+    if v["thinking"]["type"] == "adaptive" {
+        #[derive(serde::Deserialize)]
+        struct Original {
+            thinking: Value,
+            output_config: Option<Value>,
+        }
+        if let Some(original) = before.and_then(|b| serde_json::from_slice::<Original>(b).ok())
+            && original.thinking["type"] == "enabled"
+        {
+            v["thinking"] = original.thinking;
+            if original
+                .output_config
+                .as_ref()
+                .and_then(|c| c.get("effort"))
+                .is_none()
+                && let Some(c) = v.get_mut("output_config")
+            {
+                remove(c, "effort");
+                if c.as_object().is_some_and(serde_json::Map::is_empty) {
+                    remove(v, "output_config");
+                }
+            }
+        }
+        return;
+    }
     if v["thinking"]["type"] == "enabled" {
         return;
     }
@@ -257,7 +283,13 @@ fn enable(v: &mut Value) {
     }
     v["thinking"] = json!({"type":"enabled","budget_tokens":1024});
 }
-fn mandatory(v: &mut Value) {
+pub(super) fn between(v: &mut Value) {
+    v["thinking"] = json!({"type":"between_tools"});
+    if matches!(string(&v["output_config"]["effort"]), "xhigh" | "max") {
+        v["output_config"]["effort"] = "high".into();
+    }
+}
+pub(super) fn mandatory(v: &mut Value) {
     if v["reasoning_effort"] == "none" {
         remove(v, "reasoning_effort");
     }
@@ -282,10 +314,15 @@ fn on(ls: &[String], facts: &[Fact]) -> String {
         .collect();
     nearest_effort("low", &supported).into()
 }
-pub(super) fn apply(v: &mut Value, wire: Protocol, facts: &[Fact], ls: &[String]) {
+pub(super) fn apply(v: &mut Value, wire: Protocol, facts: &[Fact], request: &Sent<'_>) {
+    let ls = request.levels;
     let e = sent(wire, v).to_ascii_lowercase();
     if facts.contains(&Fact::Enabled) {
-        enable(v);
+        if wire == Protocol::Messages {
+            enable(v, request.before_adaptive);
+        } else if off(&e) || e.is_empty() {
+            set(v, wire, &on(ls, facts));
+        }
     } else if off(&e) && facts.contains(&Fact::Off) {
         set(v, wire, &on(ls, facts));
     } else if facts.contains(&Fact::Level(e.clone())) {
@@ -341,35 +378,41 @@ fn required(s: &str) -> bool {
     })
 }
 
+pub(super) fn needs_enabled(s: &str) -> bool {
+    let normalized = s
+        .to_ascii_lowercase()
+        .replace("thinking_type", "thinking type");
+    let phrase = format!(" {} ", fields::words(&normalized).join(" "));
+    ["must", "should", "has to"]
+        .iter()
+        .any(|w| phrase.contains(&format!(" thinking type {w} be enabled ")))
+}
+
 pub(super) fn correct(
     v: &mut Value,
     wire: Protocol,
-    msg: &str,
+    err: &Parsed,
     sent_request: &Sent<'_>,
-    by_param: bool,
+    replay: &mut super::Replay,
 ) -> Vec<Fact> {
-    let s = msg.to_ascii_lowercase();
+    let Some(by_param) = targeted(err) else {
+        return vec![];
+    };
+    let s = err.message().to_ascii_lowercase();
     let e = sent(wire, v).to_ascii_lowercase();
     let mandatory_off =
         s.contains("reasoning is mandatory for this endpoint and cannot be disabled");
+    if (wire == Protocol::Messages || sent_request.translated_turn) && needs_enabled(&s) {
+        return vec![Fact::Enabled];
+    }
     if wire == Protocol::Messages {
-        let normalized = s.replace("thinking_type", "thinking type");
-        let words = fields::words(&normalized).join(" ");
-        let phrase = format!(" {words} ");
-        if ["must", "should", "has to"]
-            .iter()
-            .any(|w| phrase.contains(&format!(" thinking type {w} be enabled ")))
-        {
-            return vec![Fact::Enabled];
-        }
+        let phrase = format!(" {} ", fields::words(&s).join(" "));
         if v["thinking"]["type"] == "disabled" {
             if phrase.contains(" between_tools instead of ")
                 || phrase.contains(" use thinking type between_tools ")
             {
-                v["thinking"] = json!({"type":"between_tools"});
-                if matches!(string(&v["output_config"]["effort"]), "xhigh" | "max") {
-                    v["output_config"]["effort"] = "high".into();
-                }
+                replay.once = Some(super::Once::Between);
+                between(v);
             } else if always(&s)
                 || mandatory_off
                 || s.contains("thinking.type.disabled") && s.contains("is not supported")
@@ -395,6 +438,7 @@ pub(super) fn correct(
     }
     if wire == Protocol::Chat && mandatory_off && (off(&e) || v["reasoning"].is_object()) {
         let before = v.clone();
+        replay.once = Some(super::Once::Mandatory);
         mandatory(v);
         if *v != before || !off(&e) {
             return vec![];
@@ -406,7 +450,9 @@ pub(super) fn correct(
             return vec![Fact::Off];
         }
         if required {
-            set(v, wire, &on(sent_request.levels, &[]));
+            let e = on(sent_request.levels, &[]);
+            set(v, wire, &e);
+            replay.once = Some(super::Once::Effort(e));
         }
     }
     vec![]

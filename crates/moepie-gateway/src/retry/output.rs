@@ -199,6 +199,7 @@ pub(super) fn fit_output(
             return false;
         }
         d.next.room = true;
+        d.replay.once = Some(super::Once::Room(n));
         cap(v, r.wire, n, true);
         return true;
     }
@@ -206,6 +207,7 @@ pub(super) fn fit_output(
         if !d.next.floor && err.status == 400 {
             d.body = with_token_floor(request.body, n);
             d.next.floor = d.body.is_some();
+            d.replay.once = Some(super::Once::Floor(n));
         }
         return true;
     }
@@ -228,6 +230,7 @@ pub(super) fn fit_output(
         )
         && remove(v, k)
     {
+        d.replay.once = Some(super::Once::Filled);
         d.now.push(Fact::Filled);
         return true;
     }

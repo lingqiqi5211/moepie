@@ -482,5 +482,5 @@ pub(super) fn apply(v: &mut Value, r: Route<'_>, facts: &[Fact], sent: &super::S
     if facts.contains(&Fact::Prefill) {
         prefill::append(v, r.wire, sent);
     }
-    effort::apply(v, r.wire, facts, sent.levels);
+    effort::apply(v, r.wire, facts, sent);
 }

@@ -1,0 +1,73 @@
+//! One accepted attempt's edits. Retain in request order, never in the learning table.
+use super::{
+    Fact, Route, SealKind, Sent, effort, learned::Origins, output, prepare, remove, resume,
+};
+use moepie_core::outage::with_token_floor;
+use moepie_protocol::string;
+use serde_json::Value;
+
+#[derive(Default)]
+pub struct Replay {
+    pub(super) facts: Vec<Fact>,
+    pub(super) once: Option<Once>,
+}
+
+pub(super) enum Once {
+    Room(u64),
+    Floor(u32),
+    Filled,
+    Unseal(SealKind),
+    Rollback,
+    Between,
+    Mandatory,
+    Effort(String),
+}
+
+impl Replay {
+    /// Reapply on the same route after an IR edit. This consumes no attempt.
+    /// `None` means the new encoding could not be safely edited.
+    pub fn apply(&self, r: Route<'_>, sent: Sent<'_>) -> Option<(Vec<u8>, Vec<String>)> {
+        let (body, betas) = prepare(r, sent, &self.facts);
+
+        let Some(edit) = &self.once else {
+            return Some((body, betas));
+        };
+        let result = match edit {
+            Once::Floor(n) => with_token_floor(&body, *n).unwrap_or(body),
+            Once::Rollback => match sent.before_updates {
+                Some(original) => resume::rollback(&body, original)?,
+                None => body,
+            },
+            _ => {
+                let mut old: Value = serde_json::from_slice(&body).ok()?;
+                let origins = Origins::track(&mut old);
+                let mut v = old.clone();
+                match edit {
+                    Once::Room(n) => output::cap(&mut v, r.wire, *n, true),
+                    Once::Filled => {
+                        if let Some(field) = sent.filled {
+                            remove(&mut v, field);
+                        }
+                    }
+                    Once::Mandatory => effort::mandatory(&mut v),
+                    Once::Between => effort::between(&mut v),
+                    Once::Effort(level) => effort::set(&mut v, r.wire, level),
+                    Once::Unseal(kind) => {
+                        if let Some(items) = v.get_mut("input").and_then(Value::as_array_mut) {
+                            items.retain(|i| match kind {
+                                SealKind::Reasoning => i["type"] != "reasoning",
+                                SealKind::Compaction => !matches!(
+                                    string(&i["type"]),
+                                    "compaction" | "compaction_summary"
+                                ),
+                            });
+                        }
+                    }
+                    Once::Floor(_) | Once::Rollback => unreachable!(),
+                }
+                origins.encode(&body, &old, &v)?
+            }
+        };
+        Some((result, betas))
+    }
+}

@@ -237,6 +237,172 @@ fn nested_locations() {
     );
 }
 #[test]
+fn preserve_budget() {
+    let raw = br#"{"max_tokens":32000,"thinking":{"type":"enabled","budget_tokens":16000}}"#;
+    let adaptive =
+        br#"{"max_tokens":32000,"thinking":{"type":"adaptive"},"output_config":{"effort":"high"}}"#;
+    let r = route(Messages);
+    let out = prepare(
+        r,
+        Sent {
+            before_adaptive: Some(raw),
+            ..sent(adaptive)
+        },
+        &[Fact::Enabled],
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.0).unwrap(),
+        serde_json::from_slice::<Value>(raw).unwrap()
+    );
+    for original in [raw.as_slice(), adaptive.as_slice()] {
+        let out = prepare(r, sent(original), &[Fact::Enabled]);
+        assert_eq!(&out.0[..], original);
+    }
+    let original=br#"{"thinking":{"type":"enabled","budget_tokens":16000},"output_config":{"effort":"high"}}"#;
+    let out = prepare(
+        r,
+        Sent {
+            before_adaptive: Some(original),
+            ..sent(adaptive)
+        },
+        &[Fact::Enabled],
+    );
+    let v: Value = serde_json::from_slice(&out.0).unwrap();
+    assert_eq!(v["output_config"]["effort"], "high");
+    assert_eq!(v["thinking"]["budget_tokens"], 16000);
+}
+
+#[test]
+fn usage_snapshots() {
+    use moepie_protocol::ir::Usage;
+    let prior = Usage {
+        input: Some(10),
+        output: Some(3),
+        cache_read: Some(4),
+        cache_write: Some(1),
+        cache_write_1h: Some(5),
+        reasoning: None,
+    };
+    let mut p = plan(
+        Rules::new("localhost", "", "kimi"),
+        Chat,
+        br#"{"messages":[]}"#,
+        Cut {
+            text: "hello",
+            usage: prior,
+            ..Cut::default()
+        },
+    )
+    .unwrap();
+    let e = &mut p.echo;
+    assert!(e.filter(Event::Text("he".into())).next().is_none());
+    let first = Usage {
+        input: Some(2),
+        output: Some(4),
+        cache_read: Some(3),
+        cache_write: Some(2),
+        cache_write_1h: Some(7),
+        reasoning: Some(1),
+    };
+    let Some(Event::Usage(total)) = e.filter(Event::Usage(first)).next() else {
+        panic!()
+    };
+    assert_eq!(
+        (
+            total.input,
+            total.output,
+            total.cache_read,
+            total.cache_write,
+            total.cache_write_1h,
+            total.reasoning
+        ),
+        (Some(12), Some(7), Some(7), Some(3), Some(12), Some(1))
+    );
+    let second = Usage {
+        output: Some(6),
+        ..Usage::default()
+    };
+    assert!(
+        matches!(e.filter(Event::Usage(second)).next(),Some(Event::Usage(u)) if u.output==Some(9) && u.input==Some(12))
+    );
+    assert_eq!(e.usage().output, Some(9));
+    assert_eq!(e.text("llo!"), "!");
+}
+
+#[test]
+fn reencode() {
+    for (wire, raw, msg) in [
+        (
+            Chat,
+            ASK,
+            "maximum context length is 10000 tokens (1808 in the messages, 200000 in the completion)",
+        ),
+        (
+            Chat,
+            r#"{"max_tokens":1}"#,
+            "max_tokens must be greater than 14",
+        ),
+        (
+            Chat,
+            r#"{"reasoning_effort":"none"}"#,
+            "Reasoning is mandatory for this endpoint and cannot be disabled.",
+        ),
+        (Chat, "{}", "Reasoning effort is required"),
+        (
+            Chat,
+            r#"{"tools":[{}],"reasoning_effort":"high"}"#,
+            "tools with reasoning_effort are not supported, set reasoning_effort to 'none'",
+        ),
+        (Messages, OFF, "use thinking.type.between_tools"),
+        (
+            Responses,
+            r#"{"input":[{"type":"reasoning"}]}"#,
+            "invalid encrypted content",
+        ),
+        (
+            Responses,
+            r#"{"input":[{"type":"compaction","encrypted_content":"e"}]}"#,
+            "invalid encrypted content",
+        ),
+        (
+            Chat,
+            ASK,
+            r#"{"error":{"param":"max_tokens","message":"Invalid value"}}"#,
+        ),
+        (
+            Responses,
+            r#"{"store":true,"input":[]}"#,
+            "Unknown field 'store'",
+        ),
+        (
+            Responses,
+            r#"{"input":[{"type":"configuration_update","reasoning":{"effort":"high"}}]}"#,
+            "invalid configuration_update",
+        ),
+    ] {
+        let r = route(wire);
+        let s = Sent {
+            chat_only: true,
+            filled: Some("max_tokens"),
+            before_updates: Some(br#"{"input":[],"reasoning":{"effort":"high"}}"#),
+            ..sent(raw.as_bytes())
+        };
+        let d = Budget::default().decide(r, s, err(msg));
+        let mut expected = body(&d);
+        expected["new"] = true.into();
+        let mut encoded: Value = serde_json::from_str(raw).unwrap();
+        encoded["new"] = true.into();
+        let bytes = serde_json::to_vec(&encoded).unwrap();
+        let out = d.replay.apply(r, Sent { body: &bytes, ..s }).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.0).unwrap(),
+            expected,
+            "{msg}"
+        );
+    }
+}
+
+#[test]
 fn held_cases() {
     let run = |wire, raw: &str, msg: &str| {
         Budget::default().stream(
