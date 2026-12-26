@@ -46,12 +46,14 @@ pub(crate) fn zstd_window(input: &[u8], limit: usize) -> Result<usize, Error> {
 pub(super) enum Encoding {
     Identity,
     Gzip,
+    Zstd,
 }
 impl Encoding {
     pub fn parse(raw: Option<&str>) -> Result<Self, Error> {
         match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
             None | Some("identity") => Ok(Self::Identity),
             Some("gzip" | "x-gzip") => Ok(Self::Gzip),
+            Some("zstd") => Ok(Self::Zstd),
             _ => Err(Error::Unsupported),
         }
     }
@@ -64,6 +66,22 @@ impl Encoding {
         let mut output = Buffer::new(reader);
         match self {
             Self::Identity => return Ok(wire),
+            Self::Zstd => {
+                let window = zstd_window(&wire.data, reader.limit)?;
+                // Budget the history and headroom for the context, block
+                // buffers and output scratch before constructing the decoder.
+                let _work = reader.room.reserve(window + (2 << 20))?;
+                let mut decoder = zstd::stream::read::Decoder::with_buffer(wire.data.as_slice())
+                    .map_err(|_| Error::Invalid)?
+                    .single_frame();
+                decoder
+                    .window_log_max(super::LIMIT.ilog2())
+                    .map_err(|_| Error::Invalid)?;
+                expand(&mut decoder, &mut output, lease).await?;
+                if !decoder.finish().is_empty() {
+                    return Err(Error::Invalid);
+                }
+            }
             Self::Gzip => {
                 // Includes optional gzip header fields, inflater and scratch.
                 let _work = reader.room.reserve(512 << 10)?;

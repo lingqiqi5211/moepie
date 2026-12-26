@@ -29,6 +29,7 @@ serde.workspace = true
 serde_json.workspace = true
 ring.workspace = true
 url.workspace = true
+zstd.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["time", "sync", "macros"] }
 tokio-tungstenite.workspace = true

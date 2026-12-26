@@ -266,7 +266,15 @@ fn zstd_header_budget() {
 async fn frames() {
     let room = Room::for_memory(0);
     let reader = Reader::new(room.clone(), 1024);
-    for raw in ["gzip, gzip", "gzip, identity", "br", "deflate", ""] {
+    for raw in [
+        "gzip, gzip",
+        "gzip, identity",
+        "zstd, gzip",
+        "gzip, zstd",
+        "br",
+        "deflate",
+        "",
+    ] {
         assert_eq!(
             reader
                 .read(&mut header("content-encoding", raw), Body::empty())
@@ -283,9 +291,13 @@ async fn frames() {
     let mut h = header("content-encoding", "identity");
     assert_eq!(reader.read(&mut h, Body::from("abc")).await.unwrap(), "abc");
     assert!(!h.contains_key("content-encoding"));
-    for enc in ["gzip", "X-GZIP"] {
+    for enc in ["gzip", "X-GZIP", "ZsTd"] {
+        let compress = |data: &[u8]| match enc {
+            "ZsTd" => zstd::bulk::compress(data, 3).unwrap(),
+            _ => gzip(data),
+        };
         let data = vec![4; 1024];
-        let wire = gzip(&data);
+        let wire = compress(&data);
         let mut h = header("content-encoding", enc);
         h.insert("content-length", wire.len().into());
         assert_eq!(
@@ -314,8 +326,9 @@ async fn frames() {
             );
         }
         for bad in [
-            gzip(&wire),
-            gzip(&[0x28, 0xb5, 0x2f, 0xfd, 0x20, 0, 1, 0, 0]),
+            compress(&wire),
+            compress(&gzip(b"hello")),
+            compress(&[0x28, 0xb5, 0x2f, 0xfd, 0x20, 0, 1, 0, 0]),
             [wire.clone(), vec![0]].concat(),
             wire.repeat(2),
             vec![1, 2, 3],
@@ -328,7 +341,7 @@ async fn frames() {
             );
         }
         for n in [1025, 65536] {
-            let bomb = gzip(&vec![0; n]);
+            let bomb = compress(&vec![0; n]);
             assert!(bomb.len() < 1024);
             assert_eq!(
                 reader
@@ -339,6 +352,41 @@ async fn frames() {
         }
     }
     assert_eq!(room.usage(), (0, 0, 0));
+}
+#[tokio::test]
+async fn zstd_stream() {
+    let room = Room::for_memory(0);
+    let read = |bytes: Vec<u8>| {
+        let reader = Reader::new(room.clone(), 1024);
+        async move {
+            reader
+                .read(&mut header("content-encoding", "zstd"), Body::from(bytes))
+                .await
+        }
+    };
+    // Single-segment frame written by libzstd 1.5.7.
+    let literal = vec![
+        0x28, 0xb5, 0x2f, 0xfd, 0x20, 3, 0x19, 0, 0, b'a', b'a', b'a',
+    ];
+    assert_eq!(read(literal.clone()).await.unwrap(), "aaa");
+    // Unknown content size. Stop expansion even without a declared length.
+    let bomb = zstd::stream::encode_all(&vec![0; 65536][..], 3).unwrap();
+    assert_eq!(read(bomb).await, Err(Error::TooLarge));
+    let huge = vec![0x28, 0xb5, 0x2f, 0xfd, 0, 0x99, 1, 0, 0];
+    assert_eq!(read(huge).await, Err(Error::TooLarge));
+    let mut bad_block = literal.clone();
+    bad_block[6] = 7;
+    assert_eq!(read(bad_block).await, Err(Error::Invalid));
+    assert_eq!(room.usage(), (0, 0, 0));
+    let tight = Room::new(MIB, 2 * MIB);
+    let reader = Reader::new(tight.clone(), 1024);
+    assert_eq!(
+        reader
+            .read(&mut header("content-encoding", "zstd"), Body::from(literal))
+            .await,
+        Err(Error::Full)
+    );
+    assert_eq!(tight.usage(), (0, 0, 0));
 }
 #[tokio::test(start_paused = true)]
 async fn read_deadline() {

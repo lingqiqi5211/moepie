@@ -67,6 +67,12 @@ Set `MOEPIE_BASELINE` to a 0.1.17 executable and run `cargo test --locked -p moe
 
 The 640 cases cover five authorities and five credential combinations (128 each), ten origins including absent, opaque, dotted and application origins (64 each), and four paths, methods and proxy states (160 each). Compare status, all `Access-Control-*` fields, `Vary` and `Retry-After`. A successful fake route responds 200, a missing path or unsupported method 404. A listed preflight can return 204. Real LAN peers are never contacted. Injected LAN, WSL and mapped addresses, malformed headers, file errors and throttle exhaustion have separate tests.
 
+## Compression choice
+
+`zstd` 0.13.3 provides both a single-frame streaming reader with a decoder window limit and the level-3 writer needed for Codex in 3c-4. Disable the default legacy and dictionary-builder features. The Rust wrapper is MIT-licensed and upstream Zstandard offers BSD-3-Clause. The local registry index also lists a September 2026 release of the wrapper (0.14). A pure Rust alternative such as `ruzstd` (MIT) avoids the native compilation step. Its release history and equivalent encoder and window controls could not be verified from this offline cache. The selected binding builds libzstd via `cc`, so a C toolchain is needed on both Windows and Linux. Both platforms already compile native dependencies. Cold build time for either candidate is unmeasured because the offline caches lack both distributions.
+
+`zstd_header_budget` covers single-segment sizes, window descriptors, truncation and the 512 MiB ceiling. `frames` and `zstd_stream` specify the end-to-end behavior, including streams with unknown content size. The binding and these zstd cases still require a build with the locked sources available.
+
 ## Intentional restrictions
 
 - Reject ambiguous or missing authorities, invalid or repeated origins, repeated credentials of one kind, repeated query keys and any query key on the key page or its data endpoint. Separate supported credential fields still work together. Never echo a rejected key suffix.
