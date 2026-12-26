@@ -114,10 +114,12 @@ creates the `moepie.service` user unit. On macOS it creates the
 selected environment values, including proxy settings. Treat the service
 file as private. Reinstall to refresh the executable and environment. The
 existing TLS pair is kept unless replaced or removed with `--no-tls`.
-If a `magpie` service exists, the installer writes the new file before stopping
-and removing the old service. A failure during that step leaves the new service
-file in place and stops installation. Check `daemon status` before retrying.
-The CLI checks the responding gateway's process ID against the service manager.
+The installer stops the previous service and waits for it to release the data
+folder. It keeps the old `magpie` file until the responding gateway's process
+ID matches the new service. If startup fails, it tries to restore the previous
+configuration and service. Check `daemon status` and follow the recovery
+instructions if the service manager refuses. Retry `daemon install` after an
+interruption to finish the replacement.
 
 - `daemon` and `daemon status` show the installed services and log locations.
 - `daemon start` and `daemon restart` operate on the new service.

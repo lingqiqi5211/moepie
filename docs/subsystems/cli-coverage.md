@@ -10,7 +10,11 @@ Unix also checks SIGTERM and lease release. Windows ends the private test job.
 `cli_tools.rs` exercises trusted service tool lookup. `cli_erase.rs` checks
 masked units and private startup diagnostics. The service tests exercise
 stable links, special characters, TLS reinstall, denied and degraded replies,
-unloaded launch agents and Windows cache aliases.
+unloaded launch agents and Windows cache aliases. `cli/handover.rs` fails or
+interrupts each installer step on both service managers and retries installation.
+`cli/approval.rs` substitutes an in-memory Windows registry. `cli/discovery.rs`
+checks malformed settings and exact interface ownership without opening sockets.
+`cli_erase.rs` also verifies the final path checks and case variants of Library.
 They pass a local metadata source and replace WSL discovery. Production service
 commands and user startup records are never exercised on the host. `cli_erase.rs`
 calls the filesystem adapter only inside a temporary home.
@@ -42,7 +46,7 @@ accepts a unit, plist or Run value, or how a login session displays a window.
 | `InstallWithWeb`, `WebNotInstalled`, `WebOptions`, `DaemonStatusPrintsPage`, `WebProxyLink`, `WebSamePort`, `TermuxOpenInBrowser` | The CLI parses the options and rejects page requests until the web interface ships. The service reinstall test protects an existing page unless explicitly removed. |
 | `autostart/Main`, `Set`, `BootScript`, `LaunchAgentLetsTheRelaunchLive`, `LaunchAgentNamesItsApp`, both `SetThenTruncatedRecordReadsAsOff` | `startup_records_on_four_platforms`, `startup_rejects_incomplete_records_and_preserves_the_mac_bundle`. T1 uses `serve` until the tray is available. |
 | `RefreshOlderLaunchAgent`, `EnabledFollowsTheSystemsSwitch`, `LegacyStatusAsksTheSystem` | Explicit `on` rewrites the record. Automatic refresh after desktop updates and native ServiceManagement approval queries need the macOS shell. |
-| `DisableReportsAKeyItCannotReach`, `EnabledUnreadableKeyIsNotOff`, `ClearApprovedMarkerReportsOneItCannotReach`, `SwitchedOffUnreadableOrAbsentMarkerIsNotOff`, `EnabledWithNoMarkerIsOn` | `replace_legacy_after_success_only_and_report_remove_failures` covers ordering and errors. Both Run names and StartupApproved markers are handled in `services/run.ps1`. Registry ACLs, marker handling and the no-window launcher need a disposable Windows login. |
+| `DisableReportsAKeyItCannotReach`, `EnabledUnreadableKeyIsNotOff`, `ClearApprovedMarkerReportsOneItCannotReach`, `SwitchedOffUnreadableOrAbsentMarkerIsNotOff`, `EnabledWithNoMarkerIsOn` | `replace_legacy_after_success_only_and_report_remove_failures` covers ordering and errors. Windows tests use an in-memory Run key and approval markers. Native ACLs and the no-window launcher need a disposable Windows login. |
 
 ## Logs, diagnostics and removal
 

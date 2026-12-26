@@ -15,6 +15,9 @@ such a folder intentionally, put a `.portable` file beside the executable.
 The extra checks for shared locations such as Downloads, Desktop and Documents
 still apply. An installed `magpie` tree remains discoverable.
 
+Each user account has one gateway service and one login startup entry.
+Uninstalling a portable copy also removes both entries for that account.
+
 Login environments can differ from a terminal. Check any directory warning
 from `autostart on` or `daemon install`, especially if your terminal exports
 `XDG_CONFIG_HOME`.
