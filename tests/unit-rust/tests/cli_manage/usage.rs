@@ -100,6 +100,11 @@ fn usage_period_aliases_rolling_windows_and_account_export() {
         let out = invoke(&s, &format!("usage {arg}"));
         assert!(out.starts_with(&format!("no calls {title} ·")), "{out}");
     }
+    for args in ["--last=", "--days=", "--days 2 --days=", "--days= --last="] {
+        assert!(invoke(&s, &format!("usage {args}")).starts_with("no calls last 30 days"));
+    }
+    assert!(invoke(&s, "usage --last= week").starts_with("no calls last 7 days"));
+    assert!(invoke(&s, "usage --days= --last 1h").starts_with("no calls last 1 hour"));
     record(
         &s,
         [
@@ -173,6 +178,7 @@ fn invalid_usage_does_not_open_a_store() {
         "usage --days 1 --last 1h",
         "usage --account blue",
         "usage --csv --account",
+        "usage --csv --account=blue",
         "usage month today",
         "usage yesterday",
     ] {

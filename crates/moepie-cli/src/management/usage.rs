@@ -13,22 +13,65 @@ use std::{
 };
 
 #[derive(clap::Args)]
+#[command(
+    after_help = "usage [--csv [--account NAME]] [--days N | --last DURATION] [today | 7d | 30d | all]"
+)]
 pub struct Arguments {
-    #[arg(long)]
+    #[arg(allow_hyphen_values = true)]
+    args: Vec<String>,
+}
+
+#[derive(Default)]
+struct Options {
     csv: bool,
-    #[arg(long, requires = "csv")]
     account: Option<String>,
-    #[arg(long, conflicts_with_all=["period","last"], action=clap::ArgAction::Append)]
-    days: Vec<String>,
-    #[arg(long, conflicts_with="period", action=clap::ArgAction::Append)]
-    last: Vec<String>,
-    #[arg(value_name = "today|7d|30d|all")]
+    days: Option<String>,
+    last: Option<String>,
     period: Option<String>,
 }
 
 impl Arguments {
+    pub(super) fn write(self, ctx: &Context<'_>, out: impl Write) -> io::Result<()> {
+        let mut args = self.args;
+        let mut opts = Options::default();
+        if let Some(index) = args.iter().position(|s| s == "--csv") {
+            args.remove(index);
+            opts.csv = true;
+        }
+        // The original account selector accepts a separate name only, even
+        // though the rolling window options also accept inline values.
+        if let Some(index) = args.iter().position(|s| s == "--account") {
+            if !opts.csv || index + 1 >= args.len() {
+                return Err(invalid());
+            }
+            opts.account = Some(args.remove(index + 1));
+            args.remove(index);
+        }
+        let mut iter = args.into_iter();
+        while let Some(word) = iter.next() {
+            let (flag, inline) = word
+                .split_once('=')
+                .map_or((word.as_str(), None), |(f, v)| (f, Some(v.to_owned())));
+            let slot = match flag {
+                "--days" => &mut opts.days,
+                "--last" => &mut opts.last,
+                _ if opts.period.is_none() => {
+                    opts.period = Some(word);
+                    continue;
+                }
+                _ => return Err(invalid()),
+            };
+            *slot =
+                Some(inline.or_else(|| iter.next()).ok_or_else(invalid)?).filter(|v| !v.is_empty());
+        }
+        opts.write(ctx, out)
+    }
+}
+
+impl Options {
     fn window(&self, now: Timestamp) -> io::Result<(Filter, String)> {
-        let rolling = match (self.days.last(), self.last.last()) {
+        let rolling = match (&self.days, &self.last) {
+            (Some(_), Some(_)) => return Err(invalid()),
             (Some(n), _) => {
                 let n = n.parse::<f64>().map_err(|_| invalid())?;
                 if !(0.0..=36500.).contains(&n) {
@@ -40,7 +83,7 @@ impl Arguments {
             _ => None,
         };
         if let Some(d) = rolling {
-            if d.is_zero() || d.as_nanos() > i64::MAX as u128 {
+            if self.period.is_some() || d.is_zero() || d.as_nanos() > i64::MAX as u128 {
                 return Err(invalid());
             }
             let from = now.checked_sub(d).map_err(|_| invalid())?;
