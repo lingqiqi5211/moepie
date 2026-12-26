@@ -149,6 +149,64 @@ async fn fixed_responses_updates_the_last_in_thread_pick() {
 }
 
 #[tokio::test]
+async fn off_tracks_the_native_or_translated_model_level() {
+    for (model, level) in [("b/off", "none"), ("b/m", "low"), ("b/n", "medium")] {
+        for path in ["/v1/responses", CHAT] {
+            let r = Rig::configured(&[OK], |p| p[1].models.push("off".into()), false).await;
+            let (input, expected) = if path == CHAT {
+                let mut input = request(model);
+                input["reasoning_effort"] = "none".into();
+                (input, "none")
+            } else {
+                (
+                    json!({"model":model,"input":"hi","reasoning":{"effort":"none"}}),
+                    level,
+                )
+            };
+            assert_eq!(r.post(path, input).await.status(), 200);
+            assert_eq!(
+                r.seen.lock().unwrap()[0].1["reasoning_effort"],
+                expected,
+                "{model} {path}"
+            );
+            assert_eq!(
+                super::cases::route(&r).tries[0].lane.effort,
+                expected,
+                "{model} {path}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn off_on_responses_and_small_message_budgets_follow_the_wire() {
+    let r = Rig::configured(
+        &[],
+        |p| {
+            p[1].models.push("off".into());
+            p[1].endpoints.responses = p[1].endpoints.chat.take();
+        },
+        false,
+    )
+    .await;
+    for (model, expected) in [("b/off", "none"), ("b/m", "low"), ("b/n", "medium")] {
+        let mut input = request(model);
+        input["reasoning_effort"] = "none".into();
+        let _ = r.post(CHAT, input).await;
+        let (_, sent) = r.seen.lock().unwrap().pop().unwrap();
+        assert_eq!(sent["reasoning"]["effort"], expected, "{model} {sent}");
+    }
+    let r = Rig::new(&[OK]).await;
+    let mut input = request("b/m:high");
+    input["thinking"] = json!({"type":"disabled"});
+    input["max_tokens"] = 1024.into();
+    let _ = r.post("/v1/messages", input).await;
+    let (_, sent) = r.seen.lock().unwrap().pop().unwrap();
+    assert!(sent.get("reasoning_effort").is_none(), "{sent}");
+    assert_eq!(super::cases::route(&r).tries[0].lane.effort, "");
+}
+
+#[tokio::test]
 async fn native_gemini_overrides_the_level_and_keeps_thoughts() {
     let r = Rig::configured(
         &[OK],

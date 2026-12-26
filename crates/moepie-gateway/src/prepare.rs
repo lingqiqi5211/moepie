@@ -120,10 +120,18 @@ pub(super) struct Options<'a> {
     pub supports_high: bool,
     pub effort: &'a str,
     pub fixed: bool,
+    pub levels: &'a [String],
     pub cache: Option<String>,
     pub zen: crate::zen_free::CatalogFacts,
 }
 impl Options<'_> {
+    fn translated_off(&self, original: Option<&str>) -> Option<String> {
+        if self.levels.iter().any(|s| s == "none") {
+            Some("none".into())
+        } else {
+            original.map(|_| moepie_core::catalog::nearest_effort("low", self.levels).into())
+        }
+    }
     pub(super) fn headers(&self, mut request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         for (name, value) in self.candidate.provider.request_headers(self.conversation()) {
             if !name.to_ascii_lowercase().starts_with("x-magpie-") {
@@ -243,6 +251,12 @@ fn rewrite(
                 ir.thinking = Some(opts.effort != "none");
             }
         }
+        if ir.thinking == Some(false) && matches!(dest, Protocol::Chat | Protocol::Responses) {
+            // Native JSON preserves explicit off. When converting, the IR
+            // reads none as low and the destination may advertise a real off
+            // level. Keep an absent level absent for disabled Messages.
+            ir.effort = opts.translated_off(ir.effort.as_deref());
+        }
         if matches!(dest, Protocol::Chat | Protocol::Responses) && ir.cache_key.is_none() {
             ir.cache_key.clone_from(&opts.cache);
         }
@@ -281,6 +295,31 @@ fn rewrite(
 
 use serde_json::value::{RawValue, to_raw_value};
 type Fields<'a> = std::collections::BTreeMap<String, &'a RawValue>;
+
+impl Prepared<'_> {
+    // Only an explicit off switch can turn into a different wire level (or
+    // no level at all). Skip opaque history, including file and tool data.
+    pub(super) fn off_level(&self) -> Option<String> {
+        let dest = self.delivery.dest;
+        if !matches!(dest, Protocol::Chat | Protocol::Responses) {
+            return None;
+        }
+        let fields: Fields<'_> = serde_json::from_slice(&self.body).ok()?;
+        let level = if dest == Protocol::Chat {
+            fields.get("reasoning_effort").copied()
+        } else {
+            fields.get("reasoning").and_then(|r| {
+                let value: Fields<'_> = serde_json::from_str(r.get()).ok()?;
+                value.get("effort").copied()
+            })
+        };
+        Some(
+            level
+                .and_then(|v| serde_json::from_str(v.get()).ok())
+                .unwrap_or_default(),
+        )
+    }
+}
 
 fn with_level(raw: Option<&&RawValue>, effort: &str) -> Option<Box<RawValue>> {
     let mut fields: Fields<'_> = match raw.map(|v| v.get()) {

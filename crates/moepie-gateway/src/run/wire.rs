@@ -141,7 +141,21 @@ impl Request {
         (level, fixed.is_some())
     }
     pub(super) fn effort(&self, c: &Candidate) -> String {
+        // Once a candidate is prepared, its wire level wins over the IR's
+        // normalized value. Before preparation the explicit off switch is
+        // authoritative for account selection.
+        if self.current.as_ref().is_some_and(|current| {
+            current.row.key == c.row.key && current.row.member.model == c.row.member.model
+        }) {
+            return self.row.effort.clone();
+        }
+        self.requested_effort(c)
+    }
+    fn requested_effort(&self, c: &Candidate) -> String {
         let (level, _) = self.override_effort(c);
+        if level.is_empty() && self.ir.thinking == Some(false) {
+            return "none".into();
+        }
         if level.is_empty() {
             return self.ir.effort.clone().unwrap_or_default();
         }
@@ -158,23 +172,33 @@ impl Request {
         }
     }
     pub(super) fn prepare<'a>(
-        &self,
+        &mut self,
         model: &'a Model,
         ask: &Ask<'_>,
         c: &Candidate,
         pending: Option<Pending>,
     ) -> Result<Prepared<'a>, Box<Response>> {
         let options = self.wire_options(c);
-        if let Some(body) = self.text_body(c) {
+        let off = self.ir.thinking == Some(false) || options.effort == "none";
+        let prepared = if let Some(body) = self.text_body(c) {
             let input = moepie_protocol::chat::Request::parse(body);
             let local = Ask {
                 body,
                 input: input.as_ref(),
                 ..*ask
             };
-            return prepare::prepare(&self.g, model, &local, pending, options);
-        }
-        prepare::prepare(&self.g, model, ask, pending, options)
+            prepare::prepare(&self.g, model, &local, pending, options)
+        } else {
+            prepare::prepare(&self.g, model, ask, pending, options)
+        }?;
+        self.row.effort = if off && prepared.encoding.translated {
+            prepared
+                .off_level()
+                .unwrap_or_else(|| self.requested_effort(c))
+        } else {
+            self.requested_effort(c)
+        };
+        Ok(prepared)
     }
     pub(super) fn wire_options<'a>(&'a self, c: &'a Candidate) -> prepare::Options<'a> {
         let (effort, fixed) = self.override_effort(c);
@@ -186,6 +210,9 @@ impl Request {
             // inferred effort from native thinking budgets.
             effort,
             fixed,
+            levels: self
+                .entry(c)
+                .map_or(&c.row.member.levels[..], |e| &e.model.efforts),
             supports_high: self.entry(c).is_some_and(|e| {
                 e.model
                     .efforts
