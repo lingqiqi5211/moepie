@@ -229,6 +229,9 @@ async fn scoped_classifier_respects_accounts_and_a_single_reservation() {
         if account {
             who.accounts = vec!["a/forbidden".into()];
         } else {
+            // Isolate the one-call budget from fallback between providers.
+            // Only a/m and the classifier a/n may use this key.
+            who.blocked_providers = vec!["b".into()];
             who.limits =
                 moepie_core::budget::Limits::read(Ok(br#"[{"period":"day","tokens":1}]"#)).unwrap();
         }
@@ -240,8 +243,12 @@ async fn scoped_classifier_respects_accounts_and_a_single_reservation() {
         r.tasks.push(task);
         let reply = r.post(CHAT, request("class")).await;
         assert_eq!(reply.status(), 200, "{}", reply.text().await.unwrap());
+        reply.bytes().await.unwrap();
         assert_eq!(r.keys(), [if account { "b1" } else { "a1" }]);
         assert_eq!(r.seen.lock().unwrap()[0].1["model"], "m");
+        if !account {
+            super::ledger::settled(&r, 2).await;
+        }
         r.gateway.services().shutdown().await.unwrap();
         let db = SqliteLedger::open(r.home.home()).unwrap();
         assert_eq!(db.totals(&Default::default()).unwrap().input, 8);
