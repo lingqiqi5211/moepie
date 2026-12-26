@@ -27,7 +27,7 @@ pub(super) const GUARDS: [(&str, &[u8]); 2] = [
 ];
 /// Whole files that a rollback can bring back with a newer sign-in.
 pub(super) const CREDENTIALS: [&str; 3] = ["logins.json", "plugin-auth.json", "mcp-signins.json"];
-const RUNTIME: &str = ".moepie-runtime";
+pub(super) const RUNTIME: &str = ".moepie-runtime";
 const GATE: &str = ".moepie-runtime/gate";
 pub(super) const RECEIPT: &str = "v2/migration.json";
 const LOG: &str = "usage.jsonl";
