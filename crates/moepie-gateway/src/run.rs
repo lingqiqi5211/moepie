@@ -219,7 +219,7 @@ impl Request {
                 .exchange(lane, &model, prepared, (&mut order, &mut alive))
                 .await
             {
-                ResultOf::Ready(ready) => return ready.deliver(self, &lane, &model).await,
+                ResultOf::Ready(ready) => return ready.deliver(self, &lane, &model, order).await,
                 ResultOf::Skip(reply) => {
                     local.get_or_insert(reply);
                     continue;

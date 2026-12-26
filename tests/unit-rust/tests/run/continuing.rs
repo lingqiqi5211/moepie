@@ -1,0 +1,234 @@
+//! A second upstream response belongs to the original client stream.
+use super::passing::wait_for;
+use super::*;
+
+const START: Step = (
+    200,
+    concat!(
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_a\",\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n"
+    ),
+);
+const HALF: Step = (
+    200,
+    concat!(
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_b\",\"usage\":{\"input_tokens\":6,\"output_tokens\":1}}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hel\"}}\n\n"
+    ),
+);
+const FINISH: Step = (
+    200,
+    concat!(
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_c\",\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello world\"}}\n\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\n",
+        "data: {\"type\":\"message_stop\"}\n\n"
+    ),
+);
+
+async fn messages(steps: &[Step]) -> Rig {
+    Rig::configured(
+        steps,
+        |p| {
+            let b = &mut p[1];
+            b.endpoints.anthropic = b.endpoints.chat.take();
+            b.routing.insert(
+                "maxConcurrency".into(),
+                serde_json::value::to_raw_value(&1).unwrap(),
+            );
+            b.billing.insert(
+                "budgets".into(),
+                serde_json::value::to_raw_value(&json!([{"period":"day","usd":1000}])).unwrap(),
+            );
+        },
+        true,
+    )
+    .await
+}
+fn responses() -> Value {
+    json!({"model":"b/m","input":"go","max_output_tokens":4096,"stream":true})
+}
+async fn stream(r: &Rig, path: &str, body: Value) -> String {
+    let reply = r.post(path, body).await;
+    assert_eq!(reply.status(), 200, "{:?}", r.keys());
+    reply.text().await.unwrap()
+}
+fn frames(text: &str) -> Vec<Value> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter_map(|s| serde_json::from_str(s).ok())
+        .collect()
+}
+#[tokio::test]
+async fn two_cuts_keep_one_response_and_one_usage_total() {
+    let r = messages(&[(400, "max_tokens limit 512"), START, HALF, FINISH]).await;
+    let text = wait_for(
+        &r,
+        stream(&r, "/v1/responses", responses()),
+        &[(2, 1), (3, 2)],
+    )
+    .await;
+    let events = frames(&text);
+    let deltas: String = events
+        .iter()
+        .filter(|e| e["type"] == "response.output_text.delta")
+        .map(|e| e["delta"].as_str().unwrap())
+        .collect();
+    assert_eq!(deltas, "hello world", "{text}");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["type"] == "response.created")
+            .count(),
+        1
+    );
+    for pair in events.windows(2) {
+        assert_eq!(
+            pair[1]["sequence_number"],
+            pair[0]["sequence_number"].as_u64().unwrap() + 1
+        );
+    }
+    let end = events.last().unwrap();
+    assert_eq!(end["type"], "response.completed");
+    assert_eq!(end["response"]["usage"]["input_tokens"], 18);
+    assert_eq!(end["response"]["usage"]["output_tokens"], 7);
+    assert_eq!(r.keys(), ["b1"; 4]);
+    {
+        let seen = r.seen.lock().unwrap();
+        for (_, body) in &seen[2..] {
+            assert_eq!(body["max_tokens"], 512);
+            let turns = body["messages"].as_array().unwrap();
+            assert_eq!(turns.len(), 2);
+            assert_eq!(turns[1]["content"][0]["text"], "hello");
+        }
+    }
+    r.idle();
+    r.gateway.services().shutdown().await.unwrap();
+    let conn = rusqlite::Connection::open(r.home.path("usage.sqlite3")).unwrap();
+    assert_eq!(ledger::holds(&conn), 0);
+    let db = SqliteLedger::open(r.home.home()).unwrap();
+    let row = db.request(1).unwrap().unwrap().record;
+    assert_eq!(
+        (row.input, row.output, row.status, row.tries),
+        (18, 7, 200, 4)
+    );
+    assert!(db.request(2).unwrap().is_none());
+    db.close().unwrap();
+}
+#[tokio::test]
+async fn refused_prefill_preserves_the_cut_and_disables_future_resume() {
+    let r = messages(&[START, (400, "does not support prefill"), START, FINISH]).await;
+    for i in 0..2 {
+        let send = stream(&r, "/v1/responses", responses());
+        let text = if i == 0 {
+            wait_for(&r, send, &[(1, 1)]).await
+        } else {
+            send.await
+        };
+        assert!(
+            text.contains("response.failed") && text.contains("hello"),
+            "{text}"
+        );
+        assert!(!text.contains("does not support prefill"));
+    }
+    assert_eq!(r.keys(), ["b1"; 3]);
+    r.idle();
+    r.gateway.services().shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn chat_prefix_keeps_message_blocks_and_uses_the_beta_root() {
+    let cut = (
+        200,
+        concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"plan\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n",
+            "data: {\"error\":{\"message\":\"stream reset\"}}\n\n"
+        ),
+    );
+    let finish = (
+        200,
+        concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"second\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"hello world\"}}]}\n\n",
+            "data: [DONE]\n\n"
+        ),
+    );
+    let r = Rig::configured(
+        &[cut, finish],
+        |p| p[1].models.push("deepseek-test".into()),
+        false,
+    )
+    .await;
+    let mut body = request("b/deepseek-test");
+    body["stream"] = true.into();
+    body["max_tokens"] = 4096.into();
+    let text = wait_for(&r, stream(&r, "/v1/messages", body), &[(1, 1)]).await;
+    let events = frames(&text);
+    let indices = |kind: &str| {
+        events
+            .iter()
+            .filter(|e| e["type"] == kind)
+            .map(|e| e["index"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(indices("content_block_start"), [0, 1], "{text}");
+    assert_eq!(indices("content_block_stop"), [0, 1]);
+    assert_eq!(events.last().unwrap()["type"], "message_stop");
+    assert!(!text.contains("second"));
+    let said: String = events
+        .iter()
+        .filter_map(|e| e["delta"]["text"].as_str())
+        .collect();
+    assert_eq!(said, "hello world");
+    let seen = r.seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].1["fixture_path"], "/v1/chat/completions");
+    assert_eq!(seen[1].1["fixture_path"], "/beta/chat/completions");
+    let tail = seen[1].1["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(tail["prefix"], true);
+    assert_eq!(tail["reasoning_content"], "plan");
+}
+
+#[tokio::test]
+async fn coded_error_after_text_cannot_resume() {
+    let error = (
+        200,
+        concat!(
+            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"visible\"}}\n\n",
+            "data: {\"type\":\"error\",\"error\":{\"code\":\"rejected\",\"message\":\"unavailable\"}}\n\n"
+        ),
+    );
+    let r = messages(&[error, FINISH]).await;
+    let text = stream(&r, "/v1/responses", responses()).await;
+    assert!(
+        text.contains("visible") && text.contains("response.failed"),
+        "{text}"
+    );
+    assert_eq!(r.keys(), ["b1"]);
+    r.gateway.services().shutdown().await.unwrap();
+}
+#[tokio::test]
+async fn held_effort_uses_only_the_status_from_the_event() {
+    let unnamed = (
+        200,
+        "data: {\"error\":{\"message\":\"Invalid reasoning_effort expected one of low, high\"}}\n\n",
+    );
+    let explicit = (
+        200,
+        "data: {\"error\":{\"status\":502,\"message\":\"Invalid reasoning_effort expected one of low, high\"}}\n\n",
+    );
+    for first in [unnamed, explicit] {
+        let r = Rig::new(&[first, OK]).await;
+        let mut body = request("a/m");
+        body["stream"] = true.into();
+        body["reasoning_effort"] = "none".into();
+        stream(&r, CHAT, body).await;
+        let retry = first == unnamed;
+        assert_eq!(r.keys(), if retry { ["a1", "a1"] } else { ["a1", "a2"] });
+        assert_eq!(
+            r.seen.lock().unwrap()[1].1["reasoning_effort"],
+            if retry { "low" } else { "none" }
+        );
+    }
+}

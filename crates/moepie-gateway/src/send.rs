@@ -138,6 +138,20 @@ impl Backend {
             .url()
             .clone()
     }
+    /// DeepSeek serves prefix completions beside the versioned API root.
+    pub fn prefix_api(&mut self) {
+        let Self::Http(builder, _) = self;
+        let (client, request) = builder.try_clone().expect("buffered").build_split();
+        let mut req = request.expect("validated endpoint");
+        let path = req.url().path();
+        if let Some(root) = path.strip_suffix("/chat/completions")
+            && !root.ends_with("/beta")
+        {
+            let path = format!("{}/beta/chat/completions", root.trim_end_matches("/v1"));
+            req.url_mut().set_path(&path);
+            *builder = reqwest::RequestBuilder::from_parts(client, req);
+        }
+    }
     pub fn betas(&self, wire: moepie_protocol::Protocol) -> Vec<String> {
         if wire != moepie_protocol::Protocol::Messages {
             return vec![];

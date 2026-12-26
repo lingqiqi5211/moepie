@@ -2,7 +2,7 @@
 use axum::{
     Router,
     body::{Body, Bytes},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
 use moepie_core::{
@@ -25,6 +25,8 @@ use tokio::{net::TcpListener, task::JoinHandle};
 
 #[path = "run/cases.rs"]
 mod cases;
+#[path = "run/continuing.rs"]
+mod continuing;
 #[path = "run/edges.rs"]
 mod edges;
 #[path = "run/images.rs"]
@@ -199,7 +201,7 @@ impl Rig {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let sink = seen.clone();
         let steps = Arc::new(Mutex::new(VecDeque::from(steps.to_vec())));
-        let app = Router::new().fallback(move |headers: HeaderMap, body: Bytes| {
+        let app = Router::new().fallback(move |uri: Uri, headers: HeaderMap, body: Bytes| {
             assert!(headers.keys().all(|k| !k.as_str().starts_with("x-magpie-")));
             let key = headers
                 .get("authorization")
@@ -211,6 +213,9 @@ impl Rig {
                 assert!(String::from_utf8_lossy(&body).contains("12345678901234567890123"));
             }
             let mut input: Value = serde_json::from_slice(&body).unwrap();
+            if input["model"] == "deepseek-test" {
+                input["fixture_path"] = uri.path().into();
+            }
             if let Some(v) = headers.get("x-count-proof") {
                 input["fixture_header"] = v.to_str().unwrap().into();
             }

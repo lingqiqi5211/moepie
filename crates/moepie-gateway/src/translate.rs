@@ -165,6 +165,22 @@ impl Codec {
     }
 }
 
+pub(super) fn continuation(
+    ask: &crate::chat::Ask<'_>,
+    dest: Protocol,
+    options: (
+        Tools,
+        reply::Repairs,
+        Option<moepie_protocol::quirks::zen_free::Events>,
+    ),
+    provider: &Provider,
+) -> Translation {
+    let (Codec::Cross(codec), _) = Codec::new(ask, dest, options, provider) else {
+        unreachable!("only translated streams continue")
+    };
+    *codec
+}
+
 struct Input {
     source: reqwest::Response,
     first: Option<Bytes>,

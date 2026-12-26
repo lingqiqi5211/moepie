@@ -1,5 +1,6 @@
 //! One visit owns its edits. A delayed return is a fresh visit, retaining
 //! only the outer loop's room and update decisions for this account/model.
+mod continuing;
 mod edits;
 use super::*;
 use crate::{
@@ -22,12 +23,21 @@ pub(super) struct Ready<'a> {
     pub vendor: Vendor,
 }
 impl Ready<'_> {
-    pub(super) async fn deliver(self, call: Request, lane: &Lane<'_>, model: &Model) -> Response {
+    pub(super) async fn deliver(
+        self,
+        call: Request,
+        lane: &Lane<'_>,
+        model: &Model,
+        order: Order,
+    ) -> Response {
         let name = call.outward(model, lane.ask);
         let ask = Ask {
             model: &name,
             ..*lane.ask
         };
+        if continuing::eligible(&self, &ask) {
+            return continuing::open(self, call, lane, &ask, order);
+        }
         let delivery = self.prepared.delivery;
         let done = self
             .edits

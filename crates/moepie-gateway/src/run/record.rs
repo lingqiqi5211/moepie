@@ -149,13 +149,22 @@ impl Request {
         self.permit = None;
         self.current = None;
     }
-    fn end_detail(&mut self, status: u16) {
+    pub(super) fn end_detail(&mut self, status: u16) {
         if let Some(last) = self.row.attempts.last_mut()
             && last.status.is_none()
         {
             last.status = Some(status);
             last.elapsed_ms = self.attempt.elapsed().as_millis().min(u32::MAX as u128) as u32;
         }
+    }
+    // A continuation has its own trace attempt but shares the final usage row.
+    pub(super) fn cut_attempt(&mut self) {
+        self.end_detail(502);
+        self.trace.as_mut().unwrap().end_attempt(ResultInfo {
+            status: 502,
+            fail: Some(trace::Failure::Cut),
+            ..Default::default()
+        });
     }
     pub(super) fn failed(&mut self, f: &Failure, retry: bool) {
         self.end_detail(f.status);
