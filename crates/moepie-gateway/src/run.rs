@@ -213,32 +213,13 @@ impl Request {
                     continue;
                 }
             };
-            use passing::{Lane, Ready, ResultOf};
+            use passing::{Lane, ResultOf};
             let lane = Lane { c: &c, ask: &ask };
             let mut failure = match self
                 .exchange(lane, &model, prepared, (&mut order, &mut alive))
                 .await
             {
-                ResultOf::Ready(ready) => {
-                    let Ready {
-                        pass,
-                        prepared,
-                        edits,
-                        vendor,
-                    } = *ready;
-                    let name = self.outward(&model, &ask);
-                    let done = edits.completion(self, &c, prepared.delivery.dest, vendor);
-                    return crate::deliver::finish(
-                        pass,
-                        prepared.delivery,
-                        &Ask {
-                            model: &name,
-                            ..ask
-                        },
-                        done,
-                    )
-                    .await;
-                }
+                ResultOf::Ready(ready) => return ready.deliver(self, &lane, &model).await,
                 ResultOf::Skip(reply) => {
                     local.get_or_insert(reply);
                     continue;

@@ -9,6 +9,7 @@ use crate::{
 use edits::Edits;
 use moepie_core::providers::Model;
 
+#[derive(Clone, Copy)]
 pub(super) struct Lane<'a> {
     pub c: &'a Candidate,
     pub ask: &'a Ask<'a>,
@@ -20,6 +21,21 @@ pub(super) struct Ready<'a> {
     pub edits: Edits,
     pub vendor: Vendor,
 }
+impl Ready<'_> {
+    pub(super) async fn deliver(self, call: Request, lane: &Lane<'_>, model: &Model) -> Response {
+        let name = call.outward(model, lane.ask);
+        let ask = Ask {
+            model: &name,
+            ..*lane.ask
+        };
+        let delivery = self.prepared.delivery;
+        let done = self
+            .edits
+            .completion(call, lane.c, delivery.dest, self.vendor);
+        crate::deliver::finish(self.pass, delivery, &ask, done).await
+    }
+}
+
 pub(super) enum ResultOf<'a> {
     Ready(Box<Ready<'a>>),
     Failed(Box<Failure>),
