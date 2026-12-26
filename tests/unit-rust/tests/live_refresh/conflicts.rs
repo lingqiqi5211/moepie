@@ -128,7 +128,7 @@ fn only_revision_conflicts_get_two_retries_and_save_errors_are_visible() {
     ] {
         assert_eq!(
             retry_conflicts(Err(error.into()), || panic!("unexpected retry")),
-            Err(ListError::Provider)
+            Err(ListError::Provider(None))
         );
     }
     let mut count = 0;
@@ -137,7 +137,7 @@ fn only_revision_conflicts_get_two_retries_and_save_errors_are_visible() {
         Err(ProviderError::Conflict.into())
     });
     assert_eq!(count, 2);
-    assert_eq!(failed, Err(ListError::Provider));
+    assert_eq!(failed, Err(ListError::Provider(None)));
     let mut attempts = 0;
     let success = retry_conflicts(Err(ProviderError::Conflict.into()), || {
         attempts += 1;

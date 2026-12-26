@@ -60,6 +60,10 @@ fn a_committed_provider_keeps_its_listing_during_shutdown() {
     );
 }
 
+fn failure_ids(errors: &HashMap<String, FailedSave>) -> std::collections::BTreeSet<&str> {
+    errors.keys().map(String::as_str).collect()
+}
+
 #[tokio::test]
 async fn disabled_rows_never_allocate_a_schedule() {
     use moepie_core::{clock::SystemClock, gateway_settings::Inputs};
@@ -88,6 +92,9 @@ async fn disabled_rows_never_allocate_a_schedule() {
         assert_eq!(Schedule::interval(&account, Timestamp::UNIX_EPOCH), None);
         file.insert(account).unwrap();
     }
+    let backup = root.join("v2/providers.json.bak");
+    std::fs::remove_file(&backup).unwrap();
+    std::fs::create_dir(backup).unwrap();
     let runtime = Runtime::open(&root, Arc::new(SystemClock)).unwrap();
     let (_sender, mut stop) = watch::channel(());
     let lists = spawn_blocking(move || {
@@ -108,22 +115,15 @@ async fn disabled_rows_never_allocate_a_schedule() {
                 errors
                     .listings
                     .insert(id.into(), FailedSave { previous: None });
-                errors.providers.insert(id.into());
+                errors
+                    .providers
+                    .insert(id.into(), FailedSave { previous: None });
             }
         });
         lists.beat(&runtime, &mut stop, &Notify::new(), &report);
         let errors = report.failures.lock().unwrap();
-        let expected =
-            std::collections::HashSet::from(["account".to_owned(), "enabled".to_owned()]);
-        assert_eq!(
-            errors
-                .listings
-                .keys()
-                .cloned()
-                .collect::<std::collections::HashSet<_>>(),
-            expected
-        );
-        assert_eq!(errors.providers, expected);
+        assert_eq!(failure_ids(&errors.listings), ["enabled"].into());
+        assert_eq!(failure_ids(&errors.providers), ["enabled"].into());
         lists
     })
     .await
@@ -133,6 +133,108 @@ async fn disabled_rows_never_allocate_a_schedule() {
     assert!(lists.schedules.contains_key("account"));
     assert!(lists.schedules.contains_key("enabled"));
     assert!(!lists.schedules.contains_key("disabled"));
+}
+
+fn failing_store(root: &std::path::Path, now: Timestamp) -> Runtime {
+    use moepie_core::{catalog::Model, gateway_settings::Inputs};
+    struct Fixed(Timestamp);
+    impl Clock for Fixed {
+        fn now(&self) -> Timestamp {
+            self.0
+        }
+    }
+    Inputs::initialize(root, Default::default()).unwrap();
+    let dir = root.join("v2");
+    let file = ProviderFile::open(&dir.join("providers.json")).unwrap();
+    for id in ["no-key", "facts", "waiting"] {
+        let mut p = ProviderSettings::new(id);
+        p.decide = Some("https://openrouter.ai/api/v1".into());
+        if id != "no-key" {
+            p.add_key("test-only", None).unwrap();
+        }
+        file.insert(p).unwrap();
+    }
+    for id in ["fresh", "unchanged", "stale", "mixed"] {
+        let mut p = ProviderSettings::new(id);
+        p.endpoints.chat = Some("http://127.0.0.1/v1".into());
+        p.discovery.insert(
+            "refreshEvery".into(),
+            serde_json::value::to_raw_value("24h").unwrap(),
+        );
+        file.insert(p).unwrap();
+    }
+    let backup = dir.join("providers.json.bak");
+    std::fs::remove_file(&backup).unwrap();
+    std::fs::create_dir(&backup).unwrap();
+    for (id, at) in [
+        ("fresh", now),
+        ("mixed", now),
+        ("unchanged", now - SECOND),
+        ("stale", Timestamp::UNIX_EPOCH),
+        ("facts", now - SECOND),
+    ] {
+        LiveCache::new(&dir, id)
+            .store(Live {
+                fetched_at: Some(at.to_string()),
+                models: vec![Model {
+                    id: "saved".into(),
+                    context: 8192,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    Runtime::open(root, Arc::new(Fixed(now))).unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn repairs_and_lost_readiness_retire_only_resolved_errors() {
+    let root = std::env::temp_dir().join(format!("live-errors-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let now = Timestamp::UNIX_EPOCH + SECOND * 100_000;
+    let runtime = failing_store(&root, now);
+    let (_sender, mut stop) = watch::channel(());
+    let report = Reports::default();
+    let mut lists = Lists {
+        regular: Some(Instant::now() + LIST_CHECK),
+        ..Default::default()
+    };
+    let frame = runtime.pin();
+    let waiting = frame.generation.providers.get("waiting").unwrap();
+    // Consume the initial attempt without dispatching a request.
+    assert!(
+        lists
+            .schedules
+            .entry("waiting".into())
+            .or_default()
+            .initial_due(waiting, None, true, now)
+    );
+    report.update(&runtime, |errors| {
+        for p in &frame.generation.providers.providers {
+            let previous = Some(if p.id == "mixed" { now } else { now - SECOND });
+            errors
+                .providers
+                .insert(p.id.clone(), FailedSave { previous });
+            errors.listings.insert(
+                p.id.clone(),
+                FailedSave {
+                    previous: Some(now - SECOND),
+                },
+            );
+        }
+    });
+    lists.beat(&runtime, &mut stop, &Notify::new(), &report);
+    std::fs::remove_dir_all(root).unwrap();
+    let errors = report.failures.lock().unwrap();
+    assert_eq!(
+        failure_ids(&errors.providers),
+        ["mixed", "waiting", "unchanged", "stale"].into()
+    );
+    assert_eq!(
+        failure_ids(&errors.listings),
+        ["waiting", "unchanged", "stale"].into()
+    );
 }
 
 #[tokio::test(start_paused = true)]

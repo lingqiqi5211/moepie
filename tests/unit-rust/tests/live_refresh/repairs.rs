@@ -166,7 +166,10 @@ async fn blocked_provider_backup_reports_the_missed_addition_without_rewinding()
     let root = dir.path();
     let (tcp, base) = listener().await;
     let file = setup(root);
-    file.insert(provider("p", &base)).unwrap();
+    let mut p = provider("p", &base);
+    p.discovery
+        .insert("refreshEvery".into(), to_raw_value("24h").unwrap());
+    file.insert(p).unwrap();
     let mut end = provider("end", &base);
     end.discovery.remove("autoInclude");
     file.insert(end).unwrap();
@@ -199,9 +202,28 @@ async fn blocked_provider_backup_reports_the_missed_addition_without_rewinding()
         problems.borrow().as_deref(),
         Some("cannot save provider settings, new models were not automatically added")
     );
-    fs::remove_dir(backup).unwrap();
-    next_beat(601, || gate.seen.lock().unwrap().len() >= 4).await;
+    let path = root.join("v2/providers.json");
+    let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+    // The new cache written by the failed pair is not an external repair.
+    next_beat(601, || gate.seen.lock().unwrap().len() == 3).await;
+    assert_eq!(
+        problems.borrow().as_deref(),
+        Some("cannot save provider settings, new models were not automatically added")
+    );
+    fs::remove_dir(&backup).unwrap();
+    next_beat(601, || gate.seen.lock().unwrap().len() == 4).await;
     finish(server, workers).await;
+    assert_eq!(
+        *gate.seen.lock().unwrap(),
+        [
+            "/p/v1/models",
+            "/end/v1/models",
+            "/end/v1/models",
+            "/end/v1/models"
+        ]
+    );
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), stamp);
+    assert!(!backup.exists());
     assert_eq!(file.reload().unwrap().get("p").unwrap().models, ["gpt-4"]);
     assert_eq!(*problems.borrow(), None);
 }

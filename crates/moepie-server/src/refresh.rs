@@ -112,7 +112,7 @@ struct Failures {
     assembly: Option<String>,
     metadata: Option<FailedSave>,
     listings: HashMap<String, FailedSave>,
-    providers: std::collections::HashSet<String>,
+    providers: HashMap<String, FailedSave>,
 }
 struct Reports {
     failures: Mutex<Failures>,
@@ -127,21 +127,61 @@ impl Default for Reports {
     }
 }
 impl Reports {
-    fn clear_repaired(
-        &self,
-        runtime: &Runtime,
-        p: &ProviderSettings,
-        last: Option<Timestamp>,
-        now: Timestamp,
-    ) {
-        let failure = self.failures.lock().unwrap().listings.get(&p.id).copied();
-        if failure.is_some_and(|error| error.replaced(last))
-            && !Schedule::default().list_due(p, last, now)
-        {
-            self.update(runtime, |errors| {
-                errors.listings.remove(&p.id);
-            });
+    fn start_beat(&self, runtime: &Runtime, providers: &moepie_core::providers::ProviderSet) {
+        // One settings file for all providers. Probe it at most once per beat,
+        // outside the report lock and only while a settings error is pending.
+        let pending = !self.failures.lock().unwrap().providers.is_empty();
+        let writable = pending
+            && ProviderFile::check_writable(&runtime.root.join("v2/providers.json")).is_ok();
+        let now = runtime.clock.now();
+        self.update(runtime, |errors| {
+            let active = |id: &String| {
+                providers.get(id).is_some_and(|p| {
+                    p.enabled && (Schedule::initial_only(p) || Schedule::interval(p, now).is_some())
+                })
+            };
+            errors.listings.retain(|id, _| active(id));
+            errors.providers.retain(|id, _| !writable && active(id));
+        });
+    }
+
+    fn clear_repaired(&self, runtime: &Runtime, p: &ProviderSettings, primary: Option<&Live>) {
+        let (listing, provider) = {
+            let errors = self.failures.lock().unwrap();
+            (
+                errors.listings.get(&p.id).copied(),
+                errors.providers.get(&p.id).copied(),
+            )
+        };
+        if listing.is_none() && provider.is_none() {
+            return;
         }
+        // Ignore backoff, which can suppress a request even though the
+        // original problem is unresolved. Initial-only rows also need facts.
+        let now = runtime.clock.now();
+        let last = primary.and_then(Live::timestamp);
+        let mut schedule = Schedule::default();
+        let (clear_listing, clear_provider) = if Schedule::initial_only(p) {
+            let done = !schedule.initial_due(p, primary, p.ready(now), now);
+            (done, done)
+        } else {
+            if schedule.list_due(p, last, now) {
+                return;
+            }
+            let replaced = |failure: FailedSave| failure.replaced(last);
+            (
+                listing.is_some_and(replaced),
+                provider.is_some_and(replaced),
+            )
+        };
+        self.update(runtime, |errors| {
+            if clear_listing {
+                errors.listings.remove(&p.id);
+            }
+            if clear_provider {
+                errors.providers.remove(&p.id);
+            }
+        });
     }
     fn update(&self, runtime: &Runtime, change: impl FnOnce(&mut Failures)) {
         let now = runtime.clock.now();
@@ -332,16 +372,7 @@ impl Lists {
     fn beat(&mut self, runtime: &Runtime, stop: &mut Stop, wake: &Notify, report: &Reports) {
         let providers = runtime.pin().generation.providers.clone();
         self.retain_current(&providers);
-        let now = runtime.clock.now();
-        report.update(runtime, |errors| {
-            let active = |id: &String| {
-                providers.get(id).is_some_and(|p| {
-                    p.enabled && (Schedule::initial_only(p) || Schedule::interval(p, now).is_some())
-                })
-            };
-            errors.listings.retain(|id, _| active(id));
-            errors.providers.retain(active);
-        });
+        report.start_beat(runtime, &providers);
         let regular = self.regular.is_none_or(|at| Instant::now() >= at);
         if regular {
             self.regular = Some(Instant::now() + LIST_CHECK);
@@ -369,6 +400,11 @@ impl Lists {
             let now = runtime.clock.now();
             let loaded = cache.load().ok().flatten();
             let old = loaded.as_ref().map(|v| v.value.as_ref());
+            let primary = loaded
+                .as_ref()
+                .filter(|v| v.problem.is_none())
+                .map(|v| v.value.as_ref());
+            report.clear_repaired(runtime, p, primary);
             if Schedule::initial_only(p) && loaded.as_ref().is_some_and(|v| v.problem.is_some()) {
                 // A failed repair stays visible via the frame. Retry on the
                 // regular beat, without using this damage to trigger a fetch.
@@ -381,12 +417,8 @@ impl Lists {
             let first = s.initial_due(p, old, p.ready(now), now);
             // A backup is still the auto-include baseline, but its timestamp
             // must not postpone repair. Schedule retains the attempt backoff.
-            let last = loaded
-                .as_ref()
-                .filter(|v| v.problem.is_none())
-                .and_then(|v| v.value.timestamp());
+            let last = primary.and_then(Live::timestamp);
             if !(first || regular && s.list_due(p, last, now)) {
-                report.clear_repaired(runtime, p, last, now);
                 continue;
             }
             match refresh_list(runtime, &frame, p, old, stop) {
@@ -402,10 +434,14 @@ impl Lists {
                         .listings
                         .insert(p.id.clone(), FailedSave { previous: last });
                 }),
-                Err(ListError::Provider) => {
+                Err(ListError::Provider(written)) => {
+                    // Do not mistake the pair's own save for an external repair.
+                    let previous = written.or(last);
                     report.update(runtime, |errors| {
                         errors.listings.remove(&p.id);
-                        errors.providers.insert(p.id.clone());
+                        errors
+                            .providers
+                            .insert(p.id.clone(), FailedSave { previous });
                     });
                     wake.notify_one();
                 }

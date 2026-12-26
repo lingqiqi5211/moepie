@@ -5,7 +5,8 @@ use super::*;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ListError {
     Fetch(FetchError),
-    Provider,
+    /// Timestamp committed by this pair, if the listing was already saved.
+    Provider(Option<Timestamp>),
     Revision,
 }
 impl From<FetchError> for ListError {
@@ -17,7 +18,7 @@ impl From<ProviderError> for ListError {
     fn from(error: ProviderError) -> Self {
         match error.kind() {
             ProviderError::Conflict => Self::Revision,
-            ProviderError::Io | ProviderError::Backup | ProviderError::Busy => Self::Provider,
+            ProviderError::Io | ProviderError::Backup | ProviderError::Busy => Self::Provider(None),
             _ => Self::Fetch(FetchError::Conflict),
         }
     }
@@ -76,7 +77,10 @@ pub(super) fn refresh_list(
         old,
         result: &result,
     };
-    commit_pair(stop, save, || pending.apply(&file, &latest))
+    commit_pair(stop, save, || match pending.apply(&file, &latest) {
+        Err(ListError::Provider(_)) => Err(ListError::Provider(result.live.timestamp())),
+        other => other,
+    })
 }
 
 struct Pending<'a> {
@@ -100,7 +104,9 @@ impl Pending<'_> {
         retry_conflicts(apply(self.p, latest).map_err(Into::into), || {
             // Drain a started pair even on shutdown. Reload also evaluates
             // temporary stops, and ProviderFile::update still checks the revision.
-            self.runtime.reload().map_err(|_| ListError::Provider)?;
+            self.runtime
+                .reload()
+                .map_err(|_| ListError::Provider(None))?;
             let frame = self.runtime.pin();
             let row = frame
                 .generation
@@ -160,7 +166,7 @@ fn retry_conflicts(
         result = retry();
     }
     match result {
-        Err(ListError::Revision) => Err(ListError::Provider),
+        Err(ListError::Revision) => Err(ListError::Provider(None)),
         other => other,
     }
 }
