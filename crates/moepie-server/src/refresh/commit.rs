@@ -1,0 +1,168 @@
+//! Commit a validated listing before applying the model delta. Only a
+//! conflicting provider edit after that commit can cause a local retry.
+use super::*;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ListError {
+    Fetch(FetchError),
+    Provider,
+    Revision,
+}
+impl From<FetchError> for ListError {
+    fn from(error: FetchError) -> Self {
+        Self::Fetch(error)
+    }
+}
+impl From<ProviderError> for ListError {
+    fn from(error: ProviderError) -> Self {
+        match error.kind() {
+            ProviderError::Conflict => Self::Revision,
+            ProviderError::Io | ProviderError::Backup | ProviderError::Busy => Self::Provider,
+            _ => Self::Fetch(FetchError::Conflict),
+        }
+    }
+}
+
+pub(super) fn refresh_list(
+    runtime: &Runtime,
+    frame: &Frame,
+    p: &ProviderSettings,
+    old: Option<&Live>,
+    stop: &mut Stop,
+) -> Result<(), ListError> {
+    let fetcher = Fetcher::new(frame.connections.clients.as_ref());
+    let fetch = fetcher.fetch(p, &frame.db, old, runtime.clock.now());
+    let result = run(stop, timeout(LIST_CHECK, fetch))
+        .ok_or(FetchError::Conflict)?
+        .map_err(|_| FetchError::Timeout)??;
+    let latest = current_frame(runtime, frame, stop)?;
+    let dir = runtime.root.join("v2");
+    let cache = LiveCache::new(&dir, &p.id);
+    let baseline = cache
+        .load()
+        .ok()
+        .flatten()
+        .and_then(|v| v.value.timestamp());
+    let now = runtime.clock.now();
+    if baseline != old.and_then(Live::timestamp)
+        || frame.deadline().is_some_and(|at| at <= now)
+        || latest
+            .generation
+            .providers
+            .get(&p.id)
+            .is_none_or(|row| !row.enabled || row.revision() != p.revision())
+    {
+        return Err(FetchError::Conflict.into());
+    }
+    // Never serialize the filtered runtime set or edit isolated rows.
+    let save = || cache.store(result.live.clone());
+    let file = match ProviderFile::open(&dir.join("providers.json")) {
+        Ok(file) => file,
+        Err(ProviderError::Invalid | ProviderError::Field { .. }) if !latest.skipped.is_empty() => {
+            return commit_pair(stop, save, || Ok(()));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if file
+        .snapshot()
+        .get(&p.id)
+        .is_none_or(|row| row.revision() != p.revision())
+    {
+        return Err(FetchError::Conflict.into());
+    }
+    let pending = Pending {
+        runtime,
+        p,
+        old,
+        result: &result,
+    };
+    commit_pair(stop, save, || pending.apply(&file, &latest))
+}
+
+struct Pending<'a> {
+    runtime: &'a Runtime,
+    p: &'a ProviderSettings,
+    old: Option<&'a Live>,
+    result: &'a Refresh,
+}
+
+impl Pending<'_> {
+    fn apply(&self, file: &ProviderFile, latest: &Frame) -> Result<(), ListError> {
+        let apply = |p: &ProviderSettings, frame: &Frame| {
+            self.result.apply(
+                file,
+                p,
+                self.old,
+                &frame.generation.settings.preferences,
+                &frame.db,
+            )
+        };
+        retry_conflicts(apply(self.p, latest).map_err(Into::into), || {
+            // Drain a started pair even on shutdown. Reload also evaluates
+            // temporary stops, and ProviderFile::update still checks the revision.
+            self.runtime.reload().map_err(|_| ListError::Provider)?;
+            let frame = self.runtime.pin();
+            let row = frame
+                .generation
+                .providers
+                .get(&self.p.id)
+                .ok_or(FetchError::Conflict)?;
+            if !Arc::ptr_eq(&frame.connections, &latest.connections)
+                || !compatible(self.p, row)
+                || frame
+                    .generation
+                    .catalog
+                    .listing(&row.id)
+                    .and_then(|l| l.fetched_at)
+                    != self.result.live.timestamp()
+            {
+                return Err(FetchError::Conflict.into());
+            }
+            apply(row, &frame).map_err(Into::into)
+        })
+    }
+}
+
+fn compatible(before: &ProviderSettings, row: &ProviderSettings) -> bool {
+    row.enabled
+        && row.endpoints == before.endpoints
+        && row.decide == before.decide
+        && row.proxy == before.proxy
+        && row
+            .keys
+            .iter()
+            .map(|k| (&k.id, row.proxy_for(k)))
+            .eq(before.keys.iter().map(|k| (&k.id, before.proxy_for(k))))
+}
+
+fn retry_conflicts(
+    mut result: Result<(), ListError>,
+    mut retry: impl FnMut() -> Result<(), ListError>,
+) -> Result<(), ListError> {
+    for _ in 0..2 {
+        if result != Err(ListError::Revision) {
+            return result;
+        }
+        result = retry();
+    }
+    match result {
+        Err(ListError::Revision) => Err(ListError::Provider),
+        other => other,
+    }
+}
+
+pub(super) fn commit_pair(
+    stop: &Stop,
+    save: impl FnOnce() -> Result<(), FetchError>,
+    apply: impl FnOnce() -> Result<(), ListError>,
+) -> Result<(), ListError> {
+    if stopping(stop) {
+        return Err(FetchError::Conflict.into());
+    }
+    save()?;
+    apply()
+}
+
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/tests/live_refresh/conflicts.rs"]
+mod conflicts;

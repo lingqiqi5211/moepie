@@ -1,15 +1,17 @@
 //! Owned by the serving listener only. No task starts on a configuration read.
+mod commit;
 use crate::live::{Frame, Runtime};
+use commit::{ListError, refresh_list};
 use moepie_core::{
     catalog::{
         FIRST_LIST_CHECK, FetchError, Fetcher, LIST_CHECK, Live, LiveCache, METADATA_CHECK,
-        MetadataCache, Schedule,
+        MetadataCache, Refresh, Schedule,
     },
     clock::{Clock, Timestamp},
     providers::{ProviderError, ProviderFile, ProviderSettings, ProviderStore},
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     future::Future,
     sync::{Arc, Mutex},
     time::Duration,
@@ -95,11 +97,22 @@ fn stopping(stop: &Stop) -> bool {
 }
 
 // One report per worker, so a clean poll cannot hide an outstanding write failure.
+#[derive(Clone, Copy)]
+struct FailedSave {
+    previous: Option<Timestamp>,
+}
+impl FailedSave {
+    fn replaced(self, current: Option<Timestamp>) -> bool {
+        current.is_some() && current != self.previous
+    }
+}
+
 #[derive(Default)]
 struct Failures {
     assembly: Option<String>,
-    metadata: bool,
-    listings: HashSet<String>,
+    metadata: Option<FailedSave>,
+    listings: HashMap<String, FailedSave>,
+    providers: std::collections::HashSet<String>,
 }
 struct Reports {
     failures: Mutex<Failures>,
@@ -114,16 +127,45 @@ impl Default for Reports {
     }
 }
 impl Reports {
+    fn clear_repaired(
+        &self,
+        runtime: &Runtime,
+        p: &ProviderSettings,
+        last: Option<Timestamp>,
+        now: Timestamp,
+    ) {
+        let failure = self.failures.lock().unwrap().listings.get(&p.id).copied();
+        if failure.is_some_and(|error| error.replaced(last))
+            && !Schedule::default().list_due(p, last, now)
+        {
+            self.update(runtime, |errors| {
+                errors.listings.remove(&p.id);
+            });
+        }
+    }
     fn update(&self, runtime: &Runtime, change: impl FnOnce(&mut Failures)) {
+        let now = runtime.clock.now();
         let mut errors = self.failures.lock().unwrap();
         change(&mut errors);
         let frame = runtime.pin();
+        // Do not use the worker's retry timer to infer freshness. A failed
+        // write can leave a readable but stale primary throughout backoff.
+        if errors
+            .metadata
+            .is_some_and(|error| error.replaced(frame.fetched))
+            && !Schedule::default().metadata_due(frame.fetched, !frame.has_labs, now)
+        {
+            errors.metadata = None;
+        }
         let mut messages = Vec::new();
         messages.extend(errors.assembly.as_deref());
         if !frame.skipped.is_empty() {
-            messages.push("invalid provider rows, some provider changes may be deferred");
+            messages.push("invalid provider rows, new models were not automatically added");
         }
-        if frame.metadata_problem || errors.metadata {
+        if !errors.providers.is_empty() {
+            messages.push("cannot save provider settings, new models were not automatically added");
+        }
+        if frame.metadata_problem || errors.metadata.is_some() {
             messages.push("cannot read or save model metadata");
         }
         if frame.listing_problem || !errors.listings.is_empty() {
@@ -219,6 +261,7 @@ async fn metadata(
         ) {
             continue;
         }
+        let previous = frame.fetched;
         let (cache, api, mut signal) = (cache.clone(), api.clone(), stop.clone());
         let source = runtime.clone();
         let guard = stop.clone();
@@ -238,8 +281,8 @@ async fn metadata(
             Err(_) => Err(FetchError::Cache),
         };
         report.update(&runtime, |errors| match result {
-            Ok(_) => errors.metadata = false,
-            Err(FetchError::Cache) => errors.metadata = true,
+            Ok(_) => errors.metadata = None,
+            Err(FetchError::Cache) => errors.metadata = Some(FailedSave { previous }),
             Err(_) => (),
         });
         let ok = result.is_ok();
@@ -275,6 +318,7 @@ async fn lists(runtime: Arc<Runtime>, wake: Arc<Notify>, report: Arc<Reports>, m
         state = next;
     }
 }
+
 #[cfg(test)]
 #[path = "../../../tests/unit-rust/tests/live_refresh/schedules.rs"]
 mod tests;
@@ -288,8 +332,15 @@ impl Lists {
     fn beat(&mut self, runtime: &Runtime, stop: &mut Stop, wake: &Notify, report: &Reports) {
         let providers = runtime.pin().generation.providers.clone();
         self.retain_current(&providers);
+        let now = runtime.clock.now();
         report.update(runtime, |errors| {
-            errors.listings.retain(|id| self.schedules.contains_key(id))
+            let active = |id: &String| {
+                providers.get(id).is_some_and(|p| {
+                    p.enabled && (Schedule::initial_only(p) || Schedule::interval(p, now).is_some())
+                })
+            };
+            errors.listings.retain(|id, _| active(id));
+            errors.providers.retain(active);
         });
         let regular = self.regular.is_none_or(|at| Instant::now() >= at);
         if regular {
@@ -318,6 +369,14 @@ impl Lists {
             let now = runtime.clock.now();
             let loaded = cache.load().ok().flatten();
             let old = loaded.as_ref().map(|v| v.value.as_ref());
+            if Schedule::initial_only(p) && loaded.as_ref().is_some_and(|v| v.problem.is_some()) {
+                // A failed repair stays visible via the frame. Retry on the
+                // regular beat, without using this damage to trigger a fetch.
+                if regular && cache.restore_backup().is_ok() {
+                    wake.notify_one();
+                }
+                continue;
+            }
             let s = self.schedules.entry(p.id.clone()).or_default();
             let first = s.initial_due(p, old, p.ready(now), now);
             // A backup is still the auto-include baseline, but its timestamp
@@ -327,96 +386,33 @@ impl Lists {
                 .filter(|v| v.problem.is_none())
                 .and_then(|v| v.value.timestamp());
             if !(first || regular && s.list_due(p, last, now)) {
+                report.clear_repaired(runtime, p, last, now);
                 continue;
             }
             match refresh_list(runtime, &frame, p, old, stop) {
                 Ok(()) => {
                     report.update(runtime, |errors| {
                         errors.listings.remove(&p.id);
+                        errors.providers.remove(&p.id);
                     });
                     wake.notify_one();
                 }
-                Err(FetchError::Cache) => report.update(runtime, |errors| {
-                    errors.listings.insert(p.id.clone());
+                Err(ListError::Fetch(FetchError::Cache)) => report.update(runtime, |errors| {
+                    errors
+                        .listings
+                        .insert(p.id.clone(), FailedSave { previous: last });
                 }),
+                Err(ListError::Provider) => {
+                    report.update(runtime, |errors| {
+                        errors.listings.remove(&p.id);
+                        errors.providers.insert(p.id.clone());
+                    });
+                    wake.notify_one();
+                }
                 Err(_) => (),
             }
         }
     }
-}
-fn refresh_list(
-    runtime: &Runtime,
-    frame: &Frame,
-    p: &ProviderSettings,
-    old: Option<&moepie_core::catalog::Live>,
-    stop: &mut Stop,
-) -> Result<(), FetchError> {
-    let fetcher = Fetcher::new(frame.connections.clients.as_ref());
-    let fetch = fetcher.fetch(p, &frame.db, old, runtime.clock.now());
-    let result = run(stop, timeout(LIST_CHECK, fetch))
-        .ok_or(FetchError::Conflict)?
-        .map_err(|_| FetchError::Timeout)??;
-    let latest = current_frame(runtime, frame, stop)?;
-    let dir = runtime.root.join("v2");
-    let cache = LiveCache::new(&dir, &p.id);
-    let baseline = cache
-        .load()
-        .ok()
-        .flatten()
-        .and_then(|v| v.value.timestamp());
-    let now = runtime.clock.now();
-    if baseline != old.and_then(Live::timestamp)
-        || frame.deadline().is_some_and(|at| at <= now)
-        || latest
-            .generation
-            .providers
-            .get(&p.id)
-            .is_none_or(|row| !row.enabled || row.revision() != p.revision())
-    {
-        return Err(FetchError::Conflict);
-    }
-    // ProviderFile only writes complete, validated envelopes. Never pass
-    // the filtered runtime set to an editor or serialize the isolated rows.
-    let file = match ProviderFile::open(&dir.join("providers.json")) {
-        Ok(file) => file,
-        Err(ProviderError::Invalid | ProviderError::Field { .. }) if !latest.skipped.is_empty() => {
-            return commit_pair(&cache, result.live, stop, || Ok(()));
-        }
-        Err(_) => return Err(FetchError::Conflict),
-    };
-    if file
-        .snapshot()
-        .get(&p.id)
-        .is_none_or(|row| row.revision() != p.revision())
-    {
-        return Err(FetchError::Conflict);
-    }
-    commit_pair(&cache, result.live.clone(), stop, || {
-        result
-            .apply(
-                &file,
-                p,
-                old,
-                &latest.generation.settings.preferences,
-                &latest.db,
-            )
-            .map_err(|_| FetchError::Conflict)
-    })
-}
-
-fn commit_pair(
-    cache: &LiveCache,
-    live: Live,
-    stop: &Stop,
-    apply: impl FnOnce() -> Result<(), FetchError>,
-) -> Result<(), FetchError> {
-    // Commit the real baseline (including its backup) before changing models.
-    // Once started, drain the pair even if the listener has begun shutdown.
-    if stopping(stop) {
-        return Err(FetchError::Conflict);
-    }
-    cache.store(live)?;
-    apply()
 }
 
 /// Keep alongside the listener's RestTable under the same lock. `due` on

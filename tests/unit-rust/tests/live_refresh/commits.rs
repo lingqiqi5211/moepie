@@ -1,4 +1,6 @@
 use super::*;
+#[path = "repairs.rs"]
+mod repairs;
 
 fn cache(root: &Path, id: &str) -> LiveCache {
     LiveCache::new(&root.join("v2"), id)
@@ -76,13 +78,20 @@ async fn isolated_row_preserves_bytes_and_all_healthy_listings_refresh() {
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), stamp);
         assert!(!path.with_added_extension("bad-2").exists());
-        wait_for("provider write deferred", || {
+        wait_for("skipped provider changes", || {
             problems
                 .borrow()
                 .as_deref()
-                .is_some_and(|s| s.contains("provider"))
+                .is_some_and(|s| s.contains("invalid provider rows"))
         })
         .await;
+        assert!(
+            problems
+                .borrow()
+                .as_deref()
+                .unwrap()
+                .contains("not automatically added")
+        );
     }
     assert_eq!(gate.seen.lock().unwrap().len(), 4);
     fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
