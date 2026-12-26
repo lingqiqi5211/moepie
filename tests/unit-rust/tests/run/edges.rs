@@ -386,10 +386,10 @@ async fn naming_header_and_key_scope_do_not_leak_members_or_cooldowns() {
         .json(&request("team"))
         .send()
         .await
-        .unwrap()
-        .json::<Value>()
-        .await
         .unwrap();
+    assert!(!scoped.headers().contains_key("x-magpie-provider"));
+    assert!(!scoped.headers().contains_key("x-magpie-model"));
+    let scoped = scoped.json::<Value>().await.unwrap();
     assert_eq!(scoped["model"], "team", "{scoped}");
     let denied = r.post(CHAT, request("a/m")).await;
     assert_eq!(denied.status(), 403);

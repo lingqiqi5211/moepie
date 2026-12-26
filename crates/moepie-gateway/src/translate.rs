@@ -186,9 +186,20 @@ struct Input {
     first: Option<Bytes>,
     written: Option<Written>,
     completion: Completion,
+    vendor_name: bool,
 }
 
 impl Input {
+    fn observe(&mut self, bytes: Option<&[u8]>, codec: &mut Codec) {
+        self.completion.observe(bytes);
+        if self.vendor_name
+            && let Codec::Cross(t) = codec
+            && let Some(name) = self.completion.served()
+        {
+            t.set_model(name);
+            self.vendor_name = false;
+        }
+    }
     fn filter(&mut self, result: Result<bool, Error>, out: &mut Vec<u8>) -> Result<bool, Error> {
         if let Some(t) = &mut self.written {
             t.filter(out, !matches!(result, Ok(false)))?;
@@ -247,7 +258,7 @@ impl Input {
         let mut out = Vec::new();
         loop {
             let chunk = self.chunk().await?;
-            self.completion.observe(chunk.as_deref());
+            self.observe(chunk.as_deref(), codec);
             if codec.read(chunk.as_deref(), &mut out)? {
                 return Ok(out);
             }
@@ -264,7 +275,7 @@ impl Input {
                 .chunk()
                 .await
                 .inspect_err(|_| self.completion.finish(Ended::Failed))?;
-            self.completion.observe(bytes.as_deref());
+            self.observe(bytes.as_deref(), &mut codec);
             match self.filter(codec.read(bytes.as_deref(), &mut first), &mut first) {
                 Err(Error::Blocked) => {
                     self.completion.finish(Ended::Failed);
@@ -289,7 +300,7 @@ impl Input {
                 let result = match input.chunk().await {
                     Ok(None) if !seen => Err(Error::Invalid),
                     Ok(bytes) => {
-                        input.completion.observe(bytes.as_deref());
+                        input.observe(bytes.as_deref(), &mut codec);
                         seen = true;
                         codec.read(bytes.as_deref(), &mut out)
                     }
@@ -343,7 +354,7 @@ impl Input {
             }
             body.extend_from_slice(&bytes);
         }
-        self.completion.observe(Some(&body));
+        self.observe(Some(&body), codec);
         let bytes = match codec {
             Codec::Gemini(g) => g.whole_owned(body),
             Codec::Cross(t) => t.whole(&body),
@@ -397,6 +408,7 @@ pub(super) async fn receive(
         first: None,
         written,
         completion: Default::default(),
+        vendor_name: false,
     };
     let plain_chat = client == Protocol::Chat && input.written.is_some();
     let sse = input.events(plain_chat).await?;
@@ -412,6 +424,15 @@ pub(super) async fn receive(
 }
 
 impl Received {
+    pub fn keep_vendor(&mut self) {
+        match &mut self.codec {
+            Codec::Chat(c) => c.keep_vendor(),
+            Codec::Messages(m) => m.keep_vendor(),
+            Codec::Responses(r) => r.keep_vendor(),
+            Codec::Gemini(g) => g.keep_vendor(),
+            Codec::Cross(_) => self.input.vendor_name = true,
+        }
+    }
     pub async fn write(
         self,
         provider: &Arc<Provider>,

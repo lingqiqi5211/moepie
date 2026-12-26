@@ -276,7 +276,9 @@ impl Request {
             };
             let mut retry = order.failed(&self, &c, &failure);
             if !failure.quota() || last.is_none() {
-                last = Some(failure.reply.take().unwrap());
+                let mut reply = failure.reply.take().unwrap();
+                Self::member_headers(&model, reply.headers_mut());
+                last = Some(reply);
             }
             if ask.purpose == Purpose::Generate {
                 order.patience.note(&self, &c, &failure, !retry);

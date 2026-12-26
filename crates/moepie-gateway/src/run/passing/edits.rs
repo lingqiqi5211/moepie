@@ -304,11 +304,11 @@ impl Edits {
         }
         let c = c.clone();
         let facts = self.on_success;
-        Box::new(move |outcome| {
+        Box::new(move |outcome, served| {
             if outcome.ended == Ended::Complete {
                 call.note(&c, wire, &facts);
             }
-            call.completion(vendor)(outcome);
+            call.completion(vendor)(outcome, served);
         })
     }
 }

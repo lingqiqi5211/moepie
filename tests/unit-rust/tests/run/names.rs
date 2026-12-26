@@ -1,0 +1,188 @@
+use super::*;
+
+const DATED: Step = (
+    200,
+    r#"{"model":"m-20261017","choices":[{"message":{"role":"assistant","content":"hi","model":"tool-owned"},"finish_reason":"stop"}]}"#,
+);
+const STREAM: Step = (
+    200,
+    "data: {\"model\":\"m-20261017\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\r\n\r\ndata: {\"model\":\"m-20261017\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+);
+
+#[tokio::test]
+async fn member_headers_follow_the_answering_lane() {
+    let r = Rig::new(&[PROMPT, DATED]).await;
+    let reply = r
+        .client
+        .post(format!("{}{CHAT}", r.url))
+        .header("x-magpie-response-model", " MeMbEr ")
+        .json(&request("team"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 200);
+    assert_eq!(reply.headers()["x-magpie-provider"], "b");
+    assert_eq!(reply.headers()["x-magpie-model"], "b/m");
+    let json = reply.json::<Value>().await.unwrap();
+    assert_eq!(json["model"], "b/m");
+    assert_eq!(json["choices"][0]["message"]["model"], "tool-owned");
+    assert_eq!(r.keys(), ["a1", "b1"]);
+}
+
+#[tokio::test]
+async fn actual_vendor_name_is_recorded_before_public_naming() {
+    for (step, style, asked, want) in [
+        (DATED, "vendor", "team", "m-20261017"),
+        (DATED, "", "m", "m-20261017"),
+        (DATED, "", "team", "team"),
+        (STREAM, "vendor", "team", "m-20261017"),
+        (STREAM, "member", "team", "a/m"),
+    ] {
+        let r = Rig::configured(&[step], |_| {}, true).await;
+        let mut body = request(asked);
+        body["stream"] = (step == STREAM).into();
+        let reply = r
+            .client
+            .post(format!("{}{CHAT}", r.url))
+            .header("x-magpie-response-model", style)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let text = reply.text().await.unwrap();
+        assert_eq!(
+            text.matches(&format!("\"model\":\"{want}\"")).count(),
+            if step == STREAM { 2 } else { 1 },
+            "{text}"
+        );
+        assert_eq!(cases::route(&r).result.served, "m-20261017");
+        r.gateway.services().shutdown().await.unwrap();
+        let db = SqliteLedger::open(r.home.home()).unwrap();
+        let row = db.request(1).unwrap().unwrap().record;
+        assert_eq!(row.served, "m-20261017");
+        assert_eq!(row.upstream, "m");
+        assert_eq!(row.model, "m");
+        db.close().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn translated_member_setting_has_client_exemptions_and_explicit_overrides() {
+    for (agent, style, want) in [
+        ("api", "", "a/m"),
+        ("codex", "", "team"),
+        ("claude", "member", "a/m"),
+        ("claude-desktop", "", "team"),
+        ("api", "vendor", "m-20261017"),
+    ] {
+        let r = Rig::custom(&[DATED], |_| {}, false, |s| s.member_model = true).await;
+        let relay = r.gateway.with_caller(agent, &[], HeaderMap::new());
+        let (url, t) = listen(moepie_gateway::routes(relay)).await;
+        let reply = r
+            .client
+            .post(format!("{url}/v1/responses"))
+            .header("x-magpie-response-model", style)
+            .json(&json!({"model":"team","input":"hi"}))
+            .send()
+            .await
+            .unwrap();
+        let body = reply.json::<Value>().await.unwrap();
+        t.abort();
+        assert_eq!(body["model"], want, "{agent} {style} {body}");
+        assert_eq!(cases::route(&r).result.served, "m-20261017");
+    }
+}
+
+#[tokio::test]
+async fn native_names_use_protocol_fields_and_ignore_tool_models() {
+    let cases = [
+        (
+            "/v1/messages",
+            json!({"model":"team","max_tokens":40,"messages":[{"role":"user","content":"hi"}]}),
+            r#"{"type":"message","model":"actual","role":"assistant","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn"}"#,
+            "model",
+        ),
+        (
+            "/v1/responses",
+            json!({"model":"team","input":"hi"}),
+            r#"{"id":"resp_12","model":"actual","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}]}"#,
+            "model",
+        ),
+        (
+            "/v1beta/models/team:generateContent",
+            json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}]}),
+            r#"{"modelVersion":"actual","candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]},"finishReason":"STOP"}]}"#,
+            "modelVersion",
+        ),
+    ];
+    for (path, body, answer, field) in cases {
+        for (style, name) in [("", "team"), ("vendor", "actual"), ("member", "a/m")] {
+            let r = Rig::configured(
+                &[(200, answer)],
+                |p| {
+                    let e = &mut p[0].endpoints;
+                    let url = e.chat.take();
+                    match path {
+                        "/v1/messages" => e.anthropic = url,
+                        "/v1/responses" => e.responses = url,
+                        _ => e.gemini = url,
+                    }
+                },
+                false,
+            )
+            .await;
+            let reply = r
+                .client
+                .post(format!("{}{path}", r.url))
+                .header("x-magpie-response-model", style)
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            let v = reply.json::<Value>().await.unwrap();
+            assert_eq!(v[field], name, "{path} {style} {v}");
+            assert_eq!(cases::route(&r).result.served, "actual");
+        }
+    }
+}
+
+#[tokio::test]
+async fn vendor_survives_translation_into_stream_events() {
+    let r = Rig::new(&[STREAM]).await;
+    let reply = r
+        .client
+        .post(format!("{}/v1/responses", r.url))
+        .header("x-magpie-response-model", "vendor")
+        .json(&json!({"model":"team","input":"hi","stream":true}))
+        .send()
+        .await
+        .unwrap();
+    let text = reply.text().await.unwrap();
+    assert!(text.contains("response.completed"), "{text}");
+    assert!(
+        text.matches(r#""model":"m-20261017""#).count() >= 2,
+        "{text}"
+    );
+    assert_eq!(cases::route(&r).result.served, "m-20261017");
+}
+
+#[tokio::test]
+async fn vendor_keeps_late_and_changing_names_in_native_chat() {
+    let late = (
+        200,
+        "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: {\"model\":\"dated-a\",\"choices\":[{\"delta\":{\"content\":\"!\"}}]}\n\ndata: {\"model\":\"dated-b\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+    );
+    let r = Rig::new(&[late]).await;
+    let mut body = request("b/m");
+    body["stream"] = true.into();
+    let reply = r
+        .client
+        .post(format!("{}{CHAT}", r.url))
+        .header("x-magpie-response-model", "vendor")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.text().await.unwrap(), late.1);
+    assert_eq!(cases::route(&r).result.served, "dated-a");
+}

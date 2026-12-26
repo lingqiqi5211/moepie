@@ -122,7 +122,7 @@ impl Request {
         });
         self.row.up_bytes = bytes as i64;
         self.row.provider = c.provider.id.clone();
-        self.row.served = format!("{}/{}", c.provider.id, c.row.member.model);
+        self.row.served.clear();
         self.row.model.clone_from(&c.row.member.model);
         self.row.upstream = upstream.into();
         self.row.provider_key_id.clear();
@@ -266,7 +266,9 @@ impl Request {
                       timing,
                       failure,
                       ..
-                  }| {
+                  },
+                  served| {
+                self.row.served = served;
                 let offset = self.attempt.duration_since(self.started);
                 let since =
                     |mark: Option<Duration>| mark.map_or(0, |m| (offset + m).as_millis() as i64);

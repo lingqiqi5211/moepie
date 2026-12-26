@@ -10,30 +10,31 @@ use axum::response::Response;
 use moepie_protocol::{Protocol, ir::Usage};
 use std::sync::{Arc, Mutex};
 
-pub(super) type Settled = Box<dyn FnOnce(Outcome) + Send>;
+pub(super) type Settled = Box<dyn FnOnce(Outcome, String) + Send>;
 
 // A codec can finish on a terminal record before it drops the upstream body.
 // Wait for both observers, regardless of which one finishes first.
 struct Observers {
     raw: Option<Outcome>,
-    client: Option<(Usage, Ended)>,
+    client: Option<(Usage, Ended, String)>,
     done: Option<Settled>,
 }
 impl Observers {
     fn settle(&mut self) {
-        let Some((mut usage, ended)) = self.client else {
+        if self.raw.is_none() {
+            return;
+        }
+        let Some((mut usage, ended, served)) = self.client.take() else {
             return;
         };
-        let Some(mut raw) = self.raw.take() else {
-            return;
-        };
+        let mut raw = self.raw.take().unwrap();
         usage.update(raw.usage);
         raw.usage = usage;
         if ended != Ended::Complete || !matches!(raw.ended, Ended::Failed | Ended::HandOver) {
             raw.ended = ended;
         }
         if let Some(done) = self.done.take() {
-            done(raw);
+            done(raw, served);
         }
     }
 }
@@ -42,6 +43,7 @@ pub(super) async fn finish(
     pass: Passing,
     p: Delivery<'_>,
     ask: &crate::chat::Ask<'_>,
+    vendor_name: bool,
     done: Settled,
 ) -> Response {
     let observed = Arc::new(Mutex::new(Observers {
@@ -71,15 +73,20 @@ pub(super) async fn finish(
         provider,
     )
     .await;
-    let complete: crate::completion::Done = Box::new(move |usage, ended| {
+    let complete: crate::completion::Done = Box::new(move |usage, ended, served| {
         let mut seen = observed.lock().unwrap();
-        seen.client = Some((usage, ended));
+        seen.client = Some((usage, ended, served));
         seen.settle();
     });
     let reply = match received {
-        Ok(reply) => reply,
+        Ok(mut reply) => {
+            if vendor_name {
+                reply.keep_vendor();
+            }
+            reply
+        }
         Err(e) => {
-            complete(Default::default(), Ended::Failed);
+            complete(Default::default(), Ended::Failed, String::new());
             return translate::rejected(e, provider, client, false);
         }
     };

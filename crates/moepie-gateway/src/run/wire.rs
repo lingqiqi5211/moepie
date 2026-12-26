@@ -68,9 +68,9 @@ impl Request {
             upstream,
         })
     }
-    pub(super) fn outward(&self, model: &Model, ask: &Ask<'_>) -> String {
+    pub(super) fn outward<'a>(&self, model: &'a Model, ask: &'a Ask<'_>) -> Option<&'a str> {
         if model.provider.hide_identity {
-            return ask.model.into();
+            return Some(ask.model);
         }
         let requested = ask
             .headers
@@ -79,15 +79,23 @@ impl Request {
             .unwrap_or_default()
             .trim();
         if requested.eq_ignore_ascii_case("vendor") {
-            return model.upstream.clone();
+            return None;
         }
         if requested.eq_ignore_ascii_case("member")
             || self.frame.generation.settings.member_model
                 && !matches!(self.agent.as_str(), "claude" | "claude-desktop" | "codex")
         {
-            return model.id.clone();
+            return Some(&model.id);
         }
-        ask.model.into()
+        (ask.model != model.upstream).then_some(ask.model)
+    }
+    pub(super) fn member_headers(model: &Model, headers: &mut axum::http::HeaderMap) {
+        if !model.provider.hide_identity
+            && let (Ok(provider), Ok(id)) = (model.provider.id.parse(), model.id.parse())
+        {
+            headers.insert("x-magpie-provider", provider);
+            headers.insert("x-magpie-model", id);
+        }
     }
     fn override_effort<'a>(&'a self, c: &'a Candidate) -> (&'a str, bool) {
         let m = &c.row.member;

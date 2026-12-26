@@ -186,6 +186,7 @@ impl KeepAlive {
             Self {
                 comments: Comments(Some(Arc::new(Mutex::new(Output {
                     sender: tx,
+                    opening: None,
                     last: None,
                 })))),
                 ..Self::default()
@@ -228,6 +229,7 @@ impl KeepAlive {
 pub(crate) struct Comments(Option<Arc<Mutex<Output>>>);
 struct Output {
     sender: mpsc::Sender<Bytes>,
+    opening: Option<(tokio::sync::oneshot::Sender<HeaderMap>, HeaderMap)>,
     last: Option<Instant>,
 }
 impl Comments {
@@ -239,6 +241,21 @@ impl Comments {
             output.lock().unwrap().last = self.last();
         }
         (alive, rx)
+    }
+    pub(crate) fn opening(&self) -> tokio::sync::oneshot::Receiver<HeaderMap> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if let Some(out) = &self.0 {
+            out.lock().unwrap().opening = Some((tx, HeaderMap::new()));
+        }
+        rx
+    }
+    pub(crate) fn note(&self, fill: impl FnOnce(&mut HeaderMap)) {
+        if let Some(out) = &self.0
+            && let Some((_, headers)) = &mut out.lock().unwrap().opening
+        {
+            headers.clear();
+            fill(headers);
+        }
     }
     fn last(&self) -> Option<Instant> {
         self.0.as_ref()?.lock().unwrap().last
@@ -253,6 +270,9 @@ impl Comments {
                 .try_send(Bytes::from_static(b": keepalive\n"))
                 .is_ok()
         {
+            if let Some((tx, headers)) = output.opening.take() {
+                let _ = tx.send(headers);
+            }
             output.last = Some(Instant::now());
         }
     }

@@ -4,7 +4,7 @@ use crate::hold::Ended;
 use moepie_protocol::{Protocol, continuation::Events, ir::Usage, reply::UsageAccumulator};
 use serde_json::Value;
 
-pub(super) type Done = Box<dyn FnOnce(Usage, Ended) + Send>;
+pub(super) type Done = Box<dyn FnOnce(Usage, Ended, String) + Send>;
 
 #[derive(Default)]
 pub(super) struct Completion(Option<Box<Observer>>);
@@ -14,6 +14,15 @@ struct Observer {
     wire: Protocol,
     events: Option<Events>,
     counters: UsageAccumulator,
+    served: String,
+}
+
+fn note_model(served: &mut String, field: &Value) {
+    if served.is_empty()
+        && let Some(name) = field.as_str().filter(|s| s.len() <= 1024)
+    {
+        served.push_str(name);
+    }
 }
 
 impl Completion {
@@ -23,15 +32,25 @@ impl Completion {
         sse: bool,
         tap: Option<crate::recall::Tap>,
     ) -> Self {
-        Self((done.is_some() || tap.is_some()).then(|| {
-            Box::new(Observer {
-                done,
-                tap,
-                wire,
-                events: sse.then(Events::default),
-                counters: Default::default(),
-            })
-        }))
+        if done.is_none() && tap.is_none() {
+            return Self::default();
+        }
+        Self::observing(done, wire, sse, tap)
+    }
+    pub fn observing(
+        done: Option<Done>,
+        wire: Protocol,
+        sse: bool,
+        tap: Option<crate::recall::Tap>,
+    ) -> Self {
+        Self(Some(Box::new(Observer {
+            done,
+            tap,
+            wire,
+            events: sse.then(Events::default),
+            counters: Default::default(),
+            served: String::new(),
+        })))
     }
 
     pub fn accounting(&self) -> bool {
@@ -40,6 +59,12 @@ impl Completion {
     pub fn recalling(&self) -> bool {
         self.0.as_ref().is_some_and(|o| o.tap.is_some())
     }
+    pub fn served(&self) -> Option<&str> {
+        self.0
+            .as_ref()
+            .map(|o| o.served.as_str())
+            .filter(|s| !s.is_empty())
+    }
     pub fn observe(&mut self, data: Option<&[u8]>) {
         let Some(o) = self.0.as_mut() else { return };
         let chat_stream = o.wire == Protocol::Chat && o.events.is_some();
@@ -47,19 +72,27 @@ impl Completion {
             if bytes.len() > crate::recall::WHOLE {
                 o.tap = None;
             }
-            if o.tap.is_none() && (o.done.is_none() || !bytes.windows(5).any(|s| s == b"usage")) {
+            if o.tap.is_none()
+                && !bytes
+                    .windows(5)
+                    .any(|s| s == b"usage" || o.served.is_empty() && s == b"model")
+            {
                 return;
             }
             if o.tap.is_none() && o.wire == Protocol::Chat && !chat_stream {
                 #[derive(serde::Deserialize)]
                 struct Counters {
                     usage: Option<Value>,
+                    #[serde(default)]
+                    model: Value,
                 }
                 if bytes.len() <= crate::recall::WHOLE
-                    && let Ok(Counters { usage: Some(u) }) = serde_json::from_slice(bytes)
-                    && u.is_object()
+                    && let Ok(Counters { usage, model }) = serde_json::from_slice(bytes)
                 {
-                    o.counters.update(o.wire, &u);
+                    note_model(&mut o.served, &model);
+                    if let Some(u) = usage.filter(Value::is_object) {
+                        o.counters.update(o.wire, &u);
+                    }
                 }
                 return;
             }
@@ -67,15 +100,18 @@ impl Completion {
                 if let Some(tap) = &mut o.tap {
                     tap.observe(&v);
                 }
-                if o.done.is_none() {
-                    return;
-                }
-                let u = match o.wire {
-                    Protocol::Gemini => &v["usageMetadata"],
-                    Protocol::Messages if v["message"].is_object() => &v["message"]["usage"],
-                    Protocol::Responses if v["response"].is_object() => &v["response"]["usage"],
-                    _ => &v["usage"],
+                let root = match o.wire {
+                    Protocol::Messages if v["message"].is_object() => &v["message"],
+                    Protocol::Responses if v["response"].is_object() => &v["response"],
+                    _ => &v,
                 };
+                let (model, counters) = if o.wire == Protocol::Gemini {
+                    ("modelVersion", "usageMetadata")
+                } else {
+                    ("model", "usage")
+                };
+                note_model(&mut o.served, &root[model]);
+                let u = &root[counters];
                 if u.is_object() {
                     o.counters.update(o.wire, u);
                 }
@@ -108,7 +144,7 @@ impl Completion {
                 tap.finish(tokio::time::Instant::now());
             }
             if let Some(done) = o.done {
-                done(o.counters.snapshot(), ended);
+                done(o.counters.snapshot(), ended, o.served);
             }
         }
     }

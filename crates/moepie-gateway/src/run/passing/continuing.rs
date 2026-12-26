@@ -104,6 +104,7 @@ struct Reply {
     codec: Translation,
     transcript: Transcript,
     recall: Completion,
+    vendor_name: bool,
     raw: Option<hold::Outcome>,
     first: Instant,
     alive: hold::KeepAlive,
@@ -130,7 +131,7 @@ pub(super) fn open(
     ready: Ready<'_>,
     run: Request,
     lane: &Lane<'_>,
-    ask: &Ask<'_>,
+    (ask, vendor_name): (&Ask<'_>, bool),
     mut order: Order,
 ) -> Response {
     let Ready {
@@ -174,7 +175,8 @@ pub(super) fn open(
         source: Some(Source::new(pass)),
         codec,
         transcript: Transcript::default(),
-        recall: Completion::new(None, p.dest, true, p.recall),
+        recall: Completion::observing(None, p.dest, true, p.recall),
+        vendor_name,
         raw: None,
         pending: None,
         held: None,
@@ -231,10 +233,11 @@ impl Reply {
         }
         outcome.ended = ended;
         outcome.usage = self.transcript.usage;
+        let served = self.recall.served().unwrap_or_default().to_owned();
         self.recall.finish(ended);
         let r = &self.route;
         let done = std::mem::take(&mut self.edits).completion(run, &r.candidate, r.wire, r.vendor);
-        done(outcome);
+        done(outcome, served);
     }
     fn failed(&mut self, error: Error, out: &mut Vec<u8>) {
         let (_, detail) = crate::diagnostics::failure(error, &self.route.provider, true);
@@ -294,6 +297,12 @@ impl Reply {
             let result = match chunk {
                 Ok(bytes) => {
                     self.recall.observe(bytes.as_deref());
+                    if self.vendor_name
+                        && let Some(name) = self.recall.served()
+                    {
+                        self.codec.set_model(name);
+                        self.vendor_name = false;
+                    }
                     self.codec
                         .read_filtered(bytes.as_deref(), &mut out, &mut filter)
                 }

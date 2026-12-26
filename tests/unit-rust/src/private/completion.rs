@@ -42,7 +42,10 @@ async fn relay(input: String, width: usize) -> Usage {
     .await
     .unwrap();
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let done: Done = Box::new(move |usage, ended| {
+    let done: Done = Box::new(move |usage, ended, served| {
+        if usage.input.is_some() {
+            assert_eq!(served, "m");
+        }
         assert!(matches!(ended, Ended::Complete));
         assert!(tx.send(usage).is_ok());
     });
@@ -70,7 +73,8 @@ async fn large_chat_replies_report_usage_after_the_preview() {
 
 #[test]
 fn non_streaming_chat_does_not_charge_an_isolated_line_in_broken_json() {
-    let done: Done = Box::new(|usage, ended| {
+    let done: Done = Box::new(|usage, ended, served| {
+        assert!(served.is_empty());
         assert!(matches!(ended, Ended::Complete));
         assert_eq!(usage.input, None);
     });

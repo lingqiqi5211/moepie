@@ -9,6 +9,7 @@ use tokio::sync::mpsc::Receiver;
 pub(crate) async fn opening(
     client: Protocol,
     mut comments: Receiver<Bytes>,
+    mut notes: tokio::sync::oneshot::Receiver<axum::http::HeaderMap>,
     mut work: BoxFuture<'static, (Response, String)>,
 ) -> Response {
     let first = tokio::select! {
@@ -38,10 +39,14 @@ pub(crate) async fn opening(
         };
         Some((body.into_data_stream(), None))
     });
-    Response::builder()
+    let mut reply = Response::builder()
         .header(CONTENT_TYPE, "text/event-stream")
         .body(Body::from_stream(prefix.chain(body.flatten())))
-        .unwrap()
+        .unwrap();
+    if let Ok(headers) = notes.try_recv() {
+        reply.headers_mut().extend(headers);
+    }
+    reply
 }
 // Keep the original status through selection, cooling and accounting. A
 // generic in-band rejection still needs a failed event on a streaming client.
@@ -50,8 +55,13 @@ pub(super) struct InBand;
 
 pub(super) async fn final_error(ask: &Ask<'_>, reply: Response) -> Response {
     if ask.stream && reply.extensions().get::<InBand>().is_some() {
-        return Response::builder()
-            .header(CONTENT_TYPE, "text/event-stream")
+        let mut stream = Response::builder().header(CONTENT_TYPE, "text/event-stream");
+        for name in ["x-magpie-provider", "x-magpie-model"] {
+            if let Some(value) = reply.headers().get(name) {
+                stream = stream.header(name, value);
+            }
+        }
+        return stream
             .body(failure(ask.protocol, ask.model, reply).await)
             .unwrap();
     }

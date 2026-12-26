@@ -462,6 +462,8 @@ async fn comment_commits_stream_and_error_stays_in_band() {
     until(|| task.is_finished()).await;
     let mut response = task.await.unwrap();
     assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["x-magpie-provider"], "b");
+    assert_eq!(response.headers()["x-magpie-model"], "b/m");
     assert_eq!(response.chunk().await.unwrap().unwrap(), ": keepalive\n");
     advance(Duration::from_secs(5)).await;
     assert_eq!(response.chunk().await.unwrap().unwrap(), ": keepalive\n");

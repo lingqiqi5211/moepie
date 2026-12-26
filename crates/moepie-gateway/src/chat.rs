@@ -163,6 +163,7 @@ pub(super) async fn infer(
         Err(e) => return error(e.status(), "cannot read request body"),
     };
     let (alive, comments) = crate::hold::KeepAlive::channel();
+    let notes = alive.comments.opening();
     let work = async move {
         let Some(input) = Request::parse(&body) else {
             return (
@@ -191,7 +192,7 @@ pub(super) async fn infer(
         let reply = crate::run::serve(g, frame, ask, pending, alive).await;
         (reply, input.model)
     };
-    crate::run::opening(client, comments, Box::pin(work)).await
+    crate::run::opening(client, comments, notes, Box::pin(work)).await
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

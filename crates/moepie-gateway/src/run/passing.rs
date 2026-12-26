@@ -33,17 +33,20 @@ impl Ready<'_> {
     ) -> Response {
         let name = call.outward(model, lane.ask);
         let ask = Ask {
-            model: &name,
+            model: name.unwrap_or(&model.upstream),
             ..*lane.ask
         };
-        if continuing::eligible(&self, &ask) {
-            return continuing::open(self, call, lane, &ask, order);
-        }
-        let delivery = self.prepared.delivery;
-        let done = self
-            .edits
-            .completion(call, lane.c, delivery.dest, self.vendor);
-        crate::deliver::finish(self.pass, delivery, &ask, done).await
+        let mut reply = if continuing::eligible(&self, &ask) {
+            continuing::open(self, call, lane, (&ask, name.is_none()), order)
+        } else {
+            let delivery = self.prepared.delivery;
+            let done = self
+                .edits
+                .completion(call, lane.c, delivery.dest, self.vendor);
+            crate::deliver::finish(self.pass, delivery, &ask, name.is_none(), done).await
+        };
+        Request::member_headers(model, reply.headers_mut());
+        reply
     }
 }
 
@@ -180,6 +183,9 @@ impl Request {
             } else {
                 Vendor::from_host(target.host_str().unwrap_or_default())
             };
+            order
+                .comments
+                .note(|headers| Self::member_headers(model, headers));
             self.begin(c, &model.upstream, prepared.body.len());
             let rules = self.rules(
                 c,

@@ -47,6 +47,8 @@ mod limits;
 mod locks;
 #[path = "run/memory.rs"]
 mod memory;
+#[path = "run/names.rs"]
+mod names;
 #[path = "run/offline.rs"]
 mod offline;
 #[path = "run/parity.rs"]
@@ -494,7 +496,9 @@ impl Rig {
             .await
             .unwrap();
         assert!(r.headers().keys().all(|k| {
-            !k.as_str().starts_with("x-magpie-") || r.status() == 429 && k == "x-magpie-limit-reset"
+            !k.as_str().starts_with("x-magpie-")
+                || matches!(k.as_str(), "x-magpie-provider" | "x-magpie-model")
+                || r.status() == 429 && k == "x-magpie-limit-reset"
         }));
         r
     }
