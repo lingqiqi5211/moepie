@@ -111,6 +111,7 @@ fn options(opts: Install, mut env: Vars, before: &str) -> io::Result<Vars> {
     let cert = "MAGPIE_TLS_CERT";
     let key = "MAGPIE_TLS_KEY";
     env.retain(|k, _| CARRY.split_whitespace().any(|s| s == k));
+    moepie_server::listen::Place::new(env.get("MAGPIE_ADDR").map_or("", String::as_str), None)?;
     if !opts.no_web && before.contains("--web=") {
         return Err(io::Error::other(
             "Web pages are unavailable. Pass --no-web to remove the existing page.",

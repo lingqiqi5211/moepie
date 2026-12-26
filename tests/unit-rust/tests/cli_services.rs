@@ -264,7 +264,16 @@ fn login_selection_compares_the_directory_and_captured_config() {
         let on = autostart::run(u, Some(Switch::On)).unwrap();
         assert!(on.contains("Warning:") && on.contains("XDG_CONFIG_HOME"));
         assert!(on.contains(u.root.to_str().unwrap()));
-        assert!(on.contains(u.paths.home.join(".config/moepie").to_str().unwrap()));
+        assert!(
+            on.contains(
+                u.paths
+                    .home
+                    .join(".config")
+                    .join("moepie")
+                    .to_str()
+                    .unwrap()
+            )
+        );
         autostart::run(u, Some(Switch::Off)).unwrap();
         let env = BTreeMap::from([(
             "XDG_CONFIG_HOME".into(),

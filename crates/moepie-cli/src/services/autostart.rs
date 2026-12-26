@@ -19,6 +19,34 @@ fn entry(user: &User<'_>, name: &str) -> PathBuf {
     }
 }
 
+fn plist_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.split_once(&format!("<key>{key}</key>"))?
+        .1
+        .trim_start()
+        .strip_prefix("<string>")?
+        .split_once("</string>")
+        .map(|v| v.0)
+}
+
+fn associated(user: &User<'_>, exe: &str) -> Option<String> {
+    let dir = std::path::Path::new(exe).parent()?;
+    if !dir.ends_with("MacOS") {
+        return None;
+    }
+    let info = user.ops.read(&dir.parent()?.join("Info.plist")).ok()??;
+    let id = plist_value(&info, "CFBundleIdentifier")?;
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+    {
+        return None;
+    }
+    Some(format!(
+        "<key>AssociatedBundleIdentifiers</key><array><string>{id}</string></array>\n"
+    ))
+}
+
 fn existing(user: &User<'_>, name: &str) -> io::Result<Option<String>> {
     if user.os == Os::Windows {
         let cmd = user.ops.registry(name, Registry::Read)?;
@@ -32,20 +60,22 @@ fn existing(user: &User<'_>, name: &str) -> io::Result<Option<String>> {
         Os::Linux if text.lines().any(|line| line == "Type=Application") => {
             text.lines().find_map(|line| line.strip_prefix("Exec="))
         }
-        Os::Mac if text.contains(&format!("<string>com.yetone.{name}</string>")) => {
+        Os::Mac if plist_value(&text, "Label") == Some(format!("com.yetone.{name}").as_str()) => {
             let args = text
                 .split_once("<key>ProgramArguments</key>")
-                .and_then(|(_, s)| s.split_once("</array>"))
+                .and_then(|(_, s)| s.trim_start().strip_prefix("<array>"))
+                .and_then(|s| s.split_once("</array>"))
                 .map(|(a, _)| a);
-            return Ok(args
-                .map(|s| {
-                    s.split("<string>")
-                        .skip(1)
-                        .filter_map(|v| v.split_once("</string>").map(|(v, _)| v))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                })
-                .filter(|s| !s.is_empty()));
+            return Ok(args.and_then(|s| {
+                let mut words = s
+                    .trim()
+                    .split("<string>")
+                    .skip(1)
+                    .filter_map(|v| v.split_once("</string>").map(|(v, _)| v));
+                let exe = words.next().filter(|v| !v.trim().is_empty())?;
+                let arg = words.next().filter(|v| matches!(*v, "tray" | START))?;
+                Some(format!("{exe} {arg}"))
+            }));
         }
         Os::Android if user.ops.executable(&path)? => {
             text.lines().find(|line| line.starts_with("exec "))
@@ -92,8 +122,9 @@ fn enable(user: &User<'_>) -> io::Result<()> {
         }
         Os::Mac => (
             format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>com.yetone.moepie</string>\n<key>ProgramArguments</key><array><string>{}</string><string>{START}</string></array>\n<key>RunAtLoad</key><true/><key>LimitLoadToSessionType</key><string>Aqua</string>\n<key>ProcessType</key><string>Background</string></dict></plist>\n",
-                xml(exe)
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>com.yetone.moepie</string>\n<key>ProgramArguments</key><array><string>{}</string><string>{START}</string></array>\n<key>RunAtLoad</key><true/><key>LimitLoadToSessionType</key><string>Aqua</string>\n<key>ProcessType</key><string>Background</string>\n<key>AbandonProcessGroup</key><true/>\n{}</dict></plist>\n",
+                xml(exe),
+                associated(user, exe).unwrap_or_default()
             ),
             Mode::Private,
         ),
