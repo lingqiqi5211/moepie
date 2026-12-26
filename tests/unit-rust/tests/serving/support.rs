@@ -247,7 +247,9 @@ pub async fn closes_after(client: &mut Client, seconds: u64) {
     let early = timeout(Duration::from_millis(50), client.rest()).await;
     assert!(early.is_err(), "closed before {seconds} seconds");
     skip(3).await;
-    within(client.rest()).await;
+    // In real time, and less than any deadline that is too late.
+    let closed = timeout(Duration::from_secs(5), client.rest()).await;
+    assert!(closed.is_ok(), "open after {seconds} seconds");
 }
 pub async fn skip(seconds: u64) {
     pause();

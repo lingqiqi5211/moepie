@@ -32,6 +32,8 @@ async fn a_port_in_use_leaves_the_gateway_where_it_was() {
     let server = Running::start(&app, options());
     let other = bind(&loopback(), false).unwrap();
     let to = other.local_addr().unwrap();
+    // While a copy of the old socket lives, it could not be opened again.
+    let _copy = server.handle.share_listener().await.unwrap();
     let problem = within(server.handle.relisten(vec![to])).await.unwrap_err();
     assert_eq!(problem, Problem::Taken(to.port()));
     assert_eq!(
@@ -52,6 +54,7 @@ async fn the_same_place_is_not_reopened() {
     let server = Running::start(&app, options());
     // A connection still waiting to be accepted would be lost.
     let at = server.at;
+    let _copy = server.handle.share_listener().await.unwrap();
     assert_eq!(within(server.handle.relisten(vec![at])).await, Ok(at));
     assert_eq!(within(quick(at)).await, "a");
 }

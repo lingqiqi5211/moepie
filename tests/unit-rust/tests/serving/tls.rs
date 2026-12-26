@@ -6,7 +6,10 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime},
 };
-use tokio::net::{TcpListener, TcpStream};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    time::timeout,
+};
 
 const FIRST: [&str; 2] = [
     include_str!("../../fixtures/tls/first.pem"),
@@ -35,8 +38,19 @@ impl Pair {
     fn write(&self, [cert, key]: [&str; 2], later: u64) {
         for (name, text) in [("cert.pem", cert), ("key.pem", key)] {
             fs::write(self.path(name), text).unwrap();
+        }
+        let at = SystemTime::now() + Duration::from_secs(later);
+        self.stamp([at; 2]);
+    }
+    fn stamps(&self) -> [SystemTime; 2] {
+        ["cert.pem", "key.pem"].map(|name| {
+            let meta = fs::metadata(self.path(name)).unwrap();
+            meta.modified().unwrap()
+        })
+    }
+    fn stamp(&self, times: [SystemTime; 2]) {
+        for (name, at) in ["cert.pem", "key.pem"].into_iter().zip(times) {
             let file = fs::File::options().write(true).open(self.path(name));
-            let at = SystemTime::now() + Duration::from_secs(later);
             file.unwrap().set_modified(at).unwrap();
         }
     }
@@ -151,13 +165,25 @@ async fn quiet_and_stalled_clients_have_a_deadline() {
 async fn a_crowd_without_a_handshake_loses_its_oldest() {
     let (app, _streams) = App::new("a");
     let pair = Pair::new();
-    let server = start(&app, &pair.load());
-    // Finished ones do not count.
-    for _ in 0..3 {
-        assert_eq!(within(quick(server.at)).await, "a");
-    }
+    let tls = pair.load();
+    let server = start(&app, &tls);
+    // Those that are finished do not count, before or after one that waits.
     let mut crowd = Vec::new();
-    for _ in 0..WAITING {
+    for _ in 0..WAITING + 2 {
+        assert_eq!(within(quick(server.at)).await, "a");
+        if crowd.is_empty() {
+            crowd.push(Client::to(server.at).await);
+        }
+    }
+    // Nor do those of other computers.
+    let mut others = Vec::new();
+    for _ in 0..=WAITING {
+        others.push(from_elsewhere(&tls).await);
+    }
+    assert!(within(&mut others[0].1).await.unwrap().is_none());
+    let early = timeout(Duration::from_millis(50), crowd[0].rest()).await;
+    assert!(early.is_err(), "closed too early");
+    while crowd.len() < WAITING {
         crowd.push(Client::to(server.at).await);
     }
     // One more, which is served all the same, at the expense of the first.
@@ -178,6 +204,13 @@ async fn a_renewed_certificate_is_served_without_a_restart() {
     let (first, renewed) = (trusting(FIRST[0]), trusting(RENEWED[0]));
     assert!(within(fetch(&first, url())).await.is_ok());
     assert!(within(fetch(&renewed, url())).await.is_err());
+    // The pair before is put back from a copy, time stamps and all.
+    let stamps = pair.stamps();
+    pair.write(RENEWED, 30);
+    assert!(within(fetch(&renewed, url())).await.is_ok());
+    pair.write(FIRST, 0);
+    pair.stamp(stamps);
+    assert!(within(fetch(&first, url())).await.is_ok());
     // The certificate is there and its key is not yet.
     pair.write([RENEWED[0], FIRST[1]], 60);
     assert!(within(fetch(&first, url())).await.is_ok());

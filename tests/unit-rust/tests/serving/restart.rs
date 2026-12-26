@@ -64,6 +64,12 @@ async fn only_a_program_on_this_computer_may_ask() {
         assert_eq!(status, 403, "{host} {headers}");
         assert_eq!(reply["error"]["type"], "permission_error");
     }
+    // The address in the request line counts as well.
+    let mut client = Client::to(server.at).await;
+    client
+        .send("POST http://evil.example/v1/magpie/restart HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}")
+        .await;
+    assert_eq!(within(client.reply()).await.status, 403);
     assert!(asked.lock().unwrap().is_empty());
     let version = env!("CARGO_PKG_VERSION");
     for host in [
