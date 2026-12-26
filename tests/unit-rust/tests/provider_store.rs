@@ -154,7 +154,18 @@ fn bad_edits_are_set_aside_once_never_publish_and_recover_after_repair() {
         assert_eq!(fs::read(&path).unwrap(), *contents);
         let copy = home.path(&format!("p.bad-{}", i + 1));
         private(&copy);
-        assert_eq!(fs::read(copy).unwrap(), *contents);
+        assert_eq!(fs::read(&copy).unwrap(), *contents);
+        fs::File::options()
+            .write(true)
+            .open(&copy)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        assert!(store.reload().is_err());
+        assert_eq!(
+            fs::metadata(&copy).unwrap().modified().unwrap(),
+            std::time::UNIX_EPOCH
+        );
         assert!(!home.path(&format!("p.bad-{}", i + 2)).exists());
     }
     fs::remove_file(&path).unwrap();
@@ -180,6 +191,18 @@ fn bad_edits_are_set_aside_once_never_publish_and_recover_after_repair() {
         "sample-new"
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), repaired);
+}
+
+#[test]
+fn an_existing_quarantine_copy_survives_a_gap_in_the_numbering() {
+    let home = TestSandbox::new();
+    let path = home.path("p");
+    fs::write(&path, b"{").unwrap();
+    fs::write(home.path("p.bad-3"), b"{").unwrap();
+    assert!(ProviderFile::open(&path).is_err());
+    assert!(!home.path("p.bad-1").exists());
+    private(&home.path("p.bad-3"));
+    assert_eq!(fs::read(home.path("p.bad-3")).unwrap(), b"{");
 }
 
 #[test]

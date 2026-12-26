@@ -199,7 +199,11 @@ fn load(path: &Path) -> Result<(ProviderSet, Vec<u8>), ProviderError> {
 }
 
 pub(crate) fn keep_invalid(path: &Path, bytes: &[u8]) -> Result<(), ProviderError> {
-    let (copy, _) = bad_copy(path, bytes)?;
+    let (copy, kept) = bad_copy(path, bytes)?;
+    // Preserve write_atomic's permission repair on Unix.
+    if kept && !fs_store::open_to_others(&copy, Access::Private) {
+        return Ok(());
+    }
     private_copy(&copy, bytes)
 }
 
@@ -213,17 +217,21 @@ pub(crate) fn needs_copy(path: &Path, bytes: &[u8]) -> bool {
 /// polls on the same edit keep one copy. Never reuse another edit's slot, even
 /// if making a fresh backup is impossible.
 fn bad_copy(path: &Path, bytes: &[u8]) -> Result<(PathBuf, bool), ProviderError> {
+    // A user can remove an older archive without removing the later ones.
+    let mut free = None;
     for n in 1..=100 {
         let copy = beside(path, &format!(".bad-{n}"));
         if copy.is_symlink() {
             continue;
         }
-        match fs_store::read(&copy).map_err(|_| ProviderError::Backup)? {
-            Some(old) if old != bytes => continue,
-            kept => return Ok((copy, kept.is_some())),
+        match fs_store::read(&copy) {
+            Ok(Some(old)) if old == bytes => return Ok((copy, true)),
+            Ok(None) if free.is_none() => free = Some(copy),
+            Err(_) if free.is_none() => return Err(ProviderError::Backup),
+            _ => (),
         }
     }
-    Err(ProviderError::Backup)
+    free.map(|copy| (copy, false)).ok_or(ProviderError::Backup)
 }
 
 fn private_copy(path: &Path, bytes: &[u8]) -> Result<(), ProviderError> {
