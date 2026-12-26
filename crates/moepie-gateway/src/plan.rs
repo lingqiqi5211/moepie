@@ -278,6 +278,7 @@ pub fn plan(
         Filter {
             eligible: &|_| true,
             writer: None,
+            legacy_compact: false,
         },
     )
 }
@@ -285,6 +286,7 @@ pub fn plan(
 pub(crate) struct Filter<'a> {
     pub eligible: &'a dyn Fn(&Candidate) -> bool,
     pub writer: Option<&'a crate::codex::seals::Writer>,
+    pub legacy_compact: bool,
 }
 
 pub(crate) fn filtered(
@@ -334,7 +336,11 @@ pub(crate) fn filtered(
         let p = &view.directory.providers[&member.provider];
         let mode: String = expand::setting(p, "affinity");
         bind(&mut work, &mut result, &mode);
-        work.provider(scheduler, &member, p);
+        if filter.legacy_compact {
+            work.add(scheduler, None, std::slice::from_ref(&member), false);
+        } else {
+            work.provider(scheduler, &member, p);
+        }
         (mode, expand::setting(p, "routing"))
     };
     work.finish(&mut result);

@@ -191,6 +191,7 @@ impl Request {
                     &query,
                     plan::Filter {
                         writer: self.account.writer.as_ref(),
+                        legacy_compact: self.g.backend.compact(),
                         eligible: &|c| {
                             (!matches!(self.text_only, TextOnly::Current) || !self.text_lane(c))
                                 && self

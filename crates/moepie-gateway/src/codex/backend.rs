@@ -56,7 +56,7 @@ impl Entry {
                 query,
                 headers: &headers,
             },
-            body,
+            upstream::target(&login.0.row.member.model).ids(body, false),
             Some(login),
         )
     }
