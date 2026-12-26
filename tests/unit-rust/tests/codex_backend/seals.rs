@@ -82,7 +82,15 @@ fn checkpoints() {
         looked_up.push(key);
         None
     });
+    let input: Value = serde_json::from_slice(b).unwrap();
+    let keys: Vec<_> = input["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| checkpoint(&serde_json::value::to_raw_value(item).unwrap()))
+        .collect();
     assert_eq!(looked_up.len(), 1);
+    assert_eq!(keys, [Some(looked_up[0]), None, None, None]);
     assert!(matches!(
         r.eligible(route(&c), &[]),
         Ok(Reader::Unavailable)

@@ -318,6 +318,7 @@ fn relay_rejects_ambiguous_paths() {
     let h = headers();
     for path in [
         "/foo/..%2f..%2Fusage",
+        "/x%2fy",
         "/x%2Fy",
         "/x%5cy",
         "/x%5Cy",
@@ -336,6 +337,14 @@ fn relay_rejects_ambiguous_paths() {
             "{path:?}"
         );
     }
+    let bad_query = Relay {
+        query: "key=ab\ncd",
+        ..relay_input(&h, "/misc")
+    };
+    assert!(matches!(
+        relay(bad_query, vec![], None),
+        Err(Error::Address)
+    ));
     let p = relay(relay_input(&h, "/a%20b"), vec![], None).unwrap();
     assert_eq!(
         p.request.url().as_str(),
