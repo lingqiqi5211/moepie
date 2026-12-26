@@ -2,7 +2,7 @@ use super::*;
 use moepie_core::{
     clock::TimeZone,
     gateway_settings::{GatewayFile, GatewaySettings},
-    usage::{CSV_HEADER, Ledger, Record},
+    usage::{CSV_HEADER, Record},
 };
 use std::time::Duration;
 
