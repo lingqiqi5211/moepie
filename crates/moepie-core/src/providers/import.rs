@@ -48,7 +48,16 @@ fn query(link: &str) -> Result<&str, Error> {
         Link::Direct(rest) => rest,
         Link::Wrapped(fragment) => match classify(fragment) {
             Some(Link::Direct(rest)) => rest,
-            _ => return Ok(fragment),
+            None if !fragment.contains('#')
+                && fragment.split('&').all(|field| {
+                    field
+                        .split_once('=')
+                        .is_some_and(|(key, _)| !key.is_empty() && !key.contains([':', '/', '?']))
+                }) =>
+            {
+                return Ok(fragment);
+            }
+            _ => return Err(Error::Invalid),
         },
     };
     let (action, params) = rest.split_once('?').ok_or(Error::Invalid)?;

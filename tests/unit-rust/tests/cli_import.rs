@@ -84,6 +84,31 @@ fn reserved_ids_are_rejected_before_slugging_or_allocating() {
     assert_eq!(q.id, "custom-2");
 }
 #[test]
+fn wrapped_import_accepts_a_query_or_one_direct_link_only() {
+    for fragment in [
+        "https://evil.invalid/phish=1&preset=deepseek",
+        "=bad&preset=deepseek",
+        "invalid&preset=deepseek",
+        "https://usemagpie.ai/import#preset=deepseek",
+        "preset=deepseek&key=example#extra",
+        "magpie://import?preset=deepseek#extra",
+    ] {
+        assert!(
+            empty()
+                .parse_import(&format!("https://usemagpie.ai/import#{fragment}"))
+                .is_err(),
+            "{fragment}"
+        );
+    }
+    assert_eq!(
+        empty()
+            .parse_import("https://usemagpie.ai/import#name=Custom&chat=https://relay.invalid/v1")
+            .unwrap()
+            .id,
+        "custom"
+    );
+}
+#[test]
 fn import_requires_an_exact_https_origin_without_even_default_ports() {
     let set = empty();
     let payload = "name=Relay&chat=https://relay.example/v1&key=synthetic-import";
