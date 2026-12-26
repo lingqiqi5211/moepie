@@ -38,6 +38,15 @@ pub(super) struct Reader {
     limit: usize,
 }
 
+pub(crate) fn declared_stream(headers: &super::HeaderMap) -> bool {
+    headers.get(CONTENT_TYPE).is_some_and(|v| {
+        v.as_bytes()
+            .split(|&c| c == b';')
+            .next()
+            .is_some_and(|s| s.trim_ascii().eq_ignore_ascii_case(b"text/event-stream"))
+    })
+}
+
 impl Reader {
     pub fn new(source: reqwest::Response, r: &HoldRules, last: Option<Instant>) -> Self {
         // A protocol adapter can carry the original error status over HTTP 200.
@@ -51,13 +60,7 @@ impl Reader {
             .headers()
             .get(CONTENT_TYPE)
             .is_some_and(|v| v.as_bytes().starts_with(b"application/json"));
-        let declared_stream = !error
-            && source.headers().get(CONTENT_TYPE).is_some_and(|v| {
-                v.as_bytes()
-                    .split(|&c| c == b';')
-                    .next()
-                    .is_some_and(|s| s.trim_ascii().eq_ignore_ascii_case(b"text/event-stream"))
-            });
+        let declared_stream = !error && declared_stream(source.headers());
         let relay_json =
             r.relay_json && !error && !source.headers().contains_key("x-magpie-named-status");
         let quiet = r.streaming && !error && r.protocol != Protocol::Gemini;

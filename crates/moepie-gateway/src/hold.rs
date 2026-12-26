@@ -4,6 +4,7 @@ mod events;
 mod loops;
 mod metadata;
 mod reader;
+pub(crate) use reader::declared_stream;
 mod splice;
 mod timing;
 mod whole;
