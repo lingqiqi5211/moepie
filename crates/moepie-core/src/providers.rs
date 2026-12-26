@@ -17,6 +17,14 @@ pub use keys::split_keys;
 pub use local::address_of;
 pub use presets::{Preset, PresetChoice, PresetKind, PresetRegion, Presets, presets};
 pub use request::Conversation;
+
+/// A proxy decoding this path once or twice could change its segment boundaries.
+#[doc(hidden)]
+pub fn encoded_separator(path: &str) -> bool {
+    path.as_bytes()
+        .windows(3)
+        .any(|part| matches!(part, b"%2f" | b"%2F" | b"%5c" | b"%5C" | b"%25"))
+}
 pub use settings::*;
 pub use store::ProviderFile;
 

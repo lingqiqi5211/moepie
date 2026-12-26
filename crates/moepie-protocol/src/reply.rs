@@ -196,7 +196,8 @@ impl Translation {
 
 // Relays sometimes include an empty error envelope on every successful
 // delta. Only an explicit failure marker or a populated field is decisive.
-fn has_error(value: &Value) -> bool {
+#[doc(hidden)]
+pub fn has_error(value: &Value) -> bool {
     match value {
         Value::Null | Value::Bool(false) => false,
         Value::String(s) => !s.is_empty(),

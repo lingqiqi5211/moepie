@@ -284,11 +284,7 @@ fn allowed(at: &Url, base: &str) -> bool {
         _ => None,
     };
     model.is_some_and(|id| {
-        !id.is_empty()
-            && !id.contains('/')
-            && !id.to_ascii_lowercase().contains("%2f")
-            && !id.to_ascii_lowercase().contains("%5c")
-            && !id.contains("%25")
+        !id.is_empty() && !id.contains('/') && !crate::providers::encoded_separator(id)
     })
 }
 

@@ -43,6 +43,19 @@ pub fn revoked_sign_in(status: u16, body: &[u8]) -> bool {
 pub fn error_message(value: &serde_json::Value) -> Option<&str> {
     wire::said(value)
 }
+/// Extract the same bounded API error text used for outage reports.
+#[doc(hidden)]
+pub fn http_error_text(
+    vendor: Vendor,
+    status: reqwest::StatusCode,
+    headers: &HeaderMap,
+    raw: &[u8],
+) -> String {
+    body::ErrorBody::read(vendor, status.as_u16(), headers, raw).map_or_else(
+        || status.canonical_reason().unwrap_or_default().to_owned(),
+        |error| body::message(&error),
+    )
+}
 pub use classify::classify;
 pub use table::{ProbeQueue, RestTable};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
