@@ -58,4 +58,14 @@ An 8a receipt has no policy hashes. Under the migration lock and startup gate, r
 | `TestZeroedProvidersReadFromBackup`, `TestZeroedSettingsReadFromBackup`, `TestSaveKeepsCorruptSettings` | `fallback_and_rollback_keep_original_bytes`, `original_bytes_after_power_loss`. The original file and its backup survive. |
 | Group expansion, policy overrides, validation, `migrateLANKey`, model and account scope, issuer spend | `comparison::differential`, `settings_and_groups_open_in_runtime`, `hidden_auto_marker_and_offline_overrides_survive`, `bad_scopes_never_become_unrestricted`, `scope_limits_usage_and_custom_refusal`. See the group, access and routing inventories for runtime behavior. |
 
-The optional `T18_ORACLE` executable receives an isolated `HOME`, `XDG_CONFIG_HOME` and `T18_ROOT`. It calls 0.1.17 `provider.FindGroup`, `access.Check` and `settings.Load` at a fixed instant. Set `T18_SEED` to change the starting case. Without the executable the test checks the new implementation alone.
+The optional `T18_ORACLE` executable receives an isolated `HOME`, `XDG_CONFIG_HOME` and `T18_ROOT`. Copy `tests/unit-rust/tests/migrate/policy_oracle.go` to `cmd/t18/main.go` in a disposable checkout of `53919f2f82` and build with `go build -tags nogui -o compare ./cmd/t18`. Pass the absolute path of `compare` as `T18_ORACLE` when running the Rust test `comparison::differential`. It calls 0.1.17 `provider.FindGroup`, `access.Check` and `settings.Load` at a fixed instant. Without the executable the test checks the new implementation alone.
+
+`T18_SEED` (default 20261226) determines the order of twelve cases. Each case compares ordered paths, six group values, five key decisions and fourteen settings. Counts below describe comparisons with Go, separate from the migration-only assertions.
+
+| Area | Values checked |
+| --- | --- |
+| Groups | Nested group first/last 6 each. Reversed sub-order 8, normal 4. `order`, `rotate`, `weight`, `usage` and patience 0, 9, -1, 240 each occur 3 times per value. First token 0, 3, -1 each occur 4 times. `noSink` true 4 times. Twelve distinct weights and twelve image rule targets. |
+| Access | Parent, child, expired, off and unknown each 12. Compare IDs, default, browser, issue, quota, three model checks, two account checks and limit count on the 24 accepted identities. Parent sharing and child browser each true 6 times. Child model a/b 6 each. The account check uses the replacement key ID in Rust. |
+| Gateway | Twelve distinct ports. LAN, member model, loop guard disabled and default sink each true 6 times. Proxy direct/empty 6 each. Classifier timeout 0, 2, 60 each 4 times. IP list, CORS, retry cap, refusal retries, busy load, fallback, hidden models and model ID aliases each 12. |
+
+These cases do not compare dynamic discovery, real network traffic, TLS, rule execution, OIDC exchange, privacy filtering or arbitrary malformed input. Separate tests exercise quarantine, revocation, account and issuer spend, OIDC validation, all thirty catalog fields, and recovery after interrupted writes.
