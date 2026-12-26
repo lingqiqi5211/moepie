@@ -22,16 +22,21 @@ struct Group {
     last: i64,
     labels: [BTreeSet<String>; 3],
 }
+pub(super) struct Contribution<'a> {
+    pub agent: &'a str,
+    pub at: Timestamp,
+    pub stats: &'a Sum,
+    pub listed: bool,
+}
+
 impl Groups {
-    pub fn add(
-        &mut self,
-        q: &Query<'_>,
-        row: &Row,
-        agent: &str,
-        at: Timestamp,
-        stats: (&Sum, bool),
-    ) {
-        let (stats, listed) = stats;
+    pub fn add(&mut self, q: &Query<'_>, row: &Row, contribution: Contribution<'_>) {
+        let Contribution {
+            agent,
+            at,
+            stats,
+            listed,
+        } = contribution;
         let kind = q.group.as_str();
         let r = &row.record;
         let key = match kind {

@@ -192,19 +192,51 @@ impl Request {
             },
         }))
     }
-    async fn attempts(
-        mut self,
-        ask: Ask<'_>,
-        pending: Option<Pending>,
-        mut alive: hold::KeepAlive,
-    ) -> Response {
-        let mut order = Order::new(&self);
+    fn start_order(&self, ask: &Ask<'_>, alive: &mut hold::KeepAlive) -> Order {
+        let mut order = Order::new(self);
         if ask.stream {
             alive.start(ask.protocol, self.started);
             order.comments = alive.comments.clone();
         } else {
             alive.comments = Default::default();
         }
+        order
+    }
+
+    fn queued_model(
+        &self,
+        c: &Candidate,
+        order: &mut Order,
+    ) -> Option<moepie_core::providers::Model> {
+        // A queued request can commit its headers before it is sent.
+        let model = self.model(c);
+        order.comments.note(|headers| {
+            if let Some(model) = &model {
+                Self::member_headers(model, headers);
+            }
+        });
+        model
+    }
+
+    fn remember_reply(
+        failure: &mut Failure,
+        last: &mut Option<Response>,
+        model: &moepie_core::providers::Model,
+    ) {
+        if !failure.quota() || last.is_none() {
+            let mut reply = failure.reply.take().unwrap();
+            Self::member_headers(model, reply.headers_mut());
+            *last = Some(reply);
+        }
+    }
+
+    async fn attempts(
+        mut self,
+        ask: Ask<'_>,
+        pending: Option<Pending>,
+        mut alive: hold::KeepAlive,
+    ) -> Response {
+        let mut order = self.start_order(&ask, &mut alive);
         let mut last = None;
         let mut local = None;
         let mut scheduled = None;
@@ -228,13 +260,7 @@ impl Request {
             if self.g.full_trail(&c) {
                 return self.stop(peer::looped(ask.protocol), trace::Failure::Looped);
             }
-            // A queued request can commit its headers before it is sent.
-            let model = self.model(&c);
-            order.comments.note(|headers| {
-                if let Some(model) = &model {
-                    Self::member_headers(model, headers);
-                }
-            });
+            let model = self.queued_model(&c, &mut order);
             if let Err(reply) = self.admit(&c, &ask, &mut order).await {
                 self.skip(&c, trace::Skip::Budget);
                 order.expand(&c);
@@ -284,11 +310,7 @@ impl Request {
                 ResultOf::Failed(f) => *f,
             };
             let mut retry = order.failed(&self, &c, &failure);
-            if !failure.quota() || last.is_none() {
-                let mut reply = failure.reply.take().unwrap();
-                Self::member_headers(&model, reply.headers_mut());
-                last = Some(reply);
-            }
+            Self::remember_reply(&mut failure, &mut last, &model);
             if ask.purpose == Purpose::Generate {
                 order.patience.note(&self, &c, &failure, !retry);
             }

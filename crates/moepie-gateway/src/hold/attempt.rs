@@ -203,7 +203,13 @@ impl Attempt {
         }
         // A successful delta may carry an empty error template. Keep the
         // codec's interpretation, including all subsequent stop/usage events.
-        let mut problem = match e.problem(&self.rules, self.visible, self.thinking) {
+        let mut problem = match e.problem(
+            &self.rules,
+            events::Seen {
+                visible: self.visible,
+                thinking: self.thinking,
+            },
+        ) {
             Some(Failed::StreamError)
                 if self.rules.codec
                     && e.value.get("error").is_some()

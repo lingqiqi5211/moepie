@@ -357,13 +357,20 @@ fn budget_reason(name: &str, b: &Budget) -> String {
     }
     s + ", as magpie's usage estimates this computer's calls to it"
 }
-fn advice(cap: bool, credits: bool) -> &'static str {
-    if !credits {
-        "raise or lift the cap in magpie (Providers → the account's cap, or magpie provider account-cap)"
-    } else if !cap {
-        "to go on now, if an account holds credits, let it spend them (Usage → the account's Use credits, or magpie quota credits <account> on)"
-    } else {
-        "to go on now, raise or lift a cap (Providers → the account's cap, or magpie provider account-cap) or, if an account holds credits, let it spend them (Usage → the account's Use credits, or magpie quota credits <account> on)"
+#[derive(Default)]
+struct AccountHolds {
+    cap: bool,
+    credits: bool,
+}
+impl AccountHolds {
+    fn advice(&self) -> &'static str {
+        if !self.credits {
+            "raise or lift the cap in magpie (Providers → the account's cap, or magpie provider account-cap)"
+        } else if !self.cap {
+            "to go on now, if an account holds credits, let it spend them (Usage → the account's Use credits, or magpie quota credits <account> on)"
+        } else {
+            "to go on now, raise or lift a cap (Providers → the account's cap, or magpie provider account-cap) or, if an account holds credits, let it spend them (Usage → the account's Use credits, or magpie quota credits <account> on)"
+        }
     }
 }
 fn clock(view: &View<'_>, t: Timestamp) -> String {
@@ -407,7 +414,8 @@ impl Expansion<'_> {
         let mut budgets = vec![];
         let mut reported = std::collections::HashSet::new();
         let mut back = None;
-        let (mut capped, mut credits, mut unread, mut spent) = (false, false, false, false);
+        let mut holds = AccountHolds::default();
+        let (mut unread, mut spent) = (false, false);
         for l in left.iter().filter(|l| l.reason == Skip::Capped) {
             if let Some(t) = l.until_ms {
                 back = Some(back.map_or(t, |b: i64| b.min(t)));
@@ -418,8 +426,8 @@ impl Expansion<'_> {
                     budgets.push(self.held_reason(l));
                 }
             } else {
-                credits |= l.detail == "credits";
-                capped |= l.detail != "credits";
+                holds.credits |= l.detail == "credits";
+                holds.cap |= l.detail != "credits";
                 unread |= l.detail == "usage unread";
                 reasons.push(self.held_reason(l));
             }
@@ -430,7 +438,7 @@ impl Expansion<'_> {
         }
         let why = reasons.join("; ");
         let budget = budgets.join("; ");
-        let tip = advice(capped, credits);
+        let tip = holds.advice();
         let mut msg = if reasons.is_empty() {
             if spent {
                 format!(
@@ -446,9 +454,9 @@ impl Expansion<'_> {
                 "usage cap reached: every account that serves {name:?} is held at the usage cap set on it in magpie, or held as its usage can't be told right now — {why}. magpie reads it again at the next request and uses it once it is under its cap; {tip}, or turn off Check usage near the cap (Providers → the provider's accounts, or magpie provider pool <id> --careful off)"
             )
         } else {
-            let (kind, detail) = if !credits {
+            let (kind, detail) = if !holds.credits {
                 ("cap", "is held at the usage cap set on it in magpie")
-            } else if !capped {
+            } else if !holds.cap {
                 (
                     "limit",
                     "has used up its allowance and is set in magpie not to spend its credits",

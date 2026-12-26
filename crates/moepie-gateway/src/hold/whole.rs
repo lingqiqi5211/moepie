@@ -7,6 +7,11 @@ use std::io::{self, Write};
 
 type Result<T> = std::result::Result<T, Failed>;
 
+struct PartIndex {
+    output: usize,
+    part: usize,
+}
+
 struct Stream<'a> {
     out: Vec<u8>,
     limit: usize,
@@ -249,7 +254,7 @@ impl Stream<'_> {
                     .iter()
                     .enumerate()
                 {
-                    self.part(i, j, item, part, summary)?;
+                    self.part(PartIndex { output: i, part: j }, item, part, summary)?;
                 }
             }
             self.send(
@@ -264,15 +269,8 @@ impl Stream<'_> {
         };
         self.send(end, json!({"response":v}))
     }
-    fn part(
-        &mut self,
-        i: usize,
-        j: usize,
-        item: &Value,
-        part: &Value,
-        summary: bool,
-    ) -> Result<()> {
-        let mut ids = json!({"output_index":i});
+    fn part(&mut self, index: PartIndex, item: &Value, part: &Value, summary: bool) -> Result<()> {
+        let mut ids = json!({"output_index":index.output});
         if let Some(id) = item.get("id") {
             ids["item_id"] = id.clone();
         }
@@ -280,7 +278,7 @@ impl Stream<'_> {
             "summary_index"
         } else {
             "content_index"
-        }] = j.into();
+        }] = index.part.into();
         let mut send = |kind: &str, mut v: Value| {
             fields(&mut v)?.extend(fields(&mut ids)?.clone());
             self.send(kind, v)

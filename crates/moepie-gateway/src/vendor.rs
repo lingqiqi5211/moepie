@@ -56,31 +56,30 @@ pub(super) struct HeaderContext<'a> {
     pub sessions: Option<(&'a crate::zen_free::Sessions, &'a str, u64)>,
 }
 
+impl<'a> HeaderContext<'a> {
+    pub(super) fn new(key: Option<&'a str>, body: &'a [u8]) -> Self {
+        Self {
+            key,
+            body,
+            seed_body: body,
+            zen_free: false,
+            sessions: None,
+        }
+    }
+}
+
 pub(super) fn headers(
     req: RequestBuilder,
     rules: Rules<'_>,
     incoming: &HeaderMap,
     wire: Protocol,
-    key: Option<&str>,
-    body: &[u8],
+    mut context: HeaderContext<'_>,
 ) -> RequestBuilder {
-    let zen_free = req
+    context.zen_free = req
         .try_clone()
         .and_then(|r| r.build().ok())
         .is_some_and(|r| rules.is_zen_free(r.url().path(), false));
-    headers_with(
-        req,
-        rules,
-        incoming,
-        wire,
-        HeaderContext {
-            key,
-            body,
-            seed_body: body,
-            zen_free,
-            sessions: None,
-        },
-    )
+    headers_with(req, rules, incoming, wire, context)
 }
 
 pub(super) fn headers_with(

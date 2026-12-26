@@ -470,13 +470,13 @@ impl Classifier {
     }
     fn decision(
         &self,
-        group: &str,
-        q: &Question,
+        inquiry: Inquiry<'_>,
         answer: Answer,
         shared: bool,
         cause: Option<Problem>,
     ) -> Decision {
-        let group = scoped(&q.scope, group);
+        let q = inquiry.question;
+        let group = scoped(&q.scope, inquiry.group);
         let now = self.clock.now().as_millisecond();
         let mut s = self.lock();
         match answer {
@@ -519,12 +519,8 @@ impl Classifier {
     where
         F: Future<Output = Result<Verdict, Failure>>,
     {
-        let Inquiry {
-            agent,
-            group,
-            question: q,
-        } = inquiry;
-        if agent == ROUTER_AGENT
+        let q = inquiry.question;
+        if inquiry.agent == ROUTER_AGENT
             || q.model.is_empty()
             || q.text.is_empty()
             || (!q.effort && q.intents.is_empty())
@@ -568,7 +564,7 @@ impl Classifier {
                 }
             }
         };
-        self.decision(group, q, answer, shared, cause)
+        self.decision(inquiry, answer, shared, cause)
     }
 }
 /// Share one wait budget across classifier calls in a single request.

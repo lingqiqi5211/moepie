@@ -3,6 +3,13 @@ use crate::{hold::Failed, send::SendError};
 use axum::{body::Bytes, http::HeaderMap};
 use moepie_core::providers::Provider;
 
+pub(super) struct FailureContext<'a> {
+    pub order: &'a mut Order,
+    pub alive: &'a hold::KeepAlive,
+    pub client: Protocol,
+    pub translated: bool,
+}
+
 pub(super) struct Failure {
     pub status: u16,
     pub reason: Reason,
@@ -226,9 +233,14 @@ impl Request {
         c: &Candidate,
         vendor: Vendor,
         mut f: Failure,
-        (order, alive, client): (&mut Order, &hold::KeepAlive, Protocol),
-        translated: bool,
+        context: FailureContext<'_>,
     ) -> Failure {
+        let FailureContext {
+            order,
+            alive,
+            client,
+            translated,
+        } = context;
         if f.account_refused {
             return f;
         }

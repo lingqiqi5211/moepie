@@ -242,8 +242,12 @@ impl Request {
                         c,
                         vendor,
                         f,
-                        (order, alive, ask.protocol),
-                        prepared.delivery.translated(),
+                        outcome::FailureContext {
+                            order,
+                            alive,
+                            client: ask.protocol,
+                            translated: prepared.delivery.translated(),
+                        },
                     );
                     if f.reason == Reason::Region
                         && let Some(pool) = &self.frame.network

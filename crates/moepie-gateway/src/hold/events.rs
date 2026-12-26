@@ -18,6 +18,11 @@ pub(super) struct Content {
     pub thoughts: String,
 }
 
+pub(super) struct Seen {
+    pub visible: bool,
+    pub thinking: bool,
+}
+
 pub(super) struct Event {
     pub value: Value,
     pub has_data: bool,
@@ -141,7 +146,8 @@ impl Event {
         }
     }
 
-    pub fn problem(&self, r: &HoldRules, visible: bool, thinking: bool) -> Option<Failed> {
+    pub fn problem(&self, r: &HoldRules, seen: Seen) -> Option<Failed> {
+        let Seen { visible, thinking } = seen;
         if let Some(f) = &self.fault {
             if f.refusal.is_none() {
                 return Some(Failed::StreamError);

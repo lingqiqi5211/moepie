@@ -117,7 +117,13 @@ pub(super) fn headers(
     key: Option<&str>,
     body: &[u8],
 ) -> RequestBuilder {
-    crate::vendor::headers(req, rules, incoming, Protocol::Messages, key, body)
+    crate::vendor::headers(
+        req,
+        rules,
+        incoming,
+        Protocol::Messages,
+        crate::vendor::HeaderContext::new(key, body),
+    )
 }
 
 #[cfg(test)]

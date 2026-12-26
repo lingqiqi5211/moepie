@@ -80,9 +80,15 @@ fn codex_client_identity_is_scoped_to_key_relays() {
             h.insert(key, value.parse().unwrap());
         }
         let r = moepie_protocol::quirks::Rules::new("relay.example", "", "m");
-        let req = vendor::headers(c.post("https://relay.example/v1"), r, &h, wire, None, b"{}")
-            .build()
-            .unwrap();
+        let req = vendor::headers(
+            c.post("https://relay.example/v1"),
+            r,
+            &h,
+            wire,
+            vendor::HeaderContext::new(None, b"{}"),
+        )
+        .build()
+        .unwrap();
         for k in [
             "originator",
             "session-id",
@@ -178,8 +184,7 @@ fn zen_free_headers_strip_agent_identity_and_leave_others_untouched() {
         free_rules,
         &claude,
         Protocol::Messages,
-        Some("public"),
-        b"{}",
+        vendor::HeaderContext::new(Some("public"), b"{}"),
     )
     .build()
     .unwrap();
@@ -214,8 +219,7 @@ fn zen_free_headers_strip_agent_identity_and_leave_others_untouched() {
         free_rules,
         &codex,
         Protocol::Responses,
-        Some("public"),
-        b"{}",
+        vendor::HeaderContext::new(Some("public"), b"{}"),
     )
     .build()
     .unwrap();
@@ -236,8 +240,7 @@ fn zen_free_headers_strip_agent_identity_and_leave_others_untouched() {
         paid,
         &claude,
         Protocol::Messages,
-        Some("sk-paid"),
-        b"{}",
+        vendor::HeaderContext::new(Some("sk-paid"), b"{}"),
     )
     .build()
     .unwrap();
@@ -249,8 +252,7 @@ fn zen_free_headers_strip_agent_identity_and_leave_others_untouched() {
         free_rules,
         &codex,
         Protocol::Responses,
-        Some("sk-go"),
-        b"{}",
+        vendor::HeaderContext::new(Some("sk-go"), b"{}"),
     )
     .build()
     .unwrap();
@@ -264,8 +266,7 @@ fn zen_free_headers_strip_agent_identity_and_leave_others_untouched() {
         relay_rules,
         &codex,
         Protocol::Responses,
-        Some("sk-relay"),
-        b"{}",
+        vendor::HeaderContext::new(Some("sk-relay"), b"{}"),
     )
     .build()
     .unwrap();

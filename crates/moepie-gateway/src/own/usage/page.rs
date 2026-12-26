@@ -1,6 +1,10 @@
 //! Reduce a single newest-first scan. Keep detail only for the requested page.
 use super::{
-    Data, Provider, Query, chart::Chart, filter::purpose, groups::Groups, sum::Sum,
+    Data, Provider, Query,
+    chart::Chart,
+    filter::purpose,
+    groups::{Contribution, Groups},
+    sum::Sum,
     summary::Summary,
 };
 use moepie_core::{
@@ -255,7 +259,16 @@ impl Report {
                 .merge(&sum);
         }
         if day && !q.group.is_empty() && (counted && pick.group || keep && !q.mismatch()) {
-            self.groups.add(q, row, agent, at, (&sum, keep));
+            self.groups.add(
+                q,
+                row,
+                Contribution {
+                    agent,
+                    at,
+                    stats: &sum,
+                    listed: keep,
+                },
+            );
         }
         if detail {
             let label = self.names.get(&r.caller_key_id).map_or("", String::as_str);
