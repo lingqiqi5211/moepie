@@ -88,6 +88,11 @@ fn deployment(sent: &str, served: &str, family: &str, b: &str) -> bool {
 }
 
 impl super::Record {
+    /// The answering model of a router, empty for a direct request.
+    pub fn picked(&self) -> &str {
+        picked(&self.model, &self.served)
+    }
+
     pub fn swapped(&self, names: &dyn super::UsageNames) -> bool {
         let served = self.served.trim();
         let sent = if self.source.is_empty() {

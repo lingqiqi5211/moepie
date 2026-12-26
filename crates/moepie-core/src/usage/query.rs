@@ -142,6 +142,28 @@ pub(super) fn read_row(
 }
 
 impl SqliteLedger {
+    /// Stream one ordered statement with one pricing and visibility snapshot.
+    /// Pagination in the caller is independent of its totals and facets.
+    pub fn visit_requests(
+        &self,
+        filter: &Filter,
+        mut visit: impl FnMut(jiff::Timestamp, Row) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let (db, view) = self.reader()?;
+        let selection = Selection::new(filter)?;
+        let mut stmt = db.prepare(&format!(
+            "SELECT {COLUMNS},attempts FROM {TABLES} {} AND flags & {}=0 ORDER BY sec DESC,nano DESC,id DESC",
+            selection.sql, database::flags::QUIET
+        ))?;
+        let mut rows = stmt.query(params_from_iter(&selection.args))?;
+        while let Some(row) = rows.next()? {
+            let at = jiff::Timestamp::new(row.get("sec")?, row.get("nano")?)
+                .map_err(|_| Error::Invalid("call time"))?;
+            visit(at, read_row(row, true, &view)?)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn reader(&self) -> Result<(Connection, super::UsageView), Error> {
         let db = database::connect(&self.path, false)?;
         let view = self.snapshot()?;
