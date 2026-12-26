@@ -47,6 +47,36 @@ async fn first_event_error_filters_nested_details_without_losing_the_reason() {
     assert!(!v.to_string().contains("private") && !v.to_string().contains("b1"));
 }
 
+#[tokio::test]
+async fn first_event_error_and_gemini_feedback_take_different_paths() {
+    let blocked = (
+        200,
+        "data: {\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}\n\n",
+    );
+    let quota = (
+        200,
+        "data: {\"error\":{\"message\":\"quota exceeded\"}}\n\n",
+    );
+    for (step, code, message) in [
+        (blocked, 200, "an empty reply"),
+        (quota, 429, "quota exceeded"),
+    ] {
+        let r = Rig::configured(
+            &[step],
+            |p| p[1].endpoints.gemini = p[1].endpoints.chat.take(),
+            false,
+        )
+        .await;
+        let mut body = request("b/m");
+        body["stream"] = true.into();
+        let reply = r.post(CHAT, body).await;
+        let status = reply.status();
+        let text = reply.text().await.unwrap();
+        assert_eq!(status, code, "{text}");
+        assert!(text.contains(message), "{text}");
+    }
+}
+
 async fn scoped(r: &mut Rig, group: &str) {
     use moepie_core::access::{FILE_NAME, KeyStore, NewKey};
     let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();
