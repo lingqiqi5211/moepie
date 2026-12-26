@@ -106,6 +106,55 @@ pub(super) fn events(text: &str) -> Vec<Value> {
         .collect()
 }
 
+fn parallel_calls(
+    client: super::protocols::Protocol,
+    stream: bool,
+    parts: &[Value],
+    count: usize,
+) -> Vec<Value> {
+    let last = parts.last().unwrap();
+    match client {
+        Anthropic if stream => {
+            assert_eq!(last["type"], "message_stop");
+            let mut rows = Vec::new();
+            for i in 0..count {
+                let block = parts
+                    .iter()
+                    .find(|v| v["type"] == "content_block_start" && v["index"] == i)
+                    .unwrap();
+                let mut row = block["content_block"].clone();
+                let args: String = parts
+                    .iter()
+                    .filter(|v| v["index"] == i)
+                    .filter_map(|v| v["delta"]["partial_json"].as_str())
+                    .collect();
+                row["input"] = serde_json::from_str(&args).unwrap();
+                rows.push(row);
+            }
+            rows
+        }
+        Anthropic => {
+            assert_eq!(last["stop_reason"], "tool_use");
+            last["content"].as_array().unwrap().clone()
+        }
+        Responses => {
+            let output = if stream {
+                assert_eq!(last["type"], "response.completed");
+                &last["response"]
+            } else {
+                last
+            };
+            output["output"].as_array().unwrap().clone()
+        }
+        Gemini => parts
+            .iter()
+            .flat_map(|v| v["candidates"][0]["content"]["parts"].as_array().unwrap())
+            .map(|part| part["functionCall"].clone())
+            .collect(),
+        Chat => unreachable!(),
+    }
+}
+
 async fn parallel(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     // Two calls start together. A translator must associate each fragment with
     // its index, even when the client requires blocks to finish in order.
@@ -153,47 +202,7 @@ async fn parallel(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
             } else {
                 vec![serde_json::from_str(&raw).unwrap()]
             };
-            let last = parts.last().unwrap();
-            let rows = match client {
-                Anthropic if stream => {
-                    assert_eq!(last["type"], "message_stop");
-                    let mut rows = Vec::new();
-                    for (i, _) in expected.iter().enumerate() {
-                        let block = parts
-                            .iter()
-                            .find(|v| v["type"] == "content_block_start" && v["index"] == i)
-                            .unwrap();
-                        let mut row = block["content_block"].clone();
-                        let args: String = parts
-                            .iter()
-                            .filter(|v| v["index"] == i)
-                            .filter_map(|v| v["delta"]["partial_json"].as_str())
-                            .collect();
-                        row["input"] = serde_json::from_str(&args).unwrap();
-                        rows.push(row);
-                    }
-                    rows
-                }
-                Anthropic => {
-                    assert_eq!(last["stop_reason"], "tool_use");
-                    last["content"].as_array().unwrap().clone()
-                }
-                Responses => {
-                    let output = if stream {
-                        assert_eq!(last["type"], "response.completed");
-                        &last["response"]
-                    } else {
-                        last
-                    };
-                    output["output"].as_array().unwrap().clone()
-                }
-                Gemini => parts
-                    .iter()
-                    .flat_map(|v| v["candidates"][0]["content"]["parts"].as_array().unwrap())
-                    .map(|part| part["functionCall"].clone())
-                    .collect(),
-                Chat => unreachable!(),
-            };
+            let rows = parallel_calls(client, stream, &parts, expected.len());
             assert_eq!(rows.len(), 2);
             for (i, (id, name, args)) in expected.iter().enumerate() {
                 let row = &rows[i];

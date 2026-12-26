@@ -140,7 +140,10 @@ pub async fn diagnostics(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
         }
         cases.record(format!("safe provider diagnostics {status}"));
     }
+    diagnostic_redaction(g, up, cases).await;
+}
 
+async fn diagnostic_redaction(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     for (message, expected) in [
         ("disk-full on worker", "disk-full on worker"),
         (

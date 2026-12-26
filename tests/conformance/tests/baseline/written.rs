@@ -23,15 +23,18 @@ fn input(client: Protocol, dest: Protocol, stream: bool) -> String {
     v.to_string()
 }
 
-async fn exchange(
-    g: &Gateway,
-    up: &mut Upstream,
+struct Route {
     client: Protocol,
     dest: Protocol,
     stream: bool,
-    body: &str,
-    text: &str,
-) -> String {
+}
+
+async fn exchange(g: &Gateway, up: &mut Upstream, route: Route, body: &str, text: &str) -> String {
+    let Route {
+        client,
+        dest,
+        stream,
+    } = route;
     let sse = stream || client != dest || dest == Gemini;
     let data = to_bytes(dest.mock(sse).into_body(), 16384).await.unwrap();
     let bytes = std::str::from_utf8(&data)
@@ -53,6 +56,33 @@ async fn exchange(
     let raw = r.text().await.unwrap();
     assert_eq!(status, 200, "{client:?} via {dest:?} {stream} {raw}");
     raw
+}
+
+fn responses_call<'a>(frames: &'a [Value], stream: bool, raw: &str) -> (&'a Value, Value) {
+    let last = frames.last().unwrap();
+    let v = if stream { &last["response"] } else { last };
+    let calls: Vec<_> = v["output"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["type"] == "function_call")
+        .collect();
+    assert_eq!(calls.len(), 1, "{raw}");
+    let call = calls[0];
+    if stream {
+        let done = frames
+            .iter()
+            .find(|e| {
+                e["type"] == "response.output_item.done" && e["item"]["type"] == "function_call"
+            })
+            .unwrap();
+        assert_eq!(done["item"]["call_id"], call["call_id"]);
+        assert_eq!(done["item"]["arguments"], call["arguments"]);
+    }
+    (
+        &call["name"],
+        serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap(),
+    )
 }
 
 fn check(client: Protocol, stream: bool, raw: &str) {
@@ -82,32 +112,7 @@ fn check(client: Protocol, stream: bool, raw: &str) {
                 .collect();
             (&functions[0]["name"], serde_json::from_str(&args).unwrap())
         }
-        Responses => {
-            let v = if stream { &last["response"] } else { last };
-            let calls: Vec<_> = v["output"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|p| p["type"] == "function_call")
-                .collect();
-            assert_eq!(calls.len(), 1, "{raw}");
-            let call = calls[0];
-            if stream {
-                let done = frames
-                    .iter()
-                    .find(|e| {
-                        e["type"] == "response.output_item.done"
-                            && e["item"]["type"] == "function_call"
-                    })
-                    .unwrap();
-                assert_eq!(done["item"]["call_id"], call["call_id"]);
-                assert_eq!(done["item"]["arguments"], call["arguments"]);
-            }
-            (
-                &call["name"],
-                serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap(),
-            )
-        }
+        Responses => responses_call(&frames, stream, raw),
         Anthropic if stream => {
             let block = frames
                 .iter()
@@ -181,9 +186,11 @@ pub(super) async fn shared(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
                 let raw = exchange(
                     g,
                     up,
-                    client,
-                    dest,
-                    stream,
+                    Route {
+                        client,
+                        dest,
+                        stream,
+                    },
                     &input(client, dest, stream),
                     text,
                 )
@@ -198,7 +205,18 @@ pub(super) async fn shared(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     for stream in [false, true] {
         let body = json!({"model":Chat.model(),"input":"run","stream":stream,"tools":[{"type":"custom","name":"exec","description":"Run JS"}]});
         let text = "Thinking.<tool_call>exec<arg_key>input</arg_key><arg_value>print(1)\nprint(2)</arg_value></tool_call>";
-        let raw = exchange(g, up, Responses, Chat, stream, &body.to_string(), text).await;
+        let raw = exchange(
+            g,
+            up,
+            Route {
+                client: Responses,
+                dest: Chat,
+                stream,
+            },
+            &body.to_string(),
+            text,
+        )
+        .await;
         let response: Value = if stream {
             events(&raw).last().unwrap()["response"].clone()
         } else {

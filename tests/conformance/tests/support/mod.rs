@@ -253,6 +253,21 @@ impl Target {
                 .build()
                 .unwrap(),
         };
+        self.wait_for_gateway(&mut gateway).await;
+        if let Some(address) = web_addr {
+            timeout(Duration::from_secs(8), async {
+                let mut tick = interval(Duration::from_millis(25));
+                while tokio::net::TcpStream::connect(address).await.is_err() {
+                    tick.tick().await;
+                }
+            })
+            .await
+            .expect("web listener never became ready");
+        }
+        gateway
+    }
+
+    async fn wait_for_gateway(&self, gateway: &mut Gateway) {
         timeout(Duration::from_secs(15), async {
             let mut tick = interval(Duration::from_millis(25));
             loop {
@@ -286,17 +301,6 @@ impl Target {
         })
         .await
         .expect("gateway never became ready");
-        if let Some(address) = web_addr {
-            timeout(Duration::from_secs(8), async {
-                let mut tick = interval(Duration::from_millis(25));
-                while tokio::net::TcpStream::connect(address).await.is_err() {
-                    tick.tick().await;
-                }
-            })
-            .await
-            .expect("web listener never became ready");
-        }
-        gateway
     }
 }
 

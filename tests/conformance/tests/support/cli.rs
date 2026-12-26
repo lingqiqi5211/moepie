@@ -14,51 +14,8 @@ async fn directory_cli_entry() {
         legacy: false,
     };
     let root = home.path(".config/moepie");
-    for (args, code, needle) in [
-        (
-            &["version"][..],
-            0,
-            concat!("moepie ", env!("CARGO_PKG_VERSION")),
-        ),
-        (&["licenses"][..], 0, "此版本尚未附带第三方组件公告"),
-        (
-            &["serve", "--invalid=private-value"][..],
-            2,
-            "Invalid arguments",
-        ),
-    ] {
-        let mut cmd = cli.command(&home);
-        let mut stdout = tempfile::tempfile_in(home.home()).unwrap();
-        cmd.args(args).stdout(stdout.try_clone().unwrap());
-        let output = bounded_output(cmd).await;
-        assert_eq!(output.status.code(), Some(code));
-        stdout.rewind().unwrap();
-        let mut text = String::from_utf8(output.stderr).unwrap();
-        stdout.read_to_string(&mut text).unwrap();
-        assert!(text.contains(needle) && !text.contains("private-value"));
-        assert!(!root.exists());
-    }
-    #[cfg(unix)]
-    let mut cmd = {
-        // Only this child gets a small soft limit. Keep the test runner unchanged.
-        let mut cmd = Target {
-            binary: "/bin/sh".into(),
-            legacy: false,
-        }
-        .command(&home);
-        cmd.args(["-c", r#"ulimit -S -n 96 && exec "$1" serve"#, "test"])
-            .arg(&cli.binary);
-        cmd
-    };
-    #[cfg(not(unix))]
-    let mut cmd = {
-        let mut cmd = cli.command(&home);
-        cmd.arg("serve");
-        cmd
-    };
-    let log = fs::File::create(home.path("gateway.log")).unwrap();
-    cmd.env("MAGPIE_ADDR", "127.0.0.1:0").stderr(log);
-    let mut child = CliProcess::spawn(cmd);
+    check_cli_output(&cli, &home, &root).await;
+    let mut child = serve_directory(&cli, &home);
     let address = timeout(Duration::from_secs(30), async {
         let mut tick = interval(Duration::from_millis(30));
         let mut text = String::new();
@@ -141,6 +98,57 @@ async fn directory_cli_entry() {
     }
     // On Windows the private job ends with CliProcess. This is not a console event.
     drop(child);
+}
+
+async fn check_cli_output(cli: &Target, home: &TestSandbox, root: &Path) {
+    for (args, code, needle) in [
+        (
+            &["version"][..],
+            0,
+            concat!("moepie ", env!("CARGO_PKG_VERSION")),
+        ),
+        (&["licenses"][..], 0, "此版本尚未附带第三方组件公告"),
+        (
+            &["serve", "--invalid=private-value"][..],
+            2,
+            "Invalid arguments",
+        ),
+    ] {
+        let mut cmd = cli.command(home);
+        let mut stdout = tempfile::tempfile_in(home.home()).unwrap();
+        cmd.args(args).stdout(stdout.try_clone().unwrap());
+        let output = bounded_output(cmd).await;
+        assert_eq!(output.status.code(), Some(code));
+        stdout.rewind().unwrap();
+        let mut text = String::from_utf8(output.stderr).unwrap();
+        stdout.read_to_string(&mut text).unwrap();
+        assert!(text.contains(needle) && !text.contains("private-value"));
+        assert!(!root.exists());
+    }
+}
+
+fn serve_directory(cli: &Target, home: &TestSandbox) -> CliProcess {
+    #[cfg(unix)]
+    let mut cmd = {
+        // Only this child gets a small soft limit. Keep the test runner unchanged.
+        let mut cmd = Target {
+            binary: "/bin/sh".into(),
+            legacy: false,
+        }
+        .command(home);
+        cmd.args(["-c", r#"ulimit -S -n 96 && exec "$1" serve"#, "test"])
+            .arg(&cli.binary);
+        cmd
+    };
+    #[cfg(not(unix))]
+    let mut cmd = {
+        let mut cmd = cli.command(home);
+        cmd.arg("serve");
+        cmd
+    };
+    let log = fs::File::create(home.path("gateway.log")).unwrap();
+    cmd.env("MAGPIE_ADDR", "127.0.0.1:0").stderr(log);
+    CliProcess::spawn(cmd)
 }
 
 #[cfg(target_os = "macos")]
