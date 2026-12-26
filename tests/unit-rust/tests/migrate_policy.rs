@@ -517,6 +517,8 @@ fn invalid_guards_are_isolated_without_dropping_known_credentials() {
         {"ID":"same","secret":"synthetic-disabled","off":true},
         {"id":"same","secret":"synthetic-repeated"},
         {"id":"a","secret":"synthetic-managed","Secret":"synthetic-other"},
+        {"id":"shadow","secret":"synthetic-shadow","secret":null,"off":true},
+        {"id":"huge","secret":"synthetic-huge","limit":{"cost":1e999}},
         {"id":"healthy","name":"Kept","secret":"synthetic-healthy","accounts":["sign-in/user-id"]}
     ]"#,
     )
@@ -526,7 +528,9 @@ fn invalid_guards_are_isolated_without_dropping_known_credentials() {
         .unwrap();
     assert!(!report.contains("Privacy") && !report.contains("synthetic"));
     let keys = keyring(&root);
-    for suffix in ["alias", "disabled", "repeated", "managed", "other"] {
+    for suffix in [
+        "alias", "disabled", "repeated", "managed", "other", "shadow", "huge",
+    ] {
         assert!(
             matches!(
                 keys.check_request(&[format!("synthetic-{suffix}")], Fixed.now(), false)

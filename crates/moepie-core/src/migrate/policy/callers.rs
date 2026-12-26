@@ -101,15 +101,38 @@ struct Item<'a> {
     secrets: Vec<String>,
     record: Option<Record>,
 }
+// A JSON object map would collapse repeated fields. Go can keep the first
+// string if a later occurrence is null. Read each field independently so an
+// invalid number in another field cannot hide a credential either.
+struct Fields;
+impl<'de> serde::de::Visitor<'de> for Fields {
+    type Value = Vec<(String, serde_json::Value)>;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a caller record")
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(
+        self,
+        mut map: A,
+    ) -> std::result::Result<Self::Value, A::Error> {
+        let mut fields = vec![];
+        while let Some((name, raw)) = map.next_entry::<String, &RawValue>()? {
+            fields.push((name, serde_json::from_str(raw.get()).unwrap_or_default()));
+        }
+        Ok(fields)
+    }
+}
 impl Seen {
     fn read<'a>(&mut self, raw: &'a RawValue, links: &Links, sharing_id: &str) -> Item<'a> {
-        let value = serde_json::from_str::<serde_json::Value>(raw.get()).unwrap_or_default();
+        use serde::Deserializer;
+        let fields = serde_json::Deserializer::from_str(raw.get())
+            .deserialize_map(Fields)
+            .unwrap_or_default();
         // The old Go reader also accepted case variants. Even when the
         // strict decoder rejects a record, reserve every possible identity
         // and credential so none can silently turn into a local placeholder.
         let mut secrets = Vec::new();
         let mut sharing = false;
-        for (name, v) in value.as_object().into_iter().flatten() {
+        for (name, v) in fields {
             if name.eq_ignore_ascii_case("lan") {
                 sharing |= v == true;
             }
