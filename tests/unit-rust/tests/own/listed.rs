@@ -4,6 +4,30 @@ use moepie_core::catalog::Preferences;
 use moepie_gateway::own::models;
 
 #[tokio::test]
+async fn small5_subscription_alias_list_and_lookup() {
+    let mut provider = moepie_core::providers::ProviderSettings::new("signed");
+    provider.account_only = true;
+    provider.models.push("solo".into());
+    let prefs = Preferences {
+        bare_model_ids: true,
+        ..Default::default()
+    };
+    let src = groups::inputs(vec![provider], prefs);
+    let snap =
+        Snapshot::build_with_accounts(src.clone(), Default::default(), &["signed".into()].into());
+    let inv = inventory(&src, &snap, &[]);
+    assert!(inv.catalog.lookup("signed/solo").is_none());
+    let req = request("/v1/models");
+    let c = call(&req, None);
+    let rows = body(models::list(c, &inv), 200).await;
+    assert_eq!(rows["data"][0]["id"], "signed/solo");
+    assert_eq!(rows["data"][1]["id"], "solo");
+    let single = body(models::one(c, &inv, "solo"), 200).await;
+    assert_eq!(single["id"], "solo");
+    assert_eq!(single["owned_by"], "signed");
+}
+
+#[tokio::test]
 async fn fix3_group_rows() {
     for (mode, group, model, mine) in [
         ("on", "x · routing group", "x · a", "Mine · routing group"),

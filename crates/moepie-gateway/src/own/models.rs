@@ -114,7 +114,7 @@ impl Inventory<'_> {
             .copied()
             .filter_map(|e| {
                 let id = e.model.id.as_str();
-                if id.is_empty() || self.catalog.lookup(&e.id).is_none() || !taken.insert(id) {
+                if id.is_empty() || e.group.is_some() || !taken.insert(id) {
                     return None;
                 }
                 // Follow the request target first. A hidden target never falls
