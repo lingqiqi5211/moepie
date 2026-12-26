@@ -157,7 +157,7 @@ impl Request {
         c: &Candidate,
         vendor: Vendor,
         mut f: Failure,
-        order: &mut Order,
+        (order, alive, client): (&mut Order, &hold::KeepAlive, Protocol),
     ) -> Failure {
         let now = self.now();
         let t = target(c, vendor);
@@ -190,11 +190,17 @@ impl Request {
                 f.delay = None;
                 return;
             }
-            if order.kept(self, c, &f) {
+            if d.reason == Reason::Overloaded {
+                order.patience.overload(c);
+            }
+            f.busy = d.busy;
+            if f.delay
+                .is_some_and(|delay| !alive.too_quiet(client, Instant::now() + delay))
+                && order.kept(self, c, &f)
+            {
                 f.repeat = true;
                 return;
             }
-            f.busy = d.busy;
             f.ready_after = outage::retry_after(&f.headers, now).unwrap_or_default();
             if let Some(rest) = &d.rest
                 && !matches!(

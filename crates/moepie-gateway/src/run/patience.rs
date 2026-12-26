@@ -20,6 +20,26 @@ pub(super) struct Round {
     lanes: Vec<Candidate>,
 }
 impl Patience {
+    // Count responses before either the affinity retry or a new round is chosen.
+    pub fn overload(&mut self, c: &Candidate) {
+        let asks = self
+            .overloads
+            .entry((c.row.key.clone(), c.row.member.model.clone()))
+            .or_default();
+        *asks = asks.saturating_add(1);
+        if *asks >= 2 {
+            self.busy.retain(|b| {
+                b.lane.row.key != c.row.key || b.lane.row.member.model != c.row.member.model
+            });
+        }
+    }
+    pub fn spent(&self, c: &Candidate) -> bool {
+        !self.overloads.is_empty()
+            && self
+                .overloads
+                .get(&(c.row.key.clone(), c.row.member.model.clone()))
+                .is_some_and(|n| *n >= 2)
+    }
     pub fn note(&mut self, run: &Request, c: &Candidate, f: &Failure, last: bool) {
         // A short same-lane retry before any member joins a round belongs
         // to the passing policy. Overloaded models must honor their own rest.
@@ -33,6 +53,7 @@ impl Patience {
         }
         if !f.busy
             || f.repeat
+            || self.spent(c)
             || c.policy.patience == 0
             || last && self.busy.is_empty() && !overloaded && f.delay.is_some() && self.rounds == 0
         {
@@ -41,17 +62,6 @@ impl Patience {
         let key = (&c.row.key, &c.row.member.model);
         let effort = run.effort(c);
         let same = |b: &Busy| (&b.lane.row.key, &b.lane.row.member.model) == key;
-        if overloaded {
-            let asks = self
-                .overloads
-                .entry((key.0.clone(), key.1.clone()))
-                .or_default();
-            *asks = asks.saturating_add(1);
-            if *asks >= 2 {
-                self.busy.retain(|b| !same(b));
-                return;
-            }
-        }
         if !self.busy.iter().any(|b| same(b) && b.effort == effort)
             && let Some(ready) = Instant::now().checked_add(f.ready_after)
         {

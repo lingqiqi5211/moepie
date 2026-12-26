@@ -100,6 +100,55 @@ async fn overload_obeys_cooldown_and_only_two_asks() {
     r.idle();
 }
 #[tokio::test]
+async fn kept_arrival_is_not_busy() {
+    let late = (
+        400,
+        r#"{"error":{"code":"invalid_request","message":"The request body did not arrive in time."}}"#,
+    );
+    let r = Rig::new(&[OK, late, OK]).await;
+    for _ in 0..2 {
+        let reply = r
+            .client
+            .post(format!("{}{CHAT}", r.url))
+            .header("x-magpie-session", "fixture")
+            .json(&request("keep"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 200);
+    }
+    assert_eq!(r.keys(), ["a1", "a1", "a2"]);
+}
+
+#[tokio::test]
+async fn kept_overload_counts_both_attempts_before_waiting() {
+    let r = Rig::new(&[OK, BUSY, BUSY, QUOTA, QUOTA, OK]).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let send_turn = || {
+        let post = client
+            .post(format!("{}{CHAT}", r.url))
+            .header("x-magpie-session", "fixture")
+            .json(&request("keep"));
+        tokio::spawn(async move { post.send().await.unwrap() })
+    };
+    assert_eq!(send_turn().await.unwrap().status(), 200);
+    tokio::time::pause();
+    let task = send_turn();
+    waiting(&r, 2).await;
+    advance(Duration::from_secs(1)).await;
+    until(|| {
+        task.is_finished()
+            || r.keys().len() == 5 && r.gateway.admission().lanes().values().all(|l| l.busy == 0)
+    })
+    .await;
+    advance(Duration::from_secs(31)).await;
+    until(|| task.is_finished() || r.keys().len() > 5).await;
+    assert_eq!(r.keys(), ["a1", "a1", "a1", "a2", "b1"]);
+    assert_eq!(task.await.unwrap().status(), 503);
+    r.idle();
+}
+
+#[tokio::test]
 async fn kept_retry_waits_without_a_permit_and_can_drain() {
     for drain in [false, true] {
         let r = Rig::new(&[OK, SHORT, OK]).await;

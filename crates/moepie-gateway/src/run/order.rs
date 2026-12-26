@@ -21,6 +21,7 @@ pub(super) struct Order {
     signatures: HashMap<Fingerprint, (String, Option<Rest>)>,
     held: Option<(u16, String)>,
     earliest: Option<Rest>,
+    pub patience: patience::Patience,
     kept: bool,
     refusals: u32,
     limit: u32,
@@ -94,6 +95,10 @@ impl Order {
     pub fn next(&mut self, r: &mut Request) -> Option<Candidate> {
         loop {
             let c = self.queue.remove(self.alternative(r))?;
+            if self.patience.spent(&c) {
+                r.skip(&c, trace::Skip::Cooling);
+                continue;
+            }
             let now = r.now();
             let active = r.g.services().with(|t, _| {
                 let target = outcome::target(&c, Vendor::Other);
@@ -165,10 +170,11 @@ impl Order {
                 .first()
                 .is_some_and(|first| first.row.key == c.row.key);
         if self.kept
+            || self.patience.spent(c)
             || !kept
             || self.last()
+            || !f.busy
             || f.status == 429
-            || f.delay.is_none()
             || !matches!(f.reason, Reason::Other | Reason::Overloaded)
         {
             return false;

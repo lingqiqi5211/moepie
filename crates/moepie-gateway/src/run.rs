@@ -172,13 +172,12 @@ impl Request {
         let mut order = Order::new(&self);
         let mut last = None;
         let mut local = None;
-        let mut patience = patience::Patience::default();
         let mut scheduled = None;
         loop {
             let Some(c) = order.next(&mut self) else {
                 let Some(round) = scheduled
                     .take()
-                    .or_else(|| patience.next(&alive, ask.protocol))
+                    .or_else(|| order.patience.next(&alive, ask.protocol))
                 else {
                     break;
                 };
@@ -239,7 +238,8 @@ impl Request {
                 }
                 Err(f) => *f,
             };
-            let mut failure = self.classify_failure(&c, vendor, problem, &mut order);
+            let mut failure =
+                self.classify_failure(&c, vendor, problem, (&mut order, &alive, ask.protocol));
             if failure.reason == Reason::Region
                 && let Some(pool) = &self.frame.network
             {
@@ -251,10 +251,10 @@ impl Request {
             }
             retry |= order.resort(&self, &failure, &mut last);
             if ask.purpose == Purpose::Generate {
-                patience.note(&self, &c, &failure, !retry);
+                order.patience.note(&self, &c, &failure, !retry);
             }
             if !retry && order.last() {
-                scheduled = patience.next(&alive, ask.protocol);
+                scheduled = order.patience.next(&alive, ask.protocol);
                 retry = scheduled.is_some();
             }
             self.failed(&failure, retry);
