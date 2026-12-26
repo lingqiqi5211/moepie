@@ -164,9 +164,7 @@ impl Seen {
 }
 
 fn sharing(old: &provider::Settings, seen: &Seen, id: &str) -> Result<Option<Record>> {
-    if seen.sharing != 0
-        || !id.is_empty()
-        || !settings::field(old, "lan")?.is_some_and(|v| v == true)
+    if seen.sharing != 0 || !id.is_empty() || settings::field(old, "lan")?.is_none_or(|v| v != true)
     {
         return Ok(None);
     }

@@ -7,7 +7,7 @@ use std::process::Command;
 fn case(root: &Path, n: usize) {
     let mut providers: Value = serde_json::from_str(GROUPS).unwrap();
     providers["groups"].as_array_mut().unwrap().truncate(2);
-    let first = n % 2 == 0;
+    let first = n.is_multiple_of(2);
     let members = if first {
         json!(["group/sub", "east/c"])
     } else {
@@ -18,9 +18,9 @@ fn case(root: &Path, n: usize) {
         "id":"main", "name":"Main", "members":members, "weights":{"group/sub":n+2},
         "routing": (["order","rotate","weight","usage"][n%4]),
         "patience": ([0,9,-1,240][n%4]), "firstToken": ([0,3,-1][n%3]),
-        "noSink": n%3==0, "rules":[{"use":"east/c","images":true}]
+        "noSink": n.is_multiple_of(3), "rules":[{"use":"east/c","images":true}]
     });
-    if n % 3 == 0 {
+    if n.is_multiple_of(3) {
         providers["groups"][1]["members"] = json!(["east/a", "east/b"]);
     }
     let mut settings: Value = serde_json::from_str(SETTINGS).unwrap();
@@ -126,7 +126,7 @@ fn differential() {
             assert_eq!(actual, expected, "case {n}");
         }
         assert_eq!(actual["paths"].as_array().unwrap().len(), 3);
-        assert_eq!(actual["keys"][1][5], n % 2 == 0);
+        assert_eq!(actual["keys"][1][5], n.is_multiple_of(2));
         assert_eq!(actual["group"][4], n + 2);
     }
     eprintln!(
