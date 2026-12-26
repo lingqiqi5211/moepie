@@ -131,6 +131,7 @@ fn all_catalog_preferences_and_private_settings_keep_their_boundaries() {
         "disabledModels":["east/y"],"pickedModels":{"agent":["east/x"]},"ownModelsHidden":["east/m"],
         "orderedModels":{"agent":["east/x"]},"agentEfforts":{"agent":"high"},
         "fastPicks":{"east":["x"]},"ultraPicks":{"east":["y"]},"modelNames":{"east/x":"Example"},
+        "usageAliases":{"x":"summary-x"},
         "modelEfforts":{"east/x":["high"]},"modelReasonless":{"east/m":true},"modelImages":{"east/x":false},
         "modelPrices":{"east/x":{"input":5,"output":8}},"modelOutputs":{"east/x":500},
         "modelCompacts":{"east/x":100},"modelWires":{"east/x":"alias"},"modelIDs":{"east/x":"upstream"},
