@@ -1,5 +1,7 @@
 #[path = "own/conversation.rs"]
 mod conversation;
+#[path = "own/review.rs"]
+mod review;
 use super::*;
 use moepie_core::{
     access::Edit,

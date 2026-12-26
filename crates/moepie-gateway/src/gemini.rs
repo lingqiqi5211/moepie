@@ -11,7 +11,6 @@ use axum::{
 use moepie_core::catalog::Entry as Model;
 use moepie_protocol::{Protocol::Gemini, gemini, request};
 use serde::Serialize;
-use std::collections::HashMap;
 use utoipa::ToSchema;
 
 #[derive(Serialize, ToSchema)]
@@ -63,54 +62,26 @@ struct GeminiModels {
     models: Vec<GeminiModel>,
 }
 
-fn entry(id: &str, model: &str) -> GeminiModel {
-    let display_name = if model.starts_with("gemini-") {
-        model
-            .split('-')
-            .map(|word| {
-                let mut chars = word.chars();
-                chars
-                    .next()
-                    .map(|c| format!("{}{}", c.to_ascii_uppercase(), chars.as_str()))
-                    .unwrap_or_default()
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
+fn entry(e: &Model) -> GeminiModel {
+    let display_name = if e.model.name.is_empty() {
+        e.id.clone()
     } else {
-        model.into()
+        e.model.name.clone()
     };
     GeminiModel {
-        name: format!("models/{id}"),
+        name: format!("models/{}", e.id),
         description: format!("{display_name} via magpie"),
         display_name,
         supported_generation_methods: ["generateContent", "streamGenerateContent", "countTokens"],
     }
 }
 
-fn short(model: &Model) -> &str {
-    model.upstream.rsplit('/').next().unwrap_or_default()
-}
-
 #[utoipa::path(get,path="/v1beta/models",operation_id="geminiModels",responses(
     (status=200,description="Configured models and their generation methods",body=GeminiModels),
     (status=403,description="Local access required",body=GoogleError)
 ))]
-pub(super) async fn models(g: Gateway) -> Response {
-    let frame = g.pin();
-    let all = frame.generation.catalog.models();
-    let mut owners = HashMap::new();
-    for m in all {
-        let (owner, group) = owners.entry(short(m)).or_insert((&m.provider, false));
-        *group |= *owner != &m.provider;
-    }
-    let mut models = Vec::new();
-    for m in all {
-        let id = short(m);
-        if let Some((_, true)) = owners.remove(id) {
-            models.push(entry(&format!("auto/{id}"), id));
-        }
-    }
-    models.extend(all.iter().map(|m| entry(&m.id, &m.upstream)));
+pub(super) fn models(shown: Vec<&Model>) -> Response {
+    let models = shown.into_iter().map(entry).collect();
     Json(GeminiModels { models }).into_response()
 }
 

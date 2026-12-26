@@ -1,7 +1,5 @@
 use super::*;
-use crate::live::Generation;
 use models::{Account, Inventory};
-use moepie_core::catalog::Snapshot;
 
 /// Only enabled credentials that can actually serve the named model count
 /// toward the account grant. No credentials are copied into the inventory.
@@ -70,6 +68,7 @@ pub(crate) fn discovery(g: Gateway, req: Request, id: Option<&str>) -> Response 
             return models::one(call, inv, id);
         }
         match request.uri().path() {
+            "/v1beta/models" => crate::gemini::models(inv.shown(call)),
             "/models" | "/v1/models" => models::list(call, inv),
             _ => info::get(
                 call,
@@ -96,30 +95,4 @@ pub(crate) fn discovery(g: Gateway, req: Request, id: Option<&str>) -> Response 
             ),
         }
     })
-}
-/// Run the existing Gemini formatter over visible entries only, including
-/// its duplicate-name check. This presentation frame never enters routing.
-pub(crate) async fn gemini(mut g: Gateway, req: Request) -> Response {
-    let frame = g.pin();
-    let (parts, _) = req.into_parts();
-    let request = axum::http::Request::from_parts(parts, &[][..]);
-    let Some(caller) = request.extensions().get::<Caller>() else {
-        return super::super::forbidden();
-    };
-    let call = Call::authenticated(&request, caller);
-    let catalog = with_inventory(&frame, g.services().clock.now(), |inv| {
-        Snapshot::presentation(inv.shown(call))
-    });
-    let old = &frame.generation;
-    let generation = Generation {
-        catalog: Arc::new(catalog),
-        settings: old.settings.clone(),
-        serial: old.serial,
-        providers: old.providers.clone(),
-        groups: old.groups.clone(),
-        prices: old.prices.clone(),
-    };
-    let view = Arc::new(Frame::new(Arc::new(generation), None));
-    g.source = Arc::new(move || view.clone());
-    crate::gemini::models(g).await
 }

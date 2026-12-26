@@ -178,19 +178,6 @@ impl Snapshot {
         self.listings.get(provider)
     }
 
-    /// A presentation-only projection for protocol renderers. It contains no
-    /// unfiltered listings or aliases from the full directory.
-    pub fn presentation(shown: Vec<&Entry>) -> Self {
-        let mut out = Self::default();
-        for e in shown {
-            let index = out.entries.len();
-            out.qualified.entry(e.id.clone()).or_insert(index);
-            out.bare.entry(e.model.id.clone()).or_insert(index);
-            out.entries.push(Arc::new(e.clone()));
-        }
-        out
-    }
-
     pub fn models(&self) -> &[Arc<Entry>] {
         &self.entries
     }
