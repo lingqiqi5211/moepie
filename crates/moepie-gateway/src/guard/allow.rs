@@ -107,7 +107,7 @@ impl Allow {
     }
 }
 
-/// Failed reads keep the last good list and also start the retry interval.
+/// Failure clears the address exception and starts the retry interval.
 #[derive(Default)]
 pub struct Interfaces {
     at: Option<Instant>,
@@ -128,13 +128,12 @@ impl Interfaces {
         read: impl FnOnce() -> io::Result<Vec<IpAddr>>,
     ) -> &[IpAddr] {
         if self.due(now) {
-            if let Ok(addresses) = read() {
-                self.addresses = addresses
-                    .into_iter()
-                    .take(256)
-                    .map(|a| a.to_canonical())
-                    .collect();
-            }
+            self.addresses = read()
+                .unwrap_or_default()
+                .into_iter()
+                .take(256)
+                .map(|a| a.to_canonical())
+                .collect();
             self.at = Some(now);
         }
         &self.addresses

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 #[tokio::test]
-async fn address_exception_is_lazy_shared_and_keeps_last_good_read() {
+async fn address_exception_is_lazy_shared_and_cleared_on_failure() {
     let reads = Arc::new(AtomicUsize::new(0));
     let n = reads.clone();
     let (started, mut calls) = tokio::sync::mpsc::unbounded_channel();
@@ -52,7 +52,10 @@ async fn address_exception_is_lazy_shared_and_keeps_last_good_read() {
     assert_eq!(check(&guard, peer).await, Ok(()));
     assert_eq!(reads.load(Ordering::SeqCst), 1);
     tokio::time::advance(Duration::from_millis(1)).await;
-    assert_eq!(check(&guard, peer).await, Ok(()));
+    assert_eq!(
+        check(&guard, peer).await,
+        Err(moepie_gateway::guard::Error::Forbidden)
+    );
     assert_eq!(calls.try_recv().unwrap(), first);
     tokio::time::advance(Duration::from_secs(1)).await;
     assert_eq!(

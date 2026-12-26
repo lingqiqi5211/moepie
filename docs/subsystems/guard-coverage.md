@@ -64,7 +64,7 @@ This is an integration map against 0.1.17 (53919f2f82). The model listener insta
 | Listener state | Limit and release |
 | --- | --- |
 | Failed external authentication | One refill timestamp for all peers. Burst 50, one token per second. At exhaustion, a negative filter holds up to 65,536 fixed-size HMAC tags from the same file read. Discard on next refill check or replacement. It never grants access. No plaintext credentials or peer records. |
-| Local interfaces | Up to 256 canonical addresses, refreshed on demand after one second. Failed reads keep the last good set until the next successful refresh or shutdown. |
+| Local interfaces | Up to 256 canonical addresses, refreshed on demand after one second. Failed or cancelled reads clear the set and start a new one-second retry interval. |
 | Body admission | FIFO of at most 1,024 completed uploads, 100-second maximum wait. Admit by wire size, expensive decoder window or output growth. Payloads below 1 MiB with small workspaces bypass the queue. The target is the larger of 64 MiB and 1/32 of memory. A single oversized request runs alone. Growth of an admitted body never queues again. |
 | Body allocations | One hard limit of three times the larger of target and 512 MiB, plus 16 MiB. Charges include small bodies, queued wire bytes, decoder workspace and both allocations during growth. A failed reservation returns 503 without waiting. On cancellation local buffers and queue positions drop. The last `Bytes` clone releases retained storage. Transport buffers and application copies are outside this budget. |
 
