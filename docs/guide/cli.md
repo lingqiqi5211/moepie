@@ -59,9 +59,11 @@ The old `magpie` folder remains discoverable. Resolve a broken selection or
 an unfinished data move before starting the gateway.
 
 First use creates `v2` with an empty catalog, routing groups, gateway settings,
-keys and a usage ledger. Later starts reopen the existing files. Invalid stores
-stop startup. A second gateway cannot write the same installation, even on a
-different port. Each running gateway holds a `run-*` lock in `.moepie-runtime`.
+keys and a usage ledger. If setup stops partway through, the next start fills
+in missing files and keeps the bytes already saved. Later starts reopen the
+existing files. Invalid stores stop startup. A second gateway cannot write the
+same installation, even on a different port. Each running gateway holds a
+`run-*` lock in `.moepie-runtime`.
 
 An interrupted migration is recovered before opening the stores. Start again
 after a successful recovery. `import-legacy --check` previews the legacy data
@@ -72,8 +74,10 @@ snapshot and retains the displaced tree alongside it.
 
 The gateway runs in the foreground. On the first interrupt it stops accepting
 requests, drains connections and closes the ledger. A second signal forces
-exit and can interrupt saves. Unix exit codes are 130 for Ctrl+C, 143 for
-SIGTERM and 129 for SIGHUP. Windows also accepts console close, break,
+exit and can interrupt saves. On Unix the gateway releases its directory lock
+before re-raising SIGINT, SIGTERM or SIGHUP. It preserves signals ignored by
+the launching shell. If `/bin/sh` cannot run, it exits with 130, 143 or 129,
+respectively. Windows also accepts console close, break,
 logoff and shutdown notifications. The OS may limit the time available.
 
 | Setting | Effect |
@@ -110,6 +114,10 @@ creates the `moepie.service` user unit. On macOS it creates the
 selected environment values, including proxy settings. Treat the service
 file as private. Reinstall to refresh the executable and environment. The
 existing TLS pair is kept unless replaced or removed with `--no-tls`.
+If a `magpie` service exists, the installer writes the new file before stopping
+and removing the old service. A failure during that step leaves the new service
+file in place and stops installation. Check `daemon status` before retrying.
+The CLI checks the responding gateway's process ID against the service manager.
 
 - `daemon` and `daemon status` show the installed services and log locations.
 - `daemon start` and `daemon restart` operate on the new service.
@@ -128,6 +136,8 @@ service so only one gateway starts.
 - `log` or `logs` lists log locations. `log --path` prints the application log
   path alone. `log -n 20` prints its last 20 lines. `log -f` follows new lines
   through rotation, starting with the last 100 lines unless `-n` is given.
+  On Windows, if the replacement has exactly the same size as the old file,
+  its contents appear when it next grows.
 - `heap` reports the local gateway's resident memory in bytes when the process
   can be identified. Go heap dumps, CPU profiles and goroutine dumps are unavailable.
 - `version`, `--version` and `-v` print the build version. `licenses` prints the
@@ -136,10 +146,13 @@ service so only one gateway starts.
   explanation until the corresponding interfaces are available.
 
 **Disconnect agents manually before uninstalling.** `uninstall` cannot restore
-agent settings in this build. Quit foreground gateways first. Confirming removal
-removes services, login entries, settings, credentials, usage and caches. It
-keeps the executable, Library and migration backups. `--yes` skips confirmation
-and is required when stdin is not a terminal.
+agent settings in this build. Quit foreground gateways first. After confirmation
+`uninstall` stops a running service and waits up to 45 seconds for exclusive
+access. If the directory is still busy, the service stays stopped and the CLI
+prints a restart command. Once locked, it removes services, login entries,
+settings, credentials, usage and caches. It keeps the executable, Library and
+migration backups. `--yes` skips confirmation and is required when stdin is
+not a terminal.
 
 `--help` exits before any command runs. Syntax errors in the commands above
 exit 2. Operational failures, including failed health checks, exit 1. Ordinary
