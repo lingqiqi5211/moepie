@@ -31,6 +31,7 @@ fn unknown_wrappers_hide_only_echoes() {
 #[test]
 fn sibling_explanations() {
     for raw in [
+        r#"{"role":"user","content":"ECHO","info":"max_tokens limit 8192"}"#,
         r#"{"input":16384,"info":"max_tokens limit 8192"}"#,
         r#"{"error":true,"param":"max_tokens","info":"max_tokens limit 8192"}"#,
         r#"{"error":"bad","data":[{"nested":{"info":"max_tokens limit 8192"}}]}"#,
@@ -40,6 +41,7 @@ fn sibling_explanations() {
             err(raw).parse().message().contains("max_tokens limit 8192"),
             "{raw}"
         );
+        assert!(!err(raw).parse().message().contains("ECHO"));
         assert_eq!(ask(Chat, ASK, raw).now, [Fact::Output(8192)]);
     }
     let raw = r#"{"error":true,"info":"\u601d\u8003\u4e0d\u53ef\u5173\u95ed"}"#;

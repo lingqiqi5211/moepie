@@ -200,9 +200,6 @@ impl Parsed {
                 if loc.first().is_some_and(|x| x == "body") {
                     loc = &loc[1..];
                 }
-                if m.contains_key("role") && m.contains_key("content") {
-                    return;
-                }
                 let param = v["param"].as_str().filter(|s| !s.is_empty());
                 let inherit = param.is_none_or(|p| p == parent.param)
                     && (loc.is_empty() || loc == parent.loc);
