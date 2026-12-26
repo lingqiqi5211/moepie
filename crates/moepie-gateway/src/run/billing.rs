@@ -12,12 +12,17 @@ use std::{
     io,
     path::Path,
     sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
+        Arc, Weak,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
+    time::Duration,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
+use tokio::sync::{
+    OwnedSemaphorePermit, Semaphore,
+    mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    oneshot,
+};
 
 type Denial = Option<u64>;
 type Budgets = HashMap<String, Budget>;
@@ -33,26 +38,41 @@ struct Take {
 }
 enum Job {
     Reserve(Take),
-    Read(Arc<Generation>, Timestamp, oneshot::Sender<Option<Budgets>>),
+    Read(
+        Arc<Generation>,
+        Timestamp,
+        oneshot::Sender<Budgets>,
+        OwnedSemaphorePermit,
+    ),
     End(
         u64,
         Option<u64>,
         Option<Box<CompletedCall>>,
         OwnedSemaphorePermit,
     ),
-    Stop(oneshot::Sender<bool>),
+    Stop(oneshot::Sender<io::Result<()>>),
+}
+#[derive(Clone)]
+pub(super) struct Writer {
+    db: Weak<SqliteLedger>,
+    rejected: Arc<AtomicUsize>,
 }
 pub(crate) struct Billing {
-    tx: mpsc::Sender<Job>,
+    tx: UnboundedSender<Job>,
+    writer: Writer,
     next: AtomicU64,
     room: Arc<Semaphore>,
 }
-pub(super) struct Lease {
-    tx: mpsc::Sender<Job>,
+pub(super) enum Lease {
+    Direct(Writer),
+    Reserved(Ticket),
+}
+pub(super) struct Ticket {
+    tx: UnboundedSender<Job>,
     id: u64,
     permit: Option<OwnedSemaphorePermit>,
 }
-impl Lease {
+impl Ticket {
     fn end(&mut self, other: Option<u64>, call: Option<CompletedCall>) {
         if let Some(slot) = self.permit.take() {
             let _ = self
@@ -60,15 +80,32 @@ impl Lease {
                 .send(Job::End(self.id, other, call.map(Box::new), slot));
         }
     }
-    pub fn settle(mut self, call: CompletedCall, mut provider: Option<Self>) {
-        let second = provider.as_mut().map(|p| {
-            p.permit.take();
-            p.id
-        });
-        self.end(second, Some(call));
+}
+impl Lease {
+    pub fn settle(self, call: CompletedCall, provider: Option<Self>) {
+        let other = match provider {
+            Some(Self::Reserved(ticket)) => Some(ticket),
+            _ => None,
+        };
+        match self {
+            Self::Reserved(mut t) => t.end(
+                other.map(|mut p| {
+                    p.permit.take();
+                    p.id
+                }),
+                Some(call),
+            ),
+            Self::Direct(w) => {
+                if let Some(mut p) = other {
+                    p.end(None, Some(call));
+                } else if !w.db.upgrade().is_some_and(|db| db.try_append(call).is_ok()) {
+                    w.rejected.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
     }
 }
-impl Drop for Lease {
+impl Drop for Ticket {
     fn drop(&mut self) {
         self.end(None, None)
     }
@@ -95,15 +132,12 @@ fn limits(
         None => Limits::new([]),
     }
 }
-fn readings(
-    l: &Limiter<'_>,
-    generation: &Generation,
-    now: Timestamp,
-    zone: &TimeZone,
-) -> Option<Budgets> {
+fn readings(l: &Limiter<'_>, generation: &Generation, now: Timestamp, zone: &TimeZone) -> Budgets {
     let mut out = Budgets::new();
     for p in &generation.providers.providers {
-        let limits = limits(p).ok()?;
+        // Readings are advisory. The authoritative reserve below still fails
+        // closed for this provider, without taking other providers offline.
+        let Ok(limits) = limits(p) else { continue };
         if limits.as_slice().is_empty() {
             continue;
         }
@@ -112,7 +146,9 @@ fn readings(
             id: &p.id,
             limits: &limits,
         };
-        let all = l.status(account, now, zone).ok()?;
+        let Ok(all) = l.status(account, now, zone) else {
+            break;
+        };
         if let Some(s) = all
             .iter()
             .filter(|s| s.held())
@@ -133,7 +169,7 @@ fn readings(
             );
         }
     }
-    Some(out)
+    out
 }
 fn reserve<'a>(l: &'a Limiter<'a>, t: &Take, zone: &TimeZone) -> Result<Reservation<'a>, Denial> {
     let mut accounts = Vec::new();
@@ -185,27 +221,99 @@ fn reserve<'a>(l: &'a Limiter<'a>, t: &Take, zone: &TimeZone) -> Result<Reservat
             _ => None,
         })
 }
-fn finish(
-    tickets: &mut HashMap<u64, Reservation<'_>>,
-    id: u64,
-    second: Option<u64>,
-    call: Option<Box<CompletedCall>>,
-) -> bool {
-    let Some(mut first) = tickets.remove(&id) else {
-        return call.is_none();
-    };
-    let mut other = second.and_then(|id| tickets.remove(&id));
-    let Some(call) = call else { return true };
-    (0..3).any(|_| first.settle(&call, other.as_mut()).is_ok())
+// One slot per admitted ticket, including a failed settlement until it commits.
+// Moving the second ticket here keeps its hold in the same atomic transaction.
+struct Entry<'a> {
+    first: Reservation<'a>,
+    pending: Option<(
+        Box<CompletedCall>,
+        Option<Reservation<'a>>,
+        OwnedSemaphorePermit,
+    )>,
 }
-fn work(db: SqliteLedger, rx: mpsc::Receiver<Job>, ready: mpsc::Sender<()>) {
+impl Entry<'_> {
+    fn retry(&mut self) -> bool {
+        let Some((call, other, _slot)) = self.pending.as_mut() else {
+            return false;
+        };
+        self.first.settle(call, other.as_mut()).is_ok()
+    }
+}
+struct Tickets<'a> {
+    slots: HashMap<u64, Entry<'a>>,
+    pending: usize,
+}
+impl Tickets<'_> {
+    fn finish(
+        &mut self,
+        id: u64,
+        second: Option<u64>,
+        call: Option<Box<CompletedCall>>,
+        permit: OwnedSemaphorePermit,
+    ) {
+        let other = second
+            .and_then(|id| self.slots.remove(&id))
+            .map(|e| e.first);
+        let Some(mut entry) = self.slots.remove(&id) else {
+            return;
+        };
+        let Some(call) = call else { return };
+        entry.pending = Some((call, other, permit));
+        if !entry.retry() {
+            self.pending += 1;
+            self.slots.insert(id, entry);
+        }
+    }
+    fn retry(&mut self, closing: bool) {
+        let mut failed = false;
+        self.slots.retain(|_, entry| {
+            if entry.pending.is_none() || failed && !closing {
+                return true;
+            }
+            if entry.retry() {
+                self.pending -= 1;
+                false
+            } else {
+                failed = true;
+                true
+            }
+        });
+    }
+}
+async fn work(
+    db: Arc<SqliteLedger>,
+    mut rx: UnboundedReceiver<Job>,
+    ready: mpsc::Sender<()>,
+    rejected: Arc<AtomicUsize>,
+) {
     let Ok(l) = Limiter::new(&db) else { return };
+    let l = l.with_busy_timeout(Duration::from_millis(25));
     let zone = TimeZone::system();
-    let mut tickets = HashMap::new();
-    let mut healthy = true;
+    let mut tickets = Tickets {
+        slots: HashMap::new(),
+        pending: 0,
+    };
     let mut stop = None;
     let _ = ready.send(());
-    for job in rx {
+    let mut retry = None;
+    loop {
+        let job = if tickets.pending > 0 {
+            let at = *retry
+                .get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_millis(250));
+            tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(at) => {
+                    tickets.retry(false);
+                    retry = None;
+                    continue;
+                }
+                job = rx.recv() => job,
+            }
+        } else {
+            rx.recv().await
+        };
+        let Some(job) = job else { break };
+        let healthy = tickets.pending == 0;
         let view = |g: &Generation| {
             db.set_view(UsageView {
                 prices: g.prices.clone(),
@@ -214,11 +322,11 @@ fn work(db: SqliteLedger, rx: mpsc::Receiver<Job>, ready: mpsc::Sender<()>) {
             .is_ok()
         };
         match job {
-            Job::Read(g, now, tx) => {
+            Job::Read(g, now, tx, _slot) => {
                 let _ = tx.send(if healthy && view(&g) {
                     readings(&l, &g, now, &zone)
                 } else {
-                    None
+                    Budgets::new()
                 });
             }
             Job::Reserve(t) => {
@@ -228,45 +336,75 @@ fn work(db: SqliteLedger, rx: mpsc::Receiver<Job>, ready: mpsc::Sender<()>) {
                     Err(None)
                 };
                 let _ = t.reply.send(result.map(|ticket| {
-                    tickets.insert(t.id, ticket);
+                    tickets.slots.insert(
+                        t.id,
+                        Entry {
+                            first: ticket,
+                            pending: None,
+                        },
+                    );
                 }));
             }
-            Job::End(id, other, call, _slot) => healthy &= finish(&mut tickets, id, other, call),
+            Job::End(id, other, call, slot) => tickets.finish(id, other, call, slot),
             Job::Stop(tx) => {
                 stop = Some(tx);
                 break;
             }
         }
     }
-    healthy &= tickets.is_empty();
+    tickets.retry(true);
+    let mut missing = tickets.pending + rejected.load(Ordering::Relaxed);
+    let active = tickets.slots.len() - tickets.pending;
     drop(tickets);
     drop(l);
-    healthy &= db.close().is_ok();
+    let result = Arc::try_unwrap(db)
+        .map_err(|_| io::Error::other("active usage writer"))
+        .and_then(|db| {
+            db.close().map_err(|e| {
+                missing += e.unwritten;
+                io::Error::other(e)
+            })
+        });
     if let Some(tx) = stop {
-        let _ = tx.send(healthy);
+        let _ = tx.send(if missing != 0 || active != 0 {
+            Err(io::Error::other(format!(
+                "{missing} uncommitted usage calls, {active} active reservations"
+            )))
+        } else {
+            result
+        });
     }
 }
 impl Billing {
     pub fn open(root: &Path) -> io::Result<Self> {
-        let db = SqliteLedger::open(root).map_err(io::Error::other)?;
-        let (tx, rx) = mpsc::channel();
+        let db = Arc::new(SqliteLedger::open(root).map_err(io::Error::other)?);
+        let rejected = Arc::new(AtomicUsize::new(0));
+        let writer = Writer {
+            db: Arc::downgrade(&db),
+            rejected: rejected.clone(),
+        };
+        let (tx, rx) = unbounded_channel();
+        let runtime = tokio::runtime::Handle::current();
         let (ready, wait) = mpsc::channel();
         std::thread::Builder::new()
             .name("gateway-budget".into())
-            .spawn(move || work(db, rx, ready))?;
+            .spawn(move || runtime.block_on(work(db, rx, ready, rejected)))?;
         wait.recv()
             .map_err(|_| io::Error::other("cannot open budget limiter"))?;
         Ok(Self {
             tx,
+            writer,
             next: AtomicU64::new(1),
             room: Arc::new(Semaphore::new(4096)),
         })
     }
     pub async fn read(&self, g: Arc<Generation>, now: Timestamp) -> Option<Budgets> {
-        let _slot = self.room.try_acquire().ok()?;
+        let Ok(slot) = self.room.clone().try_acquire_owned() else {
+            return Some(Budgets::new());
+        };
         let (tx, rx) = oneshot::channel();
-        self.tx.send(Job::Read(g, now, tx)).ok()?;
-        rx.await.ok()?
+        self.tx.send(Job::Read(g, now, tx, slot)).ok()?;
+        rx.await.ok()
     }
     pub(super) async fn take(
         &self,
@@ -275,6 +413,22 @@ impl Billing {
         model: String,
         bytes: i64,
     ) -> Result<Lease, Denial> {
+        let direct = if let Some(id) = &provider {
+            let p = run.frame.generation.providers.get(id).ok_or(None)?;
+            limits(p).map_err(|_| None)?.as_slice().is_empty()
+                && !matches!(run.key, Some(Lease::Reserved(_)))
+        } else {
+            run.g.identity.as_ref().is_none_or(|who| {
+                who.limits.as_slice().is_empty()
+                    && who
+                        .issuer
+                        .as_ref()
+                        .is_none_or(|i| i.limits.as_slice().is_empty())
+            })
+        };
+        if direct {
+            return Ok(Lease::Direct(self.writer.clone()));
+        }
         let permit = self.room.clone().try_acquire_owned().map_err(|_| None)?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (reply, rx) = oneshot::channel();
@@ -289,21 +443,18 @@ impl Billing {
             reply,
         };
         self.tx.send(Job::Reserve(t)).map_err(|_| None)?;
-        let lease = Lease {
+        let lease = Lease::Reserved(Ticket {
             tx: self.tx.clone(),
             id,
             permit: Some(permit),
-        };
+        });
         rx.await.map_err(|_| None)??;
         Ok(lease)
     }
     pub async fn shutdown(&self) -> io::Result<()> {
         let (tx, rx) = oneshot::channel();
         let _ = self.tx.send(Job::Stop(tx));
-        if rx.await == Ok(true) {
-            Ok(())
-        } else {
-            Err(io::Error::other("unfinished usage settlement"))
-        }
+        rx.await
+            .map_err(|_| io::Error::other("usage worker stopped"))?
     }
 }

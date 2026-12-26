@@ -1,0 +1,138 @@
+use super::*;
+use moepie_core::access::{FILE_NAME, KeyStore, NewKey};
+use rusqlite::Connection;
+
+async fn broken(steps: &[Step]) -> (Rig, String, Connection) {
+    let mut rig = Rig::configured(
+        steps,
+        |p| {
+            p[0].billing.insert(
+                "budgets".into(),
+                serde_json::value::to_raw_value(&json!([{"period":"day","usd":1000}])).unwrap(),
+            );
+        },
+        true,
+    )
+    .await;
+    let keys = KeyStore::create(&rig.home.path(FILE_NAME)).unwrap();
+    let key = keys.add("limited", NewKey::Generated).unwrap();
+    let mut who = keys.check(key.secret(), SystemClock.now()).unwrap();
+    who.limits =
+        moepie_core::budget::Limits::read(Ok(br#"[{"period":"day","tokens":1000}]"#)).unwrap();
+    let (url, task) = listen(moepie_gateway::routes(
+        rig.gateway.authenticated(Arc::new(who)),
+    ))
+    .await;
+    rig.tasks.push(task);
+    let db = Connection::open(rig.home.path("usage.sqlite3")).unwrap();
+    db.execute_batch("CREATE TRIGGER fault BEFORE INSERT ON calls WHEN NEW.provider='a' BEGIN SELECT RAISE(ABORT,'blocked'); END").unwrap();
+    (rig, url, db)
+}
+fn holds(db: &Connection) -> i64 {
+    db.query_row("SELECT count(*) FROM usage_holds", [], |r| r.get(0))
+        .unwrap()
+}
+async fn limited(r: &Rig, url: &str) -> u16 {
+    r.client
+        .post(format!("{url}{CHAT}"))
+        .json(&request("a/m"))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+async fn recover(db: &Connection) {
+    db.execute_batch("DROP TRIGGER fault").unwrap();
+    tokio::time::pause();
+    for _ in 0..2000 {
+        tokio::time::advance(Duration::from_millis(50)).await;
+        if holds(db) == 0 {
+            break;
+        }
+    }
+    tokio::time::resume();
+    assert_eq!(holds(db), 0);
+}
+#[tokio::test]
+async fn retry_keeps_both_guards_but_unlimited_calls_still_run() {
+    let (r, url, db) = broken(&[]).await;
+    assert_eq!(limited(&r, &url).await, 200);
+    assert_eq!(limited(&r, &url).await, 503);
+    assert_eq!(holds(&db), 2);
+    assert_eq!(r.post(CHAT, request("b/m")).await.status(), 200);
+    assert_eq!(r.post(CHAT, request("a/m")).await.status(), 503);
+    assert_eq!(r.keys(), ["a1", "b1"]);
+    recover(&db).await;
+    assert_eq!(limited(&r, &url).await, 200);
+    assert_eq!(r.post(CHAT, request("b/m")).await.status(), 200);
+    r.gateway.services().shutdown().await.unwrap();
+    assert_eq!(holds(&db), 0);
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*),sum(input),sum(output),sum(provider='a') FROM calls WHERE input>0",
+            [],
+            |r| Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?
+            ))
+        )
+        .unwrap(),
+        (4, 32, 8, 2)
+    );
+}
+#[tokio::test]
+async fn locked_writer_denies_caps_and_flushes_unlimited_usage_after_unlock() {
+    let (r, url, db) = broken(&[]).await;
+    db.execute_batch("DROP TRIGGER fault; BEGIN IMMEDIATE").unwrap();
+    assert_eq!(limited(&r, &url).await, 503);
+    assert_eq!(r.post(CHAT, request("a/m")).await.status(), 503);
+    assert_eq!(r.post(CHAT, request("b/m")).await.status(), 200);
+    assert_eq!(r.keys(), ["b1"]);
+    db.execute_batch("ROLLBACK").unwrap();
+    r.gateway.services().shutdown().await.unwrap();
+    assert_eq!(holds(&db), 0);
+    let ledger = SqliteLedger::open(r.home.home()).unwrap();
+    let totals = ledger.totals(&Default::default()).unwrap();
+    assert_eq!((totals.input, totals.output), (8, 2));
+}
+#[tokio::test]
+async fn final_attempt_reports_unwritten_count() {
+    let (r, url, db) = broken(&[]).await;
+    assert_eq!(limited(&r, &url).await, 200);
+    let e = r.gateway.services().shutdown().await.unwrap_err();
+    assert!(e.to_string().contains("1 uncommitted"), "{e}");
+    assert_eq!(holds(&db), 2);
+}
+#[tokio::test]
+async fn cancelled_stream_retries_once_even_after_disconnect() {
+    let (r, url, db) = broken(&[(0, "")]).await;
+    let mut body = request("a/m");
+    body["stream"] = true.into();
+    let mut response = r
+        .client
+        .post(format!("{url}{CHAT}"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&response.chunk().await.unwrap().unwrap()).contains("hello"));
+    drop(response);
+    for _ in 0..20000 {
+        if r.gateway.trace().busy().requests == 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    r.idle();
+    assert_eq!(limited(&r, &url).await, 503);
+    assert_eq!(holds(&db), 2);
+    db.execute_batch("DROP TRIGGER fault").unwrap();
+    r.gateway.services().shutdown().await.unwrap();
+    assert_eq!(holds(&db), 0);
+    let ledger = SqliteLedger::open(r.home.home()).unwrap();
+    assert_eq!(ledger.request(1).unwrap().unwrap().record.status, 499);
+    assert!(ledger.request(2).unwrap().is_none());
+}
