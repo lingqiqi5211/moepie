@@ -27,23 +27,49 @@ This is an integration map against 0.1.17 (53919f2f82). The modules are staged. 
 | Go tests | Rust cases or deferred check |
 | --- | --- |
 | LANGuard, LANModelsWithKeyBesideAnotherToken, NetworkGatewayGuardsEveryRoute | `keys_and_routes`, `loopback_router`. Route enumeration after 7-5 registration. |
-| AgentOf | `agent_and_remote` |
+| AgentOf | `agent_and_remote`, `remote_metadata` |
 | URLOfWildcard, PublicURLShared, InContainer, SharedKeepsPinnedAddr, LANHostsKeepAPublicAddress, LANHostsLeaveOutAProxysTUN | 7-4 binding and advertised URLs. Sharing policy in `proxy_and_page`. |
 | LANModelsAsText | 7-5 discovery format |
 | ProxiedLoopbackNeedsTheKey, ProxiedLoopbackRoutes, PagePortMarkIsNeverLocal | `proxy_and_page`, `loopback_router` |
-| ReboundPageRefused, ForeignPagesRefused, OpaqueOriginNeedsAKey, LocalhostSubdomainNeedsAKey | `browser_boundary`, `malformed`, `loopback_router` |
-| CORSOrigins, CORSKeyThroughTheServer, CORSExtensionOrigin | `preflight`, `browser_boundary`, `loopback_router` |
+| ReboundPageRefused, ForeignPagesRefused, OpaqueOriginNeedsAKey, LocalhostSubdomainNeedsAKey | `browser_boundary`, `browser_origins`, `malformed`, `loopback_router` |
+| CORSOrigins, CORSKeyThroughTheServer, CORSExtensionOrigin | `preflight`, `cors_exact_names`, `browser_origins`, `loopback_router` |
 | AllowList, AllowListServed, KeepsOut, AllowListUnreadableSettings | `allowed_peers`, `allow_before_auth` |
 | OwnAddrsReadOncePerSecond, OwnAddrsFailedRead, OwnAddrsAsRead | `interface_cache` with injected interface results. OS comparison in 7-4. |
 | AuthThrottleBurstThenRefills, AuthThrottleSparesValidAndLocal, AuthThrottleKeepsFirstRefusalHelpful | `throttle_and_redaction`. Never include the secret suffix. |
 | ClientPathCoversHandler, ClientPathOnlyClean | `client_paths`. Check every registered handler in 7-5. |
-| RemoteMagpieNativeAPI | `agent_and_remote` for inbound metadata. Upstream transport in 5d-5. |
+| RemoteMagpieNativeAPI | `remote_metadata` for inbound metadata. Upstream transport in 5d-5. |
 | WSLCallerServedWithSharingOff, WSLViaCallerServed | `wsl_boundary` |
 | ServeWSLListensBesideLoopback, WSLViaListenerLetsInWindowsAndWSLOnly, ServeWSLListensAtVia | 7-4 listeners |
 | BodyRoomWaitsForARequestToEnd, BodyRoomBiggerThanTheRoomRunsAlone, BodyRoomKeepsOrder, BodyRoomGoneWaiterLeaves, BodyRoomTakesNothingItCantGiveBack | `fifo_and_cancellation`, `expansion` |
 | BodyRoomRefusesAfterTheWait, BodyRoomSize, BodyRoomFullAnswers503 | `wait_limit`, `expansion` |
-| RequestBodyTooLarge, CodexExpandedBodyBound, RequestBodyUnknownLength, RequestBodyReadError, RejectedBodySocketDoesNotDrain | `bounds`, `frames`, `body_socket` |
-| RequestBodySocketTimeout, RequestBodyDeadlineCleared, RequestBodyProgressRenewsIdleDeadline, RequestBodiesDoNotLimitStreams | `read_deadline`, `body_socket` |
+| RequestBodyTooLarge, CodexExpandedBodyBound, RequestBodyUnknownLength, RequestBodyReadError, RejectedBodySocketDoesNotDrain | `bounds`, `frames`, `body_socket`, `interrupted_socket` |
+| RequestBodySocketTimeout, RequestBodyDeadlineCleared, RequestBodyProgressRenewsIdleDeadline, RequestBodiesDoNotLimitStreams | `read_deadline`, `empty_chunks_do_not_reset_idle`, `interrupted_socket`, `body_socket` |
 | RequestBodyLargeConversations, RequestBodyChunksCopiedOnce, RequestBodyChunkEdges, RequestBodyReadOnceAtItsLength, RequestBodyNotCopiedForItsLastBytes, RequestBodyLengthNotTrusted, RequestBodyReadAtItsLengthServed | `bounds` for byte integrity, sizes and allocation bounds. Go buffer pooling is implementation-specific. |
 | EncodedBodiesOnEveryRoute, EncodedEmbeddingsBody, EncodedBodyInflatedPastLimit, UnknownBodyEncodingRefused, ZstdBodyDecoderKept, CodexCompressedTailError | `frames`, `body_socket`. Reject concatenation and trailing bytes. No persistent decoder pool. |
 | KeyLimitReservesDecodedBody, AdditionalBodyReadersHaveDeadlines, MCPBodyTooLarge, MediaJSONPastOldBodyLimit, BodyRejectionErrorShapes, CodexBodyReadsPastOldLimit, LargeRequestEndpoints, RequestTailAfterOldLimit | Shared reader in `bounds` and `frames`. Quota integration and protocol envelopes in 7-5, Codex in 3c-4, media and MCP in their route batches. |
+
+## Wiring and lifetime
+
+Install `Guard::wrap` around the complete router, outside the JSON reader and the path and method fallbacks. Supply the real `ConnectInfo<SocketAddr>` and local `Destination` from the socket. Build `Policy` from trusted settings, environment, listener names, addresses and Agent registry. Resetting the policy must not reset the global authentication bucket or the body room. The listener owns both across reloads. Only `Caller` in request extensions carries identity downstream. `managed_credentials` exercises expiry, issuer disabling, browser scope, two simultaneous credentials and a broken key file. Core owns permission intersection and account checks. No quota decisions are made here.
+
+`Reader::wrap` applies to JSON routes. Keep the existing extractor limit at `body::LIMIT`. Other routes call `Reader::read` once and keep the returned `Bytes` alive while using the data. Error adapters can use `Error::detail` and close the connection on rejection. The handler applies its protocol envelope. The 60-second read deadline ends at EOF.
+
+| Listener state | Limit and release |
+| --- | --- |
+| Failed external authentication | One refill timestamp for all peers. Burst 50, one token per second. No credentials or peer records. |
+| Local interfaces | Up to 256 canonical addresses, renewed after one second. Read failure clears the old set. |
+| Body admission | FIFO of at most 1,024 complete uploads of at least 1 MiB, 100-second maximum wait. The target is the larger of 64 MiB and 1/32 of memory. A single oversized request runs alone. Growth of an admitted body never queues again. |
+| Body allocations | One hard limit of three times the larger of target and 512 MiB, plus 16 MiB. Charges include small bodies, queued wire bytes, decoder workspace and both allocations during growth. A failed reservation returns 503 without waiting. On cancellation local buffers and queue positions drop. The last `Bytes` clone releases retained storage. Transport buffers and application copies are outside this budget. |
+
+## Differential replay
+
+Set `MOEPIE_BASELINE` to a 0.1.17 executable and run `cargo test --locked -p moepie-unit-tests --test guard -- differential::compare --ignored --exact --nocapture`. `GUARD_SEED` defaults to 72. Each executable copy gets its own temporary home, fixture key, empty provider list and ephemeral loopback port. Verify the version and PID before comparison. Four fresh pairs of listeners keep each burst below the throttle threshold.
+
+The 640 cases cover five authorities and five credential combinations (128 each), ten origins including absent, opaque, dotted and application origins (64 each), and four paths, methods and proxy states (160 each). Compare status, all `Access-Control-*` fields, `Vary` and `Retry-After`. A successful fake route responds 200, a missing path or unsupported method 404. A listed preflight can return 204. Real LAN peers are never contacted. Injected LAN, WSL and mapped addresses, malformed headers, file errors and throttle exhaustion have separate tests.
+
+## Intentional restrictions
+
+- Reject ambiguous or missing authorities, invalid or repeated origins, repeated credentials of one kind, repeated query keys and any query key on the key page or its data endpoint. Separate supported credential fields still work together. Never echo a rejected key suffix.
+- Check the actual peer before any WSL exemption. Deny unspecified and multicast peers. Reject an indirect loopback source under a restrictive list unless explicitly trusted. Empty forwarding marks and the entire `X-Forwarded-` family count. A page-port mark never inherits proxy trust.
+- A browser cannot use a `.localhost` subdomain as the gateway name, including the legacy Docker alias. Ignore removed theme and token-route exemptions. Only a live callback registry can supply the future callback exception.
+- Reject ambiguous lengths, stacked encodings, repeated encoding fields, additional members, nested compressed payloads, incomplete data and trailing bytes. Unlike the Go scheduling target, the allocation ceiling also covers unadmitted uploads. `zstd_header_budget` checks window sizing before allocation.

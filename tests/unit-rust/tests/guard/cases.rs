@@ -56,6 +56,12 @@ async fn browser_boundary() {
         .await,
         403
     );
+}
+
+#[tokio::test]
+async fn browser_origins() {
+    let (_h, mut g) = setup();
+    policy(&mut g).hosts.push("desk.local".into());
     for origin in [
         "http://localhost:1234",
         "http://127.0.0.2",
@@ -425,6 +431,11 @@ async fn agent_and_remote() {
         assert_eq!(status(&g, &mut r).await, 200);
         assert_eq!(caller(&r).agent, want);
     }
+}
+
+#[tokio::test]
+async fn remote_metadata() {
+    let (_h, g) = setup();
     let mut r = request(
         LAN,
         "/agent/cli/v1/models?a=b",

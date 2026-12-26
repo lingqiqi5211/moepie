@@ -243,7 +243,7 @@ async fn proxy_and_page() {
 }
 #[tokio::test]
 async fn keys_and_routes() {
-    let (home, mut g) = setup();
+    let (_home, g) = setup();
     for path in [
         "/v1/models",
         "/wrong",
@@ -303,6 +303,11 @@ async fn keys_and_routes() {
         code(&g, HERE, &[("x-api-key", "sk-magpie-revoked")]).await,
         401
     );
+}
+
+#[tokio::test]
+async fn managed_credentials() {
+    let (home, mut g) = setup();
     let custom = g
         .keys
         .add("custom", NewKey::Custom("magpie-private"))
