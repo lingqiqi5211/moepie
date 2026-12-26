@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 #[test]
 fn no_missing_input_may_select_a_host_directory() {
-    let sandbox = TestSandbox::create();
+    let sandbox = TestSandbox::new();
     let dirs = [
         "home",
         "roaming",
