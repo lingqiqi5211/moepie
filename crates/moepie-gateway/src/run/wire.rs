@@ -177,24 +177,17 @@ impl Request {
             _ => None,
         }
     }
-    pub(super) async fn prepare_attempt<'a>(
-        &mut self,
-        model: &'a Model,
-        ask: &Ask<'_>,
-        c: &Candidate,
-        pending: Option<Pending>,
-    ) -> Result<Prepared<'a>, Box<Response>> {
-        let options = self.wire_options(c);
-        let off = self.ir.thinking == Some(false) || options.effort == "none";
-        let prepared = self.build_attempt(model, ask, c, pending).await?;
-        self.row.effort = if off && prepared.encoding.translated {
-            prepared
-                .off_level()
-                .unwrap_or_else(|| self.requested_effort(c))
-        } else {
-            self.requested_effort(c)
-        };
-        Ok(prepared)
+    pub(super) fn sent_effort(&self, c: &Candidate, client: Protocol, p: &Prepared<'_>) -> String {
+        let requested = self.requested_effort(c);
+        let fitted = matches!(p.delivery.dest, Protocol::Gemini | Protocol::Messages)
+            || p.encoding.translated
+                && (client == Protocol::Messages
+                    || self.ir.thinking == Some(false)
+                    || requested == "none");
+        if fitted && let Some(level) = p.wire_level() {
+            return level;
+        }
+        requested
     }
     pub(super) fn wire_options<'a>(&'a self, c: &'a Candidate) -> prepare::Options<'a> {
         let (effort, fixed) = self.override_effort(c);

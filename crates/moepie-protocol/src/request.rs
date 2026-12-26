@@ -4,7 +4,7 @@ pub mod gemini;
 pub(crate) mod history;
 mod messages;
 pub(crate) mod schema;
-pub use messages::estimate;
+pub use messages::{budget_effort, budget_only, estimate};
 pub(crate) mod tools;
 
 use crate::{Protocol, array, ir::*, string};

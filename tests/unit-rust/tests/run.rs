@@ -452,6 +452,7 @@ impl Rig {
         let mut prefs = moepie_core::catalog::Preferences {
             model_apis: [("b/n".into(), moepie_protocol::Protocol::Responses)].into(),
             model_efforts: [
+                ("b/gemini-3-pro".into(), vec!["low".into(), "high".into()]),
                 ("b/m".into(), vec!["low".into(), "high".into()]),
                 ("b/n".into(), vec!["medium".into(), "high".into()]),
                 (

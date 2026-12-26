@@ -39,12 +39,9 @@ pub fn build(mut req: Request, account: Account<'_>, sent: &str, wire_name: &str
             req.effort = Some(level.into());
         }
     }
-    // A catalog can fit an off request back to minimal. Gemini 3 text
-    // models take low in that case, image variants can require high.
+    // Pre-3 models use a token budget. Level-based models share the Gemini encoder.
     match req.effort.as_deref() {
-        Some("none" | "minimal") if !levels || !request::gemini::draws(sent) => {
-            req.effort = Some("low".into())
-        }
+        Some("none" | "minimal") if !levels => req.effort = Some("low".into()),
         Some("light") => req.effort = Some("low".into()),
         Some("extra_high" | "ultra") => req.effort = Some("max".into()),
         _ => (),

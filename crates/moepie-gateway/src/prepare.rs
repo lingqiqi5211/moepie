@@ -302,6 +302,10 @@ fn rewrite(
         };
         // Restore call IDs before encoding, including Google-compatible Chat.
         moepie_protocol::gemini::restore(&mut ir, load);
+        if dest == Protocol::Chat && rules.gemini_chat() && ir.thinking == Some(false) {
+            ir.off_level =
+                Some(moepie_core::catalog::nearest_effort("minimal", opts.levels).into());
+        }
         let mut ir = encoding.before_translation(ir);
         let zen_events = if let Some(ctx) = zen_ctx {
             // One name can only be offered, and answered to, once.
@@ -334,27 +338,58 @@ use serde_json::value::{RawValue, to_raw_value};
 type Fields<'a> = std::collections::BTreeMap<String, &'a RawValue>;
 
 impl Prepared<'_> {
-    // Only an explicit off switch can turn into a different wire level (or
-    // no level at all). Skip opaque history, including file and tool data.
-    pub(super) fn off_level(&self) -> Option<String> {
-        let dest = self.delivery.dest;
-        if !matches!(dest, Protocol::Chat | Protocol::Responses) {
-            return None;
+    // Read only the outgoing settings, leaving opaque history and tool data alone.
+    pub(super) fn wire_level(&self) -> Option<String> {
+        let mut fields: Fields<'_> = serde_json::from_slice(&self.body).ok()?;
+        // Code Assist signs an envelope around the actual Gemini request.
+        if matches!(
+            self.backend,
+            Backend::Account(crate::codex::dispatch::Attempt::Google(_))
+        ) {
+            fields = serde_json::from_str(fields.get("request")?.get()).ok()?;
         }
-        let fields: Fields<'_> = serde_json::from_slice(&self.body).ok()?;
-        let level = if dest == Protocol::Chat {
-            fields.get("reasoning_effort").copied()
-        } else {
-            fields.get("reasoning").and_then(|r| {
-                let value: Fields<'_> = serde_json::from_str(r.get()).ok()?;
-                value.get("effort").copied()
-            })
-        };
-        Some(
-            level
-                .and_then(|v| serde_json::from_str(v.get()).ok())
-                .unwrap_or_default(),
-        )
+        let object =
+            |key: &str| -> Option<Fields<'_>> { serde_json::from_str(fields.get(key)?.get()).ok() };
+        let level = |raw: &RawValue| serde_json::from_str::<String>(raw.get()).ok();
+        match self.delivery.dest {
+            Protocol::Gemini => {
+                let config = object("generationConfig").or_else(|| object("generation_config"))?;
+                let tc = config
+                    .get("thinkingConfig")
+                    .or_else(|| config.get("thinking_config"))?;
+                let thinking: Fields<'_> = serde_json::from_str(tc.get()).ok()?;
+                level(
+                    thinking
+                        .get("thinkingLevel")
+                        .or_else(|| thinking.get("thinking_level"))?,
+                )
+            }
+            Protocol::Messages => {
+                let Some(thinking) = object("thinking") else {
+                    return Some(String::new());
+                };
+                if !matches!(thinking.get("type")?.get(), "\"enabled\"" | "\"adaptive\"") {
+                    return Some(String::new());
+                }
+                object("output_config")
+                    .and_then(|c| level(c.get("effort")?))
+                    .or_else(|| {
+                        let tokens = thinking.get("budget_tokens")?.get().parse().ok()?;
+                        request::budget_effort(tokens).map(String::from)
+                    })
+            }
+            Protocol::Chat => Some(
+                fields
+                    .get("reasoning_effort")
+                    .and_then(|v| level(v))
+                    .unwrap_or_default(),
+            ),
+            Protocol::Responses => Some(
+                object("reasoning")
+                    .and_then(|r| level(r.get("effort")?))
+                    .unwrap_or_default(),
+            ),
+        }
     }
 }
 
@@ -447,7 +482,12 @@ fn message_level(payload: Vec<u8>, level: &str) -> Vec<u8> {
         .and_then(|v| serde_json::from_str::<Fields<'_>>(v.get()).ok())
         .is_some_and(|c| c.contains_key("effort"));
     let updated;
-    if (kind == "adaptive" || kind == "enabled" && has_level || level == "max")
+    let beside = level == "max"
+        && !fields
+            .get("model")
+            .and_then(|v| serde_json::from_str::<String>(v.get()).ok())
+            .is_some_and(|model| request::budget_only(&model));
+    if (kind == "adaptive" || kind == "enabled" && has_level || beside)
         && let Some(value) = with_level(config, level)
     {
         updated = value;

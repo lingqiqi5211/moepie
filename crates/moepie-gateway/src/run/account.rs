@@ -236,7 +236,7 @@ impl Request {
         .await
         .unwrap_or(Err(Refresh::Timeout))
     }
-    pub(super) async fn build_attempt<'a>(
+    pub(super) async fn prepare_attempt<'a>(
         &self,
         model: &'a Model,
         ask: &Ask<'_>,

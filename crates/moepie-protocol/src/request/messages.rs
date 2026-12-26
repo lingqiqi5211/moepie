@@ -171,14 +171,7 @@ pub(super) fn decode(v: &Value, function_turns: bool) -> Option<Request> {
                         .find_map(|m| effort(&m["output_config"]["effort"]))
                 })
                 .or_else(|| {
-                    let level = match v["thinking"]["budget_tokens"].as_u64()? {
-                        0 => return None,
-                        1..=4096 => "low",
-                        4097..=12000 => "medium",
-                        12001..=24000 => "high",
-                        _ => "xhigh",
-                    };
-                    Some(level.into())
+                    budget_effort(v["thinking"]["budget_tokens"].as_u64()?).map(String::from)
                 });
         }
         _ => (),
@@ -338,6 +331,22 @@ fn tools(out: &mut Value, req: &Request, boundary: &Value) {
         choice["disable_parallel_tool_use"] = true.into();
     }
     out["tool_choice"] = choice;
+}
+
+pub fn budget_effort(tokens: u64) -> Option<&'static str> {
+    match tokens {
+        0 => None,
+        1..=4096 => Some("low"),
+        4097..=12000 => Some("medium"),
+        12001..=24000 => Some("high"),
+        _ => Some("xhigh"),
+    }
+}
+
+/// Claude generations before adaptive thinking accept a budget alone.
+pub fn budget_only(model: &str) -> bool {
+    let version = version(model);
+    version != (0, 0) && version < (4, 6)
 }
 
 pub(crate) fn version(model: &str) -> (u32, u32) {

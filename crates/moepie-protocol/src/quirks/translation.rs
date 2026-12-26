@@ -114,7 +114,7 @@ impl Rules<'_> {
             return;
         }
         if req.thinking == Some(false) {
-            v["reasoning_effort"] = "minimal".into();
+            v["reasoning_effort"] = req.off_level.as_deref().unwrap_or("minimal").into();
             return;
         }
         if req.thinking != Some(true) || req.effort.as_deref() == Some("none") {

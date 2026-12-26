@@ -322,6 +322,9 @@ impl AccountRig {
                     if failure == "thread" {
                         p.models.push("gpt-6".into());
                     }
+                    if failure == "gemini-level" {
+                        p.models.push("gemini-3-flash".into());
+                    }
                     if failure == "continue" {
                         p.models.push("claude-test".into());
                     }
@@ -579,6 +582,22 @@ async fn message_replacement_cannot_open_task() {
     r.gateway.services().shutdown().await.unwrap();
     r.idle();
 }
+#[tokio::test]
+async fn signed_gemini_records_the_level_inside_the_request_envelope() {
+    let a = AccountRig::new("gemini", "gemini-level").await;
+    let r = &a.rig;
+    let response = r.post(CHAT, request("a/gemini-3-flash:none")).await;
+    assert_eq!(response.status(), 200);
+    let _ = response.bytes().await.unwrap();
+    let sent = r.seen.lock().unwrap()[0].1.clone();
+    assert_eq!(
+        sent["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "low",
+        "{sent}"
+    );
+    assert_eq!(cases::route(r).tries[0].lane.effort, "low");
+    a.settled().await;
+}
+
 #[tokio::test]
 async fn signed_success() {
     for kind in BACKENDS {

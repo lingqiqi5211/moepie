@@ -206,6 +206,107 @@ async fn off_on_responses_and_small_message_budgets_follow_the_wire() {
 }
 
 #[tokio::test]
+async fn gemini_wire_level_and_trace_agree() {
+    for (name, pick, expected) in [
+        ("gemini-3-flash", "none", "low"),
+        ("gemini-3-flash", "minimal", "low"),
+        ("gemini-3-flash-image", "none", "high"),
+        ("gemini-3-pro", "medium", "high"),
+    ] {
+        let r = Rig::configured(
+            &[],
+            |p| {
+                p[1].models.push(name.into());
+                p[1].endpoints.gemini = p[1].endpoints.chat.take();
+            },
+            false,
+        )
+        .await;
+        let _ = r.post(CHAT, request(&format!("b/{name}:{pick}"))).await;
+        let sent = &r.seen.lock().unwrap()[0].1;
+        assert_eq!(
+            sent["generationConfig"]["thinkingConfig"]["thinkingLevel"], expected,
+            "{name} {pick}: {sent}"
+        );
+        assert_eq!(cases::route(&r).tries[0].lane.effort, expected);
+    }
+}
+
+#[tokio::test]
+async fn gemini_chat_uses_catalog_off_level() {
+    for (name, expected) in [("gemini-3-pro", "low"), ("gemini-3-flash", "minimal")] {
+        let r = Rig::configured(&[OK], |p| p[1].models.push(name.into()), false).await;
+        let mut input = request(&format!("b/{name}"));
+        input["thinking"] = json!({"type":"disabled"});
+        input["max_tokens"] = 8192.into();
+        let _ = r.post("/v1/messages", input).await;
+        let sent = &r.seen.lock().unwrap()[0].1;
+        assert_eq!(sent["reasoning_effort"], expected, "{name}: {sent}");
+        assert_eq!(cases::route(&r).tries[0].lane.effort, expected);
+    }
+}
+
+#[tokio::test]
+async fn message_budget_caps_determine_the_recorded_effort() {
+    for (max, expected) in [(1024, ""), (1025, "low"), (9000, "medium"), (30000, "high")] {
+        let r = Rig::configured(
+            &[],
+            |p| p[1].endpoints.anthropic = p[1].endpoints.chat.take(),
+            false,
+        )
+        .await;
+        let mut input = request("b/m:high");
+        input["max_tokens"] = max.into();
+        let _ = r.post("/v1/messages", input).await;
+        let sent = &r.seen.lock().unwrap()[0].1;
+        assert_eq!(
+            sent["thinking"]["budget_tokens"].as_i64(),
+            (max > 1024).then_some((max - 1).min(24000)),
+            "{sent}"
+        );
+        assert_eq!(cases::route(&r).tries[0].lane.effort, expected, "{sent}");
+    }
+}
+
+#[tokio::test]
+async fn capped_message_budget_is_recorded_after_translation() {
+    for (max, expected) in [(1000, ""), (4096, "low")] {
+        let r = Rig::new(&[OK]).await;
+        let mut input = request("b/m:high");
+        input["max_tokens"] = max.into();
+        let _ = r.post("/v1/messages", input).await;
+        let sent = &r.seen.lock().unwrap()[0].1;
+        assert_eq!(
+            sent["reasoning_effort"].as_str().unwrap_or_default(),
+            expected,
+            "{sent}"
+        );
+        assert_eq!(cases::route(&r).tries[0].lane.effort, expected, "{sent}");
+    }
+}
+
+#[tokio::test]
+async fn legacy_claude_max_uses_only_the_budget() {
+    let name = "claude-sonnet-4-5";
+    let r = Rig::configured(
+        &[],
+        |p| {
+            p[1].models.push(name.into());
+            p[1].endpoints.anthropic = p[1].endpoints.chat.take();
+        },
+        false,
+    )
+    .await;
+    let mut input = request(&format!("b/{name}:max"));
+    input["max_tokens"] = 36000.into();
+    let _ = r.post("/v1/messages", input).await;
+    let sent = &r.seen.lock().unwrap()[0].1;
+    assert_eq!(sent["thinking"]["budget_tokens"], 32000, "{sent}");
+    assert!(sent.get("output_config").is_none(), "{sent}");
+    assert_eq!(cases::route(&r).tries[0].lane.effort, "xhigh");
+}
+
+#[tokio::test]
 async fn native_gemini_overrides_the_level_and_keeps_thoughts() {
     let r = Rig::configured(
         &[OK],

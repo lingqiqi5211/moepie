@@ -66,13 +66,9 @@ fn generation(r: Rules<'_>, v: &mut Value) {
         remove(v, &["temperature", "top_p", "top_k"]);
     }
     let level = effort(v).to_owned();
-    let budget = match v["thinking"]["budget_tokens"].as_u64().unwrap_or_default() {
-        0 => "",
-        1..=4096 => "low",
-        4097..=12000 => "medium",
-        12001..=24000 => "high",
-        _ => "xhigh",
-    };
+    let budget =
+        request::budget_effort(v["thinking"]["budget_tokens"].as_u64().unwrap_or_default())
+            .unwrap_or_default();
     let kind = string(&v["thinking"]["type"]).to_owned();
     if kind == "enabled" && version >= (4, 6) {
         let display = v["thinking"]

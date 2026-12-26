@@ -242,6 +242,8 @@ fn thinking(req: &Request, model: &str) -> Option<Value> {
         if let Some(e) = level {
             tc["thinkingLevel"] = match e {
                 "low" => "low",
+                // Explicit Antigravity tiers are applied by code_assist::build.
+                "none" | "minimal" if !draws(&model) => "low",
                 "medium" if version > 3 || model.contains("flash") => "medium",
                 _ => "high",
             }

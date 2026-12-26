@@ -21,6 +21,8 @@ pub struct Request {
     pub temperature: Option<f64>,
     pub top_p: Option<f64>,
     pub effort: Option<String>,
+    /// Lowest advertised effort for a Gemini-compatible Chat request with thinking off.
+    pub off_level: Option<String>,
     pub tier: Option<String>,
     pub cache_key: Option<String>,
     /// A flattened JSON schema or JSON object constraint.
