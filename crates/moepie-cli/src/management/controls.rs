@@ -320,10 +320,17 @@ pub(super) fn run(
                 put(&mut p.discovery, "refreshEvery", json!(schedule))?;
             }
             let every = Discovery::read(p).map_err(|_| invalid())?.refresh_every;
-            if every.is_empty() || every == "off" {
-                "only when asked".into()
-            } else {
-                every
+            match Schedule::interval(p, ctx.now) {
+                None => "only when asked".into(),
+                Some(_) if !every.is_empty() => every,
+                Some(period) => {
+                    let mins = period.as_secs() / 60;
+                    if mins.is_multiple_of(60) {
+                        format!("{}h", mins / 60)
+                    } else {
+                        format!("{mins}m")
+                    }
+                }
             }
         }
         ("auto-include", _) => include(ctx, p, args)?,

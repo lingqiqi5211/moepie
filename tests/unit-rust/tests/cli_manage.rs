@@ -597,6 +597,18 @@ fn provider_timing_and_decision_fields() {
     assert!(cmd("relay").contains("switched off"));
 }
 
+#[test]
+fn effective_refresh_period_uses_opencode_defaults_and_explicit_overrides() {
+    let s = fixture();
+    let mut p = ProviderSettings::from_preset("opencode-zen", None).unwrap();
+    p.add_key("synthetic-zen", None).unwrap();
+    providers(&s).insert(p).unwrap();
+    let cmd = "provider refresh-every opencode-zen";
+    assert!(invoke(&s, cmd).ends_with(" 6h\n"));
+    invoke(&s, &format!("{cmd} 30m"));
+    assert!(invoke(&s, cmd).ends_with(" 30m\n"));
+}
+
 #[tokio::test]
 async fn remote_add_keeps_the_provider_on_fetch_failure() {
     let upstream =
@@ -615,7 +627,9 @@ async fn remote_add_keeps_the_provider_on_fetch_failure() {
         );
         assert!(!out.contains("synthetic-") && !out.contains("classifier="));
         assert!(providers(&s).snapshot().get("office").unwrap().is_remote());
+        assert!(invoke(&s, "provider refresh-every office").contains("10m"));
         invoke(&s, "provider refresh-every office off");
+        assert!(invoke(&s, "provider refresh-every office").contains("only when asked"));
         let set = providers(&s).snapshot();
         assert_eq!(
             moepie_core::catalog::Discovery::read(set.get("office").unwrap())
