@@ -125,8 +125,14 @@ async fn direct_shutdown_reports_one_inflight_call() {
     body["stream"] = true.into();
     let mut response = r.post(CHAT, body).await;
     assert!(String::from_utf8_lossy(&response.chunk().await.unwrap().unwrap()).contains("hello"));
-    tokio::time::pause();
-    let stop = r.gateway.services().shutdown().await;
+    // Only expire the five-second Direct drain. The outer storage deadline
+    // must stay frozen while the real writer closes the database.
+    let clock = frozen();
+    let (stop, ()) = tokio::join!(biased;
+        r.gateway.services().shutdown(),
+        tokio::time::advance(Duration::from_millis(5002))
+    );
+    drop(clock);
     let e = stop.unwrap_err();
     assert!(e.to_string().contains("1 uncommitted"), "{e}");
     drop(response);
