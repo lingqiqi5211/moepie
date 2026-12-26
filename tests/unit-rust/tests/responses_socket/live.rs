@@ -82,7 +82,13 @@ impl Live {
         });
         let mut gateway = None;
         let server = Fixture::routed(async |config, sockets| {
-            let source = Arc::new(Frame::explicit(config));
+            let mut frame = Frame::explicit(config);
+            let generation = Arc::get_mut(&mut frame.generation).unwrap();
+            Arc::make_mut(&mut generation.settings)
+                .preferences
+                .disabled_models
+                .push("r/disabled".into());
+            let source = Arc::new(frame);
             let services = if ledger {
                 Services::open(home.home(), source.clone(), clock.clone())
                     .await
@@ -408,6 +414,25 @@ async fn exact_socket_limit_admits_the_last_byte() {
     assert_eq!(live.called(&mut ws).await["input"][0]["content"], "exact");
     send(&mut ws, turn("exact!", None)).await;
     assert_eq!(next(&mut ws).await["status"], 413);
+}
+
+#[tokio::test]
+async fn warmups_reject_disabled_models() {
+    let live = Live::start().await;
+    let mut ws = live.connect(KEY).await;
+    for generate in [Value::Null, Value::Bool(false)] {
+        let mut q = turn("warm", None);
+        q["generate"] = generate;
+        q["model"] = "r/disabled".into();
+        send(&mut ws, q).await;
+        let error = next(&mut ws).await;
+        assert_eq!(error["status"], 403);
+        assert_eq!(
+            error["error"]["message"],
+            "model disabled in gateway settings"
+        );
+        assert!(live.server.calls.is_empty());
+    }
 }
 
 #[tokio::test]

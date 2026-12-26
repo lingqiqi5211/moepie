@@ -58,7 +58,9 @@ impl Owner {
                 let old = self.settings.clone();
                 let restored = tokio::task::spawn_blocking(move || {
                     let file = GatewayFile::open(&runtime.root).map_err(|e| e.to_string())?;
-                    restore_file(&runtime, &old, &next, &file)
+                    restore_file(&runtime, &old, &next, &file, |revision, settings| {
+                        file.replace(revision, settings)
+                    })
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
@@ -135,6 +137,10 @@ fn restore_file(
     old: &GatewaySettings,
     rejected: &GatewaySettings,
     file: &GatewayFile,
+    mut replace: impl FnMut(
+        &str,
+        GatewaySettings,
+    ) -> Result<Arc<moepie_core::gateway_settings::Document>, Error>,
 ) -> Result<(), String> {
     let mut current = file.snapshot();
     for attempt in 1..=4 {
@@ -146,7 +152,7 @@ fn restore_file(
         restored.port = old.port;
         restored.allow_ips.clone_from(&old.allow_ips);
         restored.cors_origins.clone_from(&old.cors_origins);
-        match file.replace(&current.revision(), restored) {
+        match replace(&current.revision(), restored) {
             Ok(_) => break,
             Err(Error::Conflict) => {
                 current = file.reload().map_err(|e| e.to_string())?;

@@ -77,6 +77,7 @@ async fn wsl_scan_reaches_the_running_guard_and_survives_a_read_failure() {
     })
     .await
     .unwrap();
+    let mut observed = srv.owner.as_ref().unwrap().publish.subscribe();
     let control = srv.control();
     let port = control.address().unwrap().port();
     assert!(!matches!(port, 3425 | 3430));
@@ -109,14 +110,14 @@ async fn wsl_scan_reaches_the_running_guard_and_survives_a_read_failure() {
         file.replace(&old.revision(), next).unwrap();
         runtime.reload().unwrap();
         changes.changed().await.unwrap();
+        observed.borrow_and_update();
         control.listener.look_for_wsl();
         assert_eq!(scans.recv().await.unwrap(), thread);
+        observed.changed().await.unwrap();
         assert_eq!(status("/").await.unwrap().status(), 200);
         control.listener.look_for_wsl();
         assert_eq!(scans.recv().await.unwrap(), thread);
-        while status("/").await.unwrap().status() == 200 {
-            tokio::task::yield_now().await;
-        }
+        observed.changed().await.unwrap();
         assert_eq!(status("/").await.unwrap().status(), 403);
     })
     .await
@@ -154,14 +155,18 @@ async fn stalled_shutdown_steps_still_reach_the_store_in_order() {
 #[tokio::test]
 async fn policy_is_active_on_both_edges_of_a_shared_listener() {
     let bind = || TcpListener::bind("127.0.0.1:0").unwrap();
+    let shared_origin =
+        moepie_gateway::guard::origin::Origin::configured("https://common.invalid").unwrap();
     let make = |lan, list: &str| {
-        Policy::new(
+        let mut policy = Policy::new(
             Some(&GatewaySettings {
                 lan,
                 ..Default::default()
             }),
             list,
-        )
+        );
+        policy.origins.push(shared_origin.clone());
+        policy
     };
     let (tx, rx) = watch::channel(Guard {
         policy: Arc::new(make(false, "")),
@@ -209,8 +214,9 @@ async fn policy_is_active_on_both_edges_of_a_shared_listener() {
         );
         let result = reload::publish_around(&tx, next, async {
             assert_eq!([0, 1, 2].map(allowed), during);
-            assert!(rx.borrow().policy.origins.is_empty());
+            assert!(rx.borrow().policy.origins == std::slice::from_ref(&shared_origin));
             let bound = handle.relisten(vec![at]).await?;
+            assert!(rx.borrow().policy.origins == std::slice::from_ref(&shared_origin));
             assert_eq!([0, 1, 2].map(allowed), during);
             assert!(tokio::net::TcpStream::connect(before).await.is_err());
             Ok(bound)
@@ -218,7 +224,7 @@ async fn policy_is_active_on_both_edges_of_a_shared_listener() {
         .await;
         assert_eq!(result, Ok(at));
         assert_eq!(handle.address(), Some(at));
-        assert_eq!(rx.borrow().policy.origins.len(), 1);
+        assert_eq!(rx.borrow().policy.origins.len(), 2);
         assert_eq!([0, 1, 2].map(allowed), after);
     }
     let blocked = bind();
@@ -229,7 +235,7 @@ async fn policy_is_active_on_both_edges_of_a_shared_listener() {
     })
     .await;
     assert!(!allowed(1));
-    assert_eq!(rx.borrow().policy.origins.len(), 1);
+    assert_eq!(rx.borrow().policy.origins.len(), 2);
     assert_eq!(result, Err(Problem::Taken(wanted.port())));
     server.run(async {}, async { Ok(()) }).await.unwrap();
 }

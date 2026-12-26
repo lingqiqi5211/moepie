@@ -38,7 +38,7 @@ fn conflict_preserves_newer_listener_or_unrelated_edit() {
             }
             s.classify_timeout = 8;
         });
-        assert!(restore_file(&r, &old, &rejected, &stale).is_ok());
+        assert!(restore_file(&r, &old, &rejected, &stale, |rev, s| stale.replace(rev, s)).is_ok());
         let pin = r.pin();
         assert_eq!(pin.generation.settings.classify_timeout, 8);
         assert_eq!(
@@ -48,20 +48,83 @@ fn conflict_preserves_newer_listener_or_unrelated_edit() {
     }
 }
 
+fn environment() -> Environment {
+    Environment {
+        metadata: Some("http://127.0.0.1:0/disabled".into()),
+        wsl: Some(Arc::new(|| Ok(Default::default()))),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn open_reports_the_occupied_loopback_port() {
+    let dir = TestSandbox::create();
+    let runtime = create(&dir);
+    let busy = socket();
+    let port = busy.local_addr().unwrap().port();
+    edit(&runtime, |s| s.port = port);
+    runtime.reload().unwrap();
+    let err = GatewayServer::open(runtime, environment())
+        .await
+        .err()
+        .expect("occupied listener");
+    assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+    assert_eq!(err.to_string(), Problem::Taken(port).to_string());
+}
+
+#[tokio::test]
+async fn apply_keeps_a_newer_listener_and_follows_it() {
+    let dir = TestSandbox::create();
+    let r = create(&dir);
+    let mut server = GatewayServer::open(r.clone(), environment()).await.unwrap();
+    let mut owner = server.owner.take().unwrap();
+    let control = server.control();
+    let mut changes = control.changes();
+    let before = control.address();
+    let busy = socket();
+    let blocked = busy.local_addr().unwrap().port();
+    edit(&r, |s| s.port = blocked);
+    r.reload().unwrap();
+    let free = socket();
+    let newer = free.local_addr().unwrap();
+    edit(&r, |s| s.port = newer.port());
+    owner.apply(&control).await;
+    assert_eq!(*changes.borrow_and_update(), Err(Problem::Taken(blocked)));
+    assert_eq!(control.address(), before);
+    assert_eq!(r.pin().generation.settings.port, newer.port());
+    drop(free);
+    owner.apply(&control).await;
+    assert_eq!(*changes.borrow_and_update(), Ok(newer));
+    assert_eq!(control.address(), Some(newer));
+    server.run(async {}).await.unwrap();
+}
+
+#[test]
+fn fourth_conflicting_save_reports_failure() {
+    let dir = TestSandbox::create();
+    let r = create(&dir);
+    let old = r.pin().generation.settings.clone();
+    edit(&r, |s| s.port = 14001);
+    let file = GatewayFile::open(dir.home()).unwrap();
+    let rejected = file.snapshot();
+    let mut attempts = 0;
+    let result = restore_file(&r, &old, &rejected.settings, &file, |revision, settings| {
+        attempts += 1;
+        edit(&r, |s| s.classify_timeout = attempts + 5);
+        file.replace(revision, settings)
+    });
+    assert_eq!(result, Err(Error::Conflict.to_string()));
+    assert_eq!(attempts, 4);
+    let current = file.reload().unwrap();
+    assert_eq!(current.settings.classify_timeout, 9);
+    assert_eq!(current.settings.port, 14001);
+}
+
 #[tokio::test]
 async fn rollback_retains_both_errors_and_skips_the_same_failed_request() {
     let dir = TestSandbox::create();
     let r = create(&dir);
-    let mut server = GatewayServer::open(
-        r.clone(),
-        Environment {
-            metadata: Some("http://127.0.0.1:0/disabled".into()),
-            wsl: Some(Arc::new(|| Ok(Default::default()))),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
+    let mut server = GatewayServer::open(r.clone(), environment()).await.unwrap();
     let mut owner = server.owner.take().unwrap();
     let control = server.control();
     let at = control.address().unwrap();

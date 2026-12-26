@@ -188,6 +188,10 @@ async fn one_wsl_read_serves_listener_and_guard() {
         let _ = started.send(());
         Ok(Seen::default())
     }));
+    // Keep the runtime from auto-advancing while loopback I/O is pending.
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let watchdog = tokio::task::spawn_blocking(move || gate.recv_timeout(Duration::from_secs(15)));
+    tokio::time::pause();
     let srv = TestServer::start(&h, env).await;
     timeout(Duration::from_secs(5), first.recv())
         .await
@@ -196,6 +200,9 @@ async fn one_wsl_read_serves_listener_and_guard() {
     expect(srv.request(Method::GET, "/"), 200).await;
     srv.end().await;
     assert_eq!(reads.load(Ordering::SeqCst), 1);
+    tokio::time::resume();
+    release.send(()).unwrap();
+    watchdog.await.unwrap().unwrap();
 }
 
 #[tokio::test]
