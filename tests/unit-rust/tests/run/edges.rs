@@ -242,13 +242,15 @@ async fn settlement_of_live_provider_lease_blocks_a_second_call_and_releases_on_
     let db = rusqlite::Connection::open(r.home.path("usage.sqlite3")).unwrap();
     assert_eq!(super::ledger::holds(&db), 1);
     drop(stream);
-    // Trace completion precedes settlement on the billing worker.
-    super::patience::until(|| super::ledger::holds(&db) == 0).await;
+    // Both the dropped stream and the independent 429 must be committed
+    // before making a new reservation against this provider.
     drop(db);
+    super::ledger::settled(&r, 2).await;
     let next = r.post(CHAT, request("a/m")).await;
     assert_eq!(next.status(), 200, "{}", next.text().await.unwrap());
     assert_eq!(r.keys(), ["a1", "a1"]);
     r.idle();
+    super::ledger::settled(&r, 3).await;
     r.gateway.services().shutdown().await.unwrap();
 }
 
