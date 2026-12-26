@@ -1,0 +1,249 @@
+use crate::support::*;
+use moepie_server::tls::{Admitted, Files, Problem, Tls, WAITING};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
+use tokio::net::{TcpListener, TcpStream};
+
+const FIRST: [&str; 2] = [
+    include_str!("../../fixtures/tls/first.pem"),
+    include_str!("../../fixtures/tls/first.key"),
+];
+const RENEWED: [&str; 2] = [
+    include_str!("../../fixtures/tls/renewed.pem"),
+    include_str!("../../fixtures/tls/renewed.key"),
+];
+
+struct Pair {
+    dir: tempfile::TempDir,
+}
+impl Pair {
+    fn new() -> Self {
+        let pair = Self {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        pair.write(FIRST, 0);
+        pair
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+    /// `later` keeps the time stamps apart on a coarse file system.
+    fn write(&self, [cert, key]: [&str; 2], later: u64) {
+        for (name, text) in [("cert.pem", cert), ("key.pem", key)] {
+            fs::write(self.path(name), text).unwrap();
+            let file = fs::File::options().write(true).open(self.path(name));
+            let at = SystemTime::now() + Duration::from_secs(later);
+            file.unwrap().set_modified(at).unwrap();
+        }
+    }
+    fn files(&self) -> Files {
+        let path = |name| self.path(name).to_str().unwrap().to_owned();
+        Files::given(&path("cert.pem"), &path("key.pem"))
+            .unwrap()
+            .unwrap()
+    }
+    fn load(&self) -> Arc<Tls> {
+        Arc::new(Tls::load(self.files()).unwrap())
+    }
+}
+fn trusting(cert: &str) -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(reqwest::Certificate::from_pem(cert.as_bytes()).unwrap())
+        .pool_max_idle_per_host(0)
+        .build()
+        .unwrap()
+}
+async fn fetch(client: &reqwest::Client, url: String) -> reqwest::Result<String> {
+    client.get(url).send().await?.text().await
+}
+fn start(app: &App, tls: &Arc<Tls>) -> Running {
+    let mut options = options();
+    options.tls = Some(tls.clone());
+    Running::start(app, options)
+}
+
+#[tokio::test]
+async fn this_computer_may_speak_both() {
+    let (app, _streams) = App::new("a");
+    let pair = Pair::new();
+    let mut server = start(&app, &pair.load());
+    assert_eq!(within(quick(server.at)).await, "a");
+    let client = trusting(FIRST[0]);
+    let facts = within(fetch(&client, format!("https://{}/facts", server.at)));
+    assert!(facts.await.unwrap().ends_with(" true"));
+    let plain = within(Client::to(server.at)).await.get("/facts").await;
+    assert!(plain.body.ends_with(" false"));
+    server.stop();
+    within(server.ended()).await.unwrap();
+}
+
+/// Other computers can't be simulated with an address, so say so directly.
+async fn from_elsewhere(tls: &Arc<Tls>) -> (TcpStream, tokio::task::JoinHandle<Option<Admitted>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap());
+    let (client, taken) = tokio::join!(client, listener.accept());
+    let (tls, stream) = (tls.clone(), taken.unwrap().0);
+    let admitted = tokio::spawn(async move { tls.admit(stream, false).await });
+    (client.unwrap(), admitted)
+}
+
+#[tokio::test]
+async fn other_computers_get_https_alone() {
+    let pair = Pair::new();
+    let tls = pair.load();
+    let (io, admitted) = from_elsewhere(&tls).await;
+    let mut client = Client::on(io);
+    client.ask("/").await;
+    let reply = within(client.rest()).await;
+    assert!(reply.starts_with("HTTP/1.0 400 "), "{reply}");
+    assert!(reply.ends_with("Client sent an HTTP request to an HTTPS server.\n"));
+    assert!(within(admitted).await.unwrap().is_none());
+
+    // Neither HTTP nor TLS gets no words.
+    let (io, admitted) = from_elsewhere(&tls).await;
+    let mut client = Client::on(io);
+    client.send("\u{1}").await;
+    assert_eq!(within(client.rest()).await, "");
+    assert!(within(admitted).await.unwrap().is_none());
+
+    // A handshake goes through.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}/", listener.local_addr().unwrap());
+    let client = trusting(FIRST[0]);
+    let asked = tokio::spawn(async move { fetch(&client, url).await });
+    let (stream, _) = within(listener.accept()).await.unwrap();
+    let ready = within(tls.admit(stream, false)).await;
+    assert!(matches!(ready, Some(Admitted::Secure(_))));
+    asked.abort();
+}
+
+#[tokio::test]
+async fn quiet_and_stalled_clients_have_a_deadline() {
+    let (app, _streams) = App::new("a");
+    let pair = Pair::new();
+    let tls = pair.load();
+    let server = start(&app, &tls);
+    let mut silent = Client::to(server.at).await;
+    // It holds up nobody else.
+    assert_eq!(within(quick(server.at)).await, "a");
+    let client = trusting(FIRST[0]);
+    let url = format!("https://{}/", server.at);
+    assert_eq!(within(fetch(&client, url)).await.unwrap(), "a");
+    about(closes_after(&mut silent).await, 10);
+    // A handshake that begins and never ends.
+    let mut stalled = Client::to(server.at).await;
+    stalled.send("\u{16}\u{3}\u{1}").await;
+    assert_eq!(within(quick(server.at)).await, "a");
+    // Its configuration is read on another thread before the wait begins.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    about(closes_after(&mut stalled).await, 30);
+    let (io, _admitted) = from_elsewhere(&tls).await;
+    about(closes_after(&mut Client::on(io)).await, 30);
+}
+
+#[tokio::test]
+async fn a_crowd_without_a_handshake_loses_its_oldest() {
+    let (app, _streams) = App::new("a");
+    let pair = Pair::new();
+    let server = start(&app, &pair.load());
+    // Finished ones do not count.
+    for _ in 0..3 {
+        assert_eq!(within(quick(server.at)).await, "a");
+    }
+    let mut crowd = Vec::new();
+    for _ in 0..WAITING {
+        crowd.push(Client::to(server.at).await);
+    }
+    // One more, which is served all the same, at the expense of the first.
+    assert_eq!(within(quick(server.at)).await, "a");
+    assert_eq!(within(crowd[0].rest()).await, "");
+    // The others can still speak.
+    for i in [1, WAITING / 2, WAITING - 1] {
+        assert_eq!(within(crowd[i].get("/")).await.body, "a", "{i}");
+    }
+}
+
+#[tokio::test]
+async fn a_renewed_certificate_is_served_without_a_restart() {
+    let (app, _streams) = App::new("a");
+    let pair = Pair::new();
+    let server = start(&app, &pair.load());
+    let url = || format!("https://{}/", server.at);
+    let (first, renewed) = (trusting(FIRST[0]), trusting(RENEWED[0]));
+    assert!(within(fetch(&first, url())).await.is_ok());
+    assert!(within(fetch(&renewed, url())).await.is_err());
+    // The certificate is there and its key is not yet.
+    pair.write([RENEWED[0], FIRST[1]], 60);
+    assert!(within(fetch(&first, url())).await.is_ok());
+    fs::write(pair.path("key.pem"), "not a key").unwrap();
+    assert!(within(fetch(&first, url())).await.is_ok());
+    fs::remove_file(pair.path("cert.pem")).unwrap();
+    assert!(within(fetch(&first, url())).await.is_ok());
+    pair.write(RENEWED, 120);
+    assert_eq!(within(fetch(&renewed, url())).await.unwrap(), "a");
+    assert!(within(fetch(&first, url())).await.is_err());
+}
+
+#[tokio::test]
+async fn moving_keeps_tls() {
+    let (app, _streams) = App::new("a");
+    let pair = Pair::new();
+    let server = start(&app, &pair.load());
+    let to = free();
+    assert_eq!(within(server.handle.relisten(vec![to])).await, Ok(to));
+    let client = trusting(FIRST[0]);
+    assert_eq!(
+        within(fetch(&client, format!("https://{to}/")))
+            .await
+            .unwrap(),
+        "a"
+    );
+}
+
+#[test]
+fn only_a_usable_pair_is_taken() {
+    assert!(Files::given("", " ").unwrap().is_none());
+    let pair = Pair::new();
+    let cert = pair.path("cert.pem");
+    let key = pair.path("key.pem");
+    let text = |path: &Path| path.to_str().unwrap().to_owned();
+    let alone = Files::given(&text(&cert), "").unwrap_err().to_string();
+    assert!(
+        alone.contains("--tls-key") && alone.contains(&text(&cert)),
+        "{alone}"
+    );
+    let alone = Files::given("", &text(&key)).unwrap_err().to_string();
+    assert!(
+        alone.contains("--tls-cert") && alone.contains(&text(&key)),
+        "{alone}"
+    );
+    // Paths are kept for another working directory.
+    let relative = Files::given(" cert.pem ", "key.pem").unwrap().unwrap();
+    let here = std::path::absolute("cert.pem").unwrap();
+    assert!(format!("{relative:?}").contains(&format!("{here:?}")));
+
+    let refused = |cert: &Path, key: &Path| {
+        let files = Files::given(&text(cert), &text(key)).unwrap().unwrap();
+        match Tls::load(files) {
+            Err(Problem::Unusable { reason, .. }) => reason,
+            _ => panic!("served {cert:?} and {key:?}"),
+        }
+    };
+    assert_eq!(
+        refused(&key, &key),
+        "no certificate in the certificate file"
+    );
+    assert_eq!(refused(&cert, &cert), "no usable key in the key file");
+    assert!(refused(&pair.path("gone.pem"), &key).ends_with("gone.pem is missing"));
+    // Both are valid and don't belong together.
+    pair.write([RENEWED[0], FIRST[1]], 0);
+    assert!(!refused(&cert, &key).is_empty());
+    pair.write(RENEWED, 0);
+    assert!(Tls::load(pair.files()).is_ok());
+}

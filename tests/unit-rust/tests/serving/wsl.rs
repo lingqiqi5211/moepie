@@ -1,0 +1,226 @@
+use crate::support::*;
+use moepie_server::{
+    listen::interfaces::{Interface, Network, on_link},
+    wsl::{Kind, Look, Seen, Vias, lets_in, networks, parse_vias, wanted},
+};
+use std::{
+    io,
+    net::{IpAddr, SocketAddr},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    net::{TcpSocket, TcpStream},
+    time::{sleep, timeout},
+};
+
+fn ip(text: &str) -> IpAddr {
+    text.parse().unwrap()
+}
+fn net(address: &str, bits: u32) -> Network {
+    Network {
+        address: ip(address),
+        bits,
+    }
+}
+fn interface(name: &str, up: bool, addresses: &[Network]) -> Interface {
+    Interface {
+        name: name.into(),
+        up,
+        loopback: false,
+        addresses: addresses.to_vec(),
+    }
+}
+
+#[test]
+fn wsl_adapters_are_known_by_name() {
+    let nat = net("172.17.32.1", 20);
+    let found = networks(&[
+        interface("Ethernet", true, &[net("192.168.1.5", 24)]),
+        interface("vEthernet (WSL)", true, &[nat, net("fe80::1", 64)]),
+        interface(
+            "vEthernet (WSL (Hyper-V firewall))",
+            true,
+            &[net("172.20.0.1", 20), net("169.254.3.4", 16)],
+        ),
+        interface("vEthernet (WSL)", false, &[net("172.30.0.1", 20)]),
+        interface("vEthernet (Default Switch)", true, &[net("172.31.0.1", 20)]),
+    ]);
+    assert_eq!(found, [nat, net("172.20.0.1", 20)]);
+    assert_eq!(nat.to_string(), "172.17.32.1/20");
+}
+
+#[test]
+fn a_prefix_list_gives_the_network_of_an_address() {
+    let prefixes = [
+        (ip("172.17.32.0"), 20),
+        (ip("172.17.32.1"), 32),
+        (ip("172.17.47.255"), 32),
+        (ip("224.0.0.0"), 4),
+        (ip("fe80::"), 64),
+    ];
+    assert_eq!(on_link(ip("172.17.32.1"), &prefixes).bits, 20);
+    assert_eq!(on_link(ip("fe80::7"), &prefixes).bits, 64);
+    // Unknown means itself alone, never everything.
+    assert_eq!(on_link(ip("10.0.0.1"), &prefixes).bits, 32);
+    assert_eq!(on_link(ip("2001:db8::1"), &prefixes).bits, 128);
+}
+
+#[test]
+fn the_via_file_has_one_address_a_line() {
+    let text = "10.0.0.132\r\n try 10.0.0.133\n10.0.0.132\n0.0.0.0\nnonsense\n\ntry ::\nfd00::1\n";
+    let want = Vias {
+        used: vec![ip("10.0.0.132"), ip("fd00::1")],
+        trying: vec![ip("10.0.0.133")],
+    };
+    assert_eq!(parse_vias(text), want);
+}
+
+#[test]
+fn only_a_gateway_on_loopback_needs_more_listeners() {
+    let seen = Seen {
+        networks: vec![net("172.17.32.1", 20)],
+        vias: vec![ip("10.0.0.132"), ip("10.0.0.9"), ip("172.17.32.1")],
+        own: vec![ip("10.0.0.132"), ip("172.17.32.1")],
+    };
+    let at = |text: &str| -> Option<SocketAddr> { Some(text.parse().unwrap()) };
+    let on = wanted(at("127.0.0.1:4000"), &seen);
+    // A via that is not this computer's now is left out, and one on the WSL
+    // network is open to all of that network.
+    let want = [
+        ("10.0.0.132:4000".parse().unwrap(), Kind::Via),
+        ("172.17.32.1:4000".parse().unwrap(), Kind::Network),
+    ];
+    assert_eq!(on, want.into());
+    for main in ["0.0.0.0:4000", "[::]:4000", "192.168.1.5:4000"] {
+        assert!(wanted(at(main), &seen).is_empty(), "{main}");
+    }
+    assert!(wanted(None, &seen).is_empty());
+}
+
+#[test]
+fn a_via_lets_in_windows_and_wsl_only() {
+    let networks = [net("172.17.32.1", 20)];
+    let local = ip("10.0.0.132");
+    for (peer, ok) in [
+        ("10.0.0.132", true),
+        ("172.17.38.240", true),
+        ("172.17.48.1", false),
+        ("10.0.0.20", false),
+        ("192.168.1.5", false),
+    ] {
+        assert_eq!(lets_in(ip(peer), local, &networks), ok, "{peer}");
+    }
+}
+
+/// 127.0.0.2 stands for an address on a WSL network, 127.0.0.4 for a via.
+struct Fake(Arc<Mutex<Option<Seen>>>);
+impl Fake {
+    fn new() -> (Self, Look) {
+        let state = Arc::new(Mutex::new(Some(Seen::default())));
+        let read = state.clone();
+        let look: Look = Arc::new(move || {
+            let seen = read.lock().unwrap().clone();
+            seen.ok_or_else(|| io::Error::other("cannot read the interfaces"))
+        });
+        (Self(state), look)
+    }
+    fn set(&self, seen: Option<Seen>, server: &Running) {
+        *self.0.lock().unwrap() = seen;
+        server.handle.look_for_wsl();
+    }
+}
+fn network() -> Seen {
+    Seen {
+        networks: vec![net("127.0.0.2", 32)],
+        ..Default::default()
+    }
+}
+/// Sooner than the next look of its own, ten seconds after the last.
+async fn answers(at: SocketAddr, want: bool) {
+    let changed = async {
+        while TcpStream::connect(at).await.is_ok() != want {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let soon = Duration::from_secs(6);
+    timeout(soon, changed).await.expect("not told");
+}
+
+#[tokio::test]
+async fn listeners_come_and_go_with_the_networks() {
+    let (app, _streams) = App::new("a");
+    let (fake, look) = Fake::new();
+    let mut options = options();
+    options.wsl = Some(look);
+    let mut server = Running::start(&app, options);
+    let at = SocketAddr::new(ip("127.0.0.2"), server.at.port());
+    assert!(within(refused(at)).await);
+    fake.set(Some(network()), &server);
+    answers(at, true).await;
+    assert_eq!(within(quick(at)).await, "a");
+    let mut kept = Client::to(at).await;
+    within(kept.get("/")).await;
+    // A look that fails is not a look that found nothing.
+    fake.set(None, &server);
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(within(quick(at)).await, "a");
+    fake.set(Some(Seen::default()), &server);
+    answers(at, false).await;
+    assert_eq!(within(kept.get("/")).await.body, "a");
+    fake.set(Some(network()), &server);
+    answers(at, true).await;
+    // It follows the gateway to another port, without a look of its own.
+    let to = free();
+    assert_eq!(within(server.handle.relisten(vec![to])).await, Ok(to));
+    answers(SocketAddr::new(at.ip(), to.port()), true).await;
+    answers(at, false).await;
+    server.stop();
+    within(server.ended()).await.unwrap();
+    assert!(within(refused(SocketAddr::new(at.ip(), to.port()))).await);
+}
+
+#[tokio::test]
+async fn a_handover_lets_go_of_them_too() {
+    let (app, _streams) = App::new("a");
+    let (fake, look) = Fake::new();
+    let mut options = options();
+    options.wsl = Some(look);
+    let mut server = Running::start(&app, options);
+    let at = SocketAddr::new(ip("127.0.0.2"), server.at.port());
+    fake.set(Some(network()), &server);
+    answers(at, true).await;
+    let _copy = server.handle.share_listener().await.unwrap();
+    within(server.handle.hand_over()).await;
+    answers(at, false).await;
+    server.stop();
+    within(server.ended()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_via_closes_connections_from_the_local_network() {
+    let (app, _streams) = App::new("a");
+    let (fake, look) = Fake::new();
+    let mut options = options();
+    options.wsl = Some(look);
+    let server = Running::start(&app, options);
+    let at = SocketAddr::new(ip("127.0.0.4"), server.at.port());
+    let seen = Seen {
+        networks: vec![net("127.0.0.2", 32)],
+        vias: vec![at.ip()],
+        own: vec![at.ip()],
+    };
+    fake.set(Some(seen), &server);
+    answers(at, true).await;
+    let from = async |source: &str| {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind(SocketAddr::new(ip(source), 0)).unwrap();
+        Client::on(socket.connect(at).await.unwrap())
+    };
+    for source in ["127.0.0.4", "127.0.0.2"] {
+        let mut client = within(from(source)).await;
+        assert_eq!(within(client.get("/")).await.body, "a", "{source}");
+    }
+    let mut other = within(from("127.0.0.3")).await;
+    assert_eq!(within(other.rest()).await, "");
+}
