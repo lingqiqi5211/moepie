@@ -45,7 +45,18 @@ impl ProviderSettings {
         self.validate()?;
         self.check_project_save()?;
         let path = Path::new(value);
-        let icon = if path.is_file() {
+        let icon = if let Some(name) = value.strip_prefix("file:") {
+            let (digest, ext) = name.split_once('.').ok_or(Error::Invalid)?;
+            if digest.len() != 16
+                || !digest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || !matches!(ext, "png" | "jpg" | "gif" | "webp" | "ico" | "svg")
+            {
+                return Err(Error::Invalid);
+            }
+            value.into()
+        } else if path.is_file() {
             let mut data = Vec::new();
             fs::File::open(path)
                 .and_then(|f| f.take((MAX + 1) as u64).read_to_end(&mut data))

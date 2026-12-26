@@ -465,6 +465,30 @@ fn icons_wait_for_validation_and_unreadable_files_stay_intact() {
         fs::read(s.path("v2/icons").join(filename)).unwrap(),
         b"<svg></svg>"
     );
+    let saved = fs::read(s.path("v2/providers.json")).unwrap();
+    for invalid in [
+        "file:../providers.json",
+        "file:",
+        "file:deadbeef.png",
+        "file:0123456789abcdef.jpeg",
+        "file:0123456789abcdeF.svg",
+        "file:0123456789abcdef.png/../../other",
+    ] {
+        assert!(run(s.home(), &["provider", "icon", "relay", invalid]).is_err());
+        assert!(
+            run(
+                s.home(),
+                &["provider", "set", "relay", &format!("icon={invalid}")]
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(s.path("v2/providers.json")).unwrap(), saved);
+    }
+    run(s.home(), &["provider", "icon", "relay", &icon]).unwrap();
+    assert_eq!(
+        providers(&s).snapshot().get("relay").unwrap().display["icon"].get(),
+        serde_json::to_string(&icon).unwrap()
+    );
     for bad in [vec![], b"bad".to_vec(), vec![0; 1048577]] {
         fs::write(&pic, bad).unwrap();
         assert!(run(s.home(), &["provider", "icon", "relay", path]).is_err());
