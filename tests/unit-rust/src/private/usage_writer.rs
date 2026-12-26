@@ -5,6 +5,54 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 #[test]
+fn small5_writer_before_directory_creation() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("pending");
+    let db = dir.join(database::FILE);
+    let early = SqlWriter::shared(&dir.join("absent/..").join(database::FILE));
+    let direct = SqlWriter::shared(&db);
+    assert!(Arc::ptr_eq(&direct, &early));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(&db, []).unwrap();
+    assert!(Arc::ptr_eq(&direct, &SqlWriter::shared(&db)));
+    let empty = SqliteLedger::reporting(std::path::Path::new(""), Default::default());
+    assert!(Arc::ptr_eq(
+        &empty.health.sql,
+        &SqlWriter::shared(&std::env::current_dir().unwrap().join(database::FILE))
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn small5_writer_missing_descendant_of_symlink() {
+    let root = tempfile::tempdir().unwrap();
+    let real = root.path().join("real");
+    let link = root.path().join("link");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let before = SqlWriter::shared(&link.join("pending/db").join(database::FILE));
+    let dir = real.join("pending/db");
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(Arc::ptr_eq(
+        &before,
+        &SqlWriter::shared(&dir.join(database::FILE))
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+fn small5_writer_windows_case_before_creation() {
+    let root = tempfile::tempdir().unwrap();
+    let first = SqlWriter::shared(&root.path().join("Pending").join(database::FILE));
+    let dir = root.path().join("pending");
+    std::fs::create_dir(&dir).unwrap();
+    assert!(Arc::ptr_eq(
+        &first,
+        &SqlWriter::shared(&dir.join(database::FILE))
+    ));
+}
+
+#[test]
 fn fix3_writer_scopes_follow_the_database() {
     let home = tempfile::tempdir().unwrap();
     let other = tempfile::tempdir().unwrap();

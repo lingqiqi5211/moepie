@@ -38,6 +38,37 @@ enum Message {
     Flush(mpsc::Sender<Result<(), Error>>),
 }
 
+// A reporting view can precede creation of the database and its parents.
+// Resolve links before processing the missing suffix, including on macOS
+// where a temporary directory itself can be reached through a symlink.
+fn writer_key(path: &Path) -> PathBuf {
+    for ancestor in path.ancestors() {
+        let dir = if ancestor.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            ancestor
+        };
+        let Ok(mut key) = dir.canonicalize() else {
+            continue;
+        };
+        for part in path.strip_prefix(ancestor).expect("ancestor").components() {
+            if part == std::path::Component::ParentDir {
+                key.pop();
+            } else {
+                key.push(part);
+            }
+        }
+        // Windows canonicalizes only the portion that exists, so case-fold
+        // the entire comparison key. The original path is used for all I/O.
+        #[cfg(windows)]
+        if let Some(name) = key.to_str() {
+            return PathBuf::from(name.to_lowercase());
+        }
+        return key;
+    }
+    std::path::absolute(path).unwrap_or_else(|_| path.to_owned())
+}
+
 // Serialize writes to one database before SQLite starts its short busy timer.
 // Never take this across JSONL I/O, queue operations or retry delays.
 #[derive(Default)]
@@ -47,14 +78,7 @@ impl SqlWriter {
         // No filesystem calls or waits on a database while holding the registry lock.
         // Reclaim dead entries on the next lookup, including short-lived reporting views.
         static WRITERS: Mutex<BTreeMap<PathBuf, Weak<SqlWriter>>> = Mutex::new(BTreeMap::new());
-        let key = path
-            .canonicalize()
-            .or_else(|_| {
-                let dir = path.parent().unwrap_or(Path::new("."));
-                dir.canonicalize().map(|p| p.join(database::FILE))
-            })
-            .or_else(|_| std::path::absolute(path))
-            .unwrap_or_else(|_| path.to_owned());
+        let key = writer_key(path);
         let mut writers = WRITERS.lock().unwrap_or_else(PoisonError::into_inner);
         writers.retain(|_, writer| writer.strong_count() != 0);
         if let Some(writer) = writers.get(&key).and_then(Weak::upgrade) {
