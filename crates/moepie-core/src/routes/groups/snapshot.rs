@@ -10,6 +10,17 @@ impl Snapshot {
         config: Config,
         signed_in: &HashSet<String>,
     ) -> Self {
+        Self::build_observed(inputs, config, signed_in, || {})
+    }
+    /// Observe the start of the optional unfiltered pass, without retaining
+    /// the unfiltered catalog or changing the published generation.
+    #[doc(hidden)]
+    pub fn build_observed(
+        inputs: Inputs,
+        config: Config,
+        signed_in: &HashSet<String>,
+        on_recovery: impl FnOnce(),
+    ) -> Self {
         let mut s = Self::expand_snapshot(inputs, config, signed_in, false);
         // Only retain the IDs of groups that lost every member. The unfiltered
         // expansion is temporary and cannot be used for routing.
@@ -20,6 +31,7 @@ impl Snapshot {
             .filter(|(g, ms)| !g.disabled && !g.hidden && ms.is_empty())
             .peekable();
         if !s.disabled_patterns().is_empty() && missing.peek().is_some() {
+            on_recovery();
             let mut raw = s.inputs.clone();
             Arc::make_mut(&mut raw.preferences).disabled_models.clear();
             let whole = Self::expand_snapshot(raw, s.config.clone(), signed_in, true);

@@ -94,7 +94,8 @@ fn group_recovery() {
         },
     );
     src.defaults.fallback = vec!["group/nested".into(), "group/before".into()];
-    let snap = Snapshot::build(
+    let recovered = std::cell::Cell::new(false);
+    let snap = Snapshot::build_observed(
         src.clone(),
         serde_json::from_value(json!({"groups":[
             {"id":"empty","members":["a/x"],"former":["before"]},
@@ -103,7 +104,10 @@ fn group_recovery() {
             {"id":"decision","members":["judge/special"]}
         ]}))
         .unwrap(),
+        &Default::default(),
+        || recovered.set(true),
     );
+    assert!(recovered.get());
     let policy = own::disabled::Policy {
         preferences: Some(&src.preferences),
         all: &src.catalog,
@@ -140,7 +144,17 @@ fn no_recovery_for_hidden_or_disabled() {
             ..Default::default()
         },
     );
-    let snap=Snapshot::build(src,serde_json::from_value(json!({"groups":[{"id":"off","disabled":true,"members":["a/x"]},{"id":"hide","hidden":true,"members":["a/x"]},{"id":"live","members":["a/y"]}]})).unwrap());
+    let config = json!({"groups":[
+        {"id":"off","disabled":true,"members":["a/x"]},
+        {"id":"hide","hidden":true,"members":["a/x"]},
+        {"id":"live","members":["a/y"]}
+    ]});
+    let snap = Snapshot::build_observed(
+        src,
+        serde_json::from_value(config).unwrap(),
+        &Default::default(),
+        || panic!("unfiltered expansion for a hidden or disabled group"),
+    );
     assert_eq!(snap.entries().len(), 1);
     assert_eq!(snap.entries()[0].entry.id, "group/live");
 }

@@ -335,3 +335,101 @@ async fn lifted_null_then_map() {
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn routing_edges_and_delegation() {
+    let h = shared();
+    let mut env = environment();
+    env.agents.ids = vec![("cli".into(), "cli".into())];
+    let s = TestServer::start(&h, env).await;
+    let keys = s.control.keys();
+    let browser = keys.add("browser", NewKey::Browser).unwrap();
+    for path in [
+        "/api/version",
+        "/v1/magpie/keys",
+        "/v1/magpie/usage",
+        "/models",
+    ] {
+        expect(s.remote(path).bearer_auth(browser.secret()), 403).await;
+        expect(s.request(Method::OPTIONS, path), 404).await;
+        expect(s.request(Method::OPTIONS, path).header(PAGE, "1"), 401).await;
+        let head = s.request(Method::HEAD, path).send().await.unwrap();
+        assert_eq!(head.status(), 200, "{path}");
+        assert!(head.bytes().await.unwrap().is_empty());
+        expect(s.request(Method::GET, &format!("{path}/")), 404).await;
+    }
+    assert_eq!(
+        reply(s.request(Method::GET, "/agent/cli/api/version"), 200).await["version"],
+        "0.12.6"
+    );
+    let path = "/v1/magpie/keys";
+    let parent = keys.add("issuer", NewKey::Generated).unwrap();
+    keys.edit(
+        &parent.key.id,
+        &keys.list().unwrap().revision,
+        Edit::Issues(true),
+        SystemClock.now(),
+    )
+    .unwrap();
+    let request = |method, path| {
+        s.request(method, path)
+            .header(PAGE, "1")
+            .bearer_auth(parent.secret())
+    };
+    let child = reply(request(Method::POST, path).json(&json!({"ttl":300})), 201).await;
+    assert_eq!(child["issuer"], parent.key.id);
+    let bearer = child["key"].as_str().unwrap();
+    expect(s.remote("/models").bearer_auth(bearer), 200).await;
+    expect(
+        s.request(Method::POST, path)
+            .header(PAGE, "1")
+            .bearer_auth(bearer)
+            .json(&json!({"ttl":120})),
+        403,
+    )
+    .await;
+    assert_eq!(
+        reply(request(Method::GET, path), 200).await["keys"][0]["id"],
+        child["id"]
+    );
+    let url = format!("{path}/{}", child["id"].as_str().unwrap());
+    assert_eq!(
+        reply(request(Method::DELETE, &url), 200).await["revoked"],
+        child["id"]
+    );
+    expect(s.remote("/models").bearer_auth(bearer), 401).await;
+    s.end().await;
+}
+
+#[tokio::test]
+async fn oversized_posts() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let h = shared();
+    let s = TestServer::start(&h, environment()).await;
+    for (path, limit) in [
+        ("/v1/magpie/keys", 1 << 20),
+        ("/v1/magpie/usage/requests", 32 << 20),
+        ("/api/show", 512 << 20),
+    ] {
+        let mut stream = tokio::net::TcpStream::connect(s.at()).await.unwrap();
+        let headers = format!(
+            "POST {path} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            s.at(),
+            limit + 1
+        );
+        stream.write_all(headers.as_bytes()).await.unwrap();
+        let mut raw = String::new();
+        timeout(Duration::from_secs(3), stream.read_to_string(&mut raw))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(raw.starts_with("HTTP/1.1 413 "), "{path} {raw}");
+        let value: Value = serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+        if path.starts_with("/api/") {
+            assert!(value["error"].is_string())
+        } else {
+            assert!(value["error"]["message"].is_string())
+        }
+    }
+    s.end().await;
+}
