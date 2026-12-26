@@ -57,6 +57,19 @@ fn all_reports_the_exposed_set_instead_of_the_empty_pick_list() {
     assert!(text.contains("2 → 3") && !text.contains("- a, b"), "{text}");
 }
 #[test]
+fn intentionally_hidden_models_do_not_offer_a_bulk_reveal() {
+    for cmd in [
+        "provider off relay",
+        "provider listed relay no",
+        "provider models relay none",
+    ] {
+        let s = selection(&["a"], &[], &["a", "b", "c"]);
+        assert!(invoke(&s, "models").contains("not exposed"));
+        invoke(&s, cmd);
+        assert!(!invoke(&s, "models").contains("not exposed"), "{cmd}");
+    }
+}
+#[test]
 fn none_stays_empty_after_delisted_models_return() {
     let s = selection(&[], &["gone"], &["gone"]);
     invoke(&s, "provider models relay none");

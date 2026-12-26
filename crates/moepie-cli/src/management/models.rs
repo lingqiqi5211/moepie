@@ -516,18 +516,15 @@ pub(super) fn list(ctx: &Context<'_>, agent: Option<String>) -> io::Result<Strin
     let frame = ctx.frame()?;
     let g = &frame.generation;
     let mut out = String::new();
-    for e in g.catalog.models() {
+    for e in g.groups.listed("") {
         out.push_str(&format!("{}\t{}\n", safe(&e.id), safe(&e.model.name)));
     }
-    for group in g.groups.groups().iter().filter(|g| !g.hidden) {
-        out.push_str(&format!(
-            "group/{}\t{}\n",
-            safe(&group.id),
-            safe(&group.name)
-        ));
-    }
     for p in &g.providers.providers {
-        if let Some(list) = g.catalog.listing(&p.id)
+        let d = Discovery::read(p).map_err(|_| invalid())?;
+        if p.enabled
+            && !d.unlisted
+            && (!d.no_models || !p.models.is_empty())
+            && let Some(list) = g.catalog.listing(&p.id)
             && list.available.len() > list.exposed.len()
         {
             out.push_str(&format!(

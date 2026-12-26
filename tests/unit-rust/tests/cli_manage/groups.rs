@@ -241,6 +241,31 @@ fn fast_members_keep_rules_and_accept_pick_and_weight_in_one_edit() {
     assert_eq!(g.rules.len(), 1);
 }
 #[test]
+fn catalog_lists_public_groups_in_place_of_hidden_members() {
+    let s = fixture();
+    seed(&s);
+    invoke(&s, "group add Team models=relay/a listed=no");
+    invoke(&s, "group add Empty models=absent/*");
+    let text = invoke(&s, "models");
+    assert!(
+        text.contains("group/team") && text.contains("relay/b"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("relay/a") && !text.contains("group/empty"),
+        "{text}"
+    );
+    let mut p = ProviderSettings::new("other");
+    p.endpoints.chat = Some("https://elsewhere.invalid/v1".into());
+    p.models = vec!["b".into()];
+    p.add_key("synthetic-second", None).unwrap();
+    providers(&s).insert(p).unwrap();
+    invoke(&s, "group auto on");
+    let text = invoke(&s, "models");
+    assert!(text.lines().any(|l| l.starts_with("auto/b\t")), "{text}");
+    assert!(!text.contains("group/auto-b"), "{text}");
+}
+#[test]
 fn hidden_auto_ids_are_not_available_for_new_groups() {
     let s = fixture();
     seed(&s);
