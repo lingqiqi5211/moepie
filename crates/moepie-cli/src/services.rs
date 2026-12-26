@@ -158,8 +158,9 @@ impl User<'_> {
     pub fn cache(&self) -> PathBuf {
         if self.portable() {
             self.root.join("cache")
-        } else if self.os == Os::Windows && self.paths.cache == self.paths.local {
-            self.paths.cache.join("moepie/cache")
+        } else if self.os == Os::Windows && same_windows_path(&self.paths.cache, &self.paths.local)
+        {
+            self.paths.local.join("moepie/cache")
         } else {
             self.paths.cache.join("moepie")
         }
@@ -174,6 +175,16 @@ impl User<'_> {
             _ => self.paths.state.join("moepie"),
         }
     }
+}
+
+fn same_windows_path(a: &Path, b: &Path) -> bool {
+    let normalized = |path: &Path| {
+        path.components()
+            .collect::<PathBuf>()
+            .to_string_lossy()
+            .to_lowercase()
+    };
+    normalized(a) == normalized(b)
 }
 
 pub(super) fn xml(text: &str) -> String {

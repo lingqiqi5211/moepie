@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn cache_alias_preserves_windows_logs_in_preview_and_deletion() {
+    fixture(Os::Windows, |user, ops| {
+        let mut paths = user.paths.clone();
+        paths.local = paths.home.join("LóCaL");
+        paths.cache = paths.home.join("lócal");
+        let user = User {
+            paths: &paths,
+            ..*user
+        };
+        let expected = [
+            user.root.to_owned(),
+            paths.local.join("moepie/cache"),
+            paths.local.join("moepie/webview2"),
+        ];
+        uninstall::run(&user, &paths.home, |plan| {
+            assert_eq!(plan, expected);
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(*ops.erased.borrow(), expected);
+        assert!(expected.iter().all(|p| !user.logs().starts_with(p)));
+    });
+}
+
+#[test]
 fn no_confirmation_before_foreground_check_and_no_changes_before_lock() {
     fixture(Os::Linux, |u, ops| {
         let data = u.paths.home.join("share");
