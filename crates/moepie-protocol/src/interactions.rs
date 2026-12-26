@@ -3,6 +3,8 @@
 mod input;
 mod options;
 mod reply;
+#[doc(hidden)]
+pub use input::image_type;
 pub use reply::Reply;
 
 use crate::{array, string};

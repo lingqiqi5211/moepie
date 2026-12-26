@@ -3,7 +3,8 @@ use crate::reply::{Error, LIMIT};
 use std::{borrow::Cow, ops::Range};
 
 #[derive(Default)]
-pub(crate) struct Frames {
+#[doc(hidden)]
+pub struct Frames {
     line_start: usize,
     record: Vec<u8>,
     cr: bool,

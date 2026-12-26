@@ -272,7 +272,7 @@ fn media(v: &Value, at: &str) -> Result<Value, String> {
     });
     Ok(json!({"fileData":{"mimeType":mt,"fileUri":uri}}))
 }
-fn image_type(data: &str) -> &'static str {
+pub fn image_type(data: &str) -> &'static str {
     let bytes = STANDARD
         .decode(&data.as_bytes()[..data.len().min(64) / 4 * 4])
         .unwrap_or_default();
