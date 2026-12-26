@@ -139,6 +139,7 @@ pub enum Skip {
 pub enum Failure {
     Http,
     Transport,
+    Offline,
     Refused,
     Slow,
     Cut,

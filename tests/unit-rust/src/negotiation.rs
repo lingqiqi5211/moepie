@@ -15,6 +15,7 @@ impl Learned {
         let rules = Rules::new(url.host_str().unwrap_or_default(), "", "");
         let transport = Transport::new(rules, url.path());
         let dispatch = Dispatch {
+            health: &Default::default(),
             network: None,
             proxy: None,
             deadline: tokio::time::Instant::now() + Duration::from_secs(600),

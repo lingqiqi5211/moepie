@@ -33,6 +33,31 @@ impl Network for Clients {
     fn upgrades(&self) -> Option<(&dyn moepie_core::catalog::Outbound, &str)> {
         Some((self, self.global_proxy()))
     }
+    fn has_interface(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        Box::pin(async {
+            tokio::task::spawn_blocking(|| {
+                crate::listen::interfaces::read().map_or(true, |interfaces| {
+                    interfaces.iter().any(|i| {
+                        i.up && !i.loopback
+                            && i.addresses.iter().any(|a| {
+                                let ip = a.address.to_canonical();
+                                !ip.is_loopback()
+                                    && !ip.is_unspecified()
+                                    && !ip.is_multicast()
+                                    && match ip {
+                                        std::net::IpAddr::V4(v) => {
+                                            !v.is_link_local() && !v.is_broadcast()
+                                        }
+                                        std::net::IpAddr::V6(v) => !v.is_unicast_link_local(),
+                                    }
+                            })
+                    })
+                })
+            })
+            .await
+            .unwrap_or(true)
+        })
+    }
     fn send_until<'a>(
         &'a self,
         request: reqwest::Request,
@@ -43,6 +68,8 @@ impl Network for Clients {
             self.send_until(request, proxy, deadline)
                 .await
                 .map_err(|e| match e {
+                    SendError::Connect => NetworkError::Connect,
+                    SendError::Proxy => NetworkError::Proxy,
                     SendError::Timeout => NetworkError::Timeout,
                     SendError::Redirect(code) => NetworkError::Redirect(code),
                     _ => NetworkError::Unreachable,

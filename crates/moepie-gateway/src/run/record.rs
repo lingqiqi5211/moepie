@@ -172,10 +172,11 @@ impl Request {
         self.trace.as_mut().unwrap().end_attempt(ResultInfo {
             status: f.status,
             rested: f.rested,
-            fail: Some(if f.reason == Reason::Slow {
-                trace::Failure::Slow
-            } else {
-                trace::Failure::Http
+            fail: Some(match f.reason {
+                Reason::Slow => trace::Failure::Slow,
+                Reason::Offline => trace::Failure::Offline,
+                Reason::Proxy => trace::Failure::Transport,
+                _ => trace::Failure::Http,
             }),
             ..Default::default()
         });

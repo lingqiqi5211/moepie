@@ -4,6 +4,7 @@ pub(crate) mod billing;
 mod checkpoint;
 mod compact;
 mod direct;
+pub(crate) mod offline;
 mod order;
 mod outcome;
 mod passing;
@@ -164,6 +165,19 @@ impl Request {
             Err(crate::send::SendError::Timeout) if rules.first_wait.is_some() => {
                 let mut f = Failure::transport(crate::send::SendError::Timeout, protocol);
                 f.reason = Reason::Slow;
+                f
+            }
+            Err(err @ crate::send::SendError::Connect) => {
+                let mut f = Failure::transport(err, protocol);
+                if self
+                    .g
+                    .listener
+                    .health
+                    .offline(&self.frame, &provider.id)
+                    .await
+                {
+                    f.reason = Reason::Offline;
+                }
                 f
             }
             Err(err) => Failure::transport(err, protocol),

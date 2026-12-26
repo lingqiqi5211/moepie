@@ -18,9 +18,12 @@ pub(super) enum SendError {
     Blocked,
     Timeout,
     Transport,
+    Connect,
+    Proxy,
     Refusal(StatusCode, Box<ErrorDetail>, Option<HeaderValue>),
 }
 pub(super) struct Dispatch<'a> {
+    pub health: &'a crate::run::offline::Health,
     pub network: Option<&'a dyn crate::live::Network>,
     pub proxy: Option<&'a str>,
     pub deadline: tokio::time::Instant,
@@ -43,6 +46,8 @@ impl Dispatch<'_> {
         let r = if let Some(pool) = self.network {
             match pool.send_until(request, self.proxy, self.deadline).await {
                 Ok(r) => r,
+                Err(NetworkError::Connect) => return Err(SendError::Connect),
+                Err(NetworkError::Proxy) => return Err(SendError::Proxy),
                 Err(NetworkError::Timeout) => return Err(SendError::Timeout),
                 Err(NetworkError::Redirect(code)) => axum::http::Response::builder()
                     .status(code)
@@ -54,10 +59,12 @@ impl Dispatch<'_> {
         } else {
             match tokio::time::timeout_at(self.deadline, client.execute(request)).await {
                 Ok(Ok(r)) => r,
+                Ok(Err(e)) if e.is_connect() && !e.is_timeout() => return Err(SendError::Connect),
                 Ok(Err(e)) if !e.is_timeout() => return Err(SendError::Transport),
                 _ => return Err(SendError::Timeout),
             }
         };
+        self.health.heard();
         let r = silence_limit(r);
         match envelope {
             Some(e) => normalize(r, e).await,

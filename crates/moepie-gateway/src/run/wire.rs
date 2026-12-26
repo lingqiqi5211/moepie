@@ -260,6 +260,7 @@ impl Request {
     ) -> Dispatch<'a> {
         let limit = Duration::from_secs(600);
         Dispatch {
+            health: &self.g.listener.health,
             network: self.frame.network.as_deref(),
             proxy: proxy(c),
             deadline: self.attempt + first.unwrap_or(limit).min(limit),

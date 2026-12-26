@@ -48,7 +48,8 @@ impl Failure {
         matches!(self.reason, Reason::Credit | Reason::Quota)
     }
     pub fn transport(err: SendError, client: Protocol) -> Self {
-        Self::new(match err {
+        let proxy = matches!(err, SendError::Proxy);
+        let mut failure = Self::new(match err {
             SendError::Timeout => {
                 crate::failure(StatusCode::GATEWAY_TIMEOUT, "provider timed out", client)
             }
@@ -62,11 +63,15 @@ impl Failure {
                     ))
                 };
             }
-            SendError::Transport => {
+            SendError::Transport | SendError::Connect | SendError::Proxy => {
                 crate::failure(StatusCode::BAD_GATEWAY, "cannot reach provider", client)
             }
             SendError::Refusal(s, e, d) => crate::diagnostics::reject(s, *e, d, client),
-        })
+        });
+        if proxy {
+            failure.reason = Reason::Proxy;
+        }
+        failure
     }
     pub fn redirect(client: Protocol) -> Self {
         Self::new(crate::failure(
@@ -212,7 +217,10 @@ impl Request {
                 f.rested = table.slow_start(t, now, &opts).is_some();
                 return;
             }
-            if matches!(f.reason, Reason::Refused | Reason::Cut | Reason::Proxy) {
+            if matches!(
+                f.reason,
+                Reason::Refused | Reason::Cut | Reason::Offline | Reason::Proxy
+            ) {
                 return;
             }
             // Offline attribution belongs here, before classifying the original delay.

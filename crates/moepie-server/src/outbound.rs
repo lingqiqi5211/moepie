@@ -402,6 +402,8 @@ impl Clients {
 pub enum SendError {
     Policy,
     Network,
+    Connect,
+    Proxy,
     Timeout,
     Redirect(u16),
 }
@@ -410,7 +412,9 @@ impl std::fmt::Display for SendError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Policy => f.write_str("upstream destination or proxy rejected"),
-            Self::Network => f.write_str("upstream connection failed"),
+            Self::Network | Self::Connect | Self::Proxy => {
+                f.write_str("upstream connection failed")
+            }
             Self::Timeout => f.write_str("upstream request timed out"),
             Self::Redirect(code) => write!(f, "upstream redirect rejected (HTTP {code})"),
         }
@@ -501,6 +505,7 @@ impl Clients {
             let route = before_headers(deadline, self.resolved(request.url(), choice))
                 .await?
                 .map_err(|_| SendError::Policy)?;
+            let proxied = route.proxy.is_some();
             let handle = self
                 .cached(route.for_body(&request))
                 .map_err(|_| SendError::Policy)?;
@@ -523,6 +528,15 @@ impl Clients {
                         .unwrap()
                         .retain(|(_, current)| !Arc::ptr_eq(current, &handle));
                     return Err(match failure {
+                        Ok(Err(err))
+                            if deadline.is_some() && err.is_connect() && !err.is_timeout() =>
+                        {
+                            if proxied {
+                                SendError::Proxy
+                            } else {
+                                SendError::Connect
+                            }
+                        }
                         Ok(Err(err)) if !err.is_timeout() => SendError::Network,
                         _ => SendError::Timeout,
                     });

@@ -47,6 +47,8 @@ mod limits;
 mod locks;
 #[path = "run/memory.rs"]
 mod memory;
+#[path = "run/offline.rs"]
+mod offline;
 #[path = "run/parity.rs"]
 mod parity;
 #[path = "run/passing.rs"]
@@ -253,6 +255,15 @@ impl Rig {
         disk: bool,
         settings: impl FnOnce(&mut moepie_gateway::live::GatewaySettings),
     ) -> Self {
+        Self::with_network(steps, edit, disk, settings, None).await
+    }
+    async fn with_network(
+        steps: &[Step],
+        edit: impl FnOnce(&mut [ProviderSettings]),
+        disk: bool,
+        settings: impl FnOnce(&mut moepie_gateway::live::GatewaySettings),
+        network: Option<Arc<dyn moepie_gateway::live::Network>>,
+    ) -> Self {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let sink = seen.clone();
         let steps = Arc::new(Mutex::new(VecDeque::from(steps.to_vec())));
@@ -325,6 +336,9 @@ impl Rig {
         let (base, peer) = listen(app).await;
         let mut frame = Self::frame(&base, edit);
         let generation = Arc::get_mut(&mut frame).unwrap();
+        if network.is_some() {
+            generation.network = network;
+        }
         settings(Arc::make_mut(
             &mut Arc::get_mut(&mut generation.generation).unwrap().settings,
         ));

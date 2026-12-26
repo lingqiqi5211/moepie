@@ -30,6 +30,8 @@ pub trait Live: Send + Sync {
 pub enum NetworkError {
     Timeout,
     Unreachable,
+    Connect,
+    Proxy,
     Redirect(u16),
 }
 pub trait Network: Send + Sync {
@@ -42,6 +44,12 @@ pub trait Network: Send + Sync {
     /// partitions the listener's idle connections across settings changes.
     fn upgrades(&self) -> Option<(&dyn catalog::Outbound, &str)> {
         None
+    }
+    fn has_interface(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async { true })
+    }
+    fn reaches<'a>(&'a self, host: &'a str, port: u16) -> BoxFuture<'a, bool> {
+        Box::pin(async move { tokio::net::TcpStream::connect((host, port)).await.is_ok() })
     }
     fn send_until<'a>(
         &'a self,
