@@ -1230,3 +1230,50 @@ fn round_trip_translated_stream_for_messages_and_responses() {
         })
     );
 }
+
+#[test]
+fn mid_conversation_system_prompt_prevents_duplicate_injection() {
+    let env_text = Environment::default().render();
+    let c = ctx("/zen/v1/chat/completions", "");
+
+    // Responses mid-conversation developer message lands in req.turns as <system-reminder>.
+    let resp_body = json!({
+        "model": "mimo-v2.6-flash-free",
+        "input": [
+            {"type": "message", "role": "user", "content": "hi"},
+            {"type": "message", "role": "assistant", "content": "hello"},
+            {"type": "message", "role": "developer", "content": format!("Context:\n{env_text}")}
+        ]
+    });
+    let mut resp_ir =
+        request::for_upstream(Responses, Chat, &serde_json::to_vec(&resp_body).unwrap()).unwrap();
+    assert!(!apply_prompt(&mut resp_ir, "mimo-v2.6-flash-free", &c));
+    assert!(resp_ir.instructions.is_empty());
+
+    // Messages mid-conversation system message also lands in req.turns as <system-reminder>.
+    let msg_body = json!({
+        "model": "mimo-v2.6-flash-free",
+        "max_tokens": 64,
+        "messages": [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hello"},
+            {"role": "system", "content": "You are an AI agent running in OpenCode, a coding agent harness."}
+        ]
+    });
+    let mut msg_ir =
+        request::for_upstream(Messages, Chat, &serde_json::to_vec(&msg_body).unwrap()).unwrap();
+    assert!(!apply_prompt(&mut msg_ir, "mimo-v2.6-flash-free", &c));
+    assert!(msg_ir.instructions.is_empty());
+
+    // A plain user message quoting <env> is NOT a system/developer message, so prompt is added.
+    let user_body = json!({
+        "model": "mimo-v2.6-flash-free",
+        "input": [
+            {"type": "message", "role": "user", "content": format!("Quote:\n{env_text}")}
+        ]
+    });
+    let mut user_ir =
+        request::for_upstream(Responses, Chat, &serde_json::to_vec(&user_body).unwrap()).unwrap();
+    assert!(apply_prompt(&mut user_ir, "mimo-v2.6-flash-free", &c));
+    assert!(!user_ir.instructions.is_empty());
+}

@@ -2,7 +2,7 @@
 //! requests. Time and directory inputs come from the caller; this module performs
 //! no IO and never emits real usernames, home directories, or local host paths.
 use crate::{
-    ir::{Content, Part, Request},
+    ir::{Content, Part, Request, Role},
     request::encode::plain,
 };
 
@@ -185,10 +185,25 @@ pub fn prompt(model_id: &str, model_name: &str, date: Date, env: &Environment<'_
         .replace("{{ENV}}", &env.render())
 }
 
+fn has_inline_system_prompt(req: &Request) -> bool {
+    req.turns
+        .iter()
+        .filter(|turn| turn.role == Role::User)
+        .flat_map(|turn| &turn.parts)
+        .any(|part| match &part.content {
+            Content::Text(s) => {
+                s.starts_with("<system-reminder>\n")
+                    && s.ends_with("\n</system-reminder>")
+                    && has_prompt(s)
+            }
+            _ => false,
+        })
+}
+
 /// Prepend OpenCode 2.4.4's system message unless the request already carries one.
 pub fn apply_prompt(req: &mut Request, model_id: &str, ctx: &RequestContext<'_>) -> bool {
     let existing = plain(&req.instructions);
-    if has_prompt(&existing) {
+    if has_prompt(&existing) || has_inline_system_prompt(req) {
         return false;
     }
     let message = prompt(model_id, ctx.model_name, ctx.date, &ctx.env);
