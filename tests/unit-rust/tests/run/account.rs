@@ -15,6 +15,8 @@ use moepie_gateway::{
 mod backend;
 #[path = "account_retry.rs"]
 mod retry;
+#[path = "account_review.rs"]
+mod review;
 const CHATGPT: &str = "chatgpt";
 const API: &str = "api";
 const VERTEX: &str = "vertex";
@@ -64,7 +66,14 @@ impl moepie_gateway::codex::host::Evidence for Host {
 impl Accounts for Host {
     fn catalog(&self, _: &str, _: &HeaderMap, _: &str) -> moepie_gateway::codex::host::Catalog {
         moepie_gateway::codex::host::Catalog {
-            cached: vec![json!({"slug":"cached"})],
+            options: moepie_gateway::codex::models::Options {
+                tag: "fixture".into(),
+                ..Default::default()
+            },
+            cached: vec![
+                json!({"slug":"cached"}),
+                json!({"slug":"internal","visibility":"hide"}),
+            ],
             ..Default::default()
         }
     }
@@ -81,7 +90,8 @@ impl Accounts for Host {
             if self.kind != VERTEX {
                 readings.accounts.insert(
                     match self.failure {
-                        "pool" => "codex",
+                        "pool" | "legacy" | "fallback" | "pool-writer" | "prefer"
+                        | "capped-reader" | "held-reader" => "codex",
                         "levels" => "b",
                         _ => "a",
                     }
@@ -89,18 +99,21 @@ impl Accounts for Host {
                     ["first", "next"]
                         .map(|id| Account {
                             id: id.into(),
-                            agent: if self.failure == "mixed" && id == "first" {
+                            agent: if matches!(self.failure, "mixed" | "pool-writer")
+                                && id == "first"
+                            {
                                 "gemini"
                             } else {
                                 agent
                             }
                             .into(),
                             user: id.into(),
-                            ..Default::default()
+                            ..review::account(self.failure, id)
                         })
                         .into(),
                 );
             }
+            review::deferred(self.failure, &mut readings);
             Some(readings)
         })
     }
@@ -174,6 +187,8 @@ struct Loopback {
     base: String,
     client: reqwest::Client,
     urls: Mutex<Vec<String>>,
+    seats: Mutex<Vec<String>>,
+    proxies: Mutex<Vec<Option<String>>>,
 }
 impl Network for Loopback {
     fn upgrades(&self) -> Option<(&dyn moepie_core::catalog::Outbound, &str)> {
@@ -182,10 +197,18 @@ impl Network for Loopback {
     fn send_until<'a>(
         &'a self,
         mut request: reqwest::Request,
-        _: Option<&'a str>,
+        proxy: Option<&'a str>,
         deadline: tokio::time::Instant,
     ) -> BoxFuture<'a, Result<reqwest::Response, NetworkError>> {
         Box::pin(async move {
+            self.seats.lock().unwrap().push(
+                request
+                    .headers()
+                    .get("chatgpt-account-id")
+                    .map_or("", |s| s.to_str().unwrap())
+                    .into(),
+            );
+            self.proxies.lock().unwrap().push(proxy.map(str::to_owned));
             self.urls.lock().unwrap().push(request.url().to_string());
             *request.url_mut() = self.base.parse().unwrap();
             tokio::time::timeout_at(deadline, self.client.execute(request))
@@ -202,6 +225,9 @@ struct AccountRig {
     network: Arc<Loopback>,
 }
 fn upstream_reply(kind: &str, failure: &str, first: bool) -> Response {
+    if let Some(reply) = review::fixture(failure) {
+        return reply;
+    }
     if let Some(reply) = retry::fixture(failure, first) {
         return reply;
     }
@@ -261,31 +287,39 @@ impl AccountRig {
             base: base.clone(),
             client: client.clone(),
             urls: Mutex::default(),
+            seats: Mutex::default(),
+            proxies: Mutex::default(),
         });
-        let frame = Rig::frame(&base, |ps| {
-            for p in ps {
-                if failure == "pool" && p.id == "a" {
-                    p.id = "codex".into();
-                }
-                p.options.native_compaction = matches!(failure, "native" | "cut" | "drop");
-                if failure == "continue" {
-                    p.models.push("claude-test".into());
-                }
-                if kind == VERTEX {
-                    p.keys.clear();
-                    p.endpoints = Default::default();
-                    p.preset = Some("google-vertex".into());
-                    p.discovery.insert(
-                        "vertex".into(),
-                        serde_json::value::to_raw_value(&json!({"project":"fixture"})).unwrap(),
+        let frame = Rig::frame_with(
+            &base,
+            |ps| {
+                review::providers(failure, ps);
+                for p in ps {
+                    if failure == "pool" && p.id == "a" {
+                        p.id = "codex".into();
+                    }
+                    p.options.native_compaction = matches!(failure, "native" | "cut" | "drop");
+                    if failure == "continue" {
+                        p.models.push("claude-test".into());
+                    }
+                    if kind == VERTEX {
+                        p.keys.clear();
+                        p.endpoints = Default::default();
+                        p.preset = Some("google-vertex".into());
+                        p.discovery.insert(
+                            "vertex".into(),
+                            serde_json::value::to_raw_value(&json!({"project":"fixture"})).unwrap(),
+                        );
+                    }
+                    p.billing.insert(
+                        "budgets".into(),
+                        serde_json::value::to_raw_value(&json!([{"period":"day","usd":1000}]))
+                            .unwrap(),
                     );
                 }
-                p.billing.insert(
-                    "budgets".into(),
-                    serde_json::value::to_raw_value(&json!([{"period":"day","usd":1000}])).unwrap(),
-                );
-            }
-        });
+            },
+            |prefs| review::preferences(failure, prefs),
+        );
         let frame = Arc::new(Frame::new(frame.generation.clone(), Some(network.clone())));
         let home = TestSandbox::new();
         let mut services = Services::open(home.home(), frame.clone(), Arc::new(SystemClock))
@@ -297,6 +331,8 @@ impl AccountRig {
                 base: base.clone(),
                 client: client.clone(),
                 urls: Mutex::default(),
+                seats: Mutex::default(),
+                proxies: Mutex::default(),
             });
             services.transport = Some(Arc::new(moepie_gateway::codex::Transport::new(initial)));
         }

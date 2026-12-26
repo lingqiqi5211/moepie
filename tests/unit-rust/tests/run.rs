@@ -403,6 +403,13 @@ impl Rig {
         }
     }
     fn frame(base: &str, edit: impl FnOnce(&mut [ProviderSettings])) -> Arc<Frame> {
+        Self::frame_with(base, edit, |_| {})
+    }
+    fn frame_with(
+        base: &str,
+        edit: impl FnOnce(&mut [ProviderSettings]),
+        prefs_edit: impl FnOnce(&mut moepie_core::catalog::Preferences),
+    ) -> Arc<Frame> {
         let mut config = GatewayConfig::default();
         for id in ["a", "b"] {
             let mut p = ProviderSettings::new(id);
@@ -421,7 +428,7 @@ impl Rig {
         edit(&mut config.providers.providers);
         let frame = Frame::explicit(config);
         let mut g = Arc::try_unwrap(frame.generation).ok().unwrap();
-        let prefs = moepie_core::catalog::Preferences {
+        let mut prefs = moepie_core::catalog::Preferences {
             model_apis: [("b/n".into(), moepie_protocol::Protocol::Responses)].into(),
             model_efforts: [
                 ("b/m".into(), vec!["low".into(), "high".into()]),
@@ -434,6 +441,10 @@ impl Rig {
             .into(),
             ..Default::default()
         };
+        prefs_edit(&mut prefs);
+        if !prefs.disabled_models.is_empty() {
+            Arc::make_mut(&mut g.settings).preferences = prefs.clone();
+        }
         let metadata = moepie_core::catalog::Metadata::parse(
             br#"{"a":{"models":{"n":{"limit":{"context":2048}}}},"b":{"models":{"m":{"limit":{"context":65536}}}}}"#,
             None,

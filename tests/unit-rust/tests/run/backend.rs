@@ -4,7 +4,7 @@ use futures_util::SinkExt;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 const POST: &str = "/backend-api/codex/responses";
 const MODELS: &str = "/backend-api/codex/models?client_version=1";
-const SEALED: &str = r#"{"id":"resp_c","status":"completed","output":[{"type":"compaction","encrypted_content":"sealed-result"}],"usage":{"input_tokens":8,"output_tokens":2}}"#;
+pub(super) const SEALED: &str = r#"{"id":"resp_c","status":"completed","output":[{"type":"compaction","encrypted_content":"sealed-result"}],"usage":{"input_tokens":8,"output_tokens":2}}"#;
 pub(super) fn fixture(case: &str, first: bool) -> Option<Response> {
     Some(match case {
         "invalid" => reply((400, "fixture invalid parameter")),
@@ -352,7 +352,7 @@ async fn socket_routes_the_same_turn() {
     a.settled().await;
 }
 
-async fn socket_event<S>(ws: &mut tokio_tungstenite::WebSocketStream<S>) -> Value
+pub(super) async fn socket_event<S>(ws: &mut tokio_tungstenite::WebSocketStream<S>) -> Value
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
