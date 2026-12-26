@@ -88,6 +88,37 @@ impl GatewaySettings {
             ..Self::default()
         })
     }
+    /// A display hint only. Read the one legacy field without opening a writable
+    /// gateway store. Ambiguous or malformed input always leaves amounts in USD.
+    pub fn display_cny(root: &std::path::Path) -> bool {
+        use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
+        struct Currency;
+        impl<'de> Visitor<'de> for Currency {
+            type Value = bool;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("settings object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+                let mut cny = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key.eq_ignore_ascii_case("currency") {
+                        cny = Some(map.next_value::<String>()? == "cny" && cny.is_none());
+                    } else {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+                Ok(cny.unwrap_or(false))
+            }
+        }
+        let Ok(Some(bytes)) = crate::fs_store::read(&root.join("settings.json")) else {
+            return false;
+        };
+        let mut json = serde_json::Deserializer::from_slice(
+            bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes),
+        );
+        matches!(json.deserialize_map(Currency), Ok(true)) && json.end().is_ok()
+    }
+
     pub fn listen_port(&self) -> u16 {
         if self.port == 0 { 3425 } else { self.port }
     }
