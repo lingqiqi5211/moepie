@@ -186,7 +186,7 @@ async fn final_effort_responses_uses_last_nonempty_update() {
     let response = r.post("/v1/responses", body).await;
     assert_eq!(response.status(), 200);
     response.bytes().await.unwrap();
-    let sent = r.seen.lock().unwrap();
+    let sent = r.seen.lock().unwrap().clone();
     assert_eq!(sent.len(), 2, "{sent:?}");
     let route = super::super::cases::route(r);
     for (i, level) in ["xhigh", "high"].into_iter().enumerate() {
@@ -195,6 +195,8 @@ async fn final_effort_responses_uses_last_nonempty_update() {
         assert_eq!(body["input"][1]["reasoning"]["effort"], level, "{body}");
         assert_eq!(route.tries[i].lane.effort, level);
     }
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
 }
 
 #[tokio::test]
