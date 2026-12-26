@@ -163,3 +163,43 @@ fn first_cli_add_is_atomic() {
     assert_ne!(list.keys[0].id, list.keys[1].id);
     assert!(h.path("gateway-keys.json.bak").is_file());
 }
+
+#[tokio::test]
+async fn group_with_unlisted_member() {
+    let h = shared();
+    let listener = socket().await;
+    let mut p = ProviderSettings::new("visible");
+    p.endpoints.chat = Some(format!("http://{}/v1", address(&listener)));
+    p.add_keys(&["fixture"], None).unwrap();
+    p.models.push("m".into());
+    p.discovery.insert(
+        "unlisted".into(),
+        serde_json::value::to_raw_value(&true).unwrap(),
+    );
+    ProviderFile::open(&h.home().join("v2/providers.json"))
+        .unwrap()
+        .insert(p)
+        .unwrap();
+    groups(
+        &h,
+        json!({"groups":[{"id":"team","members":["visible/m"]}]}),
+    );
+    let app=axum::Router::new().route(CHAT,axum::routing::post(||async {axum::Json(json!({"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}))}));
+    let peer = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let s = TestServer::start(&h, environment()).await;
+    restricted(&s);
+    let ans = reply(
+        s.request(Method::POST, CHAT)
+            .header(PAGE, "1")
+            .bearer_auth(KEY)
+            .json(&json!({"model":"group/team","messages":[{"role":"user","content":"hi"}]})),
+        200,
+    )
+    .await;
+    assert_eq!(ans["choices"][0]["message"]["content"], "ok");
+    let v = reply(s.remote("/models").bearer_auth(KEY), 200).await;
+    assert_eq!(v["data"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["data"][0]["id"], "group/team");
+    s.end().await;
+    peer.abort();
+}

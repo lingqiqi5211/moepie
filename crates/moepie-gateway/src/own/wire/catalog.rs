@@ -27,7 +27,8 @@ pub(crate) fn with_inventory<T>(
         }
         for k in p.enabled_keys(now) {
             rules.push((p, k, move |model: &str| {
-                let entry = g.catalog.lookup(&format!("{}/{model}", p.id)).or_else(|| {
+                // Group members can be served even when their provider is unlisted.
+                let entry = g.groups.lookup(&format!("{}/{model}", p.id)).or_else(|| {
                     list.media
                         .iter()
                         .chain(&list.decisions)
