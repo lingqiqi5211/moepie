@@ -77,9 +77,17 @@ async fn disabled_rows_never_allocate_a_schedule() {
         provider.endpoints.chat = Some("http://127.0.0.1/v1".into());
         file.insert(provider).unwrap();
     }
-    let mut account = ProviderSettings::new("account");
-    account.account_only = true;
-    file.insert(account).unwrap();
+    for id in ["account", "disabled-account"] {
+        let mut account = ProviderSettings::new(id);
+        account.account_only = true;
+        account.enabled = id == "account";
+        account.discovery.insert(
+            "refreshEvery".into(),
+            serde_json::value::to_raw_value("10m").unwrap(),
+        );
+        assert_eq!(Schedule::interval(&account, Timestamp::UNIX_EPOCH), None);
+        file.insert(account).unwrap();
+    }
     let runtime = Runtime::open(&root, Arc::new(SystemClock)).unwrap();
     let (_sender, mut stop) = watch::channel(());
     let lists = spawn_blocking(move || {
@@ -90,7 +98,13 @@ async fn disabled_rows_never_allocate_a_schedule() {
         let report = Reports::default();
         lists.beat(&runtime, &mut stop, &Notify::new(), &report);
         report.update(&runtime, |errors| {
-            for id in ["deleted", "enabled", "disabled", "account"] {
+            for id in [
+                "deleted",
+                "enabled",
+                "disabled",
+                "account",
+                "disabled-account",
+            ] {
                 errors
                     .listings
                     .insert(id.into(), FailedSave { previous: None });
