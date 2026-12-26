@@ -1,6 +1,9 @@
 //! Stateful manager for a failed request or an interrupted installer at each boundary.
 use super::*;
 
+#[path = "coexist.rs"]
+mod coexist;
+
 pub(super) struct Manager {
     running: Cell<Option<&'static str>>,
     enabled: Cell<Option<&'static str>>,

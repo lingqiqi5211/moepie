@@ -103,20 +103,28 @@ fn restore(
     // Never start a fallback while the candidate might still be draining.
     let stopped = park(user, legacy);
     let path = file(user, CURRENT);
-    if let Some(body) = previous {
+    if name == CURRENT {
+        let body = previous.ok_or_else(|| io::Error::other("Missing moepie recovery unit"))?;
         user.ops.write(&path, body, Mode::Private)?;
-    }
-    stopped?;
-    if previous.is_none() {
-        user.ops.remove(&path)?;
+        stopped?;
+    } else {
+        // A plist in LaunchAgents is itself a login item. Only the tagged
+        // copy may retain moepie's settings while magpie is the fallback.
+        stopped.and_then(|()| user.ops.remove(&path)).map_err(|e| {
+            io::Error::other(format!(
+                "{e}. An unfinished moepie service file remains at {}. Retry moepie daemon install. For manual recovery, stop and disable moepie before removing that file and starting magpie",
+                path.display()
+            ))
+        })?;
         user.ops.sync_parent(&path)?;
     }
     manage(user, name, action)?;
     if service_pid(&manage(user, name, &Daemon::Status)?).is_none() {
         return Err(io::Error::other("No service PID reported"));
     }
-    // While the retired file exists the record is also our choice of service.
-    if !(legacy && name == CURRENT) {
+    // With both names present, retain either the original TLS settings or
+    // the last confirmed moepie unit until a successful handover.
+    if !legacy || previous.is_none() {
         user.ops.remove(&backup(user))?;
     }
     Ok(())
@@ -165,6 +173,9 @@ pub(super) fn replace(
             return io::Error::other(format!("{reason} Check moepie daemon status and retry moepie daemon install."));
         }
         match restore(user, previous, name, legacy, action) {
+            Ok(()) if legacy && name == CURRENT => io::Error::other(format!(
+                "{reason} Restored moepie. The old magpie service file remains. Retry moepie daemon install to remove it."
+            )),
             Ok(()) => io::Error::other(format!("{reason} Restored {name}.")),
             Err(e) => io::Error::other(format!("{reason} The previous {name} service may be stopped. Recovery failed: {e}. Check moepie daemon status. Once both services have stopped and released the directory, run: {}",recovery(user,name))),
         }
