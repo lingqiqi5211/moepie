@@ -8,8 +8,9 @@ use super::{
 use crate::failure;
 use moepie_core::{
     budget::{Account, Limit, Limits, Scope},
-    catalog::{Discovery, refresh_interval},
+    catalog::{Discovery, Refresh, Schedule, refresh_interval},
     clock::TimeZone,
+    gateway_settings::Inputs,
     outage::next_reset,
     providers::ProviderSettings as Provider,
     usage::{SqliteLedger, UsageView},
@@ -205,6 +206,54 @@ fn budget(ctx: &Context<'_>, p: &mut Provider, args: &[&str]) -> io::Result<Stri
     }
     Ok(out.join("\n"))
 }
+fn include(ctx: &Context<'_>, p: &mut Provider, args: &[String]) -> io::Result<String> {
+    let mut added = Vec::new();
+    if !args.is_empty() {
+        let rules = if args == ["none"] || args == ["off"] {
+            vec![]
+        } else {
+            Discovery::clean_rules(args).map_err(error)?
+        };
+        put(&mut p.discovery, "autoInclude", json!(rules))?;
+        if !rules.is_empty() {
+            let mut input = Inputs::read(ctx.root, ctx.now).map_err(|_| invalid())?;
+            if let Some(live) = input.listings.remove(&p.id) {
+                let next = Refresh {
+                    live,
+                    ..Default::default()
+                }
+                .preview(
+                    p,
+                    None,
+                    &input.settings.preferences,
+                    &input.sources.metadata,
+                )
+                .map_err(error)?;
+                added = next
+                    .models
+                    .iter()
+                    .filter(|id| !p.models.contains(id))
+                    .cloned()
+                    .collect();
+                *p = next;
+            }
+        }
+    }
+    let rules = Discovery::read(p).map_err(|_| invalid())?.auto_include;
+    let mut text = if rules.is_empty() {
+        "no auto-include rules".into()
+    } else {
+        rules.join(", ")
+    };
+    if !added.is_empty() {
+        text.push_str(&format!(
+            "\n+ exposed now, as its rules match them: {}",
+            added.join(", ")
+        ));
+    }
+    Ok(text)
+}
+
 pub(super) fn run(
     ctx: &Context<'_>,
     p: &mut Provider,
@@ -222,31 +271,32 @@ pub(super) fn run(
             }
             format!("{}s", p.options.first_token_seconds)
         }
+        ("auto-include" | "refresh-every", [_, ..]) if Schedule::initial_only(p) => {
+            return Err(invalid());
+        }
         ("refresh-every", [] | [_]) => {
             if let Some(v) = words.first() {
-                let interval = refresh_interval(v).map_err(|_| invalid())?;
-                put(
-                    &mut p.discovery,
-                    "refreshEvery",
-                    json!(if interval.is_none() { "off" } else { v }),
-                )?;
+                let mut schedule = v.trim().to_lowercase();
+                if refresh_interval(v).map_err(|_| invalid())?.is_none() {
+                    let mut defaults = p.clone();
+                    defaults.enabled = true;
+                    defaults.discovery.remove("refreshEvery");
+                    schedule = if Schedule::interval(&defaults, ctx.now).is_some() {
+                        "off".into()
+                    } else {
+                        String::new()
+                    };
+                }
+                put(&mut p.discovery, "refreshEvery", json!(schedule))?;
             }
-            Discovery::read(p).map_err(|_| invalid())?.refresh_every
-        }
-        ("auto-include", _) => {
-            if !args.is_empty() {
-                let rules = if args == ["none"] || args == ["off"] {
-                    vec![]
-                } else {
-                    Discovery::clean_rules(args).map_err(error)?
-                };
-                put(&mut p.discovery, "autoInclude", json!(rules))?;
+            let every = Discovery::read(p).map_err(|_| invalid())?.refresh_every;
+            if every.is_empty() || every == "off" {
+                "only when asked".into()
+            } else {
+                every
             }
-            Discovery::read(p)
-                .map_err(|_| invalid())?
-                .auto_include
-                .join(", ")
         }
+        ("auto-include", _) => include(ctx, p, args)?,
         _ => timing(ctx, p, cmd, &words)?,
     };
     Ok(format!("{} {cmd} {value}\n", safe(&p.name)))
