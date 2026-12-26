@@ -215,6 +215,34 @@ fn absent_stays_absent_and_empty_is_removed() {
 }
 
 #[test]
+fn installation_selection_is_checked_again_at_deletion() {
+    sandbox(|system, root| {
+        fs::create_dir_all(root).unwrap();
+        fs::write(root.join("usage.jsonl"), b"original").unwrap();
+        let plan = [root.to_owned()];
+        let remove = system.exclusive(root, &plan, Duration::ZERO).unwrap();
+        let portable = system.paths.program.parent().unwrap().join("data");
+        fs::create_dir_all(&portable).unwrap();
+        assert!(remove().is_err());
+        assert_eq!(fs::read(root.join("usage.jsonl")).unwrap(), b"original");
+        assert!(portable.is_dir());
+    });
+}
+
+#[test]
+fn offline_rejects_a_later_parent_before_deleting_its_child() {
+    sandbox(|system, root| {
+        let parent = system.paths.cache.join("moepie");
+        let child = parent.join("inside");
+        fs::create_dir_all(&child).unwrap();
+        fs::write(child.join("keep"), b"original").unwrap();
+        let plan = [root.to_owned(), child.clone(), parent];
+        assert!(system.exclusive(root, &plan, Duration::ZERO).is_err());
+        assert_eq!(fs::read(child.join("keep")).unwrap(), b"original");
+    });
+}
+
+#[test]
 fn preserve_all_library_spellings_and_reject_redirected_plans() {
     for name in ["Library", "library", "LiBrArY"] {
         sandbox(|system, root| {

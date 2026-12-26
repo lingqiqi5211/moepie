@@ -276,6 +276,9 @@ impl Actions for System<'_> {
             ops: self,
         };
         let validate = move || {
+            if self.paths.data_root()? != root {
+                return Err(io::Error::other("Data directory changed."));
+            }
             let plan = super::uninstall::checked(&user, folders)?;
             for path in &plan {
                 check(path)?;
