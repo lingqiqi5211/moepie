@@ -26,7 +26,7 @@ impl Request {
     pub(super) fn new(g: Gateway, frame: Arc<Frame>, ask: &Ask<'_>) -> Self {
         let started = Instant::now();
         let mut row = Record::start(g.services().clock.now(), &TimeZone::UTC);
-        let ir = moepie_protocol::request::parse(ask.protocol, ask.body).unwrap_or_default();
+        let ir = moepie_protocol::request::for_routing(ask.protocol, ask.body).unwrap_or_default();
         let session = Session::identify(ask.headers, ask.body, &ir);
         let agent = if ask.purpose == Purpose::Classify {
             crate::classify::ROUTER_AGENT

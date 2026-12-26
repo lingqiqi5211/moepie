@@ -464,3 +464,39 @@ async fn restricted_pins_are_indistinguishable() {
     assert!(errors.iter().all(|s| s == &errors[0] && !s.contains("a@")));
     assert_eq!(r.keys(), ["a1"]);
 }
+
+#[tokio::test]
+async fn native_handles_preserve_route_evidence() {
+    for (extra, parts) in [
+        (
+            json!({}),
+            json!([{"type":"input_image","file_id":"file-1"}]),
+        ),
+        (
+            json!({"previous_response_id":"resp_missing"}),
+            json!([{"type":"input_image","image_url":"data:image/png;base64,YQ=="}]),
+        ),
+    ] {
+        let r = Rig::configured(
+            &[(
+                200,
+                r#"{"id":"resp_new","object":"response","status":"completed","output":[]}"#,
+            )],
+            |p| {
+                for x in p {
+                    x.endpoints.responses = x.endpoints.chat.clone();
+                }
+            },
+            false,
+        )
+        .await;
+        let mut body = extra;
+        body["model"] = "room".into();
+        body["input"] = json!([{"role":"user","content":parts}]);
+        let reply = r.post("/v1/responses", body.clone()).await;
+        assert_eq!(r.keys(), ["b1"], "{}", reply.text().await.unwrap());
+        let sent = &r.seen.lock().unwrap()[0].1;
+        assert_eq!(sent["input"], body["input"]);
+        assert_eq!(sent["previous_response_id"], body["previous_response_id"]);
+    }
+}

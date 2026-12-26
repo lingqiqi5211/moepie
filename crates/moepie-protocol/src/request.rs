@@ -21,6 +21,30 @@ pub enum InputError {
     NoCallableTools,
 }
 
+/// Inspect native requests for routing only. Opaque Responses handles are
+/// meaningful to the original upstream, never to a protocol converter.
+pub fn for_routing(source: Protocol, bytes: &[u8]) -> Result<Request, InputError> {
+    if source != Protocol::Responses {
+        return parse(source, bytes);
+    }
+    let mut v = crate::wire::parse(bytes, source).map_err(|_| InputError::Invalid)?;
+    if let Some(items) = v.get_mut("input").and_then(Value::as_array_mut) {
+        for item in items {
+            for field in ["content", "output"] {
+                if let Some(parts) = item.get_mut(field).and_then(Value::as_array_mut) {
+                    for part in parts.iter_mut().filter(|p| image_handle(p)) {
+                        part["image_url"] = Value::String(String::new());
+                    }
+                }
+            }
+        }
+    }
+    decode(source, v, false).ok_or(InputError::Invalid)
+}
+fn image_handle(p: &Value) -> bool {
+    p["type"] == "input_image" && string(&p["image_url"]).is_empty() && p["file_id"].is_string()
+}
+
 pub fn parse(source: Protocol, bytes: &[u8]) -> Result<Request, InputError> {
     read(source, bytes, false)
 }
@@ -47,11 +71,7 @@ fn read(source: Protocol, bytes: &[u8], function_turns: bool) -> Result<Request,
             array(&item["content"])
                 .iter()
                 .chain(array(&item["output"]))
-                .any(|p| {
-                    p["type"] == "input_image"
-                        && string(&p["image_url"]).is_empty()
-                        && p["file_id"].is_string()
-                })
+                .any(image_handle)
         })
     {
         return Err(InputError::ImageHandle);
