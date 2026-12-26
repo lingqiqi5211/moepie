@@ -16,3 +16,8 @@ pub use atomic::{Access, read, write_atomic};
 pub(crate) use atomic::{probe_replace, resolve};
 pub use lock::FileLock;
 pub use state::{Loaded, StateFile, StoreError};
+
+/// Append one diagnostic to a private log without replacing existing records.
+pub fn append_private(path: &std::path::Path, record: &[u8]) -> std::io::Result<()> {
+    AppendFile::open(path)?.append(record)
+}
