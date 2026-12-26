@@ -217,23 +217,32 @@ impl Guard {
         let mut source = policy.source(req)?;
         let page = Check::inspect(req.uri(), req.headers(), policy)?;
         let path_agent = policy.agents.take_path(req.uri_mut())?;
-        let caller::Credentials { keys, token_only } = caller::credentials(req)?;
-        let wsl = source
-            .wsl
-            .and_then(|dest| policy.wsl.as_ref()?.agent(source.peer, dest, &keys));
+        let caller::Credentials {
+            mut keys,
+            mut bearer_jwt,
+            local_placeholder,
+        } = caller::credentials(req)?;
+        let wsl = source.wsl.and_then(|dest| {
+            let (slot, agent) = policy.wsl.as_ref()?.agent(source.peer, dest, &keys)?;
+            let hint = agent.to_owned();
+            // This slot proved the socket's origin. Never offer it to the key store.
+            bearer_jwt &= slot != 0;
+            keys.remove(slot);
+            Some(hint)
+        });
         source.local |= wsl.is_some();
         if !source.local && (!policy.shared || !policy.allow.permits(source.peer, &policy.own)) {
             return Err(Error::Forbidden);
         }
         let public = !source.local && public_page(req);
         let oidc = exchange(req);
-        let keep_token = oidc && token_only;
+        let keep_token = oidc
+            && bearer_jwt
+            && (keys.len() == 1 || source.local && local_placeholder && keys.len() == 2);
         let (result, placeholder) = if public || keep_token {
-            (Ok(None), None)
+            (Ok(None), wsl)
         } else {
-            let hint = wsl
-                .or_else(|| keys.first()?.strip_prefix("magpie-"))
-                .map(str::to_owned);
+            let hint = wsl.or_else(|| keys.first()?.strip_prefix("magpie-").map(str::to_owned));
             (self.check(keys, !source.local).await, hint)
         };
         let keyed = matches!(result, Ok(Some(_)));

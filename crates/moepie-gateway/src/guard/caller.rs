@@ -241,12 +241,14 @@ fn jwt(value: &str) -> bool {
 
 pub(super) struct Credentials {
     pub keys: Vec<String>,
-    pub token_only: bool,
+    pub bearer_jwt: bool,
+    pub local_placeholder: bool,
 }
 
 pub(super) fn credentials(req: &mut Request) -> Result<Credentials, Error> {
     let mut keys = Vec::new();
-    let mut token_only = false;
+    let mut bearer_jwt = false;
+    let mut local_placeholder = false;
     for name in ["authorization", "x-api-key", "x-goog-api-key"] {
         if let Some(mut v) = single(req.headers(), name)?.map(str::trim) {
             if name == "authorization" {
@@ -257,10 +259,13 @@ pub(super) fn credentials(req: &mut Request) -> Result<Credentials, Error> {
                     && scheme.eq_ignore_ascii_case("bearer")
                 {
                     v = rest.trim();
-                    token_only = jwt(v);
+                    bearer_jwt = jwt(v);
                 }
-            } else {
-                token_only = false;
+            } else if v.is_empty() {
+                // An empty secondary field still disqualifies a token-only request.
+                bearer_jwt = false;
+            } else if name == "x-api-key" && v == "magpie" {
+                local_placeholder = true;
             }
             if !v.is_empty() {
                 keys.push(v.to_owned());
@@ -278,8 +283,9 @@ pub(super) fn credentials(req: &mut Request) -> Result<Credentials, Error> {
                     return Err(Error::BadRequest);
                 }
                 found = true;
-                token_only = false;
-                if !v.trim().is_empty() {
+                if v.trim().is_empty() {
+                    bearer_jwt = false;
+                } else {
                     keys.push(v.trim().to_owned());
                 }
             } else {
@@ -295,7 +301,11 @@ pub(super) fn credentials(req: &mut Request) -> Result<Credentials, Error> {
             *req.uri_mut() = path.parse().map_err(|_| Error::Forbidden)?;
         }
     }
-    Ok(Credentials { keys, token_only })
+    Ok(Credentials {
+        keys,
+        bearer_jwt,
+        local_placeholder,
+    })
 }
 
 pub(super) fn scrub(req: &mut Request, oidc: bool) {

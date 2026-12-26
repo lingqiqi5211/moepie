@@ -57,6 +57,50 @@ fn post_exchange(peer: &str, headers: &[(&str, &str)]) -> Request {
     r
 }
 
+#[tokio::test]
+async fn exchange_consumes_only_verified_guest_proof_or_a_local_placeholder() {
+    let (home, mut g) = setup();
+    let key = WslKey::provision(home.home()).unwrap();
+    let guest = "172.17.38.240";
+    policy(&mut g).wsl = Some(Wsl::new(
+        WslKey::load(home.home()).unwrap().unwrap(),
+        &["172.17.32.1/20"],
+        vec![],
+    ));
+    policy(&mut g).shared = false;
+    for (peer, proof) in [(HERE, "magpie"), (guest, &key[..])] {
+        let mut r = post_exchange(peer, &[("authorization", TOKEN), ("x-api-key", proof)]);
+        r.extensions_mut().insert(Destination(ip("172.17.32.1")));
+        assert_eq!(status(&g, &mut r).await, 200, "{peer}");
+        assert!(caller(&r).local && caller(&r).who.is_none());
+        assert_eq!(r.headers()["authorization"], TOKEN);
+        assert_eq!(r.headers()["x-api-key"], "magpie");
+    }
+    let mut r = post_exchange(
+        guest,
+        &[
+            ("authorization", TOKEN),
+            ("x-api-key", &key),
+            ("x-goog-api-key", "sk-magpie-off"),
+        ],
+    );
+    r.extensions_mut().insert(Destination(ip("172.17.32.1")));
+    assert_eq!(status(&g, &mut r).await, 401);
+    let mut r = post_exchange(guest, &[("authorization", TOKEN)]);
+    r.extensions_mut().insert(Destination(ip("172.17.32.1")));
+    assert_eq!(status(&g, &mut r).await, 403);
+    policy(&mut g).shared = true;
+    for (peer, proof) in [
+        (HERE, &key[..]),
+        (LAN, &key[..]),
+        (LAN, "magpie"),
+        (HERE, "other"),
+    ] {
+        let mut r = post_exchange(peer, &[("authorization", TOKEN), ("x-api-key", proof)]);
+        assert_eq!(status(&g, &mut r).await, 401);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn token_only_bypasses_lookup() {
     let (home, mut g) = setup();

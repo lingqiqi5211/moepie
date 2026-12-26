@@ -209,7 +209,7 @@ impl Wsl {
         peer: IpAddr,
         dest: Destination,
         keys: &'a [String],
-    ) -> Option<&'a str> {
+    ) -> Option<(usize, &'a str)> {
         let local = dest.0.to_canonical();
         if local.is_loopback() || local.is_unspecified() || peer.is_loopback() {
             return None;
@@ -223,6 +223,8 @@ impl Wsl {
         {
             return None;
         }
-        keys.iter().find_map(|v| self.key.token(v))
+        keys.iter()
+            .enumerate()
+            .find_map(|(i, v)| self.key.token(v).map(|agent| (i, agent)))
     }
 }
