@@ -20,10 +20,11 @@ async fn drain_refuses_new_work_and_records_pending_reservation() {
         assert_eq!(reply.status(),503);
         let text=reply.text().await.unwrap();
         assert!(text.contains("gateway shutting down"),"{text}");
-        db.execute_batch("ROLLBACK").unwrap();
-        let reply=task.await.unwrap();
+        // The waiter must observe shutdown without relying on SQLite waking up.
+        let reply=tokio::time::timeout(Duration::from_secs(2),task).await.unwrap().unwrap();
         assert_eq!(reply.status(),503);
         assert!(reply.text().await.unwrap().contains("gateway shutting down"));
+        db.execute_batch("ROLLBACK").unwrap();
         drop(live);
     });
     stop.unwrap();

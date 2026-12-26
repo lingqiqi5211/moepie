@@ -113,6 +113,7 @@ async fn write_lock_has_one_deadline_and_disconnect_removes_the_waiter() {
         db.execute_batch("DROP TRIGGER fault; BEGIN IMMEDIATE")
             .unwrap();
         let clock = frozen();
+        let start = tokio::time::Instant::now();
         let task = blocked(&r, &url).await;
         tokio::time::advance(Duration::from_millis(4900)).await;
         tokio::task::yield_now().await;
@@ -126,6 +127,7 @@ async fn write_lock_has_one_deadline_and_disconnect_removes_the_waiter() {
             let res = task.await.unwrap();
             assert_eq!(res.status(), 503);
             assert_eq!(res.headers()["x-should-retry"], "false");
+            assert_eq!(start.elapsed(), Duration::from_millis(5002));
         }
         db.execute_batch("ROLLBACK").unwrap();
         drop(clock);

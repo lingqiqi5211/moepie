@@ -111,7 +111,12 @@ async fn locked_writer_denies_caps_and_flushes_unlimited_usage_after_unlock() {
     db.execute_batch("DROP TRIGGER fault; BEGIN IMMEDIATE")
         .unwrap();
     assert_eq!(limited(&r, &url).await, 503);
-    assert_eq!(r.post(CHAT, request("a/m")).await.status(), 503);
+    let denied = r.post(CHAT, request("a/m")).await;
+    assert_eq!(denied.status(), 503);
+    assert_eq!(
+        denied.json::<Value>().await.unwrap()["error"]["message"],
+        "route unavailable"
+    );
     assert_eq!(r.post(CHAT, request("b/m")).await.status(), 200);
     assert_eq!(r.keys(), ["b1"]);
     db.execute_batch("ROLLBACK").unwrap();
