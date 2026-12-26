@@ -157,7 +157,6 @@ impl<'a> Input<'a> {
         previous: Option<&str>,
         mut write: impl FnMut(&[u8]) -> Result<(), E>,
     ) -> Result<(), E> {
-        let quoted = |s: &str| serde_json::to_string(s).expect("JSON string");
         write(br#"{"input":["#)?;
         for (i, item) in items.enumerate() {
             if i != 0 {
@@ -168,7 +167,7 @@ impl<'a> Input<'a> {
         write(b"]")?;
         if let Some(id) = previous {
             write(br#","previous_response_id":"#)?;
-            write(quoted(id).as_bytes())?;
+            quoted(id, &mut write)?;
         }
         for (k, v) in &self.0 {
             if matches!(k.as_str(), "input" | "previous_response_id")
@@ -177,11 +176,38 @@ impl<'a> Input<'a> {
                 continue;
             }
             write(b",")?;
-            write(quoted(k).as_bytes())?;
+            quoted(k, &mut write)?;
             write(b":")?;
             write(v.get().as_bytes())?;
         }
         write(b"}")
+    }
+}
+
+// Stream JSON escapes to the same sink as the values. Field names are
+// client supplied too, so even a length-only pass must not copy them.
+fn quoted<E>(value: &str, mut write: impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
+    struct Sink<F>(F);
+    impl<F: FnMut(&[u8]) -> std::io::Result<usize>> std::io::Write for Sink<F> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            (self.0)(bytes)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut failure = None;
+    let sink = Sink(|part: &[u8]| match write(part) {
+        Ok(()) => Ok(part.len()),
+        Err(error) => {
+            failure = Some(error);
+            Err(std::io::ErrorKind::Other.into())
+        }
+    });
+    // Serializing a string can only fail if the writer refused a chunk.
+    match serde_json::to_writer(sink, value) {
+        Ok(()) => Ok(()),
+        Err(_) => Err(failure.expect("string writer error")),
     }
 }
 

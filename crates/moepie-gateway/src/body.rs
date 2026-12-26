@@ -263,19 +263,36 @@ impl Reader {
             ..Self::new(room, LIMIT)
         }
     }
-    /// The WebSocket's wire frame may be a small delta. Account the whole
-    /// reconstructed JSON, including history, as it is written. Text frames
-    /// are already UTF-8, but their JSON can still contain lone surrogates.
+    /// Measure the expanded POST without allocating it. A warmup stops here.
+    /// Text frames already contain valid UTF-8 and escape repair is in-place.
+    pub(crate) fn socket_size(
+        &self,
+        input: &moepie_protocol::continuation::Input<'_>,
+        items: &[moepie_protocol::continuation::Items],
+    ) -> Result<usize, Error> {
+        let mut size = 0;
+        input.write_socket(items, |part| {
+            if part.len() > self.limit - size {
+                return Err(Error::TooLarge);
+            }
+            size += part.len();
+            Ok(())
+        })?;
+        Ok(size)
+    }
     pub(crate) async fn socket(
         &self,
         input: &moepie_protocol::continuation::Input<'_>,
         items: &[moepie_protocol::continuation::Items],
+        size: usize,
     ) -> Result<Bytes, Error> {
-        let mut buffer = Buffer::new(self);
-        input.write_socket(items, |part| buffer.append(part))?;
-        let size = buffer.data.len();
         let lease = self.room.take(size).await?;
-        buffer.repair(Some(size))?;
+        let mut buffer = Buffer::new(self);
+        buffer.limit = size;
+        buffer.allocate(size)?;
+        input.write_socket(items, |part| buffer.append(part))?;
+        debug_assert_eq!(buffer.data.len(), size);
+        repair_escapes(&mut buffer.data);
         Ok(Bytes::from_owner(Held {
             buffer,
             _lease: lease,

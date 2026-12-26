@@ -28,6 +28,15 @@ fn continuation_writes_the_same_bounded_json_and_stops_at_the_first_error() {
         Err("full")
     });
     assert_eq!((writes, result), (1, Err("full")));
+    // Escaped field names must stream too, without materializing a quoted
+    // string proportional to the size of a client-provided key.
+    let result = q.write_socket(&items, |part| {
+        if part == br#"\""# {
+            return Err("escape");
+        }
+        Ok(())
+    });
+    assert_eq!(result, Err("escape"));
 }
 
 #[test]

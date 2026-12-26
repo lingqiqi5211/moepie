@@ -166,6 +166,14 @@ impl Live {
         send(ws, turn("allowed", None)).await;
         assert_eq!(self.called(ws).await["model"], "m");
     }
+    async fn resume(&mut self, ws: &mut Socket, id: &str, first: &str) {
+        send(ws, turn("continued", Some(id))).await;
+        let body = self.called(ws).await;
+        let input = body["input"].as_array().unwrap();
+        assert_eq!(input.len(), 2);
+        assert_eq!(input[0]["content"], first);
+        assert_eq!(input[1]["content"], "continued");
+    }
     async fn rejected(&mut self, ws: &mut Socket, status: u16) -> Value {
         send(ws, turn("denied", None)).await;
         let response = tokio::select! {
@@ -190,7 +198,7 @@ async fn revoked_then_restored_on_the_same_socket() {
         "authentication_error"
     );
     live.edit(Edit::Enabled(true));
-    live.allowed(&mut ws).await;
+    live.resume(&mut ws, "served", "allowed").await;
     live.edit(Edit::Remove);
     live.rejected(&mut ws, 401).await;
 }
@@ -269,7 +277,7 @@ async fn narrower_model_scope_applies_immediately() {
     let denied = live.rejected(&mut ws, 403).await;
     assert_eq!(denied["error"]["message"], "no permitted route available");
     live.edit(Edit::Models(vec!["r/m".into()]));
-    live.allowed(&mut ws).await;
+    live.resume(&mut ws, "served", "allowed").await;
 }
 
 #[tokio::test]
@@ -373,10 +381,52 @@ async fn expanded_history_counts_against_the_reader_limit() {
     let mut ws = live.connect(KEY).await;
     let id = warm(&mut ws, &"a".repeat(700), None).await;
     let mut q = turn(&"b".repeat(700), Some(&id));
-    q["generate"] = false.into();
+    for generate in [true, false] {
+        q["generate"] = generate.into();
+        send(&mut ws, q.clone()).await;
+        let error = next(&mut ws).await;
+        assert_eq!(error["status"], 413);
+        assert_eq!(error["error"]["type"], "request_too_large");
+        assert!(live.server.calls.is_empty());
+        assert_eq!(live.room.usage(), (0, 0, 0));
+    }
+    live.resume(&mut ws, &id, &"a".repeat(700)).await;
+}
+
+#[tokio::test]
+async fn exact_socket_limit_admits_the_last_byte() {
+    let q = turn("exact", None);
+    let bytes = serde_json::to_vec(&q).unwrap();
+    let input = moepie_protocol::continuation::Input::parse(&bytes).unwrap();
+    let size = input
+        .expand(&[input.fresh().unwrap()], true, 1024)
+        .unwrap()
+        .len();
+    let mut live = Live::open(size, false).await;
+    let mut ws = live.connect(KEY).await;
     send(&mut ws, q).await;
+    assert_eq!(live.called(&mut ws).await["input"][0]["content"], "exact");
+    send(&mut ws, turn("exact!", None)).await;
     assert_eq!(next(&mut ws).await["status"], 413);
-    live.allowed(&mut ws).await;
+}
+
+#[tokio::test]
+async fn warmups_skip_admission_even_with_a_full_room() {
+    let live = Live::start().await;
+    let mut ws = live.connect(KEY).await;
+    let _lease = live.room.take(THRESHOLD).await.unwrap();
+    for generate in [Value::Null, Value::Bool(false)] {
+        let mut q = turn(&"w".repeat(THRESHOLD), None);
+        q["generate"] = generate;
+        send(&mut ws, q).await;
+        tokio::select! {
+            event=next(&mut ws)=>assert_eq!(event["type"],"response.created"),
+            ()=async {while live.room.usage().2==0 {tokio::task::yield_now().await;}}=>panic!("warmup queued"),
+        }
+        assert_eq!(next(&mut ws).await["type"], "response.completed");
+        assert_eq!(live.room.usage(), (THRESHOLD, 0, 0));
+        assert!(live.server.calls.is_empty());
+    }
 }
 
 #[tokio::test]
@@ -452,7 +502,8 @@ async fn active_turn_holds_the_expanded_body_through_stream_disconnect() {
     reply.send(response).unwrap();
     assert_eq!(next(&mut ws).await["response"]["id"], "active");
     let (held, allocated, waiting) = live.room.usage();
-    assert!(held > THRESHOLD && allocated >= held);
+    assert!(held > THRESHOLD);
+    assert_eq!(allocated, held);
     assert_eq!(waiting, 0);
     drop(ws);
     within(live.server.sockets.empty()).await;
@@ -477,6 +528,7 @@ async fn queued_turn_releases_expanded_room_on_disconnect() {
         }
     })
     .await;
+    assert_eq!(live.room.usage(), (THRESHOLD, 0, 1));
     drop(ws);
     within(live.server.sockets.empty()).await;
     assert_eq!(live.room.usage(), (THRESHOLD, 0, 0));

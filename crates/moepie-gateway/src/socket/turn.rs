@@ -104,14 +104,9 @@ impl Session {
         if fresh.count > 0 {
             items.push(fresh);
         }
-        let body = match self.wait(&[], client.reader.socket(&q, &items)).await? {
-            Ok(body) => body,
-            Err(error) => {
-                let (status, message) = error.detail();
-                return self
-                    .relay(crate::error(status, message), &mut Output::default())
-                    .await;
-            }
+        let size = match client.reader.socket_size(&q, &items) {
+            Ok(size) => size,
+            Err(error) => return self.body_error(error).await,
         };
         if matches!(q.field("generate"), Some("false" | "null")) {
             if let Some(r) = crate::own::disabled::check_load(&g.pin(), &field(&q, "model")) {
@@ -119,6 +114,13 @@ impl Session {
             }
             return self.warmup(&q, items).await;
         }
+        let body = match self
+            .wait(&[], client.reader.socket(&q, &items, size))
+            .await?
+        {
+            Ok(body) => body,
+            Err(error) => return self.body_error(error).await,
+        };
         let caller = crate::recall::caller(&client.headers);
         let headers = post_headers(&client.headers, q.field("client_metadata"));
         drop(q);
@@ -128,6 +130,11 @@ impl Session {
         let outcome = self.finish(response, items).await;
         drop(body);
         outcome
+    }
+    async fn body_error(&mut self, error: crate::body::Error) -> ResultOf<()> {
+        let (status, message) = error.detail();
+        self.relay(crate::error(status, message), &mut Output::default())
+            .await
     }
     async fn warmup(&mut self, q: &Input<'_>, items: Vec<Items>) -> ResultOf<()> {
         let (id, created) = crate::translate::identity();
