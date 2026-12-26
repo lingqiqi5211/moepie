@@ -46,11 +46,21 @@ async fn post(r: &Rig) -> reqwest::Response {
         .unwrap()
 }
 
+async fn consume_limit(r: &Rig) {
+    let reply = post(r).await;
+    assert_eq!(reply.status(), 200);
+    assert_eq!(
+        reply.json::<Value>().await.unwrap()["usage"]["prompt_tokens"],
+        8
+    );
+    super::ledger::settled(r, 1).await;
+}
+
 #[tokio::test]
 async fn key_refusal_preserves_reset_without_identifying_issuer() {
     for issuer in [false, true] {
         let r = limited(&[OK], issuer).await;
-        assert_eq!(post(&r).await.status(), 200);
+        consume_limit(&r).await;
         let denied = post(&r).await;
         assert_eq!(denied.status(), 429);
         let h = denied.headers();
@@ -112,7 +122,7 @@ async fn key_ledger_unavailable_is_not_exhaustion() {
 #[tokio::test]
 async fn count_does_not_reserve_an_exhausted_key() {
     let r = limited(&[OK], false).await;
-    assert_eq!(post(&r).await.status(), 200);
+    consume_limit(&r).await;
     assert_eq!(post(&r).await.status(), 429);
     let v = r.post("/v1/messages/count_tokens", request("b/m")).await;
     assert_eq!(v.status(), 200);
@@ -171,7 +181,7 @@ async fn load_only_stops_before_gateway_admission() {
         own::{Call, models::Inventory},
     };
     let (r, who) = limited_identity(&[OK], false).await;
-    assert_eq!(post(&r).await.status(), 200);
+    consume_limit(&r).await;
     assert_eq!(post(&r).await.status(), 429);
     let generation = &r.frame.generation;
     let inv = Inventory {
@@ -235,6 +245,9 @@ async fn responses_socket_checks_each_turn_but_skips_warmups() {
             }
         }
         assert!(done);
+        if generate && expected == 200 {
+            super::ledger::settled(&r, 1).await;
+        }
     }
     ws.close(None).await.unwrap();
     assert_eq!(r.keys(), ["b1"]);

@@ -270,9 +270,15 @@ async fn settlement_of_paid_refusal_keeps_key_budget_and_closes_both_tickets() {
     .await;
     r.url = url;
     r.tasks.push(task);
-    assert_eq!(r.post(CHAT, request("team")).await.status(), 200);
+    let first = r.post(CHAT, request("team")).await;
+    assert_eq!(first.status(), 200);
+    assert_eq!(
+        first.json::<Value>().await.unwrap()["usage"]["prompt_tokens"],
+        8
+    );
+    super::ledger::settled(&r, 2).await;
     let denied = r.post(CHAT, request("team")).await;
-    assert_eq!(denied.status(), 429);
+    assert_eq!(denied.status(), 429, "{}", denied.text().await.unwrap());
     assert!(denied.headers().contains_key("retry-after"));
     assert_eq!(denied.headers()["x-should-retry"], "false");
     assert!(denied.headers().contains_key("x-magpie-limit-reset"));

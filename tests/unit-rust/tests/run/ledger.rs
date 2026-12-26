@@ -32,6 +32,17 @@ pub(super) fn holds(db: &Connection) -> i64 {
     db.query_row("SELECT count(*) FROM usage_holds", [], |r| r.get(0))
         .unwrap()
 }
+pub(super) async fn settled(r: &Rig, count: i64) {
+    let db = Connection::open(r.home.path("usage.sqlite3")).unwrap();
+    super::patience::until(|| {
+        db.query_row("SELECT count(*) FROM calls", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+            == count
+            && holds(&db) == 0
+    })
+    .await;
+}
+
 async fn limited(r: &Rig, url: &str) -> u16 {
     r.client
         .post(format!("{url}{CHAT}"))
