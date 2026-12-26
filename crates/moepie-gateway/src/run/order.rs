@@ -126,7 +126,14 @@ impl Order {
                         .get_or_insert_with(|| (status, message.to_owned()));
                     return Some(None);
                 }
-                delayed.then(|| Some(rest.clone()))
+                delayed.then(|| {
+                    let mut rest = rest.clone();
+                    // A restricted key must not learn which provider rests.
+                    if r.g.identity.as_ref().is_some_and(|id| id.restricted()) {
+                        rest.message.clear();
+                    }
+                    Some(rest)
+                })
             });
             let Some(rest) = active else { return Some(c) };
             if let Some(rest) = rest
@@ -305,7 +312,8 @@ impl Order {
                 .to_ascii_lowercase()
                 .contains("opencode free tier")
         {
-            rest.message.as_str()
+            // Not its own words, which may hold more than the reason.
+            crate::zen_free::LIMIT
         } else {
             "all routes temporarily unavailable"
         };

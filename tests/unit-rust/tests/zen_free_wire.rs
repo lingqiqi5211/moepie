@@ -1265,6 +1265,35 @@ async fn free_usage_limit_429_classifies_cools_model_only_and_explains_without_b
             rig.take_captured().is_empty(),
             "{name}: must not hit upstream while cooling"
         );
+        // The upstream's own words are not kept for later callers, and a key
+        // limited to some models is not told which provider rests.
+        assert!(!err2.to_string().contains("Free models work"), "{err2}");
+        let home = moepie_unit_tests::TestSandbox::new();
+        let keys = KeyStore::create(&home.path(FILE_NAME)).unwrap();
+        let key = keys.add("limited", NewKey::Generated).unwrap();
+        let mut who = keys.check(key.secret(), rig.clock.now()).unwrap();
+        who.models = vec!["zen/*".into()];
+        assert!(who.restricted());
+        let (at, task) = bind_loopback(moepie_gateway::routes(
+            rig.gateway.authenticated(Arc::new(who)),
+        ))
+        .await;
+        let held = rig
+            .client
+            .post(format!("http://{at}/v1/chat/completions"))
+            .json(&json!({
+                "model": "zen/mimo-v2.6-flash-free",
+                "stream": false,
+                "messages": [{"role": "user", "content": "hi"}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(held.status(), StatusCode::TOO_MANY_REQUESTS, "{name}");
+        let text = held.text().await.unwrap().to_ascii_lowercase();
+        assert!(!text.contains("opencode"), "{name}: {text}");
+        assert!(rig.take_captured().is_empty(), "{name}");
+        task.abort();
 
         // 3. Paid model on the same Zen key still succeeds immediately.
         let r_paid = rig

@@ -24,6 +24,9 @@ use std::{
 /// Can be overridden via `GatewaySettings::zen_free` without adding UI.
 pub const ENABLED: bool = true;
 
+pub(crate) const LIMIT: &str =
+    "OpenCode free tier usage limit or restriction reached (not an API key error)";
+
 /// Maximum distinct caller-key buckets retained per listener.
 /// Each bucket owns a `zen_free::SessionTable` capped at `SESSION_KEEP` (1000)
 /// sessions and traces; the entire map drops with `Listener`.
@@ -198,9 +201,6 @@ pub(crate) fn explain_free_limit(detail: &mut ErrorDetail) {
     }
     let lower = detail.message.to_ascii_lowercase();
     if !lower.contains("opencode free tier") {
-        detail.message = format!(
-            "OpenCode free tier usage limit or restriction reached (not an API key error): {}",
-            detail.message
-        );
+        detail.message = format!("{LIMIT}: {}", detail.message);
     }
 }
