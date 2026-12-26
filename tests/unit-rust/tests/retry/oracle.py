@@ -56,7 +56,7 @@ type continuation struct{echo,seen string}
 '''
 MAIN = r'''
 func main(){
- scan:=bufio.NewScanner(os.Stdin); enc:=json.NewEncoder(os.Stdout)
+ scan:=bufio.NewScanner(os.Stdin);scan.Buffer(nil,512*1024); enc:=json.NewEncoder(os.Stdout)
  for scan.Scan(){
  var q struct{ Wire Protocol; Kind,Msg,Body,Format,Source,Sent,Plain string; Status int; Chunks []string; Contract json.RawMessage }
  if err:=json.Unmarshal(scan.Bytes(),&q);err!=nil{panic(err)}
@@ -120,10 +120,12 @@ def build(old, dest):
               fragment(root,'anthropic','type aMessage struct','// buildAnthropic renders'),
               functions(root,'anthropic','pairToolBlocks blocksCallsLast resultSaid'),
               '''func merged(body []byte,text string) []byte {
-              var req struct{Messages []aMessage}; if err:=json.Unmarshal(body,&req);err!=nil{panic(err)}
+              var req struct{Messages []struct{Role string; Content json.RawMessage}}; if err:=json.Unmarshal(body,&req);err!=nil{panic(err)}
               ''' + merge + '''
-              for _,m:=range req.Messages{push(m.Role,m.Content)}
-              push("assistant",[]aBlock{{Type:"text",Text:strings.TrimSpace(text)}})
+              for _,m:=range req.Messages{var blocks []aBlock;var t string
+              if json.Unmarshal(m.Content,&t)==nil {if strings.TrimSpace(t)!=""{blocks=[]aBlock{{Type:"text",Text:t}}}} else if err:=json.Unmarshal(m.Content,&blocks);err!=nil{panic(err)}
+              push(m.Role,blocks)}
+              push("assistant",[]aBlock{{Type:"text",Text:strings.TrimRight(text," ")}})
               raw,_:=json.Marshal(pairToolBlocks(msgs));var turns any;json.Unmarshal(raw,&turns)
               out,_:=json.Marshal(map[string]any{"messages":turns});return out}''',
               functions(root,'gateway','fits markUnfit withFields withoutFields withBodyEffort bodyEffort withoutReasoningOff'),
@@ -361,7 +363,21 @@ def review_cases(seed):
     yield row('update', {'input':[{'type':'configuration_update','reasoning':{'effort':'low'}},{'role':'user','content':'hi'}], 'reasoning':{'effort':'high'},'tool_choice':'auto'}, 'Invalid configuration_update', 'responses')
     for wire in ['chat','anthropic']:
         yield row('echo', {}, 'Hello world', wire, chunks=['Hello'])
-    for blocks in [[{'type':'text','text':'old'}], [{'type':'thinking','thinking':'a','signature':'sig'},
+    turn={'role':'user','parts':[{'text':'maxOutputTokens limit 8192'}]}
+    for echo in [{'debug':{'contents':[turn]}},{'turn':turn}]:
+        yield row('cap', {'generationConfig':{'maxOutputTokens':16384}},json.dumps({'error':dict(echo,message='bad')}),'gemini',
+                  contract=[[True,'{"generationConfig":{"maxOutputTokens":8192}}',''],[False,'','']])
+    for key in ['temperature','store']:
+        msg=json.dumps({'error':{'code':'invalid_value','param':key,'details':[{'code':'unsupported_parameter','param':'store','message':"Unsupported parameter: 'store'"}]}})
+        # Go checks the outer param against the body. The child reports a
+        # store rejection only when the invalid value describes another key.
+        kept=[False,'','']
+        dropped=[True,'{"temperature":2.0}','']
+        yield row('optional',{'temperature':2.0,'store':True},msg,
+                  contract=[kept,dropped] if key=='temperature' else [dropped,kept])
+    for chunk in [r'\"a\",'*10000,'"a",'*16000]:
+        yield cap(('['*256+chunk).ljust(65536),0,0)
+    for blocks in ['', '   ', [{'type':'text','text':'old'}], [{'type':'thinking','thinking':'a','signature':'sig'},
                     {'type':'tool_use','id':'id','name':'f','input':{'n':1}}]]:
         yield row('merged', {'messages':[{'role':'assistant','content':blocks}]}, 'next  ', 'anthropic')
     # The Go column tests the non-Vertex Chat restoration predicate at
@@ -369,6 +385,9 @@ def review_cases(seed):
     for msg, old, new in [('thinking.type must be enabled',False,True),
                           ('thinking level none is not supported',False,True),
                           ('priority must be low, medium, or high',True,False),
+                          (json.dumps({'error':{'param':'reasoning_effort','message':"Input should be 'low', 'medium' or 'high'"}}),True,True),
+                          ('reasoning_effort must be one of: low, medium, high',True,True),
+                          (json.dumps({'error':{'param':'priority','message':"Input should be 'low', 'medium' or 'high'"}}),True,False),
                           ('Invalid reasoning effort, use low, medium, high',True,True)]:
         yield row('trial', {'reasoning_effort':'high','tools':[{}]}, msg,
                   contract=[[old,'',''],[new,'','']])
