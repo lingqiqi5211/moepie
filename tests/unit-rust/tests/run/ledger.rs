@@ -44,14 +44,19 @@ pub(super) async fn settled(r: &Rig, count: i64) {
 }
 
 async fn limited(r: &Rig, url: &str) -> u16 {
-    r.client
+    let reply = r
+        .client
         .post(format!("{url}{CHAT}"))
         .json(&request("a/m"))
         .send()
         .await
-        .unwrap()
-        .status()
-        .as_u16()
+        .unwrap();
+    let status = reply.status().as_u16();
+    let body = reply.text().await.unwrap();
+    if status != 200 {
+        eprintln!("limited request: {status} {body}");
+    }
+    status
 }
 async fn recover(db: &Connection) {
     db.execute_batch("DROP TRIGGER fault").unwrap();
@@ -74,7 +79,16 @@ async fn retry_keeps_both_guards_but_unlimited_calls_still_run() {
     assert_eq!(r.post(CHAT, request("b/m")).await.status(), 200);
     assert_eq!(r.post(CHAT, request("a/m")).await.status(), 503);
     assert_eq!(r.keys(), ["a1", "b1"]);
+    // The unreserved writer and the reservation worker commit independently.
+    // Observe both denials and the unlimited call before removing the fault.
+    super::patience::until(|| {
+        db.query_row("SELECT count(*) FROM calls", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+            == 3
+    })
+    .await;
     recover(&db).await;
+    settled(&r, 4).await;
     assert_eq!(limited(&r, &url).await, 200);
     assert_eq!(r.post(CHAT, request("b/m")).await.status(), 200);
     r.gateway.services().shutdown().await.unwrap();
