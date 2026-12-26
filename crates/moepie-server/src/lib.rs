@@ -2,6 +2,8 @@
 //! listener serves only data-plane routes. No management methods are mounted.
 
 #[doc(hidden)]
+pub mod listen;
+#[doc(hidden)]
 pub mod live;
 pub mod management;
 mod openapi;
@@ -9,6 +11,8 @@ mod openapi;
 pub mod outbound;
 #[doc(hidden)]
 pub mod refresh;
+#[doc(hidden)]
+pub mod wsl;
 
 pub use openapi::{openapi, openapi_json};
 use std::{
