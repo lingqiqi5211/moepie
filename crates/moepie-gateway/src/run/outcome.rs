@@ -14,6 +14,8 @@ pub(super) struct Failure {
     pub retryable: bool,
     pub repeat: bool,
     pub rested: bool,
+    pub busy: bool,
+    pub ready_after: Duration,
 }
 impl Failure {
     fn new(reply: Response) -> Self {
@@ -28,6 +30,8 @@ impl Failure {
             retryable: true,
             repeat: false,
             rested: false,
+            busy: false,
+            ready_after: Duration::ZERO,
         }
     }
     pub fn quota(&self) -> bool {
@@ -141,6 +145,8 @@ impl Request {
                 f.repeat = true;
                 return;
             }
+            f.busy = d.busy;
+            f.ready_after = outage::retry_after(&f.headers, now).unwrap_or_default();
             if let Some(rest) = d.rest
                 && !matches!(
                     f.reason,
@@ -158,6 +164,16 @@ impl Request {
                     d.shared_pool,
                     now,
                 );
+                if rest.reason == Reason::Overloaded {
+                    f.ready_after = f
+                        .ready_after
+                        .max(rest.until.duration_since(now).unsigned_abs());
+                    if let Some(reply) = &mut f.reply {
+                        reply.headers_mut().entry(RETRY_AFTER).or_insert_with(|| {
+                            (f.ready_after.as_secs_f64().ceil() as u64).max(1).into()
+                        });
+                    }
+                }
                 table.record(rest, now);
                 f.rested = true;
             }

@@ -157,29 +157,34 @@ pub(super) async fn infer(
         beta,
         pending,
     } = entry;
-    let error = |status, message| crate::failure(status, message, client);
+    let error = move |status, message| crate::failure(status, message, client);
     let body = match body {
         Ok(body) => body,
         Err(e) => return error(e.status(), "cannot read request body"),
     };
-    let Some(input) = Request::parse(&body) else {
-        return error(StatusCode::BAD_REQUEST, "invalid request or missing model");
+    let (alive, comments) = crate::hold::KeepAlive::channel();
+    let work = async move {
+        let Some(input) = Request::parse(&body) else {
+            return error(StatusCode::BAD_REQUEST, "invalid request or missing model");
+        };
+        if client == Protocol::Messages && input.names_thread() {
+            return crate::messages::refuse_thread();
+        }
+        let ask = Ask {
+            protocol: client,
+            model: &input.model,
+            socket_caller,
+            body: &body,
+            headers: &headers,
+            stream: input.streaming(),
+            beta,
+            input: Some(&input),
+            purpose: Purpose::Generate,
+        };
+        let frame = g.pin();
+        crate::run::serve(g, frame, ask, pending, alive).await
     };
-    if client == Protocol::Messages && input.names_thread() {
-        return crate::messages::refuse_thread();
-    }
-    let ask = Ask {
-        protocol: client,
-        model: &input.model,
-        socket_caller,
-        body: &body,
-        headers: &headers,
-        stream: input.streaming(),
-        beta,
-        input: Some(&input),
-        purpose: Purpose::Generate,
-    };
-    generate(g, ask, pending).await
+    crate::run::opening(client, comments, Box::pin(work)).await
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -210,7 +215,7 @@ pub(super) async fn generate(
     pending: Option<crate::history::Pending>,
 ) -> Response {
     let frame = g.pin();
-    crate::run::serve(g, frame, ask, pending).await
+    crate::run::serve(g, frame, ask, pending, Default::default()).await
 }
 
 pub(super) const JSON_PREVIEW: usize = 64 * 1024;

@@ -4,7 +4,7 @@ use axum::http::header::CONTENT_TYPE;
 
 pub(super) const PREFIX: usize = 1 << 20;
 const IDLE: Duration = Duration::from_secs(300);
-const FIRST_COMMENT: Duration = Duration::from_secs(3);
+pub(super) const FIRST_COMMENT: Duration = Duration::from_secs(3);
 pub(super) const HELD: Duration = Duration::from_secs(5);
 const OPEN: Duration = Duration::from_secs(15);
 

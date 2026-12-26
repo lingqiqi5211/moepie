@@ -2,7 +2,10 @@
 pub(crate) mod billing;
 mod order;
 mod outcome;
+mod patience;
 mod planning;
+mod stream;
+pub(super) use stream::opening;
 mod record;
 mod wire;
 use crate::{
@@ -47,6 +50,7 @@ struct Request {
     readings: Readings,
     plan: Plan,
     trace: Option<trace::Request>,
+    budget_model: String,
     key: Option<billing::Lease>,
     provider: Option<billing::Lease>,
     permit: Option<Permit>,
@@ -61,6 +65,7 @@ pub(super) fn serve<'a>(
     frame: Arc<Frame>,
     ask: Ask<'a>,
     pending: Option<Pending>,
+    alive: hold::KeepAlive,
 ) -> BoxFuture<'a, Response> {
     Box::pin(async move {
         let mut call = Request::new(g, frame, &ask);
@@ -113,7 +118,7 @@ pub(super) fn serve<'a>(
             );
             return call.stop(reply, trace::Failure::NoRoute);
         }
-        call.attempts(ask, pending).await
+        call.attempts(ask, pending, alive).await
     })
 }
 impl Request {
@@ -126,11 +131,52 @@ impl Request {
             .groups
             .lookup(&format!("{}/{}", c.provider.id, c.row.member.model))
     }
-    async fn attempts(mut self, ask: Ask<'_>, pending: Option<Pending>) -> Response {
+    async fn receive(
+        &self,
+        result: Result<reqwest::Response, crate::send::SendError>,
+        rules: hold::HoldRules,
+        alive: &mut hold::KeepAlive,
+        client: (&moepie_core::providers::Provider, Protocol),
+    ) -> Result<hold::Passing, Failure> {
+        let (provider, protocol) = client;
+        Err(match result {
+            Err(crate::send::SendError::Timeout) if rules.first_wait.is_some() => {
+                let mut f = Failure::transport(crate::send::SendError::Timeout, protocol);
+                f.reason = Reason::Slow;
+                f
+            }
+            Err(err) => Failure::transport(err, protocol),
+            Ok(r) if r.status().is_redirection() => Failure::redirect(protocol),
+            Ok(r) => match hold::hold(r, rules, alive).await {
+                Held::Ready(pass) => return Ok(pass),
+                Held::Failed(f) => self.failure(*f, provider, protocol),
+            },
+        })
+    }
+    async fn attempts(
+        mut self,
+        ask: Ask<'_>,
+        pending: Option<Pending>,
+        mut alive: hold::KeepAlive,
+    ) -> Response {
         let mut order = Order::new(&self);
         let mut last = None;
-        let mut alive = hold::KeepAlive::default();
-        while let Some(c) = order.next(&mut self) {
+        let mut patience = patience::Patience::default();
+        let mut scheduled = None;
+        loop {
+            let Some(c) = order.next(&mut self) else {
+                let Some(round) = scheduled
+                    .take()
+                    .or_else(|| patience.next(&alive, ask.protocol))
+                else {
+                    break;
+                };
+                match round.wait(&mut self, &ask, &mut alive).await {
+                    Ok(lanes) => order.resume(lanes),
+                    Err(reply) => return self.stop(reply, trace::Failure::Http),
+                }
+                continue;
+            };
             if let Err(reply) = self.admit(&c, &ask).await {
                 self.skip(&c, trace::Skip::Budget);
                 if last.is_none() {
@@ -175,30 +221,24 @@ impl Request {
                     prepared.delta,
                 )
                 .await;
-            let problem = match up {
-                Err(crate::send::SendError::Timeout) if rules.first_wait.is_some() => {
-                    let mut f = Failure::transport(crate::send::SendError::Timeout, ask.protocol);
-                    f.reason = Reason::Slow;
-                    f
+            let problem = match self
+                .receive(up, rules, &mut alive, (&model.provider, ask.protocol))
+                .await
+            {
+                Ok(pass) => {
+                    let name = self.outward(&model, &ask);
+                    return crate::deliver::finish(
+                        pass,
+                        prepared.delivery,
+                        &Ask {
+                            model: &name,
+                            ..ask
+                        },
+                        self.completion(),
+                    )
+                    .await;
                 }
-                Err(err) => Failure::transport(err, ask.protocol),
-                Ok(r) if r.status().is_redirection() => Failure::redirect(ask.protocol),
-                Ok(r) => match hold::hold(r, rules, &mut alive).await {
-                    Held::Ready(pass) => {
-                        let name = self.outward(&model, &ask);
-                        return crate::deliver::finish(
-                            pass,
-                            prepared.delivery,
-                            &Ask {
-                                model: &name,
-                                ..ask
-                            },
-                            self.completion(),
-                        )
-                        .await;
-                    }
-                    Held::Failed(f) => self.failure(*f, &model.provider, ask.protocol),
-                },
+                Err(f) => f,
             };
             let mut failure = self.classify_failure(&c, vendor, problem, &mut order);
             if failure.reason == Reason::Region
@@ -206,7 +246,14 @@ impl Request {
             {
                 pool.retire(&target, wire::proxy(&c));
             }
-            let retry = order.failed(&self, &c, &failure);
+            let mut retry = order.failed(&self, &c, &failure);
+            if ask.purpose == Purpose::Generate {
+                patience.note(&self, &c, &failure, !retry);
+            }
+            if !retry && order.last() {
+                scheduled = patience.next(&alive, ask.protocol);
+                retry = scheduled.is_some();
+            }
             self.failed(&failure, retry);
             if !failure.quota() || last.is_none() {
                 last = Some(failure.reply.take().unwrap());
@@ -215,8 +262,6 @@ impl Request {
                 break;
             }
         }
-        // Exhaustion is the patience/replan boundary. A committed, quiet stream
-        // must pass its silence check before waiting (5d-5b).
         let reply = last.unwrap_or_else(|| order.exhausted(ask.protocol, self.now()));
         if ask.purpose == Purpose::Count {
             return self.counted(reply);

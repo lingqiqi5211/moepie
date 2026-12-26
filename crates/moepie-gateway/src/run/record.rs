@@ -66,6 +66,7 @@ impl Request {
             started,
             attempt: started,
             trace: Some(trace),
+            budget_model: String::new(),
             key: None,
             provider: None,
             current: None,

@@ -65,6 +65,12 @@ Each listener retains one current frame. Older frames survive only for the reque
 
 The two ignored memory cases run in fresh processes with `MOEPIE_TEST_PARALLEL=1` and `4`. `memory::long_session` uses 1024 messages with IDs and 4096 bytes of text each, with `MOEPIE_TEST_PLAIN` as a copy-only control. The normal run checks byte equality for both hosts. `memory::large_replies` consumes 7 MiB Chat replies through loopback and checks stored usage. Process peaks include the fake vendor, client and allocator.
 
+## Follow-up plan (5d-5b)
+
+1. `billing::work` keeps failed settlements in the original bounded ticket table. A timer and shutdown retry the same immutable call and both borrowed reservations. Uncapped calls use the existing ledger writer via `try_append`. A failed status read cannot deny unrelated uncapped providers. Cap checks still fail closed at admission. Use a short SQLite lock wait for live admissions and settlement.
+2. `run::patience` collects transient failures per member, credential and effort. Start the clock at first exhaustion, release admission and both budgets before sleeping, and reacquire on retry. Reuse `hold::KeepAlive` and its quiet deadline. End waiting on disconnect or listener shutdown.
+3. `run::reset` applies the configured cap only to final client headers. For a distant 429 preserve native errors where applicable and render the protocol-specific reset at the HTTP and socket boundary. `run::offline` attributes connection failures before cooldown. Check remote hops before dispatch and keep protocol model naming in the reply codecs.
+
 ## Go tests (prefix Test omitted)
 
 - `fallback_test.go` FallbackWhenOutOfQuota, FallbackRestsTheFailedProvider, LastFallbackErrorReachesTheAgent, SeveralKeysOnTakeOverFromEachOther and ModelNotInPlanRestsTheModelNotTheKey map to run held, earlier, unlisted and overload. NoFallbackForOtherErrors maps to exhaustion. EscapedWordsReadByTheOtherDeciders and EscapedWordsReadByEveryDecider use the outage reply suite. KeysMadeForOneProtocol uses plan and preparation. SubscriptionAccountsTakeOver and ClaudeAccountsTakeOver require the 3c account backend and T2 login adapters.

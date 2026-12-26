@@ -41,6 +41,9 @@ impl Order {
             ..Default::default()
         }
     }
+    pub fn resume(&mut self, next: Vec<Candidate>) {
+        self.queue = next.into();
+    }
     pub fn last(&self) -> bool {
         self.queue.is_empty() && self.small.is_empty()
     }

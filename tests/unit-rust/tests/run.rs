@@ -31,6 +31,8 @@ mod edges;
 mod ledger;
 #[path = "run/memory.rs"]
 mod memory;
+#[path = "run/patience.rs"]
+mod patience;
 #[path = "run/runtime.rs"]
 mod runtime;
 
@@ -123,6 +125,12 @@ fn reply((code, text): Step) -> Response {
     )
         .into_response();
     // The 0.1.17 fallback fixture sends a bare rate limit without a reset.
+    if code == 503 && text == "back later" {
+        r.headers_mut().insert("retry-after", 231.into());
+    }
+    if code == 503 && text == "busy for nine" {
+        r.headers_mut().insert("retry-after", 9.into());
+    }
     if code == 429 && text != "slow down" {
         r.headers_mut().insert("retry-after", 18000.into());
     }
@@ -135,6 +143,7 @@ struct Rig {
     gateway: Gateway,
     frame: Arc<Frame>,
     seen: Arc<Mutex<Vec<(String, Value)>>>,
+    sockets: moepie_gateway::Sockets,
     tasks: Vec<JoinHandle<std::io::Result<()>>>,
     home: TestSandbox,
 }
@@ -153,6 +162,14 @@ impl Rig {
         steps: &[Step],
         edit: impl FnOnce(&mut [ProviderSettings]),
         disk: bool,
+    ) -> Self {
+        Self::custom(steps, edit, disk, |_| {}).await
+    }
+    async fn custom(
+        steps: &[Step],
+        edit: impl FnOnce(&mut [ProviderSettings]),
+        disk: bool,
+        settings: impl FnOnce(&mut moepie_gateway::live::GatewaySettings),
     ) -> Self {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let sink = seen.clone();
@@ -191,7 +208,11 @@ impl Rig {
             }
         });
         let (base, peer) = listen(app).await;
-        let frame = Self::frame(&base, edit);
+        let mut frame = Self::frame(&base, edit);
+        let generation = Arc::get_mut(&mut frame).unwrap();
+        settings(Arc::make_mut(
+            &mut Arc::get_mut(&mut generation.generation).unwrap().settings,
+        ));
         let logins = frame.generation.providers.providers[0].name == "logins";
         let home = TestSandbox::new();
         let mut services = if disk {
@@ -201,6 +222,7 @@ impl Rig {
         } else {
             Services::memory(Arc::new(SystemClock))
         };
+        services.clock = Arc::new(patience::Clock::new());
         if logins {
             services.accounts = Some(Arc::new(cases::Logins));
         }
@@ -210,9 +232,10 @@ impl Rig {
             .build()
             .unwrap();
         let fixed = frame.clone();
+        let sockets = moepie_gateway::Sockets::default();
         let gateway = Gateway::listen(
             move || fixed.clone(),
-            Default::default(),
+            sockets.clone(),
             client.clone(),
             services,
         );
@@ -223,6 +246,7 @@ impl Rig {
             gateway,
             frame,
             seen,
+            sockets,
             tasks: vec![peer, server],
             home,
         }

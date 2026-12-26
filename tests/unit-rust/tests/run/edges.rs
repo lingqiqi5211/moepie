@@ -96,7 +96,7 @@ async fn slow_starts_are_counted_separately_from_backoff() {
 
 #[tokio::test]
 async fn exhausted_overload_is_not_sent_twice() {
-    let r = Rig::new(&[BUSY]).await;
+    let r = Rig::configured(&[BUSY], |p| p[1].options.patience_seconds = -1, false).await;
     assert_eq!(r.post(CHAT, request("b/m")).await.status(), 503);
     let second = r.post(CHAT, request("b/m")).await;
     assert_eq!(second.status(), 503);

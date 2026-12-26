@@ -160,6 +160,8 @@ pub struct Decision {
     pub rest: Option<Rest>,
     pub retryable: bool,
     pub passing: Option<Duration>,
+    /// Eligible for a fresh round after all available members have failed.
+    pub busy: bool,
     pub retired: bool,
     pub walled: bool,
     pub plain: Option<String>,

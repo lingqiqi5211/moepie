@@ -1,0 +1,181 @@
+use super::*;
+use moepie_core::clock::{Clock as _, Timestamp};
+use tokio::time::Instant;
+
+pub(super) struct Clock(Timestamp, Instant);
+impl Clock {
+    pub fn new() -> Self {
+        Self(SystemClock.now(), Instant::now())
+    }
+}
+impl moepie_core::clock::Clock for Clock {
+    fn now(&self) -> Timestamp {
+        self.0.checked_add(self.1.elapsed()).unwrap()
+    }
+}
+async fn advance(d: Duration) {
+    // Tokio rounds deadlines up to the next millisecond.
+    tokio::time::advance(d + Duration::from_millis(2)).await;
+    tokio::task::yield_now().await;
+}
+async fn until(check: impl Fn() -> bool) {
+    for _ in 0..20000 {
+        if check() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("condition did not become true under the paused clock");
+}
+async fn waiting(r: &Rig, n: usize) {
+    until(|| r.keys().len() == n && r.gateway.admission().lanes().values().all(|l| l.busy == 0))
+        .await;
+    assert_eq!(r.gateway.trace().busy().requests, 1);
+}
+fn send(r: &Rig, model: &str, stream: bool) -> JoinHandle<reqwest::Response> {
+    let mut body = request(model);
+    body["stream"] = stream.into();
+    let post = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("{}{CHAT}", r.url))
+        .json(&body);
+    tokio::spawn(async move { post.send().await.unwrap() })
+}
+const SHORT: Step = (503, "temporary failure");
+const NINE: Step = (503, "busy for nine");
+#[tokio::test]
+async fn round_waits_for_exhaustion_and_each_members_reset() {
+    let r = Rig::new(&[NINE, SHORT, OK]).await;
+    tokio::time::pause();
+    let task = send(&r, "a/m", false);
+    waiting(&r, 2).await;
+    tokio::time::advance(Duration::from_millis(1999)).await;
+    assert_eq!(r.keys(), ["a1", "a2"]);
+    advance(Duration::from_millis(1)).await;
+    until(|| task.is_finished()).await;
+    assert_eq!(task.await.unwrap().status(), 200);
+    assert_eq!(r.keys(), ["a1", "a2", "a2"]);
+    r.idle();
+}
+#[tokio::test]
+async fn budget_expires_across_rounds_not_per_retry() {
+    let r = Rig::configured(
+        &[SHORT, SHORT, SHORT, SHORT],
+        |p| p[0].options.patience_seconds = 5,
+        false,
+    )
+    .await;
+    tokio::time::pause();
+    let task = send(&r, "a/m", false);
+    waiting(&r, 2).await;
+    advance(Duration::from_secs(2)).await;
+    until(|| task.is_finished()).await;
+    assert_eq!(task.await.unwrap().status(), 503);
+    assert_eq!(r.keys(), ["a1", "a2", "a1", "a2"]);
+    r.idle();
+}
+#[tokio::test]
+async fn overload_obeys_cooldown_and_only_two_asks() {
+    let r = Rig::new(&[BUSY, BUSY, OK]).await;
+    tokio::time::pause();
+    let task = send(&r, "b/m", false);
+    waiting(&r, 1).await;
+    advance(Duration::from_secs(29)).await;
+    assert_eq!(r.keys(), ["b1"]);
+    advance(Duration::from_secs(1)).await;
+    until(|| task.is_finished()).await;
+    let response = task.await.unwrap();
+    assert_eq!(response.status(), 503);
+    assert_eq!(response.headers()["retry-after"], "60");
+    assert_eq!(r.keys(), ["b1", "b1"]);
+    r.idle();
+}
+#[tokio::test]
+async fn drain_interrupts_a_wait_without_retrying() {
+    let r = Rig::new(&[NINE, OK]).await;
+    tokio::time::pause();
+    let task = send(&r, "b/m", false);
+    waiting(&r, 1).await;
+    r.sockets.drain();
+    until(|| task.is_finished()).await;
+    let response = task.await.unwrap();
+    assert_eq!(response.status(), 503);
+    assert!(response.text().await.unwrap().contains("shutting down"));
+    assert_eq!(r.keys(), ["b1"]);
+    r.idle();
+}
+#[tokio::test]
+async fn comment_commits_stream_and_error_stays_in_band() {
+    let r = Rig::new(&[NINE, (400, "final error")]).await;
+    tokio::time::pause();
+    let task = send(&r, "b/m", true);
+    waiting(&r, 1).await;
+    advance(Duration::from_secs(3)).await;
+    until(|| task.is_finished()).await;
+    let mut response = task.await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.chunk().await.unwrap().unwrap(), ": keepalive\n");
+    advance(Duration::from_secs(5)).await;
+    assert_eq!(response.chunk().await.unwrap().unwrap(), ": keepalive\n");
+    assert_eq!(r.keys(), ["b1"]);
+    advance(Duration::from_secs(1)).await;
+    until(|| r.gateway.trace().busy().requests == 0).await;
+    let body = response.text().await.unwrap();
+    assert!(
+        body.contains("data:") && body.contains("final error"),
+        "{body}"
+    );
+    assert_eq!(r.keys(), ["b1", "b1"]);
+    r.idle();
+}
+#[tokio::test]
+async fn responses_declines_a_pause_that_would_cross_four_minutes() {
+    let r = Rig::configured(
+        &[NINE, (503, "back later"), OK],
+        |p| p[1].options.patience_seconds = 240,
+        false,
+    )
+    .await;
+    tokio::time::pause();
+    let post = r
+        .client
+        .post(format!("{}/v1/responses", r.url))
+        .json(&json!({"input":"hi","model":"b/m","stream":true}));
+    let task = tokio::spawn(async move { post.send().await.unwrap() });
+    waiting(&r, 1).await;
+    advance(Duration::from_secs(3)).await;
+    until(|| task.is_finished()).await;
+    let mut response = task.await.unwrap();
+    assert_eq!(response.chunk().await.unwrap().unwrap(), ": keepalive\n");
+    advance(Duration::from_secs(6)).await;
+    until(|| r.gateway.trace().busy().requests == 0).await;
+    let body = response.text().await.unwrap();
+    assert!(
+        body.contains("response.failed") && body.contains("back later"),
+        "{body}"
+    );
+    assert_eq!(r.keys(), ["b1", "b1"]);
+}
+#[tokio::test]
+async fn cancellation_during_pause_releases_reservations_and_records_gone() {
+    let (mut r, url, db) = super::ledger::broken(&[NINE, NINE, OK]).await;
+    db.execute_batch("DROP TRIGGER fault").unwrap();
+    r.url = url;
+    tokio::time::pause();
+    let task = send(&r, "a/m", true);
+    waiting(&r, 2).await;
+    until(|| super::ledger::holds(&db) == 0).await;
+    advance(Duration::from_secs(3)).await;
+    until(|| task.is_finished()).await;
+    drop(task.await.unwrap());
+    until(|| r.gateway.trace().busy().requests == 0).await;
+    tokio::time::resume();
+    r.gateway.services().shutdown().await.unwrap();
+    assert_eq!(r.keys(), ["a1", "a2"]);
+    let ledger = SqliteLedger::open(r.home.home()).unwrap();
+    assert_eq!(ledger.request(1).unwrap().unwrap().record.status, 499);
+    assert!(ledger.request(2).unwrap().is_none());
+    r.idle();
+}

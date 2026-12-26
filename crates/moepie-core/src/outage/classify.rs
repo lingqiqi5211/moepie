@@ -272,6 +272,22 @@ fn retryable(b: &ErrorBody, g: Reason, retired: bool) -> bool {
                 || REGION_WORDS.is_match(s)
                 || shape(s))
 }
+fn busy(b: &ErrorBody, why: Reason, walled: bool) -> bool {
+    match why {
+        Overloaded => true,
+        Other => {
+            matches!(b.status, 408 | 500 | 502..=504 | 529) && !b.words.contains("did not stream")
+        }
+        Rate if b.status == 429 && !walled => {
+            let words = &b.words;
+            let plain = URL_WORDS.replace_all(words, "");
+            !CREDIT_WORDS.is_match(words)
+                || demanded(words)
+                || MINUTE_WORDS.is_match(&plain) && !LONG_WORDS.is_match(&plain)
+        }
+        _ => false,
+    }
+}
 fn passing(
     b: &ErrorBody,
     reply: &Reply<'_>,
@@ -482,6 +498,9 @@ pub fn classify(
         message,
         rest,
         retryable,
+        busy: !no_room
+            && busy(&b, why, walled)
+            && header(reply.headers, "x-magpie-answered-there").is_empty(),
         passing: passing(&b, &reply, options.again, base, walled)
             .filter(|_| why != Auth && !no_room),
         retired,

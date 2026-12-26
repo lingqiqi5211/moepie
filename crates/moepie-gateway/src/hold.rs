@@ -158,7 +158,19 @@ pub struct KeepAlive {
     // The initial request time until a handover carries an actual delivery.
     quiet_since: Option<Instant>,
 }
+const QUIET_LIMIT: Duration = Duration::from_secs(240);
 impl KeepAlive {
+    pub(crate) fn too_quiet(&self, protocol: Protocol, until: Instant) -> bool {
+        protocol == Protocol::Responses
+            && self.committed
+            && self
+                .quiet_since
+                .is_some_and(|start| until >= start + QUIET_LIMIT)
+    }
+    pub(crate) fn next_comment(&self, start: Instant) -> Instant {
+        self.last
+            .map_or(start + reader::FIRST_COMMENT, |sent| sent + reader::HELD)
+    }
     pub fn channel() -> (Self, mpsc::Receiver<Bytes>) {
         let (tx, rx) = mpsc::channel(1);
         (
@@ -181,7 +193,7 @@ impl KeepAlive {
         {
             self.quiet_since = Some(sent);
         }
-        Some(*self.quiet_since.get_or_insert(rules.started) + Duration::from_secs(240))
+        Some(*self.quiet_since.get_or_insert(rules.started) + QUIET_LIMIT)
     }
     pub fn committed(&self) -> bool {
         self.committed

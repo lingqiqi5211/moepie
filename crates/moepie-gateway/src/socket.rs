@@ -32,8 +32,8 @@ enum Phase {
     Abort,
 }
 
-/// Only upgraded connections hold receivers. Axum's graceful shutdown
-/// tracks ordinary HTTP connections separately.
+/// Upgraded connections and pending retry waits observe listener drain.
+/// Axum tracks the ordinary HTTP connections separately.
 #[derive(Clone)]
 pub struct Sockets(watch::Sender<Phase>);
 impl Default for Sockets {
@@ -42,6 +42,10 @@ impl Default for Sockets {
     }
 }
 impl Sockets {
+    pub(crate) async fn draining(&self) {
+        let mut phase = self.0.subscribe();
+        let _ = phase.wait_for(|p| *p != Phase::Serving).await;
+    }
     pub fn drain(&self) {
         self.0.send_replace(Phase::Draining);
     }

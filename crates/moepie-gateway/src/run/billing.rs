@@ -406,6 +406,9 @@ impl Billing {
         self.tx.send(Job::Read(g, now, tx, slot)).ok()?;
         rx.await.ok()
     }
+    pub(super) fn unreserved(&self) -> Lease {
+        Lease::Direct(self.writer.clone())
+    }
     pub(super) async fn take(
         &self,
         run: &super::Request,
@@ -427,7 +430,7 @@ impl Billing {
             })
         };
         if direct {
-            return Ok(Lease::Direct(self.writer.clone()));
+            return Ok(self.unreserved());
         }
         let permit = self.room.clone().try_acquire_owned().map_err(|_| None)?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);

@@ -2,7 +2,7 @@ use super::*;
 use moepie_core::access::{FILE_NAME, KeyStore, NewKey};
 use rusqlite::Connection;
 
-async fn broken(steps: &[Step]) -> (Rig, String, Connection) {
+pub(super) async fn broken(steps: &[Step]) -> (Rig, String, Connection) {
     let mut rig = Rig::configured(
         steps,
         |p| {
@@ -28,7 +28,7 @@ async fn broken(steps: &[Step]) -> (Rig, String, Connection) {
     db.execute_batch("CREATE TRIGGER fault BEFORE INSERT ON calls WHEN NEW.provider='a' BEGIN SELECT RAISE(ABORT,'blocked'); END").unwrap();
     (rig, url, db)
 }
-fn holds(db: &Connection) -> i64 {
+pub(super) fn holds(db: &Connection) -> i64 {
     db.query_row("SELECT count(*) FROM usage_holds", [], |r| r.get(0))
         .unwrap()
 }
@@ -86,7 +86,8 @@ async fn retry_keeps_both_guards_but_unlimited_calls_still_run() {
 #[tokio::test]
 async fn locked_writer_denies_caps_and_flushes_unlimited_usage_after_unlock() {
     let (r, url, db) = broken(&[]).await;
-    db.execute_batch("DROP TRIGGER fault; BEGIN IMMEDIATE").unwrap();
+    db.execute_batch("DROP TRIGGER fault; BEGIN IMMEDIATE")
+        .unwrap();
     assert_eq!(limited(&r, &url).await, 503);
     assert_eq!(r.post(CHAT, request("a/m")).await.status(), 503);
     assert_eq!(r.post(CHAT, request("b/m")).await.status(), 200);

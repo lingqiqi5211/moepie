@@ -42,12 +42,17 @@ impl Request {
         };
         let generation = &self.frame.generation;
         let resolved = plan::resolve(generation, &self.frame.directory, &query)?;
-        let name = resolved.target;
+        self.budget_model = resolved.target;
+        self.reserve_key(ask).await?;
+        self.readings().await?;
+        self.choose(ask).await
+    }
+    pub(super) async fn reserve_key(&mut self, ask: &Ask<'_>) -> Result<(), NoRoute> {
         if let Some(b) = &self.g.services().billing
             && ask.purpose != Purpose::Count
         {
             self.key = Some(
-                b.take(self, None, name, ask.body.len() as i64)
+                b.take(self, None, self.budget_model.clone(), ask.body.len() as i64)
                     .await
                     .map_err(|delay| NoRoute {
                         status: if delay.is_some() { 429 } else { 503 },
@@ -57,8 +62,7 @@ impl Request {
                     })?,
             );
         }
-        self.readings().await?;
-        self.choose(ask).await
+        Ok(())
     }
     async fn choose(&mut self, ask: &Ask<'_>) -> Result<(), NoRoute> {
         let generation = &self.frame.generation;
@@ -213,7 +217,14 @@ impl Request {
             beta: false,
             purpose: Purpose::Classify,
         };
-        let r = serve(self.g.clone(), self.frame.clone(), ask, None).await;
+        let r = serve(
+            self.g.clone(),
+            self.frame.clone(),
+            ask,
+            None,
+            Default::default(),
+        )
+        .await;
         if !r.status().is_success() {
             return Err(Transport);
         }
