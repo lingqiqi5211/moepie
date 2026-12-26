@@ -162,6 +162,22 @@ fn stopped_stream_preserves_held_suffix_once() {
     assert!(matches!(out.as_slice(),[Event::Start(_),Event::Text(a)] if a=="et"));
 }
 #[test]
+fn only_the_first_finish_releases_text_before_stop() {
+    let mut r = Reply::new(Chat, "id");
+    let mut out = vec![];
+    feed(
+        &mut r,
+        &mut out,
+        &json!({"candidates":[candidate("ca", "STOP"),candidate("ca", "STOP")]}),
+    );
+    assert!(
+        matches!(out.as_slice(), [Event::Start(_),Event::Text(t),Event::Stop(Stop::End)] if t=="ca")
+    );
+    r.read(None, &mut out).unwrap();
+    assert!(matches!(&out[3..], [Event::Text(t),Event::Complete] if t=="ca"));
+}
+
+#[test]
 fn malformed_frames_remain_bounded_and_panic_free() {
     let mut seed = 3262026_u32;
     let mut pick = |n: usize| {
@@ -300,6 +316,19 @@ fn merged_schema_uses_escaped_ancestor_segments() {
         assert_eq!(p["a~/"]["items"], json!({"type":"array"}));
     }
 }
+#[test]
+fn repeated_references_use_the_targets_own_ancestors() {
+    let v = json!({"$defs":{"tree":{"type":"object","properties":{"child":{"$ref":"#/$defs/tree"},"name":{"type":"string"}}}},"properties":{
+        "child":{"$ref":"#/$defs/tree/properties/child"},
+        "first":{"$ref":"#/$defs/tree"},
+        "second":{"$ref":"#/$defs/tree"}
+    }});
+    let p = &parameters(&v)["properties"];
+    assert_eq!(p["child"], json!({"type":"object"}));
+    assert_eq!(p["first"]["properties"]["name"]["type"], "string");
+    assert_eq!(p["second"], p["first"]);
+}
+
 fn calls() -> Request {
     parse(
         json!({"contents":[{"role":"model","parts":[{"functionCall":{"id":"a!","name":"first"}},{"functionCall":{"id":"b!","name":"second"}}]},{"role":"user","parts":[{"functionResponse":{"id":"a!","response":{"output":"A"}}},{"text":"note"}]},{"role":"user","parts":[{"functionResponse":{"id":"b!","response":{"output":"B"}}}]}]}),
