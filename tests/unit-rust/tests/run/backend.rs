@@ -36,6 +36,30 @@ fn trigger() -> Value {
     json!({"model":"a/m","stream":true,"input":[{"role":"user","content":"fruit"},{"type":"compaction_trigger"}]})
 }
 #[tokio::test]
+async fn summary_retry_without_a_route_falls_back_and_counts_failures() {
+    let a = AccountRig::new(CHATGPT, "no_route").await;
+    let r = &a.rig;
+    let mut input = trigger();
+    input["prompt_cache_key"] = "no-route".into();
+    for n in 1..=3 {
+        let response = r.post(POST, input.clone()).await;
+        let status = response.status();
+        let text = response.text().await.unwrap();
+        assert_eq!(status, 200, "{text}");
+        assert!(
+            text.contains("response.completed") && text.contains("encrypted_content"),
+            "{text}"
+        );
+        assert_eq!(r.keys().len(), n);
+    }
+    let response = r.post(POST, input).await;
+    assert_eq!(response.status(), 400);
+    assert!(response.text().await.unwrap().contains("failed repeatedly"));
+    assert_eq!(r.keys().len(), 3);
+    r.gateway.services().shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn sealed_only_after_whole_delivery() {
     for case in ["native", "cut"] {
         let a = AccountRig::new(CHATGPT, case).await;

@@ -98,6 +98,7 @@ impl Request {
         let mut first = Some(self);
         let mut next = None;
         let mut kind = Attempt::Original;
+        let mut selection_failure = None;
         let response = loop {
             let body: &[u8] = next
                 .as_deref()
@@ -110,17 +111,20 @@ impl Request {
                 stream: true,
                 ..ask
             };
-            let call = if let Some(call) = first.take() {
-                call
+            let mut call = first
+                .take()
+                .unwrap_or_else(|| Self::new(g.clone(), frame.clone(), &local));
+            let response = if kind != Attempt::Original
+                && let Err(reply) = call.select(&local).await
+            {
+                // A local checkpoint can rescue the conversation, but it does
+                // not mean the upstream compactor recovered.
+                selection_failure = Some(reply.status().as_u16());
+                call.stop(reply, trace::Failure::NoRoute)
             } else {
-                let mut call = Self::new(g.clone(), frame.clone(), &local);
-                if let Err(reply) = call.select(&local).await {
-                    return call.stop(reply, trace::Failure::NoRoute);
-                }
                 call.account.compact.whole = true;
-                call
+                call.attempts(local, None, Default::default()).await
             };
-            let response = call.attempts(local, None, Default::default()).await;
             let (parts, body) = response.into_parts();
             let Ok(bytes) = axum::body::to_bytes(body, compact::SUMMARY_LIMIT).await else {
                 break crate::codex::stage::failed();
@@ -142,7 +146,7 @@ impl Request {
         };
         g.listener.compactions.lock().unwrap().record(
             &summary.request,
-            response.status().as_u16(),
+            selection_failure.unwrap_or(response.status().as_u16()),
             g.services().clock.now().as_millisecond(),
         );
         response

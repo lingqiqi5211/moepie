@@ -44,6 +44,7 @@ struct Host {
     refreshed: Mutex<Vec<String>>,
     checkpoints: Mutex<Vec<(String, DigestKey, Writer)>>,
     observations: Mutex<Vec<(String, u32)>>,
+    fail_next_read: std::sync::atomic::AtomicBool,
 }
 use moepie_gateway::codex::seals::{DigestKey, Writer};
 impl moepie_gateway::codex::host::Evidence for Host {
@@ -84,6 +85,12 @@ impl Accounts for Host {
     }
     fn readings<'a>(&'a self, _: &'a Generation, _: Timestamp) -> BoxFuture<'a, Option<Readings>> {
         Box::pin(async move {
+            if self
+                .fail_next_read
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
+                return None;
+            }
             let mut readings = Readings::default();
             let agent = match self.kind {
                 CHATGPT | API => "codex",
@@ -136,6 +143,10 @@ impl Accounts for Host {
                 _ => c.provider.id.clone(),
             };
             self.refreshed.lock().unwrap().push(id.clone());
+            if self.failure == "no_route" {
+                self.fail_next_read
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             if matches!(id.as_str(), "a" | "first") {
                 match self.failure {
                     "renew_revoked" if self.refreshed.lock().unwrap().len() == 2 => {

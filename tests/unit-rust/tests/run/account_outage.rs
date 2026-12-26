@@ -2,7 +2,7 @@ use super::*;
 use moepie_core::outage::{By, Reason, Scope, Target};
 
 pub(super) fn fixture(case: &str, first: bool) -> Option<Response> {
-    if !first {
+    if !first && case != "no_route" {
         return None;
     }
     Some(match case {
@@ -13,6 +13,7 @@ pub(super) fn fixture(case: &str, first: bool) -> Option<Response> {
         )),
         "missing" => reply((404, "NOT_FOUND")),
         "third_party" => reply((429, "Third-party quota reached")),
+        "no_route" => reply((400, "unsupported_input_item")),
         _ => return None,
     })
 }
