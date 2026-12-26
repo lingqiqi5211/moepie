@@ -69,6 +69,12 @@ async fn listen(app: Router) -> (String, JoinHandle<std::io::Result<()>>) {
     (base, task)
 }
 fn reply((code, text): Step) -> Response {
+    if code == 3 {
+        return axum::Json(
+            json!({"error":{"message":"b1 ".to_owned() + &"privateXYZ".repeat(9000)}}),
+        )
+        .into_response();
+    }
     if code == 0 {
         return Response::builder()
             .header("content-type", "text/event-stream")
@@ -330,6 +336,20 @@ impl Rig {
         })
     }
 }
+#[tokio::test]
+async fn last_chat_lane_discards_oversized_errors_without_leaking_the_key() {
+    let r = Rig::new(&[(3, "")]).await;
+    let response = r.post(CHAT, request("b/m")).await;
+    assert_eq!(response.status(), 502);
+    let body = response.json::<Value>().await.unwrap();
+    assert_eq!(
+        body["error"]["message"],
+        "b: provider response exceeds the size limit"
+    );
+    assert_eq!(r.keys(), ["b1"]);
+    r.idle();
+}
+
 #[tokio::test]
 async fn safety_prompt_protection_region_and_context_order() {
     for (bad, keys) in [

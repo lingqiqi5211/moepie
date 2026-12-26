@@ -16,6 +16,7 @@ use serde_json::Value;
 use crate::{ErrorDetail, error_kind};
 
 const FALLBACK: &str = "provider rejected the request";
+const ERROR_LIMIT: usize = 64 * 1024;
 
 // A refusal of the provider's own response handle is the only reason
 // to replay an incremental request with its full input.
@@ -45,7 +46,16 @@ pub(super) fn held(
 ) -> Response {
     let key = provider.key();
     let status = StatusCode::from_u16(f.effective_status).unwrap_or(StatusCode::BAD_GATEWAY);
-    let data = if f.body.len() <= 64 * 1024 {
+    // Keep the native Chat scanner's size error for an in-band rejection.
+    // HTTP failures retain their status even when the diagnostic is too long.
+    if client == moepie_protocol::Protocol::Chat
+        && f.kind == crate::hold::Failed::StreamError
+        && f.body.len() > ERROR_LIMIT
+    {
+        let (status, detail) = failure(Error::Limit, provider, false);
+        return crate::rejection(status, detail, client);
+    }
+    let data = if f.body.len() <= ERROR_LIMIT {
         parse_error(&f.body, &f.headers)
     } else {
         None
@@ -232,10 +242,9 @@ fn initial_status(text: &str) -> StatusCode {
 
 // Never use a truncated fragment. It could end in the middle of a secret.
 async fn read_error(upstream: &mut reqwest::Response) -> Option<Value> {
-    const LIMIT: usize = 64 * 1024;
     let mut bytes = Vec::new();
     while let Some(chunk) = upstream.chunk().await.ok()? {
-        if chunk.len() > LIMIT - bytes.len() {
+        if chunk.len() > ERROR_LIMIT - bytes.len() {
             return None;
         }
         bytes.extend_from_slice(&chunk);
