@@ -39,13 +39,29 @@ impl Request {
         }
         Ok(())
     }
-    pub(super) async fn select(&mut self, ask: &Ask<'_>) -> Result<(), NoRoute> {
+    fn no_route(&self, e: NoRoute, protocol: Protocol) -> Response {
+        let status = StatusCode::from_u16(e.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+        let message = if self.g.identity.as_ref().is_some_and(|id| id.restricted())
+            && matches!(e.status, 403 | 429 | 503)
+        {
+            "no permitted route available".into()
+        } else {
+            e.message
+        };
+        let mut reply = crate::failure(status, &message, protocol);
+        if let Some(delay) = e.retry_after {
+            reply.headers_mut().insert(RETRY_AFTER, delay.into());
+        }
+        reply
+    }
+    pub(super) async fn select(&mut self, ask: &Ask<'_>) -> Result<(), Response> {
         let query = Query {
             request: Some(&self.ir),
             ..Query::from(ask)
         };
         let generation = &self.frame.generation;
-        let resolved = plan::resolve(generation, &self.frame.directory, &query)?;
+        let resolved = plan::resolve(generation, &self.frame.directory, &query)
+            .map_err(|e| self.no_route(e, ask.protocol))?;
         let compact = resolved.root.is_some_and(|(g, ms)| {
             let enabled =
                 |group: &moepie_core::routes::groups::Group| group.live().iter().any(|r| r.compact);
@@ -54,25 +70,72 @@ impl Request {
         });
         self.budget_model = resolved.target;
         self.reserve_key(ask).await?;
-        self.readings().await?;
-        self.choose(ask, compact).await
+        self.readings()
+            .await
+            .map_err(|e| self.no_route(e, ask.protocol))?;
+        self.choose(ask, compact)
+            .await
+            .map_err(|e| self.no_route(e, ask.protocol))
     }
-    pub(super) async fn reserve_key(&mut self, ask: &Ask<'_>) -> Result<(), NoRoute> {
-        if let Some(b) = &self.g.services().billing
-            && ask.purpose != Purpose::Count
-        {
-            self.key = Some(
-                b.take(self, None, self.budget_model.clone(), ask.body.len() as i64)
-                    .await
-                    .map_err(|delay| NoRoute {
-                        status: if delay.is_some() { 429 } else { 503 },
-                        message: "gateway budget unavailable".into(),
-                        retry_after: delay,
-                        ..Default::default()
-                    })?,
+    pub(super) async fn reserve_key(&mut self, ask: &Ask<'_>) -> Result<(), Response> {
+        if ask.purpose == Purpose::Count {
+            return Ok(());
+        }
+        let limit = if let Some(b) = &self.g.services().billing {
+            match b
+                .take(self, None, self.budget_model.clone(), ask.body.len() as i64)
+                .await
+            {
+                Ok(ticket) => {
+                    self.key = Some(ticket);
+                    return Ok(());
+                }
+                Err(limit) => {
+                    // On wake we already own the unreserved final record.
+                    if self.key.is_none() {
+                        self.key = b.unreserved();
+                    }
+                    limit
+                }
+            }
+        } else if self.g.identity.as_ref().is_some_and(|who| who.limited()) {
+            None
+        } else {
+            return Ok(());
+        };
+        Err(self.key_refusal(limit, ask.protocol))
+    }
+    fn key_refusal(&mut self, limit: billing::Denial, client: Protocol) -> Response {
+        let (status, message, kind) = if limit.is_some() {
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                "gateway key limit reached",
+                "gateway_key_limit",
+            )
+        } else {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "gateway key limit unavailable",
+                "gateway_key_limit_off",
+            )
+        };
+        self.row.rejected = true;
+        self.row.err_type = kind.into();
+        self.row.error = message.into();
+        let mut reply = crate::failure(status, message, client);
+        let headers = reply.headers_mut();
+        headers.insert(
+            "x-should-retry",
+            axum::http::HeaderValue::from_static("false"),
+        );
+        if let Some((delay, reset)) = limit {
+            headers.insert(RETRY_AFTER, delay.into());
+            headers.insert(
+                "x-magpie-limit-reset",
+                reset.to_string().parse().expect("RFC3339"),
             );
         }
-        Ok(())
+        reply
     }
     async fn choose(&mut self, ask: &Ask<'_>, compact: bool) -> Result<(), NoRoute> {
         let generation = &self.frame.generation;

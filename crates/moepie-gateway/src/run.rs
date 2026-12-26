@@ -100,29 +100,10 @@ pub(super) fn serve<'a>(
             };
             return call.stop(reply, trace::Failure::Looped);
         }
-        if let Err(e) = call.select(&ask).await {
-            if ask.purpose == Purpose::Count && e.status == 404 {
+        if let Err(reply) = call.select(&ask).await {
+            if ask.purpose == Purpose::Count && reply.status() == StatusCode::NOT_FOUND {
                 return call.counted(crate::messages::estimate(ask.input.unwrap()));
             }
-            let status = StatusCode::from_u16(e.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
-            let message = if call.g.identity.as_ref().is_some_and(|id| id.restricted())
-                && matches!(e.status, 403 | 429 | 503)
-            {
-                "no permitted route available".into()
-            } else {
-                e.message
-            };
-            let reply = crate::diagnostics::reject(
-                status,
-                crate::ErrorDetail {
-                    message,
-                    kind: crate::error_kind(status).into(),
-                    param: None,
-                    code: None,
-                },
-                e.retry_after.map(Into::into),
-                ask.protocol,
-            );
             return call.stop(reply, trace::Failure::NoRoute);
         }
         if ask.purpose == Purpose::Count {

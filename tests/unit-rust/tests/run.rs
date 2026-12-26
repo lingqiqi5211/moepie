@@ -33,6 +33,8 @@ mod edges;
 mod images;
 #[path = "run/ledger.rs"]
 mod ledger;
+#[path = "run/limits.rs"]
+mod limits;
 #[path = "run/memory.rs"]
 mod memory;
 #[path = "run/parity.rs"]

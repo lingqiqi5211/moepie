@@ -155,19 +155,7 @@ impl Round {
                 },
             }
         }
-        run.reserve_key(ask).await.map_err(|e| {
-            crate::diagnostics::reject(
-                StatusCode::from_u16(e.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
-                crate::ErrorDetail {
-                    message: e.message,
-                    kind: "gateway_error".into(),
-                    param: None,
-                    code: None,
-                },
-                e.retry_after.map(Into::into),
-                ask.protocol,
-            )
-        })?;
+        run.reserve_key(ask).await?;
         Ok(self.lanes)
     }
 }

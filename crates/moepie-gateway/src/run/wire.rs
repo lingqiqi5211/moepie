@@ -312,7 +312,7 @@ impl Request {
                     ask.body.len() as i64,
                 )
                 .await
-                .map_err(denied)?,
+                .map_err(|limit| denied(limit.map(|(delay, _)| delay)))?,
             )
         } else {
             None

@@ -25,7 +25,7 @@ use tokio::sync::{
     oneshot,
 };
 
-type Denial = Option<u64>;
+pub(super) type Denial = Option<(u64, Timestamp)>;
 type Budgets = HashMap<String, Budget>;
 struct Take {
     id: u64,
@@ -225,7 +225,9 @@ fn reserve<'a>(l: &'a Limiter<'a>, t: &Take, zone: &TimeZone) -> Result<Reservat
     };
     l.reserve(Ok(&accounts), estimate, t.now, zone)
         .map_err(|e| match e {
-            budget::Denied::Exhausted { status, .. } => Some(status.retry_after(t.now) as u64),
+            budget::Denied::Exhausted { status, .. } => {
+                Some((status.retry_after(t.now) as u64, status.window.reset))
+            }
             _ => None,
         })
 }
@@ -443,13 +445,7 @@ impl Billing {
         let direct = if let Some((_, policy)) = &provider {
             policy.as_slice().is_empty() && !matches!(run.key, Some(Lease::Reserved(_)))
         } else {
-            run.g.identity.as_ref().is_none_or(|who| {
-                who.limits.as_slice().is_empty()
-                    && who
-                        .issuer
-                        .as_ref()
-                        .is_none_or(|i| i.limits.as_slice().is_empty())
-            })
+            run.g.identity.as_ref().is_none_or(|who| !who.limited())
         };
         if direct {
             return self

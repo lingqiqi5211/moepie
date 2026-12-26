@@ -333,7 +333,9 @@ impl Request {
         }
         if let Some(ticket) = self.key.take() {
             self.row.status = status.into();
-            self.row.err_type = fail.map_or_else(String::new, |f| format!("{f:?}"));
+            if self.row.err_type.is_empty() {
+                self.row.err_type = fail.map_or_else(String::new, |f| format!("{f:?}"));
+            }
             if let Ok(call) = std::mem::take(&mut self.row).finish(self.started.elapsed()) {
                 ticket.settle(call, self.provider.take());
             }
