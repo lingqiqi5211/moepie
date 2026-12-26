@@ -1,6 +1,8 @@
 #[path = "access/boundaries.rs"]
 mod boundaries;
 mod groups;
+#[path = "access/oidc_rules.rs"]
+mod oidc_rules;
 use jiff::Timestamp;
 use moepie_core::{
     access::*,

@@ -49,6 +49,7 @@ fn domain(host: &str, suffix: &str) -> bool {
     host == suffix || host.strip_suffix(suffix).is_some_and(|s| s.ends_with('.'))
 }
 
+pub const GITHUB_ACTIONS_ISSUER: &str = "https://token.actions.githubusercontent.com";
 pub const OPENAI_API: &str = "api.openai.com";
 // Fixed account endpoints, independent of catalog presets and key relays.
 pub const CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";

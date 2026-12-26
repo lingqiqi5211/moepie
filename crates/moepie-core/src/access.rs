@@ -4,6 +4,7 @@
 
 mod identity;
 mod issue;
+pub mod oidc;
 mod scope;
 mod store;
 

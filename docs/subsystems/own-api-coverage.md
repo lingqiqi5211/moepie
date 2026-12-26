@@ -33,6 +33,12 @@ One guard supplies `Caller`. One pinned frame supplies settings, models, groups 
 
 Unregistered paths and unsupported methods return the legacy Chat 404 after authentication. T4-4 owns MCP routing, T4-7 browser endpoints, T4-5 media and retrieval, T2-4 Claude runs, T2-2 the Codex subscription catalog and the agent integration batch the Muse catalog. None of those routes is installed by management. Restart belongs to 7-4 and the updater. `omarchy`, `heap`, `cpu` and `goroutines` are retired (N3 and N6).
 
+## OIDC rule storage
+
+Pass the data root to `moepie_core::access::oidc`. `path(root)` resolves to `v2/oidc-rules.json`. Nothing reads or replaces the legacy file at the root. `read_raw(root)` keeps each original JSON element in `entries[i].raw`, plus its parsed `rule` when possible and an optional `problem`. `rules(root)` returns only eligible policies in order. A missing rule file is empty. A malformed document fails closed. The key file is read again at issuance.
+
+For migration, `validate_and_encode(bytes, &[Key])` takes the proposed v2 key metadata. It performs no I/O. Save `Migration.bytes` and surface diagnostics from `Migration.entries`. Invalid entries survive for repair without being granted access. For administration, `add(root, Rule)` supplies the legacy defaults for blank id, issuer, audience and zero ttl. `update(root, revision, index, Rule)` and `remove(root, revision, index)` require the zero-based slot and revision from `read_raw`. Refresh after conflicts. Every edit locks, reads again, backs up previous bytes and atomically replaces the array. A backup cannot authorize a caller.
+
 ## Reference test ledger
 
 Names in the left column are Go test functions without `Test`. Rust names without a suite are in `tests/unit-rust/tests/own`. A handler assertion does not cover registration, real peers or outbound transport.
