@@ -180,7 +180,7 @@ pub(super) fn finish(
         && err.status == 400
         && d.next.tool_fallback
         && v["reasoning_effort"] == "none"
-        && effort::levels(&msg.to_ascii_lowercase())
+        && effort::refuses_off(err)
     {
         d.restore_tools_error = true;
         d.now.push(Fact::Off);

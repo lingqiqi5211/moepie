@@ -176,7 +176,8 @@ fn refs_named(msg: &str) -> bool {
             && !right.starts_with(word)
             && !left
                 .trim_end_matches(['`', '\'', '"', '\\'])
-                .ends_with("expected ")
+                .strip_suffix("expected ")
+                .is_some_and(|prefix| !prefix.ends_with(word))
             && (near(left, &both, true)
                 || near(right, &both, false)
                 || near(

@@ -202,6 +202,10 @@ pub(super) fn stream_for(err: &Parsed, e: &str, named: Option<u16>) -> bool {
             || s.contains("thinking mode")
             || mentions(&s, e))
 }
+pub(super) fn refuses_off(err: &Parsed) -> bool {
+    let s = err.text.to_ascii_lowercase();
+    targeted(err).is_some() && (levels(&s) || always(&s) || required(&s))
+}
 fn always(s: &str) -> bool {
     [
         "always engages in thinking",
