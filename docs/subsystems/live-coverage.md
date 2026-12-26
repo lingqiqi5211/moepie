@@ -68,7 +68,11 @@ later rename or enough space for a full write.
 On a coarse filesystem a same-size edit within one timestamp tick can escape
 the cheap poll. Use `changed()` after saving to force a content read.
 
-Each list request takes the current published settings. After downloading a
+Each list request takes the current published settings. A reload that edits
+other rows leaves the current request eligible to commit in the same pass.
+A failed watcher read delays the next check by one second. A notification
+sent during that delay remains pending, so publication can follow the save
+without another fetch. After downloading a
 listing or metadata, the worker reloads disk inputs and rejects a changed proxy
 or shutdown. A listing also requires the same baseline timestamp and provider
 revision, an enabled provider and an unexpired deadline. The update uses the
@@ -167,6 +171,7 @@ Rust names refer to `tests/unit-rust/tests`. Go names omit the `Test` prefix.
 | Changed discovery source, headers, key state or credentials during commit | `new_discovery_inputs_block_removals_as_well_as_additions` |
 | Repeated restores and blocked primary replacement | `restoration_reuses_only_a_matching_private_archive_for_this_file`, `failed_replacements_keep_one_copy_until_the_primary_is_released` (Windows) |
 | Delayed blocking job and response under paused time | `a_late_beat_and_its_response_both_make_progress`, `failed_cache_writes_do_not_restore_deleted_models`, `a_failed_listing_save_survives_backoff_until_disabled_or_repaired` |
+| Reload during the last request, with and without a failed watcher read | `each_list_request_observes_current_enablement_and_endpoint` holds the first and last replies across separate edits. It checks the first scheduled timestamp on disk, the exact request sequence, the saved models and publication. |
 | Offline restoration and concurrent replacement | `account_and_decision_listings_restore_exact_backup_without_fetching`, `local_repair_waits_for_the_regular_check_and_wakes_the_reader`, `catalog_recovery::restore_rechecks_current_primary_and_backup_without_using_memory` |
 | Quarantine modification time, gaps and permissions | `provider_store::bad_edits_are_set_aside_once_never_publish_and_recover_after_repair`, `an_existing_quarantine_copy_survives_a_gap_in_the_numbering`, `unreadable_quarantine_slot_never_gets_replaced` |
 | Proxy, temporary stop, preferences and shutdown during download | `metadata_rechecks_disk_proxy_after_download`, `shutdown_during_metadata_commit_check_leaves_the_file_alone`, `stale_reply_cannot_apply_after_proxy_switch_or_a_newer_directory`, `auto_include_uses_the_latest_published_alias` |
