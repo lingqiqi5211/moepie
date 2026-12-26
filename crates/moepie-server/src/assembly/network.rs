@@ -61,19 +61,26 @@ pub(super) fn observe(
             }
             return look();
         };
+        if let Some(publish) = publish.upgrade() {
+            // Requests borrow the current policy directly. Rotate immediately,
+            // but keep the watch notification as the end-of-scan signal.
+            publish.send_if_modified(|guard| {
+                if let Some(previous) = &mut Arc::make_mut(&mut guard.policy).wsl {
+                    previous.rekey(key.clone());
+                }
+                false
+            });
+        }
         let seen = look();
         if let Some(publish) = publish.upgrade() {
             let next = seen.as_ref().ok().map(|seen| {
                 let networks: Vec<_> = seen.networks.iter().map(ToString::to_string).collect();
                 let prefixes: Vec<_> = networks.iter().map(String::as_str).collect();
-                Wsl::new(key.clone(), &prefixes, seen.vias.clone())
+                Wsl::new(key, &prefixes, seen.vias.clone())
             });
             publish.send_modify(|guard| {
-                let wsl = &mut Arc::make_mut(&mut guard.policy).wsl;
                 if let Some(next) = next {
-                    *wsl = Some(next);
-                } else if let Some(previous) = wsl {
-                    previous.rekey(key);
+                    Arc::make_mut(&mut guard.policy).wsl = Some(next);
                 }
             });
         }

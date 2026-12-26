@@ -90,9 +90,21 @@ async fn failed_scan_still_revokes_missing_or_broken_guest_proof() {
         });
         let tx = Arc::new(tx);
         let calls = AtomicUsize::new(0);
+        let (entered, mut started) = tokio::sync::mpsc::unbounded_channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let blocked = std::sync::Mutex::new(blocked);
         let scan = network::observe(
             Arc::new(move || {
-                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                let call = calls.fetch_add(1, Ordering::SeqCst);
+                if call == 1 {
+                    entered.send(()).unwrap();
+                    blocked
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(10))
+                        .unwrap();
+                }
+                if call == 0 {
                     Ok(crate::wsl::Seen {
                         vias: vec!["172.17.32.1".parse().unwrap()],
                         ..Default::default()
@@ -110,7 +122,20 @@ async fn failed_scan_still_revokes_missing_or_broken_guest_proof() {
         let path = dir.path("wsl-key");
         std::fs::remove_file(&path).unwrap();
         let rotated = WslKey::provision(dir.home()).unwrap();
-        assert_eq!(scan().unwrap_err().kind(), io::ErrorKind::Interrupted);
+        let blocked_scan = scan.clone();
+        let pending = tokio::task::spawn_blocking(move || blocked_scan());
+        tokio::time::timeout(Duration::from_secs(10), started.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let old_allowed = trusted(current(), &original).await;
+        let new_allowed = trusted(current(), &rotated).await;
+        release.send(()).unwrap();
+        assert_eq!((old_allowed, new_allowed), (false, true));
+        assert_eq!(
+            pending.await.unwrap().unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
         assert!(!trusted(current(), &original).await);
         assert!(trusted(current(), &rotated).await);
         if corrupt {
