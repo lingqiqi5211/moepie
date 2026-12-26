@@ -98,7 +98,7 @@ fn usage_aliases_leave_routes_prices_exports_and_persisted_ids_intact() {
     gateway.replace(&doc.revision(), settings).unwrap();
     let report = invoke(&s, "usage all");
     assert!(report.contains("relay/priced-label"), "{report}");
-    assert!(report.contains("1 unpriced call"), "{report}");
+    assert!(report.contains("no price (1 call unpriced)"), "{report}");
     assert_eq!(invoke(&s, "usage --csv all"), original);
     let raw = SqliteLedger::reporting(&s.path("v2"), Default::default())
         .summary(&Default::default())
