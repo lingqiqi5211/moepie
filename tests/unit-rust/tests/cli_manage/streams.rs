@@ -1,6 +1,47 @@
 use super::*;
 use std::time::Duration;
 
+#[tokio::test]
+async fn codex_probe_discovers_the_model_and_requests_a_stream() {
+    use axum::{
+        Json, Router,
+        routing::{get, post},
+    };
+    use serde_json::{Value, json};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    assert!(!matches!(addr.port(), 3425 | 3430));
+    let app = Router::new()
+        .route(
+            "/v1/models",
+            get(|| async { Json(json!({"data":[{"id":"alpha"}]})) }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(|Json(body): Json<Value>| async move {
+                if body["model"] == "alpha" && body["stream"] == true {
+                    Json(json!({"choices":[{"message":{"content":"ok"}}]}))
+                } else {
+                    Json(json!({"error":"unexpected model or stream mode"}))
+                }
+            }),
+        );
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    tokio::task::spawn_blocking(move || {
+        let s = fixture();
+        let mut p = ProviderSettings::new("relay");
+        p.endpoints.chat = Some(format!("http://{addr}/v1"));
+        p.add_key("synthetic-codex", None).unwrap();
+        providers(&s).insert(p).unwrap();
+        let report = invoke(&s, "provider test relay --as=codex");
+        assert!(report.contains("alpha") && report.contains("✓"));
+    })
+    .await
+    .unwrap();
+    task.abort();
+    let _ = task.await;
+}
+
 #[test]
 fn probe_deadline_depends_on_the_requested_model_list() {
     use moepie_core::providers::probe::Probe;

@@ -176,12 +176,7 @@ impl Probe<'_> {
         let entry = self.catalog.lookup(&format!("{}/{id}", p.id));
         let model = entry.map_or(id, |e| e.upstream.as_str());
         if let Some(v) = p.vertex().ok()? {
-            let req = if model.is_empty() {
-                v.default_probe()
-            } else {
-                v.probe(model)
-            }
-            .ok()?;
+            let req = v.probe(model).ok()?;
             return self.vertex.send(p, req, Conversation::default()).await.ok();
         }
         let listing = self.catalog.listing(&p.id);
