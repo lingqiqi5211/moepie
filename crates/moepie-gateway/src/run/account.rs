@@ -293,7 +293,7 @@ impl Request {
         Ok(Prepared {
             encoding,
             body: axum::body::Bytes::copy_from_slice(attempt.bytes()),
-            backend: Backend::Account(Box::new(attempt)),
+            backend: Backend::Account(attempt),
             delta: None,
             delivery: Delivery {
                 provider: &model.provider,

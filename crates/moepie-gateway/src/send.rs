@@ -10,7 +10,7 @@ use std::time::Duration;
 
 // The builder already owns the selected URL, fresh headers and client.
 pub(super) enum Backend {
-    Account(Box<crate::codex::dispatch::Attempt>),
+    Account(crate::codex::dispatch::Attempt),
     Http(reqwest::RequestBuilder, crate::vendor::Transport),
 }
 #[derive(Debug)]
