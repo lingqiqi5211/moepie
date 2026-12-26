@@ -104,6 +104,63 @@ fn only_exact_dev_null_masks_in_the_service_folder_are_ignored() {
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn logs_survive_an_unreadable_service_directory() {
+    use moepie_cli::{
+        args::Log,
+        log,
+        services::{Os, User},
+    };
+    sandbox(|system, root| {
+        for os in [Os::Mac, Os::Linux] {
+            let user = User {
+                paths: system.paths,
+                root,
+                os,
+                ops: system,
+            };
+            let file = moepie_cli::services::daemon::file(&user, "moepie");
+            let dir = file.parent().unwrap();
+            fs::create_dir_all(dir.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(system.paths.home.join("other"), dir).unwrap();
+            assert!(system.read(&file).is_err());
+            log::run(
+                &user,
+                Log {
+                    lines: None,
+                    follow: false,
+                    path: false,
+                },
+            )
+            .unwrap();
+        }
+    });
+}
+
+#[tokio::test]
+async fn clean_signal_shutdown_is_not_a_login_failure() {
+    for code in [130, 143] {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        tx.send(code).await.unwrap();
+        let err = moepie_cli::signals::drain(false, rx, |stop| async {
+            stop.await.unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+        sandbox(|system, root| {
+            let log = system.paths.cache.join("moepie/serve.log");
+            system.login_failure(root, &err).unwrap();
+            assert!(!log.exists());
+            system
+                .login_failure(root, &moepie_cli::failure(code, "not a signal"))
+                .unwrap();
+            assert!(log.exists());
+        });
+    }
+}
+
 #[test]
 fn login_failure_is_appended_without_the_original_diagnostic() {
     sandbox(|system, root| {

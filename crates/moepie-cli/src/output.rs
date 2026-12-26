@@ -35,6 +35,13 @@ pub(crate) fn stopped(code: u8, message: &'static str) -> io::Error {
     io::Error::other(Failure::Signal(code, message))
 }
 
+pub(crate) fn is_signal(error: &io::Error) -> bool {
+    matches!(
+        error.get_ref().and_then(|e| e.downcast_ref::<Failure>()),
+        Some(Failure::Signal(..))
+    )
+}
+
 pub fn finish(result: io::Result<()>) -> ExitCode {
     let Err(error) = result else {
         return ExitCode::SUCCESS;

@@ -19,6 +19,9 @@ pub struct System<'a> {
 impl System<'_> {
     /// Never persist command lines, environment values or error text from a child.
     pub fn login_failure(&self, root: &Path, err: &io::Error) -> io::Result<()> {
+        if crate::output::is_signal(err) {
+            return Ok(());
+        }
         let user = super::User {
             paths: self.paths,
             root,

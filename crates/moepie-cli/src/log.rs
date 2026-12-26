@@ -131,7 +131,7 @@ pub fn run(user: &User<'_>, args: Log) -> io::Result<()> {
     }
     if matches!(user.os, Os::Linux | Os::Mac) {
         for name in ["moepie", "magpie"] {
-            if user.ops.read(&daemon::file(user, name))?.is_some() {
+            if let Ok(Some(_)) = user.ops.read(&daemon::file(user, name)) {
                 text.push_str(&format!(
                     "{}\n  Gateway service\n",
                     daemon::logs(user, name)
