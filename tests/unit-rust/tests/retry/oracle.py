@@ -82,7 +82,10 @@ func main(){
  case "enabled","thinking","between":if h==400 {
     if asksBetweenTools.Match(m){out,ok=withBetweenTools(b)}else if refusesThinkingOff(m){out,ok=withoutThinkingOff(b)}else if thinkingNeededRefusal.Match(m){out,ok=withThinkingEnabled(b)}
  }
- case "required":if h==400&&needsReasoning(bodyEffort(w,b),m){out=withBodyEffort(w,b,"low");ok=true}
+ case "required":if h==400 {
+    if w==Chat && mandatoryReasoning.Match(m){out,ok=withoutReasoningOff(b)}
+    if !ok && needsReasoning(bodyEffort(w,b),m){out=withBodyEffort(w,b,"low");ok=true}
+ }
  case "optional","sampling":fs:=append(refusedOptional(h,m,b),refusedSampling(h,m,b)...);ok=len(fs)>0;out=withoutFields(b,fs...)
  case "message":fs:=refusedInMessages(h,m,b);ok=len(fs)>0;out=withoutMessageReasoning(b,fs)
  case "strict":if badRequest(h)&&toolStrictRefusal.Match(m){out,ok=withoutToolStrict(w,b)}
@@ -107,7 +110,7 @@ func main(){
 def build(old, dest):
     root = old / 'internal/gateway'
     g = lambda a, b: fragment(root, 'gateway', a, b)
-    chunks = [HEADER, functions(root,'gateway','fits markUnfit withFields withoutFields withBodyEffort bodyEffort'),
+    chunks = [HEADER, functions(root,'gateway','fits markUnfit withFields withoutFields withBodyEffort bodyEffort withoutReasoningOff'),
               g('var optionalFields =', 'func samplingFieldRefused'),
               g('func refusedFields(', 'func (s *Server) withoutRefused('),
               g('func refusedInMessages(', 'func wrongEndpoint('),
@@ -247,9 +250,31 @@ def extra():
         yield dict(kind=key,wire=wire,body=body,msg=m,status=400)
 
 
+def targeted_cases():
+    def row(kind, wire, body, error, fmt):
+        return dict(kind=kind, wire=wire, body=body, msg=json.dumps(error), status=400, format=fmt)
+
+    for wire, field in [('chat','max_tokens'), ('responses','max_output_tokens'),
+                        ('anthropic','max_tokens'), ('gemini','maxOutputTokens')]:
+        body = {field:200000}
+        if wire == 'gemini':
+            body = {'generationConfig':body}
+        for suffix in [' exceeds the model limit (8192)', ' (200000) exceeds the maximum (8192)',
+                       ' (8192)', ': 200000 (8192)', ' must be less than 8192 (2013)', ' error (1210)']:
+            yield row('cap', wire, body, {'error':{'message':field+suffix}}, 'parentheses')
+
+    for wire, body in [('chat',{'reasoning_effort':'none'}), ('responses',{'reasoning':{'effort':'none'}})]:
+        for param in ['reasoning', 'reasoning.effort', 'messages[1].reasoning_content', 'reasoning.summary']:
+            error = {'param':param, 'message':'Reasoning is mandatory for this endpoint and cannot be disabled.'}
+            yield row('required', wire, body, {'error':error}, 'param')
+            error['message'] = "Unsupported value: 'none' is not supported. Use low, medium or high."
+            yield row('stream', wire, body, {'error':error}, 'param')
+            yield row('stream', wire, body, {'response':{'error':error}}, 'param')
+
+
 def expanded(seed, old):
     from itertools import chain
-    for q in chain(map(json.loads,fixtures(seed)),extra(),cases(old/'internal/gateway')):
+    for q in chain(map(json.loads,fixtures(seed)),extra(),cases(old/'internal/gateway'),targeted_cases()):
         kind=q['kind']
         if not isinstance(q['body'],str): q['body']=json.dumps(q['body'],sort_keys=True,separators=(',',':'))
         if kind=='update':
@@ -257,7 +282,9 @@ def expanded(seed, old):
             q['plain']=json.dumps(plain,sort_keys=True,separators=(',',':'))
         if kind=='stream' and q.get('sent')!='minimal': q['sent']='none'
         q.setdefault('sent','high')
-        if 'source' in q or kind=='echo':
+        if 'format' in q:
+            formats=[(q['format'], q['msg'])]
+        elif 'source' in q or kind=='echo':
             formats=[('legacy' if 'source' in q else 'chunks', q['msg'])]
         else:
             formats=variants(kind,q['msg'],q['status'])

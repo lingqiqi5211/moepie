@@ -90,6 +90,78 @@ fn error_envelopes() {
 }
 
 #[test]
+fn parenthesized_limits() {
+    let request = r#"{"max_tokens":200000}"#;
+    for msg in [
+        "max_tokens exceeds the model limit (8192)",
+        "max_tokens (200000) exceeds the maximum (8192)",
+        "max_tokens (8192)",
+        "max_tokens: 200000 (8192)",
+        "max_tokens: 16384 exceeds maximum (8192)",
+        "max_tokens: 16384 (8192 allowed)",
+        "max_tokens exceeds the model limit (8192) (2013)",
+        "max_tokens must be less than 8192 ( 2013 )",
+        "max_tokens limit (8192) (code 1210)",
+    ] {
+        let d = ask(Chat, request, msg);
+        assert_eq!(d.now, [Fact::Output(8192)], "{msg}");
+        assert_eq!(body(&d), json!({"max_tokens":8192}));
+    }
+    for msg in ["max_tokens error (1210)", "max_tokens status (1500)"] {
+        let d = ask(Chat, request, msg);
+        assert!(d.body.is_none() && d.now.is_empty(), "{msg}");
+    }
+}
+
+const MANDATORY: &str = "Reasoning is mandatory for this endpoint and cannot be disabled.";
+
+#[test]
+fn reasoning_parameter() {
+    let chat = r#"{"reasoning":{"enabled":false,"summary":"auto"},"reasoning_effort":"none"}"#;
+    for param in ["reasoning", "reasoning.effort", "reasoning_effort"] {
+        let msg = json!({"error":{"param":param,"message":MANDATORY}}).to_string();
+        let d = ask(Chat, chat, &msg);
+        assert_eq!(body(&d), json!({"reasoning":{"summary":"auto"}}));
+        assert!(d.now.is_empty());
+        let d = ask(Responses, LEVEL, &msg);
+        assert_eq!(d.now, [Fact::Off]);
+        assert_eq!(body(&d), json!({"reasoning":{"effort":"low"}}));
+    }
+    for param in ["messages[1].reasoning_content", "reasoning.summary"] {
+        let msg = json!({"error":{"param":param,"message":MANDATORY}}).to_string();
+        for d in [ask(Chat, chat, &msg), ask(Responses, LEVEL, &msg)] {
+            assert!(d.body.is_none() && d.now.is_empty(), "{param}");
+        }
+    }
+}
+
+#[test]
+fn stream_reasoning_parameter() {
+    let s = sent(br#"{"reasoning":{"effort":"none"}}"#);
+    for param in [
+        "reasoning",
+        "messages[1].reasoning_content",
+        "reasoning.summary",
+    ] {
+        let error = json!({"error":{"param":param,"message":NONE}});
+        for event in [error.clone(), json!({"response":error})] {
+            let msg = event.to_string();
+            let d = Budget::default().stream(route(Responses), s, err(&msg), None);
+            if param == "reasoning" {
+                assert_eq!(d.now, [Fact::Off]);
+                assert_eq!(body(&d), json!({"reasoning":{"effort":"low"}}));
+            } else {
+                assert!(d.body.is_none() && d.now.is_empty(), "{msg}");
+            }
+        }
+    }
+    for text in [MANDATORY, "Invalid value. Use low, medium or high."] {
+        let msg = json!({"error":{"param":"reasoning","message":text}}).to_string();
+        assert!(!effort::stream(err(&msg), "none", None));
+    }
+}
+
+#[test]
 fn level_parameter_and_unrelated_errors() {
     let m = r#"{"error":{"param":"reasoning.effort","message":"Invalid value. Use low, medium or high."}}"#;
     assert!(effort::stream(err(m), "none", None));

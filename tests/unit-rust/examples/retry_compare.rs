@@ -131,6 +131,38 @@ fn decoded_difference(row: &Value, plain: &Value, actual: &(bool, String, String
         && plain["out"] == actual.1
         && plain["mark"] == actual.2
 }
+// The old parser can learn a code as the cap or retry an unrelated field.
+// Check both outcomes explicitly, including bytes for the corrected cap.
+fn guarded_difference(row: &Value, actual: &(bool, String, String)) -> bool {
+    if row["retry"] != true || row["mark"] != "" || !actual.2.is_empty() {
+        return false;
+    }
+    let msg: Value = serde_json::from_str(string(&row["msg"])).unwrap();
+    let stop = !actual.0 && actual.1.is_empty();
+    match (string(&row["format"]), string(&row["kind"])) {
+        ("parentheses", "cap") => {
+            let body = string(&row["body"]);
+            let text = string(&msg["error"]["message"]);
+            if text.ends_with("8192 (2013)") {
+                row["out"] == body.replace("200000", "2013")
+                    && actual.0
+                    && actual.1 == body.replace("200000", "8192")
+            } else {
+                text.ends_with("error (1210)")
+                    && row["out"] == body.replace("200000", "1210")
+                    && stop
+            }
+        }
+        ("param", "required" | "stream") => {
+            let error = msg.pointer("/response/error").unwrap_or(&msg["error"]);
+            matches!(
+                string(&error["param"]),
+                "messages[1].reasoning_content" | "reasoning.summary"
+            ) && stop
+        }
+        _ => false,
+    }
+}
 fn main() {
     let mut counts = BTreeMap::new();
     let mut plain = Value::Null;
@@ -143,11 +175,17 @@ fn main() {
         let actual = compare(&row);
         let (retry, ref bytes, ref mark) = actual;
         let key = format!("{}/{}", string(&row["kind"]), string(&row["wire"]));
-        let group = counts.entry(key).or_insert([0usize; 5]);
+        let group = counts.entry(key).or_insert([0usize; 6]);
         group[usize::from(retry)] += 1;
         if row["retry"] != retry || row["out"] != *bytes || row["mark"] != *mark {
             if decoded_difference(&row, &plain, &actual) {
                 group[4] += 1;
+                continue;
+            }
+            if matches!(string(&row["format"]), "parentheses" | "param")
+                && guarded_difference(&row, &actual)
+            {
+                group[5] += 1;
                 continue;
             }
             let semantic = serde_json::from_str::<Value>(bytes)
@@ -164,8 +202,8 @@ fn main() {
     assert!(!counts.is_empty());
     for (name, c) in counts {
         println!(
-            "{name} stop={} retry={} spelling={} mismatch={} decoded={}",
-            c[0], c[1], c[2], c[3], c[4]
+            "{name} stop={} retry={} spelling={} mismatch={} decoded={} guarded={}",
+            c[0], c[1], c[2], c[3], c[4], c[5]
         );
     }
     assert_eq!(failed, 0);

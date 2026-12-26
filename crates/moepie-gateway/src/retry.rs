@@ -173,23 +173,34 @@ const LIMIT_WORDS: &[&str] = &[
 ];
 fn stated(s: &str, asked: u64) -> Option<u64> {
     fn least(t: &str, asked: u64) -> Option<u64> {
+        let mut previous: Option<usize> = None;
         let mut end = 0;
         t.split(|c: char| !c.is_ascii_digit())
             .filter_map(|n| {
                 let prefix = &t[..end.min(t.len())];
-                end += n.len() + t[end + n.len()..].chars().next().map_or(0, char::len_utf8);
+                let after = end + n.len();
+                let suffix = &t[after..];
+                end = after + suffix.chars().next().map_or(0, char::len_utf8);
                 if !(3..=9).contains(&n.len()) {
                     return None;
                 }
                 let label = prefix.trim_end_matches(|c: char| !c.is_alphanumeric());
-                if ["error", "code", "status", "http", "request id", "错误码"]
-                    .iter()
-                    .any(|w| label.ends_with(w))
-                    || prefix.ends_with('(')
+                // A bare code can follow a cap as in “8192 (2013)”. The
+                // requested amount in “200000 (8192)” is not itself a cap.
+                let trailing_code = previous.is_some_and(|at| {
+                    prefix[at..].trim_start_matches(')').trim() == "("
+                        && suffix.trim_start().starts_with(')')
+                });
+                if trailing_code
+                    || ["error", "code", "status", "http", "request id", "错误码"]
+                        .iter()
+                        .any(|w| label.ends_with(w))
                 {
                     return None;
                 }
-                n.parse::<u64>().ok().filter(|n| *n >= 512 && *n < asked)
+                let cap = n.parse::<u64>().ok().filter(|n| *n >= 512 && *n < asked)?;
+                previous = Some(after);
+                Some(cap)
             })
             .min()
     }

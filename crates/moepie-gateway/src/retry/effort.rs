@@ -157,6 +157,7 @@ fn parameter(raw: &str) -> String {
     };
     v["error"]["param"]
         .as_str()
+        .or_else(|| v["response"]["error"]["param"].as_str())
         .or_else(|| v["param"].as_str())
         .unwrap_or_default()
         .to_ascii_lowercase()
@@ -169,7 +170,11 @@ pub(super) fn targeted(raw: &str) -> Option<bool> {
     if names(&param) {
         return Some(true);
     }
-    (param.is_empty() || param.starts_with("thinking") || param == "output_config.effort")
+    // The parent object permits a correction, but does not name a level.
+    (param.is_empty()
+        || param == "reasoning"
+        || param.starts_with("thinking")
+        || param == "output_config.effort")
         .then_some(false)
 }
 

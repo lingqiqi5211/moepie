@@ -194,7 +194,8 @@ The tests in `retry_review.rs` and `retry/review_paths.rs` cover the review find
 | Finding | Tests |
 | --- | --- |
 | 1 and level-specific learning | `quoted_levels`, `stream_and_account_quotes` |
-| 2 | `rename_first`, `error_codes_are_not_caps` |
+| 2 | `rename_first`, `error_codes_are_not_caps`, `parenthesized_limits` |
+| Reasoning parameter scope | `reasoning_parameter`, `stream_reasoning_parameter` |
 | 3 | `probe`, `between`, `always_thinking` |
 | 4–5 | `replay_enabled`, `rollback_keeps_other_edits`, `held_stream`, `echo_boundary` |
 | 6–7 | `duplicate_token`, `nested_and_escaped_rename`, `array_edits`, `inserted_text`, `array_origins`, `moved_definition_keeps_raw_numbers`, `marker_collisions_and_reverse_spelling` |
@@ -207,7 +208,7 @@ The tests in `retry_review.rs` and `retry/review_paths.rs` cover the review find
 
 From the workspace root, pipe `python3 -B tests/unit-rust/tests/retry/oracle.py OLD SCRATCH --seed 53919` into `cargo run --locked -p moepie-unit-tests --example retry_compare`. Supply the reference tree containing `internal/`, an empty scratch directory and a local Go cache with gjson v1.19.0. The generator extracts Go helpers offline. It uses standard JSON, a provider without proactive changes, and no embedded stream status. It compares decisions, rewritten bytes, account level lists and the scope of off refusals. Predicate-only rows have no output bytes. Echo compares released text.
 
-Each refusal has eight formats. The column headed Each counts inputs per format for OpenAI JSON, Anthropic JSON, Gemini JSON, nested relay JSON, plain text, escaped Unicode, English with apostrophes and Chinese. Legacy adds the original test literals and constructed server responses indexed by `legacy.py`. Echo uses chunk sequences only.
+The randomized set uses eight formats. The column headed Each counts inputs per format for OpenAI JSON, Anthropic JSON, Gemini JSON, nested relay JSON, plain text, escaped Unicode, English with apostrophes and Chinese. Legacy adds the original test literals and constructed server responses indexed by `legacy.py`. Echo uses chunk sequences only. The protocol counts also include 24 parenthesized cap cases (six per protocol) and 24 JSON errors with nonempty parameters (four mandatory and eight stream errors per Chat or Responses). The stream cases include both `error` and `response.error`.
 
 | Rule | Chat | Responses | Messages | Gemini | Each | Legacy |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -215,7 +216,7 @@ Each refusal has eight formats. The column headed Each counts inputs per format 
 | beta | 0 | 0 | 514 | 0 | 64 | 2 |
 | between | 0 | 0 | 513 | 0 | 64 | 1 |
 | bound | 0 | 0 | 522 | 0 | 64 | 10 |
-| cap | 520 | 512 | 512 | 512 | 256 | 8 |
+| cap | 526 | 518 | 518 | 518 | 256 | 8 |
 | channel | 512 | 518 | 512 | 512 | 256 | 6 |
 | echo | 64 | 0 | 64 | 0 | 0 | 0 |
 | effort | 525 | 527 | 0 | 0 | 130 | 12 |
@@ -228,25 +229,27 @@ Each refusal has eight formats. The column headed Each counts inputs per format 
 | pass | 0 | 519 | 0 | 0 | 64 | 7 |
 | prefill | 515 | 512 | 0 | 513 | 192 | 4 |
 | refs | 0 | 0 | 535 | 0 | 66 | 7 |
-| required | 534 | 0 | 0 | 0 | 65 | 14 |
+| required | 538 | 4 | 0 | 0 | 65 | 14 |
 | room | 518 | 512 | 513 | 512 | 256 | 7 |
 | sampling | 522 | 512 | 512 | 512 | 256 | 10 |
 | seal | 0 | 534 | 0 | 0 | 65 | 14 |
 | shape | 0 | 0 | 530 | 0 | 64 | 18 |
-| stream | 523 | 512 | 0 | 0 | 128 | 11 |
+| stream | 531 | 520 | 0 | 0 | 128 | 11 |
 | strict | 520 | 514 | 0 | 0 | 128 | 10 |
 | thinking | 0 | 0 | 549 | 0 | 65 | 29 |
 | token | 528 | 0 | 0 | 0 | 65 | 8 |
 | tools | 515 | 0 | 0 | 0 | 64 | 3 |
 | update | 0 | 513 | 0 | 0 | 64 | 1 |
 | vertex | 0 | 0 | 0 | 514 | 64 | 2 |
-| Total | 7,862 | 7,297 | 6,817 | 4,623 | 3,273 | 287 |
+| Total | 7,880 | 7,315 | 6,823 | 4,629 | 3,273 | 287 |
 
-With seed 53919, 26,393 of 26,599 cases agree directly with Go. This includes all 287 legacy rows. The remaining 206 differ on the serialized envelope and match Go on the same plain message. The comparator checks the plain decision, bytes and learned values for each such row and fails on any other difference.
+With seed 53919, 26,421 of 26,647 cases agree directly with Go. This includes all 287 legacy rows. In 20 cases the comparator checks intentional corrections. Go takes `2013` from `8192 (2013)` and learns `1210` from `error (1210)` across four protocols. Rust keeps 8192 in the first case and stops in the second. Go also retries 12 refusals naming `messages[1].reasoning_content` or `reasoning.summary`. Rust leaves those requests alone.
+
+The remaining 206 differ on the serialized envelope and match Go on the same plain message. The comparator checks the plain decision, bytes and learned values for each such row and fails on any other difference.
 
 - In 87 escaped Unicode rows, the last hex digit of the escaped colon abuts an English word in the raw JSON. Decoding restores the word boundary for 32 message fields, 32 token names, 16 tool references and seven display errors.
 - In 112 relay rows, nested escapes hide the channel denial (80) or quoted thinking level (32).
 - Two raw JSON rows match an unrelated `invalid` in the envelope after `tool_reference`. The decoded message only mentions a missing field.
 - Five account rows retain `none,low` from escaped double quotes where the old parser returned an empty list.
 
-The protocol columns include all formats. Status totals are 200 (128), 400 (12,630), 401 (1), 403 (1), 404 (835), 422 (5,612), 429 (2), 500 (5,377), 502 (409) and 503 (1,604). The tests also check multi-step retries, eviction, protected client fields, compact prompts, Vertex IR edits, continuation limits and stream boundaries directly. The oracle does not simulate live connections, credential changes, clocks or an HTTP server.
+The protocol columns include all formats. Status totals are 200 (128), 400 (12,678), 401 (1), 403 (1), 404 (835), 422 (5,612), 429 (2), 500 (5,377), 502 (409) and 503 (1,604). The tests also check multi-step retries, eviction, protected client fields, compact prompts, Vertex IR edits, continuation limits and stream boundaries directly. The oracle does not simulate live connections, credential changes, clocks or an HTTP server.
