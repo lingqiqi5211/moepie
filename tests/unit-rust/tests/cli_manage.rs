@@ -306,6 +306,7 @@ async fn add_fetch_import_and_probe_use_only_the_selected_upstream() {
         for args in [
             "test relay --as bogus",
             "test relay --unknown",
+            "test relay -x",
             "test relay --as",
             "refresh relay foo",
             "set relay id=other",

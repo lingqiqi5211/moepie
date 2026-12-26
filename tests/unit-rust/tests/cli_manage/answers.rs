@@ -88,6 +88,31 @@ async fn custom_headers_replace_defaults_and_remote_messages_get_a_version() {
 }
 
 #[tokio::test]
+async fn decision_discovery_does_not_publish_a_listing() {
+    let upstream = server::Server::new([server::ok(r#"{"data":[{"id":"jev-router"}]}"#)]).await;
+    let base = upstream.base.clone();
+    tokio::task::spawn_blocking(move || {
+        let s = fixture();
+        relay(&s, &base, |p| {
+            p.endpoints.chat = None;
+            p.decide = Some(format!("{base}/v1"));
+        });
+        let path = s.path("v2/providers.json");
+        let before = fs::read(&path).unwrap();
+        let msg = invoke(&s, "provider test relay");
+        let cache = moepie_core::catalog::LiveCache::new(&s.path("v2"), "relay");
+        assert!(!cache.path().exists());
+        assert_eq!(fs::read(path).unwrap(), before);
+        assert!(
+            msg.contains("decide") && msg.contains("jev-router"),
+            "{msg}"
+        );
+    })
+    .await
+    .unwrap();
+    assert_eq!(upstream.finish().await.len(), 1);
+}
+#[tokio::test]
 async fn decision_only_probes_require_a_system_one_answer() {
     let upstream = server::Server::new([
         server::ok(r#"{"answers":{"ok":true}}"#),

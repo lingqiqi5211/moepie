@@ -82,6 +82,18 @@ impl Probe<'_> {
             // Claude Code requires headers captured by the gateway.
             _ => None,
         };
+        if models.is_empty() && p.decisions_only() && !simulate {
+            let start = Instant::now();
+            let fresh = self.discover(p).await;
+            let first = fresh.as_ref().and_then(|l| l.decisions.first());
+            return vec![ResultRow {
+                protocol: None,
+                model: first.map_or_else(|| "decide".into(), |e| e.model.id.clone()),
+                elapsed: start.elapsed(),
+                status: first.map(|_| 200),
+                available: first.is_some(),
+            }];
+        }
         if models.is_empty() {
             let fresh = if p.is_vertex() || p.account_only {
                 None

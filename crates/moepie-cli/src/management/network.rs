@@ -149,7 +149,7 @@ pub(super) fn test(ctx: &Context<'_>, set: &ProviderSet, args: &[String]) -> io:
             client = args.next().ok_or_else(invalid)?;
         } else if let Some(v) = arg.strip_prefix("--as=") {
             client = v;
-        } else if arg.starts_with("--") {
+        } else if arg.starts_with('-') {
             return Err(invalid());
         } else {
             words.push(arg.clone());
@@ -166,13 +166,8 @@ pub(super) fn test(ctx: &Context<'_>, set: &ProviderSet, args: &[String]) -> io:
             "no Claude Code request has come through moepie yet. This version cannot capture Claude Code headers.",
         ));
     }
-    if p.decisions_only() {
-        if !client.is_empty() {
-            return Err(invalid());
-        }
-        if models.is_empty() {
-            return pull(ctx, p, 30);
-        }
+    if p.decisions_only() && !client.is_empty() {
+        return Err(invalid());
     }
     let frame = ctx.frame()?;
     let probe = Probe {
