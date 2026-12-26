@@ -551,24 +551,10 @@ async fn effort_refusal_still_asks_the_only_account_and_explains_levels() {
 
 #[tokio::test]
 async fn effort_refusal_is_safe_for_restricted_keys() {
-    use moepie_core::access::{FILE_NAME, KeyStore, NewKey};
+    use moepie_core::access::Edit;
     let mut r = Rig::configured(&[PLAN], |p| p[0].name = "logins".into(), false).await;
-    let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();
-    let key = keys.add("limited", NewKey::Generated).unwrap();
-    let mut who = keys.check(key.secret(), SystemClock.now()).unwrap();
-    who.models = vec!["a/m".into()];
-    let (url, task) = listen(moepie_gateway::routes(
-        r.gateway.authenticated(Arc::new(who)),
-    ))
-    .await;
-    r.tasks.push(task);
-    let reply = r
-        .client
-        .post(format!("{url}{CHAT}"))
-        .json(&high())
-        .send()
-        .await
-        .unwrap();
+    r.restricted([Edit::Models(vec!["a/m".into()])]).await;
+    let reply = r.post(CHAT, high()).await;
     assert_eq!(reply.status(), 400);
     let text = reply.text().await.unwrap();
     assert!(text.contains("low, medium"), "{text}");

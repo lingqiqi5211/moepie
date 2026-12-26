@@ -6,7 +6,7 @@ fn three_logins(p: &mut [ProviderSettings]) {
 }
 #[tokio::test]
 async fn unlisted_after_last_listed_effort_fallback_is_asked() {
-    use moepie_core::access::{FILE_NAME, KeyStore, NewKey};
+    use moepie_core::access::Edit;
     let unsupported = (
         400,
         "Unsupported value: 'high' is not supported. Supported values are: 'low', 'medium'.",
@@ -14,15 +14,8 @@ async fn unlisted_after_last_listed_effort_fallback_is_asked() {
     // The second login's plan may have changed. After a1 misses, no
     // eligible listed peer remains, so ask a2 before expanding to a3.
     let mut r = Rig::configured(&[unsupported, MISS, MISS, OK], three_logins, false).await;
-    let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();
-    let key = keys.add("second", NewKey::Generated).unwrap();
-    let mut who = keys.check(key.secret(), SystemClock.now()).unwrap();
-    who.accounts = vec!["a/second".into()];
-    let (url, task) = listen(moepie_gateway::routes(
-        r.gateway.authenticated(Arc::new(who)),
-    ))
-    .await;
-    r.tasks.push(task);
+    let (keys, key) = r.credential([Edit::Accounts(credentials::only("a", "second"))]);
+    let url = r.keyed_url(keys, &key).await;
     let mut input = request("a/m");
     input["reasoning_effort"] = "high".into();
     let first = r

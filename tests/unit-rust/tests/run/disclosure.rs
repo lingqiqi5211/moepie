@@ -1,5 +1,5 @@
 use super::*;
-use moepie_core::access::{FILE_NAME, KeyStore, NewKey};
+use moepie_core::access::Edit;
 
 const CHAT_ERROR: &str = concat!(
     "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"}}]}\n\n",
@@ -64,18 +64,8 @@ async fn scoped_stream_errors_hide_provider_details_after_visible_text() {
                     false,
                 )
                 .await;
-                let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();
-                let key = keys.add("stream", NewKey::Generated).unwrap();
-                let mut who = keys.check(key.secret(), SystemClock.now()).unwrap();
-                if restricted {
-                    who.models = vec!["b/m".into()];
-                }
-                let (url, task) = listen(moepie_gateway::routes(
-                    r.gateway.authenticated(Arc::new(who)),
-                ))
-                .await;
-                r.tasks.push(task);
-                r.url = url;
+                let models = restricted.then(|| Edit::Models(vec!["b/m".into()]));
+                r.restricted(models).await;
                 let response = r.post(path, body.clone()).await;
                 assert_eq!(response.status(), 200, "{path} {:?}", r.keys());
                 let text = response.text().await.unwrap();
