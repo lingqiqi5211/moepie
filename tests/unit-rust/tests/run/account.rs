@@ -11,6 +11,8 @@ use moepie_gateway::{
     plan::{Account, Candidate, Credential, Readings},
 };
 
+#[path = "backend.rs"]
+mod backend;
 const CHATGPT: &str = "chatgpt";
 const API: &str = "api";
 const VERTEX: &str = "vertex";
@@ -64,6 +66,12 @@ impl moepie_gateway::codex::host::Evidence for Host {
     }
 }
 impl Accounts for Host {
+    fn catalog(&self, _: &str, _: &HeaderMap, _: &str) -> moepie_gateway::codex::host::Catalog {
+        moepie_gateway::codex::host::Catalog {
+            cached: vec![json!({"slug":"cached"})],
+            ..Default::default()
+        }
+    }
     fn evidence(&self) -> Option<&dyn moepie_gateway::codex::host::Evidence> {
         Some(self)
     }
@@ -76,7 +84,7 @@ impl Accounts for Host {
             };
             if self.kind != VERTEX {
                 readings.accounts.insert(
-                    "a".into(),
+                    if self.failure == "pool" { "codex" } else { "a" }.into(),
                     ["first", "next"]
                         .map(|id| Account {
                             id: id.into(),
@@ -202,6 +210,9 @@ impl AccountRig {
                 lock.len() == 1
             };
             async move {
+                if let Some(reply) = backend::fixture(failure, first) {
+                    return reply;
+                }
                 if first && failure == "quota" {
                     return reply(QUOTA);
                 }
@@ -230,6 +241,10 @@ impl AccountRig {
         });
         let frame = Rig::frame(&base, |ps| {
             for p in ps {
+                if failure == "pool" && p.id == "a" {
+                    p.id = "codex".into();
+                }
+                p.options.native_compaction = matches!(failure, "native" | "cut" | "drop");
                 if kind == VERTEX {
                     p.keys.clear();
                     p.endpoints = Default::default();
@@ -375,6 +390,7 @@ async fn turn(kind: &'static str, failure: &'static str) {
         ),
         _ => {
             assert!(url.contains("streamGenerateContent"), "{url}");
+            assert_eq!(body["model"], "m");
             assert_eq!(body["project"], "fixture");
         }
     }

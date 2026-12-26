@@ -23,7 +23,7 @@ pub(super) struct Failure {
     pub ready_after: Duration,
 }
 impl Failure {
-    fn new(reply: Response) -> Self {
+    pub(super) fn new(reply: Response) -> Self {
         Self {
             status: reply.status().as_u16(),
             reason: Reason::Other,

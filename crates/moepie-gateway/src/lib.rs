@@ -128,6 +128,10 @@ pub fn guarded_routes(
 ) -> Router {
     let management = own::wire::routes(state.clone(), reader.clone(), guard.clone());
     let app = models(reader.clone())
+        .route(
+            "/backend-api/codex/{*rest}",
+            axum::routing::any(codex::backend::handler),
+        )
         .layer(axum::Extension(reader))
         .fallback(missing)
         .layer(DefaultBodyLimit::max(body::LIMIT))

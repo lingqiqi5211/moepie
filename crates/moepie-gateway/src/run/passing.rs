@@ -8,7 +8,7 @@ use crate::{
     prepare::{Prepared, route},
     retry,
 };
-use edits::Edits;
+pub(super) use edits::Edits;
 use moepie_core::providers::Model;
 
 #[derive(Clone, Copy)]
@@ -49,6 +49,12 @@ impl Ready<'_> {
 
 pub(super) enum ResultOf<'a> {
     Ready(Box<Ready<'a>>),
+    Checked(
+        Box<crate::codex::stage::Checked>,
+        Vendor,
+        Box<Edits>,
+        Protocol,
+    ),
     Failed(Box<Failure>),
     Skip(Response),
 }
@@ -185,10 +191,13 @@ impl Request {
                 )
                 .await;
             let mut f = match self
-                .receive(up, rules, alive, (&model.provider, ask.protocol))
+                .accept(up, rules, alive, (&model.provider, ask.protocol))
                 .await
             {
-                Ok(pass) => {
+                Ok(checkpoint::Accepted::Checked(reply)) => {
+                    return ResultOf::Checked(reply, vendor, Box::new(edits), dest);
+                }
+                Ok(checkpoint::Accepted::Pass(pass)) => {
                     return ResultOf::Ready(Box::new(Ready {
                         pass,
                         prepared,
@@ -202,7 +211,7 @@ impl Request {
                 if f.alternate {
                     visited.push(dest);
                     let pending = prepared.delivery.pending.clone();
-                    let Ok(next) = self.prepare(model, ask, c, pending) else {
+                    let Ok(next) = self.prepare_attempt(model, ask, c, pending).await else {
                         return ResultOf::Failed(Box::new(f));
                     };
                     if visited.contains(&next.delivery.dest) {

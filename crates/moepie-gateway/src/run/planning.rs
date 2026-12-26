@@ -47,7 +47,7 @@ impl Request {
         }
         Ok(())
     }
-    fn no_route(&self, e: NoRoute, protocol: Protocol) -> Response {
+    pub(super) fn no_route(&self, e: NoRoute, protocol: Protocol) -> Response {
         let status = StatusCode::from_u16(e.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
         let message = if self.g.identity.as_ref().is_some_and(|id| id.restricted())
             && matches!(e.status, 403 | 429 | 503)
@@ -63,6 +63,9 @@ impl Request {
         reply
     }
     pub(super) async fn select(&mut self, ask: &Ask<'_>) -> Result<(), Response> {
+        if self.relaying() {
+            return self.select_relay(ask).await;
+        }
         let query = Query {
             request: Some(&self.ir),
             ..Query::from(ask)

@@ -133,7 +133,16 @@ struct Client {
     headers: HeaderMap,
 }
 impl Client {
-    async fn authorize(&self) -> Result<(Gateway, std::net::IpAddr), crate::guard::Error> {
+    async fn authorize(
+        &self,
+    ) -> Result<
+        (
+            Gateway,
+            std::net::IpAddr,
+            Option<crate::codex::backend::ClientLogin>,
+        ),
+        crate::guard::Error,
+    > {
         let mut parts = self.replay.turn().await?;
         let peer = parts
             .extensions
@@ -143,7 +152,7 @@ impl Client {
         let gateway = Gateway::from_request_parts(&mut parts, &self.g)
             .await
             .map_err(|_| crate::guard::Error::Forbidden)?;
-        Ok((gateway, peer))
+        Ok((gateway, peer, parts.extensions.remove()))
     }
 }
 

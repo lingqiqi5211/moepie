@@ -1,6 +1,7 @@
 //! A single request owns its pinned generation, reservations and completion.
 mod account;
 pub(crate) mod billing;
+mod checkpoint;
 mod compact;
 mod direct;
 mod order;
@@ -8,6 +9,7 @@ mod outcome;
 mod passing;
 mod patience;
 mod planning;
+mod relay;
 mod stream;
 pub(super) use stream::opening;
 mod record;
@@ -110,6 +112,9 @@ pub(super) fn serve<'a>(
         }
         if ask.purpose == Purpose::Count {
             return call.count(ask).await;
+        }
+        if let Some(summary) = call.account.compact.summary.take() {
+            return call.summary(ask, summary).await;
         }
         call.attempts(ask, pending, alive).await
     })
@@ -217,6 +222,9 @@ impl Request {
                 .await
             {
                 ResultOf::Ready(ready) => return ready.deliver(self, &lane, &model, order).await,
+                ResultOf::Checked(reply, vendor, edits, dest) => {
+                    return self.deliver_compact(*reply, &c, (vendor, edits, dest));
+                }
                 ResultOf::Skip(reply) => {
                     order.expand(&c);
                     local.get_or_insert(reply);

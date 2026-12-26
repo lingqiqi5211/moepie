@@ -1,0 +1,387 @@
+//! Backend paths go through the same caller, body intake and generation as a
+//! Responses turn. A socket keeps just the entry point, never a pinned frame.
+use super::{
+    compact::{self, Buffered},
+    dispatch, frames,
+    routes::{self, Decision, Endpoint, Refusal},
+    seals::Requirements,
+    upstream,
+};
+use crate::{Gateway, body, chat, guard::Caller, live::Frame, plan::Readings, send::Dispatch};
+use axum::{
+    body::{Body, Bytes},
+    extract::{ConnectInfo, FromRequestParts, Request, State, WebSocketUpgrade},
+    http::{HeaderMap, Method, StatusCode, Uri, header},
+    response::{IntoResponse, Response},
+};
+use moepie_protocol::{Protocol, quirks::codex::InputMode};
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
+
+#[derive(Default, Clone)]
+pub(crate) enum Entry {
+    #[default]
+    Other,
+    Socket,
+    Planned,
+    Compact(String),
+    Relay {
+        query: String,
+        compact: bool,
+    },
+}
+impl Entry {
+    pub fn backend(&self) -> bool {
+        !matches!(self, Self::Other)
+    }
+    pub fn compact(&self) -> bool {
+        matches!(self, Self::Compact(_) | Self::Relay { compact: true, .. })
+    }
+    pub fn resign(
+        &self,
+        incoming: &HeaderMap,
+        body: Vec<u8>,
+        login: (&crate::plan::Candidate, &upstream::Login<'_>),
+    ) -> Result<upstream::Prepared, upstream::Error> {
+        let mut headers = incoming.clone();
+        clean(&mut headers);
+        let (rest, query) = self.path();
+        upstream::relay(
+            upstream::Relay {
+                method: Method::POST,
+                rest,
+                query,
+                headers: &headers,
+            },
+            body,
+            Some(login),
+        )
+    }
+    pub fn path(&self) -> (&'static str, &str) {
+        let query = match self {
+            Self::Compact(q) | Self::Relay { query: q, .. } => q.as_str(),
+            _ => "",
+        };
+        (
+            if self.compact() {
+                "/responses/compact"
+            } else {
+                "/responses"
+            },
+            query,
+        )
+    }
+}
+fn error(status: StatusCode, reason: &str) -> Response {
+    crate::failure(status, reason, Protocol::Responses)
+}
+fn refuse(Refusal(status, why): Refusal) -> Response {
+    error(status, why)
+}
+fn restricted(g: &Gateway) -> bool {
+    g.identity.as_deref().is_some_and(|who| who.restricted())
+}
+pub(crate) fn clean(headers: &mut HeaderMap) {
+    let private: Vec<_> = headers
+        .keys()
+        .filter(|k| k.as_str().starts_with("x-magpie-") || k.as_str().starts_with("x-moepie-"))
+        .cloned()
+        .collect();
+    for k in private {
+        headers.remove(k);
+    }
+    for k in ["cookie", "x-api-key", "x-goog-api-key", "origin", "referer"] {
+        headers.remove(k);
+    }
+    if headers
+        .get(header::AUTHORIZATION)
+        .is_some_and(|v| v == "Bearer magpie")
+    {
+        headers.remove(header::AUTHORIZATION);
+    }
+}
+pub(crate) async fn handler(
+    State(mut g): State<Gateway>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    axum::Extension(reader): axum::Extension<body::Reader>,
+    req: Request,
+) -> Response {
+    let (mut parts, body) = req.into_parts();
+    let Some(caller) = parts.extensions.get::<Caller>() else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    g.identity.clone_from(&caller.who);
+    g.caller = caller.agent.clone().into();
+    let endpoint = match routes::endpoint(&parts.method, parts.uri.path(), &parts.headers) {
+        Ok(e) => e,
+        Err(e) => return refuse(e),
+    };
+    if endpoint == Endpoint::Socket {
+        g.backend = Entry::Socket;
+        let ws = WebSocketUpgrade::from_request_parts(&mut parts, &()).await;
+        return crate::socket::upgrade(g, ConnectInfo(peer), parts.headers, ws).await;
+    }
+    let bytes = match reader.read(&mut parts.headers, body).await {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    match endpoint {
+        Endpoint::Models => models_reply(&g, parts.headers, &parts.uri).await,
+        Endpoint::Relay(rest) => {
+            relay(
+                &g,
+                parts.method,
+                rest,
+                parts.uri.query().unwrap_or_default(),
+                (parts.headers, bytes),
+            )
+            .await
+        }
+        other => {
+            inference(
+                g,
+                peer.ip(),
+                parts.headers,
+                bytes,
+                (other, parts.uri.query().unwrap_or_default(), None),
+            )
+            .await
+        }
+    }
+}
+
+async fn upstream_request(
+    g: &Gateway,
+    frame: &Frame,
+    relay: upstream::Relay<'_>,
+    bytes: Bytes,
+) -> Result<reqwest::Response, Response> {
+    if frame.network.is_none() {
+        return Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Codex transport unavailable",
+        ));
+    }
+    let req = upstream::relay(relay, bytes.to_vec(), None)
+        .map_err(|_| error(StatusCode::BAD_REQUEST, "Invalid Codex request"))?;
+    let dispatch = Dispatch {
+        network: frame.network.as_deref(),
+        proxy: None,
+        deadline: tokio::time::Instant::now() + Duration::from_secs(60),
+        permit: None,
+    };
+    dispatch::send(g, frame, &dispatch, req)
+        .await
+        .map_err(|_| error(StatusCode::BAD_GATEWAY, "cannot reach Codex"))
+}
+async fn relay(
+    g: &Gateway,
+    method: Method,
+    rest: &str,
+    query: &str,
+    (mut headers, bytes): (HeaderMap, Bytes),
+) -> Response {
+    if restricted(g) {
+        return error(StatusCode::FORBIDDEN, "no permitted Codex relay");
+    }
+    clean(&mut headers);
+    let frame = g.pin();
+    let relay = upstream::Relay {
+        method,
+        rest,
+        query,
+        headers: &headers,
+    };
+    let mut r = match upstream_request(g, &frame, relay, bytes).await {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    if r.status().is_redirection() {
+        return error(StatusCode::BAD_GATEWAY, "unexpected provider status");
+    }
+    let mut out = Response::builder().status(r.status());
+    let mut h = std::mem::take(r.headers_mut());
+    clean(&mut h);
+    for (k, v) in &h {
+        if !matches!(k.as_str(), "set-cookie" | "authorization")
+            && (!frames::reserved(k.as_str())
+                || matches!(k.as_str(), "content-type" | "content-encoding"))
+        {
+            out = out.header(k, v);
+        }
+    }
+    out.body(Body::from_stream(r.bytes_stream())).unwrap()
+}
+
+pub(crate) fn response(b: Buffered) -> Response {
+    let mut r = Response::builder().status(b.status);
+    for (k, v) in &b.headers {
+        if matches!(
+            k.as_str(),
+            "content-type" | "etag" | "cache-control" | "retry-after"
+        ) {
+            r = r.header(k, v);
+        }
+    }
+    r.body(Body::from(b.body)).unwrap()
+}
+async fn readings(g: &Gateway, f: &Frame) -> Option<Readings> {
+    let Some(host) = &g.services().accounts else {
+        return Some(Default::default());
+    };
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        host.readings(&f.generation, g.services().clock.now()),
+    )
+    .await
+    .ok()
+    .flatten()
+}
+async fn models_reply(g: &Gateway, mut headers: HeaderMap, uri: &Uri) -> Response {
+    let f = g.pin();
+    let Some(data) = readings(g, &f).await else {
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "account directory unavailable",
+        );
+    };
+    let query = uri.query().unwrap_or_default();
+    clean(&mut headers);
+    let scope = g.identity.as_deref().map_or("", |id| id.key_id.as_str());
+    let mut cfg = g
+        .services()
+        .accounts
+        .as_ref()
+        .map(|a| a.catalog(scope, &headers, query))
+        .unwrap_or_default();
+    let visible = super::listing::visible(g, &f, &data, &mut cfg);
+    let native = if restricted(g) || !headers.contains_key(header::AUTHORIZATION) {
+        None
+    } else {
+        let relay = upstream::Relay {
+            method: Method::GET,
+            rest: "/models",
+            query,
+            headers: &headers,
+        };
+        match upstream_request(g, &f, relay, Bytes::new()).await {
+            Ok(r) => compact::collect(r, InputMode::Own).await.ok(),
+            Err(_) => None,
+        }
+    };
+    response(cfg.options.reply(native, cfg.cached, &visible))
+}
+
+pub(crate) async fn socket(
+    g: Gateway,
+    peer: IpAddr,
+    h: HeaderMap,
+    b: Bytes,
+    id: Option<[u8; 32]>,
+) -> Response {
+    if !matches!(g.backend, Entry::Socket) {
+        return chat::turn(g, peer, h, b, id).await;
+    }
+    inference(g, peer, h, b, (Endpoint::Responses, "", id)).await
+}
+async fn inference(
+    mut g: Gateway,
+    peer: IpAddr,
+    h: HeaderMap,
+    body: Bytes,
+    (path, query, id): (Endpoint<'_>, &str, Option<[u8; 32]>),
+) -> Response {
+    let f = g.pin();
+    let parsed = moepie_protocol::chat::Request::parse(&body);
+    let model = parsed.as_ref().map_or("", |p| p.model.as_str());
+    let compact = path == Endpoint::Compact;
+    let search = path == Endpoint::Search;
+    let Some(data) = readings(&g, &f).await else {
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "account directory unavailable",
+        );
+    };
+    let host = g.services().accounts.as_deref();
+    let signed = host.map_or("", |a| a.signed_in());
+    let accounts = data.accounts.get("codex");
+    let resolved = f
+        .generation
+        .groups
+        .lookup(&format!("codex/{model}"))
+        .is_some()
+        && accounts.is_some_and(|a| a.iter().any(|v| v.agent == "codex"));
+    let scope = g.identity.as_deref().map_or("", |id| id.key_id.as_str());
+    let req = Requirements::inspect(&body, |d| host?.evidence()?.writer(scope, d));
+    let pool = routes::Pool {
+        signed_in: signed,
+        resolved,
+        restricted: restricted(&g),
+        held_known: accounts.is_some_and(|a| a.iter().any(|v| v.disabled && v.id == signed)),
+        alternatives: accounts.is_some_and(|a| {
+            a.iter()
+                .filter(|v| v.agent == "codex" && !v.disabled)
+                .count()
+                > 1
+        }),
+        capped: data.caps.keys().any(|s| s.starts_with("codex@")),
+        disabled: f.generation.groups.model_disabled("codex", model),
+        checkpoint: req.writer.is_some(),
+        ..Default::default()
+    };
+    let decision = match pool.decide(path, &h, model) {
+        Ok(d) => d,
+        Err(e) => return refuse(e),
+    };
+    if search {
+        return match decision {
+            Decision::Relay => relay(&g, Method::POST, "/alpha/search", query, (h, body)).await,
+            _ => error(StatusCode::NOT_IMPLEMENTED, "routed search unavailable"),
+        };
+    }
+    let name = match decision {
+        Decision::Plan(id) => {
+            g.backend = Entry::Planned;
+            id
+        }
+        Decision::Compact
+            if !upstream::api_key(&h)
+                && (pool.restricted
+                    || pool.resolved
+                        && (pool.checkpoint
+                            || pool.capped
+                            || pool.held_known
+                            || h.contains_key(upstream::PIN))) =>
+        {
+            g.backend = Entry::Compact(query.into());
+            format!("codex/{model}")
+        }
+        _ => {
+            if pool.restricted || req.writer.is_some() || h.contains_key(upstream::PIN) {
+                return error(StatusCode::FORBIDDEN, "no permitted Codex relay");
+            }
+            if f.network.is_none() {
+                return error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Codex transport unavailable",
+                );
+            }
+            g.backend = Entry::Relay {
+                query: query.into(),
+                compact,
+            };
+            model.to_owned()
+        }
+    };
+    let body = match parsed {
+        Some(input) if input.model != name || matches!(g.backend, Entry::Relay { .. }) => {
+            Bytes::from(input.upstream(&name))
+        }
+        _ => body,
+    };
+    g.source = Arc::new(move || f.clone());
+    chat::turn(g, peer, h, body, id).await
+}

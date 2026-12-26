@@ -26,8 +26,9 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(super) struct Scope {
     allowed: Option<HashMap<(String, String), Reader>>,
+    pub(super) compact: super::checkpoint::Compaction,
     checkpoint: bool,
-    body: Option<Vec<u8>>,
+    pub(super) body: Option<Vec<u8>>,
 }
 
 fn lane(c: &Candidate) -> (String, String) {
@@ -67,6 +68,9 @@ impl Scope {
 
 impl Request {
     pub(super) fn account_provider(&self, c: &Candidate) -> Option<Provider> {
+        if self.relaying() {
+            return Some(Provider::account(&c.provider, None));
+        }
         let host = self.g.services().accounts.as_ref()?;
         if let Some(provider) = host.provider(c) {
             return Some(provider);
@@ -75,7 +79,9 @@ impl Request {
             .then(|| Provider::account(&c.provider, self.frame.signatures.clone()))
     }
     pub(super) fn antigravity_turn(&self, c: &Candidate) -> bool {
-        agent(c)=="antigravity" && self.ir.instructions.iter().any(|p| matches!(&p.content,ir::Content::Text(t) if moepie_protocol::quirks::antigravity::hint(t).is_some()))
+        agent(c) == "antigravity" && self.ir.instructions.iter().any(|p| {
+            matches!(&p.content, ir::Content::Text(t) if moepie_protocol::quirks::antigravity::hint(t).is_some())
+        })
     }
     fn route<'a>(&self, c: &'a Candidate) -> Route<'a> {
         let responses = match agent(c) {
@@ -130,15 +136,14 @@ impl Request {
                 answers.extend(h.answers(key, &self.session));
             }
         }
+        let (compact, input) = self.compact_input(ask, &rows)?;
         let (requirements, body) =
-            Requirements::prepare(ask.body.to_vec(), &rows, &answers, |digest| {
-                host?.writer(key, digest)
-            })
-            .map_err(|e| plan::NoRoute {
-                status: 400,
-                message: e.to_string(),
-                ..Default::default()
-            })?;
+            Requirements::prepare(input, &rows, &answers, |digest| host?.writer(key, digest))
+                .map_err(|e| plan::NoRoute {
+                    status: 400,
+                    message: e.to_string(),
+                    ..Default::default()
+                })?;
         let allowed = rows
             .iter()
             .filter_map(|r| {
@@ -149,6 +154,7 @@ impl Request {
             })
             .collect();
         Ok(Scope {
+            compact,
             allowed: Some(allowed),
             checkpoint: requirements.writer.is_some(),
             body: (body != ask.body).then_some(body),
@@ -187,6 +193,7 @@ impl Request {
             },
         };
         let opts = VendorOptions {
+            compaction: self.account.compact.whole,
             reader: self
                 .account
                 .allowed
@@ -227,6 +234,9 @@ impl Request {
             input: input.as_ref().or(ask.input),
             ..*ask
         };
+        if self.relaying() {
+            return self.relay_attempt(model, c, &local, pending);
+        }
         if !adapter(&model.provider) {
             if clean.is_some() {
                 return prepare::prepare(&self.g, model, &local, pending, self.wire_options(c));
@@ -340,6 +350,7 @@ impl Request {
             name,
             dest,
             opts,
+            entry: &self.g.backend,
         };
         let attempt = turn.sign(login, request, &self.frame)?;
         Ok((dest, tools, attempt))
@@ -351,6 +362,7 @@ struct Turn<'a> {
     ask: &'a Ask<'a>,
     name: &'a str,
     dest: Protocol,
+    entry: &'a crate::codex::backend::Entry,
     opts: prepare::Options<'a>,
 }
 impl Turn<'_> {
@@ -367,14 +379,17 @@ impl Turn<'_> {
         }
         let relay = upstream::Relay {
             method: axum::http::Method::POST,
-            rest: "/responses",
-            query: "",
+            rest: self.entry.path().0,
+            query: self.entry.path().1,
             headers: &h,
         };
         let t = codex::Target {
             rules: Rules::new(moepie_protocol::vendor::OPENAI_API, "", self.name),
             account: Account::None,
         };
+        let data = t
+            .for_vendor(data, VendorOptions::default())
+            .map_err(|_| bad(ask))?;
         let data = self.opts.extra(data, ask.protocol)?;
         let p = upstream::relay(relay, t.ids(data, false), None).map_err(|_| bad(ask))?;
         Ok(Attempt::Http(p.request))
@@ -414,8 +429,12 @@ impl Turn<'_> {
                     platform: &platform,
                 };
                 let body = opts.extra(encode(), ask.protocol)?;
-                let p = upstream::account(c, &creds, ask.headers, body, &prompt)
-                    .map_err(|_| bad(ask))?;
+                let p = if self.entry.compact() {
+                    self.entry.resign(ask.headers, body, (c, &creds))
+                } else {
+                    upstream::account(c, &creds, ask.headers, body, &prompt)
+                }
+                .map_err(|_| bad(ask))?;
                 Attempt::Codex(p, frame.clone(), c.row.key.clone())
             }
             Login::OpenAi { id, token } if upstream::agent(c, &id) == Ok("codex") => {

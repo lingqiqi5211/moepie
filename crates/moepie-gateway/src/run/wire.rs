@@ -332,6 +332,7 @@ impl Request {
             return Err(denied(None));
         }
         let lease = if let Some(b) = &self.g.services().billing
+            && !self.relaying()
             && ask.purpose != Purpose::Count
         {
             let name = format!("{}/{}", c.provider.id, c.row.member.model);

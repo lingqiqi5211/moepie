@@ -44,6 +44,7 @@ impl Credential {
 
 pub(super) struct Listener {
     pub services: Services,
+    pub compactions: Mutex<crate::codex::compact::Failures>,
     pub scheduler: Mutex<Scheduler>,
     pub admission: Admission,
     pub trace: Trace,
@@ -59,6 +60,7 @@ pub(super) struct Listener {
 #[derive(Clone)]
 pub struct Gateway {
     pub(super) source: Arc<dyn Fn() -> Arc<Frame> + Send + Sync>,
+    pub(super) backend: crate::codex::backend::Entry,
     /// Per-request client name supplied by the caller guard when attached.
     pub(super) caller: Arc<str>,
     /// Original API entry when a local adapter delegates to Chat.
@@ -89,6 +91,7 @@ impl Gateway {
         let clock = services.clock.clone();
         Self {
             source: Arc::new(source),
+            backend: Default::default(),
             caller: "api".into(),
             endpoint: "",
             identity: None,
@@ -97,6 +100,7 @@ impl Gateway {
             sockets,
             listener: Arc::new(Listener {
                 services,
+                compactions: Default::default(),
                 scheduler: Default::default(),
                 admission: Admission::new(tokio::time::Instant::now),
                 trace: Trace::new(clock.clone()),

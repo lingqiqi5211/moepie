@@ -31,6 +31,16 @@ pub enum Login {
     },
 }
 
+/// Host settings and cached native entries for one signed-in client and query.
+#[derive(Default)]
+pub struct Catalog {
+    pub options: super::models::Options,
+    pub cached: Vec<serde_json::Value>,
+    pub prompt: String,
+    pub tiers: Vec<serde_json::Value>,
+    pub window: u32,
+}
+
 pub enum Refresh {
     Revoked,
     Unavailable,

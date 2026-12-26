@@ -1,0 +1,82 @@
+//! Compaction is atomic. Keep the buffer and completion together until the
+//! downstream body has yielded all bytes. Dropping it never installs a writer.
+use super::{
+    compact::{self, Buffered, Error},
+    seals::DigestKey,
+};
+use crate::{
+    deliver::Settled,
+    hold::{Ended, Outcome},
+};
+use axum::{body::Body, response::Response};
+use futures_util::stream;
+use moepie_protocol::{Protocol, ir::Usage, quirks::codex::InputMode};
+
+pub(crate) struct Checked {
+    pub digest: DigestKey,
+    pub usage: Usage,
+    reply: Buffered,
+}
+impl Checked {
+    pub async fn read(response: reqwest::Response, mode: InputMode) -> Result<Self, Error> {
+        let reply = compact::collect(response, mode).await?;
+        let (digest, usage) = reply.checkpoint()?;
+        Ok(Self {
+            digest,
+            usage,
+            reply,
+        })
+    }
+    pub fn deliver(self, settle: Settled) -> Response {
+        let mut r = Response::builder().status(self.reply.status);
+        for name in ["content-type", "cache-control", "x-request-id"] {
+            if let Some(h) = self.reply.headers.get(name) {
+                r = r.header(name, h);
+            }
+        }
+        let pending = Pending {
+            data: Some(self.reply.body),
+            settle: Some(settle),
+            usage: self.usage,
+        };
+        let body = stream::unfold(pending, |mut p| async move {
+            if let Some(data) = p.data.take() {
+                return Some((Ok::<_, std::io::Error>(data), p));
+            }
+            p.finish(Ended::Complete);
+            None
+        });
+        r.body(Body::from_stream(body)).unwrap()
+    }
+}
+struct Pending {
+    data: Option<Vec<u8>>,
+    settle: Option<Settled>,
+    usage: Usage,
+}
+impl Pending {
+    fn finish(&mut self, ended: Ended) {
+        if let Some(done) = self.settle.take() {
+            done(Outcome {
+                usage: self.usage,
+                timing: Default::default(),
+                ended,
+                failure: None,
+                splice: None,
+            });
+        }
+    }
+}
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.finish(Ended::Disconnected);
+    }
+}
+
+pub(crate) fn failed() -> Response {
+    crate::failure(
+        axum::http::StatusCode::BAD_GATEWAY,
+        "incomplete Codex compaction",
+        Protocol::Responses,
+    )
+}

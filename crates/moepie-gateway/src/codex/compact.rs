@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
-const SUMMARY_LIMIT: usize = 32 << 20;
+pub(crate) const SUMMARY_LIMIT: usize = 32 << 20;
 const NATIVE_LIMIT: usize = 64 << 20;
 const TURN: &str = "x-codex-turn-metadata";
 const SHORT: &str = "the reply ended before it was complete";
@@ -207,7 +207,18 @@ impl Buffered {
         if !self.status.is_success() {
             return Err(Error::Failed(self.message()));
         }
-        parse(&self.body)?.checkpoint.ok_or(Error::NoCheckpoint)
+        self.checkpoint().map(|(digest, _)| digest)
+    }
+    pub(super) fn checkpoint(&self) -> Result<(DigestKey, moepie_protocol::ir::Usage), Error> {
+        let parsed = parse(&self.body)?;
+        let mut usage = moepie_protocol::reply::UsageAccumulator::default();
+        if let Some(counters) = parsed.usage {
+            usage.update(moepie_protocol::Protocol::Responses, &counters);
+        }
+        Ok((
+            parsed.checkpoint.ok_or(Error::NoCheckpoint)?,
+            usage.snapshot(),
+        ))
     }
     fn message(&self) -> String {
         http_error_text(Vendor::OpenAi, self.status, &self.headers, &self.body)

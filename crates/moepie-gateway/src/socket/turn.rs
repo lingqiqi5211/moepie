@@ -71,7 +71,7 @@ impl Session {
                     .await;
             }
         }
-        let (g, peer) = match self.wait(&[], client.authorize()).await? {
+        let (g, peer, login) = match self.wait(&[], client.authorize()).await? {
             Ok(authorized) => authorized,
             Err(error) => {
                 return self
@@ -122,10 +122,13 @@ impl Session {
             Err(error) => return self.body_error(error).await,
         };
         let caller = crate::recall::caller(&client.headers);
-        let headers = post_headers(&client.headers, q.field("client_metadata"));
+        let mut headers = post_headers(&client.headers, q.field("client_metadata"));
+        if let Some(crate::codex::backend::ClientLogin(token)) = login {
+            headers.insert(axum::http::header::AUTHORIZATION, token);
+        }
         drop(q);
         drop(frame);
-        let post = chat::turn(g, peer, headers, body.clone(), Some(caller));
+        let post = crate::codex::backend::socket(g, peer, headers, body.clone(), Some(caller));
         let response = self.wait(&[], post).await?;
         let outcome = self.finish(response, items).await;
         drop(body);

@@ -150,6 +150,17 @@ pub trait Accounts: Send + Sync {
         Box::pin(async { Err(crate::codex::host::Refresh::Unavailable) })
     }
     fn limits(&self, _key: &str, _limits: Vec<moepie_core::allowance::Limit>) {}
+    fn signed_in(&self) -> &str {
+        ""
+    }
+    fn catalog(
+        &self,
+        _key: &str,
+        _headers: &axum::http::HeaderMap,
+        _query: &str,
+    ) -> crate::codex::host::Catalog {
+        Default::default()
+    }
     fn evidence(&self) -> Option<&dyn crate::codex::host::Evidence> {
         None
     }

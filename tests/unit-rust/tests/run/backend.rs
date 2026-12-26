@@ -1,0 +1,289 @@
+//! Backend API traffic must never escape the fixture network.
+use super::*;
+use futures_util::SinkExt;
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+const POST: &str = "/backend-api/codex/responses";
+const MODELS: &str = "/backend-api/codex/models?client_version=1";
+const SEALED: &str = r#"{"id":"resp_c","status":"completed","output":[{"type":"compaction","encrypted_content":"sealed-result"}],"usage":{"input_tokens":8,"output_tokens":2}}"#;
+pub(super) fn fixture(case: &str, first: bool) -> Option<Response> {
+    Some(match case {
+        "pool" if !first => reply((200, SEALED)),
+        "models" => axum::Json(json!({"models":[{"slug":"from-client"}]})).into_response(),
+        "cut" if first => reply((
+            200,
+            "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"compaction\",\"encrypted_content\":\"discard-me\"}}\n\n",
+        )),
+        "native" | "cut" | "drop" | "own" => reply((200, SEALED)),
+        "retry" if first => reply((400, "unsupported_input_item")),
+        _ => return None,
+    })
+}
+fn trigger() -> Value {
+    json!({"model":"a/m","stream":true,"input":[{"role":"user","content":"fruit"},{"type":"compaction_trigger"}]})
+}
+#[tokio::test]
+async fn sealed_only_after_whole_delivery() {
+    for case in ["native", "cut"] {
+        let a = AccountRig::new(CHATGPT, case).await;
+        let r = &a.rig;
+        let reply = r.post(POST, trigger()).await;
+        let status = reply.status();
+        let body = reply.text().await.unwrap();
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body, SEALED);
+        let expected = if case == "cut" { "next" } else { "first" };
+        assert_eq!(a.host.checkpoints.lock().unwrap().len(), 1);
+        assert_eq!(
+            a.host.checkpoints.lock().unwrap()[0].2.key,
+            format!("a@{expected}")
+        );
+        assert_eq!(r.keys().len(), if case == "cut" { 2 } else { 1 });
+        assert!(
+            r.seen.lock().unwrap()[0]
+                .1
+                .to_string()
+                .contains("compaction_trigger")
+        );
+        a.settled().await;
+    }
+}
+#[tokio::test]
+async fn discarded_body_has_no_writer() {
+    async fn discard(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+        let mut res = next.run(request).await;
+        assert_eq!(res.status(), 200);
+        let mut body = std::mem::take(res.body_mut()).into_data_stream();
+        assert_eq!(body.next().await.unwrap().unwrap(), SEALED);
+        StatusCode::NO_CONTENT.into_response()
+    }
+    let mut a = AccountRig::new(CHATGPT, "drop").await;
+    let app =
+        moepie_gateway::routes(a.rig.gateway.clone()).layer(axum::middleware::from_fn(discard));
+    let (url, task) = listen(app).await;
+    a.rig.url = url;
+    a.rig.tasks.push(task);
+    assert_eq!(a.rig.post(POST, trigger()).await.status(), 204);
+    assert!(a.host.checkpoints.lock().unwrap().is_empty());
+    a.rig.gateway.services().shutdown().await.unwrap();
+}
+#[tokio::test]
+async fn summary_and_plain_retry() {
+    for case in ["summary", "retry"] {
+        let a = AccountRig::new(CHATGPT, case).await;
+        let r = &a.rig;
+        let reply = r.post(POST, trigger()).await;
+        let status = reply.status();
+        let text = reply.text().await.unwrap();
+        assert_eq!(status, 200, "{text}");
+        assert!(
+            text.contains("response.completed")
+                && text.contains(&moepie_protocol::quirks::codex::local_checkpoint("ok")),
+            "{text}"
+        );
+        assert!(a.host.checkpoints.lock().unwrap().is_empty());
+        let sent = r.seen.lock().unwrap().clone();
+        assert_eq!(sent.len(), if case == "retry" { 2 } else { 1 });
+        let input = sent[0].1["input"].to_string();
+        assert!(
+            input.contains("CONTEXT CHECKPOINT COMPACTION")
+                && !input.contains("compaction_trigger"),
+            "{input}"
+        );
+        if case == "retry" {
+            assert_ne!(sent[0].1["input"], sent[1].1["input"]);
+        }
+        r.gateway.services().shutdown().await.unwrap();
+    }
+}
+#[tokio::test]
+async fn own_checkpoint_and_relay() {
+    let a = AccountRig::new(CHATGPT, "own").await;
+    let r = &a.rig;
+    let body = json!({"model":"m","input":[{"type":"reasoning","content":[{"text":"private"}]},{"type":"compaction","encrypted_content":moepie_protocol::quirks::codex::local_checkpoint("history")} ]});
+    let res = r
+        .client
+        .post(format!("{}{POST}/compact?x=1", r.url))
+        .bearer_auth("fake-client")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let status = res.status();
+    let text = res.text().await.unwrap();
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(text, SEALED);
+    assert_eq!(r.keys(), ["fake-client"]);
+    assert_eq!(
+        a.network.urls.lock().unwrap()[0],
+        "https://chatgpt.com/backend-api/codex/responses/compact?x=1"
+    );
+    let sent = r.seen.lock().unwrap()[0].1.to_string();
+    assert!(
+        !sent.contains("private") && sent.contains("history"),
+        "{sent}"
+    );
+    assert_eq!(a.host.checkpoints.lock().unwrap()[0].2.provider, "codex");
+    a.settled().await;
+}
+#[tokio::test]
+async fn scoped_pool_keeps_model_and_resigns_compact() {
+    let mut a = AccountRig::new(CHATGPT, "pool").await;
+    a.restrict(&["codex/next"]).await;
+    let r = &a.rig;
+    for path in [POST.to_owned(), format!("{POST}/compact?keep=yes")] {
+        let response = r
+            .client
+            .post(format!("{}{path}", r.url))
+            .bearer_auth("fake-client")
+            .header("chatgpt-account-id", "first")
+            .json(&json!({"model":"m","stream":true,"input":"hello"}))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let text = response.text().await.unwrap();
+        assert_eq!(status, 200, "{text}");
+        if path == POST {
+            assert!(text.contains("response.completed"), "{text}");
+        } else {
+            assert_eq!(text, SEALED);
+        }
+    }
+    assert_eq!(
+        *a.network.urls.lock().unwrap(),
+        [
+            "https://chatgpt.com/backend-api/codex/responses",
+            "https://chatgpt.com/backend-api/codex/responses/compact?keep=yes"
+        ]
+    );
+    assert_eq!(r.keys(), ["sk-fake-next", "sk-fake-next"]);
+    assert!(
+        r.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, b)| b["model"] == "m")
+    );
+    let checkpoints = a.host.checkpoints.lock().unwrap().clone();
+    assert_eq!(checkpoints.len(), 1);
+    assert!(!checkpoints[0].0.is_empty());
+    assert_eq!(checkpoints[0].2.key, "codex@next");
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
+}
+#[tokio::test]
+async fn relay_and_scoped_denials() {
+    let mut a = AccountRig::new(CHATGPT, "").await;
+    let r = &a.rig;
+    let path = "/backend-api/codex/misc/status?x=1";
+    let res = r
+        .client
+        .get(format!("{}{path}", r.url))
+        .header("x-magpie-private", "hidden")
+        .bearer_auth("fake-client")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.text().await.unwrap(), ANSWER);
+    assert_eq!(
+        a.network.urls.lock().unwrap()[0],
+        format!("https://chatgpt.com{path}")
+    );
+    let res = r
+        .client
+        .post(format!("{}{POST}", r.url))
+        .bearer_auth("sk-client")
+        .json(&json!({"model":"m","stream":true,"input":"ok"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(res.text().await.unwrap().contains("response.completed"));
+    assert_eq!(
+        a.network.urls.lock().unwrap()[1],
+        "https://api.openai.com/v1/responses"
+    );
+    assert_eq!(r.keys(), ["fake-client", "sk-client"]);
+    assert_eq!(r.post(POST, json!({})).await.status(), 400);
+    assert_eq!(
+        r.post(&format!("{POST}/compact"), trigger()).await.status(),
+        400
+    );
+    assert_eq!(
+        r.post(POST, json!({"model":"absent/m"})).await.status(),
+        404
+    );
+    a.restrict(&["a/next"]).await;
+    let r = &a.rig;
+    assert_eq!(r.post(path, json!({})).await.status(), 403);
+    assert_eq!(a.network.urls.lock().unwrap().len(), 2);
+    r.gateway.services().shutdown().await.unwrap();
+}
+#[tokio::test]
+async fn merged_and_restricted_lists() {
+    let mut a = AccountRig::new(CHATGPT, "models").await;
+    for (token, expected) in [(false, "cached"), (true, "from-client")] {
+        let r = &a.rig;
+        let req = r.client.get(format!("{}{MODELS}", r.url));
+        let req = if token {
+            req.bearer_auth("fake-client")
+        } else {
+            req
+        };
+        let res = req.send().await.unwrap();
+        assert!(res.headers().contains_key("etag"));
+        let v: Value = serde_json::from_slice(&res.bytes().await.unwrap()).unwrap();
+        let models = v["models"].as_array().unwrap();
+        for slug in [expected, "a/m"] {
+            assert!(models.iter().any(|x| x["slug"] == slug), "{slug} {v}");
+        }
+    }
+    a.restrict(&["a/absent"]).await;
+    let r = &a.rig;
+    let res = r
+        .client
+        .get(format!("{}{MODELS}", r.url))
+        .bearer_auth("fake-client")
+        .send()
+        .await
+        .unwrap();
+    let text = res.text().await.unwrap();
+    assert!(
+        !text.contains("a/m") && !text.contains("from-client") && !text.contains("cached"),
+        "{text}"
+    );
+    assert_eq!(
+        *a.network.urls.lock().unwrap(),
+        [format!("https://chatgpt.com{MODELS}")]
+    );
+    r.gateway.services().shutdown().await.unwrap();
+}
+#[tokio::test]
+async fn socket_routes_the_same_turn() {
+    let a = AccountRig::new(CHATGPT, "").await;
+    let r = &a.rig;
+    let root = r.url.replace("http://", "ws://");
+    assert!(
+        matches!(connect_async(format!("{root}{POST}/other")).await,Err(tokio_tungstenite::tungstenite::Error::Http(e)) if e.status()==426)
+    );
+    let (mut socket, _) = connect_async(format!("{root}{POST}")).await.unwrap();
+    let turn =
+        json!({"type":"response.create","model":"a/m","input":[{"role":"user","content":"hello"}]});
+    socket.send(Message::text(turn.to_string())).await.unwrap();
+    let mut completed = false;
+    for _ in 0..8 {
+        let frame = tokio::time::timeout(Duration::from_secs(6), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if frame.to_text().unwrap().contains("response.completed") {
+            completed = true;
+            break;
+        }
+        assert!(!frame.to_text().unwrap().contains("error"), "{frame}");
+    }
+    assert!(completed);
+    socket.close(None).await.unwrap();
+    assert_eq!(r.keys(), ["sk-fake-first"]);
+    a.settled().await;
+}
