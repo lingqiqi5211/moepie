@@ -158,13 +158,19 @@ pub struct KeepAlive {
     committed: bool,
     last: Option<Instant>,
     // The initial request time until a handover carries an actual delivery.
+    client: Option<Protocol>,
     quiet_since: Option<Instant>,
 }
 const QUIET_LIMIT: Duration = Duration::from_secs(240);
 impl KeepAlive {
+    pub(crate) fn start(&mut self, client: Protocol, started: Instant) {
+        self.client = Some(client);
+        if client == Protocol::Responses {
+            self.quiet_since = Some(started);
+        }
+    }
     pub(crate) fn too_quiet(&self, protocol: Protocol, until: Instant) -> bool {
         protocol == Protocol::Responses
-            && self.committed
             && self
                 .quiet_since
                 .is_some_and(|start| until >= start + QUIET_LIMIT)
@@ -184,7 +190,10 @@ impl KeepAlive {
         )
     }
     fn quiet_deadline(&mut self, rules: &HoldRules) -> Option<Instant> {
-        if !rules.streaming || rules.whole || rules.protocol != Protocol::Responses {
+        if !rules.streaming
+            || rules.whole
+            || self.client.unwrap_or(rules.protocol) != Protocol::Responses
+        {
             return None;
         }
         if let Some(sent) = rules
@@ -201,7 +210,6 @@ impl KeepAlive {
         self.committed
     }
     pub fn mark_open(&mut self) {
-        self.quiet_since.get_or_insert_with(Instant::now);
         self.committed = true;
     }
     /// The route runner may also call this during a queue or send wait.

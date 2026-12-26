@@ -62,6 +62,34 @@ async fn round_waits_for_exhaustion_and_each_members_reset() {
     r.idle();
 }
 #[tokio::test]
+async fn responses_quiet_time_counts_before_the_first_comment() {
+    for native in [false, true] {
+        let r = Rig::configured(
+            &[(8, ""), OK],
+            |p| {
+                p[1].options.patience_seconds = 240;
+                if native {
+                    p[1].endpoints.responses = p[1].endpoints.chat.take();
+                }
+            },
+            false,
+        )
+        .await;
+        tokio::time::pause();
+        let response = r
+            .post(
+                "/v1/responses",
+                json!({"model":"b/m","stream":true,"input":"hello"}),
+            )
+            .await;
+        assert_eq!(response.status(), 503, "native={native}");
+        assert_eq!(r.keys(), ["b1"]);
+        r.idle();
+        tokio::time::resume();
+    }
+}
+
+#[tokio::test]
 async fn budget_expires_across_rounds_not_per_retry() {
     let r = Rig::configured(
         &[SHORT, SHORT, SHORT, SHORT],

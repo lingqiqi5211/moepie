@@ -170,6 +170,9 @@ impl Request {
         pending: Option<Pending>,
         mut alive: hold::KeepAlive,
     ) -> Response {
+        if ask.stream {
+            alive.start(ask.protocol, self.started);
+        }
         let mut order = Order::new(&self);
         let mut last = None;
         let mut local = None;
