@@ -95,24 +95,24 @@ impl Transport {
     {
         self.send_via(turn, None, http).await
     }
-    pub(super) async fn send_via<F>(
+    pub(super) async fn send_via<F, E: From<Failure>>(
         &self,
         turn: Turn<'_>,
         policy: Option<Policy<'_>>,
         http: impl FnOnce(Request) -> F,
-    ) -> Result<Reply, Failure>
+    ) -> Result<Reply, E>
     where
-        F: Future<Output = Result<Response, Failure>>,
+        F: Future<Output = Result<Response, E>>,
     {
         let policy = policy.unwrap_or((self.outbound.as_ref(), ""));
         let mut stop = self.pool.stop.subscribe();
         tokio::select! {
             biased;
-            _=stop.wait_for(|&v|v)=>Err(Failure::Shutdown),
+            _=stop.wait_for(|&v|v)=>Err(Failure::Shutdown.into()),
             result=async {
                 match self.attempt(&turn,policy).await {
                     Ok(reply)=>Ok(reply),
-                    Err(Failure::Policy)=>Err(Failure::Policy),
+                    Err(Failure::Policy)=>Err(Failure::Policy.into()),
                     Err(reason)=>Ok(Reply{response:http(turn.request).await?,sent:Sent::Http(reason)}),
                 }
             }=>result,

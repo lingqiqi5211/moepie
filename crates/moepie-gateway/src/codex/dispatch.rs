@@ -134,23 +134,25 @@ pub(crate) async fn send(
     let http = Dispatch { permit: None, ..*d };
     let key = g.identity.as_ref().map_or("", |who| who.key_id.as_str());
     let policy = d.network.and_then(crate::live::Network::upgrades);
-    let work = p.send_via((transport, policy), key, d.proxy, |req| async {
+    // A failed upgrade permits fallback. Attribute the final HTTP attempt
+    // directly so the runner can distinguish a proxy from a local outage.
+    let work = p.send_via((transport, policy), key, d.proxy, |req| {
         http.execute(&g.client, req, None)
-            .await
-            .map_err(|e| match e {
-                SendError::Timeout => Failure::Timeout,
-                _ => Failure::Network,
-            })
     });
     let reply = tokio::time::timeout_at(d.deadline, work)
         .await
-        .map_err(|_| SendError::Timeout)?
-        .map_err(|e| match e {
-            Failure::Timeout => SendError::Timeout,
-            Failure::Policy | Failure::Shutdown => SendError::Blocked,
-            _ => SendError::Transport,
-        })?;
+        .map_err(|_| SendError::Timeout)??;
     Ok(crate::send::silence_limit(reply.response))
+}
+
+impl From<Failure> for SendError {
+    fn from(err: Failure) -> Self {
+        match err {
+            Failure::Timeout => Self::Timeout,
+            Failure::Policy | Failure::Shutdown => Self::Blocked,
+            _ => Self::Transport,
+        }
+    }
 }
 
 // Give hold ordinary Gemini events. Keep stream failures visible to its

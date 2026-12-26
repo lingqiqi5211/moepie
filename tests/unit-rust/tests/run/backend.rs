@@ -407,6 +407,11 @@ impl moepie_core::catalog::Outbound for Loopback {
         url: &reqwest::Url,
         _: Option<&str>,
     ) -> Result<reqwest::ClientBuilder, moepie_core::catalog::FetchError> {
+        if self.case.starts_with("net-") {
+            self.urls.lock().unwrap().push(format!("upgrade {url}"));
+            let proxy = reqwest::Proxy::all(&self.base).unwrap();
+            return Ok(reqwest::Client::builder().no_proxy().proxy(proxy));
+        }
         self.urls.lock().unwrap().push(format!("denied {url}"));
         Err(moepie_core::catalog::FetchError::Denied)
     }

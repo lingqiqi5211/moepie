@@ -15,6 +15,8 @@ use moepie_gateway::{
 mod backend;
 #[path = "account_http.rs"]
 mod http;
+#[path = "account_last.rs"]
+mod last;
 #[path = "account_outage.rs"]
 mod outage;
 #[path = "account_retry.rs"]
@@ -226,6 +228,7 @@ impl Accounts for Host {
     }
 }
 struct Loopback {
+    case: &'static str,
     base: String,
     client: reqwest::Client,
     urls: Mutex<Vec<String>>,
@@ -233,6 +236,9 @@ struct Loopback {
     proxies: Mutex<Vec<Option<String>>>,
 }
 impl Network for Loopback {
+    fn has_interface(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async { self.case != "net-offline" })
+    }
     fn upgrades(&self) -> Option<(&dyn moepie_core::catalog::Outbound, &str)> {
         Some((self, "pinned"))
     }
@@ -252,6 +258,17 @@ impl Network for Loopback {
             );
             self.proxies.lock().unwrap().push(proxy.map(str::to_owned));
             self.urls.lock().unwrap().push(request.url().to_string());
+            if request
+                .headers()
+                .get("chatgpt-account-id")
+                .is_some_and(|id| id == "first")
+            {
+                match self.case {
+                    "net-proxy" => return Err(NetworkError::Proxy),
+                    "net-offline" => return Err(NetworkError::Connect),
+                    _ => (),
+                }
+            }
             *request.url_mut() = self.base.parse().unwrap();
             tokio::time::timeout_at(deadline, self.client.execute(request))
                 .await
@@ -307,26 +324,34 @@ impl AccountRig {
         });
         let seen = Arc::new(Mutex::new(vec![]));
         let sink = seen.clone();
-        let app = Router::new().fallback(move |h: HeaderMap, bytes: Bytes| {
-            assert!(!h.contains_key("x-magpie-private"));
-            let auth = h
-                .get("authorization")
-                .map_or("", |v| v.to_str().unwrap())
-                .strip_prefix("Bearer ")
-                .unwrap_or_default();
-            let bytes = if h.get("content-encoding").is_some_and(|v| v == "zstd") {
-                zstd::bulk::decompress(&bytes, 1 << 20).unwrap()
-            } else {
-                bytes.to_vec()
-            };
-            let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
-            let first = {
-                let mut lock = sink.lock().unwrap();
-                lock.push((auth.to_owned(), body));
-                lock.len() == 1
-            };
-            async move { upstream_reply(kind, failure, first) }
-        });
+        let app = Router::new().fallback(
+            move |method: axum::http::Method, h: HeaderMap, bytes: Bytes| {
+                let sink = sink.clone();
+                async move {
+                    if method == axum::http::Method::CONNECT {
+                        return reply((502, "proxy unavailable"));
+                    }
+                    assert!(!h.contains_key("x-magpie-private"));
+                    let auth = h
+                        .get("authorization")
+                        .map_or("", |v| v.to_str().unwrap())
+                        .strip_prefix("Bearer ")
+                        .unwrap_or_default();
+                    let bytes = if h.get("content-encoding").is_some_and(|v| v == "zstd") {
+                        zstd::bulk::decompress(&bytes, 1 << 20).unwrap()
+                    } else {
+                        bytes.to_vec()
+                    };
+                    let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+                    let attempt = {
+                        let mut lock = sink.lock().unwrap();
+                        lock.push((auth.to_owned(), body));
+                        lock.len()
+                    };
+                    upstream_reply(kind, failure, attempt == 1)
+                }
+            },
+        );
         let (base, peer) = listen(app).await;
         let client = reqwest::Client::builder()
             .no_proxy()
@@ -335,6 +360,7 @@ impl AccountRig {
             .build()
             .unwrap();
         let network = Arc::new(Loopback {
+            case: failure,
             base: base.clone(),
             client: client.clone(),
             urls: Mutex::default(),
@@ -345,6 +371,7 @@ impl AccountRig {
             &base,
             |ps| {
                 review::providers(failure, ps);
+                last::providers(failure, ps, &base);
                 for p in ps {
                     if failure == "pool" && p.id == "a" {
                         p.id = "codex".into();
@@ -394,8 +421,9 @@ impl AccountRig {
             .await
             .unwrap();
         services.accounts = Some(host.clone());
-        if matches!(failure, "denied" | "shutdown") {
+        if matches!(failure, "denied" | "shutdown" | "net-proxy" | "net-offline") {
             let initial = Arc::new(Loopback {
+                case: "initial",
                 base: base.clone(),
                 client: client.clone(),
                 urls: Mutex::default(),

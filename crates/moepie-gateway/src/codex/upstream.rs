@@ -292,15 +292,15 @@ impl Prepared {
         self.send_via((transport, None), gateway_key, proxy, http)
             .await
     }
-    pub(super) async fn send_via<F>(
+    pub(super) async fn send_via<F, E: From<Failure>>(
         self,
         (transport, policy): (&Transport, Option<super::Policy<'_>>),
         gateway_key: &str,
         proxy: Option<&str>,
         http: impl FnOnce(Request) -> F,
-    ) -> Result<Reply, Failure>
+    ) -> Result<Reply, E>
     where
-        F: Future<Output = Result<Response, Failure>>,
+        F: Future<Output = Result<Response, E>>,
     {
         transport
             .send_via(
