@@ -19,6 +19,7 @@ mod import;
 mod keys;
 mod limits;
 mod network;
+mod oidc;
 mod providers;
 
 #[derive(clap::Subcommand)]
@@ -43,7 +44,7 @@ pub enum Commands {
     },
     /// Manage gateway credentials, scopes and spending limits.
     #[command(
-        after_help = "gateway-key add NAME [--key VALUE | --key -]\ngateway-key issue --ttl DURATION [--name NAME] [--models CSV] [--accounts CSV] [--from ID] [--tokens N] [--cost USD] [--json]\ngateway-key issuer <id> [on|off]\ngateway-key limit ID [list|off|reset [N]|remove N|[add] day|week|month|Nd|Nh [--tokens N] [--cost USD] [--cache-reads]]"
+        after_help = "gateway-key add NAME [--key VALUE | --key -]\ngateway-key issue --ttl DURATION [--name NAME] [--models CSV] [--accounts CSV] [--from ID] [--tokens N] [--cost USD] [--json]\ngateway-key issuer <id> [on|off]\ngateway-key oidc [list] | remove RULE_ID\ngateway-key oidc add --key ID [--repo OWNER/NAME] [--owner OWNER] [--ref REF] [--environment NAME] [--claim NAME=VALUE ...] [--issuer URL] [--audience AUD] [--ttl DURATION]\ngateway-key limit ID [list|off|reset [N]|remove N|[add] day|week|month|Nd|Nh [--tokens N] [--cost USD] [--cache-reads]]"
     )]
     GatewayKey {
         #[command(subcommand)]

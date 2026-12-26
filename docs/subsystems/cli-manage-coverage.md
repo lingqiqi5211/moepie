@@ -18,10 +18,10 @@ interception, direct link dispatch and redaction of parser errors.
 | `provider rm`, `remove`, `delete`, `off`, `on`, `listed` | id, listed requires yes/no | 0/1 | providers.rs |
 | `provider models`, `refresh`, `fetch` | id, models also takes ids, +id -id changes, all, none or best | 0/1 | providers.rs, network.rs |
 | `provider test` | id [--as codex or claude-code] [model …] | 0/1 | network.rs |
-| `provider refresh-every`, `auto-include` | id [duration or off], id [rules … or none] | 0/1 | fields.rs |
-| `provider budget`, `budgets`, `queue` | id [day/week/month amount or off], id [length [seconds]] | 0/1 | fields.rs |
-| `provider rpm`, `first-token`, `at-once`, `accounts-at-once` | id [n or off], at-once also takes default | 0/1 | fields.rs |
-| `provider quota-rest`, `rest-cap` | id [duration, default, off], quota-rest also takes until HH:MM[+hh:mm] | 0/1 | fields.rs |
+| `provider refresh-every`, `auto-include` | id [duration or off], id [rules … or none] | 0/1 | controls.rs |
+| `provider budget`, `budgets`, `queue` | id [day/week/month amount or off], id [length [seconds]] | 0/1 | controls.rs |
+| `provider rpm`, `first-token`, `at-once`, `accounts-at-once` | id [n or off], at-once also takes default | 0/1 | controls.rs |
+| `provider quota-rest`, `rest-cap` | id [duration, default, off], quota-rest also takes until HH:MM[+hh:mm] | 0/1 | controls.rs |
 | `import` | [-y or --yes] magpie://import?… or https://usemagpie.ai/import#… | 0/1 | import.rs, core providers |
 | `gateway-key`, `gateway-key list` | none | 0/1 | keys.rs |
 | `gateway-key add`, `rotate`, `remove` | name [--key value or --key -], rotate/remove take id | 0/1 | keys.rs |
@@ -65,11 +65,14 @@ headers. No 0.1 shape is read. `provider set ID id=...` returns 1 before any
 edit until T4-1 can coordinate the agent, group and key references. Reseating
 agents after removal or disablement also belongs to T4-1. T3 owns live currency
 rates. Without a learned rate, CNY budgets fail and usage estimates use 7.2.
-OIDC commands follow in batch 2 with the shared `access::oidc` store.
+OIDC commands use the shared `access::oidc` store. The CLI lists an unusable
+entry with its problem and a removal handle tied to that exact file revision.
+A new listing is required after another writer edits the file.
 
 ## Test map
 
-Names on the right are in `tests/unit-rust/tests/cli_manage.rs` unless a file
+Names on the right are in `tests/unit-rust/tests/cli_manage.rs` or its
+`cli_manage/` modules unless a file
 or follow-up task is named. A mapping identifies the scenario, including
 partial coverage where a real service would be required.
 
@@ -79,7 +82,7 @@ partial coverage where a real service would be required.
 | `TestGatewayKeyModelsCLI`, `TestGatewayKeyAccountsCLI`, `TestGatewayKeyQuotasCLI`, `TestGatewayKeyIssueCLI` | `issue_requires_a_live_issuer_and_cannot_expand_its_scope` |
 | `TestGatewayKeyLimitCLI`, `TestGatewayKeySeveralLimitsCLI` | `limits_replace_by_window_and_reset_only_the_requested_slot` |
 | `TestGatewayKeyListWithReadOnlyMigration` | T1-8 owns legacy data migration |
-| `TestGatewayKeyOIDCCLI` | Batch 2, shared rule store |
+| `TestGatewayKeyOIDCCLI` | `oidc_commands::github_issuance_defaults_and_ordered_claims`, `oidc_commands::bad_flags_and_scopes_leave_no_rule_file`, `oidc_commands::removal_handles_cannot_delete_a_different_broken_entry` |
 | `TestProviderSetFree`, `TestProviderRoutingPair`, `TestRPMCmd`, `TestAtOnceCmd`, `TestFirstTokenCmd`, `TestQuotaRestUntil`, `TestRestCapCmd`, `TestRestMinutes` | `provider_fields_and_controls_keep_stable_ids_and_reject_partial_edits`, `provider_timing_and_decision_fields` |
 | `TestProviderSetBalanceMethod`, `TestProviderUserAgentPair`, `TestProviderCompactionPair`, `TestBudgetCmd` | `provider_options_survive_one_edit_and_reset_without_wiping_other_fields` |
 | `TestProvidersCmdSaysUnreadable` | `icons_wait_for_validation_and_unreadable_files_stay_intact` |

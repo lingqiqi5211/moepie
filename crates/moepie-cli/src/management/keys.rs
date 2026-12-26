@@ -1,4 +1,4 @@
-use super::{Context, duration, invalid, limits, safe, secret};
+use super::{Context, duration, invalid, limits, oidc, safe, secret};
 use crate::failure;
 use moepie_core::{
     access::{self, AccountRef, Accounts, Edit, Issue, Key, KeyStore, NewKey},
@@ -41,6 +41,11 @@ pub enum Action {
     Issuer {
         id: String,
         state: Option<Switch>,
+    },
+    /// Manage rules for issuing short-lived keys to CI jobs.
+    Oidc {
+        #[command(subcommand)]
+        command: Option<oidc::Action>,
     },
     /// Show limits, reset or remove a numbered limit, or set a window.
     Limit(limits::Arguments),
@@ -192,6 +197,7 @@ impl Action {
                 let c = store.add(&name, kind).map_err(io::Error::other)?;
                 return Ok(format!("{}\n", c.secret()));
             }
+            Self::Oidc { command } => return command.unwrap_or(oidc::Action::List).run(ctx.root),
             Self::Issue(grant) => return grant.issue(ctx, &store),
             _ => (),
         }

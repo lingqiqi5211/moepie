@@ -82,6 +82,8 @@ fn parser_hides_private_input_and_never_falls_back() {
 }
 #[path = "cli_manage/keys.rs"]
 mod key_commands;
+#[path = "cli_manage/oidc.rs"]
+mod oidc_commands;
 
 #[test]
 fn provider_fields_and_controls_keep_stable_ids_and_reject_partial_edits() {

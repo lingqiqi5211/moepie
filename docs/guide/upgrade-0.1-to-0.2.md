@@ -49,5 +49,9 @@ same record, read it again before retrying the change.
   leaves the saved provider in place. Retry with `provider refresh ID`.
 - `provider test --as claude-code` exits with an error until the gateway can
   capture sanitized client headers. It will not read 0.1 client data.
+- `gateway-key oidc list` shows the reason an invalid rule cannot be used.
+  Copy its full `@` identifier to `gateway-key oidc remove` to delete it. The
+  identifier expires whenever the rule file changes. List the rules again
+  before removing another invalid entry. Valid rules keep their original IDs.
 - Set provider budgets in USD until a learned exchange rate is available.
   Currency retrieval belongs to the exchange-rate work in T3.
