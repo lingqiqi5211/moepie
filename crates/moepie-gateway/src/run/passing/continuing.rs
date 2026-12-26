@@ -105,7 +105,7 @@ pub(super) fn open(
     run: Request,
     lane: &Lane<'_>,
     ask: &Ask<'_>,
-    order: Order,
+    mut order: Order,
 ) -> Response {
     let Ready {
         pass,
@@ -117,6 +117,15 @@ pub(super) fn open(
     let p = prepared.delivery;
     let codec =
         crate::translate::continuation(ask, p.dest, (p.tools, p.repairs, p.zen_free), p.provider);
+    // The opening response consumed the original receiver. From here the
+    // client body owns both the comment channel and the in-flight read.
+    let (mut alive, comments) = hold::KeepAlive::channel();
+    if ask.protocol == Protocol::Gemini {
+        alive.comments = Default::default();
+    }
+    order.comments = alive.comments.clone();
+    alive.start(ask.protocol, run.started);
+    alive.mark_open();
     let route = Route {
         candidate: lane.c.clone(),
         provider: p.provider.clone(),
@@ -129,9 +138,6 @@ pub(super) fn open(
         betas: edits.betas().to_vec(),
         order,
     };
-    let mut alive = hold::KeepAlive::default();
-    alive.start(ask.protocol, run.started);
-    alive.mark_open();
     let reply = Box::new(Reply {
         first: run.attempt,
         alive,
@@ -148,13 +154,16 @@ pub(super) fn open(
     });
     let body = stream::unfold(reply, |mut reply| async move {
         let chunk = reply.next().await?;
-        Some((Ok::<_, Infallible>(chunk), reply))
+        Some((Ok::<_, Infallible>(Bytes::from(chunk)), reply))
+    });
+    let comments = stream::unfold(comments, |mut rx| async move {
+        Some((Ok::<_, Infallible>(rx.recv().await?), rx))
     });
     let response = Response::builder()
         .status(status)
         .header(CONTENT_TYPE, "text/event-stream")
         .header("cache-control", "no-cache")
-        .body(Body::from_stream(body))
+        .body(Body::from_stream(stream::select(body, comments)))
         .unwrap();
     match p.pending {
         Some(pending) => pending.capture(response, None),
@@ -223,9 +232,6 @@ impl Reply {
         if recoverable && let Some(plan) = self.transcript.plan(r.rules(), r.wire, &r.base, &error)
         {
             self.pending = Some((plan, error));
-            if r.client != Protocol::Gemini {
-                out.extend_from_slice(b": keepalive\n\n");
-            }
         } else {
             self.failed(error, out);
         }
@@ -343,12 +349,18 @@ impl Reply {
             r.backend.prefix_api();
         }
         let up = r
-            .backend
-            .send(
-                (&run.g, &run.dispatch(c, rules.first_wait)),
-                &r.provider,
-                (bytes.clone(), None),
-                (r.wire == Protocol::Messages).then_some(&r.betas[..]),
+            .order
+            .comments
+            .wait(
+                r.client,
+                run.started,
+                true,
+                r.backend.send(
+                    (&run.g, &run.dispatch(c, rules.first_wait)),
+                    &r.provider,
+                    (bytes.clone(), None),
+                    (r.wire == Protocol::Messages).then_some(&r.betas[..]),
+                ),
             )
             .await;
         match run.receive(up, rules, alive, (&r.provider, r.client)).await {

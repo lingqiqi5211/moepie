@@ -247,6 +247,97 @@ async fn continuation_quiet_limit_uses_last_delivered_text_not_comments() {
 }
 
 #[tokio::test]
+async fn continuation_comments_during_headers_and_first_frame_share_one_clock() {
+    for gemini in [false, true] {
+        let (headers, waiting) = tokio::sync::oneshot::channel();
+        let (frame, body) = tokio::sync::oneshot::channel();
+        let gates = Arc::new(Mutex::new(Some((waiting, body))));
+        let (reached, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (url, server) = listen(Router::new().fallback(move || {
+            let step = if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                None
+            } else {
+                Some(gates.lock().unwrap().take().unwrap())
+            };
+            let reached = reached.clone();
+            async move {
+                let Some((headers, frame)) = step else {
+                    return reply(START);
+                };
+                reached.send(()).unwrap();
+                let _ = headers.await;
+                let stream = futures_util::stream::once(async move {
+                    reached.send(()).unwrap();
+                    let _ = frame.await;
+                    Ok::<_, std::io::Error>(FINISH.1)
+                });
+                Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from_stream(stream))
+                    .unwrap()
+            }
+        }))
+        .await;
+        let mut r = Rig::configured(
+            &[],
+            |p| {
+                p[1].endpoints.chat = None;
+                p[1].endpoints.anthropic = Some(url);
+            },
+            false,
+        )
+        .await;
+        r.tasks.push(server);
+        let _clock = frozen();
+        let mut response = if gemini {
+            r.post(
+                "/v1beta/models/b/m:streamGenerateContent?alt=sse",
+                json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}]}),
+            )
+            .await
+        } else {
+            r.post("/v1/responses", responses()).await
+        };
+        let content = Arc::new(Mutex::new(String::new()));
+        let received = content.clone();
+        let task = tokio::spawn(async move {
+            while let Some(chunk) = response.chunk().await.unwrap() {
+                received
+                    .lock()
+                    .unwrap()
+                    .push_str(&String::from_utf8_lossy(&chunk));
+            }
+        });
+        patience::until(|| {
+            content.lock().unwrap().contains("hello")
+                && r.gateway.admission().lanes().values().all(|l| l.busy == 0)
+        })
+        .await;
+        tokio::time::advance(Duration::from_millis(1002)).await;
+        patience::until(|| !rx.is_empty()).await;
+        rx.recv().await.unwrap();
+        tokio::time::advance(Duration::from_millis(2002)).await;
+        let comments = || content.lock().unwrap().matches(": keepalive\n").count();
+        if !gemini {
+            patience::until(|| comments() == 1).await;
+        }
+        headers.send(()).unwrap();
+        patience::until(|| !rx.is_empty()).await;
+        tokio::time::advance(Duration::from_millis(5002)).await;
+        if !gemini {
+            patience::until(|| comments() == 2).await;
+        }
+        frame.send(()).unwrap();
+        patience::until(|| task.is_finished()).await;
+        task.await.unwrap();
+        assert_eq!(comments(), if gemini { 0 } else { 2 });
+        assert!(content.lock().unwrap().contains("world"));
+        r.idle();
+    }
+}
+
+#[tokio::test]
 async fn two_cuts_keep_one_response_and_one_usage_total() {
     let r = messages(&[(400, "max_tokens limit 512"), START, HALF, FINISH]).await;
     let text = wait_for(
