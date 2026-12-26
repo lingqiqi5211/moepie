@@ -63,8 +63,10 @@ impl Request {
                     ask.protocol,
                 )
             })?;
+        let mut provider = ProviderSettings::new("codex");
+        provider.proxy = crate::codex::backend::proxy(&self.frame).map(str::to_owned);
         let candidate = Candidate {
-            provider: Arc::new(ProviderSettings::new("codex")),
+            provider: Arc::new(provider),
             credential: Credential::Account {
                 id: "client".into(),
                 agent: "codex".into(),

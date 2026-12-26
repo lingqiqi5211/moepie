@@ -183,6 +183,12 @@ pub(crate) async fn handler(
     }
 }
 
+// ViaSignedIn prefers the signed-in account's proxy. The current host
+// exposes only provider proxies, so use that fallback for every direct path.
+pub(crate) fn proxy(frame: &Frame) -> Option<&str> {
+    frame.generation.providers.get("codex")?.proxy.as_deref()
+}
+
 async fn upstream_request(
     g: &Gateway,
     frame: &Frame,
@@ -201,7 +207,7 @@ async fn upstream_request(
         peer: None,
         health: &g.listener.health,
         network: frame.network.as_deref(),
-        proxy: None,
+        proxy: proxy(frame),
         deadline: tokio::time::Instant::now() + Duration::from_secs(60),
         permit: None,
     };
