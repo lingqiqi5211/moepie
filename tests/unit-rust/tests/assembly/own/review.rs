@@ -315,6 +315,54 @@ async fn current_provider_billing() {
     s.end().await;
 }
 
+#[tokio::test]
+async fn usage_requests_compare_wire_names_after_reload() {
+    use moepie_core::{
+        clock::TimeZone,
+        usage::{Record, SqliteLedger},
+    };
+    let h = shared();
+    let db = SqliteLedger::open(&h.home().join("v2")).unwrap();
+    for served in ["original", "wire-original", "another"] {
+        let row = Record {
+            agent: "test".into(),
+            provider: "one".into(),
+            model: "local".into(),
+            served: served.into(),
+            status: 200,
+            input: 8,
+            output: 2,
+            ..Record::start(SystemClock.now(), &TimeZone::UTC)
+        };
+        db.try_append(row.recorded().unwrap()).unwrap();
+    }
+    db.close().unwrap();
+    let s = TestServer::start(&h, environment()).await;
+    let rows = async || {
+        let v = reply(s.request(Method::GET, "/v1/magpie/usage/requests"), 200).await;
+        let rows = v["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        rows.iter()
+            .filter(|r| r["swapped"] == true)
+            .map(|r| r["served"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rows().await.len(), 3);
+    let file = GatewayFile::open(h.home()).unwrap();
+    let old = file.snapshot();
+    let mut cfg = old.settings.clone();
+    cfg.preferences
+        .model_ids
+        .insert("one/local".into(), "original".into());
+    cfg.preferences
+        .model_wires
+        .insert("one/*".into(), "wire-*".into());
+    file.replace(&old.revision(), cfg).unwrap();
+    s.runtime.reload().unwrap();
+    assert_eq!(rows().await, [json!("another")]);
+    s.end().await;
+}
+
 // The summary counts both IDs as one model. Request rows keep the ID used.
 #[tokio::test]
 async fn usage_alias_in_summary_only() {

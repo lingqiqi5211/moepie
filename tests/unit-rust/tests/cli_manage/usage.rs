@@ -73,6 +73,59 @@ fn alias_chains_resolve_once_and_cycles_leave_the_original_spelling() {
 }
 
 #[test]
+fn swapped_compares_the_actual_wire_and_original_listed_names() {
+    let s = fixture();
+    let gateway = GatewayFile::open(s.home()).unwrap();
+    let doc = gateway.snapshot();
+    let mut settings = doc.settings.clone();
+    let prefs = &mut settings.preferences;
+    prefs
+        .model_ids
+        .insert("relay/local".into(), "original".into());
+    prefs.model_wires.insert("relay/*".into(), "wire-*".into());
+    prefs
+        .model_wires
+        .insert("relay/alpha".into(), "deployment".into());
+    prefs
+        .set_usage_alias("local", Some("summary-only"))
+        .unwrap();
+    gateway.replace(&doc.revision(), settings).unwrap();
+    let pairs = [
+        ("local", "original"),
+        ("local", "wire-original"),
+        ("alpha", "deployment"),
+        ("alpha", "different"),
+    ];
+    record(
+        &s,
+        pairs.iter().enumerate().map(|(i, (model, served))| Record {
+            model: model.to_string(),
+            served: served.to_string(),
+            ..sample(i as u64, "blue")
+        }),
+    );
+    let csv = invoke(&s, "usage --csv all");
+    let col = CSV_HEADER.iter().position(|&v| v == "swapped").unwrap();
+    let mut flags = csv
+        .lines()
+        .skip(1)
+        .map(|l| l.split(',').nth(col).unwrap())
+        .collect::<Vec<_>>();
+    flags.sort();
+    assert_eq!(flags, ["false", "false", "false", "true"]);
+    assert!(!csv.contains("summary-only"));
+}
+#[test]
+fn empty_latest_key_labels_fall_back_to_ids_like_legacy_summary() {
+    let s = fixture();
+    let mut newer = sample(0, "blue");
+    newer.provider_key_name.clear();
+    newer.caller_key_name.clear();
+    record(&s, [sample(1, "blue"), newer]);
+    let text = invoke(&s, "usage all");
+    assert!(text.contains("k-test") && text.contains("c-test"), "{text}");
+}
+#[test]
 fn usage_aliases_leave_routes_prices_exports_and_persisted_ids_intact() {
     let s = fixture();
     seed(&s);

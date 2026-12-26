@@ -1,7 +1,52 @@
 //! Presentation names for reports. These do not rewrite catalog or ledger IDs.
 use super::UsageNames;
 use crate::catalog::{Preferences, same_model};
-use std::collections::{BTreeMap, HashSet};
+use crate::gateway_settings::GatewaySettings;
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
+
+struct ReportNames {
+    settings: Arc<GatewaySettings>,
+    aliases: Aliases,
+}
+
+impl super::UsageView {
+    /// Compare wire names even on raw exports. Report aliases remain a
+    /// presentation choice and never participate in the comparison.
+    pub fn reporting_names(
+        settings: &Arc<GatewaySettings>,
+        summaries: bool,
+    ) -> Arc<dyn UsageNames> {
+        let aliases = if summaries {
+            Aliases::new(&settings.preferences.usage_aliases)
+        } else {
+            Aliases::default()
+        };
+        Arc::new(ReportNames {
+            settings: settings.clone(),
+            aliases,
+        })
+    }
+}
+
+impl UsageNames for ReportNames {
+    fn alias<'a>(&'a self, model: &'a str) -> &'a str {
+        self.aliases.alias(model)
+    }
+    fn wire_name<'a>(&'a self, provider: &str, model: &'a str, _: &str) -> Cow<'a, str> {
+        self.settings.preferences.upstream(provider, model).into()
+    }
+    fn listed(&self, provider: &str, model: &str) -> Option<&str> {
+        self.settings
+            .preferences
+            .model_ids
+            .get(&format!("{provider}/{model}"))
+            .map(|id| id.trim())
+    }
+}
 
 #[derive(Default)]
 pub struct Aliases {

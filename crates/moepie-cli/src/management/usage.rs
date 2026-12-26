@@ -5,7 +5,7 @@ use crate::failure;
 use moepie_core::{
     clock::{TimeZone, Timestamp},
     gateway_settings::GatewaySettings,
-    usage::{Aliases, Filter, Group, SqliteLedger, Summary, Totals, UsageView},
+    usage::{Filter, Group, SqliteLedger, Summary, Totals, UsageView},
 };
 use std::{
     io::{self, Write},
@@ -118,14 +118,10 @@ impl Options {
         filter.provider_account = self.account.filter(|s| !s.is_empty());
         let frame = ctx.frame()?;
         let generation = &frame.generation;
-        let mut view = UsageView {
+        let view = UsageView {
             prices: generation.prices.clone(),
-            ..Default::default()
+            names: UsageView::reporting_names(&generation.settings, !self.csv),
         };
-        if !self.csv {
-            view.names =
-                std::sync::Arc::new(Aliases::new(&generation.settings.preferences.usage_aliases));
-        }
         let db = SqliteLedger::reporting(&ctx.root.join("v2"), view);
         let unavailable = |_| failure(1, "Cannot read the usage ledger");
         if self.csv {

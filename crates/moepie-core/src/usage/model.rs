@@ -95,12 +95,12 @@ impl super::Record {
 
     pub fn swapped(&self, names: &dyn super::UsageNames) -> bool {
         let served = self.served.trim();
-        let sent = if self.source.is_empty() {
-            names.sent(self.price_id(), &self.model, &self.effort)
+        let expected = if self.source.is_empty() {
+            names.wire_name(self.price_id(), &self.model, &self.effort)
         } else {
-            &self.model
-        }
-        .trim();
+            self.model.as_str().into()
+        };
+        let sent = expected.trim();
         if served.is_empty()
             || sent == served
             || sent.starts_with("group/")

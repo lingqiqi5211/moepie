@@ -26,6 +26,14 @@ pub trait UsageNames: Send + Sync + std::panic::RefUnwindSafe {
     fn sent<'a>(&'a self, _provider: &str, model: &'a str, _effort: &str) -> &'a str {
         model
     }
+    fn wire_name<'a>(
+        &'a self,
+        provider: &str,
+        model: &'a str,
+        effort: &str,
+    ) -> std::borrow::Cow<'a, str> {
+        self.sent(provider, model, effort).into()
+    }
     fn listed(&self, _provider: &str, _model: &str) -> Option<&str> {
         None
     }
