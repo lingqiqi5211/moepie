@@ -3,6 +3,7 @@
 
 mod cache;
 mod decision;
+pub mod edit;
 mod schedule;
 pub use cache::{LiveCache, MetadataCache, SourcesResult};
 pub use schedule::{FIRST_LIST_CHECK, LIST_CHECK, METADATA_CHECK, Schedule, refresh_interval};

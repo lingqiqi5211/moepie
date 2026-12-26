@@ -379,6 +379,27 @@ impl PriceBook {
         listed.cloned()
     }
 }
+impl Preferences {
+    /// Use the same validation as the price book before accepting an override.
+    pub fn set_price(
+        &mut self,
+        key: &str,
+        price: Option<serde_json::Value>,
+    ) -> Result<(), &'static str> {
+        let bad = "Invalid model price or tier threshold";
+        if let Some(price) = price {
+            let raw = serde_json::value::to_raw_value(&price).map_err(|_| bad)?;
+            if key == "*/*" || decode(raw.get(), "", true).is_none() {
+                return Err(bad);
+            }
+            self.model_prices.insert(key.into(), raw);
+        } else {
+            self.model_prices.remove(key).ok_or("No price to reset")?;
+        }
+        Ok(())
+    }
+}
+
 impl PriceLookup for PriceBook {
     fn price(&self, provider: &str, model: &str, at: Timestamp) -> Option<Price> {
         let pid = if self.providers.contains_key(provider) {
