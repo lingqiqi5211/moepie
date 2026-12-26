@@ -63,7 +63,7 @@ impl Paths {
     /// Read-only resolution. Callers must still recover before opening stores.
     pub fn data_root(&self) -> io::Result<PathBuf> {
         self.environment()
-            .and_then(|e| e.data_root())
+            .and_then(|e| e.data().map(|(root, _)| root))
             .map_err(io::Error::other)
     }
     pub fn environment(&self) -> Result<Environment> {

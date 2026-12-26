@@ -1,0 +1,415 @@
+//! Only this test executable can be the child. Its launch environment is
+//! cleared, its host is fake, and it binds loopback port zero. No vendor IO.
+#[path = "migrate/support.rs"]
+mod support;
+use moepie_cli::{
+    Command,
+    args::Tls,
+    finish,
+    platform::{Facts, linux},
+    serve,
+    startup::Installation,
+};
+use moepie_core::{
+    access,
+    migrate::{Data, Environment, Stage, standard_steps},
+    usage::{Ledger, SqliteLedger},
+};
+use moepie_unit_tests::TestSandbox;
+use std::{
+    fs, io,
+    path::Path,
+    process::{ExitCode, Stdio},
+    sync::Arc,
+    time::Duration,
+};
+use support::Control;
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    time::timeout,
+};
+
+fn install<'a>(paths: &'a Environment, host: &'a Control) -> Installation<'a> {
+    Installation {
+        paths,
+        host,
+        progress: host,
+        steps: standard_steps(),
+    }
+}
+
+#[test]
+fn missing_registry_never_converts_an_old_tree() {
+    let (_temp, env) = support::sandbox("standard");
+    let host = Control::default();
+    let mut app = install(&env, &host);
+    app.steps = &[];
+    let (root, data) = env.data().unwrap();
+    assert_eq!(data, Data::Legacy);
+    let before = support::image(&root);
+    assert!(app.open().err().unwrap().to_string().contains("0.1.x"));
+    assert!(
+        app.explicit(&Command::ImportLegacy { check: false })
+            .unwrap_err()
+            .to_string()
+            .contains("0.1.x")
+    );
+    assert!(!host.stopped.get());
+    assert_eq!(support::image(&root), before);
+}
+
+#[test]
+fn interruption_is_recovered_before_admission() {
+    let (_temp, env) = support::sandbox("standard");
+    let host = Control::default();
+    let root = env.data_root().unwrap();
+    let journal = root.with_file_name("moepie.moepie-upgrade.json");
+    fs::write(&journal, br#"{"id":"00000000000000000000000000000000","rollback":false,"startup":[0],"log":true,"publishing":false,"snapshot":null}"#).unwrap();
+    let error = install(&env, &host).open().err().unwrap();
+    assert!(error.to_string().contains("recovered"), "{error}");
+    assert_eq!(&*host.stages.borrow(), &[Stage::Recover]);
+    assert!(!root.join("v2").exists());
+    assert!(!journal.exists());
+}
+
+#[test]
+fn runtime_rechecks_migration_state_and_refuses_damaged_stores() {
+    let (_tmp, env) = support::sandbox("standard");
+    let host = Control::default();
+    let app = install(&env, &host);
+    let root = env.data_root().unwrap();
+    assert!(app.migration().admit(&env, &root, Data::Empty).is_err());
+    assert!(app.migration().admit(&env, &root, Data::Legacy).is_err());
+    fs::create_dir(root.join("v2")).unwrap();
+    fs::write(root.join("v2/gateway.json"), "broken").unwrap();
+    assert!(app.open().is_err());
+    assert_eq!(fs::read(root.join("v2/gateway.json")).unwrap(), b"broken");
+    for file in ["moepie-upgraded.json", "v2/migration.json"] {
+        fs::write(root.join(file), "{}").unwrap();
+        assert_eq!(env.data(), Err(moepie_core::migrate::Error::Conflict));
+        fs::remove_file(root.join(file)).unwrap();
+    }
+}
+
+#[test]
+fn environment_and_loopback_discovery() {
+    let get = |key| {
+        Ok(match key {
+            "MAGPIE_TLS_CERT" => "env.pem",
+            "MAGPIE_TLS_KEY" => "env.key",
+            "MAGPIE_ADDR" => "[::1]:0",
+            "MAGPIE_PUBLIC_URL" => "https://test.invalid",
+            "MAGPIE_ALLOW_IPS" => "192.0.2.1",
+            "MAGPIE_TRUST_PROXY" => " True ",
+            _ => panic!(),
+        }
+        .to_owned())
+    };
+    let opts = Tls {
+        tls_cert: Some("cli.pem".into()),
+        tls_key: None,
+    };
+    let env = serve::environment(
+        opts,
+        Facts {
+            hostname: " test.example.com\n".into(),
+            memory: 123,
+        },
+        get,
+    )
+    .unwrap();
+    assert_eq!(
+        (env.cert.as_str(), env.key.as_str()),
+        ("cli.pem", "env.key")
+    );
+    assert_eq!(env.hostname, "test");
+    assert_eq!(env.addr, "[::1]:0");
+    assert_eq!(env.memory, 123);
+    assert!(env.trust_proxy);
+    assert_eq!(env.allow_ips, "192.0.2.1");
+    assert_eq!(env.public_url, "https://test.invalid");
+    for (name, value) in [
+        ("MAGPIE_TLS_CERT", "orphan"),
+        ("MAGPIE_TLS_KEY", "key"),
+        ("MAGPIE_ADDR", "invalid"),
+    ] {
+        assert!(
+            serve::environment(Tls::default(), Facts::default(), |k| Ok(if k == name {
+                value.into()
+            } else {
+                String::new()
+            }))
+            .is_err()
+        );
+    }
+    for value in [
+        "", " TrUE ", "yes", "0", "false", "1", "TRUE", "t", "T", "true",
+    ] {
+        let env = serve::environment(
+            Tls::default(),
+            Facts {
+                hostname: "a".repeat(65),
+                memory: 0,
+            },
+            |k| {
+                Ok(if k == "MAGPIE_TRUST_PROXY" {
+                    value.into()
+                } else {
+                    String::new()
+                })
+            },
+        )
+        .unwrap();
+        assert!(env.hostname.is_empty());
+        assert_eq!(
+            env.trust_proxy,
+            matches!(value, "1" | "TRUE" | "t" | "T" | "true")
+        );
+    }
+    let home = TestSandbox::new();
+    fs::write(home.path("settings.json"), br#"{"port":12401}"#).unwrap();
+    assert_eq!(
+        serve::probe_addr("", Some(home.home())).unwrap().port(),
+        12401
+    );
+    for name in ["localhost:0", "0.0.0.0:0", ":0"] {
+        assert_eq!(
+            serve::probe_addr(name, None).unwrap().to_string(),
+            "127.0.0.1:0"
+        );
+    }
+    assert!(serve::probe_addr("192.0.2.1:1", None).is_err());
+}
+
+#[test]
+fn physical_and_cgroup_limits() {
+    let home = TestSandbox::new();
+    for name in [
+        "proc/self",
+        "proc/sys/kernel",
+        "sys/fs/cgroup/a/b",
+        "sys/fs/cgroup/memory",
+    ] {
+        fs::create_dir_all(home.path(name)).unwrap();
+    }
+    let put = |file, value| fs::write(home.path(file), value).unwrap();
+    put("proc/meminfo", "MemTotal: 20 kB\n");
+    put("proc/sys/kernel/hostname", "local.example\n");
+    let facts = || linux(home.home());
+    assert_eq!(facts().memory, 20480);
+    assert_eq!(facts().hostname, "local.example\n");
+    put("proc/self/cgroup", "0::/a/b\n");
+    put("sys/fs/cgroup/a/memory.max", "10000");
+    put("sys/fs/cgroup/a/b/memory.max", "max");
+    put("sys/fs/cgroup/a/b/memory.high", "9000");
+    assert_eq!(facts().memory, 9000);
+    put("sys/fs/cgroup/a/b/memory.high", "0");
+    assert_eq!(facts().memory, 10000);
+    put("proc/self/cgroup", "1:cpu,memory:/unknown");
+    put("sys/fs/cgroup/memory/memory.limit_in_bytes", "3000");
+    assert_eq!(facts().memory, 3000);
+}
+
+fn child() -> io::Result<()> {
+    let paths = moepie_cli::paths()?
+        .environment()
+        .map_err(io::Error::other)?;
+    let host = Control::default();
+    let (runtime, _lease) = install(&paths, &host).open()?;
+    let mut env = serve::environment(Tls::default(), Facts::default(), serve::variables)?;
+    assert_eq!(env.addr, "127.0.0.1:0");
+    env.metadata = Some("http://127.0.0.1:0/disabled".into());
+    env.wsl = Some(Arc::new(|| Ok(Default::default())));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    #[cfg(unix)]
+    return rt.block_on(serve::run(runtime, env));
+    #[cfg(windows)]
+    {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        std::thread::spawn(move || {
+            let mut buf = String::new();
+            io::stdin().read_line(&mut buf).unwrap();
+            assert_eq!(buf.trim(), "interrupt");
+            tx.blocking_send(130).unwrap();
+        });
+        rt.block_on(moepie_cli::signals::drain(false, rx, |stop| {
+            serve::listen(runtime, env, stop)
+        }))
+    }
+}
+
+#[test]
+fn helper_program() -> ExitCode {
+    match moepie_unit_tests::role().as_deref() {
+        Some("cli-listener") => {
+            let status = finish(child());
+            for code in [1, 130, 143] {
+                if status == ExitCode::from(code) {
+                    std::process::exit(code.into());
+                }
+            }
+            status
+        }
+        Some("second-signal") => {
+            let (tx, rx) = tokio::sync::mpsc::channel(2);
+            tx.try_send(130).unwrap();
+            tx.try_send(143).unwrap();
+            let result =
+                tokio::runtime::Runtime::new()
+                    .unwrap()
+                    .block_on(moepie_cli::signals::drain(false, rx, |_| {
+                        std::future::pending()
+                    }));
+            finish(result)
+        }
+        _ => ExitCode::SUCCESS,
+    }
+}
+
+const LIMIT: Duration = Duration::from_secs(15);
+#[tokio::test]
+async fn second_signal_bypasses_stalled_save() {
+    let child = TestSandbox::new()
+        .helper("second-signal")
+        .output(LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(child.status.code(), Some(143));
+}
+
+fn leases(root: &Path) -> usize {
+    fs::read_dir(root.join(".moepie-runtime"))
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("run-")
+        })
+        .count()
+}
+
+async fn cycle(home: &TestSandbox) {
+    let command = || {
+        home.helper("cli-listener")
+            .env("MAGPIE_ADDR", "127.0.0.1:0")
+    };
+    let root = home.path(".config/moepie");
+    let mut process = command()
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(process.stderr.take().unwrap()).lines();
+    let at = timeout(LIMIT, async {
+        let mut errors = vec![];
+        while let Some(line) = lines.next_line().await.unwrap() {
+            if let Some(s) = line.strip_prefix("gateway listening on http://") {
+                return s.parse::<std::net::SocketAddr>().unwrap();
+            }
+            errors.push(line);
+        }
+        panic!("listener stopped: {errors:?}");
+    })
+    .await
+    .unwrap();
+    assert!(at.ip().is_loopback() && !matches!(at.port(), 0 | 3425 | 3430));
+    assert_eq!(
+        moepie_server::serve::gateway_pid(at).await.unwrap(),
+        process.id()
+    );
+    assert_eq!(leases(&root), 1);
+    let second = command().output(LIMIT).await.unwrap();
+    assert!(!second.status.success());
+    assert!(
+        String::from_utf8_lossy(&second.stderr).contains("isolate"),
+        "{second:?}"
+    );
+    moepie_server::healthcheck(at).await.unwrap();
+    #[cfg(unix)]
+    assert_eq!(process.stop(LIMIT).await.unwrap().code(), Some(143));
+    #[cfg(windows)]
+    {
+        use tokio::io::AsyncWriteExt;
+        process
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"interrupt\n")
+            .await
+            .unwrap();
+        assert_eq!(
+            timeout(LIMIT, process.wait())
+                .await
+                .unwrap()
+                .unwrap()
+                .code(),
+            Some(130)
+        );
+    }
+    assert_eq!(
+        lines.next_line().await.unwrap().as_deref(),
+        Some("gateway stopped")
+    );
+    assert_eq!(leases(&root), 0);
+    for file in [
+        "providers.json",
+        "groups.json",
+        "gateway.json",
+        access::FILE_NAME,
+    ] {
+        assert!(root.join("v2").join(file).is_file(), "{file}");
+    }
+    let ledger = SqliteLedger::open(&root.join("v2")).unwrap();
+    let rows = ledger
+        .requests(&Default::default(), &Default::default())
+        .unwrap()
+        .items;
+    assert!(rows.is_empty());
+    ledger.close().unwrap();
+    assert_eq!(
+        fs::read(root.join("usage.jsonl")).unwrap(),
+        fs::read(root.join("v2/usage.jsonl")).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn first_start_second_writer_signal_and_reopen() {
+    let home = TestSandbox::new();
+    cycle(&home).await;
+    let file = home.path(".config/moepie/v2/gateway.json");
+    let before = fs::read(&file).unwrap();
+    cycle(&home).await;
+    assert_eq!(fs::read(file).unwrap(), before);
+}
+
+#[tokio::test]
+async fn auto_upgrade_then_serve_with_registered_steps() {
+    let home = TestSandbox::new();
+    let root = home.path(".config/moepie");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("settings.json"), "{\"port\":12345}").unwrap();
+    if standard_steps().is_empty() {
+        let child = home
+            .helper("cli-listener")
+            .env("MAGPIE_ADDR", "127.0.0.1:0")
+            .output(LIMIT)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&child.stderr).contains("cannot migrate"));
+        assert!(!root.join("v2").exists());
+        return;
+    }
+    cycle(&home).await;
+    assert!(root.join("moepie-upgraded.json").exists());
+    assert!(
+        fs::read_to_string(root.join("v2/migration.txt"))
+            .unwrap()
+            .contains("Usage:")
+    );
+    cycle(&home).await;
+}
