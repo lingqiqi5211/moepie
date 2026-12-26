@@ -78,7 +78,14 @@ async fn budget_expires_across_rounds_not_per_retry() {
 }
 #[tokio::test]
 async fn overload_obeys_cooldown_and_only_two_asks() {
-    let r = Rig::new(&[BUSY, BUSY, OK]).await;
+    // The second cooldown ends at 90s. Leave room for a third attempt so
+    // only the per-lane limit can prevent it, not the default 60s window.
+    let r = Rig::configured(
+        &[BUSY, BUSY, OK],
+        |p| p[1].options.patience_seconds = 120,
+        false,
+    )
+    .await;
     tokio::time::pause();
     let task = send(&r, "b/m", false);
     waiting(&r, 1).await;
