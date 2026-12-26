@@ -251,11 +251,12 @@ impl<'a> Expansion<'a> {
         } else if self.allows(m, "") && p.ready(self.view.planning.now) {
             b.slots.push(Slot::new(p.id.clone(), Credential::None, 1));
         }
-        if let Some(entry) = self
-            .generation
-            .groups
-            .lookup(&format!("{}/{}", m.provider, m.model))
-            && (entry.model.free || entry.zen_free)
+        if setting::<bool>(p, "countFree")
+            || self
+                .generation
+                .groups
+                .lookup(&format!("{}/{}", m.provider, m.model))
+                .is_some_and(|entry| entry.model.free || entry.zen_free)
         {
             for s in &mut b.slots {
                 s.free = true;

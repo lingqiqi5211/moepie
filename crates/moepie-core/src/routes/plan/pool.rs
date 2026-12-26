@@ -52,9 +52,14 @@ impl Scheduler {
                 now,
             )
             .cloned();
-        let price = p
-            .prices
-            .and_then(|prices| prices.price(&member.provider, model, now));
+        // A free offering outranks priced and unknown offers even when
+        // the ledger retains a nonzero historical rate for this model.
+        let price = if c.free {
+            Some(crate::pricing::Price::default())
+        } else {
+            p.prices
+                .and_then(|prices| prices.price(&member.provider, model, now))
+        };
         let agent = if c.usage_agent.is_empty() {
             c.agent
         } else {

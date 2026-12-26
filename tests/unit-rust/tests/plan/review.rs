@@ -9,6 +9,45 @@ fn fallback() -> ProviderSettings {
 }
 
 #[test]
+fn count_free_changes_both_price_and_free_routing() {
+    struct Paid;
+    impl PriceLookup for Paid {
+        fn price(&self, id: &str, _: &str, _: Timestamp) -> Option<Price> {
+            let mut price = Price::default();
+            price.base.input = if id == "a" { 1. } else { 9. };
+            Some(price)
+        }
+    }
+    for strategy in ["free", "cheap"] {
+        for flag in [false, true] {
+            let mut b = provider("b", &["z"]);
+            b.billing.insert(
+                "countFree".into(),
+                serde_json::value::to_raw_value(&flag).unwrap(),
+            );
+            let f = Fixture::build(
+                vec![provider("a", &["y"]), b],
+                json!({"groups":[{"id":"test","routing":strategy,"members":["a/y","b/z"]}]}),
+                Preferences::default(),
+            );
+            let mut view = f.view();
+            view.planning.prices = Some(&Paid);
+            let p = plan(
+                &f.generation,
+                &mut Scheduler::default(),
+                &view,
+                &query("group/test"),
+            )
+            .unwrap();
+            assert_eq!(
+                ids(&p),
+                if flag { ["b", "a"] } else { ["a", "b"] },
+                "{strategy} {flag}"
+            );
+        }
+    }
+}
+#[test]
 fn direct_policy_and_fallback_flags_are_per_provider() {
     for (default, sink, no_sink, expected) in [
         (false, false, false, false),
