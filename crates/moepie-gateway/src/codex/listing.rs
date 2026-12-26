@@ -63,10 +63,10 @@ pub(super) fn visible(g: &Gateway, f: &Frame, data: &Readings, cfg: &mut Catalog
             Window::Configured(prefs.compact_at)
         }
     };
-    prefs
-        .for_agent(&generation.catalog, "codex")
+    generation
+        .groups
+        .listed("codex")
         .into_iter()
-        .chain(generation.groups.entries().iter().map(|e| &e.entry))
         .filter(|e| allowed(g, f, data, e))
         .map(|e| {
             models::listed(

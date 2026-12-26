@@ -132,13 +132,24 @@ pub(crate) async fn handler(
     };
     g.identity.clone_from(&caller.who);
     g.caller = caller.agent.as_str().into();
-    if let Some(ClientLogin(login)) = parts.extensions.remove::<ClientLogin>() {
-        parts.headers.insert(header::AUTHORIZATION, login);
-    }
     if endpoint == Endpoint::Socket {
         g.backend = Entry::Socket;
+        let replay = parts
+            .extensions
+            .remove::<crate::guard::Replay>()
+            .map(axum::Extension);
         let ws = WebSocketUpgrade::from_request_parts(&mut parts, &()).await;
-        return crate::socket::upgrade(g, ConnectInfo(peer), parts.headers, ws).await;
+        return crate::socket::upgrade(
+            State(g),
+            axum::Extension(reader),
+            replay,
+            parts.headers,
+            ws,
+        )
+        .await;
+    }
+    if let Some(ClientLogin(login)) = parts.extensions.remove::<ClientLogin>() {
+        parts.headers.insert(header::AUTHORIZATION, login);
     }
     let bytes = match decoded {
         Some(bytes) => bytes,

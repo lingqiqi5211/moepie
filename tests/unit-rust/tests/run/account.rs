@@ -80,7 +80,12 @@ impl Accounts for Host {
             };
             if self.kind != VERTEX {
                 readings.accounts.insert(
-                    if self.failure == "pool" { "codex" } else { "a" }.into(),
+                    match self.failure {
+                        "pool" => "codex",
+                        "levels" => "b",
+                        _ => "a",
+                    }
+                    .into(),
                     ["first", "next"]
                         .map(|id| Account {
                             id: id.into(),

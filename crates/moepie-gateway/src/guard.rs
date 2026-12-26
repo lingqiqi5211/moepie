@@ -362,7 +362,10 @@ async fn enter(
         Error::Unauthorized.reply(crate::access::protocol(req.uri().path()))
     } else {
         if let Some((uri, headers)) = upgrade
-            && matches!(req.uri().path(), crate::RESPONSES | crate::SHORT_RESPONSES)
+            && matches!(
+                req.uri().path(),
+                crate::RESPONSES | crate::SHORT_RESPONSES | "/backend-api/codex/responses"
+            )
         {
             let ext = req.extensions_mut();
             let replay = Replay {

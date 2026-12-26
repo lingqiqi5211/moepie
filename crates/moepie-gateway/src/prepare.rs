@@ -125,6 +125,35 @@ pub(super) struct Options<'a> {
     pub zen: crate::zen_free::CatalogFacts,
 }
 impl Options<'_> {
+    pub(super) fn translated_input(
+        &self,
+        client: Protocol,
+        dest: Protocol,
+        body: &[u8],
+    ) -> Result<moepie_protocol::ir::Request, request::InputError> {
+        // Apply the Messages budget before decoding. A small output limit may
+        // leave no room for thinking, even when the route requests it.
+        let adjusted = (client == Protocol::Messages && !self.effort.is_empty())
+            .then(|| apply_effort(body.to_vec(), client, self));
+        let mut ir = request::for_upstream(client, dest, adjusted.as_deref().unwrap_or(body))?;
+        if !self.effort.is_empty() && client != Protocol::Messages {
+            ir.effort = Some(self.effort.to_owned());
+            if self.fixed {
+                ir.thinking = Some(self.effort != "none");
+            }
+        }
+        if matches!(dest, Protocol::Chat | Protocol::Responses) {
+            // The IR normalizes none to low. Preserve an absent level for
+            // disabled Messages and use a real off level when advertised.
+            if ir.thinking == Some(false) {
+                ir.effort = self.translated_off(ir.effort.as_deref());
+            }
+            if ir.cache_key.is_none() {
+                ir.cache_key.clone_from(&self.cache);
+            }
+        }
+        Ok(ir)
+    }
     fn translated_off(&self, original: Option<&str>) -> Option<String> {
         if self.levels.iter().any(|s| s == "none") {
             Some("none".into())
@@ -208,12 +237,7 @@ fn rewrite(
         let names = Names::native(client, &payload);
         (payload, crate::translate::Tools::Native(names), None)
     } else {
-        // Messages with a small output limit may not have room to turn
-        // thinking on. Apply its budget before decoding, as on the native path.
-        let adjusted = (client == Protocol::Messages && !opts.effort.is_empty())
-            .then(|| apply_effort(body.to_vec(), client, opts));
-        let mut ir = match request::for_upstream(client, dest, adjusted.as_deref().unwrap_or(body))
-        {
+        let mut ir = match opts.translated_input(client, dest, body) {
             Ok(ir) => ir,
             Err(request::InputError::PreviousResponse(id)) => {
                 let status = StatusCode::BAD_REQUEST;
@@ -245,21 +269,6 @@ fn rewrite(
         };
         // Restore call IDs before encoding, including Google-compatible Chat.
         moepie_protocol::gemini::restore(&mut ir, load);
-        if !opts.effort.is_empty() && client != Protocol::Messages {
-            ir.effort = Some(opts.effort.to_owned());
-            if opts.fixed {
-                ir.thinking = Some(opts.effort != "none");
-            }
-        }
-        if ir.thinking == Some(false) && matches!(dest, Protocol::Chat | Protocol::Responses) {
-            // Native JSON preserves explicit off. When converting, the IR
-            // reads none as low and the destination may advertise a real off
-            // level. Keep an absent level absent for disabled Messages.
-            ir.effort = opts.translated_off(ir.effort.as_deref());
-        }
-        if matches!(dest, Protocol::Chat | Protocol::Responses) && ir.cache_key.is_none() {
-            ir.cache_key.clone_from(&opts.cache);
-        }
         let mut ir = encoding.before_translation(ir);
         let zen_events = if let Some(ctx) = zen_ctx {
             // One name can only be offered, and answered to, once.

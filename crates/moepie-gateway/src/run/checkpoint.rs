@@ -114,13 +114,8 @@ impl Request {
                 call
             } else {
                 let mut call = Self::new(g.clone(), frame.clone(), &local);
-                if let Err(e) = call.select(&local).await {
-                    let status =
-                        StatusCode::from_u16(e.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
-                    return call.stop(
-                        crate::failure(status, "no permitted summary route", ask.protocol),
-                        trace::Failure::NoRoute,
-                    );
+                if let Err(reply) = call.select(&local).await {
+                    return call.stop(reply, trace::Failure::NoRoute);
                 }
                 call.account.compact.whole = true;
                 call

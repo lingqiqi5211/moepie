@@ -324,21 +324,74 @@ async fn socket_routes_the_same_turn() {
     socket.send(Message::text(turn.to_string())).await.unwrap();
     let mut completed = false;
     for _ in 0..8 {
-        let frame = tokio::time::timeout(Duration::from_secs(6), socket.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        if frame.to_text().unwrap().contains("response.completed") {
+        let frame = socket_event(&mut socket).await;
+        if frame["type"] == "response.completed" {
             completed = true;
             break;
         }
-        assert!(!frame.to_text().unwrap().contains("error"), "{frame}");
+        assert_ne!(frame["type"], "error", "{frame}");
     }
     assert!(completed);
+    let store = KeyStore::new(r.home.path(FILE_NAME));
+    let list = store.list().unwrap();
+    store
+        .edit(
+            &list.keys[0].id,
+            &list.revision,
+            moepie_core::access::Edit::Enabled(false),
+            SystemClock.now(),
+        )
+        .unwrap();
+    socket.send(Message::text(turn.to_string())).await.unwrap();
+    let denied = socket_event(&mut socket).await;
+    assert_eq!(denied["type"], "error");
+    assert_eq!(denied["status"], 401);
+    assert!(!denied.to_string().contains(&key));
     socket.close(None).await.unwrap();
     assert_eq!(r.keys(), ["sk-fake-next"]);
     a.settled().await;
+}
+
+async fn socket_event<S>(ws: &mut tokio_tungstenite::WebSocketStream<S>) -> Value
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let frame = tokio::time::timeout(Duration::from_secs(6), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    serde_json::from_str(frame.to_text().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn socket_replays_only_the_clients_own_login() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let a = AccountRig::new(CHATGPT, "").await;
+    let r = &a.rig;
+    let root = r.url.replace("http://", "ws://");
+    let mut req = format!("{root}{POST}").into_client_request().unwrap();
+    req.headers_mut()
+        .insert("authorization", "Bearer sk-client".parse().unwrap());
+    let (mut socket, _) = connect_async(req).await.unwrap();
+    let turn = json!({"type":"response.create","model":"m","input":"fruit"});
+    socket.send(Message::text(turn.to_string())).await.unwrap();
+    for _ in 0..8 {
+        let frame = socket_event(&mut socket).await;
+        assert_ne!(frame["type"], "error", "{frame}");
+        if frame["type"] == "response.completed" {
+            socket.close(None).await.unwrap();
+            assert_eq!(r.keys(), ["sk-client"]);
+            assert_eq!(
+                *a.network.urls.lock().unwrap(),
+                ["https://api.openai.com/v1/responses"]
+            );
+            assert!(a.host.refreshed.lock().unwrap().is_empty());
+            a.settled().await;
+            return;
+        }
+    }
+    panic!("missing response.completed");
 }
 
 #[tokio::test]

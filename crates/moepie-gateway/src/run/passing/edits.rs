@@ -270,7 +270,7 @@ impl Edits {
             order.passing.plain = Some(key(c));
         }
         if let Some(edit) = d.replay.request_edit() {
-            outer.corrections.push(edit);
+            order.passing.corrections.push(edit);
         }
         self.accepted.push(d.replay);
         self.on_success.extend(d.on_success);

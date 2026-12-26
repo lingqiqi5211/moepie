@@ -172,7 +172,7 @@ impl Request {
             _ => None,
         }
     }
-    pub(super) fn prepare<'a>(
+    pub(super) async fn prepare_attempt<'a>(
         &mut self,
         model: &'a Model,
         ask: &Ask<'_>,
@@ -181,17 +181,7 @@ impl Request {
     ) -> Result<Prepared<'a>, Box<Response>> {
         let options = self.wire_options(c);
         let off = self.ir.thinking == Some(false) || options.effort == "none";
-        let prepared = if let Some(body) = self.text_body(c) {
-            let input = moepie_protocol::chat::Request::parse(body);
-            let local = Ask {
-                body,
-                input: input.as_ref(),
-                ..*ask
-            };
-            prepare::prepare(&self.g, model, &local, pending, options)
-        } else {
-            prepare::prepare(&self.g, model, ask, pending, options)
-        }?;
+        let prepared = self.build_attempt(model, ask, c, pending).await?;
         self.row.effort = if off && prepared.encoding.translated {
             prepared
                 .off_level()

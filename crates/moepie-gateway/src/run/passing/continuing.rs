@@ -392,7 +392,7 @@ impl Reply {
             r.backend.prefix_api();
         }
         if run.renew(c, &mut r.backend, &bytes).await.is_none() {
-            return false;
+            return Err(original);
         }
         let up = r
             .order

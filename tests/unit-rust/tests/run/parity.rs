@@ -127,7 +127,7 @@ async fn fixed_and_rule_levels_override_off_before_translation() {
 }
 
 #[tokio::test]
-async fn fixed_responses_updates_the_last_in_thread_pick() {
+async fn fixed_responses_folds_thread_picks_for_other_vendors() {
     let r = Rig::configured(
         &[],
         |p| p[1].endpoints.responses = p[1].endpoints.chat.take(),
@@ -144,8 +144,7 @@ async fn fixed_responses_updates_the_last_in_thread_pick() {
         seen[0].1["reasoning"],
         json!({"effort":"low","context":"all_turns"})
     );
-    assert_eq!(seen[0].1["input"][0]["reasoning"]["effort"], "high");
-    assert_eq!(seen[0].1["input"][1]["reasoning"]["effort"], "low");
+    assert_eq!(seen[0].1["input"], json!([{"role":"user","content":"hi"}]));
 }
 
 #[tokio::test]

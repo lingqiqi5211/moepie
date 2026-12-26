@@ -231,7 +231,7 @@ impl Request {
         .await
         .unwrap_or(Err(Refresh::Timeout))
     }
-    pub(super) async fn prepare_attempt<'a>(
+    pub(super) async fn build_attempt<'a>(
         &self,
         model: &'a Model,
         ask: &Ask<'_>,
@@ -239,13 +239,9 @@ impl Request {
         pending: Option<Pending>,
     ) -> Result<Prepared<'a>, Box<Response>> {
         let clean = self.sanitized(ask, model, c)?;
-        let body = clean
-            .as_deref()
-            .or_else(|| self.text_body(c))
-            .unwrap_or(ask.body);
-        let input = clean
-            .as_ref()
-            .and_then(|_| moepie_protocol::chat::Request::parse(body));
+        let replacement = clean.as_deref().or_else(|| self.text_body(c));
+        let body = replacement.unwrap_or(ask.body);
+        let input = replacement.and_then(moepie_protocol::chat::Request::parse);
         let local = Ask {
             body,
             input: input.as_ref().or(ask.input),
@@ -255,10 +251,7 @@ impl Request {
             return self.relay_attempt(model, c, &local, pending);
         }
         if !adapter(&model.provider) {
-            if clean.is_some() {
-                return prepare::prepare(&self.g, model, &local, pending, self.wire_options(c));
-            }
-            return self.prepare(model, ask, c, pending);
+            return prepare::prepare(&self.g, model, &local, pending, self.wire_options(c));
         }
         let (dest, tools, attempt) = match self.login(c).await {
             Ok(login) => self.signed(model, &local, c, login)?,
@@ -323,14 +316,8 @@ impl Request {
             retry::{self, Fact},
         };
         let opts = self.wire_options(c);
-        let mut request = moepie_protocol::request::for_upstream(ask.protocol, dest, body).ok()?;
+        let mut request = opts.translated_input(ask.protocol, dest, body).ok()?;
         moepie_protocol::gemini::restore(&mut request, |k| self.frame.signatures.as_ref()?.load(k));
-        if !opts.effort.is_empty() {
-            request.effort = Some(opts.effort);
-        }
-        if matches!(dest, Protocol::Responses | Protocol::Chat) && request.cache_key.is_none() {
-            request.cache_key = opts.cache;
-        }
         let mut ir = retry::RouteRequest(request);
         if self
             .g
@@ -490,7 +477,7 @@ impl Turn<'_> {
                 prepare::apply_effort(
                     ask.input.expect("Responses input").native(name, dest),
                     dest,
-                    &opts.effort,
+                    opts,
                 )
             } else {
                 moepie_protocol::request::upstream(&request, dest, name)

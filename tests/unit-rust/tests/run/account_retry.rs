@@ -12,12 +12,19 @@ pub(super) fn fixture(case: &str, first: bool) -> Option<Response> {
     if !first && case != "effort_all" {
         return None;
     }
-    Some(reply(match case {
-        "rewrite" | "renew_revoked" => (400, "Unsupported parameter: store"),
-        "effort" | "effort_all" => (
+    if matches!(case, "effort" | "effort_all" | "effort_busy") {
+        let mut response = reply((
             400,
             r#"{"error":{"message":"Unsupported value: 'high' is not supported. Supported values are: 'low', 'medium'.","param":"reasoning.effort"}}"#,
-        ),
+        ));
+        if case == "effort_busy" {
+            *response.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+            response.headers_mut().insert("retry-after", 230.into());
+        }
+        return Some(response);
+    }
+    Some(reply(match case {
+        "rewrite" | "renew_revoked" => (400, "Unsupported parameter: store"),
         "unforce" => (400, "tool_choice type tool and any are not supported"),
         "region" => REGION,
         "brief" => (503, "temporary failure"),
@@ -81,6 +88,66 @@ async fn rewritten_body_uses_new_login_and_releases_both_holds() {
 }
 
 #[tokio::test]
+async fn fixed_responses_updates_the_last_in_thread_pick() {
+    let a = AccountRig::new(API, "levels").await;
+    let r = &a.rig;
+    let body = json!({"model":"fixed","reasoning":{"effort":"none","context":"all_turns"},"input":[
+        {"type":"configuration_update","reasoning":{"effort":"high"}},
+        {"type":"configuration_update","reasoning":{"effort":"none"}},
+        {"role":"user","content":"hi"}]});
+    let response = r.post("/v1/responses", body).await;
+    assert_eq!(response.status(), 200);
+    response.bytes().await.unwrap();
+    assert_eq!(r.keys(), ["sk-fake-first"]);
+    let sent = r.seen.lock().unwrap()[0].1.clone();
+    assert_eq!(
+        sent["reasoning"],
+        json!({"effort":"low","context":"all_turns"})
+    );
+    assert_eq!(sent["input"][0]["reasoning"]["effort"], "high");
+    assert_eq!(sent["input"][1]["reasoning"]["effort"], "low");
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
+}
+
+#[tokio::test]
+async fn signed_turn_tracks_the_wire_level_and_respects_message_budgets() {
+    for (path, model, limit, level) in [
+        (CHAT, "b/n", 0, "medium"),
+        (CHAT, "b/m:high", 0, "high"),
+        ("/v1/messages", "b/m:high", 1024, ""),
+        ("/v1/messages", "b/m:high", 32000, "high"),
+    ] {
+        let a = AccountRig::new(API, "levels").await;
+        let r = &a.rig;
+        let mut input = request(model);
+        if path == CHAT {
+            input["prompt_cache_key"] = "explicit".into();
+            input["reasoning_effort"] = "none".into();
+        } else {
+            input["thinking"] = json!({"type":"disabled"});
+            input["max_tokens"] = limit.into();
+        }
+        let response = r.post(path, input).await;
+        assert_eq!(response.status(), 200);
+        response.bytes().await.unwrap();
+        assert_eq!(r.keys(), ["sk-fake-first"]);
+        let sent = r.seen.lock().unwrap()[0].1.clone();
+        assert_eq!(
+            sent["reasoning"]["effort"].as_str().unwrap_or_default(),
+            level,
+            "{sent}"
+        );
+        if path == CHAT {
+            assert_eq!(sent["prompt_cache_key"], "explicit");
+        }
+        assert_eq!(super::super::cases::route(r).tries[0].lane.effort, level);
+        r.gateway.services().shutdown().await.unwrap();
+        r.idle();
+    }
+}
+
+#[tokio::test]
 async fn account_levels_preserve_the_only_authorized_lane() {
     let mut a = AccountRig::new(API, "listed").await;
     let ask = json!({"model":"a/m","input":"fruit","reasoning":{"effort":"high"}});
@@ -130,7 +197,13 @@ async fn direct_login_replays_without_borrowing_a_host_account() {
 
 #[tokio::test]
 async fn effort_refusal_moves_only_this_level_to_the_mate() {
-    let a = AccountRig::new(CHATGPT, "effort").await;
+    for case in ["effort", "effort_busy"] {
+        check_effort_mate(case).await;
+    }
+}
+
+async fn check_effort_mate(case: &'static str) {
+    let a = AccountRig::new(CHATGPT, case).await;
     let r = &a.rig;
     for level in ["high", "high", "low"] {
         let res = r
