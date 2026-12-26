@@ -26,3 +26,38 @@ Offline handler inventory against 0.1.17 (`53919f2f82`). Nothing here registers 
 7-5 registration must use one guard and its `Caller`, one pinned generation, the listener's shared body room, limiter and key store. Run blocking storage calls on the blocking pool. Use the filtered inventory for Gemini, Muse, Codex and agent-specific renderers before formatting. 5d-5 owns candidate enforcement, settlement and rejected-call recording. T2-5 supplies the actual quota readers and refresh operations. Keep reads bounded to 12 seconds and refresh to 30 seconds.
 
 Return the old Chat 404 for unmounted paths and methods. Registration and client-path enumeration belong to the wiring pass. `route`, `trace`, `concurrency` belong to the session and diagnostics work (5d-3 and registration), `restart` to 7-4 and the updater, `claude-runs` to T2-4, `mcp`, `browser`, `browser/extension` to their MCP and browser batches. `omarchy`, `heap`, `cpu` and `goroutines` are retired (N3 and N6).
+
+## Reference test ledger
+
+Names in the left column are Go test functions without `Test`. Rust names without a suite are in `tests/unit-rust/tests/own`. A handler assertion does not cover registration, real peers or outbound transport.
+
+| 0.1.17 case | Rust evidence or remaining owner |
+| --- | --- |
+| InfoCountsModelsOnceAChange | `local_and_shared_info` consumes a count. Live generation invalidation stays with 7-3 and binding. |
+| LANModelsAsText, GatewayKeyAccountsListModels, GatewayKeyAccountsOnlyHoldTheModels | `serving_accounts_and_groups`, `replay_visibility`, `access::accounts_imply_provider_models` |
+| GatewayKeyModelsHoldAKey, GatewayKeyModelsMatchTheServingProvider, GatewayKeyModelsNameAGroup, GatewayKeyAccountsHoldAKey | `serving_accounts_and_groups`, `replay_visibility`, `access::named_and_nested_groups`. Actual candidate refusal belongs to 5d-5. |
+| GatewayKeyModelsHoldTheImageAndVideoLists, GatewayKeyAccountsHoldTheImageAndVideoLists | `serving_accounts_and_groups` checks both lists. |
+| GatewayKeyAccountsDrawOnAllowedAccounts, GatewayKeyAccountsVideoOnAnAllowedKey, GatewayKeyAccountsDrawOnAnAllowedKey | Media execution waits for T4-5. Inventory checks precede formatting here. |
+| GatewayKeyAccountsCountTokens, GatewayKeyModelsHoldCountTokensAndSystemOne, GatewayKeyAccountsSystemOne, GatewayKeyAccountsSystemOneOnAKey, GatewayKeyAccountsHoldASideCall, GatewayKeyAccountsOfANamedProvider | 5d-5 selects accounts for side calls and the count and decision routes. The inventory cannot settle a call. |
+| KeyListShowsWhatItDid, KeyListSeesChangesNextRequest | `access::issuer_changes_immediately`. CLI key listing and reload use the key store outside this adapter. |
+| ModelsList, ModelsListContext, ModelsListReasoning, ModelsListUsersNameAndLevels, ModelsListTiersForEveryClient, ModelsListSuffixModes, ModelsListPricing, OnlyPickedModelsList | Inventory and basic Chat format in `serving_accounts_and_groups`. Client-specific suffix, price, alias and tier presentation belongs with discovery binding. |
+| DisabledModelRefusedOnEveryRoute, DisabledEmbeddingsModelRefused, DisabledCodexModels, DisabledCodexModelsListed | `disabled_preflight` handles requested, resolved, count and Codex checks. Wire before inference and while formatting Codex lists in 3c and 7-5. |
+| KeyLimitRefusesBeforeUpstream, KeyLimitHoldsParallelRequests, KeyLimitSeveralLimits, KeyLimitReservesDecodedBody, KeyModelLimitHoldsGeminiCallsAtOnce, GeminiPathModel | `limit_envelopes_and_issuer`, `budget::coincident_windows_share_holds_and_report_the_last_exhausted_reset`. Upstream counters and decompression require 5d-5 and guard binding. |
+| KeyLimitWindowResets, KeyLimitReservationsStayInTheirWindow | `budget::late_settlement_and_release_leave_the_next_windows_hold_intact` |
+| KeyLimitDaysCycleAndReset, KeyLimitCalendarReset, KeyLimitHoursCycle | `budget_limits::edits_preserve_cycles_reject_duplicate_windows_and_reset_one_or_all`, `calendar_reset_ignores_anchors_outside_the_current_window`, `ten_days_and_five_hours_keep_the_same_instants_across_three_zones_and_dst` |
+| KeyLimitWindowsThatStartTogetherCountACallOnce | `budget::coincident_windows_share_holds_and_report_the_last_exhausted_reset` |
+| CostLimitCountsTheRateWindow, BareModelHoldSettlesAtTheCallsCost | `budget::spend_uses_uncleared_raw_calls_original_prices_and_only_new_ids`, `issuer_rejection_rolls_back_child_and_cost_holds_settle_atomically` |
+| ReserveHoldsCostOfBareModel, ReserveBareModelBurstStopsAtTheCap | `budget::key_bursts_stop_at_the_held_amount_for_bare_and_qualified_names` |
+| HoldPriceOfEveryName, HoldPriceWithNothingPriced, HoldPriceAtTheTier | `budget_limits::one_target_reserves_the_higher_price_of_its_two_names_in_either_order`, `reservation_prices_use_reachable_ids_then_highest_served_then_thirty`. Tier prices come from core. |
+| UsageOverGateway, LedgerKeyFilterInKeyOrder | `summary_and_scoped_rows`, `replay_ledger`. Key order comes from the supplied listing. |
+| UsageIngest, UsageIngestAccess, UsageIngestTellsSpeed, UsageIngestValidation, UsageIngestTimesChecked | `imports_validate_then_commit_once`, `usage_ingest::report_validates_in_field_order_before_any_write`, `report_keeps_speed_cost_unicode_and_accepted_positions_after_replay` |
+| UsageIngestBackfill, UsageIngestConcurrent | `usage_ingest::report_backfills_five_thousand_on_their_original_days_and_rolls_back_on_error`, `simultaneous_posts_and_gateway_calls_keep_only_one_of_each_reported_id` |
+| UsageIngestTouchesNoLimit | `imports_validate_then_commit_once` uses the reported transaction alone. Settlement exclusion is part of 5d-5. |
+| ProvidersNotSetUpAreNamed, DeletedProviderListedApartAndMarked, DeletedProviderNamedAndMerged, ModelsNameTheRouterAndTheModelItPicked | The ledger retains raw identities. Configured labels, deleted provider merging and router display names need the live usage directory at binding. |
+| PageSummaryCacheCoalescesAndExpires, PageInReadsTheKeptSummary, PageSummaryCacheSeparatesKeys, PageSummaryCacheKeysOnState, SummaryStateKeyMovesWithSettings | No process-global page cache in this adapter. Each cursor walk uses the injected view. Any reuse across calls must be scoped to the live generation and caller at binding. |
+| QuotasHistory, HeldKeyToldItsOwnQuotas, HeldKeyToldNoAccounts, HeldKeyToldNoWindowHolds, RemoteMagpieShowsHeldKeyItsQuotas | `scoped_cards_and_cooldown` covers history parameters, grant, provider, user, ambiguous accounts, forwarded cards and window fields. |
+| RemoteMagpieQuotas, RemoteMagpieShowsBackgroundReadings, QuotasOverLAN, LANRefusalSaysWhichKey | `scoped_cards_and_cooldown` separates live, kept and cached sources. T2-5 owns remote transport, 7-2 owns LAN authentication. |
+| LANGuard, LANModelsWithKeyBesideAnotherToken, NetworkGatewayGuardsEveryRoute, ClientPathCoversHandler, ClientPathOnlyClean | Guard coverage and 7-5 registration. This module receives the authenticated caller and installs no paths. |
+| AdditionalBodyReadersHaveDeadlines, MCPBodyTooLarge, MediaJSONPastOldBodyLimit, BodyRejectionErrorShapes, CodexBodyReadsPastOldLimit, LargeRequestEndpoints, RequestTailAfterOldLimit | Guard body reader and the corresponding protocol batches. The functions here consume already decoded slices. |
+
+The cooldown stores at most 4,096 provider and folded user pairs per listener, evicting after 30 seconds on the next refresh. Never send request headers, raw errors or untrusted source data to a log. Keep the returned reservation alive until settlement or release.

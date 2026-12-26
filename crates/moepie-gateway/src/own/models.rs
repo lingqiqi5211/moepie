@@ -1,0 +1,220 @@
+//! Use the complete generation for permissions, then format only visible entries.
+use super::{Call, forbidden};
+use axum::{
+    Json,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use moepie_core::{
+    access::Identity,
+    catalog::{self, Entry, Kind, Preferences},
+    routes::groups,
+};
+use moepie_protocol::Protocol;
+use serde_json::{Value, json};
+
+/// Stable account IDs, display handles and effective model availability, no credentials.
+pub struct Account<'a> {
+    pub provider: &'a str,
+    pub id: &'a str,
+    pub user: &'a str,
+    pub serves: &'a dyn Fn(&str) -> bool,
+}
+pub struct Inventory<'a> {
+    pub catalog: &'a catalog::Snapshot,
+    pub preferences: &'a Preferences,
+    pub groups: &'a groups::Snapshot,
+    pub accounts: &'a [Account<'a>],
+    /// Offered images, videos and decision entries from enabled providers.
+    pub extra: &'a [Entry],
+}
+impl Inventory<'_> {
+    fn serves(&self, who: &Identity, provider: &str, model: &str) -> bool {
+        let mut refs = self
+            .accounts
+            .iter()
+            .filter(|a| a.provider == provider)
+            .peekable();
+        if refs.peek().is_none() {
+            return who.allows_account(provider, "");
+        }
+        refs.any(|a| who.allows_account(provider, a.id) && (a.serves)(model))
+    }
+    pub fn visible(&self, who: Option<&Identity>, e: &Entry) -> bool {
+        let Some(who) = who.filter(|id| id.restricted()) else {
+            return true;
+        };
+        if let Some((g, ms)) = self.groups.find(&e.id) {
+            return who.allows_group(self.groups, g, ms)
+                && ms.iter().any(|m| self.serves(who, &m.provider, &m.model));
+        }
+        !e.provider.is_empty()
+            && who.allows_model(self.groups, &e.provider, &e.model.id)
+            && self.serves(who, &e.provider, &e.model.id)
+    }
+    pub fn shown(&self, call: Call<'_>) -> Vec<&Entry> {
+        if !call.allowed() {
+            return vec![];
+        }
+        self.preferences
+            .for_agent(self.catalog, call.agent)
+            .into_iter()
+            .chain(self.groups.entries().iter().map(|g| &g.entry))
+            .filter(|e| self.visible(call.who, e))
+            .collect()
+    }
+    pub fn find(&self, call: Call<'_>, id: &str) -> Option<&Entry> {
+        if !call.allowed() {
+            return None;
+        }
+        let id = self.groups.canonical_ref(id);
+        let entry = self
+            .catalog
+            .lookup(&id)
+            .or_else(|| {
+                self.groups
+                    .entries()
+                    .iter()
+                    .find(|e| self.groups.canonical_ref(&e.entry.id) == id)
+                    .map(|g| &g.entry)
+            })
+            .or_else(|| {
+                self.preferences
+                    .bare_model_ids
+                    .then(|| self.catalog.resolve(&id))
+                    .flatten()
+            })?;
+        self.visible(call.who, entry).then_some(entry)
+    }
+}
+fn object(e: &Entry) -> Value {
+    let m = &e.model;
+    let thinks = m.reasoning || m.always_thinks || !m.efforts.is_empty();
+    let name = if m.plain.is_empty() {
+        &m.name
+    } else {
+        &m.plain
+    };
+    let levels: Vec<_> = m
+        .efforts
+        .iter()
+        .map(|effort| json!({"effort":effort}))
+        .collect();
+    let mut params = vec!["tools", "tool_choice"];
+    if thinks {
+        params.push("reasoning")
+    }
+    let mut row = json!({"id":e.id,"object":"model","type":"model","created":0,"created_at":"2025-01-01T00:00:00Z","owned_by":e.provider,"display_name":name,"reasoning":thinks,"supported_reasoning_levels":levels,"reasoning_levels":m.efforts,"tool_call":true,"supported_parameters":params});
+    if m.context > 0 {
+        for k in ["context_window", "context_length", "max_input_tokens"] {
+            row[k] = json!(m.context)
+        }
+    }
+    if e.published_output() > 0 {
+        row["max_output_tokens"] = json!(e.published_output())
+    }
+    let endpoints: Vec<_> = m
+        .apis
+        .iter()
+        .filter_map(|p| match p {
+            Protocol::Chat => Some(crate::CHAT),
+            Protocol::Responses => Some(crate::RESPONSES),
+            Protocol::Messages => Some(crate::MESSAGES),
+            _ => None,
+        })
+        .collect();
+    if !endpoints.is_empty() {
+        row["native_endpoints"] = json!(endpoints)
+    }
+    if let Some(input) = &m.inputs {
+        row["modalities"]["input"] = json!(input)
+    }
+    if let Some(output) = &m.outputs {
+        row["modalities"]["output"] = json!(output)
+    }
+    if !m.tiers.is_empty() {
+        row["service_tiers"] = json!(m.tiers)
+    }
+    row
+}
+fn extra(call: Call<'_>, e: &Entry) -> Option<Value> {
+    let (key, kind) = match e.model.kind {
+        Kind::Image => ("x-magpie-drawers", "image"),
+        Kind::Video => ("x-magpie-videomakers", "video"),
+        Kind::Decision => ("x-magpie-deciders", "decision"),
+        _ => return None,
+    };
+    if call.header(key).is_empty() {
+        return None;
+    }
+    let mut row = object(e);
+    row["kind"] = json!(kind);
+    row["magpie_label"] = json!(format!("{} · {}", e.model.name, e.provider_name));
+    if kind == "decision" {
+        row["native_endpoints"] = json!(["/v1/systemone"])
+    } else {
+        let mut input = vec!["text"];
+        if e.images || e.model.images || kind == "video" {
+            input.push("image")
+        }
+        row["modalities"] = json!({"input":input,"output":[kind]});
+    }
+    Some(row)
+}
+pub fn list(call: Call<'_>, source: &Inventory<'_>) -> Response {
+    if !call.allowed() {
+        return forbidden();
+    }
+    let shown = source.shown(call);
+    let labels = source.preferences.labels(call.agent, &shown);
+    let mut data: Vec<_> = shown
+        .iter()
+        .zip(&labels)
+        .map(|(e, label)| {
+            let mut row = object(e);
+            row["magpie_label"] = json!(label);
+            row
+        })
+        .collect();
+    if source.preferences.bare_model_ids && call.header("x-magpie-drawers").is_empty() {
+        for (id, e) in source.catalog.bare_entries(&shown) {
+            let mut row = object(e);
+            row["id"] = json!(id);
+            if let Some(i) = shown.iter().position(|entry| entry.id == e.id) {
+                row["magpie_label"] = json!(labels[i])
+            }
+            data.push(row);
+        }
+    }
+    data.extend(
+        source
+            .extra
+            .iter()
+            .filter(|e| source.visible(call.who, e))
+            .filter_map(|e| extra(call, e)),
+    );
+    if call.query("format") == "text" {
+        return data
+            .iter()
+            .filter_map(|row| row["id"].as_str())
+            .map(|id| format!("{id}\n"))
+            .collect::<String>()
+            .into_response();
+    }
+    let mut out = json!({"object":"list","has_more":false});
+    if let (Some(first), Some(last)) = (data.first(), data.last()) {
+        out["first_id"] = first["id"].clone();
+        out["last_id"] = last["id"].clone();
+    }
+    out["data"] = Value::Array(data);
+    Json(out).into_response()
+}
+pub fn one(call: Call<'_>, source: &Inventory<'_>, id: &str) -> Response {
+    if !call.allowed() {
+        return forbidden();
+    }
+    match source.find(call, id) {
+        Some(e) => Json(object(e)).into_response(),
+        None => crate::error(StatusCode::NOT_FOUND, "unknown model"),
+    }
+}

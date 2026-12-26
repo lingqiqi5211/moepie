@@ -24,6 +24,8 @@ mod state;
 mod diagnostics;
 mod discovery;
 mod gemini;
+#[doc(hidden)]
+pub mod guard;
 mod history;
 #[doc(hidden)]
 pub mod hold;
@@ -32,6 +34,8 @@ mod lineage;
 #[doc(hidden)]
 pub mod live;
 mod messages;
+#[doc(hidden)]
+pub mod own;
 #[doc(hidden)]
 pub mod plan;
 mod recall;
