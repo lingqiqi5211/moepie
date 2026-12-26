@@ -47,6 +47,7 @@ pub struct HoldRules {
     pub first_wait: Option<Duration>,
     /// A downstream protocol codec owns framing of errors after release.
     pub(crate) codec: bool,
+    pub(crate) relay_json: bool,
     pub whole_limit: usize,
 }
 
@@ -67,6 +68,7 @@ impl HoldRules {
             splice: None,
             first_wait: None,
             codec: false,
+            relay_json: false,
             whole_limit: moepie_protocol::reply::LIMIT,
         }
     }

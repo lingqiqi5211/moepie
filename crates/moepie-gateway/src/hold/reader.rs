@@ -24,6 +24,7 @@ pub(super) struct Reader {
     line_start: usize,
     sniff: Option<usize>,
     json: bool,
+    relay_json: bool,
     pub(super) declared_stream: bool,
     declared_json: bool,
     eof: bool,
@@ -57,6 +58,8 @@ impl Reader {
                     .next()
                     .is_some_and(|s| s.trim_ascii().eq_ignore_ascii_case(b"text/event-stream"))
             });
+        let relay_json =
+            r.relay_json && !error && !source.headers().contains_key("x-magpie-named-status");
         let quiet = r.streaming && !error && r.protocol != Protocol::Gemini;
         Self {
             source,
@@ -65,6 +68,7 @@ impl Reader {
             line_start: 0,
             sniff: (!error).then_some(0),
             json: error,
+            relay_json,
             declared_stream,
             declared_json,
             eof: false,
@@ -171,6 +175,19 @@ impl Reader {
                     return p;
                 }
                 continue;
+            }
+            // The native Chat codec scans large objects incrementally. Once the
+            // preview is full it owns the rest, including late usage and cuts.
+            if self.json
+                && self.relay_json
+                && self.pending.len()
+                    > if passing {
+                        0
+                    } else {
+                        crate::chat::JSON_PREVIEW
+                    }
+            {
+                return Piece::Json(self.partial().into());
             }
             if self.eof {
                 if !self.pending.is_empty()

@@ -151,14 +151,15 @@ impl Request {
         c: &Candidate,
         dest: Protocol,
         vendor: Vendor,
-        flags: (bool, bool),
+        (ask, last): (&Ask<'_>, bool),
     ) -> hold::HoldRules {
         let mut r = hold::HoldRules::new(dest, self.attempt);
         r.model = c.row.member.model.clone();
         r.codec = true;
         r.vendor = vendor;
-        r.streaming = flags.0;
-        r.last = flags.1;
+        r.streaming = ask.stream;
+        r.last = last;
+        r.relay_json = last && dest == Protocol::Chat && ask.protocol == dest;
         let own = c.provider.options.first_token_seconds;
         let seconds = if own > 0 {
             own as u64

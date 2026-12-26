@@ -213,6 +213,8 @@ pub(super) async fn generate(
     crate::run::serve(g, frame, ask, pending).await
 }
 
+pub(super) const JSON_PREVIEW: usize = 64 * 1024;
+
 // Inspect small objects before committing HTTP 200. Larger native Chat
 // replies retain the bounded incremental scanner for a late model field.
 pub(super) async fn relay_json(
@@ -226,17 +228,17 @@ pub(super) async fn relay_json(
     let mut preview = first.map(|bytes| bytes.to_vec()).unwrap_or_default();
     // Never hold a large ordinary Chat reply for a tool scan. Retain a
     // possible marker in the preview, including a cut JSON escape for '<'.
-    let mut limit = 64 * 1024;
+    let mut limit = JSON_PREVIEW;
     loop {
         if preview.len() > limit {
-            if limit == 64 * 1024
+            if limit == JSON_PREVIEW
                 && ((written.is_some() && Written::possible(&preview[..limit]))
                     || Reply::inspect(&preview[..limit]))
             {
                 limit = moepie_protocol::reply::LIMIT;
                 continue;
             }
-            if limit == 64 * 1024 && done.recalling() {
+            if limit == JSON_PREVIEW && done.recalling() {
                 limit = crate::recall::WHOLE;
                 continue;
             }
@@ -263,7 +265,7 @@ pub(super) async fn relay_json(
         };
         preview.extend_from_slice(&chunk);
     }
-    Reply::check_prefix(&preview[..64 * 1024]).inspect_err(|_| done.finish(Ended::Failed))?;
+    Reply::check_prefix(&preview[..JSON_PREVIEW]).inspect_err(|_| done.finish(Ended::Failed))?;
     let first = rewrite.push(&preview);
     // Keep forwarding immediately. Only a usage callback needs a copy, and
     // only a complete object within the reference sniffer's 8 MiB budget counts.

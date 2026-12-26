@@ -61,6 +61,10 @@ pub(super) async fn start(
                 a.output.extend(a.reader.partial());
                 return a.reject(kind, None, alive);
             }
+            Piece::Json(b) if !a.reader.at_eof() => {
+                a.output = b.into();
+                return a.pass(false);
+            }
             Piece::Json(b) => return a.whole(b, alive),
             Piece::Event(b) => {
                 if b.len() > a.rules.whole_limit.saturating_sub(a.output.len()) {
@@ -509,6 +513,11 @@ impl Delivery {
                     a.join.sent();
                 }
                 Some(bytes)
+            }
+            Piece::Json(b) if !a.reader.at_eof() => Some(b),
+            Piece::Json(_) => {
+                self.finish(Ended::Complete, None);
+                None
             }
             Piece::Comment => Some(Bytes::from_static(b": keepalive\n")),
             Piece::Error(Failed::Cut) if a.rules.codec => {
