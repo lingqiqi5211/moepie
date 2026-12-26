@@ -155,8 +155,12 @@ impl<'a> Body<'a> {
                     let item = part.items[part.update.unwrap_or(part.items.len() - 1)];
                     before[key] = Value::Array(vec![serde_json::from_str(item.get()).ok()?]);
                     selected = Some(part);
-                } else if !matches!(k.as_str(), "input" | "messages" | "contents") {
-                    before[k.as_str()] = serde_json::from_str(v.get()).ok()?;
+                } else if !matches!(k.as_str(), "input" | "messages" | "contents")
+                    && let Ok(value) = serde_json::from_str(v.get())
+                {
+                    // RawValue already validated the JSON. Keep values outside
+                    // the DOM range (e.g. 1e400) opaque during unrelated edits.
+                    before[k.as_str()] = value;
                 }
             }
         }
@@ -195,6 +199,9 @@ impl<'a> Body<'a> {
                 part.encode(v, &self.origins, &self.before[k.as_str()])?
             } else if let Some(old) = self.before.get(k) {
                 self.origins.field(fields.get(k)?, old, v)?
+            } else if fields.contains_key(k) {
+                // An opaque value cannot be safely overwritten as a new field.
+                return None;
             } else {
                 to_raw_value(v).ok()?
             };

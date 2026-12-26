@@ -2,6 +2,8 @@
 mod envelopes;
 #[path = "retry/explanations.rs"]
 mod explanations;
+#[path = "retry/order.rs"]
+mod order;
 #[path = "retry/review_paths.rs"]
 mod review_paths;
 use moepie_gateway::retry::{

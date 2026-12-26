@@ -222,15 +222,14 @@ pub(super) fn fit_output(
         d.now.push(Fact::Output(n));
         return true;
     }
-    if let Some(k) = request.filled
-        && matches!(
-            (r.wire, k),
-            (Protocol::Chat, "max_tokens" | "max_completion_tokens")
-                | (Protocol::Responses, "max_output_tokens")
-        )
-        && remove(v, k)
-    {
-        d.replay.once = Some(super::Once::Filled);
+    let filled = match (r.wire, request.filled) {
+        (Protocol::Chat, Some("max_tokens")) => "max_tokens",
+        (Protocol::Chat, Some("max_completion_tokens")) => "max_completion_tokens",
+        (Protocol::Responses, Some("max_output_tokens")) => "max_output_tokens",
+        _ => return false,
+    };
+    if remove(v, filled) {
+        d.replay.once = Some(super::Once::Filled(filled));
         d.now.push(Fact::Filled);
         return true;
     }

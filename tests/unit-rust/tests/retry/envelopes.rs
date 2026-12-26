@@ -181,13 +181,13 @@ fn unexpected_ref() {
 #[test]
 fn unicode_choice() {
     use moepie_protocol::ir::{Choice, Request};
-    let mut req = Request {
+    let req = Request {
         choice: Some(Choice::Required),
         ..Request::default()
     };
     let m = r#"{"error":{"message":"tool_choice: type \u0022tool\u0022 and \u0022any\u0022 are not supported for this model."}}"#;
     assert_eq!(
-        Budget::default().unforce(&mut req, err(m)),
+        Budget::default().unforce(&mut RouteRequest(req), err(m)),
         Some(Fact::Forced)
     );
 }

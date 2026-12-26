@@ -437,28 +437,36 @@ fn seals_and_vertex() {
     assert_eq!(got(&second), json!({"input":[{"type":"message"}]}));
     unchanged(second.next.decide(r, s, msg));
     unchanged(Budget::default().decide(route(Chat), s, msg));
-    let mut req = Request::default();
     let mut b = Budget::default();
-    let mut call = Part::from(Content::Call {
-        id: "id".into(),
-        name: "f".into(),
-        arguments: "{}".into(),
-    });
-    let sig = || {
-        Some(Opaque {
-            issuer: "gemini".into(),
-            data: "abc".into(),
-        })
+    let candidate = || {
+        let mut req = Request::default();
+        let mut call = Part::from(Content::Call {
+            id: "id".into(),
+            name: "f".into(),
+            arguments: "{}".into(),
+        });
+        let sig = || {
+            Some(Opaque {
+                issuer: "gemini".into(),
+                data: "abc".into(),
+            })
+        };
+        call.signature = sig();
+        req.turns.push(Turn {
+            role: Role::Assistant,
+            parts: vec![call],
+        });
+        RouteRequest(req)
     };
-    call.signature = sig();
-    req.turns.push(Turn {
-        role: Role::Assistant,
-        parts: vec![call],
-    });
+    let mut req = candidate();
     assert!(!b.vertex(&mut req, err("invalid request")));
     let invalid = err("Invalid thought signature");
     assert!(b.vertex(&mut req, invalid));
-    assert!(req.turns[0].parts[0].signature.is_none());
-    req.turns[0].parts[0].signature = sig();
-    assert!(!b.vertex(&mut req, invalid));
+    assert!(req.0.turns[0].parts[0].signature.is_none());
+    let mut next = candidate();
+    assert!(!b.vertex(&mut next, invalid));
+    assert_eq!(
+        next.0.turns[0].parts[0].signature.as_ref().unwrap().data,
+        "abc"
+    );
 }

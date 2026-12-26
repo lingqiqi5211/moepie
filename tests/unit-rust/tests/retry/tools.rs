@@ -24,7 +24,10 @@ fn forced_choice() {
         "tools.1.custom: For 'object' type, 'additionalProperties' must be explicitly set to false",
     ] {
         let mut b = Budget::default();
-        let mut req = request(Choice::Named("todo".into()));
+        let raw=br#"{"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"read"}},{"type":"function","function":{"name":"todo"}}],"tool_choice":{"type":"function","function":{"name":"todo"}}}"#;
+        let candidate =
+            || RouteRequest(moepie_protocol::request::for_upstream(Chat, Messages, raw).unwrap());
+        let mut req = candidate();
         assert!(
             b.unforce(
                 &mut req,
@@ -40,15 +43,18 @@ fn forced_choice() {
                 .is_none()
         );
         assert_eq!(b.unforce(&mut req, err(msg)), Some(Fact::Forced));
+        let next = candidate();
+        assert_eq!(next.0.tools.len(), 2);
+        assert!(matches!(next.0.choice, Some(Choice::Named(ref name)) if name=="todo"));
         assert_eq!(b.attempts(), 1);
-        assert!(matches!(req.choice, Some(Choice::Auto)));
-        assert_eq!(req.tools.len(), 1);
-        assert_eq!(req.tools[0].name, "todo");
+        assert!(matches!(req.0.choice, Some(Choice::Auto)));
+        assert_eq!(req.0.tools.len(), 1);
+        assert_eq!(req.0.tools[0].name, "todo");
         assert!(b.unforce(&mut req, err(msg)).is_none());
-        let mut required = request(Choice::Required);
+        let mut required = RouteRequest(request(Choice::Required));
         assert!(unforce(&mut required));
-        assert!(matches!(required.choice, Some(Choice::Auto)));
-        assert_eq!(required.tools.len(), 2);
+        assert!(matches!(required.0.choice, Some(Choice::Auto)));
+        assert_eq!(required.0.tools.len(), 2);
     }
 }
 

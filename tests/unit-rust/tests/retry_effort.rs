@@ -359,6 +359,26 @@ fn updates() {
     let d = Budget::default().decide(r(Responses), s, rejection);
     assert_eq!(d.body.unwrap(), plain);
     assert_eq!(d.on_success, [Fact::NoUpdates]);
+    let mut encoded: Value = serde_json::from_slice(&plain).unwrap();
+    encoded["tool_choice"] = "auto".into();
+    let encoded = serde_json::to_vec(&encoded).unwrap();
+    let mut fresh = Threads::default();
+    fresh.prepare(ctx(), &turn("high", 3), 0);
+    // Re-encoding from the original IR must skip Threads::prepare, even
+    // before the pending NoUpdates fact has been committed.
+    assert!(fresh.prepare(ctx(), &encoded, 3).is_some());
+    let replayed = d
+        .replay
+        .apply(
+            r(Responses),
+            Sent {
+                body: &encoded,
+                ..Sent::default()
+            },
+        )
+        .unwrap()
+        .0;
+    assert_eq!(replayed, encoded);
     assert!(d.now.is_empty());
     assert!(d.next.decide(r(Responses), s, rejection).body.is_none());
     assert!(

@@ -7,8 +7,12 @@ use moepie_protocol::{
 };
 use serde_json::Value;
 
+/// Owned by one candidate. Decode the unchanged input again when changing
+/// routes. Never lend a shared IR to a retry that edits tools or signatures.
+pub struct RouteRequest(pub Request);
+
 /// Replay Forced on a translated request, before the destination codec runs.
-pub fn unforce(req: &mut Request) -> bool {
+pub fn unforce(RouteRequest(req): &mut RouteRequest) -> bool {
     match &req.choice {
         Some(Choice::Required) => (),
         Some(Choice::Named(name)) => req.tools.retain(|tool| tool.name == *name),
@@ -24,10 +28,10 @@ pub(super) fn words(s: &str) -> Vec<&str> {
 }
 
 impl super::Budget {
-    pub fn unforce(&mut self, req: &mut Request, err: super::Refusal<'_>) -> Option<Fact> {
+    pub fn unforce(&mut self, req: &mut RouteRequest, err: super::Refusal<'_>) -> Option<Fact> {
         self.unforce_parsed(req, &err.parse())
     }
-    pub fn unforce_parsed(&mut self, req: &mut Request, err: &Parsed) -> Option<Fact> {
+    pub fn unforce_parsed(&mut self, req: &mut RouteRequest, err: &Parsed) -> Option<Fact> {
         let words = words(err.message()).join(" ").to_ascii_lowercase();
         let reason = "custom for object type additionalproperties must be explicitly set to false";
         let custom = words.match_indices("tools ").any(|(at, _)| {

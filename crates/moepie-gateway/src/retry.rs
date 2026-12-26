@@ -16,7 +16,7 @@ pub mod prefill;
 pub mod resume;
 
 use crate::affinity::SealKind;
-pub use fields::unforce;
+pub use fields::{RouteRequest, unforce};
 pub use learned::{Fact, Table};
 use moepie_protocol::{Protocol, array};
 use serde_json::Value;
@@ -60,6 +60,7 @@ pub const MAX_RETRIES: u8 = 12;
 pub struct Budget {
     tries: u8,
     shapes: u8,
+    thinking_removed: bool,
     caps: u8,
     floor: bool,
     room: bool,
@@ -143,6 +144,7 @@ fn edits(r: Route<'_>, sent: Sent<'_>, err: &Parsed, v: &mut Value, d: &mut Deci
         d.now = prefill::refused_shapes(v, msg, sent.betas);
         learned::bound(v, msg, &mut d.now);
         if !d.now.is_empty() {
+            d.next.thinking_removed |= d.now.contains(&Fact::Shape(prefill::Shape::Thinking));
             d.next.shapes += 1;
             return;
         }
@@ -187,6 +189,15 @@ fn edits(r: Route<'_>, sent: Sent<'_>, err: &Parsed, v: &mut Value, d: &mut Deci
             return;
         }
         d.now = effort::correct(v, wire, err, &sent, &mut d.replay);
+        if wire == Protocol::Messages
+            && d.now.contains(&Fact::Enabled)
+            && (d.next.thinking_removed
+                || d.next.caps > 0
+                    && v["max_tokens"].as_u64().is_some_and(|n| n <= 1024)
+                    && v["thinking"]["type"] != "adaptive")
+        {
+            d.now.clear();
+        }
     }
 }
 
@@ -202,6 +213,7 @@ pub fn prepare<'a>(
     }
     if let Some(view) = Body::open(request.body, r.wire, History::known(facts)) {
         let mut v = view.before.clone();
+        learned::apply(&mut v, r, facts, &request);
         if !request.count_tokens
             && let Some(n) = facts.iter().find_map(|f| {
                 if let Fact::Output(n) = f {
@@ -213,7 +225,6 @@ pub fn prepare<'a>(
         {
             cap(&mut v, r.wire, n, false);
         }
-        learned::apply(&mut v, r, facts, &request);
         if view.before != v
             && let Some(bytes) = view.encode(&v, facts)
         {
@@ -234,13 +245,17 @@ impl Budget {
         self.tries
     }
     /// Vertex's codec owns signature removal. The caller invokes this only for Vertex.
-    pub fn vertex(&mut self, req: &mut moepie_protocol::ir::Request, err: Refusal<'_>) -> bool {
+    pub fn vertex(&mut self, req: &mut RouteRequest, err: Refusal<'_>) -> bool {
         self.vertex_parsed(req, &err.parse())
     }
-    pub fn vertex_parsed(&mut self, req: &mut moepie_protocol::ir::Request, err: &Parsed) -> bool {
+    pub fn vertex_parsed(&mut self, req: &mut RouteRequest, err: &Parsed) -> bool {
         if self.vertex
             || self.tries >= MAX_RETRIES
-            || !moepie_protocol::quirks::vertex::strip_refused(req, err.status, err.message())
+            || !moepie_protocol::quirks::vertex::strip_refused(
+                &mut req.0,
+                err.status,
+                err.message(),
+            )
         {
             return false;
         }

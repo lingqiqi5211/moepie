@@ -1,5 +1,5 @@
 //! Read JSON lines produced by tests/retry/oracle.py against the legacy checkout.
-use moepie_gateway::retry::{Budget, Fact, Refusal, Route, Sent, effort, resume};
+use moepie_gateway::retry::{Budget, Fact, Refusal, Route, RouteRequest, Sent, effort, resume};
 use moepie_protocol::ir::{Choice, Content, Opaque, Part, Request, Role, Turn};
 use moepie_protocol::{Protocol, quirks::Rules, string};
 use serde_json::Value;
@@ -23,7 +23,7 @@ fn vertex(err: Refusal<'_>) -> bool {
         role: Role::Assistant,
         parts: vec![call],
     });
-    Budget::default().vertex(&mut req, err)
+    Budget::default().vertex(&mut RouteRequest(req), err)
 }
 fn compare(row: &Value) -> (bool, String, String) {
     let flag = |ok| (ok, String::new(), String::new());
@@ -49,11 +49,15 @@ fn compare(row: &Value) -> (bool, String, String) {
             };
         }
         "forced" => {
-            let mut req = Request {
+            let req = Request {
                 choice: Some(Choice::Required),
                 ..Request::default()
             };
-            return flag(Budget::default().unforce(&mut req, err).is_some());
+            return flag(
+                Budget::default()
+                    .unforce(&mut RouteRequest(req), err)
+                    .is_some(),
+            );
         }
         "vertex" => return flag(vertex(err)),
         "stream" => return flag(effort::stream(err, string(&row["sent"]), None)),

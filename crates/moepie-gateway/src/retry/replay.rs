@@ -13,7 +13,7 @@ pub struct Replay {
 pub(super) enum Once {
     Room(u64),
     Floor(u32),
-    Filled,
+    Filled(&'static str),
     Unseal(SealKind),
     Rollback,
     Between,
@@ -47,10 +47,8 @@ impl Replay {
                 let mut v = view.before.clone();
                 match edit {
                     Once::Room(n) => output::cap(&mut v, r.wire, *n, true),
-                    Once::Filled => {
-                        if let Some(field) = sent.filled {
-                            remove(&mut v, field);
-                        }
+                    Once::Filled(field) => {
+                        remove(&mut v, field);
                     }
                     Once::Mandatory => effort::mandatory(&mut v),
                     Once::Between => effort::between(&mut v),

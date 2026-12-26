@@ -246,15 +246,30 @@ fn gemini(s: &str, e: &str) -> bool {
             )))
 }
 fn enable(v: &mut Value, before: Option<&[u8]>) {
+    #[derive(serde::Deserialize)]
+    struct Original {
+        thinking: Value,
+        output_config: Option<Value>,
+    }
+    let original = || before.and_then(|b| serde_json::from_slice::<Original>(b).ok());
+    if v.get("thinking").is_none() && original().is_some()
+        || v["thinking"]["type"] == "disabled"
+            && original().is_some_and(|o| o.thinking["type"] == "enabled")
+    {
+        return;
+    }
     if v["thinking"]["type"] == "adaptive" {
-        #[derive(serde::Deserialize)]
-        struct Original {
-            thinking: Value,
-            output_config: Option<Value>,
-        }
-        if let Some(original) = before.and_then(|b| serde_json::from_slice::<Original>(b).ok())
+        if let Some(mut original) = original()
             && original.thinking["type"] == "enabled"
         {
+            // Keep the current display policy, excluding the synthesized default.
+            if original.thinking.get("display").is_some() {
+                if let Some(display) = v["thinking"].get("display") {
+                    original.thinking["display"] = display.clone();
+                } else {
+                    remove(&mut original.thinking, "display");
+                }
+            }
             v["thinking"] = original.thinking;
             if original
                 .output_config
@@ -314,12 +329,33 @@ fn on(ls: &[String], facts: &[Fact]) -> String {
         .collect();
     nearest_effort("low", &supported).into()
 }
+fn fit_enabled(v: &mut Value, request: &Sent<'_>, facts: &[Fact]) {
+    if facts.contains(&Fact::Shape(super::prefill::Shape::Thinking)) {
+        return;
+    }
+    enable(v, request.before_adaptive);
+    // A protocol or earlier retry cap may already be in force. The normal
+    // capper only adjusts a budget when it lowers max_tokens itself.
+    if let Some(limit) = v["max_tokens"].as_u64()
+        && v["thinking"]["type"] == "enabled"
+        && v["thinking"]["budget_tokens"]
+            .as_u64()
+            .is_some_and(|n| n >= limit)
+    {
+        if limit > 1024 {
+            v["thinking"]["budget_tokens"] = (limit - 1).into();
+        } else {
+            v["thinking"] = json!({"type":"disabled"});
+        }
+    }
+}
+
 pub(super) fn apply(v: &mut Value, wire: Protocol, facts: &[Fact], request: &Sent<'_>) {
     let ls = request.levels;
     let e = sent(wire, v).to_ascii_lowercase();
     if facts.contains(&Fact::Enabled) {
         if wire == Protocol::Messages {
-            enable(v, request.before_adaptive);
+            fit_enabled(v, request, facts);
         } else if off(&e) || e.is_empty() {
             set(v, wire, &on(ls, facts));
         }
