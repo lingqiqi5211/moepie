@@ -85,6 +85,12 @@ Failed settlements retain the call, both reservations and a permit from the same
 
 `run::first_error` follows `streamless_member_test.go` for a translated error returned as a whole JSON object. Both buffered and streaming callers move to another lane if possible. Neither a short retry nor a later patience round repeats the same failure. The gateway still accepts valid whole JSON answers in translation, as covered by `translation::errors`. Native error envelopes and real SSE failures can retry. HTTP 200 does not supply the delay for that retry. `translation::gemini::endings` checks `continuation_test.go` with one assistant prefill, an echoed prefix, and both refusal wordings.
 
+## Account routing and compaction
+
+`run::account::outage` checks the prompt refusal in `TestAntigravityTurnedAwayRestsNobody`, the disabled account in `TestAntigravitySuspendedRestsAsDisabled`, and the model scope of a missing Google model or shared pool limit. The same suite checks Codex effort changes within a thread and distinguishes a failed login refresh from a slow first token. The account adapter supplies the vendor from the credential. Configured HTTP endpoints still use their host.
+
+`run::account::backend` covers `TestCodexNativeCompactionPoolFailover` and `TestCodexCompactKeepsFailingIsHeld`. A reported checkpoint error reaches the ordinary correction and routing logic. A summary retry that loses its route can return a local summary and still counts toward the failure limit. `run::first_error` checks the delay headers on both sides of the first visible content. `run::review` includes skipped cooling lanes in the earliest retry time, and `run::edges` applies `OwnQuotaRest` to fixed offsets, local time and invalid settings.
+
 ## Client and transport policy (5d-5b)
 
 `run::planning` reserves key and issuer together at entry and again after waiting. `limits::key_refusal`, `key_ledger_unavailable` and `paid_attempt_exhausts` distinguish 429 from 503, including restricted callers. `count_does_not_reserve`, `load_only` and `responses_socket_checks` cover count, load, warmup and repeated generation. `paid_wait_writes` checks the final record after a paid handoff, including cancellation. `direct_shutdown` accounts for unlimited requests while the writer drains.
