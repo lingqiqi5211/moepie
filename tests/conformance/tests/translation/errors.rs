@@ -51,6 +51,7 @@ pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) 
         let data = r.json::<Value>().await.unwrap();
         assert_eq!(data["error"]["message"], "quota is gone");
         assert!(!data.to_string().contains("先到"));
+        up.assert_idle();
         cases.record(format!(
             "{path} does not return partial JSON after an error"
         ));

@@ -26,6 +26,7 @@ pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) 
     for (index, event) in events.iter().enumerate() {
         assert_eq!(event["sequence_number"], index, "{raw}");
     }
+    up.assert_idle();
     cases.record("Responses pending text has its own number before failure".into());
 
     let body = r#"{"model":"chat/m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"run"}}]}"#;

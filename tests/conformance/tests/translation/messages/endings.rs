@@ -99,7 +99,16 @@ async fn reset(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str, mo
         } else {
             tx.send(Err(io::Error::other("reset"))).await.unwrap();
             drop(tx);
-            got.extend(timeout(wait, res.bytes()).await.unwrap().unwrap());
+            timeout(wait, async {
+                // This is the first translated cut. The refusal disables further
+                // prefill attempts for msg/m, including subsequent Responses calls.
+                if model == "msg/m" && path == CHAT && mode == "cut" {
+                    super::super::continuation(up, "early🪶", None).await;
+                }
+                got.extend(res.bytes().await.unwrap());
+            })
+            .await
+            .expect("gateway stalled after Messages reset");
             let s = String::from_utf8(got).unwrap();
             failure(&s, path);
             assert!(s.contains("connection lost mid-reply"), "{s}");
@@ -108,6 +117,7 @@ async fn reset(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str, mo
                 assert_eq!(s.contains("end_turn"), mode == "reason");
             }
         }
+        up.assert_idle();
         cases.record(format!(
             "Messages first delta then {mode} {path} via {model}"
         ));
@@ -151,6 +161,7 @@ async fn errors(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str) {
                 assert_eq!(code, 502, "{text}");
                 assert!(!text.contains("early"));
             }
+            up.assert_idle();
             cases.record(format!(
                 "Messages terminal {kind} {path} stream={streaming}"
             ));
@@ -167,6 +178,7 @@ async fn errors(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str) {
         } else {
             failure(&s, path);
         }
+        up.assert_idle();
         cases.record(format!("Messages sentinel {path} {last:?}"));
     }
     if path == MSG {
@@ -242,6 +254,7 @@ pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) 
                 assert_eq!(v["type"], "error");
                 assert!(!s.contains("early"));
             }
+            up.assert_idle();
             cases.record(format!(
                 "Messages client upstream error {model} stream={streaming}"
             ));

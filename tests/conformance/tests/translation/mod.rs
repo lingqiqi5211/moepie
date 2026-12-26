@@ -45,6 +45,28 @@ fn stream<T: Into<axum::body::Bytes> + Send + 'static>() -> (Response, mpsc::Sen
     (reply, tx)
 }
 
+/// Check the assistant prefill on the wire, including the UTF-8 split in the first reply.
+async fn continuation(up: &mut Upstream, prefix: &str, answer: Option<Response>) {
+    let reply = answer.unwrap_or_else(|| {
+        Response::builder()
+            .status(400)
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"type":"error","error":{"type":"invalid_request_error","message":"This model does not support assistant message prefill."}}"#))
+            .unwrap()
+    });
+    let call = up.answer(reply).await;
+    assert_eq!(call.uri, "/v1/messages");
+    let body: Value = serde_json::from_slice(&call.body).unwrap();
+    assert_eq!(body["stream"], true);
+    let turns = body["messages"].as_array().unwrap();
+    assert_eq!(turns.len(), 2, "{body}");
+    assert_eq!(turns[0]["role"], "user");
+    assert_eq!(
+        turns[1],
+        json!({"role":"assistant","content":[{"type":"text","text":prefix}]})
+    );
+}
+
 fn request(path: &str, model: &str, streaming: bool) -> String {
     let mut body = json!({"model":model,"stream":streaming});
     if path == CHAT {
@@ -170,6 +192,7 @@ async fn exercise_stream(g: &Gateway, up: &mut Upstream, path: &str, model: &str
             }
         }
     }
+    up.assert_idle();
 }
 
 async fn launch(target: &Target, up: &Upstream) -> Gateway {

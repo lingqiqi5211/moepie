@@ -264,6 +264,7 @@ pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cas
             "quota is gone",
             false,
         );
+        up.assert_idle();
         cases.record(format!("{path} via {model} same block delta and error"));
     }
 }

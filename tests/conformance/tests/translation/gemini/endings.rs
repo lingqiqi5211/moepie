@@ -38,7 +38,13 @@ async fn live(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str, mod
         "msg/m" => (M_HEAD, M_END),
         _ => (HEAD, STOP),
     };
-    for mode in ["cancel", "complete", "reset"] {
+    // A refusal is learned for this provider and model. Exercise success first.
+    let modes: &[&str] = if model == "msg/m" {
+        &["cancel", "complete", "resume", "reset"]
+    } else {
+        &["cancel", "complete", "reset"]
+    };
+    for &mode in modes {
         let (wire, tx) = stream();
         let p = head.find('🪶').unwrap() + 1;
         let bytes = head.as_bytes();
@@ -70,8 +76,54 @@ async fn live(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str, mod
                     .unwrap();
             }
             drop(tx);
-            out.extend(timeout(WAIT, res.bytes()).await.unwrap().unwrap());
+            timeout(WAIT, async {
+                if model == "msg/m" && mode != "complete" {
+                    // The resumed stream echoes the entire prefix before adding new text.
+                    let answer = (mode == "resume")
+                        .then(|| sse(format!("{}{M_END}", M_HEAD.replace("先到🪶", "先到🪶再见"))));
+                    continuation(up, "先到🪶", answer).await;
+                }
+                out.extend(res.bytes().await.unwrap());
+            })
+            .await
+            .expect("gateway stalled after first delta");
             let s = String::from_utf8(out).unwrap();
+            if model == "msg/m" {
+                let rows = frames(&s);
+                let text: String = rows
+                    .iter()
+                    .flat_map(|v| {
+                        v["candidates"][0]["content"]["parts"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                    })
+                    .filter_map(|part| part["text"].as_str())
+                    .collect();
+                assert_eq!(
+                    text,
+                    if mode == "resume" {
+                        "先到🪶再见"
+                    } else {
+                        "先到🪶"
+                    },
+                    "{s}"
+                );
+                assert!(
+                    !s.contains("does not support assistant message prefill"),
+                    "{s}"
+                );
+                if mode == "resume" {
+                    assert!(rows.iter().all(|v| v.get("error").is_none()), "{s}");
+                    assert_eq!(
+                        rows.iter()
+                            .filter(|v| v["candidates"][0]["finishReason"] == "STOP")
+                            .count(),
+                        1,
+                        "{s}"
+                    );
+                }
+            }
             if mode == "reset" {
                 failure(&s, path);
                 assert!(s.contains("connection lost mid-reply"), "{s}");
@@ -85,6 +137,7 @@ async fn live(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str, mod
                 assert!(s.contains(marker), "{s}");
             }
         }
+        up.assert_idle();
         cases.record(format!("Gemini first bytes {path} via {model} then {mode}"));
     }
 }
