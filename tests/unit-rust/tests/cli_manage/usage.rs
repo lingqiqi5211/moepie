@@ -116,13 +116,132 @@ fn swapped_compares_the_actual_wire_and_original_listed_names() {
     assert!(!csv.contains("summary-only"));
 }
 #[test]
-fn empty_latest_key_labels_fall_back_to_ids_like_legacy_summary() {
+fn usage_names_follow_renames_for_both_provider_ids_and_old_fingerprints() {
+    use moepie_core::access::Edit;
+    let s = fixture();
+    let id = seed(&s);
+    invoke(&s, "gateway-key add lab");
+    let store = keys(&s);
+    let listing = store.list().unwrap();
+    let caller = &listing.keys[0].id;
+    // The second row uses the 0.1.x fingerprint of the fixture credential.
+    record(
+        &s,
+        [id.as_str(), "f554c0039f"].map(|key| Record {
+            provider_key_id: key.into(),
+            caller_key_id: caller.clone(),
+            ..sample(0, "blue")
+        }),
+    );
+    let csv = invoke(&s, "usage --csv all");
+    let file = providers(&s);
+    let revision = || file.snapshot().get("relay").unwrap().revision();
+    file.update("relay", &revision(), |p| {
+        p.key_mut(&id)?.label = Some("renamed-provider".into());
+        Ok(())
+    })
+    .unwrap();
+    store
+        .edit(
+            caller,
+            &listing.revision,
+            Edit::Rename("renamed-gateway".into()),
+            now(),
+        )
+        .unwrap();
+    let text = invoke(&s, "usage all");
+    assert_eq!(
+        text.matches("relay / renamed-provider\t").count(),
+        2,
+        "{text}"
+    );
+    assert!(text.contains("gateway keys\n  renamed-gateway\t"), "{text}");
+    assert!(!text.contains("synthetic-provider"));
+    assert_eq!(invoke(&s, "usage --csv all"), csv);
+    file.delete("relay", &revision()).unwrap();
+    store
+        .edit(caller, &store.list().unwrap().revision, Edit::Remove, now())
+        .unwrap();
+    let text = invoke(&s, "usage all");
+    assert_eq!(text.matches("relay / work\t").count(), 2, "{text}");
+    assert!(text.contains("gateway keys\n  lab\t"));
+    assert_eq!(invoke(&s, "usage --csv all"), csv);
+}
+
+#[test]
+fn fingerprint_labels_are_scoped_to_the_provider_and_skip_blank_names() {
+    let s = fixture();
+    for (provider, label) in [("relay", Some("first")), ("other", None)] {
+        let mut p = ProviderSettings::new(provider);
+        p.endpoints.chat = Some("https://relay.example/v1".into());
+        p.add_key("synthetic-provider", label.map(str::to_owned))
+            .unwrap();
+        providers(&s).insert(p).unwrap();
+    }
+    record(
+        &s,
+        ["relay", "other"].map(|provider| Record {
+            provider: provider.into(),
+            provider_key_id: "f554c0039f".into(),
+            ..sample(0, "blue")
+        }),
+    );
+    let text = invoke(&s, "usage all");
+    assert!(
+        text.contains("relay / first\t") && text.contains("other / work\t"),
+        "{text}"
+    );
+}
+
+#[test]
+fn unavailable_settings_do_not_hide_the_other_key_names_or_the_ledger() {
+    let s = fixture();
+    let id = seed(&s);
+    invoke(&s, "gateway-key add current");
+    let caller = keys(&s).list().unwrap().keys[0].id.clone();
+    record(
+        &s,
+        [Record {
+            provider_key_id: id,
+            caller_key_id: caller,
+            ..sample(0, "blue")
+        }],
+    );
+    for (path, upstream, gateway) in [
+        ("gateway.json", "blue", "current"),
+        (FILE_NAME, "blue", "lab"),
+        ("providers.json", "work", "current"),
+    ] {
+        let path = s.path("v2").join(path);
+        let original = fs::read(&path).unwrap();
+        fs::write(&path, "broken").unwrap();
+        let text = invoke(&s, "usage all");
+        assert!(text.contains(&format!("relay / {upstream}\t")), "{text}");
+        assert!(
+            text.contains(&format!("gateway keys\n  {gateway}\t")),
+            "{text}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "broken");
+        fs::write(path, original).unwrap();
+    }
+}
+
+#[test]
+fn usage_falls_back_independently_to_recent_nonempty_names_then_ids() {
     let s = fixture();
     let mut newer = sample(0, "blue");
     newer.provider_key_name.clear();
     newer.caller_key_name.clear();
-    record(&s, [sample(1, "blue"), newer]);
+    let mut middle = sample(1, "blue");
+    middle.provider_key_name = "recent".into();
+    middle.caller_key_name.clear();
+    record(&s, [sample(2, "blue"), middle, newer]);
     let text = invoke(&s, "usage all");
+    assert!(
+        text.contains("relay / recent\t") && text.contains("gateway keys\n  lab\t"),
+        "{text}"
+    );
+    let text = invoke(&s, "usage --last 500ms");
     assert!(text.contains("k-test") && text.contains("c-test"), "{text}");
 }
 #[test]

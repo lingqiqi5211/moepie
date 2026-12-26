@@ -70,13 +70,15 @@ impl Summary {
         while let Some(row) = rows.next()? {
             let key: String = row.get(1)?;
             let caller: String = row.get(2)?;
-            if !key.is_empty() {
-                self.key_names
-                    .entry((row.get(0)?, key))
-                    .or_insert(row.get(3)?);
+            // Rows are newest first. A blank name for one dimension must not
+            // hide an earlier label or discard the other dimension's name.
+            let upstream: String = row.get(3)?;
+            let gateway: String = row.get(4)?;
+            if !key.is_empty() && !upstream.trim().is_empty() {
+                self.key_names.entry((row.get(0)?, key)).or_insert(upstream);
             }
-            if !caller.is_empty() {
-                self.caller_names.entry(caller).or_insert(row.get(4)?);
+            if !caller.is_empty() && !gateway.trim().is_empty() {
+                self.caller_names.entry(caller).or_insert(gateway);
             }
         }
         Ok(())

@@ -3,8 +3,10 @@
 use super::{Context, duration, invalid, safe};
 use crate::failure;
 use moepie_core::{
+    access::{self, KeyStore},
     clock::{TimeZone, Timestamp},
     gateway_settings::GatewaySettings,
+    providers::ProviderSet,
     usage::{Filter, Group, SqliteLedger, Summary, Totals, UsageView},
 };
 use std::{
@@ -116,18 +118,40 @@ impl Options {
     pub(super) fn write(self, ctx: &Context<'_>, mut out: impl Write) -> io::Result<()> {
         let (mut filter, title) = self.window(ctx.now)?;
         filter.provider_account = self.account.filter(|s| !s.is_empty());
-        let frame = ctx.frame()?;
-        let generation = &frame.generation;
-        let view = UsageView {
-            prices: generation.prices.clone(),
-            names: UsageView::reporting_names(&generation.settings, !self.csv),
+        let frame = match ctx.frame() {
+            Ok(frame) => Some(frame),
+            Err(e) if self.csv => return Err(e),
+            // A text report can still show recorded usage without live settings.
+            Err(_) => None,
         };
+        let view = frame
+            .as_ref()
+            .map_or_else(UsageView::default, |f| UsageView {
+                prices: f.generation.prices.clone(),
+                names: UsageView::reporting_names(&f.generation.settings, !self.csv),
+            });
         let db = SqliteLedger::reporting(&ctx.root.join("v2"), view);
         let unavailable = |_| failure(1, "Cannot read the usage ledger");
         if self.csv {
             return db.write_csv(&filter, out).map_err(unavailable);
         }
-        let report = db.summary(&filter).map_err(unavailable)?;
+        let mut report = db.summary(&filter).map_err(unavailable)?;
+        if !report.keys.is_empty() {
+            if let Some(frame) = frame {
+                upstream_names(&mut report, &frame.generation.providers);
+            } else if let Ok(set) = ctx.providers() {
+                upstream_names(&mut report, &set);
+            }
+        }
+        if !report.callers.is_empty()
+            && let Ok(list) = KeyStore::new(ctx.root.join("v2").join(access::FILE_NAME)).list()
+        {
+            for key in list.keys {
+                if !key.name.trim().is_empty() {
+                    report.caller_names.insert(key.id, key.name);
+                }
+            }
+        }
         let currency = if GatewaySettings::display_cny(ctx.root) {
             Currency::Cny
         } else {
@@ -140,6 +164,29 @@ impl Options {
             )?;
         }
         out.write_all(render(&report, &title, currency).as_bytes())
+    }
+}
+
+fn upstream_names(report: &mut Summary, set: &ProviderSet) {
+    let selected: std::collections::HashSet<_> = report
+        .keys
+        .iter()
+        .filter_map(|g| Some((g.provider.as_deref()?, g.value.as_deref()?)))
+        .collect();
+    for provider in &set.providers {
+        for key in &provider.keys {
+            let Some(label) = key.label.as_ref().filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            for id in [key.id.as_str(), &key.legacy_fingerprint()] {
+                if selected.contains(&(provider.id.as_str(), id)) {
+                    let name = super::providers::redact(provider, label.clone());
+                    report
+                        .key_names
+                        .insert((provider.id.clone(), id.to_owned()), name);
+                }
+            }
+        }
     }
 }
 

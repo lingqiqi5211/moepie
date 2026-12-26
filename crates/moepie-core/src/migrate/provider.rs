@@ -3,7 +3,6 @@ use super::{Error, Result, attribution::subscriptions, locate::exists};
 use crate::providers::{Protocol, ProviderError, ProviderKey, ProviderSet, ProviderSettings};
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -416,9 +415,9 @@ fn convert_one(raw: &RawValue, p: &Value) -> Option<One> {
         for item in &listed {
             if let Some(raw) = item["key"].as_str().filter(|s| *s != s.trim()) {
                 aliases
-                    .entry(fingerprint(raw.trim()))
+                    .entry(ProviderKey::fingerprint(raw.trim()))
                     .or_default()
-                    .push(fingerprint(raw));
+                    .push(ProviderKey::fingerprint(raw));
             }
         }
         let (unique, repeated) = unique_keys(listed)?;
@@ -530,10 +529,6 @@ fn unique_keys(input: Vec<Value>) -> Option<(Vec<(Value, bool)>, bool)> {
     Some((unique, repeated))
 }
 
-fn fingerprint(secret: &str) -> String {
-    format!("{:x}", Sha256::digest(secret.as_bytes()))[..10].to_owned()
-}
-
 /// Give every key an ID and record which old fingerprints it replaces.
 fn convert_keys(
     p: &Value,
@@ -546,7 +541,7 @@ fn convert_keys(
     let mut clamped = false;
     for (k, on) in unique {
         let secret = k["key"].as_str()?.trim();
-        let canonical = fingerprint(secret);
+        let canonical = ProviderKey::fingerprint(secret);
         let ids = std::iter::once(&canonical).chain(aliases.get(&canonical).into_iter().flatten());
         let mut nonce = [0u8; 16];
         getrandom::fill(&mut nonce).ok()?;

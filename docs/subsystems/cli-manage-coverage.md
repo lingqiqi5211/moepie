@@ -91,6 +91,11 @@ different IDs can still name the same endpoint, as in 0.1.17.
   `alias_clear_hides_the_summary_but_keeps_provider_and_key_spend`.
 - `usage` reads the retained currency setting for display only. Unknown or
   unreadable settings default to USD. CNY displays warn on stderr. CSV is USD.
+  The two key tables prefer current labels, then the latest nonempty names
+  within the selected period, then the recorded IDs. Provider matching accepts
+  both v2 IDs and 0.1.x fingerprints within the same provider. See
+  `usage_names_follow_renames_for_both_provider_ids_and_old_fingerprints`.
+  CSV and the usage API retain the original record fields.
 
 ## Test map
 

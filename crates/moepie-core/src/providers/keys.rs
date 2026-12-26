@@ -53,6 +53,17 @@ impl ProviderKey {
         })
     }
 
+    // This is the persisted 0.1.x identifier, not a v2 credential ID.
+    pub(crate) fn fingerprint(secret: &str) -> String {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(secret.as_bytes()))[..10].to_owned()
+    }
+
+    /// Older ledger rows still identify a provider key by its fingerprint.
+    pub fn legacy_fingerprint(&self) -> String {
+        Self::fingerprint(&self.secret)
+    }
+
     /// Upstream authentication only. Never include this in a management view.
     pub fn secret(&self) -> &str {
         &self.secret
