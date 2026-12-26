@@ -84,7 +84,7 @@ impl Translation {
         self
     }
 
-    fn release(&mut self, out: &mut Vec<u8>) {
+    fn release(&mut self, out: &mut Vec<u8>, filter: &mut dyn FnMut(Vec<Event>) -> Vec<Event>) {
         let mut events = match &mut self.written {
             Some(t) => t.release(),
             None => Vec::new(),
@@ -93,7 +93,7 @@ impl Translation {
             events = z.release(events);
         }
         if !events.is_empty() {
-            let _ = self.encoder.write(events, out);
+            let _ = self.encoder.write(filter(events), out);
         }
     }
 
@@ -133,29 +133,61 @@ impl Translation {
     }
 
     pub fn interrupted(&mut self, out: &mut Vec<u8>) -> Error {
+        self.interrupted_filtered(out, std::convert::identity)
+    }
+
+    #[doc(hidden)]
+    pub fn interrupted_filtered(
+        &mut self,
+        out: &mut Vec<u8>,
+        mut filter: impl FnMut(Vec<Event>) -> Vec<Event>,
+    ) -> Error {
         if self.frames.recoverable()
-            && let Err(error) = self.read(Some(b"\n\n"), out)
+            && let Err(error) = self.read_filtered(Some(b"\n\n"), out, &mut filter)
         {
             return error;
         }
-        self.release(out);
+        self.release(out, &mut filter);
         Error::Read
     }
 
     /// Append directly to the caller's buffer. A later error in this same
     /// chunk must leave all preceding events available for delivery.
     pub fn read(&mut self, chunk: Option<&[u8]>, out: &mut Vec<u8>) -> Result<(), Error> {
+        self.read_filtered(chunk, out, std::convert::identity)
+    }
+
+    /// Transform decoded batches after tool recognition and before client framing.
+    #[doc(hidden)]
+    pub fn read_filtered(
+        &mut self,
+        chunk: Option<&[u8]>,
+        out: &mut Vec<u8>,
+        mut filter: impl FnMut(Vec<Event>) -> Vec<Event>,
+    ) -> Result<(), Error> {
         if self.complete() {
             return Ok(());
         }
-        let result = self.read_events(chunk, out);
+        let result = self.read_events(chunk, out, &mut filter);
         if result.is_err() {
-            self.release(out);
+            self.release(out, &mut filter);
         }
         result
     }
 
-    fn read_events(&mut self, chunk: Option<&[u8]>, out: &mut Vec<u8>) -> Result<(), Error> {
+    /// Replace only the upstream side after a cut on the same API.
+    #[doc(hidden)]
+    pub fn restart_upstream(&mut self, repairs: Repairs) {
+        self.frames = Default::default();
+        self.decoder.restart(repairs);
+    }
+
+    fn read_events(
+        &mut self,
+        chunk: Option<&[u8]>,
+        out: &mut Vec<u8>,
+        filter: &mut dyn FnMut(Vec<Event>) -> Vec<Event>,
+    ) -> Result<(), Error> {
         self.frames.read(chunk, |record| {
             let data = sse::data(record);
             // Chat and Responses determine failure from the data payload.
@@ -175,7 +207,7 @@ impl Translation {
             if let Some(z) = &mut self.zen_free {
                 events = z.filter(events)?;
             }
-            self.encoder.write(events, out)?;
+            self.encoder.write(filter(events), out)?;
             Ok(self.encoder.complete)
         })?;
         if chunk.is_none() && !self.complete() {
@@ -186,7 +218,7 @@ impl Translation {
             if let Some(z) = &mut self.zen_free {
                 events = z.filter(events)?;
             }
-            self.encoder.write(events, out)?;
+            self.encoder.write(filter(events), out)?;
         }
         Ok(())
     }

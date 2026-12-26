@@ -79,6 +79,13 @@ fn index(v: &Value) -> Option<u64> {
 }
 
 impl Decoder {
+    pub(super) fn restart(&mut self, repairs: super::Repairs) {
+        let mut next = Self::new(self.wire, self.client, &self.id);
+        next.repairs = repairs;
+        next.gemini.keep = self.gemini.keep.take();
+        *self = next;
+    }
+
     pub fn new(wire: Protocol, client: Protocol, id: &str) -> Self {
         Self {
             wire,
