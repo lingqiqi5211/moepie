@@ -189,15 +189,18 @@ impl Request {
                     &mut self.g.listener.scheduler.lock().unwrap(),
                     &view,
                     &query,
-                    |c| {
-                        (!matches!(self.text_only, TextOnly::Current) || !self.text_lane(c))
-                            && self
-                                .g
-                                .services()
-                                .accounts
-                                .as_ref()
-                                .is_none_or(|a| a.eligible(ask.body, c))
-                            && self.account.eligible(c, preview.as_ref())
+                    plan::Filter {
+                        writer: self.account.writer.as_ref(),
+                        eligible: &|c| {
+                            (!matches!(self.text_only, TextOnly::Current) || !self.text_lane(c))
+                                && self
+                                    .g
+                                    .services()
+                                    .accounts
+                                    .as_ref()
+                                    .is_none_or(|a| a.eligible(ask.body, c))
+                                && self.account.eligible(c, preview.as_ref())
+                        },
                     },
                 );
                 turns = view.turns;

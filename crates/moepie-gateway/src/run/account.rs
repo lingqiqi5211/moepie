@@ -27,7 +27,7 @@ use std::collections::HashMap;
 pub(super) struct Scope {
     allowed: Option<HashMap<(String, String), Reader>>,
     pub(super) compact: super::checkpoint::Compaction,
-    checkpoint: bool,
+    pub(super) writer: Option<seals::Writer>,
     pub(super) body: Option<Vec<u8>>,
 }
 
@@ -47,7 +47,7 @@ fn adapter(p: &Provider) -> bool {
 
 impl Scope {
     pub(super) fn known(&self) -> bool {
-        self.checkpoint
+        self.writer.is_some()
     }
     pub(super) fn preview(&self, ask: &Ask<'_>) -> Option<std::cell::RefCell<Vec<Candidate>>> {
         (ask.protocol == Protocol::Responses && self.allowed.is_none()).then(Default::default)
@@ -161,7 +161,7 @@ impl Request {
         Ok(Scope {
             compact,
             allowed: Some(allowed),
-            checkpoint: requirements.writer.is_some(),
+            writer: requirements.writer,
             body: (body != ask.body).then_some(body),
         })
     }

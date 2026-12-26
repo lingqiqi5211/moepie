@@ -635,6 +635,9 @@ impl<'a> Expansion<'a> {
         self.output.capped.retain(&eligible);
         self.output.held.retain(eligible);
     }
+    pub fn has_deferred_reader(&self) -> bool {
+        !self.output.capped.is_empty() || !self.output.held.is_empty()
+    }
     pub fn strict(&mut self, result: &mut Plan) {
         let Some(owner) = self.owner.as_ref() else {
             return;

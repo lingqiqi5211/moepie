@@ -270,7 +270,21 @@ pub fn plan(
     view: &View<'_>,
     ask: &Query<'_>,
 ) -> Result<Plan, PlanError> {
-    filtered(generation, scheduler, view, ask, |_| true)
+    filtered(
+        generation,
+        scheduler,
+        view,
+        ask,
+        Filter {
+            eligible: &|_| true,
+            writer: None,
+        },
+    )
+}
+
+pub(crate) struct Filter<'a> {
+    pub eligible: &'a dyn Fn(&Candidate) -> bool,
+    pub writer: Option<&'a crate::codex::seals::Writer>,
 }
 
 pub(crate) fn filtered(
@@ -278,7 +292,7 @@ pub(crate) fn filtered(
     scheduler: &mut Scheduler,
     view: &View<'_>,
     ask: &Query<'_>,
-    eligible: impl Fn(&Candidate) -> bool,
+    filter: Filter<'_>,
 ) -> Result<Plan, PlanError> {
     let Target {
         name,
@@ -325,10 +339,16 @@ pub(crate) fn filtered(
     };
     work.finish(&mut result);
     let had_routes = !result.order.is_empty();
-    result.order.retain(&eligible);
-    result.unlisted.retain(&eligible);
+    result.order.retain(filter.eligible);
+    result.unlisted.retain(filter.eligible);
+    work.filter_owners(filter.eligible);
+    if let Some(writer) = filter.writer
+        && result.order.is_empty()
+        && !work.has_deferred_reader()
+    {
+        restore_writer(&mut result, writer);
+    }
     let removed_all = had_routes && result.order.is_empty();
-    work.filter_owners(&eligible);
     apply_affinity(&mut work, scheduler, &mut result, (&mode, &routing), root);
     if result.order.is_empty() {
         if removed_all {
@@ -353,6 +373,20 @@ pub(crate) fn filtered(
         table.commit(key, decision, &mut result.rules);
     }
     Ok(result)
+}
+
+// Unlisted peers in the same pool cannot take the writer's place.
+fn restore_writer(result: &mut Plan, writer: &crate::codex::seals::Writer) {
+    for c in result
+        .unlisted
+        .drain(..)
+        .filter(|c| affinity::policy::same_vendor(c, &writer.key, &writer.model))
+    {
+        result.left.retain(|l| {
+            l.reason != Skip::Unlisted || l.key != c.row.key || l.model != c.row.member.model
+        });
+        result.order.push(c);
+    }
 }
 
 fn bind(work: &mut Expansion<'_>, result: &mut Plan, mode: &str) {
