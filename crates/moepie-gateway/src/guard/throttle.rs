@@ -30,8 +30,8 @@ pub struct Throttle {
 
 pub(super) enum Screen {
     Ordinary,
-    Last,
-    Full,
+    Collect,
+    Hit,
 }
 
 impl Throttle {
@@ -59,17 +59,22 @@ impl Throttle {
         if debt <= BURST {
             bucket.hints = None;
             return Ok(if debt + REFILL > BURST {
-                Screen::Last
+                Screen::Collect
             } else {
                 Screen::Ordinary
             });
         }
         let hints = bucket.hints.clone();
         drop(bucket);
-        if keys.is_empty() || hints.is_some_and(|h| h.excludes(store, keys)) {
-            return Err(super::Error::Throttled((debt - BURST).as_secs() + 1));
+        let reject = || super::Error::Throttled((debt - BURST).as_secs() + 1);
+        if keys.is_empty() {
+            return Err(reject());
         }
-        Ok(Screen::Full)
+        match hints.and_then(|h| h.might_match(store, keys)) {
+            None => Ok(Screen::Collect),
+            Some(true) => Ok(Screen::Hit),
+            Some(false) => Err(reject()),
+        }
     }
     /// The stored instant is when the bucket will next be full. A rejected
     /// attempt does not push that instant out. Preserve Go's whole-second hint.

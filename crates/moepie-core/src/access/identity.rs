@@ -1,6 +1,6 @@
 use super::*;
 use ring::hmac;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 // Use ring's constant-time verification of fixed-size tags, even for custom
 // values. The public domain separator is not a storage encryption key.
@@ -38,10 +38,27 @@ impl KeyHints {
         if records.len() > 65536 {
             return None;
         }
+        // The store guarantees unique IDs. Index active roots once so a
+        // large issued set does not rescan the file for each child.
+        let issuers: HashMap<_, _> = records
+            .iter()
+            .map(|r| &r.key)
+            .filter(|k| k.issuer.is_empty() && k.active(now))
+            .map(|k| (k.id.as_str(), k))
+            .collect();
         let key = comparator();
         let tags = records
             .iter()
-            .filter(|r| r.key.active(now))
+            .filter(|r| {
+                let k = &r.key;
+                k.active(now)
+                    && (k.issuer.is_empty()
+                        || issuers.get(k.issuer.as_str()).is_some_and(|issuer| {
+                            let parent = scope::held(issuer);
+                            parent.is_empty()
+                                || shared_models(&scope::held(k), &parent).next().is_some()
+                        }))
+            })
             .map(|r| fingerprint(&key, &r.secret))
             .collect();
         Some(Self {
@@ -51,12 +68,20 @@ impl KeyHints {
         })
     }
     pub fn excludes(&self, store: &KeyStore, keys: &[String]) -> bool {
+        self.might_match(store, keys) == Some(false)
+    }
+    /// None means the filter no longer describes this store revision.
+    pub fn might_match(&self, store: &KeyStore, keys: &[String]) -> Option<bool> {
+        if !Arc::ptr_eq(&self.owner, &store.edits)
+            || self.revision != self.owner.load(Ordering::Acquire)
+        {
+            return None;
+        }
         let key = comparator();
-        Arc::ptr_eq(&self.owner, &store.edits)
-            && self.revision == self.owner.load(Ordering::Acquire)
-            && !keys
-                .iter()
-                .any(|s| self.tags.contains(&fingerprint(&key, s)))
+        Some(
+            keys.iter()
+                .any(|s| self.tags.contains(&fingerprint(&key, s))),
+        )
     }
 }
 fn fingerprint(key: &hmac::Key, secret: &str) -> [u8; 32] {
@@ -166,6 +191,16 @@ impl Identity {
     }
 }
 
+fn shared_models<'a>(
+    child: &'a [String],
+    parent: &'a [String],
+) -> impl Iterator<Item = &'a String> {
+    child
+        .iter()
+        .filter(move |m| scope::allowed(parent, m))
+        .chain(parent.iter().filter(move |m| scope::allowed(child, m)))
+}
+
 fn identity(record: &Record, records: &[Record], now: Timestamp) -> Result<Identity, Denied> {
     let k = &record.key;
     if k.off {
@@ -201,11 +236,7 @@ fn identity(record: &Record, records: &[Record], now: Timestamp) -> Result<Ident
     let parent = scope::held(p);
     if !parent.is_empty() {
         let mut seen = HashSet::new();
-        who.models = who
-            .models
-            .iter()
-            .filter(|m| scope::allowed(&parent, m))
-            .chain(parent.iter().filter(|m| scope::allowed(&who.models, m)))
+        who.models = shared_models(&who.models, &parent)
             .filter(|m| seen.insert(m.to_lowercase()))
             .cloned()
             .collect();

@@ -194,13 +194,14 @@ impl Guard {
         let permit = if required {
             match self.throttle.screen(Instant::now(), &self.keys, &keys)? {
                 Screen::Ordinary => None,
-                Screen::Last => {
+                Screen::Collect => {
                     let permit = self.throttle.snapshot().await;
-                    // Another failure may have populated the filter while we waited.
-                    self.throttle.screen(Instant::now(), &self.keys, &keys)?;
-                    Some(permit)
+                    // Another reader may have published a filter. A known hit
+                    // can release the permit before checking the live file.
+                    let next = self.throttle.screen(Instant::now(), &self.keys, &keys)?;
+                    matches!(next, Screen::Collect).then_some(permit)
                 }
-                Screen::Full => self.throttle.try_snapshot(),
+                Screen::Hit => self.throttle.try_snapshot(),
             }
         } else {
             None

@@ -491,6 +491,9 @@ fn concurrent_hits_never_wait_for_an_unpolled_success() {
         for invalidate in [false, true] {
             if invalidate {
                 g.keys.add("changed", NewKey::Generated).unwrap();
+                // Refresh before asserting parallel hits. Missing or stale
+                // filters serialize until one failed read publishes a new one.
+                assert_eq!(code(&g, LAN, &[("x-api-key", "refresh")]).await, 429);
             }
             let n = count.load(Ordering::SeqCst);
             let h = [("x-api-key", another.secret())];
@@ -504,6 +507,76 @@ fn concurrent_hits_never_wait_for_an_unpolled_success() {
             assert_eq!(first.await, 200);
         }
     });
+}
+
+#[test]
+fn exhausted_bucket_serializes_missing_and_invalidated_filters() {
+    for edited in [false, true] {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .max_blocking_threads(2)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (_home, mut g) = setup();
+                for _ in 0..49 {
+                    assert_eq!(g.throttle.failed(Instant::now()), None);
+                }
+                let fresh = if edited {
+                    assert_eq!(code(&g, LAN, &[]).await, 401);
+                    Some(g.keys.add("fresh", NewKey::Generated).unwrap())
+                } else {
+                    assert_eq!(g.throttle.failed(Instant::now()), None);
+                    None
+                };
+                let valid = fresh.as_ref().map_or(GOOD, |k| k.secret());
+                let count = Arc::new(AtomicUsize::new(0));
+                let (release, gate) = std::sync::mpsc::channel();
+                let (started, ready) = tokio::sync::oneshot::channel();
+                g.clock = Arc::new(HoldFirst {
+                    reads: count.clone(),
+                    gate: std::sync::Mutex::new(Some((started, gate))),
+                });
+                let mut first = Box::pin(code(&g, LAN, &[("x-api-key", "first")]));
+                assert!(futures_util::poll!(&mut first).is_pending());
+                ready.await.unwrap();
+                let mut others = Box::pin(futures_util::future::join_all(
+                    ["second", valid, "third", "fourth"].map(|secret| {
+                        let guard = &g;
+                        async move { code(guard, LAN, &[("x-api-key", secret)]).await }
+                    }),
+                ));
+                assert!(futures_util::poll!(&mut others).is_pending());
+                // The second blocking thread drains every admitted read before this barrier.
+                tokio::task::spawn_blocking(|| ()).await.unwrap();
+                assert_eq!(count.load(Ordering::SeqCst), 1, "edited={edited}");
+                release.send(()).unwrap();
+                assert_eq!(first.await, 429);
+                assert_eq!(others.await, [429, 200, 429, 429]);
+                assert_eq!(count.load(Ordering::SeqCst), 2);
+            });
+    }
+}
+
+type ReadGate = (
+    tokio::sync::oneshot::Sender<()>,
+    std::sync::mpsc::Receiver<()>,
+);
+struct HoldFirst {
+    reads: Arc<AtomicUsize>,
+    gate: std::sync::Mutex<Option<ReadGate>>,
+}
+impl Clock for HoldFirst {
+    fn now(&self) -> Timestamp {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        let gate = self.gate.lock().unwrap().take();
+        if let Some((started, wait)) = gate {
+            started.send(()).unwrap();
+            let _ = wait.recv_timeout(Duration::from_secs(10));
+        }
+        NOW
+    }
 }
 
 #[test]

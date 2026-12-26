@@ -77,6 +77,29 @@ fn replace(h: &TestSandbox, file: &Value) {
 }
 
 #[test]
+fn negative_hints_follow_issuer_access() {
+    let (_h, s, k) = setup();
+    let parent = issuer(&s, &k);
+    let child = s.issue(Some(&parent), request(), NOW).unwrap();
+    let keys = [child.secret().to_owned()];
+    let excluded = || {
+        s.check_request(&[], NOW, true)
+            .1
+            .unwrap()
+            .excludes(&s, &keys)
+    };
+    assert!(!excluded());
+    edit(&s, &k, Edit::Enabled(false)).unwrap();
+    assert!(excluded());
+    edit(&s, &k, Edit::Enabled(true)).unwrap();
+    edit(&s, &child, Edit::Models(strings(&["a/x"]))).unwrap();
+    edit(&s, &k, Edit::Models(strings(&["b/y"]))).unwrap();
+    assert!(excluded());
+    edit(&s, &k, Edit::Models(strings(&["a/*"]))).unwrap();
+    assert!(!excluded());
+}
+
+#[test]
 fn request_keys_and_negative_hints() {
     let (h, s, k) = setup();
     let keys = ["wrong".to_owned(), "sk-magpie-removed".to_owned()];
