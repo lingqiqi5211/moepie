@@ -198,7 +198,18 @@ async fn compare() {
             let before = observed(&s.send(&client, old).await);
             let after = observed(&s.send(&client, new).await);
             *counts.entry((before.0, after.0)).or_insert(0) += 1;
-            if before != after {
+            if before != after
+                && s.proxy != 0
+                && PATHS[s.path] == "/me"
+                && matches!(METHODS[s.method], "GET" | "HEAD")
+                && s.key >= 2
+                && matches!(ORIGINS[s.origin], "null" | APP | "http://bad.localhost")
+            {
+                // Remote page requests always get the anonymous CORS decision.
+                let anonymous = Sample { key: 0, ..s };
+                assert_eq!(after, observed(&anonymous.send(&client, old).await));
+                eprintln!("anonymous page CORS {} -> {}", before.0, after.0);
+            } else if before != after {
                 eprintln!(
                     "{} {} {} {} proxy={} credential={} {} -> {} headers_equal={}",
                     METHODS[s.method],

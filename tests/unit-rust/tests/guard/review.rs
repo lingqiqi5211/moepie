@@ -279,6 +279,66 @@ async fn empty_burst() {
     assert_eq!(status(&g, &mut post).await, 200);
 }
 
+#[tokio::test(start_paused = true)]
+async fn remote_page_never_checks_keys() {
+    let (home, mut g) = setup();
+    let lookups = Arc::new(AtomicUsize::new(0));
+    g.clock = Arc::new(Count(lookups.clone()));
+    let valid = g.keys.add("generated", NewKey::Generated).unwrap();
+    let off = g
+        .keys
+        .add("off", NewKey::Custom("disabled-fixture"))
+        .unwrap();
+    g.keys
+        .edit(
+            &off.key.id,
+            &g.keys.list().unwrap().revision,
+            Edit::Enabled(false),
+            NOW,
+        )
+        .unwrap();
+    for method in [Method::GET, Method::HEAD] {
+        for (origin, expected) in [(None, 200), (Some("null"), 403), (Some(APP), 401)] {
+            for secret in [
+                None,
+                Some(GOOD),
+                Some(valid.secret()),
+                Some(off.secret()),
+                Some("bad"),
+                Some("sk-magpie-invalid"),
+            ] {
+                let mut headers = Vec::new();
+                if let Some(value) = secret {
+                    headers.push(("x-api-key", value));
+                }
+                if let Some(value) = origin {
+                    headers.push(("origin", value));
+                }
+                let mut r = request(LAN, "/me", &headers);
+                *r.method_mut() = method.clone();
+                assert_eq!(status(&g, &mut r).await, expected);
+                if expected == 200 {
+                    assert!(caller(&r).who.is_none());
+                    if secret.is_some() {
+                        assert_eq!(r.headers()["x-api-key"], "magpie");
+                    }
+                }
+            }
+        }
+    }
+    std::fs::write(home.path("keys.json"), b"broken").unwrap();
+    let mut r = request(
+        HERE,
+        "/me",
+        &[("forwarded", HERE), ("authorization", TOKEN)],
+    );
+    assert_eq!(status(&g, &mut r).await, 200);
+    assert_eq!(r.headers()["authorization"], "Bearer magpie");
+    assert_eq!(lookups.load(Ordering::SeqCst), 0);
+    assert_eq!(code(&g, LAN, &[("x-api-key", GOOD)]).await, 401);
+    assert_eq!(lookups.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test]
 async fn missing_file() {
     let (home, g) = setup();

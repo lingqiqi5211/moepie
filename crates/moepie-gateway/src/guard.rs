@@ -206,7 +206,7 @@ impl Guard {
         let mut source = policy.source(req)?;
         let page = Check::inspect(req.uri(), req.headers(), policy)?;
         let path_agent = policy.agents.take_path(req.uri_mut())?;
-        let keys = caller::credentials(req)?;
+        let mut keys = caller::credentials(req)?;
         let wsl = source
             .wsl
             .and_then(|dest| policy.wsl.as_ref()?.agent(source.peer, dest, &keys));
@@ -214,13 +214,19 @@ impl Guard {
         if !source.local && (!policy.shared || !policy.allow.permits(source.peer, &policy.own)) {
             return Err(Error::Forbidden);
         }
+        let public = !source.local && public_page(req);
+        if public {
+            keys.clear();
+        }
         let placeholder = wsl
             .or_else(|| keys.first()?.strip_prefix("magpie-"))
             .map(str::to_owned);
         let oidc = exchange(req);
-        let result = self
-            .check(keys, !source.local && !public_page(req) && !oidc)
-            .await;
+        let result = if public {
+            Ok(None)
+        } else {
+            self.check(keys, !source.local && !oidc).await
+        };
         let keyed = matches!(result, Ok(Some(_)));
         if source.local && page.rebound && !keyed {
             return Err(Error::Forbidden);
