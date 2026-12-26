@@ -120,12 +120,18 @@ pub fn restore_calls(body: Vec<u8>, mut load: impl FnMut(&str) -> Option<String>
                 continue;
             };
             edits.push((span(&body, id), name.clone()));
-            if key == "functionCall" && !fields.contains_key("thoughtSignature") {
-                let at = span(&body, part).end - 1;
-                edits.push((
-                    at..at,
-                    format!(r#","thoughtSignature":{}"#, json!(sig)).into_bytes(),
-                ));
+            if key == "functionCall" {
+                if let Some(raw) = fields.get("thoughtSignature") {
+                    if matches!(raw.get(), "null" | "\"\"") {
+                        edits.push((span(&body, raw), serde_json::to_vec(sig).expect("string")));
+                    }
+                } else {
+                    let at = span(&body, part).end - 1;
+                    edits.push((
+                        at..at,
+                        format!(r#","thoughtSignature":{}"#, json!(sig)).into_bytes(),
+                    ));
+                }
             }
         }
     });

@@ -1,5 +1,6 @@
 use super::*;
 use moepie_gateway::trace::Failure;
+use moepie_protocol::signature::{SKIP, signed_id};
 
 const SEARCH: &str = "tool-search-tool-2025-10-19";
 const ADVANCED: &str = "advanced-tool-use-2025-11-20";
@@ -189,5 +190,22 @@ async fn vertex_client_identity_is_scoped() {
         }
         r.gateway.services().shutdown().await.unwrap();
         r.idle();
+    }
+}
+
+#[test]
+fn empty_call_signature_is_restored() {
+    use moepie_protocol::quirks::vertex::{restore_calls, retry_calls};
+    for empty in ["null", "\"\""] {
+        let id = signed_id("call_1", "proof", false);
+        let original = r#"{"contents":[{"parts":[{"thoughtSignature":EMPTY,"functionCall":{"name":"f","args":{"v":3.1400},"id":"ID"}}]}]}"#;
+        let raw = original.replace("ID", &id).replace("EMPTY", empty);
+        let body = restore_calls(raw.into_bytes(), |_| None);
+        let expected = original
+            .replace("ID", "call_1")
+            .replace("EMPTY", r#""proof""#);
+        assert_eq!(body, expected.as_bytes());
+        let retried = retry_calls(&body, 400, "Invalid thought signature").unwrap();
+        assert_eq!(retried, expected.replace("proof", SKIP).as_bytes());
     }
 }
