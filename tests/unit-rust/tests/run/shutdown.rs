@@ -37,6 +37,66 @@ async fn drain_refuses_new_work_and_records_pending_reservation() {
 }
 
 #[tokio::test]
+async fn closing_before_backoff_keeps_the_limited_final_row() {
+    use moepie_core::access::{FILE_NAME, KeyStore, NewKey};
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let gate = Arc::new(Mutex::new(Some(gate)));
+    let (arrived, sent) = tokio::sync::oneshot::channel();
+    let arrived = Arc::new(Mutex::new(Some(arrived)));
+    let (base, server) = listen(Router::new().fallback(move || {
+        let gate = gate.lock().unwrap().take().unwrap();
+        arrived.lock().unwrap().take().unwrap().send(()).unwrap();
+        async move {
+            gate.await.unwrap();
+            reply((503, "busy for nine"))
+        }
+    }))
+    .await;
+    let mut r = Rig::configured(
+        &[(0, "")],
+        |p| p[1].endpoints.chat = Some(format!("{base}/v1")),
+        true,
+    )
+    .await;
+    r.tasks.push(server);
+    let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();
+    let key = keys.add("limited", NewKey::Generated).unwrap();
+    let mut who = keys.check(key.secret(), SystemClock.now()).unwrap();
+    who.limits =
+        moepie_core::budget::Limits::read(Ok(br#"[{"period":"day","tokens":1000}]"#)).unwrap();
+    let (url, server) = listen(moepie_gateway::routes(
+        r.gateway.authenticated(Arc::new(who)),
+    ))
+    .await;
+    r.tasks.push(server);
+    let mut stream = request("a/m");
+    stream["stream"] = true.into();
+    let mut live = r.post(CHAT, stream).await;
+    live.chunk().await.unwrap().unwrap();
+    let post = r.client.post(format!("{url}{CHAT}")).json(&request("b/m"));
+    let pending = tokio::spawn(async move { post.send().await.unwrap() });
+    sent.await.unwrap();
+    let (stop, ()) = tokio::join!(biased; r.gateway.services().shutdown(),async {
+        release.send(()).unwrap();
+        patience::until(|| r.gateway.admission().lanes().values().map(|l|l.busy).sum::<usize>()==1).await;
+        r.sockets.drain();
+        let response=pending.await.unwrap();
+        assert_eq!(response.status(),503);
+        assert!(response.text().await.unwrap().contains("gateway shutting down"));
+        drop(live);
+    });
+    stop.unwrap();
+    let db = Connection::open(r.home.path("usage.sqlite3")).unwrap();
+    assert_eq!(ledger::holds(&db), 0);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM calls WHERE status=503", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn immediate_shutdown_retries_fifty_settlements_under_a_write_lock() {
     let active = Arc::new(AtomicUsize::new(0));
     let release = Arc::new(tokio::sync::Semaphore::new(0));
