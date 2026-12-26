@@ -372,6 +372,13 @@ impl Reply {
                 true
             }
             Err(f) => {
+                // The downstream reply still ends at the original cut. Close
+                // this attempt independently and charge its own snapshot once.
+                run.failed(&f, false);
+                if let Some(usage) = f.usage {
+                    let mut echo = plan.echo;
+                    self.transcript.usage = echo.accumulate(usage);
+                }
                 let dest = route(c, r.wire);
                 let sent = retry::Sent {
                     body: &bytes,

@@ -123,7 +123,7 @@ impl Echo {
     pub fn usage(&self) -> Usage {
         self.total
     }
-    fn accumulate(&mut self, snapshot: Usage) -> Usage {
+    pub(crate) fn accumulate(&mut self, snapshot: Usage) -> Usage {
         fn add(previous: Option<u64>, current: Option<u64>) -> Option<u64> {
             current.map(|n| previous.unwrap_or_default().saturating_add(n))
         }
