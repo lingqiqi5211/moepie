@@ -201,6 +201,10 @@ async fn quiet_and_stalled_clients_have_a_deadline() {
 
 #[tokio::test]
 async fn a_crowd_without_a_handshake_loses_its_oldest() {
+    // The other tests of this process hold sockets too. Keep the higher limit
+    // for all of them: 1024 is a common default.
+    #[cfg(unix)]
+    std::mem::forget(moepie_server::serve::raise_file_limit(Some(4096)).unwrap());
     let (app, _streams) = App::new("a");
     let pair = Pair::new();
     let tls = pair.load();
