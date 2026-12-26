@@ -71,6 +71,23 @@ mod deadlines {
 }
 
 impl GatewaySettings {
+    /// Read only the public discovery field, without opening any writable stores.
+    pub fn discovery(root: &std::path::Path) -> std::io::Result<Self> {
+        let Some(bytes) = crate::fs_store::read(&root.join("settings.json"))? else {
+            return Ok(Self::default());
+        };
+        #[derive(Deserialize)]
+        struct Public {
+            #[serde(default)]
+            port: u16,
+        }
+        let public: Public =
+            serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))?;
+        Ok(Self {
+            port: public.port,
+            ..Self::default()
+        })
+    }
     pub fn listen_port(&self) -> u16 {
         if self.port == 0 { 3425 } else { self.port }
     }

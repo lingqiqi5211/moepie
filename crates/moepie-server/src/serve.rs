@@ -304,6 +304,12 @@ pub async fn serve(
 }
 
 pub async fn healthcheck(addr: SocketAddr) -> io::Result<()> {
+    gateway_pid(addr).await.map(drop)
+}
+
+/// A local discovery reply can identify the process for read-only diagnostics.
+/// A reported PID is never authority to stop a process.
+pub async fn gateway_pid(addr: SocketAddr) -> io::Result<Option<u32>> {
     let failed = || io::Error::other("no healthy gateway at MAGPIE_ADDR");
     if !addr.ip().is_loopback() {
         return Err(failed());
@@ -332,5 +338,8 @@ pub async fn healthcheck(addr: SocketAddr) -> io::Result<()> {
     if info["name"] != "magpie" {
         return Err(failed());
     }
-    Ok(())
+    Ok(info["pid"]
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| *n > 0))
 }
