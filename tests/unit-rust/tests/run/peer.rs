@@ -82,7 +82,30 @@ async fn malformed_trails_and_hop_bound_are_checked_before_forwarding() {
     for trail in ["", "x,,y", "has space", &"a".repeat(65)] {
         assert_eq!(send(&r, trail, "a/m").await.status(), 403);
     }
+    let duplicate = r
+        .client
+        .post(format!("{}{CHAT}", r.url))
+        .header(TRAIL, "first")
+        .header(TRAIL, "second")
+        .json(&request("a/m"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(duplicate.status(), 403);
     let chain = vec!["id"; 32].join(",");
+    assert_eq!(
+        send(&r, &format!("{chain},extra"), "b/m").await.status(),
+        508
+    );
+    let count = r
+        .client
+        .post(format!("{}/v1/messages/count_tokens", r.url))
+        .header(TRAIL, &chain)
+        .json(&request("a/m"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(count.status(), 508);
     assert_eq!(send(&r, &chain, "a/m").await.status(), 508);
     assert!(seen.lock().unwrap().is_empty());
     assert_eq!(send(&r, &chain, "b/m").await.status(), 200);

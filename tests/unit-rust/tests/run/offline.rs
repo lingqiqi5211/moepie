@@ -56,8 +56,8 @@ async fn rig(link: &Arc<Link>, edit: impl FnOnce(&mut [ProviderSettings])) -> Ri
             p[0].endpoints.chat = Some("https://own.invalid/v1".into());
             p[1].endpoints.chat = Some("https://other.invalid/v1".into());
             p[1].endpoints.responses = p[0].endpoints.chat.clone();
-            p[1].endpoints.anthropic = Some("http://192.168.11.12".into());
-            p[1].endpoints.gemini = Some("http://other.invalid:443".into());
+            p[1].endpoints.anthropic = Some("https://192.168.11.12".into());
+            p[1].endpoints.gemini = Some("https://other.invalid:443".into());
             edit(p);
         },
         false,
@@ -82,7 +82,7 @@ async fn offline_rests_nobody_and_rechecks_after_five_seconds() {
         let reply = r.post(CHAT, request("group/keep")).await;
         assert_eq!(reply.status(), 502);
         let route = cases::route(&r);
-        assert_eq!(route.tries.len(), 2);
+        assert_eq!(route.tries.len(), 2, "{seconds} {route:?}");
         for t in route.tries {
             assert_eq!(t.result.fail, Some(Failure::Offline));
             assert!(!t.result.rested);
