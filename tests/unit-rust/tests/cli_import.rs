@@ -13,6 +13,8 @@ fn direct_links_dispatch_only_from_the_registered_schemes_and_exact_origin() {
     use moepie_core::providers::import::is_link;
     for prefix in [
         "magpie://import?",
+        "MaGpIe://import?",
+        "MaGpIe:import?",
         "magpie:import?",
         "MoEpIe:import?",
         "MoEpIe://import?",
