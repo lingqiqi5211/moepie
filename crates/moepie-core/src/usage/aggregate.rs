@@ -126,10 +126,7 @@ pub(super) fn group_rows(
         _ => by.column(),
     };
     let (tag, table) = match by {
-        Dimension::ModelSummary => {
-            super::model::register(db)?;
-            ("modelSummary", "calls JOIN details USING(id)")
-        }
+        Dimension::ModelSummary => ("modelSummary", "calls JOIN details USING(id)"),
         Dimension::ModelAtProvider => ("modelAt", s.table()),
         _ => (column, s.table()),
     };

@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
 use regex_lite::Regex;
-use rusqlite::{Connection, functions::FunctionFlags};
+use rusqlite::Connection;
 
 use super::Error;
 
@@ -142,22 +142,21 @@ impl super::Record {
 
 // An isolated read connection uses this only for the legacy model summary.
 // A tuple avoids collisions between router IDs, model names and host labels.
-pub(super) fn register(db: &Connection) -> Result<(), Error> {
-    db.create_scalar_function(
-        "model_scope",
-        4,
-        FunctionFlags::SQLITE_UTF8
-            | FunctionFlags::SQLITE_DETERMINISTIC
-            | FunctionFlags::SQLITE_DIRECTONLY,
-        |args| {
-            let provider: String = args.get(0)?;
-            let sent: String = args.get(1)?;
-            let served: String = args.get(2)?;
-            let host: String = args.get(3)?;
-            let place = host.rsplit(" as ").next().unwrap_or_default();
-            serde_json::to_string(&(provider, picked(&sent, &served), place))
-                .map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))
-        },
-    )?;
+pub(super) fn register(db: &Connection, view: &super::UsageView) -> Result<(), Error> {
+    let names = view.names.clone();
+    db.create_scalar_function("model_scope", 4, super::billing::FLAGS, move |args| {
+        let provider: String = args.get(0)?;
+        let sent: String = args.get(1)?;
+        let served: String = args.get(2)?;
+        let host: String = args.get(3)?;
+        let place = host.rsplit(" as ").next().unwrap_or_default();
+        // Detect routers by their wire IDs. Alias the pick before SQL groups rows.
+        let pick = match picked(&sent, &served) {
+            "" => "",
+            model => names.alias(model),
+        };
+        serde_json::to_string(&(provider, pick, place))
+            .map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))
+    })?;
     Ok(())
 }

@@ -107,6 +107,30 @@ fn usage_aliases_leave_routes_prices_exports_and_persisted_ids_intact() {
 }
 
 #[test]
+fn usage_aliases_merge_router_picks_after_detecting_the_original_router() {
+    let s = fixture();
+    record(
+        &s,
+        ["alpha", "beta"].map(|served| Record {
+            model: "auto".into(),
+            served: served.into(),
+            ..sample(0, "blue")
+        }),
+    );
+    let csv = invoke(&s, "usage --csv all");
+    invoke(&s, "model alias auto route");
+    invoke(&s, "model alias alpha beta");
+    invoke(&s, "model alias beta merged");
+    let report = invoke(&s, "usage all");
+    let row = report
+        .lines()
+        .find(|line| line.contains("relay/route → merged"))
+        .unwrap_or_else(|| panic!("{report}"));
+    assert!(row.contains("2 calls"), "{report}");
+    assert_eq!(invoke(&s, "usage --csv all"), csv);
+}
+
+#[test]
 fn currency_is_read_only_and_survives_port_publication() {
     let s = fixture();
     record(&s, [sample(0, "blue")]);

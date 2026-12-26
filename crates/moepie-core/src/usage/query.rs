@@ -168,6 +168,7 @@ impl SqliteLedger {
         let db = database::connect(&self.path, false)?;
         let view = self.snapshot()?;
         super::billing::register(&db, &view)?;
+        super::model::register(&db, &view)?;
         super::cleared::register(&db, &view)?;
         Ok((db, view))
     }
