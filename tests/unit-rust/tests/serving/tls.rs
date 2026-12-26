@@ -98,14 +98,19 @@ async fn this_computer_may_speak_both() {
     within(server.ended()).await.unwrap();
 }
 
-/// Other computers can't be simulated with an address, so say so directly.
-async fn from_elsewhere(tls: &Arc<Tls>) -> (TcpStream, tokio::task::JoinHandle<Option<Admitted>>) {
+async fn pair_of_streams() -> (TcpStream, TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = TcpStream::connect(listener.local_addr().unwrap());
     let (client, taken) = tokio::join!(client, listener.accept());
-    let (tls, stream) = (tls.clone(), taken.unwrap().0);
+    (client.unwrap(), taken.unwrap().0)
+}
+
+/// Other computers can't be simulated with an address, so say so directly.
+async fn from_elsewhere(tls: &Arc<Tls>) -> (TcpStream, tokio::task::JoinHandle<Option<Admitted>>) {
+    let (client, stream) = pair_of_streams().await;
+    let tls = tls.clone();
     let admitted = tokio::spawn(async move { tls.admit(stream, false).await });
-    (client.unwrap(), admitted)
+    (client, admitted)
 }
 
 #[tokio::test]
@@ -138,23 +143,49 @@ async fn other_computers_get_https_alone() {
     asked.abort();
 }
 
+// Pausing alone still lets Tokio jump to a deadline while waiting for socket
+// I/O. A blocking task inhibits that jump. Its real-time watchdog only fails
+// the test on a stall, it never serves as evidence that a peer was evicted.
+async fn frozen<T>(work: impl Future<Output = T>) -> T {
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let watchdog = tokio::task::spawn_blocking(move || gate.recv_timeout(Duration::from_secs(20)));
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    let result = tokio::select! {
+        _ = watchdog => panic!("socket setup stalled"),
+        result = work => result,
+    };
+    assert_eq!(start.elapsed(), Duration::ZERO, "handshake clock advanced");
+    tokio::time::resume();
+    drop(release);
+    result
+}
+
 #[tokio::test]
 async fn quiet_and_stalled_clients_have_a_deadline() {
     let (app, _streams) = App::new("a");
     let pair = Pair::new();
     let tls = pair.load();
     let server = start(&app, &tls);
-    let mut silent = Client::to(server.at).await;
-    // It holds up nobody else.
-    assert_eq!(within(quick(server.at)).await, "a");
-    let client = trusting(FIRST[0]);
-    let url = format!("https://{}/", server.at);
-    assert_eq!(within(fetch(&client, url)).await.unwrap(), "a");
+    let mut silent = frozen(async {
+        let silent = Client::to(server.at).await;
+        // It holds up nobody else. Neither request spends its ten seconds.
+        assert_eq!(quick(server.at).await, "a");
+        let client = trusting(FIRST[0]);
+        let url = format!("https://{}/", server.at);
+        assert_eq!(fetch(&client, url).await.unwrap(), "a");
+        silent
+    })
+    .await;
     closes_after(&mut silent, 10).await;
     // A handshake that begins and never ends.
-    let mut stalled = Client::to(server.at).await;
-    stalled.send("\u{16}\u{3}\u{1}").await;
-    assert_eq!(within(quick(server.at)).await, "a");
+    let mut stalled = frozen(async {
+        let mut stalled = Client::to(server.at).await;
+        stalled.send("\u{16}\u{3}\u{1}").await;
+        assert_eq!(quick(server.at).await, "a");
+        stalled
+    })
+    .await;
     closes_after(&mut stalled, 30).await;
     let (io, _admitted) = from_elsewhere(&tls).await;
     closes_after(&mut Client::on(io), 30).await;
@@ -166,36 +197,52 @@ async fn a_crowd_without_a_handshake_loses_its_oldest() {
     let pair = Pair::new();
     let tls = pair.load();
     let server = start(&app, &tls);
-    // Those that are finished do not count, before or after one that waits.
-    let mut crowd = Vec::new();
-    for _ in 0..WAITING + 2 {
-        assert_eq!(within(quick(server.at)).await, "a");
-        if crowd.is_empty() {
+    frozen(async {
+        let (client, stream) = pair_of_streams().await;
+        let mut oldest = Box::pin(tls.admit(stream, true));
+        assert!(futures_util::poll!(&mut oldest).is_pending());
+        let mut crowd = vec![Client::on(client)];
+        // Those that are finished do not count, even after the oldest entered.
+        for _ in 0..WAITING + 2 {
+            assert_eq!(quick(server.at).await, "a");
+        }
+        // Nor do those of other computers.
+        let mut others = Vec::new();
+        for _ in 0..=WAITING {
+            others.push(from_elsewhere(&tls).await);
+        }
+        assert!((&mut others[0].1).await.unwrap().is_none());
+        assert!(
+            futures_util::poll!(&mut oldest).is_pending(),
+            "evicted before the local queue filled"
+        );
+        while crowd.len() < WAITING {
             crowd.push(Client::to(server.at).await);
         }
-    }
-    // Nor do those of other computers.
-    let mut others = Vec::new();
-    for _ in 0..=WAITING {
-        others.push(from_elsewhere(&tls).await);
-    }
-    assert!(within(&mut others[0].1).await.unwrap().is_none());
-    let early = timeout(Duration::from_millis(50), crowd[0].rest()).await;
-    assert!(early.is_err(), "closed too early");
-    while crowd.len() < WAITING {
-        crowd.push(Client::to(server.at).await);
-    }
-    // One more, which is served all the same, at the expense of the first.
-    assert_eq!(within(quick(server.at)).await, "a");
-    assert_eq!(within(crowd[0].rest()).await, "");
-    // The others can still speak.
-    for i in [1, WAITING / 2, WAITING - 1] {
-        assert_eq!(within(crowd[i].get("/")).await.body, "a", "{i}");
-    }
+        // One more, which is served all the same, at the expense of the first.
+        assert_eq!(quick(server.at).await, "a");
+        assert!(
+            matches!(
+                futures_util::poll!(&mut oldest),
+                std::task::Poll::Ready(None)
+            ),
+            "oldest not evicted"
+        );
+        assert_eq!(crowd[0].rest().await, "");
+        // The others can still speak.
+        for i in [1, WAITING / 2, WAITING - 1] {
+            assert_eq!(crowd[i].get("/").await.body, "a", "{i}");
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn a_busy_source_cannot_evict_another_sources_handshake() {
+    frozen(busy_source()).await;
+}
+
+async fn busy_source() {
     let pair = Pair::new();
     let tls = pair.load();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -217,7 +264,7 @@ async fn a_busy_source_cannot_evict_another_sources_handshake() {
             socket.bind("127.0.0.2:0".parse().unwrap()).unwrap();
             clients.push(socket.connect(at).await.unwrap());
         }
-        let (stream, peer) = within(listener.accept()).await.unwrap();
+        let (stream, peer) = listener.accept().await.unwrap();
         assert_eq!(peer.ip() == at.ip(), i == WAITING);
         let mut pending = Box::pin(tls.admit(stream, false));
         assert!(futures_util::poll!(&mut pending).is_pending());
@@ -227,7 +274,7 @@ async fn a_busy_source_cannot_evict_another_sources_handshake() {
             crowd.push(pending);
         }
     }
-    let ready = within(other.unwrap()).await;
+    let ready = other.unwrap().await;
     let asked = request.unwrap();
     asked.abort();
     let _ = asked.await;
@@ -247,10 +294,13 @@ async fn a_failed_read_is_retried_even_with_the_same_file_stamp() {
     let bad = "!".repeat(RENEWED[1].len());
     pair.write([RENEWED[0], &bad], 60);
     let stamps = pair.stamps();
-    assert_eq!(within(fetch(&first, url())).await.unwrap(), "a");
-    pair.write(RENEWED, 60);
-    pair.stamp(stamps);
-    assert_eq!(within(fetch(&first, url())).await.unwrap(), "a");
+    frozen(async {
+        assert_eq!(fetch(&first, url()).await.unwrap(), "a");
+        pair.write(RENEWED, 60);
+        pair.stamp(stamps);
+        assert_eq!(fetch(&first, url()).await.unwrap(), "a");
+    })
+    .await;
     skip(6).await;
     assert_eq!(within(fetch(&renewed, url())).await.unwrap(), "a");
     server.stop();
