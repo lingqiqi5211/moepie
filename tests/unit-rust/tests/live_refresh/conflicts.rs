@@ -80,6 +80,7 @@ fn edit(home: &Home, change: &str) {
                 }
                 "auth" => row.auth_header = Some("bearer".into()),
                 "preset" => row.preset = Some("custom".into()),
+                "id" => row.keys[1].id = "replacement".into(),
                 "reorder" => row.keys.swap(0, 1),
                 "remove" => row.keys.truncate(1),
                 "decision" => row.decide = Some("http://127.0.0.1/decision/v1".into()),
@@ -154,7 +155,7 @@ fn only_revision_conflicts_get_two_retries_and_save_errors_are_visible() {
 #[test]
 fn new_discovery_inputs_block_removals_as_well_as_additions() {
     for change in [
-        "url", "secret", "pause", "off", "plan", "protocol", "headers", "auth", "preset",
+        "url", "secret", "pause", "off", "plan", "protocol", "headers", "auth", "preset", "id",
         "reorder", "remove",
     ] {
         let (home, runtime, file) = setup(change);

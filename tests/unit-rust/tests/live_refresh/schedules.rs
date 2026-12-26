@@ -216,12 +216,15 @@ async fn repairs_and_lost_readiness_retire_only_resolved_errors() {
             errors
                 .providers
                 .insert(p.id.clone(), FailedSave { previous });
-            errors.listings.insert(
-                p.id.clone(),
-                FailedSave {
-                    previous: Some(now - SECOND),
-                },
-            );
+            // A successful listing save can leave just the provider error.
+            if p.id != "facts" {
+                errors.listings.insert(
+                    p.id.clone(),
+                    FailedSave {
+                        previous: Some(now - SECOND),
+                    },
+                );
+            }
         }
     });
     lists.beat(&runtime, &mut stop, &Notify::new(), &report);
