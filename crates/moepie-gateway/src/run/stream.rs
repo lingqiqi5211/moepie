@@ -9,13 +9,13 @@ use tokio::sync::mpsc::Receiver;
 pub(crate) async fn opening(
     client: Protocol,
     mut comments: Receiver<Bytes>,
-    mut work: BoxFuture<'static, Response>,
+    mut work: BoxFuture<'static, (Response, String)>,
 ) -> Response {
     let first = tokio::select! {
         biased;
-        b = comments.recv() => match b {Some(b) => b, None => return work.await},
+        b = comments.recv() => match b {Some(b) => b, None => return work.await.0},
         response = &mut work => {
-            let Ok(first) = comments.try_recv() else {return response};
+            let Ok(first) = comments.try_recv() else {return response.0};
             work = Box::pin(async move {response});
             first
         }
@@ -23,7 +23,7 @@ pub(crate) async fn opening(
     let prefix = stream::once(async move { Ok::<_, axum::Error>(first) });
     let body = stream::unfold(Some((comments, work)), move |state| async move {
         let (mut rx, mut task) = state?;
-        let response = tokio::select! {
+        let (response, model) = tokio::select! {
             biased;
             b = rx.recv() => match b {
                 Some(b) => return Some((Body::from(b).into_data_stream(),Some((rx,task)))),
@@ -34,7 +34,7 @@ pub(crate) async fn opening(
         let body = if response.status().is_success() {
             response.into_body()
         } else {
-            failure(client, "", response).await
+            failure(client, &model, response).await
         };
         Some((body.into_data_stream(), None))
     });

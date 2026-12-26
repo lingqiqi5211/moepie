@@ -349,6 +349,7 @@ async fn responses_declines_a_pause_that_would_cross_four_minutes() {
     // client's timeout can otherwise fire between the last frame and EOF.
     tokio::time::resume();
     let body = response.text().await.unwrap();
+    assert!(body.contains("\"model\":\"b/m\""), "{body}");
     assert!(
         body.contains("response.failed") && body.contains("back later"),
         "{body}"

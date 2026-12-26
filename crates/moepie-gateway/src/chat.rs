@@ -165,10 +165,13 @@ pub(super) async fn infer(
     let (alive, comments) = crate::hold::KeepAlive::channel();
     let work = async move {
         let Some(input) = Request::parse(&body) else {
-            return error(StatusCode::BAD_REQUEST, "invalid request or missing model");
+            return (
+                error(StatusCode::BAD_REQUEST, "invalid request or missing model"),
+                String::new(),
+            );
         };
         if client == Protocol::Messages && input.names_thread() {
-            return crate::messages::refuse_thread();
+            return (crate::messages::refuse_thread(), input.model);
         }
         let ask = Ask {
             protocol: client,
@@ -183,9 +186,10 @@ pub(super) async fn infer(
         };
         let frame = g.pin();
         if let Some(r) = crate::own::disabled::check(&frame, ask) {
-            return r;
+            return (r, input.model);
         }
-        crate::run::serve(g, frame, ask, pending, alive).await
+        let reply = crate::run::serve(g, frame, ask, pending, alive).await;
+        (reply, input.model)
     };
     crate::run::opening(client, comments, Box::pin(work)).await
 }
