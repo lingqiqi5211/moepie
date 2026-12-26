@@ -433,6 +433,7 @@ impl Reply {
             Ok(pass) if pass.streaming => {
                 self.codec
                     .restart_upstream(r.rules().repairs(r.wire, &bytes));
+                self.recall.restart_stream();
                 self.transcript.restart(echo);
                 self.source = Some(Source::new(pass));
                 Ok(())

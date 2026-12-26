@@ -188,6 +188,25 @@ fn recall_survives_a_translated_tool_loop() {
 }
 
 #[test]
+fn resumed_observer_keeps_reasoning_counters_and_first_model() {
+    let store = Recall::default();
+    let scope = [2; 32];
+    let done: crate::completion::Done = Box::new(|usage, ended, served| {
+        assert!(matches!(ended, Ended::Complete));
+        assert_eq!(served, "initial");
+        assert_eq!((usage.input, usage.output), (Some(5), Some(7)));
+    });
+    let mut observed = Completion::new(Some(done), Protocol::Chat, true, Some(store.tap(scope)));
+    observed.observe(Some(b"data: {\"model\":\"initial\",\"usage\":{\"prompt_tokens\":5},\"choices\":[{\"delta\":{\"reasoning_content\":\"one\"}}]}\n\ndata: {\"partial\":"));
+    observed.restart_stream();
+    observed.observe(Some(b"data: {\"model\":\"later\",\"usage\":{\"completion_tokens\":7},\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"a\",\"function\":{\"name\":\"read\"}}]}}]}\n\n"));
+    observed.finish(Ended::Complete);
+    let restored = store.tap(scope).restore(RAW.to_vec(), Instant::now());
+    let value: Value = serde_json::from_slice(&restored).unwrap();
+    assert_eq!(value["messages"][0]["reasoning_content"], "one");
+}
+
+#[test]
 fn adjacent_chat_lines_restore_reasoning_once() {
     let store = Recall::default();
     let scope = [2; 32];

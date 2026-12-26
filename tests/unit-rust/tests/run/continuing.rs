@@ -2,6 +2,8 @@
 use super::passing::wait_for;
 #[path = "continued.rs"]
 mod continued;
+#[path = "stream_restart.rs"]
+mod restart;
 use super::*;
 
 pub(super) const START: Step = (

@@ -206,6 +206,7 @@ Tests are in `retry_effort.rs`.
 | --- | --- |
 | Paid resend loses admission after handover | `resend_denied_after_paid_handoff_keeps_both_rows` |
 | Second cut and failed prefill | `planned_retry_discards_unconfirmed_echo_even_if_prefill_fails` |
+| New SSE segment discards the incomplete frame and retains reply state | `resumed_model_starts_with_a_clean_frame_and_retains_prior_observations`, `resumed_observer_keeps_reasoning_counters_and_first_model` |
 | Interrupted recognition and final release | `cut_tool_text_is_held_until_the_retry_decision`, `resumed_zen_drops_pending_shell_but_keeps_binding` |
 | Region repeat keeps waiting peers until the first round | `region_before_first_round_repeats_with_a_waiting_peer`, `regional_repeat_preserves_busy_peers_and_stops_after_round_start` |
 | Alternate API and simultaneous refusals | `failed_alternate_still_classifies_original_channel_error`, `simultaneous_channel_marks_fall_back_to_preference_or_first_api` |

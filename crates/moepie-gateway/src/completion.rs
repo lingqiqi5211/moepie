@@ -138,6 +138,14 @@ impl Completion {
         }
     }
 
+    // Only framing belongs to one upstream connection. The observed model,
+    // usage and reasoning tap belong to the whole downstream reply.
+    pub fn restart_stream(&mut self) {
+        if let Some(events) = self.0.as_mut().and_then(|o| o.events.as_mut()) {
+            *events = Events::default();
+        }
+    }
+
     pub fn finish(&mut self, ended: Ended) {
         if let Some(o) = self.0.take() {
             if let Some(tap) = o.tap
