@@ -18,21 +18,6 @@ pub(super) fn local() -> OwnLookup {
     lookup(|| interfaces::read().map(|all| interfaces::own(&all)))
 }
 
-// Dropping the request during inspect is a failed read for cache purposes.
-// Record the interval from cancellation, before releasing the shared mutex.
-struct Refresh<'a> {
-    cache: &'a mut Interfaces,
-    result: Option<io::Result<Vec<IpAddr>>>,
-}
-impl Drop for Refresh<'_> {
-    fn drop(&mut self) {
-        let result = self.result.take();
-        self.cache.refresh(Instant::now(), || {
-            result.unwrap_or_else(|| Err(io::ErrorKind::Interrupted.into()))
-        });
-    }
-}
-
 pub(super) fn lookup(
     read: impl Fn() -> io::Result<Vec<IpAddr>> + Send + Sync + 'static,
 ) -> OwnLookup {
@@ -43,20 +28,20 @@ pub(super) fn lookup(
     Arc::new(move |ip| {
         let state = state.clone();
         Box::pin(async move {
-            let mut guard = state.lock().await;
-            let (cache, worker) = &mut *guard;
-            if cache.due(Instant::now()) {
-                let mut refresh = Refresh {
-                    cache,
-                    result: None,
-                };
-                refresh.result = Some(
-                    timeout(Duration::from_secs(1), worker.inspect())
-                        .await
-                        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into())),
-                );
+            let mut guard = state.clone().lock_owned().await;
+            if !guard.0.due(Instant::now()) {
+                return guard.0.contains(ip);
             }
-            cache.contains(ip)
+            // Transfer the lock before waiting. Even if every caller goes away,
+            // this single refresh publishes its result and starts the cache TTL.
+            tokio::spawn(async move {
+                let (cache, worker) = &mut *guard;
+                let result = timeout(Duration::from_secs(1), worker.inspect_fresh())
+                    .await
+                    .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
+                cache.refresh(Instant::now(), || result);
+            });
+            state.lock().await.0.contains(ip)
         })
     })
 }

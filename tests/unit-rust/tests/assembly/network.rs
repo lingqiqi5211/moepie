@@ -42,9 +42,7 @@ async fn address_exception_is_lazy_shared_and_cleared_on_failure() {
     assert_eq!(check(&guard, "127.0.0.1:12345").await, Ok(()));
     assert_eq!(check(&guard, "192.0.2.6:12345").await, Ok(()));
     assert_eq!(reads.load(Ordering::SeqCst), 0);
-    let (release, gate) = std::sync::mpsc::channel::<()>();
-    let _watch = tokio::task::spawn_blocking(move || gate.recv_timeout(Duration::from_secs(10)));
-    tokio::time::pause();
+    let _hold = freeze();
     let (one, two) = tokio::join!(check(&guard, peer), check(&guard, peer));
     assert_eq!((one, two), (Ok(()), Ok(())));
     let first = calls.try_recv().unwrap();
@@ -63,8 +61,6 @@ async fn address_exception_is_lazy_shared_and_cleared_on_failure() {
         Err(moepie_gateway::guard::Error::Forbidden)
     );
     assert_eq!(reads.load(Ordering::SeqCst), 3);
-    tokio::time::resume();
-    drop(release);
 }
 
 #[tokio::test]
@@ -128,28 +124,94 @@ async fn failed_scan_still_revokes_missing_or_broken_guest_proof() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn cancelled_address_lookup_starts_backoff() {
-    let (release, gate) = std::sync::mpsc::channel::<()>();
-    let gate = std::sync::Mutex::new(gate);
-    let lookup = network::lookup(move || {
-        let _ = gate.lock().unwrap().recv();
-        Ok(vec![])
-    });
-    let ip = "192.0.2.7".parse().unwrap();
+// Keep the paused clock from jumping past an outstanding OS thread.
+fn freeze() -> std::sync::mpsc::Sender<()> {
+    let (hold, gate) = std::sync::mpsc::channel();
+    tokio::task::spawn_blocking(move || gate.recv_timeout(Duration::from_secs(10)));
+    tokio::time::pause();
+    hold
+}
+
+fn pending(mut request: impl Future<Output = bool> + Unpin) {
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    let mut request = lookup(ip);
-    assert!(request.as_mut().poll(&mut cx).is_pending());
-    tokio::time::advance(Duration::from_millis(800)).await;
-    drop(request);
+    assert!(std::pin::Pin::new(&mut request).poll(&mut cx).is_pending());
+}
+
+#[tokio::test]
+async fn cancelled_waiters_share_the_live_address_read() {
+    let ip = "192.0.2.7".parse().unwrap();
+    let (release, gate) = std::sync::mpsc::channel();
+    let gate = std::sync::Mutex::new(gate);
+    let (start, mut reads) = tokio::sync::mpsc::unbounded_channel();
+    let lookup = network::lookup(move || {
+        start.send(()).unwrap();
+        gate.lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(io::Error::other)?;
+        Ok(vec![ip])
+    });
+    let _hold = freeze();
+    let mut first = lookup(ip);
+    tokio::select! {
+        result = &mut first => panic!("read still gated: {result}"),
+        Some(()) = reads.recv() => (),
+    }
+    drop(first);
+    for _ in 0..8 {
+        pending(lookup(ip));
+        tokio::time::advance(Duration::from_millis(100)).await;
+    }
+    let mut local = lookup(ip);
+    pending(&mut local);
+    release.send(()).unwrap();
+    assert!(local.await);
     tokio::time::advance(Duration::from_millis(999)).await;
-    assert_eq!(
-        lookup(ip).as_mut().poll(&mut cx),
-        std::task::Poll::Ready(false)
-    );
+    assert!(lookup(ip).await);
+    assert!(reads.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn timed_out_read_clears_addresses_and_discards_late_result() {
+    let stale = "192.0.2.7".parse().unwrap();
+    let fresh = "192.0.2.8".parse().unwrap();
+    let (release, gate) = std::sync::mpsc::channel();
+    let gate = std::sync::Mutex::new(gate);
+    let (start, mut reads) = tokio::sync::mpsc::unbounded_channel();
+    let calls = AtomicUsize::new(0);
+    let lookup = network::lookup(move || {
+        let call = calls.fetch_add(1, Ordering::SeqCst);
+        start.send(call).unwrap();
+        if call == 1 {
+            gate.lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(io::Error::other)?;
+        }
+        Ok(vec![if call < 2 { stale } else { fresh }])
+    });
+    let _hold = freeze();
+    assert!(lookup(stale).await);
+    assert_eq!(reads.recv().await, Some(0));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let mut request = lookup(stale);
+    tokio::select! {
+        result = &mut request => panic!("read still gated: {result}"),
+        call = reads.recv() => assert_eq!(call, Some(1)),
+    }
+    tokio::time::advance(Duration::from_millis(999)).await;
+    pending(lookup(stale));
+    // Tokio rounds the deadline up to the next timer tick.
+    tokio::time::advance(Duration::from_millis(2)).await;
+    assert!(!request.await);
+    release.send(()).unwrap();
+    tokio::time::advance(Duration::from_millis(999)).await;
+    assert!(!lookup(stale).await);
+    assert!(reads.try_recv().is_err());
     tokio::time::advance(Duration::from_millis(1)).await;
-    assert!(lookup(ip).as_mut().poll(&mut cx).is_pending());
-    drop(release);
+    assert!(!lookup(stale).await);
+    assert!(lookup(fresh).await);
+    assert_eq!(reads.recv().await, Some(2));
 }
 
 #[tokio::test]

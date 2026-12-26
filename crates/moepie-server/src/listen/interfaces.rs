@@ -41,6 +41,14 @@ impl<T: Send + 'static> Worker<T> {
         }
         Ok(receive)
     }
+    /// A previous timeout leaves one OS call in flight. Drain its reply before
+    /// asking for a new snapshot so an expired address never gets a fresh TTL.
+    pub async fn inspect_fresh(&mut self) -> io::Result<T> {
+        if self.pending.is_some() {
+            let _ = self.inspect().await;
+        }
+        self.inspect().await
+    }
     pub async fn inspect(&mut self) -> io::Result<T> {
         if self.pending.is_none() {
             self.pending = Some(self.request()?);
