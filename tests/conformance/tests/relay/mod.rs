@@ -93,7 +93,7 @@ pub async fn diagnostics(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     let error = r#"{"error":{"message":"quota exceeded for prov\u0069der-test","type":"rate_limit_error","code":101,"param":"provider-test","debug":"private"},"headers":{"cookie":"private"}}"#;
     for (status, mime, body, retry) in [
         (429, "application/json", error.to_owned(), date),
-        (503, "text/plain", "temporarily unavailable".into(), "3"),
+        (503, "text/plain", "temporarily unavailable".into(), "1"),
         (
             400,
             "application/json",
@@ -102,14 +102,23 @@ pub async fn diagnostics(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
         ),
         (502, "text/plain", "private".repeat(10_000), "invalid"),
     ] {
-        let response = Response::builder()
-            .status(status)
-            .header("content-type", mime)
-            .header("retry-after", retry)
-            .header("set-cookie", "private")
-            .body(Body::from(body))
-            .unwrap();
-        let (_, reply) = up.exchange(g.post(CHAT, REQUEST), response).await;
+        let response = || {
+            Response::builder()
+                .status(status)
+                .header("content-type", mime)
+                .header("retry-after", retry)
+                .header("set-cookie", "private")
+                .body(Body::from(body.clone()))
+                .unwrap()
+        };
+        // The only provider left is asked twice more after a passing failure.
+        let (_, reply) = if status >= 500 {
+            up.sequence(g.post(CHAT, REQUEST), [response(), response(), response()])
+                .await
+        } else {
+            up.sequence(g.post(CHAT, REQUEST), [response()]).await
+        };
+        up.assert_idle();
         assert_eq!(reply.status(), status);
         assert!(!reply.headers().contains_key("set-cookie"));
         let delay = reply
