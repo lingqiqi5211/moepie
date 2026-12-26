@@ -16,6 +16,8 @@ use moepie_protocol::quirks::codex::Reader;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+#[path = "codex_backend/compact.rs"]
+mod compact;
 #[path = "codex_backend/google.rs"]
 mod google;
 #[path = "codex_backend/seals.rs"]
