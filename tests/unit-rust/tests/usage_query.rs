@@ -171,9 +171,7 @@ fn all_exact_filters_intersect_and_detail_alone_loads_attempts() {
     }
 }
 
-#[test]
-fn totals_keep_attempt_traffic_credits_and_priced_zero_separate() {
-    let home = TestSandbox::new();
+fn attempt_traffic() -> [Record; 8] {
     let failure = Record {
         status: 502,
         err_type: "reply_loop".into(),
@@ -184,64 +182,67 @@ fn totals_keep_attempt_traffic_credits_and_priced_zero_separate() {
         ttft_ms: 1000,
         ..call()
     };
-    let db = book(
-        &home,
-        [
-            Record {
-                handed_on: true,
-                credits: Some(1.5),
-                up_bytes: 1000,
-                down_bytes: 4,
-                ..failure.clone()
-            },
-            failure,
-            Record {
-                error: "failed while streaming".into(),
-                status: 200,
-                tries: 2,
-                ..call()
-            },
-            Record {
-                tries: 2,
-                cost: Some(0.0),
-                credits: Some(0.0),
-                input: 1,
-                output: 12,
-                up_bytes: 2000,
-                down_bytes: 12,
-                image_files_saved: -4,
-                up_parts: Some(UpParts {
-                    system: 400,
-                    tools: 300,
-                    images: 200,
-                }),
-                ..call()
-            },
-            Record {
-                up_parts: Some(UpParts {
-                    system: 20,
-                    ..Default::default()
-                }),
-                ..call()
-            },
-            Record {
-                source: "probe".into(),
-                input: 500,
-                cost: Some(100.),
-                ..call()
-            },
-            Record {
-                source: "mcp".into(),
-                output: 100,
-                ..call()
-            },
-            Record {
-                source: "search".into(),
-                status: 429,
-                ..call()
-            },
-        ],
-    );
+    [
+        Record {
+            handed_on: true,
+            credits: Some(1.5),
+            up_bytes: 1000,
+            down_bytes: 4,
+            ..failure.clone()
+        },
+        failure,
+        Record {
+            error: "failed while streaming".into(),
+            status: 200,
+            tries: 2,
+            ..call()
+        },
+        Record {
+            tries: 2,
+            cost: Some(0.0),
+            credits: Some(0.0),
+            input: 1,
+            output: 12,
+            up_bytes: 2000,
+            down_bytes: 12,
+            image_files_saved: -4,
+            up_parts: Some(UpParts {
+                system: 400,
+                tools: 300,
+                images: 200,
+            }),
+            ..call()
+        },
+        Record {
+            up_parts: Some(UpParts {
+                system: 20,
+                ..Default::default()
+            }),
+            ..call()
+        },
+        Record {
+            source: "probe".into(),
+            input: 500,
+            cost: Some(100.),
+            ..call()
+        },
+        Record {
+            source: "mcp".into(),
+            output: 100,
+            ..call()
+        },
+        Record {
+            source: "search".into(),
+            status: 429,
+            ..call()
+        },
+    ]
+}
+
+#[test]
+fn totals_keep_attempt_traffic_credits_and_priced_zero_separate() {
+    let home = TestSandbox::new();
+    let db = book(&home, attempt_traffic());
     let expected = Totals {
         requests: 4,
         errors: 2,

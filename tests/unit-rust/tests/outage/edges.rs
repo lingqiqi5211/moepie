@@ -169,6 +169,10 @@ fn vendor_boundaries() {
         assert_eq!(check(t, 429, s, &h, &o).class, FailureClass::Model);
         assert_eq!(one(429, s).class, FailureClass::Account)
     }
+    generic_quota_messages();
+}
+
+fn generic_quota_messages() {
     assert_eq!(one(429, "Quota exceeded per minute").reason, Reason::Rate);
     assert_eq!(one(429, "Quota exceeded per day").reason, Reason::Quota);
     assert_eq!(one(429, "high demand").reason, Reason::Rate);

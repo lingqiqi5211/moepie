@@ -287,13 +287,9 @@ fn responses_without_item_done_reserve_existing_output_indices() {
     assert_eq!(done["item"], output[1]);
 }
 
-#[test]
-fn cutoff_requires_complete_delimiters_in_native_and_translated_replies() {
-    use Protocol::*;
-    use moepie_protocol::reply::Translation;
-    let call = r#"<invoke name="run"><parameter name="key">42</parameter></invoke>"#;
+fn delimiter_cases(call: &str) -> Vec<String> {
     let cut = r#"<invoke name="run"><parameter name="key">4"#;
-    let mut cases = vec![
+    vec![
         cut.to_string(),
         format!("{cut}</invoke>"),
         format!("{cut}</parameter>"),
@@ -305,9 +301,16 @@ fn cutoff_requires_complete_delimiters_in_native_and_translated_replies() {
         r#"<tool_call>{"name":"run"><parameter name="key">4</tool_call>"#.into(),
         "<tool_call>run<arg_key>key</arg_key><arg_value>4</arg_value>".into(),
         "<tool_call>run".into(),
-    ];
-    cases.push(call.into());
-    for text in cases {
+        call.into(),
+    ]
+}
+
+#[test]
+fn cutoff_requires_complete_delimiters_in_native_and_translated_replies() {
+    use Protocol::*;
+    use moepie_protocol::reply::Translation;
+    let call = r#"<invoke name="run"><parameter name="key">42</parameter></invoke>"#;
+    for text in delimiter_cases(call) {
         for (p, reason, filter) in [
             (Chat, "length", false),
             (Chat, "content_filter", true),

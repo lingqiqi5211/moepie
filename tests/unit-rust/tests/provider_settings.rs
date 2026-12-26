@@ -507,6 +507,10 @@ fn extra_fields_expand_values_only_keep_precision_and_protect_the_conversation()
         value["metadata"],
         json!({"s":"S","t":"T","worker":"worker"})
     );
+    reject_reserved_and_duplicate_fields(p);
+}
+
+fn reject_reserved_and_duplicate_fields(mut p: ProviderSettings) {
     for name in [
         "model",
         "stream",

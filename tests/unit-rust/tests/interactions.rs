@@ -162,7 +162,11 @@ fn invalid_interaction_details_name_the_input_path() {
 
 const CREATED: &str = "2026-01-01T00:00:00Z";
 const SAMPLE: &str = r#"{"candidates":[{"content":{"parts":[{"thought":true,"text":"one"},{"thought":true,"text":"二","thoughtSignature":"s"},{"text":"a"},{"text":"b"},{"inlineData":{"mimeType":"image/png","data":"AQID"}},{"fileData":{"fileUri":"files/x","mimeType":"image/png"}},{"executableCode":{"language":"PYTHON","code":"x\n"}},{"codeExecutionResult":{"output":"y\n"},"thoughtSignature":"signed"},{"functionCall":{"name":"now","args":{"z": 1.50, "a":987654321098765432101}},"thoughtSignature":"c"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"cachedContentTokenCount":2,"candidatesTokenCount":4,"thoughtsTokenCount":5,"toolUsePromptTokenCount":3}}"#;
-fn reply(stream: bool, summaries: bool) -> Reply {
+struct ReplyOptions {
+    stream: bool,
+    summaries: bool,
+}
+fn reply(ReplyOptions { stream, summaries }: ReplyOptions) -> Reply {
     let req=request(json!({"model":"m","input":"ping","stream":stream,"generation_config":{"thinking_summaries":if summaries{"auto"}else{"none"}}}).to_string().as_bytes()).unwrap();
     Reply::new(&req, CREATED.into(), "unique".into())
 }
@@ -171,7 +175,10 @@ fn reply(stream: bool, summaries: bool) -> Reply {
 fn consecutive_signed_thoughts_have_distinct_steps() {
     let body=br#"{"candidates":[{"content":{"parts":[{"thought":true,"text":"one","thoughtSignature":"sig1"},{"thought":true,"text":"two","thoughtSignature":"sig2"}]}}]}"#;
     for stream in [false, true] {
-        let mut codec = reply(stream, true);
+        let mut codec = reply(ReplyOptions {
+            stream,
+            summaries: true,
+        });
         let mut out = vec![];
         codec.json(body, &mut out).unwrap();
         codec.finish(CREATED, &mut out);
@@ -206,7 +213,10 @@ fn consecutive_signed_thoughts_have_distinct_steps() {
 #[test]
 fn whole_steps_coalesce_text_and_keep_images_signatures_and_raw_arguments() {
     for summaries in [false, true] {
-        let mut codec = reply(false, summaries);
+        let mut codec = reply(ReplyOptions {
+            stream: false,
+            summaries,
+        });
         let mut out = vec![];
         codec.json(SAMPLE.as_bytes(), &mut out).unwrap();
         codec.finish(CREATED, &mut out);
@@ -244,7 +254,10 @@ fn steps_survive_every_byte_and_final_record_without_separator() {
         "data: {SAMPLE}\r\n\r\ndata: {{\"candidates\":[{{\"finishReason\":\"RECITATION\"}}]}}"
     );
     let run = |n| {
-        let mut r = reply(true, true);
+        let mut r = reply(ReplyOptions {
+            stream: true,
+            summaries: true,
+        });
         let mut out = r.begin();
         for b in data.as_bytes().chunks(n) {
             r.read(Some(b), &mut out).unwrap();

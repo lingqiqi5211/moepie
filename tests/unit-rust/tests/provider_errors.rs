@@ -48,22 +48,9 @@ fn newer_versions_block_every_write_without_backup_or_publication() {
     assert_eq!(file.reload().unwrap().providers[0].revision(), revision);
 }
 
-#[test]
-fn diagnostics_locate_structural_and_semantic_errors_without_quoting_input() {
-    use moepie_core::providers::{CredentialInput, ProviderInput};
-    use serde_json::{Value, json};
-
-    let home = TestSandbox::new();
-    let path = home.path("p");
-    let file = ProviderFile::create(&path).unwrap();
-    let live = file.snapshot();
-    let provider = |id| {
-        json!({"id":id,"name":"Personal","models":[],"enabled":true,
-        "endpoints":{"chat":"https://example.invalid/v1"}})
-    };
-    let mut base = json!({"version":1,"providers":[provider("a"),provider("b"),provider("c")]});
-    base["providers"][2]["keys"] = json!([{"id":"k1","secret":"privateValue","enabled":true}]);
-    for (field, value, expected) in [
+fn invalid_provider_fields() -> Vec<(&'static str, serde_json::Value, &'static str)> {
+    use serde_json::json;
+    vec![
         ("keys/0/enabeld", json!("privateValue"), "keys[0].enabeld"),
         ("keys/0/secret", json!(true), "keys[0].secret"),
         ("keys/0/weight", json!(1001), "keys[0].weight"),
@@ -114,7 +101,25 @@ fn diagnostics_locate_structural_and_semantic_errors_without_quoting_input() {
         ),
         ("authHeader", json!("privateValue"), "authHeader"),
         ("baseAPI", json!("privateValue"), "baseAPI"),
-    ] {
+    ]
+}
+
+#[test]
+fn diagnostics_locate_structural_and_semantic_errors_without_quoting_input() {
+    use moepie_core::providers::{CredentialInput, ProviderInput};
+    use serde_json::{Value, json};
+
+    let home = TestSandbox::new();
+    let path = home.path("p");
+    let file = ProviderFile::create(&path).unwrap();
+    let live = file.snapshot();
+    let provider = |id| {
+        json!({"id":id,"name":"Personal","models":[],"enabled":true,
+        "endpoints":{"chat":"https://example.invalid/v1"}})
+    };
+    let mut base = json!({"version":1,"providers":[provider("a"),provider("b"),provider("c")]});
+    base["providers"][2]["keys"] = json!([{"id":"k1","secret":"privateValue","enabled":true}]);
+    for (field, value, expected) in invalid_provider_fields() {
         let mut data = base.clone();
         let mut dest = &mut data["providers"][2];
         for part in field.split('/') {

@@ -49,6 +49,155 @@ fn null_response_fields_are_empty_but_wrong_types_are_invalid() {
     assert!(serde_json::from_str::<Event>(r#"{"response":{"id":1}}"#).is_err());
 }
 
+struct Conversation<'a> {
+    client: &'a reqwest::Client,
+    base: &'a str,
+    calls: tokio::sync::mpsc::Receiver<Value>,
+}
+
+async fn answer(r: reqwest::Response) -> Value {
+    r.error_for_status().unwrap().json::<Value>().await.unwrap()
+}
+
+impl Conversation<'_> {
+    async fn request(
+        &self,
+        tag: &str,
+        provider: &str,
+        prev: &str,
+        store: bool,
+    ) -> reqwest::Result<reqwest::Response> {
+        let mut q = json!({"model":format!("{provider}/m"),"input":format!("question-{tag}"),"instructions":format!("only-{tag}"),"tag":tag,"store":store});
+        if !prev.is_empty() {
+            q["previous_response_id"] = prev.into();
+        }
+        let path = if tag == "one" {
+            "/responses"
+        } else {
+            "/v1/responses"
+        };
+        self.client
+            .post(format!("{}{path}", self.base))
+            .json(&q)
+            .send()
+            .await
+    }
+
+    async fn native_handles(&mut self) {
+        for (tag, prev) in [("one", ""), ("two", "one")] {
+            let v = answer(self.request(tag, "native", prev, true).await.unwrap()).await;
+            assert_eq!(v["id"], tag);
+            let q = self.calls.recv().await.unwrap();
+            if prev.is_empty() {
+                assert_eq!(q["input"], "question-one");
+            } else {
+                assert_eq!(q["previous_response_id"], prev);
+                assert_eq!(q["input"].as_array().unwrap().len(), 1);
+                assert_eq!(q["input"][0]["content"], "question-two");
+            }
+        }
+        assert_eq!(
+            self.request("unrelated", "native", "two", true)
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+        assert_eq!(self.calls.recv().await.unwrap()["tag"], "unrelated");
+        answer(self.request("three", "native", "two", true).await.unwrap()).await;
+        assert_eq!(
+            self.calls.recv().await.unwrap()["previous_response_id"],
+            "two"
+        );
+        let q = self.calls.recv().await.unwrap();
+        assert!(q.get("previous_response_id").is_none());
+        assert_eq!(q["input"].as_array().unwrap().len(), 5);
+        assert_eq!(q["input"][1]["content"][0]["text"], "answer-one");
+        assert_eq!(q["input"][3]["content"][0]["text"], "answer-two");
+        for (provider, store) in [("other", true), ("native", false)] {
+            answer(
+                self.request("branch", provider, "three", store)
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            let q = self.calls.recv().await.unwrap();
+            assert!(q.get("previous_response_id").is_none());
+            assert_eq!(q["input"].as_array().unwrap().len(), 7);
+        }
+    }
+
+    async fn translated_history(&mut self) {
+        let v = answer(self.request("four", "chat", "three", true).await.unwrap()).await;
+        let q = self.calls.recv().await.unwrap().to_string();
+        for s in [
+            "question-one",
+            "answer-two",
+            "answer-three",
+            "question-four",
+            "only-four",
+        ] {
+            assert!(q.contains(s), "{q}");
+        }
+        assert!(!q.contains("only-one"));
+        let id = v["id"].as_str().unwrap();
+        answer(self.request("off", "other", id, false).await.unwrap()).await;
+        let q = self.calls.recv().await.unwrap();
+        assert_eq!(q["input"].as_array().unwrap().len(), 9);
+        assert!(q.to_string().contains("answer-chat"));
+        let r = self.request("missing", "chat", "off", true).await.unwrap();
+        assert_eq!(r.status(), 400);
+        assert_eq!(
+            r.json::<Value>().await.unwrap()["error"]["code"],
+            "previous_response_not_found"
+        );
+        let mut previous = String::new();
+        for n in 1..=3 {
+            let tag = format!("chat-{n}");
+            let v = answer(self.request(&tag, "chat", &previous, true).await.unwrap()).await;
+            previous = v["id"].as_str().unwrap().to_owned();
+            let q = self.calls.recv().await.unwrap();
+            let messages = q["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 2 * n);
+            assert_eq!(messages[0]["content"], format!("only-{tag}"));
+            for i in 1..=n {
+                assert_eq!(messages[2 * i - 1]["content"], format!("question-chat-{i}"));
+                if i < n {
+                    assert_eq!(messages[2 * i]["content"], "answer-chat");
+                }
+            }
+        }
+    }
+
+    async fn image_history(&mut self) {
+        let image = format!("data:image/png;base64,{}", "A".repeat(256 << 10));
+        let original = json!({"model":"native/m", "tag":"image", "input":[{"role":"user", "content":[{"type":"input_image", "image_url":image}]}]});
+        let first = self
+            .client
+            .post(format!("{}/responses", self.base))
+            .json(&original)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer(first).await["id"], "image");
+        assert_eq!(self.calls.recv().await.unwrap()["input"], original["input"]);
+        answer(
+            self.request("suffix", "native", "image", true)
+                .await
+                .unwrap(),
+        )
+        .await;
+        let q = self.calls.recv().await.unwrap();
+        assert_eq!(q["previous_response_id"], "image");
+        assert_eq!(q["input"].as_array().unwrap().len(), 1);
+        assert_eq!(q["input"][0]["content"], "question-suffix");
+        answer(self.request("whole", "other", "image", true).await.unwrap()).await;
+        let q = self.calls.recv().await.unwrap();
+        assert_eq!(q["input"][0], original["input"][0]);
+        assert!(self.calls.try_recv().is_err());
+    }
+}
+
 #[tokio::test]
 async fn responses_restore_before_translation_and_retry_only_refused_handles() {
     let up = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -63,7 +212,7 @@ async fn responses_restore_before_translation_and_retry_only_refused_handles() {
             .unwrap();
     let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", server.local_addr().unwrap());
-    let (tx, mut calls) = tokio::sync::mpsc::channel::<Value>(16);
+    let (tx, calls) = tokio::sync::mpsc::channel::<Value>(16);
     let chat = tx.clone();
     let mock=Router::new().route("/v1/responses",post(move |Json(q):Json<Value>|{
         let tx=tx.clone();async move{
@@ -82,112 +231,14 @@ async fn responses_restore_before_translation_and_retry_only_refused_handles() {
     }));
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let run = async {
-        let request = |tag: &str, provider: &str, prev: &str, store: bool| {
-            let mut q = json!({"model":format!("{provider}/m"),"input":format!("question-{tag}"),"instructions":format!("only-{tag}"),"tag":tag,"store":store});
-            if !prev.is_empty() {
-                q["previous_response_id"] = prev.into();
-            }
-            let path = if tag == "one" {
-                "/responses"
-            } else {
-                "/v1/responses"
-            };
-            client.post(format!("{base}{path}")).json(&q).send()
+        let mut conversation = Conversation {
+            client: &client,
+            base: &base,
+            calls,
         };
-        let answer = |r: reqwest::Response| async move {
-            r.error_for_status().unwrap().json::<Value>().await.unwrap()
-        };
-        for (tag, prev) in [("one", ""), ("two", "one")] {
-            let v = answer(request(tag, "native", prev, true).await.unwrap()).await;
-            assert_eq!(v["id"], tag);
-            let q = calls.recv().await.unwrap();
-            if prev.is_empty() {
-                assert_eq!(q["input"], "question-one");
-            } else {
-                assert_eq!(q["previous_response_id"], prev);
-                assert_eq!(q["input"].as_array().unwrap().len(), 1);
-                assert_eq!(q["input"][0]["content"], "question-two");
-            }
-        }
-        assert_eq!(
-            request("unrelated", "native", "two", true)
-                .await
-                .unwrap()
-                .status(),
-            400
-        );
-        assert_eq!(calls.recv().await.unwrap()["tag"], "unrelated");
-        answer(request("three", "native", "two", true).await.unwrap()).await;
-        assert_eq!(calls.recv().await.unwrap()["previous_response_id"], "two");
-        let q = calls.recv().await.unwrap();
-        assert!(q.get("previous_response_id").is_none());
-        assert_eq!(q["input"].as_array().unwrap().len(), 5);
-        assert_eq!(q["input"][1]["content"][0]["text"], "answer-one");
-        assert_eq!(q["input"][3]["content"][0]["text"], "answer-two");
-        for (provider, store) in [("other", true), ("native", false)] {
-            answer(request("branch", provider, "three", store).await.unwrap()).await;
-            let q = calls.recv().await.unwrap();
-            assert!(q.get("previous_response_id").is_none());
-            assert_eq!(q["input"].as_array().unwrap().len(), 7);
-        }
-        let v = answer(request("four", "chat", "three", true).await.unwrap()).await;
-        let q = calls.recv().await.unwrap().to_string();
-        for s in [
-            "question-one",
-            "answer-two",
-            "answer-three",
-            "question-four",
-            "only-four",
-        ] {
-            assert!(q.contains(s), "{q}");
-        }
-        assert!(!q.contains("only-one"));
-        let id = v["id"].as_str().unwrap();
-        answer(request("off", "other", id, false).await.unwrap()).await;
-        let q = calls.recv().await.unwrap();
-        assert_eq!(q["input"].as_array().unwrap().len(), 9);
-        assert!(q.to_string().contains("answer-chat"));
-        let r = request("missing", "chat", "off", true).await.unwrap();
-        assert_eq!(r.status(), 400);
-        assert_eq!(
-            r.json::<Value>().await.unwrap()["error"]["code"],
-            "previous_response_not_found"
-        );
-        let mut previous = String::new();
-        for n in 1..=3 {
-            let tag = format!("chat-{n}");
-            let v = answer(request(&tag, "chat", &previous, true).await.unwrap()).await;
-            previous = v["id"].as_str().unwrap().to_owned();
-            let q = calls.recv().await.unwrap();
-            let messages = q["messages"].as_array().unwrap();
-            assert_eq!(messages.len(), 2 * n);
-            assert_eq!(messages[0]["content"], format!("only-{tag}"));
-            for i in 1..=n {
-                assert_eq!(messages[2 * i - 1]["content"], format!("question-chat-{i}"));
-                if i < n {
-                    assert_eq!(messages[2 * i]["content"], "answer-chat");
-                }
-            }
-        }
-        let image = format!("data:image/png;base64,{}", "A".repeat(256 << 10));
-        let original = json!({"model":"native/m", "tag":"image", "input":[{"role":"user", "content":[{"type":"input_image", "image_url":image}]}]});
-        let first = client
-            .post(format!("{base}/responses"))
-            .json(&original)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(answer(first).await["id"], "image");
-        assert_eq!(calls.recv().await.unwrap()["input"], original["input"]);
-        answer(request("suffix", "native", "image", true).await.unwrap()).await;
-        let q = calls.recv().await.unwrap();
-        assert_eq!(q["previous_response_id"], "image");
-        assert_eq!(q["input"].as_array().unwrap().len(), 1);
-        assert_eq!(q["input"][0]["content"], "question-suffix");
-        answer(request("whole", "other", "image", true).await.unwrap()).await;
-        let q = calls.recv().await.unwrap();
-        assert_eq!(q["input"][0], original["input"][0]);
-        assert!(calls.try_recv().is_err());
+        conversation.native_handles().await;
+        conversation.translated_history().await;
+        conversation.image_history().await;
     };
     tokio::select! {
         _=axum::serve(up,mock).into_future()=>panic!("mock stopped"),
