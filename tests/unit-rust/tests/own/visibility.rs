@@ -30,7 +30,7 @@ async fn serving_accounts_and_groups() {
             provider: "a",
             id: "one",
             user: "first",
-            serves: &|m| m == "x",
+            serves: &|m| matches!(m, "x" | "movie"),
         },
         Account {
             provider: "a",
@@ -58,6 +58,8 @@ async fn serving_accounts_and_groups() {
     e.images = true;
     let mut video = e.clone();
     video.model.kind = Kind::Video;
+    video.id = "a/movie".into();
+    video.model.id = "movie".into();
     let mut denied: Entry = inv.catalog.lookup("a/y").unwrap().clone();
     denied.model.kind = Kind::Video;
     let extra = [e, video, denied];
@@ -71,7 +73,11 @@ async fn serving_accounts_and_groups() {
     assert_eq!(v["data"][1]["kind"], "image");
     assert_eq!(v["data"][2]["kind"], "video");
     assert_eq!(v["first_id"], "a/x");
-    assert_eq!(v["last_id"], "a/x");
+    assert_eq!(v["last_id"], "a/movie");
+    for index in [1, 2] {
+        assert!(v["data"][index].get("tool_call").is_none());
+        assert!(v["data"][index].get("supported_parameters").is_none());
+    }
     assert_eq!(
         v["data"][1]["modalities"]["input"],
         json!(["text", "image"])
@@ -102,6 +108,11 @@ async fn model_metadata_and_untrusted_calls() {
     let src = groups::sample();
     let snap = groups::snap(json!({}));
     let mut inv = inventory(&src, &snap, &[]);
+    let prefs = Preferences {
+        id_names: true,
+        ..Default::default()
+    };
+    inv.preferences = &prefs;
     let mut e = inv.catalog.lookup("a/x").unwrap().clone();
     e.model.kind = Kind::Decision;
     e.model.plain = "Decision".into();
@@ -125,10 +136,11 @@ async fn model_metadata_and_untrusted_calls() {
     assert_eq!(last["display_name"], "Decision");
     assert_eq!(last["context_length"], 4096);
     assert_eq!(last["max_output_tokens"], 4096);
-    assert_eq!(
-        last["supported_parameters"],
-        json!(["tools", "tool_choice", "reasoning"])
-    );
+    for entry in &rows[rows.len() - 2..] {
+        assert!(entry.get("tool_call").is_none());
+        assert!(entry.get("supported_parameters").is_none());
+        assert_eq!(entry["magpie_label"], entry["id"]);
+    }
     assert_eq!(last["service_tiers"], json!(["fast"]));
     assert_eq!(last["native_endpoints"], json!(["/v1/chat/completions"]));
     assert_eq!(
@@ -318,14 +330,14 @@ fn cooldown_evicts_only_the_oldest_card() {
         )
         .status()
     };
-    assert_eq!(run("/?provider=a&user=0", 0), 200);
-    assert_eq!(run("/", 1), 200);
+    assert_eq!(run("/quotas/refresh?provider=a&user=0", 0), 200);
+    assert_eq!(run("/quotas/refresh", 1), 200);
     assert_eq!(cards.0.borrow().len(), 4097);
-    assert_eq!(run("/?provider=a&user=4096", 2), 200);
+    assert_eq!(run("/quotas/refresh?provider=a&user=4096", 2), 200);
     assert_eq!(cards.0.borrow().len(), 4097);
-    assert_eq!(run("/?provider=a&user=0", 2), 200);
+    assert_eq!(run("/quotas/refresh?provider=a&user=0", 2), 200);
     assert_eq!(cards.0.borrow().len(), 4098);
-    assert_eq!(run("/?provider=a&user=unknown", 3), 403);
+    assert_eq!(run("/quotas/refresh?provider=a&user=unknown", 3), 403);
 }
 #[tokio::test]
 async fn scoped_cards_and_cooldown() {
@@ -347,6 +359,9 @@ async fn scoped_cards_and_cooldown() {
     let get =
         |r: &Request<&[u8]>, w: Option<&Identity>| quotas::get(call(r, w), &inv, &cards, now());
     assert_eq!(get(&req, Some(&key)).status(), 403);
+    for path in ["/quotas/", "/quotas/cards/", "/quotas/history/"] {
+        assert_eq!(get(&request(path), None).status(), 404);
+    }
     let all = body(get(&req, None), 200).await;
     assert_eq!(all["data"].as_array().unwrap().len(), 4);
     assert_eq!(all["data"][0]["windows"][0]["holds"], 1);
@@ -374,20 +389,21 @@ async fn scoped_cards_and_cooldown() {
         )
         .status()
     };
-    assert_eq!(refresh("/?provider=remote", 0), 403);
-    assert_eq!(refresh("/?provider=a/b", 0), 400);
-    assert_eq!(refresh("/?provider=a&user=other", 0), 403);
-    assert_eq!(refresh("/", 0), 200);
-    assert_eq!(refresh("/?provider=a&user=First", 1), 200);
-    assert_eq!(refresh("/?provider=a&user=first", 30), 200);
-    assert_eq!(refresh("/?provider=a&user=first", 31), 200);
+    assert_eq!(refresh("/quotas/refresh/", 0), 404);
+    assert_eq!(refresh("/quotas/refresh?provider=remote", 0), 403);
+    assert_eq!(refresh("/quotas/refresh?provider=a/b", 0), 400);
+    assert_eq!(refresh("/quotas/refresh?provider=a&user=other", 0), 403);
+    assert_eq!(refresh("/quotas/refresh", 0), 200);
+    assert_eq!(refresh("/quotas/refresh?provider=a&user=First", 1), 200);
+    assert_eq!(refresh("/quotas/refresh?provider=a&user=first", 30), 200);
+    assert_eq!(refresh("/quotas/refresh?provider=a&user=first", 31), 200);
     assert_eq!(&*cards.log.borrow(), &["a/First", "a/First"]);
-    assert_eq!(refresh("/?user=ignored", 32), 200);
-    assert_eq!(refresh("/?user=other", 32), 200);
+    assert_eq!(refresh("/quotas/refresh?user=ignored", 32), 200);
+    assert_eq!(refresh("/quotas/refresh?user=other", 32), 200);
     assert_eq!(cards.log.borrow().len(), 2);
     assert_eq!(
         quotas::refresh(
-            call(&post("/?user=junk", b""), None),
+            call(&post("/quotas/refresh?user=junk", b""), None),
             &inv,
             &cards,
             start,

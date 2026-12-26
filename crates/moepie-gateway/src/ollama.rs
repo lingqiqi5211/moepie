@@ -86,7 +86,9 @@ fn resolve<'a>(call: Call<'_>, inv: &'a Inventory<'_>, name: &str) -> Option<(&'
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Show {
+    #[serde(deserialize_with = "input::nullable")]
     model: String,
+    #[serde(deserialize_with = "input::nullable")]
     name: String,
 }
 pub fn show(call: Call<'_>, inv: &Inventory<'_>) -> Response {

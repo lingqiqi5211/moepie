@@ -1,3 +1,5 @@
+#[path = "ollama_cases/nullable.rs"]
+mod nullable;
 use super::*;
 use axum::http::{HeaderMap, StatusCode};
 use moepie_core::catalog::Preferences;
@@ -56,7 +58,7 @@ async fn discovery_and_load() {
     assert_eq!(x["details"]["family"], "magpie");
     assert!(x["details"].get("context_length").is_none());
     assert_eq!(x["capabilities"], json!(["completion", "tools"]));
-    let req = post("/api/show", br#"{"name":" a/x:latest "}"#);
+    let req = post("/api/show", br#"{"model":null,"name":" a/x:latest "}"#);
     let show = body(ollama::show(call(&req, Some(&k)), &inv), 200).await;
     assert_eq!(show["model_info"]["magpie.context_length"], 32768);
     assert_eq!(show["model_info"]["magpie.embedding_length"], 0);
@@ -318,10 +320,9 @@ fn unfinished_tools_have_a_shared_byte_limit() {
     assert!(matches!(w.push(frame.as_bytes(), now()), Err(Error::Limit)));
 }
 #[test]
+#[ignore = "requires OWN_REFERENCE and sibling response.jsonl"]
 fn replay_replies() {
-    let Some(path) = std::env::var_os("OWN_REFERENCE") else {
-        return;
-    };
+    let path = std::env::var_os("OWN_REFERENCE").unwrap();
     let source = std::path::PathBuf::from(path).with_file_name("response.jsonl");
     let mut n = 0;
     for row in std::fs::read_to_string(source).unwrap().lines() {
@@ -350,10 +351,9 @@ fn replay_replies() {
     assert_eq!(n, 64);
 }
 #[test]
+#[ignore = "requires OWN_REFERENCE from 0.1.17"]
 fn replay_conversion() {
-    let Some(path) = std::env::var_os("OWN_REFERENCE") else {
-        return;
-    };
+    let path = std::env::var_os("OWN_REFERENCE").unwrap();
     let mut n = 0;
     for line in std::fs::read_to_string(path).unwrap().lines() {
         let v: Value = serde_json::from_str(line).unwrap();

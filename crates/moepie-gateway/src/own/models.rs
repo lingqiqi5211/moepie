@@ -109,11 +109,15 @@ fn object(e: &Entry) -> Value {
         .iter()
         .map(|effort| json!({"effort":effort}))
         .collect();
-    let mut params = vec!["tools", "tool_choice"];
-    if thinks {
-        params.push("reasoning")
+    let mut row = json!({"id":e.id,"object":"model","type":"model","created":0,"created_at":"2025-01-01T00:00:00Z","owned_by":e.provider,"display_name":name,"reasoning":thinks,"supported_reasoning_levels":levels,"reasoning_levels":m.efforts});
+    if !matches!(m.kind, Kind::Image | Kind::Video | Kind::Decision) {
+        let mut params = vec!["tools", "tool_choice"];
+        if thinks {
+            params.push("reasoning");
+        }
+        row["tool_call"] = json!(true);
+        row["supported_parameters"] = json!(params);
     }
-    let mut row = json!({"id":e.id,"object":"model","type":"model","created":0,"created_at":"2025-01-01T00:00:00Z","owned_by":e.provider,"display_name":name,"reasoning":thinks,"supported_reasoning_levels":levels,"reasoning_levels":m.efforts,"tool_call":true,"supported_parameters":params});
     if m.context > 0 {
         for k in ["context_window", "context_length", "max_input_tokens"] {
             row[k] = json!(m.context)
@@ -158,7 +162,6 @@ fn extra(call: Call<'_>, e: &Entry) -> Option<Value> {
     }
     let mut row = object(e);
     row["kind"] = json!(kind);
-    row["magpie_label"] = json!(format!("{} · {}", e.model.name, e.provider_name));
     if kind == "decision" {
         row["native_endpoints"] = json!(["/v1/systemone"])
     } else {
@@ -195,13 +198,17 @@ pub fn list(call: Call<'_>, source: &Inventory<'_>) -> Response {
             data.push(row);
         }
     }
-    data.extend(
-        source
-            .extra
-            .iter()
-            .filter(|e| source.visible(call.who, e))
-            .filter_map(|e| extra(call, e)),
-    );
+    let (entries, extras): (Vec<_>, Vec<_>) = source
+        .extra
+        .iter()
+        .filter(|e| source.visible(call.who, e))
+        .filter_map(|e| extra(call, e).map(|row| (e, row)))
+        .unzip();
+    let labels = source.preferences.labels(call.agent, &entries);
+    for (mut row, label) in extras.into_iter().zip(labels) {
+        row["magpie_label"] = json!(label);
+        data.push(row);
+    }
     if call.query("format") == "text" {
         return data
             .iter()

@@ -64,6 +64,13 @@ async fn children_and_delegation() {
         json!({"keys":[]})
     );
     assert_eq!(keys::revoke(rival, &source, &child.key_id).status(), 404);
+    change(&store, &owner.key_id, Edit::Enabled(false));
+    assert!(store.check(secret, now()).is_err());
+    change(&store, &owner.key_id, Edit::Enabled(true));
+    assert_eq!(store.check(secret, now()).unwrap().key_id, child.key_id);
+    change(&store, &owner.key_id, Edit::Models(vec!["b/*".into()]));
+    assert!(store.check(secret, now()).is_err());
+    change(&store, &owner.key_id, Edit::Models(vec!["a/*".into()]));
     source.now = now() + Duration::from_secs(5400);
     assert!(store.check(secret, source.now).is_err());
     assert_eq!(
@@ -136,6 +143,13 @@ async fn native_administration() {
         413
     );
     let mut ip = native.clone();
+    for (host, status) in [
+        ("[::ffff:127.0.0.1]:8181", 200),
+        ("[::ffff:192.0.2.1]:8181", 403),
+    ] {
+        ip.headers_mut().insert("host", host.parse().unwrap());
+        assert_eq!(keys::list(call(&ip, None), &source).status(), status);
+    }
     ip.headers_mut()
         .insert("host", "[::1]:8181".parse().unwrap());
     assert_eq!(

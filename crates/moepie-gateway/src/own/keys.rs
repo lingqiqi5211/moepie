@@ -38,7 +38,7 @@ fn native(call: Call<'_>) -> bool {
                 || host
                     .trim_matches(['[', ']'])
                     .parse::<IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback()))
+                    .is_ok_and(|ip| ip.to_canonical().is_loopback()))
     })
 }
 fn issuer(c: Call<'_>) -> bool {

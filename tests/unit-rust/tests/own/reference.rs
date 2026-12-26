@@ -5,9 +5,7 @@ use moepie_core::{
     usage::{Record, SqliteLedger, UsageView},
 };
 fn lines(kind: &str) -> Vec<Value> {
-    let Some(path) = std::env::var_os("OWN_REFERENCE") else {
-        return vec![];
-    };
+    let path = std::env::var_os("OWN_REFERENCE").unwrap();
     std::fs::read_to_string(path)
         .unwrap()
         .lines()
@@ -16,11 +14,9 @@ fn lines(kind: &str) -> Vec<Value> {
         .collect()
 }
 #[test]
+#[ignore = "requires OWN_REFERENCE from 0.1.17"]
 fn replay_visibility() {
     let cases = lines("visible");
-    if std::env::var_os("OWN_REFERENCE").is_none() {
-        return;
-    }
     assert_eq!(cases.len(), 96);
     let src = groups::inputs(
         vec![
@@ -62,11 +58,9 @@ fn replay_visibility() {
     }
 }
 #[tokio::test]
+#[ignore = "requires OWN_REFERENCE from 0.1.17"]
 async fn replay_ledger() {
     let cases = lines("usage");
-    if std::env::var_os("OWN_REFERENCE").is_none() {
-        return;
-    }
     assert_eq!(cases.len(), 128);
     let h = TestSandbox::new();
     let db = SqliteLedger::open(h.home()).unwrap();

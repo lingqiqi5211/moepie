@@ -2,39 +2,73 @@ use super::Mode;
 use moepie_protocol::interactions::image_type;
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+// encoding/json leaves a non-pointer Go field at its zero value on null.
+pub(super) fn nullable<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+fn items<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(nullable::<_, Vec<Option<T>>>(d)?
+        .into_iter()
+        .map(Option::unwrap_or_default)
+        .collect())
+}
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Message {
+    #[serde(deserialize_with = "nullable")]
     role: String,
+    #[serde(deserialize_with = "nullable")]
     content: String,
+    #[serde(deserialize_with = "nullable")]
     thinking: String,
-    images: Option<Vec<String>>,
-    tool_calls: Option<Vec<Tool>>,
+    #[serde(deserialize_with = "items")]
+    images: Vec<String>,
+    #[serde(deserialize_with = "items")]
+    tool_calls: Vec<Tool>,
+    #[serde(deserialize_with = "nullable")]
     tool_name: String,
+    #[serde(deserialize_with = "nullable")]
     tool_call_id: String,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Tool {
+    #[serde(deserialize_with = "nullable")]
     id: String,
+    #[serde(deserialize_with = "nullable")]
     function: Function,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Function {
+    #[serde(deserialize_with = "nullable")]
     name: String,
     arguments: Value,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(super) struct Request {
+    #[serde(deserialize_with = "nullable")]
     pub model: String,
     pub stream: Option<bool>,
     pub think: Value,
-    messages: Option<Vec<Message>>,
+    #[serde(deserialize_with = "items")]
+    messages: Vec<Message>,
+    #[serde(deserialize_with = "nullable")]
     prompt: String,
+    #[serde(deserialize_with = "nullable")]
     system: String,
-    images: Option<Vec<String>>,
+    #[serde(deserialize_with = "items")]
+    images: Vec<String>,
     tools: Value,
     format: Value,
     options: Option<serde_json::Map<String, Value>>,
@@ -51,7 +85,13 @@ fn content(text: String, images: Vec<String>) -> Value {
         let url = if img.starts_with("data:") {
             img
         } else {
-            format!("data:{};base64,{img}", image_type(&img))
+            // Sniff only the prefix, preserving the original base64 on the wire.
+            let prefix: String = img
+                .chars()
+                .filter(|c| !matches!(c, '\r' | '\n'))
+                .take(64)
+                .collect();
+            format!("data:{};base64,{img}", image_type(&prefix))
         };
         parts.push(json!({"type":"image_url","image_url":{"url":url}}));
     }
@@ -63,7 +103,7 @@ fn assistant(i: usize, m: Message, open: &mut Calls) -> Value {
     if !m.thinking.is_empty() {
         out["reasoning_content"] = Value::String(m.thinking)
     }
-    let tools = m.tool_calls.unwrap_or_default();
+    let tools = m.tool_calls;
     if tools.is_empty() {
         return out;
     }
@@ -98,9 +138,7 @@ fn messages(items: Vec<Message>) -> Result<Vec<Value>, &'static str> {
         let role = m.role.to_ascii_lowercase();
         match role.as_str() {
             "system" | "developer" => out.push(json!({"role":role,"content":m.content})),
-            "user" => out.push(
-                json!({"role":"user","content":content(m.content,m.images.unwrap_or_default())}),
-            ),
+            "user" => out.push(json!({"role":"user","content":content(m.content,m.images)})),
             "assistant" => out.push(assistant(i, m, &mut open)),
             "tool" => {
                 let mut id = m.tool_call_id;
@@ -121,8 +159,8 @@ fn messages(items: Vec<Message>) -> Result<Vec<Value>, &'static str> {
                     return Err("tool result with no preceding call");
                 }
                 out.push(json!({"role":"tool","tool_call_id":id,"content":m.content}));
-                if let Some(images) = m.images.filter(|imgs| !imgs.is_empty()) {
-                    out.push(json!({"role":"user","content":content(String::new(),images)}));
+                if !m.images.is_empty() {
+                    out.push(json!({"role":"user","content":content(String::new(),m.images)}));
                 }
             }
             _ => return Err("unknown message role"),
@@ -133,22 +171,20 @@ fn messages(items: Vec<Message>) -> Result<Vec<Value>, &'static str> {
 impl Request {
     pub fn empty(&self, mode: Mode) -> bool {
         match mode {
-            Mode::Generate => {
-                self.prompt.is_empty() && self.images.as_ref().is_none_or(Vec::is_empty)
-            }
-            Mode::Chat => self.messages.as_ref().is_none_or(Vec::is_empty),
+            Mode::Generate => self.prompt.is_empty() && self.images.is_empty(),
+            Mode::Chat => self.messages.is_empty(),
         }
     }
     pub fn convert(self, mode: Mode) -> Result<Value, &'static str> {
         let stream = self.stream.unwrap_or(true);
         let msgs = match mode {
-            Mode::Chat => messages(self.messages.unwrap_or_default())?,
+            Mode::Chat => messages(self.messages)?,
             Mode::Generate => {
                 let mut out = vec![];
                 if !self.system.is_empty() {
                     out.push(json!({"role":"system","content":self.system}))
                 }
-                out.push(json!({"role":"user","content":content(self.prompt,self.images.unwrap_or_default())}));
+                out.push(json!({"role":"user","content":content(self.prompt,self.images)}));
                 out
             }
         };

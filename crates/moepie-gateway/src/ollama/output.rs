@@ -132,6 +132,11 @@ impl Writer {
         if !out.done {
             self.frames.read(chunk, |record| {
                 let event = sse::event(record, sse::Format::Lines);
+                if event.name.is_some_and(|s| s.trim() == "error") {
+                    let error = serde_json::from_slice(&event.data).unwrap_or(Value::Null);
+                    out.error(&error, &mut lines);
+                    return Ok(true);
+                }
                 // Some Chat writers put consecutive data lines in one record.
                 // Each is a complete delta in the reference Ollama adapter.
                 for raw in event.data.split(|&b| b == b'\n') {
@@ -188,6 +193,7 @@ impl Output {
                 .calls
                 .last_key_value()
                 .map_or(0, |(i, _)| i.saturating_add(1)),
+            Some(Value::Null) => 0,
             Some(v) => v.as_u64().ok_or(Error::Limit)?,
         };
         if self.calls.len() >= 4096 && !self.calls.contains_key(&i) {
@@ -210,16 +216,25 @@ impl Output {
         }
         Ok(())
     }
+    fn error(&mut self, value: &Value, lines: &mut Vec<u8>) {
+        let msg = [
+            &value["error"]["message"],
+            &value["message"],
+            &value["error"],
+        ]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .find(|s| !s.is_empty())
+        .unwrap_or("chat request failed");
+        line(lines, json!({"error":msg}));
+        self.done = true;
+    }
     fn chunk(&mut self, bytes: &[u8], now: Timestamp, lines: &mut Vec<u8>) -> Result<(), Error> {
         let Ok(c) = serde_json::from_slice::<Value>(bytes) else {
             return Ok(());
         };
-        if c.get("error").is_some() {
-            line(
-                lines,
-                json!({"error":c["error"]["message"].as_str().unwrap_or("chat request failed")}),
-            );
-            self.done = true;
+        if !c["error"].is_null() {
+            self.error(&c, lines);
             return Ok(());
         }
         if c["usage"].is_object() {

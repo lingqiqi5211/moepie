@@ -84,6 +84,14 @@ The cooldown stores up to 4,096 actual card identities per listener, with case-f
 
 Unrestricted detail rows preserve the stored error, issuer, archive and attempts. Restricted rows redact those fields. `access::issuer_changes_immediately` already tests disabling the issuer and narrowing its grants.
 
+## Review follow-up
+
+`nullable_history_and_wrapped_images`, `wrapped_image_type`, `explicit_nulls_in_chat_reply` and `named_error_is_terminal` cover Go zero values for explicit nulls, folded base64, successful null errors and terminal SSE errors. `serving_accounts_and_groups` now checks distinct first and last IDs. Together with `model_metadata_and_untrusted_calls` it checks special model labels and omitted tool fields. A model-restricted caller still needs an account serving the model even with no account filter. Unrestricted inventory is unchanged. `native_administration` includes IPv4-mapped loopback. `scoped_cards_and_cooldown` checks trailing slashes on quota routes.
+
+`missing_policy_and_unverified_claims` checks rule order, repeated missing IDs and unavailable storage. `full_replay_cache_is_not_a_failed_login` fills all 16,384 slots. `children_and_delegation` checks revocation through the issuer, complementing the existing access test. `private_totals_and_static_shell` checks an issuer-only limit. No second reservation entry point remains to test against the main loop. Count, refresh and show are outside that loop by design. Registration must verify this boundary.
+
+The four Go fixture tests require `OWN_REFERENCE` and its sibling `response.jsonl`. The calendar replay uses `OWN_CALENDAR`. Run these explicitly with `--include-ignored --skip ledger::replay::bench`. Missing fixtures fail an explicit run. The separate benchmark needs an isolated 200,000-row database.
+
 ## Usage query review
 
 Pass a `SqliteLedger` and a pinned viewer clock to `usage::Data`. `summary_with_providers` also accepts the non-secret destination and billing flags from that same generation. `summary` uses just the recorded identities. Apply key scope in SQL before visiting rows. The visitor holds one statement until the last match, including rows outside the requested detail page. `backdated_write_waits_for_next_read` commits another record during the scan at row 500. It appears only in the next read.

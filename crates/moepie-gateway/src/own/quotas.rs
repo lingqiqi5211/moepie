@@ -145,6 +145,9 @@ pub fn get(call: Call<'_>, inv: &Inventory<'_>, source: &dyn Source, now: Timest
         Ok(s) => s,
         Err(r) => return *r,
     };
+    if call.request.uri().path().ends_with('/') {
+        return super::info::unknown();
+    }
     let provider = call.query("provider");
     let user = call.query("user");
     let query = match call.request.uri().path().rsplit('/').next() {
@@ -182,6 +185,9 @@ pub fn refresh(
         Ok(s) => s,
         Err(r) => return *r,
     };
+    if call.request.uri().path().ends_with('/') {
+        return super::info::unknown();
+    }
     let id = call.query("provider");
     let user = call.query("user");
     if id.contains('/') {
