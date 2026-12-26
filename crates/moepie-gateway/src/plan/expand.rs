@@ -4,7 +4,7 @@ use super::*;
 use routes::{Pool, Timestamp, groups::Paused};
 use std::collections::HashSet;
 
-pub(super) fn setting<T: serde::de::DeserializeOwned + Default>(
+pub(crate) fn setting<T: serde::de::DeserializeOwned + Default>(
     p: &ProviderSettings,
     key: &str,
 ) -> T {

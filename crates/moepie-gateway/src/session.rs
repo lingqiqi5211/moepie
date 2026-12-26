@@ -509,7 +509,7 @@ fn inspect(req: &Request, conversation: [u8; 32]) -> (Turn, [u8; 32]) {
     (turn, words)
 }
 
-fn user_words(text: &str) -> Cow<'_, str> {
+pub(crate) fn user_words(text: &str) -> Cow<'_, str> {
     let mut clean = String::new();
     let mut tail = text;
     while let Some((before, after)) = tail.split_once("<system-reminder") {

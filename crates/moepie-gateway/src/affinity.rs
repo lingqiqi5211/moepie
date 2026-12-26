@@ -223,6 +223,10 @@ impl Affinity {
         self.changed(&mut t);
     }
 
+    /// Active first-turn reservations, excluding already remembered sessions.
+    pub fn opening_count(&self) -> usize {
+        self.lock().opening.entries.len()
+    }
     /// Release the opening reservation even when no candidate answered.
     pub fn opened(&self, key: SessionKey) {
         self.lock().opening.remove(key);

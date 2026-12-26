@@ -88,9 +88,13 @@ impl Lane {
         self
     }
     pub fn skipped(row: &Skipped) -> Self {
-        use moepie_core::routes::Skip as Reason;
         let mut lane = Self::new(&row.member.provider, &row.member.model, &row.key);
-        lane.skip = Some(match row.reason {
+        lane.skip = Some(Self::reason(row.reason));
+        lane
+    }
+    pub(crate) fn reason(reason: moepie_core::routes::Skip) -> Skip {
+        use moepie_core::routes::Skip as Reason;
+        match reason {
             Reason::Held => Skip::Held,
             Reason::Capped => Skip::Capped,
             Reason::Disabled => Skip::Disabled,
@@ -99,8 +103,7 @@ impl Lane {
             Reason::Unavailable => Skip::Unavailable,
             Reason::Paused => Skip::Paused,
             Reason::Cooling => Skip::Cooling,
-        });
-        lane
+        }
     }
     pub fn new(provider: &str, model: &str, key: &str) -> Self {
         Self {
