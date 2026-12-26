@@ -2,7 +2,7 @@
 //! Route handlers keep the returned Bytes (or a clone) for as long as they
 //! retain the payload. No read deadline follows the response stream.
 #[path = "body/decode.rs"]
-mod decode;
+pub(crate) mod decode;
 #[path = "body/room.rs"]
 pub mod room;
 

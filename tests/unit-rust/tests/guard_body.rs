@@ -223,6 +223,45 @@ async fn bounds() {
         assert_eq!(reply.headers()["connection"], "close");
     }
 }
+#[test]
+fn zstd_header_budget() {
+    use body::decode::zstd_window;
+    let check = |bytes: &[u8]| zstd_window(&[&[0x28, 0xb5, 0x2f, 0xfd][..], bytes].concat(), LIMIT);
+    for (bytes, window) in [
+        (&[0x20, 0][..], 0),
+        (&[0x20, 255], 255),
+        (&[0x60, 0, 0], 256),
+        (&[0x60, 0, 3], 1024),
+        (&[0xa0, 0, 0, 16, 0], MIB),
+        (&[0x80, 0x58, 0, 0, 64, 0], 2 * MIB),
+        (&[0x00, 0x59], 2 * MIB + MIB / 4),
+        (&[0x00, 0x98], LIMIT),
+        (&[0x21, 42, 17], 17),
+        (&[0x22, 42, 42, 18], 18),
+        (&[0x23, 42, 42, 42, 42, 19], 19),
+        (&[0xe0, 0, 0, 0, 32, 0, 0, 0, 0], LIMIT),
+    ] {
+        assert_eq!(check(bytes), Ok(window));
+        for cut in 0..bytes.len() {
+            assert_eq!(check(&bytes[..cut]), Err(Error::Invalid));
+        }
+    }
+    for invalid in [&[0x08, 0][..], &[0x10, 0], &[0x20], &[0x40, 0, 0]] {
+        assert_eq!(check(invalid), Err(Error::Invalid));
+    }
+    assert_eq!(
+        zstd_window(&[0x50, 0x2a, 0x4d, 0x18, 0, 0, 0, 0], LIMIT),
+        Err(Error::Invalid)
+    );
+    for huge in [
+        &[0, 0x99][..],
+        &[0, 0xff],
+        &[0xa0, 1, 0, 0, 32],
+        &[0xe0, 0, 0, 0, 0, 1, 0, 0, 0],
+    ] {
+        assert_eq!(check(huge), Err(Error::TooLarge));
+    }
+}
 #[tokio::test]
 async fn frames() {
     let room = Room::for_memory(0);
@@ -275,6 +314,8 @@ async fn frames() {
             );
         }
         for bad in [
+            gzip(&wire),
+            gzip(&[0x28, 0xb5, 0x2f, 0xfd, 0x20, 0, 1, 0, 0]),
             [wire.clone(), vec![0]].concat(),
             wire.repeat(2),
             vec![1, 2, 3],
@@ -371,6 +412,56 @@ async fn empty_chunks_do_not_reset_idle() {
         "content-type",
         "multipart/form-data"
     )));
+}
+#[tokio::test]
+async fn interrupted_socket() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+        time::timeout,
+    };
+    let room = Room::new(MIB, 4 * MIB);
+    let reader = Reader::new(room.clone(), MIB);
+    let app = reader.wrap(Router::new().route("/", post(|b: Bytes| async move { b })));
+    let sock = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let addr = sock.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(sock, app).await.unwrap() });
+    timeout(Duration::from_secs(5), async {
+        let mut slow = TcpStream::connect(addr).await.unwrap();
+        slow.write_all(b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\nabc")
+            .await
+            .unwrap();
+        while room.usage().1 == 0 {
+            tokio::task::yield_now().await;
+        }
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let response = client
+            .post(format!("http://{addr}/"))
+            .body("fast")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.text().await.unwrap(), "fast");
+        assert_eq!(room.usage(), (0, 3, 0));
+        drop(slow);
+        while room.usage().1 != 0 {
+            tokio::task::yield_now().await;
+        }
+        let mut large = TcpStream::connect(addr).await.unwrap();
+        large
+            .write_all(b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1048577\r\n\r\n")
+            .await
+            .unwrap();
+        let mut reply = String::new();
+        large.read_to_string(&mut reply).await.unwrap();
+        assert!(reply.starts_with("HTTP/1.1 413 "));
+        assert!(reply.to_ascii_lowercase().contains("connection: close"));
+    })
+    .await
+    .unwrap();
+    assert_eq!(room.usage(), (0, 0, 0));
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
 }
 #[tokio::test]
 async fn body_socket() {
