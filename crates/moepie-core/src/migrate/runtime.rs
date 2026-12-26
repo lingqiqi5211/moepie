@@ -15,6 +15,18 @@ pub enum Data {
 }
 
 impl Environment {
+    /// Read-only preflight. The authoritative check runs under the offline gate.
+    pub fn leased(&self, root: &Path) -> Result<bool> {
+        if self.data()?.0 != root {
+            return Err(Error::Conflict);
+        }
+        match engine::idle(root) {
+            Ok(()) => Ok(false),
+            Err(Error::Busy) => Ok(true),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn data(&self) -> Result<(PathBuf, Data)> {
         self.data_with_notice(|| {})
     }

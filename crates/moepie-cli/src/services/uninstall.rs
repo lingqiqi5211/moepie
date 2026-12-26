@@ -49,15 +49,7 @@ pub fn folders(user: &User<'_>, data: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(folders)
 }
 
-fn service_owner(user: &User<'_>, pid: u32) -> io::Result<bool> {
-    if pid == 0 || !matches!(user.os, Os::Linux | Os::Mac) {
-        return Ok(false);
-    }
-    let status = daemon::run(user, Daemon::Status, Default::default())?;
-    Ok(status
-        .lines()
-        .any(|line| line == format!("MainPID={pid}") || line == format!("pid = {pid}")))
-}
+const RELEASE_LIMIT: Duration = Duration::from_secs(45);
 
 fn shortcuts(user: &User<'_>, data: &Path) -> io::Result<()> {
     match user.os {
@@ -93,22 +85,37 @@ pub fn run(
     confirm: impl FnOnce(&[PathBuf]) -> io::Result<bool>,
 ) -> io::Result<String> {
     let folders = folders(user, data)?;
-    if !confirm(&folders)? {
-        return Err(io::Error::other("Nothing was changed."));
-    }
-    if let Some(pid) = user.ops.gateway(user.root, Duration::ZERO)?
-        && !service_owner(user, pid)?
+    let pid = user.ops.gateway(user.root, Duration::ZERO)?;
+    let active = daemon::running(user)?;
+    if pid.is_some_and(|pid| !active.iter().any(|(_, owner)| pid == *owner))
+        || (user.ops.leased(user.root)? && active.is_empty())
     {
         return Err(io::Error::other(
             "A gateway is running. Quit it first. Nothing was changed.",
         ));
     }
-    if matches!(user.os, Os::Linux | Os::Mac) {
-        daemon::run(user, Daemon::Uninstall, Default::default())?;
+    if !confirm(&folders)? {
+        return Err(io::Error::other("Nothing was changed."));
     }
+    let wait = if active.is_empty() {
+        Duration::ZERO
+    } else {
+        daemon::run(user, Daemon::Stop, Default::default())?;
+        RELEASE_LIMIT
+    };
+    let erase = user.ops.exclusive(user.root, &folders, wait).map_err(|e| {
+        if active.is_empty() {return e;}
+        let restart = if active.iter().any(|(name, _)| *name == "moepie") {
+            "moepie daemon start"
+        } else if user.os == Os::Mac {
+            "launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.yetone.magpie.serve.plist"
+        } else { "systemctl --user start magpie.service" };
+        io::Error::other(format!("Service stopped but the directory could not be locked. Nothing removed. Restart with {restart}. {e}"))
+    })?;
+    daemon::remove_all(user)?;
     let mut out = autostart::run(user, Some(Switch::Off))?;
     shortcuts(user, data)?;
-    user.ops.erase(user.root, &folders)?;
+    erase()?;
     out.push_str(&format!("Removed services and application data. Kept any Library and migration backups. Remove {} manually to finish.\n",user.paths.program.display()));
     Ok(out)
 }

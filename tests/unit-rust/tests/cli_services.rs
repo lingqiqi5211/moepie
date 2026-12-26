@@ -16,6 +16,8 @@ use std::{
     time::Duration,
 };
 
+#[path = "cli/uninstall.rs"]
+mod removal_tests;
 #[path = "cli/replace.rs"]
 mod replace;
 
@@ -24,6 +26,7 @@ struct Fake {
     entries: RefCell<BTreeMap<PathBuf, (String, Mode)>>,
     calls: RefCell<Vec<String>>,
     skip: Cell<&'static str>,
+    busy: Cell<bool>,
     disabled: Cell<bool>,
     pid: Cell<Option<u32>>,
     erased: RefCell<Vec<PathBuf>>,
@@ -100,11 +103,22 @@ impl Actions for Fake {
         self.step(&format!("probe {}", wait.as_secs()))?;
         Ok(self.pid.get())
     }
-    fn erase(&self, root: &Path, paths: &[PathBuf]) -> io::Result<()> {
+    fn leased(&self, _: &Path) -> io::Result<bool> {
+        Ok(self.busy.get())
+    }
+    fn exclusive<'a>(
+        &'a self,
+        root: &'a Path,
+        paths: &'a [PathBuf],
+        wait: Duration,
+    ) -> io::Result<moepie_cli::services::Erase<'a>> {
         assert_eq!(root, paths[0]);
-        self.step("erase")?;
-        *self.erased.borrow_mut() = paths.to_vec();
-        Ok(())
+        self.step(&format!("exclusive {}", wait.as_secs()))?;
+        Ok(Box::new(move || {
+            self.step("erase")?;
+            *self.erased.borrow_mut() = paths.to_vec();
+            Ok(())
+        }))
     }
 }
 
@@ -403,7 +417,7 @@ fn uninstall_refuses_foreground_and_preserves_foreign_handlers() {
         let handler = data.join("applications/moepie.desktop");
         let run = |yes| uninstall::run(user, &data, |_| Ok(yes));
         assert!(run(false).is_err());
-        assert!(ops.history().is_empty());
+        assert_eq!(ops.history(), "probe 0");
         ops.pid.set(Some(99));
         assert!(run(true).unwrap_err().to_string().contains("Quit"));
         assert!(ops.erased.borrow().is_empty());

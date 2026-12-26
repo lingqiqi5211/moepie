@@ -48,7 +48,7 @@ fn execute(tool: Tool) -> io::Result<Reply> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let result = rt.block_on(tool.output(Duration::from_secs(30)))?;
+    let result = rt.block_on(tool.output(Duration::from_secs(45)))?;
     Ok(Reply {
         success: result.status.success(),
         text: String::from_utf8(result.stdout).map_err(io::Error::other)?,
@@ -169,7 +169,18 @@ impl Actions for System<'_> {
             }
         })
     }
-    fn erase(&self, root: &Path, folders: &[PathBuf]) -> io::Result<()> {
+    fn leased(&self, root: &Path) -> io::Result<bool> {
+        self.paths
+            .environment()
+            .and_then(|env| env.leased(root))
+            .map_err(io::Error::other)
+    }
+    fn exclusive<'a>(
+        &'a self,
+        root: &'a Path,
+        folders: &'a [PathBuf],
+        wait: Duration,
+    ) -> io::Result<super::Erase<'a>> {
         let env = self.paths.environment().map_err(io::Error::other)?;
         let host = SystemHost {
             paths: &env,
@@ -189,37 +200,51 @@ impl Actions for System<'_> {
         for path in folders {
             check(path)?;
         }
-        let _exclusive = if data != moepie_core::migrate::Data::Empty {
-            Some(app.migration().offline(root).map_err(io::Error::other)?)
+        let deadline = std::time::Instant::now() + wait;
+        let exclusive = if data != moepie_core::migrate::Data::Empty {
+            loop {
+                match app.migration().offline(root) {
+                    Ok(locks) => break Some(locks),
+                    Err(moepie_core::migrate::Error::Busy)
+                        if std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    Err(e) => return Err(io::Error::other(e)),
+                }
+            }
         } else {
             None
         };
-        for path in folders {
-            if !path.try_exists()? {
-                continue;
-            }
-            if path == root {
-                if _exclusive.is_none() {
+        Ok(Box::new(move || {
+            for path in folders {
+                if !path.try_exists()? {
                     continue;
                 }
-                for entry in fs::read_dir(root)? {
-                    let entry = entry?;
-                    if entry.file_name() == "library" {
+                if path == root {
+                    if exclusive.is_none() {
                         continue;
                     }
-                    if entry.file_type()?.is_dir() {
-                        fs::remove_dir_all(entry.path())?;
-                    } else {
-                        fs::remove_file(entry.path())?;
+                    for entry in fs::read_dir(root)? {
+                        let entry = entry?;
+                        if entry.file_name() == "library" {
+                            continue;
+                        }
+                        if entry.file_type()?.is_dir() {
+                            fs::remove_dir_all(entry.path())?;
+                        } else {
+                            fs::remove_file(entry.path())?;
+                        }
                     }
+                    if !root.join("library").try_exists()? {
+                        fs::remove_dir(root)?;
+                    }
+                } else {
+                    fs::remove_dir_all(path)?;
                 }
-                if !root.join("library").try_exists()? {
-                    fs::remove_dir(root)?;
-                }
-            } else {
-                fs::remove_dir_all(path)?;
             }
-        }
-        Ok(())
+            drop(exclusive);
+            Ok(())
+        }))
     }
 }

@@ -63,7 +63,10 @@ pub enum Registry<'a> {
     Cleanup(&'a Path),
 }
 
-/// No test constructs `System`. Implementations must reject redirected writes.
+/// Owns the offline locks until removal or cancellation.
+pub type Erase<'a> = Box<dyn FnOnce() -> io::Result<()> + 'a>;
+
+/// Implementations must reject redirected writes.
 pub trait Actions {
     fn read(&self, path: &Path) -> io::Result<Option<String>>;
     fn executable(&self, path: &Path) -> io::Result<bool>;
@@ -74,7 +77,13 @@ pub trait Actions {
     fn registry(&self, name: &str, op: Registry<'_>) -> io::Result<String>;
     fn command(&self, program: &str, args: &[&str]) -> io::Result<Reply>;
     fn gateway(&self, root: &Path, wait: std::time::Duration) -> io::Result<Option<u32>>;
-    fn erase(&self, root: &Path, folders: &[PathBuf]) -> io::Result<()>;
+    fn leased(&self, root: &Path) -> io::Result<bool>;
+    fn exclusive<'a>(
+        &'a self,
+        root: &'a Path,
+        folders: &'a [PathBuf],
+        wait: std::time::Duration,
+    ) -> io::Result<Erase<'a>>;
 }
 
 pub struct User<'a> {

@@ -318,6 +318,31 @@ fn install(user: &User<'_>, opts: Install, env: Vars) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn running(user: &User<'_>) -> io::Result<Vec<(&'static str, u32)>> {
+    let mut active = Vec::new();
+    if matches!(user.os, Os::Linux | Os::Mac) {
+        for name in NAMES {
+            if user.ops.read(&file(user, name))?.is_some()
+                && let Some(pid) = service_pid(&manage(user, name, &Daemon::Status)?)
+            {
+                active.push((name, pid));
+            }
+        }
+    }
+    Ok(active)
+}
+
+pub(super) fn remove_all(user: &User<'_>) -> io::Result<()> {
+    if matches!(user.os, Os::Linux | Os::Mac) {
+        for name in NAMES {
+            if user.ops.read(&file(user, name))?.is_some() {
+                manage(user, name, &Daemon::Uninstall)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn run(user: &User<'_>, action: Daemon, env: Vars) -> io::Result<String> {
     user.validate()?;
     if !matches!(user.os, Os::Linux | Os::Mac) {

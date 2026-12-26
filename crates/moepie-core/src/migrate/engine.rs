@@ -127,7 +127,7 @@ pub(super) fn cleanup(path: &Path, p: &dyn Progress) -> Result<()> {
 }
 
 /// Every running version holds an OS lock on a `run-` file until it exits.
-fn idle(root: &Path) -> Result<()> {
+pub(super) fn idle(root: &Path) -> Result<()> {
     let runtime = root.join(RUNTIME);
     if !exists(&runtime)? {
         return Ok(());
