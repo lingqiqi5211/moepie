@@ -54,6 +54,16 @@ async fn brief_write_lock_keeps_the_key_and_provider_candidate() {
     }
 }
 
+// Count requests read through the same FIFO without reserving a slot.
+async fn read_barrier(r: &Rig) {
+    assert_eq!(
+        r.post("/v1/messages/count_tokens", request("a/m"))
+            .await
+            .status(),
+        200
+    );
+}
+
 #[tokio::test]
 async fn write_lock_released_in_the_last_tenth_of_a_second_still_succeeds() {
     let (r, url, db) = ledger::broken(&[OK]).await;
@@ -65,7 +75,14 @@ async fn write_lock_released_in_the_last_tenth_of_a_second_still_succeeds() {
     // Give the reservation worker a turn at 4.9 s while the lock still holds.
     // Merely checking task.is_finished() here would race the HTTP response.
     contention(&r).await;
+    read_barrier(&r).await;
     db.execute_batch("ROLLBACK").unwrap();
+    // Read jobs can run during the 25 ms backoff. The waiter must not spin.
+    for _ in 0..3 {
+        read_barrier(&r).await;
+        assert!(r.keys().is_empty());
+        assert_eq!(ledger::holds(&db), 0);
+    }
     tokio::time::advance(Duration::from_millis(50)).await;
     let reply = task.await.unwrap();
     assert_eq!(reply.status(), 200);
@@ -95,14 +112,8 @@ async fn waiting_survives_another_callers_cancellation() {
     first.abort();
     assert!(first.await.unwrap_err().is_cancelled());
     patience::until(|| r.gateway.trace().busy().requests == 1).await;
-    // A count reads through the same FIFO. Wait for End to be processed while
-    // both reservations are still blocked, before SQLite can grant either.
-    assert_eq!(
-        r.post("/v1/messages/count_tokens", request("a/m"))
-            .await
-            .status(),
-        200
-    );
+    // Process End before SQLite can grant either reservation.
+    read_barrier(&r).await;
     assert!(!second.is_finished());
     db.execute_batch("ROLLBACK").unwrap();
     let reply = second.await.unwrap();
