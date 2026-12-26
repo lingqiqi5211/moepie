@@ -120,11 +120,16 @@ fn rules_resolve_members_validate_time_and_prune_removed_targets() {
     );
     invoke(&s, "group rule classifier team relay/a");
     assert_eq!(group(&s).classifier, "relay/a");
+    invoke(&s, "group rule add team use=b thinking");
+    invoke(&s, "group rule add team use=b reasoning=high");
+    let rules = group(&s).rules;
+    assert_eq!(rules[2].effort, "on");
+    assert_eq!(rules[3].effort, "high");
     rejected(
         &s,
         &[
             "group rule rm team 0",
-            "group rule mv team 1 3",
+            "group rule mv team 1 5",
             "group rule add team use=a images",
             "group rule add team use=b",
             "group rule add team pause=b images",
@@ -138,6 +143,47 @@ fn rules_resolve_members_validate_time_and_prune_removed_targets() {
         ],
     );
 }
+#[test]
+fn spaced_selection_distinguishes_offered_models_from_current_members() {
+    use moepie_core::catalog::{Live, LiveCache, Model};
+    let s = fixture();
+    let mut p = ProviderSettings::new("relay");
+    p.endpoints.chat = Some("https://relay.example/v1".into());
+    p.add_key("synthetic-group", None).unwrap();
+    providers(&s).insert(p).unwrap();
+    LiveCache::new(&s.path("v2"), "relay")
+        .store(Live {
+            models: ["a", "b", "a b"]
+                .into_iter()
+                .map(|id| Model {
+                    id: id.into(),
+                    ..Default::default()
+                })
+                .collect(),
+            fetched_at: Some(now().to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    run(s.home(), &["group", "add", "Team", "models=a b"]).unwrap();
+    assert_eq!(group(&s).members, ["relay/a b"]);
+    invoke(&s, "group set team models=a,b");
+    run(
+        s.home(),
+        &["group", "set", "team", "models-=a b", "models+=b"],
+    )
+    .unwrap();
+    assert_eq!(group(&s).members, ["relay/b"]);
+    rejected(
+        &s,
+        &[
+            "group add id=team models=b",
+            "group set team",
+            "group auto off extra",
+            "group rm",
+        ],
+    );
+}
+
 #[test]
 fn patterns_and_automatic_groups() {
     let s = fixture();

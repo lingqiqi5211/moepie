@@ -52,6 +52,7 @@ fn key_specific_model_lists_and_limits_accept_labels_and_stable_ids() {
     let key = seed(&s);
     let out = invoke(&s, "provider account-models relay BLUE a b a");
     assert!(out.contains(&key) && out.contains("a, b") && !out.contains("synthetic"));
+    assert!(!out.contains("No provider keys"));
     let state = || providers(&s).snapshot().get("relay").unwrap().keys[0].clone();
     assert_eq!(state().models.unwrap(), ["a", "b"]);
     invoke(&s, &format!("provider account-model relay {key} all"));

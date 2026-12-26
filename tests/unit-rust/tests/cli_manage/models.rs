@@ -64,6 +64,9 @@ fn spec_stages_every_field_before_either_store_is_opened_for_writing() {
     assert_eq!(p.model_efforts["relay/a"], ["low", "medium", "high"]);
     assert!(invoke(&s, "model specs").contains("relay/a\tcontext 128000"));
     assert!(invoke(&s, "model specs").contains("relay/a\tvision on"));
+    invoke(&s, "model effort relay/a low high");
+    invoke(&s, "model effort relay/a medium");
+    assert_eq!(preferences(&s).model_efforts["relay/a"], ["medium"]);
     assert!(invoke(&s, "model effort relay/a off").contains("reasoning off"));
     assert!(invoke(&s, "model names").contains("relay/a\treasoning off"));
     assert!(preferences(&s).model_reasonless["relay/a"]);
@@ -127,7 +130,10 @@ fn list_names_wires_disabled_and_saved_agent_restrictions() {
     assert!(invoke(&s, "model ls").contains("relay/a\tShort Name"));
     invoke(&s, "model upstream relay/* prefix-*");
     invoke(&s, "model wire relay/b vendor/model");
-    assert!(invoke(&s, "model wire relay/a").contains("prefix-a"));
+    assert_eq!(
+        invoke(&s, "model wire relay/a"),
+        "relay/a · upstream prefix-a\n"
+    );
     assert!(invoke(&s, "model wires").contains("vendor/model"));
     invoke(&s, "model wire relay/b --reset");
     assert_eq!(preferences(&s).upstream("relay", "b"), "prefix-b");
@@ -195,14 +201,21 @@ fn reset_requires_an_override_and_handles_a_removed_provider() {
         reject(&s, cmd);
     }
     assert!(invoke(&s, "model price relay/a").contains("no price"));
+    invoke(&s, "model price a 4,3,2,1");
+    assert!(invoke(&s, "model price relay/a").contains("4,3,2,1 USD"));
+    invoke(&s, "model price a --reset");
     invoke(&s, "model price Alpha 1,2,3,4");
     assert!(invoke(&s, "model price */ALPHA").contains("1,2,3,4"));
     invoke(&s, "model price alpha --reset");
     invoke(&s, "model output relay/a 5k");
     invoke(&s, "model wire relay/a vendor/a");
-    invoke(&s, "model price relay/a 1,2,3,4");
+    invoke(&s, "model price RELAY/a 1,2,3,4");
+    assert!(preferences(&s).model_prices.contains_key("relay/a"));
     invoke(&s, "provider rm relay");
-    for verb in ["wire", "price", "output"] {
+    invoke(&s, "model wire relay/a --reset");
+    assert!(preferences(&s).model_wires.is_empty());
+    assert_eq!(preferences(&s).model_outputs["relay/a"], 5000);
+    for verb in ["price", "output"] {
         invoke(&s, &format!("model {verb} relay/a --reset"));
     }
     let prefs = preferences(&s);
@@ -240,7 +253,7 @@ fn prices_sort_tiers_and_usage_aliases_do_not_change_wire_names() {
     assert!(preferences(&s).model_prices.contains_key("*/upper"));
     invoke(&s, "model price relay/a --default");
     assert!(!preferences(&s).model_prices.contains_key("relay/a"));
-    invoke(&s, "model alias a b");
+    assert_eq!(invoke(&s, "model alias a b"), "a · counted as b\n");
     invoke(&s, "model alias B c");
     assert!(invoke(&s, "model alias A").contains("b → c"));
     reject(&s, "model alias c a");

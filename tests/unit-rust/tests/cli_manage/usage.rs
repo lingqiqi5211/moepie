@@ -131,6 +131,50 @@ fn usage_aliases_merge_router_picks_after_detecting_the_original_router() {
 }
 
 #[test]
+fn currency_process() {
+    let Some(role) = moepie_unit_tests::role() else {
+        return;
+    };
+    let args: &[&str] = match role.as_str() {
+        "usage-human" => &["usage", "all"],
+        "usage-export" => &["usage", "--csv", "all"],
+        _ => return,
+    };
+    let root = std::env::current_dir().unwrap();
+    assert!(root.join("v2").is_dir());
+    let report = run(&root, args).unwrap();
+    assert!(!report.contains("7.2"));
+    if role == "usage-human" {
+        assert!(report.contains("≈¥14.40"));
+    } else {
+        assert!(report.contains(",2.000000,"));
+    }
+}
+
+#[tokio::test]
+async fn only_cny_text_reports_warn_about_the_fixed_rate_on_stderr() {
+    let s = fixture();
+    record(&s, [sample(0, "blue")]);
+    fs::write(s.path("settings.json"), r#"{"currency":"cny"}"#).unwrap();
+    for (role, count) in [("usage-human", 1), ("usage-export", 0)] {
+        let output = s
+            .command(std::env::current_exe().unwrap())
+            .args(["usage_commands::currency_process", "--exact"])
+            .env("MOEPIE_TEST_ROLE", role)
+            .output(Duration::from_secs(20))
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr)
+                .matches("fixed rate of 7.2")
+                .count(),
+            count
+        );
+    }
+}
+
+#[test]
 fn currency_is_read_only_and_survives_port_publication() {
     let s = fixture();
     record(&s, [sample(0, "blue")]);
@@ -223,6 +267,52 @@ fn usage_period_aliases_rolling_windows_and_account_export() {
     let csv = invoke(&s, "usage --account red --csv --last 2h");
     assert_eq!(csv.lines().count(), 2);
     assert!(csv.contains(",red,") && !csv.contains(",blue,"));
+}
+
+#[test]
+fn mixed_pricing_retries_and_throughput_are_visible_in_the_summary() {
+    let s = fixture();
+    record(
+        &s,
+        [
+            Record {
+                cost: Some(120.),
+                tries: 2,
+                reasoning: 0,
+                ttft_ms: 1500,
+                ms: 2500,
+                ..sample(0, "fast")
+            },
+            Record {
+                cost: None,
+                status: 503,
+                model: "unpriced".into(),
+                ..sample(1, "failed")
+            },
+            Record {
+                cost: Some(0.123),
+                credits: Some(1.25),
+                ttft_ms: 0,
+                ..sample(2, "small")
+            },
+        ],
+    );
+    let text = invoke(&s, "usage all");
+    for expected in [
+        "≈$120+ (1 call unpriced)",
+        "1 error · 1 answered on a retry",
+        "≈$0.123",
+        "1.25 credits",
+        "ttft 1.5 s · 10 tok/s",
+        " 33%",
+    ] {
+        assert!(text.contains(expected), "{expected} absent in {text}");
+    }
+    let failed = text
+        .lines()
+        .find(|line| line.contains("relay / failed"))
+        .unwrap();
+    assert!(!failed.contains("ttft") && !failed.contains("tok/s"));
 }
 
 #[test]
