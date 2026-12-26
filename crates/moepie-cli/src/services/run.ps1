@@ -18,11 +18,12 @@ if ($env:M_ACTION -eq 'cleanup') {
     }
     exit 0
 }
-if ($env:M_ACTION -eq 'read') {
+if ($env:M_ACTION -in 'read', 'stored') {
     $key = $hk.OpenSubKey($run)
     if ($null -eq $key) { exit 0 }
     $cmd = $key.GetValue($name, '', 'DoNotExpandEnvironmentNames')
     $key.Close()
+    if ($env:M_ACTION -eq 'stored') { [Console]::Write($cmd); exit 0 }
     $key = $hk.OpenSubKey($approved)
     if ($null -ne $key) {
         $state = $key.GetValue($name)

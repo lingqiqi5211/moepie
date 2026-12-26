@@ -142,7 +142,12 @@ fn remove(user: &User<'_>, name: &str) -> io::Result<()> {
 
 pub fn run(user: &User<'_>, action: Option<Switch>) -> io::Result<String> {
     user.validate()?;
-    let prior = existing(user, OLD)?;
+    let prior = if action.is_some() && user.os == Os::Windows {
+        let cmd = user.ops.registry(OLD, Registry::ReadStored)?;
+        (!cmd.is_empty()).then_some(cmd)
+    } else {
+        existing(user, OLD)?
+    };
     let mut out = String::new();
     if let Some(switch) = action {
         match switch {

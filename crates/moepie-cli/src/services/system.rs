@@ -110,6 +110,7 @@ impl Actions for System<'_> {
         }
         let (action, value) = match op {
             Registry::Read => ("read", ""),
+            Registry::ReadStored => ("stored", ""),
             Registry::Set(cmd) => ("write", cmd),
             Registry::Remove => ("remove", ""),
             Registry::Cleanup(exe) => (

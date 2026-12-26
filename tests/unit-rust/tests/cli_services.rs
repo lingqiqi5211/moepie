@@ -21,6 +21,7 @@ struct Fake {
     entries: RefCell<BTreeMap<PathBuf, (String, Mode)>>,
     calls: RefCell<Vec<String>>,
     skip: Cell<&'static str>,
+    disabled: Cell<bool>,
     pid: Cell<Option<u32>>,
     erased: RefCell<Vec<PathBuf>>,
 }
@@ -64,7 +65,10 @@ impl Actions for Fake {
     fn registry(&self, name: &str, op: Registry<'_>) -> io::Result<String> {
         let key = Path::new(name);
         match op {
-            Registry::Read => return Ok(self.read(key)?.unwrap_or_default()),
+            Registry::Read if self.disabled.get() => return Ok(String::new()),
+            Registry::Read | Registry::ReadStored => {
+                return Ok(self.read(key)?.unwrap_or_default());
+            }
             Registry::Set(cmd) => self.write(key, cmd, Mode::Private)?,
             Registry::Remove => self.remove(key)?,
             Registry::Cleanup(_) => self.step("remove owned protocol")?,
@@ -356,6 +360,8 @@ fn replace_legacy_after_success_only_and_report_remove_failures() {
         assert!(msg.contains("old tray") && msg.contains("background"));
         assert_eq!(ops.entries.borrow().len(), 1);
         ops.write(old, "old serve", Mode::Private).unwrap();
+        ops.disabled.set(true);
+        assert!(run(None).unwrap().contains("off"));
         assert!(run(Some(Switch::Off)).unwrap().contains("old serve"));
         assert!(ops.entries.borrow().is_empty());
     });

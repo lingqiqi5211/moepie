@@ -56,6 +56,8 @@ impl Reply {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Registry<'a> {
     Read,
+    /// Include the Run command even if StartupApproved currently disables it.
+    ReadStored,
     Set(&'a str),
     Remove,
     Cleanup(&'a Path),
