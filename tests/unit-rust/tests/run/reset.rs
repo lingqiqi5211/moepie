@@ -105,7 +105,11 @@ async fn reset_keeps_typed_vendor_fields_and_bounds_the_promo() {
     );
     let r = Rig::new(&[native]).await;
     let reply = r.post(RESP, json!({"model":"b/m","input":"hi"})).await;
-    assert!(!reply.headers().contains_key("x-codex-promo-message"));
+    assert!(!reply.headers().contains_key("x-codex-usage"));
+    assert_eq!(
+        reply.headers()["x-codex-promo-message"],
+        "peer supplies quota headers"
+    );
     let v = reply.json::<Value>().await.unwrap();
     assert_eq!(v["error"]["code"], "vendor_quota");
     assert_eq!(v["error"]["plan_type"], "plus");
@@ -128,6 +132,56 @@ async fn reset_keeps_typed_vendor_fields_and_bounds_the_promo() {
         reply.headers()["x-codex-promo-message"],
         format!("quota 'today' ... \"ok\" - {}", "v".repeat(460))
     );
+}
+
+#[tokio::test]
+async fn reset_reads_typed_fields_from_unwrapped_quota_errors() {
+    let native = (
+        429,
+        r#"{"type":"usage_limit_reached","message":"quota reached","resets_at":1900000000,"resets_in_seconds":7200,"plan_type":"plus","debug":"private"}"#,
+    );
+    let r = Rig::new(&[native]).await;
+    let reply = r.post(RESP, json!({"model":"b/m","input":"hi"})).await;
+    assert_eq!(reply.status(), 429);
+    assert!(!reply.headers().contains_key("x-codex-promo-message"));
+    let v = reply.json::<Value>().await.unwrap();
+    let error = &v["error"];
+    assert_eq!(error["type"], "usage_limit_reached");
+    assert_eq!(error["resets_at"], 1900000000);
+    assert_eq!(error["resets_in_seconds"], 7200);
+    assert_eq!(error["plan_type"], "plus");
+    assert!(error.get("debug").is_none());
+}
+
+#[tokio::test]
+async fn reset_promos_use_only_visible_diagnostics() {
+    use moepie_core::access::Edit;
+    let raw = (
+        429,
+        r#"{"message":"peer supplies quota headers b1","type":"rate_limit_exceeded","plan_type":"private b1"}"#,
+    );
+    for restricted in [false, true] {
+        let mut r = Rig::new(&[raw]).await;
+        if restricted {
+            r.restricted([Edit::Models(vec!["b/m".into()])]).await;
+        }
+        let reply = r.post(RESP, json!({"model":"b/m","input":"hi"})).await;
+        assert_eq!(reply.status(), 429);
+        assert!(!reply.headers().contains_key("x-codex-usage"));
+        let message = if restricted {
+            "provider rejected the request"
+        } else {
+            "peer supplies quota headers [redacted]"
+        };
+        assert_eq!(reply.headers()["x-codex-promo-message"], message);
+        let v = reply.json::<Value>().await.unwrap();
+        assert_eq!(v["error"]["message"], message);
+        if restricted {
+            assert!(v["error"].get("plan_type").is_none());
+        } else {
+            assert_eq!(v["error"]["plan_type"], "private [redacted]");
+        }
+    }
 }
 
 #[tokio::test]

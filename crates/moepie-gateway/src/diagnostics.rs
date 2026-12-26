@@ -83,7 +83,7 @@ pub(super) fn held(
     if status == StatusCode::TOO_MANY_REQUESTS && !provider.hide_identity {
         reply
             .extensions_mut()
-            .insert(ResetFields::read(&data["error"], &f.headers, key));
+            .insert(ResetFields::read(error_fields(&data), key));
     }
     reply
 }
@@ -94,10 +94,9 @@ pub(super) fn held(
 pub(super) struct ResetFields {
     pub codex: Vec<(String, Value)>,
     pub google: Option<String>,
-    pub has_codex: bool,
 }
 impl ResetFields {
-    fn read(e: &Value, headers: &HeaderMap, key: Option<&str>) -> Self {
+    fn read(e: &Value, key: Option<&str>) -> Self {
         let mut codex = Vec::new();
         for name in ["resets_at", "resets_in_seconds"] {
             if let Some(n) = e[name].as_u64() {
@@ -119,11 +118,7 @@ impl ResetFields {
                 (s.len() <= 32 && n.is_finite() && n >= 0.).then(|| s.to_owned())
             })
         });
-        Self {
-            codex,
-            google,
-            has_codex: headers.keys().any(|k| k.as_str().starts_with("x-codex-")),
-        }
+        Self { codex, google }
     }
 }
 
@@ -179,8 +174,12 @@ pub(super) fn reject(
     reply
 }
 
+fn error_fields(data: &Value) -> &Value {
+    data.get("error").unwrap_or(data)
+}
+
 fn filtered(data: &Value, key: Option<&str>, status: StatusCode) -> ErrorDetail {
-    let fields = data.get("error").unwrap_or(data);
+    let fields = error_fields(data);
     let message = fields
         .get("message")
         .or_else(|| data.get("message"))

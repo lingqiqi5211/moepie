@@ -76,7 +76,11 @@ pub(super) async fn finish(mut reply: Response, client: Protocol, now: Timestamp
             if let Ok(at) = now.checked_add(wait) {
                 e["resets_at"] = at.as_second().into();
             }
-            if !native.has_codex
+            // Codex can use only the headers that survived response filtering.
+            if !parts
+                .headers
+                .keys()
+                .any(|k| k.as_str().starts_with("x-codex-"))
                 && let Some(msg) = e["message"].as_str()
             {
                 let text = promo(msg);
@@ -91,6 +95,10 @@ pub(super) async fn finish(mut reply: Response, client: Protocol, now: Timestamp
     parts.headers.remove(CONTENT_LENGTH);
     Response::from_parts(parts, Body::from(top.to_string()))
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/reset.rs"]
+mod tests;
 
 fn promo(msg: &str) -> String {
     let mut out = String::new();
