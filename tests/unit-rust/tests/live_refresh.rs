@@ -115,6 +115,13 @@ async fn directory_and_metadata_stagger_retry_and_publish() {
     let root = dir.path();
     let clock = Arc::new(Time(Instant::now()));
     Inputs::initialize(root, GatewaySettings::default()).unwrap();
+    // The stagger test needs overdue metadata, not a full bundled catalog
+    // rebuild on every forced reload while three test binaries share a CPU.
+    std::fs::write(
+        root.join("v2/models.dev.json"),
+        r#"{"fetched":"1969-12-29T00:00:00Z","api":{"vendor":{"models":{"old":{"limit":{"context":42}}}}}}"#,
+    )
+    .unwrap();
     let mut p = ProviderSettings::new("p");
     p.endpoints.chat = Some(format!("{base}/v1"));
     p.discovery.insert(
@@ -136,10 +143,10 @@ async fn directory_and_metadata_stagger_retry_and_publish() {
     })
     .await;
     assert!(runtime.current().catalog.lookup("p/fresh").is_none());
-    // Cross the first list deadline once. A second jump while the real
-    // loopback request is in flight can expire its HTTP timeout.
+    // The 30s list timer is due. Wait for its own publication signal without
+    // moving the independent 120s metadata retry past this assertion.
     step(30).await;
-    drive_until("model list publication", || {
+    wait_for("model list publication", || {
         runtime.current().catalog.lookup("p/fresh").is_some()
     })
     .await;
@@ -147,7 +154,11 @@ async fn directory_and_metadata_stagger_retry_and_publish() {
     let serial = runtime.current().serial;
     step(121).await;
     drive_until("metadata retry", || hits.load(Ordering::SeqCst) == 2).await;
-    drive_until("metadata publication", || runtime.current().serial > serial).await;
+    wait_for("metadata publication", || runtime.current().serial > serial).await;
+    let saved = moepie_core::catalog::MetadataCache::new(&root.join("v2"))
+        .load()
+        .unwrap();
+    assert_eq!(saved.metadata.context("fresh"), 12345);
     workers.shutdown().await.unwrap();
     assert_eq!(Arc::strong_count(&runtime), 1);
     step(7200).await;

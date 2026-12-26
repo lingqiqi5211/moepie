@@ -248,7 +248,10 @@ async fn metadata_damage_and_write_failures_are_reported_until_repaired() {
             fs::remove_dir(&backup).unwrap();
             step(121).await;
         }
-        drive_until("successful metadata repair", || {
+        // Both branches have already advanced to the scheduled request. Its
+        // write wakes the watcher. Advancing again while the blocking read
+        // runs would also start periodic forced reloads of the damaged file.
+        wait_for("successful metadata repair", || {
             runtime.current().serial > 1 && problems.borrow().is_none()
         })
         .await;
