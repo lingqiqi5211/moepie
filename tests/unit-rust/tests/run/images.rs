@@ -31,6 +31,12 @@ fn wire_examples_from_image_input() {
         ),
         (
             Responses,
+            json!({"input":[{"type":"custom_tool_call_output","output":[{"type":"input_image","file_id":"f"}]}]}),
+            "/input/0/output/0",
+            json!({"type":"input_text","text":OMIT}),
+        ),
+        (
+            Responses,
             json!({"input":[{"type":"function_call_output","output":[{"type":"input_image","file_id":"f"}]}]}),
             "/input/0/output/0",
             json!({"type":"input_text","text":OMIT}),

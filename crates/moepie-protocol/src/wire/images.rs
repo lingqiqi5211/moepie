@@ -35,7 +35,12 @@ pub fn text_only(protocol: Protocol, body: &[u8]) -> TextOnly {
     for (i, raw) in turns.iter().enumerate() {
         let turn = object(raw);
         let (field_name, tool) = match protocol {
-            Protocol::Responses if field(&turn, "type") == "function_call_output" => {
+            Protocol::Responses
+                if matches!(
+                    field(&turn, "type").as_str(),
+                    "function_call_output" | "custom_tool_call_output"
+                ) =>
+            {
                 ("output", true)
             }
             Protocol::Chat => ("content", field(&turn, "role") == "tool"),
