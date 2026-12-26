@@ -27,6 +27,11 @@ pub(super) fn fixture(case: &str, attempt: usize) -> Option<Response> {
         ))),
         ("vn-beta" | "vn-ua", _) => vertex_native::fixture("vn-claude", false),
         ("vn-beta-cross", _) => vertex_native::fixture("vn-claude-stream", false),
+        ("vn-chain", 1) => Some(reply((400, "Invalid thought signature"))),
+        ("vn-chain", 2) => Some(reply((
+            400,
+            "tool_choice type tool and any are not supported",
+        ))),
         _ => None,
     }
 }
@@ -208,4 +213,29 @@ fn empty_call_signature_is_restored() {
         let retried = retry_calls(&body, 400, "Invalid thought signature").unwrap();
         assert_eq!(retried, expected.replace("proof", SKIP).as_bytes());
     }
+}
+#[tokio::test]
+async fn unforce_keeps_rejected_signature_out() {
+    let a = AccountRig::new(VERTEX, "vn-chain").await;
+    let id = signed_id("call_1", "bad-proof", false);
+    let body = json!({"model":"a/m","messages":[{"role":"user","content":"hi"},
+        {"role":"assistant","tool_calls":[{"id":id,"type":"function","function":{"name":"ping","arguments":"{}"}}]},
+        {"role":"tool","tool_call_id":id,"content":"ok"}],
+        "tools":[{"type":"function","function":{"name":"ping","parameters":{"type":"object"}}}],"tool_choice":"required"});
+    let res = a.rig.post(CHAT, body).await;
+    let status = res.status();
+    let text = res.text().await.unwrap();
+    let sent = a.rig.seen.lock().unwrap().clone();
+    assert_eq!(status, 200, "{text} {sent:?}");
+    assert_eq!(sent.len(), 3);
+    for (i, (_, v)) in sent.iter().enumerate() {
+        let sig = &v["contents"][1]["parts"][0]["thoughtSignature"];
+        assert_eq!(sig, if i == 0 { "bad-proof" } else { SKIP }, "{v}");
+        assert_eq!(
+            v["toolConfig"]["functionCallingConfig"]["mode"] == "ANY",
+            i < 2,
+            "{v}"
+        );
+    }
+    a.settled().await;
 }

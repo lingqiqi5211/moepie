@@ -170,6 +170,11 @@ pub fn strip_refused(req: &mut Request, status: u16, message: &str) -> bool {
     if !refused(status, message) {
         return false;
     }
+    strip_call_signatures(req)
+}
+
+/// Replay an earlier refusal on a fresh translation of the same request.
+pub fn strip_call_signatures(req: &mut Request) -> bool {
     let mut changed = false;
     for p in req.turns.iter_mut().flat_map(|t| &mut t.parts) {
         if matches!(p.content, Content::Call { .. })

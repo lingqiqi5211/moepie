@@ -175,6 +175,7 @@ impl Edits {
         let Some(ir) = p.encoding.ir.as_mut() else {
             return false;
         };
+        self.budget.replay_vertex(ir);
         let mut next = self.budget;
         let fact = next.unforce_parsed(ir, err);
         if fact.is_none() && !(lane.c.provider.is_vertex() && next.vertex_parsed(ir, err)) {

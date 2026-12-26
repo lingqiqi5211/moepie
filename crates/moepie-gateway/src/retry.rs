@@ -293,6 +293,11 @@ impl Budget {
             moepie_protocol::quirks::vertex::retry_calls(body, err.status, err.message())
         })
     }
+    pub(crate) fn replay_vertex(&self, req: &mut RouteRequest) {
+        if self.vertex {
+            moepie_protocol::quirks::vertex::strip_call_signatures(&mut req.0);
+        }
+    }
     pub fn vertex_parsed(&mut self, req: &mut RouteRequest, err: &Parsed) -> bool {
         self.retry_vertex(|| {
             moepie_protocol::quirks::vertex::strip_refused(&mut req.0, err.status, err.message())
