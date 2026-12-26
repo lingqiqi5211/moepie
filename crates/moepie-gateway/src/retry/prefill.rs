@@ -27,7 +27,7 @@ fn prompt(sent: &Sent<'_>) -> &'static str {
 }
 
 /// Reorder whole raw parts so tool results never pass through floating-point numbers.
-pub(super) fn gemini(body: &[u8], sent: &Sent<'_>) -> Option<Vec<u8>> {
+pub(crate) fn gemini(body: &[u8], sent: &Sent<'_>) -> Option<Vec<u8>> {
     #[derive(serde::Serialize)]
     struct Turn<'a> {
         role: &'a str,

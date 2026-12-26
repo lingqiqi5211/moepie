@@ -229,6 +229,17 @@ impl crate::session::Session {
         }
     }
 }
+pub(super) fn native(ask: &Ask<'_>, model: &str, opts: &Options<'_>) -> Vec<u8> {
+    let payload = match ask.input {
+        Some(input) => input.native(model, ask.protocol),
+        None => ask.body.to_vec(),
+    };
+    if ask.protocol == Protocol::Gemini && !opts.effort.is_empty() {
+        request::gemini::with_effort(payload, model, opts.effort, opts.supports_high)
+    } else {
+        apply_effort(payload, ask.protocol, opts)
+    }
+}
 fn rewrite(
     e: &Endpoint<'_>,
     ask: &Ask<'_>,
@@ -243,7 +254,7 @@ fn rewrite(
     ),
     Box<Response>,
 > {
-    let (client, stream, body, input) = (ask.protocol, ask.stream, ask.body, ask.input);
+    let (client, stream, body) = (ask.protocol, ask.stream, ask.body);
     let Endpoint {
         model, dest, rules, ..
     } = *e;
@@ -258,15 +269,7 @@ fn rewrite(
                 _ => true,
             });
     let (payload, tools, zen_events) = if native_request {
-        let payload = match input {
-            Some(input) => input.native(&model.upstream, client),
-            None => body.to_vec(),
-        };
-        let payload = if client == Protocol::Gemini && !opts.effort.is_empty() {
-            request::gemini::with_effort(payload, &model.upstream, opts.effort, opts.supports_high)
-        } else {
-            apply_effort(payload, client, opts)
-        };
+        let payload = native(ask, &model.upstream, opts);
         let names = Names::native(client, &payload);
         (payload, crate::translate::Tools::Native(names), None)
     } else {
