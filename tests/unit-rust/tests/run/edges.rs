@@ -187,6 +187,48 @@ async fn queued_lane_uses_free_mate_and_returns_slot_after_disconnect() {
     r.idle();
 }
 #[tokio::test]
+async fn only_a_group_can_skip_a_busy_provider_for_an_idle_one() {
+    let r = Rig::configured(
+        &[(0, ""), OK, OK],
+        |p| {
+            p[0].keys.truncate(1);
+            setting(&mut p[0], "maxConcurrency", json!(1));
+            setting(&mut p[0], "fallback", json!(["b/m"]));
+        },
+        false,
+    )
+    .await;
+    let mut input = request("a/m");
+    input["stream"] = true.into();
+    let mut first = r.post(CHAT, input).await;
+    first.chunk().await.unwrap().unwrap();
+    let key = lane(&r, "a");
+    let waiting = || r.gateway.admission().lanes()[&key].waiting;
+
+    // b/m is a fallback for a/m but a regular member of keep.
+    let mut direct = std::pin::pin!(r.post(CHAT, request("a/m")));
+    tokio::select! {
+        reply = &mut direct => panic!("direct call bypassed the queue: {reply:?}"),
+        () = patience::until(|| waiting() == 1) => (),
+    }
+    assert_eq!(r.keys(), ["a1"]);
+    let group = tokio::select! {
+        reply = r.post(CHAT, request("keep")) => reply,
+        () = patience::until(|| waiting() == 2) => panic!("group queued despite idle b/m"),
+    };
+    assert_eq!(group.status(), 200);
+    assert_eq!(group.headers()["x-magpie-provider"], "b");
+    assert_eq!(r.keys(), ["a1", "b1"]);
+    assert_eq!(waiting(), 1);
+
+    drop(first);
+    let reply = direct.await;
+    assert_eq!(reply.status(), 200);
+    assert_eq!(reply.headers()["x-magpie-provider"], "a");
+    assert_eq!(r.keys(), ["a1", "b1", "a1"]);
+}
+
+#[tokio::test]
 async fn cancelled_and_stale_probes_do_not_clear_a_newer_rest() {
     use moepie_core::outage::{Reply, classify};
     let r = Rig::new(&[]).await;

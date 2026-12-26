@@ -549,7 +549,17 @@ fn startup_entries_allow_another_upgrade_and_rollback() {
     }
 }
 
-/// The scripts act on the signed-in user, so they are read here, never run.
+/// In a container the Unix adapter returns before inspecting user services.
+#[cfg(unix)]
+#[test]
+fn container_startup_reads_an_empty_token_as_both_entries_off() {
+    let (tmp, env) = sandbox("docker");
+    assert!(env.docker.is_some());
+    let host = SystemHost { paths: &env };
+    assert_eq!(host.startup(tmp.path(), Version::Legacy).unwrap(), b"00");
+}
+
+/// Check the service-management branches without running them.
 #[test]
 fn host_scripts_keep_their_safeguards() {
     let sh = include_str!("../../../crates/moepie-core/src/migrate/host.sh");

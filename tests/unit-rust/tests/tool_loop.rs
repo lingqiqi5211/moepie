@@ -185,7 +185,13 @@ fn after_eight_whole_and_streaming() {
             if stream {
                 assert!(answer.contains("data: "));
             } else {
-                assert!(serde_json::from_str::<Value>(&answer).unwrap().is_object());
+                let reply: Value = serde_json::from_str(&answer).unwrap();
+                assert!(reply.is_object());
+                if p == Protocol::Responses {
+                    assert_eq!(reply["model"], "m");
+                    assert_eq!(reply["id"], "resp_msg_magpie_42");
+                    assert_eq!(reply["created_at"], 42);
+                }
             }
         }
     }
