@@ -138,9 +138,16 @@ pub fn on_link(address: IpAddr, prefixes: &[(IpAddr, u32)]) -> Network {
 
 #[cfg(unix)]
 pub fn read() -> io::Result<Vec<Interface>> {
-    use nix::{ifaddrs::getifaddrs, net::if_::InterfaceFlags};
+    Ok(unix_interfaces(nix::ifaddrs::getifaddrs()?))
+}
+
+#[cfg(unix)]
+fn unix_interfaces(
+    entries: impl Iterator<Item = nix::ifaddrs::InterfaceAddress>,
+) -> Vec<Interface> {
+    use nix::net::if_::InterfaceFlags;
     let mut out: Vec<Interface> = Vec::new();
-    for entry in getifaddrs()? {
+    for entry in entries {
         let Some(address) = entry.address.as_ref().and_then(ip) else {
             continue;
         };
@@ -161,8 +168,46 @@ pub fn read() -> io::Result<Vec<Interface>> {
             }),
         }
     }
-    Ok(out)
+    out
 }
+
+pub(crate) fn has_network() -> io::Result<bool> {
+    #[cfg(windows)]
+    let interfaces = read()?;
+    #[cfg(unix)]
+    let interfaces = for_probe(nix::ifaddrs::getifaddrs()?);
+    Ok(connected(&interfaces))
+}
+
+#[cfg(unix)]
+fn for_probe(entries: impl Iterator<Item = nix::ifaddrs::InterfaceAddress>) -> Vec<Interface> {
+    // A configured address can outlive its link. The listener still needs
+    // that address, but it is no evidence of connectivity for a failed dial.
+    use nix::net::if_::InterfaceFlags;
+    unix_interfaces(entries.filter(|entry| entry.flags.contains(InterfaceFlags::IFF_RUNNING)))
+}
+
+fn connected(interfaces: &[Interface]) -> bool {
+    interfaces.iter().any(|i| {
+        i.up && !i.loopback
+            && i.addresses.iter().any(|a| {
+                let ip = a.address.to_canonical();
+                !ip.is_loopback()
+                    && !ip.is_unspecified()
+                    && !ip.is_multicast()
+                    && match ip {
+                        IpAddr::V4(v) => !v.is_link_local() && !v.is_broadcast(),
+                        IpAddr::V6(v) => !v.is_unicast_link_local(),
+                    }
+            })
+    })
+}
+
+#[cfg(unix)]
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/tests/live_outbound/connectivity.rs"]
+mod connectivity;
+
 #[cfg(unix)]
 fn ip(address: &nix::sys::socket::SockaddrStorage) -> Option<IpAddr> {
     let v4 = address.as_sockaddr_in().map(|a| a.ip().into());

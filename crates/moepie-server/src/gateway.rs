@@ -35,27 +35,9 @@ impl Network for Clients {
     }
     fn has_interface(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
         Box::pin(async {
-            tokio::task::spawn_blocking(|| {
-                crate::listen::interfaces::read().map_or(true, |interfaces| {
-                    interfaces.iter().any(|i| {
-                        i.up && !i.loopback
-                            && i.addresses.iter().any(|a| {
-                                let ip = a.address.to_canonical();
-                                !ip.is_loopback()
-                                    && !ip.is_unspecified()
-                                    && !ip.is_multicast()
-                                    && match ip {
-                                        std::net::IpAddr::V4(v) => {
-                                            !v.is_link_local() && !v.is_broadcast()
-                                        }
-                                        std::net::IpAddr::V6(v) => !v.is_unicast_link_local(),
-                                    }
-                            })
-                    })
-                })
-            })
-            .await
-            .unwrap_or(true)
+            tokio::task::spawn_blocking(|| crate::listen::interfaces::has_network().unwrap_or(true))
+                .await
+                .unwrap_or(true)
         })
     }
     fn send_until<'a>(
