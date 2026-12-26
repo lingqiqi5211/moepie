@@ -40,6 +40,7 @@ pub enum Mode {
 #[derive(Debug, Default)]
 pub struct Reply {
     pub success: bool,
+    pub code: Option<i32>,
     pub text: String,
 }
 impl Reply {
@@ -75,7 +76,15 @@ pub trait Actions {
     fn directory(&self, path: &Path) -> io::Result<()>;
     fn remove(&self, path: &Path) -> io::Result<()>;
     fn registry(&self, name: &str, op: Registry<'_>) -> io::Result<String>;
-    fn command(&self, program: &str, args: &[&str]) -> io::Result<Reply>;
+    fn command(&self, program: &str, args: &[&str]) -> io::Result<Reply> {
+        self.timed_command(program, args, std::time::Duration::from_secs(45))
+    }
+    fn timed_command(
+        &self,
+        program: &str,
+        args: &[&str],
+        limit: std::time::Duration,
+    ) -> io::Result<Reply>;
     fn gateway(&self, root: &Path, wait: std::time::Duration) -> io::Result<Option<u32>>;
     fn leased(&self, root: &Path) -> io::Result<bool>;
     fn exclusive<'a>(

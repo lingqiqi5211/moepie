@@ -218,6 +218,40 @@ fn systemd(user: &User<'_>, name: &str, action: &Daemon) -> io::Result<String> {
     }
 }
 
+// launchctl reports ESRCH or the launchd-specific service-not-found code.
+// A denied query cannot establish that another writer is gone.
+fn loaded(reply: super::Reply) -> io::Result<Option<String>> {
+    if matches!(reply.code, Some(3 | 113)) {
+        return Ok(None);
+    }
+    reply.require().map(Some)
+}
+
+fn wait_for_bootout(user: &User<'_>, label: &str) -> io::Result<()> {
+    // Versions before 0.1.4 have no run-* lease. Confirm their departure
+    // through the service manager even if the directory is already idle.
+    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        if loaded(
+            user.ops
+                .timed_command("launchctl", &["print", label], left)?,
+        )?
+        .is_none()
+        {
+            return Ok(());
+        }
+        std::thread::sleep(
+            deadline
+                .saturating_duration_since(std::time::Instant::now())
+                .min(Duration::from_millis(100)),
+        );
+    }
+}
+
 fn launchd(user: &User<'_>, name: &str, action: &Daemon) -> io::Result<String> {
     let uid = user
         .ops
@@ -232,15 +266,15 @@ fn launchd(user: &User<'_>, name: &str, action: &Daemon) -> io::Result<String> {
     let path = file
         .to_str()
         .ok_or_else(|| io::Error::other("invalid service path"))?;
-    let print = user.ops.command("launchctl", &["print", &label])?;
+    let print = loaded(user.ops.command("launchctl", &["print", &label])?)?;
     let call = |args: &[&str]| user.ops.command("launchctl", args)?.require();
     if matches!(action, Daemon::Status) {
-        if !print.success {
+        let Some(text) = print else {
             return Ok("not loaded\n".into());
-        }
+        };
         // launchctl print includes environment secrets. Report only these fields.
         let mut out = String::new();
-        for line in print.text.lines().map(str::trim) {
+        for line in text.lines().map(str::trim) {
             if matches!(
                 line.split_once(" = "),
                 Some(("state" | "pid" | "last exit code", _))
@@ -251,12 +285,15 @@ fn launchd(user: &User<'_>, name: &str, action: &Daemon) -> io::Result<String> {
         }
         return Ok(out);
     }
-    if print.success {
+    if print.is_some() {
         match action {
             Daemon::Start => return call(&["kickstart", &label]),
             Daemon::Restart => return call(&["kickstart", "-k", &label]),
             _ => {
                 call(&["bootout", &label])?;
+                if name == "magpie" {
+                    wait_for_bootout(user, &label)?;
+                }
             }
         }
     }

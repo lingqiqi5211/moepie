@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn pre_lease_launchd_service_must_disappear_before_replacement() {
+    fixture(Os::Mac, |user, ops| {
+        let old = daemon::file(user, "magpie");
+        ops.write(&old, "legacy", Mode::Private).unwrap();
+        ops.retirement_blocked.set(true);
+        let result = daemon::run(user, action("install"), Default::default());
+        assert!(result.unwrap_err().to_string().contains("not started"));
+        let history = ops.history();
+        let after = history
+            .split_once("bootout gui/501/com.yetone.magpie.serve")
+            .unwrap()
+            .1;
+        assert!(after.contains("print gui/501/com.yetone.magpie.serve"));
+        assert!(!after.contains("bootstrap "));
+        assert_eq!(ops.entry(&old), "legacy");
+    });
+}
+
+#[test]
 fn launchd_bootout_must_release_its_lease_before_bootstrap() {
     fixture(Os::Mac, |user, ops| {
         let old = daemon::file(user, "magpie");

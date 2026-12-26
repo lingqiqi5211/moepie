@@ -44,13 +44,14 @@ fn check(path: &Path) -> io::Result<()> {
     }
     Ok(())
 }
-fn execute(tool: Tool) -> io::Result<Reply> {
+fn execute(tool: Tool, limit: Duration) -> io::Result<Reply> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let result = rt.block_on(tool.output(Duration::from_secs(45)))?;
+    let result = rt.block_on(tool.output(limit))?;
     Ok(Reply {
         success: result.status.success(),
+        code: result.status.code(),
         text: String::from_utf8(result.stdout).map_err(io::Error::other)?,
     })
 }
@@ -168,13 +169,13 @@ impl Actions for System<'_> {
                 .env("M_NAME", name)
                 .env("M_ACTION", action)
                 .env("M_VALUE", value);
-        execute(tool)?.require()
+        execute(tool, Duration::from_secs(45))?.require()
     }
     #[cfg(not(windows))]
     fn registry(&self, _: &str, _: Registry<'_>) -> io::Result<String> {
         Err(io::ErrorKind::Unsupported.into())
     }
-    fn command(&self, program: &str, args: &[&str]) -> io::Result<Reply> {
+    fn timed_command(&self, program: &str, args: &[&str], limit: Duration) -> io::Result<Reply> {
         let exe = match program {
             "systemctl" => "/usr/bin/systemctl",
             "loginctl" => "/usr/bin/loginctl",
@@ -187,6 +188,7 @@ impl Actions for System<'_> {
                 .args(args)
                 .env("HOME", &self.paths.home)
                 .env("XDG_CONFIG_HOME", &self.paths.config),
+            limit,
         )
     }
     fn gateway(&self, root: &Path, wait: Duration) -> io::Result<Option<u32>> {

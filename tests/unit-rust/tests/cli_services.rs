@@ -29,6 +29,7 @@ struct Fake {
     busy: Cell<bool>,
     disabled: Cell<bool>,
     pid: Cell<Option<u32>>,
+    retirement_blocked: Cell<bool>,
     erased: RefCell<Vec<PathBuf>>,
 }
 impl Fake {
@@ -84,9 +85,24 @@ impl Actions for Fake {
         }
         Ok(String::new())
     }
-    fn command(&self, exe: &str, args: &[&str]) -> io::Result<Reply> {
+    fn timed_command(&self, exe: &str, args: &[&str], limit: Duration) -> io::Result<Reply> {
+        assert!(!limit.is_zero() && limit <= Duration::from_secs(45));
         let cmd = format!("{exe} {}", args.join(" "));
         self.step(&cmd)?;
+        if cmd.starts_with("launchctl print ")
+            && cmd.ends_with(".magpie.serve")
+            && self
+                .history()
+                .contains("bootout gui/501/com.yetone.magpie.serve")
+        {
+            if self.retirement_blocked.get() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            return Ok(Reply {
+                code: Some(113),
+                ..Reply::default()
+            });
+        }
         let text = match exe {
             "id" => "501",
             "launchctl" => "state = running\npid = 77\nlast exit code = 2\nSECRET = do-not-print",
@@ -96,6 +112,7 @@ impl Actions for Fake {
         };
         Ok(Reply {
             success: true,
+            code: Some(0),
             text: text.into(),
         })
     }
