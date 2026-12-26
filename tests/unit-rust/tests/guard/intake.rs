@@ -53,7 +53,55 @@ async fn queued_zstd() {
     let mut wire = zstd::stream::encode_all(&vec![7; 2 * MIB][..], 3).unwrap();
     assert_eq!(wire[4], 0);
     wire[5] = 0x98;
-    crowded(Room::for_memory(2048 * MIB), "zstd", wire).await;
+    let room = Room::for_memory(2048 * MIB);
+    let held = room.take(MIB).await.unwrap();
+    let reader = Reader::new(room.clone(), LIMIT);
+    let mut h = header("content-encoding", "zstd");
+    let mut waiting = Box::pin(reader.read(&mut h, Body::from(wire.clone())));
+    assert!(poll!(&mut waiting).is_pending());
+    assert_eq!(room.usage(), (MIB, wire.len(), 1));
+    drop((waiting, held));
+    crowded(room, "zstd", wire).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_waiters_leave_headroom() {
+    let room = Room::new(MIB, MIB);
+    let reader = Reader::new(room.clone(), MIB);
+    // The full budget is available when this upload can run immediately.
+    let bytes = reader
+        .read(&mut HeaderMap::new(), Body::from(vec![3; MIB]))
+        .await
+        .unwrap();
+    assert_eq!(bytes.len(), MIB);
+    assert_eq!(room.usage(), (MIB, MIB, 0));
+    drop(bytes);
+    let held = room.take(MIB).await.unwrap();
+    let mut h = HeaderMap::new();
+    let mut blocked = Box::pin(reader.read(&mut h, Body::from(vec![3; MIB])));
+    assert!(matches!(
+        poll!(&mut blocked),
+        std::task::Poll::Ready(Err(Error::Full))
+    ));
+    drop(held);
+    assert_eq!(room.usage(), (0, 0, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn expansion_respects_older_waiter() {
+    let room = Room::new(2 * MIB, 6 * MIB);
+    let first = room.take(MIB).await.unwrap();
+    let mut older = Box::pin(room.take(2 * MIB));
+    assert!(poll!(&mut older).is_pending());
+    let mut small = room.take(100).await.unwrap();
+    let mut promotion = Box::pin(small.account(MIB));
+    assert!(poll!(&mut promotion).is_pending());
+    assert_eq!(room.usage(), (MIB, 0, 2));
+    drop(older);
+    promotion.await.unwrap();
+    assert_eq!(room.usage(), (2 * MIB, 0, 0));
+    drop((small, first));
+    assert_eq!(room.usage(), (0, 0, 0));
 }
 
 #[tokio::test(start_paused = true)]
