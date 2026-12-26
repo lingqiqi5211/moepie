@@ -253,7 +253,6 @@ async fn streaming(g: &Gateway, up: &mut Upstream) {
 
 // These are deliberate 0.2.0 limits. They aren't assertions about 0.1.17.
 async fn local_only(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
-    use axum::body::Body;
     use std::time::Duration;
     use tokio::time::timeout;
 
