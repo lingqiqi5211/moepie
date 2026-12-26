@@ -24,7 +24,8 @@ pub(super) fn visible(g: &Gateway, f: &Frame, data: &Readings, cfg: &mut Catalog
         options.picked = Some(picked.iter().cloned().collect());
     }
     options.off.extend(prefs.own_models_hidden.iter().cloned());
-    if g.identity.as_ref().is_some_and(|id| id.restricted()) {
+    let restricted = g.identity.as_deref().filter(|id| id.restricted());
+    if restricted.is_some() {
         cfg.cached.clear();
     }
     let window = || {
@@ -36,9 +37,17 @@ pub(super) fn visible(g: &Gateway, f: &Frame, data: &Readings, cfg: &mut Catalog
     };
     let now = g.services().clock.now();
     crate::own::wire::catalog::with_inventory(f, now, |inv| {
-        let serves = |who: &moepie_core::access::Identity, provider: &str, model: &str| {
+        let serves = |provider: &str, model: &str| {
             let Some(rows) = data.accounts.get(provider) else {
-                return inv.serves(who, provider, model);
+                // The signed-in snapshot can outlive the last login.
+                return !generation
+                    .providers
+                    .get(provider)
+                    .is_some_and(|p| p.account_only)
+                    && restricted.is_none_or(|who| inv.serves(who, provider, model));
+            };
+            let Some(who) = restricted else {
+                return true;
             };
             let original = inv
                 .groups
@@ -53,7 +62,7 @@ pub(super) fn visible(g: &Gateway, f: &Frame, data: &Readings, cfg: &mut Catalog
         inv.groups
             .listed("codex")
             .into_iter()
-            .filter(|e| inv.visible_with(g.identity.as_deref(), e, serves))
+            .filter(|e| inv.visible_with(restricted, e, serves))
             .map(|e| {
                 models::listed(
                     e,

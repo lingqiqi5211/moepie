@@ -41,24 +41,24 @@ impl Inventory<'_> {
         refs.any(|a| who.allows_account(provider, a.id) && (a.serves)(model))
     }
     pub fn visible(&self, who: Option<&Identity>, e: &Entry) -> bool {
-        self.visible_with(who, e, |who, p, m| self.serves(who, p, m))
+        let Some(who) = who.filter(|id| id.restricted()) else {
+            return true;
+        };
+        self.visible_with(Some(who), e, |p, m| self.serves(who, p, m))
     }
     pub(crate) fn visible_with(
         &self,
         who: Option<&Identity>,
         e: &Entry,
-        serves: impl Fn(&Identity, &str, &str) -> bool,
+        serves: impl Fn(&str, &str) -> bool,
     ) -> bool {
-        let Some(who) = who.filter(|id| id.restricted()) else {
-            return true;
-        };
         if let Some((g, ms)) = self.groups.find(&e.id) {
-            return who.allows_group(self.groups, g, ms)
-                && ms.iter().any(|m| serves(who, &m.provider, &m.model));
+            return who.is_none_or(|w| w.allows_group(self.groups, g, ms))
+                && ms.iter().any(|m| serves(&m.provider, &m.model));
         }
         !e.provider.is_empty()
-            && who.allows_model(self.groups, &e.provider, &e.model.id)
-            && serves(who, &e.provider, &e.model.id)
+            && who.is_none_or(|w| w.allows_model(self.groups, &e.provider, &e.model.id))
+            && serves(&e.provider, &e.model.id)
     }
     pub fn shown(&self, call: Call<'_>) -> Vec<&Entry> {
         if !call.allowed() {

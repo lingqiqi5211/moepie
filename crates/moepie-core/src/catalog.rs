@@ -126,6 +126,13 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Explicit key restrictions apply even when a fallback is available.
+    pub fn picked_by(&self, key: &ProviderKey) -> bool {
+        key.models.as_ref().is_none_or(|ids| {
+            ids.is_empty() || ids.contains(&self.model.id) || ids.contains(&self.original)
+        })
+    }
+
     pub fn published_output(&self) -> u32 {
         match self.model.context {
             0 => self.model.output,
@@ -163,13 +170,10 @@ pub struct Listing {
 }
 
 impl Listing {
-    /// Apply only a key's explicit picks and observed list membership. The
-    /// caller still checks key state, the API, limits and routing policy.
+    /// Include the plan and observed membership when ranking candidates.
+    /// These two signals can defer a key without barring its use.
     pub fn serves(&self, key: &ProviderKey, entry: &Entry) -> bool {
-        let picked = key.models.as_ref().is_none_or(|ids| {
-            ids.is_empty() || ids.contains(&entry.model.id) || ids.contains(&entry.original)
-        });
-        picked
+        entry.picked_by(key)
             && self.plan_models.get(&key.id).is_none_or(|ids| {
                 key.models.as_ref().is_some_and(|l| !l.is_empty())
                     || ids.iter().any(|s| s.eq_ignore_ascii_case(&entry.original))

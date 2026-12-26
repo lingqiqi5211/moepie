@@ -83,6 +83,23 @@ pub(super) fn providers(case: &str, ps: &mut [ProviderSettings]) {
             serde_json::value::to_raw_value(&["b/n"]).unwrap(),
         );
     }
+    if case == "list-plan" {
+        let mut p = ProviderSettings::from_preset("volcengine", None).unwrap();
+        p.id = "b".into();
+        p.models = vec!["m".into()];
+        p.add_key("b1", None).unwrap();
+        let key = p.add_key("b2", None).unwrap();
+        p.set_key_plan(&key, Some("api")).unwrap();
+        ps[1] = p;
+    }
+    if case == "list-live" {
+        ps[1].add_key("b2", None).unwrap();
+    }
+    if case == "list-missing" {
+        ps[1].keys.clear();
+        ps[1].account_only = true;
+        ps[1].endpoints = Default::default();
+    }
     if case == "grant" {
         ps[1].keys[0].models = Some(vec!["n".into()]);
     }
@@ -90,6 +107,57 @@ pub(super) fn providers(case: &str, ps: &mut [ProviderSettings]) {
         ps[1].endpoints.responses = ps[1].endpoints.chat.take();
         ps[1].models.extend(["solo".into(), "local".into()]);
     }
+}
+pub(super) fn listing_frame(case: &str, frame: &mut Arc<Frame>) {
+    use moepie_core::catalog::{Live, Metadata, Model, Snapshot};
+    if !matches!(case, "list-live" | "list-missing") {
+        return;
+    }
+    let g = Arc::get_mut(&mut Arc::get_mut(frame).unwrap().generation).unwrap();
+    let keys = &g.providers.get("b").unwrap().keys;
+    let mut live = std::collections::HashMap::new();
+    if case == "list-live" {
+        let models = ["n", "m"]
+            .into_iter()
+            .zip(keys)
+            .map(|(id, k)| Model {
+                id: id.into(),
+                keys: vec![k.id.clone()],
+                ..Default::default()
+            })
+            .collect();
+        live.insert(
+            "b".into(),
+            Live {
+                models,
+                ..Default::default()
+            },
+        );
+    }
+    let now = SystemClock.now();
+    let preferences = Arc::new(Default::default());
+    let (catalog, metadata) =
+        Snapshot::build_shared(&g.providers, &preferences, Metadata::default(), &live, now)
+            .unwrap();
+    g.catalog = Arc::new(catalog);
+    let inputs = groups::Inputs {
+        catalog: g.catalog.clone(),
+        providers: g.providers.clone(),
+        preferences,
+        metadata,
+        now,
+        defaults: Default::default(),
+    };
+    let signed = if case == "list-missing" {
+        ["b".into()].into()
+    } else {
+        Default::default()
+    };
+    g.groups = Arc::new(groups::Snapshot::build_with_accounts(
+        inputs,
+        Default::default(),
+        &signed,
+    ));
 }
 pub(super) fn preferences(case: &str, p: &mut moepie_core::catalog::Preferences) {
     if case == "lead" {
@@ -121,6 +189,7 @@ pub(super) fn fixture(case: &str) -> Option<Response> {
             )
                 .into_response(),
         ),
+        "list-plan" | "list-live" => Some(reply(OK)),
         "lead" => Some(reply((200, ANSWER))),
         _ => None,
     }
@@ -287,6 +356,71 @@ async fn restricted_key_lists_match() {
         }
     }
     a.rig.gateway.services().shutdown().await.unwrap();
+}
+async fn fallback_list(case: &'static str) {
+    let mut a = AccountRig::new(CHATGPT, case).await;
+    let r = &mut a.rig;
+    let g = &r.frame.generation;
+    let key = &g.providers.get("b").unwrap().keys[0];
+    let list = g.catalog.listing("b").unwrap();
+    assert!(!list.serves(key, g.groups.lookup("b/m").unwrap()));
+    assert_eq!(list.plan_models.contains_key(&key.id), case == "list-plan");
+    r.restricted([Edit::Accounts(credentials::only("b", &key.id))])
+        .await;
+    let reply = r.post(CHAT, request("b/m")).await;
+    assert_eq!(reply.status(), 200, "{}", reply.text().await.unwrap());
+    assert_eq!(r.keys(), ["b1"]);
+    for (path, field, id, expected) in [
+        ("/v1/models", "data", "id", "b/m"),
+        ("/models", "data", "id", "b/m"),
+        ("/v1beta/models", "models", "name", "models/b/m"),
+        (MODELS, "models", "slug", "b/m"),
+    ] {
+        let rows = get(&a, path, false).await;
+        assert!(
+            rows[field]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e[id] == expected),
+            "{path} {rows}"
+        );
+    }
+    assert_eq!(get(&a, "/v1/models/b/m", false).await["id"], "b/m");
+    a.rig.gateway.services().shutdown().await.unwrap();
+}
+#[tokio::test]
+async fn list_unlisted_fallback() {
+    fallback_list("list-live").await;
+}
+#[tokio::test]
+async fn list_planless_fallback() {
+    fallback_list("list-plan").await;
+}
+#[tokio::test]
+async fn list_missing_login_directory() {
+    let mut a = AccountRig::new(CHATGPT, "list-missing").await;
+    assert!(
+        a.rig
+            .frame
+            .generation
+            .groups
+            .listed("codex")
+            .iter()
+            .any(|e| e.id == "b/m")
+    );
+    no_missing_provider(&a).await;
+    a.rig
+        .restricted([Edit::Models(vec!["b/m".into(), "a/m".into()])])
+        .await;
+    no_missing_provider(&a).await;
+    a.rig.gateway.services().shutdown().await.unwrap();
+}
+async fn no_missing_provider(a: &AccountRig) {
+    let list = get(a, MODELS, false).await;
+    let rows = list["models"].as_array().unwrap();
+    assert!(rows.iter().any(|e| e["slug"] == "a/m"), "{list}");
+    assert!(!rows.iter().any(|e| e["slug"] == "b/m"), "{list}");
 }
 async fn login_list(case: &'static str, visible: bool) {
     let mut a = AccountRig::new(CHATGPT, case).await;

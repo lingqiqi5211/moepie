@@ -35,7 +35,8 @@ pub(crate) fn with_inventory<T>(
                         .find(|e| e.model.id == model)
                         .map(AsRef::as_ref)
                 });
-                entry.is_some_and(|e| list.serves(k, e))
+                // Plan and discovery misses can still serve as fallbacks.
+                entry.is_some_and(|e| e.picked_by(k))
             }));
         }
     }

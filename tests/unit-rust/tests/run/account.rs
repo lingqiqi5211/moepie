@@ -341,7 +341,7 @@ impl AccountRig {
             seats: Mutex::default(),
             proxies: Mutex::default(),
         });
-        let frame = Rig::frame_with(
+        let mut frame = Rig::frame_with(
             &base,
             |ps| {
                 review::providers(failure, ps);
@@ -387,6 +387,7 @@ impl AccountRig {
             },
             |prefs| review::preferences(failure, prefs),
         );
+        review::listing_frame(failure, &mut frame);
         let frame = Arc::new(Frame::new(frame.generation.clone(), Some(network.clone())));
         let home = TestSandbox::new();
         let mut services = Services::open(home.home(), frame.clone(), Arc::new(SystemClock))
