@@ -23,7 +23,8 @@ fn custom_key(value: String) -> io::Result<String> {
             "Expected one key of at most 4096 bytes on stdin",
         ));
     }
-    Ok(input.trim().into())
+    // NewKey::Custom trims the complete value and rejects embedded whitespace.
+    Ok(input)
 }
 
 #[derive(clap::Subcommand)]
