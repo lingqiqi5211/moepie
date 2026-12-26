@@ -1,0 +1,403 @@
+//! All locations, host operations and credentials are synthetic. No listener.
+use moepie_core::{
+    access::{Denied, KeyStore},
+    clock::{Clock, Timestamp},
+    migrate::*,
+    usage::{Filter, Ledger, SqliteLedger},
+};
+use moepie_server::live::Runtime;
+use serde_json::json;
+use std::{fs, path::Path, sync::Arc};
+#[path = "migrate/policy_diff.rs"]
+mod comparison;
+#[path = "migrate/policy_recovery.rs"]
+mod recovery;
+#[path = "migrate/support.rs"]
+mod support;
+use support::*;
+
+struct Fixed;
+impl Clock for Fixed {
+    fn now(&self) -> Timestamp {
+        "2026-01-02T00:00:00Z".parse().unwrap()
+    }
+}
+fn standard<'a>(c: &'a Control, env: &'a Environment) -> Migration<'a> {
+    Migration {
+        steps: standard_steps(),
+        ..c.job(env)
+    }
+}
+fn keyring(root: &Path) -> KeyStore {
+    KeyStore::new(root.join("v2/gateway-keys.json"))
+}
+const SETTINGS: &str = r#"{ "port": 5200, "lan":true, "allowIPs":["192.0.2.0/24"],"corsOrigins":["https://example.invalid"],
+ "proxy":"direct","retryAfterCap":0,"refusalRetries":2,"groupFirstToken":13,"groupPatience":6,"groupSink":true,
+ "classifyTimeout":21,"memberModel":true,"noLoopGuard":true,"fallback":["group/main"],"busyLoad":95,
+ "hiddenModels":{"east":["hidden"]},"modelIDs":{"east/a":"aa"},"modelPrices":{"east/a":{"input":2}},
+ "redact":true,"redactWords":["synthetic-private"], "tlsCert":"do-not-open", "extra" : 1.20e-2 }"#;
+const GROUPS: &str = r#"{"providers":[{"id":"east","key":"synthetic-provider","chat":"https://example.invalid/v1","models":["a","b"]},{"id":"west","off":true}],
+ "groups":[{"id":"main","members":["group/sub","west/m","missing/m"],"name":"Main","routing":"order","patience":9,"weights":{"group/sub":3}},
+ {"id":"sub","members":["east/b","east/a"],"rules":[{"use":"east/a","images":true}]},
+ {"id":"cycle","members":["group/cycle"]},{"id":"other","name":"main","members":["east/a"]},
+ {"id":"bad","members":["east/a"],"rules":[{"use":"east/b","images":true}]},
+ {"id":"sub","members":["east/a"]}, {"id":"future","unknown":true}],
+ "groupOrder":["sub","main"],"autoGroupSkip":["auto-b"],"noAutoGroups":true}"#;
+const KEYS: &str = r#"[{"id":"owner","name":"One","secret":"synthetic-owner","issues":true,"quotas":true,"models":["east/*"],"accounts":["east/f554c0039f"],"limit":{"period":"day","cost":0.75,"cacheReads":true}},
+ {"id":"child","issuer":"owner","expires":"2034-01-01T00:00:00Z","secret":"synthetic-child","models":["east/b"],"browser":true,"limit":{"tokens":25,"period":"week"},"moreLimits":[{"period":"hours","hours":3,"tokens":20,"since":"2026-01-01T00:00:00Z"}]},
+ {"id":"expired","secret":"synthetic-expired","expires":"2025-01-01T00:00:00Z"},
+ {"id":"bad","secret":"synthetic-custom","limit":{"tokens":10,"future":true}}]"#;
+fn sample(root: &Path) {
+    for (name, text) in [
+        ("providers", GROUPS),
+        ("settings", SETTINGS),
+        ("caller-keys", KEYS),
+    ] {
+        fs::write(root.join(format!("{name}.json")), text).unwrap();
+    }
+    fs::write(root.join("usage.jsonl"),"{\"t\":\"2026-01-01T23:00:00Z\",\"callerKeyId\":\"child\",\"callerIssuerId\":\"owner\",\"in\":17}\n").unwrap();
+}
+#[test]
+fn hidden_auto_marker_and_offline_overrides_survive() {
+    let (_tmp, env) = sandbox("docker");
+    let root = env.locate().unwrap().unwrap();
+    fs::write(root.join("providers.json"), r#"{"autoGroupSkip":["west"],"groups":[{"id":"auto-a","hidden":true},{"id":"pool","members":["gone/a","east/b","east/transient"],"off":["gone/a"],"weights":{"gone/a":8},"match":["east/t*"],"matched":["east/transient"],"placed":["east/b","gone/a"]}]}"#).unwrap();
+    let report = standard(&Control::default(), &env)
+        .import_legacy(false)
+        .unwrap();
+    let config = moepie_core::routes::groups::GroupFile::open(&root.join("v2/groups.json"))
+        .unwrap()
+        .snapshot();
+    assert!(
+        config.groups[0].hidden && !config.groups[0].disabled,
+        "{report}"
+    );
+    assert_eq!(config.auto_group_skip, ["west"]);
+    let pool = &config.groups[1];
+    assert_eq!(pool.members, ["gone/a", "east/b"], "{report}");
+    assert_eq!(pool.placed, ["east/b", "gone/a"]);
+    assert_eq!(pool.weights["gone/a"], 8);
+    assert_eq!(pool.off, ["gone/a"]);
+}
+
+#[test]
+fn missing_directories_and_guard_aliases_fail_closed() {
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    let step = standard_steps()[0];
+    assert_eq!(step.check(&root.join("absent")), Err(Error::Environment));
+    assert_eq!(
+        step.install(&root, &root.join("absent")),
+        Err(Error::Environment)
+    );
+    assert_eq!(step.verify(&root.join("absent")), Err(Error::Environment));
+    fs::write(
+        root.join("settings.json"),
+        r#"{"lan":true,"allowIPs":["192.0.2.1"],"AllowIPs":[]}"#,
+    )
+    .unwrap();
+    let before = image(&root);
+    assert_eq!(step.check(&root), Err(Error::Config));
+    assert_eq!(image(&root), before);
+    fs::write(root.join("settings.json"),r#"{"LAN":true,"ALLOWIPS":["192.0.2.1"],"port":80,"classifyTimeout":99,"groupFirstToken":-8,"groupPatience":390,"zenFree":true,"preferences":{"plainNames":true}}"#).unwrap();
+    let report = standard(&Control::default(), &env)
+        .import_legacy(false)
+        .unwrap();
+    assert!(report.contains("Invalid port"));
+    let settings = json(root.join("v2/gateway.json"));
+    let s = &settings["settings"];
+    assert_eq!(s["lan"], true);
+    assert_eq!(s["allowIPs"], json!(["192.0.2.1"]));
+    assert_eq!(s["port"], 0);
+    assert_eq!(s["groupFirstToken"], 0);
+    assert_eq!(s["groupPatience"], 240);
+    assert_eq!(s["classifyTimeout"], 60);
+    assert_eq!(s["preferences"]["plainNames"], false);
+    assert!(s.get("zenFree").is_none());
+}
+
+#[test]
+fn settings_and_groups_open_in_runtime() {
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    sample(&root);
+    let c = Control::default();
+    let job = standard(&c, &env);
+    let before = image(&root);
+    let preview = job.import_legacy(true).unwrap();
+    assert_eq!(image(&root), before);
+    assert!(c.events.borrow().is_empty());
+    let report = job.import_legacy(false).unwrap();
+    for text in [
+        report,
+        preview,
+        fs::read_to_string(root.join("v2/migration.txt")).unwrap(),
+    ] {
+        for needle in [
+            "member #1 retained",
+            "member #2 retained",
+            "group #2 disabled",
+            "group #3 disabled",
+            "group #4 disabled",
+            "group #5 disabled",
+            "group #6 disabled",
+            "caller #3 disabled",
+            "Privacy",
+        ] {
+            assert!(text.contains(needle), "{needle}: {text}");
+        }
+        assert!(!text.contains("synthetic"));
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("settings.json")).unwrap(),
+        SETTINGS
+    );
+    let runtime = Runtime::open(&root, Arc::new(Fixed)).unwrap();
+    let frame = runtime.pin();
+    let s = &frame.generation.settings;
+    assert!(s.lan && s.group_sink && s.no_loop_guard && s.member_model);
+    assert_eq!(s.port, 5200);
+    assert_eq!(s.proxy, "direct");
+    assert_eq!(s.cors_origins, ["https://example.invalid"]);
+    assert_eq!(s.allow_ips, ["192.0.2.0/24"]);
+    assert_eq!((s.retry_after_cap, s.refusal_retries), (Some(0), Some(2)));
+    assert_eq!(
+        (
+            s.classify_timeout,
+            s.group_first_token,
+            s.group_patience,
+            s.busy_load
+        ),
+        (21, 13, 6, 95)
+    );
+    assert_eq!(s.fallback, ["group/main"]);
+    assert_eq!(s.preferences.model_ids["east/a"], "aa");
+    assert_eq!(s.preferences.hidden_models["east"], ["hidden"]);
+    assert!(s.preferences.model_prices.contains_key("east/a"));
+    let g = frame.generation.groups.config();
+    assert!(g.no_auto_groups);
+    assert_eq!(g.auto_group_skip, ["auto-b"]);
+    assert_eq!(g.group_order, ["sub", "main"]);
+    assert_eq!(g.groups[0].members, ["group/sub", "west/m", "missing/m"]);
+    assert_eq!(g.groups[0].weights["group/sub"], 3);
+    assert_eq!(g.groups[0].patience, 9);
+    assert!(g.groups[1].rules[0].images);
+    assert_eq!(g.groups[1].rules[0].target, "east/a");
+    assert!(g.groups[2..].iter().all(|g| g.disabled));
+    assert_eq!(
+        fs::read_to_string(root.join("v2/disabled/group-2.json")).unwrap(),
+        r#"{"id":"cycle","members":["group/cycle"]}"#
+    );
+    assert!(
+        !fs::read_to_string(root.join("v2/gateway.json"))
+            .unwrap()
+            .contains("do-not-open")
+    );
+}
+#[test]
+fn scope_limits_usage_and_custom_refusal() {
+    let (_tmp, env) = sandbox("portable");
+    let root = env.locate().unwrap().unwrap();
+    sample(&root);
+    standard(&Control::default(), &env)
+        .import_legacy(false)
+        .unwrap();
+    let keys = keyring(&root);
+    let now = Fixed.now();
+    let owner = keys.check("synthetic-owner", now).unwrap();
+    assert!(owner.issues && owner.quotas);
+    let child = keys.check("synthetic-child", now).unwrap();
+    assert_eq!(child.key_id, "child");
+    assert_eq!(child.models, ["east/b"]);
+    assert!(child.browser && !child.issues && !child.quotas);
+    let id = json(root.join("v2/key-ids.json"))["east"]["f554c0039f"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(child.allows_account("east", &id));
+    assert!(!child.allows_account("east", "f554c0039f"));
+    assert!(!child.allows_account("east", "other"));
+    let parent = child.issuer.unwrap();
+    assert_eq!(parent.key_id, "owner");
+    assert_eq!(parent.limits.as_slice()[0].cost, 0.75);
+    assert!(parent.limits.as_slice()[0].cache_reads);
+    let caps = child.limits.as_slice();
+    assert_eq!(caps[0].tokens, 25);
+    assert_eq!((caps[1].hours, caps[1].tokens), (3, 20));
+    assert_eq!(caps[1].since.unwrap().to_string(), "2026-01-01T00:00:00Z");
+    for key in ["synthetic-expired", "synthetic-custom"] {
+        assert!(matches!(
+            keys.check_request(&[key.into()], now, false).0,
+            Err(Denied::Refused(_))
+        ))
+    }
+    let db = SqliteLedger::open(&root.join("v2")).unwrap();
+    use moepie_core::budget::{Account, Scope};
+    for (id, limits) in [
+        (&child.key_id, &child.limits),
+        (&parent.key_id, &parent.limits),
+    ] {
+        let status = db
+            .budget_status(
+                Account {
+                    scope: Scope::Key,
+                    id,
+                    limits,
+                },
+                "2026-01-01T23:15:00Z".parse().unwrap(),
+                &jiff::tz::TimeZone::UTC,
+            )
+            .unwrap();
+        assert_eq!(status[0].tokens, 17, "{id}");
+        assert_eq!(status[0].calls, 1);
+    }
+    let totals = db
+        .totals(&Filter {
+            caller_key_id: Some(child.key_id),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(totals.input, 17);
+    db.close().unwrap();
+}
+#[test]
+fn bad_scopes_never_become_unrestricted() {
+    let (_tmp, env) = sandbox("portable");
+    let root = env.locate().unwrap().unwrap();
+    let mut docs = vec![
+        json!({"accounts":["bad"]}),
+        json!({"models":[""]}),
+        json!({"unknown":true}),
+        json!({"expires":"not a date"}),
+        json!({"issuer":"missing"}),
+        json!({"limit":{"cost":0.00001}}),
+        json!({"limit":{"period":"new"}}),
+        json!({"limit":{"tokens":-1}}),
+        json!({"moreLimits":[{"hours":0,"period":"hours","tokens":1}]}),
+        json!({"off":true}),
+        json!({"lan":true}),
+        json!({"lan":true}),
+    ];
+    for (i, d) in docs.iter_mut().enumerate() {
+        d["id"] = json!(format!("k{i}"));
+        d["secret"] = json!(format!("synthetic-{i}"));
+    }
+    docs.extend([
+        json!({"id":"a","secret":"synthetic-12"}),
+        json!({"id":"a","secret":"synthetic-13"}),
+        json!({"id":"b","secret":"synthetic-14"}),
+        json!({"id":"c","secret":"synthetic-14"}),
+    ]);
+    fs::write(root.join("caller-keys.json"), json!(docs).to_string()).unwrap();
+    let report = standard(&Control::default(), &env)
+        .import_legacy(false)
+        .unwrap();
+    assert!(!report.contains("synthetic"));
+    for i in 0..15 {
+        assert!(
+            matches!(
+                keyring(&root)
+                    .check_request(&[format!("synthetic-{i}")], Fixed.now(), false)
+                    .0,
+                Err(Denied::Refused(_))
+            ),
+            "{i}"
+        );
+    }
+}
+#[test]
+fn defaults_and_earlier_upgrades() {
+    for earlier in [true, false] {
+        let (_tmp, env) = sandbox("standard");
+        let root = env.locate().unwrap().unwrap();
+        let c = Control::default();
+        let job = standard(&c, &env);
+        if earlier {
+            c.job(&env).import_legacy(false).unwrap();
+            fs::write(root.join("settings.json"), SETTINGS).unwrap();
+            let before = image(&root);
+            assert!(job.import_legacy(true).unwrap().contains("earlier"));
+            assert_eq!(image(&root), before);
+        }
+        job.import_legacy(false).unwrap();
+        let runtime = Runtime::open(&root, Arc::new(Fixed)).unwrap();
+        assert!(!runtime.pin().generation.settings.lan);
+        assert!(runtime.pin().generation.groups.config().groups.is_empty());
+        assert!(keyring(&root).list().unwrap().keys.is_empty());
+        fs::remove_file(root.join("v2/gateway-keys.json")).unwrap();
+        assert!(job.import_legacy(false).unwrap().contains("Already"));
+        assert!(!root.join("v2/gateway-keys.json").exists());
+    }
+}
+#[test]
+fn settings_only_sharing_and_revocation() {
+    for (enabled, id, secret, want) in [
+        (true, "", "synthetic-old-lan", true),
+        (false, "", "synthetic-old-lan", false),
+        (true, "gone", "synthetic-old-lan", false),
+        (true, "", "sk-magpie-revoked-test", false),
+    ] {
+        let (_tmp, env) = sandbox("old-name");
+        let root = env.locate().unwrap().unwrap();
+        fs::write(
+            root.join("settings.json"),
+            json!({"lan":enabled,"lanKeyId":id,"lanKey":secret,"allowIPs":42}).to_string(),
+        )
+        .unwrap();
+        let report = standard(&Control::default(), &env)
+            .import_legacy(false)
+            .unwrap();
+        assert!(!report.contains(secret));
+        assert!(report.contains("External access denied"));
+        assert_eq!(
+            json(root.join("v2/gateway.json"))["settings"]["allowIPs"],
+            json!(["invalid"])
+        );
+        let who = keyring(&root).check(secret, Fixed.now());
+        assert_eq!(who.is_ok(), want);
+        if want {
+            let who = who.unwrap();
+            assert!(who.default);
+            assert_eq!(who.key_id, "lan-b22b0884a1614afec821f59c");
+        }
+    }
+}
+#[test]
+fn fallback_and_rollback_keep_original_bytes() {
+    let (_tmp, env) = sandbox("damaged");
+    let root = env.locate().unwrap().unwrap();
+    sample(&root);
+    for name in ["settings.json", "providers.json", "caller-keys.json"] {
+        fs::rename(root.join(name), root.join(format!("{name}.bak"))).unwrap();
+        fs::write(root.join(name), "broken").unwrap();
+    }
+    let before = image(&root);
+    let c = Control::default();
+    let job = standard(&c, &env);
+    let report = job.import_legacy(false).unwrap();
+    assert!(report.contains("Using settings.json.bak"));
+    assert!(report.contains("Using caller-keys.json.bak"));
+    assert!(keyring(&root).check("synthetic-owner", Fixed.now()).is_ok());
+    let names = [
+        "v2/groups.json",
+        "v2/gateway.json",
+        "v2/gateway-keys.json",
+        "settings.json",
+    ];
+    for name in names {
+        fs::write(root.join(name), "synthetic-after").unwrap();
+    }
+    let report = job.rollback().unwrap();
+    assert!(!report.contains("synthetic"));
+    let moved = sibling(&root, "moepie-0.2.x-");
+    for name in names {
+        assert!(report.contains(name));
+        assert_eq!(
+            fs::read_to_string(moved.join(name)).unwrap(),
+            "synthetic-after"
+        );
+    }
+    assert_eq!(after_recovery(&root, &before), before);
+    fs::write(root.join("caller-keys.json.bak"), "broken").unwrap();
+    assert_eq!(job.import_legacy(true), Err(Error::Config));
+}
