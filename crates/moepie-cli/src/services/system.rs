@@ -175,14 +175,16 @@ impl Actions for System<'_> {
     fn registry(&self, _: &str, _: Registry<'_>) -> io::Result<String> {
         Err(io::ErrorKind::Unsupported.into())
     }
+    #[cfg(not(unix))]
+    fn timed_command(&self, _: &str, _: &[&str], _: Duration) -> io::Result<Reply> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    #[cfg(unix)]
     fn timed_command(&self, program: &str, args: &[&str], limit: Duration) -> io::Result<Reply> {
-        let exe = match program {
-            "systemctl" => "/usr/bin/systemctl",
-            "loginctl" => "/usr/bin/loginctl",
-            "launchctl" => "/bin/launchctl",
-            "id" => "/usr/bin/id",
-            _ => return Err(io::ErrorKind::Unsupported.into()),
-        };
+        let exe = SystemHost::service_tool(program, |path| {
+            path.is_file() && self.executable(path).unwrap_or(false)
+        })
+        .map_err(|_| io::Error::other("Service tool not found in system directories."))?;
         execute(
             Tool::new(exe)
                 .args(args)
