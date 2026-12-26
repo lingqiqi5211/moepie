@@ -291,9 +291,7 @@ fn launchd(user: &User<'_>, name: &str, action: &Daemon) -> io::Result<String> {
             Daemon::Restart => return call(&["kickstart", "-k", &label]),
             _ => {
                 call(&["bootout", &label])?;
-                if name == "magpie" {
-                    wait_for_bootout(user, &label)?;
-                }
+                wait_for_bootout(user, &label)?;
             }
         }
     }
@@ -365,9 +363,9 @@ fn install(user: &User<'_>, opts: Install, env: Vars) -> io::Result<()> {
         unit(exe, &env)
     };
     user.ops.write(&path, &body, Mode::Private)?;
-    if old.is_some() {
+    if old.is_some() || user.os == Os::Mac {
         retire(user).map_err(|e| io::Error::other(format!(
-            "New service file written but moepie was not started. Could not retire magpie: {e}. Check moepie daemon status before retrying."
+            "New service file written but moepie was not started. Could not confirm that moepie and magpie stopped and released the directory: {e}. Check moepie daemon status, then retry moepie daemon install."
         )))?;
     }
     Ok(())

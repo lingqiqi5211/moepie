@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn reinstall_waits_for_current_label_and_directory() {
+    for blocked in [true, false] {
+        fixture(Os::Mac, |user, ops| {
+            let current = daemon::file(user, "moepie");
+            ops.write(&current, "current", Mode::Private).unwrap();
+            ops.retirement_blocked.set(blocked);
+            if !blocked {
+                ops.skip.set("exclusive");
+            }
+            let error = daemon::run(user, action("install"), Default::default())
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("not started") && error.contains("moepie daemon"),
+                "{error}"
+            );
+            let calls = ops.history();
+            let after = calls
+                .split_once("bootout gui/501/com.yetone.moepie.serve")
+                .unwrap()
+                .1;
+            assert!(after.contains("print gui/501/com.yetone.moepie.serve"));
+            assert_eq!(after.contains("exclusive 45"), !blocked);
+            assert!(!calls.contains("bootstrap "));
+        });
+    }
+}
+
+#[test]
 fn manager_replies_distinguish_degraded_denied_and_unloaded() {
     fixture(Os::Linux, |user, ops| {
         let run = |s| daemon::run(user, action(s), Default::default());

@@ -105,13 +105,18 @@ impl Actions for Fake {
                 text: text.into(),
             });
         }
-        if cmd.starts_with("launchctl print ")
-            && cmd.ends_with(".magpie.serve")
-            && self
-                .history()
-                .contains("bootout gui/501/com.yetone.magpie.serve")
+        if let Some(label) = cmd.strip_prefix("launchctl print ")
+            && let Some((_, after)) = self.history().rsplit_once(&format!("bootout {label}"))
+            && !after.contains(&format!("{}.plist", label.split('/').next_back().unwrap()))
         {
-            if self.retirement_blocked.get() {
+            if self.retirement_blocked.get()
+                && (label.ends_with("magpie.serve")
+                    || !self
+                        .entries
+                        .borrow()
+                        .keys()
+                        .any(|p| p.ends_with("com.yetone.magpie.serve.plist")))
+            {
                 return Err(io::ErrorKind::TimedOut.into());
             }
             return Ok(Reply {
@@ -270,9 +275,20 @@ fn units_use_private_files_and_keep_tls_without_copying_secrets() {
                         && body.contains("<string>serve</string>")
                         && body.contains("a&amp;b%")
                 );
-                assert!(history.contains(
-                    "launchctl bootout gui/501/com.yetone.moepie.serve\nlaunchctl bootstrap gui/501"
-                ));
+                let after = history
+                    .split_once("launchctl bootout gui/501/com.yetone.moepie.serve")
+                    .unwrap()
+                    .1;
+                assert!(
+                    after
+                        .find("launchctl print gui/501/com.yetone.moepie.serve")
+                        .unwrap()
+                        < after.find("exclusive 45").unwrap()
+                );
+                assert!(
+                    after.find("exclusive 45").unwrap()
+                        < after.find("launchctl bootstrap gui/501").unwrap()
+                );
             }
             run("install").unwrap();
             assert!(ops.entry(&path).contains("cert.pem"));
