@@ -39,6 +39,28 @@ The cases below name test targets. The second segment owns the policy checks exp
 | 17 | first token timeout is slow only | run, slow |
 | 18 | internal headers never cross either edge | run, headers |
 
+## Executable checks and ownership
+
+The names below are filters for `cargo test --locked -p moepie-unit-tests --test run -- <filter>`. For 12, 13, 15 and 16 these check the input to the later policy, without claiming the policy itself. Every call through `Rig::post` checks the downstream header boundary. The fake vendor also rejects private request headers.
+
+| Checklist | Filters |
+|---|---|
+| 1, 2, 4 | `safety_prompt_protection_region_and_context_order`, `demoting_mates` |
+| 3, 5 | `overflow_skips_small_windows`, `region_is_retried_once` |
+| 6 | `alike_forbidden`, `same_server_error` |
+| 7, 8, 9 | `exhausted_overload`, `held_tails`, `overload_is_bounded` |
+| 10, 11 | `disconnect_releases`, `kept_lane` |
+| 12, 13 | `held_tails` (first exhaustion), `disconnect_releases` (silent downstream disappears) |
+| 14 | `unlisted_only`, `small_routes` |
+| 15, 16 | `held_tails`, `quota_rest_in_minutes` |
+| 17, 18 | `slow_headers`, `slow_starts`, `last_lane`, `naming_header`, `four_clients` |
+
+`eligibility_filters` checks the image capability and the host's sealed-task and checkpoint vetoes before pinning. The host owns reading those two forms of evidence. `intent_reenters`, `fixed_member_effort`, `explicit_effort` and `repeated_tool_results` cover classification, effort and preflight rejection. `settlement_of_paid_refusal`, `paid_handoff`, `stream_timing`, `queued_lane`, `fifty_requests`, `restart_preserves`, `cancelled_and_stale` and `refresh_pins` check leases, delivery, recovery and shutdown. `different_gateway_keys` checks continuation isolation. The explicit configuration path uses memory-only services and refuses redirects. The persistent server host calls `Running::with_host` once per directory and drains HTTP and socket turns before `shutdown`.
+
+Each listener retains one current frame. Older frames survive only for the requests using them. The billing worker indexes leases by a monotonically increasing ID, with 4096 permits shared by reads and tickets. A lease returns through the same FIFO on settlement or drop. The worker checks for outstanding tickets on shutdown. Each request has a finite candidate queue, a single deferred batch per kind, one region retry per provider and model, and one retained-lane retry. The outage table owns pending probes under its own lock. The worker claims only available slots and checks the original deadline before applying a result.
+
+The two ignored memory cases run in fresh processes with `MOEPIE_TEST_PARALLEL=1` and `4`. `memory::long_session` uses 1024 messages with IDs and 4096 bytes of text each, with `MOEPIE_TEST_PLAIN` as a copy-only control. The normal run checks byte equality for both hosts. `memory::large_replies` consumes 7 MiB Chat replies through loopback and checks stored usage. Process peaks include the fake vendor, client and allocator.
+
 ## Go tests (prefix Test omitted)
 
 - `fallback_test.go` FallbackWhenOutOfQuota, FallbackRestsTheFailedProvider, LastFallbackErrorReachesTheAgent, SeveralKeysOnTakeOverFromEachOther and ModelNotInPlanRestsTheModelNotTheKey map to run held, earlier, unlisted and overload. NoFallbackForOtherErrors maps to exhaustion. EscapedWordsReadByTheOtherDeciders and EscapedWordsReadByEveryDecider use the outage reply suite. KeysMadeForOneProtocol uses plan and preparation. SubscriptionAccountsTakeOver and ClaudeAccountsTakeOver require the 3c account backend and T2 login adapters.
