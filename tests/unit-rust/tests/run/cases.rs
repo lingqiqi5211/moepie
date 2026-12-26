@@ -113,7 +113,7 @@ impl Accounts for Logins {
         let Credential::Account { id, .. } = &c.credential else {
             return None;
         };
-        Provider::selected(
+        let mut provider = Provider::selected(
             &c.provider,
             c.provider.keys.get(match id.as_str() {
                 "second" => 1,
@@ -121,7 +121,11 @@ impl Accounts for Logins {
                 _ => 0,
             }),
             None,
-        )
+        )?;
+        if id == "second" && c.provider.name == "mixed-logins" {
+            provider.responses = None;
+        }
+        Some(provider)
     }
 }
 

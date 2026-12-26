@@ -294,7 +294,7 @@ impl Rig {
         ));
         let logins = matches!(
             frame.generation.providers.providers[0].name.as_str(),
-            "logins" | "cap-after-first"
+            "logins" | "cap-after-first" | "mixed-logins"
         );
         let home = TestSandbox::new();
         let mut services = if disk {

@@ -179,6 +179,7 @@ impl Request {
             };
             if !self.takes(&c) {
                 self.skip(&c, trace::Skip::Unavailable);
+                order.expand(&c);
                 continue;
             }
             if let Err(reply) = self.admit(&c, &ask, &mut order).await {
@@ -197,7 +198,9 @@ impl Request {
                 Ok(p) => p,
                 Err(reply) => {
                     self.release();
-                    order.expand(&c);
+                    if reply.status() != StatusCode::BAD_REQUEST {
+                        order.expand(&c);
+                    }
                     local = Some(*reply);
                     continue;
                 }
@@ -210,6 +213,7 @@ impl Request {
             {
                 ResultOf::Ready(ready) => return ready.deliver(self, &lane, &model, order).await,
                 ResultOf::Skip(reply) => {
+                    order.expand(&c);
                     local.get_or_insert(reply);
                     continue;
                 }
