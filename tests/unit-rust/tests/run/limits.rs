@@ -1,7 +1,7 @@
 use super::*;
 use futures_util::SinkExt;
 use moepie_core::{
-    access::{Edit, Issue},
+    access::{Edit, FILE_NAME, Issue, KeyStore, NewKey},
     clock::Timestamp,
 };
 use rusqlite::Connection;

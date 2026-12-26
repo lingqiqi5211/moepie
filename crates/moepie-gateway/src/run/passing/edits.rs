@@ -131,7 +131,6 @@ impl Edits {
         p: &mut Prepared<'_>,
     ) -> Option<()> {
         let c = lane.c;
-        let r = route(c, p.delivery.dest);
         let opts = call.wire_options(c);
         p.body = p
             .encoding
