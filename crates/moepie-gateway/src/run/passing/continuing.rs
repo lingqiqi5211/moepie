@@ -264,11 +264,10 @@ impl Reply {
         } else {
             error
         };
-        self.codec.release_filtered(out, |events| {
-            let mut events = self.transcript.filter(events);
-            events.extend(self.transcript.end(End::Final));
-            events
-        });
+        // Release held tool text through the echo filter, but never emit a
+        // still-matching prefix just because the last stream broke.
+        self.codec
+            .release_filtered(out, |events| self.transcript.filter(events));
         self.failed(error, out);
     }
     async fn next(&mut self) -> Option<Vec<u8>> {

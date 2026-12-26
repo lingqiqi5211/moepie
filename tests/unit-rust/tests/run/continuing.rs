@@ -341,19 +341,31 @@ async fn continuation_comments_during_headers_and_first_frame_share_one_clock() 
 
 #[tokio::test]
 async fn planned_retry_discards_unconfirmed_echo_even_if_prefill_fails() {
-    let r = messages(&[START, HALF, (400, "does not support prefill")]).await;
-    let text = wait_for(
-        &r,
-        stream(&r, "/v1/responses", responses()),
-        &[(1, 1), (2, 2)],
-    )
-    .await;
-    let events = frames(&text);
-    let said: String = events.iter().filter_map(|e| e["delta"].as_str()).collect();
-    assert_eq!(r.keys(), ["b1"; 3]);
-    assert_eq!(said, "hello", "{text}");
-    assert_eq!(events.last().unwrap()["type"], "response.failed");
-    r.gateway.services().shutdown().await.unwrap();
+    // Only a mismatch confirms that a partial prefix is new text. Go's
+    // continuation.unecho never flushes seen on a failed last segment.
+    let mismatch = (
+        200,
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hel!\"}}\n\n",
+    );
+    for (last, expected) in [
+        ((400, "does not support prefill"), "hello"),
+        (HALF, "hello"),
+        (mismatch, "hellohel!"),
+    ] {
+        let r = messages(&[START, HALF, last]).await;
+        let text = wait_for(
+            &r,
+            stream(&r, "/v1/responses", responses()),
+            &[(1, 1), (2, 2)],
+        )
+        .await;
+        let events = frames(&text);
+        let said: String = events.iter().filter_map(|e| e["delta"].as_str()).collect();
+        assert_eq!(r.keys(), ["b1"; 3]);
+        assert_eq!(said, expected, "{text}");
+        assert_eq!(events.last().unwrap()["type"], "response.failed");
+        r.gateway.services().shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test]
