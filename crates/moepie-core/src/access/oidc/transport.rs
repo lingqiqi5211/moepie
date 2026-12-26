@@ -110,25 +110,29 @@ impl Transport {
             .redirect(redirect::Policy::none())
             .no_proxy();
         let port = url.port_or_known_default()?;
-        let builder = if let Some(proxy) = (access.proxy)(&url).ok()? {
-            builder.proxy(reqwest::Proxy::all(proxy).ok()?)
-        } else if let Some(domain) = url.domain() {
+        // A proxy can resolve names, but must never receive a disallowed literal or local name.
+        if let Some(domain) = url.domain() {
             let name = domain.trim_end_matches('.');
             if !access.configured(&url)
                 && (!name.contains('.') || name.ends_with(".localhost") || name.ends_with(".local"))
             {
                 return None;
             }
+        } else {
+            let ip = url.host_str()?.trim_matches(['[', ']']).parse().ok()?;
+            if !access.permits(&url, &[SocketAddr::new(ip, port)]) {
+                return None;
+            }
+        }
+        let builder = if let Some(proxy) = (access.proxy)(&url).ok()? {
+            builder.proxy(reqwest::Proxy::all(proxy).ok()?)
+        } else if let Some(domain) = url.domain() {
             let addresses: Vec<SocketAddr> = lookup_host((domain, port)).await.ok()?.collect();
             if !access.permits(&url, &addresses) {
                 return None;
             }
             builder.resolve_to_addrs(domain, &addresses)
         } else {
-            let ip = url.host_str()?.trim_matches(['[', ']']).parse().ok()?;
-            if !access.permits(&url, &[SocketAddr::new(ip, port)]) {
-                return None;
-            }
             builder
         };
         builder.build().ok()?.get(url).send().await.ok()

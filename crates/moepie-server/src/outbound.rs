@@ -308,15 +308,16 @@ impl Clients {
         }
         let name = url.host_str().unwrap().trim_matches(['[', ']']);
         let ip = name.parse::<IpAddr>().ok();
-        if name == "localhost"
-            || name.ends_with(".localhost")
+        let hostname = name.trim_end_matches('.');
+        if hostname == "localhost"
+            || hostname.ends_with(".localhost")
             || ip.is_some_and(|v| v.to_canonical().is_loopback())
         {
             return Ok(None);
         }
         let raw = if let Some(own) = choice.map(str::trim).filter(|s| !s.is_empty()) {
             own
-        } else if name.trim_end_matches('.').ends_with(".local")
+        } else if hostname.ends_with(".local")
             || ip.is_some_and(lan)
             || (!resolved.is_empty() && resolved.iter().copied().all(lan))
         {

@@ -28,6 +28,8 @@ fn oidc_policy_75_environment_and_bypass() {
     );
     assert!(route("direct", "https://gitlab").is_none());
     for url in [
+        "https://localhost.",
+        "https://sub.localhost.",
         "https://excluded.invalid",
         "https://gitlab.local",
         "https://[::1]",

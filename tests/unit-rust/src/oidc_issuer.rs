@@ -88,6 +88,52 @@ fn read_config_and_claim_patterns() {
         assert!(!glob.is_match(miss));
     }
 }
+#[test]
+fn fix3_classes_match_path_separators() {
+    for (pattern, path) in [("refs/heads/[^x]*", "refs/heads//main"), ("a[.-0]b", "a/b")] {
+        assert!(pattern::compile(pattern).unwrap().is_match(path));
+    }
+}
+
+#[tokio::test]
+async fn fix3_rejects_cross_origin_hosts_before_proxy_selection() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = AtomicUsize::new(0);
+    let own = ["8.8.4.4".parse().unwrap()];
+    let access = Access {
+        issuer: "https://gitlab.local".parse().unwrap(),
+        own: &own,
+        proxy: &|_| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Err(crate::access::oidc::Error::Issuer)
+        },
+    };
+    let transport = crate::access::oidc::transport::Transport::default();
+    for host in [
+        "localhost.",
+        "sub.localhost.",
+        "gitlab.local:9443",
+        "admin",
+        "admin.",
+        "lan.local.",
+        "0.0.0.0",
+        "[::]",
+        "[64:ff9b::7f00:1]",
+        "[2002:7f00:1::]",
+        "8.8.4.4",
+        "127.0.0.1",
+    ] {
+        let uri = format!("https://{host}/keys");
+        assert!(transport.get(&uri, &access).await.is_none());
+        assert_eq!(calls.load(Ordering::Relaxed), 0, "{uri}");
+    }
+    for host in ["gitlab.local", "elsewhere.invalid", "198.18.1.1"] {
+        let uri = format!("https://{host}/keys");
+        assert!(transport.get(&uri, &access).await.is_none());
+        assert_eq!(calls.swap(0, Ordering::Relaxed), 1, "{uri}");
+    }
+}
+
 fn direct() -> Access<'static> {
     Access {
         issuer: ISSUER.parse().unwrap(),
