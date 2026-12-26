@@ -95,6 +95,12 @@ pub trait Step {
     fn verify(&self, v2: &Path) -> Result<()>;
 }
 
+/// Register this slice as `Migration::steps` for startup and explicit imports.
+/// The caller still supplies all locations and host operations.
+pub fn standard_steps() -> &'static [&'static dyn Step] {
+    &[]
+}
+
 pub struct Credential {
     pub relative: PathBuf,
     pub previous_revision: u64,
