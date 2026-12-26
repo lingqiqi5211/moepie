@@ -83,6 +83,24 @@ fn populated(root: &Path) -> Result<bool> {
             return Ok(true);
         }
     }
+    current_files(root)
+}
+
+fn current_files(root: &Path) -> Result<bool> {
+    let dir = root.join("v2");
+    validate(&dir)?;
+    for name in ["gateway.json", "providers.json"] {
+        match fs::symlink_metadata(dir.join(name)) {
+            Ok(meta) => {
+                regular(&meta)?;
+                if meta.is_file() {
+                    return Ok(true);
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
     Ok(false)
 }
 
@@ -104,7 +122,7 @@ fn shared_data(root: &Path) -> Result<bool> {
             return Ok(true);
         }
     }
-    Ok(false)
+    current_files(root)
 }
 
 fn shared_folder(home: &Path, base: &Path) -> bool {

@@ -219,6 +219,61 @@ fn environment_and_loopback_discovery_ports() {
 mod discovery;
 
 #[test]
+fn v2_files_select_the_current_tree_ahead_of_legacy_data() {
+    use moepie_core::migrate::{Data, Locate};
+    for portable in [true, false] {
+        for file in ["gateway.json", "providers.json"] {
+            let (_temp, env) = support::sandbox("standard");
+            let installed = env.config.join("moepie");
+            let legacy = env.config.join("magpie");
+            fs::rename(&installed, &legacy).unwrap();
+            let root = if portable {
+                env.beside.join("data")
+            } else {
+                installed
+            };
+            let v2 = root.join("v2");
+            fs::create_dir_all(&v2).unwrap();
+            fs::create_dir(v2.join(file)).unwrap();
+            assert_eq!(env.data_root().unwrap(), legacy);
+            fs::remove_dir(v2.join(file)).unwrap();
+            fs::write(v2.join(file), b"{}").unwrap();
+            assert_eq!(env.data().unwrap(), (root.clone(), Data::Current));
+            assert_eq!(env.locate().unwrap(), Some(root));
+            assert!(legacy.join("usage.jsonl").exists());
+        }
+    }
+}
+
+#[test]
+fn shared_locations_prefer_installed_v2_to_a_shared_legacy_tree() {
+    let (_temp, mut env) = support::sandbox("standard");
+    env.beside = env.home.join("Downloads");
+    let portable = env.beside.join("data");
+    let installed = env.config.join("moepie");
+    fs::create_dir_all(&env.beside).unwrap();
+    fs::rename(&installed, &portable).unwrap();
+    fs::create_dir_all(installed.join("v2")).unwrap();
+    fs::write(installed.join("v2/providers.json"), b"{}").unwrap();
+    assert_eq!(env.data_root().unwrap(), installed);
+}
+
+#[cfg(unix)]
+#[test]
+fn v2_evidence_never_follows_a_link() {
+    let (_temp, env) = support::sandbox("standard");
+    let v2 = env.beside.join("data/v2");
+    fs::create_dir_all(&v2).unwrap();
+    let source = env.config.join("moepie");
+    std::os::unix::fs::symlink(source.join("settings.json"), v2.join("gateway.json")).unwrap();
+    assert!(env.data().is_err());
+    fs::remove_file(v2.join("gateway.json")).unwrap();
+    fs::remove_dir(&v2).unwrap();
+    std::os::unix::fs::symlink(source, &v2).unwrap();
+    assert!(env.data().is_err());
+}
+
+#[test]
 fn empty_portable_folder_wins_even_with_installed_data() {
     use moepie_core::migrate::{Locate, Upgrade};
     let (_temp, env) = support::sandbox("standard");
