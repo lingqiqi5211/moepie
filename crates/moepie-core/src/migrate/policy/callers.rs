@@ -227,6 +227,7 @@ pub(super) fn convert(
         }
     }
     records.extend(fallback);
+    rules::convert(source, &records, out)?;
     out.notes.push(format!(
         "Gateway keys: {} records. Caller and issuer usage IDs retained for valid keys.",
         records.len()

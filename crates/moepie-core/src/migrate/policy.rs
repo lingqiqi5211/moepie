@@ -17,11 +17,17 @@ use std::{collections::BTreeMap, fs};
 
 mod callers;
 mod groups;
+mod rules;
 mod settings;
 mod supplement;
 
 pub(super) struct Policy;
-pub(super) const FILES: [&str; 3] = ["v2/groups.json", "v2/gateway.json", "v2/gateway-keys.json"];
+pub(super) const FILES: [&str; 4] = [
+    "v2/groups.json",
+    "v2/gateway.json",
+    "v2/gateway-keys.json",
+    "v2/oidc-rules.json",
+];
 
 pub(super) fn hashes(v2: &Path) -> Result<BTreeMap<String, String>> {
     let mut hashes = BTreeMap::new();
@@ -137,7 +143,7 @@ impl Step for Policy {
         KeyStore::new(v2.join(access::FILE_NAME))
             .list()
             .map_err(|_| Error::Verify)?;
-        Ok(())
+        rules::verify(root)
     }
     fn supplement(&self, job: &Migration<'_>, root: &Path, check: bool) -> Result<Option<String>> {
         supplement::complete(job, root, check)

@@ -10,6 +10,8 @@ use serde_json::json;
 use std::{fs, path::Path, sync::Arc};
 #[path = "migrate/policy_diff.rs"]
 mod comparison;
+#[path = "migrate/policy_oidc.rs"]
+mod oidc_rules;
 #[path = "migrate/policy_recovery.rs"]
 mod recovery;
 #[path = "migrate/support.rs"]
