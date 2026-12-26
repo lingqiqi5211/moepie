@@ -163,6 +163,37 @@ fn guarded_difference(row: &Value, actual: &(bool, String, String)) -> bool {
         _ => false,
     }
 }
+// Check both sides of a legacy blind spot. Never accept a different cap,
+// effort, output spelling or account restriction merely because it was nested.
+fn envelope_difference(row: &Value, actual: &(bool, String, String)) -> bool {
+    if row["format"] != "envelope" || row["status"] != 400 || !actual.2.is_empty() {
+        return false;
+    }
+    let msg = string(&row["msg"]);
+    let kind = string(&row["kind"]);
+    if msg.contains("text.verbosity") {
+        if actual.0 || !actual.1.is_empty() || row["retry"] != true {
+            return false;
+        }
+        return match kind {
+            "account" | "stream" => row["out"] == "" && row["mark"] == "",
+            "effort" => row["out"] == r#"{"reasoning":{"effort":"low"}}"# && row["mark"] == "off",
+            _ => false,
+        };
+    }
+    if row["retry"] != false || row["out"] != "" || row["mark"] != "" || !actual.0 {
+        return false;
+    }
+    match kind {
+        "thinking" if msg.contains(r#"\u601d"#) || msg.contains(r#"\"none"#) => actual.1 == "{}",
+        "refs" if msg == "Unexpected 'tool_reference' block" => {
+            actual.1
+                == r#"{"messages":[{"content":[{"content":[{"text":"Tool f is loaded and can be called now.","type":"text"}],"type":"tool_result"}]}]}"#
+        }
+        "forced" if msg.contains(r#"\u0022tool\u0022"#) => actual.1.is_empty(),
+        _ => false,
+    }
+}
 fn main() {
     let mut counts = BTreeMap::new();
     let mut plain = Value::Null;
@@ -182,8 +213,9 @@ fn main() {
                 group[4] += 1;
                 continue;
             }
-            if matches!(string(&row["format"]), "parentheses" | "param")
-                && guarded_difference(&row, &actual)
+            if envelope_difference(&row, &actual)
+                || (matches!(string(&row["format"]), "parentheses" | "param")
+                    && guarded_difference(&row, &actual))
             {
                 group[5] += 1;
                 continue;
