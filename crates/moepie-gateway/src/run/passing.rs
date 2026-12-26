@@ -181,7 +181,7 @@ impl Request {
             let vendor = if c.provider.is_remote() {
                 Vendor::Remote
             } else {
-                Vendor::from_host(target.host_str().unwrap_or_default())
+                prepared.encoding.vendor
             };
             order
                 .comments

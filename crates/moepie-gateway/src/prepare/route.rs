@@ -99,10 +99,21 @@ impl<'a> Encoding<'a> {
         url: &reqwest::Url,
     ) -> Self {
         let now = g.services().clock.now().as_millisecond();
+        // Only built-in adapters take this path. Configured HTTP endpoints
+        // retain the vendor selected in snapshot, including plugin endpoints.
+        let agent = match &c.credential {
+            Credential::Account { agent, .. } => agent.as_str(),
+            _ => "",
+        };
         Self {
             chat: ChatShape(None),
             rules: Rules::new("", "", model),
-            vendor: Vendor::from_host(url.host_str().unwrap_or_default()),
+            vendor: match agent {
+                "antigravity" => Vendor::Antigravity,
+                "gemini" => Vendor::Gemini,
+                "codex" => Vendor::Codex,
+                _ => Vendor::from_host(url.host_str().unwrap_or_default()),
+            },
             known: g.listener.retry.lock().unwrap().known(route(c, dest), now),
             alternate: false,
             ir: None,

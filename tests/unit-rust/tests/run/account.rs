@@ -13,6 +13,8 @@ use moepie_gateway::{
 
 #[path = "backend.rs"]
 mod backend;
+#[path = "account_outage.rs"]
+mod outage;
 #[path = "account_retry.rs"]
 mod retry;
 #[path = "account_review.rs"]
@@ -228,6 +230,9 @@ fn upstream_reply(kind: &str, failure: &str, first: bool) -> Response {
     if let Some(reply) = review::fixture(failure) {
         return reply;
     }
+    if let Some(reply) = outage::fixture(failure, first) {
+        return reply;
+    }
     if let Some(reply) = retry::fixture(failure, first) {
         return reply;
     }
@@ -299,6 +304,9 @@ impl AccountRig {
                         p.id = "codex".into();
                     }
                     p.options.native_compaction = matches!(failure, "native" | "cut" | "drop");
+                    if failure == "thread" {
+                        p.models.push("gpt-6".into());
+                    }
                     if failure == "continue" {
                         p.models.push("claude-test".into());
                     }
