@@ -200,7 +200,12 @@ impl Request {
         r.loop_guard = !self.frame.generation.settings.no_loop_guard;
         r
     }
-    pub(super) async fn admit(&mut self, c: &Candidate, ask: &Ask<'_>) -> Result<(), Response> {
+    pub(super) async fn admit(
+        &mut self,
+        c: &Candidate,
+        ask: &Ask<'_>,
+        order: &mut Order,
+    ) -> Result<(), Response> {
         let denied = |delay: Option<u64>| {
             let mut r = crate::failure(
                 if delay.is_some() {
@@ -241,7 +246,10 @@ impl Request {
             .admission()
             .acquire(&c.provider.id, &c.row.key)
             .await
-            .map_err(|e| denied(Some(e.retry_after())))?;
+            .map_err(|e| {
+                order.congested(&c.provider.id);
+                denied(Some(e.retry_after()))
+            })?;
         self.provider = lease;
         self.permit = Some(p);
         self.attempt = Instant::now();

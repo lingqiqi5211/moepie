@@ -181,6 +181,11 @@ impl Order {
         self.kept = true;
         true
     }
+    pub fn congested(&mut self, provider: &str) {
+        // MaxAccounts bounds concurrency across logins. Only an upstream
+        // failure can open a reserve, never a full local queue.
+        self.drop_where(|c| c.provider.id == provider && c.row.reserve > 0);
+    }
     fn drop_where(&mut self, exclude: impl Fn(&Candidate) -> bool) {
         self.queue.retain(|x| !exclude(x));
         self.small.retain(|x| !exclude(x));

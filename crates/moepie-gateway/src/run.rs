@@ -183,7 +183,7 @@ impl Request {
                 }
                 continue;
             };
-            if let Err(reply) = self.admit(&c, &ask).await {
+            if let Err(reply) = self.admit(&c, &ask, &mut order).await {
                 self.skip(&c, trace::Skip::Budget);
                 local.get_or_insert(reply);
                 continue;
