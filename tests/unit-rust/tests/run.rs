@@ -192,9 +192,11 @@ impl Rig {
             if body.windows(12).any(|w| w == b"\"exact_blob\"") {
                 assert!(String::from_utf8_lossy(&body).contains("12345678901234567890123"));
             }
-            sink.lock()
-                .unwrap()
-                .push((key, serde_json::from_slice(&body).unwrap()));
+            let mut input: Value = serde_json::from_slice(&body).unwrap();
+            if let Some(v) = headers.get("x-count-proof") {
+                input["fixture_header"] = v.to_str().unwrap().into();
+            }
+            sink.lock().unwrap().push((key, input));
             let step = steps.lock().unwrap().pop_front().unwrap_or(OK);
             async move {
                 if step.0 == 2 {

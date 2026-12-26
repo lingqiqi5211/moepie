@@ -123,6 +123,9 @@ pub(super) fn serve<'a>(
             );
             return call.stop(reply, trace::Failure::NoRoute);
         }
+        if ask.purpose == Purpose::Count {
+            return call.count(ask).await;
+        }
         call.attempts(ask, pending, alive).await
     })
 }
@@ -193,16 +196,6 @@ impl Request {
                 self.release();
                 continue;
             };
-            if ask.purpose == Purpose::Count {
-                let dispatch = self.dispatch(&c, None);
-                let reply = crate::messages::count_on(&self.g, &ask, &model, &dispatch).await;
-                if reply.status().is_success() {
-                    return self.counted(reply);
-                }
-                self.release();
-                last = Some(reply);
-                continue;
-            }
             let prepared = match self.prepare(&model, &ask, &c, pending.clone()) {
                 Ok(p) => p,
                 Err(reply) => {
@@ -277,9 +270,6 @@ impl Request {
             }
         }
         let reply = order.result(last.or(local), ask.protocol, self.now());
-        if ask.purpose == Purpose::Count {
-            return self.counted(reply);
-        }
         self.stop(reply, trace::Failure::Http)
     }
 }

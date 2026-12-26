@@ -106,6 +106,33 @@ pub(super) struct Options<'a> {
     pub cache: Option<String>,
 }
 impl Options<'_> {
+    pub(super) fn headers(&self, mut request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        for (name, value) in self.candidate.provider.request_headers(self.conversation()) {
+            if !name.to_ascii_lowercase().starts_with("x-magpie-") {
+                request = request.header(name, value);
+            }
+        }
+        request
+    }
+    pub(super) fn extra(
+        &self,
+        payload: Vec<u8>,
+        client: Protocol,
+    ) -> Result<Vec<u8>, Box<Response>> {
+        match self
+            .candidate
+            .provider
+            .with_extra_body(&payload, self.conversation())
+        {
+            Ok(std::borrow::Cow::Borrowed(_)) => Ok(payload),
+            Ok(std::borrow::Cow::Owned(b)) => Ok(b),
+            Err(_) => Err(Box::new(crate::failure(
+                StatusCode::BAD_GATEWAY,
+                "invalid provider options",
+                client,
+            ))),
+        }
+    }
     fn conversation(&self) -> moepie_core::providers::Conversation<'_> {
         moepie_core::providers::Conversation {
             session: &self.session.turn_id,
@@ -289,13 +316,7 @@ fn backend(
     )
     .headers(bili)
     .header(CONTENT_TYPE, "application/json");
-    let mut request = request;
-    for (name, value) in opts.candidate.provider.request_headers(opts.conversation()) {
-        if !name.to_ascii_lowercase().starts_with("x-magpie-") {
-            request = request.header(name, value);
-        }
-    }
-    Backend::Http(request, transport)
+    Backend::Http(opts.headers(request), transport)
 }
 
 pub(super) fn prepare<'a>(
@@ -313,21 +334,7 @@ pub(super) fn prepare<'a>(
         ))
     })?;
     let (payload, tools) = rewrite(&e, ask, &opts)?;
-    let payload = match opts
-        .candidate
-        .provider
-        .with_extra_body(&payload, opts.conversation())
-    {
-        Ok(std::borrow::Cow::Borrowed(_)) => payload,
-        Ok(std::borrow::Cow::Owned(b)) => b,
-        Err(_) => {
-            return Err(Box::new(crate::failure(
-                StatusCode::BAD_GATEWAY,
-                "invalid provider options",
-                ask.protocol,
-            )));
-        }
-    };
+    let payload = opts.extra(payload, ask.protocol)?;
     let provider = &model.provider;
     let dest = e.dest;
     let native =

@@ -63,3 +63,55 @@ async fn full_queue_does_not_open_reserve_accounts() {
     assert_eq!(result.status(), 429);
     assert_eq!(r.keys(), ["a1"]);
 }
+const COUNT: &str = "/v1/messages/count_tokens";
+#[tokio::test]
+async fn count_honors_provider_options() {
+    let r = Rig::configured(
+        &[(200, r#"{"input_tokens":15}"#)],
+        |p| {
+            p[0].endpoints.anthropic = p[0].endpoints.chat.clone();
+            p[0].headers
+                .insert("x-count-proof".into(), "arrived".into());
+            p[0].extra_body.insert(
+                "fixture_extra".into(),
+                serde_json::value::to_raw_value(&true).unwrap(),
+            );
+        },
+        false,
+    )
+    .await;
+    let reply = r.post(COUNT, request("a/m")).await;
+    assert_eq!(reply.status(), 200);
+    let seen = r.seen.lock().unwrap();
+    assert_eq!(seen[0].1["fixture_header"], "arrived");
+    assert_eq!(seen[0].1["fixture_extra"], true);
+}
+#[tokio::test]
+async fn count_switches_only_on_transport_and_rate() {
+    for (step, status, n) in [
+        ((400, "invalid image"), 400, 1),
+        ((502, "backend down"), 502, 1),
+        (QUOTA, 200, 2),
+    ] {
+        let r = Rig::configured(
+            &[step, (200, r#"{"input_tokens":15}"#)],
+            |p| p[0].endpoints.anthropic = p[0].endpoints.chat.clone(),
+            false,
+        )
+        .await;
+        let reply = r.post(COUNT, request("a/m")).await;
+        assert_eq!(reply.status(), status);
+        assert_eq!(r.keys().len(), n);
+    }
+}
+#[tokio::test]
+async fn local_count_does_not_spend_rpm() {
+    let r = Rig::configured(&[], |p| limit(&mut p[0], "maxRPM", 1), false).await;
+    assert_eq!(r.post(COUNT, request("a/m")).await.status(), 200);
+    let key = format!(
+        "a#{}",
+        r.frame.generation.providers.get("a").unwrap().keys[0].id
+    );
+    assert_eq!(r.gateway.admission().rpm_used(&key), 0);
+    assert!(r.keys().is_empty());
+}

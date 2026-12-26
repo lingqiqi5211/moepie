@@ -174,18 +174,21 @@ fn estimate_bytes(payload: &[u8]) -> Response {
         None => error(StatusCode::BAD_REQUEST, "invalid message content"),
     }
 }
+pub(super) enum Count {
+    Done(Response),
+    Retry(Response),
+}
 pub(super) async fn count_on(
     g: &Gateway,
     ask: &chat::Ask<'_>,
     model: &moepie_core::providers::Model,
     dispatch: &crate::send::Dispatch<'_>,
-) -> Response {
+    opts: crate::prepare::Options<'_>,
+) -> Count {
     let incoming = ask.headers;
     let input = ask.input.expect("messages count");
     let payload = input.count_body(&model.upstream);
-    let Some(mut url) = model.provider.anthropic.clone() else {
-        return estimate_bytes(&payload);
-    };
+    let mut url = model.provider.anthropic.clone().expect("count endpoint");
     url.path_segments_mut()
         .expect("validated endpoint")
         .push("count_tokens");
@@ -200,6 +203,10 @@ pub(super) async fn count_on(
         model.provider.responses.as_ref().and_then(|u| u.host_str()),
     );
     let count = rules.body(Protocol::Messages, payload.clone(), Default::default());
+    let count = match opts.extra(count, ask.protocol) {
+        Ok(v) => v,
+        Err(reply) => return Count::Done(*reply),
+    };
     let req = headers(
         (g.post)(&g.client, url.clone()),
         rules,
@@ -215,7 +222,7 @@ pub(super) async fn count_on(
         .learned
         .prepared(
             &model.provider.id,
-            req,
+            opts.headers(req),
             &crate::vendor::Transport::new(rules, url.path()),
             dispatch,
         )
@@ -223,14 +230,19 @@ pub(super) async fn count_on(
     {
         Ok(up) => up,
         _ => {
-            return crate::rejection(
+            return Count::Retry(crate::rejection(
                 StatusCode::BAD_GATEWAY,
                 diagnostics::named_error(&model.provider, "cannot reach provider"),
                 Protocol::Messages,
-            );
+            ));
         }
     };
-    count_reply(upstream, model, &payload).await
+    let reply = count_reply(upstream, model, &payload).await;
+    if reply.status() == StatusCode::TOO_MANY_REQUESTS {
+        Count::Retry(reply)
+    } else {
+        Count::Done(reply)
+    }
 }
 
 async fn count_reply(

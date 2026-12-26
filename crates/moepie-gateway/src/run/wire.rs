@@ -143,7 +143,10 @@ impl Request {
         c: &Candidate,
         pending: Option<Pending>,
     ) -> Result<Prepared<'a>, Box<Response>> {
-        let options = prepare::Options {
+        prepare::prepare(&self.g, model, ask, pending, self.wire_options(c))
+    }
+    fn wire_options<'a>(&'a self, c: &'a Candidate) -> prepare::Options<'a> {
+        prepare::Options {
             candidate: c,
             session: &self.session,
             // The protocol already handles the original request, including
@@ -156,8 +159,38 @@ impl Request {
                     .any(|s| matches!(s.as_str(), "xhigh" | "max"))
             }),
             cache: self.session.prompt_cache_key(c, &self.ir),
-        };
-        prepare::prepare(&self.g, model, ask, pending, options)
+        }
+    }
+    pub(super) async fn count(mut self, ask: Ask<'_>) -> Response {
+        use crate::messages::{self, Count};
+        let mut order = Order::new(&self);
+        let mut last = None;
+        while let Some(c) = order.next(&mut self) {
+            let Some(model) = self.model(&c) else {
+                continue;
+            };
+            if model.provider.anthropic.is_none() {
+                continue;
+            }
+            if let Err(reply) = self.admit(&c, &ask, &mut order).await {
+                last.get_or_insert(reply);
+                continue;
+            }
+            let result = messages::count_on(
+                &self.g,
+                &ask,
+                &model,
+                &self.dispatch(&c, None),
+                self.wire_options(&c),
+            )
+            .await;
+            self.release();
+            match result {
+                Count::Done(reply) => return self.counted(reply),
+                Count::Retry(reply) => last = Some(reply),
+            }
+        }
+        self.counted(last.unwrap_or_else(|| messages::estimate(ask.input.expect("messages count"))))
     }
     pub(super) fn dispatch<'a>(
         &'a self,
