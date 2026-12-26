@@ -1921,6 +1921,47 @@ fn build_protocol_request(
 }
 
 #[test]
+fn resumed_zen_drops_pending_shell_but_keeps_binding() {
+    use moepie_protocol::{ir::Tool, quirks::zen_free::Events, reply::Translation};
+    let bash = Tool {
+        name: "Bash".into(),
+        description: String::new(),
+        schema: Some(bash_schema()),
+        strict: None,
+        cache: None,
+    };
+    let zen = Events::new(&[bash], &[("shell", Some("Bash"))]).unwrap();
+    let mut codec = Translation::new(Chat, Chat, "m", true, "id", 1).with_zen_free(zen);
+    let call = |id: &str, args: &str| {
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":id,"function":{"name":"shell","arguments":args}}]}}]})
+        )
+    };
+    let mut out = Vec::new();
+    codec
+        .read_filtered(
+            Some(call("old_call", "{").as_bytes()),
+            &mut out,
+            std::convert::identity,
+        )
+        .unwrap();
+    codec.interrupted_filtered(&mut out, std::convert::identity);
+    assert!(!String::from_utf8_lossy(&out).contains("old_call"));
+    codec.restart_upstream(Default::default());
+    let continued = format!(
+        "{}data: [DONE]\n\n",
+        call("new_call", r#"{"command":"pwd"}"#)
+    );
+    codec.read(Some(continued.as_bytes()), &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.contains("new_call") && text.contains("Bash") && !text.contains("old_call"),
+        "{text}"
+    );
+}
+
+#[test]
 fn zen_free_events_filter_handles_stream_interleaving_and_cut() {
     use moepie_protocol::{
         ir::{Content, Part, Request, Role, Tool, Turn},

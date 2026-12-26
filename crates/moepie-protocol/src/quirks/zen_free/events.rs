@@ -77,6 +77,13 @@ impl Events {
         Some(events)
     }
 
+    pub(crate) fn restart(&mut self) {
+        *self = Self {
+            bindings: std::mem::take(&mut self.bindings),
+            ..Self::default()
+        };
+    }
+
     /// Rewrite decoded IR events into the client's tool names and arguments.
     pub fn filter(&mut self, incoming: Vec<Event>) -> Result<Vec<Event>, Error> {
         let mut out = Vec::with_capacity(incoming.len());

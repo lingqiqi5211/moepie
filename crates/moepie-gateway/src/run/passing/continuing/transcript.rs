@@ -57,7 +57,6 @@ impl Transcript {
         self.echo.take()?.end(end)
     }
     pub fn restart(&mut self, echo: Echo) {
-        self.end(End::Retry);
         self.echo = Some(echo);
     }
     pub fn plan(

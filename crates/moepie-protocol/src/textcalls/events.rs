@@ -18,6 +18,9 @@ impl Events {
             id: id.into(),
         }
     }
+    pub fn restart(&mut self) {
+        self.lane = Stream::new(self.lane.names.clone());
+    }
     pub fn release(&mut self) -> Vec<Event> {
         let s = self.lane.release();
         if s.is_empty() {

@@ -84,7 +84,14 @@ impl Translation {
         self
     }
 
-    fn release(&mut self, out: &mut Vec<u8>, filter: &mut dyn FnMut(Vec<Event>) -> Vec<Event>) {
+    /// Flush only a terminal interruption. The caller may append a pending
+    /// echo here, after recognition and before the original client encoder.
+    #[doc(hidden)]
+    pub fn release_filtered(
+        &mut self,
+        out: &mut Vec<u8>,
+        filter: impl FnOnce(Vec<Event>) -> Vec<Event>,
+    ) {
         let mut events = match &mut self.written {
             Some(t) => t.release(),
             None => Vec::new(),
@@ -92,8 +99,9 @@ impl Translation {
         if let Some(z) = &mut self.zen_free {
             events = z.release(events);
         }
+        let events = filter(events);
         if !events.is_empty() {
-            let _ = self.encoder.write(filter(events), out);
+            let _ = self.encoder.write(events, out);
         }
     }
 
@@ -133,7 +141,9 @@ impl Translation {
     }
 
     pub fn interrupted(&mut self, out: &mut Vec<u8>) -> Error {
-        self.interrupted_filtered(out, std::convert::identity)
+        let error = self.interrupted_filtered(out, std::convert::identity);
+        self.release_filtered(out, std::convert::identity);
+        error
     }
 
     #[doc(hidden)]
@@ -147,17 +157,21 @@ impl Translation {
         {
             return error;
         }
-        self.release(out, &mut filter);
         Error::Read
     }
 
     /// Append directly to the caller's buffer. A later error in this same
     /// chunk must leave all preceding events available for delivery.
     pub fn read(&mut self, chunk: Option<&[u8]>, out: &mut Vec<u8>) -> Result<(), Error> {
-        self.read_filtered(chunk, out, std::convert::identity)
+        let result = self.read_filtered(chunk, out, std::convert::identity);
+        if result.is_err() {
+            self.release_filtered(out, std::convert::identity);
+        }
+        result
     }
 
     /// Transform decoded batches after tool recognition and before client framing.
+    /// On error, choose release_filtered for a final cut or restart_upstream for a retry.
     #[doc(hidden)]
     pub fn read_filtered(
         &mut self,
@@ -168,11 +182,7 @@ impl Translation {
         if self.complete() {
             return Ok(());
         }
-        let result = self.read_events(chunk, out, &mut filter);
-        if result.is_err() {
-            self.release(out, &mut filter);
-        }
-        result
+        self.read_events(chunk, out, &mut filter)
     }
 
     /// Replace only the upstream side after a cut on the same API.
@@ -180,6 +190,12 @@ impl Translation {
     pub fn restart_upstream(&mut self, repairs: Repairs) {
         self.frames = Default::default();
         self.decoder.restart(repairs);
+        if let Some(t) = &mut self.written {
+            t.restart();
+        }
+        if let Some(z) = &mut self.zen_free {
+            z.restart();
+        }
     }
 
     fn read_events(

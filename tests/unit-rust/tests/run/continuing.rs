@@ -340,6 +340,23 @@ async fn continuation_comments_during_headers_and_first_frame_share_one_clock() 
 }
 
 #[tokio::test]
+async fn planned_retry_discards_unconfirmed_echo_even_if_prefill_fails() {
+    let r = messages(&[START, HALF, (400, "does not support prefill")]).await;
+    let text = wait_for(
+        &r,
+        stream(&r, "/v1/responses", responses()),
+        &[(1, 1), (2, 2)],
+    )
+    .await;
+    let events = frames(&text);
+    let said: String = events.iter().filter_map(|e| e["delta"].as_str()).collect();
+    assert_eq!(r.keys(), ["b1"; 3]);
+    assert_eq!(said, "hello", "{text}");
+    assert_eq!(events.last().unwrap()["type"], "response.failed");
+    r.gateway.services().shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn two_cuts_keep_one_response_and_one_usage_total() {
     let r = messages(&[(400, "max_tokens limit 512"), START, HALF, FINISH]).await;
     let text = wait_for(
@@ -468,6 +485,38 @@ async fn chat_prefix_keeps_message_blocks_and_uses_the_beta_root() {
     let tail = seen[1].1["messages"].as_array().unwrap().last().unwrap();
     assert_eq!(tail["prefix"], true);
     assert_eq!(tail["reasoning_content"], "plan");
+}
+
+#[tokio::test]
+async fn cut_tool_text_is_held_until_the_retry_decision() {
+    let cut = (
+        200,
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello<tool_ca\"}}\n\n",
+    );
+    let mut body = responses();
+    body["tools"] = json!([{"type":"function","name":"ping","parameters":{"type":"object"}}]);
+    let r = messages(&[cut, FINISH]).await;
+    let text = wait_for(&r, stream(&r, "/v1/responses", body.clone()), &[(1, 1)]).await;
+    let events = frames(&text);
+    let said: String = events.iter().filter_map(|e| e["delta"].as_str()).collect();
+    assert_eq!(
+        r.seen.lock().unwrap()[1].1["messages"][1]["content"][0]["text"],
+        "hello"
+    );
+    assert_eq!(said, "hello world", "{text}");
+    assert_eq!(
+        events.last().unwrap()["response"]["output"][0]["content"][0]["text"],
+        said
+    );
+    r.gateway.services().shutdown().await.unwrap();
+
+    let r = messages(&[(200, "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hello<tool_ca\"}}\n\ndata: {\"type\":\"error\",\"error\":{\"code\":\"rejected\",\"message\":\"stop\"}}\n\n")]).await;
+    let text = stream(&r, "/v1/responses", body).await;
+    let events = frames(&text);
+    let said: String = events.iter().filter_map(|e| e["delta"].as_str()).collect();
+    assert_eq!(said, "hello<tool_ca");
+    assert_eq!(r.keys(), ["b1"]);
+    r.gateway.services().shutdown().await.unwrap();
 }
 
 #[tokio::test]

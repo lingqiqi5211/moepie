@@ -235,9 +235,6 @@ impl Reply {
         done(outcome);
     }
     fn failed(&mut self, error: Error, out: &mut Vec<u8>) {
-        if let Some(event) = self.transcript.end(End::Final) {
-            let _ = self.codec.write_events(vec![event], out);
-        }
         let (_, detail) = crate::diagnostics::failure(error, &self.route.provider, true);
         self.codec
             .failure(out, &serde_json::to_value(detail).expect("error fields"));
@@ -265,6 +262,11 @@ impl Reply {
         } else {
             error
         };
+        self.codec.release_filtered(out, |events| {
+            let mut events = self.transcript.filter(events);
+            events.extend(self.transcript.end(End::Final));
+            events
+        });
         self.failed(error, out);
     }
     async fn next(&mut self) -> Option<Vec<u8>> {
@@ -334,6 +336,8 @@ impl Reply {
         let Some(plan) = self.transcript.plan(r.rules(), r.wire, &r.base, &error) else {
             return Err(error);
         };
+        // A refused prefill must not release the previous segment's partial echo.
+        self.transcript.end(End::Retry);
         self.pending = Some((plan, error));
         Ok(())
     }
