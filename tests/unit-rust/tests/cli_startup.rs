@@ -332,6 +332,9 @@ fn physical_and_cgroup_limits() {
     put("proc/self/cgroup", "1:cpu,memory:/unknown");
     put("sys/fs/cgroup/memory/memory.limit_in_bytes", "3000");
     assert_eq!(facts().memory, 3000);
+    fs::create_dir_all(home.path("sys/fs/cgroup/memory/unknown")).unwrap();
+    put("sys/fs/cgroup/memory/unknown/memory.limit_in_bytes", "2000");
+    assert_eq!(facts().memory, 2000);
 }
 
 fn child() -> io::Result<()> {

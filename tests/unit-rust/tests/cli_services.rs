@@ -160,12 +160,12 @@ fn units_use_private_files_and_keep_tls_without_copying_secrets() {
             let run = |s| daemon::run(user, action(s), env.clone());
             assert!(run("").unwrap().contains("not installed"));
             assert!(run("start").is_err());
+            assert!(run("web on").unwrap_err().to_string().contains("web page"));
             for cmd in [
                 "install --web",
                 "install --addr 127.0.0.1:0",
                 "install --lan",
                 "install --tls-cert orphan",
-                "web on",
             ] {
                 assert!(run(cmd).is_err());
             }
@@ -174,6 +174,16 @@ fn units_use_private_files_and_keep_tls_without_copying_secrets() {
             assert!(output.contains("installed") && output.contains("not answered"));
             let body = ops.entry(&path);
             assert!(!body.contains("secret"));
+            let cert = body
+                .lines()
+                .find(|line| line.contains("MAGPIE_TLS_CERT"))
+                .unwrap();
+            let cert = if os == Os::Linux {
+                cert.split_once("MAGPIE_TLS_CERT=").unwrap().1
+            } else {
+                cert.split_once("<string>").unwrap().1
+            };
+            assert!(Path::new(cert).is_absolute(), "{cert}");
             assert!(
                 body.contains("MAGPIE_ADDR")
                     && body.contains("cert.pem")
@@ -230,7 +240,16 @@ fn status_stop_and_remove_also_see_old_names() {
             assert!(
                 state.contains("77") && state.contains("magpie") && !state.contains("do-not-print")
             );
+            assert!(ops.history().contains("probe 0"));
+            if os == Os::Linux {
+                assert!(state.contains("journalctl --user -u magpie -f"));
+                assert!(state.contains("loginctl enable-linger"));
+            } else {
+                assert!(state.contains("Library/Logs/moepie/serve.log"));
+            }
+            let probes = ops.history().matches("probe ").count();
             assert!(run("stop").unwrap().contains("stopped"));
+            assert_eq!(ops.history().matches("probe ").count(), probes);
             assert!(ops.history().contains(if os == Os::Mac {
                 "bootout gui/501/com.yetone.magpie.serve"
             } else {
@@ -401,6 +420,20 @@ fn uninstall_refuses_foreground_and_preserves_foreign_handlers() {
 }
 
 #[test]
+fn login_uses_the_outer_image_only_for_the_mounted_program() {
+    fixture(Os::Linux, |u, _| {
+        let mut paths = u.paths.clone();
+        let image = paths.home.join("gateway.AppImage");
+        paths.image = Some(image.clone());
+        paths.mount = Some(paths.program.parent().unwrap().to_owned());
+        let exe = |p: &Paths| User { paths: p, ..*u }.executable().unwrap().to_owned();
+        assert_eq!(exe(&paths), image.to_str().unwrap());
+        paths.mount = Some(paths.home.join("another"));
+        assert_eq!(exe(&paths), paths.program.to_str().unwrap());
+    });
+}
+
+#[test]
 fn portable_and_platform_specific_locations() {
     for os in [Os::Mac, Os::Windows, Os::Linux] {
         fixture(os, |u, ops| {
@@ -564,13 +597,16 @@ fn log_tail_wait_append_truncate_and_rotation() {
     let mut tail = Tail::start(&path, 10, true, &mut bytes).unwrap();
     fs::write(&path, "a\nb\n").unwrap();
     tail.poll(&path, &mut bytes).unwrap();
+    fs::write(&path, "a\nb\nc\n").unwrap();
+    tail.poll(&path, &mut bytes).unwrap();
+    assert_eq!(bytes, b"a\nb\nc\n");
     fs::write(&path, "c\n").unwrap();
     tail.poll(&path, &mut bytes).unwrap();
     fs::write(&path, "c\nd\n").unwrap();
     fs::rename(&path, home.path("app.old.log")).unwrap();
-    fs::write(&path, "e").unwrap();
+    fs::write(&path, "end").unwrap();
     tail.poll(&path, &mut bytes).unwrap();
-    assert_eq!(&bytes, b"a\nb\nc\nd\ne");
+    assert_eq!(&bytes, b"a\nb\nc\nc\nd\nend");
     bytes.clear();
     let _ = Tail::start(&home.path("app.old.log"), 1, false, &mut bytes).unwrap();
     assert_eq!(&bytes, b"d\n");
