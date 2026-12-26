@@ -61,6 +61,13 @@ impl Reader {
         let relay_json =
             r.relay_json && !error && !source.headers().contains_key("x-magpie-named-status");
         let quiet = r.streaming && !error && r.protocol != Protocol::Gemini;
+        // A final native stream passes its first frame immediately. Time spent
+        // waiting for headers must not put a synthetic comment ahead of it.
+        let first = if r.codec && r.last && declared_stream {
+            Instant::now()
+        } else {
+            r.started
+        };
         Self {
             source,
             chunk: Bytes::new(),
@@ -80,7 +87,7 @@ impl Reader {
                 .first_wait
                 .filter(|t| !t.is_zero() && !error)
                 .and_then(|t| r.started.checked_add(t)),
-            comment: quiet.then(|| last.map_or(r.started + FIRST_COMMENT, |t| t + HELD)),
+            comment: quiet.then(|| last.map_or(first + FIRST_COMMENT, |t| t + HELD)),
             heard: Instant::now(),
             limit: r.whole_limit,
         }
