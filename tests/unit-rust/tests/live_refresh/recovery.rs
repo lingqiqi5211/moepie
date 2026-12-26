@@ -404,7 +404,6 @@ async fn put_watcher_in_backoff(root: &Path, workers: &Workers) {
     let problems = workers.problems();
     // A watcher may already be backing off from a transient read when the
     // test injects its missing file. Force that ordering on every platform.
-    let retry = Instant::now();
     fs::write(&path, b"{").unwrap();
     workers.changed();
     step(1).await; // ends a backoff that is already running
@@ -417,6 +416,18 @@ async fn put_watcher_in_backoff(root: &Path, workers: &Workers) {
     .await;
     fs::remove_file(&path).unwrap();
     workers.changed();
+    // The failed read backs off for a second of the clock, which stands still.
+    let waited = std::time::Instant::now();
+    while waited.elapsed() < Duration::from_millis(200) {
+        assert!(
+            problems
+                .borrow()
+                .as_deref()
+                .is_some_and(|s| s.contains("invalid gateway settings")),
+            "read again without backing off"
+        );
+        yield_now().await;
+    }
     step(1).await;
     crawl_until("watcher retry", || {
         problems
@@ -425,7 +436,6 @@ async fn put_watcher_in_backoff(root: &Path, workers: &Workers) {
             .is_some_and(|s| s.contains("missing"))
     })
     .await;
-    assert!(retry.elapsed() >= SECOND);
     moepie_core::fs_store::write_atomic(&path, &saved, moepie_core::fs_store::Access::Private)
         .unwrap();
 }

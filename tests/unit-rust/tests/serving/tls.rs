@@ -1,6 +1,7 @@
 use crate::support::*;
 use moepie_server::tls::{Admitted, Files, Problem, Tls, WAITING};
 use std::{
+    collections::VecDeque,
     fs,
     net::IpAddr,
     path::{Path, PathBuf},
@@ -227,6 +228,8 @@ async fn a_crowd_without_a_handshake_loses_its_oldest() {
             futures_util::poll!(&mut oldest).is_pending(),
             "evicted before the local queue filled"
         );
+        // Both crowds at once would come near a limit of 1024 open files.
+        drop(others);
         while crowd.len() < WAITING {
             crowd.push(Client::to(server.at).await);
         }
@@ -259,7 +262,7 @@ async fn busy_source() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = listener.local_addr().unwrap();
     let mut crowd = Vec::new();
-    let mut clients = Vec::new();
+    let mut clients = VecDeque::new();
     let mut other = None;
     let mut request = None;
     // Fill every slot, start a real HTTPS handshake from a second IP, then
@@ -272,7 +275,7 @@ async fn busy_source() {
                 fetch(&client, format!("https://{at}/")).await
             }));
         } else {
-            clients.push(TcpStream::connect(at).await.unwrap());
+            clients.push_back(TcpStream::connect(at).await.unwrap());
         }
         let (stream, peer) = listener.accept().await.unwrap();
         assert_eq!(peer.ip() != at.ip(), i == WAITING);
@@ -286,6 +289,7 @@ async fn busy_source() {
         // Finish the evicted one at once, which also frees its socket.
         if let Some(evicted) = i.checked_sub(WAITING) {
             assert!(futures_util::poll!(&mut crowd[evicted]).is_ready());
+            clients.pop_front();
         }
     }
     let ready = other.unwrap().await;
