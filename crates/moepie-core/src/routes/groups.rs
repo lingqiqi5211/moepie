@@ -2,6 +2,7 @@
 mod auto;
 mod draft;
 mod edit;
+mod editor;
 mod entries;
 mod expand;
 mod folder;
@@ -23,6 +24,7 @@ use crate::{
 };
 pub use edit::rename_preferences;
 use jiff::Timestamp;
+pub use pattern::pattern as is_pattern;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::Path,

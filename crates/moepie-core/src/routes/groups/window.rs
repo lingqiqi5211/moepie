@@ -28,7 +28,25 @@ fn zone(name: &str) -> Option<TimeZone> {
             .filter(|z| z.iana_name().is_some_and(|n| n == s)),
     }
 }
+fn weekday(day: &str) -> Result<usize, &'static str> {
+    let d = day.trim().to_ascii_lowercase();
+    DAYS.iter()
+        .position(|x| d.len() >= 3 && x.starts_with(&d))
+        .ok_or("unknown weekday")
+}
 impl TimeWindow {
+    /// Expand an inclusive weekday range, wrapping at Sunday.
+    pub fn add_days(&mut self, first: &str, last: &str) -> Result<(), &'static str> {
+        let first = weekday(first)?;
+        let last = weekday(last)?;
+        for i in first..=first + (last + 7 - first) % 7 {
+            let day = DAYS[i % 7][..3].to_owned();
+            if !self.days.contains(&day) {
+                self.days.push(day);
+            }
+        }
+        Ok(())
+    }
     pub(super) fn prepare(&mut self) {
         self.resolved = Some((self.zone.clone(), zone(&self.zone)));
     }
@@ -39,12 +57,7 @@ impl TimeWindow {
         }
         let mut days = [false; 7];
         for day in &self.days {
-            let d = day.trim().to_ascii_lowercase();
-            let i = DAYS
-                .iter()
-                .position(|x| d.len() >= 3 && x.starts_with(&d))
-                .ok_or("unknown weekday")?;
-            days[i] = true;
+            days[weekday(day)?] = true;
         }
         self.days.clear();
         if !days.iter().all(|b| *b) {

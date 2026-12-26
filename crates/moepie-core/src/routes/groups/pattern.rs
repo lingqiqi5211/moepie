@@ -2,7 +2,7 @@ use super::*;
 use regex_lite::Regex;
 use std::collections::HashSet;
 
-pub(super) fn pattern(s: &str) -> bool {
+pub fn pattern(s: &str) -> bool {
     s.trim().starts_with("re:") || s.contains('*')
 }
 fn compile(p: &str) -> Result<Regex, Error> {

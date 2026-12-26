@@ -185,6 +185,20 @@ pub struct PriceBook {
     count_free: HashSet<String>,
 }
 impl PriceBook {
+    /// Template ranking uses maker prices first, without time-of-day discounts.
+    pub(crate) fn for_templates(mut self) -> Self {
+        for provider in self.providers.values_mut() {
+            provider.windows.clear();
+        }
+        self
+    }
+    pub(crate) fn template_rate(&self, provider: &str, model: &str) -> (f64, bool) {
+        if let Some(price) = self.index.maker(&self.db, model) {
+            return (price.base.output, true);
+        }
+        let rate = self.price(provider, model, Timestamp::UNIX_EPOCH);
+        (rate.map_or(0., |p| p.base.output), false)
+    }
     pub fn new(
         db: Arc<Metadata>,
         set: &ProviderSet,

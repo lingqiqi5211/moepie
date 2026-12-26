@@ -112,7 +112,7 @@ impl Snapshot {
         }
         (id, String::new())
     }
-    pub(super) fn fast_suffix<'a>(&self, id: &'a str) -> (&'a str, bool) {
+    pub fn fast_suffix<'a>(&self, id: &'a str) -> (&'a str, bool) {
         if let Some((model, t)) = id.rsplit_once(':')
             && !model.is_empty()
             && t.eq_ignore_ascii_case("fast")
