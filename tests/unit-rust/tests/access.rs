@@ -62,6 +62,30 @@ fn replace(h: &TestSandbox, file: &Value) {
 }
 
 #[test]
+fn request_keys_and_negative_hints() {
+    let (h, s, k) = setup();
+    let keys = ["wrong".to_owned(), "sk-magpie-removed".to_owned()];
+    let (denied, hints) = s.check_request(&keys, NOW, true);
+    assert!(matches!(denied, Err(Denied::Unknown)));
+    let hints = hints.unwrap();
+    assert!(hints.excludes(&s.clone(), &keys));
+    assert!(!hints.excludes(&KeyStore::new(h.path(FILE_NAME)), &keys));
+    let both = [keys[1].clone(), k.secret().to_owned()];
+    assert!(!hints.excludes(&s, &both));
+    let (result, unused) = s.check_request(&both, NOW, true);
+    assert_eq!(result.unwrap().unwrap().key_id, k.key.id);
+    assert!(unused.is_none());
+    edit(&s, &k, Edit::Enabled(false)).unwrap();
+    assert!(!hints.excludes(&s, &keys));
+    let (result, hints) = s.check_request(&both, NOW, true);
+    assert!(matches!(result, Err(Denied::Refused(_))));
+    assert!(hints.unwrap().excludes(&s, &both));
+    let (result, hints) = s.check_request(&keys[..1], NOW, false);
+    assert!(matches!(result, Ok(None)));
+    assert!(hints.is_none());
+}
+
+#[test]
 fn lifecycle() {
     let (h, s, k) = setup();
     assert!(k.secret().starts_with(PREFIX) && k.secret().len() == PREFIX.len() + 48);

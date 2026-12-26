@@ -195,6 +195,7 @@ impl KeyStore {
         let result = edit(&mut doc.keys)?;
         if serde_json::to_vec(&doc).map_err(|_| Error::Invalid("document"))? != before {
             save(&path, Some(&bytes), doc)?;
+            self.edits.fetch_add(1, Ordering::Release);
         }
         Ok(result)
     }

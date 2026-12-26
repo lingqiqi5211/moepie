@@ -24,7 +24,82 @@ pub(super) fn current(record: &Record, who: &Identity) -> bool {
     hmac::verify(&comparator(), record.secret.as_bytes(), who.digest.as_ref()).is_ok()
 }
 
+/// Short-lived negative filter for the remote failure bucket. Never grants
+/// access. A hit or a change always needs a new check against the live file.
+pub struct KeyHints {
+    owner: Arc<AtomicU64>,
+    revision: u64,
+    tags: HashSet<[u8; 32]>,
+}
+impl KeyHints {
+    fn new(store: &KeyStore, revision: u64, records: &[Record], now: Timestamp) -> Option<Self> {
+        // Bound memory independently of the number of issued credentials.
+        // If the store outgrows this optimization, still check every key.
+        if records.len() > 65536 {
+            return None;
+        }
+        let key = comparator();
+        let tags = records
+            .iter()
+            .filter(|r| r.key.active(now))
+            .map(|r| fingerprint(&key, &r.secret))
+            .collect();
+        Some(Self {
+            owner: store.edits.clone(),
+            revision,
+            tags,
+        })
+    }
+    pub fn excludes(&self, store: &KeyStore, keys: &[String]) -> bool {
+        let key = comparator();
+        Arc::ptr_eq(&self.owner, &store.edits)
+            && self.revision == self.owner.load(Ordering::Acquire)
+            && !keys
+                .iter()
+                .any(|s| self.tags.contains(&fingerprint(&key, s)))
+    }
+}
+fn fingerprint(key: &hmac::Key, secret: &str) -> [u8; 32] {
+    hmac::sign(key, secret.as_bytes())
+        .as_ref()
+        .try_into()
+        .expect("SHA256 tag")
+}
+
 impl KeyStore {
+    /// Resolve every credential slot from one revision. Only a genuinely
+    /// absent store behaves like an empty store for local placeholders.
+    pub fn check_request(
+        &self,
+        keys: &[String],
+        now: Timestamp,
+        collect_hints: bool,
+    ) -> (Result<Option<Identity>, Denied>, Option<KeyHints>) {
+        let revision = self.edits.load(Ordering::Acquire);
+        let records = match self.read() {
+            Ok(records) => records,
+            Err(Error::Missing) => vec![],
+            Err(_) => return (Err(Denied::Unreadable), None),
+        };
+        let mut denied = None;
+        for secret in keys {
+            if let Some(record) = find(&records, secret) {
+                match identity(record, &records, now) {
+                    Ok(who) => return (Ok(Some(who)), None),
+                    Err(e) => denied = Some(e),
+                }
+            } else if secret.starts_with(MANAGED) {
+                denied = Some(Denied::Unknown);
+            }
+        }
+        let hints = if collect_hints {
+            KeyHints::new(self, revision, &records, now)
+        } else {
+            None
+        };
+        (denied.map_or(Ok(None), Err), hints)
+    }
+
     /// Unknown, refused and unreadable are distinct so an unavailable file or
     /// a known revoked credential never turns into a keyless local request.
     pub fn check(&self, secret: &str, now: Timestamp) -> Result<Identity, Denied> {

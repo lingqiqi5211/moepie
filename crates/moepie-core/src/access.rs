@@ -7,7 +7,15 @@ mod issue;
 mod scope;
 mod store;
 
-use std::{fmt, path::PathBuf};
+pub use identity::KeyHints;
+use std::{
+    fmt,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -80,6 +88,7 @@ pub enum Error {
 #[derive(Clone)]
 pub struct KeyStore {
     path: PathBuf,
+    edits: Arc<AtomicU64>,
 }
 
 /// Metadata returned by list and issue. Never contains a credential.
@@ -250,7 +259,10 @@ impl Record {
 impl KeyStore {
     /// The path names the new gateway key file, not the legacy caller file.
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            edits: Arc::default(),
+        }
     }
 
     pub fn add(&self, label: &str, kind: NewKey<'_>) -> Result<Credential, Error> {
