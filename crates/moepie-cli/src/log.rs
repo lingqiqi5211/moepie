@@ -19,7 +19,11 @@ fn same(a: &Metadata, b: &Metadata) -> bool {
     }
     #[cfg(not(unix))]
     {
+        // NTFS can reuse the creation time for a replacement at the same
+        // path. The old handle still reports the rotated file's own size.
         a.created().ok() == b.created().ok()
+            && a.len() == b.len()
+            && a.modified().ok() == b.modified().ok()
     }
 }
 
@@ -61,10 +65,13 @@ impl Tail {
     pub fn poll(&mut self, path: &Path, w: &mut impl Write) -> io::Result<()> {
         if let Ok(now) = fs::metadata(path)
             && (now.len() < self.at
-                || self
-                    .file
-                    .as_ref()
-                    .is_none_or(|old| !old.metadata().is_ok_and(|m| same(&m, &now))))
+                || self.file.as_ref().is_none_or(|old| {
+                    !old.metadata().is_ok_and(|m| {
+                        // A concurrent append can change metadata between
+                        // probes. Recheck the path before replaying any data.
+                        same(&m, &now) || fs::metadata(path).is_ok_and(|next| same(&m, &next))
+                    })
+                }))
         {
             let next = File::open(path)?;
             if let Some(mut old) = self.file.replace(next) {
@@ -94,9 +101,18 @@ pub fn run(user: &User<'_>, args: Log) -> io::Result<()> {
         if tail.file.is_none() {
             eprintln!("Waiting for {}", path.display());
         }
-        return tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
-            let stop=tokio::signal::ctrl_c();tokio::pin!(stop);
-            loop {tokio::select!{res=&mut stop=>return res,_=tokio::time::sleep(Duration::from_millis(300))=>tail.poll(&path,&mut out)?}}
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        return rt.block_on(async {
+            let stop = tokio::signal::ctrl_c();
+            tokio::pin!(stop);
+            loop {
+                tokio::select! {
+                    res = &mut stop => return res,
+                    _ = tokio::time::sleep(Duration::from_millis(300)) => tail.poll(&path, &mut out)?,
+                }
+            }
         });
     }
     let mut text = format!(
