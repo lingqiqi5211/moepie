@@ -11,7 +11,7 @@ pub const CONTINUE: &str = "Continue.";
 pub const SUMMARY: &str =
     "Write the summary of the conversation above that the system prompt asks for.";
 
-pub(super) fn refused(msg: &str) -> bool {
+pub(crate) fn refused(msg: &str) -> bool {
     let s = msg.to_ascii_lowercase();
     [
         "does not support assistant message prefill",

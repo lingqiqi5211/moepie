@@ -34,6 +34,31 @@ impl Source {
             result,
         }
     }
+    // Hold normally converts JSON to events after a keepalive. A prefill
+    // cannot append that answer. Keep only its counters and error description.
+    async fn non_stream(pass: hold::Passing, provider: &Provider) -> (Error, ir::Usage) {
+        let mut source = Self::new(pass);
+        let detail = source
+            .stream
+            .next()
+            .await
+            .and_then(Result::ok)
+            .filter(|b| b.len() <= 64 << 10)
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        let reason = detail
+            .as_ref()
+            .and_then(|v| {
+                v["error"]["message"]
+                    .as_str()
+                    .or_else(|| v["error"].as_str())
+                    .or_else(|| v["message"].as_str())
+            })
+            .unwrap_or("unexpected reply");
+        let name = crate::diagnostics::provider_name(provider);
+        let message = format!("{name} did not stream: {reason}");
+        let error = Error::Failed(serde_json::json!({"message":message}).into());
+        (error, source.finish().usage)
+    }
     fn finish(self) -> hold::Outcome {
         drop(self.stream);
         self.result
@@ -220,7 +245,6 @@ impl Reply {
     }
     fn cut(&mut self, error: Error, out: &mut Vec<u8>) {
         self.close_source();
-        let r = &self.route;
         let failure = self.raw.as_ref().and_then(|a| a.failure.as_ref());
         let in_group = self
             .run
@@ -233,18 +257,21 @@ impl Reply {
                 (f.kind == hold::Failed::Cut || !in_group && f.kind == hold::Failed::StreamError)
                     && !matches!(f.effective_status, 400 | 404 | 422)
             });
-        if recoverable && let Some(plan) = self.transcript.plan(r.rules(), r.wire, &r.base, &error)
-        {
-            self.pending = Some((plan, error));
+        let error = if recoverable {
+            match self.again(error) {
+                Ok(()) => return,
+                Err(error) => error,
+            }
         } else {
-            self.failed(error, out);
-        }
+            error
+        };
+        self.failed(error, out);
     }
     async fn next(&mut self) -> Option<Vec<u8>> {
         let mut out = Vec::new();
         while self.run.is_some() && out.is_empty() {
             if let Some((plan, error)) = self.pending.take() {
-                if !self.resume(plan).await {
+                if let Err(error) = self.resume(plan, error).await {
                     self.failed(error, &mut out);
                 }
                 continue;
@@ -299,17 +326,28 @@ impl Reply {
         self.recall.finish(Ended::Failed);
         run.stop(reply, trace::Failure::Http);
     }
-    async fn resume(&mut self, plan: Resume) -> bool {
+    // A refusal before the first event still consumes a continuation. Give
+    // a temporary failure the remaining attempt, preserving its own error if
+    // admission or the quiet deadline prevents that attempt.
+    fn again(&mut self, error: Error) -> Result<(), Error> {
+        let r = &self.route;
+        let Some(plan) = self.transcript.plan(r.rules(), r.wire, &r.base, &error) else {
+            return Err(error);
+        };
+        self.pending = Some((plan, error));
+        Ok(())
+    }
+    async fn resume(&mut self, plan: Resume, original: Error) -> Result<(), Error> {
         let r = &mut self.route;
         let run = self.run.as_mut().unwrap();
         let c = &r.candidate;
         if r.order.patience.spent(c) {
-            return false;
+            return Err(original);
         }
         let alive = &mut self.alive;
         let delay = Duration::from_secs(1 << self.transcript.retries);
         if alive.too_quiet(r.client, Instant::now() + delay) {
-            return false;
+            return Err(original);
         }
         let headers = Default::default();
         let ask = Ask {
@@ -327,19 +365,19 @@ impl Reply {
         self.held = run.provider.take();
         if let Err(reply) = patience::Round::backoff(delay).wait(run, &ask, alive).await {
             self.denied(reply);
-            return false;
+            return Err(original);
         }
         // With the key renewed, replace the provider hold. Trying to reserve
         // against our own outstanding hold could deny the same stream.
         self.held = None;
         if let Err(reply) = run.admit(c, &ask, &mut r.order).await {
             self.denied(reply);
-            return false;
+            return Err(original);
         }
         self.transcript.retries += 1;
         let bytes = Bytes::from(plan.body);
         run.begin(c, &r.upstream, bytes.len());
-        let rules = run.rules(
+        let mut rules = run.rules(
             c,
             r.wire,
             r.vendor,
@@ -349,6 +387,7 @@ impl Reply {
                 translated: true,
             },
         );
+        rules.continuation = true;
         if plan.beta {
             r.backend.prefix_api();
         }
@@ -367,40 +406,82 @@ impl Reply {
                 ),
             )
             .await;
+        let transport = matches!(
+            &up,
+            Err(crate::send::SendError::Transport | crate::send::SendError::Timeout)
+        );
+        let mut echo = plan.echo;
         match run.receive(up, rules, alive, (&r.provider, r.client)).await {
             Ok(pass) if pass.streaming => {
                 self.codec
                     .restart_upstream(r.rules().repairs(r.wire, &bytes));
-                self.transcript.restart(plan.echo);
+                self.transcript.restart(echo);
                 self.source = Some(Source::new(pass));
-                true
+                Ok(())
             }
-            Err(f) => {
-                // The downstream reply still ends at the original cut. Close
-                // this attempt independently and charge its own snapshot once.
+            Ok(pass) => {
+                run.cut_attempt();
+                let (error, usage) = Source::non_stream(pass, &r.provider).await;
+                self.transcript.usage = echo.accumulate(usage);
+                self.again(error)
+            }
+            Err(mut f) => {
                 run.failed(&f, false);
                 if let Some(usage) = f.usage {
-                    let mut echo = plan.echo;
                     self.transcript.usage = echo.accumulate(usage);
                 }
-                let dest = route(c, r.wire);
-                let sent = retry::Sent {
-                    body: &bytes,
-                    resuming: true,
-                    ..Default::default()
-                };
-                let err = retry::Refusal {
-                    status: f.status,
-                    message: &String::from_utf8_lossy(&f.body),
-                };
-                let decision = retry::Budget::default().decide(dest, sent, err);
-                if decision.now.contains(&Fact::Prefill) {
-                    run.note(c, r.wire, &[Fact::Prefill]);
+                if transport {
+                    return self.again(Error::Read);
                 }
-                false
+                self.refused(&mut f, &bytes, original).await
             }
-            _ => false,
         }
+    }
+    async fn refused(
+        &mut self,
+        f: &mut Failure,
+        bytes: &[u8],
+        original: Error,
+    ) -> Result<(), Error> {
+        let r = &self.route;
+        let run = self.run.as_mut().unwrap();
+        let message = String::from_utf8_lossy(&f.body);
+        if !f.in_band && matches!(f.status, 400 | 422) && retry::prefill::refused(&message) {
+            let sent = retry::Sent {
+                body: bytes,
+                resuming: true,
+                ..Default::default()
+            };
+            let err = retry::Refusal {
+                status: f.status,
+                message: &message,
+            };
+            let decision = retry::Budget::default().decide(route(&r.candidate, r.wire), sent, err);
+            if decision.now.contains(&Fact::Prefill) {
+                run.note(&r.candidate, r.wire, &[Fact::Prefill]);
+            }
+            return Err(original);
+        }
+        // Only use the response already filtered by diagnostics. The raw body
+        // above is evidence for the prefill rule, never client-facing text.
+        let mut data = match f.reply.take() {
+            Some(reply) => axum::body::to_bytes(reply.into_body(), 64 << 10)
+                .await
+                .ok()
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()),
+            None => None,
+        }
+        .unwrap_or_else(|| serde_json::json!({"message":"upstream request failed"}));
+        data["status"] = f.status.into();
+        if f.in_band
+            && (run.plan.scope.starts_with("group/")
+                || data["error"]["code"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty()))
+        {
+            return Err(Error::Failed(data.into()));
+        }
+        self.again(Error::Failed(data.into()))
     }
 }
 impl Drop for Reply {

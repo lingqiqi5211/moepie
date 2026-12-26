@@ -104,6 +104,198 @@ async fn paid_prefill_failure_closes_its_own_attempt() {
 }
 
 #[tokio::test]
+async fn continuation_error_preserves_only_a_recognized_prefill_cut() {
+    let cut = (
+        200,
+        concat!(
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n",
+            "data: {\"type\":\"error\",\"error\":{\"message\":\"original interruption\"}}\n\n"
+        ),
+    );
+    for refusal in [
+        (400, "does not support assistant message prefill"),
+        (422, "Requests ending with a model turn are not supported"),
+    ] {
+        let r = messages(&[cut, refusal]).await;
+        let text = wait_for(&r, stream(&r, "/v1/responses", responses()), &[(1, 1)]).await;
+        assert!(text.contains("original interruption"), "{text}");
+        assert!(!text.contains(refusal.1), "{text}");
+        assert_eq!(r.keys(), ["b1"; 2]);
+        r.gateway.services().shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn continuation_error_can_recover_after_a_server_refusal() {
+    let denied = (
+        503,
+        r#"{"error":{"message":"temporary refusal","code":"busy"},"usage":{"input_tokens":6,"output_tokens":1}}"#,
+    );
+    let r = messages(&[START, denied, FINISH]).await;
+    let text = wait_for(
+        &r,
+        stream(&r, "/v1/responses", responses()),
+        &[(1, 1), (2, 2)],
+    )
+    .await;
+    assert!(
+        text.contains("response.completed") && text.contains("world"),
+        "{text}"
+    );
+    assert!(!text.contains("temporary refusal"), "{text}");
+    assert_eq!(r.keys(), ["b1"; 3]);
+    r.gateway.services().shutdown().await.unwrap();
+    let db = SqliteLedger::open(r.home.home()).unwrap();
+    let row = db.request(1).unwrap().unwrap().record;
+    assert_eq!(
+        row.attempts
+            .iter()
+            .map(|a| a.status.unwrap())
+            .collect::<Vec<_>>(),
+        [502, 503, 200]
+    );
+    assert_eq!((row.input, row.output, row.tries), (18, 7, 3));
+    db.close().unwrap();
+}
+
+#[tokio::test]
+async fn continuation_error_other_prefill_wording_reaches_chat() {
+    let message = "prefill is not supported for this model";
+    let r = messages(&[START, (400, message)]).await;
+    let mut body = request("b/m");
+    body["stream"] = true.into();
+    let text = wait_for(&r, stream(&r, CHAT, body), &[(1, 1)]).await;
+    assert!(text.contains("hello") && text.contains(message), "{text}");
+    assert_eq!(r.keys(), ["b1"; 2]);
+    r.idle();
+    r.gateway.services().shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn continuation_error_last_server_refusal_is_visible_and_billed() {
+    let denied = (
+        503,
+        r#"{"error":{"message":"last upstream refusal: does not support prefill sk-fake123456789"},"usage":{"input_tokens":11,"output_tokens":3}}"#,
+    );
+    let r = messages(&[START, HALF, denied]).await;
+    let text = wait_for(
+        &r,
+        stream(&r, "/v1/responses", responses()),
+        &[(1, 1), (2, 2)],
+    )
+    .await;
+    assert!(
+        text.contains("response.failed") && text.contains("last upstream refusal"),
+        "{text}"
+    );
+    assert!(!text.contains("sk-fake123456789"), "{text}");
+    assert_eq!(r.keys(), ["b1"; 3]);
+    let route = cases::route(&r);
+    assert_eq!(
+        route
+            .tries
+            .iter()
+            .map(|t| t.result.status)
+            .collect::<Vec<_>>(),
+        [502, 502, 503]
+    );
+    r.gateway.services().shutdown().await.unwrap();
+    let db = SqliteLedger::open(r.home.home()).unwrap();
+    let row = db.request(1).unwrap().unwrap().record;
+    assert_eq!((row.input, row.output, row.tries), (22, 6, 3));
+    assert!(db.request(2).unwrap().is_none());
+    db.close().unwrap();
+}
+
+#[tokio::test]
+async fn continuation_error_connection_failure_replaces_the_interruption() {
+    let (sent, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let initial = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (base, task) = listen(Router::new().fallback(move || {
+        let first = initial.swap(false, std::sync::atomic::Ordering::Relaxed);
+        sent.send(()).unwrap();
+        async move {
+            if first {
+                reply(START)
+            } else {
+                Response::new(Body::from_stream(futures_util::stream::once(async {
+                    Err::<String, _>(std::io::Error::from(std::io::ErrorKind::ConnectionReset))
+                })))
+            }
+        }
+    }))
+    .await;
+    let mut r = Rig::configured(
+        &[],
+        |p| {
+            p[1].endpoints.chat = None;
+            p[1].endpoints.anthropic = Some(base);
+        },
+        false,
+    )
+    .await;
+    r.tasks.push(task);
+    let _clock = frozen();
+    let request = r
+        .client
+        .post(format!("{}/v1/responses", r.url))
+        .json(&responses());
+    let result = tokio::spawn(async move { request.send().await.unwrap().text().await.unwrap() });
+    for delay in [1002, 2002] {
+        patience::until(|| !calls.is_empty() || result.is_finished()).await;
+        if result.is_finished() {
+            break;
+        }
+        calls.try_recv().unwrap();
+        patience::until(|| r.gateway.admission().lanes().values().all(|l| l.busy == 0)).await;
+        tokio::time::advance(Duration::from_millis(delay)).await;
+    }
+    patience::until(|| result.is_finished()).await;
+    let text = result.await.unwrap();
+    assert!(text.contains("connection lost mid-reply"), "{text}");
+    assert_eq!(cases::route(&r).tries.len(), 3);
+}
+
+#[tokio::test]
+async fn continuation_error_non_stream_diagnostic_is_preserved() {
+    let whole = (200, r#"{"error":{"message":"missing stream mode"}}"#);
+    let r = messages(&[START, HALF, whole]).await;
+    let text = wait_for(
+        &r,
+        stream(&r, "/v1/responses", responses()),
+        &[(1, 1), (2, 2)],
+    )
+    .await;
+    assert!(
+        text.contains("did not stream: missing stream mode"),
+        "{text}"
+    );
+    r.gateway.services().shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn continuation_error_non_stream_reply_does_not_append_generated_text() {
+    let whole = (
+        200,
+        r#"{"type":"message","content":[{"type":"text","text":"not a continuation"}],"stop_reason":"end_turn"}"#,
+    );
+    let r = messages(&[START, HALF, whole]).await;
+    let text = wait_for(
+        &r,
+        stream(&r, "/v1/responses", responses()),
+        &[(1, 1), (2, 2)],
+    )
+    .await;
+    assert!(
+        text.contains("did not stream") && text.contains("response.failed"),
+        "{text}"
+    );
+    assert!(!text.contains("not a continuation"), "{text}");
+    assert_eq!(r.keys(), ["b1"; 3]);
+    r.gateway.services().shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn group_resumes_cuts_but_never_an_in_band_error() {
     let event = (
         200,

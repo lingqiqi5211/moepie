@@ -52,6 +52,8 @@ pub struct HoldRules {
     /// A downstream protocol codec owns framing of errors after release.
     pub(crate) codec: bool,
     pub(crate) relay_json: bool,
+    /// A prefilled stream cannot safely append a whole generated reply.
+    pub(crate) continuation: bool,
     pub whole_limit: usize,
 }
 
@@ -73,6 +75,7 @@ impl HoldRules {
             first_wait: None,
             codec: false,
             relay_json: false,
+            continuation: false,
             whole_limit: moepie_protocol::reply::LIMIT,
         }
     }

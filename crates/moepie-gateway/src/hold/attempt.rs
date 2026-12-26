@@ -256,6 +256,12 @@ impl Attempt {
             }
             Err(_) => None,
         };
+        // On continuation, let the caller distinguish a whole response from
+        // an actual stream even though downstream headers have already gone.
+        if self.rules.continuation && !error && !marked {
+            self.output = b.to_vec();
+            return self.pass(false);
+        }
         // A native safety stop in a successful reply is valid output when
         // there is no next lane. Let the codec preserve the stop and usage.
         // An explicit error envelope or an HTTP rejection is still a failure.
