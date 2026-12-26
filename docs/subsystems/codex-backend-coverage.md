@@ -60,6 +60,22 @@ checks the bounded error history. Model list fetches drop conditional validators
 (`backend_list_always_requests_full_metadata`). The gateway takes the current
 snapshot, including resolved tiers, per-key usage order and picks, as input.
 
+### Account integration review
+
+`run::account::review` exercises the following paths with loopback listeners.
+Restricted requests use keys issued to the listener guard.
+
+| Finding | Assertions |
+| --- | --- |
+| 2 | `socket_seat_follows_local_login_only` forwards the seat only with the client's login. `codex_socket` `lifecycle::identity` separates idle sockets by `chatgpt-account-id`. |
+| 3 | `unlisted_checkpoint_writer_only` and `unlisted_pool_writer_only` move just the writer out of the skipped rows. `listed_pool_reader_first` and `deferred_reader_still_has_priority` keep ready, capped and held readers ahead of that last resort. |
+| 4 | `legacy_compact_never_uses_fallback` keeps the requested provider. `legacy_compact_ids` checks the item prefix, allowed characters and call ID length after re-signing. |
+| 5 | `restricted_key_lists_match` checks the same API key and model grants on both lists. `expired_login_hidden` and `original_login_name_visible` cover login expiry and upstream names. |
+| 6 | `metadata_parent`, `header_parent` and `ruled_parent` find a lead by parent thread in the caller's scope, including groups with opening rules. |
+| 7 | `proxy_on_all_relays` checks the Codex provider proxy on direct turns, model fetches and other requests. The host has no per-login proxy field or dynamic system proxy refresh yet. |
+| 13 | `native_disabled_and_hidden` filters disabled slugs on live and cached lists. A hidden internal model survives picker narrowing. Explicit disablement still applies. |
+| 14 | `tagged_relay` checks that `X-Models-Etag` carries the same catalog suffix as the list ETag. |
+
 ### Runner and listener assertions
 
 The `run` test target uses loopback upstreams, injected sign-ins, a real listener
