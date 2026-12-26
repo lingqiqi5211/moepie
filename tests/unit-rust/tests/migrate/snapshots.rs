@@ -127,7 +127,7 @@ fn unreadable_snapshot_keeps_its_proof() {
     let proof = json(old.join("failed.json"));
     let original = image(&old);
     let mode = fs::metadata(&old).unwrap().permissions();
-    fs::set_permissions(&old, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&old, fs::Permissions::from_mode(0o0)).unwrap();
     let denied = fs::read_dir(&old).is_err();
     let c = Control::default();
     failed_with(&env, &c);

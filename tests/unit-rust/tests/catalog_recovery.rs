@@ -114,7 +114,7 @@ fn inaccessible_archive_does_not_block_restoring_the_primary() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&old, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o0)).unwrap();
     }
     cache.restore_backup().unwrap();
     assert_eq!(fs::read(path).unwrap(), good);
