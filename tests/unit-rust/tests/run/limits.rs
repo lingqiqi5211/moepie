@@ -1,10 +1,12 @@
 use super::*;
+use futures_util::SinkExt;
 use moepie_core::{
     access::{FILE_NAME, Issuer, KeyStore, NewKey},
     budget::Limits,
     clock::Timestamp,
 };
 use rusqlite::Connection;
+use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 async fn limited(steps: &[Step], issuer: bool) -> Rig {
     limited_identity(steps, issuer).await.0
@@ -108,6 +110,23 @@ async fn key_ledger_unavailable_is_not_exhaustion() {
 }
 
 #[tokio::test]
+async fn count_does_not_reserve_an_exhausted_key() {
+    let r = limited(&[OK], false).await;
+    assert_eq!(post(&r).await.status(), 200);
+    assert_eq!(post(&r).await.status(), 429);
+    let v = r.post("/v1/messages/count_tokens", request("b/m")).await;
+    assert_eq!(v.status(), 200);
+    assert!(
+        v.json::<Value>().await.unwrap()["input_tokens"]
+            .as_i64()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(r.keys(), ["b1"]);
+    r.gateway.services().shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn paid_attempt_exhausts_key_before_reacquiring_after_a_wait() {
     let paid = (
         503,
@@ -144,4 +163,80 @@ async fn paid_attempt_exhausts_key_before_reacquiring_after_a_wait() {
     assert_eq!(end.err_type, "gateway_key_limit");
     assert!(ledger.request(3).unwrap().is_none());
     ledger.close().unwrap();
+}
+#[tokio::test]
+async fn load_only_stops_before_gateway_admission() {
+    use moepie_gateway::{
+        ollama::{self, Mode},
+        own::{Call, models::Inventory},
+    };
+    let (r, who) = limited_identity(&[OK], false).await;
+    assert_eq!(post(&r).await.status(), 200);
+    assert_eq!(post(&r).await.status(), 429);
+    let generation = &r.frame.generation;
+    let inv = Inventory {
+        catalog: &generation.catalog,
+        groups: &generation.groups,
+        preferences: &Default::default(),
+        accounts: &[],
+        extra: &[],
+    };
+    let req = axum::http::Request::post("/api/generate")
+        .body(br#"{"model":"b/m"}"#.as_slice())
+        .unwrap();
+    let call = Call {
+        request: &req,
+        who: Some(&who),
+        local: false,
+        agent: "fixture",
+    };
+    let load = ollama::prepare(call, &inv, Mode::Generate, SystemClock.now())
+        .err()
+        .unwrap();
+    assert_eq!(load.status(), 200);
+    let body = axum::body::to_bytes(load.into_body(), 4096).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["done_reason"],
+        "load"
+    );
+    assert_eq!(r.keys(), ["b1"]);
+    r.gateway.services().shutdown().await.unwrap();
+}
+#[tokio::test]
+async fn responses_socket_checks_each_turn_but_skips_warmups() {
+    let r = limited(&[OK], false).await;
+    let url = format!("{}/v1/responses", r.url.replace("http:", "ws:"));
+    let (mut ws, _) = connect_async(url).await.unwrap();
+    for (generate, expected) in [(true, 200), (false, 200), (true, 429), (true, 429)] {
+        let v = json!({"type":"response.create","model":"b/m","input":"hi","generate":generate,"stream":true,"store":false});
+        ws.send(Message::text(v.to_string())).await.unwrap();
+        let mut done = false;
+        for _ in 0..32 {
+            let event = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let frame: Value = serde_json::from_str(event.to_text().unwrap()).unwrap();
+            if frame["type"] == "error" {
+                assert_eq!(frame["status"], expected, "{frame}");
+                assert_eq!(frame["error"]["message"], "gateway key limit reached");
+                assert!(frame["headers"]["retry-after"].is_string());
+                done = true;
+                break;
+            }
+            if frame["type"] == "response.completed" {
+                assert_eq!(expected, 200, "{frame}");
+                if !generate {
+                    assert_eq!(frame["response"]["usage"]["total_tokens"], 0);
+                }
+                done = true;
+                break;
+            }
+        }
+        assert!(done);
+    }
+    ws.close(None).await.unwrap();
+    assert_eq!(r.keys(), ["b1"]);
+    r.gateway.services().shutdown().await.unwrap();
 }
