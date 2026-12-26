@@ -1,6 +1,36 @@
 use super::*;
 
 #[tokio::test]
+async fn final_effort_preserves_unedited_native_aliases() {
+    for path in [CHAT, "/v1/responses"] {
+        let r = Rig::configured(
+            &[OK],
+            |p| {
+                if path != CHAT {
+                    p[0].endpoints.responses = p[0].endpoints.chat.take();
+                }
+            },
+            false,
+        )
+        .await;
+        let (body, field) = if path == CHAT {
+            let mut body = request("a/m");
+            body["reasoning_effort"] = "minimal".into();
+            (body, "/reasoning_effort")
+        } else {
+            (
+                json!({"model":"a/m","input":"hi","reasoning":{"effort":"minimal"}}),
+                "/reasoning/effort",
+            )
+        };
+        let _ = r.post(path, body).await;
+        let sent = &r.seen.lock().unwrap()[0].1;
+        assert_eq!(sent.pointer(field).unwrap(), "minimal", "{path} {sent}");
+        assert_eq!(cases::route(&r).tries[0].lane.effort, "low", "{path}");
+    }
+}
+
+#[tokio::test]
 async fn final_effort_chat_retry_and_learned_level() {
     let r = Rig::configured(
         &[(400, "thinking level xhigh is not supported"), OK, OK],

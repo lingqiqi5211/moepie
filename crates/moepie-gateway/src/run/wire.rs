@@ -179,8 +179,24 @@ impl Request {
             _ => None,
         }
     }
-    pub(super) fn sent_effort(&self, c: &Candidate, p: &Prepared<'_>) -> String {
-        p.wire_level().unwrap_or_else(|| self.requested_effort(c))
+    pub(super) fn sent_effort(&self, c: &Candidate, ask: &Ask<'_>, p: &Prepared<'_>) -> String {
+        let Some(sent) = p.wire_level(&p.body) else {
+            return self.requested_effort(c);
+        };
+        // Keep the established normalized label for a native client alias
+        // (e.g. minimal → low), but never normalize a new retry level this way.
+        if !sent.is_empty()
+            && matches!(ask.protocol, Protocol::Chat | Protocol::Responses)
+            && ask.protocol == p.delivery.dest
+            && !p.encoding.translated
+            && let Some(original) = &self.ir.effort
+            && sent != *original
+            && self.ir.thinking == Some(true)
+            && p.wire_level(ask.body).as_ref() == Some(&sent)
+        {
+            return original.clone();
+        }
+        sent
     }
     pub(super) fn wire_options<'a>(&'a self, c: &'a Candidate) -> prepare::Options<'a> {
         let (effort, fixed) = self.override_effort(c);

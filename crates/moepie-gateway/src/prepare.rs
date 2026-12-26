@@ -377,8 +377,8 @@ fn turn_level(history: &RawValue, responses: bool) -> Option<String> {
 impl Prepared<'_> {
     // An absent setting clears the previous level. Only fall back to the
     // request when the wire is unreadable or Gemini carries just a budget.
-    pub(super) fn wire_level(&self) -> Option<String> {
-        let mut fields: Fields<'_> = serde_json::from_slice(&self.body).ok()?;
+    pub(super) fn wire_level(&self, body: &[u8]) -> Option<String> {
+        let mut fields: Fields<'_> = serde_json::from_slice(body).ok()?;
         // Unified Antigravity sends the generation config at the top level.
         if self.delivery.dest == Protocol::Gemini
             && !fields.contains_key("generationConfig")
