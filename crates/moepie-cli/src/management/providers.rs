@@ -14,7 +14,12 @@ pub(super) fn presets() -> String {
             .map(|r| r.id.as_str())
             .collect::<Vec<_>>()
             .join(",");
-        out.push_str(&format!("{}\t{}\t{regions}\n", p.id, p.name));
+        let help = if p.id == "google-vertex" {
+            "moepie provider add google-vertex project=<project>"
+        } else {
+            &regions
+        };
+        out.push_str(&format!("{}\t{}\t{help}\n", p.id, p.name));
     }
     out
 }
@@ -29,7 +34,29 @@ pub(super) fn redact(p: &Provider, mut text: String) -> String {
     for key in &p.keys {
         text = text.replace(key.secret(), "••••");
     }
+    for field in ["balanceToken", "accessKeyID", "secretAccessKey"] {
+        if let Some(value) = fields::get(&p.accounts, field)
+            && let Some(secret) = value.as_str().filter(|s| !s.is_empty())
+        {
+            text = text.replace(secret, "••••");
+        }
+    }
     text
+}
+fn credentials(p: &Provider) -> String {
+    if !p.enabled {
+        return format!("switched off · moepie provider on {}", p.id);
+    }
+    if !p.is_vertex() {
+        return mask(p).into();
+    }
+    match p.vertex() {
+        Ok(Some(v)) if !v.impersonate.is_empty() => {
+            format!("Google credentials as {}", safe(&v.impersonate))
+        }
+        Ok(Some(_)) => "Google credentials".into(),
+        _ => "needs a project".into(),
+    }
 }
 pub(super) fn list(ctx: &Context<'_>) -> io::Result<String> {
     let mut text = String::from("ID\tNAME\tSTATE\tKEY\tMODELS\n");
@@ -41,7 +68,7 @@ pub(super) fn list(ctx: &Context<'_>) -> io::Result<String> {
                 "{}\t{}\t{state}\t{}\t{}\n",
                 p.id,
                 safe(&p.name),
-                mask(p),
+                credentials(p),
                 p.models.len()
             ),
         ));
@@ -49,7 +76,24 @@ pub(super) fn list(ctx: &Context<'_>) -> io::Result<String> {
     Ok(text)
 }
 pub(super) fn show(p: &Provider) -> String {
-    let mut out = format!("{} ({})\nKey\t{}\n", safe(&p.name), p.id, mask(p));
+    let mut out = format!("{} ({})\nKey\t{}\n", safe(&p.name), p.id, credentials(p));
+    if let Ok(Some(v)) = p.vertex() {
+        let method = if v.credentials.is_empty() {
+            "gcloud's Application Default Credentials"
+        } else {
+            "credentials file"
+        };
+        out.push_str(&format!(
+            "project {}\nlocation {}\nsigns with {method}\n",
+            safe(&v.project),
+            safe(&v.location)
+        ));
+    } else if p.is_vertex() {
+        out.push_str(&format!(
+            "project not set · moepie provider set {} project=<project>\n",
+            p.id
+        ));
+    }
     for (name, base) in [
         ("Chat", &p.endpoints.chat),
         ("Responses", &p.endpoints.responses),
@@ -63,6 +107,59 @@ pub(super) fn show(p: &Provider) -> String {
     }
     out.push_str(&format!("Models\t{}\n", safe(&p.models.join(", "))));
     redact(p, out)
+}
+pub(super) fn details(ctx: &Context<'_>, p: &Provider) -> io::Result<String> {
+    let mut out = show(p);
+    let frame = ctx.frame()?;
+    if let Some(list) = frame.generation.catalog.listing(&p.id) {
+        let d = moepie_core::catalog::Discovery::read(p).map_err(|_| invalid())?;
+        let why = if d.best_in_family {
+            "best in family"
+        } else {
+            "not picked"
+        };
+        let exposed = list
+            .exposed
+            .iter()
+            .map(|m| &m.model.id)
+            .collect::<std::collections::HashSet<_>>();
+        let mut hidden = false;
+        for entry in &list.available {
+            let id = &entry.model.id;
+            if exposed.contains(id) {
+                out.push_str(&format!("  ✓ {}\n", safe(id)));
+            } else {
+                hidden = true;
+                out.push_str(&format!("  {} · {why}\n", safe(id)));
+            }
+        }
+        if hidden {
+            out.push_str(&format!("moepie provider models {} +<model>\n", p.id));
+        }
+    }
+    Ok(redact(p, out))
+}
+fn changed(old: &Provider, p: &Provider, args: &[String]) -> String {
+    let removed = old
+        .models
+        .iter()
+        .filter(|m| !p.models.contains(*m))
+        .map(|s| safe(s))
+        .collect::<Vec<_>>();
+    let replace = !p.models.is_empty() && !args.first().is_some_and(|s| s.starts_with(['+', '-']));
+    let action = if replace { "replaced" } else { "changed" };
+    let mut info = format!(
+        "exposed models {action}: {} → {}\n",
+        old.models.len(),
+        p.models.len()
+    );
+    if !removed.is_empty() {
+        info.push_str(&format!("- {}\n", removed.join(", ")));
+    }
+    if replace && !removed.is_empty() {
+        info.push_str(&format!("moepie provider models {} +<model>\n", p.id));
+    }
+    info
 }
 pub(super) fn lookup<'a>(set: &'a ProviderSet, id: &str) -> io::Result<&'a Provider> {
     set.get(id)
@@ -226,7 +323,7 @@ pub(super) fn run(ctx: &Context<'_>, words: &[String]) -> io::Result<String> {
         return network::test(ctx, &set, rest);
     }
     let Some((id, args)) = rest.split_first() else {
-        return Ok(show(lookup(&set, verb)?));
+        return details(ctx, lookup(&set, verb)?);
     };
     if verb == "add" {
         return add(ctx, &set, id, args);
@@ -242,14 +339,18 @@ pub(super) fn run(ctx: &Context<'_>, words: &[String]) -> io::Result<String> {
         ("models" | "refresh" | "fetch", []) => return network::refresh(ctx, old),
         ("models", _) => {
             picks(ctx, &mut p, args)?;
-            show(&p)
+            changed(old, &p, args) + &show(&p)
         }
         ("fallback", _) => fallback(ctx, &mut p, args)?,
         ("set", [_, ..]) => {
             if let Some(value) = fields::apply(&mut p, args)? {
                 p.select_icon(&ctx.root.join("v2"), value).map_err(error)?;
             }
-            format!("✓ saved {} ({})\n", safe(&p.name), p.id)
+            let mut msg = format!("✓ saved {} ({})\n", safe(&p.name), p.id);
+            if p.models != old.models {
+                msg.push_str(&changed(old, &p, &[]));
+            }
+            msg
         }
         ("key", [value]) => {
             fields::key(&mut p, value)?;

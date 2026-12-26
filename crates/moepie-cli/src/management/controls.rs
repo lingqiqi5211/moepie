@@ -189,8 +189,13 @@ fn budget(ctx: &Context<'_>, p: &mut Provider, args: &[&str]) -> io::Result<Stri
         let period = row["period"].as_str().ok_or_else(invalid)?;
         let usd = row["usd"].as_f64().ok_or_else(invalid)?;
         out.push(if let Some(s) = statuses.as_ref().and_then(|v| v.get(i)) {
+            let when = match period {
+                "day" => "today",
+                "week" => "this week",
+                _ => "this month",
+            };
             format!(
-                "${:.2} of ${usd:.2} per {period} · ${:.2} left",
+                "${:.2} of ${usd:.2} {when} · ${:.2} left (an estimate)",
                 s.cost,
                 s.cost_left()
             )
@@ -208,7 +213,9 @@ pub(super) fn run(
 ) -> io::Result<String> {
     let words = args.iter().map(String::as_str).collect::<Vec<_>>();
     let value = match (cmd, words.as_slice()) {
-        ("budget" | "budgets", args) => budget(ctx, p, args)?,
+        ("budget" | "budgets", args) => {
+            return Ok(format!("{} · {}\n", safe(&p.name), budget(ctx, p, args)?));
+        }
         ("first-token", [] | [_]) => {
             if let Some(s) = words.first() {
                 p.options.first_token_seconds = num(s.strip_suffix('s').unwrap_or(s), 600)?;

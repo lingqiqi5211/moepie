@@ -89,7 +89,7 @@ pub(super) fn announce(ctx: &Context<'_>, p: &Provider) -> String {
 pub(super) fn refresh(ctx: &Context<'_>, p: &Provider) -> io::Result<String> {
     let text = pull(ctx, p, 30)?;
     let set = ctx.providers()?;
-    Ok(text + &providers::show(set.get(&p.id).ok_or_else(unavailable)?))
+    Ok(text + &providers::details(ctx, set.get(&p.id).ok_or_else(unavailable)?)?)
 }
 pub(super) fn test(ctx: &Context<'_>, set: &ProviderSet, args: &[String]) -> io::Result<String> {
     let mut client = "";
@@ -111,6 +111,29 @@ pub(super) fn test(ctx: &Context<'_>, set: &ProviderSet, args: &[String]) -> io:
     }
     let (id, models) = words.split_first().ok_or_else(invalid)?;
     let p = providers::lookup(set, id)?;
+    if client == "claude-code" {
+        return Err(failure(
+            1,
+            "no Claude Code request has come through moepie yet. This version cannot capture Claude Code headers.",
+        ));
+    }
+    if models.is_empty()
+        && p.decision_base().is_some()
+        && !p.is_vertex()
+        && [
+            &p.endpoints.chat,
+            &p.endpoints.responses,
+            &p.endpoints.anthropic,
+            &p.endpoints.gemini,
+        ]
+        .into_iter()
+        .all(Option::is_none)
+    {
+        if !client.is_empty() {
+            return Err(invalid());
+        }
+        return pull(ctx, p, 30);
+    }
     let frame = ctx.frame()?;
     let probe = Probe {
         http: frame.connections.clients.as_ref(),
@@ -118,6 +141,7 @@ pub(super) fn test(ctx: &Context<'_>, set: &ProviderSet, args: &[String]) -> io:
         catalog: &frame.generation.catalog,
         groups: &frame.generation.groups,
         now: ctx.now,
+        client_headers: None,
     };
     let wait = Duration::from_secs(if models.is_empty() { 30 } else { 90 });
     let rows = runtime()?

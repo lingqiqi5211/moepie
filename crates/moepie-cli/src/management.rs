@@ -42,6 +42,9 @@ pub enum Commands {
         yes: bool,
     },
     /// Manage gateway credentials, scopes and spending limits.
+    #[command(
+        after_help = "gateway-key add NAME [--key VALUE | --key -]\ngateway-key issue --ttl DURATION [--name NAME] [--models CSV] [--accounts CSV] [--from ID] [--tokens N] [--cost USD] [--json]\ngateway-key issuer <id> [on|off]\ngateway-key limit ID [list|off|reset [N]|remove N|[add] day|week|month|Nd|Nh [--tokens N] [--cost USD] [--cache-reads]]"
+    )]
     GatewayKey {
         #[command(subcommand)]
         action: Option<keys::Action>,

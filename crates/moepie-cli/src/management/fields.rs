@@ -17,7 +17,13 @@ pub(super) fn get(map: &JsonFields, k: &str) -> Option<Value> {
     serde_json::from_str(map.get(k)?.get()).ok()
 }
 pub(super) fn key(p: &mut Provider, raw: &str) -> io::Result<()> {
-    if p.is_vertex() || p.account_only {
+    if p.is_vertex() {
+        return Err(crate::failure(
+            1,
+            "Vertex AI uses Google credentials. Use project= and credentials= to configure it.",
+        ));
+    }
+    if p.account_only {
         return Err(invalid());
     }
     let value = secret(raw)?;
@@ -29,6 +35,9 @@ pub(super) fn key(p: &mut Provider, raw: &str) -> io::Result<()> {
     Ok(())
 }
 pub(super) fn routing(v: &str) -> io::Result<String> {
+    if v.contains('/') && moepie_core::routes::groups::valid_routing(v.trim()) {
+        return Ok(v.trim().into());
+    }
     let value = v.trim().to_ascii_lowercase();
     Ok(match value.as_str() {
         "smart" | "default" | "auto" => "",
@@ -212,6 +221,14 @@ fn endpoint(p: &mut Provider, k: &str, v: &str) -> io::Result<()> {
                 .map_err(error)?;
             p.endpoints = local.endpoints;
             p.decide = local.decide;
+        }
+        "address"
+            if p.endpoints.chat.is_none()
+                && p.endpoints.responses.is_none()
+                && p.endpoints.anthropic.is_none()
+                && p.decide.is_none() =>
+        {
+            return Err(invalid());
         }
         "address" => p.at_address(v).map_err(error)?,
         "region" | "plan" => {

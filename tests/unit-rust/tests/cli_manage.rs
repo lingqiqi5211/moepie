@@ -304,7 +304,7 @@ async fn add_fetch_import_and_probe_use_only_the_selected_upstream() {
     let list = r#"{"data":[{"id":"alpha"},{"id":"beta"}]}"#;
     let upstream = server::Server::new([
         server::ok(list),
-        server::ok(r#"{"choices":[{"message":{"content":"pong"}}]}"#),
+        server::ok("data: {\"choices\":[{\"delta\":{\"content\":\"pong\"}}]}\n\n"),
         server::reply(401, r#"{"error":{"message":"synthetic-injected"}}"#),
         server::ok(r#"{"data":[{"id":"alpha"},{"id":"gamma"}]}"#),
         server::ok(list),
@@ -333,6 +333,12 @@ async fn add_fetch_import_and_probe_use_only_the_selected_upstream() {
             assert!(run(s.home(), &words.split_whitespace().collect::<Vec<_>>()).is_err());
             assert_eq!(fs::read(s.path("v2/providers.json")).unwrap(), before);
         }
+        let err = run(
+            s.home(),
+            &["provider", "test", "relay", "--as", "claude-code"],
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("no Claude Code request"));
         let probe = invoke(&s, "provider test relay --as=codex alpha");
         assert!(probe.contains("✓") && probe.contains("alpha"));
         let err = run(s.home(), &["provider", "test", "relay", "alpha"]).unwrap_err();
@@ -381,6 +387,9 @@ async fn add_fetch_import_and_probe_use_only_the_selected_upstream() {
             "get /v1/models"
         };
         assert!(request.starts_with(url));
+        if i == 1 {
+            assert!(request.contains("originator: codex_cli_rs"));
+        }
         assert!(request.contains(if i == 4 {
             "bearer synthetic-import"
         } else {
@@ -464,6 +473,106 @@ fn icons_wait_for_validation_and_unreadable_files_stay_intact() {
     assert_eq!(
         fs::read(s.path("v2/providers.json")).unwrap(),
         b"broken synthetic-private"
+    );
+}
+
+#[test]
+fn provider_options_survive_one_edit_and_reset_without_wiping_other_fields() {
+    let s = fixture();
+    seed(&s);
+    let cmd = |args: &str| invoke(&s, &format!("provider set relay {args}"));
+    cmd(
+        "responses=https://relay.example/v1 compaction=native header.X-Request=abc access.secret=synthetic-secret balance.token=synthetic-token balance.method=post ua=pass prompt=on codex=as-sent context=2m strategy=plugin/Algo",
+    );
+    let store = providers(&s);
+    let set = store.snapshot();
+    let p = set.get("relay").unwrap();
+    assert!(p.options.pass_user_agent && p.options.native_compaction);
+    let v = serde_json::to_value(p).unwrap();
+    assert_eq!(v["routing"]["routing"], "plugin/Algo");
+    assert_eq!(v["accounts"]["balanceMethod"], "POST");
+    assert_eq!(v["transport"]["codexAsSent"], true);
+    assert_eq!(v["transport"]["promptAsWritten"], true);
+    assert_eq!(v["discovery"]["contexts"]["*"], 2_000_000);
+    let out = invoke(&s, "provider relay");
+    assert!(!out.contains("synthetic-secret") && !out.contains("synthetic-token"));
+    cmd(
+        "context= header.x-request= compaction=magpie user-agent=default prompt=off codex=off additional-tools=default balance.method=get",
+    );
+    let set = store.reload().unwrap();
+    let p = set.get("relay").unwrap();
+    assert!(!p.options.pass_user_agent && !p.options.native_compaction);
+    assert!(p.headers.is_empty());
+    let v = serde_json::to_value(p).unwrap();
+    assert_eq!(v["discovery"]["contexts"], serde_json::json!({}));
+    assert_eq!(v["accounts"]["balanceMethod"], "");
+    assert_eq!(v["accounts"]["secretAccessKey"], "synthetic-secret");
+    assert_eq!(v["transport"]["additionalTools"], false);
+    assert_eq!(v["transport"]["additionalToolsOff"], false);
+    assert!(invoke(&s, "provider budgets relay").contains("no budget"));
+    assert!(invoke(&s, "provider budget relay day 5").contains("$5.00 today"));
+    assert!(invoke(&s, "provider budget relay month $10").contains("$10.00 this month"));
+    assert!(!invoke(&s, "provider budget relay month off").contains("this month"));
+}
+
+#[test]
+fn vertex_and_local_addresses_do_not_expose_credential_files() {
+    let s = fixture();
+    let store = providers(&s);
+    let mut v = ProviderSettings::from_preset("google-vertex", None).unwrap();
+    v.discovery.insert(
+        "vertex".into(),
+        serde_json::value::to_raw_value(&serde_json::json!({"project":"my-project"})).unwrap(),
+    );
+    store.insert(v).unwrap();
+    let cmd = |args: &str| invoke(&s, &format!("provider {args}"));
+    assert!(invoke(&s, "presets").contains("provider add google-vertex project="));
+    assert!(cmd("google-vertex").contains("project my-project"));
+    cmd("set google-vertex location=us credentials=synthetic-file");
+    let p = store
+        .reload()
+        .unwrap()
+        .get("google-vertex")
+        .unwrap()
+        .vertex()
+        .unwrap()
+        .unwrap();
+    assert_eq!(p.location, "us");
+    assert!(Path::new(&p.credentials).is_absolute());
+    assert!(!cmd("google-vertex").contains("synthetic-file"));
+    for field in [
+        "key=synthetic-value",
+        "url=https://relay.example",
+        "region=mars",
+    ] {
+        assert!(run(s.home(), &["provider", "set", "google-vertex", field]).is_err());
+    }
+    store
+        .insert(ProviderSettings::from_preset("lmstudio", None).unwrap())
+        .unwrap();
+    cmd("set lmstudio address=127.0.0.1:9");
+    assert_eq!(
+        store
+            .reload()
+            .unwrap()
+            .get("lmstudio")
+            .unwrap()
+            .endpoints
+            .chat
+            .as_deref(),
+        Some("http://127.0.0.1:9/v1")
+    );
+    cmd("set lmstudio address=");
+    assert_eq!(
+        store
+            .reload()
+            .unwrap()
+            .get("lmstudio")
+            .unwrap()
+            .endpoints
+            .chat
+            .as_deref(),
+        Some("http://localhost:1234/v1")
     );
 }
 
