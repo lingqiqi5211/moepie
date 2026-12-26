@@ -24,7 +24,8 @@ mod headers;
 mod vendor;
 use crate::vendor::{Vendor, ark_beijing, azure, openai_api, openai_api_domain};
 pub use headers::{
-    Auth, LITE, bili_header, both_refused, claude_header, codex_header, coding_refused,
+    Auth, LITE, bili_header, both_refused, claude_header, codex_header, codex_login_header,
+    coding_refused,
 };
 pub use vendor::Rules;
 

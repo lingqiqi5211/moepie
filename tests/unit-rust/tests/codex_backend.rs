@@ -275,6 +275,74 @@ fn native_and_api() {
 }
 
 #[test]
+fn replacing_login_drops_only_account_state() {
+    let mut h = headers();
+    let private = [
+        "x-oai-attestation",
+        "x-codex-turn-state",
+        "x-openai-codex-luna-reserve",
+        "x-openai-actor-authorization",
+        "x-openai-authorization",
+        "x-codex-token",
+        "relay-cookie-id",
+        "my-secret-suffix",
+        "custom-api-key-v2",
+    ];
+    for k in private {
+        h.insert(k, "private".parse().unwrap());
+    }
+    h.insert("custom-public", "ok".parse().unwrap());
+    let c = candidate("codex");
+    let l = login();
+    for on in [None, Some((&c, &l))] {
+        let p = relay(relay_input(&h, "/misc"), vec![], on).unwrap();
+        let a = p.request.headers();
+        for name in private {
+            assert_eq!(a.get(name), on.is_none().then(|| &h[name]), "{name}");
+            assert!(!moepie_protocol::quirks::codex_header(name));
+        }
+        assert_eq!(a["custom-public"], "ok");
+        assert_eq!(
+            a["authorization"],
+            if on.is_some() {
+                "Bearer example"
+            } else {
+                "Bearer own"
+            }
+        );
+        assert_eq!(a.get_all("x-codex-foo").iter().count(), 2);
+    }
+}
+#[test]
+fn relay_rejects_ambiguous_paths() {
+    let h = headers();
+    for path in [
+        "/foo/..%2f..%2Fusage",
+        "/x%2Fy",
+        "/x%5cy",
+        "/x%5Cy",
+        "/x%252f",
+        "/models\t",
+        "/responses\n",
+        "/a\rb",
+        "/a\0b",
+        "/a\x7fb",
+    ] {
+        assert!(
+            matches!(
+                relay(relay_input(&h, path), vec![], None),
+                Err(Error::Address)
+            ),
+            "{path:?}"
+        );
+    }
+    let p = relay(relay_input(&h, "/a%20b"), vec![], None).unwrap();
+    assert_eq!(
+        p.request.url().as_str(),
+        format!("{BASE}/a%20b?key=a%2Fb&x=1")
+    );
+}
+#[test]
 fn backend_list_always_requests_full_metadata() {
     let mut h = headers();
     h.insert("if-none-match", "old+magpie-tag".parse().unwrap());

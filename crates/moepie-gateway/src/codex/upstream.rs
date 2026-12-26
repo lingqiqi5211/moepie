@@ -172,10 +172,15 @@ pub fn relay(
     mut body: Vec<u8>,
     on: Option<(&Candidate, &Login<'_>)>,
 ) -> Result<Prepared, Error> {
-    let api = api_key(r.headers) && r.rest != "/models";
-    if !r.rest.starts_with('/') || r.rest.contains(['?', '#', '\\']) || r.query.contains('#') {
+    if !r.rest.starts_with('/')
+        || r.rest.contains(['?', '#', '\\'])
+        || r.query.contains('#')
+        || r.rest.chars().chain(r.query.chars()).any(char::is_control)
+        || moepie_core::providers::encoded_separator(r.rest)
+    {
         return Err(Error::Address);
     }
+    let api = api_key(r.headers) && r.rest != "/models";
     let base = if api { API } else { BASE };
     let mut url = Url::parse(&format!("{base}{}", r.rest)).map_err(|_| Error::Address)?;
     if !url.as_str().starts_with(&format!("{base}/")) {
@@ -188,6 +193,9 @@ pub fn relay(
     let h = req.headers_mut();
     for (k, v) in r.headers {
         let name = k.as_str();
+        if on.is_some() && quirks::codex_login_header(name) {
+            continue;
+        }
         if matches!(name, "content-type" | "content-encoding")
             || !frames::reserved(name) && !matches!(name, PIN | "accept-encoding" | "x-api-key")
         {
@@ -212,9 +220,7 @@ pub fn relay(
             return Err(Error::Credential);
         }
         account = &c.row.key;
-        let h = req.headers_mut();
-        h.remove(header::COOKIE);
-        sign(h, login, &body)?;
+        sign(req.headers_mut(), login, &body)?;
     }
     prepare(req, body, account, false)
 }

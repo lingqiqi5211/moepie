@@ -108,6 +108,26 @@ fn vertex_paths() {
         Err(moepie_core::providers::vertex::VertexError::Address)
     ));
     assert!(outside.headers().is_empty());
+    let send = |c: &Candidate, model: &str| {
+        vertex::prepare(
+            c,
+            "example",
+            vertex::Input {
+                model,
+                path: "",
+                stream: false,
+                ids: Default::default(),
+            },
+            b"{}".to_vec(),
+        )
+    };
+    assert!(matches!(send(&c, "gemini%2fother"), Err(Error::Address)));
+    let mut bad = candidate("");
+    bad.provider = c.provider.clone();
+    Arc::make_mut(&mut bad.provider)
+        .headers
+        .insert("bad key".into(), "bad".into());
+    assert!(matches!(send(&bad, "gemini"), Err(Error::Header)));
     for (model, wire, path) in [
         (
             "gemini-3-flash",

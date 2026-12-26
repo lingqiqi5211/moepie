@@ -220,17 +220,21 @@ fn session_id(seed: &str) -> String {
 /// Marks a Codex request in the Responses Lite shape, which only OpenAI reads.
 pub const LITE: &str = "x-openai-internal-codex-responses-lite";
 
-/// Identity supplied by a Codex client using an API key relay. Never
-/// project account credentials or state from a previous upstream turn.
-pub fn codex_header(k: &str) -> bool {
-    if ["authorization", "api-key", "cookie", "token", "secret"]
+/// A lower-case header name tied to the login that supplied it.
+pub fn codex_login_header(k: &str) -> bool {
+    ["authorization", "api-key", "cookie", "token", "secret"]
         .iter()
         .any(|s| k.contains(s))
         || matches!(
             k,
-            "x-openai-codex-luna-reserve" | "x-codex-turn-state" | "x-openai-attestation"
+            "x-openai-codex-luna-reserve" | "x-codex-turn-state" | "x-oai-attestation"
         )
-    {
+}
+
+/// Identity supplied by a Codex client using an API key relay. Never
+/// project account credentials or state from a previous upstream turn.
+pub fn codex_header(k: &str) -> bool {
+    if codex_login_header(k) {
         return false;
     }
     matches!(

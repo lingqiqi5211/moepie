@@ -7,7 +7,7 @@ use moepie_core::{
     catalog::nearest_effort,
     providers::{
         Conversation,
-        vertex::{Vertex, VertexClient},
+        vertex::{Vertex, VertexClient, VertexError},
     },
 };
 use moepie_protocol::{Protocol, ir, quirks::vertex};
@@ -38,7 +38,10 @@ pub fn prepare(
     let mut request = vertex
         .request(input.model, input.path, input.stream, body)
         .map_err(|_| Error::Body)?;
-    VertexClient::prepare(provider, &mut request, input.ids).map_err(|_| Error::Header)?;
+    VertexClient::prepare(provider, &mut request, input.ids).map_err(|error| match error {
+        VertexError::Address => Error::Address,
+        _ => Error::Header,
+    })?;
     request
         .headers_mut()
         .insert("authorization", bearer(token)?);
