@@ -43,6 +43,7 @@ mod host;
 pub use host::SystemHost;
 mod ledger;
 mod locate;
+mod policy;
 mod provider;
 mod rollback;
 mod tree;
@@ -93,12 +94,28 @@ pub trait Step {
     fn check(&self, source: &Path) -> Result<u64>;
     fn install(&self, source: &Path, v2: &Path) -> Result<()>;
     fn verify(&self, v2: &Path) -> Result<()>;
+    /// Steps with a report can also explain decisions during a dry run.
+    fn preview(&self, source: &Path, _notes: &mut Vec<String>) -> Result<u64> {
+        self.check(source)
+    }
+    fn stage(&self, source: &Path, v2: &Path, _progress: &dyn Progress) -> Result<()> {
+        self.install(source, v2)
+    }
+    /// Complete an earlier release's upgrade, if this step owns missing files.
+    fn supplement(
+        &self,
+        _job: &Migration<'_>,
+        _root: &Path,
+        _check: bool,
+    ) -> Result<Option<String>> {
+        Ok(None)
+    }
 }
 
 /// Register this slice as `Migration::steps` for startup and explicit imports.
 /// The caller still supplies all locations and host operations.
 pub fn standard_steps() -> &'static [&'static dyn Step] {
-    &[]
+    &[&policy::Policy]
 }
 
 pub struct Credential {

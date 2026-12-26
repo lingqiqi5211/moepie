@@ -16,17 +16,26 @@ pub(super) type Links = BTreeMap<String, BTreeMap<String, String>>;
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct File {
+pub(super) struct File {
     providers: Option<Vec<Raw>>,
+    pub(super) groups: Option<Vec<Raw>>,
+    #[serde(rename = "groupOrder")]
+    pub(super) group_order: Option<Vec<String>>,
+    #[serde(rename = "autoGroupSkip")]
+    pub(super) auto_group_skip: Option<Vec<String>>,
+    #[serde(rename = "noAutoGroups")]
+    pub(super) no_auto_groups: Option<bool>,
     order: Option<Vec<String>>,
     deleted: Option<Raw>,
 }
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-struct Settings {
+pub(super) struct Settings {
     usage_cleared: Option<Vec<Clear>>,
-    port: Option<i64>,
+    pub(super) port: Option<i64>,
     lang: Option<String>,
+    #[serde(flatten)]
+    pub(super) other: BTreeMap<String, Value>,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -49,7 +58,7 @@ pub(super) struct Converted {
     pub keys: usize,
 }
 
-fn read<T: serde::de::DeserializeOwned + Default>(
+pub(super) fn read<T: serde::de::DeserializeOwned + Default>(
     root: &Path,
     name: &str,
     notes: &mut Vec<String>,
@@ -71,7 +80,7 @@ fn read<T: serde::de::DeserializeOwned + Default>(
             .strip_prefix(b"\xef\xbb\xbf")
             .unwrap_or(&bytes)
             .trim_ascii();
-        let valid = if name == "caller-keys.json" {
+        let valid = if matches!(name, "caller-keys.json" | "oidc-rules.json") {
             data.starts_with(b"[") || data == b"null"
         } else {
             data.starts_with(b"{")
@@ -98,7 +107,7 @@ pub(super) fn convert(root: &Path) -> Result<Converted> {
     }) {
         return Err(Error::Config);
     }
-    let _: Option<Vec<Fields>> = read(root, "caller-keys.json", &mut notes)?;
+    let _: Option<Vec<Raw>> = read(root, "caller-keys.json", &mut notes)?;
     let mut set = ProviderSet {
         version: ProviderSet::VERSION,
         providers: vec![],

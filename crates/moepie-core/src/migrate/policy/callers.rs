@@ -1,0 +1,226 @@
+use super::*;
+use crate::{
+    access::{Key, Record},
+    budget::{Limit, Limits},
+};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+struct Legacy {
+    id: String,
+    name: String,
+    secret: String,
+    off: bool,
+    lan: bool,
+    browser: bool,
+    issues: bool,
+    quotas: bool,
+    issuer: String,
+    expires: Option<String>,
+    models: Option<Vec<String>>,
+    accounts: Option<Vec<String>>,
+    limit: Option<Limit>,
+    more_limits: Option<Vec<Limit>>,
+    #[serde(rename = "masked")]
+    _masked: Option<String>,
+}
+
+impl Legacy {
+    fn record(self, links: &Links, sharing_id: &str) -> Option<Record> {
+        let expires = match self.expires.as_deref() {
+            None | Some("0001-01-01T00:00:00Z") => None,
+            Some(text) => Some(text.parse().ok()?),
+        };
+        let caps: Vec<_> = self
+            .limit
+            .into_iter()
+            .chain(self.more_limits.unwrap_or_default())
+            .collect();
+        let limits = Limits::new(caps.iter().copied()).ok()?;
+        // The store rounds costs. Never round a positive cap up or down to zero.
+        if caps
+            .iter()
+            .filter(|c| c.tokens > 0 || c.cost > 0.)
+            .map(|c| c.cost)
+            .ne(limits.as_slice().iter().map(|c| c.cost))
+        {
+            return None;
+        }
+        let mut accounts = self.accounts.unwrap_or_default();
+        for account in &mut accounts {
+            let (provider, id) = account.split_once('/')?;
+            if let Some(new_id) = links
+                .get(&provider.to_lowercase())
+                .and_then(|map| map.get(&id.to_lowercase()))
+            {
+                *account = format!("{provider}/{new_id}");
+            }
+        }
+        let key = Key {
+            lan: self.lan || self.id == sharing_id,
+            id: self.id,
+            name: if self.name.trim().is_empty() {
+                "Imported".into()
+            } else {
+                self.name.trim().into()
+            },
+            off: self.off,
+            browser: self.browser,
+            issues: self.issues,
+            quotas: self.quotas,
+            issuer: self.issuer,
+            expires,
+            models: self.models.unwrap_or_default(),
+            accounts,
+            limits,
+            masked: String::new(),
+        };
+        let record = Record {
+            key,
+            secret: self.secret,
+        };
+        KeyStore::valid_import(&record).then_some(record)
+    }
+}
+
+// Count conflicts before selecting any credentials. Keeping even the first
+// active could grant a child's permissions to another issuer with the same ID.
+#[derive(Default)]
+struct Seen {
+    ids: HashSet<String>,
+    repeated: HashSet<String>,
+    secrets: HashSet<String>,
+    conflicts: HashSet<String>,
+    sharing: usize,
+}
+struct Item<'a> {
+    raw: &'a RawValue,
+    secret: String,
+    record: Option<Record>,
+}
+impl Seen {
+    fn read<'a>(&mut self, raw: &'a RawValue, links: &Links, sharing_id: &str) -> Item<'a> {
+        let value = serde_json::from_str::<serde_json::Value>(raw.get()).unwrap_or_default();
+        let field = |name: &str| value.get(name).and_then(|v| v.as_str()).unwrap_or_default();
+        let id = field("id");
+        let secret = field("secret").to_owned();
+        if !self.ids.insert(id.into()) {
+            self.repeated.insert(id.into());
+        }
+        if !self.secrets.insert(secret.clone()) {
+            self.conflicts.insert(secret.clone());
+        }
+        if value["lan"] == true || !sharing_id.is_empty() && id == sharing_id {
+            self.sharing += 1;
+        }
+        let record = serde_json::from_str::<Legacy>(raw.get())
+            .ok()
+            .and_then(|key| key.record(links, sharing_id));
+        Item {
+            raw,
+            record,
+            secret,
+        }
+    }
+    fn unique(&self, record: &Record) -> bool {
+        !self.repeated.contains(&record.key.id)
+            && !self.conflicts.contains(&record.secret)
+            && (!record.key.lan || self.sharing == 1)
+    }
+    fn deny(&mut self, index: usize, secret: String) -> Option<Record> {
+        // Custom keys must remain *known* to local requests. A missing record
+        // could turn a rejected credential into a keyless local request.
+        if !self.secrets.remove(&secret) {
+            return None;
+        }
+        let mut id = format!("disabled-{index}");
+        while !self.ids.insert(id.clone()) {
+            id.push('-');
+        }
+        Legacy {
+            id,
+            secret,
+            off: true,
+            name: "Invalid import".into(),
+            expires: None,
+            ..Default::default()
+        }
+        .record(&Links::new(), "")
+    }
+}
+
+fn sharing(old: &provider::Settings, seen: &Seen, id: &str) -> Result<Option<Record>> {
+    if seen.sharing != 0
+        || !id.is_empty()
+        || !settings::field(old, "lan")?.is_some_and(|v| v == true)
+    {
+        return Ok(None);
+    }
+    let Some(secret) = settings::field(old, "lanKey")?
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty() && !s.starts_with("sk-magpie-revoked-"))
+    else {
+        return Ok(None);
+    };
+    let digest = format!("{:x}", Sha256::digest(secret.as_bytes()));
+    let id = format!("lan-{}", &digest[..24]);
+    if seen.ids.contains(&id) || seen.secrets.contains(secret) {
+        return Ok(None);
+    }
+    Ok(Legacy {
+        id,
+        secret: secret.into(),
+        name: "Magpie".into(),
+        lan: true,
+        ..Default::default()
+    }
+    .record(&Links::new(), ""))
+}
+
+pub(super) fn convert(
+    source: &Path,
+    old: provider::Settings,
+    links: &Links,
+    out: &mut Output,
+) -> Result<()> {
+    let raw: Option<Vec<Box<RawValue>>> =
+        provider::read(source, "caller-keys.json", &mut out.notes)?;
+    let id = match settings::field(&old, "lanKeyId")? {
+        None | Some(serde_json::Value::Null) => "",
+        Some(value) => value.as_str().ok_or(Error::Config)?,
+    };
+    let mut seen = Seen::default();
+    let items: Vec<_> = raw
+        .iter()
+        .flatten()
+        .map(|v| seen.read(v, links, id))
+        .collect();
+    let fallback = sharing(&old, &seen, id)?;
+    let mut records = vec![];
+    for (i, item) in items.into_iter().enumerate() {
+        if let Some(record) = item.record.filter(|r| seen.unique(r)) {
+            records.push(record);
+        } else {
+            out.isolate(
+                "caller",
+                i,
+                item.raw,
+                "ambiguous key, invalid or unknown restriction",
+            );
+            records.extend(seen.deny(i, item.secret));
+        }
+    }
+    records.extend(fallback);
+    out.notes.push(format!(
+        "Gateway keys: {} records. Caller and issuer usage IDs retained for valid keys.",
+        records.len()
+    ));
+    out.files.insert(
+        access::FILE_NAME.into(),
+        KeyStore::import_bytes(records).map_err(|_| Error::Config)?,
+    );
+    Ok(())
+}

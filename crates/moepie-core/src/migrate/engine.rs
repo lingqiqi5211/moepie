@@ -29,7 +29,7 @@ pub(super) const GUARDS: [(&str, &[u8]); 2] = [
 pub(super) const CREDENTIALS: [&str; 3] = ["logins.json", "plugin-auth.json", "mcp-signins.json"];
 const RUNTIME: &str = ".moepie-runtime";
 const GATE: &str = ".moepie-runtime/gate";
-const RECEIPT: &str = "v2/migration.json";
+pub(super) const RECEIPT: &str = "v2/migration.json";
 const LOG: &str = "usage.jsonl";
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -39,6 +39,8 @@ pub(super) struct Receipt {
     pub manifest: String,
     pub startup_hash: String,
     pub provider_hash: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub policy: std::collections::BTreeMap<String, String>,
     pub log: bool,
 }
 #[derive(Serialize, Deserialize)]
@@ -163,7 +165,7 @@ fn one_volume(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn lock(root: &Path) -> Result<FileLock> {
+pub(super) fn lock(root: &Path) -> Result<FileLock> {
     let path = sibling(root, ".moepie-upgrade.lock")?;
     exists(&path)?;
     FileLock::take(&path, Duration::ZERO)
@@ -182,7 +184,7 @@ impl Preview {
         let c = &self.config;
         let u = &self.counts;
         format!(
-            "Providers: {}. Keys: {}. Isolated: {}.\nUsage: {} records, {} bad lines skipped. Input {}, output {}, cache read {}, cache write {}, recorded cost {} USD ({} priced).\nPreserved in place: settings, groups, gateway keys (8b), sign-ins (T2-2), plugins (T2-1), agent state, profiles and library (T4), discovery, quotas and other files. Rebuildable caches excluded.\n{}",
+            "Providers: {}. Keys: {}. Isolated: {}.\nUsage: {} records, {} bad lines skipped. Input {}, output {}, cache read {}, cache write {}, recorded cost {} USD ({} priced).\nPreserved in place: public settings, legacy originals, sign-ins (T2-2), plugins (T2-1), agent state, profiles and library (T4), discovery, quotas and other files. Rebuildable caches excluded.\n{}",
             c.providers,
             c.keys,
             c.disabled.len(),
@@ -214,7 +216,7 @@ impl Migration<'_> {
         for name in CREDENTIALS {
             exists(&root.join(name))?;
         }
-        let config = provider::convert(root)?;
+        let mut config = provider::convert(root)?;
         let counts = ledger::scan(root, None, &config, self.progress)?;
         // One full copy, then the log once more and as an indexed database.
         let mut required = tree::size(&files)
@@ -222,7 +224,7 @@ impl Migration<'_> {
             .saturating_add(counts.calls.saturating_mul(2048))
             .saturating_add(16 << 20);
         for step in self.steps {
-            required = required.saturating_add(step.check(root)?);
+            required = required.saturating_add(step.preview(root, &mut config.notes)?);
         }
         if self.host.available(root)? < required {
             return Err(Error::Space);
@@ -376,6 +378,7 @@ impl Migration<'_> {
             manifest: tree::hash(&manifest)?,
             startup_hash: tree::hash(&startup)?,
             provider_hash: String::new(),
+            policy: Default::default(),
             log: tx.log,
         })
     }
@@ -479,8 +482,9 @@ impl Migration<'_> {
             tree::stream(&source.join(LOG), &v2.join(LOG), p)?;
         }
         for step in self.steps {
-            step.install(source, &v2)?;
+            step.stage(source, &v2, p)?;
         }
+        receipt.policy = policy::hashes(&v2)?;
         tree::put(&work.join(RECEIPT), &json(&receipt)?, p)?;
         tree::put(&v2.join("migration.txt"), report.as_bytes(), p)?;
         tree::directory(&work.join(RUNTIME), p)?;
@@ -570,6 +574,11 @@ impl Upgrade for Migration<'_> {
             let _: Receipt = load(&root.join(RECEIPT))?;
             if !exists(&root.join(PENDING))? {
                 return Err(Error::Conflict);
+            }
+            for step in self.steps {
+                if let Some(report) = step.supplement(self, &root, check_only)? {
+                    return Ok(report);
+                }
             }
             return Ok("Already upgraded.\n".into());
         }

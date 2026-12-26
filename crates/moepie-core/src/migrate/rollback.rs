@@ -37,7 +37,7 @@ fn saved_manifest(snapshot: &Path, receipt: &Receipt) -> Result<Manifest> {
 }
 
 /// The legacy files of the snapshot, checked before the current tree moves.
-fn original(root: &Path, receipt: &Receipt) -> Result<(PathBuf, Manifest)> {
+pub(super) fn original(root: &Path, receipt: &Receipt) -> Result<(PathBuf, Manifest)> {
     let snapshot = adjacent(root, "0.1.x", &receipt.id)?;
     validate(&snapshot)?;
     saved_startup(&snapshot, receipt)?;
@@ -59,7 +59,15 @@ fn changed(
     if !exists(&providers)? || tree::hash(&providers)? != receipt.provider_hash {
         kept.push("v2/providers.json");
     }
+    for name in policy::FILES {
+        let path = moved.join(name);
+        let hash = exists(&path)?.then(|| tree::hash(&path)).transpose()?;
+        if hash.as_ref() != receipt.policy.get(name) {
+            kept.push(name);
+        }
+    }
     for name in [
+        "oidc-rules.json",
         "providers.json",
         "settings.json",
         "caller-keys.json",
@@ -98,7 +106,7 @@ impl Outcome {
             ),
         };
         format!(
-            "Rollback complete. Preserved current data beside the original in moepie-0.2.x-{id}. Changed configuration left there: {kept}. Newer credential files: {}. Usage bytes carried back: {}.{exported}{lost} Permanent private snapshot retained.\n",
+            "Rollback complete. Preserved current data beside the original in moepie-0.2.x-{id}. Changed configuration left there: {kept}. Public settings return to their snapshot because only usage and newer credentials carry forward. Newer credential files: {}. Usage bytes carried back: {}.{exported}{lost} Permanent private snapshot retained.\n",
             self.updated, self.added
         )
     }

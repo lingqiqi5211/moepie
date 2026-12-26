@@ -156,7 +156,11 @@ impl KeyStore {
         validate(std::slice::from_ref(record)).is_ok()
     }
     pub(crate) fn import_bytes(keys: Vec<Record>) -> Result<Vec<u8>, Error> {
-        encode(Document { version: 1, generation: String::new(), keys })
+        encode(Document {
+            version: 1,
+            generation: String::new(),
+            keys,
+        })
     }
     pub fn create(path: &Path) -> Result<Self, Error> {
         let path = files::target(path).map_err(io)?;
