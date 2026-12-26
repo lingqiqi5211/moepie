@@ -33,6 +33,8 @@ mod ledger;
 mod memory;
 #[path = "run/patience.rs"]
 mod patience;
+#[path = "run/review.rs"]
+mod review;
 #[path = "run/runtime.rs"]
 mod runtime;
 
@@ -309,6 +311,8 @@ impl Rig {
                 {"id":"team","routing":"order","members":["a/m","b/m","a/n"]},
                 {"id":"class","routing":"order","members":["a/m","b/m"],"classifier":"a/n","rules":[{"intent":"write code","use":"b/m","useEffort":"high"}]},
                 {"id":"keep","routing":"order","members":["a/m","b/m"],"affinity":"session"},
+                {"id":"summary","routing":"order","affinity":"session","members":["a/m","b/m"],"rules":[{"compact":true,"use":"b/m"}]},
+                {"id":"strict","routing":"order","affinity":"strict","members":["a/m","b/m"]},
                 {"id":"room","routing":"order","members":["a/n","b/m"]},
                 {"id":"fixed","routing":"order","members":["b/m:low","a/m"],"rules":[{"tokens":1,"use":"b/m","useEffort":"high"}]},
                 {"id":"rotate","routing":"rotate","members":["a/m","b/m"]},

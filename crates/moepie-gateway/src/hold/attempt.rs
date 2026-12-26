@@ -72,7 +72,19 @@ pub(super) async fn start(
                 }
                 let (e, problem) = a.observe(&b);
                 a.output.extend_from_slice(&b);
-                if a.rules.codec && a.rules.last && a.reader.declared_stream && !a.rules.whole {
+                // A normal first event, including a successful safety stop, can
+                // pass immediately. An explicit upstream error still needs routing.
+                if a.rules.codec
+                    && a.rules.last
+                    && a.reader.declared_stream
+                    && !a.rules.whole
+                    && (problem.is_none()
+                        || problem == Some(Failed::Refused)
+                            && e.content.stop
+                            && !matches!(e.kind.as_str(), "error" | "response.failed")
+                            && e.value.get("error").is_none())
+                    && e.has_data
+                {
                     a.reader.stop_comments();
                     return a.pass(true);
                 }

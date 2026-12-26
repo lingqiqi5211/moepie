@@ -211,7 +211,7 @@ impl Request {
             let target = prepared.backend.url();
             let vendor = Vendor::from_host(target.host_str().unwrap_or_default());
             self.begin(&c, &model.upstream, prepared.body.len());
-            let rules = self.rules(&c, dest, vendor, (&ask, order.last()));
+            let rules = self.rules(&c, dest, vendor, (&ask, order.final_lane(&c)));
             let up = prepared
                 .backend
                 .send(
