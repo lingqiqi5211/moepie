@@ -206,7 +206,9 @@ pub(super) async fn call(
         return error(StatusCode::BAD_REQUEST, "invalid request".into());
     };
     match method {
-        "countTokens" => count(&body),
+        "countTokens" => {
+            crate::own::disabled::count(&g.pin(), model, Gemini).unwrap_or_else(|| count(&body))
+        }
         "streamGenerateContent" => stream(g, headers, &body, model).await,
         "generateContent" => chat::generate(g, ask(&headers, &body, model, false), None).await,
         _ => error(StatusCode::NOT_FOUND, "unknown method".into()),

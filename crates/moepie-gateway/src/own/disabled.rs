@@ -18,6 +18,30 @@ pub enum Check<'a> {
     Codex(&'a str),
     Resolved(&'a str, &'a str),
 }
+fn policy(frame: &crate::live::Frame) -> Policy<'_> {
+    let generation = &frame.generation;
+    Policy {
+        preferences: Some(&generation.settings.preferences),
+        all: &generation.catalog,
+        groups: &generation.groups,
+    }
+}
+pub(crate) fn check_load(frame: &crate::live::Frame, model: &str) -> Option<Response> {
+    policy(frame).refusal(Check::Requested(model), Protocol::Responses)
+}
+pub(crate) fn count(
+    frame: &crate::live::Frame,
+    model: &str,
+    protocol: Protocol,
+) -> Option<Response> {
+    policy(frame).refusal(Check::Count(model), protocol)
+}
+pub(crate) fn check(frame: &crate::live::Frame, ask: crate::chat::Ask<'_>) -> Option<Response> {
+    if ask.purpose == crate::chat::Purpose::Count {
+        return count(frame, ask.model, ask.protocol);
+    }
+    policy(frame).refusal(Check::Requested(ask.model), ask.protocol)
+}
 impl Policy<'_> {
     pub fn denied(&self, check: Check<'_>) -> Option<&'static str> {
         let id = match check {

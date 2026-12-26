@@ -182,6 +182,9 @@ pub(super) async fn infer(
             purpose: Purpose::Generate,
         };
         let frame = g.pin();
+        if let Some(r) = crate::own::disabled::check(&frame, ask) {
+            return r;
+        }
         crate::run::serve(g, frame, ask, pending, alive).await
     };
     crate::run::opening(client, comments, Box::pin(work)).await
@@ -215,6 +218,9 @@ pub(super) async fn generate(
     pending: Option<crate::history::Pending>,
 ) -> Response {
     let frame = g.pin();
+    if let Some(r) = crate::own::disabled::check(&frame, ask) {
+        return r;
+    }
     crate::run::serve(g, frame, ask, pending, Default::default()).await
 }
 

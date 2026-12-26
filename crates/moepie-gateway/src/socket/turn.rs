@@ -114,6 +114,9 @@ impl Session {
             }
         };
         if matches!(q.field("generate"), Some("false" | "null")) {
+            if let Some(r) = crate::own::disabled::check_load(&g.pin(), &field(&q, "model")) {
+                return self.relay(r, &mut Output::default()).await;
+            }
             return self.warmup(&q, items).await;
         }
         let caller = crate::recall::caller(&client.headers);
