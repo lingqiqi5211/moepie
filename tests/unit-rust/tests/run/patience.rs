@@ -18,16 +18,18 @@ async fn advance(d: Duration) {
     tokio::time::advance(d + Duration::from_millis(2)).await;
     tokio::task::yield_now().await;
 }
-async fn until(check: impl Fn() -> bool) {
-    for _ in 0..20000 {
-        if check() {
-            return;
-        }
+pub(super) async fn until(check: impl Fn() -> bool) {
+    // Tokio time stays paused while the OS and SQLite worker catch up.
+    let start = std::time::Instant::now();
+    while !check() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "condition timed out"
+        );
         tokio::task::yield_now().await;
     }
-    panic!("condition did not become true under the paused clock");
 }
-async fn waiting(r: &Rig, n: usize) {
+pub(super) async fn waiting(r: &Rig, n: usize) {
     until(|| r.keys().len() == n && r.gateway.admission().lanes().values().all(|l| l.busy == 0))
         .await;
     assert_eq!(r.gateway.trace().busy().requests, 1);

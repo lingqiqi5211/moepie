@@ -158,12 +158,7 @@ async fn cancelled_stream_retries_once_even_after_disconnect() {
         .unwrap();
     assert!(String::from_utf8_lossy(&response.chunk().await.unwrap().unwrap()).contains("hello"));
     drop(response);
-    for _ in 0..20000 {
-        if r.gateway.trace().busy().requests == 0 {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    super::patience::until(|| r.gateway.trace().busy().requests == 0).await;
     r.idle();
     assert_eq!(limited(&r, &url).await, 503);
     assert_eq!(holds(&db), 2);

@@ -19,12 +19,63 @@ async fn first_event_error_is_not_a_success() {
     let r = Rig::configured(&[busy], |p| p[1].options.patience_seconds = -1, false).await;
     body["model"] = "b/m".into();
     let reply = r.post(CHAT, body).await;
-    assert!(
-        reply.status().is_server_error(),
-        "{}",
-        reply.text().await.unwrap()
-    );
+    assert_eq!(reply.status(), 529);
     assert!(reply.headers().contains_key("retry-after"));
+    let b = r.frame.generation.providers.get("b").unwrap();
+    r.gateway.services().with(|t, _| {
+        let target = moepie_core::outage::Target {
+            key: &format!("b#{}", b.keys[0].id),
+            model: "m",
+            ..Default::default()
+        };
+        let rest = t.active(target, r.gateway.services().clock.now()).unwrap();
+        assert_eq!(rest.reason, moepie_core::outage::Reason::Overloaded);
+    });
+}
+#[tokio::test]
+async fn first_event_error_across_client_protocols() {
+    let error = (
+        200,
+        "data: {\"error\":{\"message\":\"quota exceeded b1 Bearer private\"}}\n\n",
+    );
+    for (path, body) in [
+        (
+            "/v1/messages",
+            json!({"model":"b/m","stream":true,"max_tokens":25,"messages":[{"role":"user","content":"hi"}]}),
+        ),
+        (
+            "/v1/responses",
+            json!({"model":"b/m","stream":true,"input":"hi"}),
+        ),
+        (
+            "/v1beta/models/b/m:streamGenerateContent?alt=sse",
+            json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}]}),
+        ),
+    ] {
+        let r = Rig::new(&[error]).await;
+        let reply = r.post(path, body).await;
+        let status = reply.status();
+        let v = reply.json::<Value>().await.unwrap();
+        assert_eq!(status, 429, "{path} {v}");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("quota exceeded"),
+            "{v}"
+        );
+        assert!(
+            !v.to_string().contains("private") && !v.to_string().contains("b1"),
+            "{v}"
+        );
+        if path.contains("messages") {
+            assert_eq!(v["type"], "error");
+        }
+        if path.contains("models") {
+            assert_eq!(v["error"]["code"], 429);
+        }
+        assert_eq!(r.keys(), ["b1"]);
+    }
 }
 
 #[tokio::test]
