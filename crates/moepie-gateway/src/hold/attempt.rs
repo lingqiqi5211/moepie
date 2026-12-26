@@ -497,21 +497,26 @@ impl Delivery {
                 Some(bytes)
             }
             Piece::Comment => Some(Bytes::from_static(b": keepalive\n")),
-            Piece::End | Piece::Error(Failed::Cut) if a.terminal => {
+            Piece::Error(Failed::Cut) if a.rules.codec => {
+                // A Messages [DONE] ends native delivery but cannot replace
+                // message_stop on a translated stream. Preserve the reset so
+                // the destination codec can distinguish it from clean EOF.
+                let pending = a.reader.partial();
+                self.read_error = Some(io::Error::from(io::ErrorKind::ConnectionReset));
+                if a.terminal {
+                    self.finish(Ended::Complete, None);
+                } else {
+                    self.fail(Failed::Cut, None, Bytes::new());
+                }
+                (!pending.is_empty()).then(|| pending.into())
+            }
+            Piece::Error(Failed::Cut) if a.terminal => {
                 self.finish(Ended::Complete, None);
                 None
             }
             Piece::End if a.finished() => {
                 self.finish(Ended::Complete, None);
                 None
-            }
-            Piece::Error(Failed::Cut) if a.rules.codec => {
-                // Only the codec sees this error. Let it recover a complete delta
-                // from the unfinished record and distinguish a reset from EOF.
-                let pending = a.reader.partial();
-                self.read_error = Some(io::Error::from(io::ErrorKind::ConnectionReset));
-                self.fail(Failed::Cut, None, Bytes::new());
-                (!pending.is_empty()).then(|| pending.into())
             }
             Piece::Error(k) => {
                 let b = a.reader.partial();
