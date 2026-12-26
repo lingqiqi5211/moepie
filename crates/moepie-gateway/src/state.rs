@@ -56,6 +56,8 @@ pub(super) struct Listener {
 #[derive(Clone)]
 pub struct Gateway {
     pub(super) source: Arc<dyn Fn() -> Arc<Frame> + Send + Sync>,
+    /// Per-request client name supplied by the caller guard when attached.
+    pub(super) caller: Arc<str>,
     pub(super) identity: Option<Arc<Identity>>,
     pub(super) client: Client,
     pub(super) post: fn(&Client, reqwest::Url) -> reqwest::RequestBuilder,
@@ -82,6 +84,7 @@ impl Gateway {
         let clock = services.clock.clone();
         Self {
             source: Arc::new(source),
+            caller: "api".into(),
             identity: None,
             client,
             post: Client::post,

@@ -65,6 +65,10 @@ Each listener retains one current frame. Older frames survive only for the reque
 
 The two ignored memory cases run in fresh processes with `MOEPIE_TEST_PARALLEL=1` and `4`. `memory::long_session` uses 1024 messages with IDs and 4096 bytes of text each, with `MOEPIE_TEST_PLAIN` as a copy-only control. The normal run checks byte equality for both hosts. `memory::large_replies` consumes 7 MiB Chat replies through loopback and checks stored usage. Process peaks include the fake vendor, client and allocator.
 
+## Caller guard integration
+
+Set `Gateway.caller` on the request clone from `guard/caller.rs`. Until then the caller is `api`. Verify client-specific route and pause rules, the Claude and Codex `member_model` exemptions and `busy().codex` when connecting the guard. A subagent ID belongs only to the subagent field. A classifier inherits account restrictions, blocked providers and both key budgets, even though the group picks the model.
+
 ## Follow-up plan (5d-5b)
 
 1. `billing::work` keeps failed settlements in the original bounded ticket table. A timer and shutdown retry the same immutable call and both borrowed reservations. Uncapped calls use the existing ledger writer via `try_append`. A failed status read cannot deny unrelated uncapped providers. Cap checks still fail closed at admission. Use a short SQLite lock wait for live admissions and settlement.

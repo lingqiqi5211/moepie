@@ -37,6 +37,8 @@ pub struct SessionKey {
 
 /// Raw ancestry is request-local. Do not log or serialize this structure.
 pub struct Session {
+    /// Bounded caller session for accounting and trace lookups only.
+    pub id: String,
     pub turn: Turn,
     pub kind: String,
     /// The chat a title helper works for. For display, never for routing.
@@ -118,6 +120,7 @@ impl Session {
         Self {
             turn,
             words,
+            id: id.to_owned(),
             title_parent: title_parent(headers, &meta, &kind, id),
             subagent_parent: subagent_parent(headers, &meta, id),
             kind,

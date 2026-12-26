@@ -58,3 +58,42 @@ async fn scoped_classifier_is_charged_to_the_caller() {
     assert_eq!((a.input, b.input), (7, 8));
     db.close().unwrap();
 }
+
+#[tokio::test]
+async fn caller_session_and_subagent_are_separate() {
+    use moepie_gateway::trace::{Origin, Reader};
+    let r = Rig::configured(&[OK], |_| {}, true).await;
+    let reply = r
+        .client
+        .post(format!("{}{CHAT}", r.url))
+        .header("x-magpie-session", "header-session")
+        .header("x-claude-code-agent-id", "worker")
+        .json(&request("team"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 200);
+    r.gateway.services().shutdown().await.unwrap();
+    let db = SqliteLedger::open(r.home.home()).unwrap();
+    let a = db.request(1).unwrap().unwrap().record;
+    assert_eq!(
+        (&*a.session, &*a.agent, &*a.subagent),
+        ("header-session", "api", "worker")
+    );
+    db.close().unwrap();
+    let latest = r
+        .gateway
+        .trace()
+        .latest(
+            Reader {
+                origin: Origin::Local,
+                who: None,
+            },
+            "header-session",
+            0,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+    assert_eq!(latest.route.unwrap().asked, "team");
+}

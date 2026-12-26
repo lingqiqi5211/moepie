@@ -25,7 +25,7 @@ impl Request {
         let agent = if ask.purpose == Purpose::Classify {
             crate::classify::ROUTER_AGENT
         } else {
-            session.agent.as_deref().unwrap_or("api")
+            g.caller.as_ref()
         }
         .to_owned();
         if let Some(id) = &g.identity {
@@ -38,7 +38,8 @@ impl Request {
         row.requested = ask.model.into();
         row.model = ask.model.into();
         row.kind = session.kind.clone();
-        row.session = session.thread_id.clone();
+        row.session = session.id.clone();
+        row.subagent = session.agent.clone().unwrap_or_default();
         row.parent_agent = session.parent_agent.clone().unwrap_or_default();
         row.plain_bytes = ask.body.len() as i64;
         row.agent = agent.clone();
@@ -48,7 +49,7 @@ impl Request {
         let trace = g.trace().begin(trace::Start {
             agent: &agent,
             key_id: &row.caller_key_id,
-            session: &session.thread_id,
+            session: &session.id,
             model: ask.model,
             kind: &session.kind,
             effort: &row.effort,
