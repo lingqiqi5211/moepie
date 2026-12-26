@@ -36,13 +36,7 @@ struct Host {
     kind: &'static str,
     failure: &'static str,
     refreshed: Mutex<Vec<String>>,
-    checkpoints: Mutex<
-        Vec<(
-            String,
-            moepie_gateway::codex::seals::DigestKey,
-            moepie_gateway::codex::seals::Writer,
-        )>,
-    >,
+    checkpoints: Mutex<Vec<(String, DigestKey, Writer)>>,
     observations: Mutex<Vec<(String, u32)>>,
 }
 use moepie_gateway::codex::seals::{DigestKey, Writer};
@@ -155,11 +149,15 @@ impl Accounts for Host {
     }
 }
 struct Loopback {
+    deny_upgrades: bool,
     base: String,
     client: reqwest::Client,
     urls: Mutex<Vec<String>>,
 }
 impl Network for Loopback {
+    fn upgrades(self: Arc<Self>) -> Option<Arc<dyn moepie_core::catalog::Outbound>> {
+        self.deny_upgrades.then_some(self)
+    }
     fn send_until<'a>(
         &'a self,
         mut request: reqwest::Request,
@@ -235,6 +233,7 @@ impl AccountRig {
             .build()
             .unwrap();
         let network = Arc::new(Loopback {
+            deny_upgrades: failure == "denied",
             base: base.clone(),
             client: client.clone(),
             urls: Mutex::default(),

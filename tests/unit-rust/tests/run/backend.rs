@@ -257,6 +257,34 @@ async fn merged_and_restricted_lists() {
     );
     r.gateway.services().shutdown().await.unwrap();
 }
+impl moepie_core::catalog::Outbound for Loopback {
+    fn client(
+        &self,
+        url: &reqwest::Url,
+        _: Option<&str>,
+    ) -> Result<reqwest::ClientBuilder, moepie_core::catalog::FetchError> {
+        self.urls.lock().unwrap().push(format!("denied {url}"));
+        Err(moepie_core::catalog::FetchError::Denied)
+    }
+}
+#[tokio::test]
+async fn upgrade_policy_cannot_fall_through_to_http() {
+    let a = AccountRig::new(CHATGPT, "denied").await;
+    let r = &a.rig;
+    let response = r
+        .post(POST, json!({"model":"m","stream":true,"input":"hello"}))
+        .await;
+    let status = response.status();
+    let text = response.text().await.unwrap();
+    assert_eq!(status, 502, "{text}");
+    assert_eq!(
+        *a.network.urls.lock().unwrap(),
+        ["denied https://chatgpt.com/backend-api/codex/responses"]
+    );
+    assert!(r.keys().is_empty());
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
+}
 #[tokio::test]
 async fn socket_routes_the_same_turn() {
     let a = AccountRig::new(CHATGPT, "").await;
