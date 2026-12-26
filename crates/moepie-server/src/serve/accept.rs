@@ -17,7 +17,7 @@ use std::{
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{Notify, oneshot, watch},
-    task::{JoinHandle, spawn_blocking},
+    task::JoinHandle,
     time::sleep,
 };
 
@@ -145,7 +145,6 @@ fn take(stream: TcpStream, door: &Door, hub: &Arc<Hub>) {
 
 /// The listeners for WSL, opened and closed as its networks come and go.
 pub(super) struct Beside {
-    nudge: Arc<Notify>,
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
 }
@@ -157,14 +156,25 @@ impl Beside {
         nudge: Arc<Notify>,
     ) -> Self {
         let (stop, stopped) = oneshot::channel();
-        let task = tokio::spawn(follow(look, main, hub, nudge.clone(), stopped));
-        Self { nudge, stop, task }
+        let task = tokio::spawn(follow(look, main, hub, nudge, stopped));
+        Self { stop, task }
     }
     pub async fn close(self) {
         drop(self.stop);
-        self.nudge.notify_one();
         let _ = self.task.await;
     }
+}
+
+// An OS query can hang indefinitely. Keep at most one in flight, outside
+// Tokio's blocking pool so even runtime shutdown need not join it.
+async fn inspect(look: Look) -> Option<Seen> {
+    let (send, receive) = oneshot::channel();
+    std::thread::Builder::new()
+        .spawn(move || {
+            let _ = send.send(look());
+        })
+        .ok()?;
+    receive.await.ok()?.ok()
 }
 
 async fn follow(
@@ -178,16 +188,25 @@ async fn follow(
     let mut seen = Seen::default();
     let mut open = BTreeMap::new();
     let mut refused = HashSet::new();
+    let mut ending = main.clone();
     loop {
-        let look = look.clone();
-        // A failed look closes nothing.
-        if let Ok(Ok(now)) = spawn_blocking(move || look()).await {
+        // Observe handover as well as shutdown, before starting a new look
+        // and while waiting for one. Leave move notifications for `main`.
+        let found = tokio::select! {
+            biased;
+            _ = &mut stopped => break,
+            _ = ending.wait_for(Option::is_none) => break,
+            found = inspect(look.clone()) => found,
+        };
+        if let Some(now) = found {
             networks.send_replace(now.networks.clone());
             seen = now;
         }
-        let at = *main.borrow_and_update();
-        let wanted = wsl::wanted(at, &seen);
-        for (_, gone) in open.extract_if(.., |at, _| !wanted.contains_key(at)) {
+        let Some(at) = *main.borrow_and_update() else {
+            break;
+        };
+        let wanted = wsl::wanted(Some(at), &seen);
+        for (_, (_, gone)) in open.extract_if(.., |at, (kind, _)| wanted.get(at) != Some(kind)) {
             Accepting::close(gone).await;
         }
         refused.retain(|at| wanted.contains_key(at));
@@ -202,7 +221,7 @@ async fn follow(
             match open_beside(at, door, &hub) {
                 Ok(listener) => {
                     refused.remove(&at);
-                    open.insert(at, listener);
+                    open.insert(at, (kind, listener));
                 }
                 Err(e) if refused.insert(at) => {
                     eprintln!("gateway: cannot listen for WSL at {at}: {e}");
@@ -221,7 +240,7 @@ async fn follow(
             () = sleep(LOOK) => (),
         }
     }
-    for listener in open.into_values() {
+    for (_, listener) in open.into_values() {
         listener.close().await;
     }
 }

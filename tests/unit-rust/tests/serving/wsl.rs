@@ -268,6 +268,102 @@ async fn a_handover_lets_go_of_them_too() {
 }
 
 #[tokio::test]
+async fn a_blocked_look_cannot_hold_up_the_drain_or_finish() {
+    let (app, mut streams) = App::new("a");
+    let (started, mut entered) = tokio::sync::mpsc::unbounded_channel();
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let mut options = options();
+    options.wsl = Some(Arc::new(move || {
+        let _ = started.send(());
+        // Never returns while the server runs. Dropping the sender also
+        // releases the worker if the assertion fails on the old server.
+        let _ = gate.lock().unwrap().recv();
+        Ok(Seen::default())
+    }));
+    let mut server = Running::start(&app, options);
+    within(entered.recv()).await.unwrap();
+    let mut client = Client::to(server.at).await;
+    client.ask("/stream").await;
+    within(client.until("first")).await;
+    let stream = streams.recv().await.unwrap();
+    server.stop();
+    within(async {
+        while server.handle.address().is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(1500)).await;
+    tokio::time::resume();
+    stream.send("last".into()).await.unwrap();
+    drop(stream);
+    let ended = timeout(Duration::from_secs(1), server.ended()).await;
+    drop(release);
+    ended.expect("waiting for Look").unwrap();
+    assert_eq!(*server.finished.lock().unwrap(), Some(0));
+    assert!(within(client.rest()).await.ends_with("last\r\n0\r\n\r\n"));
+}
+
+#[tokio::test]
+async fn handing_over_does_not_look_again() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (app, _streams) = App::new("a");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let mut options = options();
+    options.wsl = Some(Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        Ok(network())
+    }));
+    let mut server = Running::start(&app, options);
+    let at = SocketAddr::new(ip("127.0.0.2"), server.at.port());
+    answers(at, true).await;
+    within(server.handle.hand_over()).await;
+    answers(at, false).await;
+    server.stop();
+    within(server.ended()).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn the_same_address_switches_between_network_and_via() {
+    let (app, _streams) = App::new("a");
+    let (fake, look) = Fake::new();
+    let mut options = options();
+    options.wsl = Some(look);
+    let mut server = Running::start(&app, options);
+    let at = SocketAddr::new(ip("127.0.0.2"), server.at.port());
+    let marker = SocketAddr::new(ip("127.0.0.5"), server.at.port());
+    fake.set(Some(network()), &server);
+    answers(at, true).await;
+    assert_eq!(within(quick(at)).await, "a");
+    // The later address opens after the changed one has been handled.
+    fake.set(
+        Some(Seen {
+            vias: vec![at.ip()],
+            own: vec![at.ip()],
+            networks: vec![net("127.0.0.5", 32)],
+        }),
+        &server,
+    );
+    answers(marker, true).await;
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.3:0".parse().unwrap()).unwrap();
+    let mut client = Client::on(socket.connect(at).await.unwrap());
+    let closed = timeout(Duration::from_secs(1), client.rest()).await;
+    assert_eq!(closed.expect("via still open to the LAN"), "");
+    let mut back = network();
+    back.networks.push(net("127.0.0.6", 32));
+    fake.set(Some(back), &server);
+    answers(SocketAddr::new(ip("127.0.0.6"), server.at.port()), true).await;
+    assert_eq!(within(quick(at)).await, "a");
+    server.stop();
+    within(server.ended()).await.unwrap();
+}
+
+#[tokio::test]
 async fn a_via_closes_connections_from_the_local_network() {
     let (app, _streams) = App::new("a");
     let (fake, look) = Fake::new();
