@@ -93,7 +93,7 @@ fn runtime_rechecks_migration_state_and_refuses_damaged_stores() {
 
 #[test]
 fn environment_and_loopback_discovery() {
-    let get = |key| {
+    let get = |key: &str| {
         Ok(match key {
             "MAGPIE_TLS_CERT" => "env.pem",
             "MAGPIE_TLS_KEY" => "env.key",
@@ -214,10 +214,12 @@ fn child() -> io::Result<()> {
     let paths = moepie_cli::paths()?
         .environment()
         .map_err(io::Error::other)?;
-    let host = Control::default();
-    let (runtime, _lease) = install(&paths, &host).open()?;
     let mut env = serve::environment(Tls::default(), Facts::default(), serve::variables)?;
     assert_eq!(env.addr, "127.0.0.1:0");
+    assert_eq!(paths.config, paths.home.join(".config"));
+    assert_eq!(paths.data_root().unwrap(), paths.config.join("moepie"));
+    let host = Control::default();
+    let (runtime, _lease) = install(&paths, &host).open()?;
     env.metadata = Some("http://127.0.0.1:0/disabled".into());
     env.wsl = Some(Arc::new(|| Ok(Default::default())));
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -369,7 +371,16 @@ async fn cycle(home: &TestSandbox) {
         .requests(&Default::default(), &Default::default())
         .unwrap()
         .items;
-    assert!(rows.is_empty());
+    if root.join("moepie-upgraded.json").exists() {
+        assert_eq!(rows.len(), 2);
+        let totals = ledger.totals(&Default::default()).unwrap();
+        assert_eq!(
+            (totals.input, totals.output, totals.cost_usd),
+            (22, 9, Some(0.5))
+        );
+    } else {
+        assert!(rows.is_empty());
+    }
     ledger.close().unwrap();
     assert_eq!(
         fs::read(root.join("usage.jsonl")).unwrap(),
@@ -393,6 +404,8 @@ async fn auto_upgrade_then_serve_with_registered_steps() {
     let root = home.path(".config/moepie");
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("settings.json"), "{\"port\":12345}").unwrap();
+    let usage = include_bytes!("../../fixtures/legacy/standard/usage.jsonl");
+    fs::write(root.join("usage.jsonl"), usage).unwrap();
     if standard_steps().is_empty() {
         let child = home
             .helper("cli-listener")
@@ -406,6 +419,7 @@ async fn auto_upgrade_then_serve_with_registered_steps() {
     }
     cycle(&home).await;
     assert!(root.join("moepie-upgraded.json").exists());
+    assert_eq!(fs::read(root.join("usage.jsonl")).unwrap(), usage);
     assert!(
         fs::read_to_string(root.join("v2/migration.txt"))
             .unwrap()
