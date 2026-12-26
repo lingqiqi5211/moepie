@@ -3,7 +3,7 @@ use super::{Bytes, Duration, Failed, HoldRules, Instant, Protocol};
 use axum::http::header::CONTENT_TYPE;
 
 pub(super) const PREFIX: usize = 1 << 20;
-const IDLE: Duration = Duration::from_secs(300);
+pub(super) const IDLE: Duration = Duration::from_secs(300);
 pub(super) const FIRST_COMMENT: Duration = Duration::from_secs(3);
 pub(super) const HELD: Duration = Duration::from_secs(5);
 const OPEN: Duration = Duration::from_secs(15);
@@ -66,6 +66,7 @@ impl Reader {
         let quiet = r.streaming && !error && r.protocol != Protocol::Gemini;
         // A final native stream passes its first frame immediately. Time spent
         // waiting for headers must not put a synthetic comment ahead of it.
+        let last = last.filter(|sent| sent.elapsed() < IDLE);
         let first = if r.codec && r.last && declared_stream {
             Instant::now()
         } else {
@@ -239,6 +240,10 @@ impl Reader {
                 _ = wait(release) => return Piece::Release,
                 _ = wait(self.deadline.filter(|_| active)) => return Piece::Error(Failed::Slow),
                 _ = wait(comment) => {
+                    if self.heard.elapsed() >= IDLE {
+                        self.comment = None;
+                        continue;
+                    }
                     self.comment=Some(Instant::now()+if passing {OPEN} else {HELD});
                     return Piece::Comment;
                 }

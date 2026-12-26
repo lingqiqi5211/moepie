@@ -8,7 +8,10 @@ pub(crate) use reader::declared_stream;
 mod splice;
 mod timing;
 mod whole;
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use axum::{
     body::{Body, Bytes},
@@ -154,9 +157,8 @@ impl Splice {
 /// Share across attempts. Drain pending comments before writing the passing body.
 #[derive(Default)]
 pub struct KeepAlive {
-    sender: Option<mpsc::Sender<Bytes>>,
+    pub(crate) comments: Comments,
     committed: bool,
-    last: Option<Instant>,
     // The initial request time until a handover carries an actual delivery.
     client: Option<Protocol>,
     quiet_since: Option<Instant>,
@@ -175,15 +177,14 @@ impl KeepAlive {
                 .quiet_since
                 .is_some_and(|start| until >= start + QUIET_LIMIT)
     }
-    pub(crate) fn next_comment(&self, start: Instant) -> Instant {
-        self.last
-            .map_or(start + reader::FIRST_COMMENT, |sent| sent + reader::HELD)
-    }
     pub fn channel() -> (Self, mpsc::Receiver<Bytes>) {
         let (tx, rx) = mpsc::channel(1);
         (
             Self {
-                sender: Some(tx),
+                comments: Comments(Some(Arc::new(Mutex::new(Output {
+                    sender: tx,
+                    last: None,
+                })))),
                 ..Self::default()
             },
             rx,
@@ -207,20 +208,67 @@ impl KeepAlive {
         Some(*self.quiet_since.get_or_insert(rules.started) + QUIET_LIMIT)
     }
     pub fn committed(&self) -> bool {
-        self.committed
+        self.committed || self.comments.last().is_some()
     }
     pub fn mark_open(&mut self) {
         self.committed = true;
     }
     /// The route runner may also call this during a queue or send wait.
     pub fn comment(&mut self, protocol: Protocol) {
+        self.comments.send(protocol);
+    }
+}
+
+// Admission, retries and upstream reads share one downstream cadence.
+// The lock only covers try_send and the timestamp, never an await.
+#[derive(Default, Clone)]
+pub(crate) struct Comments(Option<Arc<Mutex<Output>>>);
+struct Output {
+    sender: mpsc::Sender<Bytes>,
+    last: Option<Instant>,
+}
+impl Comments {
+    fn last(&self) -> Option<Instant> {
+        self.0.as_ref()?.lock().unwrap().last
+    }
+    fn send(&self, protocol: Protocol) {
+        let Some(output) = &self.0 else { return };
+        let mut output = output.lock().unwrap();
         if protocol != Protocol::Gemini
-            && self.last.is_none_or(|t| t.elapsed() >= reader::HELD)
-            && let Some(tx) = &self.sender
-            && tx.try_send(Bytes::from_static(b": keepalive\n")).is_ok()
+            && output.last.is_none_or(|t| t.elapsed() >= reader::HELD)
+            && output
+                .sender
+                .try_send(Bytes::from_static(b": keepalive\n"))
+                .is_ok()
         {
-            self.last = Some(Instant::now());
-            self.mark_open();
+            output.last = Some(Instant::now());
+        }
+    }
+    pub(crate) async fn wait<F: Future>(
+        &self,
+        client: Protocol,
+        started: Instant,
+        upstream: bool,
+        future: F,
+    ) -> F::Output {
+        if self.0.is_none() || client == Protocol::Gemini {
+            return future.await;
+        }
+        let until = upstream.then(|| Instant::now() + reader::IDLE);
+        let mut work = std::pin::pin!(future);
+        let mut next = self
+            .last()
+            .map_or(started + reader::FIRST_COMMENT, |sent| sent + reader::HELD);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut work => return result,
+                _ = tokio::time::sleep_until(next) => {
+                    if until.is_some_and(|end| Instant::now() >= end) {return work.await;}
+                    self.send(client);
+                    next = Instant::now() + reader::HELD;
+                }
+            }
         }
     }
 }

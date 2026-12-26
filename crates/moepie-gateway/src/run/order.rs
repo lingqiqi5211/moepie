@@ -23,6 +23,7 @@ pub(super) struct Order {
     held: Option<(u16, String)>,
     earliest: Option<Rest>,
     pub passing: passing::Passing,
+    pub comments: hold::Comments,
     pub patience: patience::Patience,
     kept: bool,
     refusals: u32,

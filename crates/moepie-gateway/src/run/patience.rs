@@ -141,19 +141,10 @@ impl Round {
                 .as_ref()
                 .and_then(billing::Billing::unreserved);
         }
-        let comments = ask.stream && ask.protocol != Protocol::Gemini;
-        let mut next = alive.next_comment(run.started);
-        loop {
-            let tick = self.at.min(Instant::now() + Duration::from_secs(30));
-            tokio::select! {
-                biased;
-                _ = run.g.sockets.draining() => return Err(crate::failure(StatusCode::SERVICE_UNAVAILABLE,"gateway shutting down", ask.protocol)),
-                _ = sleep_until(tick) => if tick == self.at {break},
-                _ = sleep_until(next), if comments => {
-                    alive.comment(ask.protocol);
-                    next = alive.next_comment(run.started).max(Instant::now() + Duration::from_millis(100));
-                },
-            }
+        tokio::select! {
+            biased;
+            _ = run.g.sockets.draining() => return Err(super::planning::shutting_down(ask)),
+            _ = alive.comments.wait(ask.protocol, run.started, false, sleep_until(self.at)) => (),
         }
         run.reserve_key(ask).await?;
         Ok(self.lanes)

@@ -325,10 +325,14 @@ impl Request {
         } else {
             None
         };
-        let p = self
-            .g
-            .admission()
-            .acquire(&c.provider.id, &c.row.key)
+        let p = order
+            .comments
+            .wait(
+                ask.protocol,
+                self.started,
+                false,
+                self.g.admission().acquire(&c.provider.id, &c.row.key),
+            )
             .await
             .map_err(|e| {
                 order.congested(&c.provider.id);

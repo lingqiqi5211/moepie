@@ -53,6 +53,8 @@ mod runtime;
 mod shutdown;
 #[path = "run/unlisted.rs"]
 mod unlisted;
+#[path = "run/waiting.rs"]
+mod waiting;
 
 // A real loopback socket may need another trip through the OS. Keep Tokio
 // from advancing to the next deadline while the reactor is idle. The real

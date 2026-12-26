@@ -150,10 +150,13 @@ impl Request {
         pending: Option<Pending>,
         mut alive: hold::KeepAlive,
     ) -> Response {
+        let mut order = Order::new(&self);
         if ask.stream {
             alive.start(ask.protocol, self.started);
+            order.comments = alive.comments.clone();
+        } else {
+            alive.comments = Default::default();
         }
-        let mut order = Order::new(&self);
         let mut last = None;
         let mut local = None;
         let mut scheduled = None;

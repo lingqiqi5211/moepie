@@ -134,7 +134,7 @@ impl Attempt {
         Self {
             status: reply.status().as_u16(),
             headers: reply.headers().clone(),
-            reader: Reader::new(reply, &rules, alive.last),
+            reader: Reader::new(reply, &rules, alive.comments.last()),
             joined: Vec::new(),
             pending_event: false,
             join: Join::new(&rules),
