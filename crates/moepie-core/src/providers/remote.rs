@@ -85,6 +85,21 @@ impl ProviderSettings {
     }
     /// Send an already translated request. The key is attached only after the
     /// final destination check, on a client that cannot follow redirects.
+    /// Prepare a peer request for a host-managed transport with a header deadline.
+    pub fn prepare_remote(
+        &self,
+        request: &mut Request,
+        key: Option<&ProviderKey>,
+        ids: Conversation<'_>,
+    ) -> Result<(), FetchError> {
+        self.check_remote(request.url())?;
+        remote_headers(
+            request.headers_mut(),
+            key.map_or("", ProviderKey::secret),
+            &self.request_headers(ids),
+            false,
+        )
+    }
     pub async fn send_remote(
         &self,
         http: &dyn Outbound,
@@ -100,12 +115,7 @@ impl ProviderSettings {
             )
             .await?
             .into_client();
-        remote_headers(
-            request.headers_mut(),
-            key.map_or("", ProviderKey::secret),
-            &self.request_headers(ids),
-            false,
-        )?;
+        self.prepare_remote(&mut request, key, ids)?;
         client
             .execute(request)
             .await
