@@ -398,6 +398,116 @@ fn portable_and_platform_specific_locations() {
 }
 
 #[test]
+fn startup_rejects_incomplete_records_and_preserves_the_mac_bundle() {
+    fixture(Os::Linux, |u, ops| {
+        let path = u.paths.config.join("autostart/magpie.desktop");
+        for text in [
+            "Type=Application",
+            "Exec=x tray",
+            "Type=Application\nExec=  ",
+        ] {
+            ops.write(&path, text, Mode::Private).unwrap();
+            assert!(!autostart::enabled(u).unwrap());
+        }
+        ops.write(
+            &path,
+            "Type=Application\nExec=\"old path\" tray",
+            Mode::Private,
+        )
+        .unwrap();
+        assert!(
+            autostart::run(u, None)
+                .unwrap()
+                .contains("moepie autostart on")
+        );
+        assert!(
+            autostart::run(u, Some(Switch::On))
+                .unwrap()
+                .contains("old path")
+        );
+        assert!(!ops.entries.borrow().contains_key(&path));
+    });
+    fixture(Os::Mac, |u, ops| {
+        let contents = u.paths.home.join("Moepie.app/Contents");
+        let mut paths = u.paths.clone();
+        paths.program = contents.join("MacOS/moepie");
+        let user = User {
+            paths: &paths,
+            ..*u
+        };
+        let path = paths
+            .home
+            .join("Library/LaunchAgents/com.yetone.moepie.plist");
+        ops.write(
+            &contents.join("Info.plist"),
+            "<key>CFBundleIdentifier</key>\n<string>org.example.gateway</string>",
+            Mode::Private,
+        )
+        .unwrap();
+        autostart::run(&user, Some(Switch::On)).unwrap();
+        let xml = ops.entry(&path);
+        assert!(xml.contains("<key>AbandonProcessGroup</key><true/>"));
+        assert!(xml.contains("AssociatedBundleIdentifiers") && xml.contains("org.example.gateway"));
+        for bad in [
+            xml.replace("<key>Label</key>", ""),
+            xml.replace("<string>serve</string>", ""),
+        ] {
+            ops.write(&path, &bad, Mode::Private).unwrap();
+            assert!(!autostart::enabled(&user).unwrap());
+        }
+    });
+}
+
+#[test]
+fn service_reinstall_checks_env_and_does_not_drop_an_existing_page() {
+    fixture(Os::Linux, |u, ops| {
+        let path = daemon::file(u, "moepie");
+        ops.write(&path, "ExecStart=m serve --web=127.0.0.1:0", Mode::Private)
+            .unwrap();
+        assert!(daemon::run(u, action("install"), Default::default()).is_err());
+        assert!(ops.entry(&path).contains("--web="));
+        for (k, v) in [
+            ("PATH", "p\nBad=1"),
+            ("MAGPIE_TLS_KEY", "orphan"),
+            ("MAGPIE_ADDR", "invalid"),
+        ] {
+            let env = BTreeMap::from([(k.to_owned(), v.to_owned())]);
+            assert!(
+                daemon::run(u, action("install --no-web"), env).is_err(),
+                "{k}"
+            );
+            assert!(ops.entry(&path).contains("--web="));
+        }
+        let text = daemon::run(u, action("install --no-web"), Default::default()).unwrap();
+        assert!(text.contains("installed"));
+        assert!(!ops.entry(&path).contains("--web="));
+    });
+}
+
+#[test]
+fn owned_handler_and_service_errors_are_reported_before_erasure() {
+    fixture(Os::Linux, |u, ops| {
+        let data = u.paths.home.join("share");
+        let path = data.join("applications/moepie.desktop");
+        ops.write(
+            &path,
+            &format!("Exec={} %u", u.paths.program.display()),
+            Mode::Private,
+        )
+        .unwrap();
+        ops.write(&daemon::file(u, "moepie"), "unit", Mode::Private)
+            .unwrap();
+        ops.skip.set("disable --now");
+        assert!(uninstall::run(u, &data, |_| Ok(true)).is_err());
+        assert!(ops.erased.borrow().is_empty() && ops.entries.borrow().contains_key(&path));
+        ops.skip.set("");
+        uninstall::run(u, &data, |_| Ok(true)).unwrap();
+        assert!(!ops.entries.borrow().contains_key(&path));
+        assert!(ops.history().contains("moepie.png") && ops.history().contains("magpie.png"));
+    });
+}
+
+#[test]
 fn log_tail_wait_append_truncate_and_rotation() {
     for (text, n, want) in [
         ("x\ny\n", 1, "y\n"),

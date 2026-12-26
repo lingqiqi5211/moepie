@@ -449,6 +449,47 @@ async fn cycle(home: &TestSandbox) {
 }
 
 #[tokio::test]
+async fn probe_requires_gateway_identity_and_valid_pid() {
+    use tokio::{io::AsyncWriteExt, net::TcpListener};
+    for (body, expected) in [
+        (r#"{"name":"other","pid":42}"#, None),
+        (r#"{"name":"magpie"}"#, Some(None)),
+        (r#"{"name":"magpie","pid":0}"#, Some(None)),
+        (r#"{"name":"magpie","pid":4294967296}"#, Some(None)),
+        (r#"{"name":"magpie","pid":42}"#, Some(Some(42))),
+    ] {
+        let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = socket.local_addr().unwrap();
+        assert!(!matches!(at.port(), 3425 | 3430));
+        let reply = async {
+            let (s, _) = socket.accept().await.unwrap();
+            let mut s = BufReader::new(s);
+            let headers = &mut s;
+            let mut line = String::new();
+            headers.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "GET / HTTP/1.1\r\n");
+            for _ in 0..32 {
+                line.clear();
+                headers.read_line(&mut line).await.unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(response.as_bytes()).await.unwrap();
+        };
+        let check = moepie_server::serve::gateway_pid(at);
+        let ((), result) = timeout(LIMIT, async { tokio::join!(reply, check) })
+            .await
+            .unwrap();
+        assert_eq!(result.ok(), expected);
+    }
+}
+
+#[tokio::test]
 async fn first_start_second_writer_signal_and_reopen() {
     let home = TestSandbox::new();
     cycle(&home).await;
