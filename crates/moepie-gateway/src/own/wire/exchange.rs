@@ -29,11 +29,16 @@ impl Host {
         let frame = self.gateway.pin();
         let claims = self
             .issuers
-            .verify_via(token, &policies, &policy.own, &|url| {
-                frame.network.as_ref().map_or(Ok(None), |network| {
-                    network.oidc_proxy(url).map_err(|_| config::Error::Issuer)
-                })
-            })
+            .verify_via(
+                token,
+                &policies,
+                &policy.outbound_addresses().await,
+                &|url| {
+                    frame.network.as_ref().map_or(Ok(None), |network| {
+                        network.oidc_proxy(url).map_err(|_| config::Error::Issuer)
+                    })
+                },
+            )
             .await
             .ok_or(StatusCode::UNAUTHORIZED)?;
         self.replay.authorize(&policies, &claims, now)

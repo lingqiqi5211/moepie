@@ -33,7 +33,7 @@ use throttle::{Screen, Throttle};
 use tokio::time::Instant;
 
 pub type OwnLookup =
-    Arc<dyn Fn(IpAddr) -> futures_util::future::BoxFuture<'static, bool> + Send + Sync>;
+    Arc<dyn Fn() -> futures_util::future::BoxFuture<'static, allow::Interfaces> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct Policy {
@@ -71,6 +71,13 @@ impl Policy {
             agents: caller::Agents::default(),
         }
     }
+    /// A failed live observation must not fall back to stale addresses.
+    pub async fn outbound_addresses(&self) -> Arc<[IpAddr]> {
+        match &self.lookup {
+            Some(lookup) => lookup().await.outbound(),
+            None => Arc::from(self.own.as_slice()),
+        }
+    }
     async fn permits(&self, peer: IpAddr) -> bool {
         if !self.shared {
             return false;
@@ -79,7 +86,7 @@ impl Policy {
             return true;
         }
         match &self.lookup {
-            Some(lookup) => lookup(peer).await,
+            Some(lookup) => lookup().await.contains(peer),
             None => false,
         }
     }

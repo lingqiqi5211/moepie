@@ -25,12 +25,12 @@ pub(super) fn lookup(
         Interfaces::default(),
         Worker::new(Arc::new(read)),
     )));
-    Arc::new(move |ip| {
+    Arc::new(move || {
         let state = state.clone();
         Box::pin(async move {
             let mut guard = state.clone().lock_owned().await;
             if !guard.0.due(Instant::now()) {
-                return guard.0.contains(ip);
+                return guard.0.clone();
             }
             // Transfer the lock before waiting. Even if every caller goes away,
             // this single refresh publishes its result and starts the cache TTL.
@@ -41,7 +41,7 @@ pub(super) fn lookup(
                     .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
                 cache.refresh(Instant::now(), || result);
             });
-            state.lock().await.0.contains(ip)
+            state.lock().await.0.clone()
         })
     })
 }

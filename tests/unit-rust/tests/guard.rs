@@ -182,6 +182,10 @@ fn interface_cache() {
             .is_empty()
     );
     assert_eq!(cache.refresh(t, || Ok(vec![ip(LAN); 257])).len(), 256);
+    assert!(cache.contains(ip(LAN)));
+    assert!(cache.clone().outbound().is_empty());
+    cache.refresh(t + Duration::from_secs(1), || Ok(vec![ip(LAN); 256]));
+    assert_eq!(cache.outbound().len(), 256);
 }
 #[tokio::test]
 async fn allow_before_auth() {

@@ -6,6 +6,95 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 #[tokio::test]
+async fn small5_exchange_uses_the_listener_address_cache() {
+    use moepie_core::{
+        access::{Edit, NewKey, oidc},
+        clock::Clock,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = peers::home::TestSandbox::create();
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = proxy.local_addr().unwrap();
+    assert!(!matches!(at.port(), 3425 | 3430));
+    let settings = GatewaySettings {
+        proxy: format!("http://{at}"),
+        ..Default::default()
+    };
+    let runtime = Runtime::create(dir.home(), settings, Arc::new(SystemClock)).unwrap();
+    let env = Environment {
+        addr: "127.0.0.1:0".into(),
+        metadata: Some("http://127.0.0.1:0/disabled".into()),
+        wsl: Some(Arc::new(|| Ok(Default::default()))),
+        ..Default::default()
+    };
+    let server = GatewayServer::open(Arc::new(runtime), env).await.unwrap();
+    let keys = KeyStore::create(&dir.home().join("v2").join(access::FILE_NAME)).unwrap();
+    let parent = keys.add("parent", NewKey::Generated).unwrap();
+    keys.edit(
+        &parent.key.id,
+        &keys.list().unwrap().revision,
+        Edit::Issues(true),
+        SystemClock.now(),
+    )
+    .unwrap();
+    oidc::add(
+        dir.home(),
+        oidc::Rule {
+            issuer: "https://buildhost".into(),
+            key: parent.key.id.clone(),
+            claims: [("sub".into(), "project".into())].into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let n = reads.clone();
+    server.owner.as_ref().unwrap().publish.send_modify(|guard| {
+        let policy = Arc::make_mut(&mut guard.policy);
+        assert!(policy.lookup.is_some());
+        policy.lookup = Some(network::lookup(move || {
+            n.fetch_add(1, Ordering::SeqCst);
+            Ok(vec!["8.8.4.4".parse().unwrap()])
+        }));
+    });
+    let addr = server.control().address().unwrap();
+    assert!(!matches!(addr.port(), 3425 | 3430));
+    let (stop, rx) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(server.run(async {
+        let _ = rx.await;
+    }));
+    let tunnel = async {
+        let (mut peer, _) = proxy.accept().await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") && head.len() < 4096 {
+            head.push(peer.read_u8().await.unwrap());
+        }
+        assert!(head.starts_with(b"CONNECT buildhost:443 "));
+        peer.write_all(b"HTTP/1.1 502 Test\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+    };
+    let req = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("http://{addr}/v1/magpie/keys/oidc"))
+        .bearer_auth(concat!(
+            "eyJhbGciOiJSUzI1NiIsImtpZCI6ImZha2UifQ.",
+            "eyJpc3MiOiJodHRwczovL2J1aWxkaG9zdCIsImF1ZCI6ImNpIn0.AA"
+        ))
+        .send();
+    let (response, ()) =
+        tokio::time::timeout(Duration::from_secs(8), async { tokio::join!(req, tunnel) })
+            .await
+            .unwrap();
+    stop.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    assert_eq!(response.unwrap().status(), 401);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn address_exception_is_lazy_shared_and_cleared_on_failure() {
     let reads = Arc::new(AtomicUsize::new(0));
     let n = reads.clone();
@@ -20,6 +109,7 @@ async fn address_exception_is_lazy_shared_and_cleared_on_failure() {
     });
     let mut p = Policy::new(Some(&GatewaySettings::default()), "");
     p.lookup = Some(lookup);
+    p.own.push("8.8.4.4".parse().unwrap());
     p.shared = true;
     let mut guard = Guard {
         policy: Arc::new(p),
@@ -45,6 +135,10 @@ async fn address_exception_is_lazy_shared_and_cleared_on_failure() {
     let _hold = freeze();
     let (one, two) = tokio::join!(check(&guard, peer), check(&guard, peer));
     assert_eq!((one, two), (Ok(()), Ok(())));
+    assert_eq!(
+        guard.policy.outbound_addresses().await.as_ref(),
+        [peer.parse::<SocketAddr>().unwrap().ip()]
+    );
     let first = calls.try_recv().unwrap();
     tokio::time::advance(Duration::from_millis(999)).await;
     assert_eq!(check(&guard, peer).await, Ok(()));
@@ -54,6 +148,7 @@ async fn address_exception_is_lazy_shared_and_cleared_on_failure() {
         check(&guard, peer).await,
         Err(moepie_gateway::guard::Error::Forbidden)
     );
+    assert!(guard.policy.outbound_addresses().await.is_empty());
     assert_eq!(calls.try_recv().unwrap(), first);
     tokio::time::advance(Duration::from_secs(1)).await;
     assert_eq!(
@@ -157,7 +252,7 @@ fn freeze() -> std::sync::mpsc::Sender<()> {
     hold
 }
 
-fn pending(mut request: impl Future<Output = bool> + Unpin) {
+fn pending(mut request: impl Future + Unpin) {
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(std::pin::Pin::new(&mut request).poll(&mut cx).is_pending());
 }
@@ -177,22 +272,22 @@ async fn cancelled_waiters_share_the_live_address_read() {
         Ok(vec![ip])
     });
     let _hold = freeze();
-    let mut first = lookup(ip);
+    let mut first = lookup();
     tokio::select! {
-        result = &mut first => panic!("read still gated: {result}"),
+        result = &mut first => panic!("read still gated: {result:?}"),
         Some(()) = reads.recv() => (),
     }
     drop(first);
     for _ in 0..8 {
-        pending(lookup(ip));
+        pending(lookup());
         tokio::time::advance(Duration::from_millis(100)).await;
     }
-    let mut local = lookup(ip);
+    let mut local = lookup();
     pending(&mut local);
     release.send(()).unwrap();
-    assert!(local.await);
+    assert!(local.await.contains(ip));
     tokio::time::advance(Duration::from_millis(999)).await;
-    assert!(lookup(ip).await);
+    assert_eq!(lookup().await.outbound().as_ref(), [ip]);
     assert!(reads.try_recv().is_err());
 }
 
@@ -216,26 +311,26 @@ async fn timed_out_read_clears_addresses_and_discards_late_result() {
         Ok(vec![if call < 2 { stale } else { fresh }])
     });
     let _hold = freeze();
-    assert!(lookup(stale).await);
+    assert_eq!(lookup().await.outbound().as_ref(), [stale]);
     assert_eq!(reads.recv().await, Some(0));
     tokio::time::advance(Duration::from_secs(1)).await;
-    let mut request = lookup(stale);
+    let mut request = lookup();
     tokio::select! {
-        result = &mut request => panic!("read still gated: {result}"),
+        result = &mut request => panic!("read still gated: {result:?}"),
         call = reads.recv() => assert_eq!(call, Some(1)),
     }
     tokio::time::advance(Duration::from_millis(999)).await;
-    pending(lookup(stale));
+    pending(lookup());
     // Tokio rounds the deadline up to the next timer tick.
     tokio::time::advance(Duration::from_millis(2)).await;
-    assert!(!request.await);
+    assert!(request.await.outbound().is_empty());
     release.send(()).unwrap();
     tokio::time::advance(Duration::from_millis(999)).await;
-    assert!(!lookup(stale).await);
+    assert!(lookup().await.outbound().is_empty());
     assert!(reads.try_recv().is_err());
     tokio::time::advance(Duration::from_millis(1)).await;
-    assert!(!lookup(stale).await);
-    assert!(lookup(fresh).await);
+    assert!(!lookup().await.contains(stale));
+    assert_eq!(lookup().await.outbound().as_ref(), [fresh]);
     assert_eq!(reads.recv().await, Some(2));
 }
 
@@ -251,9 +346,8 @@ async fn a_stalled_address_lookup_never_starts_a_second_read() {
         Ok(Vec::new())
     });
     tokio::time::pause();
-    let ip = "192.0.2.1".parse().unwrap();
     for _ in 0..3 {
-        assert!(!lookup(ip).await);
+        assert!(lookup().await.outbound().is_empty());
         tokio::time::advance(Duration::from_secs(1)).await;
     }
     drop(lookup);

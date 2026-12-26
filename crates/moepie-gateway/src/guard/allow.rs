@@ -108,10 +108,11 @@ impl Allow {
 }
 
 /// Failure clears the address exception and starts the retry interval.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Interfaces {
     at: Option<Instant>,
-    addresses: Vec<IpAddr>,
+    addresses: std::sync::Arc<[IpAddr]>,
+    truncated: bool,
 }
 impl Interfaces {
     pub fn due(&self, now: Instant) -> bool {
@@ -122,14 +123,24 @@ impl Interfaces {
     pub fn contains(&self, ip: IpAddr) -> bool {
         self.addresses.contains(&ip.to_canonical())
     }
+    /// An incomplete list can grant a known local peer an exception, but
+    /// cannot prove that a different address belongs to another machine.
+    pub fn outbound(self) -> std::sync::Arc<[IpAddr]> {
+        if self.truncated {
+            Default::default()
+        } else {
+            self.addresses
+        }
+    }
     pub fn refresh(
         &mut self,
         now: Instant,
         read: impl FnOnce() -> io::Result<Vec<IpAddr>>,
     ) -> &[IpAddr] {
         if self.due(now) {
-            self.addresses = read()
-                .unwrap_or_default()
+            let addresses = read().unwrap_or_default();
+            self.truncated = addresses.len() > 256;
+            self.addresses = addresses
                 .into_iter()
                 .take(256)
                 .map(|a| a.to_canonical())
