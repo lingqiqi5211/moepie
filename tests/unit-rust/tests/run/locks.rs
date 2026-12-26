@@ -95,6 +95,15 @@ async fn waiting_survives_another_callers_cancellation() {
     first.abort();
     assert!(first.await.unwrap_err().is_cancelled());
     patience::until(|| r.gateway.trace().busy().requests == 1).await;
+    // A count reads through the same FIFO. Wait for End to be processed while
+    // both reservations are still blocked, before SQLite can grant either.
+    assert_eq!(
+        r.post("/v1/messages/count_tokens", request("a/m"))
+            .await
+            .status(),
+        200
+    );
+    assert!(!second.is_finished());
     db.execute_batch("ROLLBACK").unwrap();
     let reply = second.await.unwrap();
     assert_eq!(reply.status(), 200);
