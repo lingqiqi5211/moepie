@@ -339,8 +339,7 @@ fn fallback(ctx: &Context<'_>, p: &mut Provider, args: &[String]) -> io::Result<
     }
 }
 
-pub(super) fn run(ctx: &Context<'_>, words: &[String]) -> io::Result<String> {
-    let (verb, rest) = words.split_first().ok_or_else(invalid)?;
+fn validate_command(verb: &str, rest: &[String]) -> io::Result<()> {
     if verb == "set"
         && rest.iter().skip(1).any(|s| {
             s.split_once('=')
@@ -353,11 +352,17 @@ pub(super) fn run(ctx: &Context<'_>, words: &[String]) -> io::Result<String> {
         ));
     }
     if matches!(
-        verb.as_str(),
+        verb,
         "pool" | "account-weight" | "account-weights" | "account-cap" | "account-caps"
     ) {
         return Err(super::pool::subscription());
     }
+    Ok(())
+}
+
+pub(super) fn run(ctx: &Context<'_>, words: &[String]) -> io::Result<String> {
+    let (verb, rest) = words.split_first().ok_or_else(invalid)?;
+    validate_command(verb, rest)?;
     let set = ctx.providers()?;
     if verb == "test" {
         return network::test(ctx, &set, rest);
