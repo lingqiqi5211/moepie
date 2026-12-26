@@ -132,15 +132,44 @@ impl ProviderSettings {
             }
         }
         let region = choice.region.ok_or(ProviderError::Preset)?;
-        for (field, value) in [("website", &region.website), ("keysUrl", &region.keys_url)] {
-            if let Some(value) = value {
+        for (field, explicit, fallback) in [
+            ("website", &region.website, choice.website),
+            ("keysUrl", &region.keys_url, choice.keys_url),
+        ] {
+            // An explicit regional link always wins. Without one, reset only
+            // a link inherited from another region of this same preset.
+            if explicit.is_none() {
+                let Some(current) = self
+                    .display
+                    .get(field)
+                    .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok())
+                else {
+                    continue;
+                };
+                if !preset.regions.iter().any(|r| {
+                    let link = if field == "website" {
+                        &r.website
+                    } else {
+                        &r.keys_url
+                    };
+                    link.as_ref() == Some(&current)
+                }) {
+                    continue;
+                }
+            }
+            if let Some(value) = fallback {
                 self.display.insert(
                     field.into(),
                     serde_json::value::to_raw_value(value).map_err(|_| ProviderError::Invalid)?,
                 );
+            } else {
+                self.display.remove(field);
             }
         }
-        self.endpoints = choice.endpoints;
+        self.endpoints = Endpoints {
+            gemini: self.endpoints.gemini.take(),
+            ..choice.endpoints
+        };
         self.decide = choice.decide.map(str::to_owned);
         Ok(())
     }

@@ -2,6 +2,60 @@ use super::*;
 use moepie_core::catalog::Discovery;
 
 #[test]
+fn changing_region_keeps_the_custom_gemini_endpoint() {
+    let s = fixture();
+    let mut p = ProviderSettings::from_preset("siliconflow", Some("cn")).unwrap();
+    p.add_key("synthetic-region", None).unwrap();
+    providers(&s).insert(p).unwrap();
+    invoke(
+        &s,
+        "provider set siliconflow gemini=https://gemini.invalid/v1 region=intl",
+    );
+    for region in ["intl", "cn"] {
+        let stored = providers(&s).snapshot();
+        assert_eq!(
+            stored.providers[0].endpoints.gemini.as_deref(),
+            Some("https://gemini.invalid/v1")
+        );
+        if region == "intl" {
+            invoke(&s, "provider set siliconflow region=cn");
+        }
+    }
+}
+
+#[test]
+fn only_builtin_links_revert_when_the_destination_has_no_links() {
+    let s = fixture();
+    let mut p = ProviderSettings::from_preset("siliconflow", Some("cn")).unwrap();
+    p.add_key("synthetic-region", None).unwrap();
+    providers(&s).insert(p).unwrap();
+    let custom = "provider set siliconflow website=https://docs.invalid/custom keys=https://keys.invalid/custom";
+    invoke(&s, custom);
+    for region in ["intl", "cn"] {
+        invoke(&s, &format!("provider set siliconflow region={region}"));
+        let expected = ProviderSettings::from_preset("siliconflow", Some(region)).unwrap();
+        let stored = providers(&s).snapshot();
+        for key in ["website", "keysUrl"] {
+            assert_eq!(
+                stored.providers[0].display[key].get(),
+                expected.display[key].get()
+            );
+        }
+    }
+    invoke(&s, "provider set siliconflow region=intl");
+    invoke(&s, custom);
+    let before = providers(&s).snapshot();
+    invoke(&s, "provider set siliconflow region=cn");
+    let after = providers(&s).snapshot();
+    for key in ["website", "keysUrl"] {
+        assert_eq!(
+            after.providers[0].display[key].get(),
+            before.providers[0].display[key].get()
+        );
+    }
+}
+
+#[test]
 fn preset_switch_moves_docs_catalog_and_key_page_together() {
     let s = fixture();
     let mut p = ProviderSettings::from_preset("tencent-cloud", Some("plan")).unwrap();
