@@ -77,15 +77,20 @@ async fn disabled_rows_never_allocate_a_schedule() {
         provider.endpoints.chat = Some("http://127.0.0.1/v1".into());
         file.insert(provider).unwrap();
     }
+    let mut account = ProviderSettings::new("account");
+    account.account_only = true;
+    file.insert(account).unwrap();
     let runtime = Runtime::open(&root, Arc::new(SystemClock)).unwrap();
     let (_sender, mut stop) = watch::channel(());
     let lists = spawn_blocking(move || {
-        let mut lists = Lists::default();
-        lists.regular = Some(Instant::now() + LIST_CHECK);
+        let mut lists = Lists {
+            regular: Some(Instant::now() + LIST_CHECK),
+            ..Default::default()
+        };
         let report = Reports::default();
         lists.beat(&runtime, &mut stop, &Notify::new(), &report);
         report.update(&runtime, |errors| {
-            for id in ["deleted", "enabled", "disabled"] {
+            for id in ["deleted", "enabled", "disabled", "account"] {
                 errors
                     .listings
                     .insert(id.into(), FailedSave { previous: None });
@@ -94,15 +99,65 @@ async fn disabled_rows_never_allocate_a_schedule() {
         });
         lists.beat(&runtime, &mut stop, &Notify::new(), &report);
         let errors = report.failures.lock().unwrap();
-        assert_eq!(errors.listings.keys().collect::<Vec<_>>(), ["enabled"]);
-        assert_eq!(errors.providers.iter().collect::<Vec<_>>(), ["enabled"]);
+        let expected =
+            std::collections::HashSet::from(["account".to_owned(), "enabled".to_owned()]);
+        assert_eq!(
+            errors
+                .listings
+                .keys()
+                .cloned()
+                .collect::<std::collections::HashSet<_>>(),
+            expected
+        );
+        assert_eq!(errors.providers, expected);
         lists
     })
     .await
     .unwrap();
     std::fs::remove_dir_all(root).unwrap();
-    assert_eq!(lists.schedules.len(), 1);
+    assert_eq!(lists.schedules.len(), 2);
+    assert!(lists.schedules.contains_key("account"));
     assert!(lists.schedules.contains_key("enabled"));
+    assert!(!lists.schedules.contains_key("disabled"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn local_repair_waits_for_the_regular_check_and_wakes_the_reader() {
+    use moepie_core::{catalog::Model, clock::SystemClock, gateway_settings::Inputs};
+    let root = std::env::temp_dir().join(format!("live-repair-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    Inputs::initialize(&root, Default::default()).unwrap();
+    let file = ProviderFile::open(&root.join("v2/providers.json")).unwrap();
+    let mut account = ProviderSettings::new("p");
+    account.account_only = true;
+    file.insert(account).unwrap();
+    let cache = LiveCache::new(&root.join("v2"), "p");
+    cache
+        .store(Live {
+            fetched_at: Some(Timestamp::UNIX_EPOCH.to_string()),
+            models: vec![Model {
+                id: "offline".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    std::fs::write(cache.path(), b"{").unwrap();
+    let runtime = Runtime::open(&root, Arc::new(SystemClock)).unwrap();
+    let (_sender, mut stop) = watch::channel(());
+    let mut lists = Lists {
+        regular: Some(Instant::now() + LIST_CHECK),
+        ..Default::default()
+    };
+    let wake = Notify::new();
+    let report = Reports::default();
+    lists.beat(&runtime, &mut stop, &wake, &report);
+    assert_eq!(std::fs::read(cache.path()).unwrap(), b"{");
+    lists.regular = None;
+    lists.beat(&runtime, &mut stop, &wake, &report);
+    assert!(cache.load().unwrap().unwrap().problem.is_none());
+    assert_eq!(timeout(SECOND, wake.notified()).await, Ok(()));
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

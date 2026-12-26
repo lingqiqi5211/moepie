@@ -194,11 +194,27 @@ fn bad_edits_are_set_aside_once_never_publish_and_recover_after_repair() {
 }
 
 #[test]
+fn unreadable_quarantine_slot_never_gets_replaced() {
+    let home = TestSandbox::new();
+    let path = home.path("p");
+    fs::write(&path, b"{").unwrap();
+    fs::create_dir(home.path("p.bad-1")).unwrap();
+    assert_eq!(ProviderFile::open(&path).err(), Some(Error::Backup));
+    assert!(home.path("p.bad-1").is_dir());
+    assert!(!home.path("p.bad-2").exists());
+}
+
+#[test]
 fn an_existing_quarantine_copy_survives_a_gap_in_the_numbering() {
     let home = TestSandbox::new();
     let path = home.path("p");
     fs::write(&path, b"{").unwrap();
     fs::write(home.path("p.bad-3"), b"{").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(home.path("p.bad-3"), fs::Permissions::from_mode(0o644)).unwrap();
+    }
     assert!(ProviderFile::open(&path).is_err());
     assert!(!home.path("p.bad-1").exists());
     private(&home.path("p.bad-3"));
