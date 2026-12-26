@@ -236,11 +236,7 @@ fn limits_replace_by_window_and_reset_only_the_requested_slot() {
 }
 #[test]
 fn key_report_reads_the_live_ledger_without_starting_a_second_writer() {
-    use moepie_core::{
-        access::Edit,
-        clock::TimeZone,
-        usage::{Ledger, Record},
-    };
+    use moepie_core::{access::Edit, clock::TimeZone, usage::Record};
     let s = fixture();
     let store = keys(&s);
     invoke(&s, "gateway-key add report");
