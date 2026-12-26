@@ -179,6 +179,9 @@ impl Request {
                     .take()
                     .or_else(|| order.patience.next(&alive, ask.protocol))
                 else {
+                    if order.resort(&self, &mut last) {
+                        continue;
+                    }
                     break;
                 };
                 match round.wait(&mut self, &ask, &mut alive).await {
@@ -249,13 +252,12 @@ impl Request {
             if !failure.quota() || last.is_none() {
                 last = Some(failure.reply.take().unwrap());
             }
-            retry |= order.resort(&self, &failure, &mut last);
             if ask.purpose == Purpose::Generate {
                 order.patience.note(&self, &c, &failure, !retry);
             }
             if !retry && order.last() {
                 scheduled = order.patience.next(&alive, ask.protocol);
-                retry = scheduled.is_some();
+                retry = scheduled.is_some() || order.resort(&self, &mut last);
             }
             self.failed(&failure, retry);
             if retry

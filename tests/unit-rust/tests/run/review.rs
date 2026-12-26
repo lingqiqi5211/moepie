@@ -228,13 +228,102 @@ async fn caller_session_and_subagent_are_separate() {
     assert_eq!(latest.route.unwrap().asked, "team");
 }
 
+fn long_request() -> Value {
+    let mut body = request("room");
+    body["messages"][0]["content"] = "x".repeat(12288).into();
+    body
+}
+
+#[tokio::test]
+async fn resort_waits_for_wide_lanes_first() {
+    let down = (503, "upstream down");
+    let r = Rig::configured(
+        &[down, down, OK],
+        |p| {
+            p[1].add_key("b2", None).unwrap();
+        },
+        false,
+    )
+    .await;
+    tokio::time::pause();
+    let reply = r.post(CHAT, long_request()).await;
+    assert_eq!(reply.status(), 200);
+    assert_eq!(r.keys(), ["b1", "b2", "b1"]);
+}
+
+#[tokio::test]
+async fn resort_rechecks_cooldowns_after_planning() {
+    let r = Rig::new(&[(7, ""), OK]).await;
+    tokio::time::pause();
+    let post = r
+        .client
+        .post(format!("{}{CHAT}", r.url))
+        .json(&long_request());
+    let task = tokio::spawn(async move { post.send().await.unwrap() });
+    let start = std::time::Instant::now();
+    while r.keys().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        tokio::task::yield_now().await;
+    }
+    // An ordinary 503 rest is not skipped by the normal retry queue.
+    // Install it after the plan so only a live check at fallback can see it.
+    let now = r.gateway.services().clock.now();
+    r.gateway.services().with(|table, _| {
+        use moepie_core::outage::{Reply, Target, classify};
+        for k in &r.frame.generation.providers.get("a").unwrap().keys {
+            let key = format!("a#{}", k.id);
+            let mut rest = classify(
+                Target {
+                    key: &key,
+                    model: "n",
+                    ..Default::default()
+                },
+                Reply {
+                    status: 503,
+                    headers: &Default::default(),
+                    body: b"down",
+                    now,
+                },
+                &Default::default(),
+                table,
+            )
+            .unwrap()
+            .rest
+            .unwrap();
+            rest.until = now + Duration::from_secs(60);
+            table.record(rest, now);
+        }
+    });
+    tokio::time::advance(Duration::from_millis(1002)).await;
+    let reply = task.await.unwrap();
+    assert_eq!(r.keys(), ["b1"]);
+    assert_eq!(reply.status(), 429);
+}
+
+#[tokio::test]
+async fn resort_accepts_overload_and_empty_gateway_failures() {
+    for first in [
+        BUSY,
+        (529, "overloaded"),
+        (502, "empty gateway failure"),
+        (504, "empty gateway failure"),
+    ] {
+        let r = Rig::new(&[first, OK]).await;
+        let mut body = long_request();
+        body["model"] = "no-wait".into();
+        let reply = r.post(CHAT, body).await;
+        assert_eq!(r.keys(), ["b1", "a1"], "{first:?}");
+        assert_eq!(reply.status(), 200);
+    }
+}
+
 #[tokio::test]
 async fn last_resort_requires_an_outage_and_keeps_its_cause() {
     for (first, next, status, keys) in [
         (PROMPT, OK, 400, vec!["b1"]),
         ((401, "bad key"), OK, 401, vec!["b1"]),
         (QUOTA, (401, "bad key"), 429, vec!["b1", "a1", "a2"]),
-        (QUOTA, (400, "prompt is too long"), 400, vec!["b1", "a1"]),
+        (QUOTA, (400, "prompt is too long"), 429, vec!["b1", "a1"]),
         ((503, "upstream down"), OK, 200, vec!["b1", "a1"]),
     ] {
         let r = Rig::configured(

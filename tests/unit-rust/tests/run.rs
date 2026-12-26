@@ -126,7 +126,9 @@ fn reply((code, text): Step) -> Response {
     } else {
         "application/json"
     };
-    let body = if code >= 400 && !text.starts_with('{') {
+    let body = if text == "empty gateway failure" {
+        String::new()
+    } else if code >= 400 && !text.starts_with('{') {
         json!({"error":{"message":text}}).to_string()
     } else {
         text.into()
@@ -211,6 +213,10 @@ impl Rig {
             sink.lock().unwrap().push((key, input));
             let step = steps.lock().unwrap().pop_front().unwrap_or(OK);
             async move {
+                if step.0 == 7 {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    return reply(QUOTA);
+                }
                 if step.0 == 5 {
                     tokio::time::advance(Duration::from_secs(5)).await;
                     return reply((503, "busy for nine"));
@@ -340,6 +346,7 @@ impl Rig {
                 {"id":"summary","routing":"order","affinity":"session","members":["a/m","b/m"],"rules":[{"compact":true,"use":"b/m"}]},
                 {"id":"strict","routing":"order","affinity":"strict","members":["a/m","b/m"]},
                 {"id":"room","routing":"order","members":["a/n","b/m"]},
+                {"id":"no-wait","routing":"order","members":["a/n","b/m"],"patience":-1},
                 {"id":"fit","routing":"order","members":["b/m:xhigh","a/m"]},
                 {"id":"fixed","routing":"order","members":["b/m:low","a/m"],"rules":[{"tokens":1,"use":"b/m","useEffort":"high"}]},
                 {"id":"rotate","routing":"rotate","members":["a/m","b/m"]},

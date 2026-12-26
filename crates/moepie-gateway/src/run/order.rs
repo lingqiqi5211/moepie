@@ -103,6 +103,9 @@ impl Order {
             let active = r.g.services().with(|t, _| {
                 let target = outcome::target(&c, Vendor::Other);
                 let rest = t.active(target, now)?;
+                if self.resort.is_some() {
+                    return Some(None);
+                }
                 // A guessed reset allows one immediate probe. Ordinary backoff
                 // only changes rank, so the retained probe can still be asked.
                 let allowance = matches!(rest.reason, Reason::Quota | Reason::Credit)
@@ -193,6 +196,10 @@ impl Order {
         self.unlisted.retain(|x| !exclude(x));
     }
     pub fn failed(&mut self, r: &Request, c: &Candidate, f: &Failure) -> bool {
+        let down = f.status >= 500 && matches!(f.reason, Reason::Other | Reason::Overloaded);
+        if !f.quota() && !down {
+            self.blocked_resort = true;
+        }
         let key = member(c);
         let mate = |x: &Candidate| {
             x.provider.id == c.provider.id && x.row.member.model == c.row.member.model
@@ -247,22 +254,14 @@ impl Order {
         }
         !self.last()
     }
-    pub fn resort(&mut self, r: &Request, f: &Failure, last: &mut Option<Response>) -> bool {
-        if f.reason == Reason::Overflow || f.status == 413 {
-            self.resort = None;
-        }
-        let down = f.status >= 500 && f.reason == Reason::Other && !f.body.is_empty();
-        if !matches!(f.reason, Reason::Quota | Reason::Credit) && !down {
-            self.blocked_resort = true;
-        }
-        if self.blocked_resort || !self.last() || r.plan.pinned.is_some() || self.small.is_empty() {
+    pub fn resort(&mut self, r: &Request, last: &mut Option<Response>) -> bool {
+        if self.blocked_resort || last.is_none() || r.plan.pinned.is_some() || self.small.is_empty()
+        {
             return false;
         }
-        self.queue
-            .extend(self.small.drain(..).filter(|c| c.row.rest.is_none()));
-        if self.last() {
-            return false;
-        }
+        // Order::next checks the live rest table for each fallback, including
+        // ordinary account cooldowns acquired since the plan was made.
+        self.queue.extend(self.small.drain(..));
         self.resort = last.take();
         true
     }
