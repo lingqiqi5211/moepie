@@ -494,48 +494,29 @@ fn preview() {
     let mut s = Scheduler::default();
     for strategy in ["rotate", "weight"] {
         g.routing = strategy.into();
-        for _ in 0..5 {
-            p.mode = Mode::Peek;
-            let got = s.group(
+        let schedule = |scheduler: &mut Scheduler, input: &Planning<'_>| {
+            scheduler.group(
                 GroupSelection {
                     group: &g,
                     members: ms,
                 },
                 &Default::default(),
-                &p,
+                input,
                 pool,
-            );
+            )
+        };
+        for _ in 0..5 {
+            p.mode = Mode::Peek;
+            let got = schedule(&mut s, &p);
             assert_eq!(got.stays, "session");
             if strategy == "weight" {
                 for row in &got.rows {
                     assert_eq!(row.share, if row.key == "ax" { 0.5 } else { 0.25 });
                 }
             }
-            assert_eq!(
-                keys(&got),
-                keys(&s.group(
-                    GroupSelection {
-                        group: &g,
-                        members: ms
-                    },
-                    &Default::default(),
-                    &p,
-                    pool
-                ))
-            );
+            assert_eq!(keys(&got), keys(&schedule(&mut s, &p)));
             p.mode = Mode::Advance;
-            assert_eq!(
-                keys(&got),
-                keys(&s.group(
-                    GroupSelection {
-                        group: &g,
-                        members: ms
-                    },
-                    &Default::default(),
-                    &p,
-                    pool
-                ))
-            );
+            assert_eq!(keys(&got), keys(&schedule(&mut s, &p)));
             assert!(got.rows[0].turn);
         }
     }
