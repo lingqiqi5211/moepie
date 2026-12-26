@@ -460,10 +460,13 @@ fn seals_and_vertex() {
     let invalid = err("Invalid thought signature");
     assert!(b.vertex(&mut req, invalid));
     assert!(req.0.turns[0].parts[0].signature.is_none());
+    assert!(!b.vertex(&mut req, invalid));
     let mut next = candidate();
-    assert!(!b.vertex(&mut next, invalid));
+    let mut next_budget = Budget::default();
     assert_eq!(
         next.0.turns[0].parts[0].signature.as_ref().unwrap().data,
         "abc"
     );
+    assert!(next_budget.vertex(&mut next, invalid));
+    assert!(next.0.turns[0].parts[0].signature.is_none());
 }
