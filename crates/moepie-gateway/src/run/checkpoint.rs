@@ -187,7 +187,7 @@ impl Request {
             {
                 index.wrote(&scope, digest, writer);
             }
-            done(outcome);
+            done(outcome, String::new());
         }))
     }
 }

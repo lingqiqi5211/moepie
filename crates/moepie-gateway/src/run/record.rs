@@ -258,7 +258,7 @@ impl Request {
             }
         }
     }
-    pub(super) fn completion(mut self, vendor: Vendor) -> crate::deliver::Settled {
+    pub(super) fn completion(mut self, vendor: Vendor) -> crate::deliver::Observed {
         Box::new(
             move |hold::Outcome {
                       usage,

@@ -198,6 +198,8 @@ async fn upstream_request(
     let req = upstream::relay(relay, bytes.to_vec(), None)
         .map_err(|_| error(StatusCode::BAD_REQUEST, "Invalid Codex request"))?;
     let dispatch = Dispatch {
+        peer: None,
+        health: &g.listener.health,
         network: frame.network.as_deref(),
         proxy: None,
         deadline: tokio::time::Instant::now() + Duration::from_secs(60),

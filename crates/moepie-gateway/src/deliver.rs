@@ -10,14 +10,15 @@ use axum::response::Response;
 use moepie_protocol::{Protocol, ir::Usage};
 use std::sync::{Arc, Mutex};
 
-pub(super) type Settled = Box<dyn FnOnce(Outcome, String) + Send>;
+pub(super) type Settled = Box<dyn FnOnce(Outcome) + Send>;
+pub(super) type Observed = Box<dyn FnOnce(Outcome, String) + Send>;
 
 // A codec can finish on a terminal record before it drops the upstream body.
 // Wait for both observers, regardless of which one finishes first.
 struct Observers {
     raw: Option<Outcome>,
     client: Option<(Usage, Ended, String)>,
-    done: Option<Settled>,
+    done: Option<Observed>,
 }
 impl Observers {
     fn settle(&mut self) {
@@ -44,7 +45,7 @@ pub(super) async fn finish(
     p: Delivery<'_>,
     ask: &crate::chat::Ask<'_>,
     vendor_name: bool,
-    done: Settled,
+    done: Observed,
 ) -> Response {
     let observed = Arc::new(Mutex::new(Observers {
         raw: None,

@@ -49,9 +49,7 @@ impl Request {
     }
     pub(super) fn model(&self, c: &Candidate) -> Option<Model> {
         let p = &c.provider;
-        let mut provider = if matches!(&c.credential, Credential::Account { .. })
-            || p.is_vertex()
-        {
+        let mut provider = if matches!(&c.credential, Credential::Account { .. }) || p.is_vertex() {
             self.account_provider(c)?
         } else {
             let key = match &c.credential {

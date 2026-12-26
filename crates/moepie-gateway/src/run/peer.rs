@@ -40,6 +40,7 @@ impl Gateway {
             .any(|hop| hop == self.listener.instance)
     }
 }
+#[derive(Clone, Copy)]
 pub(crate) struct Peer<'a> {
     pub(super) candidate: &'a Candidate,
     pub(super) gateway: &'a Gateway,

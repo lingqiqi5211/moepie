@@ -298,7 +298,7 @@ impl Edits {
         c: &Candidate,
         wire: Protocol,
         vendor: Vendor,
-    ) -> crate::deliver::Settled {
+    ) -> crate::deliver::Observed {
         if self.on_success.is_empty() {
             return call.completion(vendor);
         }
