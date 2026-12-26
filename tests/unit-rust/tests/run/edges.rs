@@ -418,6 +418,93 @@ async fn naming_header_and_key_scope_do_not_leak_members_or_cooldowns() {
 }
 
 #[tokio::test]
+async fn native_chat_releases_a_large_prefix_and_accounts_for_late_usage() {
+    let r = Rig::configured(&[(2, ""), (4, "")], |_| {}, true).await;
+    let answer = r
+        .post(CHAT, request("b/m"))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        answer["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap()
+            .len(),
+        7 << 20
+    );
+    assert_eq!(answer["model"], "b/m");
+    let mut body = request("b/m");
+    body["tools"] = json!([{"type":"function","function":{"name":"run"}}]);
+    tokio::time::timeout(Duration::from_secs(4), async {
+        let mut stream = r.post(CHAT, body).await;
+        let mut prefix = Vec::new();
+        while prefix.len() < 70_000 {
+            prefix.extend_from_slice(&stream.chunk().await.unwrap().unwrap());
+        }
+        assert!(prefix.starts_with(br#"{"choices":[{"message":{"content":"xxx"#));
+        drop(stream);
+        while r.gateway.trace().busy().requests != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(r.keys(), ["b1", "b1"]);
+    r.idle();
+    r.gateway.services().shutdown().await.unwrap();
+    let db = SqliteLedger::open(r.home.home()).unwrap();
+    let first = db.request(1).unwrap().unwrap().record;
+    assert_eq!((first.status, first.input, first.output), (200, 8, 2));
+    assert_eq!(db.request(2).unwrap().unwrap().record.status, 499);
+    db.close().unwrap();
+}
+
+#[tokio::test]
+async fn native_chat_preserves_an_oversized_rejection_before_quota() {
+    let r = Rig::new(&[(3, ""), QUOTA]).await;
+    let reply = r.post(CHAT, request("a/m")).await;
+    assert_eq!(reply.status(), 502);
+    let body = reply.json::<Value>().await.unwrap();
+    assert_eq!(
+        body["error"]["message"],
+        "a: provider response exceeds the size limit"
+    );
+    assert_eq!(r.keys(), ["a1", "a2"]);
+    r.idle();
+}
+
+#[tokio::test]
+async fn native_chat_only_keeps_a_safety_stop_without_an_alternative() {
+    let stop = (
+        200,
+        r#"{"choices":[{"index":0,"message":{"role":"assistant","content":""},"finish_reason":"content_filter"}],"usage":{"prompt_tokens":5,"completion_tokens":1}}"#,
+    );
+    let r = Rig::new(&[stop, OK, stop]).await;
+    let answer = r
+        .post(CHAT, request("a/m"))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(answer["choices"][0]["finish_reason"], "stop", "{answer}");
+    let filtered = r
+        .post(CHAT, request("b/m"))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        filtered["choices"][0]["finish_reason"], "content_filter",
+        "{filtered}"
+    );
+    assert_eq!(filtered["usage"]["prompt_tokens"], 5);
+    assert_eq!(r.keys(), ["a1", "a2", "b1"]);
+    assert!(!r.resting(0));
+    r.idle();
+}
+
+#[tokio::test]
 async fn restart_preserves_served_and_rest_without_replaying_a_request() {
     let credit = (402, "out of credit");
     let r = Rig::configured(&[OK, credit, credit], |_| {}, true).await;

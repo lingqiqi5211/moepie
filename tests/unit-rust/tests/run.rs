@@ -69,6 +69,19 @@ async fn listen(app: Router) -> (String, JoinHandle<std::io::Result<()>>) {
     (base, task)
 }
 fn reply((code, text): Step) -> Response {
+    if code == 4 {
+        let data = format!(
+            r#"{{"choices":[{{"message":{{"content":"{}"#,
+            "x".repeat(70_000)
+        );
+        return Response::builder()
+            .header("content-type", "application/json")
+            .body(Body::from_stream(
+                futures_util::stream::once(async move { Ok::<_, std::io::Error>(data) })
+                    .chain(futures_util::stream::pending()),
+            ))
+            .unwrap();
+    }
     if code == 3 {
         return axum::Json(
             json!({"error":{"message":"b1 ".to_owned() + &"privateXYZ".repeat(9000)}}),
