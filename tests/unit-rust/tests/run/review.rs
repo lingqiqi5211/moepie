@@ -26,6 +26,27 @@ async fn first_event_error_is_not_a_success() {
     assert!(reply.headers().contains_key("retry-after"));
 }
 
+#[tokio::test]
+async fn first_event_error_filters_nested_details_without_losing_the_reason() {
+    let rejected = (
+        200,
+        "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"context_length_exceeded\",\"param\":\"input\",\"message\":\"context_length_exceeded b1\",\"debug\":\"private\"}}}\n\n",
+    );
+    let r = Rig::configured(&[rejected], |_| {}, false).await;
+    let reply = r.post(CHAT, request("b/m")).await;
+    assert_eq!(reply.status(), 400);
+    let v = reply.json::<Value>().await.unwrap();
+    assert_eq!(v["error"]["param"], "input", "{v}");
+    assert_eq!(v["error"]["code"], "context_length_exceeded");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("context_length_exceeded")
+    );
+    assert!(!v.to_string().contains("private") && !v.to_string().contains("b1"));
+}
+
 async fn scoped(r: &mut Rig, group: &str) {
     use moepie_core::access::{FILE_NAME, KeyStore, NewKey};
     let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();

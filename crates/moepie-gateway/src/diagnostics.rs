@@ -56,7 +56,11 @@ pub(super) fn held(
         return crate::rejection(status, detail, client);
     }
     let data = if f.body.len() <= ERROR_LIMIT {
-        parse_error(&f.body, &f.headers)
+        parse_error(&f.body, &f.headers).or_else(|| {
+            (f.kind == crate::hold::Failed::StreamError)
+                .then(|| stream_detail(&f.body))
+                .flatten()
+        })
     } else {
         None
     };
@@ -70,6 +74,27 @@ pub(super) fn held(
         retry_after(&f.headers, key),
         client,
     )
+}
+
+// A rejected stream still has its SSE framing. Only pass the error envelope
+// through the same field allowlist and credential filter as an HTTP failure.
+fn stream_detail(bytes: &[u8]) -> Option<Value> {
+    use moepie_protocol::sse;
+    let mut found = None;
+    sse::records(bytes, |record| {
+        let event = sse::event(record, sse::Format::Joined);
+        let Ok(mut data) = serde_json::from_slice::<Value>(&event.data) else {
+            return false;
+        };
+        if !data["response"]["error"].is_null() {
+            found = Some(data["response"].take());
+        } else if !data["error"].is_null() || event.name == Some("error") || data["type"] == "error"
+        {
+            found = Some(data);
+        }
+        found.is_some()
+    });
+    found
 }
 
 pub(super) async fn read(
