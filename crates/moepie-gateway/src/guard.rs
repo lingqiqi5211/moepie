@@ -12,7 +12,7 @@ pub mod throttle;
 
 use allow::{Allow, Destination, Wsl};
 use axum::{
-    Json, Router,
+    Router,
     extract::{ConnectInfo, Request, State},
     http::{HeaderMap, Method, StatusCode},
     middleware::{self, Next},
@@ -114,6 +114,11 @@ pub enum Error {
 }
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
+        self.reply(moepie_protocol::Protocol::Chat)
+    }
+}
+impl Error {
+    fn reply(self, client: moepie_protocol::Protocol) -> Response {
         let (status, kind, message) = match self {
             Self::Forbidden => (
                 StatusCode::FORBIDDEN,
@@ -141,10 +146,16 @@ impl IntoResponse for Error {
                 "gateway key check unavailable",
             ),
         };
-        let body = Json(serde_json::json!({
-            "error": {"type": kind, "message": message, "code": null, "param": null}
-        }));
-        let mut reply = (status, body).into_response();
+        let mut reply = crate::rejection(
+            status,
+            crate::ErrorDetail {
+                code: None,
+                kind: kind.into(),
+                message: message.into(),
+                param: None,
+            },
+            client,
+        );
         if let Self::Throttled(wait) = self {
             reply.headers_mut().insert("retry-after", wait.into());
         }
@@ -277,18 +288,21 @@ async fn enter(
     State(current): State<tokio::sync::watch::Receiver<Guard>>,
     mut req: Request,
     next: Next,
-) -> Result<Response, Error> {
+) -> Response {
     let guard = current.borrow().clone();
-    let cors = guard.authorize(&mut req).await?;
+    let cors = match guard.authorize(&mut req).await {
+        Ok(cors) => cors,
+        Err(error) => return error.reply(crate::access::protocol(req.uri().path())),
+    };
     let mut reply = if cors.preflight {
         StatusCode::NO_CONTENT.into_response()
     } else if cors.needs_key {
-        Error::Unauthorized.into_response()
+        Error::Unauthorized.reply(crate::access::protocol(req.uri().path()))
     } else {
         next.run(req).await
     };
     for (key, value) in &cors.headers {
         reply.headers_mut().append(key, value.clone());
     }
-    Ok(reply)
+    reply
 }

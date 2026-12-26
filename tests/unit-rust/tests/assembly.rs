@@ -229,6 +229,55 @@ async fn local_restart_and_credential_changes_use_the_same_caller() {
 }
 
 #[tokio::test]
+async fn model_guard_errors_use_the_callers_protocol() {
+    let h = shared();
+    let srv = TestServer::start(&h, environment()).await;
+    for path in [
+        "/messages",
+        "/v1/messages",
+        "/v1/messages/count_tokens",
+        "/v1beta/models",
+        "/v1beta/models/m:generateContent",
+        "/v1beta/interactions",
+    ] {
+        let response = srv
+            .request(Method::POST, path)
+            .header("origin", "null")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 403);
+        let json: serde_json::Value = response.json().await.unwrap();
+        if path.starts_with("/v1beta/") {
+            assert_eq!(
+                json["error"]["status"], "PERMISSION_DENIED",
+                "{path}: {json}"
+            );
+            assert_eq!(json["error"]["code"], 403);
+        } else {
+            assert_eq!(json["type"], "error", "{path}: {json}");
+            assert_eq!(json["error"]["type"], "permission_error");
+        }
+    }
+    srv.end().await;
+}
+
+#[tokio::test]
+async fn trusted_live_pages_reach_json_parsing() {
+    let h = shared();
+    let srv = TestServer::start(&h, environment()).await;
+    let post = |origin| {
+        srv.request(Method::POST, CHAT)
+            .header("content-type", "text/plain")
+            .header("origin", origin)
+            .body("{")
+    };
+    expect(post("http://localhost"), 400).await;
+    expect(post("https://foreign.invalid"), 403).await;
+    srv.end().await;
+}
+
+#[tokio::test]
 async fn json_is_decoded_after_authorization() {
     let h = shared();
     let mut env = environment();

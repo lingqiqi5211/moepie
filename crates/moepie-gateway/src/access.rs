@@ -27,13 +27,17 @@ impl FromRequestParts<Gateway> for Gateway {
     }
 }
 
-pub(super) async fn intake(State(reader): State<Reader>, req: Request, next: Next) -> Response {
-    let client = match req.uri().path() {
+pub(super) fn protocol(path: &str) -> Protocol {
+    match path {
         crate::MESSAGES | crate::SHORT_MESSAGES | crate::COUNT => Protocol::Messages,
-        crate::INTERACTIONS => Protocol::Gemini,
+        crate::INTERACTIONS | "/v1beta/models" => Protocol::Gemini,
         path if path.starts_with("/v1beta/models/") => Protocol::Gemini,
         _ => Protocol::Chat,
-    };
+    }
+}
+
+pub(super) async fn intake(State(reader): State<Reader>, req: Request, next: Next) -> Response {
+    let client = protocol(req.uri().path());
     match reader.prepare(req).await {
         Ok((req, _retained)) => next.run(req).await,
         Err(error) => {
