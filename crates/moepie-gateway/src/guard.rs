@@ -32,12 +32,17 @@ use std::{
 use throttle::Throttle;
 use tokio::time::Instant;
 
+pub type OwnLookup =
+    Arc<dyn Fn(IpAddr) -> futures_util::future::BoxFuture<'static, bool> + Send + Sync>;
+
+#[derive(Clone)]
 pub struct Policy {
     pub shared: bool,
     pub trust_proxy: bool,
     pub windows: bool,
     pub allow: Allow,
     pub own: Vec<IpAddr>,
+    pub lookup: Option<OwnLookup>,
     pub hosts: Vec<String>,
     pub origins: Vec<Origin>,
     pub wsl: Option<Wsl>,
@@ -53,6 +58,7 @@ impl Policy {
             windows: cfg!(windows),
             allow: Allow::new(settings.map(|s| s.allow_ips.as_slice()), env_ips),
             own: vec![],
+            lookup: None,
             hosts: vec![],
             origins: settings
                 .into_iter()
@@ -63,6 +69,18 @@ impl Policy {
                 .unwrap_or_default(),
             wsl: None,
             agents: caller::Agents::default(),
+        }
+    }
+    async fn permits(&self, peer: IpAddr) -> bool {
+        if !self.shared {
+            return false;
+        }
+        if self.allow.permits(peer, &self.own) {
+            return true;
+        }
+        match &self.lookup {
+            Some(lookup) => lookup(peer).await,
+            None => false,
         }
     }
     fn source(&self, req: &Request) -> Result<Source, Error> {
@@ -247,7 +265,7 @@ impl Guard {
             Some(hint)
         });
         source.local |= wsl.is_some();
-        if !source.local && (!policy.shared || !policy.allow.permits(source.peer, &policy.own)) {
+        if !source.local && !policy.permits(source.peer).await {
             return Err(Error::Forbidden);
         }
         let public = !source.local && public_page(req);

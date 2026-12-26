@@ -165,18 +165,6 @@ impl Beside {
     }
 }
 
-// An OS query can hang indefinitely. Keep at most one in flight, outside
-// Tokio's blocking pool so even runtime shutdown need not join it.
-async fn inspect(look: Look) -> Option<Seen> {
-    let (send, receive) = oneshot::channel();
-    std::thread::Builder::new()
-        .spawn(move || {
-            let _ = send.send(look());
-        })
-        .ok()?;
-    receive.await.ok()?.ok()
-}
-
 async fn follow(
     look: Look,
     mut main: watch::Receiver<Option<SocketAddr>>,
@@ -188,6 +176,7 @@ async fn follow(
     let mut seen = Seen::default();
     let mut open = BTreeMap::new();
     let mut refused = HashSet::new();
+    let mut worker = listen::interfaces::Worker::new(look);
     let mut ending = main.clone();
     loop {
         // Observe handover as well as shutdown, before starting a new look
@@ -196,9 +185,9 @@ async fn follow(
             biased;
             _ = &mut stopped => break,
             _ = ending.wait_for(Option::is_none) => break,
-            found = inspect(look.clone()) => found,
+            found = worker.inspect() => found,
         };
-        if let Some(now) = found {
+        if let Ok(now) = found {
             networks.send_replace(now.networks.clone());
             seen = now;
         }

@@ -53,10 +53,11 @@ impl Network {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Allow {
     open: bool,
     networks: Vec<Network>,
+    previous: Option<Vec<Network>>,
 }
 impl Allow {
     /// None means there is no last-known-good settings snapshot. A nonempty
@@ -77,6 +78,15 @@ impl Allow {
         Self {
             open: env.is_empty() && saved.is_some_and(<[String]>::is_empty),
             networks,
+            previous: None,
+        }
+    }
+    /// Both lists must admit the connection until the new bind succeeds.
+    pub fn restrict(&mut self, old: &Self) {
+        if self.open {
+            self.clone_from(old);
+        } else if !old.open {
+            self.previous = Some(old.networks.clone());
         }
     }
     pub fn permits(&self, peer: IpAddr, own: &[IpAddr]) -> bool {
@@ -86,6 +96,10 @@ impl Allow {
             && (self.open
                 || ip.is_loopback()
                 || self.networks.iter().any(|n| n.contains(ip))
+                    && self
+                        .previous
+                        .as_ref()
+                        .is_none_or(|list| list.iter().any(|n| n.contains(ip)))
                 || own.contains(&ip))
     }
     pub(super) fn unrestricted(&self) -> bool {
@@ -93,27 +107,34 @@ impl Allow {
     }
 }
 
-/// Owned by the listener's refresh task. Publish a copy of the result in the
-/// policy. A failed refresh drops stale addresses, including on clock rollback.
+/// Failed reads keep the last good list and also start the retry interval.
 #[derive(Default)]
 pub struct Interfaces {
     at: Option<Instant>,
     addresses: Vec<IpAddr>,
 }
 impl Interfaces {
+    pub fn due(&self, now: Instant) -> bool {
+        self.at
+            .and_then(|at| now.checked_duration_since(at))
+            .is_none_or(|age| age >= Duration::from_secs(1))
+    }
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        self.addresses.contains(&ip.to_canonical())
+    }
     pub fn refresh(
         &mut self,
         now: Instant,
         read: impl FnOnce() -> io::Result<Vec<IpAddr>>,
     ) -> &[IpAddr] {
-        let age = self.at.and_then(|at| now.checked_duration_since(at));
-        if !age.is_some_and(|elapsed| elapsed < Duration::from_secs(1)) {
-            self.addresses = read()
-                .unwrap_or_default()
-                .into_iter()
-                .take(256)
-                .map(|a| a.to_canonical())
-                .collect();
+        if self.due(now) {
+            if let Ok(addresses) = read() {
+                self.addresses = addresses
+                    .into_iter()
+                    .take(256)
+                    .map(|a| a.to_canonical())
+                    .collect();
+            }
             self.at = Some(now);
         }
         &self.addresses

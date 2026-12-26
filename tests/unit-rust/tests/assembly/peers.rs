@@ -1,5 +1,7 @@
 //! Exercise the same outer router as production. Substitute only the facts
 //! obtained from the accepted loopback socket, never an HTTP header.
+#[path = "../../../support/home.rs"]
+pub(super) mod home;
 use super::*;
 use axum::extract::ConnectInfo;
 use moepie_core::clock::SystemClock;
@@ -7,13 +9,120 @@ use moepie_gateway::guard::allow::{Wsl, WslKey};
 use std::time::Duration;
 
 async fn guest(mut request: Request, next: Next) -> Response {
+    let wrong = request.uri().path() == "/wrong";
     let facts = request.extensions_mut().get_mut::<Connection>().unwrap();
     assert!(facts.local.ip().is_loopback() && facts.peer.ip().is_loopback());
-    facts.peer.set_ip("172.17.38.240".parse().unwrap());
-    facts.local.set_ip("172.17.32.1".parse().unwrap());
+    let via = facts.local.ip() == std::net::Ipv4Addr::new(127, 0, 0, 2);
+    facts.peer.set_ip(
+        if via { "172.17.32.1" } else { "172.17.38.240" }
+            .parse()
+            .unwrap(),
+    );
+    facts.local.set_ip(
+        if wrong { "172.17.32.2" } else { "172.17.32.1" }
+            .parse()
+            .unwrap(),
+    );
     let peer = facts.peer;
     request.extensions_mut().insert(ConnectInfo(peer));
     next.run(request).await
+}
+
+#[tokio::test]
+async fn wsl_scan_reaches_the_running_guard_and_survives_a_read_failure() {
+    use crate::{listen::interfaces::Network, wsl::Seen};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = home::TestSandbox::create();
+    let proof = WslKey::provision(dir.home()).unwrap();
+    let runtime = Arc::new(
+        Runtime::create(
+            dir.home(),
+            GatewaySettings::default(),
+            Arc::new(SystemClock),
+        )
+        .unwrap(),
+    );
+    let count = AtomicUsize::new(0);
+    let (started, mut scans) = tokio::sync::mpsc::unbounded_channel();
+    let ip = std::net::IpAddr::from([127, 0, 0, 2]);
+    let look = move || {
+        let n = count.fetch_add(1, Ordering::SeqCst);
+        started.send(std::thread::current().id()).unwrap();
+        if n == 1 {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        // Only the loopback network can be bound. The test via is never
+        // among our own addresses, so it only supplies guard evidence.
+        Ok(Seen {
+            networks: vec![Network {
+                address: ip,
+                bits: 32,
+            }],
+            vias: if n == 0 {
+                vec!["172.17.32.1".parse().unwrap()]
+            } else {
+                vec![]
+            },
+            own: vec![],
+        })
+    };
+    let env = Environment {
+        addr: "127.0.0.1:0".into(),
+        metadata: Some("http://127.0.0.1:0/disabled".into()),
+        wsl: Some(Arc::new(look)),
+        ..Default::default()
+    };
+    let srv = GatewayServer::assemble(Source::Directory(runtime.clone()), env, |routes| {
+        routes.layer(middleware::from_fn(guest))
+    })
+    .await
+    .unwrap();
+    let control = srv.control();
+    let port = control.address().unwrap().port();
+    assert!(!matches!(port, 3425 | 3430));
+    let at = SocketAddr::new(ip, port);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(srv.run(async {
+        let _ = rx.await;
+    }));
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let status = |path: &'static str| {
+        http.get(format!("http://{at}{path}"))
+            .bearer_auth(&proof)
+            .send()
+    };
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let thread = scans.recv().await.unwrap();
+        loop {
+            if let Ok(reply) = status("/").await {
+                assert_eq!(reply.status(), 200);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(status("/wrong").await.unwrap().status(), 403);
+        let mut changes = control.changes();
+        let file = moepie_core::gateway_settings::GatewayFile::open(dir.home()).unwrap();
+        let old = file.snapshot();
+        let mut next = old.settings.clone();
+        next.allow_ips.push("192.0.2.1".into());
+        file.replace(&old.revision(), next).unwrap();
+        runtime.reload().unwrap();
+        changes.changed().await.unwrap();
+        control.listener.look_for_wsl();
+        assert_eq!(scans.recv().await.unwrap(), thread);
+        assert_eq!(status("/").await.unwrap().status(), 200);
+        control.listener.look_for_wsl();
+        assert_eq!(scans.recv().await.unwrap(), thread);
+        while status("/").await.unwrap().status() == 200 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(status("/").await.unwrap().status(), 403);
+    })
+    .await
+    .unwrap();
+    tx.send(()).unwrap();
+    task.await.unwrap().unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -44,36 +153,93 @@ async fn stalled_shutdown_steps_still_reach_the_store_in_order() {
 
 #[tokio::test]
 async fn policy_is_active_on_both_edges_of_a_shared_listener() {
-    use std::cell::Cell;
-    let at = "127.0.0.1:12345".parse().unwrap();
-    let shared = Cell::new(false);
-    for (name, open) in [("192.0.2.1:12345", true), ("127.0.0.1:12345", false)] {
-        let place = Place::new(name, None).unwrap();
-        let result = reload::publish_around(&place, || shared.set(open), async {
-            assert!(shared.get());
-            tokio::task::yield_now().await;
-            assert!(shared.get());
-            Ok(at)
+    let bind = || TcpListener::bind("127.0.0.1:0").unwrap();
+    let make = |lan, list: &str| {
+        Policy::new(
+            Some(&GatewaySettings {
+                lan,
+                ..Default::default()
+            }),
+            list,
+        )
+    };
+    let (tx, rx) = watch::channel(Guard {
+        policy: Arc::new(make(false, "")),
+        keys: KeyStore::unconfigured(),
+        clock: Arc::new(SystemClock),
+        throttle: Default::default(),
+    });
+    let options = Options::new(vec!["127.0.0.1:0".parse().unwrap()], Sockets::default());
+    let server = Server::open(Guard::follow(Router::new(), rx.clone()), options).unwrap();
+    let handle = server.handle();
+    let allowed = |n| {
+        let policy = rx.borrow().policy.clone();
+        policy.shared
+            && policy
+                .allow
+                .permits(std::net::Ipv4Addr::new(192, 0, 2, n).into(), &[])
+    };
+    for (lan, list, during, after) in [
+        (
+            true,
+            "192.0.2.0/31",
+            [false, false, false],
+            [true, true, false],
+        ),
+        (
+            true,
+            "192.0.2.1,192.0.2.2",
+            [false, true, false],
+            [false, true, true],
+        ),
+        (true, "", [false, true, true], [true, true, true]),
+        (false, "", [false, false, false], [false, false, false]),
+    ] {
+        let at = bind().local_addr().unwrap();
+        assert!(!matches!(at.port(), 3425 | 3430));
+        let before = handle.address().unwrap();
+        assert_ne!(before, at);
+        let mut next = make(lan, list);
+        next.origins.push(
+            moepie_gateway::guard::origin::Origin::configured(&format!(
+                "https://new.invalid:{}",
+                at.port()
+            ))
+            .unwrap(),
+        );
+        let result = reload::publish_around(&tx, next, async {
+            assert_eq!([0, 1, 2].map(allowed), during);
+            assert!(rx.borrow().policy.origins.is_empty());
+            let bound = handle.relisten(vec![at]).await?;
+            assert_eq!([0, 1, 2].map(allowed), during);
+            assert!(tokio::net::TcpStream::connect(before).await.is_err());
+            Ok(bound)
         })
         .await;
         assert_eq!(result, Ok(at));
-        assert_eq!(shared.get(), open);
+        assert_eq!(handle.address(), Some(at));
+        assert_eq!(rx.borrow().policy.origins.len(), 1);
+        assert_eq!([0, 1, 2].map(allowed), after);
     }
-    let local = Place::new("127.0.0.1:12345", None).unwrap();
-    let result = reload::publish_around(&local, || panic!("premature publication"), async {
-        Err(Problem::Taken(12345))
+    let blocked = bind();
+    let wanted = blocked.local_addr().unwrap();
+    let result = reload::publish_around(&tx, make(true, ""), async {
+        assert!(!allowed(1));
+        handle.relisten(vec![wanted]).await
     })
     .await;
-    assert_eq!(result, Err(Problem::Taken(12345)));
+    assert!(!allowed(1));
+    assert_eq!(rx.borrow().policy.origins.len(), 1);
+    assert_eq!(result, Err(Problem::Taken(wanted.port())));
+    server.run(async {}, async { Ok(()) }).await.unwrap();
 }
 
 #[tokio::test]
 async fn socket_destination_and_peer_are_both_required_for_guest_access() {
-    let dir = std::env::temp_dir().join(format!("moepie-guest-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
-    let key = WslKey::provision(&dir).unwrap();
-    let proof = WslKey::load(&dir).unwrap().unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
+    let sandbox = home::TestSandbox::create();
+    assert!(!sandbox.environment().is_empty());
+    let key = WslKey::provision(sandbox.home()).unwrap();
+    let proof = WslKey::load(sandbox.home()).unwrap().unwrap();
     let mut initial = Policy::new(None, "");
     initial.wsl = Some(Wsl::new(proof, &["172.17.32.1/20"], vec![]));
     let (publish, guard) = watch::channel(Guard {
@@ -98,6 +264,15 @@ async fn socket_destination_and_peer_are_both_required_for_guest_access() {
         .unwrap();
     let get = || http.get(format!("http://{at}/"));
     assert_eq!(get().send().await.unwrap().status(), 403);
+    assert_eq!(
+        http.get(format!("http://{at}/wrong"))
+            .bearer_auth(&key)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
     assert_eq!(get().bearer_auth(&key).send().await.unwrap().status(), 200);
     let lease = room.take(1 << 20).await.unwrap();
     let send = http

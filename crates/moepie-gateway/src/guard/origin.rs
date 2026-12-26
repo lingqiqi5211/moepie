@@ -4,7 +4,7 @@ use super::{Error, single};
 use axum::http::{HeaderMap, HeaderValue, Method, Uri};
 use std::net::{IpAddr, Ipv6Addr};
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Host {
     name: String,
     dotted: bool,
@@ -66,7 +66,7 @@ fn dns_label(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Origin {
     scheme: String,
     host: Host,

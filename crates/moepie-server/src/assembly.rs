@@ -1,4 +1,8 @@
 //! One listener owner for explicit catalogs and the persistent gateway.
+mod network;
+#[cfg(test)]
+#[path = "../../../tests/unit-rust/tests/assembly/network.rs"]
+mod network_tests;
 #[cfg(test)]
 #[path = "../../../tests/unit-rust/tests/assembly/peers.rs"]
 mod peers;
@@ -106,16 +110,20 @@ pub struct GatewayServer {
 }
 impl GatewayServer {
     pub async fn open(runtime: Arc<Runtime>, env: Environment) -> io::Result<Self> {
-        Self::assemble(Source::Directory(runtime), env).await
+        Self::assemble(Source::Directory(runtime), env, std::convert::identity).await
     }
     pub(crate) async fn explicit(addr: SocketAddr, catalog: GatewayConfig) -> io::Result<Self> {
         let env = Environment {
             addr: addr.to_string(),
             ..Default::default()
         };
-        Self::assemble(Source::Catalog(catalog), env).await
+        Self::assemble(Source::Catalog(catalog), env, std::convert::identity).await
     }
-    async fn assemble(source: Source, mut env: Environment) -> io::Result<Self> {
+    async fn assemble(
+        source: Source,
+        mut env: Environment,
+        wrap: impl FnOnce(Router) -> Router,
+    ) -> io::Result<Self> {
         let live = match &source {
             Source::Directory(runtime) => Some((runtime.clone(), runtime.publications())),
             Source::Catalog(_) => None,
@@ -126,12 +134,6 @@ impl GatewayServer {
         let place = Place::new(&env.addr, settings.as_deref())?;
         let addresses = place.addresses().await?;
         let tls = load_tls(&env).await?;
-        let mut hosts = vec![place.host().to_owned(), env.hostname.clone()];
-        match PublicUrl::parse(&env.public_url, tls.is_some()) {
-            Ok(Some(public)) => hosts.push(public.host().into()),
-            Err(error) => eprintln!("{error}"),
-            Ok(None) => (),
-        }
         let sockets = Sockets::default();
         let mut options = Options::new(addresses, sockets.clone());
         options.tls = tls;
@@ -157,7 +159,8 @@ impl GatewayServer {
             }
         };
         let mut policy = policy(&place, settings.as_deref(), &env);
-        policy.hosts = hosts;
+        policy.hosts = hosts(&place, &env, options.tls.is_some());
+        policy.lookup = live.as_ref().map(|_| network::local());
         let guard = Guard {
             policy: Arc::new(policy),
             keys: keys.clone(),
@@ -165,19 +168,25 @@ impl GatewayServer {
             throttle: Default::default(),
         };
         let (publish, guard) = watch::channel(guard);
+        let publish = Arc::new(publish);
         let room = Room::for_memory(env.memory);
         let reader = if live.is_some() {
             Reader::new(room, body::LIMIT)
         } else {
             Reader::catalog(room)
         };
-        let routes = mount(&running, reader, guard);
-        let look = options.wsl.clone();
+        let routes = wrap(mount(&running, reader, guard));
+        if let (Some((runtime, _)), Some(look)) = (&live, options.wsl.take()) {
+            options.wsl = Some(network::observe(
+                look,
+                runtime.root.clone(),
+                Arc::downgrade(&publish),
+            ));
+        }
         let server = match Server::open(routes, options) {
             Ok(server) => server,
             Err(error) => {
-                running.shutdown().await?;
-                return Err(error.into());
+                return Err(open_error(error, running.shutdown().await));
             }
         };
         let listener = server.handle();
@@ -198,7 +207,7 @@ impl GatewayServer {
                 place,
                 publish,
                 applied,
-                look,
+                rejected: None,
             });
         Ok(Self {
             server,
@@ -243,6 +252,13 @@ pub async fn serve(
 ) -> io::Result<()> {
     GatewayServer::open(runtime, env).await?.run(shutdown).await
 }
+fn open_error(error: Problem, cleanup: io::Result<()>) -> io::Error {
+    if let Err(problem) = cleanup {
+        eprintln!("gateway: cleanup after failed listen: {problem}");
+    }
+    error.into()
+}
+
 fn mount(running: &Running, reader: Reader, guard: watch::Receiver<Guard>) -> Router {
     let restart = Restart::default()
         .routes(|parts| parts.extensions.get::<Caller>().is_some_and(|c| c.local));
@@ -259,6 +275,20 @@ async fn load_tls(env: &Environment) -> io::Result<Option<Arc<Tls>>> {
     })
     .await?
     .map_err(io::Error::other)
+}
+fn hosts(place: &Place, env: &Environment, tls: bool) -> Vec<String> {
+    let mut hosts = vec![place.host().to_owned()];
+    let host = env.hostname.trim_end_matches('.').to_ascii_lowercase();
+    let short = host.strip_suffix(".local").unwrap_or(&host);
+    if !short.is_empty() {
+        hosts.extend([short.to_owned(), format!("{short}.local")]);
+    }
+    match PublicUrl::parse(&env.public_url, tls) {
+        Ok(Some(public)) => hosts.push(public.host().into()),
+        Err(error) => eprintln!("{error}"),
+        Ok(None) => (),
+    }
+    hosts
 }
 fn policy(place: &Place, settings: Option<&GatewaySettings>, env: &Environment) -> Policy {
     let mut policy = Policy::new(settings, &env.allow_ips);

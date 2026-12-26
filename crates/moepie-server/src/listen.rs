@@ -30,6 +30,8 @@ pub enum Problem {
     Failed(String),
     #[error("{0}. The previous address could not be taken back either")]
     Lost(Box<Problem>),
+    #[error("{0}. Cannot restore the previous listener settings: {1}")]
+    Rollback(Box<Problem>, String),
     #[error("cannot change the listening address while a listener copy is in use")]
     Shared,
     #[error("the gateway is stopping")]

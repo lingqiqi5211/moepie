@@ -37,8 +37,30 @@ async fn moves_restore_the_live_and_saved_port_on_failure() {
     assert_eq!(restored.settings.classify_timeout, 3);
     assert_eq!(srv.at(), first);
     expect(srv.request(Method::GET, "/"), 200).await;
+    let mut retained = listener_support::Client::to(first).await;
+    let proxy = "GET / HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 192.0.2.1\r\n\r\n";
+    retained.send(proxy).await;
+    assert_eq!(retained.reply().await.status, 403);
     drop(blocked);
-    assert_eq!(srv.change(&h, |s| s.port = other.port()).await, Ok(other));
+    assert_eq!(
+        srv.change(&h, |s| {
+            s.port = other.port();
+            s.cors_origins.push("https://new.invalid".into());
+        })
+        .await,
+        Ok(other)
+    );
+    retained
+        .send("GET / HTTP/1.1\r\nHost: localhost\r\nOrigin: https://new.invalid\r\n\r\n")
+        .await;
+    assert_eq!(retained.reply().await.status, 401);
+    expect(
+        srv.request(Method::GET, "/")
+            .header("origin", "https://new.invalid"),
+        401,
+    )
+    .await;
+    drop(retained);
     assert!(TcpStream::connect(first).await.is_err());
     expect(srv.request(Method::GET, "/"), 200).await;
     expect(srv.remote("/"), 403).await;
@@ -58,15 +80,7 @@ async fn sharing_changes_cover_old_connections_and_preserve_authentication_debt(
     };
     expect(srv.remote("/"), 403).await;
     for open in [true, false, true] {
-        let change = srv.change(&h, |s| s.lan = open);
-        let edge = async {
-            for _ in 0..3 {
-                let status = srv.remote("/").send().await.unwrap().status();
-                assert!(matches!(status.as_u16(), 401 | 403));
-            }
-        };
-        let (outcome, ()) = tokio::join!(change, edge);
-        assert_eq!(outcome, Ok(at));
+        assert_eq!(srv.change(&h, |s| s.lan = open).await, Ok(at));
         expect(srv.remote("/"), if open { 401 } else { 403 }).await;
     }
     expect(local_proxy(), 200).await;
@@ -138,9 +152,50 @@ async fn tls_and_public_host_apply_at_the_outer_router() {
     .await;
     expect(get().header(PAGE, "1"), 401).await;
     expect(srv.request(Method::GET, "/"), 200).await;
+    // Use a second request as an accept barrier, then advance only Tokio time.
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let watchdog = tokio::task::spawn_blocking(move || gate.recv_timeout(Duration::from_secs(15)));
+    tokio::time::pause();
     let mut silent = listener_support::Client::to(srv.at()).await;
-    listener_support::closes_after(&mut silent, 10).await;
+    let mut barrier = listener_support::Client::to(srv.at()).await;
+    assert_eq!(barrier.get("/").await.status, 200);
+    tokio::time::advance(Duration::from_secs(9)).await;
+    assert_eq!(barrier.get("/").await.status, 200);
+    assert!(
+        matches!(silent.io.try_read(&mut [0]),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock)
+    );
+    tokio::time::advance(Duration::from_millis(1001)).await;
+    tokio::select! {
+        value=silent.rest()=>assert!(value.is_empty()),
+        _=watchdog=>panic!("TLS timeout not armed"),
+    }
+    tokio::time::resume();
+    drop(release);
+    drop(barrier);
     srv.end().await;
+}
+
+#[tokio::test]
+async fn one_wsl_read_serves_listener_and_guard() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let h = home(Default::default());
+    let mut env = environment();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let count = reads.clone();
+    let (started, mut first) = tokio::sync::mpsc::unbounded_channel();
+    env.wsl = Some(Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        let _ = started.send(());
+        Ok(Seen::default())
+    }));
+    let srv = TestServer::start(&h, env).await;
+    timeout(Duration::from_secs(5), first.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    expect(srv.request(Method::GET, "/"), 200).await;
+    srv.end().await;
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

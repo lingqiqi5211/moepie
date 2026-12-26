@@ -163,11 +163,19 @@ fn interface_cache() {
         cache.refresh(t + Duration::from_millis(999), || panic!()),
         [ip(LAN)]
     );
+    assert_eq!(
+        cache.refresh(t + Duration::from_secs(1), || Err(
+            std::io::ErrorKind::PermissionDenied.into()
+        )),
+        [ip(LAN)]
+    );
+    assert_eq!(
+        cache.refresh(t + Duration::from_millis(1999), || panic!()),
+        [ip(LAN)]
+    );
     assert!(
         cache
-            .refresh(t + Duration::from_secs(1), || Err(
-                std::io::ErrorKind::PermissionDenied.into()
-            ))
+            .refresh(t + Duration::from_secs(2), || Ok(vec![]))
             .is_empty()
     );
     assert_eq!(cache.refresh(t, || Ok(vec![ip(LAN); 257])).len(), 256);

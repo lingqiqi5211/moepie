@@ -1,0 +1,65 @@
+//! Local addresses are an exception to a restrictive list. WSL proof and
+//! auxiliary listeners use the same observation, including on a failed read.
+use crate::{
+    listen::interfaces::{self, Worker},
+    wsl::Look,
+};
+use moepie_gateway::guard::{
+    Guard, OwnLookup,
+    allow::{Interfaces, Wsl, WslKey},
+};
+use std::{io, net::IpAddr, path::PathBuf, sync::Arc, time::Duration};
+use tokio::{
+    sync::{Mutex, watch},
+    time::{Instant, timeout},
+};
+
+pub(super) fn local() -> OwnLookup {
+    lookup(|| interfaces::read().map(|all| interfaces::own(&all)))
+}
+
+pub(super) fn lookup(
+    read: impl Fn() -> io::Result<Vec<IpAddr>> + Send + Sync + 'static,
+) -> OwnLookup {
+    let state = Arc::new(Mutex::new((
+        Interfaces::default(),
+        Worker::new(Arc::new(read)),
+    )));
+    Arc::new(move |ip| {
+        let state = state.clone();
+        Box::pin(async move {
+            let mut guard = state.lock().await;
+            let (cache, worker) = &mut *guard;
+            if cache.due(Instant::now()) {
+                let result = timeout(Duration::from_secs(1), worker.inspect())
+                    .await
+                    .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
+                cache.refresh(Instant::now(), || result);
+            }
+            cache.contains(ip)
+        })
+    })
+}
+
+/// Beside invokes this off the async runtime, once per ten-second scan or
+/// listener change. Publish before binding so the first guest can prove origin.
+pub(super) fn observe(
+    look: Look,
+    dir: PathBuf,
+    publish: std::sync::Weak<watch::Sender<Guard>>,
+) -> Look {
+    Arc::new(move || {
+        let seen = look()?;
+        // A failed network scan preserves the last observation. A missing
+        // or unreadable proof file must never extend an old key's authority.
+        let wsl = WslKey::load(&dir).ok().flatten().map(|key| {
+            let networks: Vec<_> = seen.networks.iter().map(ToString::to_string).collect();
+            let prefixes: Vec<_> = networks.iter().map(String::as_str).collect();
+            Wsl::new(key, &prefixes, seen.vias.clone())
+        });
+        if let Some(publish) = publish.upgrade() {
+            publish.send_modify(|guard| Arc::make_mut(&mut guard.policy).wsl = wsl);
+        }
+        Ok(seen)
+    })
+}

@@ -1,5 +1,55 @@
 //! Reads the network interfaces of this computer. Blocking, never changes one.
-use std::{io, net::IpAddr};
+use std::{
+    io,
+    net::IpAddr,
+    sync::{Arc, mpsc},
+};
+use tokio::sync::oneshot;
+
+/// One lazy OS thread per source. Enumeration may never return, so neither
+/// stopping a server nor dropping the Tokio runtime can join this worker.
+/// Cancelling an await keeps the same outstanding read for the next caller.
+type Reply<T> = oneshot::Sender<io::Result<T>>;
+pub(crate) struct Worker<T> {
+    read: Arc<dyn Fn() -> io::Result<T> + Send + Sync>,
+    sender: Option<mpsc::SyncSender<Reply<T>>>,
+    pending: Option<oneshot::Receiver<io::Result<T>>>,
+}
+impl<T: Send + 'static> Worker<T> {
+    pub fn new(read: Arc<dyn Fn() -> io::Result<T> + Send + Sync>) -> Self {
+        Self {
+            read,
+            sender: None,
+            pending: None,
+        }
+    }
+    fn request(&mut self) -> io::Result<oneshot::Receiver<io::Result<T>>> {
+        if self.sender.is_none() {
+            let (tx, rx) = mpsc::sync_channel::<Reply<T>>(1);
+            let read = self.read.clone();
+            std::thread::Builder::new().spawn(move || {
+                while let Ok(reply) = rx.recv() {
+                    let _ = reply.send(read());
+                }
+            })?;
+            self.sender = Some(tx);
+        }
+        let (send, receive) = oneshot::channel();
+        if self.sender.as_ref().unwrap().try_send(send).is_err() {
+            self.sender = None;
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(receive)
+    }
+    pub async fn inspect(&mut self) -> io::Result<T> {
+        if self.pending.is_none() {
+            self.pending = Some(self.request()?);
+        }
+        let result = self.pending.as_mut().unwrap().await;
+        self.pending = None;
+        result.map_err(io::Error::other)?
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Interface {
