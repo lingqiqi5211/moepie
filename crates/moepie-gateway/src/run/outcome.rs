@@ -104,14 +104,31 @@ pub(super) fn target(c: &Candidate, vendor: Vendor) -> outage::Target<'_> {
     }
     t
 }
+// Successful HTTP envelopes describe a different event from the failure
+// inside them. Keep diagnostics and payload reset times, not HTTP advice.
+fn strip_success_delays(f: &mut hold::Failure) {
+    if f.status >= 400 {
+        return;
+    }
+    f.headers.remove(RETRY_AFTER);
+    f.headers.remove("retry-after-ms");
+    f.headers.remove("x-magpie-resets-at");
+    let resets: Vec<_> = f
+        .headers
+        .keys()
+        .filter(|k| {
+            let key = k.as_str();
+            key.contains("ratelimit") && key.contains("reset")
+        })
+        .cloned()
+        .collect();
+    for name in resets {
+        f.headers.remove(name);
+    }
+}
 impl Request {
     pub(super) fn failure(&self, mut f: hold::Failure, p: &Provider, client: Protocol) -> Failure {
-        // Only an HTTP rejection carries retry advice. A successful envelope
-        // can contain its own error, independent of the HTTP response delay.
-        if f.status < 400 {
-            f.headers.remove(RETRY_AFTER);
-            f.headers.remove("retry-after-ms");
-        }
+        strip_success_delays(&mut f);
         let mut reply = crate::diagnostics::held(&f, p, client);
         if f.kind == Failed::StreamError
             && f.effective_status == 502
@@ -177,10 +194,11 @@ impl Request {
         }
         t
     }
-    pub(super) fn late(&self, c: &Candidate, vendor: Vendor, f: hold::Failure) {
+    pub(super) fn late(&self, c: &Candidate, vendor: Vendor, mut f: hold::Failure) {
         if !matches!(f.kind, Failed::StreamError | Failed::Http) {
             return;
         }
+        strip_success_delays(&mut f);
         let now = self.now();
         let reply = outage::Reply {
             status: f.effective_status,

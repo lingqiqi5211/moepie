@@ -210,6 +210,14 @@ fn reply((code, text): Step) -> Response {
     if code == 503 && (text == "busy for nine" || text.contains("paid wait")) {
         r.headers_mut().insert("retry-after", 9.into());
     }
+    if text.contains("ignored peer reset") {
+        r.headers_mut()
+            .insert("x-magpie-resets-at", 4_070_908_800_u64.into());
+    }
+    if text.contains("ignored reset") {
+        r.headers_mut()
+            .insert("x-ratelimit-reset-requests", "120s".parse().unwrap());
+    }
     if text.contains("ignored wait seconds") {
         r.headers_mut().insert("retry-after", 120.into());
     }

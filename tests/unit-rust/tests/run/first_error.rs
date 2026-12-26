@@ -85,8 +85,56 @@ async fn translated_temporary_http_and_sse_errors_still_retry() {
 }
 
 #[tokio::test]
+async fn late_failure_ignores_http_200_wait_and_reset() {
+    let late = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"start\"}}]}\n\n",
+        "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded ignored reset ignored wait seconds ignored wait millis\"}}\n\n"
+    );
+    let r = Rig::new(&[(200, late)]).await;
+    let _clock = frozen();
+    let mut body = request("team");
+    body["stream"] = true.into();
+    let text = r.post(CHAT, body).await.text().await.unwrap();
+    assert!(text.contains("start") && text.contains("error"), "{text}");
+    let now = r.gateway.services().clock.now();
+    let p = r.frame.generation.providers.get("a").unwrap();
+    let key = format!("a#{}", p.keys[0].id);
+    r.gateway.services().with(|t, _| {
+        let lane = moepie_core::outage::Target {
+            key: &key,
+            model: "m",
+            ..Default::default()
+        };
+        let rest = t.active(lane, now).unwrap();
+        assert_eq!(rest.until, now + Duration::from_secs(30));
+    });
+}
+
+#[tokio::test]
+async fn quota_in_success_ignores_peer_reset_but_honors_http_rejection() {
+    for (status, seconds) in [(200, 900), (429, 8 * 86400)] {
+        let r = Rig::new(&[(
+            status,
+            r#"{"error":{"status":429,"message":"quota exceeded ignored peer reset"}}"#,
+        )])
+        .await;
+        let _clock = frozen();
+        let response = r.post(CHAT, request("b/m")).await;
+        assert_eq!(response.status(), 429);
+        let now = r.gateway.services().clock.now();
+        let p = r.frame.generation.providers.get("b").unwrap();
+        let key = format!("b#{}", p.keys[0].id);
+        r.gateway.services().with(|t, _| {
+            let rest = t.get(&key, now).unwrap();
+            assert_eq!(rest.until, now + Duration::from_secs(seconds), "{status}");
+        });
+    }
+}
+
+#[tokio::test]
 async fn temporary_error_in_http_200_ignores_http_retry_delay() {
     for first in [
+        r#"{"error":{"message":"ignored reset"}}"#,
         r#"{"error":{"message":"ignored wait seconds"}}"#,
         "data: {\"error\":\"ignored wait millis\"}\n\n",
     ] {
