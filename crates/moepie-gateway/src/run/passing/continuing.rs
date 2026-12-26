@@ -221,12 +221,16 @@ impl Reply {
     fn cut(&mut self, error: Error, out: &mut Vec<u8>) {
         self.close_source();
         let r = &self.route;
-        let recoverable = self
-            .raw
+        let failure = self.raw.as_ref().and_then(|a| a.failure.as_ref());
+        let in_group = self
+            .run
             .as_ref()
-            .and_then(|a| a.failure.as_ref())
-            .is_none_or(|f| {
-                matches!(f.kind, hold::Failed::Cut | hold::Failed::StreamError)
+            .is_some_and(|run| run.plan.scope.starts_with("group/"));
+        // A routing group can continue a broken transport, but not an error
+        // event. Multiple credentials on a directly named model are not a group.
+        let recoverable = !(in_group && matches!(error, Error::Failed(_)))
+            && failure.is_none_or(|f| {
+                (f.kind == hold::Failed::Cut || !in_group && f.kind == hold::Failed::StreamError)
                     && !matches!(f.effective_status, 400 | 404 | 422)
             });
         if recoverable && let Some(plan) = self.transcript.plan(r.rules(), r.wire, &r.base, &error)

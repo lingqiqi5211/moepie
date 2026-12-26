@@ -102,3 +102,43 @@ async fn paid_prefill_failure_closes_its_own_attempt() {
     assert!(db.request(2).unwrap().is_none());
     db.close().unwrap();
 }
+
+#[tokio::test]
+async fn group_resumes_cuts_but_never_an_in_band_error() {
+    let event = (
+        200,
+        concat!(
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n",
+            "data: {\"type\":\"error\",\"error\":{\"message\":\"unavailable\"}}\n\n"
+        ),
+    );
+    for (model, first, resume) in [
+        ("a/m", event, true),
+        ("team", START, true),
+        ("team", event, false),
+    ] {
+        let r = Rig::configured(
+            &[first, FINISH],
+            |p| p[0].endpoints.anthropic = p[0].endpoints.chat.take(),
+            false,
+        )
+        .await;
+        let mut body = responses();
+        body["model"] = model.into();
+        let send = stream(&r, "/v1/responses", body);
+        let text = if resume {
+            wait_for(&r, send, &[(1, 1)]).await
+        } else {
+            send.await
+        };
+        assert_eq!(
+            r.keys(),
+            vec!["a1"; if resume { 2 } else { 1 }],
+            "{model} {text}"
+        );
+        assert!(text.contains("hello"), "{text}");
+        assert_eq!(text.contains("world"), resume, "{text}");
+        assert_eq!(text.contains("response.failed"), !resume, "{text}");
+        r.idle();
+    }
+}
