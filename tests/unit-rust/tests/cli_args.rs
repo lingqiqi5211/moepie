@@ -83,6 +83,11 @@ fn conflicting_actions_and_malformed_values_never_dispatch() {
             "{input}"
         );
     }
+    assert!(Cli::try_parse_from(["moepie", "serve", "--web="]).is_err());
+    assert!(matches!(
+        Cli::try_parse_from(["moepie", "serve", "--web=127.0.0.1:0"]).unwrap().command,
+        moepie_cli::Command::Serve(opts) if opts.web.as_deref() == Some("127.0.0.1:0")
+    ));
     assert!(matches!(
         Cli::try_parse_from(["moepie", "-v"]).unwrap().command,
         moepie_cli::Command::Version

@@ -321,6 +321,19 @@ fn preview_leaves_legacy_bytes_untouched() {
     assert_eq!(support::image(&env.config), before);
     assert!(app.explicit(&Command::Rollback).is_err());
     assert!(app.explicit(&Command::Healthcheck).is_err());
+    let journal = env.config.join("moepie.moepie-upgrade.json");
+    let pending = br#"{"id":"00000000000000000000000000000000","rollback":false,"startup":[0],"log":true,"publishing":false,"snapshot":null}"#;
+    fs::write(&journal, pending).unwrap();
+    assert!(
+        app.explicit(&Command::ImportLegacy { check: true })
+            .is_err()
+    );
+    assert_eq!(fs::read(&journal).unwrap(), pending);
+    assert!(!host.stages.borrow().contains(&Stage::Recover));
+    app.explicit(&Command::ImportLegacy { check: false })
+        .unwrap();
+    assert!(!journal.exists());
+    assert_eq!(host.stages.borrow().last(), Some(&Stage::Recover));
 }
 
 #[test]
