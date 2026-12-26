@@ -77,47 +77,67 @@ pub(super) fn serve<'a>(
     alive: hold::KeepAlive,
 ) -> BoxFuture<'a, Response> {
     Box::pin(async move {
-        let mut call = Request::new(g, frame, &ask);
-        if let Some(looped) = crate::tool_loop::detect(
-            ask.protocol,
-            ask.body,
-            !call.frame.generation.settings.no_loop_guard,
-        ) {
-            let time = call.now().as_second().max(0) as u64;
-            let reply = match looped.answer(ask.protocol, ask.model, ask.stream, time) {
-                Ok(bytes) => Response::builder()
-                    .header(
-                        CONTENT_TYPE,
-                        if ask.stream {
-                            "text/event-stream"
-                        } else {
-                            "application/json"
-                        },
-                    )
-                    .body(Body::from(bytes))
-                    .unwrap(),
-                Err(_) => crate::failure(
-                    StatusCode::BAD_GATEWAY,
-                    "cannot stop tool loop",
-                    ask.protocol,
-                ),
-            };
-            return call.stop(reply, trace::Failure::Looped);
+        let cap = frame.generation.settings.retry_after_cap;
+        let clock = g.services().clock.clone();
+        let mut reply = run(g, frame, ask, pending, alive).await;
+        // Classification and the ledger must see the actual reset, even when
+        // the client is asked to come back sooner.
+        if reply.status().as_u16() >= 400
+            && let Some(limit) = cap.and_then(|n| u32::try_from(n).ok())
+        {
+            outage::cap_retry_after(reply.headers_mut(), limit, clock.now());
         }
-        if let Err(reply) = call.select(&ask).await {
-            if ask.purpose == Purpose::Count && reply.status() == StatusCode::NOT_FOUND {
-                return call.counted(crate::messages::estimate(ask.input.unwrap()));
-            }
-            return call.stop(reply, trace::Failure::NoRoute);
-        }
-        if ask.purpose == Purpose::Count {
-            return call.count(ask).await;
-        }
-        if let Some(summary) = call.account.compact.summary.take() {
-            return call.summary(ask, summary).await;
-        }
-        call.attempts(ask, pending, alive).await
+        reply
     })
+}
+
+async fn run(
+    g: Gateway,
+    frame: Arc<Frame>,
+    ask: Ask<'_>,
+    pending: Option<Pending>,
+    alive: hold::KeepAlive,
+) -> Response {
+    let mut call = Request::new(g, frame, &ask);
+    if let Some(looped) = crate::tool_loop::detect(
+        ask.protocol,
+        ask.body,
+        !call.frame.generation.settings.no_loop_guard,
+    ) {
+        let time = call.now().as_second().max(0) as u64;
+        let reply = match looped.answer(ask.protocol, ask.model, ask.stream, time) {
+            Ok(bytes) => Response::builder()
+                .header(
+                    CONTENT_TYPE,
+                    if ask.stream {
+                        "text/event-stream"
+                    } else {
+                        "application/json"
+                    },
+                )
+                .body(Body::from(bytes))
+                .unwrap(),
+            Err(_) => crate::failure(
+                StatusCode::BAD_GATEWAY,
+                "cannot stop tool loop",
+                ask.protocol,
+            ),
+        };
+        return call.stop(reply, trace::Failure::Looped);
+    }
+    if let Err(reply) = call.select(&ask).await {
+        if ask.purpose == Purpose::Count && reply.status() == StatusCode::NOT_FOUND {
+            return call.counted(crate::messages::estimate(ask.input.unwrap()));
+        }
+        return call.stop(reply, trace::Failure::NoRoute);
+    }
+    if ask.purpose == Purpose::Count {
+        return call.count(ask).await;
+    }
+    if let Some(summary) = call.account.compact.summary.take() {
+        return call.summary(ask, summary).await;
+    }
+    call.attempts(ask, pending, alive).await
 }
 impl Request {
     fn now(&self) -> Timestamp {

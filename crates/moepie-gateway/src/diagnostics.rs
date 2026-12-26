@@ -70,12 +70,16 @@ pub(super) fn held(
     {
         crate::zen_free::explain_free_limit(&mut detail);
     }
-    reject(
+    let mut reply = reject(
         status,
         visible(provider, detail, status),
         retry_after(&f.headers, key),
         client,
-    )
+    );
+    if let Some(ms) = delay_header(&f.headers, key, "retry-after-ms") {
+        reply.headers_mut().insert("retry-after-ms", ms);
+    }
+    reply
 }
 
 // A rejected stream still has its SSE framing. Only pass the error envelope
@@ -437,12 +441,17 @@ fn credential_span(text: &str, value: &str) -> Option<(usize, usize)> {
 }
 
 fn retry_after(headers: &HeaderMap, key: Option<&str>) -> Option<HeaderValue> {
-    let mut values = headers.get_all(RETRY_AFTER).iter();
+    delay_header(headers, key, "retry-after")
+}
+fn delay_header(headers: &HeaderMap, key: Option<&str>, name: &str) -> Option<HeaderValue> {
+    let mut values = headers.get_all(name).iter();
     let first = values.next()?;
     let value = first.to_str().ok()?;
     if values.next().is_some() || key.is_some_and(|key| value.contains(key)) {
         return None;
     }
-    let seconds = value.bytes().all(|b| b.is_ascii_digit()) && value.parse::<u64>().is_ok();
-    (seconds || httpdate::parse_http_date(value).is_ok()).then(|| first.clone())
+    let numeric = value.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        && value.parse::<f64>().is_ok_and(f64::is_finite);
+    (numeric || name == "retry-after" && httpdate::parse_http_date(value).is_ok())
+        .then(|| first.clone())
 }

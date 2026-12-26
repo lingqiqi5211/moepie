@@ -53,6 +53,8 @@ mod parity;
 mod passing;
 #[path = "run/patience.rs"]
 mod patience;
+#[path = "run/reset.rs"]
+mod reset;
 #[path = "run/review.rs"]
 mod review;
 #[path = "run/runtime.rs"]
@@ -204,6 +206,13 @@ fn reply((code, text): Step) -> Response {
     }
     if text == "short rate limit" {
         r.headers_mut().insert("retry-after", 2.into());
+    } else if text == "quota in milliseconds" {
+        r.headers_mut().insert("retry-after-ms", 420_000.into());
+    } else if text == "quota by date" {
+        r.headers_mut().insert(
+            "retry-after",
+            "Thu, 01 Jan 2099 00:00:00 GMT".parse().unwrap(),
+        );
     } else if code == 429 && text != "slow down" {
         r.headers_mut().insert("retry-after", 18000.into());
     }
