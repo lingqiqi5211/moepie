@@ -406,6 +406,10 @@ async fn agent_and_remote() {
         );
         assert_eq!(status(&g, &mut r).await, 200);
         assert_eq!(caller(&r).agent, want);
+        assert_eq!(
+            caller(&r).ttl.as_deref(),
+            (want == "claude-desktop").then_some("default")
+        );
         assert_eq!(caller(&r).via, None);
         assert_eq!(
             caller(&r).remote_headers("box.local")["x-magpie-via"],
@@ -436,6 +440,22 @@ async fn agent_and_remote() {
 #[tokio::test]
 async fn remote_metadata() {
     let (_h, g) = setup();
+    for (sent, expected) in [("1h", "1h"), ("5m", "5m"), ("invalid", "default")] {
+        let mut r = request(
+            HERE,
+            "/",
+            &[
+                ("user-agent", "magpie/1"),
+                ("x-magpie-agent", "claude-desktop"),
+                ("x-magpie-claude-cache-ttl", sent),
+            ],
+        );
+        assert_eq!(status(&g, &mut r).await, 200);
+        assert_eq!(
+            caller(&r).remote_headers("box")["x-magpie-claude-cache-ttl"],
+            expected
+        );
+    }
     let mut r = request(
         LAN,
         "/agent/cli/v1/models?a=b",
