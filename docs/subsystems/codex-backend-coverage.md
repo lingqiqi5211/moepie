@@ -25,3 +25,150 @@ For item rewriting, ID normalization, third-party field removal, Google thinking
 and socket lifecycle see `codex-coverage.md`, `code-assist-coverage.md` and
 `codex-socket-coverage.md`. Image resizing is T2-2. Title, memory, summary model
 selection, desktop lists and subagent model changes are T4-1.
+
+## Legacy tests
+
+The paths below omit the gateway directory and the suffix `_test.go`. Names
+omit the prefix `Test`. A Rust test names the corresponding local assertion,
+not an end-to-end run. Unless a different suite is named it lives in
+`codex_backend`. `routing::paths` checks GET upgrades, 426, ordinary methods,
+search, compact and the exact path boundary. `declare_only_native_post` checks
+search declaration isolation, including lite requests. `compact::oldest_eviction_only_for_insert`
+checks the bounded error history. Model list fetches drop conditional validators
+(`backend_list_always_requests_full_metadata`). The gateway takes the current
+snapshot, including resolved tiers, per-key usage order and picks, as input.
+
+- W means deferred to 3c-4 wiring or 5d-6. The test requires the listener,
+  a running plan, retry/record side effects, or actual delivery to a client.
+  No route or runner is installed by this batch.
+- P means deferred to catalog/provider integration. Discovery, launches and
+  per-provider flags are inputs here. The Google protocol cases are also
+  indexed by `code-assist-coverage.md`. Socket cases retain their own index.
+- T2 owns sign-in state and spending policy. T4-1 owns client-only behavior.
+
+| Go file | Cases | Rust assertion or remaining owner |
+| --- | --- | --- |
+| `antigravity_models` | `AntigravityCatalog`, `AntigravityLevels`, `AntigravityModelStartsOnALevel`, `AntigravityCatalogFitsTheApp`, `AntigravityStartModelKeepsItsLevels` | P |
+| `antigravity_models` | `AntigravityStartInWSLKeepsItsLevels`, `AntigravityUnleveledAreTheModelsListedOnce`, `AntigravityLevelsReachEveryProtocol`, `AntigravityUsedModelsHaveEffortMenus` | P |
+| `antigravity_rest` | `AntigravityTurnedAwayRestsNobody`, `AntigravityTurnedAwayIsForeseen`, `AntigravityQuotaStillRests`, `AntigravityTurnedAwayIsOnlyTheRefusal`, `AntigravityTurnedAwayStillLandsInTheLedger` | W (outage and candidate order) |
+| `antigravity_rest` | `AntigravityTurnedAwayLeavesItsMatesForLast`, `AntigravityTurnedAwaySaidInsideTheReply`, `AntigravityTurnedAwayLastIsNoQuota`, `AntigravityTurnedAwayInsideTheReplyLast`, `AntigravityTurnedAwayThenAQuota` | W (outage and candidate order) |
+| `antigravity_rest` | `AntigravityQuotaOnAClaudeCodeTurnStaysQuota`, `AntigravityTurnedAwayHintIsTheRoutingPages`, `AntigravityQuotaRestsUntilItsReset` | W (outage and candidate order) |
+| `codeassist` | `BuildCodeAssistForGemini`, `BuildCodeAssistForAntigravity`, `CodeAssistAntigravityLevels`, `CodeAssistReasoningOffAtLow` | google::google_requests + code-assist-coverage.md |
+| `codeassist` | `CodeAssistDecoder`, `CodeAssistTextCalls`, `CodeAssistToolImagesAfterEveryResponse` | google::reply_adapter + code-assist-coverage.md |
+| `codex_accounts` | `CodexOwnModelMovesToNextAccount`, `CodexSwitchedAccountRestsAsItself`, `CodexReviewPassesAnAccountsModelList` | W |
+| `codex_accounts` | `CodexOwnModelOneAccountRelayed` | native_and_api |
+| `codex_accounts` | `CodexPausedOwnAccountPassedOver`, `GatewayKeyAccountsHoldCodexCompact`, `GatewayKeyCompactOnCodexAPIKey` | routing::route_native + W (actual plan) |
+| `codex_accounts` | `CodexPausedOwnAccountNotCompactedOn` | routing::rescue_and_spares |
+| `codex_accounts` | `GatewayKeyAccountsHoldCodexOwnModel`, `GatewayKeyModelsHoldCodexOwnModel`, `CodexOwnModelRelayedForAFreeKey` | routing::route_native |
+| `codex_accounts` | `ResetsIn` | T2 (credit resets) |
+| `codex_accounts` | `CodexPoolForwardsCodexHeaders`, `CodexPoolSaysTheClientsVersion`, `CodexPoolKeepsUltrafast` | account_headers_and_body |
+| `codex_accounts` | `CallKind` | session::metadata_and_parent_precedence |
+| `codex_agents_v1` | `CodexModelsAgentsV1` | T4-1 (client extras) |
+| `codex_app_list` | `CodexModelListKeepsUsedModelsInTheAppsHundred`, `CodexCatalogKeepsTheKeysUsedModelsFirst`, `CodexModelListKeepsOwnModelsInTheAppsHundred` | models::first_hundred |
+| `codex_app_out` | `CodexUsedUpReplyAsksAtOnce`, `CodexUsedUpRelayedAsksAtOnce`, `CodexRelayedWindowsHeard` | W |
+| `codex_app_out` | `CodexHeldSignInServedWithoutRestart` | routing::route_native |
+| `codex_auto_review` | `CodexModelsAutoReview` | T4-1 (client extras) |
+| `codex_autoreset` | `CodexAutoResetOneAccount`, `CodexAutoResetAfterEveryAccount`, `CodexAutoResetNot` | T2 (login and credit policy) |
+| `codex_autoreset_held` | `CodexAutoResetAccountWithNoResetHeld`, `CodexHeldAccountSpendsItsResetFirst` | T2 (login and credit policy) |
+| `codex_backend` | `CodexOwnModelPassesThrough`, `CodexOwnModelCompactionPassesThrough` | native_and_api |
+| `codex_backend` | `CodexOwnModelRecordedAsCodexAccount`, `CodexAPIKeyRecordedAsOpenAI`, `CodexKeyRefusedCarriesItsRoute`, `CodexEmptyFailureCarriesItsRoute`, `CodexCompactEmptyFailureRecordsNoRoute` | W |
+| `codex_backend` | `CodexServedNamesTheAccountThatSigned`, `CodexOwnRelayAnswersNoLead`, `CodexOwnModelTraced`, `CodexOwnModelRefusalPassesThrough`, `CodexOwnModelKeyRefused` | W |
+| `codex_backend` | `CodexOwnModelKindAccounting`, `CodexOwnModelLogsEffort` | W |
+| `codex_backend` | `CodexOwnModelOmitsNonemptyReasoning`, `CodexOwnModelAfterAnotherVendor`, `CodexMagpieModelKeepsReasoningInput`, `CodexOwnModelKeepsReasoningWithNullContent` | 3c-1 (codex-coverage.md) |
+| `codex_backend` | `CodexMagpieModelServed` | routing::route_native + W (actual plan) |
+| `codex_backend` | `CodexReadsCompressedBody` | 7-2 (incoming body) |
+| `codex_backend` | `CodexCompactsMagpieModel` | compact::whole_and_stream + compact::decisions |
+| `codex_backend` | `CodexModelList`, `CodexModelListNarrowedByPicks`, `CodexModelListPicksKeepHidden`, `CodexModelListHidesOnAgentsPage`, `CodexModelListKeepsOwnForGroups` | models::picks_and_order |
+| `codex_backend` | `CodexModelListNotNarrowedWhileOff`, `CodexModelListOwnOnlyForFailover` | models::picks_and_order |
+| `codex_backend` | `CodexModelsEtagTagged` | models::denial_cache_and_tag |
+| `codex_backend` | `CodexModelsNameGroups` | models::metadata |
+| `codex_backend` | `CodexNamespacedRouting`, `CodexNativeModelStaysNative`, `CodexThirdPartyCompactEndpointRejected` | routing::route_native |
+| `codex_backend` | `CodexBackendKeepsNativeSession` | session::metadata_and_parent_precedence |
+| `codex_byte_cap` | `CodexByteCapInStreamCompacts`, `CodexByteCapBeforeStreamCompacts`, `ByteCapBeforeStreamStaysStatusForOthers` | W (summary routing and delivery) |
+| `codex_catalog` | `CodexCatalogForAGatewayKey`, `CodexCatalogFitsCodexsLimit` | models::first_hundred + W (caller selection) |
+| `codex_client_headers` | `FromCodex`, `CodexHeadersReachKeyedRelay` | account_headers_and_body + W (client detection) |
+| `codex_compact_404` | `CodexCompact404AsksAgainAsText`, `CodexCompact404CompactsLocally`, `CodexCompactOtherFailuresStay`, `CodexCompactUpstreamFailed400AsksAgainAsText`, `CodexCompactUpstreamFailed400CompactsLocally` | compact::decisions |
+| `codex_compact_404` | `CodexCompactUpstreamFailedAccountStays` | compact::decisions |
+| `codex_compact_developer` | `CodexCompactDeveloperAsSystemOnAVendorRelay`, `VendorRelayTurnKeepsItsDeveloperMessage` | W (summary routing and delivery) |
+| `codex_compact_input_kind` | `CodexCompactUnsupportedInputItemAsksAgainAsText`, `CodexCompactUnsupportedInputItemCompactsLocally`, `CodexCompactUnsupportedInputWordsOnAnAccountFailureStay` | compact::decisions |
+| `codex_compact_lite` | `CodexLiteCompactionOffersNoTools` | 3c-1 (codex-coverage.md) |
+| `codex_compact_lite` | `CompactNoSummarySaysWhatCame` | W (summary routing and delivery) |
+| `codex_compact_relay` | `CodexCompactsThroughCodexRelay` | W (summary routing and delivery) |
+| `codex_compact_said` | `CodexOwnCompactFailureIsSaid`, `CodexOwnCompactErrorAsSaid`, `CodexCompactFailureSaysCompaction` | W (summary routing and delivery) |
+| `codex_compact_said` | `CodexCompactNoEndpointCompactsLocally` | compact::whole_and_stream + compact::decisions |
+| `codex_compact_too_large` | `CodexCompactTooLargeAsksSmaller`, `CodexCompactTooLargeCompactsLocally`, `CodexCompactOtherRefusalStays` | compact::decisions |
+| `codex_compact_too_large` | `DeepSeekByteCapTurn` | W (request size before delivery) |
+| `codex_compact_toolcall` | `CodexCompactToolCallAsksAgainAsText`, `CodexCompactToolCallEveryTimeCompactsLocally` | compact::decisions |
+| `codex_compact_v1` | `CodexCompactionTriggerOnV1` | compact::local_turn_and_hold |
+| `codex_compact_whole` | `CodexCompactCutSummaryFailsOver` | compact::stage_loopback_and_cut + W (retry) |
+| `codex_compact_whole` | `CodexCompactCutSummaryIsNoSummary`, `CodexCompactCutAloneCompactsLocally`, `CodexCompactCutShapesCompactLocally` | compact::whole_and_stream + compact::decisions |
+| `codex_compact_whole` | `CodexCompactKeepsFailingIsHeld` | compact::local_turn_and_hold |
+| `codex_compact_xai` | `CodexCompactsThroughXAI` | W (summary routing and delivery) |
+| `codex_compaction_meta` | `LocalCompactionSaysLocal`, `NativeCompactionKeepsItsMetadata`, `LocalCompactionTurn` | compact::local_turn_and_hold |
+| `codex_credits` | `CodexNoCreditsMovesOn`, `CodexNoCreditsEveryAccount`, `CodexNoCreditsSpendsAReset`, `CodexNoCreditsResetAfterTheLastRefusal`, `CodexCreditsAskedAgainAtTheEdge` | T2 (login and credit policy) |
+| `codex_credits` | `CodexCreditsNoLongRest`, `CodexCreditsFirstOfTheSpent` | T2 (login and credit policy) |
+| `codex_credits_last` | `CodexCreditsLastAfterTheOthers`, `CodexCreditsLastAfterTheFallback`, `CodexCreditsLastNotKept` | T2 (login and credit policy) |
+| `codex_dropped` | `CodexResetBigBodyAskedAgain`, `CodexResetBigBodyStays503`, `CodexResetBigBodyRelayed`, `CodexEdgeResetSmallBodyStays503`, `CodexUnbufferedAskedAgain` | W |
+| `codex_dropped` | `CodexUnbufferedTold503`, `CodexUnbufferedRelayed`, `CodexOther507Stays` | W |
+| `codex_empty_error` | `CodexOwnModelEmptyError`, `CodexOwnModelErrorBodyKept`, `CodexMagpieModelEmptyError` | W |
+| `codex_fast_tiers` | `CodexFastOfferedWhereAMemberHasIt` | P |
+| `codex_follow` | `CodexSubagentKeepsTheModelItWasNamed`, `CodexMemoriesFollowTheSession`, `CodexSideCallsKeepTheConfigsModel`, `CodexSideCallsStayOnChatGPT`, `CodexAppSideTurnsFollowTheSession` | T4-1 (client extras) |
+| `codex_follow` | `CodexTitleBeforeTheFirstTurnFollowsTheSwitch`, `CodexPredictionFollowsTheThreadItForks`, `CodexTitleOfAKnownThreadDoesNotWait`, `CodexAppSideTurnsStayWithAnOwnModelSession`, `CodexMemoriesBeforeAnyTurnFollowTheConfig` | T4-1 (client extras) |
+| `codex_follow` | `CodexSideCallsBeforeTheFirstTurnFollowTheSwitch`, `CodexMemoryOfASwitchedConversationFollowsTheSwitch`, `CodexMemoryStandInFollowsTheSwitch` | T4-1 (client extras) |
+| `codex_leaving_model` | `CodexLeavingModelCompactsLocally` | T4-1 (client extras) |
+| `codex_listed_entry` | `CodexListedEntry`, `CodexListedEntryInPlainList` | models::metadata |
+| `codex_memory` | `CodexMemoryCallsGoWhereItsTurnsGo` | T4-1 (client extras) |
+| `codex_model_order` | `CodexModelListInUsersOrder` | models::picks_and_order |
+| `codex_models_shared` | `CodexModelListSharedWhenSlow`, `CodexModelListStaleAnsweredAtOnce`, `CodexModelListBackendAlwaysSlow` | W (shared fetch, stale cache and timeout) |
+| `codex_models_shared` | `CodexModelListRefusedSignInPassed` | models::denial_cache_and_tag |
+| `codex_models_wait` | `CodexModelListBackendSlow`, `CodexModelListBuildsProvidersOnce` | W (shared fetch, stale cache and timeout) |
+| `codex_native_context` | `CodexNativeModelsTakeSetWindows`, `CodexCatalogOwnEntryTakesResolvedWindow` | models::picks_and_order + models::metadata |
+| `codex_native_pool` | `CodexNativeCompactionPoolFailover`, `CodexNativeCompactionPoolStaysWithCodexAccounts` | seals::checkpoints + W (pool retry) |
+| `codex_native_window` | `CodexNativeTurnTakesCodexWindow` | W (window on recorded turn) |
+| `codex_one_account_overload` | `CodexOneAccountOverloadAskedAgain`, `CodexOneAccountStreamOverloadAskedAgain`, `CodexOneAccountOverloadBounded`, `CodexOneAccountOverloadFallsBack`, `CodexOneAccountRefusalNotAskedAgain` | W |
+| `codex_one_account_overload` | `CodexOneAccountOverloadKeptAlive` | W |
+| `codex_own_eof` | `CodexOwnSignInAskedAgainAfterEOF`, `CodexOwnSignInEOFTold` | W |
+| `codex_own_v1` | `CodexOwnModelOnMagpieThreadGoesOnSignIn`, `CodexOwnModelOnMagpieThreadStaysHere`, `CodexOwnModelOnMagpieThreadSaysWhy` | routing::rescue_and_spares + W (sign-in) |
+| `codex_pool_models` | `CodexProviderListsEveryAccountsModels` | P |
+| `codex_predictions` | `CodexPredictionsSetting`, `NoPrediction`, `CodexPredictionOnMagpie`, `PredictionJSON` | T4-1 (client extras) |
+| `codex_quota_group` | `CodexSpentMovesToNextGroupMember`, `CodexSpentMovesToGrokWithSealedReasoning`, `CodexSpentGrokBusyIsAskedAgain`, `CodexSpentGrokFailingIsTold` | W |
+| `codex_refresh_401` | `CodexExpired401RefreshesLogin`, `CodexOther401DoesntRefresh` | T2 (login and credit policy) |
+| `codex_relay` | `CodexRelayPassesOwnTurnOn` | native_and_api |
+| `codex_relay` | `CodexRelayRefusesWhatNeedsMagpie` | routing::rescue_and_spares |
+| `codex_relay` | `CodexRelayOnlyThisComputer`, `CodexRelayIsNotMagpie` | W (listener boundary) |
+| `codex_reset_before_credits` | `CodexResetBeforeCredits` | T2 (login and credit policy) |
+| `codex_resume` | `CodexResumedSubagentKeepsItsSpawnModel`, `CodexResumedSubagentHeldToTheModelSet`, `CodexSubagentThreadOf` | T4-1 (client extras) |
+| `codex_revoked_list` | `CodexModelListRevokedSignIn` | models::denial_cache_and_tag |
+| `codex_revoked_list` | `CodexDesktopCatalogRevokedSignIn` | T4-1 (desktop catalog) |
+| `codex_search` | `CodexWebRunSearchesOnChatGPTAccount`, `CodexWebRunChatGPTFailsSearchedByMagpie`, `CodexWebRunOnOtherModelSearchedByMagpie` | declare_only_native_post + W (search handler) |
+| `codex_side` | `CodexSideTurnsOnThePickedModel`, `CodexSummaryOnMagpieProvider`, `SummaryJSON` | T4-1 (client extras) |
+| `codex_side_effort` | `CodexSideCallAskedAtAnEffortTheModelTakes`, `EffortRequiredRefusalAskedAgainAtLow`, `OtherBadRequestNotAskedAgainAtLow`, `EffortRequiredWords` | T4-1 (client extras) |
+| `codex_spawn_models` | `SpawnAgentNamesEveryModel`, `SpawnAgentNamesEveryModelAfterToolSearch`, `SpawnAgentModelsLeavesTheRestAsSent` | T4-1 (client extras) |
+| `codex_stream_cut` | `CodexStreamCutToldTheClient`, `CodexStreamCutMidLineFailureParses` | W |
+| `codex_subagent` | `CodexSubagentPutOnTheModelSet`, `CodexSubagentOnAnotherProviderPutOnTheModelSet`, `CodexSubagentModelLeavesOtherRequests`, `CodexSubagentModelNotServedKeepsTheAsked`, `CodexSubagentModelHeldKeyKeepsTheAsked` | T4-1 (client extras) |
+| `codex_titles` | `CodexTitlesSetting`, `CodexTitleOnMagpieProvider`, `TitleJSON`, `TitleJSONFillsTheSchema`, `CodexDescriptionsSetting` | T4-1 (client extras) |
+| `codex_titles` | `CodexDescriptionFallbackOnMagpie`, `NoDescription`, `DescriptionJSON` | T4-1 (client extras) |
+| `codex_unknown_levels` | `CodexPickedEffortReachesUnknownModel` | P |
+| `codex_unreached` | `CodexOwnModelUnreached` | W |
+| `codex_usage_only` | `CodexUsageOnlyCatalog` | W |
+| `codex_zstd` | `CodexAccountTextTurnGoesZstd`, `CodexTurnAskedAgainGoesZstdAgain` | account_headers_and_body + http_only_uses_same_request |
+| `codex_zstd` | `CodexRelayedTextTurnGoesZstd`, `CodexCompactAndAPIKeyStayPlain` | native_and_api |
+| `codex_zstd` | `KeyProviderTurnStaysPlain`, `CodexResetJudgedByTheBytesSent` | W (delivery and accounting) |
+| `foreign_compaction` | `ForeignCompactionToGrok` | codex_compact::portable_summaries_and_foreign_reasoning |
+| `native_compaction` | `NativeCompactionPassesTheTrigger`, `NativeCompactionCopilot`, `CodexOwnModelCompactionHonoursTheToggle`, `NativeCompactionTriggerSummarisedWhenNoListedKeyCarriesIt`, `NativeCompactionTriggerThroughTheListedKeyThatCarriesIt` | seals::carriers + compact::local_turn_and_hold |
+| `native_compaction` | `NativeCompactionDecisionLeavesTheTurnsAlone` | seals::carriers + compact::local_turn_and_hold |
+| `native_compaction` | `NativeCompactionRefusalGoesBack` | compact::complete_native_only + W (delivery) |
+| `native_compaction` | `NativeCompactionStaysWithItsWriter`, `NativeCompactionFallbackSealStaysWithItsWriter`, `CodexNativeCompactionWriterCapUsesPool`, `NativeCompactionWriterWhoseListLacksTheModel`, `NativeCompactionWriterThroughAGroupWhoseListLacksTheModel` | seals::checkpoints + W (writer lookup and plan) |
+| `native_compaction` | `CodexNativeCompactionWriterGoneUsesPool`, `NativeCompactionRouteNamesItsWriter`, `NativeCompactionCompactJudgesItsWriter`, `NativeCompactionCompactKeepsTheKeysAccounts`, `CodexNativeLegacyCompactKeepsPoolRestrictions` | seals::checkpoints + W (writer lookup and plan) |
+| `sealed_agent_handoff` | `CodexSealedAgentHandoffGuidesBeforeRouting`, `CodexSealedAgentHandoffDoesNotAffectOtherMessages`, `CodexSealedAgentHandoffNativePassthrough`, `CodexSealedAgentHandoffGoesToGroupsChatGPTAccount` | seals::task_and_message + W (selection and message context) |
+| `sealed_agent_live` | `LiveCodexSealedAgentGuidance` | Live test excluded by design. Use seals::task_and_message with fake accounts |
+| `sealed_agent_relay` | `SealedTaskGoesBackToTheRelayThatSealedIt`, `SealedTaskRefusedByAnotherRelay`, `SealedReplyGoesBackToTheProviderThatAnsweredTheLead`, `SealedReplyRefusedWhereTheLeadWasNotAnswered`, `SealedTaskFromChatGPTLeadStillRefused` | seals::task_and_message + W (selection and message context) |
+| `sealed_agent_scan` | `HasSealedAgentMessageAsListed`, `HasSealedAgentMessageDecodesNoItem` | codex_seals::native_agent_detection |
+| `sealed_fork_none` | `SealedTaskWithForkTurnsNoneSaysTheTaskItselfIsSealed`, `SealedTaskNamesSubagentsOnAnyModel` | seals::task_and_message + W (selection and message context) |
+| `sealed_lead_named` | `SealedTaskNotPinnedOnALeadsEarlierChatProvider` | seals::task_and_message + W (selection and message context) |
+| `sealed_lead_record` | `SealedTaskStillGoesToTheLeadsProviderAfterItsReplyBrokeOff`, `SealedTaskStillGoesToTheLeadsProviderADayLater`, `SealedTaskLogDoesNotOpenItToAnotherProvider`, `SealedTaskGoesToTheLeadsLoggedAccountFirst` | W (scoped log lookup) |
+| `sealed_message_left_out` | `SealedMessageToALeadOnAChatProviderIsLeftOut`, `SealedMessageToASubagentOnAChatProviderIsLeftOut`, `SealedTaskOnAChatProviderStillTurnedAway` | seals::task_and_message + W (selection and message context) |
+| `vertex` | `VertexToolCallsRoundTrip`, `VertexCallsItDidNotSign`, `VertexThoughtsApart`, `VertexEffort`, `VertexMinimalTurnedAway` | google::vertex_paths + code-assist-coverage.md |
+| `vertex` | `VertexGeminiClients`, `VertexOnlyForVertex`, `VertexThinkingRange`, `VertexUpstreamName`, `VertexPartnerModel` | google::vertex_paths + code-assist-coverage.md |
+| `vertex` | `VertexClaudeModel` | google::vertex_paths + code-assist-coverage.md |
+| `vertex` | `VertexMinimalRetryOnlyForVertex`, `VertexRetriesOnlyForVertex` | W (signature retry) + code_assist::signature_refusal |
