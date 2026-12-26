@@ -212,6 +212,15 @@ Tests are in `retry_effort.rs`.
 | Re-encoding and field edits | `zen_keeps_wire_rules_across_reencoding_and_field_edits`, `reencoding_keeps_recalled_reasoning_and_gemini_signatures` |
 | Plan restrictions, reserve order, last login and privacy | `run/passing.rs` tests starting with `effort_refusal_` |
 | Credential scopes | `update_threads_use_the_api_key_but_bound_blocks_do_not`, `update_refusal_is_local_to_one_api_key` |
+| Gemini 3 text, image and explicit Antigravity tiers | `gemini_wire_level_and_trace_agree`, `signed_gemini_records_the_level_inside_the_request_envelope`, `account_levels` |
+| Messages caps and pre-adaptive Claude | `message_budget_caps_determine_the_recorded_effort`, `capped_message_budget_is_recorded_after_translation`, `legacy_claude_max_uses_only_the_budget` |
+| Gemini-compatible Chat with thinking off | `gemini_chat_uses_catalog_off_level` |
+| Disconnect before or after decoding resumed usage | `resumed_body_dropped_before_first_poll_keeps_held_usage`, `resumed_disconnect_counts_unread_and_repeated_usage_once` |
+| Gemini error codes and comments | `gemini_coded_resume_error_stops_before_another_send`, `gemini_does_not_forward_provider_comments` |
+| Non-streaming HTTP success after a cut | `continuation_error_non_stream_reply_does_not_append_generated_text` |
+| Denied admission and final comment ordering | `resumed_key_denial_counts_the_delivered_segment_once`, `continuation_comments_during_headers_and_first_frame_share_one_clock` |
+
+The trace records the level after edits, including the Messages budget that fits under the output cap. Gemini 3 text models map off to low. An explicit Antigravity minimal tier stays minimal on Flash. The remaining image cases follow the encoder's high default. On disconnect the last upstream usage snapshot is added to the fixed total before this segment. Repeated observations replace the same counters. Stream errors are classified from the original event before client formatting. A non-streaming reply retains its HTTP status in that attempt, even when the downstream stream ends in failure.
 
 ## Review regressions
 
