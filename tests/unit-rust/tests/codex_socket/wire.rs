@@ -23,6 +23,10 @@ use tokio_tungstenite::{
 mod edges;
 #[path = "wire/lifecycle.rs"]
 mod lifecycle;
+#[path = "wire/review.rs"]
+mod review;
+#[path = "wire/tls.rs"]
+mod tls;
 const DONE: &str = r#"{"type":"response.completed","response":{"id":"r1"}}"#;
 const ITEM: &str = r#"{"type":"response.output_item.done","item":{"text":"reply"}}"#;
 const DELTA: &str = r#"{"type":"response.output_text.delta","delta":"你好"}"#;
@@ -68,6 +72,10 @@ impl Peer {
 impl Site {
     async fn new() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        assert!(!matches!(
+            listener.local_addr().unwrap().port(),
+            3425 | 3430
+        ));
         let url = format!(
             "http://{}/backend-api/codex/responses",
             listener.local_addr().unwrap()
@@ -132,8 +140,11 @@ impl Site {
         (sock, line, h)
     }
     async fn upgrade(&self) -> (Peer, HeaderMap) {
+        self.upgrade_at("/backend-api/codex/responses").await
+    }
+    async fn upgrade_at(&self, target: &str) -> (Peer, HeaderMap) {
         let (mut sock, line, h) = self.accept().await;
-        assert_eq!(line, "GET /backend-api/codex/responses HTTP/1.1");
+        assert_eq!(line, format!("GET {target} HTTP/1.1"));
         assert_eq!(h["sec-websocket-version"], "13");
         assert_eq!(h["upgrade"], "websocket");
         let key = derive_accept_key(h["sec-websocket-key"].as_bytes());

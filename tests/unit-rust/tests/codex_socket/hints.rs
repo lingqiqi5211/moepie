@@ -2,6 +2,20 @@ use super::Pool;
 use std::time::Duration;
 use tokio::time::advance;
 
+#[test]
+fn handshake_scope() {
+    let direct = super::handshake("a", None);
+    assert_eq!(direct, super::handshake("a", Some(" ")));
+    assert_ne!(direct, super::handshake("b", None));
+    let scoped = super::handshake("a", Some("http://user:private@proxy.invalid"));
+    assert!(!scoped.contains("private"));
+    assert_ne!(direct, scoped);
+    assert_ne!(
+        scoped,
+        super::handshake("a", Some("http://user:other@proxy.invalid"))
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn independent_refusals() {
     let pool = Pool::default();

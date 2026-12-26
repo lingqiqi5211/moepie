@@ -132,13 +132,14 @@ impl Transport {
     pub(super) async fn attempt(&self, turn: &Turn<'_>) -> Result<Reply, Failure> {
         let req = &turn.request;
         let host = &req.url().origin().ascii_serialization();
-        if self.pool.blocked(host, None) {
+        let route = pool::handshake(host, turn.proxy);
+        if self.pool.blocked(&route, None) {
             return Err(Failure::Bypass);
         }
         let body = eligible(turn).ok_or(Failure::Ineligible)?;
         let client = self
             .outbound
-            .for_request(req.url(), turn.proxy)
+            .for_upgrade(req.url(), turn.proxy)
             .await
             .map_err(|_| Failure::Policy)?
             .into_client();
@@ -148,7 +149,8 @@ impl Transport {
             && let Some(kept) = self.pool.take(key).await
         {
             let delta = kept.history.delta(&kept.id, &body, next, turn.translated);
-            let msg = frames::create(delta.as_deref().unwrap_or(&body));
+            let msg =
+                frames::create(delta.as_deref().unwrap_or(&body)).ok_or(Failure::Ineligible)?;
             if !self.pool.blocked(host, Some(msg.len())) {
                 let exchange = Exchange::new(kept.conn, self.pool.clone(), key, history.take());
                 if let Ok(reply) = exchange.start(msg, true, host).await {
@@ -157,7 +159,7 @@ impl Transport {
                 history = History::parse(&body);
             }
         }
-        let msg = frames::create(&body);
+        let msg = frames::create(&body).ok_or(Failure::Ineligible)?;
         if self.pool.blocked(host, Some(msg.len())) {
             return Err(Failure::TooBig);
         }
@@ -166,7 +168,7 @@ impl Transport {
             .unwrap_or(Err(Failure::Timeout))
             .inspect_err(|err| {
                 if !matches!(err, Failure::Handshake(401 | 402 | 429 | 500..)) {
-                    self.pool.refuse(host, None);
+                    self.pool.refuse(&route, None);
                 }
             })?;
         Exchange::new(

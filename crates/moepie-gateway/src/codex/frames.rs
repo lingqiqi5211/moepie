@@ -7,26 +7,56 @@ use serde_json::Value;
 pub(super) const META: &str = "codex.response.metadata";
 const TIMING: &str = "responsesapi.websocket_timing";
 
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/tests/codex_socket/frames.rs"]
+mod tests;
+
+// Read just the two relevant tokens. Relay-specific field types must not
+// turn an otherwise valid event (including a status error) into a cut.
 #[derive(serde::Deserialize)]
-pub(super) struct Frame {
-    #[serde(rename = "type", default)]
-    pub kind: String,
-    #[serde(default)]
-    response: Option<Completed>,
+struct Fields<'a> {
+    #[serde(rename = "type", borrow)]
+    kind: Option<&'a RawValue>,
+    #[serde(borrow)]
+    response: Option<&'a RawValue>,
 }
-#[derive(serde::Deserialize)]
-struct Completed {
+
+// Match gjson's String conversion, including exact integer tokens and raw
+// objects. A missing or null field does not supply an event name or ID.
+fn text(value: &RawValue) -> Option<String> {
+    let raw = value.get();
+    match raw.as_bytes()[0] {
+        b'n' => None,
+        b'"' => serde_json::from_str(raw).ok(),
+        b'-' | b'0'..=b'9' if raw.contains(['.', 'e', 'E']) => {
+            Some(raw.parse::<f64>().ok()?.to_string())
+        }
+        _ => Some(raw.into()),
+    }
+}
+
+pub(super) struct Frame {
+    pub kind: String,
     id: Option<String>,
 }
 impl Frame {
     pub fn parse(raw: &str) -> Result<Self, Failure> {
-        serde_json::from_str(raw).map_err(|_| Failure::Protocol)
+        let fields: Fields = serde_json::from_str(raw).map_err(|_| Failure::Protocol)?;
+        let kind = fields.kind.and_then(text).unwrap_or_default();
+        let id = fields
+            .response
+            .filter(|_| kind == moepie_protocol::reply::kind::COMPLETED)
+            .and_then(|r| {
+                let response = serde_json::from_str::<Object>(r.get()).ok()?;
+                text(response.get("id")?)
+            });
+        Ok(Self { kind, id })
     }
     pub fn timing(&self) -> bool {
         self.kind == TIMING
     }
     pub fn id(self) -> Option<String> {
-        self.response?.id.filter(|s| !s.is_empty())
+        self.id.filter(|s| !s.is_empty())
     }
 }
 pub(super) fn timing(raw: &str) -> bool {
@@ -137,7 +167,7 @@ fn compact(raw: &str) -> String {
         .collect()
 }
 
-pub fn sse(kind: &str, data: &str) -> Vec<u8> {
+pub(super) fn sse(kind: &str, data: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() + kind.len() + 18);
     if !kind.is_empty() && !kind.contains(['\r', '\n']) {
         out.extend_from_slice(b"event: ");
@@ -160,7 +190,7 @@ fn replace(body: &str, value: &RawValue, replacement: &str) -> String {
     [&body[..at], replacement, &body[at + value.get().len()..]].concat()
 }
 
-pub fn message(body: &[u8], headers: &HeaderMap) -> Option<String> {
+pub(super) fn message(body: &[u8], headers: &HeaderMap) -> Option<String> {
     if body.len() > crate::access::BODY_LIMIT {
         return None;
     }
@@ -209,8 +239,11 @@ pub fn message(body: &[u8], headers: &HeaderMap) -> Option<String> {
     })
 }
 
-pub fn create(body: &str) -> String {
-    format!("{{\"type\":\"response.create\",{}", body[1..].trim_start())
+pub(super) fn create(body: &str) -> Option<String> {
+    let raw = serde_json::from_str::<&RawValue>(body).ok()?;
+    let rest = raw.get().strip_prefix('{')?.trim_start();
+    let comma = if rest == "}" { "" } else { "," };
+    Some(format!("{{\"type\":\"response.create\"{comma}{rest}"))
 }
 
 // Canonicalize object order and decoded JSON strings. Preserve numeric tokens
@@ -261,7 +294,7 @@ fn item(raw: &RawValue) -> Option<Sum> {
     Some(h.finalize().into())
 }
 
-pub struct History {
+pub(super) struct History {
     fields: Sum,
     input: Vec<Sum>,
     output: Vec<(Sum, bool)>,
@@ -329,7 +362,7 @@ impl History {
         Some(format!(
             "{{\"previous_response_id\":{},{}",
             serde_json::to_string(id).ok()?,
-            delta[1..].trim_start()
+            delta.trim_start().strip_prefix('{')?.trim_start()
         ))
     }
 }

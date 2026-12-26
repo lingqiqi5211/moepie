@@ -1,5 +1,5 @@
 //! Stage 7 transport for prepared Codex account turns.
-pub mod frames;
+mod frames;
 pub mod limits;
 mod pool;
 mod socket;

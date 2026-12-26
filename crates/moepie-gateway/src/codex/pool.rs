@@ -27,6 +27,12 @@ mod tests;
 pub(super) type Key = [u8; 32];
 pub(super) type Wire = WebSocketStream<reqwest::Upgraded>;
 
+pub(super) fn handshake(host: &str, proxy: Option<&str>) -> String {
+    // A proxy URL can include credentials. Store only its digest in idle hints.
+    let proxy = Sha256::digest(proxy.unwrap_or_default().trim().as_bytes());
+    format!("{host}#{proxy:x}")
+}
+
 pub(super) fn key(turn: &Turn<'_>, body: &str) -> Option<Key> {
     let h = turn.request.headers();
     let mut hash = Sha256::new();
@@ -168,14 +174,16 @@ impl Pool {
                     biased;
                     _=stop.wait_for(|&v|v)=>break,
                     _=sleep_until(until)=>break,
-                    request=&mut checkout=>{
-                        if let Ok(reply)=request {let _=reply.send(kept);}
-                        return;
-                    }
+                    // Drain ready messages before handing off the wire. A completed
+                    // event and a stale delta or Close can share one transport read.
                     incoming=kept.conn.wire.next()=>match incoming {
                         Some(Ok(Message::Ping(_) | Message::Pong(_)))=>continue,
                         Some(Ok(Message::Text(s))) if super::frames::timing(&s)=>continue,
                         _=>break,
+                    },
+                    request=&mut checkout=>{
+                        if let Ok(reply)=request {let _=reply.send(kept);}
+                        return;
                     }
                 }
             }
