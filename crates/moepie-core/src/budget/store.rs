@@ -51,6 +51,7 @@ pub struct Limiter<'a> {
     _lock: FileLock,
     next: AtomicI64,
     cancelled: Mutex<Vec<i64>>,
+    busy_wait: Option<Duration>,
 }
 
 #[derive(Clone, Copy)]
@@ -73,10 +74,26 @@ impl<'a> Limiter<'a> {
                     _lock: lock,
                     next: AtomicI64::new(1),
                     cancelled: Mutex::default(),
+                    busy_wait: None,
                 });
             }
         }
         Err(Error::Invalid("no available budget owner"))
+    }
+
+    /// Limit SQLite lock contention for a shared request worker. Startup and
+    /// callers that do not opt in retain the ledger's normal timeout.
+    pub fn with_busy_timeout(mut self, wait: Duration) -> Self {
+        self.busy_wait = Some(wait);
+        self
+    }
+
+    fn connect(&self) -> Result<Connection, Error> {
+        let db = database::connect(self.ledger.database_path(), true)?;
+        if let Some(wait) = self.busy_wait {
+            db.busy_timeout(wait)?;
+        }
+        Ok(db)
     }
 
     fn open(&self) -> Result<Connection, Error> {
@@ -84,7 +101,7 @@ impl<'a> Limiter<'a> {
             Ok(()) | Err(Error::Export(_)) => (),
             Err(e) => return Err(e),
         }
-        let mut db = database::connect(self.ledger.database_path(), true)?;
+        let mut db = self.connect()?;
         db.execute_batch("PRAGMA synchronous=FULL")?;
         self.retry_cancellations(&mut db)?;
         Ok(db)
@@ -350,7 +367,7 @@ impl Reservation<'_> {
     /// Cancel a request that did not reach the upstream. Idempotent.
     pub fn release(&mut self) -> Result<(), Error> {
         if self.state != State::Done {
-            let mut db = database::connect(self.limiter.ledger.database_path(), true)?;
+            let mut db = self.limiter.connect()?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             self.remove(&tx)?;
             tx.commit()?;
@@ -377,7 +394,7 @@ impl Reservation<'_> {
             p.state = State::Failed;
         }
         let ledger = self.limiter.ledger;
-        let mut db = database::connect(ledger.database_path(), true)?;
+        let mut db = self.limiter.connect()?;
         db.execute_batch("PRAGMA synchronous=FULL")?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         self.remove(&tx)?;
