@@ -10,7 +10,7 @@ plain bytes for the socket), the enable switch and wiring. The result carries a
 | Go file and functions | Rust responsibility |
 | --- | --- |
 | gateway/codex_socket.go `RoundTrip`, `socket`, `turn`, `codexSocketEnded` | `codex/socket.rs` dispatch, upgrade via Outbound, prelude and one fresh whole turn before HTTP |
-| `codexMessageTooBig`, `refusedTooBig`, `codexShunned`, `shunCodexSocket` | `pool.rs` per-authority transport hints |
+| `codexMessageTooBig`, `refusedTooBig`, `codexShunned`, `shunCodexSocket` | `pool.rs` origin size hints and proxy-specific handshake refusals |
 | `codexSocketMessage`, `codexCreate`, `withClientMetadata`, `codexSocketHeaders` | `frames.rs` turn eligibility and wire formatting, `socket.rs` handshake |
 | `codexSocketError`, `sseEvent`, `codexSocketBody.frame/Read/Close` | `frames.rs` status and framing, `socket.rs` streaming, terminal events and cancellation |
 | `codexLimitHeaders` | `limits.rs` synthesize missing headers |
@@ -36,8 +36,12 @@ URL, proxy, gateway identity, account, authorization, account header, session,
 thread, subagent and parent thread. A prompt cache key can supply the session.
 Checkout removes the entry. Idle expiry is ten minutes, absolute reuse lifetime
 55 minutes. Disconnect, replacement, eviction and shutdown release the wire.
-Up to 256 origin hints track handshake refusals and minimum rejected frame sizes
-independently for ten minutes. Neither changes account cooldowns.
+Up to 256 hints expire independently after ten minutes. A close with code 1009
+sets the minimum rejected size for the origin. As in Go, the hint can be missed
+if the peer resets a large write before the client reads its close frame. The
+current request still falls back to HTTP before the first reply. Handshake
+refusals intentionally use the origin plus a digest of the selected proxy, so
+one proxy cannot disable upgrades through another. Neither changes cooldowns.
 
 Unlike the global Go pool, each listener owns its connections. `independent_refusals`
 and `bounded_origins` cover expiry, renewal and eviction.
@@ -54,6 +58,27 @@ budgets are 30 seconds each. A stalled read expires after 300 seconds.
 `eight_skipped_frames_commit_the_stream` checks that a close after the eight-frame
 prelude cannot issue another request. `changed_history_uses_whole_message_on_same_socket`
 checks that a history mismatch can still use its own connection without a previous ID.
+
+## Upgrade and frame regressions
+
+`Outbound::for_upgrade` selects HTTP/1.1 before TLS negotiation on every origin.
+`custom_tls_upgrade` completes a turn against a self-signed loopback peer offering
+h2 first. `upgrades_keep_the_resolved_proxy_and_separate_http_version` checks
+server cache separation. `proxy_only_scopes_handshake_refusals` uses two loopback
+proxies to contrast a 403 with a 1009.
+
+`queued_data_before_checkout` sends completion and a stale delta, done or close
+in one write. `clean_checkout_after_buffered_timing` verifies immediate reuse
+and next-turn headers after eight timing events. `fragmented_utf8_and_active_control_frames`
+splits a character around Pong and Ping and checks the returned Pong payload.
+`invalid_wire_messages` covers oversized frame lengths, invalid UTF-8 and two
+JSON objects in one message, both before and after the first reply.
+
+`unusual_fields_are_transparent` and `error_status_with_non_object_response`
+check exact SSE, numeric continuation IDs and the HTTP 429 error body. The
+private frame helpers have gateway library tests in `codex_socket/frames.rs`.
+`relay_fields` covers token conversions. `create_boundaries` and `json_boundaries`
+cover empty, malformed, multibyte and whitespace-prefixed input.
 
 ## Differential sample
 
@@ -72,6 +97,22 @@ as bytes, headers as maps, windows as used percentage, duration and reset time.
 | Credits | has credits 2,048, unlimited 2,730, balance zero 1,398, null 1,360, string 1,338 |
 | Usage, primary / secondary | 0 in 674/649, 100 in 659/643, -1 in 639/626, 97.5 in 632/623, 300 minutes in 1,526/1,535, 10,080 minutes in 1,520/1,527 |
 | Primary / secondary | reset after 514/506, absolute 513/515, both 527/500, neither 527/519, incomplete 466/529, invalid 499/493, missing 527/533, zero window 523/501 |
+
+The review probe uses the same seed and another 4,096 inputs for event name,
+completion ID, status, SSE bytes and `response.create` bytes. Go receives the
+trimmed object as it does in its normal dispatch path. The Rust delta replay
+prefixes each of the original 4,096 next requests with a space, LF and tab.
+Both comparisons matched, including the original 1,193 deltas and 2,903 whole
+turn decisions. Invalid create inputs are covered by Rust boundary tests since
+Go calls its formatter only with a validated object.
+
+| Review dimension | Samples |
+| --- | --- |
+| Event type | null 604, missing 581, custom 581, completed 614, error 614, boolean 539, number 563 |
+| Response | null 596, string 589, boolean 608, array 617, number 594, object 1,092 |
+| ID in completed objects | null 19, empty 23, string 24, integer 15, large integer 18, float 12, boolean 18, object 23, array 17 |
+| Status and layout | 429 for 614 errors including 462 non-object responses, 200 for 3,482 others, multiline 2,774, single line 1,322 |
+| Create body | empty object 961, spaced empty object 1,047, leading whitespace with stream 1,004, Unicode content 1,084 |
 
 Random inputs did not cover real credentials, network behavior, duplicate JSON
 keys, malformed UTF-8, timestamp overflow or compression. Loopback tests exercise
