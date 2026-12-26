@@ -65,6 +65,7 @@ impl<'a> Limiter<'a> {
     pub fn new(ledger: &'a SqliteLedger) -> Result<Self, Error> {
         for owner in 1..=1024 {
             if let Some(lock) = slot(ledger, owner)? {
+                let _write = ledger.write_guard();
                 let db = database::connect(ledger.database_path(), true)?;
                 db.execute("DELETE FROM usage_holds WHERE owner=?", [owner])?;
                 return Ok(Self {
@@ -230,6 +231,7 @@ impl<'a> Limiter<'a> {
         now: Timestamp,
         zone: &TimeZone,
     ) -> Result<Vec<Status>, Error> {
+        let _write = self.ledger.write_guard();
         let mut db = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         self.reap(&tx)?;
@@ -260,6 +262,7 @@ impl<'a> Limiter<'a> {
         } else {
             0.
         };
+        let _write = self.ledger.write_guard();
         let mut db = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         self.reap(&tx)?;
@@ -386,6 +389,7 @@ impl Reservation<'_> {
     /// Cancel a request that did not reach the upstream. Idempotent.
     pub fn release(&mut self) -> Result<(), Error> {
         if self.state != State::Done {
+            let _write = self.limiter.ledger.write_guard();
             let mut db = self.limiter.connect()?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             self.remove(&tx)?;
@@ -413,6 +417,7 @@ impl Reservation<'_> {
             p.state = State::Failed;
         }
         let ledger = self.limiter.ledger;
+        let write = ledger.write_guard();
         let mut db = self.limiter.connect()?;
         db.execute_batch("PRAGMA synchronous=FULL")?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -422,6 +427,7 @@ impl Reservation<'_> {
         }
         database::append(&tx, [call])?;
         tx.commit()?;
+        drop(write);
         self.state = State::Done;
         if let Some(p) = provider {
             p.state = State::Done;

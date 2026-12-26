@@ -13,6 +13,10 @@ use rusqlite::Connection;
 
 use super::{CompletedCall, Error, database, export};
 
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/private/usage_writer.rs"]
+mod tests;
+
 const CAPACITY: usize = 4096;
 const BATCH: usize = 512;
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
@@ -33,8 +37,19 @@ enum Message {
     Flush(mpsc::Sender<Result<(), Error>>),
 }
 
+// Serialize writes by this handle before SQLite starts its short busy timer.
+// Never take this across JSONL I/O, queue operations or retry delays.
+#[derive(Default)]
+pub(super) struct SqlWriter(Mutex<()>);
+impl SqlWriter {
+    pub(super) fn enter(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 #[derive(Default)]
 struct Health {
+    sql: SqlWriter,
     failed: OnceLock<String>,
     retrying: Mutex<Option<String>>,
     closing: OnceLock<(Instant, Duration)>,
@@ -67,7 +82,11 @@ impl Health {
             if let Some(left) = self.remaining() {
                 db.busy_timeout(BUSY_WAIT.min(left))?;
             }
-            match database::insert(db, batch) {
+            let result = {
+                let _write = self.sql.enter();
+                database::insert(db, batch)
+            };
+            match result {
                 Ok(()) => {
                     self.outstanding.fetch_sub(batch.len(), Ordering::Relaxed);
                     *self.retrying.lock().unwrap_or_else(PoisonError::into_inner) = None;
@@ -88,7 +107,7 @@ impl Health {
     }
 
     fn sync(&self, db: &Connection, dir: &Path) -> Result<(), Error> {
-        let result = export::sync(db, dir);
+        let result = export::sync(db, dir, &self.sql);
         *self.export.lock().unwrap_or_else(PoisonError::into_inner) = match &result {
             Err(Error::Export(message)) => Some(message.clone()),
             Err(e) => Some(e.to_string()),
@@ -149,6 +168,10 @@ impl SqliteLedger {
         }
     }
 
+    pub(crate) fn write_guard(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.health.sql.enter()
+    }
+
     pub fn database_path(&self) -> &Path {
         &self.path
     }
@@ -207,7 +230,7 @@ impl SqliteLedger {
         } else if let Some(dir) = self.path.parent() {
             // Reporting has no queue. Export after commit under the same
             // cross-process lock, with normal recovery on the next open.
-            let _ = export::sync(db, dir);
+            let _ = export::sync(db, dir, &self.health.sql);
         }
     }
 

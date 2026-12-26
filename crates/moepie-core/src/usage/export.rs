@@ -2,7 +2,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{Error, database::WAIT};
+use super::{Error, database::WAIT, writer::SqlWriter};
 use crate::fs_store::{AppendFile, FileLock};
 
 const LOG: &str = "usage.jsonl";
@@ -25,7 +25,8 @@ struct Anchor {
 }
 
 impl Anchor {
-    fn save(self, db: &Connection) -> Result<(), Error> {
+    fn save(self, db: &Connection, sql: &SqlWriter) -> Result<(), Error> {
+        let _write = sql.enter();
         db.execute(
             "INSERT OR REPLACE INTO usage_export VALUES(1,?,?,?)",
             params![self.logical, self.physical, self.sent],
@@ -35,7 +36,12 @@ impl Anchor {
 
     // Preserve even an unterminated legacy or user-supplied line verbatim.
     // Save this mapping before any append that might be interrupted.
-    fn at_end(db: &Connection, file: &mut AppendFile, logical: i64) -> Result<Self, Error> {
+    fn at_end(
+        db: &Connection,
+        file: &mut AppendFile,
+        logical: i64,
+        sql: &SqlWriter,
+    ) -> Result<Self, Error> {
         let len = file.len()?;
         if len > 0 && !file.matches(len - 1, b"\n")? {
             file.append(b"\n")?;
@@ -46,7 +52,7 @@ impl Anchor {
             physical: file.len()?,
             sent: logical,
         };
-        anchor.save(db)?;
+        anchor.save(db, sql)?;
         Ok(anchor)
     }
 
@@ -123,11 +129,11 @@ impl Anchor {
     }
 }
 
-pub(super) fn sync(db: &Connection, dir: &Path) -> Result<(), Error> {
-    resume(db, dir).map_err(|e| Error::Export(e.to_string()))
+pub(super) fn sync(db: &Connection, dir: &Path, sql: &SqlWriter) -> Result<(), Error> {
+    resume(db, dir, sql).map_err(|e| Error::Export(e.to_string()))
 }
 
-fn resume(db: &Connection, dir: &Path) -> Result<(), Error> {
+fn resume(db: &Connection, dir: &Path, sql: &SqlWriter) -> Result<(), Error> {
     // Never take this lock inside a SQL transaction. Concurrent writers can
     // keep committing while an exporter appends the frozen target.
     let lock = FileLock::take(&dir.join("usage.export.lock"), WAIT)?;
@@ -156,13 +162,13 @@ fn resume(db: &Connection, dir: &Path) -> Result<(), Error> {
             return Err(Error::Invalid("usage checkpoint"));
         }
         Some(a) if file.len()? != 0 || a.physical == 0 && a.logical == prefix => a,
-        _ => Anchor::at_end(db, &mut file, prefix)?,
+        _ => Anchor::at_end(db, &mut file, prefix, sql)?,
     };
     let (offset, kept) = match anchor.verified(db, &mut file, target)? {
         Some(found) => found,
         None => {
             let sent = anchor.written(db, &mut file, target)?;
-            anchor = Anchor::at_end(db, &mut file, sent)?;
+            anchor = Anchor::at_end(db, &mut file, sent, sql)?;
             (sent, 0)
         }
     };
@@ -170,7 +176,7 @@ fn resume(db: &Connection, dir: &Path) -> Result<(), Error> {
     file.sync()?;
     if anchor.sent != target {
         anchor.sent = target;
-        anchor.save(db)?;
+        anchor.save(db, sql)?;
     }
     Ok(())
 }
