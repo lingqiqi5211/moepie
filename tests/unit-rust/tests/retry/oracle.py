@@ -272,9 +272,38 @@ def targeted_cases():
             yield row('stream', wire, body, {'response':{'error':error}}, 'param')
 
 
+def envelope_cases():
+    def row(kind, wire, body, msg):
+        return dict(kind=kind, wire=wire, body=body, msg=msg, status=400, format='envelope')
+
+    for field, wire in [('max_tokens','chat'), ('max_output_tokens','responses')]:
+        for msg in [
+            json.dumps({'error':{'message':field+' limit 8192 (details: {"code":400})'}}),
+            field+' must be <= 8192; payload=[{"role":"user","content":"hi"}]',
+            'context={"model":"test"} error='+json.dumps({'error':{'message':field+' limit 8192'}}),
+            json.dumps({'error':{'param':field, 'message':'Must be at most 8192'}}),
+            json.dumps({'detail':[{'type':'less_than','loc':['body',field],'msg':'must be less than 8192'}]}),
+            *[json.dumps({'code':400,key:field+' limit 8192'}) for key in ['err','error_msg','reason','novel']],
+        ]:
+            yield row('cap',wire,{field:16384},msg)
+    for param in ['text.verbosity','reasoning.effort']:
+        for kind in ['account','stream','effort']:
+            e = 'high' if kind=='account' else 'none'
+            error = {'error':{'param':param,'message':f"Unsupported value: '{e}' is not supported. Use low, medium, high."}}
+            for value in [{'response':error},{'error':{'metadata':{'raw':json.dumps(error)}}}]:
+                yield row(kind,'responses',{'reasoning':{'effort':e}},json.dumps(value))
+    msg=json.dumps({'error':{'param':'enable_thinking','message':'The value of the enable_thinking parameter is restricted to True.'}})
+    yield row('thinking','anthropic',requests()['thinking'][1],msg)
+    yield row('required','chat',{'reasoning_effort':'none'},msg)
+    yield row('thinking','anthropic',requests()['thinking'][1],r'ctx={"model":"test"} body={"error":{"message":"\u601d\u8003\u4e0d\u53ef\u5173\u95ed"}}')
+    yield row('thinking','anthropic',requests()['thinking'][1],json.dumps({'error':{'message':r'upstream does not support reasoning effort \"none\"; use low, medium, high'}}))
+    yield row('refs','anthropic',requests()['refs'][1],"Unexpected 'tool_reference' block")
+    yield row('forced','anthropic',{},r'{"error":{"message":"tool_choice: type \u0022tool\u0022 and \u0022any\u0022 are not supported for this model."}}')
+
+
 def expanded(seed, old):
     from itertools import chain
-    for q in chain(map(json.loads,fixtures(seed)),extra(),cases(old/'internal/gateway'),targeted_cases()):
+    for q in chain(map(json.loads,fixtures(seed)),extra(),cases(old/'internal/gateway'),targeted_cases(),envelope_cases()):
         kind=q['kind']
         if not isinstance(q['body'],str): q['body']=json.dumps(q['body'],sort_keys=True,separators=(',',':'))
         if kind=='update':

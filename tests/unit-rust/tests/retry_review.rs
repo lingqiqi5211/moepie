@@ -1,3 +1,5 @@
+#[path = "retry/envelopes.rs"]
+mod envelopes;
 #[path = "retry/review_paths.rs"]
 mod review_paths;
 use moepie_gateway::retry::{
@@ -196,7 +198,7 @@ fn replay_enabled() {
         &[Fact::Enabled],
     );
     let v: Value = serde_json::from_slice(&b).unwrap();
-    assert_eq!(v["thinking"]["type"], "enabled");
+    assert_eq!(v["thinking"]["type"], "adaptive");
 }
 #[test]
 fn echo_boundary() {
