@@ -73,19 +73,8 @@ async fn resumed_key_denial_counts_the_delivered_segment_once() {
 }
 
 async fn denied_after_text(step: Step, usage: (i64, i64)) {
-    use moepie_core::{
-        access::{FILE_NAME, KeyStore, NewKey},
-        budget::Limits,
-    };
     let mut r = messages(&[step, OK]).await;
-    let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();
-    let key = keys.add("limited", NewKey::Generated).unwrap();
-    let mut who = keys.check(key.secret(), SystemClock.now()).unwrap();
-    who.limits = Limits::read(Ok(br#"[{"period":"day","tokens":1}]"#)).unwrap();
-    let who = Arc::new(who);
-    let (url, task) = listen(moepie_gateway::routes(r.gateway.authenticated(who.clone()))).await;
-    r.tasks.push(task);
-    r.url = url;
+    let who = r.restricted([credentials::tokens(1)]).await;
     let db = rusqlite::Connection::open(r.home.path("usage.sqlite3")).unwrap();
     let clock = frozen();
     let request = r

@@ -29,12 +29,16 @@ mod account;
 mod cases;
 #[path = "run/continuing.rs"]
 mod continuing;
+#[path = "run/credentials.rs"]
+mod credentials;
 #[path = "run/edges.rs"]
 mod edges;
 #[path = "run/first_error.rs"]
 mod first_error;
 #[path = "run/images.rs"]
 mod images;
+#[path = "support/keyed.rs"]
+mod keyed;
 #[path = "run/ledger.rs"]
 mod ledger;
 #[path = "run/limits.rs"]

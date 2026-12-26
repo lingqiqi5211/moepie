@@ -1,5 +1,4 @@
 use super::*;
-use moepie_core::access::{FILE_NAME, KeyStore, NewKey};
 use rusqlite::Connection;
 
 pub(super) async fn broken(steps: &[Step]) -> (Rig, String, Connection) {
@@ -14,16 +13,8 @@ pub(super) async fn broken(steps: &[Step]) -> (Rig, String, Connection) {
         true,
     )
     .await;
-    let keys = KeyStore::create(&rig.home.path(FILE_NAME)).unwrap();
-    let key = keys.add("limited", NewKey::Generated).unwrap();
-    let mut who = keys.check(key.secret(), SystemClock.now()).unwrap();
-    who.limits =
-        moepie_core::budget::Limits::read(Ok(br#"[{"period":"day","tokens":1000}]"#)).unwrap();
-    let (url, task) = listen(moepie_gateway::routes(
-        rig.gateway.authenticated(Arc::new(who)),
-    ))
-    .await;
-    rig.tasks.push(task);
+    let (keys, key) = rig.credential([credentials::tokens(1000)]);
+    let url = rig.keyed_url(keys, &key).await;
     let db = Connection::open(rig.home.path("usage.sqlite3")).unwrap();
     db.execute_batch("CREATE TRIGGER fault BEFORE INSERT ON calls WHEN NEW.provider='a' BEGIN SELECT RAISE(ABORT,'blocked'); END").unwrap();
     (rig, url, db)

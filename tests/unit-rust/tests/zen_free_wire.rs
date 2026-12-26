@@ -10,7 +10,7 @@ use flate2::read::GzDecoder;
 use futures_util::future::BoxFuture;
 use jiff::{Timestamp, tz::TimeZone};
 use moepie_core::{
-    access::{FILE_NAME, KeyStore, NewKey},
+    access::{Edit, FILE_NAME, KeyStore, NewKey},
     catalog::{self, Live, Metadata, Model, Preferences, tariff::PriceBook},
     clock::Clock,
     gateway_settings::GatewaySettings,
@@ -41,6 +41,9 @@ use std::{
     time::Duration,
 };
 use tokio::{net::TcpListener, task::JoinHandle};
+
+#[path = "support/keyed.rs"]
+mod keyed;
 
 #[derive(Clone)]
 struct FixedClock(Arc<Mutex<Timestamp>>);
@@ -942,23 +945,18 @@ async fn two_gateway_keys_never_share_sessions_or_traces_and_listener_drop_clear
     let keys = KeyStore::create(&home.path(FILE_NAME)).unwrap();
     let ka = keys.add("alpha", NewKey::Generated).unwrap();
     let kb = keys.add("beta", NewKey::Generated).unwrap();
-    let now = rig.clock.now();
-    let id_a = Arc::new(keys.check(ka.secret(), now).unwrap());
-    let id_b = Arc::new(keys.check(kb.secret(), now).unwrap());
-    let (addr_a, task_a) =
-        bind_loopback(moepie_gateway::routes(rig.gateway.authenticated(id_a))).await;
-    let (addr_b, task_b) =
-        bind_loopback(moepie_gateway::routes(rig.gateway.authenticated(id_b))).await;
+    let (addr, task) = bind_loopback(keyed::routes(&rig.gateway, keys.clone())).await;
 
     let payload = json!({
         "model": "zen/mimo-v2.6-flash-free",
         "stream": true,
         "messages": [{"role": "user", "content": "same opening message"}]
     });
-    for (addr, tag) in [(addr_a, "a1"), (addr_b, "b1"), (addr_a, "a2")] {
+    for (key, tag) in [(&ka, "a1"), (&kb, "b1"), (&ka, "a2")] {
         let r = rig
             .client
             .post(format!("http://{addr}/v1/chat/completions"))
+            .bearer_auth(key.secret())
             .header("x-session-id", "shared-client-conv")
             .json(&payload)
             .send()
@@ -993,21 +991,17 @@ async fn two_gateway_keys_never_share_sessions_or_traces_and_listener_drop_clear
     assert_eq!(&tp_a2[3..35], &b3_a2[..32]);
     assert_ne!(&tp_a1[36..52], &tp_a2[36..52]);
 
-    task_a.abort();
-    task_b.abort();
+    task.abort();
     let first_ses = ses_a1.to_owned();
     drop(rig);
 
     // Dropping the listener releases the session table; a fresh listener creates a new session.
     let rig2 = Rig::start(RigConfig::default(), handler).await;
-    let id_a_fresh = Arc::new(keys.check(ka.secret(), rig2.clock.now()).unwrap());
-    let (addr_a2, task_a2) = bind_loopback(moepie_gateway::routes(
-        rig2.gateway.authenticated(id_a_fresh),
-    ))
-    .await;
+    let (addr_a2, task_a2) = bind_loopback(keyed::routes(&rig2.gateway, keys)).await;
     let r = rig2
         .client
         .post(format!("http://{addr_a2}/v1/chat/completions"))
+        .bearer_auth(ka.secret())
         .header("x-session-id", "shared-client-conv")
         .json(&payload)
         .send()
@@ -1178,7 +1172,7 @@ async fn free_usage_limit_429_classifies_cools_model_only_and_explains_without_b
         });
         let cfg = RigConfig::default();
         let zen_rest_key = format!("zen#{}", cfg.providers[0].keys[0].id);
-        let rig = Rig::start(cfg, handler).await;
+        let mut rig = Rig::start(cfg, handler).await;
         let start_time = rig.clock.now();
 
         // 1. Free model hits 429 FreeUsageLimitError.
@@ -1272,18 +1266,10 @@ async fn free_usage_limit_429_classifies_cools_model_only_and_explains_without_b
         // limited to some models is not told which provider rests.
         assert!(!err2.to_string().contains("Free models work"), "{err2}");
         let home = moepie_unit_tests::TestSandbox::new();
-        let keys = KeyStore::create(&home.path(FILE_NAME)).unwrap();
-        let key = keys.add("limited", NewKey::Generated).unwrap();
-        let mut who = keys.check(key.secret(), rig.clock.now()).unwrap();
-        who.models = vec!["zen/*".into()];
-        assert!(who.restricted());
-        let (at, task) = bind_loopback(moepie_gateway::routes(
-            rig.gateway.authenticated(Arc::new(who)),
-        ))
-        .await;
+        let at = rig.limited(&home, "zen/*").await;
         let held = rig
             .client
-            .post(format!("http://{at}/v1/chat/completions"))
+            .post(format!("{at}/v1/chat/completions"))
             .json(&json!({
                 "model": "zen/mimo-v2.6-flash-free",
                 "stream": false,
@@ -1296,8 +1282,6 @@ async fn free_usage_limit_429_classifies_cools_model_only_and_explains_without_b
         let text = held.text().await.unwrap().to_ascii_lowercase();
         assert!(!text.contains("opencode"), "{name}: {text}");
         assert!(rig.take_captured().is_empty(), "{name}");
-        task.abort();
-
         // 3. Paid model on the same Zen key still succeeds immediately.
         let r_paid = rig
             .client
@@ -2134,14 +2118,21 @@ fn zen_free_events_filter_handles_stream_interleaving_and_cut() {
 
 impl Rig {
     /// Another door to the same gateway, for a key limited to some models.
-    async fn limited(&mut self) -> String {
-        let home = moepie_unit_tests::TestSandbox::new();
+    async fn limited(&mut self, home: &moepie_unit_tests::TestSandbox, scope: &str) -> String {
         let keys = KeyStore::create(&home.path(FILE_NAME)).unwrap();
         let key = keys.add("limited", NewKey::Generated).unwrap();
-        let mut who = keys.check(key.secret(), self.clock.now()).unwrap();
-        who.models = vec!["*".into()];
-        assert!(who.restricted());
-        let routes = moepie_gateway::routes(self.gateway.authenticated(Arc::new(who)));
+        keyed::edit(
+            &keys,
+            &key,
+            Edit::Models(vec![scope.into()]),
+            self.clock.now(),
+        );
+        assert!(
+            keys.check(key.secret(), self.clock.now())
+                .unwrap()
+                .restricted()
+        );
+        let routes = keyed::with_key(&self.gateway, keys, &key);
         let (at, task) = bind_loopback(routes).await;
         self.tasks.push(task);
         format!("http://{at}")
@@ -2218,7 +2209,8 @@ async fn a_limited_key_is_never_told_the_provider() {
         ..Default::default()
     };
     let mut rig = Rig::start(cfg, handler.clone()).await;
-    let limited = rig.limited().await;
+    let home = moepie_unit_tests::TestSandbox::new();
+    let limited = rig.limited(&home, "group/two").await;
     let chat = "/v1/chat/completions";
     for turn in 0..3 {
         let (status, text) = rig.ask(&limited, chat, hello("group/two", false)).await;
@@ -2237,7 +2229,8 @@ async fn a_limited_key_is_never_told_the_provider() {
     };
     cfg.settings.zen_free = Some(false);
     let mut rig = Rig::start(cfg, handler).await;
-    let limited = rig.limited().await;
+    let home = moepie_unit_tests::TestSandbox::new();
+    let limited = rig.limited(&home, "group/two").await;
     let (status, text) = rig.ask(&limited, chat, hello("group/two", false)).await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{text}");
     assert!(!text.to_ascii_lowercase().contains("opencode"), "{text}");

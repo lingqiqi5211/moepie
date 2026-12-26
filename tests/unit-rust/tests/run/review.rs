@@ -185,17 +185,9 @@ async fn first_event_error_is_billed_as_failed_even_when_delivered_in_band() {
 }
 
 async fn scoped(r: &mut Rig, group: &str) {
-    use moepie_core::access::{FILE_NAME, KeyStore, NewKey};
-    let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();
-    let k = keys.add("limited", NewKey::Generated).unwrap();
-    let mut who = keys.check(k.secret(), SystemClock.now()).unwrap();
-    who.models = vec![format!("group/{group}")];
-    let (url, task) = listen(moepie_gateway::routes(
-        r.gateway.authenticated(Arc::new(who)),
-    ))
-    .await;
-    r.url = url;
-    r.tasks.push(task);
+    use moepie_core::access::Edit;
+    r.restricted([Edit::Models(vec![format!("group/{group}")])])
+        .await;
 }
 #[tokio::test]
 async fn scoped_classifier_is_charged_to_the_caller() {
@@ -219,28 +211,18 @@ async fn scoped_classifier_is_charged_to_the_caller() {
 
 #[tokio::test]
 async fn scoped_classifier_respects_accounts_and_a_single_reservation() {
-    use moepie_core::access::{FILE_NAME, KeyStore, NewKey};
+    use moepie_core::access::Edit;
     for account in [false, true] {
         let mut r = Rig::configured(&[OK], |p| p[0].name = "logins".into(), true).await;
-        let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();
-        let k = keys.add("limited", NewKey::Generated).unwrap();
-        let mut who = keys.check(k.secret(), SystemClock.now()).unwrap();
-        who.models = vec!["group/class".into()];
         if account {
-            who.accounts = vec!["a/forbidden".into()];
+            r.restricted([
+                Edit::Models(vec!["group/class".into()]),
+                Edit::Accounts(credentials::only("a", "forbidden")),
+            ])
+            .await;
         } else {
-            // Isolate the one-call budget from fallback between providers.
-            // Only a/m and the classifier a/n may use this key.
-            who.blocked_providers = vec!["b".into()];
-            who.limits =
-                moepie_core::budget::Limits::read(Ok(br#"[{"period":"day","tokens":1}]"#)).unwrap();
+            r.classifier_without_fallback().await;
         }
-        let (url, task) = listen(moepie_gateway::routes(
-            r.gateway.authenticated(Arc::new(who)),
-        ))
-        .await;
-        r.url = url;
-        r.tasks.push(task);
         let reply = r.post(CHAT, request("class")).await;
         assert_eq!(reply.status(), 200, "{}", reply.text().await.unwrap());
         reply.bytes().await.unwrap();

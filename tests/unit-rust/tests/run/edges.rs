@@ -1,7 +1,7 @@
 use super::cases::route;
 use super::*;
 use moepie_core::{
-    access::{FILE_NAME, KeyStore, NewKey},
+    access::Edit,
     outage::{Reason, Target},
 };
 
@@ -260,17 +260,7 @@ async fn settlement_of_paid_refusal_keeps_key_budget_and_closes_both_tickets() {
         r#"{"error":{"code":"content_filter","message":"filtered"},"usage":{"prompt_tokens":11,"completion_tokens":3}}"#,
     );
     let mut r = Rig::configured(&[paid, OK], |_| {}, true).await;
-    let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();
-    let k = keys.add("limited", NewKey::Generated).unwrap();
-    let mut who = keys.check(k.secret(), SystemClock.now()).unwrap();
-    who.limits =
-        moepie_core::budget::Limits::read(Ok(br#"[{"period":"day","tokens":20}]"#)).unwrap();
-    let (url, task) = listen(moepie_gateway::routes(
-        r.gateway.authenticated(Arc::new(who.clone())),
-    ))
-    .await;
-    r.url = url;
-    r.tasks.push(task);
+    let who = r.restricted([credentials::tokens(20)]).await;
     let first = r.post(CHAT, request("team")).await;
     assert_eq!(first.status(), 200);
     assert_eq!(
@@ -387,16 +377,8 @@ async fn naming_header_and_key_scope_do_not_leak_members_or_cooldowns() {
             .unwrap();
         assert_eq!(v["model"], expected);
     }
-    let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();
-    let k = keys.add("scoped", NewKey::Generated).unwrap();
-    let mut who = keys.check(k.secret(), SystemClock.now()).unwrap();
-    who.models = vec!["group/team".into()];
-    let (url, task) = listen(moepie_gateway::routes(
-        r.gateway.authenticated(Arc::new(who)),
-    ))
-    .await;
-    r.url = url;
-    r.tasks.push(task);
+    r.restricted([Edit::Models(vec!["group/team".into()])])
+        .await;
     let scoped = r
         .client
         .post(format!("{}{CHAT}", r.url))

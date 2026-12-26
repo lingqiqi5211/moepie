@@ -1,8 +1,7 @@
 use super::*;
 use futures_util::SinkExt;
 use moepie_core::{
-    access::{FILE_NAME, Issuer, KeyStore, NewKey},
-    budget::Limits,
+    access::{Edit, Issue},
     clock::Timestamp,
 };
 use rusqlite::Connection;
@@ -10,26 +9,31 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 async fn limited(steps: &[Step], issuer: bool) -> Rig {
     let mut r = Rig::configured(steps, |_| {}, true).await;
-    let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();
-    let key = keys.add("limited", NewKey::Generated).unwrap();
-    let mut who = keys.check(key.secret(), SystemClock.now()).unwrap();
-    who.models = vec!["b/m".into()];
-    let limits = Limits::read(Ok(br#"[{"period":"day","tokens":1}]"#)).unwrap();
+    let model = Edit::Models(vec!["b/m".into()]);
     if issuer {
-        who.issuer = Some(Issuer {
-            key_id: "parent-id".into(),
-            key_name: "private-parent".into(),
-            limits,
-        });
+        let (keys, parent) = r.credential([
+            model,
+            Edit::Rename("private-parent".into()),
+            Edit::Issues(true),
+            credentials::tokens(1),
+        ]);
+        let now = r.gateway.services().clock.now();
+        let by = keys.check(parent.secret(), now).unwrap();
+        let key = keys
+            .issue(
+                Some(&by),
+                Issue {
+                    ttl: Duration::from_secs(3600),
+                    ..Default::default()
+                },
+                now,
+            )
+            .unwrap();
+        let who = r.use_key(keys, &key).await;
+        assert_eq!(who.issuer.as_ref().unwrap().key_id, parent.key.id);
     } else {
-        who.limits = limits;
+        r.restricted([model, credentials::tokens(1)]).await;
     }
-    let (url, task) = listen(moepie_gateway::routes(
-        r.gateway.authenticated(Arc::new(who)),
-    ))
-    .await;
-    r.tasks.push(task);
-    r.url = url;
     r
 }
 
@@ -232,7 +236,7 @@ async fn paid_attempt_exhausts_key_before_reacquiring_after_a_wait() {
 }
 #[tokio::test]
 async fn load_only_stops_before_gateway_admission() {
-    use moepie_core::{access::Edit, budget::Limit};
+    use moepie_core::budget::Limit;
     use moepie_gateway::{
         body::{Reader, room::Room},
         guard::{Guard, Policy},

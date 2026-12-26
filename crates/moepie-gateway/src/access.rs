@@ -20,9 +20,7 @@ impl FromRequestParts<Gateway> for Gateway {
             .ok_or(StatusCode::FORBIDDEN)?;
         let mut gateway = state.clone();
         gateway.caller = caller.agent.as_str().into();
-        if let Some(who) = &caller.who {
-            gateway.identity = Some(who.clone());
-        }
+        gateway.identity.clone_from(&caller.who);
         Ok(gateway)
     }
 }

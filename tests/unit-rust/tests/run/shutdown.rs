@@ -42,7 +42,6 @@ async fn drain_refuses_new_work_and_records_pending_reservation() {
 
 #[tokio::test]
 async fn closing_before_backoff_keeps_the_limited_final_row() {
-    use moepie_core::access::{FILE_NAME, KeyStore, NewKey};
     let (release, gate) = tokio::sync::oneshot::channel();
     let gate = Arc::new(Mutex::new(Some(gate)));
     let (arrived, sent) = tokio::sync::oneshot::channel();
@@ -63,16 +62,8 @@ async fn closing_before_backoff_keeps_the_limited_final_row() {
     )
     .await;
     r.tasks.push(server);
-    let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();
-    let key = keys.add("limited", NewKey::Generated).unwrap();
-    let mut who = keys.check(key.secret(), SystemClock.now()).unwrap();
-    who.limits =
-        moepie_core::budget::Limits::read(Ok(br#"[{"period":"day","tokens":1000}]"#)).unwrap();
-    let (url, server) = listen(moepie_gateway::routes(
-        r.gateway.authenticated(Arc::new(who)),
-    ))
-    .await;
-    r.tasks.push(server);
+    let (keys, key) = r.credential([credentials::tokens(1000)]);
+    let url = r.keyed_url(keys, &key).await;
     let mut stream = request("a/m");
     stream["stream"] = true.into();
     let mut live = r.post(CHAT, stream).await;

@@ -21,24 +21,55 @@ pub(super) fn route(r: &Rig) -> moepie_gateway::trace::Route {
 }
 
 #[tokio::test]
+async fn anonymous_request_never_inherits_a_preset_gateway_identity() {
+    use moepie_core::access::{FILE_NAME, KeyStore, NewKey};
+    let mut r = Rig::configured(&[OK, OK], |_| {}, true).await;
+    let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();
+    let key = keys.add("preset", NewKey::Generated).unwrap();
+    let current = keys.add("request", NewKey::Generated).unwrap();
+    let preset = keys.check(key.secret(), SystemClock.now()).unwrap();
+    let gateway = r.gateway.authenticated(Arc::new(preset));
+    let (url, task) = listen(keyed::routes(&gateway, keys)).await;
+    r.tasks.push(task);
+    r.url = url;
+    let reply = r.post(CHAT, request("a/m")).await;
+    assert_eq!(reply.status(), 200);
+    reply.bytes().await.unwrap();
+    ledger::settled(&r, 1).await;
+    let reply = r
+        .client
+        .post(format!("{}{CHAT}", r.url))
+        .bearer_auth(current.secret())
+        .json(&request("a/m"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 200);
+    reply.bytes().await.unwrap();
+    r.gateway.services().shutdown().await.unwrap();
+    let db = SqliteLedger::open(r.home.home()).unwrap();
+    assert_eq!(db.request(1).unwrap().unwrap().record.caller_key_id, "");
+    assert_eq!(
+        db.request(2).unwrap().unwrap().record.caller_key_id,
+        current.key.id
+    );
+    db.close().unwrap();
+}
+
+#[tokio::test]
 async fn different_gateway_keys_cannot_resume_each_others_responses() {
     use moepie_core::access::{FILE_NAME, KeyStore, NewKey};
     let mut r = Rig::new(&[OK, OK]).await;
     let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();
-    let mut urls = Vec::new();
-    for name in ["first", "second"] {
-        let k = keys.add(name, NewKey::Generated).unwrap();
-        let id = keys.check(k.secret(), SystemClock.now()).unwrap();
-        let (url, task) = listen(moepie_gateway::routes(
-            r.gateway.authenticated(Arc::new(id)),
-        ))
-        .await;
-        r.tasks.push(task);
-        urls.push(format!("{url}/v1/responses"));
-    }
+    let first_key = keys.add("first", NewKey::Generated).unwrap();
+    let second_key = keys.add("second", NewKey::Generated).unwrap();
+    let (base, task) = listen(keyed::routes(&r.gateway, keys)).await;
+    r.tasks.push(task);
+    let url = format!("{base}/v1/responses");
     let first = r
         .client
-        .post(&urls[0])
+        .post(&url)
+        .bearer_auth(first_key.secret())
         .json(&json!({"model":"a/m","input":"private turn","store":true}))
         .send()
         .await
@@ -48,11 +79,25 @@ async fn different_gateway_keys_cannot_resume_each_others_responses() {
         .unwrap();
     assert!(first["id"].is_string(), "{first}");
     let body = json!({"model":"a/m","input":"next","previous_response_id":first["id"]});
-    let other = r.client.post(&urls[1]).json(&body).send().await.unwrap();
+    let other = r
+        .client
+        .post(&url)
+        .bearer_auth(second_key.secret())
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(other.status(), 400);
     assert!(!other.text().await.unwrap().contains("private turn"));
     assert_eq!(r.keys(), ["a1"]);
-    let own = r.client.post(&urls[0]).json(&body).send().await.unwrap();
+    let own = r
+        .client
+        .post(&url)
+        .bearer_auth(first_key.secret())
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(own.status(), 200);
     assert!(
         r.seen.lock().unwrap()[1]
