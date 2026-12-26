@@ -4,7 +4,8 @@ This maps 0.1.17 (`53919f2f82`) to `moepie-server`. `serve(addr, config,
 shutdown)` runs on these modules today, on loopback and without TLS, WSL
 listeners or a handover. The rest is staged: tested on real loopback sockets
 and not yet started by the CLI or the desktop. Test names of 0.1.17 omit the Go
-`Test` prefix. The Rust tests are the modules of `--test serving`.
+`Test` prefix. Most Rust tests run under `--test serving`. The private queue
+and bounded transport tests run under `-p moepie-server --lib`.
 
 ## Ownership
 
@@ -61,6 +62,19 @@ port in use, another address on the same port, putting the old address back,
 losing both, and a caller that goes away halfway.
 `draining`, `limits` and `tls` cover the limits below.
 
+## Review regressions
+
+| Review | Coverage |
+| --- | --- |
+| 1 | `tls::a_busy_source_cannot_evict_another_sources_handshake` completes a real handshake while another IP turns over the queue. `tls::queue` checks IPv6 /64 and mapped IPv4 accounting. |
+| 2 | `serve::connection::flush` holds the last frame in hyper with a 1 KiB duplex stream. It covers a pipelined request, an unfinished header, trailing upload bytes and an idle client. `limits` exercises TCP. |
+| 3 | `wsl::a_default_route_is_never_an_on_link_prefix` covers both address families. |
+| 5 | `tls` checks a partial ClientHello, a blocked certificate read and a failed renewal retried with the exact same file stamps. A single lock covers checking, reading and publishing the pair. |
+| 6, 7 | `wsl` blocks a lookup through `finish`, counts lookups on handover and changes one address from network to via and back. |
+| 8, 11, 12a | `address`, `limits`, `wsl` and `restart` cover mapped addresses, prefixes and mixed-case localhost. |
+| 10 | `restart` rejects userinfo in either authority and a browser signature in any User-Agent field. |
+| 13 | `wsl::an_unreadable_via_file_keeps_the_last_list_and_reads_interfaces` covers an unreadable file before and after a successful read. Removing the file clears the list. |
+
 ## Limits
 
 | What | Limit | Then |
@@ -68,11 +82,13 @@ losing both, and a caller that goes away halfway.
 | Headers of a request | 30 seconds | Close |
 | Silence between two requests | 5 minutes | Close |
 | First byte with TLS on, from this computer | 10 seconds | Close |
-| Handshake, and the first byte from others | 30 seconds each | Close |
-| Connections without a finished handshake | 256 from this computer, 256 from others | The oldest is closed |
+| Reply pending in the handler or write buffers | No write deadline | TCP keepalive detects lost peers. Bytes read while flushing start the header timer once the flush completes. Otherwise the idle timer starts then. |
+| TLS handshake, including the first byte and certificate lookup | 30 seconds total | Close |
+| Certificate reload | After ClientHello, retry the same failed stamps after 5 seconds | Keep serving the last good pair |
+| Connections without a finished handshake | 256 from this computer, 256 from others | Close the oldest in the most numerous source, counting the arrival. One IPv4 address or IPv6 /64 counts as one source. |
 | Ordinary stop | 2 seconds | Cut what is left, then save |
 | Stop after a handover | 5 seconds for the next request of a connection, 15 minutes in all | The same |
-| Look for WSL networks | Every 10 seconds, or when told | |
+| Look for WSL networks | Every 10 seconds, or when told | One query at a time. Shutdown and handover stop waiting for it and close the listeners. |
 
 ## Wiring
 
@@ -109,9 +125,22 @@ installed. `Place` and `bind` accept other addresses, so don't pass them before.
   0.1.17 closed it.
 - A failed read of the interfaces keeps the WSL listeners. 0.1.17 closed them.
 - WSL listeners follow a changed port at once and close with a handover.
+  A change between network and via reopens the listener even at the same address.
+- Mixed-case localhost counts as loopback. Restart checks every User-Agent.
 - The limits on connections without a handshake are new.
 - A key exchange with post-quantum algorithms is not offered. Certificates with
   RSA keys under 2048 bits or a P-521 key can't be served.
+
+## Known limits
+
+- **4.** When hyper already buffered a partial next header with the previous
+  request and reads no new bytes, only the five-minute idle timer applies.
+- **9.** As in 0.1.17, a copied listener keeps its port until released. A move
+  on that port can lose the previous address, and a port change can leave an
+  unattended socket. T5-4 must reject port and listen-address changes before
+  sharing the handle and until handover completes or the copy is released.
+- **12b.** As in 0.1.17, an IPv6 zone such as `%eth0` can hide a loopback
+  address from the sharing check or produce an unusable advertised URL.
 
 ## Not verified
 
@@ -119,8 +148,5 @@ No test listens on every interface, since that opens a firewall prompt. The
 socket options of `[::]` and its fallback to IPv4 were not exercised. Nor were
 a real WSL network, another computer, macOS, or two processes that pass a
 socket. Windows can duplicate the socket within one process. Passing it to
-another is not supported there, as in 0.1.17.
-
-The test that reads real interfaces does nothing on WSL. Where the network lock
-of the WSL kernel is stuck, `getifaddrs` waits for ever and its process can't
-be killed. The reading for Unix has compiled there but has not run.
+another is not supported there, as in 0.1.17. The read-only interface test
+runs on WSL too. It checks the loopback interface without changing the network.
