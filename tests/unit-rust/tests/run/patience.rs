@@ -213,6 +213,10 @@ async fn last_overload_answers_with_the_remaining_cooldown() {
     assert_eq!(r.keys(), ["b1"]);
     assert_eq!(reply.status(), 503);
     assert_eq!(reply.headers()["retry-after"], "1");
+    // The old upstream response can yield the same delay, but must not be replayed.
+    let text = reply.text().await.unwrap();
+    assert!(text.contains("all routes temporarily unavailable"), "{text}");
+    assert!(!text.contains("high demand"), "{text}");
 }
 
 #[tokio::test]
