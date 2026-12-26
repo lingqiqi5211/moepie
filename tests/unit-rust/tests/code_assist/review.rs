@@ -378,3 +378,25 @@ fn result_media_preserves_files_and_omits_audio_for_claude() {
             .any(|v| v["fileData"]["fileUri"] == "gs://sound" || v["inlineData"]["data"] == "cQ==")
     );
 }
+
+#[test]
+fn a_result_image_given_by_url_is_labelled_for_claude() {
+    let mut q = calls();
+    let Content::Result { parts, .. } = &mut q.turns[1].parts[0].content else {
+        panic!()
+    };
+    parts.push(
+        Content::Image {
+            url: "https://image.invalid/a.png".into(),
+            detail: String::new(),
+        }
+        .into(),
+    );
+    let b = envelope(q, ag(None), "claude");
+    let p = b["request"]["contents"][2]["parts"].as_array().unwrap();
+    let at = p
+        .iter()
+        .position(|v| v["fileData"]["fileUri"] == "https://image.invalid/a.png")
+        .unwrap();
+    assert_eq!(p[at - 1]["text"], "Image returned by tool first (call a_):");
+}

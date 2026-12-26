@@ -59,7 +59,8 @@ fn images(parts: &mut Vec<Value>) {
         while let Some(item) = iter.next_if(|v| v["functionResponse"].is_null()) {
             let data = item.get("inlineData").unwrap_or(&item["fileData"]);
             let mime = string(&data["mimeType"]);
-            if mime.starts_with("image/") {
+            // An image given by URL has no declared type, a file always does.
+            if mime.is_empty() || mime.starts_with("image/") {
                 media.push(item);
             } else if !mime.starts_with("audio/") {
                 files.push(item);
