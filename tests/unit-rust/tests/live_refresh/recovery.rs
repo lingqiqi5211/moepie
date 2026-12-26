@@ -64,7 +64,7 @@ async fn corrupt_listing_keeps_manual_routes_and_heals_on_schedule() {
     assert!(problems.borrow().as_deref().unwrap().contains("listing"));
     yield_now().await;
     step(30).await;
-    wait_for("repaired listing", || {
+    drive_until("repaired listing", || {
         runtime.current().catalog.lookup("p/gpt-5").is_some() && problems.borrow().is_none()
     })
     .await;
@@ -124,7 +124,7 @@ async fn metadata_damage_never_blocks_config_or_postpones_repair() {
         let workers = Workers::with_metadata(runtime.clone(), format!("{base}/api"));
         yield_now().await;
         step(5).await;
-        wait_for("metadata repair", || runtime.current().serial > 3).await;
+        drive_until("metadata repair", || runtime.current().serial > 3).await;
         workers.shutdown().await.unwrap();
         let saved = MetadataCache::new(&root.join("v2")).load().unwrap();
         assert!(saved.problem.is_none());
@@ -188,7 +188,7 @@ async fn a_slow_fetch_cannot_advance_the_baseline_past_a_concurrent_edit() {
     })
     .unwrap();
     gate.release.notify_one();
-    wait_for("end of first beat", || {
+    drive_until("end of first beat", || {
         runtime.current().catalog.lookup("end/gpt-5").is_some()
     })
     .await;
@@ -199,7 +199,7 @@ async fn a_slow_fetch_cannot_advance_the_baseline_past_a_concurrent_edit() {
     assert_eq!(runtime.current().providers.get("a").unwrap().name, "edited");
     gate.release.notify_one();
     step(601).await;
-    wait_for("retry sees new model", || {
+    drive_until("retry sees new model", || {
         runtime.current().catalog.lookup("a/gpt-5").is_some()
     })
     .await;
@@ -283,7 +283,7 @@ async fn stale_reply_cannot_apply_after_proxy_switch_or_a_newer_directory() {
                 .unwrap(),
         }
         gate.release.notify_one();
-        wait_for("end marker", || {
+        drive_until("end marker", || {
             runtime.current().catalog.lookup("end/gpt-5").is_some()
         })
         .await;
@@ -393,6 +393,29 @@ async fn shutdown_while_opening_provider_store_does_not_apply_list_changes() {
 }
 #[tokio::test(start_paused = true)]
 async fn each_list_request_observes_current_enablement_and_endpoint() {
+    for watcher_retry in [false, true] {
+        edit_during_listing(watcher_retry).await;
+    }
+}
+
+async fn put_watcher_in_backoff(root: &Path, workers: &Workers) {
+    let path = GatewayFile::path(root);
+    let saved = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    workers.changed();
+    let problems = workers.problems();
+    wait_for("watcher retry", || {
+        problems
+            .borrow()
+            .as_deref()
+            .is_some_and(|s| s.contains("missing"))
+    })
+    .await;
+    moepie_core::fs_store::write_atomic(&path, &saved, moepie_core::fs_store::Access::Private)
+        .unwrap();
+}
+
+async fn edit_during_listing(watcher_retry: bool) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let (tcp, base) = listener().await;
@@ -402,7 +425,16 @@ async fn each_list_request_observes_current_enablement_and_endpoint() {
     }
     let runtime = open(root);
     let gate = Arc::new(Gate::default());
-    let server = serve(tcp, gate.router());
+    let end = gate.clone();
+    let app = gate.router().route(
+        "/end/v1/models",
+        axum::routing::get(move || async move {
+            end.seen.lock().unwrap().push("/end/v1/models".into());
+            end.release.notified().await;
+            LIST
+        }),
+    );
+    let server = serve(tcp, app);
     let workers = Workers::with_metadata(runtime.clone(), base.clone());
     yield_now().await;
     step(30).await;
@@ -422,10 +454,39 @@ async fn each_list_request_observes_current_enablement_and_endpoint() {
     .unwrap();
     runtime.reload().unwrap();
     gate.release.notify_one();
-    wait_for("end of beat", || {
+    wait_for("end request", || gate.seen.lock().unwrap().len() == 3).await;
+    if watcher_retry {
+        // Restore the file before allowing the final save.
+        put_watcher_in_backoff(root, &workers).await;
+    }
+    // Replace the generation during the final fetch, without changing end.
+    let before = runtime.current().serial;
+    let revision = file.snapshot().get("b").unwrap().revision();
+    file.update("b", &revision, |p| {
+        p.name = "edited".into();
+        Ok(())
+    })
+    .unwrap();
+    runtime.reload().unwrap();
+    assert!(runtime.current().serial > before);
+    gate.release.notify_one();
+    let cache = LiveCache::new(&root.join("v2"), "end");
+    wait_for("end cache", || cache.path().exists()).await;
+    assert_eq!(
+        cache.load().unwrap().unwrap().value.timestamp(),
+        Some(Timestamp::UNIX_EPOCH + SECOND * 30)
+    );
+    if watcher_retry {
+        assert!(runtime.current().catalog.lookup("end/gpt-5").is_none());
+    }
+    drive_until("end of beat", || {
         runtime.current().catalog.lookup("end/gpt-5").is_some()
     })
     .await;
+    assert_eq!(
+        file.reload().unwrap().get("end").unwrap().models,
+        ["gpt-5", "gpt-4"]
+    );
     workers.shutdown().await.unwrap();
     assert_eq!(
         *gate.seen.lock().unwrap(),

@@ -11,23 +11,6 @@ fn change_settings(root: &Path, settings: GatewaySettings) {
         .replace(&gateway.snapshot().revision(), settings)
         .unwrap();
 }
-// Observing a request or a published frame does not join the blocking job.
-// Drive timers throughout the wait, yielding between ticks for real I/O.
-// Keep the same wall-clock guard as wait_for, including while advancing.
-async fn drive_until(label: &str, ready: impl Fn() -> bool) {
-    let ticks = async {
-        loop {
-            for _ in 0..2000 {
-                yield_now().await;
-            }
-            step(1).await;
-        }
-    };
-    tokio::select! {
-        () = wait_for(label, ready) => (),
-        () = ticks => unreachable!(),
-    }
-}
 async fn next_beat(seconds: u32, started: impl Fn() -> bool) {
     step(seconds).await;
     drive_until("next request", started).await;
@@ -79,7 +62,7 @@ async fn isolated_row_preserves_bytes_and_all_healthy_listings_refresh() {
         } else {
             next_beat(seconds, || gate.seen.lock().unwrap().len() >= 3).await;
         }
-        wait_for("healthy cache update", || {
+        drive_until("healthy cache update", || {
             runtime.current().serial > requests
         })
         .await;
@@ -94,7 +77,7 @@ async fn isolated_row_preserves_bytes_and_all_healthy_listings_refresh() {
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), stamp);
         assert!(!path.with_added_extension("bad-2").exists());
-        wait_for("skipped provider changes", || {
+        drive_until("skipped provider changes", || {
             problems
                 .borrow()
                 .as_deref()
@@ -112,7 +95,7 @@ async fn isolated_row_preserves_bytes_and_all_healthy_listings_refresh() {
     assert_eq!(gate.seen.lock().unwrap().len(), 4);
     fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
     workers.changed();
-    wait_for("healthy providers", || {
+    drive_until("healthy providers", || {
         runtime.pin().skipped.is_empty() && problems.borrow().is_none()
     })
     .await;
@@ -265,7 +248,7 @@ async fn metadata_damage_and_write_failures_are_reported_until_repaired() {
             fs::remove_dir(&backup).unwrap();
             step(121).await;
         }
-        wait_for("successful metadata repair", || {
+        drive_until("successful metadata repair", || {
             runtime.current().serial > 1 && problems.borrow().is_none()
         })
         .await;
@@ -374,7 +357,7 @@ async fn fresh_backup_triggers_early_repair_with_bounded_retry() {
     let problems = workers.problems();
     yield_now().await;
     step(30).await;
-    wait_for("first beat", || {
+    drive_until("first beat", || {
         runtime.current().catalog.lookup("end/gpt-5").is_some()
     })
     .await;
@@ -385,16 +368,25 @@ async fn fresh_backup_triggers_early_repair_with_bounded_retry() {
             .as_deref()
             .is_some_and(|v| v.contains("listing"))
     );
+    let earliest = runtime
+        .current()
+        .catalog
+        .listing("end")
+        .unwrap()
+        .fetched_at
+        .unwrap()
+        + SECOND * 601;
     step(601).await;
-    wait_for("next beat", || runtime.current().serial >= 3).await;
+    drive_until("next beat", || {
+        runtime.current().catalog.listing("end").unwrap().fetched_at >= Some(earliest)
+    })
+    .await;
     let end = cache(root, "end").load().unwrap().unwrap();
-    assert_eq!(
-        end.value.timestamp(),
-        Some(Timestamp::UNIX_EPOCH + SECOND * 631)
-    );
+    let at = end.value.timestamp().unwrap();
+    assert!((earliest..Timestamp::UNIX_EPOCH + SECOND * 930).contains(&at));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     step(300).await;
-    wait_for("repaired primary", || {
+    drive_until("repaired primary", || {
         listing.load().unwrap().unwrap().problem.is_none() && problems.borrow().is_none()
     })
     .await;

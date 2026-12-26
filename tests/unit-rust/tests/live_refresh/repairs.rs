@@ -36,7 +36,7 @@ async fn a_failed_listing_save_survives_backoff_until_disabled_or_repaired() {
         let problems = workers.problems();
         yield_now().await;
         step(30).await;
-        wait_for("first beat", || {
+        drive_until("first beat", || {
             runtime.current().catalog.lookup("end/gpt-5").is_some()
         })
         .await;
@@ -50,7 +50,7 @@ async fn a_failed_listing_save_survives_backoff_until_disabled_or_repaired() {
         file.insert(provider("marker", &base)).unwrap();
         runtime.reload().unwrap();
         next_beat(65, || gate.seen.lock().unwrap().len() == 3).await;
-        wait_for("backoff beat", || {
+        drive_until("backoff beat", || {
             runtime.current().catalog.lookup("marker/gpt-5").is_some()
         })
         .await;
@@ -86,7 +86,7 @@ async fn a_failed_listing_save_survives_backoff_until_disabled_or_repaired() {
         file.insert(provider("last", &base)).unwrap();
         runtime.reload().unwrap();
         next_beat(65, || gate.seen.lock().unwrap().len() == 4).await;
-        wait_for("last beat", || {
+        drive_until("last beat", || {
             runtime.current().catalog.lookup("last/gpt-5").is_some()
         })
         .await;
@@ -183,7 +183,7 @@ async fn blocked_provider_backup_reports_the_missed_addition_without_rewinding()
     let problems = workers.problems();
     yield_now().await;
     step(30).await;
-    wait_for("both caches", || {
+    drive_until("both caches", || {
         runtime
             .current()
             .catalog
@@ -262,7 +262,7 @@ async fn account_and_decision_listings_restore_exact_backup_without_fetching() {
     step(15).await;
     // An ordinary initial beat cannot use damage as a reason to fetch.
     next_beat(15, || !gate.seen.lock().unwrap().is_empty()).await;
-    wait_for("regular provider", || {
+    drive_until("regular provider", || {
         runtime.current().catalog.lookup("end/gpt-5").is_some()
     })
     .await;

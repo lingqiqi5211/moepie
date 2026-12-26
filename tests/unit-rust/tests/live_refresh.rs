@@ -56,6 +56,23 @@ async fn wait_for(label: &str, mut done: impl FnMut() -> bool) {
     }
     panic!("worker did not reach {label}");
 }
+// For publication and later beats, a completed HTTP exchange does not mean
+// that the blocking job has returned or that the watcher's retry has fired.
+// Keep wait_for's real deadline and give loopback I/O time between ticks.
+async fn drive_until(label: &str, ready: impl Fn() -> bool) {
+    let ticks = async {
+        loop {
+            for _ in 0..2000 {
+                yield_now().await;
+            }
+            step(1).await;
+        }
+    };
+    tokio::select! {
+        () = wait_for(label, ready) => (),
+        () = ticks => unreachable!(),
+    }
+}
 async fn listener() -> (TcpListener, String) {
     let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = tcp.local_addr().unwrap();
@@ -119,15 +136,15 @@ async fn directory_and_metadata_stagger_retry_and_publish() {
     // Cross the first list deadline once. A second jump while the real
     // loopback request is in flight can expire its HTTP timeout.
     step(30).await;
-    wait_for("model list publication", || {
+    drive_until("model list publication", || {
         runtime.current().catalog.lookup("p/fresh").is_some()
     })
     .await;
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     let serial = runtime.current().serial;
     step(121).await;
-    wait_for("metadata retry", || hits.load(Ordering::SeqCst) == 2).await;
-    wait_for("metadata publication", || runtime.current().serial > serial).await;
+    drive_until("metadata retry", || hits.load(Ordering::SeqCst) == 2).await;
+    drive_until("metadata publication", || runtime.current().serial > serial).await;
     workers.shutdown().await.unwrap();
     assert_eq!(Arc::strong_count(&runtime), 1);
     step(7200).await;
@@ -310,7 +327,7 @@ async fn watcher_reports_an_unreadable_rule_and_recovers_on_notification() {
         .unwrap();
     workers.changed();
     step(1).await;
-    wait_for("repair", || problems.borrow().is_none()).await;
+    drive_until("repair", || problems.borrow().is_none()).await;
     assert_eq!(runtime.current().serial, 1);
     workers.shutdown().await.unwrap();
     drop(tcp);
