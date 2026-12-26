@@ -122,12 +122,48 @@ impl Migration<'_> {
         Ok((lock, gate))
     }
 
-    /// A new installation exports the same append-only file by both names.
-    pub fn create_log(&self, root: &Path) -> Result<()> {
+    /// Only a first launch holding the lease may create this marker. A normal
+    /// open failure must never turn an existing gateway into a fresh install.
+    pub fn begin_setup(&self, root: &Path, data: Data) -> Result<bool> {
+        let marker = root.join(engine::RUNTIME).join("initializing");
+        if exists(&marker)? {
+            if !marker.is_file() || exists(&root.join(engine::MARK))? {
+                return Err(Error::Conflict);
+            }
+            return Ok(true);
+        }
+        if data != Data::Empty {
+            return Ok(false);
+        }
+        tree::put(&marker, b"", self.progress)?;
+        self.progress.checkpoint("initializing")?;
+        Ok(true)
+    }
+
+    /// Complete interrupted setup without replacing a key, setting or ledger.
+    pub fn complete_setup(&self, root: &Path) -> Result<()> {
         validate(&root.join("v2"))?;
         let private = root.join("v2/usage.jsonl");
-        tree::put(&private, b"", self.progress)?;
-        fs::hard_link(private, root.join("usage.jsonl")).map_err(|_| Error::Volume)?;
-        tree::sync_parent(&root.join("usage.jsonl"))
+        let public = root.join("usage.jsonl");
+        if !exists(&private)? {
+            if exists(&public)? {
+                fs::hard_link(&public, &private).map_err(|_| Error::Volume)?;
+            } else {
+                tree::put(&private, b"", self.progress)?;
+            }
+        }
+        if !exists(&public)? {
+            fs::hard_link(&private, &public).map_err(|_| Error::Volume)?;
+        }
+        if !private.is_file() || !public.is_file() {
+            return Err(Error::Conflict);
+        }
+        tree::sync_parent(&private)?;
+        tree::sync_parent(&public)?;
+        self.progress.checkpoint("usage.linked")?;
+        engine::remove(
+            &root.join(engine::RUNTIME).join("initializing"),
+            self.progress,
+        )
     }
 }

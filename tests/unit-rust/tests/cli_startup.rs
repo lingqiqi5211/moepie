@@ -5,6 +5,8 @@
 mod signal_tests;
 #[path = "migrate/support.rs"]
 mod support;
+#[path = "cli/resume.rs"]
+mod resume;
 use moepie_cli::{
     Command,
     args::Tls,

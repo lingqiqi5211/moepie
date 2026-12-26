@@ -85,15 +85,26 @@ impl Installation<'_> {
             .admit(self.paths, &root, data)
             .map_err(io::Error::other)?;
         let clock = Arc::new(SystemClock);
-        let runtime = if data == Data::Empty {
-            let runtime = Runtime::create(&root, GatewaySettings::default(), clock)
-                .map_err(io::Error::other)?;
-            KeyStore::create(&root.join("v2").join(access::FILE_NAME)).map_err(io::Error::other)?;
-            job.create_log(&root).map_err(io::Error::other)?;
-            runtime
+        let setup = job.begin_setup(&root, data).map_err(io::Error::other)?;
+        let runtime = if setup && !root.join("v2/gateway.json").try_exists()? {
+            Runtime::create(&root, GatewaySettings::default(), clock)
         } else {
-            Runtime::open(&root, clock).map_err(io::Error::other)?
-        };
+            Runtime::open(&root, clock)
+        }
+        .map_err(io::Error::other)?;
+        if setup {
+            self.progress
+                .checkpoint("runtime.ready")
+                .map_err(io::Error::other)?;
+            match KeyStore::create(&root.join("v2").join(access::FILE_NAME)) {
+                Ok(_) | Err(access::Error::Exists) => (),
+                Err(e) => return Err(io::Error::other(e)),
+            }
+            self.progress
+                .checkpoint("keys.ready")
+                .map_err(io::Error::other)?;
+            job.complete_setup(&root).map_err(io::Error::other)?;
+        }
         Ok((Arc::new(runtime), lease))
     }
 }
