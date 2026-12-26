@@ -7,6 +7,8 @@ import random
 import re
 import subprocess
 
+from legacy import cases, requests
+
 
 def functions(root, name, names):
     source = (root / (name + '.go')).read_text(encoding='utf8')
@@ -33,17 +35,18 @@ type Protocol string
 const (Chat Protocol="chat"; Responses Protocol="responses"; Gemini Protocol="gemini"; Anthropic Protocol="anthropic"; tierField="service_tier";cacheKeyField="prompt_cache_key";continueText="Continue.")
 type Provider struct {ID string;Account *struct{ User string }}
 type Server struct{mu sync.Mutex; unfit,refusedThinking map[string]bool;unfitUntil map[string]time.Time}
-var effortRank=[]string{"none","minimal","low","medium","high","xhigh","max","ultra"}
+var EffortRank=[]string{"none","minimal","low","medium","high","xhigh","max","ultra"}
+var effortRank=EffortRank
 var decodeJSON=json.Unmarshal
 var decodeJSONView=json.Unmarshal
-var Words=wordsOf
+var EffortAliases=map[string]string{}
 func inputList(b json.RawMessage)(out []json.RawMessage,ok bool){err:=json.Unmarshal(b,&out);return out,err==nil}
 var marshalJSON=json.Marshal
 var getIn=gjson.GetBytes
 func marshalPlain(v any)([]byte,error){var buf bytes.Buffer;e:=json.NewEncoder(&buf);e.SetEscapeHTML(false);err:=e.Encode(v);return bytes.TrimSpace(buf.Bytes()),err}
 func adaptiveThinking(b []byte)[]byte{return b}
 func deferredOutUpFront(Provider,Protocol,[]byte)bool{return false}
-func wordsOf(b []byte)[]byte{return b}
+func wordsOf(b []byte)[]byte{return Words(b)}
 func namedStatusOf([]byte)int{return 0}
 func effortUpdated([]byte)string{return ""}
 func withEffortUpdated(b []byte,e string)[]byte{panic("no updates in fixture")}
@@ -55,19 +58,31 @@ MAIN = r'''
 func main(){
  scan:=bufio.NewScanner(os.Stdin); enc:=json.NewEncoder(os.Stdout)
  for scan.Scan(){
- var q struct{ Wire Protocol; Kind,Msg,Body string; Status int; Chunks []string }
+ var q struct{ Wire Protocol; Kind,Msg,Body,Format,Source,Sent,Plain string; Status int; Chunks []string }
  if err:=json.Unmarshal(scan.Bytes(),&q);err!=nil{panic(err)}
  b,m,w,h:=[]byte(q.Body),[]byte(q.Msg),q.Wire,q.Status
  p:=Provider{ID:"p"};s:=Server{unfit:map[string]bool{}}
- out:=b; ok:=false
+ out:=b; ok:=false;mark:=""
  switch q.Kind {
  case "channel":ok=NoChannel(h,m);out=nil
  case "seal":if h>=400&&foreignReasoning.Match(m){out,ok=withoutReasoning(b);if !ok{out,ok=withoutCompaction(b)}}
  case "tools":if h==400&&toolsWithoutEffort.Match(m)&&bodyEffort(w,b)!="none"{out=withBodyEffort(w,b,"none");ok=true}
- case "gemini-level":if h==400&&geminiRefusedLevel(m)=="minimal"{out=withFields(b,map[string]any{"generationConfig":map[string]any{"thinkingConfig":map[string]any{"thinkingLevel":"low"}}});ok=true}
+ case "gemini-level":
+    level:=strings.ToLower(gjson.GetBytes(b,"generationConfig.thinkingConfig.thinkingLevel").String())
+    if h==400 && (geminiRefusedLevel(m)==level || offEffort(level)&&effortLevelsNamed.Match(m)) {
+        left:=slices.DeleteFunc([]string{"minimal","low","medium","high"},func(l string)bool{return l==level})
+        out=withFields(b,map[string]any{"generationConfig":map[string]any{"thinkingConfig":map[string]any{"thinkingLevel":NearestEffort(level,left)}}});ok=true
+    }
  case "echo": c:=continuation{echo:q.Msg};out=nil;for _,x:=range q.Chunks{out=append(out,c.unecho(x)...)};ok=true
- case "stream":ok=streamEffortRefused(h,m,"none");out=nil
- case "account":_,ok=effortRefused(m,"high");out=nil
+ case "stream":ok=streamEffortRefused(h,m,q.Sent);out=nil
+ case "account":takes,yes:=effortRefused(m,q.Sent);ok=yes;mark=strings.Join(takes,",");out=nil
+ case "forced":ok=h==400&&toolChoiceRefused.Match(m);out=nil
+ case "vertex":ok=h==400&&vertexSignatureRefused.Match(m);out=nil
+ case "update":if h==400&&bytes.Contains(m,[]byte("configuration_update")){out=[]byte(q.Plain);ok=true}
+ case "enabled","thinking","between":if h==400 {
+    if asksBetweenTools.Match(m){out,ok=withBetweenTools(b)}else if refusesThinkingOff(m){out,ok=withoutThinkingOff(b)}else if thinkingNeededRefusal.Match(m){out,ok=withThinkingEnabled(b)}
+ }
+ case "required":if h==400&&needsReasoning(bodyEffort(w,b),m){out=withBodyEffort(w,b,"low");ok=true}
  case "optional","sampling":fs:=append(refusedOptional(h,m,b),refusedSampling(h,m,b)...);ok=len(fs)>0;out=withoutFields(b,fs...)
  case "message":fs:=refusedInMessages(h,m,b);ok=len(fs)>0;out=withoutMessageReasoning(b,fs)
  case "strict":if badRequest(h)&&toolStrictRefusal.Match(m){out,ok=withoutToolStrict(w,b)}
@@ -79,11 +94,11 @@ func main(){
  case "cap":if outputFieldRefused(h,m){out=withMaxOutput(w,b,statedOutputCap(m,bodyOutput(w,b)));ok=!bytes.Equal(b,out)}
  case "shape","refs","bound":if badRequest(h){ok=s.refuseShapes(p,m,b)||s.refuseBoundThinking(p,m,b);out=s.withoutRefusedThinking(p,s.withoutRefusedShapes(p,b))}
  case "beta":if badRequest(h){ok=len(s.refuseBetas(p,m))>0;out=s.bodyBetas(p,b)}
- case "effort":if h==400 && offEffort(bodyEffort(w,b)) && effortLevelsNamed.Match(m){out=withBodyEffort(w,b,"low");ok=true}
+ case "effort":if e:=bodyEffort(w,b);h==400 && offEffort(e) && effortLevelsNamed.Match(m){out=withBodyEffort(w,b,"low");ok=true;mark="off";if otherOffNamed[e].Match(m){mark=e}}
  default:panic(q.Kind)
  }
  if !ok{out=nil}
- enc.Encode(map[string]any{"wire":w,"kind":q.Kind,"status":h,"msg":q.Msg,"body":q.Body,"retry":ok,"out":string(out),"chunks":q.Chunks})
+ enc.Encode(map[string]any{"wire":w,"kind":q.Kind,"status":h,"msg":q.Msg,"body":q.Body,"retry":ok,"out":string(out),"chunks":q.Chunks,"format":q.Format,"source":q.Source,"sent":q.Sent,"mark":mark,"plain":q.Plain})
  };if err:=scan.Err();err!=nil{panic(err)}
 }
 '''
@@ -116,14 +131,22 @@ def build(old, dest):
               functions(root,'betas','betaKey bodyBetas betas'),
               fragment(root,'betas','var bedrockBetas =','func askedBetas('),
               'func (Provider) IsBedrock() bool{return false}\nfunc (Provider) IsVertex()bool{return false}',
-              functions(root,'../catalog/catalog','NoChannel'),
+              functions(root,'../catalog/catalog','NoChannel Words NearestEffort EffortLevel'),
+              fragment(root,'thinking_needed','var thinkingNeededRefusal =','\n'),
+              'const neededBudget=1024',functions(root,'thinking_needed','withThinkingEnabled'),
+              functions(root,'anthropic','withBetweenTools withoutThinkingOff refusesThinkingOff'),
+              functions(root,'decide','outputConfigEffort'),functions(root,'ir','effortOf'),
+              *[fragment(root,'anthropic','var '+n+' =','\n') for n in ('asksBetweenTools','alwaysThinks','thinkingOffRefused')],
+              g('var effortRequired =','// OpenRouter rejects'),
+              g('var mandatoryReasoning =','\n'),g('var toolChoiceRefused =','\n'),
+              fragment(root,'vertex','var vertexSignatureRefused =','\n'),
               fragment(root,'affinity','var foreignReasoning =','\n'),
               fragment(root,'affinity','type sealedItem struct','// seals are the sealed'),
               functions(root,'affinity','withoutReasoning withoutCompaction withoutKinds'),
               fragment(root,'chat','var geminiLevelRefused =','// refusesThinkingConfig'),
               g('var toolsWithoutEffort =','// effortRequired'),
               functions(root,'continuation','unecho'), MAIN]
-    s='\n'.join(chunks).replace('provider.','').replace('lazyre.New','regexp.MustCompile').replace('lazyre.RE','regexp.Regexp')
+    s='\n'.join(chunks).replace('provider.','').replace('catalog.EffortAliases','EffortAliases').replace('lazyre.New','regexp.MustCompile').replace('lazyre.RE','regexp.Regexp')
     dest.mkdir(exist_ok=True, parents=True)
     (dest/'main.go').write_text(s,encoding='utf8')
     (dest/'go.mod').write_text('module oracle\n\ngo 1.25\n\nrequire github.com/tidwall/gjson v1.19.0\n',encoding='utf8')
@@ -186,6 +209,63 @@ def fixtures(seed):
             prefix=str(tag);j=rng.randrange(len(prefix));yield row('echo',wire,{},prefix,200,chunks=[prefix[:j],prefix[j:]+'tail' if yes else 'different'])
 
 
+def variants(kind, msg, status):
+    yield 'plain', msg
+    yield 'openai', json.dumps({'error':{'message':msg,'type':'invalid_request_error','param':None,'code':None}})
+    yield 'anthropic', json.dumps({'type':'error','error':{'type':'invalid_request_error','message':msg}})
+    yield 'gemini', json.dumps({'error':{'code':status,'message':msg,'status':'INVALID_ARGUMENT'}})
+    yield 'relay', json.dumps({'error':{'type':'new_api_error','message':'Provider returned error','metadata':{'raw':json.dumps({'error':{'message':msg}})}}})
+    yield 'unicode', json.dumps({'error':{'message':'上游拒绝：'+msg}}, ensure_ascii=True)
+    yield 'apostrophe', "The model's endpoint doesn't accept this request. "+msg
+    yield 'chinese', {'channel':'该分组暂无可用渠道','thinking':'该模型始终支持思考，不可关闭'}.get(kind,'请求参数值不合法，请检查后重试')
+
+
+def extra():
+    for key,positive in {
+        'enabled':'thinking.type must be "enabled"',
+        'thinking':r'gpt-6.1-sol does not support reasoning effort "none"; use low, medium, high, xhigh or max',
+        'between':'To turn thinking off on this model, send "thinking": {"type": "between_tools"} instead of {"type": "disabled"}',
+        'required':'Reasoning effort is required for this model',
+        'forced':'tool_choice: type "tool" and "any" are not supported for this model.',
+        'vertex':'Invalid thought signature.',
+        'update':"Invalid value: 'configuration_update'.",
+    }.items():
+        wire,body=requests()[key]
+        for i in range(64):
+            yield dict(kind=key,wire=wire,body={**body,'z':i},msg=positive if i%2==0 else 'The reasoning is missing in messages[0]',status=400 if i%4!=3 else 503)
+    for key,wire,body,m in [
+        ('effort','responses',{'reasoning':{'effort':'minimal'}},"'minimal' is not supported with the 'gpt-5.1' model. Supported values are: 'none', 'low', 'medium', and 'high'."),
+        ('effort','chat',{'reasoning_effort':'none'},"'none' is not supported. Supported values are: 'minimal', 'low', 'medium', and 'high'."),
+        ('token','chat',{'max_tokens':16384},"Error 1210: 'max_tokens' is not supported. Use 'max_completion_tokens' instead."),
+        ('seal','responses',requests()['seal'][1],'Could not decrypt the provided encrypted_content'),
+        ('refs','anthropic',requests()['refs'][1],"This endpoint doesn't support tool_reference"),
+        ('refs','anthropic',requests()['refs'][1],'tool_reference forgot required field'),
+        ('thinking','anthropic',requests()['thinking'][1],'thinking cannot be turned off'),
+        ('required','chat',{'reasoning_effort':'minimal'},'Reasoning is mandatory for this endpoint and cannot be disabled.'),
+        ('account','responses',{},'Unsupported value: \'high\' is not supported. Supported values are: "none", "low".'),
+    ]:
+        yield dict(kind=key,wire=wire,body=body,msg=m,status=400)
+
+
+def expanded(seed, old):
+    from itertools import chain
+    for q in chain(map(json.loads,fixtures(seed)),extra(),cases(old/'internal/gateway')):
+        kind=q['kind']
+        if not isinstance(q['body'],str): q['body']=json.dumps(q['body'],sort_keys=True,separators=(',',':'))
+        if kind=='update':
+            plain=json.loads(q['body']);plain['input'].pop(0);plain['reasoning']['effort']='low'
+            q['plain']=json.dumps(plain,sort_keys=True,separators=(',',':'))
+        if kind=='stream' and q.get('sent')!='minimal': q['sent']='none'
+        q.setdefault('sent','high')
+        if 'source' in q or kind=='echo':
+            formats=[('legacy' if 'source' in q else 'chunks', q['msg'])]
+        else:
+            formats=variants(kind,q['msg'],q['status'])
+        for fmt,msg in formats:
+            assert len(msg)>0
+            yield json.dumps(dict(q,format=fmt,msg=msg))+'\n'
+
+
 if __name__=='__main__':
     p=argparse.ArgumentParser()
     p.add_argument('old',type=Path)
@@ -193,4 +273,4 @@ if __name__=='__main__':
     p.add_argument('--seed',type=int,default=53919)
     args=p.parse_args()
     build(args.old,args.scratch)
-    subprocess.run([args.scratch/'oracle'],input=''.join(fixtures(args.seed)),text=True,check=True)
+    subprocess.run([args.scratch/'oracle'],input=''.join(expanded(args.seed,args.old)),text=True,check=True)

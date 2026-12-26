@@ -1,5 +1,6 @@
 //! Read JSON lines produced by tests/retry/oracle.py against the legacy checkout.
-use moepie_gateway::retry::{Budget, Refusal, Route, Sent, effort, resume};
+use moepie_gateway::retry::{Budget, Fact, Refusal, Route, Sent, effort, resume};
+use moepie_protocol::ir::{Choice, Content, Opaque, Part, Request, Role, Turn};
 use moepie_protocol::{Protocol, quirks::Rules, string};
 use serde_json::Value;
 use std::{
@@ -7,7 +8,25 @@ use std::{
     io::{self, BufRead},
 };
 
-fn compare(row: &Value) -> (bool, String) {
+fn vertex(err: Refusal<'_>) -> bool {
+    let mut req = Request::default();
+    let mut call = Part::from(Content::Call {
+        id: "id".into(),
+        name: "f".into(),
+        arguments: "{}".into(),
+    });
+    call.signature = Some(Opaque {
+        issuer: "gemini".into(),
+        data: "sig".into(),
+    });
+    req.turns.push(Turn {
+        role: Role::Assistant,
+        parts: vec![call],
+    });
+    Budget::default().vertex(&mut req, err)
+}
+fn compare(row: &Value) -> (bool, String, String) {
+    let flag = |ok| (ok, String::new(), String::new());
     let wire: Protocol = serde_json::from_value(row["wire"].clone()).unwrap();
     let msg = string(&row["msg"]);
     let err = Refusal {
@@ -22,19 +41,22 @@ fn compare(row: &Value) -> (bool, String) {
         account: Some("a"),
     };
     match string(&row["kind"]) {
-        "channel" => {
-            return (
-                moepie_gateway::retry::endpoint(err, true).is_some(),
-                String::new(),
-            );
-        }
+        "channel" => return flag(moepie_gateway::retry::endpoint(err, true).is_some()),
         "account" => {
-            return (
-                effort::account(r, err, "high", &[]).is_some(),
-                String::new(),
-            );
+            return match effort::account(r, err, string(&row["sent"]), &[]) {
+                Some(Fact::Account { takes, .. }) => (true, String::new(), takes.join(",")),
+                _ => flag(false),
+            };
         }
-        "stream" => return (effort::stream(err, "none", None), String::new()),
+        "forced" => {
+            let mut req = Request {
+                choice: Some(Choice::Required),
+                ..Request::default()
+            };
+            return flag(Budget::default().unforce(&mut req, err).is_some());
+        }
+        "vertex" => return flag(vertex(err)),
+        "stream" => return flag(effort::stream(err, string(&row["sent"]), None)),
         "echo" => {
             let cut = resume::Cut {
                 text: msg,
@@ -54,7 +76,7 @@ fn compare(row: &Value) -> (bool, String) {
                 .iter()
                 .map(|v| echo.text(string(v)))
                 .collect();
-            return (true, output);
+            return (true, output, String::new());
         }
         _ => (),
     }
@@ -62,6 +84,7 @@ fn compare(row: &Value) -> (bool, String) {
         r,
         Sent {
             body,
+            before_updates: (row["kind"] == "update").then(|| string(&row["plain"]).as_bytes()),
             chat_only: row["kind"] == "tools",
             ..Sent::default()
         },
@@ -70,24 +93,70 @@ fn compare(row: &Value) -> (bool, String) {
     (
         d.body.is_some(),
         String::from_utf8(d.body.unwrap_or_default()).unwrap(),
+        if row["kind"] == "effort" {
+            match d.now.first() {
+                Some(Fact::Level(e)) => e.clone(),
+                Some(Fact::Off) => "off".into(),
+                _ => String::new(),
+            }
+        } else {
+            String::new()
+        },
     )
+}
+// Only known envelope artifacts can differ from Go on the raw JSON. Require
+// the same decision, bytes and learned values as Go on that row's plain text.
+fn decoded_difference(row: &Value, plain: &Value, actual: &(bool, String, String)) -> bool {
+    let kind = string(&row["kind"]);
+    let format = string(&row["format"]);
+    let allowed = match (kind, format) {
+        ("message" | "token" | "refs" | "shape", "unicode") | ("channel" | "thinking", "relay") => {
+            !row["retry"].as_bool().unwrap() && actual.0
+        }
+        ("refs", "openai" | "gemini") => {
+            row["retry"] == true
+                && !actual.0
+                && plain["msg"] == "tool_reference forgot required field"
+        }
+        ("account", "openai" | "anthropic" | "gemini" | "relay" | "unicode") => {
+            row["mark"] == "" && actual.2 == "none,low"
+        }
+        _ => false,
+    };
+    allowed
+        && ["kind", "wire", "body", "status", "sent"]
+            .iter()
+            .all(|&k| row[k] == plain[k])
+        && plain["retry"] == actual.0
+        && plain["out"] == actual.1
+        && plain["mark"] == actual.2
 }
 fn main() {
     let mut counts = BTreeMap::new();
+    let mut plain = Value::Null;
     let mut failed = 0;
     for line in io::stdin().lock().lines().take(50000) {
         let row: Value = serde_json::from_str(&line.unwrap()).unwrap();
-        let (retry, bytes) = compare(&row);
+        if row["format"] == "plain" {
+            plain = row.clone();
+        }
+        let actual = compare(&row);
+        let (retry, ref bytes, ref mark) = actual;
         let key = format!("{}/{}", string(&row["kind"]), string(&row["wire"]));
-        let group = counts.entry(key).or_insert([0usize; 4]);
+        let group = counts.entry(key).or_insert([0usize; 5]);
         group[usize::from(retry)] += 1;
-        if row["retry"] != retry || row["out"] != bytes {
-            let semantic = serde_json::from_str::<Value>(&bytes)
+        if row["retry"] != retry || row["out"] != *bytes || row["mark"] != *mark {
+            if decoded_difference(&row, &plain, &actual) {
+                group[4] += 1;
+                continue;
+            }
+            let semantic = serde_json::from_str::<Value>(bytes)
                 .ok()
                 .is_some_and(|v| Some(v) == serde_json::from_str(string(&row["out"])).ok());
-            if group[2] + group[3] == 0 {
-                eprintln!("{row} => {retry} {bytes}");
-            }
+            eprintln!(
+                "{}",
+                serde_json::json!({"row":row,"actual":bytes,"retry":retry,"mark":mark})
+            );
             group[if semantic { 2 } else { 3 }] += 1;
             failed += 1;
         }
@@ -95,8 +164,8 @@ fn main() {
     assert!(!counts.is_empty());
     for (name, c) in counts {
         println!(
-            "{name} stop={} retry={} spelling={} mismatch={}",
-            c[0], c[1], c[2], c[3]
+            "{name} stop={} retry={} spelling={} mismatch={} decoded={}",
+            c[0], c[1], c[2], c[3], c[4]
         );
     }
     assert_eq!(failed, 0);
