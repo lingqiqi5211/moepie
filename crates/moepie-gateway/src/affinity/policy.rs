@@ -26,7 +26,7 @@ impl Leads {
             self.0.remove(&(scope, key.conversation, at, key.scope));
         }
     }
-    fn latest(&self, mut key: SessionKey) -> Option<SessionKey> {
+    pub(super) fn latest(&self, mut key: SessionKey) -> Option<SessionKey> {
         let scope = key.lead_scope?;
         let first = (scope, key.conversation, i64::MIN, [0; 32]);
         let last = (scope, key.conversation, i64::MAX, [255; 32]);

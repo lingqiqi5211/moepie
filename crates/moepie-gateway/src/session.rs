@@ -51,6 +51,7 @@ pub struct Session {
     pub turn_id: String,
     pub thread_id: String,
     pub installation_id: String,
+    seal_parent: Option<[u8; 32]>,
     rule_conversation: [u8; 32],
     conversation: [u8; 32],
     words: [u8; 32],
@@ -119,7 +120,11 @@ impl Session {
         let parent_agent = short(get("x-claude-code-parent-agent-id"), 128);
         let (turn, words) = inspect(request, conversation);
         let rule_conversation = helper_root(&kind, digest(&[native.as_bytes(), &words]));
+        let parent = [meta.parent_thread_id.trim(), get(PARENT)]
+            .into_iter()
+            .find(|id| !id.is_empty());
         Self {
+            seal_parent: parent.map(|id| digest(&[b"native", id.as_bytes()])),
             turn,
             words,
             id: id.to_owned(),
@@ -136,6 +141,20 @@ impl Session {
             installation_id: meta.installation_id,
             prompt: prompt_digest(id, request),
         }
+    }
+
+    // A Codex task can name its parent without a thread_source. Keep this
+    // evidence separate from display ancestry and ordinary request routing.
+    pub(crate) fn seal_keys(&self, key_id: &str, scope: &str) -> impl Iterator<Item = SessionKey> {
+        let mut current = self.key(key_id, scope);
+        current.conversation = current.lead.take().unwrap_or(current.conversation);
+        self.seal_parent
+            .into_iter()
+            .map(move |conversation| SessionKey {
+                conversation,
+                ..current
+            })
+            .chain(std::iter::once(current))
     }
 
     /// Supply an opaque gateway key ID (empty for local callers), never a secret.

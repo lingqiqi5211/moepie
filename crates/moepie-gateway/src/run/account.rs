@@ -112,23 +112,28 @@ impl Request {
         let key = &self.row.caller_key_id;
         let mut answers = Vec::new();
         if codex::has_sealed_agent(ask.body) {
-            let mut id = self.session.key(key, &self.budget_model);
-            if let Some(parent) = id.lead.take() {
-                id.conversation = parent;
-            }
-            if let Some(a) = self
-                .g
-                .services()
-                .affinity
-                .get(id, self.now().as_millisecond())
-            {
-                answers.push(
-                    a.key
-                        .split(['#', '@'])
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned(),
-                );
+            let scope = self
+                .frame
+                .generation
+                .groups
+                .find(&self.budget_model)
+                .map(|(group, _)| format!("group/{}", group.id));
+            let scope = scope.as_deref().unwrap_or(&self.budget_model);
+            for id in self.session.seal_keys(key, scope) {
+                if let Some(a) = self
+                    .g
+                    .services()
+                    .affinity
+                    .lead_answer(id, self.now().as_millisecond())
+                {
+                    answers.push(
+                        a.key
+                            .split(['#', '@'])
+                            .next()
+                            .unwrap_or_default()
+                            .to_owned(),
+                    );
+                }
             }
             if !seals::readable(&rows, &answers)
                 && let Some(h) = host

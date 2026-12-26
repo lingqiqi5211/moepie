@@ -195,6 +195,20 @@ impl Affinity {
         self.lock().answers.get(key, now).cloned()
     }
 
+    pub(crate) fn lead_answer(&self, mut key: SessionKey, now: i64) -> Option<Answer> {
+        let table = self.lock();
+        table
+            .answers
+            .get(key, now)
+            .or_else(|| {
+                // Ruled openings partition the scope by words. Search their index
+                // only within this gateway key and routing group.
+                key.lead_scope = Some(key.scope);
+                table.answers.get(table.leads.latest(key)?, now)
+            })
+            .cloned()
+    }
+
     pub fn remember(&self, key: SessionKey, candidate: &Candidate, completion: Completion<'_>) {
         let Completion {
             turn,
