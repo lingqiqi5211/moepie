@@ -19,6 +19,7 @@ mod callers;
 mod groups;
 mod rules;
 mod settings;
+pub(super) use settings::Settings;
 
 pub(super) struct Policy;
 pub(super) const FILES: [&str; 4] = [
@@ -55,13 +56,13 @@ impl Output {
     fn build(source: &Path, providers: ProviderSet, links: &Links) -> Result<Self> {
         require_dir(source)?;
         let mut out = Self::default();
-        let old = provider::read(source, "settings.json", &mut out.notes)?;
-        let settings = settings::project(&old, &mut out.notes)?;
-        groups::convert(source, providers, &settings, &mut out)?;
-        callers::convert(source, old, links, &mut out)?;
+        let mut old: Settings = provider::read(source, "settings.json", &mut out.notes)?;
+        out.notes.append(&mut old.notes);
+        groups::convert(source, providers, &old.gateway, &mut out)?;
+        callers::convert(source, &old, links, &mut out)?;
         out.files.insert(
             "gateway.json".into(),
-            GatewayFile::import_bytes(settings).map_err(|_| Error::Config)?,
+            GatewayFile::import_bytes(old.gateway).map_err(|_| Error::Config)?,
         );
         Ok(out)
     }

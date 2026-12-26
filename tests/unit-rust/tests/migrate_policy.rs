@@ -479,17 +479,16 @@ fn settings_only_sharing_and_revocation() {
         let root = env.locate().unwrap().unwrap();
         fs::write(
             root.join("settings.json"),
-            json!({"lan":enabled,"lanKeyId":id,"lanKey":secret,"allowIPs":42}).to_string(),
+            json!({"lan":enabled,"lanKeyId":id,"lanKey":secret,"allowIPs":null}).to_string(),
         )
         .unwrap();
         let report = standard(&Control::default(), &env)
             .import_legacy(false)
             .unwrap();
         assert!(!report.contains(secret));
-        assert!(report.contains("External access denied"));
         assert_eq!(
             json(root.join("v2/gateway.json"))["settings"]["allowIPs"],
-            json!(["invalid"])
+            json!([])
         );
         let who = keyring(&root).check(secret, Fixed.now());
         assert_eq!(who.is_ok(), want);

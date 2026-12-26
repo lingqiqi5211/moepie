@@ -124,6 +124,84 @@ fn broken_children_keep_their_ids() {
     );
 }
 #[test]
+fn broken_keys_prevent_sharing_fallback() {
+    for (body, want) in [
+        ("[123]", false),
+        (
+            r#"[{"id":"a","secret":"synthetic-key","lan":"yes"}]"#,
+            false,
+        ),
+        ("[null]", true),
+        ("[]", true),
+    ] {
+        let (_tmp, env) = sandbox("standard");
+        let root = env.locate().unwrap().unwrap();
+        fs::write(
+            root.join("settings.json"),
+            r#"{"lan":true,"lanKey":"synthetic-mirror"}"#,
+        )
+        .unwrap();
+        fs::write(root.join("caller-keys.json"), body).unwrap();
+        let report = standard(&Control::default(), &env)
+            .import_legacy(false)
+            .unwrap();
+        assert_eq!(
+            keyring(&root)
+                .check("synthetic-mirror", Fixed.now())
+                .is_ok(),
+            want,
+            "{body}"
+        );
+        assert!(!report.contains("synthetic"));
+    }
+}
+#[test]
+fn damaged_gateway_settings_use_backup() {
+    for bad in [
+        r#"{"allowIPs":42,"allowIPs":[]}"#,
+        r#"{"lan":true,"LAN":null}"#,
+        r#"{"port":5200,"Port":5201}"#,
+        r#"{"proxy":"direct","proxy":null}"#,
+        r#"{"Port":"bad"}"#,
+        r#"{"allowIPs":42}"#,
+        r#"{"lan":"yes"}"#,
+        r#"{"lanKeyId":false}"#,
+        r#"{"lanKey":42}"#,
+        r#"{"modelIDs":true}"#,
+        r#"{"theme":1,"theme":2}"#,
+    ] {
+        let (_tmp, env) = sandbox("standard");
+        let root = env.locate().unwrap().unwrap();
+        fs::write(root.join("settings.json"), bad).unwrap();
+        let c = Control::default();
+        let job = standard(&c, &env);
+        assert_eq!(job.import_legacy(true), Err(Error::Config), "{bad}");
+        fs::write(
+            root.join("settings.json.bak"),
+            r#"{"Port":5301,"allowIPs":["192.0.2.1"]}"#,
+        )
+        .unwrap();
+        let report = job.import_legacy(false).unwrap();
+        assert_eq!(report.matches("Using settings.json.bak").count(), 1);
+        let s = json(root.join("v2/gateway.json"));
+        assert_eq!(s["settings"]["port"], 5301);
+        assert_eq!(s["settings"]["allowIPs"], json!(["192.0.2.1"]));
+        assert_eq!(fs::read_to_string(root.join("settings.json")).unwrap(), bad);
+    }
+}
+#[test]
+fn legacy_settings_case_null_and_unrelated_values() {
+    run_file(
+        "settings.json",
+        r#"{"Port":5201,"allowIPs":null,"theme":123,"lang":123}"#,
+        |root, _| {
+            let s = json(root.join("v2/gateway.json"));
+            assert_eq!(s["settings"]["port"], 5201);
+            assert_eq!(s["settings"]["allowIPs"], json!([]));
+        },
+    );
+}
+#[test]
 fn disabled_parent_rule_is_dormant() {
     use moepie_core::access::{Edit, oidc};
     let (_tmp, env) = sandbox("standard");
@@ -185,6 +263,25 @@ fn normalized_members_keep_off_pause_and_overrides() {
         };
         assert!(g.paused_out(ms, &q).0.is_empty());
     });
+}
+#[test]
+fn group_envelope_case_and_duplicates() {
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    let c = Control::default();
+    let job = standard(&c, &env);
+    fs::write(root.join("providers.json"), r#"{"groups":[],"GROUPS":[]}"#).unwrap();
+    assert_eq!(job.import_legacy(true), Err(Error::Config));
+    fs::write(root.join("providers.json.bak"),r#"{"Groups":[{"id":"mine","members":["east/a"]}],"GroupOrder":["mine"],"NoAutoGroups":true,"AutoGroupSkip":["west"]}"#).unwrap();
+    let report = job.import_legacy(false).unwrap();
+    assert_eq!(report.matches("Using providers.json.bak").count(), 1);
+    let runtime = Runtime::open(&root, Arc::new(Fixed)).unwrap();
+    let frame = runtime.pin();
+    let cfg = frame.generation.groups.config();
+    assert_eq!(cfg.groups.len(), 1);
+    assert_eq!(cfg.group_order, ["mine"]);
+    assert!(cfg.no_auto_groups);
+    assert_eq!(cfg.auto_group_skip, ["west"]);
 }
 #[test]
 fn custom_wins_over_hidden() {

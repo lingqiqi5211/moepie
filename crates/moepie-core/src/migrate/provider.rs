@@ -14,28 +14,72 @@ type Raw = Box<RawValue>;
 type Fields = BTreeMap<String, Raw>;
 pub(super) type Links = BTreeMap<String, BTreeMap<String, String>>;
 
+// Decode the envelope before serde can overwrite an earlier guard. Preserve
+// the exact raw bytes of nested records for per-entry quarantine.
+pub(super) struct Object(Fields);
+impl<'de> Deserialize<'de> for Object {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Object;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a legacy object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Object, A::Error> {
+                let mut fields = Fields::new();
+                while let Some((key, raw)) = map.next_entry::<String, Raw>()? {
+                    // Go also folds long s and Kelvin sign onto ASCII.
+                    let name = key.to_lowercase().replace('ſ', "s");
+                    if fields.insert(name, raw).is_some() {
+                        return Err(serde::de::Error::custom("duplicate legacy field"));
+                    }
+                }
+                Ok(Object(fields))
+            }
+        }
+        d.deserialize_map(Visitor)
+    }
+}
+impl Object {
+    pub(super) fn get<T: serde::de::DeserializeOwned>(
+        &self,
+        name: &str,
+    ) -> serde_json::Result<Option<T>> {
+        self.0
+            .get(&name.to_ascii_lowercase())
+            .filter(|v| v.get() != "null")
+            .map(|v| serde_json::from_str(v.get()))
+            .transpose()
+    }
+}
+
 #[derive(Default, Deserialize)]
-#[serde(default)]
+#[serde(try_from = "Object")]
 pub(super) struct File {
     providers: Option<Vec<Raw>>,
     pub(super) groups: Option<Vec<Raw>>,
-    #[serde(rename = "groupOrder")]
     pub(super) group_order: Option<Vec<String>>,
-    #[serde(rename = "autoGroupSkip")]
     pub(super) auto_group_skip: Option<Vec<String>>,
-    #[serde(rename = "noAutoGroups")]
     pub(super) no_auto_groups: Option<bool>,
     order: Option<Vec<String>>,
     deleted: Option<Raw>,
 }
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(super) struct Settings {
-    usage_cleared: Option<Vec<Clear>>,
-    pub(super) port: Option<i64>,
-    lang: Option<String>,
-    #[serde(flatten)]
-    pub(super) other: BTreeMap<String, Value>,
+impl TryFrom<Object> for File {
+    type Error = serde_json::Error;
+    fn try_from(doc: Object) -> serde_json::Result<Self> {
+        Ok(Self {
+            providers: doc.get("providers")?,
+            groups: doc.get("groups")?,
+            group_order: doc.get("groupOrder")?,
+            auto_group_skip: doc.get("autoGroupSkip")?,
+            no_auto_groups: doc.get("noAutoGroups")?,
+            order: doc.get("order")?,
+            deleted: doc.get("deleted")?,
+        })
+    }
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -98,7 +142,7 @@ pub(super) fn read<T: serde::de::DeserializeOwned + Default>(
 pub(super) fn convert(root: &Path) -> Result<Converted> {
     let mut notes = Vec::new();
     let file: File = read(root, "providers.json", &mut notes)?;
-    let settings: Settings = read(root, "settings.json", &mut notes)?;
+    let settings: super::policy::Settings = read(root, "settings.json", &mut notes)?;
     let mut clears = settings.usage_cleared.unwrap_or_default();
     clears.retain(|mark| mark.at > 0);
     if clears.iter().any(|mark| {

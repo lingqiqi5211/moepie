@@ -186,51 +186,56 @@ impl Seen {
     }
 }
 
-fn sharing(old: &provider::Settings, seen: &Seen, id: &str) -> Result<Option<Record>> {
-    if seen.sharing != 0 || !id.is_empty() || settings::field(old, "lan")?.is_none_or(|v| v != true)
+fn sharing(old: &Settings, seen: &Seen) -> Option<Record> {
+    let secret = old.lan_key.as_str();
+    if seen.sharing != 0
+        || !old.lan_key_id.is_empty()
+        || !old.gateway.lan
+        || secret.is_empty()
+        || secret.starts_with("sk-magpie-revoked-")
     {
-        return Ok(None);
+        return None;
     }
-    let Some(secret) = settings::field(old, "lanKey")?
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty() && !s.starts_with("sk-magpie-revoked-"))
-    else {
-        return Ok(None);
-    };
     let digest = format!("{:x}", Sha256::digest(secret.as_bytes()));
     let id = format!("lan-{}", &digest[..24]);
     if seen.ids.contains(&id) || seen.secrets.contains(secret) {
-        return Ok(None);
+        return None;
     }
-    Ok(Legacy {
+    Legacy {
         id,
         secret: secret.into(),
         name: "Magpie".into(),
         lan: true,
         ..Default::default()
     }
-    .record(&Links::new(), ""))
+    .record(&Links::new(), "")
 }
 
 pub(super) fn convert(
     source: &Path,
-    old: provider::Settings,
+    old: &Settings,
     links: &Links,
     out: &mut Output,
 ) -> Result<()> {
     let raw: Option<Vec<Box<RawValue>>> =
         provider::read(source, "caller-keys.json", &mut out.notes)?;
-    let id = match settings::field(&old, "lanKeyId")? {
-        None | Some(serde_json::Value::Null) => "",
-        Some(value) => value.as_str().ok_or(Error::Config)?,
-    };
+    let id = &old.lan_key_id;
     let mut seen = Seen::default();
     let items: Vec<_> = raw
         .iter()
         .flatten()
         .map(|v| seen.read(v, links, id))
         .collect();
-    let fallback = sharing(&old, &seen, id)?;
+    // Go unmarshals null into an empty Key without an error. Any other
+    // undecodable row makes the legacy store ineligible for LAN fallback.
+    let fallback = if items
+        .iter()
+        .all(|item| item.record.is_some() || item.raw.get() == "null")
+    {
+        sharing(old, &seen)
+    } else {
+        None
+    };
     let mut records = vec![];
     for (i, item) in items.into_iter().enumerate() {
         if let Some(record) = item.record.filter(|r| seen.unique(r)) {

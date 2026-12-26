@@ -41,18 +41,22 @@ Keep the public file flat and in place. Seed `v2/gateway.json` for the existing 
 | sessionTerminal, sessionReads, noWSLAgents, codexAgentsV1, codexSubagentModel, desktopSubagentModel, agySubagentModel, desktopSubagentEffort, desktopLongest, desktopIsolated, desktopIsolatedClaude, agentOrder, agentsHidden, agentsShown, clientAgents | Preserve for agent wiring and sessions (T4), including asked, all, agents and extraDirs in sessionReads. |
 | noUpdatePill, updateSkip, noAutoUpdate, updateEvery, noAutoDownload, autoRestart, updateMirror, updateChannel | Preserve for updater (T5) |
 
+Duplicate top-level names, including case variants, and incompatible gateway field types require a valid backup. A null allowlist behaves like an absent list. Unlike the old whole-file decoder, migration leaves unrelated values such as a numeric theme untouched, even if the old UI would reject their types. Invalid caller rows prevent importing a legacy sharing key. A null row decodes as an empty Go key and permits the same fallback as an empty store.
+
+Migration checks group structure offline. It preserves live catalog references, inactive members and their overrides. A broken group with a readable ID keeps a disabled slot. Custom groups take precedence over hidden markers. Rules whose only problem is a disabled issuer remain dormant until that key is enabled again.
+
 ## Registration and recovery
 
 Pass `migrate::standard_steps()` as `Migration::steps` for both startup and explicit imports. Preview uses the encoders in memory. Installation takes the frozen input and the staged provider IDs. After publication the step reopens every store. A missing legacy input produces an empty store with the normal version and defaults. A missing primary never resurrects a deleted key from a backup. An unreadable filesystem entry stops the operation. A damaged document must have a decodable backup.
 
-An 8a receipt has no policy hashes. Under the migration lock and startup gate, read the verified original snapshot, atomically publish only missing files and update the receipt last. A retry preserves complete files, including local edits. Once the receipt records the import, removing a file does not trigger another import. Rollback compares file hashes and lists changes left in the retired directory. In particular, rolling back restores the old sharing state, including any old key revoked only in 0.2. Review that state before enabling sharing again.
+Every receipt requires the policy hash map. Once the receipt records the import, removing a file does not trigger another import. Rollback compares file hashes and lists changes left in the retired directory. In particular, rolling back restores the old sharing state, including any old key revoked only in 0.2. Review that state before enabling sharing again.
 
 ## Test ownership
 
 | 0.1.17 checks | `migrate_policy` coverage or boundary |
 | --- | --- |
 | `TestAuthenticateTellsTheDefaultKey`, `TestNamedLANKeyKeepsItsName`, `TestLegacyLANKeyMigrationPreservesNamedKeys` | `unique_sharing_marker_and_ambiguous_records`, `legacy_mirror_cannot_replace_a_named_key`, `scope_limits_usage_and_custom_refusal` |
-| `TestLegacyLANKeyMigrationIsIdempotentAndRevocable`, `TestLegacyLANKeyMigrationRetryAndFailure`, `TestReadOnlyMigrationDoesNotRetryCompletedKeyWrite`, `TestRemovedDefaultKeyStaysRemovedOnReshare` | `defaults_and_earlier_upgrades`, `supplement_restarts_without_replacing_edited_files`, `settings_only_sharing_and_revocation`. The receipt replaces the old write to `lanKeyId`. |
+| `TestLegacyLANKeyMigrationIsIdempotentAndRevocable`, `TestLegacyLANKeyMigrationRetryAndFailure`, `TestReadOnlyMigrationDoesNotRetryCompletedKeyWrite`, `TestRemovedDefaultKeyStaysRemovedOnReshare` | `defaults_and_deleted_keys`, `receipt_requires_policy`, `settings_only_sharing_and_revocation`. The receipt replaces the old write to `lanKeyId`. |
 | `TestLegacyLANFallbackBeforeMigration`, `TestLegacyLANFallbackDoesNotBypassRevocation`, `TestLegacyLANFallbackWithReadOnlyDirectory`, `TestLegacyLANFallbackRefusesCorruptStore` | `settings_only_sharing_and_revocation`, `fallback_and_rollback_keep_original_bytes`. Preview is read-only. Startup needs a writable data directory. No request-time legacy fallback. |
 | `TestLANRotationKeepsOlderMagpieWorking`, `TestDefaultKeyRevocationSurvivesDowngrade`, `TestReadOnlyDefaultKeyMutationExplainsLegacyMirror` | `fallback_and_rollback_keep_original_bytes`. Intentional change under snapshot rollback. The old mirror is never edited, and 0.2 changes remain in the retired tree. |
 | `TestZeroedProvidersReadFromBackup`, `TestZeroedSettingsReadFromBackup`, `TestSaveKeepsCorruptSettings` | `fallback_and_rollback_keep_original_bytes`, `original_bytes_after_power_loss`. The original file and its backup survive. |
