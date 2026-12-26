@@ -72,8 +72,16 @@ Each list request takes the current published settings. A reload that edits
 other rows leaves the current request eligible to commit in the same pass.
 A failed watcher read delays the next check by one second. A notification
 sent during that delay remains pending, so publication can follow the save
-without another fetch. After downloading a
-listing or metadata, the worker reloads disk inputs and rejects a changed proxy
+without another fetch. The held-reply test edits an unrelated row while
+`end` is in flight and checks that its first fetch still commits at 30s.
+This agrees with 0.1.17 `provider/autolist.go` (`refreshDueLists`) for an
+unchanged provider. Go walks the original rows. Rust checks the current row
+before each request so it also observes a disable, removal or new endpoint.
+A change to the fetched row itself before the save is a separate conflict.
+The next attempt respects the shorter of its interval and 15 minutes.
+
+After downloading a listing or metadata, the worker reloads disk inputs and
+rejects a changed proxy
 or shutdown. A listing also requires the same baseline timestamp and provider
 revision, an enabled provider and an unexpired deadline. The update uses the
 latest preferences and metadata. When the provider store cannot safely edit an
