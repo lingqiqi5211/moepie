@@ -30,6 +30,28 @@ fn reinstall_waits_for_current_label_and_directory() {
 }
 
 #[test]
+fn failed_start_restores_previous_service_file() {
+    for os in [Os::Linux, Os::Mac] {
+        fixture(os, |user, ops| {
+            let path = daemon::file(user, "moepie");
+            ops.write(&path, "original", Mode::Private).unwrap();
+            ops.skip.set(if os == Os::Linux {
+                "restart moepie.service"
+            } else {
+                "bootstrap gui/"
+            });
+            let err = daemon::run(user, action("install"), Default::default()).unwrap_err();
+            assert_eq!(ops.entry(&path), "original");
+            assert!(err.to_string().contains(if os == Os::Linux {
+                "systemctl --user"
+            } else {
+                "launchctl bootstrap"
+            }));
+        });
+    }
+}
+
+#[test]
 fn manager_replies_distinguish_degraded_denied_and_unloaded() {
     fixture(Os::Linux, |user, ops| {
         let run = |s| daemon::run(user, action(s), Default::default());
@@ -94,6 +116,7 @@ fn service_executable_and_tls_paths_round_trip_special_characters() {
                 }),
                 "{before}"
             );
+            ops.pid.set(Some(77));
             daemon::run(&user, action("install"), Default::default()).unwrap();
             let pair = moepie_server::tls::Files::given(cert, key)
                 .unwrap()
@@ -178,9 +201,13 @@ fn replace_old_after_writing_new_before_start_and_verify_owner() {
             ops.calls.borrow_mut().clear();
             ops.skip.set("");
             ops.pid.set(Some(88));
-            let output = run("install --no-web").unwrap();
-            assert!(output.contains("not answered"));
+            let output = run("install --no-web").unwrap_err().to_string();
+            assert!(output.contains("Restored magpie"), "{output}");
+            assert!(ops.entry(&old).contains("--web="));
             assert!(!run("status").unwrap().contains("Gateway answers"));
+            ops.calls.borrow_mut().clear();
+            ops.pid.set(Some(77));
+            assert!(run("install --no-web").unwrap().contains("Gateway answers"));
             let body = ops.entry(&current);
             assert!(body.contains(if os == Os::Linux {
                 "cert%%$.pem"
@@ -192,12 +219,18 @@ fn replace_old_after_writing_new_before_start_and_verify_owner() {
             let index = |s: &str| history.find(s).unwrap();
             assert!(index(&format!("write {}", current.display())) < index(stop));
             assert!(index(stop) < index(&format!("remove {}", old.display())));
-            assert!(index(&format!("remove {}", old.display())) < index(start));
+            assert!(index(start) < index("probe 5"));
+            assert!(index("probe 5") < index(&format!("remove {}", old.display())));
             ops.pid.set(Some(77));
             assert!(run("install").unwrap().contains("Gateway answers"));
             assert!(run("status").unwrap().contains("Gateway answers"));
             ops.pid.set(Some(0));
-            assert!(!run("install").unwrap().contains("Gateway answers"));
+            assert!(
+                run("install")
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Restored moepie")
+            );
         });
     }
 }

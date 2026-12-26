@@ -164,6 +164,8 @@ fn own_service_waits_for_release_before_any_cleanup() {
             assert!(!ops.history().contains("disable "));
             assert!(!ops.history().contains("write "));
             ops.calls.borrow_mut().clear();
+            // Simulate the suggested manual restart after the lock timeout.
+            ops.unloaded.borrow_mut().clear();
             ops.skip.set("");
             run(true).unwrap();
             let history = ops.history();

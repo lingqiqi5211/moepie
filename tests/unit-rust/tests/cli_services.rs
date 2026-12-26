@@ -16,6 +16,8 @@ use std::{
     time::Duration,
 };
 
+#[path = "cli/handover.rs"]
+mod handover;
 #[path = "cli/uninstall.rs"]
 mod removal_tests;
 #[path = "cli/replace.rs"]
@@ -32,12 +34,17 @@ struct Fake {
     pid: Cell<Option<u32>>,
     reply: Cell<Option<(&'static str, i32, &'static str)>>,
     checked_tls: RefCell<Vec<moepie_server::tls::Files>>,
+    unloaded: RefCell<std::collections::BTreeSet<String>>,
     retirement_blocked: Cell<bool>,
+    model: Option<handover::Manager>,
     erased: RefCell<Vec<PathBuf>>,
 }
 impl Fake {
     fn step(&self, op: &str) -> io::Result<()> {
         self.calls.borrow_mut().push(op.into());
+        if let Some(model) = &self.model {
+            model.inject(self.calls.borrow().len())?;
+        }
         if !self.skip.get().is_empty() && op.contains(self.skip.get()) {
             return Err(io::Error::other("refused"));
         }
@@ -52,6 +59,9 @@ impl Fake {
 }
 impl Actions for Fake {
     fn read(&self, path: &Path) -> io::Result<Option<String>> {
+        if self.model.is_some() {
+            self.step(&format!("read {}", path.display()))?;
+        }
         Ok(self.entries.borrow().get(path).map(|v| v.0.clone()))
     }
     fn search_path(&self) -> Option<std::ffi::OsString> {
@@ -96,6 +106,9 @@ impl Actions for Fake {
         assert!(!limit.is_zero() && limit <= Duration::from_secs(45));
         let cmd = format!("{exe} {}", args.join(" "));
         self.step(&cmd)?;
+        if let Some(model) = &self.model {
+            return model.command(exe, args);
+        }
         if let Some((prefix, code, text)) = self.reply.get()
             && cmd.starts_with(prefix)
         {
@@ -105,9 +118,16 @@ impl Actions for Fake {
                 text: text.into(),
             });
         }
+        if let ["bootout", label] = args {
+            self.unloaded.borrow_mut().insert((*label).into());
+        }
+        if let ["bootstrap", _, file] = args {
+            self.unloaded.borrow_mut().retain(|label| {
+                !file.ends_with(&format!("{}.plist", label.split('/').next_back().unwrap()))
+            });
+        }
         if let Some(label) = cmd.strip_prefix("launchctl print ")
-            && let Some((_, after)) = self.history().rsplit_once(&format!("bootout {label}"))
-            && !after.contains(&format!("{}.plist", label.split('/').next_back().unwrap()))
+            && self.unloaded.borrow().contains(label)
         {
             if self.retirement_blocked.get()
                 && (label.ends_with("magpie.serve")
@@ -139,6 +159,9 @@ impl Actions for Fake {
     }
     fn gateway(&self, _: &Path, wait: Duration) -> io::Result<Option<u32>> {
         self.step(&format!("probe {}", wait.as_secs()))?;
+        if let Some(model) = &self.model {
+            return Ok(model.pid());
+        }
         Ok(self.pid.get())
     }
     fn leased(&self, _: &Path) -> io::Result<bool> {
@@ -290,6 +313,7 @@ fn units_use_private_files_and_keep_tls_without_copying_secrets() {
                         < after.find("launchctl bootstrap gui/501").unwrap()
                 );
             }
+            ops.pid.set(Some(77));
             run("install").unwrap();
             assert!(ops.entry(&path).contains("cert.pem"));
             run("install --no-tls").unwrap();
@@ -396,6 +420,7 @@ fn login_selection_compares_the_directory_and_captured_config() {
             ops.entry(&daemon::file(u, "moepie"))
                 .contains("XDG_CONFIG_HOME=")
         );
+        ops.pid.set(Some(77));
         let other = daemon::run(u, action("install"), Default::default()).unwrap();
         assert!(other.contains("Warning:") && other.contains("XDG_CONFIG_HOME"));
     });
@@ -526,6 +551,7 @@ fn both_startup_methods_prefer_a_stable_link_to_this_binary_only() {
         assert!(!ops.entry(&service).contains("stable/moepie"));
         fs::remove_file(&link).unwrap();
         symlink(exe, &link).unwrap();
+        ops.pid.set(Some(77));
         daemon::run(user, action("install"), Default::default()).unwrap();
         assert!(ops.entry(&service).contains("stable/moepie\" serve"));
         autostart::run(user, Some(Switch::On)).unwrap();
@@ -666,6 +692,7 @@ fn service_reinstall_checks_env_and_does_not_drop_an_existing_page() {
             );
             assert!(ops.entry(&path).contains("--web="));
         }
+        ops.pid.set(Some(77));
         let text = daemon::run(u, action("install --no-web"), Default::default()).unwrap();
         assert!(text.contains("installed"));
         assert!(!ops.entry(&path).contains("--web="));

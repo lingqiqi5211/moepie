@@ -4,6 +4,8 @@ use crate::args::{Daemon, Install};
 use moepie_server::tls::Files;
 use std::{collections::BTreeMap, io, path::PathBuf, time::Duration};
 
+mod handover;
+
 const CURRENT: &str = "moepie";
 const NAMES: [&str; 2] = [CURRENT, "magpie"];
 const CARRY: &str = "PATH HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_DATA_HOME MAGPIE_ADDR MAGPIE_ALLOW_IPS MAGPIE_PUBLIC_URL MAGPIE_TRUST_PROXY MAGPIE_BUN MAGPIE_WEB_URL MAGPIE_TLS_CERT MAGPIE_TLS_KEY";
@@ -289,6 +291,9 @@ fn launchd(user: &User<'_>, name: &str, action: &Daemon) -> io::Result<String> {
         match action {
             Daemon::Start => return call(&["kickstart", &label]),
             Daemon::Restart => return call(&["kickstart", "-k", &label]),
+            Daemon::Install(_) => {
+                return Err(io::Error::other("Service reappeared during installation"));
+            }
             _ => {
                 call(&["bootout", &label])?;
                 wait_for_bootout(user, &label)?;
@@ -320,34 +325,32 @@ fn service_pid(status: &str) -> Option<u32> {
     })
 }
 
-fn retire(user: &User<'_>) -> io::Result<()> {
-    if user.os == Os::Mac {
-        // bootout returns before the process finishes draining. Both names may
-        // be loaded after an interrupted reinstall. Keep the plist until the
-        // previous writer is gone and the directory gate is held.
-        for name in NAMES {
-            launchd(user, name, &Daemon::Stop)?;
-        }
-        let folders = [user.root.to_owned()];
-        let _guard = user
-            .ops
-            .exclusive(user.root, &folders, Duration::from_secs(45))?;
-        user.ops.remove(&file(user, "magpie"))
-    } else {
-        systemd(user, "magpie", &Daemon::Uninstall).map(drop)
-    }
+fn answers(user: &User<'_>) -> bool {
+    user.ops
+        .gateway(user.root, Duration::from_secs(5))
+        .ok()
+        .flatten()
+        .is_some_and(|pid| {
+            manage(user, CURRENT, &Daemon::Status)
+                .ok()
+                .and_then(|s| service_pid(&s))
+                == Some(pid)
+        })
 }
 
-fn install(user: &User<'_>, opts: Install, env: Vars) -> io::Result<()> {
+fn install(user: &User<'_>, opts: &Install, env: Vars) -> io::Result<bool> {
     let exe = &user.startup_program()?;
     let path = file(user, CURRENT);
-    let before = user.ops.read(&path)?.unwrap_or_default();
+    let before = user.ops.read(&path)?;
     let old = user.ops.read(&file(user, "magpie"))?;
     let env = options(
         user,
-        opts,
+        opts.clone(),
         env,
-        [&before, old.as_deref().unwrap_or_default()],
+        [
+            before.as_deref().unwrap_or_default(),
+            old.as_deref().unwrap_or_default(),
+        ],
     )?;
     if autostart::enabled(user)? {
         return Err(io::Error::other(
@@ -362,13 +365,13 @@ fn install(user: &User<'_>, opts: Install, env: Vars) -> io::Result<()> {
         reachable(user)?;
         unit(exe, &env)
     };
-    user.ops.write(&path, &body, Mode::Private)?;
-    if old.is_some() || user.os == Os::Mac {
-        retire(user).map_err(|e| io::Error::other(format!(
-            "New service file written but moepie was not started. Could not confirm that moepie and magpie stopped and released the directory: {e}. Check moepie daemon status, then retry moepie daemon install."
-        )))?;
-    }
-    Ok(())
+    handover::replace(
+        user,
+        before.as_deref(),
+        old.is_some(),
+        &body,
+        &Daemon::Install(opts.clone()),
+    )
 }
 
 pub(super) fn running(user: &User<'_>) -> io::Result<Vec<(&'static str, u32)>> {
@@ -392,8 +395,17 @@ pub(super) fn remove_all(user: &User<'_>) -> io::Result<()> {
                 manage(user, name, &Daemon::Uninstall)?;
             }
         }
+        user.ops.remove(&handover::backup(user))?;
     }
     Ok(())
+}
+
+fn report(answers: bool) -> &'static str {
+    if answers {
+        "Gateway answers.\n"
+    } else {
+        "Gateway has not answered. Check service logs.\n"
+    }
 }
 
 pub fn run(user: &User<'_>, action: Daemon, env: Vars) -> io::Result<String> {
@@ -416,7 +428,13 @@ pub fn run(user: &User<'_>, action: Daemon, env: Vars) -> io::Result<String> {
             ));
         }
         result.push_str(&user.login_notice(env.get("XDG_CONFIG_HOME").map(String::as_str))?);
-        install(user, opts.clone(), env)?;
+        let verified = install(user, opts, env)?;
+        result.push_str(&format!(
+            "{}\nService installed.\n{}",
+            file(user, CURRENT).display(),
+            report(verified)
+        ));
+        return Ok(result);
     }
     let mut owners = Vec::new();
     let both = matches!(action, Daemon::Status | Daemon::Stop | Daemon::Uninstall);
@@ -438,6 +456,7 @@ pub fn run(user: &User<'_>, action: Daemon, env: Vars) -> io::Result<String> {
     let mark = user.root.join("daemon-removed");
     match action {
         Daemon::Uninstall => {
+            user.ops.remove(&handover::backup(user))?;
             user.ops.write(&mark, "", Mode::Private)?;
             result.push_str("Service removed.\n");
         }
@@ -451,10 +470,7 @@ pub fn run(user: &User<'_>, action: Daemon, env: Vars) -> io::Result<String> {
                 "Service is not installed. Run moepie daemon install.",
             ));
         }
-        Daemon::Install(_) => {
-            user.ops.remove(&mark)?;
-            result.push_str("Service installed.\n");
-        }
+        Daemon::Install(_) => unreachable!(),
         Daemon::Start => result.push_str("Service started.\n"),
         Daemon::Restart => result.push_str("Service restarted.\n"),
         Daemon::Stop => result.push_str("Service stopped.\n"),
@@ -465,30 +481,16 @@ pub fn run(user: &User<'_>, action: Daemon, env: Vars) -> io::Result<String> {
         }
     }
     if !matches!(action, Daemon::Stop | Daemon::Uninstall) {
-        let wait = if matches!(action, Daemon::Status) {
-            Duration::ZERO
+        let verified = if matches!(action, Daemon::Status) {
+            user.ops
+                .gateway(user.root, Duration::ZERO)
+                .ok()
+                .flatten()
+                .is_some_and(|pid| owners.contains(&pid))
         } else {
-            Duration::from_secs(5)
+            answers(user)
         };
-        let answers = user
-            .ops
-            .gateway(user.root, wait)
-            .ok()
-            .flatten()
-            .is_some_and(|pid| {
-                if matches!(action, Daemon::Status) {
-                    return owners.contains(&pid);
-                }
-                manage(user, CURRENT, &Daemon::Status)
-                    .ok()
-                    .and_then(|s| service_pid(&s))
-                    == Some(pid)
-            });
-        result.push_str(if answers {
-            "Gateway answers.\n"
-        } else {
-            "Gateway has not answered. Check service logs.\n"
-        });
+        result.push_str(report(verified));
     }
     Ok(result)
 }
