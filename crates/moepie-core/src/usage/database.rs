@@ -152,6 +152,8 @@ pub(super) fn open(dir: &Path) -> Result<Connection, Error> {
         return Err(Error::Database("WAL unavailable".into()));
     }
     db.execute_batch("PRAGMA synchronous=FULL;")?;
+    let writer = super::writer::SqlWriter::shared(&file);
+    let _write = writer.enter();
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if fresh {
         tx.execute_batch(V1)?;

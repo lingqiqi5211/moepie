@@ -65,8 +65,8 @@ impl<'a> Limiter<'a> {
     pub fn new(ledger: &'a SqliteLedger) -> Result<Self, Error> {
         for owner in 1..=1024 {
             if let Some(lock) = slot(ledger, owner)? {
-                let _write = ledger.write_guard();
                 let db = database::connect(ledger.database_path(), true)?;
+                let _write = ledger.write_guard();
                 db.execute("DELETE FROM usage_holds WHERE owner=?", [owner])?;
                 return Ok(Self {
                     ledger,
@@ -97,15 +97,16 @@ impl<'a> Limiter<'a> {
         Ok(db)
     }
 
-    fn open(&self) -> Result<Connection, Error> {
+    fn open(&self) -> Result<(Connection, std::sync::MutexGuard<'_, ()>), Error> {
+        let mut db = self.connect()?;
+        db.execute_batch("PRAGMA synchronous=FULL")?;
+        let write = self.ledger.write_guard();
         match self.ledger.health() {
             Ok(()) | Err(Error::Export(_)) => (),
             Err(e) => return Err(e),
         }
-        let mut db = self.connect()?;
-        db.execute_batch("PRAGMA synchronous=FULL")?;
         self.retry_cancellations(&mut db)?;
-        Ok(db)
+        Ok((db, write))
     }
 
     // Commit these deletes independently. A later denial rolls back admission,
@@ -231,8 +232,7 @@ impl<'a> Limiter<'a> {
         now: Timestamp,
         zone: &TimeZone,
     ) -> Result<Vec<Status>, Error> {
-        let _write = self.ledger.write_guard();
-        let mut db = self.open()?;
+        let (mut db, _write) = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         self.reap(&tx)?;
         let checks = self
@@ -262,8 +262,7 @@ impl<'a> Limiter<'a> {
         } else {
             0.
         };
-        let _write = self.ledger.write_guard();
-        let mut db = self.open()?;
+        let (mut db, _write) = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         self.reap(&tx)?;
         let ticket = self.next.fetch_add(1, Ordering::Relaxed);
@@ -389,8 +388,8 @@ impl Reservation<'_> {
     /// Cancel a request that did not reach the upstream. Idempotent.
     pub fn release(&mut self) -> Result<(), Error> {
         if self.state != State::Done {
-            let _write = self.limiter.ledger.write_guard();
             let mut db = self.limiter.connect()?;
+            let _write = self.limiter.ledger.write_guard();
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             self.remove(&tx)?;
             tx.commit()?;
@@ -417,9 +416,9 @@ impl Reservation<'_> {
             p.state = State::Failed;
         }
         let ledger = self.limiter.ledger;
-        let write = ledger.write_guard();
         let mut db = self.limiter.connect()?;
         db.execute_batch("PRAGMA synchronous=FULL")?;
+        let write = ledger.write_guard();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         self.remove(&tx)?;
         if let Some(p) = &provider {

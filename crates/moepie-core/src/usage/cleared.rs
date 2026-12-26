@@ -22,6 +22,7 @@ impl SqliteLedger {
             return Err(Error::Invalid("usage clear"));
         }
         let db = database::connect(&self.path, true)?;
+        let _write = self.write_guard();
         db.execute(
             "INSERT OR REPLACE INTO usage_clears(provider,model,cutoff)
              SELECT ?1,?2,max(?3,coalesce((SELECT cutoff FROM usage_clears WHERE provider=?1 AND model=?2),0))",

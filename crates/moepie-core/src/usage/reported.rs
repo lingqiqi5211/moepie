@@ -37,6 +37,7 @@ impl SqliteLedger {
     /// has to catch up later. Run on a blocking worker.
     pub fn ingest_reported(&self, batch: ReportedBatch) -> Result<IngestResult, Error> {
         let mut db = database::connect(&self.path, true)?;
+        let write = self.write_guard();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut known=tx.prepare("SELECT EXISTS(SELECT 1 FROM details INDEXED BY reported_ids WHERE line->>'source'='reported' AND line->>'rid'=?1)")?;
         let mut records = Vec::with_capacity(batch.0.len());
@@ -63,6 +64,7 @@ impl SqliteLedger {
             database::append(&tx, accepted)?;
         }
         tx.commit()?;
+        drop(write);
         if count != 0 {
             self.wake_export(&db);
         }

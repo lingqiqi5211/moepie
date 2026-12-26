@@ -1,7 +1,8 @@
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock, PoisonError,
+        Arc, Mutex, OnceLock, PoisonError, Weak,
         atomic::{AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
@@ -37,11 +38,33 @@ enum Message {
     Flush(mpsc::Sender<Result<(), Error>>),
 }
 
-// Serialize writes by this handle before SQLite starts its short busy timer.
+// Serialize writes to one database before SQLite starts its short busy timer.
 // Never take this across JSONL I/O, queue operations or retry delays.
 #[derive(Default)]
 pub(super) struct SqlWriter(Mutex<()>);
 impl SqlWriter {
+    pub(super) fn shared(path: &Path) -> Arc<Self> {
+        // No filesystem calls or waits on a database while holding the registry lock.
+        // Reclaim dead entries on the next lookup, including short-lived reporting views.
+        static WRITERS: Mutex<BTreeMap<PathBuf, Weak<SqlWriter>>> = Mutex::new(BTreeMap::new());
+        let key = path
+            .canonicalize()
+            .or_else(|_| {
+                let dir = path.parent().unwrap_or(Path::new("."));
+                dir.canonicalize().map(|p| p.join(database::FILE))
+            })
+            .or_else(|_| std::path::absolute(path))
+            .unwrap_or_else(|_| path.to_owned());
+        let mut writers = WRITERS.lock().unwrap_or_else(PoisonError::into_inner);
+        writers.retain(|_, writer| writer.strong_count() != 0);
+        if let Some(writer) = writers.get(&key).and_then(Weak::upgrade) {
+            return writer;
+        }
+        let writer = Arc::new(Self::default());
+        writers.insert(key, Arc::downgrade(&writer));
+        writer
+    }
+
     pub(super) fn enter(&self) -> std::sync::MutexGuard<'_, ()> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -49,7 +72,7 @@ impl SqlWriter {
 
 #[derive(Default)]
 struct Health {
-    sql: SqlWriter,
+    sql: Arc<SqlWriter>,
     failed: OnceLock<String>,
     retrying: Mutex<Option<String>>,
     closing: OnceLock<(Instant, Duration)>,
@@ -58,6 +81,13 @@ struct Health {
 }
 
 impl Health {
+    fn for_database(path: &Path) -> Arc<Self> {
+        Arc::new(Self {
+            sql: SqlWriter::shared(path),
+            ..Self::default()
+        })
+    }
+
     fn pending(&self) -> Result<(), Error> {
         if let Some(error) = self
             .retrying
@@ -134,10 +164,10 @@ impl SqliteLedger {
         let db = database::open(&dir)?;
         // Surface contention promptly and keep the same batch for the next attempt.
         db.busy_timeout(BUSY_WAIT)?;
-        let health = Arc::new(Health::default());
+        let path = dir.join(database::FILE);
+        let health = Health::for_database(&path);
         // The compatibility export has independent health and recovery.
         let _ = health.sync(&db, &dir);
-        let path = dir.join(database::FILE);
         let (queue, inbox) = mpsc::sync_channel(CAPACITY);
         let state = Arc::clone(&health);
         let worker = thread::Builder::new()
@@ -158,13 +188,14 @@ impl SqliteLedger {
     /// One pinned reporting view of an existing ledger. No schema creation,
     /// writer, new queue or mutation of the active writer's prices.
     pub fn reporting(directory: &Path, view: super::UsageView) -> Self {
+        let path = directory.join(database::FILE);
         Self {
-            path: directory.join(database::FILE),
+            health: Health::for_database(&path),
+            path,
             view: std::sync::RwLock::new(view),
             cache: Default::default(),
             queue: None,
             worker: None,
-            health: Default::default(),
         }
     }
 
