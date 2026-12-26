@@ -36,6 +36,9 @@ async fn within<T>(f: impl Future<Output = T>) -> T {
 }
 impl Fixture {
     async fn start() -> Self {
+        Self::configured(|_| {}).await
+    }
+    async fn configured(edit: impl FnOnce(&mut GatewayConfig)) -> Self {
         let up = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let root = format!("http://{}/v1", up.local_addr().unwrap());
         let cfg = json!({"providers":[{"id":"r","key":"synthetic-provider","models":["m"],"responses":root},{"id":"c","models":["m"],"chat":root}]});
@@ -52,11 +55,9 @@ impl Fixture {
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/responses", server.local_addr().unwrap());
         let sockets = Sockets::default();
-        let app = moepie_gateway::with_sockets(
-            GatewayConfig::parse(cfg.to_string().as_bytes()).unwrap(),
-            sockets.clone(),
-        )
-        .unwrap();
+        let mut config = GatewayConfig::parse(cfg.to_string().as_bytes()).unwrap();
+        edit(&mut config);
+        let app = moepie_gateway::with_sockets(config, sockets.clone()).unwrap();
         tokio::spawn(
             axum::serve(
                 server,
@@ -298,10 +299,19 @@ async fn generate_true_is_only_a_socket_control() {
 
 #[tokio::test]
 async fn retry_after_reaches_only_the_refused_socket_turn() {
-    let mut f = Fixture::start().await;
+    // Each fake lane has exactly one refusal. Disable patience and keep the
+    // second turn on the same socket but outside the first lane's cooldown.
+    let mut f = Fixture::configured(|config| {
+        for provider in &mut config.providers.providers {
+            provider.options.patience_seconds = -1;
+        }
+    })
+    .await;
     let mut ws = f.connect().await;
-    for delay in [Some("37"), None] {
-        send(&mut ws, turn("try", None)).await;
+    for (model, delay) in [("r/m", Some("37")), ("c/m", None)] {
+        let mut q = turn("try", None);
+        q["model"] = model.into();
+        send(&mut ws, q).await;
         let (_, _, reply) = f.call().await;
         let mut error = Response::builder()
             .status(429)
