@@ -146,9 +146,9 @@ impl Request {
         rules: hold::HoldRules,
         alive: &mut hold::KeepAlive,
         client: (&moepie_core::providers::Provider, Protocol),
-    ) -> Result<hold::Passing, Failure> {
+    ) -> Result<hold::Passing, Box<Failure>> {
         let (provider, protocol) = client;
-        Err(match result {
+        Err(Box::new(match result {
             Err(crate::send::SendError::Timeout) if rules.first_wait.is_some() => {
                 let mut f = Failure::transport(crate::send::SendError::Timeout, protocol);
                 f.reason = Reason::Slow;
@@ -160,7 +160,7 @@ impl Request {
                 Held::Ready(pass) => return Ok(pass),
                 Held::Failed(f) => self.failure(*f, provider, protocol),
             },
-        })
+        }))
     }
     async fn attempts(
         mut self,
@@ -236,7 +236,7 @@ impl Request {
                     )
                     .await;
                 }
-                Err(f) => f,
+                Err(f) => *f,
             };
             let mut failure = self.classify_failure(&c, vendor, problem, &mut order);
             if failure.reason == Reason::Region
