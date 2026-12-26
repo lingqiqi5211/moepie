@@ -487,6 +487,11 @@ fn rewritten_items_keep_alias_order_and_sealed_tasks() {
     };
     let once = t.for_vendor(b.to_vec(), options).unwrap();
     assert_eq!(parse(once.clone())["input"].as_array().unwrap().len(), 2);
+    assert!(
+        std::str::from_utf8(&once)
+            .unwrap()
+            .contains(r#""encrypted_content":"","Encrypted_Content":"s""#)
+    );
     assert_eq!(t.for_vendor(once.clone(), options).unwrap(), once);
     let retry = parse(
         without_unreadable(b, Refusal::ForeignReasoning(None))
