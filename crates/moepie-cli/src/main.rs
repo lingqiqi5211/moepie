@@ -14,6 +14,22 @@ fn main() -> ExitCode {
     ) {
         return migrate::run(&cli.command);
     }
+    match cli.command {
+        Command::Version => {
+            println!("moepie {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Command::Serve(ref opts)
+            if opts.web.is_none() && opts.tls.tls_cert.is_none() && opts.tls.tls_key.is_none() =>
+        {
+            ()
+        }
+        Command::Healthcheck => (),
+        _ => {
+            eprintln!("This command is not available in this build.");
+            return ExitCode::FAILURE;
+        }
+    }
     match run(cli.command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -31,11 +47,9 @@ async fn run(command: Command) -> io::Result<()> {
         Err(_) => return Err(io::Error::other("invalid MAGPIE_ADDR")),
     };
     match command {
-        Command::Serve { config } => serve(addr, config, shutdown()).await,
+        Command::Serve(opts) => serve(addr, opts.config, shutdown()).await,
         Command::Healthcheck => healthcheck(addr).await,
-        Command::ImportLegacy { .. } | Command::Rollback => {
-            unreachable!("handled before runtime startup")
-        }
+        _ => unreachable!("handled before runtime startup"),
     }
 }
 

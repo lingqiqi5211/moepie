@@ -7,6 +7,11 @@ use std::{
 
 use clap::{Parser, Subcommand};
 
+pub mod args;
+pub mod management;
+mod paths;
+pub use paths::Paths;
+
 /// Every agent's model, one local gateway.
 #[derive(Debug, Parser)]
 #[command(name = "moepie", version, arg_required_else_help = true)]
@@ -18,11 +23,54 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Run the local gateway in the foreground (MAGPIE_ADDR, default 127.0.0.1:3425).
-    Serve {
-        /// Read Chat and Responses endpoints from this file. Without it the catalog is empty.
-        #[arg(long)]
-        config: Option<PathBuf>,
+    Serve(args::Serve),
+    /// Show the version.
+    #[command(short_flag = 'v')]
+    Version,
+    /// Print third-party notices.
+    Licenses,
+    /// Locate, tail or follow the application log.
+    #[command(alias = "logs")]
+    Log(args::Log),
+    /// Manage the current user's background gateway.
+    Daemon {
+        #[command(subcommand)]
+        action: Option<args::Daemon>,
     },
+    /// Inspect or change startup at login or boot.
+    Autostart {
+        action: Option<args::Switch>,
+    },
+    /// Remove the service and files. Agent settings are not restored yet.
+    Uninstall {
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
+    /// Browser page (unavailable in this build).
+    Web(args::Web),
+    #[command(alias = "gui")]
+    App {
+        tab: Option<String>,
+    },
+    Tray,
+    Panel,
+    /// Report process memory. Go profiles are unavailable.
+    Heap {
+        #[arg(value_parser = args::filename)]
+        file: Option<PathBuf>,
+    },
+    Cpu {
+        #[arg(value_parser = args::filename)]
+        file: Option<PathBuf>,
+        #[arg(long, value_parser = clap::value_parser!(u8).range(5..=120))]
+        seconds: Option<u8>,
+    },
+    Goroutines {
+        #[arg(value_parser = args::filename)]
+        file: Option<PathBuf>,
+    },
+    #[command(flatten)]
+    Management(management::Commands),
     /// Exit successfully when the local gateway answers.
     Healthcheck,
     /// Upgrade 0.1.x data in place and keep a verified, private snapshot.

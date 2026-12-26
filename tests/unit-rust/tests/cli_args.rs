@@ -37,12 +37,74 @@ fn unknown_flags_and_values_are_refused() {
     );
 }
 
+macro_rules! early_exit {
+    ($($name:ident: [$($arg:literal),+]),+ $(,)?) => {
+        $(#[test]
+        fn $name() {
+            let args = ["moepie", $($arg),+];
+            assert_eq!(parse(&[&args[..], &["--help"]].concat()), ErrorKind::DisplayHelp);
+            assert_eq!(parse(&[&args[..], &["--bad-option"]].concat()), ErrorKind::UnknownArgument);
+        })+
+    };
+}
+
+early_exit! {
+    serve: ["serve"], health: ["healthcheck"], version: ["version"], licenses: ["licenses"],
+    app: ["app"], gui: ["gui"], tray: ["tray"], panel: ["panel"], web: ["web"],
+    log: ["log"], logs: ["logs"], heap: ["heap"], cpu: ["cpu"], goroutines: ["goroutines"],
+    daemon: ["daemon"], install: ["daemon", "install"], remove: ["daemon", "remove"],
+    service_uninstall: ["daemon", "uninstall"], start: ["daemon", "start"], stop: ["daemon", "stop"],
+    restart: ["daemon", "restart"], status: ["daemon", "status"], page: ["daemon", "web"],
+    autostart: ["autostart"], uninstall: ["uninstall"], import: ["import-legacy"], rollback: ["rollback"],
+}
+
+#[test]
+fn conflicting_actions_and_malformed_values_never_dispatch() {
+    for input in [
+        "log --path -f",
+        "log --path -n 2",
+        "log -n -1",
+        "serve --web=bad",
+        "daemon install --addr bad",
+        "daemon install --no-web --web",
+        "daemon install --no-web --lan",
+        "daemon install --no-tls --tls-key x",
+        "daemon stop --web",
+        "autostart status",
+        "uninstall --data-after 1",
+        "heap -",
+        "goroutines a b",
+        "cpu --seconds 4",
+        "cpu --seconds 121",
+        "cpu --seconds 5 --seconds 6",
+    ] {
+        assert!(
+            Cli::try_parse_from(std::iter::once("moepie").chain(input.split_whitespace())).is_err(),
+            "{input}"
+        );
+    }
+    assert!(matches!(
+        Cli::try_parse_from(["moepie", "-v"]).unwrap().command,
+        moepie_cli::Command::Version
+    ));
+    for value in ["5", "120"] {
+        assert!(
+            matches!(Cli::try_parse_from(["moepie", "cpu", "--seconds", value]).unwrap().command,
+            moepie_cli::Command::Cpu { seconds: Some(n), .. } if n.to_string() == value)
+        );
+    }
+}
+
 #[test]
 fn serve_and_healthcheck_are_commands() {
     use moepie_cli::Command;
     assert!(matches!(
         Cli::try_parse_from(["moepie", "serve"]).unwrap().command,
-        Command::Serve { config: None }
+        Command::Serve(moepie_cli::args::Serve {
+            config: None,
+            web: None,
+            ..
+        })
     ));
     assert!(matches!(
         Cli::try_parse_from(["moepie", "healthcheck"])
