@@ -91,6 +91,7 @@ fn list_move_rotate_remove_and_stale_writes() {
     let id = &list.keys[0].id;
     let shown = invoke(&s, "gateway-key");
     assert!(shown.contains("first") && shown.contains("second") && shown.contains("enabled"));
+    assert!(shown.contains("\tall\tall\n"));
     assert!(!shown.contains(secret.trim()) && !shown.contains(other.trim()));
     assert_eq!(
         invoke(&s, &format!("gateway-key move {id} 2")),
@@ -116,6 +117,7 @@ fn issue_requires_a_live_issuer_and_cannot_expand_its_scope() {
     let id = &store.list().unwrap().keys[0].id;
     let action = |verb: &str, args: &str| invoke(&s, &format!("gateway-key {verb} {id} {args}"));
     assert!(action("accounts", "relay/blue").contains(&key));
+    assert!(action("accounts", "").contains(&key));
     assert!(action("models", "").contains("relay/*"));
     assert!(action("models", "relay/a relay/a").ends_with("only relay/a\n"));
     assert!(action("quotas", "on").contains("told the quotas"));
@@ -309,6 +311,8 @@ fn provider_fields_and_controls_keep_stable_ids_and_reject_partial_edits() {
         "quota-rest relay 9d",
         "rest-cap relay 59s",
         "budget relay day ¥10",
+        "budget relay day",
+        "set relay strategy=unexpected",
         "budget relay day -1",
         "auto-include relay re:[",
         "refresh-every relay 2m",
@@ -364,9 +368,12 @@ fn provider_fields_and_controls_keep_stable_ids_and_reject_partial_edits() {
         ("/discovery/contexts/a", "128000"),
         ("/discovery/unlisted", "true"),
         ("/transport/additionalToolsOff", "true"),
+        ("/transport/searches", "true"),
     ] {
         assert_eq!(v.pointer(path).unwrap().to_string(), want, "{path}");
     }
+    assert!(cmd("set relay prompt=off strategy=rotate").contains("saved"));
+    assert!(cmd("set relay strategy=rotate").contains("saved"));
     assert!(invoke(&s, "providers").contains("\toff\t"));
     assert!(invoke(&s, "provider set relay models=c").contains("replaced: 2 → 1"));
     assert!(cmd("on relay").contains("switched on"));
@@ -468,6 +475,7 @@ async fn add_fetch_import_and_probe_use_only_the_selected_upstream() {
         assert!(request.starts_with(url));
         if i == 1 {
             assert!(request.contains("originator: codex_cli_rs"));
+            assert!(!request.contains("anthropic-version:"));
         }
         assert!(request.contains(if i == 4 {
             "bearer synthetic-import"
@@ -508,6 +516,8 @@ fn auto_include_uses_cached_rows_and_does_not_undo_them_on_clear() {
     assert!(d.auto_include.is_empty());
     assert_eq!(d.refresh_every, "");
     assert!(invoke(&s, "provider models relay a").contains("replaced: 4 → 1"));
+    assert!(invoke(&s, "provider models relay a b").contains("replaced: 1 → 2"));
+    assert!(invoke(&s, "provider models relay a").contains("- b\n"));
     assert!(invoke(&s, "provider relay").contains("not picked"));
     assert!(invoke(&s, "provider relay").contains("+<model>"));
     invoke(&s, "provider models relay best");
@@ -547,6 +557,11 @@ fn icons_wait_for_validation_and_unreadable_files_stay_intact() {
         fs::write(&pic, bad).unwrap();
         assert!(run(s.home(), &["provider", "icon", "relay", path]).is_err());
     }
+    run(s.home(), &["provider", "icon", "relay", ""]).unwrap();
+    assert_eq!(
+        providers(&s).snapshot().get("relay").unwrap().display["icon"].get(),
+        "\"generic\""
+    );
     fs::write(s.path("v2/providers.json"), b"broken synthetic-private").unwrap();
     let err = run(s.home(), &["providers"]).unwrap_err();
     assert!(!err.to_string().contains("synthetic-private"));
@@ -608,6 +623,7 @@ fn vertex_and_local_addresses_do_not_expose_credential_files() {
     let cmd = |args: &str| invoke(&s, &format!("provider {args}"));
     assert!(invoke(&s, "presets").contains("provider add google-vertex project="));
     assert!(cmd("google-vertex").contains("project my-project"));
+    assert!(cmd("google-vertex").contains("Application Default Credentials"));
     cmd("set google-vertex location=us credentials=synthetic-file");
     let p = store
         .reload()
@@ -619,6 +635,7 @@ fn vertex_and_local_addresses_do_not_expose_credential_files() {
         .unwrap();
     assert_eq!(p.location, "us");
     assert!(Path::new(&p.credentials).is_absolute());
+    assert!(cmd("google-vertex").contains("signs with credentials file"));
     assert!(!cmd("google-vertex").contains("synthetic-file"));
     for field in [
         "key=synthetic-value",

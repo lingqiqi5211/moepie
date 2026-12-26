@@ -119,8 +119,32 @@ fn import_checks_the_base_and_keeps_subscription_ids_free() {
 }
 
 #[test]
+fn add_matches_normalized_authorities_and_preserves_distinct_credentials() {
+    use moepie_core::providers::{ProviderError, ProviderSettings};
+    let mut set = empty();
+    let mut first = ProviderSettings::new("");
+    first.name = "中转".into();
+    first.endpoints.chat = Some("https://api.relay.example/v1".into());
+    first.add_key("synthetic-one", None).unwrap();
+    set.prepare_add(&mut first).unwrap();
+    assert_eq!(first.id, "relay");
+    set.providers.push(first.clone());
+    let mut next = first.clone();
+    next.endpoints.chat = Some("https://API.RELAY.example:443/v2".into());
+    assert_eq!(set.prepare_add(&mut next), Err(ProviderError::Exists));
+    let mut next = first;
+    next.headers.insert("x-region".into(), "alternate".into());
+    set.prepare_add(&mut next).unwrap();
+    assert_eq!(next.name, "中转 2");
+    assert_eq!(next.id, "relay-2");
+}
+
+#[test]
 fn import_limits_and_rejection_do_not_expose_link_contents() {
     let set = empty();
+    let themed = set.parse_import("magpie://import?name=Relay&catalog=DeepSeek&chat=https://relay.example&website=https://docs.example&keys=http://keys.example").unwrap();
+    assert_eq!(themed.discovery["catalog"].get(), "\"deepseek\"");
+    assert!(themed.display.contains_key("website") && !themed.display.contains_key("keysUrl"));
     let base = "magpie://import?preset=deepseek";
     for suffix in [
         "&id=magpie",
