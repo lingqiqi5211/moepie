@@ -1,6 +1,6 @@
 use std::fs;
 
-use moepie_core::providers::{ConfigError, GatewayConfig, Provider};
+use moepie_core::providers::{ConfigError, GatewayConfig, Provider, ProviderSettings};
 use moepie_server::local_addr;
 use moepie_unit_tests::TestSandbox;
 use serde_json::{Value, json};
@@ -66,6 +66,39 @@ fn both_endpoints_are_validated_even_when_one_is_unused() {
     p.as_object_mut().unwrap().remove("responses");
     p.as_object_mut().unwrap().remove("chat");
     assert!(matches!(parse(json!([p])), Err(ConfigError::Endpoint(1))));
+}
+
+#[test]
+fn saved_providers_reach_plain_http_servers_that_a_fixed_catalog_refuses() {
+    for base in [
+        "http://192.168.1.20:11434/v1",
+        "http://100.100.2.3:3425/v1",
+        "http://[fd00::5]:8000/v1",
+        "http://nas.local:1234/v1",
+        "http://nas:1234/v1",
+        "http://relay.invalid/v1",
+    ] {
+        let mut p = provider();
+        p["chat"] = json!(base);
+        assert!(
+            matches!(parse(json!([p])), Err(ConfigError::Endpoint(1))),
+            "{base}"
+        );
+        let mut saved = ProviderSettings::new("lan");
+        saved.endpoints.chat = Some(base.into());
+        saved.endpoints.responses = Some("https://example.invalid/v1".into());
+        let selected = Provider::selected(&saved, None, None).expect(base);
+        assert_eq!(
+            selected.chat.unwrap().as_str(),
+            format!("{base}/chat/completions")
+        );
+        assert!(selected.responses.is_some());
+    }
+    for base in ["ftp://192.168.1.20/v1", "http://user:pw@192.168.1.20/v1"] {
+        let mut saved = ProviderSettings::new("lan");
+        saved.endpoints.chat = Some(base.into());
+        assert!(Provider::selected(&saved, None, None).is_none(), "{base}");
+    }
 }
 
 #[test]

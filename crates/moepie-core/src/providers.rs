@@ -155,7 +155,9 @@ impl GatewayConfig {
                 anthropic: p.anthropic,
                 gemini: p.gemini,
             };
-            Provider::selected(&settings, None, None).ok_or(ConfigError::Endpoint(n))?;
+            Provider::selected(&settings, None, None)
+                .filter(Provider::encrypted)
+                .ok_or(ConfigError::Endpoint(n))?;
             if let Some(key) = p.key.filter(|s| !s.is_empty()) {
                 if !key.bytes().all(|b| b.is_ascii_graphic()) {
                     return Err(ConfigError::Key(n));
@@ -226,6 +228,22 @@ impl Provider {
             signatures,
         })
     }
+    /// A fixed catalog permits plain HTTP to this machine only. Saved
+    /// providers may use it anywhere, as model servers on a LAN do.
+    fn encrypted(&self) -> bool {
+        [&self.chat, &self.responses, &self.anthropic, &self.gemini]
+            .into_iter()
+            .flatten()
+            .all(|url| {
+                url.scheme() == "https"
+                    || match url.host() {
+                        Some(Host::Domain(name)) => name == "localhost",
+                        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+                        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+                        None => false,
+                    }
+            })
+    }
 }
 
 fn gemini_base(input: String) -> String {
@@ -261,12 +279,8 @@ fn valid_name(id: &str) -> bool {
 
 fn endpoint(base: &str, path: &[&str]) -> Option<Url> {
     let mut url = Url::parse(base).ok()?;
-    let local = match url.host()? {
-        Host::Domain(name) => name == "localhost",
-        Host::Ipv4(ip) => ip.is_loopback(),
-        Host::Ipv6(ip) => ip.is_loopback(),
-    };
-    if !(url.scheme() == "https" || (local && url.scheme() == "http"))
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
