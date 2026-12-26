@@ -132,6 +132,25 @@ async fn reset_keeps_typed_vendor_fields_and_bounds_the_promo() {
 
 #[tokio::test]
 async fn millisecond_and_date_reset_are_not_truncated_to_an_hour() {
+    // With no cooldown the gateway cannot synthesize a seconds header.
+    // The client must get its duration from retry-after-ms alone.
+    let r = Rig::configured(
+        &[(429, "quota in milliseconds")],
+        |p| {
+            p[1].routing.insert(
+                "limitRestOff".into(),
+                serde_json::value::to_raw_value(&true).unwrap(),
+            );
+        },
+        false,
+    )
+    .await;
+    let reply = r.post(RESP, json!({"model":"b/m","input":"hi"})).await;
+    assert_eq!(reply.status(), 429);
+    assert!(!reply.headers().contains_key("retry-after"));
+    assert_eq!(reply.headers()["retry-after-ms"], "420000");
+    let body = reply.json::<Value>().await.unwrap();
+    assert_eq!(body["error"]["resets_in_seconds"], 420);
     for (msg, seconds) in [("quota in milliseconds", 420), ("quota by date", 3601)] {
         let r = Rig::new(&[(429, msg)]).await;
         let reply = r.post(RESP, json!({"model":"b/m","input":"hi"})).await;
