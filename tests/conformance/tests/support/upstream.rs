@@ -86,11 +86,15 @@ impl Upstream {
         (calls.pop().unwrap(), reply)
     }
 
-    pub async fn answer(&mut self, response: Response) -> Call {
-        let (call, reply) = timeout(Duration::from_secs(6), self.calls.recv())
+    pub async fn pending(&mut self) -> (Call, oneshot::Sender<Response>) {
+        timeout(Duration::from_secs(6), self.calls.recv())
             .await
             .expect("missing upstream request")
-            .unwrap();
+            .unwrap()
+    }
+
+    pub async fn answer(&mut self, response: Response) -> Call {
+        let (call, reply) = self.pending().await;
         reply.send(response).unwrap();
         call
     }

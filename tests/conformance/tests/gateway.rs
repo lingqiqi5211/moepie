@@ -400,10 +400,11 @@ async fn redirects_are_retried_in_place_and_stay_private() {
 #[tokio::test]
 async fn gateway_contract() {
     let target = Target::selected();
+    let mut cases = Cases::default();
+    baseline::waiting(&target, &mut cases).await;
     let mut upstream = Upstream::start().await;
     let gateway = target.start(&upstream.url).await;
     let address = gateway.address().to_owned();
-    let mut cases = Cases::default();
     target.check_health(&address, true).await;
     cases.record("healthcheck while running".into());
     discovery(&gateway, &mut cases).await;
@@ -453,7 +454,7 @@ async fn gateway_contract() {
     baseline::shared(&target, &mut upstream, &mut cases).await;
     translation::shared(&target, &mut upstream, &mut cases).await;
     let shared = cases.0.len();
-    assert_eq!(shared, 392);
+    assert_eq!(shared, 404);
     if target.legacy {
         baseline::run(&target, &mut upstream, &mut cases).await;
         let total = cases.0.len();

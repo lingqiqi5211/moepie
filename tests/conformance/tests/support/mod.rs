@@ -54,6 +54,11 @@ fn build(command: &str, target: &str, args: &[&str]) -> PathBuf {
         .expect("Cargo did not report the requested binary")
 }
 
+enum Fixture<'a> {
+    Proxy(&'a str),
+    Routing(Value),
+}
+
 pub struct Target {
     pub binary: PathBuf,
     pub legacy: bool,
@@ -140,16 +145,42 @@ impl Target {
             providers[0]["proxy"] = json!(proxy);
             return self.launch(providers, None, false).await;
         }
-        let fixture = Self {
-            binary: build(
-                "test",
-                "moepie_gateway",
-                &["--no-run", "-p", "moepie-gateway", "--lib"],
-            ),
+        self.fixture()
+            .start_config(providers, None, false, Some(Fixture::Proxy(proxy)))
+            .await
+    }
+
+    fn fixture(&self) -> Self {
+        static BINARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        Self {
+            binary: BINARY
+                .get_or_init(|| {
+                    build(
+                        "test",
+                        "moepie_gateway",
+                        &["--no-run", "-p", "moepie-gateway", "--lib"],
+                    )
+                })
+                .clone(),
             legacy: false,
-        };
-        fixture
-            .start_config(providers, None, false, Some(proxy))
+        }
+    }
+
+    pub async fn routed(&self, mut providers: Value) -> Gateway {
+        if self.legacy {
+            return self.launch(providers, None, false).await;
+        }
+        let mut routing = json!({});
+        for p in providers.as_array_mut().unwrap() {
+            let id = p["id"].as_str().unwrap().to_owned();
+            for field in ["maxConcurrency", "fallback"] {
+                if let Some(value) = p.as_object_mut().unwrap().remove(field) {
+                    routing[&id][field] = value;
+                }
+            }
+        }
+        self.fixture()
+            .start_config(providers, None, false, Some(Fixture::Routing(routing)))
             .await
     }
 
@@ -162,15 +193,26 @@ impl Target {
         providers: Value,
         keys: Option<Value>,
         web: bool,
-        proxy: Option<&str>,
+        fixture: Option<Fixture<'_>>,
     ) -> Gateway {
         let home = TestSandbox::create();
         let mut cmd = self.command(&home);
         let page = web.then(|| TcpListener::bind("127.0.0.1:0").unwrap());
         let web_addr = page.as_ref().map(|s| s.local_addr().unwrap());
-        if let Some(url) = proxy {
-            cmd.args(["--ignored", "--exact", "tests::vendor_fixture"])
-                .env("MOEPIE_FIXTURE_PROXY", url.strip_prefix("http://").unwrap());
+        if let Some(mode) = &fixture {
+            cmd.args(["--ignored", "--exact", "tests::vendor_fixture"]);
+            match mode {
+                Fixture::Proxy(proxy) => {
+                    cmd.env(
+                        "MOEPIE_FIXTURE_PROXY",
+                        proxy.strip_prefix("http://").unwrap(),
+                    );
+                }
+                Fixture::Routing(options) => {
+                    cmd.env("MOEPIE_FIXTURE_ROUTING", options.to_string())
+                        .stdin(Stdio::piped());
+                }
+            }
         } else if let Some(web_addr) = web_addr {
             cmd.args(["web", "--no-open", "--addr", &web_addr.to_string()])
                 .env("MAGPIE_WEB_KEY", "web-contract-fixture");
@@ -181,7 +223,7 @@ impl Target {
             home.path(".config/moepie/providers.json")
         } else {
             let file = home.path("gateway.json");
-            if proxy.is_none() {
+            if fixture.is_none() {
                 cmd.arg("--config").arg(&file);
             }
             file

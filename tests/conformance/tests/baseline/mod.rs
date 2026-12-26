@@ -9,6 +9,8 @@ mod policy;
 mod protocols;
 mod socket;
 mod vendors;
+mod wait;
+pub(super) use wait::waiting;
 mod written;
 
 fn reply(status: u16, mime: &str, data: impl Into<Body>) -> Response {

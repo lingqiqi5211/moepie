@@ -131,7 +131,7 @@ impl Protocol {
         }
     }
 
-    fn check_json(self, data: &[u8], model: &str) {
+    pub(super) fn check_json(self, data: &[u8], model: &str) {
         let v: Value = serde_json::from_slice(data).unwrap();
         let (text, finish, reason) = match self {
             Chat => (
@@ -159,7 +159,7 @@ impl Protocol {
         assert_eq!(v.pointer(finish), Some(&json!(reason)));
     }
 
-    fn check_stream(self, data: &[u8], model: &str) {
+    pub(super) fn check_stream(self, data: &[u8], model: &str) {
         let text = std::str::from_utf8(data).unwrap();
         let chunks: Vec<_> = text
             .lines()

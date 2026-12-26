@@ -1,5 +1,6 @@
-//! A subprocess for host-specific black-box cases. The ordinary catalog
-//! still requires HTTPS. Alter only the transport after endpoint selection.
+//! A subprocess for host-specific and routing black-box cases. After T12
+//! adds directory startup, use `moepie serve` with a data directory and
+//! remove the routing fixture. Only the vendor proxy changes transport.
 use super::*;
 use std::{env, net::SocketAddr};
 
@@ -343,9 +344,37 @@ fn zen_free_headers_strip_agent_identity_and_leave_others_untouched() {
 #[ignore = "launched by the conformance runner with private loopback endpoints"]
 async fn vendor_fixture() {
     let listen: SocketAddr = env::var("MAGPIE_ADDR").unwrap().parse().unwrap();
+    assert!(listen.ip().is_loopback());
+    let mut catalog = GatewayConfig::load(std::path::Path::new("gateway.json")).unwrap();
+    if let Ok(options) = env::var("MOEPIE_FIXTURE_ROUTING") {
+        let mut routes: std::collections::BTreeMap<String, moepie_core::providers::JsonFields> =
+            serde_json::from_str(&options).unwrap();
+        for p in &mut catalog.providers.providers {
+            if let Some(fields) = routes.remove(&p.id) {
+                assert!(
+                    fields
+                        .keys()
+                        .all(|k| matches!(k.as_str(), "maxConcurrency" | "fallback"))
+                );
+                p.routing = fields;
+            }
+        }
+        assert!(routes.is_empty());
+        let socket = tokio::net::TcpListener::bind(listen).await.unwrap();
+        let app = router(catalog)
+            .unwrap()
+            .into_make_service_with_connect_info::<SocketAddr>();
+        // The runner owns the only writer. EOF also handles abrupt parent exit.
+        let parent =
+            tokio::task::spawn_blocking(|| std::io::Read::read(&mut std::io::stdin(), &mut [0]));
+        tokio::select! {
+            _ = parent => (),
+            result = axum::serve(socket, app) => result.unwrap(),
+        }
+        return;
+    }
     let proxy: SocketAddr = env::var("MOEPIE_FIXTURE_PROXY").unwrap().parse().unwrap();
-    assert!(listen.ip().is_loopback() && proxy.ip().is_loopback());
-    let catalog = GatewayConfig::load(std::path::Path::new("gateway.json")).unwrap();
+    assert!(proxy.ip().is_loopback());
     let client = Client::builder()
         .redirect(redirect::Policy::none())
         .no_proxy()

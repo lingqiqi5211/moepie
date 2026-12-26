@@ -34,9 +34,9 @@ separate runner test checks that 256 KiB of diagnostics cannot block exit.
 
 ## What the test counts
 
-`gateway_contract` is **one** Rust integration test. The reference runs 473
-scenarios (392 shared and 81 reference only). The workspace CLI and gateway fixture run the same
-392 and 393 local checks, plus one SIGTERM check on Unix. Each scenario is
+`gateway_contract` is **one** Rust integration test. The reference runs 485
+scenarios (404 shared and 81 reference only). The workspace CLI and gateway fixture run the same
+404 and 393 local checks, plus one SIGTERM check on Unix. Each scenario is
 recorded once after its assertions.
 Readiness polls, retries, individual stream frames and assertions do not count
 as additional scenarios. Paths in the tables refer to `internal/gateway/` at
@@ -51,6 +51,7 @@ the pinned revision unless noted.
 | Identity, catalog, single model and missing routes | 10 | `gateway_test.go` (`TestModelsList`, `TestErrorsAndUnknownModel`) |
 | Invalid payloads, origins, host, forwarding headers and guard order | 27 | `cors_test.go`, `lan_rebind_test.go`, `lan_proxy_test.go`, `lan_test.go` |
 | Chat requests, credentials, opaque arguments and model names | 6 | `gateway_test.go` (`TestPassthroughRewritesModel`, `TestChatPassthroughSendsDeveloperAsSystem`) |
+| Waiting for headers (four protocols, streaming and buffered), queuing, delayed 500 with and without fallback, immediate 429 | 12 | `fallback.go`, `queue_keepalive_test.go`, `quiet_keepalive_test.go` |
 | Streaming Chat, first event before completion and final bytes | 1 | `gateway.go` passthrough |
 | CLI JSON with absent, form or plain text media type | 3 | Captured 0.1.17 requests on both Chat paths |
 | Late model and JSON without a media type | 2 | `gateway.go` and captured replies |
@@ -86,6 +87,16 @@ the pinned revision unless noted.
 | Six signed Gemini calls over two turns and a native cut | 7 | `reasoning_state_gemini_test.go`, `gemini_relay_cut_test.go` |
 | Inline and stored Gemini IDs from four clients sent to Chat, Responses and Messages | 24 | `gateway.go`, `gemini_signature.go` |
 | Gemini invalid bodies, required tools, JPEG result, generation options and parallel calls | 8 | `gateway_test.go`, `required_tools_test.go`, `gemini_function_parts_test.go`, `gemini_gen_config_test.go`, `gemini_pending_call_test.go` |
+
+[Waiting checks](tests/baseline/wait.rs) run concurrently against separate
+loopback upstreams. Chat, Responses and Messages streams must deliver headers
+and a comment before the upstream responds. The test holds the upstream for
+at least eight seconds and until the second comment arrives, allowing for
+the reference's one-second polling interval. Gemini streams and buffered
+requests must stay silent down to the first HTTP byte. The workspace uses
+its CLI for ten cases. For queueing and fallback, the existing gateway test
+process supplies `maxConcurrency` and `fallback`, which `serve --config`
+cannot read. It uses the normal router and exits when the runner closes stdin.
 
 [Written tools](tests/translation/written.rs) adds two workspace checks for
 a large Chat JSON body and a Responses failure after a partial marker.
