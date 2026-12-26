@@ -184,6 +184,8 @@ fn provider_fields_and_controls_keep_stable_ids_and_reject_partial_edits() {
 }
 #[path = "catalog/server.rs"]
 mod server;
+#[path = "cli_manage/picks.rs"]
+mod picks;
 #[path = "cli_manage/streams.rs"]
 mod streams;
 

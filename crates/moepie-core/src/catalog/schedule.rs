@@ -197,6 +197,62 @@ impl Discovery {
         Ok(out)
     }
 }
+impl super::Snapshot {
+    /// Reconcile an explicit user selection before saving it with the old
+    /// revision. A refresh suspends missing picks and must not use this path.
+    pub fn save_picks(
+        &self,
+        old: &ProviderSettings,
+        next: &mut ProviderSettings,
+    ) -> Result<(), ProviderError> {
+        if next.models.is_empty() {
+            // Even if the last pick had already disappeared, an explicit
+            // none/all/best replaces it and cancels automatic restoration.
+            next.discovery.remove("delisted");
+            next.discovery.remove("pickedFrom");
+            return Ok(());
+        }
+        let listing = self.listing(&old.id);
+        let unchanged = old.models == next.models
+            && listing.is_none_or(|list| {
+                list.exposed
+                    .iter()
+                    .all(|e| next.models.contains(&e.model.id))
+            });
+        if unchanged {
+            return Ok(());
+        }
+        let previous = Discovery::read(old).map_err(|_| ProviderError::Invalid)?;
+        let mut gone = previous.delisted;
+        gone.retain(|id| !next.models.contains(id));
+        let mut from: Vec<_> = listing
+            .into_iter()
+            .flat_map(|list| &list.available)
+            .map(|e| e.model.id.clone())
+            .collect();
+        if gone.is_empty() {
+            next.discovery.remove("delisted");
+        } else {
+            write(next, "delisted", gone)?;
+            // A shortened list cannot tell us which absent models the user
+            // had explicitly left out when they last made a selection.
+            if !from.is_empty() {
+                for id in previous.picked_from.unwrap_or_default() {
+                    if !from.contains(&id) {
+                        from.push(id);
+                    }
+                }
+            }
+        }
+        if from.is_empty() {
+            next.discovery.remove("pickedFrom");
+        } else {
+            write(next, "pickedFrom", from)?;
+        }
+        Ok(())
+    }
+}
+
 impl Refresh {
     /// Apply changes to the exact record used for this request. Never overwrite
     /// a manual edit, a broken configuration or an explicit header choice.

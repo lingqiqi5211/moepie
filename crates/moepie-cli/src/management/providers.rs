@@ -251,7 +251,11 @@ pub(super) fn announce(ctx: &Context<'_>, id: &str) -> String {
         None => "! Provider changed after saving\n".into(),
     }
 }
-fn picks(ctx: &Context<'_>, p: &mut Provider, args: &[String]) -> io::Result<()> {
+fn picks(
+    catalog: &moepie_core::catalog::Snapshot,
+    p: &mut Provider,
+    args: &[String],
+) -> io::Result<()> {
     let mode = if args.len() == 1 {
         args[0].as_str()
     } else {
@@ -266,10 +270,12 @@ fn picks(ctx: &Context<'_>, p: &mut Provider, args: &[String]) -> io::Result<()>
         if !args.iter().all(edit) {
             return Err(invalid());
         }
-        if p.models.is_empty()
-            && let Some(l) = ctx.frame()?.generation.catalog.listing(&p.id)
-        {
-            p.models = l.exposed.iter().map(|e| e.model.id.clone()).collect();
+        if let Some(list) = catalog.listing(&p.id) {
+            for row in &list.exposed {
+                if !p.models.contains(&row.model.id) {
+                    p.models.push(row.model.id.clone());
+                }
+            }
         }
         let prefix = format!("{}/", p.id);
         for word in args {
@@ -357,12 +363,28 @@ pub(super) fn run(ctx: &Context<'_>, words: &[String]) -> io::Result<String> {
         }
         ("models" | "refresh" | "fetch", []) => return network::refresh(ctx, old),
         ("models", _) => {
-            picks(ctx, &mut p, args)?;
+            let frame = ctx.frame()?;
+            let catalog = &frame.generation.catalog;
+            picks(catalog, &mut p, args)?;
+            catalog.save_picks(old, &mut p).map_err(error)?;
             changed(old, &p, args) + &show(&p)
         }
         ("fallback", _) => fallback(ctx, &mut p, args)?,
         ("set", [_, ..]) => {
-            if let Some(value) = fields::apply(&mut p, args)? {
+            let icon = fields::apply(&mut p, args)?;
+            if args.iter().any(|s| {
+                s.split_once('=')
+                    .is_some_and(|(k, _)| k.eq_ignore_ascii_case("models"))
+            }) {
+                p.discovery.remove("noModels");
+                p.discovery.remove("bestInFamily");
+                ctx.frame()?
+                    .generation
+                    .catalog
+                    .save_picks(old, &mut p)
+                    .map_err(error)?;
+            }
+            if let Some(value) = icon {
                 p.select_icon(&ctx.root.join("v2"), value).map_err(error)?;
             }
             let mut msg = format!("✓ saved {} ({})\n", safe(&p.name), p.id);
