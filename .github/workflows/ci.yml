@@ -92,6 +92,8 @@ jobs:
           cat > "$ROOT/work/test.sh" <<'EOF'
           set -euo pipefail
           export PATH="/opt/rust/bin:$PATH" TMPDIR=/tmp CARGO_HOME=/work/cargo CARGO_TARGET_DIR=/work/target CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0
+          SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
+          export SDKROOT
           cd /work/workspace
           sw_vers
           rustc --version --verbose
