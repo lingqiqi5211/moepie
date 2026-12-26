@@ -67,6 +67,10 @@ impl Translation {
         }
     }
 
+    /// Set the advertised model before encoding an observed upstream reply.
+    pub fn set_model(&mut self, model: &str) {
+        self.encoder.model = model.to_owned();
+    }
     pub fn with_repairs(mut self, repairs: Repairs) -> Self {
         self.decoder.repairs = repairs;
         self

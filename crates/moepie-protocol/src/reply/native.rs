@@ -63,6 +63,7 @@ pub struct Responses {
     frames: sse::Frames,
     repairs: super::Repairs,
     model: Vec<u8>,
+    keep_vendor: bool,
     pending: Option<(Vec<u8>, Value)>,
     complete: bool,
     id: String,
@@ -76,6 +77,7 @@ impl Responses {
             frames: sse::Frames::default(),
             repairs: Default::default(),
             model: serde_json::to_vec(model).expect("JSON string"),
+            keep_vendor: false,
             pending: None,
             complete: false,
             id: String::new(),
@@ -87,6 +89,9 @@ impl Responses {
     pub fn with_repairs(mut self, repairs: super::Repairs) -> Self {
         self.repairs = repairs;
         self
+    }
+    pub fn keep_vendor(&mut self) {
+        self.keep_vendor = true;
     }
     pub fn with_identity(mut self, id: &str, created: u64) -> Self {
         self.id = format!("resp_{id}");
@@ -124,7 +129,11 @@ impl Responses {
         if bytes.len() > LIMIT {
             return Err(Error::Limit);
         }
-        let patched = patch(bytes, false, &self.model);
+        let patched = if self.keep_vendor {
+            bytes.to_vec()
+        } else {
+            patch(bytes, false, &self.model)
+        };
         let mut v = super::object(&patched)?;
         Ok(if self.repairs.output(&mut v, &self.id) | phases(&mut v) {
             v.to_string().into_bytes()
@@ -200,11 +209,14 @@ impl Responses {
                 self.pending = Some((record.to_vec(), v));
             } else if v["response"].is_object() {
                 let patched = if (self.complete && phases(&mut v["response"])) || changed {
-                    if v["response"]["model"].is_string() {
+                    if !self.keep_vendor && v["response"]["model"].is_string() {
                         v["response"]["model"] =
                             serde_json::from_slice(&self.model).expect("JSON string");
                     }
                     v.to_string().into_bytes()
+                } else if self.keep_vendor {
+                    write(out, record, None);
+                    return Ok(self.complete);
                 } else {
                     patch(&data, true, &self.model)
                 };

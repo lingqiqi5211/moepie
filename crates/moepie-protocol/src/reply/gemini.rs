@@ -75,7 +75,10 @@ impl State {
             serde_json::from_str::<Fields>(c.get())
                 .is_ok_and(|f| !field(&f, "finishReason").is_empty())
         });
-        Ok(fields.get("modelVersion").map(|m| span(data, m)))
+        Ok(fields
+            .get("modelVersion")
+            .filter(|_| !self.model.is_empty())
+            .map(|m| span(data, m)))
     }
     fn end(&self) -> Result<(), Error> {
         if self.candidate && !self.stopped {
@@ -97,6 +100,9 @@ impl Gemini {
                 ..Default::default()
             },
         }
+    }
+    pub fn keep_vendor(&mut self) {
+        self.state.model.clear();
     }
     pub fn whole(&mut self, data: &[u8]) -> Result<Vec<u8>, Error> {
         if data.len() > LIMIT {

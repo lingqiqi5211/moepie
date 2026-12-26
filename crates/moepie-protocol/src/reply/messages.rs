@@ -48,9 +48,10 @@ fn patch(raw: &str, model: &str, whole: bool) -> Option<String> {
     }
     let after = changed.as_deref().unwrap_or(raw);
     let fields: Fields = serde_json::from_str(after).ok()?;
-    if let Some(m) = fields
-        .get("model")
-        .filter(|s| s.get().starts_with('"') && s.get() != model)
+    if !model.is_empty()
+        && let Some(m) = fields
+            .get("model")
+            .filter(|s| s.get().starts_with('"') && s.get() != model)
     {
         return Some(replace(after, m, model));
     }
@@ -72,6 +73,9 @@ impl Messages {
             repairs: Default::default(),
             complete: false,
         }
+    }
+    pub fn keep_vendor(&mut self) {
+        self.model.clear();
     }
     pub fn with_repairs(mut self, repairs: super::Repairs) -> Self {
         self.repairs = repairs;

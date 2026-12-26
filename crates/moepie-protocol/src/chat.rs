@@ -274,6 +274,9 @@ impl Reply {
         self.repairs = repairs;
         self
     }
+    pub fn keep_vendor(&mut self) {
+        self.model.clear();
+    }
     pub fn into_json(mut self) -> Self {
         self.json = Some(JsonModel::default());
         self
@@ -390,7 +393,11 @@ impl Reply {
 
     pub fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
         if let Some(json) = &mut self.json {
-            return json.push(chunk, &self.model);
+            return if self.model.is_empty() {
+                chunk.to_vec()
+            } else {
+                json.push(chunk, &self.model)
+            };
         }
         let mut out = Vec::new();
         for line in chunk.split_inclusive(|&b| b == b'\n') {
@@ -467,7 +474,8 @@ impl Reply {
                 line = &repaired;
             }
         }
-        if let Some(json) = line.strip_prefix(b"data:")
+        if !self.model.is_empty()
+            && let Some(json) = line.strip_prefix(b"data:")
             && json.trim_ascii_start().first() == Some(&b'{')
             && let Some(value) = top_level(json, "model")
                 .value

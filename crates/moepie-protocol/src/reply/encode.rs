@@ -18,7 +18,7 @@ pub(super) struct Encoder {
     client: Protocol,
     gemini: gemini::State,
     stream: bool,
-    model: String,
+    pub(super) model: String,
     id: String,
     created: u64,
     seq: u64,
