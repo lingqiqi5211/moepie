@@ -324,17 +324,20 @@ pub(crate) fn filtered(
         (mode, expand::setting(p, "routing"))
     };
     work.finish(&mut result);
+    let had_routes = !result.order.is_empty();
+    result.order.retain(&eligible);
+    result.unlisted.retain(&eligible);
+    let removed_all = had_routes && result.order.is_empty();
+    work.filter_owners(&eligible);
     apply_affinity(&mut work, scheduler, &mut result, (&mode, &routing), root);
     if result.order.is_empty() {
+        if removed_all {
+            return Err(explain::error(400, "no compatible route for this input").into());
+        }
         return Err(work.refusal(&name, result.left).into());
     }
     if let Some((group, members)) = root {
         rules::apply(&mut result, group, members, &work)?;
-    }
-    result.order.retain(&eligible);
-    result.unlisted.retain(&eligible);
-    if result.order.is_empty() {
-        return Err(explain::error(400, "no compatible route for this input").into());
     }
     let pin = ask.pin.trim();
     if !pin.is_empty() {

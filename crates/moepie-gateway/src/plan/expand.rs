@@ -630,6 +630,10 @@ impl<'a> Expansion<'a> {
         result.left = std::mem::take(&mut self.output.left);
         result.unlisted = std::mem::take(&mut self.output.unlisted);
     }
+    pub fn filter_owners(&mut self, eligible: impl Fn(&Candidate) -> bool) {
+        self.output.capped.retain(&eligible);
+        self.output.held.retain(eligible);
+    }
     pub fn strict(&mut self, result: &mut Plan) {
         let Some(owner) = self.owner.as_ref() else {
             return;

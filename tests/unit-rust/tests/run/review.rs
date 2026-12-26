@@ -153,3 +153,25 @@ async fn compact_rule_leaves_the_owner_alone() {
     assert_eq!(r.keys(), ["a1", "b1", "b1", "b1", "a1"]);
     r.idle();
 }
+
+#[tokio::test]
+async fn strict_owner_is_filtered_before_affinity() {
+    let r = Rig::configured(&[OK; 3], |p| p[0].name = "logins".into(), false).await;
+    for excluded in [false, true, false] {
+        let mut body = request("strict");
+        if excluded {
+            body["fixture_evidence"] = "checkpoint".into();
+        }
+        let v = r
+            .client
+            .post(format!("{}{CHAT}", r.url))
+            .header("x-claude-code-session-id", "lead")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(v.status(), 200, "{}", v.text().await.unwrap());
+    }
+    assert_eq!(r.keys(), ["a1", "b1", "b1"]);
+    r.idle();
+}
