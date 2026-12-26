@@ -11,7 +11,7 @@ The host supplies credentials, resolved account settings, clock and evidence.
 | `sealedTaskError`, `sealedWayOut`, `canSeal`, `sealedReader`, `sealedReaders`, `leadProvider`, `loggedAnswers`, `loggedAnswerers`, `leadFirst` | `codex/seals.rs` evaluates the recorded lead and thread, using protocol `reads_agent`. The host looks up evidence by authenticated scope. Planning applies the predicate to every lane before pins. |
 | `compactSigninHeld`, `compactHeldError`, `sealedCompactHeldError`, `compactOn`, `codexSealedFor`, `sealedCompact` | `codex/seals.rs` and `codex/compact.rs` check writer and reader identity. The host supplies current holds and a restricted plan. |
 | native_compaction.go `compactionTriggerIn`, `sealedCompactions`, `carriesCompaction`, `compactsNatively`, `nativeCompactionFor`, `plannedCarrier`, `keepsCompaction` | `codex/seals.rs` and protocol compact input. Inspect the group and listed carriers without advancing rotation. |
-| `checkpointFor`, `checkpointOf`, `codexPoolCheckpoint`, `checkpointReaders`, `checkpointHeld`, `compactionCarriers`, `keepCandidates`, `compactionWho`, `checkpointError`, `checkpointGone`, `checkpointNotRouted`, `carrierError` | `codex/seals.rs` matches exact writer or account pool, including unlisted writers. No fallback outside caller restrictions. |
+| `checkpointFor`, `checkpointOf`, `codexPoolCheckpoint`, `checkpointReaders`, `checkpointHeld`, `compactionCarriers`, `keepCandidates`, `compactionWho`, `checkpointError`, `checkpointGone`, `checkpointNotRouted`, `carrierError` | `codex/seals.rs` checks the newest checkpoint with a known writer. Restrict to that writer or its Codex pool, including unlisted writers. Unknown checkpoints alone impose no reader or native-compaction requirement. Triggers still need a carrier. |
 | `checkpointsPath`, `checkpointKey`, `wroteCheckpoint`, `saveCheckpoints`, recorder `Header`, `WriteHeader`, `Unwrap`, `Write`, `Flush`, `sealed` | Return checkpoint evidence after a complete response. Persistence belongs to the account host, stream observation to the runner integration. No credential or checkpoint files here. |
 | codex_backend.go `codexUpstream`, `codexUpstreamOn`, `codexHeader`, `hopHeader`, `copyHeaders`, `codexRelayedAccount`, provider/codex_request.go sign and session headers, provider/codex_zstd.go `CodexCompressed`, `codexTurnURL` | `codex/upstream.rs` prepares the authenticated request, retains plaintext, uses the listener socket transport and the same HTTP policy. `codex/limits` observes replies. |
 | `relayOnCredits`, `codexBusy`, `codexFallsBack`, `codexFallBack`, `handedOnOf`, `fallbacksOnly`, `codexServed`, `codexKeyRefused`, `droppedUnanswered`, `codexUnreached`, `codexFailedEmpty`, `codexWho`, `codexSaidNothing`, `codexStreamCut`, `routeOf` | Runner integration and 5d-6 consume original status, errors and byte counts. Existing plan, hold, outage, retry, record and delivery own these decisions. Login refresh and credits belong to T2. |
@@ -25,6 +25,26 @@ For item rewriting, ID normalization, third-party field removal, Google thinking
 and socket lifecycle see `codex-coverage.md`, `code-assist-coverage.md` and
 `codex-socket-coverage.md`. Image resizing is T2-2. Title, memory, summary model
 selection, desktop lists and subagent model changes are T4-1.
+
+## Account adapter regressions and integration
+
+| Review | Test and contract |
+| --- | --- |
+| 1 | `seals::checkpoints`, `latest_known_writer` cover missing writers, newer unknown seals, conflicting writers and older triggers. The lookup stops at the first known writer in reverse order. |
+| 2, 5 | `seals::message_only_changes_the_sealed_part`, `message_before_checkpoint_and_trigger` cover `withoutSealedMessages`. With no agent reader, call `without_reader`, then inspect the result again before checking the writer and trigger. The notice follows the protocol wording. Every byte outside encrypted MESSAGE parts stays unchanged. Unreadable tasks still fail. |
+| 3 | `replacing_login_drops_only_account_state` checks same-login passthrough and re-signing. Deliberately stricter than `codexUpstreamOn`, re-signing drops login-bound credentials, attestation and turn state using the shared Codex header policy. |
+| 4 | `compact::last_checkpoint_across_both_sources` checks the last native checkpoint across item and completion events. Summary output keeps the legacy `compactReply` preference for done items. |
+| 6, 9 | `models::denial_keeps_only_content_type`, `vendor_compaction_threshold` check denial headers and vendor metadata. Pass `Window::Configured` for an explicit global threshold and `Window::Default` otherwise. A model override wins. |
+| 7, 8 | `compact::plain_error_body`, `short_plain_reply_falls_back_locally`, `empty_error_shapes`, `whole_unfinished_is_not_a_cut_stream` cover API error text and distinguish a missing summary from a truncated stream. |
+| 10, 11 | `relay_rejects_ambiguous_paths` and `google::vertex_paths` check encoded separators, control characters and address errors. The relay deliberately rejects ambiguous paths before signing. Escapes in query values remain valid. |
+| 12 | `compact::native_limit` checks `collect(response, mode)` at the cap and one byte over. Native and own compact replies allow 64 MiB, summaries 32 MiB. The adapter rejects oversize replies before delivery, unlike the old native observer which stopped recording and kept forwarding. |
+
+The visible catalog builder owns duplicate labels (`provider.codexApart`). It
+needs all listed rows to choose the provider or full ID for `Apart`. T4-1 owns
+rendering that suffix in the Codex picker only (`shownName`), the DeepSeek
+`multi_agent_version` default of `v2` when unset, and `agentsEffort` for Ultra
+models whose own entry supplies a supported effort. None of these client
+features is applied by the single-row adapter.
 
 ## Legacy tests
 
@@ -166,7 +186,7 @@ snapshot, including resolved tiers, per-key usage order and picks, as input.
 | `codex_zstd` | `CodexAccountTextTurnGoesZstd`, `CodexTurnAskedAgainGoesZstdAgain` | account_headers_and_body + http_only_uses_same_request |
 | `codex_zstd` | `CodexRelayedTextTurnGoesZstd`, `CodexCompactAndAPIKeyStayPlain` | native_and_api |
 | `codex_zstd` | `KeyProviderTurnStaysPlain`, `CodexResetJudgedByTheBytesSent` | W (delivery and accounting) |
-| `foreign_compaction` | `ForeignCompactionToGrok` | codex_compact::portable_summaries_and_foreign_reasoning |
+| `foreign_compaction` | `ForeignCompactionToGrok` | seals::checkpoints + codex_compact::portable_summaries_and_foreign_reasoning + W (retry after refusal) |
 | `native_compaction` | `NativeCompactionPassesTheTrigger`, `NativeCompactionCopilot`, `CodexOwnModelCompactionHonoursTheToggle`, `NativeCompactionTriggerSummarisedWhenNoListedKeyCarriesIt`, `NativeCompactionTriggerThroughTheListedKeyThatCarriesIt` | seals::carriers + compact::local_turn_and_hold |
 | `native_compaction` | `NativeCompactionDecisionLeavesTheTurnsAlone` | seals::carriers + compact::local_turn_and_hold |
 | `native_compaction` | `NativeCompactionRefusalGoesBack` | compact::complete_native_only + W (delivery) |
