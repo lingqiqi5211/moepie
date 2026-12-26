@@ -211,7 +211,13 @@ impl Request {
                     prepared = next;
                     edits = Edits::start(self, c, &mut prepared, ask, &order.passing);
                 } else {
-                    f = self.classify_failure(c, vendor, f, (order, alive, ask.protocol));
+                    f = self.classify_failure(
+                        c,
+                        vendor,
+                        f,
+                        (order, alive, ask.protocol),
+                        prepared.delivery.translated(),
+                    );
                     if f.reason == Reason::Region
                         && let Some(pool) = &self.frame.network
                     {

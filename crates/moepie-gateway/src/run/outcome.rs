@@ -181,6 +181,7 @@ impl Request {
         vendor: Vendor,
         mut f: Failure,
         (order, alive, client): (&mut Order, &hold::KeepAlive, Protocol),
+        translated: bool,
     ) -> Failure {
         let now = self.now();
         let t = self.outage_target(c, vendor);
@@ -204,6 +205,18 @@ impl Request {
             let Some(mut d) = outage::classify(t, reply, &opts, table) else {
                 return;
             };
+            // The translator asked for events even for a buffered client. A
+            // whole JSON error (0.1.17's "did not stream") can move to the
+            // next lane, but neither a short retry nor a later round helps.
+            if translated
+                && f.in_band
+                && f.status == 502
+                && f.body.trim_ascii_start().starts_with(b"{")
+            {
+                d.passing = None;
+                d.busy = false;
+                d.plain = None;
+            }
             f.reason = d.reason;
             f.retryable = d.retryable || d.class != outage::FailureClass::Request;
             if !matches!(d.reason, Reason::Protection | Reason::Prompt) {

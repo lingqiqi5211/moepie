@@ -29,6 +29,8 @@ mod cases;
 mod continuing;
 #[path = "run/edges.rs"]
 mod edges;
+#[path = "run/first_error.rs"]
+mod first_error;
 #[path = "run/images.rs"]
 mod images;
 #[path = "run/ledger.rs"]
