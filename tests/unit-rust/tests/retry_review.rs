@@ -1,3 +1,5 @@
+#[path = "retry/conditions.rs"]
+mod conditions;
 #[path = "retry/envelopes.rs"]
 mod envelopes;
 #[path = "retry/explanations.rs"]

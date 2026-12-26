@@ -175,10 +175,7 @@ fn stated(s: &str, asked: u64, err: &Parsed) -> Option<u64> {
             err.issues
                 .iter()
                 .filter(|i| limit_field(&i.target()))
-                .filter_map(|i| {
-                    let t = i.text.to_ascii_lowercase();
-                    least(&t[..t.floor_char_boundary(120.min(t.len()))], asked)
-                }),
+                .filter_map(|i| least(&i.text.to_ascii_lowercase(), asked)),
         )
         .min()
 }

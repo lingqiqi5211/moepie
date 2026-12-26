@@ -190,22 +190,35 @@ pub(super) fn stream_for(err: &Parsed, e: &str, named: Option<u16>) -> bool {
     let Some(by_param) = targeted(err) else {
         return false;
     };
-    let s = err.text.to_ascii_lowercase();
     off(e)
         && matches!(err.status, 400 | 502)
         && named.is_none_or(|n| n == 400)
-        && levels(&s)
-        && denied(&s)
+        && level_denial(&err.text.to_ascii_lowercase(), e, by_param)
+}
+fn level_denial(s: &str, e: &str, by_param: bool) -> bool {
+    levels(s)
+        && denied(s)
         && (by_param
-            || names(&s)
+            || names(s)
             || s.replace(['.', ' ', '_', '-'], "")
                 .contains("thinkinglevel")
             || s.contains("thinking mode")
-            || mentions(&s, e))
+            || mentions(s, e))
 }
 pub(super) fn refuses_off(err: &Parsed) -> bool {
+    let Some(by_param) = targeted(err) else {
+        return false;
+    };
     let s = err.text.to_ascii_lowercase();
-    targeted(err).is_some() && (levels(&s) || always(&s) || required(&s))
+    always(&s)
+        || required(&s)
+        || needs_enabled(&s)
+        || gemini(&s, "none")
+        || level_denial(&s, "none", by_param)
+        || levels(&s)
+            && ["expected one of", "invalid option: expected one of"]
+                .iter()
+                .any(|prefix| s.trim_start().starts_with(prefix))
 }
 fn always(s: &str) -> bool {
     [

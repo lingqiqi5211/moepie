@@ -185,7 +185,10 @@ fn edits(r: Route<'_>, sent: Sent<'_>, err: &Parsed, v: &mut Value, d: &mut Deci
             d.on_success.push(Fact::NoUpdates);
             return;
         }
-        if wire == Protocol::Chat && effort::tools(v, &sent, msg, d) {
+        if wire == Protocol::Chat
+            && (d.next.tool_fallback && v["reasoning_effort"] == "none"
+                || effort::tools(v, &sent, msg, d))
+        {
             return;
         }
         d.now = effort::correct(v, wire, err, &sent, &mut d.replay);
