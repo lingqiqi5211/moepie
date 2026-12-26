@@ -165,11 +165,7 @@ impl Seen {
             && (!record.key.lan || self.sharing == 1)
     }
     fn deny(&mut self, index: usize, secret: String) -> Option<Record> {
-        // Custom keys must remain *known* to local requests. A missing record
-        // could turn a rejected credential into a keyless local request.
-        if !self.secrets.remove(&secret) {
-            return None;
-        }
+        // Keep custom keys known so they cannot become keyless local requests.
         let mut id = format!("disabled-{index}");
         while !self.ids.insert(id.clone()) {
             id.push('-');
@@ -247,8 +243,20 @@ pub(super) fn convert(
                 item.raw,
                 "ambiguous key, invalid or unknown restriction",
             );
+            if item.secrets.is_empty() {
+                out.notes.push(format!(
+                    "caller #{i}: cannot store disabled key (missing or non-string secret)."
+                ));
+            }
             for secret in item.secrets {
-                records.extend(seen.deny(i, secret));
+                if !seen.secrets.remove(&secret) {
+                    continue; // Already reserved by another occurrence.
+                }
+                if let Some(disabled) = seen.deny(i, secret) {
+                    records.push(disabled);
+                } else {
+                    out.notes.push(format!("caller #{i}: cannot store disabled key (empty secret or bytes outside printable non-space ASCII)."));
+                }
             }
         }
     }

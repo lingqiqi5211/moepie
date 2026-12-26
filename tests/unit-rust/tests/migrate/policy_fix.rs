@@ -284,6 +284,41 @@ fn group_envelope_case_and_duplicates() {
     assert_eq!(cfg.auto_group_skip, ["west"]);
 }
 #[test]
+fn privacy_warning_for_partial_configuration() {
+    for raw in [
+        r#"{"redactPersonal":true}"#,
+        r#"{"redactWords":["synthetic-private"]}"#,
+        r#"{"redactWords":[],"redactPersonal":false}"#,
+    ] {
+        run_file("settings.json", raw, |_, report| {
+            assert_eq!(
+                report.contains("no redaction engine"),
+                !raw.contains("false")
+            );
+            assert!(!report.contains("synthetic-private"));
+        });
+    }
+}
+#[test]
+fn unrepresentable_secret_reported_privately() {
+    run_file(
+        "caller-keys.json",
+        r#"[{"id":"bad","secret":"synthetic space"},{"id":"x"},{"id":"y","secret":"synthetic-z","extra":1},{"id":"y","secret":"synthetic-z"}]"#,
+        |root, report| {
+            assert!(
+                report.contains("caller #0: cannot store disabled key (empty secret")
+                    && report.contains("caller #1: cannot store disabled key (missing")
+                    && report.matches("cannot store disabled key").count() == 2,
+                "{report}"
+            );
+            assert!(!report.contains("synthetic"));
+            let stored = keyring(root).list().unwrap().keys;
+            assert_eq!(stored.len(), 1);
+            assert!(stored[0].off);
+        },
+    );
+}
+#[test]
 fn custom_wins_over_hidden() {
     let mut groups = [
         json!({"id":"auto-m","hidden":true}),

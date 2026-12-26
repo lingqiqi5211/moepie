@@ -71,7 +71,10 @@ fn project(old: &provider::Object, notes: &mut Vec<String>) -> Result<GatewaySet
     settings.classify_timeout = settings.classify_timeout.clamp(0, 60);
     settings.group_first_token = settings.group_first_token.max(0);
     settings.group_patience = settings.group_patience.clamp(-1, 240);
-    if field("redact")?.is_some_and(|v| v != false) {
+    if field("redact")?.is_some_and(|v| v != false)
+        || field("redactPersonal")?.is_some_and(|v| v != false)
+        || field("redactWords")?.is_some_and(|v| v.as_array().is_none_or(|words| !words.is_empty()))
+    {
         notes.push("Privacy settings preserved. This gateway has no redaction engine yet.".into());
     }
     Ok(settings)
