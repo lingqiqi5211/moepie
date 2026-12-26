@@ -293,6 +293,42 @@ async fn drain_interrupts_a_wait_without_retrying() {
     r.idle();
 }
 #[tokio::test]
+async fn committed_error_opens_with_the_requested_model() {
+    for path in [CHAT, "/v1/messages"] {
+        let r = Rig::new(&[NINE, (400, "final error")]).await;
+        let _clock = frozen();
+        let mut body = request("b/m");
+        body["stream"] = true.into();
+        body["max_tokens"] = 32.into();
+        let post = r.client.post(format!("{}{path}", r.url)).json(&body);
+        let task = tokio::spawn(async move { post.send().await.unwrap() });
+        waiting(&r, 1).await;
+        advance(Duration::from_secs(3)).await;
+        let mut response = task.await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.chunk().await.unwrap().unwrap(), ": keepalive\n");
+        advance(Duration::from_secs(6)).await;
+        let body = response.text().await.unwrap();
+        let frames: Vec<Value> = body
+            .lines()
+            .filter_map(|s| s.strip_prefix("data: "))
+            .filter(|s| *s != "[DONE]")
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(frames.len(), 2, "{body}");
+        if path == CHAT {
+            assert_eq!(frames[0]["model"], "b/m");
+            assert_eq!(frames[0]["choices"][0]["delta"]["role"], "assistant");
+        } else {
+            assert_eq!(frames[0]["type"], "message_start");
+            assert_eq!(frames[0]["message"]["model"], "b/m");
+        }
+        assert_eq!(frames[1]["error"]["message"], "final error");
+        assert_eq!(r.keys(), ["b1", "b1"]);
+    }
+}
+
+#[tokio::test]
 async fn comment_commits_stream_and_error_stays_in_band() {
     let r = Rig::new(&[NINE, (400, "final error")]).await;
     let _clock = frozen();
