@@ -187,6 +187,12 @@ fn reply((code, text): Step) -> Response {
     if code == 503 && (text == "busy for nine" || text.contains("paid wait")) {
         r.headers_mut().insert("retry-after", 9.into());
     }
+    if text.contains("ignored wait seconds") {
+        r.headers_mut().insert("retry-after", 120.into());
+    }
+    if text.contains("ignored wait millis") {
+        r.headers_mut().insert("retry-after-ms", 120000.into());
+    }
     if text == "overloaded for thirty" {
         r.headers_mut().insert("retry-after", 30.into());
     }

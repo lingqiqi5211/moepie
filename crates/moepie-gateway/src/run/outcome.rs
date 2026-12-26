@@ -90,7 +90,13 @@ pub(super) fn target(c: &Candidate, vendor: Vendor) -> outage::Target<'_> {
     t
 }
 impl Request {
-    pub(super) fn failure(&self, f: hold::Failure, p: &Provider, client: Protocol) -> Failure {
+    pub(super) fn failure(&self, mut f: hold::Failure, p: &Provider, client: Protocol) -> Failure {
+        // Only an HTTP rejection carries retry advice. A successful envelope
+        // can contain its own error, independent of the HTTP response delay.
+        if f.status < 400 {
+            f.headers.remove(RETRY_AFTER);
+            f.headers.remove("retry-after-ms");
+        }
         let mut reply = crate::diagnostics::held(&f, p, client);
         if f.kind == Failed::StreamError
             && f.effective_status == 502

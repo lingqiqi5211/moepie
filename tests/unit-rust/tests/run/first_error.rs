@@ -56,3 +56,17 @@ async fn translated_temporary_http_and_sse_errors_still_retry() {
         );
     }
 }
+
+#[tokio::test]
+async fn temporary_error_in_http_200_ignores_http_retry_delay() {
+    for first in [
+        r#"{"error":{"message":"ignored wait seconds"}}"#,
+        "data: {\"error\":\"ignored wait millis\"}\n\n",
+    ] {
+        let r = Rig::new(&[(200, first), OK]).await;
+        let reply = passing::delayed(&r, request("b/m"), &[(1, 1)]).await;
+        assert_eq!(r.keys(), ["b1", "b1"]);
+        assert_eq!(reply.status(), 200);
+        assert!(!reply.headers().contains_key("retry-after"));
+    }
+}
