@@ -28,7 +28,7 @@ use tokio::{
     net::TcpStream,
     sync::{mpsc, oneshot},
     task::JoinHandle,
-    time::{Instant, pause, resume, sleep},
+    time::{pause, resume, sleep, timeout},
 };
 
 /// More than the socket buffers hold.
@@ -36,7 +36,7 @@ pub const LARGE: usize = 32 << 20;
 
 /// For real time only. A paused clock would jump to this timer.
 pub async fn within<T>(work: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(20), work)
+    timeout(Duration::from_secs(20), work)
         .await
         .expect("timed out")
 }
@@ -239,31 +239,20 @@ impl Client {
     }
 }
 
-/// Virtual time until the server closes the connection.
-pub async fn closes_after(client: &mut Client) -> Duration {
-    pause();
-    let from = Instant::now();
-    tokio::select! {
-        _ = client.rest() => (),
-        // A paused clock runs to the next timer before a socket that is ready
-        // is looked at, so there is always one close by. Two hours at most.
-        () = async {
-            for _ in 0..14_400 {
-                sleep(Duration::from_millis(500)).await;
-            }
-        } => (),
-    }
-    let took = from.elapsed();
-    resume();
-    took
+/// The server closes the connection `seconds` from now. The clock is paused
+/// only between two looks at the socket. A paused one would run ahead while a
+/// close is still on its way to the client.
+pub async fn closes_after(client: &mut Client, seconds: u64) {
+    skip(seconds - 2).await;
+    let early = timeout(Duration::from_millis(50), client.rest()).await;
+    assert!(early.is_err(), "closed before {seconds} seconds");
+    skip(3).await;
+    within(client.rest()).await;
 }
-pub fn about(took: Duration, seconds: u64) {
-    let slack = Duration::from_secs(1);
-    let want = Duration::from_secs(seconds);
-    assert!(
-        (want.saturating_sub(slack)..=want + slack).contains(&took),
-        "{took:?}"
-    );
+pub async fn skip(seconds: u64) {
+    pause();
+    sleep(Duration::from_secs(seconds)).await;
+    resume();
 }
 
 pub async fn quick(at: SocketAddr) -> String {

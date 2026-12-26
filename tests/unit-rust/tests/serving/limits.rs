@@ -1,10 +1,5 @@
-//! How long a connection may stay quiet. The clock is paused only while the
-//! network has nothing left to deliver, or it would run ahead of the socket.
+//! How long a connection may stay quiet, on a clock that skips ahead.
 use crate::support::*;
-use std::time::Duration;
-use tokio::time::{pause, resume, sleep};
-
-const SECOND: Duration = Duration::from_secs(1);
 
 #[tokio::test]
 async fn headers_have_half_a_minute() {
@@ -15,8 +10,8 @@ async fn headers_have_half_a_minute() {
     slow.send("GET / HTTP/1.1\r\n").await;
     // Both have been taken by now.
     within(quick(server.at)).await;
-    about(closes_after(&mut silent).await, 30);
-    about(closes_after(&mut slow).await, 0);
+    closes_after(&mut silent, 30).await;
+    within(slow.rest()).await;
     assert_eq!(app.count(), 1);
 }
 
@@ -26,11 +21,9 @@ async fn a_kept_connection_may_rest_for_five_minutes() {
     let server = Running::start(&app, options());
     let mut client = Client::to(server.at).await;
     within(client.get("/")).await;
-    pause();
-    sleep(SECOND * 280).await;
-    resume();
+    skip(280).await;
     assert_eq!(within(client.get("/")).await.body, "a");
-    about(closes_after(&mut client).await, 300);
+    closes_after(&mut client, 300).await;
 }
 
 #[tokio::test]
@@ -41,7 +34,7 @@ async fn the_next_request_has_half_a_minute_once_it_begins() {
     within(client.get("/")).await;
     client.send("GET / HTTP/1.1\r\n").await;
     within(quick(server.at)).await;
-    about(closes_after(&mut client).await, 30);
+    closes_after(&mut client, 30).await;
 }
 
 #[tokio::test]
@@ -52,14 +45,12 @@ async fn a_reply_has_no_limit_of_its_own() {
     client.ask("/stream").await;
     client.until("first").await;
     let stream = streams.recv().await.unwrap();
-    pause();
-    sleep(SECOND * 3600).await;
-    resume();
+    skip(3600).await;
     stream.send("last".into()).await.unwrap();
     drop(stream);
     within(client.until("last\r\n0\r\n\r\n")).await;
     // The five minutes start with its end.
-    about(closes_after(&mut client).await, 300);
+    closes_after(&mut client, 300).await;
 }
 
 #[tokio::test]
@@ -85,9 +76,7 @@ async fn a_slow_client_gets_the_whole_of_a_large_reply() {
     // The reply is one piece and has left the handler. Minutes pass while
     // the client takes a part of it now and then.
     for _ in 0..4 {
-        pause();
-        sleep(SECOND * 200).await;
-        resume();
+        skip(200).await;
         within(client.take(LARGE / 4)).await;
     }
 }

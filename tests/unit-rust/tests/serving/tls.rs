@@ -135,16 +135,16 @@ async fn quiet_and_stalled_clients_have_a_deadline() {
     let client = trusting(FIRST[0]);
     let url = format!("https://{}/", server.at);
     assert_eq!(within(fetch(&client, url)).await.unwrap(), "a");
-    about(closes_after(&mut silent).await, 10);
+    closes_after(&mut silent, 10).await;
     // A handshake that begins and never ends.
     let mut stalled = Client::to(server.at).await;
     stalled.send("\u{16}\u{3}\u{1}").await;
     assert_eq!(within(quick(server.at)).await, "a");
     // Its configuration is read on another thread before the wait begins.
     tokio::time::sleep(Duration::from_millis(200)).await;
-    about(closes_after(&mut stalled).await, 30);
+    closes_after(&mut stalled, 30).await;
     let (io, _admitted) = from_elsewhere(&tls).await;
-    about(closes_after(&mut Client::on(io)).await, 30);
+    closes_after(&mut Client::on(io), 30).await;
 }
 
 #[tokio::test]
