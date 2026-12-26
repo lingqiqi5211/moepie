@@ -22,6 +22,19 @@ pub(super) enum Once {
 }
 
 impl Replay {
+    // Like the original request body, these changes survive a new account,
+    // endpoint or delay. Other edits belong only to the current visit.
+    pub(crate) fn request_edit(&self) -> Option<Self> {
+        let once = match self.once {
+            Some(Once::Floor(n)) => Once::Floor(n),
+            Some(Once::Unseal(kind)) => Once::Unseal(kind),
+            _ => return None,
+        };
+        Some(Self {
+            once: Some(once),
+            ..Self::default()
+        })
+    }
     pub(crate) fn trial_none(&self) -> bool {
         matches!(&self.once, Some(Once::Effort(e)) if e=="none")
     }

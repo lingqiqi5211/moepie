@@ -247,12 +247,23 @@ pub fn prepare<'a>(
 }
 
 impl Budget {
-    pub(crate) fn returning(room: Option<u64>, plain: bool) -> Self {
-        Self {
+    pub(crate) fn returning(room: Option<u64>, plain: bool, prior: &[Replay]) -> Self {
+        let mut budget = Self {
             room: room.is_some(),
             plain,
             ..Self::default()
+        };
+        for edit in prior {
+            match edit.once {
+                Some(Once::Floor(_)) => budget.floor = true,
+                Some(Once::Unseal(kind)) => {
+                    budget.reasoning = true;
+                    budget.compaction |= matches!(kind, SealKind::Compaction);
+                }
+                _ => (),
+            }
         }
+        budget
     }
     pub fn attempts(self) -> u8 {
         self.tries

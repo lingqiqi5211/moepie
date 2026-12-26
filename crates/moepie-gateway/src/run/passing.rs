@@ -1,5 +1,6 @@
-//! One visit owns its edits. A delayed return is a fresh visit, retaining
-//! only the outer loop's room and update decisions for this account/model.
+//! One visit owns its edits. A delayed return is a fresh visit. Room and
+//! update decisions follow the account/model. Floors and removed seals follow
+//! the whole request.
 mod continuing;
 mod edits;
 use super::*;
@@ -54,6 +55,8 @@ pub(super) enum ResultOf<'a> {
 #[derive(Default)]
 pub(super) struct Passing {
     pub again: u32,
+    // At most one floor and two removals (reasoning, then compaction).
+    corrections: Vec<retry::Replay>,
     plain: Option<(String, String)>,
     room: Option<((String, String), u64)>,
 }

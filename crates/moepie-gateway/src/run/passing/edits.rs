@@ -56,7 +56,7 @@ impl Edits {
     ) -> Self {
         let (room, plain) = outer.prior(c);
         let mut edits = Self {
-            budget: retry::Budget::returning(room, plain),
+            budget: retry::Budget::returning(room, plain, &outer.corrections),
             ..Default::default()
         };
         let r = route(c, p.delivery.dest);
@@ -76,6 +76,13 @@ impl Edits {
             {
                 p.body = body.into();
                 p.delta = None;
+            }
+        }
+        for edit in outer.corrections.iter().filter_map(Replay::request_edit) {
+            if let Some((body, _)) = edit.apply(r, edits.sent(call, c, p)) {
+                p.body = body.into();
+                p.delta = None;
+                edits.accepted.push(edit);
             }
         }
         edits.learned(call, c, p);
@@ -240,6 +247,9 @@ impl Edits {
         }
         if d.on_success.contains(&Fact::NoUpdates) {
             outer.plain = Some(key(c));
+        }
+        if let Some(edit) = d.replay.request_edit() {
+            outer.corrections.push(edit);
         }
         self.accepted.push(d.replay);
         self.on_success.extend(d.on_success);

@@ -142,3 +142,81 @@ async fn group_resumes_cuts_but_never_an_in_band_error() {
         r.idle();
     }
 }
+
+#[tokio::test]
+async fn one_floor_across_delay_and_account_switch() {
+    let floor = (400, "max_tokens must be greater than 14");
+    for (model, next, key, last) in [
+        ("b/m", (503, "temporary failure"), "b1", floor),
+        ("a/m", DENY, "a2", floor),
+        (
+            "a/m",
+            DENY,
+            "a2",
+            (400, "max_tokens must be greater than 31"),
+        ),
+    ] {
+        let r = Rig::new(&[floor, next, last, OK]).await;
+        let mut body = request(model);
+        body["max_tokens"] = 1.into();
+        let reply = if next == DENY {
+            r.post(CHAT, body).await
+        } else {
+            passing::delayed(&r, body, &[(2, 1)]).await
+        };
+        assert_eq!(reply.status(), 400, "{model} {:?}", r.keys());
+        let seen = r.seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[2].0, key);
+        assert_eq!(
+            seen.iter()
+                .map(|(_, v)| v["max_tokens"].as_u64().unwrap())
+                .collect::<Vec<_>>(),
+            [1, 15, 15]
+        );
+    }
+}
+
+#[tokio::test]
+async fn constant_refusal_stops_after_the_last_effective_edit() {
+    let floor = (400, "max_tokens must be greater than 14");
+    let r = Rig::new(&[floor; 5]).await;
+    let mut body = request("b/m");
+    body["max_tokens"] = 1.into();
+    assert_eq!(r.post(CHAT, body).await.status(), 400);
+    assert_eq!(r.keys(), ["b1"; 2]);
+    let seal = (400, "invalid encrypted content");
+    let r = Rig::configured(
+        &[seal; 5],
+        |p| p[1].endpoints.responses = p[1].endpoints.chat.take(),
+        false,
+    )
+    .await;
+    let body = json!({"model":"b/m","input":[{"type":"reasoning","encrypted_content":"first"},{"type":"compaction","encrypted_content":"second"},{"role":"user","content":"hi"}]});
+    assert_eq!(r.post("/v1/responses", body).await.status(), 400);
+    assert_eq!(r.keys(), ["b1"; 3]);
+}
+
+#[tokio::test]
+async fn two_seal_removals_across_accounts() {
+    let seal = (400, "invalid encrypted content");
+    let r = Rig::configured(
+        &[seal, DENY, seal, seal, OK],
+        |p| p[0].endpoints.responses = p[0].endpoints.chat.take(),
+        false,
+    )
+    .await;
+    let body = json!({"model":"a/m","input":[{"type":"reasoning","encrypted_content":"first"},{"type":"compaction","encrypted_content":"second"},{"role":"user","content":"hi"}]});
+    let reply = r.post("/v1/responses", body).await;
+    assert_eq!(r.keys(), ["a1", "a1", "a2", "a2"]);
+    assert_eq!(reply.status(), 400);
+    let seen = r.seen.lock().unwrap();
+    assert_eq!(
+        seen.iter()
+            .map(|(_, v)| v["input"].as_array().unwrap().len())
+            .collect::<Vec<_>>(),
+        [3, 2, 2, 1]
+    );
+    assert_eq!(seen[2].1["input"][0]["type"], "compaction");
+    assert_eq!(seen[3].1["input"][0]["content"], "hi");
+}
