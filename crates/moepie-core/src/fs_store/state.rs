@@ -295,11 +295,17 @@ fn already_archived(path: &Path, bad: &[u8]) -> io::Result<bool> {
             .strip_prefix(name.as_encoded_bytes())
             .and_then(|suffix| std::str::from_utf8(suffix).ok())
             .is_some_and(|suffix| SUFFIX.is_match(suffix));
-        if !matches || !entry.file_type()?.is_file() {
+        if !matches || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
             continue;
         }
         let copy = entry.path();
-        if entry.metadata()?.len() == bad.len() as u64 && read(&copy)?.as_deref() == Some(bad) {
+        // An unreadable historical copy is not evidence of a match. Preserve
+        // the current damage separately when no readable equivalent exists.
+        if entry
+            .metadata()
+            .is_ok_and(|meta| meta.len() == bad.len() as u64)
+            && read(&copy).is_ok_and(|bytes| bytes.as_deref() == Some(bad))
+        {
             super::restrict_private(&copy)?;
             return Ok(true);
         }

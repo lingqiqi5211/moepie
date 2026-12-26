@@ -92,6 +92,42 @@ fn restore_rechecks_current_primary_and_backup_without_using_memory() {
 }
 
 #[test]
+fn inaccessible_archive_does_not_block_restoring_the_primary() {
+    let home = TestSandbox::new();
+    let cache = LiveCache::new(&home.path("db"), "sample");
+    let path = cache.path();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let good = br#"{"models":[{"id":"new"}],"fetchedAt":"1970-01-01T00:00:02Z"}"#;
+    fs::write(path.with_added_extension("bak"), good).unwrap();
+    fs::write(path, "{").unwrap();
+    let old = path.with_added_extension("bad-19700101-000000");
+    fs::write(&old, "[").unwrap();
+    #[cfg(windows)]
+    let _locked = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&old)
+            .unwrap()
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&old, fs::Permissions::from_mode(0)).unwrap();
+    }
+    cache.restore_backup().unwrap();
+    assert_eq!(fs::read(path).unwrap(), good);
+    let copies = fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains(".bad-") && e.path() != old)
+        .map(|e| fs::read(e.path()).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(copies, [b"{"]);
+}
+
+#[test]
 fn restoration_reuses_only_a_matching_private_archive_for_this_file() {
     let home = TestSandbox::new();
     let cache = LiveCache::new(&home.path("db"), "sample");
