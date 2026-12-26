@@ -1,6 +1,81 @@
 use super::*;
 
 #[test]
+fn manager_replies_distinguish_degraded_denied_and_unloaded() {
+    fixture(Os::Linux, |user, ops| {
+        let run = |s| daemon::run(user, action(s), Default::default());
+        ops.reply
+            .set(Some(("systemctl --user is-system-running", 1, "offline")));
+        assert!(
+            run("install")
+                .unwrap_err()
+                .to_string()
+                .contains("Cannot reach")
+        );
+        assert!(ops.entries.borrow().is_empty());
+        ops.reply.set(Some((
+            "systemctl --user is-system-running",
+            1,
+            "degraded\n",
+        )));
+        assert!(run("install").unwrap().contains("Service installed"));
+        ops.reply.set(Some(("systemctl --user start", 1, "secret")));
+        let err = run("start").unwrap_err().to_string();
+        assert!(err.contains("rejected") && !err.contains("secret"));
+    });
+    fixture(Os::Mac, |user, ops| {
+        ops.write(&daemon::file(user, "moepie"), "installed", Mode::Private)
+            .unwrap();
+        let run = |s| daemon::run(user, action(s), Default::default());
+        for code in [3, 113] {
+            ops.reply.set(Some(("launchctl print", code, "private")));
+            assert!(run("status").unwrap().contains("not loaded"));
+        }
+        ops.reply.set(Some(("launchctl print", 1, "private")));
+        assert!(run("start").unwrap_err().to_string().contains("rejected"));
+        assert!(!ops.history().contains("bootstrap"));
+    });
+}
+
+#[test]
+fn service_executable_and_tls_paths_round_trip_special_characters() {
+    for os in [Os::Linux, Os::Mac] {
+        fixture(os, |u, ops| {
+            let mut paths = u.paths.clone();
+            paths.program = paths.home.join("bin %$&<>\"' sep/moepie");
+            let user = User {
+                paths: &paths,
+                ..*u
+            };
+            let cert = "dir %$&<>\"' sep/cert.pem";
+            let key = "dir %$&<>\"' sep/key.pem";
+            let env = [
+                ("MAGPIE_TLS_CERT".to_owned(), cert.to_owned()),
+                ("MAGPIE_TLS_KEY".to_owned(), key.to_owned()),
+            ]
+            .into();
+            daemon::run(&user, action("install"), env).unwrap();
+            let path = daemon::file(&user, "moepie");
+            let before = ops.entry(&path);
+            assert!(
+                before.contains(if os == Os::Linux {
+                    r#"bin %%$$&<>\"' sep"#
+                } else {
+                    "bin %$&amp;&lt;&gt;&quot;&apos; sep"
+                }),
+                "{before}"
+            );
+            daemon::run(&user, action("install"), Default::default()).unwrap();
+            let pair = moepie_server::tls::Files::given(cert, key)
+                .unwrap()
+                .unwrap();
+            assert_eq!(*ops.checked_tls.borrow(), [pair.clone(), pair]);
+            assert_eq!(ops.entry(&path), before);
+        });
+    }
+}
+
+#[test]
 fn pre_lease_launchd_service_must_disappear_before_replacement() {
     fixture(Os::Mac, |user, ops| {
         let old = daemon::file(user, "magpie");

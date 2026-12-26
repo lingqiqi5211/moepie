@@ -30,6 +30,8 @@ struct Fake {
     busy: Cell<bool>,
     disabled: Cell<bool>,
     pid: Cell<Option<u32>>,
+    reply: Cell<Option<(&'static str, i32, &'static str)>>,
+    checked_tls: RefCell<Vec<moepie_server::tls::Files>>,
     retirement_blocked: Cell<bool>,
     erased: RefCell<Vec<PathBuf>>,
 }
@@ -65,7 +67,8 @@ impl Actions for Fake {
             .insert(path.into(), (text.into(), mode));
         Ok(())
     }
-    fn validate_tls(&self, _: moepie_server::tls::Files) -> io::Result<()> {
+    fn validate_tls(&self, files: moepie_server::tls::Files) -> io::Result<()> {
+        self.checked_tls.borrow_mut().push(files);
         self.step("validate TLS")
     }
     fn directory(&self, path: &Path) -> io::Result<()> {
@@ -93,6 +96,15 @@ impl Actions for Fake {
         assert!(!limit.is_zero() && limit <= Duration::from_secs(45));
         let cmd = format!("{exe} {}", args.join(" "));
         self.step(&cmd)?;
+        if let Some((prefix, code, text)) = self.reply.get()
+            && cmd.starts_with(prefix)
+        {
+            return Ok(Reply {
+                success: false,
+                code: Some(code),
+                text: text.into(),
+            });
+        }
         if cmd.starts_with("launchctl print ")
             && cmd.ends_with(".magpie.serve")
             && self
