@@ -27,6 +27,34 @@ fn inline_and_unknown() {
     );
 }
 #[test]
+fn decoded_text_is_bounded_and_not_empty() {
+    for raw in [
+        r#"{"code":400,"novel":"limit 8192"}"#,
+        r#"{"err":"limit 8192"}"#,
+        r#"{"reason":"limit 8192"}"#,
+    ] {
+        assert_eq!(err(raw).parse().message(), "limit 8192");
+    }
+    let raw = r#"before {"message":"middle"} after {"code":400}"#;
+    let parsed = err(raw).parse();
+    for part in ["before", "middle", "after", r#"{"code":400}"#] {
+        assert!(parsed.message().contains(part));
+    }
+    let long = "字".repeat(23000) + "max_tokens limit 8192";
+    assert!(err(&long).parse().message().len() <= 65536);
+    let mut nested = json!("max_tokens limit 8192");
+    for _ in 0..16 {
+        nested = json!({"error":nested});
+    }
+    assert!(ask(Chat, ASK, &nested.to_string()).body.is_none());
+    for raw in [
+        r#"{"input":"max_tokens limit 8192","error":{"message":"bad request"}}"#,
+        r#"[{"role":"user","content":"max_tokens limit 8192"}]"#,
+    ] {
+        assert!(ask(Chat, ASK, raw).body.is_none());
+    }
+}
+#[test]
 fn limit_targets() {
     for m in [
         r#"{"error":{"message":"Must be at most 8192","param":"max_tokens"}}"#,

@@ -1,5 +1,5 @@
 //! Recognize only a rejection of the field itself, at the level where we sent it.
-use super::{Fact, remove};
+use super::{Fact, Parsed, refusal::Issue, remove};
 use moepie_protocol::{
     Protocol, array,
     ir::{Choice, Request},
@@ -25,7 +25,10 @@ pub(super) fn words(s: &str) -> Vec<&str> {
 
 impl super::Budget {
     pub fn unforce(&mut self, req: &mut Request, err: super::Refusal<'_>) -> Option<Fact> {
-        let words = words(err.message).join(" ").to_ascii_lowercase();
+        self.unforce_parsed(req, &err.parse())
+    }
+    pub fn unforce_parsed(&mut self, req: &mut Request, err: &Parsed) -> Option<Fact> {
+        let words = words(err.message()).join(" ").to_ascii_lowercase();
         let reason = "custom for object type additionalproperties must be explicitly set to false";
         let custom = words.match_indices("tools ").any(|(at, _)| {
             words[at + 6..]
@@ -62,30 +65,6 @@ const SAMPLING: &[&str] = &["temperature", "top_p"];
 const THOUGHT: &[&str] = &["reasoning_details", "reasoning_content", "reasoning"];
 const PASS: &str = "internal_chat_message_metadata_passthrough";
 const QUOTES: [char; 3] = ['\'', '"', '`'];
-const CHILDREN: &[&str] = &[
-    "error",
-    "message",
-    "detail",
-    "details",
-    "errors",
-    "description",
-    "metadata",
-    "raw",
-];
-
-pub(super) fn embedded(text: &str) -> Option<Value> {
-    for (i, _) in text.match_indices(['{', '[']).take(32) {
-        if let Some(Ok(v)) = serde_json::Deserializer::from_str(&text[i..])
-            .into_iter::<Value>()
-            .next()
-            && (v.is_object() || array(&v).iter().any(Value::is_object))
-        {
-            return Some(v);
-        }
-    }
-    None
-}
-
 fn starts_word(s: &str, word: &str) -> bool {
     s.strip_prefix(word)
         .is_some_and(|t| !t.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
@@ -178,76 +157,37 @@ fn suffix(text: &str, word: &str) -> bool {
         .is_some_and(|s| !s.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
 }
 
-fn unsupported(v: &Value, key: &str, depth: u8) -> bool {
-    if depth == 0 {
+fn unsupported(i: &Issue, key: &str) -> bool {
+    if i.invalid {
         return false;
     }
-    let check = |child: &Value| unsupported(child, key, depth - 1);
-    match v {
-        Value::String(s) => embedded(s).as_ref().map_or_else(|| named(s, key), check),
-        Value::Array(a) => a.iter().any(check),
-        Value::Object(_) => {
-            let param = string(&v["param"]);
-            if v["type"] == "extra_forbidden" {
-                return matches!(location(v),[f] if f==key);
-            }
-            if v.get("loc").is_some() || invalid(v) || !param.is_empty() && param != key {
-                return false;
-            }
-            v["code"] == "unsupported_parameter" && param == key
-                || CHILDREN.iter().any(|k| check(&v[k]))
-        }
-        _ => false,
+    if !i.loc.is_empty() || i.extra {
+        return i.extra && matches!(i.loc.as_slice(),[k] if k==key);
     }
+    i.unsupported && i.param == key || (i.param.is_empty() || i.param == key) && named(&i.text, key)
 }
-fn invalid(v: &Value) -> bool {
-    ["code", "type"].iter().any(|k| {
-        matches!(
-            string(&v[k]),
-            "unsupported_value" | "invalid_value" | "invalid_type"
-        )
-    })
+fn walk(err: &Parsed, test: impl Fn(&Issue) -> bool) -> bool {
+    err.issues
+        .iter()
+        .any(|i| !i.invalid && (i.loc.is_empty() || i.extra) && test(i))
 }
-fn location(v: &Value) -> &[Value] {
-    let loc = array(&v["loc"]);
-    if loc.first().is_some_and(|s| s == "body") {
-        &loc[1..]
-    } else {
-        loc
-    }
-}
-
-/// Only walk error carriers. An echoed input or schema can contain arbitrary text.
-fn walk(v: &Value, test: &impl Fn(&Value) -> bool) -> bool {
-    if invalid(v) {
-        return false;
-    }
-    if v.get("loc").is_some() {
-        return v["type"] == "extra_forbidden" && test(v);
-    }
-    test(v)
-        || array(v).iter().any(|x| walk(x, test))
-        || v.is_object() && CHILDREN.iter().any(|k| walk(&v[k], test))
-}
-
-fn message(v: &Value, key: &str) -> bool {
+fn message(err: &Parsed, key: &str) -> bool {
     let needle = format!("the {key} at position ");
-    walk(v, &|item| {
-        let loc = location(item);
-        matches!(loc,[head,..,last] if head=="messages" && last==key)
-            || string(item)
+    walk(err, |i| {
+        matches!(i.loc.as_slice(),[head,..,last] if head=="messages" && last==key)
+            || i.text
                 .split_once(&needle)
                 .is_some_and(|(_, s)| s.starts_with(|c: char| c.is_ascii_digit()))
     })
 }
 
-fn strict(v: &Value) -> bool {
-    if matches!(location(v),[t,i,k] if t=="tools" && i.is_u64() && k=="strict")
-        || matches!(location(v),[t,i,f,k] if t=="tools" && i.is_u64() && f=="function" && k=="strict")
+fn strict(v: &Issue) -> bool {
+    if matches!(v.loc.as_slice(),[t,i,k] if t=="tools" && i.is_u64() && k=="strict")
+        || matches!(v.loc.as_slice(),[t,i,f,k] if t=="tools" && i.is_u64() && f=="function" && k=="strict")
     {
         return true;
     }
-    let s = string(v).to_ascii_lowercase();
+    let s = v.text.to_ascii_lowercase();
     for (at, _) in s.match_indices("tools") {
         let path = &s[at + 5..];
         let Some(p) = path.strip_prefix(['[', '.']) else {
@@ -345,11 +285,10 @@ pub(super) fn token(s: &str) -> Option<&'static str> {
     None
 }
 
-pub(super) fn refused(wire: Protocol, body: &Value, msg: &str) -> Vec<Fact> {
-    let err = embedded(msg).unwrap_or_else(|| Value::from(msg));
+pub(super) fn refused(wire: Protocol, body: &Value, err: &Parsed) -> Vec<Fact> {
     let mut facts = Vec::new();
     for &k in OPTIONAL.iter().chain(SAMPLING) {
-        if body.get(k).is_some() && unsupported(&err, k, 24) {
+        if body.get(k).is_some() && err.issues.iter().any(|i| unsupported(i, k)) {
             facts.push(if SAMPLING.contains(&k) {
                 Fact::Sampling(k)
             } else {
@@ -359,13 +298,13 @@ pub(super) fn refused(wire: Protocol, body: &Value, msg: &str) -> Vec<Fact> {
     }
     if wire == Protocol::Chat {
         for &k in THOUGHT {
-            if array(&body["messages"]).iter().any(|m| m.get(k).is_some()) && message(&err, k) {
+            if array(&body["messages"]).iter().any(|m| m.get(k).is_some()) && message(err, k) {
                 facts.push(Fact::Message(k));
             }
         }
     }
     if wire == Protocol::Responses
-        && let Some(k) = passthrough(&super::effort::text(msg))
+        && let Some(k) = passthrough(&err.text)
         && array(&body["input"]).iter().any(|m| {
             m.get(PASS)
                 .is_some_and(|p| k.is_empty() || p.get(&k).is_some())
@@ -374,7 +313,7 @@ pub(super) fn refused(wire: Protocol, body: &Value, msg: &str) -> Vec<Fact> {
         facts.push(Fact::Passthrough(k));
     }
     if matches!(wire, Protocol::Chat | Protocol::Responses)
-        && walk(&err, &strict)
+        && walk(err, strict)
         && let Some(mut tools) = body.get("tools").cloned()
         && strip(&mut tools, wire)
     {

@@ -171,11 +171,11 @@ pub(super) fn unseal(v: &mut Value, request: Sent<'_>, d: &mut Decision) -> bool
 pub(super) fn finish(
     r: Route<'_>,
     sent: Sent<'_>,
-    err: Refusal<'_>,
+    err: &super::Parsed,
     v: &Value,
     mut d: Decision,
 ) -> Decision {
-    let msg = effort::text(err.message);
+    let msg = &err.text;
     if r.wire == Protocol::Chat
         && err.status == 400
         && d.next.tool_fallback
@@ -187,13 +187,13 @@ pub(super) fn finish(
     } else if sent.resuming
         && matches!(r.wire, Protocol::Chat | Protocol::Messages)
         && matches!(err.status, 400 | 422)
-        && prefill::refused(&msg)
+        && prefill::refused(msg)
         && moepie_protocol::array(&v["messages"])
             .last()
             .is_some_and(|m| m["role"] == "assistant")
     {
         d.now.push(Fact::Prefill);
-    } else if let Some(f) = effort::account(r, err, effort::sent(r.wire, v), sent.levels) {
+    } else if let Some(f) = effort::account_for(r, err, effort::sent(r.wire, v), sent.levels) {
         d.now.push(f);
     }
     d
@@ -209,10 +209,12 @@ impl Budget {
         err: Refusal<'_>,
         named: Option<u16>,
     ) -> Decision {
+        let mut parsed = err.parse();
         if let Ok(v) = serde_json::from_slice(sent.body)
-            && effort::stream(err, effort::sent(r.wire, &v), named)
+            && effort::stream_for(&parsed, effort::sent(r.wire, &v), named)
         {
-            return self.decide(r, sent, Refusal { status: 400, ..err });
+            parsed.status = 400;
+            return self.decide_parsed(r, sent, &parsed);
         }
         Decision {
             next: self,

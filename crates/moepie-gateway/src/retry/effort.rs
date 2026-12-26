@@ -1,9 +1,9 @@
 //! Account capability reports and per-protocol reasoning corrections.
+use super::Parsed;
 use super::{Fact, Refusal, Route, Sent, fields, remove};
 use moepie_core::catalog::nearest_effort;
 use moepie_protocol::{Protocol, array, string};
 use serde_json::{Value, json};
-use std::borrow::Cow;
 
 pub(super) const LEVELS: &[&str] = &[
     "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
@@ -81,68 +81,6 @@ fn names(s: &str) -> bool {
     s.replace(['.', ' ', '_', '-'], "")
         .contains("reasoningeffort")
 }
-/// Decode the actual error text, not JSON delimiters, echoed inputs or numeric codes.
-pub(super) fn text(raw: &str) -> Cow<'_, str> {
-    fn collect(v: &Value, depth: u8, out: &mut Vec<String>) {
-        if depth == 0 {
-            return;
-        }
-        match v {
-            Value::String(s) => {
-                if let Some(inner) = fields::embedded(s).filter(envelope) {
-                    collect(&inner, depth - 1, out);
-                } else {
-                    out.push(s.clone());
-                }
-            }
-            Value::Array(a) => a.iter().for_each(|x| collect(x, depth - 1, out)),
-            Value::Object(_) => {
-                for k in CARRIERS {
-                    if let Some(child) = v.get(*k) {
-                        collect(child, depth - 1, out);
-                    }
-                }
-                if let Some(code) = v["code"]
-                    .as_str()
-                    .filter(|c| c.starts_with("invalid_encrypted_"))
-                {
-                    out.push(code.to_owned());
-                }
-                if v["type"] == "less_than_equal"
-                    && let Some(k) = array(&v["loc"]).last()
-                {
-                    out.push(string(k).to_owned());
-                }
-            }
-            _ => (),
-        }
-    }
-    const CARRIERS: &[&str] = &[
-        "error",
-        "response",
-        "message",
-        "detail",
-        "details",
-        "description",
-        "msg",
-        "metadata",
-        "raw",
-        "errors",
-    ];
-    fn envelope(v: &Value) -> bool {
-        v.is_array() || CARRIERS.iter().any(|k| v.get(*k).is_some()) || v.get("code").is_some()
-    }
-    if let Some(v) = fields::embedded(raw).filter(envelope) {
-        let mut out = vec![];
-        collect(&v, 12, &mut out);
-        return Cow::Owned(out.join("\n"));
-    }
-    if raw.contains(r#"\""#) {
-        return Cow::Owned(raw.replace(r#"\""#, "\""));
-    }
-    Cow::Borrowed(raw)
-}
-
 fn quoted(s: &str) -> impl Iterator<Item = &str> {
     s.match_indices(['\'', '"', '`']).filter_map(|(i, q)| {
         let tail = &s[i + 1..];
@@ -151,35 +89,37 @@ fn quoted(s: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-fn parameter(raw: &str) -> String {
-    let Some(v) = fields::embedded(raw) else {
-        return String::new();
-    };
-    v["error"]["param"]
-        .as_str()
-        .or_else(|| v["response"]["error"]["param"].as_str())
-        .or_else(|| v["param"].as_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-}
-
-/// None rules out effort. Keep the parameter separate from the sentence so
-/// that a trailing “missing” cannot become “missing reasoning effort”.
-pub(super) fn targeted(raw: &str) -> Option<bool> {
-    let param = parameter(raw);
-    if names(&param) {
-        return Some(true);
+/// An object-level parameter permits correction, but does not name a level.
+pub(super) fn targeted(err: &Parsed) -> Option<bool> {
+    let mut by_level = false;
+    for issue in &err.issues {
+        let param = issue.target();
+        if matches!(
+            param.as_str(),
+            "reasoning.effort"
+                | "reasoning_effort"
+                | "reasoning-effort"
+                | "reasoning effort"
+                | "reasoningeffort"
+        ) {
+            by_level = true;
+        } else if !matches!(
+            param.as_str(),
+            "" | "reasoning" | "thinking" | "enable_thinking" | "output_config.effort"
+        ) && !param.starts_with("thinking.")
+            && !param.starts_with("thinking_")
+        {
+            return None;
+        }
     }
-    // The parent object permits a correction, but does not name a level.
-    (param.is_empty()
-        || param == "reasoning"
-        || param.starts_with("thinking")
-        || param == "output_config.effort")
-        .then_some(false)
+    Some(by_level)
 }
 
 /// Account restrictions never authorize downgrading an explicit high effort.
 pub fn account(r: Route<'_>, err: Refusal<'_>, e: &str, levels: &[String]) -> Option<Fact> {
+    account_for(r, &err.parse(), e, levels)
+}
+pub(super) fn account_for(r: Route<'_>, err: &Parsed, e: &str, levels: &[String]) -> Option<Fact> {
     r.account?;
     if !(400..500).contains(&err.status)
         || !LEVELS.contains(&e)
@@ -187,9 +127,9 @@ pub fn account(r: Route<'_>, err: Refusal<'_>, e: &str, levels: &[String]) -> Op
     {
         return None;
     }
-    let lower = text(err.message).to_ascii_lowercase();
-    let param = parameter(err.message);
-    if !param.is_empty() && !names(&param) {
+    let lower = err.text.to_ascii_lowercase();
+    let by_param = targeted(err)?;
+    if !by_param && err.issues.iter().any(|i| !i.target().is_empty()) {
         return None;
     }
     if let Some((_, s)) = lower.split_once("unsupported value")
@@ -199,7 +139,7 @@ pub fn account(r: Route<'_>, err: Refusal<'_>, e: &str, levels: &[String]) -> Op
         if value != e && !quoted(value).any(|q| q == e && value.len() == q.len() + 2) {
             return None;
         }
-    } else if !names(&lower)
+    } else if !(by_param || names(&lower))
         || ![
             "not supported",
             "unsupported",
@@ -243,10 +183,13 @@ fn mentions(s: &str, e: &str) -> bool {
 }
 /// The stream observer supplies the status named inside the event, if any.
 pub fn stream(err: Refusal<'_>, e: &str, named: Option<u16>) -> bool {
-    let Some(by_param) = targeted(err.message) else {
+    stream_for(&err.parse(), e, named)
+}
+pub(super) fn stream_for(err: &Parsed, e: &str, named: Option<u16>) -> bool {
+    let Some(by_param) = targeted(err) else {
         return false;
     };
-    let s = text(err.message).to_ascii_lowercase();
+    let s = err.text.to_ascii_lowercase();
     off(e)
         && matches!(err.status, 400 | 502)
         && named.is_none_or(|n| n == 400)

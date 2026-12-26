@@ -1,6 +1,10 @@
 //! Same-route decisions only. Callers own the HTTP exchange and the clock.
 pub mod effort;
 mod fields;
+mod output;
+mod refusal;
+use output::{cap, fit_output};
+pub use refusal::Parsed;
 pub mod learned;
 pub mod prefill;
 pub mod resume;
@@ -8,12 +12,7 @@ pub mod resume;
 use crate::affinity::SealKind;
 pub use fields::unforce;
 pub use learned::{Fact, Table};
-use moepie_core::outage::{token_floor, with_token_floor};
-use moepie_protocol::{
-    Protocol, array,
-    quirks::{Options, Rules},
-    string,
-};
+use moepie_protocol::{Protocol, array};
 use serde_json::Value;
 
 #[derive(Clone, Copy)]
@@ -81,226 +80,36 @@ fn remove(v: &mut Value, k: &str) -> bool {
     v.as_object_mut().and_then(|m| m.remove(k)).is_some()
 }
 use learned::headers;
-/// Use the existing protocol capper on the limit and its dependent budget only.
-/// Reapplying all the vendor transformations here could undo a previous retry.
-fn cap(v: &mut Value, wire: Protocol, n: u64, fill: bool) {
-    let keys: &[&str] = match wire {
-        Protocol::Chat => &["max_tokens", "max_completion_tokens"],
-        Protocol::Responses => &["max_output_tokens"],
-        Protocol::Messages => &["max_tokens", "thinking"],
-        Protocol::Gemini => &["generationConfig"],
-    };
-    if wire == Protocol::Gemini
-        && fill
-        && v["generationConfig"]["maxOutputTokens"].is_null()
-        && (v.get("generationConfig").is_none() || v["generationConfig"].is_object())
-    {
-        v["generationConfig"]["maxOutputTokens"] = n.into();
-        return;
-    }
-    let mut limits = serde_json::Map::new();
-    for &k in keys {
-        if let Some(value) = v.get(k) {
-            limits.insert(k.into(), value.clone());
-        }
-    }
-    let options = Options {
-        output: Some(n),
-        translated: fill && wire != Protocol::Messages,
-        ..Options::default()
-    };
-    let b = Rules::new("", "", "").body(wire, serde_json::to_vec(&limits).unwrap(), options);
-    if let Ok(result) = serde_json::from_slice::<Value>(&b) {
-        for &k in keys {
-            if let Some(value) = result.get(k) {
-                v[k] = value.clone();
-            }
-        }
-    }
-}
-fn output(v: &Value, wire: Protocol) -> u64 {
-    let n = |s: &str| v[s].as_u64().unwrap_or_default();
-    match wire {
-        Protocol::Chat => n("max_tokens").max(n("max_completion_tokens")),
-        Protocol::Messages => n("max_tokens"),
-        Protocol::Responses => n("max_output_tokens"),
-        Protocol::Gemini => v["generationConfig"]["maxOutputTokens"]
-            .as_u64()
-            .unwrap_or_default(),
-    }
-}
-fn digits(s: &str) -> Option<u64> {
-    s.trim_start()
-        .split(|c: char| !c.is_ascii_digit())
-        .next()?
-        .parse()
-        .ok()
-}
-fn reply_left(s: &str) -> Option<u64> {
-    let (window, prompt) = if let Some((_, tail)) = s.split_once("maximum context length is ") {
-        let (w, t) = tail.split_once(" tokens")?;
-        let t = &t[..t.floor_char_boundary(260.min(t.len()))];
-        let p = if let Some((a, b)) = t.split_once(" in the messages, ") {
-            if !b.contains(" in the completion)") {
-                return None;
-            }
-            a.rsplit_once('(')?.1.parse().ok()?
-        } else {
-            digits(
-                t.split_once("your prompt contains at least ")?
-                    .1
-                    .split_once(" input tokens")?
-                    .0,
-            )?
-        };
-        (w.parse::<u64>().ok()?, p)
-    } else {
-        let (_, tail) = s.split_once("input length and ")?;
-        let (field, math) = tail.split_once(" exceed context limit:")?;
-        if !field.contains("max_tokens") {
-            return None;
-        }
-        let (p, rest) = math.split_once('+')?;
-        (digits(rest.split_once('>')?.1)?, p.trim().parse().ok()?)
-    };
-    (prompt > 0 && prompt < window).then(|| window - prompt)
-}
-const LIMIT_WORDS: &[&str] = &[
-    "max_output_tokens",
-    "max_completion_tokens",
-    "max_tokens",
-    "maxoutputtokens",
-];
-fn stated(s: &str, asked: u64) -> Option<u64> {
-    fn least(t: &str, asked: u64) -> Option<u64> {
-        let mut previous: Option<usize> = None;
-        let mut end = 0;
-        t.split(|c: char| !c.is_ascii_digit())
-            .filter_map(|n| {
-                let prefix = &t[..end.min(t.len())];
-                let after = end + n.len();
-                let suffix = &t[after..];
-                end = after + suffix.chars().next().map_or(0, char::len_utf8);
-                if !(3..=9).contains(&n.len()) {
-                    return None;
-                }
-                let label = prefix.trim_end_matches(|c: char| !c.is_alphanumeric());
-                // A bare code can follow a cap as in “8192 (2013)”. The
-                // requested amount in “200000 (8192)” is not itself a cap.
-                let trailing_code = previous.is_some_and(|at| {
-                    prefix[at..].trim_start_matches(')').trim() == "("
-                        && suffix.trim_start().starts_with(')')
-                });
-                if trailing_code
-                    || ["error", "code", "status", "http", "request id", "错误码"]
-                        .iter()
-                        .any(|w| label.ends_with(w))
-                {
-                    return None;
-                }
-                let cap = n.parse::<u64>().ok().filter(|n| *n >= 512 && *n < asked)?;
-                previous = Some(after);
-                Some(cap)
-            })
-            .min()
-    }
-    LIMIT_WORDS
-        .iter()
-        .flat_map(|k| s.match_indices(k).map(|(at, w)| at + w.len()))
-        .filter_map(|end| {
-            least(
-                &s[end..s.floor_char_boundary((end + 120).min(s.len()))],
-                asked,
-            )
-            .or_else(|| {
-                least(
-                    &s[s.ceil_char_boundary(end.saturating_sub(120))..end],
-                    asked,
-                )
-            })
-        })
-        .min()
-}
-
-fn fit_output(
-    r: Route<'_>,
-    request: Sent<'_>,
-    err: Refusal<'_>,
-    v: &mut Value,
-    d: &mut Decision,
-) -> bool {
-    if request.count_tokens {
-        return false;
-    }
-    let s = err.message.to_ascii_lowercase();
-    if let Some(n) = reply_left(&s) {
-        if d.next.room || n < 8192 {
-            return false;
-        }
-        d.next.room = true;
-        cap(v, r.wire, n, true);
-        return true;
-    }
-    if let Some(n) = token_floor(&s) {
-        if !d.next.floor && err.status == 400 {
-            d.body = with_token_floor(request.body, n);
-            d.next.floor = d.body.is_some();
-        }
-        return true;
-    }
-    if !LIMIT_WORDS.iter().any(|k| s.contains(k)) {
-        return false;
-    }
-    if d.next.caps < 2
-        && let Some(n) = stated(&s, output(v, r.wire))
-    {
-        cap(v, r.wire, n, false);
-        d.next.caps += 1;
-        d.now.push(Fact::Output(n));
-        return true;
-    }
-    if let Some(k) = request.filled
-        && matches!(
-            (r.wire, k),
-            (Protocol::Chat, "max_tokens" | "max_completion_tokens")
-                | (Protocol::Responses, "max_output_tokens")
-        )
-        && remove(v, k)
-    {
-        d.now.push(Fact::Filled);
-        return true;
-    }
-    false
-}
-
 /// Temporary channel failures only. A broad Shape classification cannot prove Endpoint.
 pub fn endpoint(err: Refusal<'_>, alternate: bool) -> Option<Fact> {
     if !alternate || !matches!(err.status, 404 | 503) {
         return None;
     }
-    let s = effort::text(err.message).to_ascii_lowercase();
-    if ["no available channel", "无可用渠道", "没有可用渠道"]
-        .iter()
-        .any(|p| s.contains(p))
-    {
-        return Some(Fact::NoChannel);
-    }
-    let v = fields::embedded(err.message)?;
-    let e = &v["error"];
-    (err.status == 404
-        && (e["code"] == "model_not_found" || e["type"] == "model_not_found")
-        && ["channel", "渠道", "分组", "under group"]
-            .iter()
-            .any(|p| string(&e["message"]).to_ascii_lowercase().contains(p)))
-    .then_some(Fact::NoChannel)
+    err.parse().endpoint()
 }
-
+impl Parsed {
+    fn endpoint(&self) -> Option<Fact> {
+        let parsed = self;
+        let s = parsed.text.to_ascii_lowercase();
+        if ["no available channel", "无可用渠道", "没有可用渠道"]
+            .iter()
+            .any(|p| s.contains(p))
+        {
+            return Some(Fact::NoChannel);
+        }
+        (parsed.status == 404
+            && parsed.missing_model
+            && ["channel", "渠道", "分组", "under group"]
+                .iter()
+                .any(|p| s.contains(p)))
+        .then_some(Fact::NoChannel)
+    }
+}
 use resume::{foreign, unseal};
 
-fn edits(r: Route<'_>, sent: Sent<'_>, err: Refusal<'_>, v: &mut Value, d: &mut Decision) {
+fn edits(r: Route<'_>, sent: Sent<'_>, err: &Parsed, v: &mut Value, d: &mut Decision) {
     let wire = r.wire;
-    let text = effort::text(err.message);
-    let msg = text.as_ref();
+    let msg = err.message();
     if wire == Protocol::Responses && foreign(msg) && unseal(v, sent, d) {
         return;
     }
@@ -317,16 +126,7 @@ fn edits(r: Route<'_>, sent: Sent<'_>, err: Refusal<'_>, v: &mut Value, d: &mut 
         }
         return;
     }
-    if fit_output(
-        r,
-        sent,
-        Refusal {
-            message: msg,
-            ..err
-        },
-        v,
-        d,
-    ) {
+    if fit_output(r, sent, err, v, d) {
         return;
     }
     if wire == Protocol::Messages && d.next.shapes < 3 {
@@ -337,7 +137,7 @@ fn edits(r: Route<'_>, sent: Sent<'_>, err: Refusal<'_>, v: &mut Value, d: &mut 
             return;
         }
     }
-    for fact in fields::refused(wire, v, err.message) {
+    for fact in fields::refused(wire, v, err) {
         match fact {
             Fact::Sampling(_) if sent.translated_turn => d.now.push(fact),
             Fact::Optional(_) if wire == Protocol::Messages => (),
@@ -375,7 +175,7 @@ fn edits(r: Route<'_>, sent: Sent<'_>, err: Refusal<'_>, v: &mut Value, d: &mut 
         if wire == Protocol::Chat && effort::tools(v, &sent, msg, d) {
             return;
         }
-        if let Some(by_param) = effort::targeted(err.message) {
+        if let Some(by_param) = effort::targeted(err) {
             d.now = effort::correct(v, wire, msg, &sent, by_param);
         }
     }
@@ -430,9 +230,12 @@ impl Budget {
     }
     /// Vertex's codec owns signature removal. The caller invokes this only for Vertex.
     pub fn vertex(&mut self, req: &mut moepie_protocol::ir::Request, err: Refusal<'_>) -> bool {
+        self.vertex_parsed(req, &err.parse())
+    }
+    pub fn vertex_parsed(&mut self, req: &mut moepie_protocol::ir::Request, err: &Parsed) -> bool {
         if self.vertex
             || self.tries >= MAX_RETRIES
-            || !moepie_protocol::quirks::vertex::strip_refused(req, err.status, err.message)
+            || !moepie_protocol::quirks::vertex::strip_refused(req, err.status, err.message())
         {
             return false;
         }
@@ -441,6 +244,9 @@ impl Budget {
         true
     }
     pub fn decide(self, r: Route<'_>, sent: Sent<'_>, err: Refusal<'_>) -> Decision {
+        self.decide_parsed(r, sent, &err.parse())
+    }
+    pub fn decide_parsed(self, r: Route<'_>, sent: Sent<'_>, err: &Parsed) -> Decision {
         let stop = || Decision {
             next: self,
             ..Decision::default()
