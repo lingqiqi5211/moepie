@@ -181,12 +181,12 @@ impl Guard {
     }
     async fn check(&self, keys: Vec<String>, required: bool) -> Result<Option<Identity>, Error> {
         let collect = required && self.throttle.screen(Instant::now(), &self.keys, &keys)?;
-        let (result, snapshot) = if keys.is_empty() && !collect {
-            (Ok(None), None)
+        let (result, permit, hints) = if keys.is_empty() && !collect {
+            (Ok(None), None, None)
         } else {
             let store = self.keys.clone();
             let clock = self.clock.clone();
-            let ticket = if collect {
+            let permit = if collect {
                 let permit = self.throttle.snapshot().await;
                 // Another failure may have populated the filter while we waited.
                 self.throttle.screen(Instant::now(), &store, &keys)?;
@@ -196,16 +196,15 @@ impl Guard {
             };
             tokio::task::spawn_blocking(move || {
                 let (result, hints) = store.check_request(&keys, clock.now(), collect);
-                (result, ticket.zip(hints).map(|(n, hints)| (*n, hints)))
+                (result, permit, hints)
             })
             .await
             .map_err(|_| Error::Unavailable)?
         };
         if required && !matches!(result, Ok(Some(_))) {
-            return Err(self
-                .throttle
-                .record(Instant::now(), snapshot)
-                .map_or(Error::Unauthorized, Error::Throttled));
+            let delay = self.throttle.record(Instant::now(), hints);
+            drop(permit);
+            return Err(delay.map_or(Error::Unauthorized, Error::Throttled));
         }
         result.map_err(|e| match e {
             Denied::Unreadable => Error::Unavailable,

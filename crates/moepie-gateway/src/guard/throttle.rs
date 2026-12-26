@@ -14,7 +14,6 @@ const REFILL: Duration = Duration::from_secs(1);
 struct Bucket {
     full: Option<Instant>,
     hints: Option<Arc<KeyHints>>,
-    published: u64,
 }
 impl Bucket {
     fn next(&mut self, now: Instant) -> Duration {
@@ -26,16 +25,14 @@ impl Bucket {
 #[derive(Default)]
 pub struct Throttle {
     bucket: Mutex<Bucket>,
-    snapshots: Arc<tokio::sync::Mutex<u64>>,
+    snapshots: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Throttle {
-    // Only reads that build a filter need ordering. Keep this guard in the
-    // blocking task so even cancellation cannot let a second read overtake it.
-    pub(super) async fn snapshot(&self) -> tokio::sync::OwnedMutexGuard<u64> {
-        let mut ticket = self.snapshots.clone().lock_owned().await;
-        *ticket += 1;
-        ticket
+    // Carry the permit through the blocking read and back to record(). On
+    // cancellation the worker or its unclaimed return value releases it.
+    pub(super) async fn snapshot(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.snapshots.clone().lock_owned().await
     }
     /// The last permitted miss builds the filter from that same read. Do
     /// this even if it had no credentials, so a keyless burst cannot lock
@@ -64,14 +61,10 @@ impl Throttle {
     pub fn failed(&self, now: Instant) -> Option<u64> {
         self.record(now, None)
     }
-    pub(super) fn record(&self, now: Instant, snapshot: Option<(u64, KeyHints)>) -> Option<u64> {
+    pub(super) fn record(&self, now: Instant, snapshot: Option<KeyHints>) -> Option<u64> {
         let mut bucket = self.bucket.lock().unwrap_or_else(|e| e.into_inner());
         let debt = bucket.next(now);
-        // Failure accounting follows completion order. The filter must not.
-        if let Some((ticket, hints)) = snapshot
-            && ticket > bucket.published
-        {
-            bucket.published = ticket;
+        if let Some(hints) = snapshot {
             bucket.hints = Some(Arc::new(hints));
         }
         if debt > BURST {

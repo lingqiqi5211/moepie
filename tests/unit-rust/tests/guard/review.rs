@@ -448,16 +448,19 @@ fn pending_filter_rechecks_before_reading() {
         assert!(futures_util::poll!(&mut next).is_pending());
         release.send(()).unwrap();
         gate.await.unwrap();
-        assert_eq!(first.await, 401);
-        assert_eq!(next.await, 429);
+        // Both requests are pending. Finish the read but poll the waiter first,
+        // so a permit released by the blocking worker admits a second read.
+        tokio::task::spawn_blocking(|| ()).await.unwrap();
+        let results = tokio::join!(biased; next, first);
+        assert_eq!(results, (429, 401));
         assert_eq!(lookups.load(Ordering::SeqCst), 1);
     });
 }
 
 #[test]
-fn late_snapshot_cannot_hide_a_new_key() {
-    // Keep the first result ready but unpolled. With one blocking worker the
-    // marker cannot finish until that worker has read the original file.
+fn cancelled_snapshot_releases_the_waiter() {
+    // Cancel after the blocking worker finishes but before the first future
+    // publishes. The next request must be able to read a fresh snapshot.
     single_worker().block_on(async {
         let (home, g) = setup();
         for _ in 0..49 {
@@ -471,9 +474,8 @@ fn late_snapshot_cannot_hide_a_new_key() {
         tokio::task::spawn_blocking(|| ()).await.unwrap();
         let external = KeyStore::new(home.path("keys.json"));
         let fresh = external.add("new", NewKey::Generated).unwrap();
+        drop(first);
         assert_eq!(code(&g, LAN, &[("x-api-key", "new-miss")]).await, 401);
-        tokio::time::advance(Duration::from_secs(1)).await;
-        assert_eq!(first.await, 401);
         assert_eq!(code(&g, LAN, &[("x-api-key", fresh.secret())]).await, 200);
         assert_eq!(code(&g, LAN, &[("x-api-key", "still-bad")]).await, 429);
     });
