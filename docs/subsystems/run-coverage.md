@@ -41,7 +41,7 @@ The cases below name test targets. The second segment owns the policy checks exp
 
 ## Executable checks and ownership
 
-The names below are filters for `cargo test --locked -p moepie-unit-tests --test run -- <filter>`. For 12, 13, 15 and 16 these check the input to the later policy, without claiming the policy itself. Every call through `Rig::post` checks the downstream header boundary. The fake vendor also rejects private request headers.
+The names below are filters for `cargo test --locked -p moepie-unit-tests --test run -- <filter>`. For 15 and 16 these check the input to the later policy, without claiming the policy itself. Every call through `Rig::post` checks the downstream header boundary. The fake vendor also rejects private request headers.
 
 | Checklist | Filters |
 |---|---|
@@ -50,7 +50,7 @@ The names below are filters for `cargo test --locked -p moepie-unit-tests --test
 | 6 | `alike_forbidden`, `same_server_error` |
 | 7, 8, 9 | `exhausted_overload`, `held_tails`, `overload_is_bounded` |
 | 10, 11 | `disconnect_releases`, `kept_lane` |
-| 12, 13 | `held_tails` (first exhaustion), `disconnect_releases` (silent downstream disappears) |
+| 12, 13 | `round_waits`, `budget_expires`, `overload_obeys`, `comment_commits`, `responses_declines`, `cancellation_during_pause`, `drain_interrupts` |
 | 14 | `unlisted_only`, `small_routes` |
 | 15, 16 | `held_tails`, `quota_rest_in_minutes` |
 | 17, 18 | `slow_headers`, `slow_starts`, `last_lane`, `naming_header`, `four_clients` |
@@ -69,11 +69,17 @@ The two ignored memory cases run in fresh processes with `MOEPIE_TEST_PARALLEL=1
 
 Set `Gateway.caller` on the request clone from `guard/caller.rs`. Until then the caller is `api`. Verify client-specific route and pause rules, the Claude and Codex `member_model` exemptions and `busy().codex` when connecting the guard. A subagent ID belongs only to the subagent field. A classifier inherits account restrictions, blocked providers and both key budgets, even though the group picks the model.
 
-## Follow-up plan (5d-5b)
+## Settlement, waiting and review fixes (5d-5b)
 
-1. `billing::work` keeps failed settlements in the original bounded ticket table. A timer and shutdown retry the same immutable call and both borrowed reservations. Uncapped calls use the existing ledger writer via `try_append`. A failed status read cannot deny unrelated uncapped providers. Cap checks still fail closed at admission. Use a short SQLite lock wait for live admissions and settlement.
-2. `run::patience` collects transient failures per member, credential and effort. Start the clock at first exhaustion, release admission and both budgets before sleeping, and reacquire on retry. Reuse `hold::KeepAlive` and its quiet deadline. End waiting on disconnect or listener shutdown.
-3. `run::reset` applies the configured cap only to final client headers. For a distant 429 preserve native errors where applicable and render the protocol-specific reset at the HTTP and socket boundary. `run::offline` attributes connection failures before cooldown. Check remote hops before dispatch and keep protocol model naming in the reply codecs.
+Failed settlements keep the immutable call and both reservations under the first ticket ID in the existing 4096-permit table. The worker uses a 25 ms SQLite lock timeout, retries pending work every 250 ms and makes a final pass at shutdown. `ledger::retry_keeps`, `locked_writer_denies`, `final_attempt_reports` and `cancelled_stream_retries` check recovery, uncapped writes and shutdown errors. An invalid provider budget makes that provider ineligible. Classifier requests inherit account restrictions and reserve against the caller's limits. `scoped_classifier` checks both conditions, including a key with room for one request.
+
+`run::patience` holds at most one busy entry per candidate and effort and counts overloads by credential and model. It retries the ready subset of the pinned plan for up to 12 rounds within the member's patience window, measured from first exhaustion. It releases reservations and admission before waiting and reacquires them before sending. Disconnect or drain ends the wait. All entries die with the request. `kept_retry` covers a separate short retry. `run::order` keeps unsupported members only for the current plan. `unlisted_precedes`, `checkpoint_does`, `full_queue` and `last_resort` check when the three kinds of fallback may run.
+
+`compacting_test.go` CompactRuleWords and RuleCompact map to `compact_rule` for header and prompt matching and owner preservation. `image_input_test.go` TextOnlyModelOmitsHistoricalImages and TextOnlyModelOmitsToolImages map to `only_text_lanes` and `tool_images`. AnthropicTextOnlyToolResultImage and GeminiTextOnlyBodyKeepsNonImageFileData map to `wire_examples`. KnownTextOnlyModelRejectsImagesBeforeUpstream maps to `eligibility_filters` and `native_handles`. Capability discovery and image description belong to their respective hosts. `fit_fixed`, `native_gemini`, `count_honors`, `count_switches` and `local_count` check effort and count forwarding against the Go request path.
+
+## Remaining policy (5d-5b)
+
+`run::reset` applies the configured cap only to final client headers. For a distant 429 preserve native errors where applicable and render the protocol-specific reset at the HTTP and socket boundary. `run::offline` attributes connection failures before cooldown. Check remote hops before dispatch and keep protocol model naming in the reply codecs.
 
 ## Go tests (prefix Test omitted)
 
@@ -81,4 +87,4 @@ Set `Gateway.caller` on the request clone from `guard/caller.rs`. Until then the
 - `gateway_test.go` AnthropicClientFallsBackFromChatToResponses, ChatClientFallsBackToResponses, ChineseRefusalFallsBackToResponses, ResponsesClientFallsBackToChat, AnthropicClientFallsBackPastOpenCodeFormats, AnthropicClientFallsBackPastCopilotNoEndpoints and WrongEndpoint need 5d-6 same-lane repairs. AnthropicClientChatUpstream, ChatClientAnthropicUpstream, ResponsesClientChatUpstream, GeminiClientChatUpstream, PassthroughRewritesModel, ErrorsAndUnknownModel, ModelsList, HangUpAfterTheLastEvent, RequestValidationBeforeRouting, GeminiRequestValidation and RequestValidationPreservesPayload use gateway conformance and protocol coverage. ModelsListContext, ModelsListReasoning and ModelListSaysWhichAPI belong to discovery (7-5). CodexAccountUpstream belongs to 3c. ConversationID, SessionOf and OpenCodeGetsConversationSession map to session coverage. UsableOrder maps to routing and plan. UsagePromptCountsCacheWrites maps to usage coverage.
 - `gateway_test.go` ChatPassthroughSendsDeveloperAsSystem, AnthropicPassthroughTurnsThinkingOffUnlessAsked, AnthropicPassthroughModelThatAlwaysThinks, AnthropicPassthroughDashScopeThinkingRestricted and AnthropicEffortWithoutThinking use quirks coverage. AnthropicPassthroughAlwaysThinksInChinese, AnthropicPassthroughMiniMaxArkThinkingOffRefused, AnthropicPassthroughKimiThinkingOffRefused, AnthropicPassthroughAlwaysThinksInEscapedChinese, OpenRouterMandatoryReasoningRetries, PassthroughEffortNoneRefused, PassthroughMinimalRefusedNoneTaken and OtherOffNamed require 5d-6 learned refusals.
 - `member_test.go` ReplyNamesMember, ReplyNamesAskedModel and GeminiReplyNamesAskedModel map to run naming. MemberLine and MemberLines stay with 5d-5b formatting.
-- `patience_test.go` PatienceIsUsedUp and ReplanRoundsOutlastPatience, `offline_test.go` OfflineRestsNobody, `retry_after_cap_test.go` RetryAfterCapBoundsTheAgentWait, RetryAfterCapLeavesTheRestWhole and RetryAfterCapBoundsTheVendorsOwn and `far_reset_test.go` EveryAccountCappedEndsCodexTurn, FarResetEndsTheTurnInEveryProtocol, FarResetKeepsWhatItCantSayBetter, FarResetEndsCodexSocketTurn and PromoWords are 5d-5b policy. RetryAfterGoesOutWholeByDefault maps to run delay.
+- `patience_test.go` PatienceIsUsedUp and ReplanRoundsOutlastPatience map to `budget_expires` and `round_waits`. `offline_test.go` OfflineRestsNobody, `retry_after_cap_test.go` RetryAfterCapBoundsTheAgentWait, RetryAfterCapLeavesTheRestWhole and RetryAfterCapBoundsTheVendorsOwn and `far_reset_test.go` EveryAccountCappedEndsCodexTurn, FarResetEndsTheTurnInEveryProtocol, FarResetKeepsWhatItCantSayBetter, FarResetEndsCodexSocketTurn and PromoWords are 5d-5b policy. RetryAfterGoesOutWholeByDefault maps to run delay.
