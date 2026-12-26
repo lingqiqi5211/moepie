@@ -257,10 +257,12 @@ async fn local_only(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     use std::time::Duration;
     use tokio::time::timeout;
 
-    for path in ["/api/providers", "/api/login/switch", "/me"] {
+    for path in ["/api/providers", "/api/login/switch"] {
         expect(g.get(path), 404, path).await;
         cases.record(format!("unmounted GET {path}"));
     }
+    expect(g.get("/me"), 200, "/me").await;
+    cases.record("GET /me".into());
     for origin in [
         "http://localhost@host.invalid",
         "http://localhost:99999",
