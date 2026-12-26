@@ -1,8 +1,8 @@
 //! A replacement commits when the PID check passes and its recovery copy is durable.
 use super::*;
 
-// A raw backup predates verification. Neither a unit nor a plist can start
-// with NUL. A confirmed copy supersedes even a leftover magpie service.
+// launchd scans the entire directory. No recovery record may parse as a plist.
+const SAVED: &str = "\0saved\n";
 const CONFIRMED: &str = "\0moepie\n";
 const ABSENT: &str = "\0absent\n";
 
@@ -16,17 +16,34 @@ pub(super) enum Previous {
 }
 
 impl Previous {
-    pub(super) fn read(user: &User<'_>) -> io::Result<Self> {
+    pub(super) fn read(user: &User<'_>, legacy: bool) -> io::Result<Self> {
+        let original = || user.ops.read(&file(user, CURRENT)).map(Self::Original);
         let Some(record) = user.ops.read(&backup(user))? else {
-            return Ok(Self::Original(user.ops.read(&file(user, CURRENT))?));
+            return original();
         };
-        Ok(if record == ABSENT {
-            Self::Absent
-        } else if let Some(body) = record.strip_prefix(CONFIRMED) {
-            Self::Confirmed(body.to_owned())
-        } else {
-            Self::Saved(record)
-        })
+        if record == ABSENT {
+            // An interrupted first switch has no fallback once magpie is gone.
+            return if legacy { Ok(Self::Absent) } else { original() };
+        }
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "Invalid service backup. Inspect {} before retrying installation.",
+                    backup(user).display()
+                ),
+            )
+        };
+        let end = record.find('\n').ok_or_else(invalid)? + 1;
+        let (tag, body) = record.split_at(end);
+        if body.is_empty() || body.contains('\0') {
+            return Err(invalid());
+        }
+        match tag {
+            SAVED => Ok(Self::Saved(body.to_owned())),
+            CONFIRMED => Ok(Self::Confirmed(body.to_owned())),
+            _ => Err(invalid()),
+        }
     }
 
     pub(super) fn confirmed(&self) -> bool {
@@ -117,8 +134,8 @@ pub(super) fn replace(
     let previous = before.unit();
     let replacing = legacy || previous.is_some();
     if replacing && matches!(before, Previous::Original(_)) {
-        user.ops
-            .write(&copy, previous.unwrap_or(ABSENT), Mode::Private)?;
+        let record = previous.map_or_else(|| ABSENT.to_owned(), |unit| format!("{SAVED}{unit}"));
+        user.ops.write(&copy, &record, Mode::Private)?;
         user.ops.sync_parent(&copy)?;
     }
     user.ops.write(&path, body, Mode::Private)?;
@@ -168,10 +185,7 @@ pub(super) fn replace(
                 systemctl(user, &["daemon-reload"])?;
             }
         }
-        if replacing {
-            user.ops.remove(&copy)?;
-        }
-        Ok(())
+        user.ops.remove(&copy)
     };
     finish().map_err(|e| {
         io::Error::other(format!(

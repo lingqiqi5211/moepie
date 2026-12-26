@@ -39,7 +39,7 @@ fn retry_keeps_first_backup_and_stops_current_before_rebinding() {
             ops.skip.set("exclusive");
             let run = || daemon::run(user, action("install"), Default::default());
             assert!(run().is_err());
-            assert_eq!(ops.entry(&backup), "original");
+            assert_eq!(ops.entry(&backup), "\0saved\noriginal");
             if os == Os::Linux {
                 assert!(ops.history().contains("disable --now moepie.service"));
             }
@@ -49,6 +49,66 @@ fn retry_keeps_first_backup_and_stops_current_before_rebinding() {
             assert!(run().unwrap_err().to_string().contains("Restored moepie"));
             assert_eq!(ops.entry(&path), "original");
             assert!(ops.read(&backup).unwrap().is_none());
+        });
+    }
+}
+
+#[test]
+fn unknown_backup_never_becomes_a_service_file() {
+    for record in [
+        "<?xml version=\"1.0\"?>",
+        "\0unknown\nsecret",
+        "\0absent\nextra",
+        "\0saved\n",
+        "\0moepie\n",
+    ] {
+        fixture(Os::Mac, |user, ops| {
+            let path = daemon::file(user, "moepie");
+            let copy = path.with_added_extension("previous");
+            ops.write(&copy, record, Mode::Private).unwrap();
+            ops.calls.borrow_mut().clear();
+            let error = daemon::run(user, action("install"), Default::default()).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(!error.to_string().contains("secret"));
+            assert!(ops.history().is_empty());
+            assert_eq!(ops.entry(&copy), record);
+            assert!(ops.read(&path).unwrap().is_none());
+        });
+    }
+}
+
+#[test]
+fn orphan_absent_uses_the_current_unit_and_is_removed_on_success() {
+    for os in [Os::Mac, Os::Linux] {
+        fixture(os, |user, ops| {
+            let path = daemon::file(user, "moepie");
+            let copy = path.with_added_extension("previous");
+            let run = |s| daemon::run(user, action(s), Default::default());
+            let orphan = || ops.write(&copy, "\0absent\n", Mode::Private).unwrap();
+            orphan();
+            run("install --tls-cert first.pem --tls-key first.key").unwrap();
+            assert!(ops.read(&copy).unwrap().is_none());
+            let first = ops.entry(&path);
+            orphan();
+            ops.write(&path, "--web=localhost:0", Mode::Private)
+                .unwrap();
+            assert!(run("install").unwrap_err().to_string().contains("--no-web"));
+            ops.write(&path, &first, Mode::Private).unwrap();
+            ops.calls.borrow_mut().clear();
+            ops.pid.set(Some(88));
+            assert!(
+                run("install --no-tls")
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Restored moepie")
+            );
+            assert!(ops.history().contains("exclusive 45"));
+            assert_eq!(ops.entry(&path), first);
+            orphan();
+            ops.pid.set(Some(77));
+            run("install").unwrap();
+            assert_eq!(ops.entry(&path), first);
+            assert!(ops.read(&copy).unwrap().is_none());
         });
     }
 }
@@ -64,7 +124,8 @@ fn unverified_tls_never_overrides_the_last_saved_pair() {
             let original = ops.entry(&unit);
             ops.pid.set(Some(77));
             run("install --tls-cert wrong.pem --tls-key wrong.key").unwrap();
-            ops.write(&copy, &original, Mode::Private).unwrap();
+            ops.write(&copy, &format!("\0saved\n{original}"), Mode::Private)
+                .unwrap();
             run("install").unwrap();
             assert_eq!(ops.entry(&unit), original);
         });
@@ -83,8 +144,12 @@ fn retry_inherits_tls_and_web_protection_from_the_original_unit() {
             ops.pid.set(Some(77));
             run("install --tls-cert wrong.pem --tls-key wrong.key").unwrap();
             let candidate = ops.entry(&unit);
-            ops.write(&copy, &format!("{first}\n--web=127.0.0.1:0"), Mode::Private)
-                .unwrap();
+            ops.write(
+                &copy,
+                &format!("\0saved\n{first}\n--web=127.0.0.1:0"),
+                Mode::Private,
+            )
+            .unwrap();
             assert!(run("install").unwrap_err().to_string().contains("--no-web"));
             assert_eq!(ops.entry(&unit), candidate);
             run("install --no-web").unwrap();

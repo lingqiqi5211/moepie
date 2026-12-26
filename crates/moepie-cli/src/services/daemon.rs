@@ -340,8 +340,8 @@ fn answers(user: &User<'_>) -> bool {
 
 fn install(user: &User<'_>, opts: &Install, env: Vars) -> io::Result<bool> {
     let exe = &user.startup_program()?;
-    let before = handover::Previous::read(user)?;
     let old = user.ops.read(&file(user, "magpie"))?;
+    let before = handover::Previous::read(user, old.is_some())?;
     // After confirmation a remaining magpie file only needs cleanup. Its TLS
     // and web settings no longer describe the service being replaced.
     let inherited = if before.confirmed() {
