@@ -46,7 +46,7 @@ fn stream<T: Into<axum::body::Bytes> + Send + 'static>() -> (Response, mpsc::Sen
 }
 
 /// Check the assistant prefill on the wire, including the UTF-8 split in the first reply.
-async fn continuation(up: &mut Upstream, prefix: &str, answer: Option<Response>) {
+async fn continuation(up: &mut Upstream, original: &[u8], prefix: &str, answer: Option<Response>) {
     let reply = answer.unwrap_or_else(|| {
         Response::builder()
             .status(400)
@@ -61,6 +61,13 @@ async fn continuation(up: &mut Upstream, prefix: &str, answer: Option<Response>)
     let turns = body["messages"].as_array().unwrap();
     assert_eq!(turns.len(), 2, "{body}");
     assert_eq!(turns[0]["role"], "user");
+    let first: Value = serde_json::from_slice(original).unwrap();
+    let prompt = &first["messages"][0];
+    assert_eq!(prompt["content"][0]["cache_control"]["type"], "ephemeral");
+    assert_eq!(
+        &turns[0], prompt,
+        "continuation must preserve the cached prompt"
+    );
     assert_eq!(
         turns[1],
         json!({"role":"assistant","content":[{"type":"text","text":prefix}]})

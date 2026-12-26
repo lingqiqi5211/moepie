@@ -198,6 +198,8 @@ Tests are in `retry_effort.rs`.
 
    `run/passing/continuing.rs` owns the response until completion or disconnect. `reply::Translation::read_filtered` and `interrupted_filtered` pass decoded batches to `Transcript::filter` after tool recognition and before client encoding. `restart_upstream` resets framing, decoder and per-attempt counters while preserving the client encoder. `Round::wait` releases admission and renews the key reservation. The reply holds the previous provider reservation until renewal succeeds, then replaces it before sending. If renewal fails, the existing reservation covers the delivered usage. Each resumed send has its own trace attempt. The reply settles once. Accumulated text and thinking are bounded together by `reply::LIMIT`. After a tool call, image, search or overflow, the stream keeps delivering without further continuation.
 
+   Version 0.1.17 moved `cache_control` to the new assistant prefix when rebuilding a Messages continuation. Moepie keeps it on the original prompt so the request can reuse the cached prompt and avoid a separate cache write for a short prefix.
+
 ## Review regressions
 
 The tests in `retry_review.rs` and `retry/review_paths.rs` cover the review findings.

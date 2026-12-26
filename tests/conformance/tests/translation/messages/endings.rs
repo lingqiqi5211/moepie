@@ -63,7 +63,7 @@ async fn reset(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str, mo
         for part in [&bytes[..2], &bytes[2..offset], &bytes[offset..]] {
             tx.try_send(Ok(part.to_vec())).unwrap();
         }
-        let (_, mut res) = up
+        let (first, mut res) = up
             .exchange(g.post(path, &body(path, model, true).to_string()), reply)
             .await;
         assert_eq!(res.status(), 200);
@@ -103,7 +103,7 @@ async fn reset(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str, mo
                 // This is the first translated cut. The refusal disables further
                 // prefill attempts for msg/m, including subsequent Responses calls.
                 if model == "msg/m" && path == CHAT && mode == "cut" {
-                    super::super::continuation(up, "early🪶", None).await;
+                    super::super::continuation(up, &first.body, "early🪶", None).await;
                 }
                 got.extend(res.bytes().await.unwrap());
             })

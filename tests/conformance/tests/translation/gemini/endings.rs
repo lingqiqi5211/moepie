@@ -51,7 +51,7 @@ async fn live(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str, mod
         for part in [&bytes[..2], &bytes[2..p], &bytes[p..]] {
             tx.try_send(Ok(part.to_vec())).unwrap();
         }
-        let (_, mut res) = up.exchange(ask(g, path, model, true), wire).await;
+        let (first, mut res) = up.exchange(ask(g, path, model, true), wire).await;
         assert_eq!(res.status(), 200);
         let mut out = Vec::new();
         timeout(WAIT, async {
@@ -89,7 +89,7 @@ async fn live(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str, mod
                             .unwrap()),
                         _ => None,
                     };
-                    continuation(up, "先到🪶", answer).await;
+                    continuation(up, &first.body, "先到🪶", answer).await;
                 }
                 out.extend(res.bytes().await.unwrap());
             })
