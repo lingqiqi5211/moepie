@@ -10,29 +10,49 @@ pub fn provider_slug(name: &str) -> String {
     crate::routes::groups::refs::slug(name, false)
 }
 
+enum Link<'a> {
+    Direct(&'a str),
+    Wrapped(&'a str),
+}
+
+fn classify(link: &str) -> Option<Link<'_>> {
+    let (scheme, rest) = link.split_once(':')?;
+    if scheme.eq_ignore_ascii_case("magpie") || scheme.eq_ignore_ascii_case("moepie") {
+        return Some(Link::Direct(rest));
+    }
+    if !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    // Compare the raw authority. URL normalization discards :443 and empty userinfo.
+    let (origin, fragment) = rest.split_once('#')?;
+    let host = origin.strip_prefix("//")?.strip_suffix("/import")?;
+    host.eq_ignore_ascii_case("usemagpie.ai")
+        .then_some(Link::Wrapped(fragment))
+}
+
+/// Recognize a link supplied in place of the import command. The payload is
+/// validated separately, so even a malformed secret stays out of diagnostics.
+pub fn is_link(link: &str) -> bool {
+    match classify(link) {
+        Some(Link::Direct(rest)) => rest.starts_with("//"),
+        Some(Link::Wrapped(_)) => true,
+        None => false,
+    }
+}
+
 fn query(link: &str) -> Result<&str, Error> {
     if link.len() > 65536 || link.chars().any(char::is_control) || link.contains('\\') {
         return Err(Error::Invalid);
     }
-    let (scheme, rest) = link.trim().split_once(':').ok_or(Error::Invalid)?;
-    if scheme.eq_ignore_ascii_case("https") {
-        // Check the raw authority too. URL normalization discards :443 and empty userinfo.
-        let (origin, fragment) = rest.split_once('#').ok_or(Error::Invalid)?;
-        let host = origin
-            .strip_prefix("//")
-            .and_then(|s| s.strip_suffix("/import"));
-        if !host.is_some_and(|h| h.eq_ignore_ascii_case("usemagpie.ai")) {
-            return Err(Error::Invalid);
-        }
-        return Ok(fragment
-            .strip_prefix("magpie://import?")
-            .unwrap_or(fragment));
-    }
+    let rest = match classify(link.trim()).ok_or(Error::Invalid)? {
+        Link::Direct(rest) => rest,
+        Link::Wrapped(fragment) => match classify(fragment) {
+            Some(Link::Direct(rest)) => rest,
+            _ => return Ok(fragment),
+        },
+    };
     let (action, params) = rest.split_once('?').ok_or(Error::Invalid)?;
-    if !matches!(scheme.to_ascii_lowercase().as_str(), "magpie" | "moepie")
-        || action.trim_matches('/') != "import"
-        || params.contains('#')
-    {
+    if action.trim_matches('/') != "import" || params.contains('#') {
         return Err(Error::Invalid);
     }
     Ok(params)
