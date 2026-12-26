@@ -4,37 +4,8 @@ use super::{
     models::{self, Window},
 };
 use crate::{Gateway, live::Frame, plan::Readings};
-use moepie_core::{access::Identity, catalog::Entry};
 use serde_json::Value;
 
-fn serves(who: &Identity, data: &Readings, provider: &str, model: &str) -> bool {
-    data.accounts.get(provider).map_or_else(
-        || who.allows_account(provider, ""),
-        |rows| {
-            rows.iter().any(|a| {
-                !a.disabled
-                    && who.allows_account(provider, &a.id)
-                    && a.models
-                        .as_ref()
-                        .is_none_or(|ids| ids.is_empty() || ids.iter().any(|s| s == model))
-            })
-        },
-    )
-}
-fn allowed(g: &Gateway, f: &Frame, data: &Readings, e: &Entry) -> bool {
-    let Some(who) = g.identity.as_deref().filter(|id| id.restricted()) else {
-        return true;
-    };
-    let groups = &f.generation.groups;
-    if let Some((group, members)) = groups.find(&e.id) {
-        return who.allows_group(groups, group, members)
-            && members
-                .iter()
-                .any(|m| serves(who, data, &m.provider, &m.model));
-    }
-    who.allows_model(groups, &e.provider, &e.model.id)
-        && serves(who, data, &e.provider, &e.model.id)
-}
 pub(super) fn visible(g: &Gateway, f: &Frame, data: &Readings, cfg: &mut Catalog) -> Vec<Value> {
     let generation = &f.generation;
     let prefs = &generation.settings.preferences;
@@ -63,19 +34,35 @@ pub(super) fn visible(g: &Gateway, f: &Frame, data: &Readings, cfg: &mut Catalog
             Window::Configured(prefs.compact_at)
         }
     };
-    generation
-        .groups
-        .listed("codex")
-        .into_iter()
-        .filter(|e| allowed(g, f, data, e))
-        .map(|e| {
-            models::listed(
-                e,
-                &cfg.prompt,
-                prefs.agent_efforts.get(&e.id).map_or("", String::as_str),
-                &cfg.tiers,
-                window(),
-            )
-        })
-        .collect()
+    let now = g.services().clock.now();
+    crate::own::wire::catalog::with_inventory(f, now, |inv| {
+        let serves = |who: &moepie_core::access::Identity, provider: &str, model: &str| {
+            let Some(rows) = data.accounts.get(provider) else {
+                return inv.serves(who, provider, model);
+            };
+            let original = inv
+                .groups
+                .lookup(&format!("{provider}/{model}"))
+                .map_or(model, |entry| entry.original.as_str());
+            rows.iter().any(|a| {
+                a.current(now.as_millisecond())
+                    && who.allows_account(provider, &a.id)
+                    && a.permits(model, original)
+            })
+        };
+        inv.groups
+            .listed("codex")
+            .into_iter()
+            .filter(|e| inv.visible_with(g.identity.as_deref(), e, serves))
+            .map(|e| {
+                models::listed(
+                    e,
+                    &cfg.prompt,
+                    prefs.agent_efforts.get(&e.id).map_or("", String::as_str),
+                    &cfg.tiers,
+                    window(),
+                )
+            })
+            .collect()
+    })
 }
