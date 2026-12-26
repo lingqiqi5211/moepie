@@ -1,8 +1,9 @@
 # Command reference
 
-The development CLI serves a local Chat and Responses gateway. Keep using 0.1.x for a full
-installation. There is no migration, account login, desktop UI or background
-service in this build.
+`moepie serve` opens the persistent gateway. Use `serve --config PATH` to
+try a catalog without opening any installation. Keep using 0.1.x for a desktop
+installation. The web page, tray and automatic legacy conversion are still
+under development.
 
 ## Try it from source
 
@@ -48,19 +49,47 @@ The second inference request uses the same Chat upstream. Set `responses`
 in place of `chat` to try a Responses server. With both keys present each
 request uses its own protocol. See [translation limits](../subsystems/protocol-ir.md).
 
-## `serve [--config PATH]`
+## `serve`
 
-Runs in the foreground until Ctrl+C or, on Unix, SIGTERM. The CLI stops
-accepting connections, gives active requests up to two seconds to finish and
-closes any remaining streams on exit. `MAGPIE_ADDR`
-defaults to `127.0.0.1:3425`. Use a loopback IP and port, for example
-`127.0.0.1:13425` for an isolated test. Port `0` lets the OS choose a free
-port. The startup message reports the bound address.
+With no arguments the gateway uses the data folder selected by the 0.1.x
+mode file, portable marker or installed configuration. The installed default
+is `$XDG_CONFIG_HOME/moepie` or `.config/moepie` under the user's home.
+A portable copy keeps `data` beside the program, its app bundle or AppImage.
+The old `magpie` folder remains discoverable. Resolve a broken selection or
+an unfinished data move before starting the gateway.
 
-Without `--config`, discovery works and the catalog is empty. An explicit
-file must be readable and valid. It is read once and left unchanged. See
-[provider fields](../subsystems/03-providers-and-accounts.md). The CLI does
-not automatically open the 0.1.x data directory.
+First use creates `v2` with an empty catalog, routing groups, gateway settings,
+keys and a usage ledger. Later starts reopen the existing files. Invalid stores
+stop startup. A second gateway cannot write the same installation, even on a
+different port. Each running gateway holds a `run-*` lock in `.moepie-runtime`.
+
+An interrupted migration is recovered before opening the stores. Start again
+after a successful recovery. `import-legacy --check` previews the legacy data
+without stopping a service or changing files. This development build blocks
+new imports of 0.1.x data until the complete converter is integrated. Existing
+completed upgrades can be opened. `rollback` restores a verified migration
+snapshot and retains the displaced tree alongside it.
+
+The gateway runs in the foreground. On the first interrupt it stops accepting
+requests, drains connections and closes the ledger. A second signal forces
+exit and can interrupt saves. Unix exit codes are 130 for Ctrl+C, 143 for
+SIGTERM and 129 for SIGHUP. Windows also accepts console close, break,
+logoff and shutdown notifications. The OS may limit the time available.
+
+| Setting | Effect |
+| --- | --- |
+| `MAGPIE_ADDR` | Overrides the saved address. The default is `127.0.0.1:3425`. Use `127.0.0.1:0` for an OS-assigned test port. Read the bound address from stderr. |
+| `MAGPIE_ALLOW_IPS` | Supplies the gateway IP allowlist. |
+| `MAGPIE_PUBLIC_URL` | Advertises a public address. Invalid URLs are ignored with a warning. |
+| `MAGPIE_TRUST_PROXY` | Enables forwarded address handling for `1`, `t`, `T`, `true`, `True` or `TRUE`. Enable only behind a trusted proxy. |
+| `MAGPIE_TLS_CERT`, `MAGPIE_TLS_KEY` | PEM files. `--tls-cert` and `--tls-key` override the corresponding variables. Supply both. Remote clients use HTTPS. Local HTTP remains available. |
+
+## `serve --config PATH`
+
+This mode reads the catalog once and leaves it unchanged. It accepts a
+loopback IP and port through `MAGPIE_ADDR`. The default is `127.0.0.1:3425`.
+A normal signal shutdown in this mode exits successfully. See
+[provider fields](../subsystems/03-providers-and-accounts.md).
 
 **Any local process that can reach the listener can spend the configured
 provider's quota.** Use a private test machine and a separate test key. Keep
@@ -68,10 +97,50 @@ the file private and never expose the listener through a tunnel or proxy.
 
 ## `healthcheck`
 
-Sends `GET /` to `MAGPIE_ADDR` with a three-second timeout. A successful
+Sends `GET /` to the local gateway with a three-second timeout. The probe uses
+`MAGPIE_ADDR` or the discovery port in `settings.json`. A successful
 probe requires HTTP 200 and a JSON body of at most 4096 bytes identifying
 `magpie`. It makes no request to a provider. It can succeed with zero models.
 
-Exit codes are `0` on success, `1` for a failed probe, startup or runtime
-error, and `2` for command-line errors. `--help` and `--version` exit before
-opening a file or socket.
+## Background services
+
+Run `moepie daemon install` from the copy you intend to keep. On Linux it
+creates the `moepie.service` user unit. On macOS it creates the
+`com.yetone.moepie.serve` launch agent. The service runs `serve` and inherits
+selected environment values, including proxy settings. Treat the service
+file as private. Reinstall to refresh the executable and environment. The
+existing TLS pair is kept unless replaced or removed with `--no-tls`.
+
+- `daemon` and `daemon status` show the installed services and log locations.
+- `daemon start` and `daemon restart` operate on the new service.
+- `daemon stop` and `daemon uninstall` also recognize the old `magpie.service`
+  and `com.yetone.magpie.serve` names. Removing a service keeps application data.
+
+Use `moepie autostart` to check login startup. `autostart on` starts the gateway
+in the background without a tray icon. Windows may briefly show the launcher.
+Linux uses an XDG desktop entry, macOS a login agent and Android a Termux:Boot
+script that runs at boot. A successful update replaces the old `magpie` entry.
+`autostart off` removes both names. Turn login startup off before installing a
+service so only one gateway starts.
+
+## Logs, diagnostics and removal
+
+- `log` or `logs` lists log locations. `log --path` prints the application log
+  path alone. `log -n 20` prints its last 20 lines. `log -f` follows new lines
+  through rotation, starting with the last 100 lines unless `-n` is given.
+- `heap` reports the local gateway's resident memory in bytes when the process
+  can be identified. Go heap dumps, CPU profiles and goroutine dumps are unavailable.
+- `version`, `--version` and `-v` print the build version. `licenses` prints the
+  project license. This preview does not include third-party notices.
+- `web`, `serve --web`, `daemon web`, `app`, `tray` and `panel` exit with an
+  explanation until the corresponding interfaces are available.
+
+**Disconnect agents manually before uninstalling.** `uninstall` cannot restore
+agent settings in this build. Quit foreground gateways first. Confirming removal
+removes services, login entries, settings, credentials, usage and caches. It
+keeps the executable, Library and migration backups. `--yes` skips confirmation
+and is required when stdin is not a terminal.
+
+`--help` exits before any command runs. Syntax errors in the commands above
+exit 2. Operational failures, including failed health checks, exit 1. Ordinary
+success exits 0.
