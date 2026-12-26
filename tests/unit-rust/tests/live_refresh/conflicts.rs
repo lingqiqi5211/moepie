@@ -27,6 +27,10 @@ fn setup(label: &str) -> (Home, Runtime, ProviderFile) {
     // the provider check independently for an anonymous listing.
     if label != "provider" {
         p.add_key("sample-test-only", None).unwrap();
+        p.add_key("sample-reserve-only", None).unwrap();
+        if label == "pause" {
+            p.keys[1].enabled = false;
+        }
     }
     p.discovery
         .insert("autoInclude".into(), to_raw_value(&["gpt-*"]).unwrap());
@@ -60,6 +64,24 @@ fn edit(home: &Home, change: &str) {
                 "disabled" => row.enabled = false,
                 "provider" => row.proxy = Some("direct".into()),
                 "key" => row.keys[0].proxy = Some("direct".into()),
+                "url" => {
+                    row.discovery.insert(
+                        "modelsURL".into(),
+                        to_raw_value("http://127.0.0.1/changed/models").unwrap(),
+                    );
+                }
+                "secret" => row.replace_key(&row.keys[1].id.clone(), "sample-rotated")?,
+                "pause" => row.keys[1].off_until = Some(Timestamp::MAX.to_string()),
+                "off" => row.keys[1].enabled = false,
+                "plan" => row.keys[1].plan = Some("coding".into()),
+                "protocol" => row.keys[1].protocol = Some(moepie_core::providers::Protocol::Chat),
+                "headers" => {
+                    row.headers.insert("X-Source".into(), "another".into());
+                }
+                "auth" => row.auth_header = Some("bearer".into()),
+                "preset" => row.preset = Some("custom".into()),
+                "reorder" => row.keys.swap(0, 1),
+                "remove" => row.keys.truncate(1),
                 "decision" => row.decide = Some("http://127.0.0.1/decision/v1".into()),
                 "endpoint" => row.endpoints.chat = Some("http://127.0.0.1/new/v1".into()),
                 "rule" => {
@@ -127,6 +149,42 @@ fn only_revision_conflicts_get_two_retries_and_save_errors_are_visible() {
     });
     assert_eq!(success, Ok(()));
     assert_eq!(attempts, 2);
+}
+
+#[test]
+fn new_discovery_inputs_block_removals_as_well_as_additions() {
+    for change in [
+        "url", "secret", "pause", "off", "plan", "protocol", "headers", "auth", "preset",
+        "reorder", "remove",
+    ] {
+        let (home, runtime, file) = setup(change);
+        let frame = runtime.pin();
+        let p = frame.generation.providers.get("p").unwrap();
+        let cache = LiveCache::new(&home.0.join("v2"), "p");
+        let old = listing(&["gpt-4"], 1);
+        let result = Refresh {
+            live: listing(&["gpt-5"], 2),
+            ..Default::default()
+        };
+        cache.store(result.live.clone()).unwrap();
+        edit(&home, change);
+        let pending = Pending {
+            runtime: &runtime,
+            p,
+            old: Some(&old),
+            result: &result,
+        };
+        assert_eq!(
+            pending.apply(&file, &frame),
+            Err(ListError::Fetch(FetchError::Conflict)),
+            "{change}"
+        );
+        let rows = file.reload().unwrap();
+        let current = rows.get("p").unwrap();
+        assert_eq!(current.models, ["gpt-4"], "{change}");
+        assert!(!current.discovery.contains_key("delisted"), "{change}");
+        assert_eq!(cache.load().unwrap().unwrap().value.models[0].id, "gpt-5");
+    }
 }
 
 #[test]

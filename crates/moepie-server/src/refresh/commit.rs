@@ -124,15 +124,29 @@ impl Pending<'_> {
 }
 
 fn compatible(before: &ProviderSettings, row: &ProviderSettings) -> bool {
+    // A rule edit can reuse the fetched list. Changing its source or the
+    // credentials used to assemble it invalidates both additions and removals.
+    fn models_url(p: &ProviderSettings) -> Option<&str> {
+        p.discovery.get("modelsURL").map(|v| v.get())
+    }
     row.enabled
         && row.endpoints == before.endpoints
         && row.decide == before.decide
+        && row.preset == before.preset
+        && models_url(row) == models_url(before)
+        && row.headers == before.headers
+        && row.auth_header == before.auth_header
         && row.proxy == before.proxy
-        && row
-            .keys
-            .iter()
-            .map(|k| (&k.id, row.proxy_for(k)))
-            .eq(before.keys.iter().map(|k| (&k.id, before.proxy_for(k))))
+        && row.keys.len() == before.keys.len()
+        && row.keys.iter().zip(&before.keys).all(|(new, old)| {
+            new.id == old.id
+                && new.enabled == old.enabled
+                && new.off_until == old.off_until
+                && new.plan == old.plan
+                && new.protocol == old.protocol
+                && new.secret() == old.secret()
+                && row.proxy_for(new) == before.proxy_for(old)
+        })
 }
 
 fn retry_conflicts(
