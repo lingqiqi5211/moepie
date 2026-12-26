@@ -16,6 +16,33 @@ pub struct System<'a> {
     pub paths: &'a Paths,
 }
 
+impl System<'_> {
+    /// Never persist command lines, environment values or error text from a child.
+    pub fn login_failure(&self, root: &Path, err: &io::Error) -> io::Result<()> {
+        use std::io::Write;
+        let user = super::User {
+            paths: self.paths,
+            root,
+            os: super::Os::Windows,
+            ops: self,
+        };
+        user.validate()?;
+        let dir = user.cache();
+        self.directory(&dir)?;
+        let path = dir.join("serve.log");
+        check(&path)?;
+        let mut log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
+        writeln!(
+            log,
+            "Background gateway failed ({:?}). Run moepie serve for details.",
+            err.kind()
+        )
+    }
+}
+
 fn check(path: &Path) -> io::Result<()> {
     let invalid = || io::Error::other("unsafe service or removal path");
     if !path.is_absolute()

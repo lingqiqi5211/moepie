@@ -14,11 +14,25 @@ use std::{env, io, process::ExitCode};
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     #[cfg(windows)]
-    if args == ["--background", autostart::START] {
-        return finish(
-            env::current_exe()
-                .and_then(|exe| Tool::new(exe).arg(autostart::START).launch_at_login()),
-        );
+    if args == ["--background", autostart::START] || args == ["--login-child", autostart::START] {
+        let result = if args[0] == "--background" {
+            env::current_exe().and_then(|exe| {
+                Tool::new(exe)
+                    .args(["--login-child", autostart::START])
+                    .launch_at_login()
+            })
+        } else {
+            parse::parse(vec![autostart::START.into()])
+                .map_err(|_| io::Error::other("Invalid login action"))
+                .and_then(|cli| run(cli.command))
+        };
+        if let Err(error) = &result
+            && let Ok(paths) = paths()
+            && let Ok(root) = paths.data_root()
+        {
+            let _ = System { paths: &paths }.login_failure(&root, error);
+        }
+        return finish(result);
     }
     match parse::parse(args) {
         Ok(cli) => finish(run(cli.command)),

@@ -45,6 +45,22 @@ fn only_exact_dev_null_masks_in_the_service_folder_are_ignored() {
 }
 
 #[test]
+fn login_failure_is_appended_without_the_original_diagnostic() {
+    sandbox(|system, root| {
+        let log = system.paths.cache.join("moepie/serve.log");
+        let err = std::io::Error::new(std::io::ErrorKind::AddrInUse, "https://user:secret@proxy");
+        let failure = || system.login_failure(root, &err);
+        failure().unwrap();
+        failure().unwrap();
+        assert_eq!(
+            fs::read_to_string(log).unwrap(),
+            "Background gateway failed (AddrInUse). Run moepie serve for details.\n".repeat(2)
+        );
+        assert!(!root.exists());
+    });
+}
+
+#[test]
 fn lease_and_sibling_lock_prevent_cleanup() {
     sandbox(|system, root| {
         let dir = root.join(".moepie-runtime");
