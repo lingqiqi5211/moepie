@@ -140,6 +140,14 @@ impl From<&Route> for SessionRoute {
 impl Trace {
     pub fn active(&self, reader: Reader<'_>) -> Result<Vec<Active>, Denied> {
         reader.owner()?;
+        self.concurrent(reader)
+    }
+    /// The concurrency endpoint also allows an unrestricted shared key.
+    pub(crate) fn concurrent(&self, reader: Reader<'_>) -> Result<Vec<Active>, Denied> {
+        reader.authorize()?;
+        if reader.restricted() {
+            return Err(Denied::Restricted);
+        }
         let now = self.clock.now().as_millisecond();
         Ok(self
             .lock()

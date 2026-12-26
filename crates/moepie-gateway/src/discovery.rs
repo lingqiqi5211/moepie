@@ -1,17 +1,16 @@
 //! Only these fields can leave the gateway in a discovery reply. In particular,
 //! a provider's base URL and key are never part of the serialization graph.
 
+use crate::own::wire::catalog::discovery;
 use axum::{
     Json,
-    extract::Path,
-    http::StatusCode,
-    response::{IntoResponse, Response},
+    extract::{Path, Request},
+    response::Response,
 };
-use moepie_core::{catalog::Entry as Model, providers::ProviderSet};
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::{CHAT, Gateway, GatewayError, MESSAGES, RESPONSES, error};
+use crate::{Gateway, GatewayError};
 
 #[derive(Serialize, ToSchema)]
 pub(super) struct Hello {
@@ -47,20 +46,8 @@ pub(super) async fn hello() -> Json<Hello> {
     (status = 200, description = "Gateway identity and available APIs", body = GatewayInfo),
     (status = 403, description = "Local access required", body = GatewayError)
 ))]
-pub(super) async fn info(g: Gateway) -> Json<GatewayInfo> {
-    Json(GatewayInfo {
-        identity: IDENTITY,
-        apis: vec![
-            CHAT,
-            RESPONSES,
-            MESSAGES,
-            "/v1beta/models/{model}:generateContent",
-        ],
-        models: g.pin().generation.catalog.models().len(),
-        window: false,
-        pid: std::process::id(),
-        serves: "serve",
-    })
+pub(super) async fn info(g: Gateway, req: Request) -> Response {
+    discovery(g, req, None)
 }
 
 #[derive(Serialize, ToSchema)]
@@ -94,61 +81,12 @@ struct ModelList<'a> {
     last_id: Option<&'a str>,
 }
 
-fn model_object<'a>(model: &'a Model, providers: &ProviderSet) -> ModelInfo<'a> {
-    let urls = &providers
-        .get(&model.provider)
-        .expect("catalog owner")
-        .endpoints;
-    // 0.1.17 uses these fixed creation dates for clients of the OpenAI and
-    // Anthropic catalogs, even when the provider gives no date.
-    ModelInfo {
-        id: &model.id,
-        object: "model",
-        kind: "model",
-        owned_by: &model.provider,
-        created: 0,
-        created_at: "2025-01-01T00:00:00Z",
-        display_name: &model.upstream,
-        native_endpoints: [
-            (&urls.chat, CHAT),
-            (&urls.responses, RESPONSES),
-            (&urls.anthropic, MESSAGES),
-        ]
-        .into_iter()
-        .filter_map(|(url, path)| url.is_some().then_some(path))
-        .collect(),
-        supported_parameters: &["tools", "tool_choice"],
-        reasoning: false,
-        reasoning_levels: &[],
-        supported_reasoning_levels: &[],
-        tool_call: true,
-        magpie_label: None,
-    }
-}
-
 #[utoipa::path(get, path = "/v1/models", responses(
     (status = 200, description = "Configured models", body = ModelList),
     (status = 403, description = "Local access required", body = GatewayError)
 ))]
-pub(super) async fn models(g: Gateway) -> Response {
-    let frame = g.pin();
-    let models = frame.generation.catalog.models();
-    let data = models
-        .iter()
-        .map(|model| {
-            let mut obj = model_object(model, &frame.generation.providers);
-            obj.magpie_label = Some(format!("{} · {}", model.upstream, model.provider_name));
-            obj
-        })
-        .collect();
-    Json(ModelList {
-        object: "list",
-        has_more: false,
-        data,
-        first_id: models.first().map(|m| m.id.as_str()),
-        last_id: models.last().map(|m| m.id.as_str()),
-    })
-    .into_response()
+pub(super) async fn models(g: Gateway, req: Request) -> Response {
+    discovery(g, req, None)
 }
 
 #[utoipa::path(get, path = "/v1/models/{id}",
@@ -159,10 +97,6 @@ pub(super) async fn models(g: Gateway) -> Response {
         (status = 404, description = "Unknown model", body = GatewayError)
     )
 )]
-pub(super) async fn model(g: Gateway, Path(id): Path<String>) -> Response {
-    let frame = g.pin();
-    match frame.generation.catalog.lookup(&id) {
-        Some(m) => Json(model_object(m, &frame.generation.providers)).into_response(),
-        None => error(StatusCode::NOT_FOUND, "unknown model"),
-    }
+pub(super) async fn model(g: Gateway, Path(id): Path<String>, req: Request) -> Response {
+    discovery(g, req, Some(&id))
 }

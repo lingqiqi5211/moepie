@@ -13,7 +13,7 @@ struct Names;
 impl UsageNames for Names {}
 fn source(db: &SqliteLedger) -> Data<'_> {
     Data {
-        ledger: db,
+        ledger: Some(db),
         time: time(),
         names: &Names,
         path: "ledger",

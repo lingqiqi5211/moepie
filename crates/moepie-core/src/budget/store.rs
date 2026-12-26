@@ -137,7 +137,8 @@ impl<'a> Limiter<'a> {
         }
         Ok(())
     }
-
+}
+impl Cache {
     fn checks(
         &self,
         db: &Connection,
@@ -167,7 +168,7 @@ impl<'a> Limiter<'a> {
             };
             let window = limit.window(now, zone)?;
             let start = window.start;
-            let sum = self.cache.read(db, prices, account, start)?;
+            let sum = self.read(db, prices, account, start)?;
             let (in_flight, reserved, reserved_cost): (i64, i64, f64) = db.query_row(
                 "SELECT count(*),coalesce(sum(tokens),0),coalesce(sum(cost),0) FROM usage_holds
                  WHERE kind=? AND subject=? AND sec=? AND nano=?",
@@ -206,7 +207,23 @@ impl<'a> Limiter<'a> {
         }
         Ok(checks)
     }
-
+}
+impl SqliteLedger {
+    /// Report committed usage and all outstanding holds in the same SQLite
+    /// snapshot. Only the admission worker may acquire or reap owner slots.
+    pub fn budget_status(
+        &self,
+        account: Account<'_>,
+        now: Timestamp,
+        zone: &TimeZone,
+    ) -> Result<Vec<Status>, Error> {
+        let mut db = database::connect(self.database_path(), false)?;
+        let tx = db.transaction()?;
+        let checks = Cache::default().checks(&tx, &self.snapshot()?.prices, account, now, zone)?;
+        Ok(checks.into_iter().map(|c| c.status).collect())
+    }
+}
+impl<'a> Limiter<'a> {
     pub fn status(
         &self,
         account: Account<'_>,
@@ -216,7 +233,9 @@ impl<'a> Limiter<'a> {
         let mut db = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         self.reap(&tx)?;
-        let checks = self.checks(&tx, &self.ledger.snapshot()?.prices, account, now, zone)?;
+        let checks = self
+            .cache
+            .checks(&tx, &self.ledger.snapshot()?.prices, account, now, zone)?;
         tx.commit()?;
         Ok(checks.into_iter().map(|c| c.status).collect())
     }
@@ -247,7 +266,7 @@ impl<'a> Limiter<'a> {
         let ticket = self.next.fetch_add(1, Ordering::Relaxed);
         let mut rows = 0;
         for &account in accounts {
-            let checks = self.checks(&tx, &view.prices, account, now, zone)?;
+            let checks = self.cache.checks(&tx, &view.prices, account, now, zone)?;
             if let Some(held) = checks.iter().filter(|c| c.status.held()).reduce(|a, b| {
                 if b.status.window.reset > a.status.window.reset {
                     b
@@ -407,7 +426,7 @@ impl Reservation<'_> {
         if let Some(p) = provider {
             p.state = State::Done;
         }
-        ledger.wake_export();
+        ledger.wake_export(&db);
         Ok(())
     }
 }

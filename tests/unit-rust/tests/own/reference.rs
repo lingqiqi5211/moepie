@@ -84,7 +84,7 @@ async fn replay_ledger() {
     db.flush().unwrap();
     let view = UsageView::default();
     let data = own::usage::Data {
-        ledger: &db,
+        ledger: Some(&db),
         time: time(),
         path: "",
         keys: &[],

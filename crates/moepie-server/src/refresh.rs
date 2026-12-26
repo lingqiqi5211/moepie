@@ -1,5 +1,6 @@
 //! Owned by the serving listener only. No task starts on a configuration read.
 mod commit;
+mod keys;
 use crate::live::{Frame, Runtime};
 use commit::{ListError, refresh_list};
 use moepie_core::{

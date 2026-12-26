@@ -24,6 +24,8 @@ mod drain;
 pub mod listener_support;
 #[path = "assembly/moving.rs"]
 mod moving;
+#[path = "assembly/own.rs"]
+mod own;
 
 const CHAT: &str = "/v1/chat/completions";
 const PAGE: &str = "x-magpie-page-port";
@@ -175,16 +177,15 @@ async fn every_path_and_both_fallbacks_are_inside_the_guard() {
         srv.end().await;
     }
     let srv = TestServer::start(&h, environment()).await;
-    // Both future public routes pass the guard and reach the unknown-path
-    // fallback. No management or key-exchange handler is registered here.
+    // Public paths still run through the guard.
     for method in [Method::GET, Method::HEAD] {
-        expect(srv.request(method, "/me").header(PAGE, "1"), 404).await;
+        expect(srv.request(method, "/me").header(PAGE, "1"), 200).await;
     }
     expect(
         srv.request(Method::POST, "/v1/magpie/keys/oidc")
             .header(PAGE, "1")
             .bearer_auth("a.b.c"),
-        404,
+        401,
     )
     .await;
     srv.end().await;

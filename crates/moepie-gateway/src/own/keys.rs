@@ -186,6 +186,7 @@ pub fn list(call: Call<'_>, data: &Data<'_>) -> Response {
     let keys = match data.store.issued_by(call.who, data.now) {
         Ok(k) => k,
         Err(Error::Forbidden) => return forbidden(),
+        Err(Error::Missing) if call.who.is_none() => Vec::new(),
         Err(_) => return unavailable(),
     };
     let rows: Vec<_> = keys
@@ -205,7 +206,9 @@ pub fn revoke(call: Call<'_>, data: &Data<'_>, id: &str) -> Response {
     }
     match data.store.revoke_issued(id, call.who, data.now) {
         Ok(()) => Json(json!({"revoked":id})).into_response(),
-        Err(Error::NotFound) => crate::error(StatusCode::NOT_FOUND, "issued key not found"),
+        Err(Error::NotFound | Error::Missing) => {
+            crate::error(StatusCode::NOT_FOUND, "issued key not found")
+        }
         Err(Error::Forbidden) => forbidden(),
         Err(_) => unavailable(),
     }

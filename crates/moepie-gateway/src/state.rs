@@ -147,6 +147,7 @@ pub struct Services {
     pub affinity: Affinity,
     /// The host supplies one upstream socket pool per listening gateway.
     pub transport: Option<Arc<crate::codex::Transport>>,
+    pub(super) root: Option<std::path::PathBuf>,
     pub(super) billing: Option<Billing>,
     tables: Tables,
 }
@@ -157,6 +158,7 @@ impl Services {
             accounts: None,
             affinity: Default::default(),
             transport: None,
+            root: None,
             billing: None,
             tables: Tables::Memory(Default::default()),
         }
@@ -191,6 +193,7 @@ impl Services {
             accounts: None,
             affinity: Affinity::open(root.join("affinity.json"), now.as_millisecond()).await,
             transport: None,
+            root: Some(root.to_owned()),
             billing: Some(billing),
             tables: Tables::Disk(OutageStore::new(root, rests, served, move || timer.now())),
         })

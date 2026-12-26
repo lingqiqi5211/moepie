@@ -5,10 +5,7 @@ use axum::{
     http::{HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
-use moepie_core::{
-    budget::Limiter,
-    usage::{Dimension, Error, Filter, Ledger, Page, Totals},
-};
+use moepie_core::usage::{Dimension, Error, Filter, Ledger, Page, Totals};
 use serde_json::{Value, json};
 use std::cmp::Reverse;
 
@@ -17,7 +14,7 @@ pub fn page() -> Response {
 }
 pub struct Data<'a> {
     pub ledger: &'a dyn Ledger,
-    pub limiter: Option<&'a Limiter<'a>>,
+    pub limiter: Option<&'a dyn limit::Balances>,
     pub inventory: &'a Inventory<'a>,
     pub time: Time<'a>,
     pub version: &'a str,
@@ -58,21 +55,14 @@ fn top(ledger: &dyn Ledger, filter: &Filter) -> Result<Vec<Value>, Error> {
         .collect())
 }
 fn info(call: Call<'_>, data: &Data<'_>) -> Result<Response, Error> {
-    let raw = call.request.uri().query().unwrap_or_default();
-    if url::form_urlencoded::parse(raw.as_bytes()).any(|(k, _)| k == "key") {
-        return Ok(crate::error(
-            StatusCode::BAD_REQUEST,
-            "send the gateway key in a header",
-        ));
+    if let Some(reply) = bad_query(call) {
+        return Ok(reply);
     }
     let Some(who) = call
         .who
         .filter(|w| !w.key_id.is_empty() && w.key_id != "none")
     else {
-        return Ok(crate::error(
-            StatusCode::UNAUTHORIZED,
-            "enabled gateway key required",
-        ));
+        return Ok(no_key());
     };
     if !call.allowed() {
         return Ok(forbidden());
@@ -102,6 +92,19 @@ fn info(call: Call<'_>, data: &Data<'_>) -> Result<Response, Error> {
         .map(|(e, label)| json!({"id":e.id,"label":label}))
         .collect();
     Ok(Json(json!({"name":who.key_name,"limits":limits,"usage":usage,"topModels":models,"models":shown,"version":data.version})).into_response())
+}
+pub(super) fn bad_query(call: Call<'_>) -> Option<Response> {
+    let raw = call.request.uri().query().unwrap_or_default();
+    url::form_urlencoded::parse(raw.as_bytes())
+        .any(|(k, _)| k == "key")
+        .then(|| crate::error(StatusCode::BAD_REQUEST, "send the gateway key in a header"))
+}
+pub(super) fn no_key() -> Response {
+    let mut response = crate::error(StatusCode::UNAUTHORIZED, "enabled gateway key required");
+    response
+        .headers_mut()
+        .insert("cache-control", HeaderValue::from_static("no-store"));
+    response
 }
 pub fn get(call: Call<'_>, data: &Data<'_>) -> Response {
     let mut out = info(call, data).unwrap_or_else(|_| unavailable());

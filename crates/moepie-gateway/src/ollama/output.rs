@@ -98,7 +98,8 @@ impl Writer {
         row["done_reason"] = json!("load");
         let mut body = vec![];
         line(&mut body, row);
-        ([("content-type", self.content_type())], body).into_response()
+        // The reference calls writeJSON last even for a streaming load.
+        ([("content-type", "application/json")], body).into_response()
     }
     /// Only forward known retry metadata. Never reflect a raw upstream body.
     pub fn failure(

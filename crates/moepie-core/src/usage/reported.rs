@@ -64,7 +64,7 @@ impl SqliteLedger {
         }
         tx.commit()?;
         if count != 0 {
-            self.wake_export();
+            self.wake_export(&db);
         }
         Ok(IngestResult {
             accepted: count,

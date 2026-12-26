@@ -1,5 +1,5 @@
 //! Post-guard adapters. The dispatcher supplies the decoded, bounded body and
-//! runs synchronous store operations on a blocking worker. No route registration.
+//! runs synchronous store operations on a blocking worker.
 pub mod disabled;
 pub mod info;
 pub mod keys;
@@ -9,6 +9,7 @@ pub mod models;
 pub mod oidc;
 pub mod quotas;
 pub mod usage;
+pub(crate) mod wire;
 
 use axum::{
     Json,

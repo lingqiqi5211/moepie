@@ -136,6 +136,19 @@ impl SqliteLedger {
         })
     }
 
+    /// One pinned reporting view of an existing ledger. No schema creation,
+    /// writer, new queue or mutation of the active writer's prices.
+    pub fn reporting(directory: &Path, view: super::UsageView) -> Self {
+        Self {
+            path: directory.join(database::FILE),
+            view: std::sync::RwLock::new(view),
+            cache: Default::default(),
+            queue: None,
+            worker: None,
+            health: Default::default(),
+        }
+    }
+
     pub fn database_path(&self) -> &Path {
         &self.path
     }
@@ -188,9 +201,13 @@ impl SqliteLedger {
 
     // A full queue means the writer is already scheduled to sync. The
     // SQLite commit precedes the wakeup, so it cannot miss a new row.
-    pub(crate) fn wake_export(&self) {
+    pub(crate) fn wake_export(&self, db: &Connection) {
         if let Some(queue) = &self.queue {
             let _ = queue.try_send(Message::Export);
+        } else if let Some(dir) = self.path.parent() {
+            // Reporting has no queue. Export after commit under the same
+            // cross-process lock, with normal recovery on the next open.
+            let _ = export::sync(db, dir);
         }
     }
 

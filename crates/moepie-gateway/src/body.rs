@@ -279,6 +279,10 @@ impl Reader {
             _lease: lease,
         }))
     }
+    pub(crate) fn bounded(mut self, limit: usize) -> Self {
+        self.limit = self.limit.min(limit);
+        self
+    }
     pub async fn read(&self, headers: &mut HeaderMap, body: Body) -> Result<Bytes, Error> {
         let declared = length(headers)?;
         if declared.is_some_and(|n| n > self.limit) {

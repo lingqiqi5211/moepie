@@ -113,6 +113,7 @@ impl Listing {
         let apis = protocols(p);
         let vendor = super::vendor::Vendor::new(p, db);
         let mut listing = Self {
+            protocols: apis.clone(),
             decision_variants: super::decision::router(p),
             decisions: feed
                 .into_iter()

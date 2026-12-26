@@ -92,7 +92,7 @@ async fn discovery_and_load() {
         let r = prepare(json!({"model":"a/explicit:latest"}), mode)
             .err()
             .unwrap();
-        assert_eq!(r.headers()["content-type"], "application/x-ndjson");
+        assert_eq!(r.headers()["content-type"], "application/json");
         let load = body(*r, 200).await;
         assert_eq!(load["done_reason"], "load");
         assert_eq!(load["model"], "a/explicit:latest");

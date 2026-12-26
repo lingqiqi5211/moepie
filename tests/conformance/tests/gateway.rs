@@ -1,5 +1,6 @@
 //! Shared checks plus suites for the reference and development CLIs.
 mod baseline;
+mod own;
 mod relay;
 mod support;
 mod translation;

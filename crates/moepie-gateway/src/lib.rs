@@ -126,13 +126,15 @@ pub fn guarded_routes(
     additional: Router,
     guard: tokio::sync::watch::Receiver<guard::Guard>,
 ) -> Router {
+    let management = own::wire::routes(state.clone(), reader.clone(), &guard.borrow());
     let app = models(reader.clone())
         .layer(axum::Extension(reader))
-        .method_not_allowed_fallback(missing)
         .fallback(missing)
         .layer(DefaultBodyLimit::max(body::LIMIT))
         .with_state(state)
-        .merge(additional);
+        .merge(management)
+        .merge(additional)
+        .method_not_allowed_fallback(missing);
     guard::Guard::follow(app, guard)
 }
 
@@ -157,7 +159,7 @@ model_routes!(json,
     "/v1/models" => get(discovery::models),
     SHORT_MODELS => get(discovery::models),
     "/v1/models/{*id}" => get(discovery::model),
-    "/v1beta/models" => get(gemini::models),
+    "/v1beta/models" => get(own::wire::catalog::gemini),
     INTERACTIONS => json(post(interactions::create)),
     "/v1beta/models/{*call}" => json(post(gemini::call)),
     CHAT => json(post(chat::forward)),
@@ -170,7 +172,7 @@ model_routes!(json,
 );
 
 async fn missing() -> Response {
-    error(StatusCode::NOT_FOUND, "unknown gateway route")
+    own::info::unknown()
 }
 
 #[derive(Serialize, ToSchema)]

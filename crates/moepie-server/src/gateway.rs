@@ -132,6 +132,11 @@ impl Running {
             workers: Some(workers),
         })
     }
+    pub(crate) fn prune(&mut self, keys: moepie_core::access::KeyStore) {
+        if let Some(workers) = &mut self.workers {
+            workers.prune(keys, self.gateway.services().clock.clone());
+        }
+    }
     /// Call after stopping admission and draining HTTP bodies and sockets.
     pub async fn shutdown(self) -> io::Result<()> {
         let services = self.gateway.services();

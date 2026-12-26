@@ -128,6 +128,8 @@ impl Entry {
 /// Lists share entries. `available` precedes picks and the implicit list bound.
 #[derive(Default)]
 pub struct Listing {
+    /// Protocols configured on the provider, before per-model restrictions.
+    pub protocols: Vec<Protocol>,
     pub available: Vec<Arc<Entry>>,
     pub exposed: Vec<Arc<Entry>>,
     pub newest: Vec<Arc<Entry>>,
@@ -174,6 +176,19 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn listing(&self, provider: &str) -> Option<&Listing> {
         self.listings.get(provider)
+    }
+
+    /// A presentation-only projection for protocol renderers. It contains no
+    /// unfiltered listings or aliases from the full directory.
+    pub fn presentation(shown: Vec<&Entry>) -> Self {
+        let mut out = Self::default();
+        for e in shown {
+            let index = out.entries.len();
+            out.qualified.entry(e.id.clone()).or_insert(index);
+            out.bare.entry(e.model.id.clone()).or_insert(index);
+            out.entries.push(Arc::new(e.clone()));
+        }
+        out
     }
 
     pub fn models(&self) -> &[Arc<Entry>] {

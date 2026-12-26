@@ -143,7 +143,7 @@ impl GatewayServer {
             Source::Directory(runtime) => {
                 let keys = KeyStore::new(runtime.root.join("v2").join(access::FILE_NAME));
                 options.wsl = env.wsl.take().or_else(|| wsl::system(runtime.root.clone()));
-                let running = match env.metadata.take() {
+                let mut running = match env.metadata.take() {
                     Some(api) => {
                         Running::with_host(runtime, sockets, None, |r| {
                             Workers::with_metadata(r, api)
@@ -152,6 +152,7 @@ impl GatewayServer {
                     }
                     None => Running::open(runtime, sockets).await?,
                 };
+                running.prune(keys.clone());
                 (running, keys)
             }
         };

@@ -110,7 +110,7 @@ impl Inventory<'_> {
             .collect()
     }
 }
-fn object(e: &Entry) -> Value {
+fn object(e: &Entry, catalog: &catalog::Snapshot) -> Value {
     let m = &e.model;
     let thinks = m.reasoning || m.always_thinks || !m.efforts.is_empty();
     let name = if m.plain.is_empty() {
@@ -140,9 +140,11 @@ fn object(e: &Entry) -> Value {
     if e.published_output() > 0 {
         row["max_output_tokens"] = json!(e.published_output())
     }
-    let endpoints: Vec<_> = m
-        .apis
-        .iter()
+    let endpoints: Vec<_> = catalog
+        .listing(&e.provider)
+        .into_iter()
+        .flat_map(|list| &list.protocols)
+        .filter(|p| m.apis.is_empty() || m.apis.contains(p))
         .filter_map(|p| match p {
             Protocol::Chat => Some(crate::CHAT),
             Protocol::Responses => Some(crate::RESPONSES),
@@ -164,7 +166,7 @@ fn object(e: &Entry) -> Value {
     }
     row
 }
-fn extra(call: Call<'_>, e: &Entry) -> Option<Value> {
+fn extra(call: Call<'_>, e: &Entry, catalog: &catalog::Snapshot) -> Option<Value> {
     let (key, kind) = match e.model.kind {
         Kind::Image => ("x-magpie-drawers", "image"),
         Kind::Video => ("x-magpie-videomakers", "video"),
@@ -174,7 +176,7 @@ fn extra(call: Call<'_>, e: &Entry) -> Option<Value> {
     if call.header(key).is_empty() {
         return None;
     }
-    let mut row = object(e);
+    let mut row = object(e, catalog);
     row["kind"] = json!(kind);
     if kind == "decision" {
         row["native_endpoints"] = json!(["/v1/systemone"])
@@ -197,14 +199,14 @@ pub fn list(call: Call<'_>, source: &Inventory<'_>) -> Response {
         .iter()
         .zip(&labels)
         .map(|(e, label)| {
-            let mut row = object(e);
+            let mut row = object(e, source.catalog);
             row["magpie_label"] = json!(label);
             row
         })
         .collect();
     if source.preferences.bare_model_ids && call.header("x-magpie-drawers").is_empty() {
         for (id, e) in source.aliases(&shown) {
-            let mut row = object(e);
+            let mut row = object(e, source.catalog);
             row["id"] = json!(id);
             if let Some(i) = shown.iter().position(|entry| entry.id == e.id) {
                 row["magpie_label"] = json!(labels[i])
@@ -216,7 +218,7 @@ pub fn list(call: Call<'_>, source: &Inventory<'_>) -> Response {
         .extra
         .iter()
         .filter(|e| source.visible(call.who, e))
-        .filter_map(|e| extra(call, e).map(|row| (e, row)))
+        .filter_map(|e| extra(call, e, source.catalog).map(|row| (e, row)))
         .unzip();
     let labels = source.preferences.labels(call.agent, &entries);
     for (mut row, label) in extras.into_iter().zip(labels) {
@@ -245,7 +247,7 @@ pub fn one(call: Call<'_>, source: &Inventory<'_>, id: &str) -> Response {
     }
     match source.find(call, id) {
         Some(e) => {
-            let mut v = object(e);
+            let mut v = object(e, source.catalog);
             if source.groups.canonical_ref(id) != source.groups.canonical_ref(&e.id) {
                 v["id"] = json!(id);
             }

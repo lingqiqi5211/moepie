@@ -20,7 +20,7 @@ use serde_json::json;
 
 pub use summary::Provider;
 pub struct Data<'a> {
-    pub ledger: &'a SqliteLedger,
+    pub ledger: Option<&'a SqliteLedger>,
     pub time: Time<'a>,
     pub names: &'a dyn UsageNames,
     pub path: &'a str,
@@ -29,8 +29,9 @@ pub struct Data<'a> {
 impl Data<'_> {
     fn read(&self, q: &Query<'_>) -> Result<page::Report, usage::Error> {
         let mut report = page::Report::default();
-        self.ledger
-            .visit_requests(&q.filter, |at, row| report.add(at, &row, q, self))?;
+        if let Some(ledger) = self.ledger {
+            ledger.visit_requests(&q.filter, |at, row| report.add(at, &row, q, self))?;
+        }
         Ok(report)
     }
 }
@@ -89,6 +90,13 @@ fn invalid(f: usage::IngestFault) -> Response {
     (StatusCode::BAD_REQUEST, Json(json!({"error":error}))).into_response()
 }
 pub fn ingest(call: Call<'_>, ledger: &SqliteLedger, now: Timestamp) -> Response {
+    ingest_into(call, Some(ledger), now)
+}
+pub(super) fn ingest_into(
+    call: Call<'_>,
+    ledger: Option<&SqliteLedger>,
+    now: Timestamp,
+) -> Response {
     if !call.allowed() || call.held().is_some() || call.browser() && call.who.is_none() {
         return forbidden();
     }
@@ -125,7 +133,10 @@ pub fn ingest(call: Call<'_>, ledger: &SqliteLedger, now: Timestamp) -> Response
         Ok(b) => b,
         Err(f) => return invalid(f),
     };
-    match ledger.ingest_reported(batch) {
+    match ledger
+        .ok_or(usage::Error::Stopped)
+        .and_then(|db| db.ingest_reported(batch))
+    {
         Ok(result) => Json(result).into_response(),
         Err(_) => crate::error(
             StatusCode::INTERNAL_SERVER_ERROR,

@@ -10,6 +10,34 @@ use moepie_core::{
 };
 use serde_json::{Value, json};
 
+pub trait Balances {
+    fn status(
+        &self,
+        account: Account<'_>,
+        now: moepie_core::clock::Timestamp,
+        zone: &moepie_core::clock::TimeZone,
+    ) -> Result<Vec<Status>, Error>;
+}
+impl Balances for Limiter<'_> {
+    fn status(
+        &self,
+        account: Account<'_>,
+        now: moepie_core::clock::Timestamp,
+        zone: &moepie_core::clock::TimeZone,
+    ) -> Result<Vec<Status>, Error> {
+        self.status(account, now, zone)
+    }
+}
+impl Balances for moepie_core::usage::SqliteLedger {
+    fn status(
+        &self,
+        account: Account<'_>,
+        now: moepie_core::clock::Timestamp,
+        zone: &moepie_core::clock::TimeZone,
+    ) -> Result<Vec<Status>, Error> {
+        self.budget_status(account, now, zone)
+    }
+}
 fn accounts(who: &Identity) -> impl Iterator<Item = Account<'_>> {
     std::iter::once(Account {
         scope: Scope::Key,
@@ -46,7 +74,7 @@ fn window(s: &Status) -> Value {
 }
 pub(super) fn balance(
     who: Option<&Identity>,
-    limiter: Option<&Limiter<'_>>,
+    limiter: Option<&dyn Balances>,
     time: Time<'_>,
     include_issuer: bool,
 ) -> Result<Value, Error> {
@@ -77,7 +105,7 @@ pub(super) fn balance(
     }
     Ok(out)
 }
-pub fn get(call: Call<'_>, limiter: Option<&Limiter<'_>>, time: Time<'_>) -> Response {
+pub fn get(call: Call<'_>, limiter: Option<&dyn Balances>, time: Time<'_>) -> Response {
     if !call.allowed() {
         return forbidden();
     }
