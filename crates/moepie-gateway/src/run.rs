@@ -228,13 +228,20 @@ impl Request {
             if self.g.full_trail(&c) {
                 return self.stop(peer::looped(ask.protocol), trace::Failure::Looped);
             }
+            // A queued request can commit its headers before it is sent.
+            let model = self.model(&c);
+            order.comments.note(|headers| {
+                if let Some(model) = &model {
+                    Self::member_headers(model, headers);
+                }
+            });
             if let Err(reply) = self.admit(&c, &ask, &mut order).await {
                 self.skip(&c, trace::Skip::Budget);
                 order.expand(&c);
                 local.get_or_insert(reply);
                 continue;
             }
-            let Some(model) = self.model(&c) else {
+            let Some(model) = model else {
                 self.skip(&c, trace::Skip::Unavailable);
                 order.expand(&c);
                 self.release();

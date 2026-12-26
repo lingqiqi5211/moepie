@@ -6,9 +6,20 @@ async fn comment(response: &mut reqwest::Response) {
 
 #[tokio::test]
 async fn queued_stream_keeps_alive_then_uses_the_released_lane() {
+    queued("b/m", &[(0, ""), OK], &["b1"]).await;
+}
+
+#[tokio::test]
+async fn queued_fallback_names_the_waiting_member() {
+    // This group has no third member that could jump ahead of a busy b.
+    queued("keep", &[(0, ""), PROMPT, OK], &["b1", "a1"]).await;
+}
+
+async fn queued(model: &str, steps: &[Step], before: &[&str]) {
     let r = Rig::configured(
-        &[(0, ""), OK],
+        steps,
         |p| {
+            p[0].keys.truncate(1);
             p[1].routing.insert(
                 "maxConcurrency".into(),
                 serde_json::value::to_raw_value(&1).unwrap(),
@@ -22,6 +33,7 @@ async fn queued_stream_keeps_alive_then_uses_the_released_lane() {
     let mut first = r.post(CHAT, input.clone()).await;
     assert!(String::from_utf8_lossy(&first.chunk().await.unwrap().unwrap()).contains("hello"));
     let _clock = frozen();
+    input["model"] = model.into();
     let post = r.client.post(format!("{}{CHAT}", r.url)).json(&input);
     let task = tokio::spawn(async move { post.send().await.unwrap() });
     patience::until(|| {
@@ -37,14 +49,16 @@ async fn queued_stream_keeps_alive_then_uses_the_released_lane() {
     tokio::time::advance(Duration::from_millis(3)).await;
     let mut reply = task.await.unwrap();
     assert_eq!(reply.status(), 200);
+    assert_eq!(reply.headers()["x-magpie-provider"], "b");
+    assert_eq!(reply.headers()["x-magpie-model"], "b/m");
     comment(&mut reply).await;
     tokio::time::advance(Duration::from_millis(5002)).await;
     comment(&mut reply).await;
-    assert_eq!(r.keys(), ["b1"]);
+    assert_eq!(r.keys(), before);
     drop(first);
     let text = reply.text().await.unwrap();
     assert!(text.contains("ok"), "{text}");
-    assert_eq!(r.keys(), ["b1", "b1"]);
+    assert_eq!(r.keys(), [before, &["b1"]].concat());
 }
 
 async fn delayed(status: u16) -> (Rig, tokio::sync::oneshot::Sender<()>) {
@@ -93,6 +107,8 @@ async fn comment_before_headers_allows_switching_and_short_quota_stays_http() {
         if switch {
             let mut reply = task.await.unwrap();
             assert_eq!(reply.status(), 200);
+            assert_eq!(reply.headers()["x-magpie-provider"], "a");
+            assert_eq!(reply.headers()["x-magpie-model"], "a/m");
             comment(&mut reply).await;
             release.send(()).unwrap();
             let text = reply.text().await.unwrap();

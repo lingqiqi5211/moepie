@@ -130,6 +130,8 @@ impl Round {
         ask: &Ask<'_>,
         alive: &mut hold::KeepAlive,
     ) -> Result<Vec<Candidate>, Response> {
+        // No lane owns an unsent opening while we wait between attempts.
+        alive.comments.note(|_| {});
         // Drop the key hold as well. A disconnect here still gets its own
         // final 499 record, separate from any paid handoff.
         run.hand_over();

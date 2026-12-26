@@ -183,9 +183,6 @@ impl Request {
             } else {
                 prepared.encoding.vendor
             };
-            order
-                .comments
-                .note(|headers| Self::member_headers(model, headers));
             self.begin(c, &model.upstream, prepared.body.len());
             let rules = self.rules(
                 c,
