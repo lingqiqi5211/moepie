@@ -7,6 +7,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpSocket, TcpStream},
     time::timeout,
 };
@@ -154,8 +155,6 @@ async fn quiet_and_stalled_clients_have_a_deadline() {
     let mut stalled = Client::to(server.at).await;
     stalled.send("\u{16}\u{3}\u{1}").await;
     assert_eq!(within(quick(server.at)).await, "a");
-    // Its configuration is read on another thread before the wait begins.
-    tokio::time::sleep(Duration::from_millis(200)).await;
     closes_after(&mut stalled, 30).await;
     let (io, _admitted) = from_elsewhere(&tls).await;
     closes_after(&mut Client::on(io), 30).await;
@@ -235,6 +234,109 @@ async fn a_busy_source_cannot_evict_another_sources_handshake() {
     assert!(matches!(ready, Some(Admitted::Secure(_))));
     assert!(futures_util::poll!(&mut crowd[WAITING]).is_ready());
     assert!(futures_util::poll!(&mut crowd[WAITING + 1]).is_pending());
+}
+
+#[tokio::test]
+async fn a_failed_read_is_retried_even_with_the_same_file_stamp() {
+    let (app, _streams) = App::new("a");
+    let pair = Pair::new();
+    let mut server = start(&app, &pair.load());
+    let url = || format!("https://{}/", server.at);
+    let first = trusting(FIRST[0]);
+    let renewed = trusting(RENEWED[0]);
+    let bad = "!".repeat(RENEWED[1].len());
+    pair.write([RENEWED[0], &bad], 60);
+    let stamps = pair.stamps();
+    assert_eq!(within(fetch(&first, url())).await.unwrap(), "a");
+    pair.write(RENEWED, 60);
+    pair.stamp(stamps);
+    assert_eq!(within(fetch(&first, url())).await.unwrap(), "a");
+    skip(6).await;
+    assert_eq!(within(fetch(&renewed, url())).await.unwrap(), "a");
+    server.stop();
+    within(server.ended()).await.unwrap();
+}
+
+// One worker lets a marker queued behind a file read tell us when that read
+// would have completed. No sleep or file-system timing is needed.
+fn single_worker() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn a_partial_hello_does_not_select_the_certificate() {
+    single_worker().block_on(async {
+        let pair = Pair::new();
+        let tls = pair.load();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let client = trusting(RENEWED[0]);
+        let asked = tokio::spawn(async move { fetch(&client, format!("https://{at}/")).await });
+        let (mut front, _) = within(listener.accept()).await.unwrap();
+        let first = within(front.read_u8()).await.unwrap();
+        assert_eq!(first, 0x16);
+        let mut relay = TcpStream::connect(at).await.unwrap();
+        let (back, _) = listener.accept().await.unwrap();
+        relay.write_u8(first).await.unwrap();
+        assert_eq!(back.peek(&mut [0]).await.unwrap(), 1);
+        let mut handshake = Box::pin(tls.admit(back, false));
+        assert!(futures_util::poll!(&mut handshake).is_pending());
+        tokio::task::spawn_blocking(|| ()).await.unwrap();
+        pair.write(RENEWED, 60);
+        let copy =
+            tokio::spawn(
+                async move { tokio::io::copy_bidirectional(&mut front, &mut relay).await },
+            );
+        let ready = within(handshake).await;
+        copy.abort();
+        asked.abort();
+        let _ = tokio::join!(copy, asked);
+        assert!(matches!(ready, Some(Admitted::Secure(_))));
+    });
+}
+
+#[test]
+fn waiting_for_certificate_io_uses_the_handshake_budget() {
+    single_worker().block_on(async {
+        let pair = Pair::new();
+        let tls = pair.load();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let client = trusting(FIRST[0]);
+        let asked = tokio::spawn(async move { fetch(&client, format!("https://{at}/")).await });
+        let (stream, _) = within(listener.accept()).await.unwrap();
+        let mut hello = [0; 8192];
+        within(async {
+            loop {
+                let n = stream.peek(&mut hello).await.unwrap();
+                if n >= 5 && n >= 5 + usize::from(u16::from_be_bytes([hello[3], hello[4]])) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let blocked = tokio::task::spawn_blocking(move || gate.recv());
+        let mut handshake = Box::pin(tls.admit(stream, false));
+        assert!(futures_util::poll!(&mut handshake).is_pending());
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(31)).await;
+        tokio::time::resume();
+        let result = timeout(Duration::from_secs(1), handshake).await;
+        drop(release);
+        let _ = blocked.await.unwrap();
+        asked.abort();
+        let _ = asked.await;
+        assert!(
+            matches!(result, Ok(None)),
+            "handshake outlived its deadline"
+        );
+    });
 }
 
 #[tokio::test]

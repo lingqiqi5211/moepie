@@ -14,16 +14,17 @@ use thiserror::Error;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
-    sync::oneshot,
+    sync::{Mutex as AsyncMutex, oneshot},
     task::spawn_blocking,
-    time::timeout,
+    time::{Instant, timeout},
 };
 use tokio_rustls::{
-    TlsAcceptor,
+    LazyConfigAcceptor,
     rustls::{
         ServerConfig,
         crypto::ring,
         pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+        server::Acceptor,
         version::{TLS12, TLS13},
     },
     server::TlsStream,
@@ -31,6 +32,7 @@ use tokio_rustls::{
 
 /// A local connection has this long to show whether it speaks TLS.
 const FIRST_BYTE: Duration = Duration::from_secs(10);
+const RETRY: Duration = Duration::from_secs(5);
 const HANDSHAKE: Duration = Duration::from_secs(30);
 /// Connections that have not finished a handshake, counted apart for this
 /// computer and for others. Evict the oldest from the busiest source.
@@ -118,14 +120,15 @@ impl Files {
 type Stamp = [Option<(SystemTime, u64)>; 2];
 struct Loaded {
     config: Arc<ServerConfig>,
-    /// Of the files last read, whether or not they were usable.
+    /// Only a successful read changes the stamp of the served pair.
     stamp: Stamp,
+    failed: Option<(Stamp, Instant)>,
 }
 
 /// Serves a renewed certificate without a restart.
 pub struct Tls {
     files: Files,
-    loaded: Mutex<Loaded>,
+    loaded: Arc<AsyncMutex<Loaded>>,
     here: Waiting,
     others: Waiting,
 }
@@ -143,32 +146,43 @@ impl Tls {
         let config = files.read()?;
         Ok(Self {
             files,
-            loaded: Loaded { config, stamp }.into(),
+            loaded: Arc::new(AsyncMutex::new(Loaded {
+                config,
+                stamp,
+                failed: None,
+            })),
             here: Waiting::default(),
             others: Waiting::default(),
         })
     }
 
-    /// Blocking. A renewal that is only half written leaves the pair before it
-    /// in place until the files change again.
-    fn current(&self) -> Arc<ServerConfig> {
-        let stamp = self.files.stamp();
-        {
-            let loaded = self.loaded.lock().unwrap();
-            if loaded.stamp == stamp {
-                return loaded.config.clone();
+    /// Wait outside the blocking pool. The job owns the lock even if the
+    /// connection times out during a read, so an older result cannot win.
+    async fn current(&self) -> Option<Arc<ServerConfig>> {
+        let mut loaded = self.loaded.clone().lock_owned().await;
+        let files = self.files.clone();
+        spawn_blocking(move || {
+            let stamp = files.stamp();
+            let cooling = loaded
+                .failed
+                .is_some_and(|(bad, until)| stamp == bad && Instant::now() < until);
+            if stamp != loaded.stamp && !cooling {
+                match files.read() {
+                    Ok(config) => {
+                        loaded.config = config;
+                        loaded.stamp = stamp;
+                        loaded.failed = None;
+                    }
+                    Err(problem) => {
+                        loaded.failed = Some((stamp, Instant::now() + RETRY));
+                        eprintln!("gateway: {problem}. Still serving the certificate read before");
+                    }
+                }
             }
-        }
-        let fresh = self.files.read();
-        let mut loaded = self.loaded.lock().unwrap();
-        loaded.stamp = stamp;
-        match fresh {
-            Ok(config) => loaded.config = config,
-            Err(problem) => {
-                eprintln!("gateway: {problem}. Still serving the certificate read before");
-            }
-        }
-        loaded.config.clone()
+            loaded.config.clone()
+        })
+        .await
+        .ok()
     }
 
     /// Runs on a task of the connection's own, so a client that connects and
@@ -179,14 +193,19 @@ impl Tls {
         tokio::select! {
             biased;
             _ = evicted => None,
-            ready = self.greet(stream, here) => ready,
+            ready = timeout(HANDSHAKE, self.greet(stream, here)) => ready.ok().flatten(),
         }
     }
-    async fn greet(self: &Arc<Self>, stream: TcpStream, here: bool) -> Option<Admitted> {
+    async fn greet(&self, stream: TcpStream, here: bool) -> Option<Admitted> {
         const TLS_RECORD: u8 = 0x16;
         let mut first = [0];
-        let wait = if here { FIRST_BYTE } else { HANDSHAKE };
-        if timeout(wait, stream.peek(&mut first)).await.ok()?.ok()? == 0 {
+        let peek = stream.peek(&mut first);
+        let count = if here {
+            timeout(FIRST_BYTE, peek).await.ok()?
+        } else {
+            peek.await
+        };
+        if count.ok()? == 0 {
             return None;
         }
         if first[0] != TLS_RECORD {
@@ -196,10 +215,10 @@ impl Tls {
             let _ = timeout(FIRST_BYTE, refuse(stream, first[0])).await;
             return None;
         }
-        let tls = self.clone();
-        let config = spawn_blocking(move || tls.current()).await.ok()?;
-        let accept = TlsAcceptor::from(config).accept(stream);
-        let secure = timeout(HANDSHAKE, accept).await.ok()?.ok()?;
+        let hello = LazyConfigAcceptor::new(Acceptor::default(), stream)
+            .await
+            .ok()?;
+        let secure = hello.into_stream(self.current().await?).await.ok()?;
         Some(Admitted::Secure(secure.into()))
     }
 }
