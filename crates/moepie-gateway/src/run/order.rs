@@ -13,6 +13,8 @@ type Fingerprint = (Member, String);
 pub(super) struct Order {
     queue: VecDeque<Candidate>,
     small: Vec<Candidate>,
+    blocked_resort: bool,
+    resort: Option<Response>,
     unlisted: Vec<Candidate>,
     regional: HashSet<Member>,
     unsupported: HashSet<Member>,
@@ -52,7 +54,7 @@ impl Order {
                 .any(|x| x.provider.id == c.provider.id && x.row.member.model == c.row.member.model)
     }
     pub fn last(&self) -> bool {
-        self.queue.is_empty() && self.small.is_empty()
+        self.queue.is_empty()
     }
     fn alternative(&self, r: &Request) -> usize {
         let list: Vec<_> = self
@@ -70,9 +72,6 @@ impl Order {
     }
     pub fn next(&mut self, r: &mut Request) -> Option<Candidate> {
         loop {
-            if self.queue.is_empty() {
-                self.queue.extend(self.small.drain(..));
-            }
             let c = self.queue.remove(self.alternative(r))?;
             let now = r.now();
             let active = r.g.services().with(|t, _| {
@@ -204,6 +203,36 @@ impl Order {
             _ => (),
         }
         !self.last()
+    }
+    pub fn resort(&mut self, r: &Request, f: &Failure, last: &mut Option<Response>) -> bool {
+        if f.reason == Reason::Overflow || f.status == 413 {
+            self.resort = None;
+        }
+        let down = f.status >= 500 && f.reason == Reason::Other && !f.body.is_empty();
+        if !matches!(f.reason, Reason::Quota | Reason::Credit) && !down {
+            self.blocked_resort = true;
+        }
+        if self.blocked_resort || !self.last() || r.plan.pinned.is_some() || self.small.is_empty() {
+            return false;
+        }
+        self.queue
+            .extend(self.small.drain(..).filter(|c| c.row.rest.is_none()));
+        if self.last() {
+            return false;
+        }
+        self.resort = last.take();
+        true
+    }
+    pub fn result(
+        mut self,
+        last: Option<Response>,
+        protocol: Protocol,
+        now: Timestamp,
+    ) -> Response {
+        self.resort
+            .take()
+            .or(last)
+            .unwrap_or_else(|| self.exhausted(protocol, now))
     }
     pub fn exhausted(&self, protocol: Protocol, now: Timestamp) -> Response {
         let Some(rest) = &self.earliest else {

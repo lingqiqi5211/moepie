@@ -97,3 +97,29 @@ async fn caller_session_and_subagent_are_separate() {
         .unwrap();
     assert_eq!(latest.route.unwrap().asked, "team");
 }
+
+#[tokio::test]
+async fn last_resort_requires_an_outage_and_keeps_its_cause() {
+    for (first, next, status, keys) in [
+        (PROMPT, OK, 400, vec!["b1"]),
+        ((401, "bad key"), OK, 401, vec!["b1"]),
+        (QUOTA, (401, "bad key"), 429, vec!["b1", "a1", "a2"]),
+        (QUOTA, (400, "prompt is too long"), 400, vec!["b1", "a1"]),
+        ((503, "upstream down"), OK, 200, vec!["b1", "a1"]),
+    ] {
+        let r = Rig::configured(
+            &[first, next, next],
+            |p| p[0].options.patience_seconds = -1,
+            false,
+        )
+        .await;
+        let mut body = request("room");
+        body["messages"][0]["content"] = "x".repeat(8192).into();
+        let reply = r.post(CHAT, body).await;
+        assert_eq!(r.keys(), keys, "{first:?}");
+        assert_eq!(reply.status(), status, "{}", reply.text().await.unwrap());
+        if status == 429 {
+            assert!(reply.text().await.unwrap().contains("quota exceeded"));
+        }
+    }
+}

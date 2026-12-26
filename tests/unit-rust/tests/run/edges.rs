@@ -51,12 +51,13 @@ async fn last_lane_is_not_subject_to_first_token_rerouting() {
 }
 #[tokio::test]
 async fn overflow_skips_small_windows_but_a_byte_limit_does_not() {
-    for (bad, status, keys) in [
-        ((400, "prompt is too long"), 400, vec!["b1"]),
-        ((413, "too large"), 200, vec!["b1", "a1"]),
+    for (group, bad, status, keys) in [
+        ("room", (400, "prompt is too long"), 400, vec!["b1"]),
+        ("room", (413, "too large"), 413, vec!["b1"]),
+        ("team", (413, "too large"), 200, vec!["a1", "b1"]),
     ] {
         let r = Rig::new(&[bad, OK]).await;
-        let mut body = request("room");
+        let mut body = request(group);
         body["messages"][0]["content"] = "q".repeat(12288).into();
         let reply = r.post(CHAT, body).await;
         assert_eq!(reply.status(), status, "{bad:?} {:?}", r.keys());

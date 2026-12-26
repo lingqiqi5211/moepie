@@ -247,6 +247,10 @@ impl Request {
                 pool.retire(&target, wire::proxy(&c));
             }
             let mut retry = order.failed(&self, &c, &failure);
+            if !failure.quota() || last.is_none() {
+                last = Some(failure.reply.take().unwrap());
+            }
+            retry |= order.resort(&self, &failure, &mut last);
             if ask.purpose == Purpose::Generate {
                 patience.note(&self, &c, &failure, !retry);
             }
@@ -255,14 +259,11 @@ impl Request {
                 retry = scheduled.is_some();
             }
             self.failed(&failure, retry);
-            if !failure.quota() || last.is_none() {
-                last = Some(failure.reply.take().unwrap());
-            }
             if !retry {
                 break;
             }
         }
-        let reply = last.unwrap_or_else(|| order.exhausted(ask.protocol, self.now()));
+        let reply = order.result(last, ask.protocol, self.now());
         if ask.purpose == Purpose::Count {
             return self.counted(reply);
         }
