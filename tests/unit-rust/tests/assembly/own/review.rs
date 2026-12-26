@@ -57,3 +57,70 @@ async fn gemini_uses_visible_ids_once() {
         s.end().await;
     }
 }
+
+#[tokio::test]
+async fn headers_before_body() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let h = shared();
+    let s = TestServer::start(&h, environment()).await;
+    restricted(&s);
+    for (path, held, status) in [
+        ("keys", true, 403),
+        ("usage/requests", true, 403),
+        ("usage/requests", false, 415),
+        ("quotas/refresh", false, 200),
+        ("keys/oidc", false, 401),
+    ] {
+        let mut stream = tokio::net::TcpStream::connect(s.at()).await.unwrap();
+        let auth = if held {
+            format!("{PAGE}: 1\r\nAuthorization: Bearer {KEY}\r\n")
+        } else if path.ends_with("oidc") {
+            "Authorization: Bearer fixture.oidc.token\r\n".into()
+        } else {
+            String::new()
+        };
+        let headers = format!(
+            "POST {ROOT}{path} HTTP/1.1\r\nHost: {}\r\n{auth}Content-Type: text/plain\r\nContent-Length: 50\r\nExpect: 100-continue\r\n\r\n",
+            s.at()
+        );
+        stream.write_all(headers.as_bytes()).await.unwrap();
+        let mut line = String::new();
+        timeout(
+            Duration::from_secs(3),
+            BufReader::new(stream).read_line(&mut line),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            line.starts_with(&format!("HTTP/1.1 {status} ")),
+            "{path}: {line}"
+        );
+    }
+    s.end().await;
+}
+
+#[tokio::test]
+async fn endpoint_read_errors() {
+    let h = shared();
+    let s = TestServer::start(&h, environment()).await;
+    for path in [
+        "/api/chat",
+        "/api/generate",
+        "/api/show",
+        "/v1/magpie/usage/requests",
+        "/v1/magpie/keys",
+    ] {
+        let request = s
+            .request(Method::POST, path)
+            .header("content-encoding", "bogus")
+            .json(&json!({}));
+        let v = reply(request, 415).await;
+        if path.starts_with("/api/") {
+            assert!(v["error"].is_string());
+        } else {
+            assert!(v["error"]["message"].is_string());
+        }
+    }
+    s.end().await;
+}

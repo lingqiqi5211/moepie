@@ -92,13 +92,9 @@ fn invalid(f: usage::IngestFault) -> Response {
 pub fn ingest(call: Call<'_>, ledger: &SqliteLedger, now: Timestamp) -> Response {
     ingest_into(call, Some(ledger), now)
 }
-pub(super) fn ingest_into(
-    call: Call<'_>,
-    ledger: Option<&SqliteLedger>,
-    now: Timestamp,
-) -> Response {
+pub(super) fn ingest_check(call: Call<'_>) -> Option<Response> {
     if !call.allowed() || call.held().is_some() || call.browser() && call.who.is_none() {
-        return forbidden();
+        return Some(forbidden());
     }
     let mut content = call.header("content-type").split(';');
     if call
@@ -120,10 +116,20 @@ pub(super) fn ingest_into(
                     .is_some_and(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty())
         })
     {
-        return crate::error(
+        return Some(crate::error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "expected application/json",
-        );
+        ));
+    }
+    None
+}
+pub(super) fn ingest_into(
+    call: Call<'_>,
+    ledger: Option<&SqliteLedger>,
+    now: Timestamp,
+) -> Response {
+    if let Some(response) = ingest_check(call) {
+        return response;
     }
     let body = call.request.body();
     if body.len() > usage::MAX_REPORT_BYTES {

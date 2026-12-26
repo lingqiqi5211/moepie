@@ -78,6 +78,26 @@ async fn revoke(state: State<Arc<Host>>, Path(id): Path<String>, mut req: Reques
 }
 #[derive(Clone)]
 struct Revoke(String);
+fn preflight(call: Call<'_>) -> Option<Response> {
+    match call.request.uri().path() {
+        "/v1/magpie/keys" if !keys::issuer(call) => Some(super::forbidden()),
+        "/v1/magpie/usage/requests" => super::usage::ingest_check(call),
+        p if p.starts_with("/api/") && !call.allowed() => Some(super::forbidden()),
+        _ => None,
+    }
+}
+fn read_error(path: &str, error: crate::body::Error) -> Response {
+    let (status, message) = error.detail();
+    let mut response = if path.starts_with("/api/") {
+        ollama::error(status, message)
+    } else {
+        crate::error(status, message)
+    };
+    response
+        .headers_mut()
+        .insert("connection", axum::http::HeaderValue::from_static("close"));
+    response
+}
 async fn handle(State(host): State<Arc<Host>>, req: Request) -> Response {
     let (mut parts, body) = req.into_parts();
     let Some(caller) = parts.extensions.remove::<Caller>() else {
@@ -85,10 +105,24 @@ async fn handle(State(host): State<Arc<Host>>, req: Request) -> Response {
     };
     let frame = host.gateway.pin();
     let now = host.gateway.services().clock.now();
+    let head = axum::http::Request::from_parts(parts, &[][..]);
+    if head.method() == Method::POST
+        && let Some(response) = preflight(Call::authenticated(&head, &caller))
+    {
+        return response;
+    }
+    let (mut parts, _) = head.into_parts();
     let path = parts.uri.path();
-    let bytes = if parts.method == Method::POST {
+    // Refresh has no payload. With no configured verifier the exchange
+    // rejects the bearer before asking the client for a body.
+    let bytes = if parts.method != Method::POST
+        || path == "/v1/magpie/quotas/refresh"
+        || path == "/v1/magpie/keys/oidc"
+    {
+        Bytes::new()
+    } else {
         let limit = match path {
-            "/v1/magpie/keys" | "/v1/magpie/keys/oidc" => 1 << 20,
+            "/v1/magpie/keys" => 1 << 20,
             "/v1/magpie/usage/requests" => moepie_core::usage::MAX_REPORT_BYTES,
             _ => crate::body::LIMIT,
         };
@@ -100,10 +134,8 @@ async fn handle(State(host): State<Arc<Host>>, req: Request) -> Response {
             .await
         {
             Ok(b) => b,
-            Err(e) => return e.into_response(),
+            Err(e) => return read_error(path, e),
         }
-    } else {
-        Bytes::new()
     };
     Input {
         host,

@@ -32,7 +32,7 @@ fn capabilities(e: &Entry) -> Vec<&'static str> {
     }
     caps
 }
-fn error(status: StatusCode, message: &str) -> Response {
+pub(crate) fn error(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({"error":message}))).into_response()
 }
 pub fn version(call: Call<'_>) -> Response {

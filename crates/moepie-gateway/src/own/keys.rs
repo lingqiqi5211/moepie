@@ -41,7 +41,7 @@ fn native(call: Call<'_>) -> bool {
                     .is_ok_and(|ip| ip.to_canonical().is_loopback()))
     })
 }
-fn issuer(c: Call<'_>) -> bool {
+pub(super) fn issuer(c: Call<'_>) -> bool {
     c.who.map_or_else(
         || native(c),
         |k| k.issues && !k.browser && k.issuer.is_none(),
