@@ -12,6 +12,7 @@ pub(super) struct Failure {
     pub usage: Option<Usage>,
     pub delay: Option<Duration>,
     pub retryable: bool,
+    pub empty: bool,
     pub repeat: bool,
     pub rested: bool,
     pub busy: bool,
@@ -28,6 +29,7 @@ impl Failure {
             body: Bytes::new(),
             headers: Default::default(),
             retryable: true,
+            empty: false,
             repeat: false,
             rested: false,
             busy: false,
@@ -79,6 +81,7 @@ pub(super) fn target(c: &Candidate, vendor: Vendor) -> outage::Target<'_> {
 impl Request {
     pub(super) fn failure(&self, f: hold::Failure, p: &Provider, client: Protocol) -> Failure {
         let mut problem = Failure::new(crate::diagnostics::held(&f, p, client));
+        problem.empty = f.kind == Failed::Empty;
         problem.status = f.effective_status;
         problem.reason = match f.kind {
             Failed::Slow => Reason::Slow,

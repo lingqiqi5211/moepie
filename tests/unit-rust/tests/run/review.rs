@@ -214,3 +214,42 @@ async fn no_handoff_without_another_send() {
     );
     db.close().unwrap();
 }
+
+async fn next_lane(bad: Step, key: &str) {
+    let r = Rig::new(&[bad, OK]).await;
+    let reply = r.post(CHAT, request("team")).await;
+    assert_eq!(r.keys(), ["a1", key], "{}", reply.text().await.unwrap());
+    assert_eq!(reply.status(), 200);
+    assert!(!r.resting(0));
+    r.idle();
+}
+#[tokio::test]
+async fn zdr_drops_mates() {
+    next_lane(
+        (
+            400,
+            r#"{"error":{"code":"cmd_zdr_no_providers","message":"no routes"}}"#,
+        ),
+        "b1",
+    )
+    .await;
+}
+#[tokio::test]
+async fn custom_tool_shape_changes_lane() {
+    next_lane((422, "Unsupported custom tool: 'exec'"), "a2").await;
+}
+#[tokio::test]
+async fn marked_shape_changes_lane() {
+    next_lane((400, "shape marker"), "a2").await;
+}
+#[tokio::test]
+async fn empty_reply_demotes_mates() {
+    next_lane(
+        (
+            200,
+            r#"{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"stop"}]}"#,
+        ),
+        "b1",
+    )
+    .await;
+}

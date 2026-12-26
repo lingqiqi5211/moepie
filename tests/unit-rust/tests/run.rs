@@ -127,6 +127,9 @@ fn reply((code, text): Step) -> Response {
     )
         .into_response();
     // The 0.1.17 fallback fixture sends a bare rate limit without a reset.
+    if text == "shape marker" {
+        r.headers_mut().insert("x-magpie-shape-told", 1.into());
+    }
     if code == 503 && text == "back later" {
         r.headers_mut().insert("retry-after", 231.into());
     }

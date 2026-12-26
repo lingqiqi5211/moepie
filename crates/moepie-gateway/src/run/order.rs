@@ -178,6 +178,9 @@ impl Order {
                 self.queue.make_contiguous().sort_by_key(|x| !mate(x));
             }
             Reason::Prompt => self.queue.make_contiguous().sort_by_key(mate),
+            Reason::Cut if f.empty => self.queue.make_contiguous().sort_by_key(mate),
+            Reason::Zdr => self.drop_where(mate),
+            Reason::Shape => (),
             Reason::Protection => self.drop_where(|x| x.provider.id == c.provider.id),
             Reason::Region => {
                 if self.regional.insert(key) {
