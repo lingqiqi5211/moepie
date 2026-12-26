@@ -206,7 +206,10 @@ impl Guard {
         let mut source = policy.source(req)?;
         let page = Check::inspect(req.uri(), req.headers(), policy)?;
         let path_agent = policy.agents.take_path(req.uri_mut())?;
-        let mut keys = caller::credentials(req)?;
+        let caller::Credentials {
+            mut keys,
+            token_only,
+        } = caller::credentials(req)?;
         let wsl = source
             .wsl
             .and_then(|dest| policy.wsl.as_ref()?.agent(source.peer, dest, &keys));
@@ -222,16 +225,20 @@ impl Guard {
             .or_else(|| keys.first()?.strip_prefix("magpie-"))
             .map(str::to_owned);
         let oidc = exchange(req);
-        let result = if public {
+        let keep_token = oidc && token_only;
+        let result = if public || keep_token {
             Ok(None)
         } else {
-            self.check(keys, !source.local && !oidc).await
+            self.check(keys, !source.local).await
         };
         let keyed = matches!(result, Ok(Some(_)));
         if source.local && page.rebound && !keyed {
             return Err(Error::Forbidden);
         }
         let who = result?;
+        if oidc && !keep_token && !keyed {
+            return Err(Error::Unauthorized);
+        }
         let cors = page.cors(req.method(), req.headers(), keyed)?;
         if who.as_ref().is_some_and(|id| id.browser)
             && !(req.method() == Method::GET && req.uri().path() == "/v1/magpie/browser/extension")
@@ -242,7 +249,7 @@ impl Guard {
             .as_deref()
             .or(if keyed { None } else { placeholder.as_deref() });
         let caller = Caller::take(req.headers_mut(), policy, source, who, hint)?;
-        caller::scrub(req, oidc);
+        caller::scrub(req, keep_token);
         req.extensions_mut().insert(caller);
         Ok(cors)
     }

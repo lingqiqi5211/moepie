@@ -224,8 +224,29 @@ impl Caller {
     }
 }
 
-pub(super) fn credentials(req: &mut Request) -> Result<Vec<String>, Error> {
+// Only classify the envelope. Signature and claims belong to the issuer.
+fn jwt(value: &str) -> bool {
+    let mut parts = value.split('.');
+    !value.starts_with("sk-magpie-")
+        && (0..3).all(|_| {
+            parts.next().is_some_and(|part| {
+                !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            })
+        })
+        && parts.next().is_none()
+}
+
+pub(super) struct Credentials {
+    pub keys: Vec<String>,
+    pub token_only: bool,
+}
+
+pub(super) fn credentials(req: &mut Request) -> Result<Credentials, Error> {
     let mut keys = Vec::new();
+    let mut token_only = false;
     for name in ["authorization", "x-api-key", "x-goog-api-key"] {
         if let Some(mut v) = single(req.headers(), name)?.map(str::trim) {
             if name == "authorization" {
@@ -236,7 +257,10 @@ pub(super) fn credentials(req: &mut Request) -> Result<Vec<String>, Error> {
                     && scheme.eq_ignore_ascii_case("bearer")
                 {
                     v = rest.trim();
+                    token_only = jwt(v);
                 }
+            } else {
+                token_only = false;
             }
             if !v.is_empty() {
                 keys.push(v.to_owned());
@@ -254,6 +278,7 @@ pub(super) fn credentials(req: &mut Request) -> Result<Vec<String>, Error> {
                     return Err(Error::BadRequest);
                 }
                 found = true;
+                token_only = false;
                 if !v.trim().is_empty() {
                     keys.push(v.trim().to_owned());
                 }
@@ -270,7 +295,7 @@ pub(super) fn credentials(req: &mut Request) -> Result<Vec<String>, Error> {
             *req.uri_mut() = path.parse().map_err(|_| Error::Forbidden)?;
         }
     }
-    Ok(keys)
+    Ok(Credentials { keys, token_only })
 }
 
 pub(super) fn scrub(req: &mut Request, oidc: bool) {

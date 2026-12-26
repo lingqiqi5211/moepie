@@ -22,7 +22,7 @@ async fn exchange_only() {
         ("/v1/magpie/keys/%6fidc", Method::POST, 401),
         ("/v1/magpie/keys", Method::POST, 401),
         ("/mcp/magpie/image/files/a?token=x", Method::GET, 401),
-        (OIDC, Method::POST, 200),
+        (OIDC, Method::POST, 401),
     ] {
         let mut r = request(LAN, path, &[]);
         *r.method_mut() = method;
@@ -38,7 +38,7 @@ async fn exchange_only() {
         *r.method_mut() = Method::POST;
         assert_eq!(status(&g, &mut r).await, expected);
         if expected == 200 {
-            assert_eq!(r.headers()["authorization"], TOKEN);
+            assert_eq!(r.headers()["authorization"], "Bearer magpie");
             assert_eq!(r.headers()["x-api-key"], "magpie");
         }
     }
@@ -48,6 +48,101 @@ async fn exchange_only() {
         let mut r = request(LAN, OIDC, &[("authorization", TOKEN)]);
         *r.method_mut() = Method::POST;
         assert_eq!(status(&g, &mut r).await, 403);
+    }
+}
+
+fn post_exchange(peer: &str, headers: &[(&str, &str)]) -> Request {
+    let mut r = request(peer, OIDC, headers);
+    *r.method_mut() = Method::POST;
+    r
+}
+
+#[tokio::test(start_paused = true)]
+async fn token_only_bypasses_lookup() {
+    let (home, mut g) = setup();
+    let lookups = Arc::new(AtomicUsize::new(0));
+    g.clock = Arc::new(Count(lookups.clone()));
+    std::fs::write(home.path("keys.json"), b"broken").unwrap();
+    for token in [TOKEN, "bEaReR a_B.c-0.D"] {
+        for (origin, expected) in [(None, 200), (Some("null"), 403), (Some(APP), 401)] {
+            let mut r = post_exchange(LAN, &[("authorization", token)]);
+            if let Some(value) = origin {
+                r.headers_mut().insert("origin", value.parse().unwrap());
+            }
+            assert_eq!(status(&g, &mut r).await, expected);
+            assert_eq!(r.headers()["authorization"], token);
+        }
+    }
+    assert_eq!(lookups.load(Ordering::SeqCst), 0);
+    for token in [
+        "a.b.c",
+        "Basic a.b.c",
+        "Bearer a.b",
+        "Bearer .b.c",
+        "Bearer a..c",
+        "Bearer a.b.",
+        "Bearer a.b.c.d",
+        "Bearer a.b.c=",
+        "Bearer a. b.c",
+        "Bearer sk-magpie-a.b.c",
+    ] {
+        let mut r = post_exchange(LAN, &[("authorization", token)]);
+        assert_eq!(status(&g, &mut r).await, 401, "{token}");
+    }
+    for extra in ["x-api-key", "x-goog-api-key"] {
+        for value in ["", "bad"] {
+            let mut r = post_exchange(LAN, &[("authorization", TOKEN), (extra, value)]);
+            assert_eq!(status(&g, &mut r).await, 401);
+        }
+    }
+    for suffix in ["?key=", "?k%65y=bad"] {
+        let mut r = post_exchange(LAN, &[("authorization", TOKEN)]);
+        *r.uri_mut() = format!("{OIDC}{suffix}").parse().unwrap();
+        assert_eq!(status(&g, &mut r).await, 401);
+    }
+    assert_eq!(lookups.load(Ordering::SeqCst), 16);
+}
+
+#[tokio::test(start_paused = true)]
+async fn gateway_exchange_is_metered_and_scrubbed() {
+    let (_home, g) = setup();
+    let off = g
+        .keys
+        .add("off", NewKey::Custom("disabled-fixture"))
+        .unwrap();
+    g.keys
+        .edit(
+            &off.key.id,
+            &g.keys.list().unwrap().revision,
+            Edit::Enabled(false),
+            NOW,
+        )
+        .unwrap();
+    let valid = g.keys.add("generated", NewKey::Generated).unwrap();
+    for i in 0..60 {
+        let secret = ["bad", off.secret(), "sk-magpie-revoked"][i % 3];
+        let mut r = post_exchange(LAN, &[("authorization", &format!("Bearer {secret}"))]);
+        if i % 2 == 0 {
+            r.headers_mut().insert("origin", "null".parse().unwrap());
+        }
+        assert_eq!(status(&g, &mut r).await, if i < 50 { 401 } else { 429 });
+    }
+    assert_eq!(code(&g, LAN, &[("x-api-key", "bad")]).await, 429);
+    for peer in [LAN, HERE] {
+        for secret in [GOOD, valid.secret()] {
+            for origin in [None, Some("null")] {
+                let mut r = post_exchange(peer, &[("authorization", &format!("Bearer {secret}"))]);
+                if let Some(v) = origin {
+                    r.headers_mut().insert("origin", v.parse().unwrap());
+                }
+                assert_eq!(status(&g, &mut r).await, 200);
+                assert!(caller(&r).who.is_some());
+                assert_eq!(r.headers()["authorization"], "Bearer magpie");
+            }
+        }
+    }
+    for headers in [vec![], vec![("authorization", "Bearer other")]] {
+        assert_eq!(status(&g, &mut post_exchange(HERE, &headers)).await, 401);
     }
 }
 
