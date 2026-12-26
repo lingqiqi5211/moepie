@@ -316,6 +316,13 @@ impl Learned {
     ) -> Result<Response, SendError> {
         let (client, request) = builder.build_split();
         let mut request = request.map_err(|_| SendError::Transport)?;
+        if let Some(peer) = &dispatch.peer {
+            if dispatch.network.is_none() {
+                return Err(SendError::Transport);
+            }
+            peer.prepare(&mut request)?;
+            return dispatch.execute(&client, request, None).await;
+        }
         transport.encode(&mut request);
         self.negotiate(id, (client, dispatch), request, transport)
             .await

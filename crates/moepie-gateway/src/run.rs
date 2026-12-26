@@ -9,6 +9,7 @@ mod order;
 mod outcome;
 mod passing;
 mod patience;
+pub(crate) mod peer;
 mod planning;
 mod relay;
 mod reset;
@@ -96,12 +97,15 @@ pub(super) fn serve<'a>(
 }
 
 async fn run(
-    g: Gateway,
+    mut g: Gateway,
     frame: Arc<Frame>,
     ask: Ask<'_>,
     pending: Option<Pending>,
     alive: hold::KeepAlive,
 ) -> Response {
+    if let Err(reply) = g.check_hops(ask.headers, ask.protocol) {
+        return *reply;
+    }
     let mut call = Request::new(g, frame, &ask);
     if let Some(looped) = crate::tool_loop::detect(
         ask.protocol,
@@ -221,6 +225,9 @@ impl Request {
                 }
                 continue;
             };
+            if self.g.full_trail(&c) {
+                return self.stop(peer::looped(ask.protocol), trace::Failure::Looped);
+            }
             if let Err(reply) = self.admit(&c, &ask, &mut order).await {
                 self.skip(&c, trace::Skip::Budget);
                 order.expand(&c);
@@ -261,6 +268,9 @@ impl Request {
                     order.expand(&c);
                     local.get_or_insert(reply);
                     continue;
+                }
+                ResultOf::Looped => {
+                    return self.stop(peer::looped(ask.protocol), trace::Failure::Looped);
                 }
                 ResultOf::Failed(f) => *f,
             };

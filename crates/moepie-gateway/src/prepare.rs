@@ -181,8 +181,17 @@ impl Options<'_> {
         }
     }
     pub(super) fn headers(&self, mut request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        for (name, value) in self.candidate.provider.request_headers(self.conversation()) {
-            if !name.to_ascii_lowercase().starts_with("x-magpie-") {
+        if self.candidate.provider.is_remote() {
+            return request;
+        }
+        for (name, value) in self
+            .candidate
+            .provider
+            .request_headers(self.session.conversation())
+        {
+            if !name.to_ascii_lowercase().starts_with("x-magpie-")
+                && !name.eq_ignore_ascii_case("x-moepie-trail")
+            {
                 request = request.header(name, value);
             }
         }
@@ -196,7 +205,7 @@ impl Options<'_> {
         match self
             .candidate
             .provider
-            .with_extra_body(&payload, self.conversation())
+            .with_extra_body(&payload, self.session.conversation())
         {
             Ok(std::borrow::Cow::Borrowed(_)) => Ok(payload),
             Ok(std::borrow::Cow::Owned(b)) => Ok(b),
@@ -208,10 +217,15 @@ impl Options<'_> {
         }
     }
     pub(super) fn conversation(&self) -> moepie_core::providers::Conversation<'_> {
+        self.session.conversation()
+    }
+}
+impl crate::session::Session {
+    pub(crate) fn conversation(&self) -> moepie_core::providers::Conversation<'_> {
         moepie_core::providers::Conversation {
-            session: &self.session.turn_id,
-            thread: &self.session.thread_id,
-            subagent: self.session.agent.as_deref().unwrap_or_default(),
+            session: &self.turn_id,
+            thread: &self.thread_id,
+            subagent: self.agent.as_deref().unwrap_or_default(),
         }
     }
 }
@@ -524,7 +538,11 @@ fn backend(
     let transport = vendor::Transport::new(rules, target.path());
     let bili = vendor::bili(target.path(), headers);
     let header_ctx = vendor::HeaderContext {
-        key: provider.key(),
+        key: if opts.candidate.provider.is_remote() {
+            None
+        } else {
+            provider.key()
+        },
         body: wire.payload,
         seed_body: if wire.zen.is_some() {
             ask.body

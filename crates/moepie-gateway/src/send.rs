@@ -23,6 +23,7 @@ pub(super) enum SendError {
     Refusal(StatusCode, Box<ErrorDetail>, Option<HeaderValue>),
 }
 pub(super) struct Dispatch<'a> {
+    pub peer: Option<crate::run::peer::Peer<'a>>,
     pub health: &'a crate::run::offline::Health,
     pub network: Option<&'a dyn crate::live::Network>,
     pub proxy: Option<&'a str>,

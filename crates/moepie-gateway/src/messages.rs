@@ -192,7 +192,11 @@ pub(super) async fn count_on(
     url.path_segments_mut()
         .expect("validated endpoint")
         .push("count_tokens");
-    let key = model.provider.key();
+    let key = if opts.candidate.provider.is_remote() {
+        None
+    } else {
+        model.provider.key()
+    };
     let rules = moepie_protocol::quirks::Rules::new(
         url.host_str().unwrap_or_default(),
         "",
@@ -228,6 +232,9 @@ pub(super) async fn count_on(
         )
         .await
     {
+        Ok(up) if dispatch.peer.is_some() && up.status().as_u16() == 508 => {
+            return Count::Done(crate::run::peer::looped(Protocol::Messages));
+        }
         Ok(up) => up,
         _ => {
             return Count::Retry(crate::rejection(

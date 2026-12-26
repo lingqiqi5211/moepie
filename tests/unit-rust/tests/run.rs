@@ -55,6 +55,8 @@ mod parity;
 mod passing;
 #[path = "run/patience.rs"]
 mod patience;
+#[path = "run/peer.rs"]
+mod peer;
 #[path = "run/reset.rs"]
 mod reset;
 #[path = "run/review.rs"]
@@ -270,6 +272,7 @@ impl Rig {
         let channels = Arc::new(tokio::sync::Barrier::new(2));
         let app = Router::new().fallback(move |uri: Uri, headers: HeaderMap, body: Bytes| {
             assert!(headers.keys().all(|k| !k.as_str().starts_with("x-magpie-")));
+            assert!(!headers.contains_key("x-moepie-trail"));
             let key = headers
                 .get("authorization")
                 .and_then(|h| h.to_str().ok())

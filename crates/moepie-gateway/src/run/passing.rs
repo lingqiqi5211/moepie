@@ -56,6 +56,7 @@ pub(super) enum ResultOf<'a> {
         Protocol,
     ),
     Failed(Box<Failure>),
+    Looped,
     Skip(Response),
 }
 #[derive(Default)]
@@ -174,7 +175,11 @@ impl Request {
         loop {
             let dest = prepared.delivery.dest;
             let target = prepared.backend.url();
-            let vendor = Vendor::from_host(target.host_str().unwrap_or_default());
+            let vendor = if c.provider.is_remote() {
+                Vendor::Remote
+            } else {
+                Vendor::from_host(target.host_str().unwrap_or_default())
+            };
             self.begin(c, &model.upstream, prepared.body.len());
             let rules = self.rules(
                 c,
@@ -214,6 +219,10 @@ impl Request {
                         edits,
                         vendor,
                     }));
+                }
+                Err(f) if c.provider.is_remote() && f.status == 508 => {
+                    self.failed(&f, false);
+                    return ResultOf::Looped;
                 }
                 Err(f) => *f,
             };

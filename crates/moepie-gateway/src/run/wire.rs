@@ -51,7 +51,6 @@ impl Request {
         let p = &c.provider;
         let mut provider = if matches!(&c.credential, Credential::Account { .. })
             || p.is_vertex()
-            || p.is_remote()
         {
             self.account_provider(c)?
         } else {
@@ -226,6 +225,9 @@ impl Request {
             if model.provider.anthropic.is_none() {
                 continue;
             }
+            if self.g.full_trail(&c) {
+                return self.counted(peer::looped(ask.protocol));
+            }
             if let Err(reply) = self.admit(&c, &ask, &mut order).await {
                 last.get_or_insert(reply);
                 continue;
@@ -260,6 +262,12 @@ impl Request {
     ) -> Dispatch<'a> {
         let limit = Duration::from_secs(600);
         Dispatch {
+            peer: c.provider.is_remote().then_some(peer::Peer {
+                candidate: c,
+                gateway: &self.g,
+                session: &self.session,
+                agent: &self.agent,
+            }),
             health: &self.g.listener.health,
             network: self.frame.network.as_deref(),
             proxy: proxy(c),
