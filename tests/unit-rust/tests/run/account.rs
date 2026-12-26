@@ -180,6 +180,23 @@ struct AccountRig {
     host: Arc<Host>,
     network: Arc<Loopback>,
 }
+fn upstream_reply(kind: &str, failure: &str, first: bool) -> Response {
+    if let Some(reply) = backend::fixture(failure, first) {
+        return reply;
+    }
+    if first && failure == "quota" {
+        return reply(QUOTA);
+    }
+    (
+        [
+            ("content-type", "text/event-stream"),
+            ("x-codex-primary-used-percent", "36"),
+            ("x-codex-primary-window-minutes", "300"),
+        ],
+        success(kind),
+    )
+        .into_response()
+}
 impl AccountRig {
     async fn new(kind: &'static str, failure: &'static str) -> Self {
         let host = Arc::new(Host {
@@ -207,23 +224,7 @@ impl AccountRig {
                 lock.push((auth.to_owned(), body));
                 lock.len() == 1
             };
-            async move {
-                if let Some(reply) = backend::fixture(failure, first) {
-                    return reply;
-                }
-                if first && failure == "quota" {
-                    return reply(QUOTA);
-                }
-                (
-                    [
-                        ("content-type", "text/event-stream"),
-                        ("x-codex-primary-used-percent", "36"),
-                        ("x-codex-primary-window-minutes", "300"),
-                    ],
-                    success(kind),
-                )
-                    .into_response()
-            }
+            async move { upstream_reply(kind, failure, first) }
         });
         let (base, peer) = listen(app).await;
         let client = reqwest::Client::builder()
