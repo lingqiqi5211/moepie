@@ -107,12 +107,12 @@ fn previous(text: &str, name: &str) -> io::Result<Option<String>> {
     Ok(None)
 }
 
-fn options(user: &User<'_>, opts: Install, mut env: Vars, before: &str) -> io::Result<Vars> {
+fn options(user: &User<'_>, opts: Install, mut env: Vars, units: [&str; 2]) -> io::Result<Vars> {
     let cert = "MAGPIE_TLS_CERT";
     let key = "MAGPIE_TLS_KEY";
     env.retain(|k, _| CARRY.split_whitespace().any(|s| s == k));
     moepie_server::listen::Place::new(env.get("MAGPIE_ADDR").map_or("", String::as_str), None)?;
-    if !opts.no_web && before.contains("--web=") {
+    if !opts.no_web && units.iter().any(|text| text.contains("--web=")) {
         return Err(io::Error::other(
             "Web pages are unavailable. Pass --no-web to remove the existing page.",
         ));
@@ -127,7 +127,11 @@ fn options(user: &User<'_>, opts: Install, mut env: Vars, before: &str) -> io::R
         if let Some(v) = opts.tls.tls_key {
             env.insert(key.into(), v);
         }
-        if !env.contains_key(cert) && !env.contains_key(key) {
+        // An explicit setting or the current unit wins. Never mix TLS pairs.
+        for before in units {
+            if env.contains_key(cert) || env.contains_key(key) {
+                break;
+            }
             for name in [cert, key] {
                 if let Some(v) = previous(before, name)? {
                     env.insert(name.into(), v);
@@ -263,11 +267,35 @@ fn launchd(user: &User<'_>, name: &str, action: &Daemon) -> io::Result<String> {
     }
 }
 
+fn manage(user: &User<'_>, name: &str, action: &Daemon) -> io::Result<String> {
+    if user.os == Os::Mac {
+        launchd(user, name, action)
+    } else {
+        systemd(user, name, action)
+    }
+}
+
+fn service_pid(status: &str) -> Option<u32> {
+    status.lines().find_map(|line| {
+        line.strip_prefix("MainPID=")
+            .or_else(|| line.strip_prefix("pid = "))?
+            .parse()
+            .ok()
+            .filter(|pid| *pid != 0)
+    })
+}
+
 fn install(user: &User<'_>, opts: Install, env: Vars) -> io::Result<()> {
     let exe = user.executable()?;
     let path = file(user, CURRENT);
     let before = user.ops.read(&path)?.unwrap_or_default();
-    let env = options(user, opts, env, &before)?;
+    let old = user.ops.read(&file(user, "magpie"))?;
+    let env = options(
+        user,
+        opts,
+        env,
+        [&before, old.as_deref().unwrap_or_default()],
+    )?;
     if autostart::enabled(user)? {
         return Err(io::Error::other(
             "Run moepie autostart off before installing a service.",
@@ -281,7 +309,13 @@ fn install(user: &User<'_>, opts: Install, env: Vars) -> io::Result<()> {
         reachable(user)?;
         unit(exe, &env)
     };
-    user.ops.write(&path, &body, Mode::Private)
+    user.ops.write(&path, &body, Mode::Private)?;
+    if old.is_some() {
+        manage(user, "magpie", &Daemon::Uninstall).map_err(|e| io::Error::other(format!(
+            "New service file written but moepie was not started. Could not retire magpie: {e}. Check moepie daemon status before retrying."
+        )))?;
+    }
+    Ok(())
 }
 
 pub fn run(user: &User<'_>, action: Daemon, env: Vars) -> io::Result<String> {
@@ -315,11 +349,7 @@ pub fn run(user: &User<'_>, action: Daemon, env: Vars) -> io::Result<String> {
         if user.ops.read(&path)?.is_none() {
             continue;
         }
-        let info = if user.os == Os::Mac {
-            launchd(user, name, &action)?
-        } else {
-            systemd(user, name, &action)?
-        };
+        let info = manage(user, name, &action)?;
         result.push_str(&format!("{}\n", path.display()));
         if matches!(action, Daemon::Status) {
             result.push_str(&format!("{}\nLogs: {}\n", info.trim(), logs(user, name)));
@@ -360,13 +390,25 @@ pub fn run(user: &User<'_>, action: Daemon, env: Vars) -> io::Result<String> {
         } else {
             Duration::from_secs(5)
         };
-        result.push_str(
-            if matches!(user.ops.gateway(user.root, wait), Ok(Some(_))) {
-                "Gateway answers.\n"
-            } else {
-                "Gateway has not answered. Check service logs.\n"
-            },
-        );
+        let answers = user
+            .ops
+            .gateway(user.root, wait)
+            .ok()
+            .flatten()
+            .is_some_and(|pid| {
+                if matches!(action, Daemon::Status) {
+                    return true;
+                }
+                manage(user, CURRENT, &Daemon::Status)
+                    .ok()
+                    .and_then(|s| service_pid(&s))
+                    == Some(pid)
+            });
+        result.push_str(if answers {
+            "Gateway answers.\n"
+        } else {
+            "Gateway has not answered. Check service logs.\n"
+        });
     }
     Ok(result)
 }

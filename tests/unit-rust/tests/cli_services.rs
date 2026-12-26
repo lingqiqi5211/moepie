@@ -16,6 +16,9 @@ use std::{
     time::Duration,
 };
 
+#[path = "cli/replace.rs"]
+mod replace;
+
 #[derive(Default)]
 struct Fake {
     entries: RefCell<BTreeMap<PathBuf, (String, Mode)>>,
