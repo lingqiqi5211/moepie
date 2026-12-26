@@ -98,18 +98,17 @@ pub fn run(user: &User<'_>, args: Log) -> io::Result<()> {
         if !args.follow {
             return Ok(());
         }
-        if tail.file.is_none() {
-            eprintln!("Waiting for {}", path.display());
-        }
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
         return rt.block_on(async {
-            let stop = tokio::signal::ctrl_c();
-            tokio::pin!(stop);
+            let mut stop = crate::signals::subscribe()?;
+            if tail.file.is_none() {
+                eprintln!("Waiting for {}", path.display());
+            }
             loop {
                 tokio::select! {
-                    res = &mut stop => return res,
+                    code = stop.recv() => return Err(crate::output::stopped(code.unwrap_or(1), "log stopped")),
                     _ = tokio::time::sleep(Duration::from_millis(300)) => tail.poll(&path, &mut out)?,
                 }
             }

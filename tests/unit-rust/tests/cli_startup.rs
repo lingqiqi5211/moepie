@@ -1,5 +1,8 @@
 //! Only this test executable can be the child. Its launch environment is
 //! cleared, its host is fake, and it binds loopback port zero. No vendor IO.
+#[cfg(unix)]
+#[path = "cli/signals.rs"]
+mod signal_tests;
 #[path = "migrate/support.rs"]
 mod support;
 use moepie_cli::{
@@ -368,6 +371,20 @@ fn physical_and_cgroup_limits() {
     assert_eq!(facts().memory, 2000);
 }
 
+fn assert_one_call(root: &Path) {
+    let ledger = SqliteLedger::open(&root.join("v2")).unwrap();
+    let rows = ledger
+        .requests(&Default::default(), &Default::default())
+        .unwrap()
+        .items;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].record.input, 37);
+    ledger.close().unwrap();
+    let export = fs::read_to_string(root.join("usage.jsonl")).unwrap();
+    assert_eq!(export.lines().count(), 1);
+    assert!(export.contains("fixture-model"));
+}
+
 fn child() -> io::Result<()> {
     let paths = moepie_cli::paths()?
         .environment()
@@ -378,6 +395,30 @@ fn child() -> io::Result<()> {
     assert_eq!(paths.data_root().unwrap(), paths.config.join("moepie"));
     let host = Control::default();
     let (runtime, _lease) = install(&paths, &host).open()?;
+    let root = paths.data_root().unwrap();
+    if !root.join("moepie-upgraded.json").exists() {
+        let ledger = SqliteLedger::open(&root.join("v2")).unwrap();
+        if ledger
+            .requests(&Default::default(), &Default::default())
+            .unwrap()
+            .items
+            .is_empty()
+        {
+            ledger
+                .try_append(
+                    moepie_core::usage::Record {
+                        time: "2026-01-01T00:00:00Z".into(),
+                        input: 37,
+                        model: "fixture-model".into(),
+                        ..Default::default()
+                    }
+                    .recorded()
+                    .unwrap(),
+                )
+                .unwrap();
+        }
+        ledger.close().unwrap();
+    }
     env.metadata = Some("http://127.0.0.1:0/disabled".into());
     env.wsl = Some(Arc::new(|| Ok(Default::default())));
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -411,6 +452,24 @@ fn helper_program() -> ExitCode {
                 }
             }
             status
+        }
+        #[cfg(unix)]
+        Some("cli-log") => {
+            use moepie_cli::services::{Os, System, User};
+            let paths = moepie_cli::paths().unwrap();
+            let root = paths.data_root().unwrap();
+            let user = User {
+                paths: &paths,
+                root: &root,
+                os: Os::Linux,
+                ops: &System { paths: &paths },
+            };
+            let args = moepie_cli::args::Log {
+                path: false,
+                lines: None,
+                follow: true,
+            };
+            finish(moepie_cli::log::run(&user, args))
         }
         Some("second-signal") => {
             let (tx, rx) = tokio::sync::mpsc::channel(2);
@@ -497,7 +556,10 @@ async fn cycle(home: &TestSandbox) {
     );
     moepie_server::healthcheck(at).await.unwrap();
     #[cfg(unix)]
-    assert_eq!(process.stop(LIMIT).await.unwrap().code(), Some(143));
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(process.stop(LIMIT).await.unwrap().signal(), Some(15));
+    }
     #[cfg(windows)]
     {
         use tokio::io::AsyncWriteExt;
@@ -543,9 +605,12 @@ async fn cycle(home: &TestSandbox) {
             (22, 9, Some(0.5))
         );
     } else {
-        assert!(rows.is_empty());
+        assert_eq!(rows.len(), 1);
     }
     ledger.close().unwrap();
+    if !root.join("moepie-upgraded.json").exists() {
+        assert_one_call(&root);
+    }
     assert_eq!(
         fs::read(root.join("usage.jsonl")).unwrap(),
         fs::read(root.join("v2/usage.jsonl")).unwrap()

@@ -1,16 +1,32 @@
 //! Subscribe before binding the listener. Continue listening through every save.
-use crate::failure;
+use crate::output::stopped;
 use std::io;
 use tokio::sync::{mpsc, oneshot};
 
-fn subscribe() -> io::Result<mpsc::Receiver<u8>> {
+#[cfg(unix)]
+async fn next(stream: &mut Option<tokio::signal::unix::Signal>) {
+    match stream {
+        Some(s) => {
+            s.recv().await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
+pub(crate) fn subscribe() -> io::Result<mpsc::Receiver<u8>> {
     #[cfg(unix)]
     use tokio::signal::unix::{SignalKind, signal};
     #[cfg(unix)]
+    let watch = |kind: SignalKind| {
+        (!moepie_core::proc::signal_ignored(kind.as_raw_value() as u8))
+            .then(|| signal(kind))
+            .transpose()
+    };
+    #[cfg(unix)]
     let (mut term, mut interrupt, mut hangup) = (
-        signal(SignalKind::terminate())?,
-        signal(SignalKind::interrupt())?,
-        signal(SignalKind::hangup())?,
+        watch(SignalKind::terminate())?,
+        watch(SignalKind::interrupt())?,
+        watch(SignalKind::hangup())?,
     );
     #[cfg(windows)]
     use tokio::signal::windows;
@@ -27,9 +43,9 @@ fn subscribe() -> io::Result<mpsc::Receiver<u8>> {
         for _ in 0..2 {
             #[cfg(unix)]
             let code = tokio::select! {
-                _ = term.recv() => 143,
-                _ = interrupt.recv() => 130,
-                _ = hangup.recv() => 129,
+                _ = next(&mut term) => 143,
+                _ = next(&mut interrupt) => 130,
+                _ = next(&mut hangup) => 129,
             };
             #[cfg(windows)]
             let code = tokio::select! {
@@ -72,6 +88,6 @@ pub async fn drain<F: Future<Output = io::Result<()>>>(
     if catalog {
         Ok(())
     } else {
-        Err(failure(code, "gateway stopped"))
+        Err(stopped(code, "gateway stopped"))
     }
 }

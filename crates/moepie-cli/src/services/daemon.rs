@@ -50,7 +50,7 @@ fn quote(s: &str) -> String {
 fn unit(exe: &str, env: &Vars) -> String {
     let exe = quote(exe).replace('$', "$$");
     let mut body = format!(
-        "[Unit]\nDescription=moepie gateway\nWants=network-online.target\nAfter=network-online.target\n\n[Service]\nType=simple\nExecStart=\"{exe}\" serve\nRestart=on-failure\nRestartSec=5\n"
+        "[Unit]\nDescription=moepie gateway\nWants=network-online.target\nAfter=network-online.target\n\n[Service]\nType=simple\nExecStart=\"{exe}\" serve\nRestart=on-failure\nSuccessExitStatus=129 130 143\nRestartSec=5\n"
     );
     for (name, value) in env {
         body.push_str(&format!("Environment=\"{name}={}\"\n", quote(value)));

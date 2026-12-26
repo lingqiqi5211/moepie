@@ -19,6 +19,52 @@ use tokio::{
     time::timeout,
 };
 
+/// Fixed scripts only. exec resets caught dispositions and retains the PID.
+/// The caller has already closed the ledger and dropped the directory lease.
+#[cfg(unix)]
+pub fn resend_signal(code: u8) -> io::Error {
+    use std::os::unix::process::CommandExt;
+    let script = match code {
+        129 => "kill -HUP $$",
+        130 => "kill -INT $$",
+        143 => "kill -TERM $$",
+        _ => return ErrorKind::InvalidInput.into(),
+    };
+    std::process::Command::new("/bin/sh")
+        .env_clear()
+        .args(["-c", script])
+        .exec()
+}
+
+#[cfg(unix)]
+pub fn signal_ignored(number: u8) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+            return false;
+        };
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("SigIgn:"))
+            .and_then(|hex| u64::from_str_radix(hex.trim(), 16).ok())
+            .is_some_and(|bits| matches!(number, 1 | 2 | 15) && bits & (1 << (number - 1)) != 0)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let script = match number {
+            1 => "kill -HUP $$; echo kept",
+            2 => "kill -INT $$; echo kept",
+            15 => "kill -TERM $$; echo kept",
+            _ => return false,
+        };
+        std::process::Command::new("/bin/sh")
+            .env_clear()
+            .args(["-c", script])
+            .output()
+            .is_ok_and(|out| out.status.success() && out.stdout == b"kept\n")
+    }
+}
+
 /// How long the rest of a killed group may take to be gone.
 const SWEEP: Duration = Duration::from_secs(10);
 

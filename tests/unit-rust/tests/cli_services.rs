@@ -222,6 +222,7 @@ fn units_use_private_files_and_keep_tls_without_copying_secrets() {
                         && body.contains("\" serve\n")
                         && body.contains("PATH=a&b%%")
                         && body.contains("Restart=on-failure")
+                        && body.contains("\nSuccessExitStatus=129 130 143\n")
                 );
                 assert!(history.contains("systemctl --user daemon-reload\nsystemctl --user enable moepie.service\nsystemctl --user restart moepie.service"));
             } else {
