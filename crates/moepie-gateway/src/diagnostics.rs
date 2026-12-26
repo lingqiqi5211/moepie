@@ -64,7 +64,8 @@ pub(super) fn held(
     } else {
         None
     };
-    let mut detail = filtered(&data.unwrap_or_default(), key, status);
+    let data = data.unwrap_or_default();
+    let mut detail = filtered(&data, key, status);
     if status == StatusCode::TOO_MANY_REQUESTS
         && crate::zen_free::is_free_limit_error(provider, &String::from_utf8_lossy(&f.body))
     {
@@ -79,7 +80,52 @@ pub(super) fn held(
     if let Some(ms) = delay_header(&f.headers, key, "retry-after-ms") {
         reply.headers_mut().insert("retry-after-ms", ms);
     }
+    if status == StatusCode::TOO_MANY_REQUESTS && !provider.hide_identity {
+        reply
+            .extensions_mut()
+            .insert(ResetFields::read(&data["error"], &f.headers, key));
+    }
     reply
+}
+
+// Keep only typed reset metadata. Never pass the original error or vendor
+// headers around the credential and account visibility checks.
+#[derive(Clone, Default)]
+pub(super) struct ResetFields {
+    pub codex: Vec<(String, Value)>,
+    pub google: Option<String>,
+    pub has_codex: bool,
+}
+impl ResetFields {
+    pub const GOOGLE: &'static str = "type.googleapis.com/google.rpc.RetryInfo";
+    fn read(e: &Value, headers: &HeaderMap, key: Option<&str>) -> Self {
+        let mut codex = Vec::new();
+        for name in ["resets_at", "resets_in_seconds"] {
+            if let Some(n) = e[name].as_u64() {
+                codex.push((name.into(), n.into()));
+            }
+        }
+        if e["plan_type"].is_string()
+            && let Some(s) = field(&e["plan_type"], key)
+        {
+            codex.push(("plan_type".into(), s.into()));
+        }
+        let google = e["details"].as_array().and_then(|list| {
+            list.iter().find_map(|v| {
+                if v["@type"] != Self::GOOGLE {
+                    return None;
+                }
+                let s = v["retryDelay"].as_str()?;
+                let n = s.strip_suffix('s')?.parse::<f64>().ok()?;
+                (s.len() <= 32 && n.is_finite() && n >= 0.).then(|| s.to_owned())
+            })
+        });
+        Self {
+            codex,
+            google,
+            has_codex: headers.keys().any(|k| k.as_str().starts_with("x-codex-")),
+        }
+    }
 }
 
 // A rejected stream still has its SSE framing. Only pass the error envelope

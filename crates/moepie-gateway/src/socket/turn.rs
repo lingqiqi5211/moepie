@@ -200,12 +200,15 @@ impl Session {
             let bytes = to_bytes(body, 1 << 20).await.unwrap_or_default();
             let mut value = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
             let mut frame = json!({"type":"error","status":parts.status.as_u16(),"error":value["error"].take()});
-            if let Some(delay) = parts
-                .headers
-                .get("retry-after")
-                .and_then(|v| v.to_str().ok())
-            {
-                frame["headers"] = json!({"retry-after":delay});
+            for name in [
+                "retry-after",
+                "retry-after-ms",
+                "x-should-retry",
+                "x-codex-promo-message",
+            ] {
+                if let Some(value) = parts.headers.get(name).and_then(|v| v.to_str().ok()) {
+                    frame["headers"][name] = value.into();
+                }
             }
             return self.send(frame.to_string()).await;
         }

@@ -115,6 +115,32 @@ async fn next(ws: &mut Socket) -> Value {
     let msg = within(ws.next()).await.unwrap().unwrap();
     serde_json::from_str(msg.to_text().unwrap()).unwrap()
 }
+#[tokio::test]
+async fn distant_reset_ends_the_socket_turn() {
+    let mut f = Fixture::start().await;
+    let mut ws = f.connect().await;
+    send(&mut ws, turn("hi", None)).await;
+    let (_, _, tx) = f.call().await;
+    let reply = Response::builder()
+        .status(429)
+        .header("retry-after", "221106")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"error":{"type":"rate_limit_error","message":"weekly quota used up"}}"#,
+        ))
+        .unwrap();
+    tx.send(reply).unwrap();
+    let event = next(&mut ws).await;
+    assert_eq!(event["status"], 429);
+    assert_eq!(event["error"]["type"], "usage_limit_reached");
+    assert_eq!(event["error"]["resets_in_seconds"], 221106);
+    assert_eq!(
+        event["headers"]["x-codex-promo-message"],
+        "weekly quota used up"
+    );
+    assert_eq!(event["headers"]["x-should-retry"], "false");
+}
+
 async fn close_code(ws: &mut Socket) -> u16 {
     let Message::Close(Some(frame)) = within(ws.next()).await.unwrap().unwrap() else {
         panic!("missing close")

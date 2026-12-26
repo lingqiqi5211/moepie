@@ -10,6 +10,7 @@ mod passing;
 mod patience;
 mod planning;
 mod relay;
+mod reset;
 mod stream;
 pub(super) use stream::opening;
 mod record;
@@ -79,15 +80,17 @@ pub(super) fn serve<'a>(
     Box::pin(async move {
         let cap = frame.generation.settings.retry_after_cap;
         let clock = g.services().clock.clone();
+        let protocol = ask.protocol;
         let mut reply = run(g, frame, ask, pending, alive).await;
+        let now = clock.now();
         // Classification and the ledger must see the actual reset, even when
         // the client is asked to come back sooner.
         if reply.status().as_u16() >= 400
             && let Some(limit) = cap.and_then(|n| u32::try_from(n).ok())
         {
-            outage::cap_retry_after(reply.headers_mut(), limit, clock.now());
+            outage::cap_retry_after(reply.headers_mut(), limit, now);
         }
-        reply
+        reset::finish(reply, protocol, now).await
     })
 }
 

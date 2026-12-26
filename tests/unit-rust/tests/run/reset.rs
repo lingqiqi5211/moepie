@@ -14,6 +14,10 @@ async fn cap_changes_only_the_client_delay() {
         assert_eq!(response.headers()[name], value);
         assert!(!response.headers().contains_key("x-should-retry"));
         if step == QUOTA {
+            assert_ne!(
+                response.json::<Value>().await.unwrap()["error"]["code"],
+                "insufficient_quota"
+            );
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(10)).await;
             tokio::time::resume();
@@ -22,5 +26,83 @@ async fn cap_changes_only_the_client_delay() {
             assert_eq!(reply.headers()[name], value);
             assert_eq!(r.keys(), ["b1"]);
         }
+    }
+}
+
+const RESP: &str = "/v1/responses";
+const FAR: Step = (429, "weekly quota exceeded — back at 5 pm.");
+
+#[tokio::test]
+async fn distant_reset_ends_all_four_protocols() {
+    for (path, body) in [
+        (CHAT, request("team")),
+        (RESP, json!({"model":"team","input":"hi"})),
+        (
+            "/v1/messages",
+            json!({"model":"team","max_tokens":10,"messages":[{"role":"user","content":"hi"}]}),
+        ),
+        (
+            "/v1beta/models/team:generateContent",
+            json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}]}),
+        ),
+    ] {
+        let r = Rig::new(&[FAR; 5]).await;
+        let before = r.gateway.services().clock.now().as_second();
+        let reply = r.post(path, body).await;
+        assert_eq!(reply.status(), 429);
+        assert_eq!(reply.headers()["x-should-retry"], "false");
+        assert_eq!(reply.headers()["retry-after"], "18000");
+        if path == RESP {
+            assert_eq!(
+                reply.headers()["x-codex-promo-message"],
+                "weekly quota exceeded - back at 5 pm"
+            );
+        }
+        let v = reply.json::<Value>().await.unwrap();
+        let e = &v["error"];
+        assert_eq!(e["message"], FAR.1);
+        match path {
+            CHAT => assert_eq!(e["code"], "insufficient_quota"),
+            RESP => {
+                assert_eq!(e["type"], "usage_limit_reached");
+                assert_eq!(e["resets_in_seconds"], 18000);
+                assert!(e["resets_at"].as_i64().unwrap() >= before + 18000);
+            }
+            "/v1/messages" => assert_eq!(e["type"], "rate_limit_error"),
+            _ => {
+                assert_eq!(e["status"], "RESOURCE_EXHAUSTED");
+                assert_eq!(e["details"][0]["retryDelay"], "18000s");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn reset_threshold_and_native_fields() {
+    for (cap, far) in [(300, false), (301, true), (0, true)] {
+        let r = Rig::custom(&[FAR], |_| {}, false, |s| s.retry_after_cap = Some(cap)).await;
+        let reply = r.post(CHAT, request("b/m")).await;
+        assert_eq!(reply.headers().contains_key("x-should-retry"), far);
+    }
+    let native = (
+        429,
+        r#"{"error":{"type":"usage_limit_reached","message":"quota exceeded","resets_at":1900000000,"plan_type":"plus","debug":"never"}}"#,
+    );
+    let r = Rig::new(&[native]).await;
+    let reply = r.post(RESP, json!({"model":"b/m","input":"hi"})).await;
+    assert!(!reply.headers().contains_key("x-codex-promo-message"));
+    let v = reply.json::<Value>().await.unwrap();
+    assert_eq!(v["error"]["resets_at"], 1900000000);
+    assert_eq!(v["error"]["plan_type"], "plus");
+    assert!(v["error"].get("debug").is_none());
+}
+
+#[tokio::test]
+async fn millisecond_and_date_reset_are_not_truncated_to_an_hour() {
+    for (msg, seconds) in [("quota in milliseconds", 420), ("quota by date", 3601)] {
+        let r = Rig::new(&[(429, msg)]).await;
+        let reply = r.post(RESP, json!({"model":"b/m","input":"hi"})).await;
+        let body = reply.json::<Value>().await.unwrap();
+        assert!(body["error"]["resets_in_seconds"].as_u64().unwrap() >= seconds);
     }
 }
