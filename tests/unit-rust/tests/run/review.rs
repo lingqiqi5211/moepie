@@ -253,3 +253,21 @@ async fn empty_reply_demotes_mates() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn late_overload_rests_only_the_failed_lane() {
+    let late = (
+        200,
+        "data: {\"choices\":[{\"delta\":{\"content\":\"start\"}}]}\n\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n",
+    );
+    let r = Rig::new(&[late, OK]).await;
+    let mut body = request("team");
+    body["stream"] = true.into();
+    let wire = r.post(CHAT, body).await.text().await.unwrap();
+    assert!(wire.contains("start") && wire.contains("error"), "{wire}");
+    assert!(r.resting(0));
+    assert!(!r.resting(1));
+    assert_eq!(r.post(CHAT, request("team")).await.status(), 200);
+    assert_eq!(r.keys(), ["a1", "a2"]);
+    r.idle();
+}

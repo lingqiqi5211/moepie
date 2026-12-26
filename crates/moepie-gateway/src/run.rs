@@ -237,7 +237,7 @@ impl Request {
                             model: &name,
                             ..ask
                         },
-                        self.completion(),
+                        self.completion(vendor),
                     )
                     .await;
                 }

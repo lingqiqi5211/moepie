@@ -94,18 +94,10 @@ impl Request {
         problem.usage = f.usage;
         problem
     }
-    pub(super) fn classify_failure(
-        &self,
-        c: &Candidate,
-        vendor: Vendor,
-        mut f: Failure,
-        order: &mut Order,
-    ) -> Failure {
-        let now = self.now();
-        let t = target(c, vendor);
+    fn options(&self, c: &Candidate) -> outage::Options<'_> {
         let minutes = |n: i32| (n > 0).then(|| Duration::from_secs(n as u64 * 60));
         let cap = plan::setting(&c.provider, "restCap");
-        let opts = outage::Options {
+        outage::Options {
             allowance: self.readings.allowances.get(&c.row.key),
             ordered_or_drain: matches!(c.row.routing.as_str(), "order" | "drain"),
             limit_rest_off: plan::setting(&c.provider, "limitRestOff"),
@@ -115,7 +107,54 @@ impl Request {
             context: self.entry(c).map_or(0, |e| e.model.context.into()),
             tokens: self.row.up_bytes as u64 / 4,
             ..Default::default()
+        }
+    }
+    fn rest(
+        &self,
+        table: &mut outage::RestTable,
+        c: &Candidate,
+        d: &mut outage::Decision,
+        now: Timestamp,
+    ) {
+        if let Some(rest) = d.rest.take() {
+            self.g
+                .listener
+                .scheduler
+                .lock()
+                .unwrap()
+                .note_rest(&c.row, &rest, d.shared_pool, now);
+            table.record(rest, now);
+        }
+    }
+    pub(super) fn late(&self, c: &Candidate, vendor: Vendor, f: hold::Failure) {
+        if !matches!(f.kind, Failed::StreamError | Failed::Http) {
+            return;
+        }
+        let now = self.now();
+        let reply = outage::Reply {
+            status: f.effective_status,
+            headers: &f.headers,
+            body: &f.body,
+            now,
         };
+        self.g.services().with(|table, _| {
+            if let Some(mut d) = outage::classify(target(c, vendor), reply, &self.options(c), table)
+                && d.late_rests
+            {
+                self.rest(table, c, &mut d, now);
+            }
+        });
+    }
+    pub(super) fn classify_failure(
+        &self,
+        c: &Candidate,
+        vendor: Vendor,
+        mut f: Failure,
+        order: &mut Order,
+    ) -> Failure {
+        let now = self.now();
+        let t = target(c, vendor);
+        let opts = self.options(c);
         self.g.services().with(|table, _| {
             if f.reason == Reason::Slow {
                 f.rested = table.slow_start(t, now, &opts).is_some();
@@ -131,7 +170,7 @@ impl Request {
                 body: &f.body,
                 now,
             };
-            let Some(d) = outage::classify(t, reply, &opts, table) else {
+            let Some(mut d) = outage::classify(t, reply, &opts, table) else {
                 return;
             };
             f.reason = d.reason;
@@ -150,7 +189,7 @@ impl Request {
             }
             f.busy = d.busy;
             f.ready_after = outage::retry_after(&f.headers, now).unwrap_or_default();
-            if let Some(rest) = d.rest
+            if let Some(rest) = &d.rest
                 && !matches!(
                     f.reason,
                     Reason::Prompt
@@ -161,12 +200,6 @@ impl Request {
                 )
                 && f.status != 413
             {
-                self.g.listener.scheduler.lock().unwrap().note_rest(
-                    &c.row,
-                    &rest,
-                    d.shared_pool,
-                    now,
-                );
                 if rest.reason == Reason::Overloaded {
                     f.ready_after = f
                         .ready_after
@@ -177,7 +210,7 @@ impl Request {
                         });
                     }
                 }
-                table.record(rest, now);
+                self.rest(table, c, &mut d, now);
                 f.rested = true;
             }
         });

@@ -245,43 +245,54 @@ impl Request {
             }
         }
     }
-    pub(super) fn completion(mut self) -> crate::deliver::Settled {
-        Box::new(move |usage, ended, timing| {
-            let offset = self.attempt.duration_since(self.started);
-            let since =
-                |mark: Option<Duration>| mark.map_or(0, |m| (offset + m).as_millis() as i64);
-            self.row.ttft_ms = since(timing.first);
-            self.row.first_text_ms = since(timing.first_text);
-            self.row.first_reasoning_ms = since(timing.reasoning_start);
-            self.row.reasoning_hidden = timing.hidden_reasoning;
-            self.row.flow_ms = timing.flow.map_or(0, |d| d.as_millis() as i64);
-            tokens(&mut self.row, usage);
-            let (status, fail) = match ended {
-                Ended::Complete => {
-                    if let Some(c) = self.current.take() {
-                        self.remember(&c, &usage);
+    pub(super) fn completion(mut self, vendor: Vendor) -> crate::deliver::Settled {
+        Box::new(
+            move |hold::Outcome {
+                      usage,
+                      ended,
+                      timing,
+                      failure,
+                      ..
+                  }| {
+                let offset = self.attempt.duration_since(self.started);
+                let since =
+                    |mark: Option<Duration>| mark.map_or(0, |m| (offset + m).as_millis() as i64);
+                self.row.ttft_ms = since(timing.first);
+                self.row.first_text_ms = since(timing.first_text);
+                self.row.first_reasoning_ms = since(timing.reasoning_start);
+                self.row.reasoning_hidden = timing.hidden_reasoning;
+                self.row.flow_ms = timing.flow.map_or(0, |d| d.as_millis() as i64);
+                tokens(&mut self.row, usage);
+                let (status, fail) = match ended {
+                    Ended::Complete => {
+                        if let Some(c) = self.current.take() {
+                            self.remember(&c, &usage);
+                        }
+                        (200, None)
                     }
-                    (200, None)
-                }
-                Ended::Disconnected => (499, Some(trace::Failure::Gone)),
-                _ => {
-                    if let (Some(d), Some(k), Some(c)) = (
-                        &self.plan.affinity,
-                        self.plan.routing_key.take(),
-                        &self.current,
-                    ) {
-                        d.interrupted(
-                            &self.g.services().affinity,
-                            k,
-                            c,
-                            self.plan.rules.iter().any(|r| r.decision.compact),
-                        );
+                    Ended::Disconnected => (499, Some(trace::Failure::Gone)),
+                    _ => {
+                        if let (Some(c), Some(f)) = (&self.current, failure) {
+                            self.late(c, vendor, f);
+                        }
+                        if let (Some(d), Some(k), Some(c)) = (
+                            &self.plan.affinity,
+                            self.plan.routing_key.take(),
+                            &self.current,
+                        ) {
+                            d.interrupted(
+                                &self.g.services().affinity,
+                                k,
+                                c,
+                                self.plan.rules.iter().any(|r| r.decision.compact),
+                            );
+                        }
+                        (502, Some(trace::Failure::Cut))
                     }
-                    (502, Some(trace::Failure::Cut))
-                }
-            };
-            self.finish(status, fail);
-        })
+                };
+                self.finish(status, fail);
+            },
+        )
     }
     pub(super) fn counted(mut self, response: Response) -> Response {
         self.finish(response.status().as_u16(), None);
