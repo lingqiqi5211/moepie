@@ -90,7 +90,7 @@ pub fn enabled(user: &User<'_>) -> io::Result<bool> {
 }
 
 fn enable(user: &User<'_>) -> io::Result<()> {
-    let exe = user.executable()?;
+    let exe = &user.startup_program()?;
     let (body, mode) = match user.os {
         Os::Windows => {
             let command = format!("\"{exe}\" --background {START}");

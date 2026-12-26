@@ -112,6 +112,9 @@ impl Actions for System<'_> {
             .map(|v| String::from_utf8(v).map_err(io::Error::other))
             .transpose()
     }
+    fn search_path(&self) -> Option<std::ffi::OsString> {
+        std::env::var_os("PATH")
+    }
     fn executable(&self, path: &Path) -> io::Result<bool> {
         #[cfg(unix)]
         {

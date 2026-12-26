@@ -23,6 +23,7 @@ mod replace;
 
 #[derive(Default)]
 struct Fake {
+    search: RefCell<Option<std::ffi::OsString>>,
     entries: RefCell<BTreeMap<PathBuf, (String, Mode)>>,
     calls: RefCell<Vec<String>>,
     skip: Cell<&'static str>,
@@ -50,6 +51,9 @@ impl Fake {
 impl Actions for Fake {
     fn read(&self, path: &Path) -> io::Result<Option<String>> {
         Ok(self.entries.borrow().get(path).map(|v| v.0.clone()))
+    }
+    fn search_path(&self) -> Option<std::ffi::OsString> {
+        self.search.borrow().clone()
     }
     fn executable(&self, path: &Path) -> io::Result<bool> {
         Ok(self.entries.borrow()[path].1 == Mode::Executable)
@@ -472,6 +476,35 @@ fn uninstall_refuses_foreground_and_preserves_foreign_handlers() {
         assert!(ops.history().contains("disable --now moepie.service"));
         assert!(uninstall::folders(user, Path::new("../other")).is_err());
         assert!(uninstall::WARNING.contains("NOT be disconnected"));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn both_startup_methods_prefer_a_stable_link_to_this_binary_only() {
+    use std::os::unix::fs::symlink;
+    fixture(Os::Linux, |user, ops| {
+        let exe = &user.paths.program;
+        let bin = exe.parent().unwrap().with_file_name("stable");
+        let link = bin.join("moepie");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(exe, b"current").unwrap();
+        *ops.search.borrow_mut() =
+            Some(std::env::join_paths([Path::new("relative"), &bin]).unwrap());
+        fs::write(&link, b"foreign").unwrap();
+        let service = daemon::file(user, "moepie");
+        daemon::run(user, action("install"), Default::default()).unwrap();
+        assert!(!ops.entry(&service).contains("stable/moepie"));
+        fs::remove_file(&link).unwrap();
+        symlink(exe, &link).unwrap();
+        daemon::run(user, action("install"), Default::default()).unwrap();
+        assert!(ops.entry(&service).contains("stable/moepie\" serve"));
+        autostart::run(user, Some(Switch::On)).unwrap();
+        assert!(
+            ops.entry(&user.paths.config.join("autostart/moepie.desktop"))
+                .contains("stable/moepie\" serve")
+        );
     });
 }
 

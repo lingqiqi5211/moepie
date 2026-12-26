@@ -70,6 +70,7 @@ pub type Erase<'a> = Box<dyn FnOnce() -> io::Result<()> + 'a>;
 /// Implementations must reject redirected writes.
 pub trait Actions {
     fn read(&self, path: &Path) -> io::Result<Option<String>>;
+    fn search_path(&self) -> Option<std::ffi::OsString>;
     fn executable(&self, path: &Path) -> io::Result<bool>;
     fn write(&self, path: &Path, text: &str, mode: Mode) -> io::Result<()>;
     fn validate_tls(&self, files: moepie_server::tls::Files) -> io::Result<()>;
@@ -151,6 +152,35 @@ impl User<'_> {
                     && !path.contains("/go-build")
             })
             .ok_or_else(|| io::Error::other("Move moepie to a permanent location first."))
+    }
+    /// Keep app images intact. A package manager's link survives version upgrades.
+    fn startup_program(&self) -> io::Result<String> {
+        let current = self.executable()?;
+        let fallback = || current.to_owned();
+        if Path::new(current) != self.paths.program {
+            return Ok(fallback());
+        }
+        let Some(search) = self.ops.search_path() else {
+            return Ok(fallback());
+        };
+        let program = if self.os == Os::Windows {
+            "moepie.exe"
+        } else {
+            "moepie"
+        };
+        for dir in std::env::split_paths(&search).filter(|p| p.is_absolute()) {
+            let link = dir.join(program);
+            let Some(name) = link.to_str().filter(|s| !s.contains(['\r', '\n', '\0'])) else {
+                continue;
+            };
+            if link
+                .canonicalize()
+                .is_ok_and(|p| crate::plain(p) == self.paths.program)
+            {
+                return Ok(name.to_owned());
+            }
+        }
+        Ok(fallback())
     }
     pub fn portable(&self) -> bool {
         self.root.file_name().is_some_and(|n| n == "data")

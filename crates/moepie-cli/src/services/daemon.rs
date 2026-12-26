@@ -341,7 +341,7 @@ fn retire(user: &User<'_>) -> io::Result<()> {
 }
 
 fn install(user: &User<'_>, opts: Install, env: Vars) -> io::Result<()> {
-    let exe = user.executable()?;
+    let exe = &user.startup_program()?;
     let path = file(user, CURRENT);
     let before = user.ops.read(&path)?.unwrap_or_default();
     let old = user.ops.read(&file(user, "magpie"))?;
