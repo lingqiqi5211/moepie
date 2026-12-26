@@ -20,6 +20,24 @@ pub(super) struct Prepared<'a> {
     pub delivery: Delivery<'a>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ChatShape(Option<u64>);
+impl ChatShape {
+    pub fn apply(self, body: Vec<u8>) -> Vec<u8> {
+        match self.0 {
+            Some(limit) => moepie_protocol::quirks::zen_free::chat_body(&body, limit),
+            None => body,
+        }
+    }
+}
+impl Prepared<'_> {
+    /// A body edit invalidates the native history delta and may reorder fields.
+    pub fn replace(&mut self, body: Vec<u8>) {
+        self.body = self.encoding.chat.apply(body).into();
+        self.delta = None;
+    }
+}
+
 pub(super) struct Delivery<'a> {
     pub provider: &'a std::sync::Arc<Provider>,
     pub dest: Protocol,
@@ -294,12 +312,7 @@ fn rewrite(
 
     // Construct a fresh request. Neither gateway credentials nor auxiliary
     // headers (cookies, working directories, proxy data) belong at the vendor.
-    let payload = if dest == Protocol::Chat && (native_request || rules.gemini_chat()) {
-        rules.signatures(payload, load)
-    } else {
-        payload
-    };
-    let payload = encoding.normalize(dest, payload, opts);
+    let payload = encoding.normalize(dest, payload, opts, &model.provider);
     Ok((payload, tools, zen_events))
 }
 
@@ -572,20 +585,7 @@ pub(super) fn prepare<'a>(
         .rules
         .recalls(dest, requested)
         .then(|| g.listener.recall.begin(ask, provider));
-    let payload = match &recall {
-        Some(tap) => tap.restore(payload, tokio::time::Instant::now()),
-        None => payload,
-    };
-    let payload = if let Some(ctx) = &zen_ctx
-        && dest == Protocol::Chat
-    {
-        moepie_protocol::quirks::zen_free::chat_body(
-            &payload,
-            moepie_protocol::quirks::zen_free::output_limit(ctx.output_limit),
-        )
-    } else {
-        payload
-    };
+    let payload = encoding.finish(payload, recall.as_ref());
     let repairs = e.rules.repairs(dest, &payload);
     let now_ms = now.as_millisecond().max(0) as u64;
     Ok(Prepared {

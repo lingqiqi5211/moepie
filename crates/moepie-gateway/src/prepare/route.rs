@@ -48,7 +48,12 @@ pub(super) fn snapshot<'a>(
     })?;
     let alternate = select(model, ask.protocol, |wire| wire != e.dest && usable(wire)).is_some();
     let known = table.known(route(opts.candidate, e.dest), now);
+    let zen = e.rules.is_zen_free(e.url.path(), opts.zen.zero_cost);
     let encoding = Encoding {
+        chat: ChatShape(
+            (zen && e.dest == Protocol::Chat)
+                .then(|| moepie_protocol::quirks::zen_free::output_limit(opts.zen.output_limit)),
+        ),
         rules: e.rules,
         known,
         alternate,
@@ -57,17 +62,14 @@ pub(super) fn snapshot<'a>(
         filled: None,
         translated: false,
         // Zen's encoder owns its output policy, including Chat's final cap.
-        output: if e.rules.is_zen_free(e.url.path(), opts.zen.zero_cost) {
-            0
-        } else {
-            opts.output
-        },
+        output: if zen { 0 } else { opts.output },
         vendor: Vendor::from_host(e.url.host_str().unwrap_or_default()),
     };
     Some((e, encoding))
 }
 
 pub(crate) struct Encoding<'a> {
+    pub chat: ChatShape,
     pub rules: Rules<'a>,
     pub vendor: Vendor,
     pub known: Vec<Fact>,
@@ -97,6 +99,7 @@ impl<'a> Encoding<'a> {
     ) -> Self {
         let now = g.services().clock.now().as_millisecond();
         Self {
+            chat: ChatShape(None),
             rules: Rules::new("", "", model),
             vendor: Vendor::from_host(url.host_str().unwrap_or_default()),
             known: g.listener.retry.lock().unwrap().known(route(c, dest), now),
@@ -108,7 +111,19 @@ impl<'a> Encoding<'a> {
             output: 0,
         }
     }
-    pub fn normalize(&mut self, wire: Protocol, payload: Vec<u8>, opts: &Options<'_>) -> Vec<u8> {
+    pub fn normalize(
+        &mut self,
+        wire: Protocol,
+        payload: Vec<u8>,
+        opts: &Options<'_>,
+        provider: &Provider,
+    ) -> Vec<u8> {
+        let payload = if wire == Protocol::Chat && (!self.translated || self.rules.gemini_chat()) {
+            self.rules
+                .signatures(payload, |key| provider.signatures.as_ref()?.load(key))
+        } else {
+            payload
+        };
         self.before_adaptive = (wire == Protocol::Messages
             && payload.windows(10).any(|s| s == b"\"thinking\""))
         .then(|| payload.clone());
@@ -131,16 +146,24 @@ impl<'a> Encoding<'a> {
         self.filled = if can_fill { output_field(&body) } else { None };
         body
     }
+    pub(super) fn finish(&self, body: Vec<u8>, recall: Option<&crate::recall::Tap>) -> Vec<u8> {
+        let restored = match recall {
+            Some(tap) => tap.restore(body, tokio::time::Instant::now()),
+            None => body,
+        };
+        self.chat.apply(restored)
+    }
     pub fn encode_again(
         &mut self,
-        wire: Protocol,
+        delivery: &Delivery<'_>,
         opts: &Options<'_>,
         client: Protocol,
     ) -> Option<Vec<u8>> {
+        let wire = delivery.dest;
         let ir = &self.ir.as_ref()?.0;
         let payload = request::encode_for(ir, wire, self.rules);
-        let body = self.normalize(wire, payload, opts);
-        opts.extra(body, client).ok()
+        let body = self.normalize(wire, payload, opts, delivery.provider);
+        Some(self.finish(opts.extra(body, client).ok()?, delivery.recall.as_ref()))
     }
     pub(super) fn before_translation(
         &mut self,

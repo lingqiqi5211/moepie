@@ -75,6 +75,7 @@ struct Route {
     upstream: String,
     backend: Backend,
     base: Bytes,
+    chat: crate::prepare::ChatShape,
     wire: Protocol,
     vendor: Vendor,
     client: Protocol,
@@ -157,6 +158,7 @@ pub(super) fn open(
         upstream: run.row.upstream.clone(),
         backend: prepared.backend,
         base: prepared.body,
+        chat: prepared.encoding.chat,
         wire: p.dest,
         vendor,
         client: ask.protocol,
@@ -379,7 +381,7 @@ impl Reply {
             return Err(original);
         }
         self.transcript.retries += 1;
-        let bytes = Bytes::from(plan.body);
+        let bytes = Bytes::from(r.chat.apply(plan.body));
         run.begin(c, &r.upstream, bytes.len());
         let mut rules = run.rules(
             c,

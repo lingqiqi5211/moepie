@@ -1961,6 +1961,56 @@ fn resumed_zen_drops_pending_shell_but_keeps_binding() {
     );
 }
 
+#[tokio::test]
+async fn zen_keeps_wire_rules_across_reencoding_and_field_edits() {
+    let mut cfg = RigConfig::default();
+    cfg.providers[0].endpoints.responses = None;
+    cfg.providers[0].endpoints.anthropic = None;
+    let steps = Mutex::new(VecDeque::from([
+        "tool_choice type tool and any are not supported",
+        "max_completion_tokens limit 512",
+    ]));
+    let rig = Rig::start(
+        cfg,
+        Arc::new(move |_, _, _| {
+            if let Some(message) = steps.lock().unwrap().pop_front() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(json!({"error":{"message":message}})),
+                )
+                    .into_response();
+            }
+            chat_events(&[json!({"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]})])
+        }),
+    )
+    .await;
+    let mut body = hello("zen/mimo-v2.6-flash-free", true);
+    body["max_tokens"] = 60000.into();
+    body["prompt_cache_key"] = "must disappear".into();
+    body["tools"] = json!([{"name":"ping","input_schema":{"type":"object"}}]);
+    body["tool_choice"] = json!({"type":"any"});
+    for _ in 0..2 {
+        let (status, text) = rig.ask(&rig.url, "/v1/messages", body.clone()).await;
+        assert_eq!(status, 200, "{text}");
+    }
+    let seen = rig.take_captured();
+    assert_eq!(seen.len(), 4);
+    for (i, sent) in seen.iter().enumerate() {
+        let value = sent.json();
+        assert_eq!(value["tool_choice"] == "required", i == 0);
+        assert_eq!(
+            value["max_completion_tokens"],
+            if i < 2 { 32000 } else { 512 },
+            "send {i}"
+        );
+        assert!(value.get("max_tokens").is_none() && value.get("prompt_cache_key").is_none());
+        assert!(
+            sent.raw_body == moepie_protocol::quirks::zen_free::chat_body(&sent.raw_body, 32000),
+            "wire order on send {i}"
+        );
+    }
+}
+
 #[test]
 fn zen_free_events_filter_handles_stream_interleaving_and_cut() {
     use moepie_protocol::{

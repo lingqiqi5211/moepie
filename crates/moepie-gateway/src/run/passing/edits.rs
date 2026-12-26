@@ -42,8 +42,7 @@ impl Edits {
         self.betas = p.backend.betas(r.wire);
         let (body, betas) = retry::prepare(r, self.sent(call, c, p), &p.encoding.known);
         if let Cow::Owned(bytes) = body {
-            p.body = bytes.into();
-            p.delta = None;
+            p.replace(bytes);
         }
         self.betas = betas;
     }
@@ -80,8 +79,7 @@ impl Edits {
         }
         for edit in outer.corrections.iter().filter_map(Replay::request_edit) {
             if let Some((body, _)) = edit.apply(r, edits.sent(call, c, p)) {
-                p.body = body.into();
-                p.delta = None;
+                p.replace(body);
                 edits.accepted.push(edit);
             }
         }
@@ -89,8 +87,7 @@ impl Edits {
         if let Some(n) = room {
             let edit = Replay::with_room(n);
             if let Some((body, _)) = edit.apply(r, edits.sent(call, c, p)) {
-                p.body = body.into();
-                p.delta = None;
+                p.replace(body);
                 edits.accepted.push(edit);
             }
         }
@@ -138,7 +135,7 @@ impl Edits {
         let opts = call.wire_options(c);
         p.body = p
             .encoding
-            .encode_again(r.wire, &opts, lane.ask.protocol)?
+            .encode_again(&p.delivery, &opts, lane.ask.protocol)?
             .into();
         self.replay(call, c, p)
     }
@@ -150,7 +147,7 @@ impl Edits {
         self.learned(call, c, p);
         for edit in &self.accepted {
             let (bytes, betas) = edit.apply(r, self.sent(call, c, p))?;
-            p.body = bytes.into();
+            p.replace(bytes);
             self.betas = betas;
         }
         Some(())
@@ -274,8 +271,7 @@ impl Edits {
         }
         self.accepted.push(d.replay);
         self.on_success.extend(d.on_success);
-        p.body = body.into();
-        p.delta = None;
+        p.replace(body);
         self.betas = d.betas;
         self.budget = d.next;
         true
