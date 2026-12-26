@@ -103,6 +103,48 @@ impl ProviderSettings {
         Ok(settings)
     }
 
+    /// Region-owned metadata follows the endpoints. Keep a custom catalog
+    /// that does not belong to any built-in region of this preset.
+    pub fn select_region(&mut self, region: &str) -> Result<(), ProviderError> {
+        let id = self.preset.as_deref().ok_or(ProviderError::Preset)?;
+        let choice = presets().select(id, Some(region))?;
+        let preset = choice.preset;
+        let current = self
+            .discovery
+            .get("catalog")
+            .map(|raw| serde_json::from_str::<String>(raw.get()))
+            .transpose()
+            .map_err(|_| ProviderError::Invalid)?
+            .unwrap_or_default();
+        let managed = current.is_empty()
+            || preset.catalog.as_ref() == Some(&current)
+            || preset
+                .regions
+                .iter()
+                .any(|r| r.catalog.as_ref() == Some(&current));
+        if managed && preset.regions.iter().any(|r| r.catalog.is_some()) {
+            self.discovery.remove("catalog");
+            if let Some(catalog) = choice.catalog {
+                self.discovery.insert(
+                    "catalog".into(),
+                    serde_json::value::to_raw_value(catalog).map_err(|_| ProviderError::Invalid)?,
+                );
+            }
+        }
+        let region = choice.region.ok_or(ProviderError::Preset)?;
+        for (field, value) in [("website", &region.website), ("keysUrl", &region.keys_url)] {
+            if let Some(value) = value {
+                self.display.insert(
+                    field.into(),
+                    serde_json::value::to_raw_value(value).map_err(|_| ProviderError::Invalid)?,
+                );
+            }
+        }
+        self.endpoints = choice.endpoints;
+        self.decide = choice.decide.map(str::to_owned);
+        Ok(())
+    }
+
     /// Apply an F2 replacement to a copy first. Unmanaged and private settings
     /// are retained, including form options omitted by older clients.
     pub fn apply(&mut self, input: ProviderInput) -> Result<(), ProviderError> {

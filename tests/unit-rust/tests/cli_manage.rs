@@ -273,6 +273,8 @@ mod answers;
 mod picks;
 #[path = "cli_manage/refresh.rs"]
 mod refresh;
+#[path = "cli_manage/review.rs"]
+mod review;
 #[path = "catalog/server.rs"]
 mod server;
 #[path = "cli_manage/streams.rs"]

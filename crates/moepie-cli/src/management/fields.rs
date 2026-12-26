@@ -231,18 +231,7 @@ fn endpoint(p: &mut Provider, k: &str, v: &str) -> io::Result<()> {
             return Err(invalid());
         }
         "address" => p.at_address(v).map_err(error)?,
-        "region" | "plan" => {
-            let row = Provider::from_preset(
-                p.preset.as_deref().ok_or_else(invalid)?,
-                Some(&v.to_lowercase()),
-            )
-            .map_err(error)?;
-            p.endpoints = row.endpoints;
-            p.decide = row.decide;
-            if let Some(value) = get(&row.display, "keysUrl") {
-                put(&mut p.display, "keysUrl", value)?;
-            }
-        }
+        "region" | "plan" => p.select_region(&v.to_lowercase()).map_err(error)?,
         _ => return Err(invalid()),
     }
     Ok(())
