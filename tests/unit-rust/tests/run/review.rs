@@ -255,6 +255,7 @@ async fn caller_session_and_subagent_are_separate() {
     let reply = r
         .client
         .post(format!("{}{CHAT}", r.url))
+        .header("user-agent", "api/1.0")
         .header("x-magpie-session", "header-session")
         .header("x-claude-code-agent-id", "worker")
         .json(&request("team"))
