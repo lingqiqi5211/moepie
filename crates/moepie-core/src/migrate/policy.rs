@@ -19,7 +19,6 @@ mod callers;
 mod groups;
 mod rules;
 mod settings;
-mod supplement;
 
 pub(super) struct Policy;
 pub(super) const FILES: [&str; 4] = [
@@ -144,8 +143,5 @@ impl Step for Policy {
             .list()
             .map_err(|_| Error::Verify)?;
         rules::verify(root)
-    }
-    fn supplement(&self, job: &Migration<'_>, root: &Path, check: bool) -> Result<Option<String>> {
-        supplement::complete(job, root, check)
     }
 }

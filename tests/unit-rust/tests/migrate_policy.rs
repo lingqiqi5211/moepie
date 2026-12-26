@@ -372,39 +372,30 @@ fn bad_scopes_never_become_unrestricted() {
     }
 }
 #[test]
-fn defaults_and_earlier_upgrades() {
-    for earlier in [true, false] {
-        let (_tmp, env) = sandbox("standard");
-        let root = env.locate().unwrap().unwrap();
-        let c = Control::default();
-        let job = standard(&c, &env);
-        if earlier {
-            c.job(&env).import_legacy(false).unwrap();
-            fs::write(root.join("settings.json"), SETTINGS).unwrap();
-            let before = image(&root);
-            assert!(job.import_legacy(true).unwrap().contains("earlier"));
-            assert_eq!(image(&root), before);
-        }
-        job.import_legacy(false).unwrap();
-        let runtime = Runtime::open(&root, Arc::new(Fixed)).unwrap();
-        assert!(!runtime.pin().generation.settings.lan);
-        assert!(runtime.pin().generation.groups.config().groups.is_empty());
-        assert!(keyring(&root).list().unwrap().keys.is_empty());
-        assert_eq!(
-            json(root.join("v2/migration.json"))["policy"]
-                .as_object()
-                .unwrap()
-                .len(),
-            4
-        );
-        fs::remove_file(root.join("v2/gateway-keys.json")).unwrap();
-        assert_eq!(
-            standard_steps()[0].verify(&root.join("v2")),
-            Err(Error::Verify)
-        );
-        assert!(job.import_legacy(false).unwrap().contains("Already"));
-        assert!(!root.join("v2/gateway-keys.json").exists());
-    }
+fn defaults_and_deleted_keys() {
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    let c = Control::default();
+    let job = standard(&c, &env);
+    job.import_legacy(false).unwrap();
+    let runtime = Runtime::open(&root, Arc::new(Fixed)).unwrap();
+    assert!(!runtime.pin().generation.settings.lan);
+    assert!(runtime.pin().generation.groups.config().groups.is_empty());
+    assert!(keyring(&root).list().unwrap().keys.is_empty());
+    assert_eq!(
+        json(root.join("v2/migration.json"))["policy"]
+            .as_object()
+            .unwrap()
+            .len(),
+        4
+    );
+    fs::remove_file(root.join("v2/gateway-keys.json")).unwrap();
+    assert_eq!(
+        standard_steps()[0].verify(&root.join("v2")),
+        Err(Error::Verify)
+    );
+    assert!(job.import_legacy(false).unwrap().contains("Already"));
+    assert!(!root.join("v2/gateway-keys.json").exists());
 }
 #[test]
 fn unique_sharing_marker_and_ambiguous_records() {

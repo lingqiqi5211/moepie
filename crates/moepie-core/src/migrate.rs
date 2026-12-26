@@ -103,15 +103,6 @@ pub trait Step {
     fn stage(&self, source: &Path, v2: &Path, _progress: &dyn Progress) -> Result<()> {
         self.install(source, v2)
     }
-    /// Complete an earlier release's upgrade, if this step owns missing files.
-    fn supplement(
-        &self,
-        _job: &Migration<'_>,
-        _root: &Path,
-        _check: bool,
-    ) -> Result<Option<String>> {
-        Ok(None)
-    }
 }
 
 /// Register this slice as `Migration::steps` for startup and explicit imports.

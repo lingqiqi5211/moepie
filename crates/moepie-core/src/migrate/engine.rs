@@ -39,7 +39,6 @@ pub(super) struct Receipt {
     pub manifest: String,
     pub startup_hash: String,
     pub provider_hash: String,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub policy: std::collections::BTreeMap<String, String>,
     pub log: bool,
 }
@@ -574,11 +573,6 @@ impl Upgrade for Migration<'_> {
             let _: Receipt = load(&root.join(RECEIPT))?;
             if !exists(&root.join(PENDING))? {
                 return Err(Error::Conflict);
-            }
-            for step in self.steps {
-                if let Some(report) = step.supplement(self, &root, check_only)? {
-                    return Ok(report);
-                }
             }
             return Ok("Already upgraded.\n".into());
         }

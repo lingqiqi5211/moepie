@@ -90,3 +90,18 @@ fn offline_still_rejects_structural_errors() {
     assert_eq!(groups.len(), 6);
     assert!(groups.iter().all(|g| g.disabled));
 }
+#[test]
+fn receipt_requires_policy() {
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    let c = Control::default();
+    let job = standard(&c, &env);
+    job.import_legacy(false).unwrap();
+    let path = root.join("v2/migration.json");
+    let mut receipt = json(path.clone());
+    receipt.as_object_mut().unwrap().remove("policy");
+    fs::write(&path, receipt.to_string()).unwrap();
+    let before = image(&root);
+    assert_eq!(job.import_legacy(false), Err(Error::Recovery));
+    assert_eq!(before, image(&root));
+}
