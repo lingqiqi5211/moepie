@@ -314,7 +314,11 @@ impl Rig {
         let frame = Frame::explicit(config);
         let mut g = Arc::try_unwrap(frame.generation).ok().unwrap();
         let prefs = moepie_core::catalog::Preferences {
-            model_efforts: [("b/m".into(), vec!["low".into(), "high".into()])].into(),
+            model_efforts: [
+                ("b/m".into(), vec!["low".into(), "high".into()]),
+                ("b/n".into(), vec!["medium".into(), "high".into()]),
+            ]
+            .into(),
             ..Default::default()
         };
         let metadata = moepie_core::catalog::Metadata::parse(

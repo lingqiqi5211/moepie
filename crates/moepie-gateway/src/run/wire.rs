@@ -123,6 +123,9 @@ impl Request {
             .into_iter()
             .find(|s| !s.is_empty());
         let original = self.ir.effort.as_deref().unwrap_or_default();
+        if original == "none" && fixed.is_none() && picked.is_none() {
+            return None;
+        }
         let want = fixed.unwrap_or_else(|| nearest_effort(picked.unwrap_or(original), offered));
         let fitted = nearest_effort(if want == "ultra" { "max" } else { want }, levels);
         if fixed.is_none() && picked.is_none() && fitted == original {

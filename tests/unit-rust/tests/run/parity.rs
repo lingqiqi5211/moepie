@@ -16,6 +16,19 @@ async fn fit_fixed_and_requested_levels_to_the_model() {
     }
 }
 #[tokio::test]
+async fn explicit_none_does_not_enable_reasoning() {
+    let r = Rig::new(&[OK, OK]).await;
+    for effort in ["none", "low"] {
+        let mut input = request("b/n");
+        input["reasoning_effort"] = effort.into();
+        assert_eq!(r.post(CHAT, input).await.status(), 200);
+    }
+    let seen = r.seen.lock().unwrap();
+    assert_eq!(seen[0].1["reasoning_effort"], "none");
+    assert_eq!(seen[1].1["reasoning_effort"], "medium");
+}
+
+#[tokio::test]
 async fn native_gemini_overrides_the_level_and_keeps_thoughts() {
     let r = Rig::configured(
         &[OK],
