@@ -86,11 +86,12 @@ fn populated(root: &Path) -> Result<bool> {
     current_files(root)
 }
 
+const CURRENT_FILES: [&str; 2] = ["v2/gateway.json", "v2/providers.json"];
+
 fn current_files(root: &Path) -> Result<bool> {
-    let dir = root.join("v2");
-    validate(&dir)?;
-    for name in ["gateway.json", "providers.json"] {
-        match fs::symlink_metadata(dir.join(name)) {
+    validate(&root.join("v2"))?;
+    for name in CURRENT_FILES {
+        match fs::symlink_metadata(root.join(name)) {
             Ok(meta) => {
                 regular(&meta)?;
                 if meta.is_file() {
@@ -150,7 +151,11 @@ fn beside_data(data: &Path) -> Result<bool> {
     if plain || exists(&journal(data)?)? {
         return populated(data);
     }
-    if FILES.iter().any(|name| data.join(name).exists()) {
+    if FILES
+        .iter()
+        .chain(&CURRENT_FILES)
+        .any(|name| data.join(name).exists())
+    {
         return Err(Error::Conflict);
     }
     Ok(false)

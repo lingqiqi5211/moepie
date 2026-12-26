@@ -258,6 +258,32 @@ fn shared_locations_prefer_installed_v2_to_a_shared_legacy_tree() {
     assert_eq!(env.data_root().unwrap(), installed);
 }
 
+#[test]
+fn linked_portable_data_with_only_v2_files_is_a_conflict() {
+    use moepie_core::migrate::{Error, Locate};
+    for file in ["gateway.json", "providers.json"] {
+        let (_temp, env) = support::sandbox("standard");
+        let target = env.home.join("external");
+        let link = env.beside.join("data");
+        fs::create_dir_all(target.join("v2")).unwrap();
+        fs::create_dir_all(&env.beside).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        #[cfg(windows)]
+        if let Err(e) = std::os::windows::fs::symlink_dir(&target, &link) {
+            assert_eq!(e.raw_os_error(), Some(1314));
+            eprintln!("Cannot create a directory symlink without Windows privileges: {e}");
+            return;
+        }
+        assert_eq!(env.data_root().unwrap(), env.config.join("moepie"));
+        let evidence = target.join("v2").join(file);
+        fs::write(&evidence, b"untouched").unwrap();
+        assert!(matches!(env.data_root(), Err(Error::Conflict)), "{file}");
+        assert!(matches!(env.locate(), Err(Error::Conflict)));
+        assert_eq!(fs::read(&evidence).unwrap(), b"untouched");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn v2_evidence_never_follows_a_link() {
