@@ -270,6 +270,9 @@ impl Client {
 /// only between two looks at the socket. A paused one would run ahead while a
 /// close is still on its way to the client.
 pub async fn closes_after(client: &mut Client, seconds: u64) {
+    // What the client just sent can take some milliseconds to arrive, on WSL
+    // even on loopback. The clock must not run ahead of that either.
+    sleep(Duration::from_millis(200)).await;
     skip(seconds - 2).await;
     let early = timeout(Duration::from_millis(50), client.rest()).await;
     assert!(early.is_err(), "closed before {seconds} seconds");
