@@ -16,12 +16,12 @@ rules! {
     EMAIL = r"(?i)[a-z0-9_.%+-]+@[a-z0-9.-]+";
     KEY = r"(?i)\b(?:sk-|gh[pousr]_|github_pat_|AIza|eyJ)[a-z0-9_.-]+";
     URL = r#"(?i)https?://(?u-i:[^[:space:]"'])*"#;
-    PATH = r#"(?i)([a-z]:[\\/]|\\\\)|~/|(?:^|[\s"'(=:,;\[]|[a-z0-9]/)(/(?u-i:[^/[:space:]"',;()\[\]])+/)"#;
+    PATH = r#"(?i)[a-z]:[\\/]|\\\\|~/|(?:^|[\s"'(=:,;\[]|[a-z0-9]/)/(?u-i:[^/[:space:]"',;()\[\]])+/"#;
     LONG = r"(?i)[a-z0-9_+=-]{40,}";
     RUN = r#"(?i)https?://(?u-i:[^[:space:]"'])*|[a-z0-9_.+/-]{38,}={0,2}"#;
     LABEL = r#"(?i)\b(?:unrecognized|unexpected|unknown) key:\s*\\*["'][a-z_]{1,32}\\*["']|(password|secret|token|key)([\s\\"']*[:=]\s*|\s+is\s+|\s+)(?:\\*["'])?"#;
     BASIC = r#"(?i)\bbasic\s+(?:\\*["'])?([a-z0-9_+/-]+=*)"#;
-    BEARER = r#"(?i)\bbearer\s+(?:\\*["'])?((?u-i:[^[:space:]"'])+)"#;
+    BEARER = r#"(?i)\bbearer\s+(?:\\*["'])?(?u-i:[^[:space:]"'])+"#;
 }
 
 fn api_path(path: &str) -> bool {
@@ -156,17 +156,23 @@ fn quoted_path<'a>(before: &str, tail: &'a str) -> Option<&'a str> {
 }
 fn paths(s: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut end = 0;
-    PATH.captures_iter(s).filter_map(move |c| {
-        let root = c.get(2).or_else(|| c.get(0))?;
-        let start = root.start();
+    PATH.find_iter(s).filter_map(move |m| {
+        let root = m.as_str();
+        let drive = root.len() == 3 && root.as_bytes()[1] == b':';
+        let windows = drive || root.starts_with('\\');
+        // A Unix match includes the delimiter before /dir/. Leave it visible.
+        let start = if windows || root == "~/" {
+            m.start()
+        } else {
+            m.start() + root.strip_suffix('/')?.rfind('/')?
+        };
         let before = &s[..start];
-        let drive = c.get(1).is_some_and(|m| m.as_str().contains(':'));
         if start < end || drive && before.ends_with(|c: char| c.is_ascii_alphabetic()) {
             return None;
         }
         let tail = &s[start..];
         // Only inspect the route itself. A neighbouring path gets its own match.
-        if root.as_str().starts_with('/') {
+        if tail.starts_with("/api/") || tail.starts_with("/v") {
             let route = tail
                 .split(|c: char| c.is_whitespace() || "\"',;()[]".contains(c))
                 .next()?;
@@ -174,9 +180,9 @@ fn paths(s: &str) -> impl Iterator<Item = Range<usize>> + '_ {
                 return None;
             }
         }
-        let part = c
-            .get(1)
-            .and_then(|_| quoted_path(before, tail))
+        let part = windows
+            .then(|| quoted_path(before, tail))
+            .flatten()
             .unwrap_or_else(|| {
                 tail.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\''))
                     .next()
@@ -230,19 +236,20 @@ fn shown(s: &str) -> String {
         let m = c.get(1)?;
         basic(m.as_str()).then(|| m.range())
     }));
-    spans.extend(BEARER.captures_iter(s).filter_map(|c| {
-        let m = c.get(1)?;
-        if s[..m.start()].ends_with(['"', '\'']) {
+    spans.extend(BEARER.find_iter(s).map(|m| {
+        if let Some(i) = m.as_str().find(['"', '\'']) {
             let value = m.as_str().trim_end_matches('\\');
-            return Some(m.start()..m.start() + value.len());
+            return m.start() + i + 1..m.start() + value.len();
         }
-        Some(c.get(0)?.range())
+        m.range()
     }));
     for m in LONG.find_iter(s).filter(|m| long_secret(m.as_str())) {
         spans.push(m.range());
     }
-    for m in RUN.find_iter(s).filter(|m| random_run(m.as_str())) {
-        spans.push(m.range());
+    if s.contains('/') {
+        for m in RUN.find_iter(s).filter(|m| random_run(m.as_str())) {
+            spans.push(m.range());
+        }
     }
     spans.extend(paths(s));
     spans.extend(labels(s));
