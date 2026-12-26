@@ -29,6 +29,7 @@ use std::{
     sync::Arc,
 };
 pub use types::*;
+pub use validate::valid_routing;
 
 #[derive(Clone)]
 pub struct Inputs {

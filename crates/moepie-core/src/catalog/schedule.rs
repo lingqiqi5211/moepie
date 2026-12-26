@@ -212,6 +212,25 @@ impl Refresh {
         prefs: &Preferences,
         db: &Metadata,
     ) -> Result<(), ProviderError> {
+        let p = self.preview(source, old, prefs, db)?;
+        if p.revision() != source.revision() {
+            store.update(&source.id, &source.revision(), |current| {
+                *current = p;
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Combine a refresh with unsaved discovery rules in a single revision.
+    /// Passing no previous list evaluates the rules on all current models.
+    pub fn preview(
+        &self,
+        source: &ProviderSettings,
+        old: Option<&Live>,
+        prefs: &Preferences,
+        db: &Metadata,
+    ) -> Result<ProviderSettings, ProviderError> {
         let mut p = source.clone();
         if let Some(v) = &self.learned_auth
             && p.auth_header.as_deref().is_none_or(str::is_empty)
@@ -300,12 +319,6 @@ impl Refresh {
                 }
             }
         }
-        if p.revision() != source.revision() {
-            store.update(&source.id, &source.revision(), |current| {
-                *current = p;
-                Ok(())
-            })?;
-        }
-        Ok(())
+        Ok(p)
     }
 }
