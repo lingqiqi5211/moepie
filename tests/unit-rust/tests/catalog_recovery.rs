@@ -138,6 +138,15 @@ fn restoration_reuses_only_a_matching_private_archive_for_this_file() {
     fs::write(path.with_added_extension("bak"), good).unwrap();
     let archive = path.with_added_extension("bad-19700101-000000-2");
     fs::write(&archive, "{").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&archive, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            fs::metadata(&archive).unwrap().permissions().mode() & 0o077,
+            0o044
+        );
+    }
     let stamp = fs::metadata(&archive).unwrap().modified().unwrap();
     let count = || {
         fs::read_dir(dir)

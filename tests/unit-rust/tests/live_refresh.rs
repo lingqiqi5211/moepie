@@ -79,9 +79,25 @@ async fn drive_every(real: Duration, label: &str, ready: impl Fn() -> bool) {
             step(1).await;
         }
     };
+    wait_or_tick(label, ready, ticks).await;
+}
+async fn wait_or_tick(label: &str, ready: impl Fn() -> bool, ticks: impl Future<Output = ()>) {
     tokio::select! {
+        biased;
         () = wait_for(label, ready) => (),
         () = ticks => unreachable!(),
+    }
+}
+#[tokio::test(start_paused = true)]
+async fn ready_beat_precedes_an_overdue_tick() {
+    let now = Instant::now();
+    for _ in 0..128 {
+        wait_or_tick("already ready", || true, async {
+            step(1).await;
+            pending().await
+        })
+        .await;
+        assert_eq!(Instant::now(), now);
     }
 }
 async fn listener() -> (TcpListener, String) {
