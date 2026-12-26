@@ -217,10 +217,7 @@ impl Guard {
         let mut source = policy.source(req)?;
         let page = Check::inspect(req.uri(), req.headers(), policy)?;
         let path_agent = policy.agents.take_path(req.uri_mut())?;
-        let caller::Credentials {
-            mut keys,
-            token_only,
-        } = caller::credentials(req)?;
+        let caller::Credentials { keys, token_only } = caller::credentials(req)?;
         let wsl = source
             .wsl
             .and_then(|dest| policy.wsl.as_ref()?.agent(source.peer, dest, &keys));
@@ -229,18 +226,15 @@ impl Guard {
             return Err(Error::Forbidden);
         }
         let public = !source.local && public_page(req);
-        if public {
-            keys.clear();
-        }
-        let placeholder = wsl
-            .or_else(|| keys.first()?.strip_prefix("magpie-"))
-            .map(str::to_owned);
         let oidc = exchange(req);
         let keep_token = oidc && token_only;
-        let result = if public || keep_token {
-            Ok(None)
+        let (result, placeholder) = if public || keep_token {
+            (Ok(None), None)
         } else {
-            self.check(keys, !source.local).await
+            let hint = wsl
+                .or_else(|| keys.first()?.strip_prefix("magpie-"))
+                .map(str::to_owned);
+            (self.check(keys, !source.local).await, hint)
         };
         let keyed = matches!(result, Ok(Some(_)));
         if source.local && page.rebound && !keyed {

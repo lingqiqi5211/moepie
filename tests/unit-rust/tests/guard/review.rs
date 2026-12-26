@@ -491,6 +491,7 @@ async fn remote_page_never_checks_keys() {
                 Some(valid.secret()),
                 Some(off.secret()),
                 Some("bad"),
+                Some("magpie-cli"),
                 Some("sk-magpie-invalid"),
             ] {
                 let mut headers = Vec::new();
@@ -505,6 +506,7 @@ async fn remote_page_never_checks_keys() {
                 assert_eq!(status(&g, &mut r).await, expected);
                 if expected == 200 {
                     assert!(caller(&r).who.is_none());
+                    assert_eq!(caller(&r).agent, "other");
                     if secret.is_some() {
                         assert_eq!(r.headers()["x-api-key"], "magpie");
                     }
