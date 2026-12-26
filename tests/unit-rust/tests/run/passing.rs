@@ -81,6 +81,48 @@ async fn check_bill(r: &Rig, statuses: &[i64], paid: usize) {
 }
 
 #[tokio::test]
+async fn resend_denied_after_paid_handoff_keeps_both_rows() {
+    let r = Rig::configured(
+        &[CAP, OK],
+        |p| {
+            for name in ["maxRPM", "queueWait"] {
+                p[1].routing
+                    .insert(name.into(), serde_json::value::to_raw_value(&1).unwrap());
+            }
+            p[1].billing.insert(
+                "budgets".into(),
+                serde_json::value::to_raw_value(&json!([{"period":"day","usd":1000}])).unwrap(),
+            );
+        },
+        true,
+    )
+    .await;
+    let reply = r.post(CHAT, clients("b/m")[0].1.clone()).await;
+    assert_eq!(reply.status(), 429);
+    assert_eq!(r.keys(), ["b1"]);
+    r.idle();
+    r.gateway.services().shutdown().await.unwrap();
+    assert_eq!(
+        ledger::holds(&Connection::open(r.home.path("usage.sqlite3")).unwrap()),
+        0
+    );
+    let db = SqliteLedger::open(r.home.home()).unwrap();
+    let first = db.request(1).unwrap().unwrap().record;
+    let last = db.request(2).unwrap().unwrap().record;
+    assert_eq!(
+        (first.handed_on, first.status, first.input, first.output),
+        (true, 400, 11, 3)
+    );
+    assert_eq!(
+        (last.handed_on, last.status, last.input, last.output),
+        (false, 429, 0, 0)
+    );
+    assert_eq!(first.route_id, last.route_id);
+    assert!(db.request(3).unwrap().is_none());
+    db.close().unwrap();
+}
+
+#[tokio::test]
 async fn four_entries_pay_each_refusal_and_rewrite_before_switching() {
     for (path, body) in clients("team") {
         let r = metered(&[CAP, OK]).await;
