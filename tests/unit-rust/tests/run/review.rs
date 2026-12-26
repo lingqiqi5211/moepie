@@ -81,7 +81,7 @@ async fn first_event_error_and_gemini_feedback_take_different_paths() {
 async fn first_event_error_empty_completion_keeps_the_stream_envelope() {
     let empty = (
         200,
-        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\n",
     );
     let r = Rig::configured(
         &[empty],
