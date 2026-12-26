@@ -173,7 +173,14 @@ fn reply((code, text): Step) -> Response {
     } else {
         "application/json"
     };
-    let body = if text == "empty gateway failure" {
+    let body = if text == "long promo" {
+        let message = format!(
+            "quota ‘today’  … \"ok\" — {} {}",
+            "v".repeat(460),
+            "x".repeat(200)
+        );
+        json!({"error":{"message":message}}).to_string()
+    } else if text == "empty gateway failure" {
         String::new()
     } else if code >= 400 && !text.starts_with('{') {
         json!({"error":{"message":text}}).to_string()
@@ -207,6 +214,9 @@ fn reply((code, text): Step) -> Response {
     }
     if text == "overloaded for thirty" {
         r.headers_mut().insert("retry-after", 30.into());
+    }
+    if text.contains("peer supplies quota headers") {
+        r.headers_mut().insert("x-codex-usage", 1.into());
     }
     if text == "short rate limit" {
         r.headers_mut().insert("retry-after", 2.into());

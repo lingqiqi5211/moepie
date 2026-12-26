@@ -50,21 +50,22 @@ pub(super) async fn finish(mut reply: Response, client: Protocol, now: Timestamp
         return Response::from_parts(parts, Body::from(original));
     };
     let e = &mut top["error"];
+    if client == Protocol::Responses {
+        for (name, value) in native.codex {
+            e[name.as_str()] = value;
+        }
+    }
     if client == Protocol::Gemini {
         let retry = native
             .google
             .unwrap_or_else(|| format!("{}s", wait.as_secs()));
         e["details"] = json!([{"@type":ResetFields::GOOGLE,"retryDelay":retry}]);
-    } else if client == Protocol::Responses
-        && matches!(
+    } else if client != Protocol::Responses
+        || !matches!(
             e["type"].as_str(),
             Some("usage_limit_reached" | "usage_not_included")
         )
     {
-        for (name, value) in native.codex {
-            e[name.as_str()] = value;
-        }
-    } else {
         if e["code"].as_str().is_none_or(str::is_empty) {
             e["code"] = "insufficient_quota".into();
         }

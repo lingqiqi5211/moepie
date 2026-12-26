@@ -98,6 +98,39 @@ async fn reset_threshold_and_native_fields() {
 }
 
 #[tokio::test]
+async fn reset_keeps_typed_vendor_fields_and_bounds_the_promo() {
+    let native = (
+        429,
+        r#"{"error":{"message":"peer supplies quota headers","code":"vendor_quota","plan_type":"plus","details":[{"@type":"other","retryDelay":"4s"},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"777s"}]}}"#,
+    );
+    let r = Rig::new(&[native]).await;
+    let reply = r.post(RESP, json!({"model":"b/m","input":"hi"})).await;
+    assert!(!reply.headers().contains_key("x-codex-promo-message"));
+    let v = reply.json::<Value>().await.unwrap();
+    assert_eq!(v["error"]["code"], "vendor_quota");
+    assert_eq!(v["error"]["plan_type"], "plus");
+    assert_eq!(v["error"]["resets_in_seconds"], 18000);
+    let r = Rig::new(&[native; 5]).await;
+    let reply = r
+        .post(
+            "/v1beta/models/team:generateContent",
+            json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}]}),
+        )
+        .await;
+    let v = reply.json::<Value>().await.unwrap();
+    assert_eq!(
+        v["error"]["details"],
+        json!([{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"777s"}])
+    );
+    let r = Rig::new(&[(429, "long promo")]).await;
+    let reply = r.post(RESP, json!({"model":"b/m","input":"hi"})).await;
+    assert_eq!(
+        reply.headers()["x-codex-promo-message"],
+        format!("quota 'today' ... \"ok\" - {}", "v".repeat(460))
+    );
+}
+
+#[tokio::test]
 async fn millisecond_and_date_reset_are_not_truncated_to_an_hour() {
     for (msg, seconds) in [("quota in milliseconds", 420), ("quota by date", 3601)] {
         let r = Rig::new(&[(429, msg)]).await;
