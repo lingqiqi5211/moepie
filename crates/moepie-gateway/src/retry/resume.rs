@@ -56,13 +56,13 @@ pub fn plan(rules: Rules<'_>, wire: Protocol, original: &[u8], cut: Cut<'_>) -> 
             if !cut.thinking.is_empty() {
                 turn["reasoning_content"] = cut.thinking.into();
             }
-            super::body::append(original, "messages", &turn)?
+            super::body::append(original, wire, &turn)?
         }
         // Messages cannot replay unsigned thinking. Ask anew if that was all.
         Protocol::Messages if text.is_empty() => original.to_vec(),
         Protocol::Messages => super::body::append(
             original,
-            "messages",
+            wire,
             &json!({"role":"assistant","content":[{"type":"text","text":text}]}),
         )?,
         _ => return None,
@@ -77,6 +77,11 @@ pub fn plan(rules: Rules<'_>, wire: Protocol, original: &[u8], cut: Cut<'_>) -> 
             total: cut.usage,
         },
     })
+}
+
+pub enum End {
+    Final,
+    Retry,
 }
 
 pub struct Echo {
@@ -104,8 +109,12 @@ impl Echo {
         out
     }
 
-    /// Flush a partial match before forwarding a tool or terminal event, or at EOF.
-    pub fn finish(&mut self) -> Option<Event> {
+    /// A second cut discards unconfirmed echo bytes. Only a final end
+    /// (including giving up) releases the pending text to the client.
+    pub fn end(&mut self, end: End) -> Option<Event> {
+        if matches!(end, End::Retry) {
+            self.matched = 0;
+        }
         let pending = self.prefix[..self.matched].to_owned();
         self.prefix.clear();
         self.matched = 0;
@@ -143,7 +152,7 @@ impl Echo {
             ],
             Event::Start(_) => [None, None],
             Event::Usage(snapshot) => [None, Some(Event::Usage(self.accumulate(snapshot)))],
-            other => [self.finish(), Some(other)],
+            other => [self.end(End::Final), Some(other)],
         };
         pair.into_iter().flatten()
     }

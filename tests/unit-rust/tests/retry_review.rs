@@ -1,5 +1,7 @@
 #[path = "retry/conditions.rs"]
 mod conditions;
+#[path = "retry/continuation.rs"]
+mod continuation;
 #[path = "retry/envelopes.rs"]
 mod envelopes;
 #[path = "retry/explanations.rs"]
@@ -11,7 +13,7 @@ mod review_paths;
 use moepie_gateway::retry::{
     effort::{Threads, Update},
     prefill::Shape,
-    resume::{Cut, plan},
+    resume::{Cut, End, plan},
     *,
 };
 use moepie_protocol::{
@@ -244,12 +246,12 @@ fn echo_boundary() {
         assert!(!p.beta);
         assert_eq!(p.echo.text("你好"), "");
         if eof {
-            assert!(matches!(p.echo.finish(),Some(Event::Text(s)) if s=="你好"));
+            assert!(matches!(p.echo.end(End::Final),Some(Event::Text(s)) if s=="你好"));
         } else {
             let events: Vec<_> = p.echo.filter(Event::Complete).collect();
             assert!(matches!(&events[..],[Event::Text(s),Event::Complete] if s=="你好"));
         }
-        assert!(p.echo.finish().is_none());
+        assert!(p.echo.end(End::Final).is_none());
     }
 }
 #[test]

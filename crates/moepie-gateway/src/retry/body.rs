@@ -214,12 +214,65 @@ impl<'a> Body<'a> {
     }
 }
 
-pub(super) fn append(raw: &[u8], key: &str, item: &Value) -> Option<Vec<u8>> {
+pub(super) fn append(raw: &[u8], wire: Protocol, item: &Value) -> Option<Vec<u8>> {
     let mut fields: Object<'_> = serde_json::from_slice(raw).ok()?;
-    let mut list: Vec<&RawValue> = serde_json::from_str(fields.get(key)?.get()).ok()?;
+    let mut list: Vec<&RawValue> = serde_json::from_str(fields.get("messages")?.get()).ok()?;
+    let mut tail = None;
+    if wire == Protocol::Messages
+        && let Some(last) = list.last()
+    {
+        let turn: Object<'_> = serde_json::from_str(last.get()).ok()?;
+        if serde_json::from_str::<String>(turn.get("role")?.get()).ok()? == "assistant" {
+            tail = Some(merge_text(turn, &item["content"][0])?);
+            list.pop();
+        }
+    }
     let item = to_raw_value(item).ok()?;
-    list.push(&item);
+    if let Some(turns) = &tail {
+        list.extend(turns.iter().map(Box::as_ref));
+    } else {
+        list.push(&item);
+    }
     let array = to_raw_value(&list).ok()?;
-    fields.insert(key.into(), &array);
+    fields.insert("messages".into(), &array);
     serde_json::to_vec(&fields).ok()
+}
+
+fn merge_text(turn: Object<'_>, text: &Value) -> Option<Vec<Box<RawValue>>> {
+    let content = turn.get("content")?.get();
+    let first;
+    let mut blocks: Vec<&RawValue> = if content.starts_with('"') {
+        let old: String = serde_json::from_str(content).ok()?;
+        first = to_raw_value(&serde_json::json!({"type":"text", "text":old})).ok()?;
+        vec![&first]
+    } else {
+        serde_json::from_str(content).ok()?
+    };
+    let block = to_raw_value(text).ok()?;
+    blocks.push(&block);
+    let combined = to_raw_value(&blocks).ok()?;
+    let mut turn = turn;
+    turn.insert("content".into(), &combined);
+    let merged = to_raw_value(&turn).ok()?;
+    if !content.contains("\"tool_use\"") {
+        return Some(vec![merged]);
+    }
+    // The protocol's history-only edit orders calls after text and pairs
+    // unanswered calls. Give it just this turn, preserving raw arguments.
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Tail {
+        model: String,
+        messages: Vec<Box<RawValue>>,
+    }
+    let bytes = serde_json::to_vec(&Tail {
+        model: "m".into(),
+        messages: vec![merged],
+    })
+    .ok()?;
+    let req = moepie_protocol::chat::Request::parse(&bytes)?;
+    Some(
+        serde_json::from_slice::<Tail>(&req.count_body(&req.model))
+            .ok()?
+            .messages,
+    )
 }
