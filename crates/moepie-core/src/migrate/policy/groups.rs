@@ -99,9 +99,8 @@ pub(super) fn convert(
             group.matched.clear();
             continue;
         }
-        let invalid = view.pattern_report(group).iter().any(|(_, v)| v.is_err())
-            || view.check(group.clone()).is_err();
-        if invalid || !names.insert(group.name.to_lowercase()) {
+        if view.check_structure(group.clone()).is_err() || !names.insert(group.name.to_lowercase())
+        {
             out.isolate(
                 "group",
                 i,
@@ -117,6 +116,20 @@ pub(super) fn convert(
                 ..Default::default()
             };
             continue;
+        }
+        if !group.patterns.is_empty()
+            || !group.fast.is_empty()
+            || !group.classifier.is_empty()
+            || group.effort == "auto"
+            || group.rules.iter().any(|r| !r.intent.is_empty())
+            || group
+                .members
+                .iter()
+                .any(|m| m.starts_with("group/") || m.starts_with("auto/"))
+        {
+            out.notes.push(format!(
+                "Group #{i} retained. Check references against the live catalog after login."
+            ));
         }
         // Matched entries are generated again from the catalog. Do not use
         // the edit validator's normalized copy: it drops offline overrides.

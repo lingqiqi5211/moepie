@@ -40,7 +40,14 @@ impl Snapshot {
     fn key(&self, id: &str) -> String {
         self.normal(self.fast_suffix(id.trim()).0)
     }
-    pub fn check(&self, mut g: Group) -> Result<Group, Error> {
+    pub fn check(&self, g: Group) -> Result<Group, Error> {
+        self.validate_group(g, true)
+    }
+    /// A saved group can refer to models that only exist after discovery or login.
+    pub(crate) fn check_structure(&self, g: Group) -> Result<(), Error> {
+        self.validate_group(g, false).map(drop)
+    }
+    fn validate_group(&self, mut g: Group, editing: bool) -> Result<Group, Error> {
         g.id = g.id.trim().to_lowercase();
         g.name = g.name.trim().into();
         if g.id.is_empty() {
@@ -76,12 +83,18 @@ impl Snapshot {
             return Err(Error::Invalid("empty group"));
         }
         let own = self.normalize_members(&mut g)?;
-        self.check_member_settings(&mut g)?;
-        self.check_tree(&g, &mut vec![])?;
+        if editing {
+            self.check_member_settings(&mut g)?;
+        } else if g.weights.values().any(|w| !(0..=1000).contains(w)) {
+            return Err(Error::Invalid("member weight"));
+        }
+        self.check_tree(&g, &mut vec![], editing)?;
         g.classifier = self.canonical_ref(unprefix(&g.classifier));
         g.effort = g.effort.trim().to_lowercase();
-        self.check_decisions(&g)?;
-        self.check_group_rules(&mut g)?;
+        if editing {
+            self.check_decisions(&g)?;
+        }
+        self.check_group_rules(&mut g, editing)?;
         g.auto = false;
         g.hidden = false;
         g.spelled.clear();
@@ -152,7 +165,7 @@ impl Snapshot {
         }
         Ok(())
     }
-    fn check_group_rules(&self, g: &mut Group) -> Result<(), Error> {
+    fn check_group_rules(&self, g: &mut Group, editing: bool) -> Result<(), Error> {
         if !valid_routing(&g.routing) {
             g.routing.clear()
         }
@@ -169,7 +182,8 @@ impl Snapshot {
         }
         for (i, r) in g.rules.iter_mut().enumerate() {
             r.map_targets(|m| self.normal(m));
-            r.clean(&g.members).map_err(|s| Error::Rule(i + 1, s))?;
+            let members = (editing || g.patterns.is_empty()).then_some(g.members.as_slice());
+            r.clean(members).map_err(|s| Error::Rule(i + 1, s))?;
         }
         let levels = unique(g.levels.iter().map(|l| l.trim().to_lowercase()));
         g.levels = member::levels(&levels);
@@ -182,6 +196,9 @@ impl Snapshot {
         if g.classifier == format!("group/{}", g.id) {
             return Err(Error::Invalid("recursive classifier"));
         }
+        if !editing {
+            return Ok(());
+        }
         if g.effort.is_empty() && !g.rules.iter().any(|r| !r.intent.is_empty()) {
             g.classifier.clear()
         } else if let Some(id) = self.group_id(&g.classifier) {
@@ -193,7 +210,12 @@ impl Snapshot {
         }
         Ok(())
     }
-    fn check_tree<'a>(&'a self, g: &'a Group, path: &mut Vec<&'a str>) -> Result<(), Error> {
+    fn check_tree<'a>(
+        &'a self,
+        g: &'a Group,
+        path: &mut Vec<&'a str>,
+        editing: bool,
+    ) -> Result<(), Error> {
         // An unrelated cycle already on disk is cut during expansion. It
         // must not prevent the owner from editing a parent of that cycle.
         if path.contains(&g.id.as_str()) {
@@ -209,8 +231,8 @@ impl Snapshot {
                     return Err(Error::Invalid("circular group"));
                 }
                 if let Some(child) = self.group(&id) {
-                    self.check_tree(child, path)?;
-                } else if path.len() == 1 {
+                    self.check_tree(child, path, editing)?;
+                } else if editing && path.len() == 1 {
                     return Err(Error::MissingGroup(self.diagnostic_id(&id)));
                 }
             }

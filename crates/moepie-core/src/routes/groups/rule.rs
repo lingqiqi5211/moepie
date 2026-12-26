@@ -80,7 +80,7 @@ impl Rule {
         }
         out
     }
-    pub(super) fn clean(&mut self, members: &[String]) -> Result<(), &'static str> {
+    pub(super) fn clean(&mut self, members: Option<&[String]>) -> Result<(), &'static str> {
         self.map_targets(|s| s.trim().into());
         self.effort = self.effort.trim().to_lowercase();
         self.use_effort = self.use_effort.trim().to_lowercase();
@@ -98,7 +98,9 @@ impl Rule {
         if let Some(w) = &mut self.time {
             w.clean()?;
         }
-        if self.target.is_empty() || self.targets().any(|x| !members.contains(x)) {
+        if self.target.is_empty()
+            || members.is_some_and(|ids| self.targets().any(|x| !ids.contains(x)))
+        {
             return Err("expected a group member");
         }
         if self.tokens < 0 {
