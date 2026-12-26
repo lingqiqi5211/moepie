@@ -1,0 +1,140 @@
+use super::*;
+use moepie_core::routes::groups::{Group, GroupFile};
+
+fn group(s: &TestSandbox) -> Group {
+    GroupFile::open(&s.path("v2/groups.json"))
+        .unwrap()
+        .snapshot()
+        .groups[0]
+        .clone()
+}
+fn rejected(s: &TestSandbox, commands: &[&str]) {
+    let path = s.path("v2/groups.json");
+    let before = fs::read(&path).unwrap();
+    for cmd in commands {
+        let result = run(s.home(), &cmd.split_whitespace().collect::<Vec<_>>());
+        assert!(result.is_err(), "{cmd}: {result:?}");
+        assert_eq!(fs::read(&path).unwrap(), before, "{cmd}");
+    }
+}
+#[test]
+fn group_edits_keep_references_and_reject_invalid_changes() {
+    let s = fixture();
+    seed(&s);
+    assert!(invoke(&s, "groups").contains("No routing groups"));
+    invoke(
+        &s,
+        "group new Team models=magpie/relay/a,B strategy=weighted weights=a=3,b=2 stays=never-move context=min levels=high,low listed=no tag=pool",
+    );
+    let g = group(&s);
+    assert_eq!(g.id, "team");
+    assert_eq!(g.members, ["relay/a", "relay/b"]);
+    assert_eq!(g.weight("relay/a"), 3);
+    assert_eq!(g.routing, "weight");
+    assert_eq!(g.affinity, "strict");
+    assert_eq!(g.context, -1);
+    assert_eq!(g.levels, ["low", "high"]);
+    assert!(g.unlists);
+    assert_eq!(g.family, "pool");
+    invoke(&s, "group pick group/team B");
+    assert_eq!(group(&s).pick, "relay/b");
+    assert!(invoke(&s, "group show Team").contains("relay/b · picked"));
+    invoke(
+        &s,
+        "group edit team name=Main context=128k routing=round-robin listed=yes weights=",
+    );
+    assert_eq!(group(&s).context, 128000);
+    assert_eq!(group(&s).routing, "rotate");
+    assert_eq!(group(&s).id, "team");
+    assert_eq!(group(&s).weight("relay/b"), 1);
+    invoke(&s, "group clone main Other");
+    invoke(&s, "group set other models=group/team");
+    rejected(
+        &s,
+        &[
+            "group set team id=new",
+            "group add Next id=team models=a",
+            "group rm team",
+            "group set team models+=group/other",
+            "group set team models=absent",
+            "group pick main absent",
+            "group set main levels=invalid",
+            "group set main weight=a=1001",
+            "group set team stays=wrong",
+            "group set team listed=on",
+            "group set team models-=a,b",
+        ],
+    );
+    invoke(&s, "group delete team other");
+    assert!(!invoke(&s, "groups").contains("group/team"));
+}
+#[test]
+fn rules_resolve_members_validate_time_and_prune_removed_targets() {
+    let s = fixture();
+    seed(&s);
+    invoke(&s, "group add Team members=a:high,b");
+    invoke(
+        &s,
+        "group rule add team use=a,b images tokens=2k use-effort=high",
+    );
+    invoke(
+        &s,
+        "group rules new team pause=b hours=9:00-11:05@UTC days=fri-mon at=1",
+    );
+    let g = group(&s);
+    let time = g.rules[0].time.as_ref().unwrap();
+    assert!(g.rules[0].pause);
+    assert_eq!(time.zone, "UTC");
+    assert_eq!(time.from, "09:00");
+    assert_eq!(time.days, ["mon", "fri", "sat", "sun"]);
+    assert_eq!(g.rules[1].uses(), ["relay/a:high", "relay/b"]);
+    assert_eq!(g.rules[1].tokens, 2000);
+    invoke(&s, "group rule move team 1 2");
+    assert!(group(&s).rules[1].pause);
+    invoke(&s, "group rule rm team 2");
+    invoke(&s, "group set team members-=a:high");
+    assert_eq!(group(&s).rules[0].uses(), ["relay/b"]);
+    invoke(
+        &s,
+        "group rule add team use=b intent=coding classifier=relay/b",
+    );
+    invoke(&s, "group rule classifier team relay/a");
+    assert_eq!(group(&s).classifier, "relay/a");
+    rejected(
+        &s,
+        &[
+            "group rule rm team 0",
+            "group rule mv team 1 3",
+            "group rule add team use=a images",
+            "group rule add team use=b",
+            "group rule add team pause=b images",
+            "group rule add team use=b tz=UTC",
+            "group rule add team use=b time=25:00-00:00",
+            "group rule add team use=b days=xyz",
+            "group rule add team use=b images at=0",
+        ],
+    );
+}
+#[test]
+fn patterns_and_automatic_groups() {
+    let s = fixture();
+    seed(&s);
+    invoke(&s, "group add Match models=relay/*");
+    assert_eq!(group(&s).patterns, ["relay/*"]);
+    assert!(invoke(&s, "group Match").contains("2 matches"));
+    rejected(
+        &s,
+        &[
+            "group set match models-=a",
+            "group set match models-=relay/b*",
+            "group auto skip missing",
+        ],
+    );
+    invoke(&s, "group set match models+=a models-=relay/*");
+    assert_eq!(group(&s).members, ["relay/a"]);
+    assert!(invoke(&s, "group found skip relay").contains("skip relay"));
+    assert!(!invoke(&s, "group auto skip none").contains("relay"));
+    assert!(invoke(&s, "group auto off").contains("groups off"));
+    assert!(invoke(&s, "group auto on").contains("groups on"));
+    assert!(!invoke(&s, "group tpl").is_empty());
+}

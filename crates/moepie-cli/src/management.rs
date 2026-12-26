@@ -15,6 +15,7 @@ use std::{
 
 mod controls;
 mod fields;
+mod groups;
 mod import;
 mod keys;
 mod limits;
@@ -42,6 +43,16 @@ pub enum Commands {
         link: String,
         #[arg(short = 'y', long)]
         yes: bool,
+    },
+    /// List routing groups and their members.
+    Groups,
+    /// Show, add, edit, copy or remove a group and manage routing rules.
+    #[command(
+        after_help = "group [show] ID\ngroup add NAME models=PROVIDER/MODEL,...\ngroup set ID FIELD=VALUE ...\ngroup pick ID MODEL\ngroup rule [add|rm|move|classifier] GROUP ...\ngroup copy|rm|restore|auto|template ..."
+    )]
+    Group {
+        #[arg(required=true,allow_hyphen_values=true,num_args=1..)]
+        args: Vec<String>,
     },
     /// Summarize calls or export one CSV row per request.
     Usage(usage::Arguments),
@@ -112,6 +123,8 @@ impl Commands {
                 1,
                 "Subscription accounts and quotas are not available in this release.",
             )),
+            Self::Groups => groups::run(&ctx, &[]),
+            Self::Group { args } => groups::run(&ctx, &args),
             Self::Presets => Ok(providers::presets()),
             Self::Providers => providers::list(&ctx),
             Self::Provider { args } => providers::run(&ctx, &args),

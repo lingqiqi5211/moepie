@@ -80,6 +80,8 @@ fn parser_hides_private_input_and_never_falls_back() {
     assert!(!s.path("v2").exists());
     assert!(run(Path::new("relative"), &["providers"]).is_err());
 }
+#[path = "cli_manage/groups.rs"]
+mod group_commands;
 #[path = "cli_manage/keys.rs"]
 mod key_commands;
 #[path = "cli_manage/oidc.rs"]
