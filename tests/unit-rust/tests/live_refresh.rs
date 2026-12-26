@@ -62,10 +62,18 @@ async fn wait_for(label: &str, mut done: impl FnMut() -> bool) {
 // after descheduling: real I/O must get a turn before each simulated second.
 // The 15s guard still covers the entire wait, including advances.
 async fn drive_until(label: &str, ready: impl Fn() -> bool) {
+    drive_every(Duration::from_millis(80), label, ready).await;
+}
+/// While a listing request is open, its eight simulated seconds must outlast
+/// the whole guard, or slow file work would cost it the reply.
+async fn crawl_until(label: &str, ready: impl Fn() -> bool) {
+    drive_every(Duration::from_secs(5), label, ready).await;
+}
+async fn drive_every(real: Duration, label: &str, ready: impl Fn() -> bool) {
     let ticks = async {
         loop {
             let tick = std::time::Instant::now();
-            while tick.elapsed() < Duration::from_millis(80) {
+            while tick.elapsed() < real {
                 yield_now().await;
             }
             step(1).await;

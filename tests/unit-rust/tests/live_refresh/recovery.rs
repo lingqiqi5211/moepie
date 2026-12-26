@@ -407,7 +407,8 @@ async fn put_watcher_in_backoff(root: &Path, workers: &Workers) {
     let retry = Instant::now();
     fs::write(&path, b"{").unwrap();
     workers.changed();
-    drive_until("watcher parse error", || {
+    step(1).await; // ends a backoff that is already running
+    crawl_until("watcher parse error", || {
         problems
             .borrow()
             .as_deref()
@@ -416,7 +417,8 @@ async fn put_watcher_in_backoff(root: &Path, workers: &Workers) {
     .await;
     fs::remove_file(&path).unwrap();
     workers.changed();
-    drive_until("watcher retry", || {
+    step(1).await;
+    crawl_until("watcher retry", || {
         problems
             .borrow()
             .as_deref()
