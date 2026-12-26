@@ -367,7 +367,7 @@ fn install(user: &User<'_>, opts: &Install, env: Vars) -> io::Result<bool> {
     };
     handover::replace(
         user,
-        before.as_deref(),
+        handover::Previous::read(user)?,
         old.is_some(),
         &body,
         &Daemon::Install(opts.clone()),

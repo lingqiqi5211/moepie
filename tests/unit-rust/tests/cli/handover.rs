@@ -179,12 +179,14 @@ fn exercise_cleanup(os: Os, origin: &'static str, crash: bool) {
         install("verified").unwrap();
         let verified = ops.entry(&current);
         let calls = ops.calls.borrow().clone();
+        let probe = calls.iter().position(|s| s == "probe 5").unwrap();
         let first = calls
             .iter()
-            .position(|s| s.starts_with("sync parent "))
-            .unwrap();
-        let probe = calls.iter().position(|s| s == "probe 5").unwrap();
-        assert!(first > probe);
+            .enumerate()
+            .skip(probe + 1)
+            .find(|(_, s)| s.starts_with("sync parent "))
+            .unwrap()
+            .0;
         assert!(calls[first - 1].starts_with("write ") && calls[first - 1].ends_with(".previous"));
         assert!(calls[first + 1].ends_with("daemon-removed"));
         if origin == "magpie" {
@@ -241,6 +243,75 @@ fn exercise_cleanup(os: Os, origin: &'static str, crash: bool) {
             assert_eq!(ops.entries.borrow().len(), 1);
         }
     });
+}
+
+#[test]
+fn interrupted_first_switch_restores_only_the_original_magpie_service() {
+    for os in [Os::Linux, Os::Mac] {
+        fixture(os, |u, _| {
+            let ops = Fake {
+                model: Some(Manager {
+                    running: Cell::new(Some("magpie")),
+                    enabled: Cell::new(Some("magpie")),
+                    fault: Cell::new(0),
+                    crash: true,
+                }),
+                ..Default::default()
+            };
+            let user = User { ops: &ops, ..*u };
+            let model = ops.model.as_ref().unwrap();
+            let legacy = daemon::file(&user, "magpie");
+            let current = daemon::file(&user, "moepie");
+            let backup = current.with_added_extension("previous");
+            let reset = || {
+                ops.calls.borrow_mut().clear();
+                ops.entries.borrow_mut().clear();
+                ops.entries
+                    .borrow_mut()
+                    .insert(legacy.clone(), ("legacy".into(), Mode::Private));
+                model.running.set(Some("magpie"));
+                model.enabled.set(Some("magpie"));
+                ops.skip.set("");
+            };
+            let install = || daemon::run(&user, action("install"), Default::default());
+            reset();
+            install().unwrap();
+            let calls = ops.calls.borrow().clone();
+            let write = format!("write {}", current.display());
+            let candidate = calls.iter().position(|s| s == &write).unwrap();
+            let record = format!("write {}", backup.display());
+            let confirm = calls.iter().rposition(|s| s == &record).unwrap();
+            // Include every boundary from the first backup through the last
+            // manager query, before the verified record replaces the backup.
+            let start = calls.iter().position(|s| s == &record).unwrap();
+            assert!(start < candidate && candidate < confirm);
+            assert!(calls[start + 1].starts_with("sync parent "));
+            for step in (start + 1..=confirm).rev() {
+                reset();
+                model.fault.set(step + 1);
+                let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(install));
+                assert_eq!(
+                    crash.unwrap_err().downcast_ref::<usize>(),
+                    Some(&(step + 1))
+                );
+                ops.skip.set("probe 5");
+                let error = install().unwrap_err().to_string();
+                assert!(error.contains("Restored magpie"), "{os:?} {step} {error}");
+                assert_eq!(model.running.get(), Some("magpie"));
+                assert_eq!(model.enabled.get(), Some("magpie"));
+                assert_eq!(ops.entry(&legacy), "legacy");
+                assert!(
+                    !ops.entries.borrow().contains_key(&current),
+                    "{os:?} {step}"
+                );
+                assert!(!ops.entries.borrow().contains_key(&backup));
+                let retry = ops.calls.borrow();
+                let removal = format!("remove {}", current.display());
+                let removed = retry.iter().rposition(|s| s == &removal).unwrap();
+                assert!(retry[removed + 1].starts_with("sync parent "));
+            }
+        });
+    }
 }
 
 #[test]

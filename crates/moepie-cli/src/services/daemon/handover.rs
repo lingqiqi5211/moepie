@@ -4,6 +4,39 @@ use super::*;
 // A raw backup predates verification. Neither a unit nor a plist can start
 // with NUL. A confirmed copy supersedes even a leftover magpie service.
 const CONFIRMED: &str = "\0moepie\n";
+const ABSENT: &str = "\0absent\n";
+
+// Distinguish an interrupted first switch from a reinstall of an existing unit.
+// A file written by an interrupted installer is never itself a recovery copy.
+pub(super) enum Previous {
+    Original(Option<String>),
+    Saved(String),
+    Absent,
+    Confirmed(String),
+}
+
+impl Previous {
+    pub(super) fn read(user: &User<'_>) -> io::Result<Self> {
+        let Some(record) = user.ops.read(&backup(user))? else {
+            return Ok(Self::Original(user.ops.read(&file(user, CURRENT))?));
+        };
+        Ok(if record == ABSENT {
+            Self::Absent
+        } else if let Some(body) = record.strip_prefix(CONFIRMED) {
+            Self::Confirmed(body.to_owned())
+        } else {
+            Self::Saved(record)
+        })
+    }
+
+    pub(super) fn unit(&self) -> Option<&str> {
+        match self {
+            Self::Original(body) => body.as_deref(),
+            Self::Absent => None,
+            Self::Saved(body) | Self::Confirmed(body) => Some(body),
+        }
+    }
+}
 
 pub(super) fn backup(user: &User<'_>) -> PathBuf {
     file(user, CURRENT).with_added_extension("previous")
@@ -55,13 +88,14 @@ fn restore(
     stopped?;
     if previous.is_none() {
         user.ops.remove(&path)?;
+        user.ops.sync_parent(&path)?;
     }
     manage(user, name, action)?;
     if service_pid(&manage(user, name, &Daemon::Status)?).is_none() {
         return Err(io::Error::other("No service PID reported"));
     }
     // While the retired file exists the record is also our choice of service.
-    if previous.is_some() && !(legacy && name == CURRENT) {
+    if !(legacy && name == CURRENT) {
         user.ops.remove(&backup(user))?;
     }
     Ok(())
@@ -69,24 +103,21 @@ fn restore(
 
 pub(super) fn replace(
     user: &User<'_>,
-    before: Option<&str>,
+    before: Previous,
     legacy: bool,
     body: &str,
     action: &Daemon,
 ) -> io::Result<bool> {
     let path = file(user, CURRENT);
     let copy = backup(user);
-    // Keep the first snapshot across retries, never back up a half-installed unit over it.
-    let saved = user.ops.read(&copy)?;
-    if saved.is_none()
-        && let Some(original) = before
-    {
-        user.ops.write(&copy, original, Mode::Private)?;
-    }
-    let confirmed = saved.as_deref().and_then(|s| s.strip_prefix(CONFIRMED));
-    let previous = confirmed.or(saved.as_deref()).or(before);
-    user.ops.write(&path, body, Mode::Private)?;
+    let previous = before.unit();
     let replacing = legacy || previous.is_some();
+    if replacing && matches!(before, Previous::Original(_)) {
+        user.ops
+            .write(&copy, previous.unwrap_or(ABSENT), Mode::Private)?;
+        user.ops.sync_parent(&copy)?;
+    }
+    user.ops.write(&path, body, Mode::Private)?;
     let start = || {
         if replacing || user.os == Os::Mac {
             park(user, legacy)?;
@@ -107,7 +138,7 @@ pub(super) fn replace(
         Ok(answers)
     };
     let answers = start().map_err(|error| {
-        let name = if legacy && confirmed.is_none() { "magpie" } else { CURRENT };
+        let name = if legacy && !matches!(before, Previous::Confirmed(_)) { "magpie" } else { CURRENT };
         let reason = format!("New service file written but moepie was not started or verified: {error}.");
         if !replacing {
             return io::Error::other(format!("{reason} Check moepie daemon status and retry moepie daemon install."));
