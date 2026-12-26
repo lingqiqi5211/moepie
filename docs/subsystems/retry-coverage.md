@@ -26,7 +26,7 @@ The source is `internal/gateway` at `53919f2f82`. Each name below includes the G
 | TestPassthroughRefusalWordings | `passthrough` |
 | TestWithoutPassthrough | `passthrough` checks retained siblings and empty objects |
 | TestOpenAIChatGetsMaxCompletionTokens | 3b `Rules::body` selects the initial name. `tokens` covers an override |
-| TestChatTokenFieldRetriedWhenNamed | `tokens`, `scopes` |
+| TestChatTokenFieldRetriedWhenNamed | `tokens`, `scopes`, `rename_first`, `duplicate_token` |
 | TestTokenFieldWanted | `tokens`, `rename_preserves_wire` cover gateway usage of the provider helper |
 | TestWithTokenField | `rename_preserves_wire`, `tokens` |
 | TestOpenAIProbeAsksMaxCompletionTokens | Provider probe, outside the request gateway. 3b owns initial field selection |
@@ -97,7 +97,7 @@ Tests are in `retry_effort.rs`.
 | --- | --- |
 | TestEffortRefusedGoesToAnotherAccount | `accounts`. 5d-6 integration orders the remaining accounts |
 | TestEffortTheAccountListsLacks | `accounts` |
-| TestEffortRefusedWords | `accounts` |
+| TestEffortRefusedWords | `accounts`, `stream_and_account_quotes` |
 | TestEffortChangeKeepsTheCache | `updates`, `update_boundaries` |
 | TestEffortUpdateRefused | `updates` |
 | TestTakesEffortUpdates | `update_boundaries`. The caller supplies the feature flag |
@@ -106,8 +106,8 @@ Tests are in `retry_effort.rs`.
 | TestStreamEffortRefusalRetryBoundaries | `stream_levels`, `levels` |
 | TestStreamOtherFailuresDoNotLearnEffort | `stream_levels` |
 | TestRefusesThinkingOff | `thinking` |
-| TestSub2APIThinkingOffRefused | `thinking` |
-| TestClaudeDesktopProbeThinkingNeeded | `thinking` |
+| TestSub2APIThinkingOffRefused | `always_thinking`, `thinking` |
+| TestClaudeDesktopProbeThinkingNeeded | `probe`, `replay_enabled` and the nested desktop error at `desktop_probe:255` |
 | TestWithThinkingEnabled | `thinking` |
 | TestGeminiRefusedLevel | `levels` |
 | TestGeminiThinkingOffAtItsLowest | `levels`. Initial translated settings belong to 3b |
@@ -127,6 +127,16 @@ Tests are in `retry_effort.rs`.
 | TestEffortRequiredWords | `required_words` |
 | TestEffortRequiredRefusalAskedAgainAtLow | `required_words` |
 | TestOtherBadRequestNotAskedAgainAtLow | `required_words` |
+| TestAnthropicPassthroughModelThatAlwaysThinks | `always_thinking`, legacy gateway:671 |
+| TestAnthropicPassthroughDashScopeThinkingRestricted | `thinking`, legacy gateway:696 |
+| TestAnthropicPassthroughAlwaysThinksInChinese | `always_thinking`, legacy gateway:720 |
+| TestAnthropicPassthroughMiniMaxArkThinkingOffRefused | `thinking`, legacy gateway:739–740 |
+| TestAnthropicPassthroughKimiThinkingOffRefused | `thinking`, legacy gateway:780 |
+| TestAnthropicPassthroughAlwaysThinksInEscapedChinese | `unicode_messages`, legacy gateway:815 |
+| TestOpenRouterMandatoryReasoningRetries | `thinking`, `mandatory_minimal` |
+| TestPassthroughEffortNoneRefused | `levels`, legacy gateway:883 |
+| TestPassthroughMinimalRefusedNoneTaken | `quoted_levels`, legacy gateway:925 on Chat and Responses |
+| TestOtherOffNamed | `quoted_levels`, legacy gateway:951–954 |
 | TestKimiChatThinkingOffRefused | `levels` |
 | TestTranslatedThinkingOffRefused | `levels`, `thinking`. 5d-6 integration re-encodes translated requests |
 | TestCodexEffortChangeReaders | `levels`, `updates`. Initial Codex history import belongs to 3b |
@@ -169,24 +179,74 @@ Tests are in `retry_effort.rs`.
 | TestAnthropicStopEndsTranslatedReply | 5d-5 translated stream termination |
 | TestResponsesCompletedEndsTranslatedReply | 5d-5 translated stream termination |
 
+## Integration order
+
+1. Enumerate candidate routes. Bind provider, model, outbound protocol and account (including anonymous) **before** calling `Table::known(route, now_ms)` for each candidate. Filter that candidate with its own channel marks and `learned::takes`. Refresh the snapshot on any identity change. Keep one table per listener beside the credential-specific auth and coding preferences in `vendor::Learned`. Preserve the latter's 1,024-entry LRU. Retry rules and refused block digests have separate FIFO limits of 4,096 and 16,384. Writes prune expired entries, reads ignore them. Channel marks last five minutes, account marks through one hour, other marks one day.
+2. For the chosen route, apply `Forced` using `unforce` on the IR before encoding. Respect `Filled` when deciding whether to add a gateway limit. Encode, run normal protocol rules and normalize betas once. Apply `retry::prepare` last so `Enabled` survives adaptive thinking conversion. Send the returned betas without regenerating them. Unless `NoUpdates` is known, call `Threads::prepare` once on a fresh Responses request. Only on insertion, keep the input bytes as `before_updates`. User-supplied updates never get this marker. Threads are keyed by conversation, cache key, provider, account and model, and limited to 4,096 entries, one day and 128 changes per thread.
+3. Keep one budget per request. Pass the actual bytes, normalized headers, ownership flags, available levels and raw refusal to `Budget::decide`. Before downstream content, a held stream error instead goes to `Budget::stream` with its effective status and any named status. Only a confirmed effort denial can treat an unnamed 502 as 400. On a forced-tool or Vertex signature refusal use the shared budget's `unforce` or Vertex-only `vertex` on the IR, then encode again and replay all accepted edits. Retain the first tools error during a speculative none attempt.
+4. Apply `now` and report `seal` against the rejected bytes even on the last attempt. Honor `restore_tools_error`. Only a returned body authorizes another byte-level send. Carry `next`, the new body and betas forward. Move the gateway fill marker when renaming its field. Keep the baseline as evidence of insertion. Rollback removes updates from the **current** bytes, preserving intervening changes, and clears the marker. Accumulate `on_success` until success on this route. Skip generic normalization on these sends. The limit is 12 edits. On terminal refusal use `endpoint` only for temporary channel errors with another API available. Permanent `Endpoint` needs a separate positive wrong-endpoint signal from integration. Never derive it from broad `Reason::Shape`.
+5. After partial output, only translated Chat and Messages upstreams can request continuation via `resume::plan`. Supply the original request and accumulated cut, at most twice. Switch DeepSeek to the beta API root when `Resume.beta` is true. Responses and Gemini upstreams have no continuation plan. For either eligible upstream, process decoded IR events with `Echo::filter` **before** encoding for any downstream protocol. Forward both events in order when a tool or terminal event releases a partial match. Drain `finish` on EOF. Discard only a complete echo. Keep the existing output encoder and stream open. Raw passthrough has no echo filter or replay after text. The separate hold handover before text uses `hold/splice` for Messages indices and Responses IDs and sequence numbers. Chat and Gemini frames pass through unchanged.
+
+## Review regressions
+
+The tests in `retry_review.rs` and `retry/review_paths.rs` cover the review findings.
+
+| Finding | Tests |
+| --- | --- |
+| 1 and level-specific learning | `quoted_levels`, `stream_and_account_quotes` |
+| 2 | `rename_first`, `error_codes_are_not_caps` |
+| 3 | `probe`, `between`, `always_thinking` |
+| 4–5 | `replay_enabled`, `rollback_keeps_other_edits`, `held_stream`, `echo_boundary` |
+| 6–7 | `duplicate_token`, `nested_and_escaped_rename`, `array_edits`, `inserted_text`, `array_origins`, `moved_definition_keeps_raw_numbers`, `marker_collisions_and_reverse_spelling` |
+| 8–9 | `exhausted_budget`, `speculative_none_keeps_unrelated_retries`, `repeated_seals`, `seal_distance` |
+| 10–11 | `mandatory_minimal`, `combined_levels`, `missing_history` |
+| 12–14 | `unicode_messages`, `escaped_keys`, `reference_words`, `reference_boundaries`, `null_parts` |
+| Block isolation | `bound_capacity` |
+
 ## Reproduction
 
-From the workspace root, pipe `python3 tests/unit-rust/tests/retry/oracle.py OLD SCRATCH --seed 53919` into `cargo run --locked -p moepie-unit-tests --example retry_compare`. `OLD` contains the reference `internal/` tree. Use an empty scratch directory and a local Go cache containing gjson v1.19.0. The generator extracts the old functions into an offline harness. Its provider has no proactive changes. It assumes decoded messages, standard JSON and no embedded stream status. The comparison checks retry decisions and bytes separately. The account, channel and stream predicates have no output body. Echo cases compare released text. No network exchange or shared preferences are simulated.
+From the workspace root, pipe `python3 -B tests/unit-rust/tests/retry/oracle.py OLD SCRATCH --seed 53919` into `cargo run --locked -p moepie-unit-tests --example retry_compare`. Supply the reference tree containing `internal/`, an empty scratch directory and a local Go cache with gjson v1.19.0. The generator extracts Go helpers offline. It uses standard JSON, a provider without proactive changes, and no embedded stream status. It compares decisions, rewritten bytes, account level lists and the scope of off refusals. Predicate-only rows have no output bytes. Echo compares released text.
 
-Each populated cell has 64 inputs per named rule. Each decision group has 32 positive and 32 negative inputs. Echo has 32 complete matches and 32 divergent prefixes per wire. The comparator fails on any changed byte, including object key order.
+Each refusal has eight formats. The column headed Each counts inputs per format for OpenAI JSON, Anthropic JSON, Gemini JSON, nested relay JSON, plain text, escaped Unicode, English with apostrophes and Chinese. Legacy adds the original test literals and constructed server responses indexed by `legacy.py`. Echo uses chunk sequences only.
 
-| Rule | Chat | Responses | Messages | Gemini |
-| --- | ---: | ---: | ---: | ---: |
-| Output cap, token floor, remaining context, sampling, channel (each) | 64 | 64 | 64 | 64 |
-| Optional fields, prefill (each) | 64 | 64 | 0 | 64 |
-| Strict, effort, account, stream (each) | 64 | 64 | 0 | 0 |
-| Echo | 64 | 0 | 64 | 0 |
-| Message reasoning, token name, tools with effort (each) | 64 | 0 | 0 | 0 |
-| Passthrough, foreign seals (each) | 0 | 64 | 0 | 0 |
-| Display, references, bound thinking, beta (each) | 0 | 0 | 64 | 0 |
-| Gemini level | 0 | 0 | 0 | 64 |
-| Total | 960 | 832 | 640 | 512 |
+| Rule | Chat | Responses | Messages | Gemini | Each | Legacy |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| account | 512 | 528 | 0 | 0 | 129 | 8 |
+| beta | 0 | 0 | 514 | 0 | 64 | 2 |
+| between | 0 | 0 | 513 | 0 | 64 | 1 |
+| bound | 0 | 0 | 522 | 0 | 64 | 10 |
+| cap | 520 | 512 | 512 | 512 | 256 | 8 |
+| channel | 512 | 518 | 512 | 512 | 256 | 6 |
+| echo | 64 | 0 | 64 | 0 | 0 | 0 |
+| effort | 525 | 527 | 0 | 0 | 130 | 12 |
+| enabled | 0 | 0 | 515 | 0 | 64 | 3 |
+| floor | 525 | 512 | 512 | 512 | 256 | 13 |
+| forced | 0 | 0 | 514 | 0 | 64 | 2 |
+| gemini-level | 0 | 0 | 0 | 524 | 64 | 12 |
+| message | 516 | 0 | 0 | 0 | 64 | 4 |
+| optional | 513 | 572 | 0 | 512 | 192 | 61 |
+| pass | 0 | 519 | 0 | 0 | 64 | 7 |
+| prefill | 515 | 512 | 0 | 513 | 192 | 4 |
+| refs | 0 | 0 | 535 | 0 | 66 | 7 |
+| required | 534 | 0 | 0 | 0 | 65 | 14 |
+| room | 518 | 512 | 513 | 512 | 256 | 7 |
+| sampling | 522 | 512 | 512 | 512 | 256 | 10 |
+| seal | 0 | 534 | 0 | 0 | 65 | 14 |
+| shape | 0 | 0 | 530 | 0 | 64 | 18 |
+| stream | 523 | 512 | 0 | 0 | 128 | 11 |
+| strict | 520 | 514 | 0 | 0 | 128 | 10 |
+| thinking | 0 | 0 | 549 | 0 | 65 | 29 |
+| token | 528 | 0 | 0 | 0 | 65 | 8 |
+| tools | 515 | 0 | 0 | 0 | 64 | 3 |
+| update | 0 | 513 | 0 | 0 | 64 | 1 |
+| vertex | 0 | 0 | 0 | 514 | 64 | 2 |
+| Total | 7,862 | 7,297 | 6,817 | 4,623 | 3,273 | 287 |
 
-Seed 53919 produced 1,152 rewrites and 1,152 stops, 512 predicate checks and 128 echo cases. All 46 groups agreed byte for byte on the generated outputs. The status counts were 200 (128), 400 (1,201), 404 (104), 422 (700), 500 (672), 502 (51) and 503 (88). Sampling covered `temperature` (131) and `top_p` (125). Optional fields covered `verbosity` (24), `prompt_cache_options` (21), `metadata` (19), `parallel_tool_calls` and `thinking` (18 each), `store` (16), `enable_thinking` (15), `service_tier` and `stream_options` (14 each), `safety_identifier` (13), `prompt_cache_key` (12) and `prompt_cache_retention` (8).
+With seed 53919, 26,393 of 26,599 cases agree directly with Go. This includes all 287 legacy rows. The remaining 206 differ on the serialized envelope and match Go on the same plain message. The comparator checks the plain decision, bytes and learned values for each such row and fails on any other difference.
 
-The oracle tests the legacy helper functions on a fixed set of refusal patterns. The account, channel and stream decisions use a known account, an alternative API and no embedded status, respectively. The Gemini case fixes the replacement level to low after testing the old matcher. Multi-step negotiation, elapsed time, eviction, configuration updates, Vertex signatures, forced tool selection, compact prompts, split Gemini tool results, resumption eligibility and protected client fields have direct unit tests outside the randomized comparison.
+- In 87 escaped Unicode rows, the last hex digit of the escaped colon abuts an English word in the raw JSON. Decoding restores the word boundary for 32 message fields, 32 token names, 16 tool references and seven display errors.
+- In 112 relay rows, nested escapes hide the channel denial (80) or quoted thinking level (32).
+- Two raw JSON rows match an unrelated `invalid` in the envelope after `tool_reference`. The decoded message only mentions a missing field.
+- Five account rows retain `none,low` from escaped double quotes where the old parser returned an empty list.
+
+The protocol columns include all formats. Status totals are 200 (128), 400 (12,630), 401 (1), 403 (1), 404 (835), 422 (5,612), 429 (2), 500 (5,377), 502 (409) and 503 (1,604). The tests also check multi-step retries, eviction, protected client fields, compact prompts, Vertex IR edits, continuation limits and stream boundaries directly. The oracle does not simulate live connections, credential changes, clocks or an HTTP server.
