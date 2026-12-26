@@ -26,9 +26,14 @@ impl Host {
             _ => return Err(StatusCode::SERVICE_UNAVAILABLE),
         };
         let policy = self.guard.borrow().policy.clone();
+        let frame = self.gateway.pin();
         let claims = self
             .issuers
-            .verify(token, &policies, &policy.own)
+            .verify_via(token, &policies, &policy.own, &|url| {
+                frame.network.as_ref().map_or(Ok(None), |network| {
+                    network.oidc_proxy(url).map_err(|_| config::Error::Issuer)
+                })
+            })
             .await
             .ok_or(StatusCode::UNAUTHORIZED)?;
         self.replay.authorize(&policies, &claims, now)

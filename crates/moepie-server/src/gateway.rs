@@ -26,6 +26,10 @@ use std::{
 use tokio::time::Instant;
 
 impl Network for Clients {
+    fn oidc_proxy(&self, url: &reqwest::Url) -> Result<Option<reqwest::Url>, NetworkError> {
+        self.proxy(url, None, &[])
+            .map_err(|_| NetworkError::Unreachable)
+    }
     fn send_until<'a>(
         &'a self,
         request: reqwest::Request,

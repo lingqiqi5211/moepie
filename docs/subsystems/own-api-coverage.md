@@ -47,7 +47,9 @@ For migration, `validate_and_encode(bytes, &[Key])` takes the proposed v2 key me
 
 Each listener keeps up to 256 issuer key sets across reloads. Concurrent misses share a refresh. The normal lifetime is one hour. Unknown key IDs trigger another attempt after at least ten seconds. Failed refreshes keep the last valid set. At capacity, discard idle sets outside that retry interval. Cancellation drops the in-flight fetch and releases the per-issuer lock.
 
-Each document has a ten-second deadline and a 1 MiB limit. Follow at most ten requests including the initial GET. Unlike 0.1.17, require HTTPS throughout, bypass ambient proxies, reject credentials in URLs and check every resolved address on each hop. Local, private, reserved and mixed answers are refused. A missing listener interface list fails closed. Pin the checked answers while keeping the original TLS hostname. The issuer receives no caller headers.
+Each document has a ten-second deadline and a 1 MiB limit. Follow at most ten requests including the initial GET. Require HTTPS throughout and reject credentials in URLs. Never forward caller headers. Pin direct DNS answers and retain the TLS hostname. The configured issuer and any redirect or key URL on its exact host and effective port may use internal addresses even before interface enumeration. A different origin requires a populated interface list and exclusively public answers for direct connections. The fake-IP range `198.18.0.0/15` is allowed unless an address belongs to this machine.
+
+Proxy selection uses the listener's pinned outbound settings on each hop. The configured proxy or `direct` takes precedence over environment settings, as in 0.1.17 `netproxy.Install`. Loopback, literal LAN addresses and `.local` bypass the proxy. For other proxied destinations the proxy performs DNS and address checks are left to it. This omits the old speculative LAN DNS lookup. `oidc_policy_75_*` covers an internal TLS connection, origin and port changes, fake IPs, proxy selection and an actual CONNECT request without a bearer token.
 
 ## Reference test ledger
 

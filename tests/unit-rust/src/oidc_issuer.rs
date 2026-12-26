@@ -88,6 +88,68 @@ fn read_config_and_claim_patterns() {
         assert!(!glob.is_match(miss));
     }
 }
+fn direct() -> Access<'static> {
+    Access {
+        issuer: ISSUER.parse().unwrap(),
+        own: &[],
+        proxy: &|_| Ok(None),
+    }
+}
+#[test]
+fn oidc_policy_75_origin_boundaries() {
+    let private = ["10.0.0.2:443".parse().unwrap()];
+    for host in ["gitlab", "gitlab.local", "internal.example", "[::1]"] {
+        let access = Access {
+            issuer: format!("https://{host}/base").parse().unwrap(),
+            ..direct()
+        };
+        let url = |path: &str| access.issuer.join(path).unwrap();
+        assert!(access.permits(&url("/keys"), &private));
+        assert!(access.permits(&url(&format!("https://{host}:443/next")), &private));
+        assert!(!access.permits(&url(&format!("https://{host}:8443/next")), &private));
+        assert!(!access.permits(&url("https://other.invalid/keys"), &private));
+        assert!(!access.permits(&url("/keys"), &[]));
+    }
+    let own = ["192.168.1.1".parse().unwrap()];
+    let access = Access {
+        own: &own,
+        ..direct()
+    };
+    let other = "https://elsewhere.invalid/keys".parse().unwrap();
+    assert!(access.permits(&other, &["198.18.0.1:443".parse().unwrap()]));
+    assert!(!access.permits(&other, &private));
+}
+#[test]
+fn oidc_policy_75_fake_ip() {
+    use crate::access::oidc::transport::safe_answers;
+    let own = ["10.0.0.2".parse().unwrap()];
+    for ip in ["198.18.0.0:443", "198.19.255.255:443"] {
+        assert!(safe_answers(&[ip.parse().unwrap()], &own));
+    }
+}
+#[tokio::test]
+async fn oidc_policy_75_local_issuer_before_enumeration() {
+    let issuer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = issuer.local_addr().unwrap();
+    assert!(!matches!(at.port(), 3425 | 3430));
+    let mut policies = policy();
+    policies[0].issuer = format!("https://{at}");
+    let head = URL.encode(r#"{"alg":"RS256"}"#);
+    let claims = URL.encode(json!({"iss":policies[0].issuer}).to_string());
+    let token = format!("{head}.{claims}.AA");
+    let cache = Issuers::default();
+    let request = cache.verify(&token, &policies, &[]);
+    let check = async {
+        let (mut tls, _) = issuer.accept().await.unwrap();
+        assert_eq!(tls.read_u8().await.unwrap(), 22);
+    };
+    timeout(Duration::from_secs(5), async {
+        let (answer, ()) = tokio::join!(request, check);
+        assert!(answer.is_none());
+    })
+    .await
+    .expect("no TLS connection to configured issuer");
+}
 #[test]
 fn address_policy() {
     use crate::access::oidc::transport::{external, safe_answers};
@@ -119,7 +181,6 @@ fn address_policy() {
         "224.0.0.1",
         "ff02::1",
         "2001:db8::1",
-        "198.18.0.1",
         "192.0.2.1",
         "255.255.255.255",
     ] {
@@ -144,10 +205,11 @@ async fn deadline_and_redirect_scheme() {
             panic!("unexpected document request")
         })
     }));
+    let access = direct();
     let start = Instant::now();
     assert!(
         transport
-            .get("https://fixture.invalid/slow", &[])
+            .get("https://fixture.invalid/slow", &access)
             .await
             .is_none()
     );
@@ -157,7 +219,7 @@ async fn deadline_and_redirect_scheme() {
         "https://x@fixture.invalid",
         "https://x:y@fixture.invalid",
     ] {
-        assert!(transport.get(url, &[]).await.is_none());
+        assert!(transport.get(url, &access).await.is_none());
     }
 }
 struct Rig {
@@ -298,34 +360,36 @@ async fn cancelled_fetch_and_capacity() {
 async fn documents_are_bounded_and_bound_to_issuer() {
     timeout(Duration::from_secs(10), async {
         let rig = Rig::new().await;
+        let access = direct();
         let discovery = "/.well-known/openid-configuration";
         for body in [
             json!({"issuer":"other","jwks_uri":format!("{ISSUER}/keys")}),
             json!({"issuer":ISSUER,"jwks_uri":"http://fixture.invalid/keys"}),
         ] {
             let (result, ()) = tokio::join!(
-                rig.issuers.fetch(ISSUER, &[]),
+                rig.issuers.fetch(ISSUER, &access),
                 rig.reply(discovery, 200, body.to_string())
             );
             assert!(result.is_none());
         }
         let transport = &rig.issuers.transport;
         let (result, ()) = tokio::join!(
-            transport.get("https://fixture.invalid/downgrade", &[]),
+            transport.get("https://fixture.invalid/downgrade", &access),
             rig.reply("/downgrade", 302, String::new())
         );
         assert!(result.is_none());
-        let (result, ()) = tokio::join!(transport.get(ISSUER, &[]), async {
+        let (result, ()) = tokio::join!(transport.get(ISSUER, &access), async {
             rig.reply("/", 307, String::new()).await;
             rig.reply("/next", 200, "true".into()).await;
         });
         assert_eq!(result, Some(json!(true)));
         for len in [1 << 20, (1 << 20) + 1] {
             let body = format!("\"{}\"", "a".repeat(len - 2));
-            let (result, ()) = tokio::join!(transport.get(ISSUER, &[]), rig.reply("/", 200, body));
+            let (result, ()) =
+                tokio::join!(transport.get(ISSUER, &access), rig.reply("/", 200, body));
             assert_eq!(result.is_some(), len == 1 << 20);
         }
-        let (result, ()) = tokio::join!(transport.get(ISSUER, &[]), async {
+        let (result, ()) = tokio::join!(transport.get(ISSUER, &access), async {
             rig.reply("/", 302, String::new()).await;
             for _ in 1..10 {
                 rig.reply("/next", 302, String::new()).await;

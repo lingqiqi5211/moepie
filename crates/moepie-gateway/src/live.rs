@@ -33,6 +33,11 @@ pub enum NetworkError {
     Redirect(u16),
 }
 pub trait Network: Send + Sync {
+    /// Select a proxy without resolving the target locally. Direct OIDC
+    /// connections validate and pin their own DNS answers.
+    fn oidc_proxy(&self, _url: &reqwest::Url) -> Result<Option<reqwest::Url>, NetworkError> {
+        Ok(None)
+    }
     fn send_until<'a>(
         &'a self,
         request: reqwest::Request,

@@ -3,6 +3,7 @@
 use super::{
     Policy,
     signature::{SigningKey, Token},
+    transport::{Access, ProxyLookup},
 };
 use serde_json::Value;
 use std::net::IpAddr;
@@ -53,6 +54,16 @@ impl Issuers {
     /// A token never supplies the URL to fetch. Select an exact configured
     /// issuer before consulting even an existing set.
     pub async fn verify(&self, raw: &str, rules: &[Policy], own: &[IpAddr]) -> Option<Value> {
+        self.verify_via(raw, rules, own, &|_| Ok(None)).await
+    }
+    /// Reuse one listener network generation for discovery, keys and redirects.
+    pub async fn verify_via(
+        &self,
+        raw: &str,
+        rules: &[Policy],
+        own: &[IpAddr],
+        proxy: &ProxyLookup<'_>,
+    ) -> Option<Value> {
         let token = Token::parse(raw)?;
         let issuer = &rules.iter().find(|r| r.issuer == token.issuer())?.issuer;
         let slot = self.entry(issuer)?;
@@ -61,7 +72,12 @@ impl Issuers {
             set.fetched.is_none_or(|t| t.elapsed() > FRESH) || !set.keys.contains_key(token.kid());
         if stale && set.tried.is_none_or(|t| t.elapsed() >= RETRY) {
             set.tried = Some(Instant::now());
-            if let Some(keys) = self.fetch(issuer, own).await {
+            let access = Access {
+                issuer: reqwest::Url::parse(issuer).ok()?,
+                own,
+                proxy,
+            };
+            if let Some(keys) = self.fetch(issuer, &access).await {
                 set.keys = keys;
                 set.fetched = Some(Instant::now());
             }
@@ -69,15 +85,15 @@ impl Issuers {
         let key = set.keys.get(token.kid())?;
         token.verify(key)
     }
-    async fn fetch(&self, issuer: &str, own: &[IpAddr]) -> Option<Keys> {
+    async fn fetch(&self, issuer: &str, access: &Access<'_>) -> Option<Keys> {
         let discovery = format!("{issuer}/.well-known/openid-configuration");
-        let document = self.transport.get(&discovery, own).await?;
+        let document = self.transport.get(&discovery, access).await?;
         if document["issuer"].as_str()?.trim_end_matches('/') != issuer {
             return None;
         }
         let set = self
             .transport
-            .get(document["jwks_uri"].as_str()?, own)
+            .get(document["jwks_uri"].as_str()?, access)
             .await?;
         let keys: Keys = set["keys"]
             .as_array()?

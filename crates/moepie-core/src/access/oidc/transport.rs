@@ -1,5 +1,5 @@
-//! No automatic redirects or environment proxies. Each HTTPS hop is resolved
-//! once and pinned to its checked addresses for the lifetime of the request.
+//! Re-evaluate each HTTPS hop against the configured issuer. Direct requests
+//! pin DNS answers. For proxy requests the proxy resolves the destination.
 use reqwest::{Client, StatusCode, Url, redirect};
 use serde_json::Value;
 use std::{
@@ -10,11 +10,25 @@ use tokio::{net::lookup_host, time::timeout};
 
 const MAX: usize = 1 << 20;
 type Reply<'a> = std::pin::Pin<Box<dyn Future<Output = Option<reqwest::Response>> + Send + 'a>>;
-type SendRequest = dyn for<'a> Fn(Url, &'a [IpAddr]) -> Reply<'a> + Send + Sync;
+pub(super) type ProxyLookup<'a> = dyn Fn(&Url) -> Result<Option<Url>, super::Error> + Sync + 'a;
+pub(super) struct Access<'a> {
+    pub issuer: Url,
+    pub own: &'a [IpAddr],
+    pub proxy: &'a ProxyLookup<'a>,
+}
+impl Access<'_> {
+    fn configured(&self, url: &Url) -> bool {
+        url.origin() == self.issuer.origin()
+    }
+    pub(super) fn permits(&self, url: &Url, addresses: &[SocketAddr]) -> bool {
+        !addresses.is_empty() && (self.configured(url) || safe_answers(addresses, self.own))
+    }
+}
+type SendRequest = dyn for<'a> Fn(Url, &'a Access<'a>) -> Reply<'a> + Send + Sync;
 pub(super) struct Transport(pub(super) Box<SendRequest>);
 impl Default for Transport {
     fn default() -> Self {
-        Self(Box::new(|url, own| Box::pin(Self::request(url, own))))
+        Self(Box::new(|url, access| Box::pin(Self::request(url, access))))
     }
 }
 pub(super) fn external(ip: IpAddr, own: &[IpAddr]) -> bool {
@@ -33,11 +47,7 @@ pub(super) fn external(ip: IpAddr, own: &[IpAddr]) -> bool {
                 && !v.is_documentation()
                 && !matches!(
                     v.octets(),
-                    [0 | 240..=255, ..]
-                        | [100, 64..=127, ..]
-                        | [192, 0, 0, _]
-                        | [192, 88, 99, _]
-                        | [198, 18..=19, ..]
+                    [0 | 240..=255, ..] | [100, 64..=127, ..] | [192, 0, 0, _] | [192, 88, 99, _]
                 )
         }
         IpAddr::V6(v) => {
@@ -55,20 +65,21 @@ pub(super) fn safe_answers(addresses: &[SocketAddr], own: &[IpAddr]) -> bool {
     !own.is_empty() && !addresses.is_empty() && addresses.iter().all(|a| external(a.ip(), own))
 }
 impl Transport {
-    pub(super) async fn get(&self, raw: &str, own: &[IpAddr]) -> Option<Value> {
+    pub(super) async fn get(&self, raw: &str, access: &Access<'_>) -> Option<Value> {
         timeout(
             Duration::from_secs(10),
-            self.document(Url::parse(raw).ok()?, own),
+            self.document(Url::parse(raw).ok()?, access),
         )
         .await
         .ok()?
     }
-    async fn document(&self, mut url: Url, own: &[IpAddr]) -> Option<Value> {
+    async fn document(&self, mut url: Url, access: &Access<'_>) -> Option<Value> {
         for _ in 0..10 {
             if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
                 return None;
             }
-            let mut response = (self.0)(url.clone(), own).await?;
+            url.set_fragment(None);
+            let mut response = (self.0)(url.clone(), access).await?;
             match response.status() {
                 StatusCode::OK => {
                     let mut bytes = Vec::new();
@@ -94,24 +105,28 @@ impl Transport {
         }
         None
     }
-    async fn request(url: Url, own: &[IpAddr]) -> Option<reqwest::Response> {
+    async fn request(url: Url, access: &Access<'_>) -> Option<reqwest::Response> {
         let builder = Client::builder()
             .redirect(redirect::Policy::none())
             .no_proxy();
         let port = url.port_or_known_default()?;
-        let builder = if let Some(domain) = url.domain() {
+        let builder = if let Some(proxy) = (access.proxy)(&url).ok()? {
+            builder.proxy(reqwest::Proxy::all(proxy).ok()?)
+        } else if let Some(domain) = url.domain() {
             let name = domain.trim_end_matches('.');
-            if !name.contains('.') || name.ends_with(".localhost") || name.ends_with(".local") {
+            if !access.configured(&url)
+                && (!name.contains('.') || name.ends_with(".localhost") || name.ends_with(".local"))
+            {
                 return None;
             }
             let addresses: Vec<SocketAddr> = lookup_host((domain, port)).await.ok()?.collect();
-            if !safe_answers(&addresses, own) {
+            if !access.permits(&url, &addresses) {
                 return None;
             }
             builder.resolve_to_addrs(domain, &addresses)
         } else {
             let ip = url.host_str()?.trim_matches(['[', ']']).parse().ok()?;
-            if !safe_answers(&[SocketAddr::new(ip, port)], own) {
+            if !access.permits(&url, &[SocketAddr::new(ip, port)]) {
                 return None;
             }
             builder
