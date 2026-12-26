@@ -121,7 +121,10 @@ fn restoration_reuses_only_a_matching_private_archive_for_this_file() {
             fs::metadata(&archive).unwrap().permissions().mode() & 0o077,
             0
         );
-        std::os::unix::fs::symlink(path, path.with_added_extension("bad-19700101-000001")).unwrap();
+        // The link's stored length and the target's contents both match the
+        // damaged byte. Only the file type distinguishes it from an archive.
+        fs::write(dir.join("x"), "[").unwrap();
+        std::os::unix::fs::symlink("x", path.with_added_extension("bad-19700101-000001")).unwrap();
     }
     fs::write(dir.join("other.json.bad-19700101-000000"), "[").unwrap();
     fs::write(path.with_added_extension("bad-unrelated"), "[").unwrap();
