@@ -66,12 +66,21 @@ fn timing(ctx: &Context<'_>, p: &mut Provider, cmd: &str, values: &[&str]) -> io
                 put(m, "queueWait", json!(num(wait, 3600)?))?;
             }
         }
-        ("maxAccounts", ["plugin" | "default"]) => {
+        ("maxAccounts", [s])
+            if matches!(s.trim().to_ascii_lowercase().as_str(), "plugin" | "default") =>
+        {
             m.remove(field);
         }
         ("maxAccounts", [s]) => put(m, field, json!(num(s, 1000)?))?,
         ("maxRPM", [s]) => put(m, field, json!(num(s, 10000)?))?,
-        ("restCap", ["off" | "never" | "no"]) => put(m, field, json!(-1))?,
+        ("restCap", [s])
+            if matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "off" | "never" | "no"
+            ) =>
+        {
+            put(m, field, json!(-1))?
+        }
         ("restCap", [s]) => put(m, field, json!(rest(s)?))?,
         ("quotaRest", [s]) if s.contains(':') => {
             next_reset(s, ctx.now, &TimeZone::system()).ok_or_else(invalid)?;

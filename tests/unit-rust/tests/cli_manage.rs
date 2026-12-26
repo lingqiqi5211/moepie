@@ -88,6 +88,28 @@ mod oidc_commands;
 mod usage_commands;
 
 #[test]
+fn rest_cap_and_at_once_normalize_only_their_keywords() {
+    let s = fixture();
+    seed(&s);
+    let route = || serde_json::to_value(&providers(&s).snapshot().providers[0].routing).unwrap();
+    for raw in [" OFF ", "NEVER", "No"] {
+        invoke(&s, "provider rest-cap relay 1h");
+        let text = run(s.home(), &["provider", "rest-cap", "relay", raw]).unwrap();
+        assert!(text.contains("rest-cap off"));
+        assert_eq!(route()["restCap"], -1);
+    }
+    invoke(&s, "provider rest-cap relay DEFAULT");
+    assert_eq!(route()["restCap"], 0);
+    for raw in [" DEFAULT ", "Plugin"] {
+        invoke(&s, "provider accounts-at-once relay 3");
+        run(s.home(), &["provider", "at-once", "relay", raw]).unwrap();
+        assert!(route().get("maxAccounts").is_none());
+    }
+    invoke(&s, "provider at-once relay OFF");
+    assert_eq!(route()["maxAccounts"], 0);
+}
+
+#[test]
 fn provider_fields_and_controls_keep_stable_ids_and_reject_partial_edits() {
     let s = fixture();
     let key = seed(&s);
@@ -182,14 +204,14 @@ fn provider_fields_and_controls_keep_stable_ids_and_reject_partial_edits() {
     cmd("delete relay");
     assert!(store.reload().unwrap().providers.is_empty());
 }
-#[path = "catalog/server.rs"]
-mod server;
 #[path = "cli_manage/answers.rs"]
 mod answers;
 #[path = "cli_manage/picks.rs"]
 mod picks;
 #[path = "cli_manage/refresh.rs"]
 mod refresh;
+#[path = "catalog/server.rs"]
+mod server;
 #[path = "cli_manage/streams.rs"]
 mod streams;
 
