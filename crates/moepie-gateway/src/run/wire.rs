@@ -194,6 +194,7 @@ impl Request {
     pub(super) fn wire_options<'a>(&'a self, c: &'a Candidate) -> prepare::Options<'a> {
         let (effort, fixed) = self.override_effort(c);
         prepare::Options {
+            preferred_api: self.entry(c).and_then(|e| e.preferred_api),
             output: self.entry(c).map_or(0, |e| e.model.output.into()),
             candidate: c,
             session: &self.session,

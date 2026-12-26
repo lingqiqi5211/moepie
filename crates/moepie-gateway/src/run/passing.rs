@@ -218,15 +218,13 @@ impl Request {
                 Err(f) => *f,
             };
             if !edits.correct(self, &lane, &mut prepared, (order, &mut f)) {
-                if f.alternate {
-                    visited.push(dest);
-                    let pending = prepared.delivery.pending.clone();
-                    let Ok(next) = self.prepare_attempt(model, ask, c, pending).await else {
-                        return ResultOf::Failed(Box::new(f));
-                    };
-                    if visited.contains(&next.delivery.dest) {
-                        return ResultOf::Failed(Box::new(f));
-                    }
+                visited.push(dest);
+                if f.alternate
+                    && let Ok(next) = self
+                        .prepare_attempt(model, ask, c, prepared.delivery.pending.clone())
+                        .await
+                    && !visited.contains(&next.delivery.dest)
+                {
                     prepared = next;
                     edits = Edits::start(self, c, &mut prepared, ask, &order.passing);
                 } else {

@@ -34,7 +34,18 @@ pub(super) fn snapshot<'a>(
             .iter()
             .any(|f| matches!(f, Fact::Endpoint | Fact::NoChannel))
     };
-    let e = endpoint(model, ask, usable)?;
+    let e = endpoint(model, ask, usable).or_else(|| {
+        // Concurrent refusals can mark every API. Retry the user's choice,
+        // otherwise the first configured API in the provider's own order.
+        let p = &model.provider;
+        let first = opts
+            .preferred_api
+            .or(p.chat.as_ref().map(|_| Protocol::Chat))
+            .or(p.responses.as_ref().map(|_| Protocol::Responses))
+            .or(p.anthropic.as_ref().map(|_| Protocol::Messages))
+            .or(p.gemini.as_ref().map(|_| Protocol::Gemini))?;
+        endpoint(model, ask, |wire| wire == first)
+    })?;
     let alternate = select(model, ask.protocol, |wire| wire != e.dest && usable(wire)).is_some();
     let known = table.known(route(opts.candidate, e.dest), now);
     let encoding = Encoding {

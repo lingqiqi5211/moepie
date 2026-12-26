@@ -116,6 +116,7 @@ fn endpoint<'a>(
 pub(super) struct Options<'a> {
     pub candidate: &'a crate::plan::Candidate,
     pub session: &'a crate::session::Session,
+    pub preferred_api: Option<Protocol>,
     pub output: u64,
     pub supports_high: bool,
     pub effort: &'a str,

@@ -243,6 +243,7 @@ impl Rig {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let sink = seen.clone();
         let steps = Arc::new(Mutex::new(VecDeque::from(steps.to_vec())));
+        let channels = Arc::new(tokio::sync::Barrier::new(2));
         let app = Router::new().fallback(move |uri: Uri, headers: HeaderMap, body: Bytes| {
             assert!(headers.keys().all(|k| !k.as_str().starts_with("x-magpie-")));
             let key = headers
@@ -263,10 +264,15 @@ impl Rig {
             }
             sink.lock().unwrap().push((key, input));
             let step = steps.lock().unwrap().pop_front().unwrap_or(OK);
+            let channels = channels.clone();
             async move {
                 if step.0 == 10 {
                     tokio::time::advance(Duration::from_millis(5250)).await;
                     return reply((503, step.1));
+                }
+                if step.0 == 11 {
+                    channels.wait().await;
+                    return reply((404, "no available channel"));
                 }
                 if step.0 == 8 {
                     // Before the first comment, but 2 + 239 exceeds the Responses quiet limit.
@@ -370,6 +376,7 @@ impl Rig {
         let frame = Frame::explicit(config);
         let mut g = Arc::try_unwrap(frame.generation).ok().unwrap();
         let prefs = moepie_core::catalog::Preferences {
+            model_apis: [("b/n".into(), moepie_protocol::Protocol::Responses)].into(),
             model_efforts: [
                 ("b/m".into(), vec!["low".into(), "high".into()]),
                 ("b/n".into(), vec!["medium".into(), "high".into()]),

@@ -391,6 +391,59 @@ async fn region_before_first_round_repeats_with_a_waiting_peer() {
 }
 
 #[tokio::test]
+async fn failed_alternate_still_classifies_original_channel_error() {
+    let r = Rig::configured(
+        &[(503, "no available channel"), OK],
+        |p| {
+            p[1].endpoints.responses = p[1].endpoints.chat.clone();
+        },
+        false,
+    )
+    .await;
+    let body = json!({"model":"b/m", "input":"more", "previous_response_id":"resp_prior"});
+    let _clock = frozen();
+    let request = r.client.post(format!("{}/v1/responses", r.url)).json(&body);
+    let send = tokio::spawn(async move { request.send().await.unwrap() });
+    patience::waiting(&r, 1).await;
+    tokio::time::advance(Duration::from_millis(1002)).await;
+    patience::until(|| send.is_finished()).await;
+    let reply = send.await.unwrap();
+    // The remembered channel leaves only Chat on the delayed visit. It
+    // cannot encode this history, so preserve the original upstream error.
+    assert_eq!(reply.status(), 503);
+    assert!(reply.text().await.unwrap().contains("no available channel"));
+    assert_eq!(r.keys(), ["b1"]);
+}
+
+#[tokio::test]
+async fn simultaneous_channel_marks_fall_back_to_preference_or_first_api() {
+    for model in ["b/m", "b/n"] {
+        let r = Rig::configured(
+            &[(11, ""), (11, "")],
+            |p| {
+                p[1].endpoints.responses = p[1].endpoints.chat.clone();
+            },
+            false,
+        )
+        .await;
+        let (a, b) = tokio::join!(
+            r.post(CHAT, request(model)),
+            r.post("/v1/responses", json!({"model":model,"input":"hello"}))
+        );
+        drop((a, b));
+        let before = r.keys().len();
+        let reply = r.post(CHAT, request(model)).await;
+        assert_eq!(r.keys().len(), before + 1, "{model} {}", reply.status());
+        let seen = r.seen.lock().unwrap();
+        assert_ne!(
+            seen[0].1.get("input").is_some(),
+            seen[1].1.get("input").is_some()
+        );
+        assert_eq!(seen[before].1.get("input").is_some(), model == "b/n");
+    }
+}
+
+#[tokio::test]
 async fn last_lane_delays_are_bounded_even_when_patience_is_off() {
     for (step, tries) in [(SHORT, 3), (RATE, 4), (REGION, 2)] {
         let r = Rig::configured(&[step; 5], |p| p[1].options.patience_seconds = -1, false).await;
