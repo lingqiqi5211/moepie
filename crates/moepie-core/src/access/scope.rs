@@ -55,7 +55,7 @@ pub(super) fn clean(input: &[String]) -> Result<Vec<String>, Error> {
     Ok(out)
 }
 
-pub(super) fn held(k: &Key) -> Vec<String> {
+pub fn held(k: &Key) -> Vec<String> {
     if !k.models.is_empty() || k.accounts.is_empty() {
         return k.models.clone();
     }

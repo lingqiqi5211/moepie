@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::budget::{Limit, Limits};
 pub use issue::{Issue, MAX_TTL, MIN_TTL};
-pub use scope::{AccountRef, Accounts};
+pub use scope::{AccountRef, Accounts, held};
 
 pub const FILE_NAME: &str = "gateway-keys.json";
 pub const PREFIX: &str = "sk-magpie-key-";
