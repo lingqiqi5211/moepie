@@ -212,6 +212,30 @@ async fn slow_headers_switch_without_recording_a_vendor_failure() {
 }
 
 #[tokio::test]
+async fn kept_lane_records_a_substitute_using_the_new_rests() {
+    let r = Rig::new(&[QUOTA, QUOTA, OK]).await;
+    let body = request("keep");
+    let raw = serde_json::to_vec(&body).unwrap();
+    let ir = moepie_protocol::request::parse(moepie_protocol::Protocol::Chat, &raw).unwrap();
+    let session = moepie_gateway::session::Session::identify(&HeaderMap::new(), &raw, &ir);
+    let response = r.post(CHAT, body).await.json::<Value>().await.unwrap();
+    assert_eq!(response["model"], "keep");
+    assert_eq!(r.keys(), ["a1", "a2", "b1"]);
+    let answer = r
+        .gateway
+        .services()
+        .affinity
+        .get(
+            session.routing_key("", "group/keep", false),
+            SystemClock.now().as_millisecond(),
+        )
+        .unwrap();
+    assert!(answer.key.starts_with("b#"));
+    assert!(answer.stood_in);
+    r.idle();
+}
+
+#[tokio::test]
 async fn kept_lane_retries_a_transient_once() {
     let r = Rig::new(&[OK, BUSY, BUSY, OK]).await;
     for _ in 0..2 {
