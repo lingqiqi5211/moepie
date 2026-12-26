@@ -107,6 +107,36 @@ fn original_bytes_after_power_loss() {
     }
 }
 #[test]
+fn supplement_requires_both_locks_and_rechecks_the_receipt() {
+    use moepie_core::fs_store::FileLock;
+    use std::time::Duration;
+    let (_tmp, env, root) = setup("standard");
+    Control::default().job(&env).import_legacy(false).unwrap();
+    let c = Control::default();
+    let job = standard(&c, &env);
+    for path in [
+        root.with_file_name("moepie.moepie-upgrade.lock"),
+        root.join(".moepie-runtime/gate"),
+    ] {
+        let _held = FileLock::take(&path, Duration::ZERO).unwrap();
+        assert!(job.import_legacy(true).unwrap().contains("earlier"));
+        assert_eq!(job.import_legacy(false), Err(Error::Busy));
+        assert!(!root.join("v2/gateway-keys.json").exists());
+    }
+    let receipt = root.join("v2/migration.json");
+    *c.hook.borrow_mut() = Some((
+        "gate.locked",
+        Box::new(move || {
+            let mut saved = json(receipt.clone());
+            saved["policy"] = json!({"v2/groups.json":"already-imported"});
+            fs::write(receipt, saved.to_string()).unwrap();
+        }),
+    ));
+    assert!(job.import_legacy(false).unwrap().contains("Already"));
+    assert!(!root.join("v2/gateway-keys.json").exists());
+}
+
+#[test]
 fn supplement_restarts_without_replacing_edited_files() {
     let prepare = || {
         let (tmp, env, root) = setup("standard");

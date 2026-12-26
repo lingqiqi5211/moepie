@@ -207,6 +207,7 @@ fn scope_limits_usage_and_custom_refusal() {
     let keys = keyring(&root);
     let now = Fixed.now();
     let owner = keys.check("synthetic-owner", now).unwrap();
+    assert_eq!(owner.key_name, "One");
     assert!(owner.issues && owner.quotas);
     let child = keys.check("synthetic-child", now).unwrap();
     assert_eq!(child.key_id, "child");
@@ -326,7 +327,18 @@ fn defaults_and_earlier_upgrades() {
         assert!(!runtime.pin().generation.settings.lan);
         assert!(runtime.pin().generation.groups.config().groups.is_empty());
         assert!(keyring(&root).list().unwrap().keys.is_empty());
+        assert_eq!(
+            json(root.join("v2/migration.json"))["policy"]
+                .as_object()
+                .unwrap()
+                .len(),
+            4
+        );
         fs::remove_file(root.join("v2/gateway-keys.json")).unwrap();
+        assert_eq!(
+            standard_steps()[0].verify(&root.join("v2")),
+            Err(Error::Verify)
+        );
         assert!(job.import_legacy(false).unwrap().contains("Already"));
         assert!(!root.join("v2/gateway-keys.json").exists());
     }
@@ -347,7 +359,11 @@ fn unique_sharing_marker_and_ambiguous_records() {
             json!({"lan":true,"lanKey":"synthetic-old-lan","lanKeyId":id}).to_string(),
         )
         .unwrap();
-        fs::write(root.join("caller-keys.json"),json!([doc,{"id":"disabled-2","secret":"synthetic-existing"},{"id":"bad","Secret":"synthetic-custom","models":["invalid"]}]).to_string()).unwrap();
+        fs::write(root.join("caller-keys.json"),json!([
+            doc,{"id":"disabled-2","secret":"synthetic-existing","expires":"0001-01-01T00:00:00Z"},
+            {"id":"bad","Secret":"synthetic-custom","models":["invalid"]},
+            {"id":"disabled-2-","secret":"synthetic-occupied"}
+        ]).to_string()).unwrap();
         let report = standard(&Control::default(), &env)
             .import_legacy(false)
             .unwrap();
@@ -510,8 +526,8 @@ fn fallback_and_rollback_keep_original_bytes() {
     let c = Control::default();
     let job = standard(&c, &env);
     let report = job.import_legacy(false).unwrap();
-    assert!(report.contains("Using settings.json.bak"));
-    assert!(report.contains("Using caller-keys.json.bak"));
+    assert_eq!(report.matches("Using settings.json.bak").count(), 1);
+    assert_eq!(report.matches("Using caller-keys.json.bak").count(), 1);
     assert!(keyring(&root).check("synthetic-owner", Fixed.now()).is_ok());
     let names = [
         "v2/groups.json",

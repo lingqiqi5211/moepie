@@ -42,6 +42,16 @@ fn only_valid_rules_reach_the_new_store() {
         json(oidc::path(&root)),
         serde_json::from_str::<serde_json::Value>(&format!("[{ACTIVE}]")).unwrap()
     );
+    fs::write(oidc::path(&root), format!("[{UNKNOWN}]")).unwrap();
+    assert_eq!(
+        standard_steps()[0].verify(&root.join("v2")),
+        Err(Error::Verify)
+    );
+    fs::remove_file(oidc::path(&root)).unwrap();
+    assert_eq!(
+        standard_steps()[0].verify(&root.join("v2")),
+        Err(Error::Verify)
+    );
     fs::write(oidc::path(&root), "[]").unwrap();
     assert!(job.rollback().unwrap().contains("v2/oidc-rules.json"));
     assert_eq!(after_recovery(&root, &before), before);
