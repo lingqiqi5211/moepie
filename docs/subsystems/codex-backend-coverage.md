@@ -76,6 +76,12 @@ Restricted requests use keys issued to the listener guard.
 | 13 | `native_disabled_and_hidden` filters disabled slugs on live and cached lists. A hidden internal model survives picker narrowing. Explicit disablement still applies. |
 | 14 | `tagged_relay` checks that `X-Models-Etag` carries the same catalog suffix as the list ETag. |
 
+### HTTP logins, parent lookup and discovery
+
+- `account::http` checks Claude revocation and organization disablement, Copilot's first 402 rest, WorkBuddy 11140, Grok 402, Google restrictions and Codex thread updates through configured HTTP endpoints. `ordinary_key_keeps_credit_failure` verifies the same response on an API key. Endpoint rewrites and continuation still use the URL and wire protocol.
+- `account::review::{bare_parent,alias_parent,affinity_parent_stays_on_one_key_and_group}` exercise canonical routes. `logged_parent_from_header` and `logged_parent_metadata_precedes_header` check the history fallback with a distinct key and group. Evidence implementations match the caller key, `Session::seal_scope()` and `Session::seal_parent_id()` together.
+- `account::review::{list_planless_fallback,list_unlisted_fallback}` check actual sends, model lookup, OpenAI, Gemini and Codex lists. `restricted_key_lists_match` still denies explicit exclusions. `list_missing_login_directory` covers a stale signed-in snapshot with and without a model grant.
+
 ### Runner and listener assertions
 
 The `run` test target uses loopback upstreams, injected sign-ins, a real listener
