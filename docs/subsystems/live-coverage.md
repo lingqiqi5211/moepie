@@ -38,7 +38,11 @@ is ignored at the next scheduled check, subject to the normal retry limit
 refresh stays disabled. Account-only and decision-only listings have no
 recurring fetch. On a regular check, the worker revalidates a damaged primary
 and its backup under the writer lock, archives the damage and restores the
-exact backup bytes. A concurrent repair or removal wins. A failed repair
+exact backup bytes. Before retrying a failed replacement, the worker reuses
+an existing regular `.bad-YYYYMMDD-HHMMSS[-N]` copy of the same file with
+identical bytes. It tightens Unix permissions without rewriting the copy.
+If it cannot finish checking the directory within 65,536 entries, it leaves
+the damaged primary in place. A concurrent repair or removal wins. A failed repair
 leaves the warning visible and does not trigger a download.
 Metadata falls back to a usable backup or bundled data.
 A damaged primary is due at the next metadata check (five seconds after startup,
@@ -49,7 +53,18 @@ corresponding write error. A different, fresh primary timestamp also clears a
 listing or metadata save error. The retry delay alone cannot clear it. Listing
 and provider write errors each occupy at most one entry per provider ID. The
 next list check drops them for removed, disabled or temporarily stopped rows
-and for ordinary providers with automatic refresh turned off.
+and for ordinary providers with automatic refresh turned off. An initial-only
+row also drops its save errors when it loses readiness or no longer needs
+initial data. Each error tracks its own listing timestamp. A fresh external
+replacement can clear either error. The listing saved by a failed pair does
+not count as an external repair.
+
+While a provider save error is pending, the worker checks `providers.json`
+once per beat. It tries the writer lock, parses the current file, checks both
+replacement paths and syncs temporary files beside them. It clears the
+settings warning when those checks pass, even during a long refresh interval.
+This check leaves the settings and backup untouched. It cannot guarantee a
+later rename or enough space for a full write.
 On a coarse filesystem a same-size edit within one timestamp tick can escape
 the cheap poll. Use `changed()` after saving to force a content read.
 
@@ -69,7 +84,10 @@ before the save leaves the old baseline intact. A conflicting revision during
 the provider write gets up to two local retries. Each reload uses the original
 listing delta with the latest rules, preferences and metadata. A disabled or
 temporarily stopped row, changed endpoints, changed proxy or replaced listing
-blocks the retry. The worker never rewinds the committed cache.
+blocks the retry. The worker also compares the preset, `modelsURL`, request
+headers, authentication mode and ordered credentials (ID, secret, enabled
+state, pause deadline, plan, protocol and effective proxy). A mismatch
+blocks both additions and removals. The worker never rewinds the committed cache.
 
 An isolated bad row, persistent write failure or exhausted retries can leave
 a listing ahead of the provider file. The warning reports missed additions.
@@ -145,6 +163,10 @@ Rust names refer to `tests/unit-rust/tests`. Go names omit the `Test` prefix.
 | Stop after the listing commit, before the provider update | `a_committed_provider_keeps_its_listing_during_shutdown` checks both files before signalling and again after draining |
 | Save errors, backoff, disablement and external repair | `failed_cache_writes_do_not_restore_deleted_models`, `metadata_damage_and_write_failures_are_reported_until_repaired`, `a_failed_listing_save_survives_backoff_until_disabled_or_repaired`, `a_new_metadata_file_clears_the_save_error_before_retry`, `a_missing_or_unchanged_file_is_not_a_repair` |
 | Provider write failures and bounded local retries | `blocked_provider_backup_reports_the_missed_addition_without_rewinding`, `only_revision_conflicts_get_two_retries_and_save_errors_are_visible`, `same_row_conflicts_reapply_only_the_original_delta_with_current_policy` |
+| Provider error lifetime and independent cache timestamps | `repairs_and_lost_readiness_retire_only_resolved_errors`, `disabled_rows_never_allocate_a_schedule`, `checking_provider_recovery_leaves_both_files_untouched`, `blocked_provider_backup_reports_the_missed_addition_without_rewinding` |
+| Changed discovery source, headers, key state or credentials during commit | `new_discovery_inputs_block_removals_as_well_as_additions` |
+| Repeated restores and blocked primary replacement | `restoration_reuses_only_a_matching_private_archive_for_this_file`, `failed_replacements_keep_one_copy_until_the_primary_is_released` (Windows) |
+| Delayed blocking job and response under paused time | `a_late_beat_and_its_response_both_make_progress`, `failed_cache_writes_do_not_restore_deleted_models`, `a_failed_listing_save_survives_backoff_until_disabled_or_repaired` |
 | Offline restoration and concurrent replacement | `account_and_decision_listings_restore_exact_backup_without_fetching`, `local_repair_waits_for_the_regular_check_and_wakes_the_reader`, `catalog_recovery::restore_rechecks_current_primary_and_backup_without_using_memory` |
 | Quarantine modification time, gaps and permissions | `provider_store::bad_edits_are_set_aside_once_never_publish_and_recover_after_repair`, `an_existing_quarantine_copy_survives_a_gap_in_the_numbering`, `unreadable_quarantine_slot_never_gets_replaced` |
 | Proxy, temporary stop, preferences and shutdown during download | `metadata_rechecks_disk_proxy_after_download`, `shutdown_during_metadata_commit_check_leaves_the_file_alone`, `stale_reply_cannot_apply_after_proxy_switch_or_a_newer_directory`, `auto_include_uses_the_latest_published_alias` |
