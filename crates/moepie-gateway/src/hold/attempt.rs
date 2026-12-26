@@ -245,6 +245,20 @@ impl Attempt {
             }
             Err(_) => None,
         };
+        // A native safety stop in a successful reply is valid output when
+        // there is no next lane. Let the codec preserve the stop and usage.
+        // An explicit error envelope or an HTTP rejection is still a failure.
+        if self.rules.codec
+            && self.rules.last
+            && !error
+            && problem.as_ref().is_some_and(|f| f.refusal.is_some())
+            && parsed
+                .as_ref()
+                .is_ok_and(|v| reply::check_failure(v).is_ok())
+        {
+            self.output = b.to_vec();
+            return self.pass(false);
+        }
         if let Some(mut f) = problem {
             if self
                 .headers
