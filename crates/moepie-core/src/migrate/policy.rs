@@ -62,7 +62,7 @@ impl Output {
         callers::convert(source, &old, links, &mut out)?;
         out.files.insert(
             "gateway.json".into(),
-            GatewayFile::import_bytes(old.gateway).map_err(|_| Error::Config)?,
+            GatewayFile::import_bytes(old.gateway).map_err(|_| Error::Config("settings.json"))?,
         );
         Ok(out)
     }
@@ -96,13 +96,13 @@ fn require_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 fn providers(bytes: &[u8]) -> Result<ProviderSet> {
-    ProviderSet::parse(bytes).map_err(|_| Error::Config)
+    ProviderSet::parse(bytes).map_err(|_| Error::Config("providers.json"))
 }
 fn installed(source: &Path, v2: &Path) -> Result<Output> {
     require_dir(v2)?;
     let file = v2.join("providers.json");
     if !exists(&file)? {
-        return Err(Error::Config);
+        return Err(Error::Config("v2/providers.json"));
     }
     Output::build(
         source,

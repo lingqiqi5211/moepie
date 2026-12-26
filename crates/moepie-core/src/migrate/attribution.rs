@@ -126,7 +126,7 @@ pub(super) fn subscriptions(root: &Path, own: &BTreeSet<String>) -> BTreeSet<Str
 }
 
 fn time(s: &str) -> Result<Timestamp> {
-    s.parse().map_err(|_| Error::Config)
+    s.parse().map_err(|_| Error::Config("providers.json"))
 }
 impl Attribution {
     pub fn open(v2: &Path) -> Result<Self> {
@@ -161,7 +161,7 @@ impl Attribution {
         let past: Vec<Deleted> = deleted
             .map(|raw| serde_json::from_str(raw.get()))
             .transpose()
-            .map_err(|_| Error::Config)?
+            .map_err(|_| Error::Config("providers.json"))?
             .unwrap_or_default();
         for (index, d) in past.iter().enumerate() {
             let mut owner = d.id.clone();
@@ -199,8 +199,8 @@ impl Attribution {
         }
         for p in &set.providers {
             if let Some(raw) = p.history.get("was") {
-                for w in
-                    serde_json::from_str::<Vec<String>>(raw.get()).map_err(|_| Error::Config)?
+                for w in serde_json::from_str::<Vec<String>>(raw.get())
+                    .map_err(|_| Error::Config("providers.json"))?
                 {
                     if !ids.contains(w.as_str()) && !subscriptions.contains(&w) {
                         a.current.insert(w, p.id.clone());
@@ -208,7 +208,9 @@ impl Attribution {
                 }
             }
             if let Some(raw) = p.history.get("gave") {
-                for g in serde_json::from_str::<Vec<Gave>>(raw.get()).map_err(|_| Error::Config)? {
+                for g in serde_json::from_str::<Vec<Gave>>(raw.get())
+                    .map_err(|_| Error::Config("providers.json"))?
+                {
                     a.give(g.id, &g.until, &p.id)?;
                 }
             }

@@ -9,7 +9,7 @@ fn validate(raw: &[u8], mut parents: Vec<access::Key>) -> Result<oidc::Migration
     for key in &mut parents {
         key.off = false;
     }
-    oidc::validate_and_encode(raw, &parents).map_err(|_| Error::Config)
+    oidc::validate_and_encode(raw, &parents).map_err(|_| Error::Config("oidc-rules.json"))
 }
 
 pub(super) fn convert(source: &Path, records: &[access::Record], out: &mut Output) -> Result<()> {

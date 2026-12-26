@@ -101,7 +101,7 @@ fn missing_directories_and_guard_aliases_fail_closed() {
     )
     .unwrap();
     let before = image(&root);
-    assert_eq!(step.check(&root), Err(Error::Config));
+    assert_eq!(step.check(&root), Err(Error::Config("settings.json")));
     assert_eq!(image(&root), before);
     fs::write(root.join("settings.json"),r#"{"LAN":true,"ALLOWIPS":["192.0.2.1"],"port":80,"classifyTimeout":99,"groupFirstToken":-8,"groupPatience":390,"zenFree":true,"preferences":{"plainNames":true}}"#).unwrap();
     let report = standard(&Control::default(), &env)
@@ -609,5 +609,8 @@ fn fallback_and_rollback_keep_original_bytes() {
     }
     assert_eq!(after_recovery(&root, &before), before);
     fs::write(root.join("caller-keys.json.bak"), "broken").unwrap();
-    assert_eq!(job.import_legacy(true), Err(Error::Config));
+    assert_eq!(
+        job.import_legacy(true),
+        Err(Error::Config("caller-keys.json"))
+    );
 }

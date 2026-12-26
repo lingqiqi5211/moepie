@@ -104,7 +104,7 @@ pub(super) struct Converted {
 
 pub(super) fn read<T: serde::de::DeserializeOwned + Default>(
     root: &Path,
-    name: &str,
+    name: &'static str,
     notes: &mut Vec<String>,
 ) -> Result<T> {
     let file = root.join(name);
@@ -136,7 +136,7 @@ pub(super) fn read<T: serde::de::DeserializeOwned + Default>(
             return Ok(v);
         }
     }
-    Err(Error::Config)
+    Err(Error::Config(name))
 }
 
 pub(super) fn convert(root: &Path) -> Result<Converted> {
@@ -149,7 +149,7 @@ pub(super) fn convert(root: &Path) -> Result<Converted> {
         (!mark.provider.trim().is_empty() && mark.model.trim().is_empty())
             || jiff::Timestamp::from_millisecond(mark.at).is_err()
     }) {
-        return Err(Error::Config);
+        return Err(Error::Config("settings.json"));
     }
     let _: Option<Vec<Raw>> = read(root, "caller-keys.json", &mut notes)?;
     let mut set = ProviderSet {
@@ -162,7 +162,8 @@ pub(super) fn convert(root: &Path) -> Result<Converted> {
     let mut used = BTreeSet::new();
     let mut own = BTreeSet::new();
     for (index, raw) in file.providers.unwrap_or_default().into_iter().enumerate() {
-        let mut parsed = serde_json::from_str::<Value>(raw.get()).map_err(|_| Error::Config)?;
+        let mut parsed = serde_json::from_str::<Value>(raw.get())
+            .map_err(|_| Error::Config("providers.json"))?;
         clean(&mut parsed);
         let id = parsed["id"].as_str().unwrap_or_default();
         if has_address(&parsed) {
@@ -197,8 +198,8 @@ pub(super) fn convert(root: &Path) -> Result<Converted> {
             disabled.push((index, raw));
         }
     }
-    let bytes = serde_json::to_vec(&set).map_err(|_| Error::Config)?;
-    ProviderSet::parse(&bytes).map_err(|_| Error::Config)?;
+    let bytes = serde_json::to_vec(&set).map_err(|_| Error::Config("providers.json"))?;
+    ProviderSet::parse(&bytes).map_err(|_| Error::Config("providers.json"))?;
     #[derive(serde::Serialize)]
     struct History {
         order: Option<Vec<String>>,
@@ -210,7 +211,7 @@ pub(super) fn convert(root: &Path) -> Result<Converted> {
         order: file.order,
         deleted: file.deleted,
     })
-    .map_err(|_| Error::Config)?;
+    .map_err(|_| Error::Config("providers.json"))?;
     Ok(Converted {
         bytes,
         links,

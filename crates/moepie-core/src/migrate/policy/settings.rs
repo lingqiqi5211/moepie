@@ -1,6 +1,8 @@
 use super::*;
 use serde_json::{Value, json};
 
+const INVALID: Error = Error::Config("settings.json");
+
 #[derive(Default, serde::Deserialize)]
 #[serde(try_from = "provider::Object")]
 pub(in crate::migrate) struct Settings {
@@ -19,14 +21,11 @@ impl TryFrom<provider::Object> for Settings {
         let mut notes = vec![];
         let gateway = project(&old, &mut notes)?;
         Ok(Self {
-            usage_cleared: old.get("usageCleared").map_err(|_| Error::Config)?,
-            lan_key: old
-                .get("lanKey")
-                .map_err(|_| Error::Config)?
-                .unwrap_or_default(),
+            usage_cleared: old.get("usageCleared").map_err(|_| INVALID)?,
+            lan_key: old.get("lanKey").map_err(|_| INVALID)?.unwrap_or_default(),
             lan_key_id: old
                 .get("lanKeyId")
-                .map_err(|_| Error::Config)?
+                .map_err(|_| INVALID)?
                 .unwrap_or_default(),
             gateway,
             notes,
@@ -35,14 +34,14 @@ impl TryFrom<provider::Object> for Settings {
 }
 
 fn project(old: &provider::Object, notes: &mut Vec<String>) -> Result<GatewaySettings> {
-    let field = |name: &str| old.get::<Value>(name).map_err(|_| Error::Config);
+    let field = |name: &str| old.get::<Value>(name).map_err(|_| INVALID);
     // New private settings and a top-level object called preferences have
     // no meaning in the old file. Null leaves a fresh Go field at its default.
     let mut doc = json!(GatewaySettings::default());
-    for (name, target) in doc.as_object_mut().ok_or(Error::Config)? {
+    for (name, target) in doc.as_object_mut().ok_or(INVALID)? {
         match name.as_str() {
             "preferences" => {
-                for (key, value) in target.as_object_mut().ok_or(Error::Config)? {
+                for (key, value) in target.as_object_mut().ok_or(INVALID)? {
                     if let Some(saved) = field(key)? {
                         *value = saved;
                     }
@@ -52,7 +51,7 @@ fn project(old: &provider::Object, notes: &mut Vec<String>) -> Result<GatewaySet
             "port" => {
                 let p = old
                     .get::<i64>(name)
-                    .map_err(|_| Error::Config)?
+                    .map_err(|_| INVALID)?
                     .unwrap_or_default();
                 if (1024..=65535).contains(&p) {
                     *target = json!(p)
@@ -67,7 +66,7 @@ fn project(old: &provider::Object, notes: &mut Vec<String>) -> Result<GatewaySet
             }
         }
     }
-    let mut settings: GatewaySettings = serde_json::from_value(doc).map_err(|_| Error::Config)?;
+    let mut settings: GatewaySettings = serde_json::from_value(doc).map_err(|_| INVALID)?;
     settings.classify_timeout = settings.classify_timeout.clamp(0, 60);
     settings.group_first_token = settings.group_first_token.max(0);
     settings.group_patience = settings.group_patience.clamp(-1, 240);

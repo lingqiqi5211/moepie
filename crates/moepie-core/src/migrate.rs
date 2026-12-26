@@ -15,8 +15,8 @@ pub enum Error {
     Moving,
     #[error("unsafe file or conflicting migration state")]
     Conflict,
-    #[error("unreadable legacy configuration and backup")]
-    Config,
+    #[error("invalid migration input: {0}. Check the file and its backup.")]
+    Config(&'static str),
     #[error("insufficient space for migration")]
     Space,
     #[error("the data folder must allow hard links and share a volume with its parent")]

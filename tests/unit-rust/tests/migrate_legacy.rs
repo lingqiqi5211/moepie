@@ -244,7 +244,7 @@ fn damaged_settings_use_their_backup_and_clears_keep_their_model() {
         format!(r#"{{"usageCleared":[{{"provider":"east",{more}"at":1767312000000}}]}}"#)
     };
     fs::write(&settings, clear("")).unwrap();
-    assert_eq!(job.import_legacy(true), Err(Error::Config));
+    assert_eq!(job.import_legacy(true), Err(Error::Config("settings.json")));
 
     fs::write(&settings, "broken").unwrap();
     let backup = format!("\u{feff}{}", clear(r#""model":"m","#));

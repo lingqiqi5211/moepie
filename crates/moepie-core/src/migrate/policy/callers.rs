@@ -268,7 +268,7 @@ pub(super) fn convert(
     ));
     out.files.insert(
         access::FILE_NAME.into(),
-        KeyStore::import_bytes(records).map_err(|_| Error::Config)?,
+        KeyStore::import_bytes(records).map_err(|_| Error::Config("caller-keys.json"))?,
     );
     Ok(())
 }

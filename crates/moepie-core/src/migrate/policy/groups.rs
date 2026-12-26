@@ -25,7 +25,7 @@ fn snapshot(
         &Default::default(),
         now,
     )
-    .map_err(|_| Error::Config)?;
+    .map_err(|_| Error::Config("providers.json"))?;
     Ok(Snapshot::build(
         Inputs {
             providers: Arc::new(providers),
@@ -186,7 +186,7 @@ pub(super) fn convert(
     ));
     out.files.insert(
         "groups.json".into(),
-        GroupFile::import_bytes(config).map_err(|_| Error::Config)?,
+        GroupFile::import_bytes(config).map_err(|_| Error::Config("providers.json"))?,
     );
     Ok(())
 }

@@ -67,7 +67,10 @@ fn corrupt_rules_require_a_valid_backup() {
     for broken in ["[", "null", "{}", "0"] {
         fs::write(root.join("oidc-rules.json"), broken).unwrap();
         let before = image(&root);
-        assert_eq!(job.import_legacy(false), Err(Error::Config));
+        assert_eq!(
+            job.import_legacy(false),
+            Err(Error::Config("oidc-rules.json"))
+        );
         assert_eq!(image(&root), before);
         assert!(!root.join("v2").exists());
     }

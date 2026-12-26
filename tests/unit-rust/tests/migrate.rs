@@ -284,7 +284,7 @@ fn preflight_and_stop_fail_closed() {
         fs::write(&path, "synthetic-value-one").unwrap();
         let before = image(root.parent().unwrap());
         let err = job.import_legacy(false).unwrap_err();
-        assert_eq!(err, Error::Config);
+        assert_eq!(err, Error::Config(name));
         assert!(!err.to_string().contains("synthetic"));
         assert_eq!(image(root.parent().unwrap()), before);
         fs::remove_file(path).unwrap();

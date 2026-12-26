@@ -175,7 +175,11 @@ fn damaged_gateway_settings_use_backup() {
         fs::write(root.join("settings.json"), bad).unwrap();
         let c = Control::default();
         let job = standard(&c, &env);
-        assert_eq!(job.import_legacy(true), Err(Error::Config), "{bad}");
+        assert_eq!(
+            job.import_legacy(true),
+            Err(Error::Config("settings.json")),
+            "{bad}"
+        );
         fs::write(
             root.join("settings.json.bak"),
             r#"{"Port":5301,"allowIPs":["192.0.2.1"]}"#,
@@ -271,7 +275,10 @@ fn group_envelope_case_and_duplicates() {
     let c = Control::default();
     let job = standard(&c, &env);
     fs::write(root.join("providers.json"), r#"{"groups":[],"GROUPS":[]}"#).unwrap();
-    assert_eq!(job.import_legacy(true), Err(Error::Config));
+    assert_eq!(
+        job.import_legacy(true),
+        Err(Error::Config("providers.json"))
+    );
     fs::write(root.join("providers.json.bak"),r#"{"Groups":[{"id":"mine","members":["east/a"]}],"GroupOrder":["mine"],"NoAutoGroups":true,"AutoGroupSkip":["west"]}"#).unwrap();
     let report = job.import_legacy(false).unwrap();
     assert_eq!(report.matches("Using providers.json.bak").count(), 1);
@@ -317,6 +324,24 @@ fn unrepresentable_secret_reported_privately() {
             assert!(stored[0].off);
         },
     );
+}
+#[test]
+fn damaged_file_error_names_only_the_input() {
+    for name in [
+        "providers.json",
+        "settings.json",
+        "caller-keys.json",
+        "oidc-rules.json",
+    ] {
+        let (_tmp, env) = sandbox("standard");
+        let root = env.locate().unwrap().unwrap();
+        fs::write(root.join(name), "synthetic-broken").unwrap();
+        let err = standard(&Control::default(), &env)
+            .import_legacy(true)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(name) && !err.contains("synthetic"), "{err}");
+    }
 }
 #[test]
 fn custom_wins_over_hidden() {
