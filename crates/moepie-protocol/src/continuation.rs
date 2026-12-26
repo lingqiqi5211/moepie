@@ -101,6 +101,20 @@ impl<'a> Input<'a> {
             limit,
         )
     }
+    /// Emit the reconstructed POST directly into the gateway's bounded buffer.
+    /// Stop immediately if the caller cannot admit the next chunk.
+    pub fn write_socket<E>(
+        &self,
+        items: &[Items],
+        write: impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.emit(
+            items.iter().filter(|v| v.count != 0).map(Items::bytes),
+            true,
+            None,
+            write,
+        )
+    }
     pub fn delta(&self, id: &str, total: usize, fresh: usize) -> Option<Vec<u8>> {
         if !self.store() || fresh > total {
             return None;
@@ -125,20 +139,36 @@ impl<'a> Input<'a> {
         previous: Option<&str>,
         limit: usize,
     ) -> Option<Vec<u8>> {
-        let mut out = Vec::from(&b"{\"input\":["[..]);
+        let mut out = Vec::new();
+        self.emit(items, socket, previous, |part| {
+            if part.len() > limit - out.len() {
+                return Err(());
+            }
+            out.extend_from_slice(part);
+            Ok(())
+        })
+        .ok()?;
+        Some(out)
+    }
+    fn emit<'b, E>(
+        &self,
+        items: impl Iterator<Item = &'b str>,
+        socket: bool,
+        previous: Option<&str>,
+        mut write: impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let quoted = |s: &str| serde_json::to_string(s).expect("JSON string");
+        write(br#"{"input":["#)?;
         for (i, item) in items.enumerate() {
             if i != 0 {
-                out.push(b',');
+                write(b",")?;
             }
-            if out.len() + item.len() + 2 > limit {
-                return None;
-            }
-            out.extend_from_slice(item.as_bytes());
+            write(item.as_bytes())?;
         }
-        out.push(b']');
+        write(b"]")?;
         if let Some(id) = previous {
-            out.extend_from_slice(br#","previous_response_id":"#);
-            serde_json::to_writer(&mut out, id).ok()?;
+            write(br#","previous_response_id":"#)?;
+            write(quoted(id).as_bytes())?;
         }
         for (k, v) in &self.0 {
             if matches!(k.as_str(), "input" | "previous_response_id")
@@ -146,16 +176,12 @@ impl<'a> Input<'a> {
             {
                 continue;
             }
-            out.push(b',');
-            serde_json::to_writer(&mut out, k).ok()?;
-            out.push(b':');
-            if out.len() + v.get().len() + 1 > limit {
-                return None;
-            }
-            out.extend_from_slice(v.get().as_bytes());
+            write(b",")?;
+            write(quoted(k).as_bytes())?;
+            write(b":")?;
+            write(v.get().as_bytes())?;
         }
-        out.push(b'}');
-        (out.len() <= limit).then_some(out)
+        write(b"}")
     }
 }
 

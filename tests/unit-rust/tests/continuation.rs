@@ -7,6 +7,30 @@ use std::{future::IntoFuture, net::SocketAddr, time::Duration};
 use tokio::net::TcpListener;
 
 #[test]
+fn continuation_writes_the_same_bounded_json_and_stops_at_the_first_error() {
+    use moepie_protocol::continuation::Input;
+    let q = Input::parse(br#"{"type":"response.create","generate":true,"previous_response_id":"old","input":[1,2],"a\"b":1.00}"#).unwrap();
+    let items = [q.fresh().unwrap()];
+    let expected = br#"{"input":[1,2],"a\"b":1.00}"#;
+    let mut bytes = Vec::new();
+    q.write_socket(&items, |chunk| {
+        bytes.extend_from_slice(chunk);
+        Ok::<_, ()>(())
+    })
+    .unwrap();
+    assert_eq!(bytes, expected);
+    assert_eq!(q.expand(&items, true, bytes.len()).unwrap(), expected);
+    assert!(q.expand(&items, true, bytes.len() - 1).is_none());
+    assert_eq!(q.delta("prev",2,1).unwrap(),br#"{"input":[2],"previous_response_id":"prev","a\"b":1.00,"generate":true,"type":"response.create"}"#);
+    let mut writes = 0;
+    let result = q.write_socket(&items, |_| {
+        writes += 1;
+        Err("full")
+    });
+    assert_eq!((writes, result), (1, Err("full")));
+}
+
+#[test]
 fn null_response_fields_are_empty_but_wrong_types_are_invalid() {
     use moepie_protocol::continuation::Event;
     let e:Event=serde_json::from_str(r#"{"type":"response.completed","output_index":null,"response":{"id":null,"status":null,"object":null}}"#).unwrap();
