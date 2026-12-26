@@ -13,6 +13,20 @@ fn setup_rules() -> (TestSandbox, KeyStore, Credential, Rule) {
     (h, s, k, r)
 }
 #[test]
+fn rejected_add_leaves_no_rule_files() {
+    let (h, _, _, rule) = setup_rules();
+    let mut broad = rule.clone();
+    broad.claims.insert("repository".into(), "org/*".into());
+    let mut orphan = rule;
+    orphan.key = "missing".into();
+    for (invalid, expected) in [(broad, Problem::Scope), (orphan, Problem::Parent)] {
+        assert_eq!(oidc::add(h.home(), invalid).err(), Some(expected));
+        assert!(!oidc::path(h.home()).exists());
+        assert!(!h.path("v2/oidc-rules.json.bak").exists());
+        assert!(!h.path("v2/oidc-rules.json.lock").exists());
+    }
+}
+#[test]
 fn storage_and_parent_changes() {
     let (h, s, k, r) = setup_rules();
     let root = h.home();

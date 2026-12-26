@@ -162,7 +162,11 @@ fn put(root: &Path, rows: &mut Rows, at: usize, mut rule: Rule) -> Result<Rule, 
     Ok(rule)
 }
 /// An empty id generates six random bytes encoded as twelve hex digits.
-pub fn add(root: &Path, rule: Rule) -> Result<Rule, Error> {
+pub fn add(root: &Path, mut rule: Rule) -> Result<Rule, Error> {
+    // Reject invalid input before creating a persistent lock file. `put`
+    // checks the parent again after waiting for any concurrent writer.
+    rule.defaults()?;
+    rule.compile(&parents(root)?)?;
     change(root, None, |rows| put(root, rows, rows.len(), rule))
 }
 /// The revision and slot refer to the same `read_raw` result. Preserve a
