@@ -93,6 +93,12 @@ pub(super) fn convert(
     let view = snapshot(providers, settings, config.clone())?;
     let mut names = HashSet::new();
     for (group, i) in config.groups.iter_mut().zip(indices) {
+        // Hidden entries are tombstones for generated groups. They have no
+        // membership and cannot pass the ordinary group editor's checks.
+        if group.hidden {
+            group.matched.clear();
+            continue;
+        }
         let invalid = view.pattern_report(group).iter().any(|(_, v)| v.is_err())
             || view.check(group.clone()).is_err();
         if invalid || !names.insert(group.name.to_lowercase()) {

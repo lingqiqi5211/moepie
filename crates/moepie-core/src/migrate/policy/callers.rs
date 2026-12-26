@@ -98,31 +98,42 @@ struct Seen {
 }
 struct Item<'a> {
     raw: &'a RawValue,
-    secret: String,
+    secrets: Vec<String>,
     record: Option<Record>,
 }
 impl Seen {
     fn read<'a>(&mut self, raw: &'a RawValue, links: &Links, sharing_id: &str) -> Item<'a> {
         let value = serde_json::from_str::<serde_json::Value>(raw.get()).unwrap_or_default();
-        let field = |name: &str| value.get(name).and_then(|v| v.as_str()).unwrap_or_default();
-        let id = field("id");
-        let secret = field("secret").to_owned();
-        if !self.ids.insert(id.into()) {
-            self.repeated.insert(id.into());
+        // The old Go reader also accepted case variants. Even when the
+        // strict decoder rejects a record, reserve every possible identity
+        // and credential so none can silently turn into a local placeholder.
+        let mut secrets = Vec::new();
+        let mut sharing = false;
+        for (name, v) in value.as_object().into_iter().flatten() {
+            if name.eq_ignore_ascii_case("lan") {
+                sharing |= v == true;
+            }
+            let Some(text) = v.as_str() else { continue };
+            if name.eq_ignore_ascii_case("id") {
+                sharing |= !sharing_id.is_empty() && text == sharing_id;
+                if !self.ids.insert(text.into()) {
+                    self.repeated.insert(text.into());
+                }
+            } else if name.eq_ignore_ascii_case("secret") {
+                secrets.push(text.to_owned());
+                if !self.secrets.insert(text.into()) {
+                    self.conflicts.insert(text.into());
+                }
+            }
         }
-        if !self.secrets.insert(secret.clone()) {
-            self.conflicts.insert(secret.clone());
-        }
-        if value["lan"] == true || !sharing_id.is_empty() && id == sharing_id {
-            self.sharing += 1;
-        }
+        self.sharing += usize::from(sharing);
         let record = serde_json::from_str::<Legacy>(raw.get())
             .ok()
             .and_then(|key| key.record(links, sharing_id));
         Item {
             raw,
             record,
-            secret,
+            secrets,
         }
     }
     fn unique(&self, record: &Record) -> bool {
@@ -210,7 +221,9 @@ pub(super) fn convert(
                 item.raw,
                 "ambiguous key, invalid or unknown restriction",
             );
-            records.extend(seen.deny(i, item.secret));
+            for secret in item.secrets {
+                records.extend(seen.deny(i, secret));
+            }
         }
     }
     records.extend(fallback);
