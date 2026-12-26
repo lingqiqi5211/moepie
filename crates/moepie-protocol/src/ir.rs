@@ -44,6 +44,7 @@ pub struct ToolAlias {
     pub kind: ToolKind,
 }
 
+#[derive(Clone)]
 pub struct Tool {
     pub name: String,
     pub description: String,
@@ -94,6 +95,7 @@ impl From<Content> for Part {
     }
 }
 
+#[derive(Clone)]
 pub struct CacheBoundary {
     pub ttl: Option<String>,
 }

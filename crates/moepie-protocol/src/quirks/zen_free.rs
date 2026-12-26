@@ -1,9 +1,12 @@
 //! Request and reply compatibility for OpenCode Zen's free models.
+mod events;
 mod prompt;
 mod session;
 mod shell;
 mod tools;
 mod wire;
+
+pub use events::Events;
 
 pub use prompt::{
     DEFAULT_TEMP_DIR, DEFAULT_WORKING_DIR, Date, Environment, RequestContext, apply_prompt,
@@ -28,7 +31,7 @@ const NOTE: &str = "(The model asked for a tool this session doesn't have.)";
 
 enum Binding<'a> {
     Alias(&'a str),
-    Shell(&'a str, shell::Schema<'a>),
+    Shell(&'a str, shell::Schema),
     Missing,
 }
 

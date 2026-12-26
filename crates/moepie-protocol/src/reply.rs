@@ -45,6 +45,7 @@ pub struct Translation {
     decoder: Decoder,
     encoder: Encoder,
     written: Option<crate::textcalls::Events>,
+    zen_free: Option<crate::quirks::zen_free::Events>,
 }
 
 impl Translation {
@@ -62,6 +63,7 @@ impl Translation {
             decoder: Decoder::new(upstream, client, id),
             encoder: Encoder::new(client, model, stream, id, created),
             written: None,
+            zen_free: None,
         }
     }
 
@@ -77,9 +79,21 @@ impl Translation {
         self
     }
 
+    pub fn with_zen_free(mut self, zen_free: crate::quirks::zen_free::Events) -> Self {
+        self.zen_free = Some(zen_free);
+        self
+    }
+
     fn release(&mut self, out: &mut Vec<u8>) {
-        if let Some(t) = &mut self.written {
-            let _ = self.encoder.write(t.release(), out);
+        let mut events = match &mut self.written {
+            Some(t) => t.release(),
+            None => Vec::new(),
+        };
+        if let Some(z) = &mut self.zen_free {
+            events = z.release(events);
+        }
+        if !events.is_empty() {
+            let _ = self.encoder.write(events, out);
         }
     }
 
@@ -158,6 +172,9 @@ impl Translation {
             if let Some(t) = &mut self.written {
                 events = t.filter(events)?;
             }
+            if let Some(z) = &mut self.zen_free {
+                events = z.filter(events)?;
+            }
             self.encoder.write(events, out)?;
             Ok(self.encoder.complete)
         })?;
@@ -165,6 +182,9 @@ impl Translation {
             let mut events = self.decoder.eof()?;
             if let Some(t) = &mut self.written {
                 events = t.filter(events)?;
+            }
+            if let Some(z) = &mut self.zen_free {
+                events = z.filter(events)?;
             }
             self.encoder.write(events, out)?;
         }
@@ -176,6 +196,9 @@ impl Translation {
     pub fn write_events(&mut self, mut events: Vec<Event>, out: &mut Vec<u8>) -> Result<(), Error> {
         if let Some(t) = &mut self.written {
             events = t.filter(events)?;
+        }
+        if let Some(z) = &mut self.zen_free {
+            events = z.filter(events)?;
         }
         self.encoder.write(events, out)
     }

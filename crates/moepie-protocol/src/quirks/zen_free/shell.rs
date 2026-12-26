@@ -23,29 +23,45 @@ const FIELD: &[&str] = &[
     "$comment",
 ];
 
-pub(super) struct Schema<'a> {
-    fields: HashSet<&'a str>,
-    required: HashSet<&'a str>,
+#[derive(Clone)]
+pub(super) struct Schema {
+    fields: HashSet<&'static str>,
+    required: HashSet<&'static str>,
 }
 
-impl<'a> Schema<'a> {
-    pub(super) fn read(schema: &'a Value) -> Option<Self> {
+fn known_field(name: &str) -> Option<&'static str> {
+    match name {
+        "command" => Some("command"),
+        "description" => Some("description"),
+        "workdir" => Some("workdir"),
+        "timeout" => Some("timeout"),
+        "background" => Some("background"),
+        "run_in_background" => Some("run_in_background"),
+        _ => None,
+    }
+}
+
+impl Schema {
+    pub(super) fn read(schema: &Value) -> Option<Self> {
         if schema["type"] != "object" || !simple(schema, ROOT) {
             return None;
         }
         let mut fields = HashSet::new();
         for (name, field) in schema["properties"].as_object()? {
-            let ty = match name.as_str() {
+            let Some(canonical) = known_field(name.as_str()) else {
+                continue;
+            };
+            let ty = match canonical {
                 "command" | "description" | "workdir" => "string",
                 "timeout" if field["type"] == "number" => "number",
                 "timeout" => "integer",
                 "background" | "run_in_background" => "boolean",
-                _ => continue,
+                _ => unreachable!(),
             };
             if !simple(field, FIELD) || field["type"] != ty {
                 return None;
             }
-            fields.insert(name.as_str());
+            fields.insert(canonical);
         }
         if !fields.contains("command") {
             return None;
@@ -53,7 +69,7 @@ impl<'a> Schema<'a> {
         let mut required = HashSet::new();
         if !schema["required"].is_null() {
             for field in schema["required"].as_array()? {
-                let name = field.as_str()?;
+                let name = known_field(field.as_str()?)?;
                 if name == "workdir" || !fields.contains(name) {
                     return None;
                 }

@@ -128,6 +128,13 @@ impl Plan {
         let pairs = self.bindings();
         super::Reply::new(declared, &pairs)
     }
+
+    /// Build an owned IR event filter for streaming and whole `Translation`
+    /// replies across all upstream and client protocols.
+    pub fn events(&self, declared: &[Tool]) -> Option<super::Events> {
+        let pairs = self.bindings();
+        super::Events::new(declared, &pairs)
+    }
 }
 
 /// Rewrite a request's tools, call history, and named tool choice to OpenCode
