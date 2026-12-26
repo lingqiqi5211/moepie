@@ -26,7 +26,7 @@ use moepie_core::{
 };
 use moepie_gateway::{
     Sockets,
-    body::room::Room,
+    body::{self, Reader, room::Room},
     guard::{Caller, Guard, Policy, allow::Destination, caller::Agents},
 };
 use reload::Owner;
@@ -164,7 +164,13 @@ impl GatewayServer {
             throttle: Default::default(),
         };
         let (publish, guard) = watch::channel(guard);
-        let routes = mount(&running, Room::for_memory(env.memory), guard);
+        let room = Room::for_memory(env.memory);
+        let reader = if live.is_some() {
+            Reader::new(room, body::LIMIT)
+        } else {
+            Reader::catalog(room)
+        };
+        let routes = mount(&running, reader, guard);
         let look = options.wsl.clone();
         let server = match Server::open(routes, options) {
             Ok(server) => server,
@@ -236,10 +242,10 @@ pub async fn serve(
 ) -> io::Result<()> {
     GatewayServer::open(runtime, env).await?.run(shutdown).await
 }
-fn mount(running: &Running, room: Arc<Room>, guard: watch::Receiver<Guard>) -> Router {
+fn mount(running: &Running, reader: Reader, guard: watch::Receiver<Guard>) -> Router {
     let restart = Restart::default()
         .routes(|parts| parts.extensions.get::<Caller>().is_some_and(|c| c.local));
-    moepie_gateway::guarded_routes(running.gateway.clone(), room, restart, guard)
+    moepie_gateway::guarded_routes(running.gateway.clone(), reader, restart, guard)
         .layer(middleware::from_fn(destination))
 }
 async fn load_tls(env: &Environment) -> io::Result<Option<Arc<Tls>>> {

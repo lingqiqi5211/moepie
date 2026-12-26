@@ -86,7 +86,8 @@ async fn socket_destination_and_peer_are_both_required_for_guest_access() {
     let host = Running::from_catalog(Default::default(), options.sockets.clone()).unwrap();
     // Allow wire growth and admission headroom while the first lease is held.
     let room = Room::new(1 << 20, 8 << 20);
-    let routes = mount(&host, room.clone(), guard).layer(middleware::from_fn(guest));
+    let routes =
+        mount(&host, Reader::catalog(room.clone()), guard).layer(middleware::from_fn(guest));
     let server = Server::open(routes, options).unwrap();
     let at = server.handle().address().unwrap();
     assert!(!matches!(at.port(), 3425 | 3430));

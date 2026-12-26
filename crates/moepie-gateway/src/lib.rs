@@ -112,7 +112,7 @@ pub fn routes(state: Gateway) -> Router {
     };
     guarded_routes(
         state,
-        body::room::Room::for_memory(0),
+        body::Reader::catalog(body::room::Room::for_memory(0)),
         Router::new(),
         tokio::sync::watch::channel(guard).1,
     )
@@ -122,11 +122,10 @@ pub fn routes(state: Gateway) -> Router {
 #[doc(hidden)]
 pub fn guarded_routes(
     state: Gateway,
-    room: std::sync::Arc<body::room::Room>,
+    reader: body::Reader,
     additional: Router,
     guard: tokio::sync::watch::Receiver<guard::Guard>,
 ) -> Router {
-    let reader = body::Reader::new(room, body::LIMIT);
     let app = models(reader)
         .method_not_allowed_fallback(missing)
         .fallback(missing)

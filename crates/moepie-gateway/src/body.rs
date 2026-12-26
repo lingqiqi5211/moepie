@@ -243,12 +243,22 @@ fn accepts(h: &HeaderMap, guarded: bool) -> bool {
 pub struct Reader {
     room: Arc<Room>,
     limit: usize,
+    require_browser_json: bool,
 }
 impl Reader {
     pub fn new(room: Arc<Room>, limit: usize) -> Self {
         Self {
             room,
             limit: limit.min(LIMIT),
+            require_browser_json: false,
+        }
+    }
+    /// The standalone catalog has no saved browser policy or managed keys.
+    /// Its documented CLI contract requires JSON for any browser request.
+    pub fn catalog(room: Arc<Room>) -> Self {
+        Self {
+            require_browser_json: true,
+            ..Self::new(room, LIMIT)
         }
     }
     pub async fn read(&self, headers: &mut HeaderMap, body: Body) -> Result<Bytes, Error> {
@@ -316,7 +326,7 @@ impl Reader {
     pub(crate) async fn prepare(&self, req: Request) -> Result<(Request, Bytes), Error> {
         if !accepts(
             req.headers(),
-            req.extensions().get::<crate::guard::Caller>().is_some(),
+            !self.require_browser_json && req.extensions().get::<crate::guard::Caller>().is_some(),
         ) {
             return Err(Error::Unsupported);
         }
