@@ -5,13 +5,15 @@ fn three_logins(p: &mut [ProviderSettings]) {
     p[0].add_key("a3", None).unwrap();
 }
 #[tokio::test]
-async fn unlisted_after_learned_effort_skip() {
+async fn unlisted_after_last_listed_effort_fallback_is_asked() {
     use moepie_core::access::{FILE_NAME, KeyStore, NewKey};
     let unsupported = (
         400,
         "Unsupported value: 'high' is not supported. Supported values are: 'low', 'medium'.",
     );
-    let mut r = Rig::configured(&[unsupported, MISS, OK], three_logins, false).await;
+    // The second login's plan may have changed. After a1 misses, no
+    // eligible listed peer remains, so ask a2 before expanding to a3.
+    let mut r = Rig::configured(&[unsupported, MISS, MISS, OK], three_logins, false).await;
     let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();
     let key = keys.add("second", NewKey::Generated).unwrap();
     let mut who = keys.check(key.secret(), SystemClock.now()).unwrap();
@@ -33,7 +35,7 @@ async fn unlisted_after_learned_effort_skip() {
     assert_eq!(first.status(), 400);
     assert_eq!(r.keys(), ["a2"]);
     let next = r.post(CHAT, input).await;
-    assert_eq!(r.keys(), ["a2", "a1", "a3"]);
+    assert_eq!(r.keys(), ["a2", "a1", "a2", "a3"]);
     assert_eq!(next.status(), 200);
 }
 
