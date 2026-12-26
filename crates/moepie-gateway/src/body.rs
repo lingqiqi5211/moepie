@@ -228,7 +228,9 @@ fn accepts(h: &HeaderMap, guarded: bool) -> bool {
         return false;
     };
     let mime = raw.map(media_type);
-    if mime.as_deref() == Some("application/json") {
+    if mime.as_deref() == Some("application/json")
+        || guarded && matches!(mime.as_deref(), Some("" | "text/json"))
+    {
         return true;
     }
     (guarded
@@ -346,13 +348,17 @@ impl Reader {
         Ok(wire)
     }
     pub(crate) async fn prepare(&self, req: Request) -> Result<(Request, Bytes), Error> {
-        if !accepts(
-            req.headers(),
-            !self.require_browser_json && req.extensions().get::<crate::guard::Caller>().is_some(),
-        ) {
+        let guarded =
+            !self.require_browser_json && req.extensions().get::<crate::guard::Caller>().is_some();
+        if !accepts(req.headers(), guarded) {
             return Err(Error::Unsupported);
         }
         let (mut parts, body) = req.into_parts();
+        if guarded
+            && header(&parts.headers, "content-encoding")?.is_some_and(|v| v.trim().is_empty())
+        {
+            parts.headers.remove("content-encoding");
+        }
         let bytes = self.read(&mut parts.headers, body).await?;
         Ok((Request::from_parts(parts, Body::from(bytes.clone())), bytes))
     }

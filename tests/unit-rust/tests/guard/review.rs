@@ -431,6 +431,53 @@ fn block_worker() -> (std::sync::mpsc::Sender<()>, tokio::task::JoinHandle<()>) 
     (release, gate)
 }
 
+#[tokio::test]
+async fn deny_peer_before_query_errors() {
+    let (_home, mut g) = setup();
+    for path in ["/me?key=x", "/v1/magpie/me?key=x", "/?key=x&key=y"] {
+        policy(&mut g).shared = false;
+        assert_eq!(status(&g, &mut request(LAN, path, &[])).await, 403);
+        policy(&mut g).shared = true;
+        policy(&mut g).allow = Allow::new(None, "192.0.2.10");
+        assert_eq!(status(&g, &mut request(LAN, path, &[])).await, 403);
+        policy(&mut g).allow = Allow::new(Some(&[]), "");
+        assert_eq!(status(&g, &mut request(LAN, path, &[])).await, 400);
+    }
+}
+
+#[tokio::test]
+async fn consume_every_guest_proof_but_keep_other_keys() {
+    let (home, mut g) = setup();
+    let key = WslKey::provision(home.home()).unwrap();
+    policy(&mut g).shared = false;
+    policy(&mut g).wsl = Some(Wsl::new(
+        WslKey::load(home.home()).unwrap().unwrap(),
+        &["172.17.32.1/20"],
+        vec![],
+    ));
+    let guest = |extra: &str| {
+        let mut r = request(
+            "172.17.38.240",
+            "/",
+            &[
+                ("authorization", &format!("Bearer {key}-cli")),
+                ("x-api-key", &key),
+                ("x-goog-api-key", extra),
+            ],
+        );
+        r.extensions_mut().insert(Destination(ip("172.17.32.1")));
+        r
+    };
+    let mut r = guest(GOOD);
+    assert_eq!(status(&g, &mut r).await, 200);
+    assert_eq!(caller(&r).who.as_ref().unwrap().key_name, "test");
+    std::fs::write(home.path("keys.json"), b"broken").unwrap();
+    let mut r = guest(&key);
+    assert_eq!(status(&g, &mut r).await, 200);
+    assert_eq!(caller(&r).agent, "codex");
+    assert_eq!(status(&g, &mut guest("other")).await, 503);
+}
+
 #[test]
 fn concurrent_hits_never_wait_for_an_unpolled_success() {
     single_worker().block_on(async {

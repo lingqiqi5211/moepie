@@ -75,11 +75,11 @@ pub(super) async fn upgrade(
         return chat::post_only().await;
     }
     let Some(Extension(replay)) = replay else {
-        return StatusCode::FORBIDDEN.into_response();
+        return crate::error(StatusCode::FORBIDDEN, "gateway access denied");
     };
     let mut phase = g.sockets.0.subscribe();
     if *phase.borrow() != Phase::Serving {
-        return (StatusCode::SERVICE_UNAVAILABLE, RESTART).into_response();
+        return crate::error(StatusCode::SERVICE_UNAVAILABLE, RESTART);
     }
     if let Some(origin) = headers.get(ORIGIN) {
         let authority = origin
@@ -90,12 +90,15 @@ pub(super) async fn upgrade(
         if !headers.get(HOST).is_some_and(|host| {
             authority.is_some_and(|a| host.as_bytes().eq_ignore_ascii_case(a.as_bytes()))
         }) {
-            return StatusCode::FORBIDDEN.into_response();
+            return crate::error(
+                StatusCode::FORBIDDEN,
+                "WebSocket origin does not match the gateway",
+            );
         }
     }
     let ws = match ws {
         Ok(ws) => ws,
-        Err(e) => return e.into_response(),
+        Err(e) => return crate::error(e.status(), "invalid WebSocket handshake"),
     };
     ws.max_message_size(BODY_LIMIT)
         .max_frame_size(BODY_LIMIT)

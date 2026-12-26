@@ -137,43 +137,20 @@ impl IntoResponse for Error {
 }
 impl Error {
     fn reply(self, client: moepie_protocol::Protocol) -> Response {
-        let (status, kind, message) = match self {
-            Self::Forbidden => (
-                StatusCode::FORBIDDEN,
-                "permission_error",
-                "gateway access denied",
-            ),
-            Self::BadRequest => (
-                StatusCode::BAD_REQUEST,
-                "invalid_request_error",
-                "send the gateway key in a header",
-            ),
-            Self::Unauthorized => (
-                StatusCode::UNAUTHORIZED,
-                "authentication_error",
-                "send an enabled gateway key",
-            ),
+        let (status, message) = match self {
+            Self::Forbidden => (StatusCode::FORBIDDEN, "gateway access denied"),
+            Self::BadRequest => (StatusCode::BAD_REQUEST, "send the gateway key in a header"),
+            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "send an enabled gateway key"),
             Self::Throttled(_) => (
                 StatusCode::TOO_MANY_REQUESTS,
-                "rate_limit_error",
                 "too many failed authentications",
             ),
             Self::Unavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
-                "server_error",
                 "gateway key check unavailable",
             ),
         };
-        let mut reply = crate::rejection(
-            status,
-            crate::ErrorDetail {
-                code: None,
-                kind: kind.into(),
-                message: message.into(),
-                param: None,
-            },
-            client,
-        );
+        let mut reply = crate::failure(status, message, client);
         if let Self::Throttled(wait) = self {
             reply.headers_mut().insert("retry-after", wait.into());
         }
@@ -254,25 +231,30 @@ impl Guard {
     #[doc(hidden)]
     pub async fn authorize(&self, req: &mut Request) -> Result<origin::Cors, Error> {
         let policy = &self.policy;
-        let mut source = policy.source(req)?;
-        let page = Check::inspect(req.uri(), req.headers(), policy)?;
+        // Inspect the original authority before rewriting the path. Format
+        // even an early denial using the protocol of the rewritten route.
+        let page = Check::inspect(req.uri(), req.headers(), policy);
         let path_agent = policy.agents.take_path(req.uri_mut())?;
+        let page = page?;
+        let mut source = policy.source(req)?;
         let caller::Credentials {
             mut keys,
             mut bearer_jwt,
             local_placeholder,
+            bad_query,
         } = caller::credentials(req)?;
         let wsl = source.wsl.and_then(|dest| {
-            let (slot, agent) = policy.wsl.as_ref()?.agent(source.peer, dest, &keys)?;
-            let hint = agent.to_owned();
-            // This slot proved the socket's origin. Never offer it to the key store.
-            bearer_jwt &= slot != 0;
-            keys.remove(slot);
-            Some(hint)
+            policy
+                .wsl
+                .as_ref()?
+                .consume(source.peer, dest, &mut keys, &mut bearer_jwt)
         });
         source.local |= wsl.is_some();
         if !source.local && !policy.permits(source.peer).await {
             return Err(Error::Forbidden);
+        }
+        if bad_query {
+            return Err(Error::BadRequest);
         }
         let public = !source.local && public_page(req);
         let oidc = exchange(req);

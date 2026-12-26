@@ -227,12 +227,13 @@ impl Wsl {
             via: via.into_iter().map(|addr| addr.to_canonical()).collect(),
         }
     }
-    pub(super) fn agent<'a>(
+    pub(super) fn consume(
         &self,
         peer: IpAddr,
         dest: Destination,
-        keys: &'a [String],
-    ) -> Option<(usize, &'a str)> {
+        keys: &mut Vec<String>,
+        bearer_jwt: &mut bool,
+    ) -> Option<String> {
         let local = dest.0.to_canonical();
         if local.is_loopback() || local.is_unspecified() || peer.is_loopback() {
             return None;
@@ -246,8 +247,17 @@ impl Wsl {
         {
             return None;
         }
-        keys.iter()
-            .enumerate()
-            .find_map(|(i, v)| self.key.token(v).map(|agent| (i, agent)))
+        let mut hint = None;
+        let mut slot = 0;
+        keys.retain(|value| {
+            slot += 1;
+            let Some(agent) = self.key.token(value) else {
+                return true;
+            };
+            *bearer_jwt &= slot != 1;
+            hint.get_or_insert_with(|| agent.to_owned());
+            false
+        });
+        hint
     }
 }

@@ -242,6 +242,7 @@ fn jwt(value: &str) -> bool {
 pub(super) struct Credentials {
     pub keys: Vec<String>,
     pub bearer_jwt: bool,
+    pub bad_query: bool,
     pub local_placeholder: bool,
 }
 
@@ -272,6 +273,7 @@ pub(super) fn credentials(req: &mut Request) -> Result<Credentials, Error> {
             }
         }
     }
+    let mut bad_query = false;
     if let Some(raw) = req.uri().query() {
         let mut keep = Vec::new();
         let mut found = false;
@@ -280,7 +282,10 @@ pub(super) fn credentials(req: &mut Request) -> Result<Credentials, Error> {
                 && name == "key"
             {
                 if found || matches!(req.uri().path(), "/me" | "/v1/magpie/me") {
-                    return Err(Error::BadRequest);
+                    // Never collect unbounded duplicate credentials. The guard
+                    // reports this error only to an admitted source.
+                    bad_query = true;
+                    continue;
                 }
                 found = true;
                 if v.trim().is_empty() {
@@ -302,6 +307,7 @@ pub(super) fn credentials(req: &mut Request) -> Result<Credentials, Error> {
         }
     }
     Ok(Credentials {
+        bad_query,
         keys,
         bearer_jwt,
         local_placeholder,

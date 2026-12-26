@@ -536,6 +536,38 @@ async fn custom_socket_host_only_needs_trust_for_browser_requests() {
 }
 
 #[tokio::test]
+async fn refused_handshakes_are_json() {
+    let f = Fixture::start().await;
+    for (case, status, kind) in [
+        ("malformed", 400, "invalid_request_error"),
+        ("foreign", 403, "permission_error"),
+        ("drain", 503, "api_error"),
+    ] {
+        let mut request = f.url.as_str().into_client_request().unwrap();
+        match case {
+            "foreign" => {
+                request
+                    .headers_mut()
+                    .insert("origin", "http://localhost:1".parse().unwrap());
+            }
+            "malformed" => {
+                request
+                    .headers_mut()
+                    .insert("sec-websocket-version", "12".parse().unwrap());
+            }
+            _ => f.sockets.drain(),
+        }
+        let Err(Error::Http(r)) = within(connect_async(request)).await else {
+            panic!("expected rejection")
+        };
+        assert_eq!(r.status(), status);
+        assert_eq!(r.headers()["content-type"], "application/json");
+        let v: Value = serde_json::from_slice(r.body().as_ref().unwrap()).unwrap();
+        assert_eq!(v["error"]["type"], kind);
+    }
+}
+
+#[tokio::test]
 async fn guards_message_limits_and_last_two_warmups() {
     let f = Fixture::start().await;
     let mut req = f.url.as_str().into_client_request().unwrap();

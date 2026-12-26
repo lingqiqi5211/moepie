@@ -16,6 +16,8 @@ use reqwest::{Client, Method, RequestBuilder};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle, time::timeout};
 
+#[path = "assembly/boundary.rs"]
+mod boundary;
 #[path = "assembly/caller.rs"]
 mod caller;
 #[path = "assembly/drain.rs"]
