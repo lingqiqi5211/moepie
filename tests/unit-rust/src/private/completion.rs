@@ -36,7 +36,7 @@ async fn relay(input: String, width: usize) -> Usage {
         response.into(),
         &ask,
         Protocol::Chat,
-        (tools, Default::default()),
+        (tools, Default::default(), None),
         provider,
     )
     .await

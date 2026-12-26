@@ -270,6 +270,73 @@ fn zen_free_headers_strip_agent_identity_and_leave_others_untouched() {
     .unwrap();
     assert_eq!(relay_req.headers()["originator"], "codex_cli_rs");
     assert!(!relay_req.headers().contains_key("x-opencode-client"));
+
+    // Catalog zero-cost model without `-free` suffix uses the single `zen_free` decision
+    // and per-caller-key isolated session tables.
+    let zero_rules = moepie_protocol::quirks::Rules::new("opencode.ai", "opencode", "alpha-zero");
+    let sessions = crate::zen_free::Sessions::default();
+    let mut claude_with_session = claude.clone();
+    claude_with_session.insert("x-session-id", "shared-conv".parse().unwrap());
+    let req_a = vendor::headers_with(
+        c.post("https://opencode.ai/inference/anthropic/v1/messages"),
+        zero_rules,
+        &claude_with_session,
+        Protocol::Messages,
+        vendor::HeaderContext {
+            key: Some("public"),
+            body: b"{}",
+            seed_body: b"{}",
+            zen_free: true,
+            sessions: Some((&sessions, "key-a", 1_790_000_000_000)),
+        },
+    )
+    .build()
+    .unwrap();
+    let req_a2 = vendor::headers_with(
+        c.post("https://opencode.ai/inference/anthropic/v1/messages"),
+        zero_rules,
+        &claude_with_session,
+        Protocol::Messages,
+        vendor::HeaderContext {
+            key: Some("public"),
+            body: b"{}",
+            seed_body: b"{}",
+            zen_free: true,
+            sessions: Some((&sessions, "key-a", 1_790_000_000_100)),
+        },
+    )
+    .build()
+    .unwrap();
+    let req_b = vendor::headers_with(
+        c.post("https://opencode.ai/inference/anthropic/v1/messages"),
+        zero_rules,
+        &claude_with_session,
+        Protocol::Messages,
+        vendor::HeaderContext {
+            key: Some("public"),
+            body: b"{}",
+            seed_body: b"{}",
+            zen_free: true,
+            sessions: Some((&sessions, "key-b", 1_790_000_000_000)),
+        },
+    )
+    .build()
+    .unwrap();
+    assert!(!req_a.headers().contains_key("x-app"));
+    assert!(!req_a.headers().contains_key("x-stainless-lang"));
+    let ses_a = req_a.headers()["x-opencode-session-id"].to_str().unwrap();
+    let ses_a2 = req_a2.headers()["x-opencode-session-id"].to_str().unwrap();
+    let ses_b = req_b.headers()["x-opencode-session-id"].to_str().unwrap();
+    assert!(moepie_protocol::quirks::zen_free::is_real_session(ses_a));
+    assert!(moepie_protocol::quirks::zen_free::is_real_session(ses_b));
+    assert_eq!(ses_a, ses_a2);
+    assert_ne!(ses_a, ses_b);
+    let b3_a = req_a.headers()["b3"].to_str().unwrap();
+    let b3_a2 = req_a2.headers()["b3"].to_str().unwrap();
+    let b3_b = req_b.headers()["b3"].to_str().unwrap();
+    assert_eq!(&b3_a[..32], &b3_a2[..32]);
+    assert_ne!(&b3_a[33..49], &b3_a2[33..49]);
+    assert_ne!(&b3_a[..32], &b3_b[..32]);
 }
 
 #[tokio::test(flavor = "current_thread")]
