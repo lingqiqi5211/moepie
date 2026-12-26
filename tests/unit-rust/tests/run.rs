@@ -252,8 +252,11 @@ impl Rig {
             let step = steps.lock().unwrap().pop_front().unwrap_or(OK);
             async move {
                 if step.0 == 8 {
-                    tokio::time::advance(Duration::from_secs(11)).await;
-                    return reply((503, "back later"));
+                    // Before the first comment, but 2 + 239 exceeds the Responses quiet limit.
+                    tokio::time::advance(Duration::from_secs(2)).await;
+                    let mut response = reply((503, "back later"));
+                    response.headers_mut().insert("retry-after", 239.into());
+                    return response;
                 }
                 if step.0 == 9 {
                     tokio::time::sleep(Duration::from_secs(1)).await;
