@@ -9,6 +9,8 @@ use moepie_core::{
     catalog::Entry,
     clock::{TimeZone, Timestamp},
     gateway_settings::GatewaySettings,
+    outage::Vendor,
+    providers::Provider,
 };
 use moepie_protocol::{
     Protocol,
@@ -62,10 +64,15 @@ pub(crate) fn facts(entry: Option<&Entry>, settings: &GatewaySettings) -> Catalo
     }
 }
 
-pub(crate) fn disabled(protocol: Protocol) -> Box<Response> {
+pub(crate) fn disabled(provider: &Provider, protocol: Protocol) -> Box<Response> {
+    let message = if provider.hide_identity {
+        "this model is temporarily not supported"
+    } else {
+        "OpenCode Zen free models are temporarily not supported"
+    };
     Box::new(crate::failure(
         StatusCode::NOT_IMPLEMENTED,
-        "OpenCode Zen free models are temporarily not supported",
+        message,
         protocol,
     ))
 }
@@ -186,11 +193,14 @@ fn random_bytes<const N: usize>() -> [u8; N] {
     out
 }
 
-pub(crate) fn is_free_limit_error(status: u16, body: &[u8]) -> bool {
-    status == 429
-        && String::from_utf8_lossy(body)
-            .to_ascii_lowercase()
-            .contains("freeusagelimiterror")
+/// Zen's own limit on free use, which another provider cannot speak for.
+pub(crate) fn is_free_limit_error(provider: &Provider, body: &str) -> bool {
+    [&provider.chat, &provider.responses, &provider.anthropic]
+        .into_iter()
+        .flatten()
+        .filter_map(|url| url.host_str())
+        .any(|host| Vendor::from_host(host) == Vendor::OpenCode)
+        && body.to_ascii_lowercase().contains("freeusagelimiterror")
 }
 
 pub(crate) fn explain_free_limit(detail: &mut ErrorDetail) {

@@ -176,6 +176,11 @@ impl Presets {
         self.rules.anonymous.get(id).map(String::as_str)
     }
 
+    /// A value anyone may send is no secret to take out of a message.
+    pub fn is_anonymous_key(&self, key: &str) -> bool {
+        self.rules.anonymous.values().any(|v| v == key)
+    }
+
     pub fn project_credentials(&self, id: &str) -> bool {
         self.rules.project_credentials.iter().any(|name| name == id)
     }

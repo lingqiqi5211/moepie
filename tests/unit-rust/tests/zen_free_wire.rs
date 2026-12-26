@@ -1981,3 +1981,165 @@ fn zen_free_events_filter_handles_stream_interleaving_and_cut() {
     assert!(names.contains(&"Read".to_owned()));
     assert!(names.contains(&"Bash".to_owned()));
 }
+
+impl Rig {
+    /// Another door to the same gateway, for a key limited to some models.
+    async fn limited(&mut self) -> String {
+        let home = moepie_unit_tests::TestSandbox::new();
+        let keys = KeyStore::create(&home.path(FILE_NAME)).unwrap();
+        let key = keys.add("limited", NewKey::Generated).unwrap();
+        let mut who = keys.check(key.secret(), self.clock.now()).unwrap();
+        who.models = vec!["*".into()];
+        assert!(who.restricted());
+        let routes = moepie_gateway::routes(self.gateway.authenticated(Arc::new(who)));
+        let (at, task) = bind_loopback(routes).await;
+        self.tasks.push(task);
+        format!("http://{at}")
+    }
+    async fn ask(&self, url: &str, path: &str, body: Value) -> (StatusCode, String) {
+        let r = self.client.post(format!("{url}{path}")).json(&body);
+        let r = r.send().await.unwrap();
+        (r.status(), r.text().await.unwrap())
+    }
+}
+fn hello(model: &str, stream: bool) -> Value {
+    json!({"model": model, "stream": stream, "max_tokens": 32,
+        "messages": [{"role": "user", "content": "hi"}]})
+}
+fn chat_events(events: &[Value]) -> Response {
+    let mut text: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+    text += "data: [DONE]\n\n";
+    ([("content-type", "text/event-stream")], text).into_response()
+}
+fn refused(kind: &str, message: &str) -> Response {
+    let body = json!({"type": "error", "error": {"type": kind, "message": message}});
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        [("content-type", "application/json"), ("retry-after", "120")],
+        body.to_string(),
+    )
+        .into_response()
+}
+
+#[tokio::test]
+async fn without_a_key_the_public_one_is_sent_and_is_no_secret() {
+    let handler: Handler =
+        Arc::new(|_, _, _| refused("FreeUsageLimitError", "The public limit is reached."));
+    let mut cfg = RigConfig::default();
+    cfg.providers[0].preset = Some("opencode-zen".into());
+    cfg.providers[0].keys.clear();
+    let rig = Rig::start(cfg, handler).await;
+    for (path, model, header, value) in [
+        (
+            "/v1/chat/completions",
+            "zen/mimo-v2.6-flash-free",
+            "authorization",
+            "Bearer public",
+        ),
+        (
+            "/v1/messages",
+            "zen/deepseek-v4.1-flash-free",
+            "x-api-key",
+            "public",
+        ),
+    ] {
+        let (status, text) = rig.ask(&rig.url, path, hello(model, false)).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{text}");
+        assert!(text.contains("The public limit is reached."), "{text}");
+        let sent = rig.take_captured();
+        assert_eq!(sent.len(), 1);
+        let bearer = sent[0].header("authorization") == Some("Bearer public");
+        assert!(
+            bearer || sent[0].header(header) == Some(value),
+            "{:?}",
+            sent[0]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_limited_key_is_never_told_the_provider() {
+    let group = json!({"groups": [{"id": "two", "routing": "order",
+        "members": ["zen/mimo-v2.6-flash-free", "zen/deepseek-v4.1-flash-free"]}]});
+    // Both rest: the plan leaves them out before the main loop sees them.
+    let handler: Handler = Arc::new(|_, _, _| refused("FreeUsageLimitError", "Free limit."));
+    let cfg = RigConfig {
+        groups_json: group.clone(),
+        ..Default::default()
+    };
+    let mut rig = Rig::start(cfg, handler.clone()).await;
+    let limited = rig.limited().await;
+    let chat = "/v1/chat/completions";
+    for turn in 0..3 {
+        let (status, text) = rig.ask(&limited, chat, hello("group/two", false)).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{turn}: {text}");
+        assert!(
+            !text.to_ascii_lowercase().contains("opencode"),
+            "{turn}: {text}"
+        );
+    }
+    let (_, text) = rig.ask(&rig.url, chat, hello("group/two", false)).await;
+    assert!(text.contains("OpenCode free tier"), "{text}");
+
+    let mut cfg = RigConfig {
+        groups_json: group,
+        ..Default::default()
+    };
+    cfg.settings.zen_free = Some(false);
+    let mut rig = Rig::start(cfg, handler).await;
+    let limited = rig.limited().await;
+    let (status, text) = rig.ask(&limited, chat, hello("group/two", false)).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{text}");
+    assert!(!text.to_ascii_lowercase().contains("opencode"), "{text}");
+}
+
+#[tokio::test]
+async fn a_limit_named_in_the_stream_is_explained_for_zen_alone() {
+    let handler: Handler = Arc::new(|_, _, _| {
+        chat_events(&[
+            json!({"id":"c","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"Some words first. "}}]}),
+            json!({"error": {"type": "FreeUsageLimitError", "message": "Free limit."}}),
+        ])
+    });
+    let rig = Rig::start(RigConfig::default(), handler).await;
+    for (model, explained) in [("zen/mimo-v2.6-flash-free", true), ("relay/gpt-x", false)] {
+        let (_, text) = rig
+            .ask(&rig.url, "/v1/chat/completions", hello(model, true))
+            .await;
+        assert!(text.contains("Free limit."), "{model}: {text}");
+        assert_eq!(
+            text.contains("OpenCode free tier"),
+            explained,
+            "{model}: {text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_tool_declared_twice_still_comes_back_under_its_name() {
+    let wire = custom_wire_name("lookup_ticket");
+    let reply = wire.clone();
+    let handler: Handler = Arc::new(move |_, _, _| messages_sse_tool_reply(&reply));
+    let rig = Rig::start(RigConfig::default(), handler).await;
+    let mut body = hello("zen/mimo-v2.6-flash-free", true);
+    let tool =
+        json!({"name": "lookup_ticket", "description": "d", "input_schema": {"type": "object"}});
+    body["tools"] = json!([tool, tool]);
+    let (status, text) = rig.ask(&rig.url, "/v1/messages", body).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(
+        text.contains("lookup_ticket") && !text.contains(&wire),
+        "{text}"
+    );
+    let sent = rig.take_captured().pop().unwrap().json();
+    let named = |t: &&Value| t["name"] == *wire || t["function"]["name"] == *wire;
+    assert_eq!(
+        sent["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(named)
+            .count(),
+        1
+    );
+}

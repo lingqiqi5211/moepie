@@ -27,6 +27,14 @@ pub(super) struct Order {
     refusals: u32,
     limit: u32,
 }
+/// A restricted key must not learn which provider rests.
+fn told(r: &Request, rest: &outage::Rest) -> outage::Rest {
+    let mut rest = rest.clone();
+    if r.g.identity.as_ref().is_some_and(|id| id.restricted()) {
+        rest.message.clear();
+    }
+    rest
+}
 impl Order {
     pub fn new(r: &Request) -> Self {
         for c in &r.plan.order {
@@ -55,7 +63,7 @@ impl Order {
                         && rest.asks_at(now) > now
                 })
                 .min_by_key(|rest| rest.asks_at(now))
-                .cloned()
+                .map(|rest| told(r, rest))
         });
         Self {
             earliest,
@@ -126,14 +134,7 @@ impl Order {
                         .get_or_insert_with(|| (status, message.to_owned()));
                     return Some(None);
                 }
-                delayed.then(|| {
-                    let mut rest = rest.clone();
-                    // A restricted key must not learn which provider rests.
-                    if r.g.identity.as_ref().is_some_and(|id| id.restricted()) {
-                        rest.message.clear();
-                    }
-                    Some(rest)
-                })
+                delayed.then(|| Some(told(r, rest)))
             });
             let Some(rest) = active else { return Some(c) };
             if let Some(rest) = rest

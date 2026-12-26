@@ -215,7 +215,10 @@ impl Provider {
             name: p.name.clone(),
             hide_identity: false,
             id: p.id.clone(),
-            key: key.map(|k| k.secret().to_owned()),
+            key: key
+                .map(ProviderKey::secret)
+                .or_else(|| p.anonymous_fallback())
+                .map(Into::into),
             chat,
             responses,
             anthropic,

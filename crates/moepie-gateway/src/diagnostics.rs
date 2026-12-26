@@ -9,7 +9,7 @@ use axum::{
     },
     response::Response,
 };
-use moepie_core::providers::Provider;
+use moepie_core::providers::{Provider, presets};
 use moepie_protocol::reply::Error;
 use serde_json::Value;
 
@@ -65,7 +65,9 @@ pub(super) fn held(
         None
     };
     let mut detail = filtered(&data.unwrap_or_default(), key, status);
-    if crate::zen_free::is_free_limit_error(status.as_u16(), &f.body) {
+    if status == StatusCode::TOO_MANY_REQUESTS
+        && crate::zen_free::is_free_limit_error(provider, &String::from_utf8_lossy(&f.body))
+    {
         crate::zen_free::explain_free_limit(&mut detail);
     }
     reject(
@@ -170,6 +172,13 @@ pub(super) fn failure(
                 if data["type"].as_str().is_none_or(|kind| kind == "error") {
                     detail.kind = error_kind(status).into();
                 }
+            }
+            if crate::zen_free::is_free_limit_error(provider, &data.to_string()) {
+                if !started {
+                    status = StatusCode::TOO_MANY_REQUESTS;
+                    detail.kind = error_kind(status).into();
+                }
+                crate::zen_free::explain_free_limit(&mut detail);
             }
             return (status, visible(provider, detail, status));
         }
@@ -315,7 +324,9 @@ fn safe_text(text: &str, key: Option<&str>) -> Option<String> {
     // JSON escapes decoded by the caller. Never guess where a cookie or a
     // password containing spaces ends.
     let text = match key {
-        Some(key) if !key.is_empty() => text.replace(key, "[redacted]"),
+        Some(key) if !key.is_empty() && !presets().is_anonymous_key(key) => {
+            text.replace(key, "[redacted]")
+        }
         _ => text.to_owned(),
     };
     let lower = text.to_ascii_lowercase();

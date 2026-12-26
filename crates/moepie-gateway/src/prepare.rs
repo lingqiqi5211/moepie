@@ -227,10 +227,18 @@ fn rewrite(
             ir.cache_key.clone_from(&opts.cache);
         }
         let zen_events = if let Some(ctx) = zen_ctx {
+            // One name can only be offered, and answered to, once.
+            let mut names = std::collections::HashSet::new();
+            ir.tools.retain(|tool| names.insert(tool.name.clone()));
             let original = ir.tools.clone();
-            rules
-                .prepare_zen_free(&mut ir, dest, ctx)
-                .and_then(|plan| plan.events(&original))
+            match rules.prepare_zen_free(&mut ir, dest, ctx) {
+                None => None,
+                // Sent without it, the reply would name tools nobody declared.
+                Some(plan) => match plan.events(&original) {
+                    None => return error(StatusCode::BAD_REQUEST, "invalid tool definition"),
+                    events => events,
+                },
+            }
         } else {
             rules.prepare(&mut ir, dest);
             None
@@ -385,7 +393,7 @@ pub(super) fn prepare<'a>(
     })?;
     let zen_free = e.rules.is_zen_free(e.url.path(), opts.zen.zero_cost);
     if zen_free && !opts.zen.enabled {
-        return Err(crate::zen_free::disabled(ask.protocol));
+        return Err(crate::zen_free::disabled(&model.provider, ask.protocol));
     }
     let now = g.services().clock.now();
     let zen_ctx = zen_free.then(|| crate::zen_free::context(e.url.path(), &opts.zen, now));
