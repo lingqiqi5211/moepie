@@ -120,7 +120,8 @@ fn reply((code, text): Step) -> Response {
         body,
     )
         .into_response();
-    if code == 429 {
+    // The 0.1.17 fallback fixture sends a bare rate limit without a reset.
+    if code == 429 && text != "slow down" {
         r.headers_mut().insert("retry-after", 18000.into());
     }
     r

@@ -460,6 +460,53 @@ async fn native_chat_releases_a_large_prefix_and_accounts_for_late_usage() {
     db.close().unwrap();
 }
 
+// Replay baseline/policy.rs through a provider snapshot. The explicit CLI
+// fixture format does not accept provider fallback settings.
+#[tokio::test]
+async fn provider_fallback_matches_the_ten_reference_statuses() {
+    for step in [
+        (400, "messages: field required"),
+        (401, "invalid api key"),
+        (402, "Insufficient Balance"),
+        (403, "您的套餐额度已用完"),
+        (404, "Model not found"),
+        (429, "slow down"),
+        (500, "Internal server error"),
+        (502, "bad gateway"),
+        (503, "overloaded"),
+        (529, "overloaded"),
+    ] {
+        let r = Rig::configured(
+            &[step, OK, OK],
+            |p| {
+                p[0].keys.truncate(1);
+                setting(&mut p[0], "fallback", json!(["b/n"]));
+            },
+            false,
+        )
+        .await;
+        let reply = r.post(CHAT, request("a/m")).await;
+        if step.0 == 400 {
+            assert_eq!(reply.status(), 400);
+            assert!(reply.text().await.unwrap().contains(step.1));
+            assert_eq!(r.keys(), ["a1"]);
+        } else {
+            assert_eq!(reply.status(), 200, "{step:?} {:?}", r.keys());
+            assert_eq!(reply.json::<Value>().await.unwrap()["model"], "a/m");
+            assert_eq!(r.keys(), ["a1", "b1"], "{step:?}");
+            let seen = r.seen.lock().unwrap();
+            assert_eq!(seen[0].1["model"], "m");
+            assert_eq!(seen[1].1["model"], "n");
+        }
+        if step.0 == 429 {
+            let next = r.post(CHAT, request("a/m")).await;
+            assert_eq!(next.json::<Value>().await.unwrap()["model"], "a/m");
+            assert_eq!(r.keys(), ["a1", "b1", "b1"]);
+        }
+        r.idle();
+    }
+}
+
 #[tokio::test]
 async fn native_chat_preserves_an_oversized_rejection_before_quota() {
     let r = Rig::new(&[(3, ""), QUOTA]).await;
