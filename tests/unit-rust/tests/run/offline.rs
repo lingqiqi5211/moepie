@@ -73,11 +73,10 @@ async fn offline_rests_nobody_and_rechecks_after_five_seconds() {
         ..Default::default()
     });
     let r = rig(&link, |_| {}).await;
+    let _clock = frozen();
     for seconds in [0, 4, 1] {
         if seconds > 0 {
-            tokio::time::pause();
             tokio::time::advance(Duration::from_secs(seconds)).await;
-            tokio::time::resume();
         }
         let reply = r.post(CHAT, request("group/keep")).await;
         assert_eq!(reply.status(), 502);
@@ -113,10 +112,15 @@ async fn no_interface_still_fails_over_but_an_answer_suppresses_probes() {
     );
     assert!(link.probes.lock().unwrap().is_empty());
     assert!(!r.resting(0));
-    tokio::time::pause();
+    // A second lane keeps the last-lane retries from straddling the 15 s boundary.
+    let _clock = frozen();
     tokio::time::advance(Duration::from_secs(14)).await;
-    tokio::time::resume();
-    assert_eq!(r.post(CHAT, request("a/m")).await.status(), 502);
+    link.replies
+        .lock()
+        .unwrap()
+        .extend([Err(NetworkError::Connect), Ok(OK)]);
+    assert_eq!(r.post(CHAT, request("group/team")).await.status(), 200);
+    assert_eq!(cases::route(&r).tries.len(), 2);
     assert!(r.resting(0));
     assert_eq!(link.checks.load(Ordering::Relaxed), 1);
 }
@@ -134,7 +138,12 @@ async fn reachable_peer_or_no_eligible_peer_does_not_excuse_a_failure() {
             }
         })
         .await;
-        assert_eq!(r.post(CHAT, request("a/m")).await.status(), 502);
+        link.replies
+            .lock()
+            .unwrap()
+            .extend([Err(NetworkError::Connect), Ok(OK)]);
+        assert_eq!(r.post(CHAT, request("group/team")).await.status(), 200);
+        assert_eq!(cases::route(&r).tries.len(), 2);
         assert!(r.resting(0));
         assert_eq!(link.probes.lock().unwrap().len(), usize::from(!proxy));
     }
@@ -142,10 +151,11 @@ async fn reachable_peer_or_no_eligible_peer_does_not_excuse_a_failure() {
 #[tokio::test]
 async fn proxy_failure_and_http_502_are_not_local_disconnects() {
     let link = Arc::new(Link::default());
-    link.replies
-        .lock()
-        .unwrap()
-        .extend([Err(NetworkError::Proxy), Ok((502, "dial tcp refused"))]);
+    link.replies.lock().unwrap().extend([
+        Err(NetworkError::Proxy),
+        Ok((502, "dial tcp refused")),
+        Ok(OK),
+    ]);
     let r = rig(&link, |_| {}).await;
     assert_eq!(r.post(CHAT, request("a/m")).await.status(), 502);
     assert!(!r.resting(0));
@@ -153,7 +163,10 @@ async fn proxy_failure_and_http_502_are_not_local_disconnects() {
         cases::route(&r).tries[0].result.fail,
         Some(Failure::Transport)
     );
-    assert_eq!(r.post(CHAT, request("a/m")).await.status(), 502);
+    assert_eq!(r.post(CHAT, request("group/team")).await.status(), 200);
+    let route = cases::route(&r);
+    assert_eq!(route.tries.len(), 2);
+    assert_eq!(route.tries[0].result.status, 502);
     assert!(r.resting(0));
     assert_eq!(link.checks.load(Ordering::Relaxed), 0);
 }
