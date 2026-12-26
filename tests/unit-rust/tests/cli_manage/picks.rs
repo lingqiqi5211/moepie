@@ -1,5 +1,5 @@
 use super::*;
-use moepie_core::catalog::{Discovery, Live, LiveCache, Model, Refresh};
+use moepie_core::catalog::{Discovery, Live, LiveCache, Model, Refresh, RefreshInput};
 
 fn live(ids: &[&str]) -> Live {
     Live {
@@ -80,12 +80,12 @@ fn none_stays_empty_after_delisted_models_return() {
         ..Default::default()
     };
     let next = refresh
-        .preview(
-            providers(&s).snapshot().get("relay").unwrap(),
-            Some(&live(&["a"])),
-            &Default::default(),
-            &Default::default(),
-        )
+        .preview(RefreshInput {
+            source: providers(&s).snapshot().get("relay").unwrap(),
+            old: Some(&live(&["a"])),
+            prefs: &Default::default(),
+            db: &Default::default(),
+        })
         .unwrap();
     assert!(next.models.is_empty());
 }

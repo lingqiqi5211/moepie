@@ -1,6 +1,8 @@
 //! Validate model overrides against the original offering, before applying
 //! user effort limits. Nothing here opens a writable store.
-use super::{Discovery, Entry, Listing, Live, Metadata, Preferences, levels::LEVELS};
+use super::{
+    Discovery, Entry, Listing, ListingSource, Live, Metadata, Preferences, levels::LEVELS,
+};
 use crate::{clock::Timestamp, providers::ProviderSettings};
 use std::collections::BTreeMap;
 
@@ -19,13 +21,17 @@ impl ModelSource<'_> {
         prefs: &Preferences,
     ) -> Result<Vec<String>, serde_json::Error> {
         let d = Discovery::read(p)?;
-        Ok(
-            Listing::build(p, &d, prefs, self.metadata, self.live, self.now)
-                .exposed
-                .iter()
-                .map(|e| e.model.id.clone())
-                .collect(),
-        )
+        let source = ListingSource {
+            p,
+            d: &d,
+            prefs,
+            db: self.metadata,
+        };
+        Ok(Listing::build(source, self.live, self.now)
+            .exposed
+            .iter()
+            .map(|e| e.model.id.clone())
+            .collect())
     }
 }
 
@@ -42,7 +48,13 @@ impl Offering {
     ) -> Result<Self, &'static str> {
         let d = Discovery::read(p).map_err(|_| "Invalid provider model configuration")?;
         let lookup = |prefs: &Preferences| {
-            let list = Listing::build(p, &d, prefs, source.metadata, source.live, source.now);
+            let input = ListingSource {
+                p,
+                d: &d,
+                prefs,
+                db: source.metadata,
+            };
+            let list = Listing::build(input, source.live, source.now);
             list.available
                 .iter()
                 .chain(&list.exposed)

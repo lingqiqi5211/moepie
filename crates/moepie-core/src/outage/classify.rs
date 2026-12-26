@@ -508,7 +508,12 @@ pub fn classify(
     };
     // No wait brings a sign-in back. The account is passed over until it has one.
     let rest = if why != Auth && matches!(class, FailureClass::Account | FailureClass::Model) {
-        backoff::plan(target, &reply, options, history, &b, why, &message)
+        let classified = backoff::Classified {
+            body: &b,
+            reason: why,
+            message: &message,
+        };
+        backoff::plan(target, &reply, options, history, classified)
     } else {
         None
     };

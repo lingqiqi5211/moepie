@@ -8,7 +8,7 @@ use super::{
 use crate::failure;
 use moepie_core::{
     budget::{Account, Limit, Limits, Period, Scope},
-    catalog::{Discovery, Refresh, Schedule, refresh_interval},
+    catalog::{Discovery, Refresh, RefreshInput, Schedule, refresh_interval},
     clock::TimeZone,
     gateway_settings::Inputs,
     outage::next_reset,
@@ -259,12 +259,12 @@ fn include(ctx: &Context<'_>, p: &mut Provider, args: &[String]) -> io::Result<S
                     live,
                     ..Default::default()
                 }
-                .preview_with_additions(
-                    p,
-                    None,
-                    &input.settings.preferences,
-                    &input.sources.metadata,
-                )
+                .preview_with_additions(RefreshInput {
+                    source: p,
+                    old: None,
+                    prefs: &input.settings.preferences,
+                    db: &input.sources.metadata,
+                })
                 .map_err(error)?;
                 added = matches;
                 *p = next;

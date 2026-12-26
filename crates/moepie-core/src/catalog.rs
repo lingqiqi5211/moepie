@@ -6,7 +6,9 @@ mod decision;
 pub mod edit;
 mod schedule;
 pub use cache::{LiveCache, MetadataCache, SourcesResult};
-pub use schedule::{FIRST_LIST_CHECK, LIST_CHECK, METADATA_CHECK, Schedule, refresh_interval};
+pub use schedule::{
+    FIRST_LIST_CHECK, LIST_CHECK, METADATA_CHECK, RefreshInput, Schedule, refresh_interval,
+};
 mod facts;
 mod family;
 mod fetch;
@@ -25,6 +27,7 @@ pub(crate) use merge::decisions_only;
 mod metadata;
 mod overrides;
 pub use levels::nearest_effort;
+pub(crate) use listing::Source as ListingSource;
 pub use listing::{Live, SnapshotError};
 pub use metadata::{Metadata, MetadataError, kinds};
 mod preferences;

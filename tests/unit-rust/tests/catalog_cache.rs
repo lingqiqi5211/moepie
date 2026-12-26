@@ -3,8 +3,8 @@ mod server;
 use jiff::Timestamp;
 use moepie_core::{
     catalog::{
-        Discovery, FetchError, Fetcher, LiveCache, Metadata, MetadataCache, Preferences, Schedule,
-        refresh_interval,
+        Discovery, FetchError, Fetcher, LiveCache, Metadata, MetadataCache, Preferences,
+        RefreshInput, Schedule, refresh_interval,
     },
     providers::{ProviderFile, ProviderSettings, ProviderStore},
 };
@@ -216,8 +216,16 @@ async fn key_region_version_repair_never_updates_the_provider_base() {
         .await
         .unwrap();
     assert_eq!(r.added_version, None);
-    r.apply(&store, &p, None, &Preferences::default(), &db)
-        .unwrap();
+    r.apply(
+        &store,
+        RefreshInput {
+            source: &p,
+            old: None,
+            prefs: &Preferences::default(),
+            db: &db,
+        },
+    )
+    .unwrap();
     assert_eq!(
         store.reload().unwrap().providers[0].endpoints.chat.as_ref(),
         Some(&own)
@@ -448,10 +456,28 @@ async fn auto_include_preserves_the_bounded_implicit_selection() {
         .fetch(&p, &db, None, at(1))
         .await
         .unwrap();
-    r.apply(&file, &p, None, &prefs, &db).unwrap();
+    r.apply(
+        &file,
+        RefreshInput {
+            source: &p,
+            old: None,
+            prefs: &prefs,
+            db: &db,
+        },
+    )
+    .unwrap();
     let after = file.reload().unwrap().providers[0].clone();
     assert_eq!(after.models, ["new-x", "demo-1", "a", "b"]);
-    r.apply(&file, &after, Some(&r.live), &prefs, &db).unwrap();
+    r.apply(
+        &file,
+        RefreshInput {
+            source: &after,
+            old: Some(&r.live),
+            prefs: &prefs,
+            db: &db,
+        },
+    )
+    .unwrap();
     assert_eq!(
         after.revision(),
         file.reload().unwrap().providers[0].revision()
@@ -480,16 +506,22 @@ async fn repaired_bases_and_pick_changes_require_the_original_revision() {
     let f = Fetcher::new(&Local);
     let prefs = Preferences::default();
     let a = f.fetch(&p, &db, None, at(1)).await.unwrap();
-    a.apply(&file, &p, None, &prefs, &db).unwrap();
+    let input = |source, old| RefreshInput {
+        source,
+        old,
+        prefs: &prefs,
+        db: &db,
+    };
+    a.apply(&file, input(&p, None)).unwrap();
     let q = file.reload().unwrap().providers[0].clone();
     assert_eq!(q.endpoints.chat, Some(format!("{}/v1", s.base)));
-    assert!(a.apply(&file, &p, None, &prefs, &db).is_err());
+    assert!(a.apply(&file, input(&p, None)).is_err());
     let b = f.fetch(&q, &db, Some(&a.live), at(2)).await.unwrap();
-    b.apply(&file, &q, Some(&a.live), &prefs, &db).unwrap();
+    b.apply(&file, input(&q, Some(&a.live))).unwrap();
     let q = file.reload().unwrap().providers[0].clone();
     assert_eq!(q.models, ["new-1", "manual"]);
     let c = f.fetch(&q, &db, Some(&b.live), at(3)).await.unwrap();
-    c.apply(&file, &q, Some(&b.live), &prefs, &db).unwrap();
+    c.apply(&file, input(&q, Some(&b.live))).unwrap();
     assert_eq!(
         file.reload().unwrap().providers[0].models,
         ["manual", "first"]

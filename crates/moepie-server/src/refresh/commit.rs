@@ -1,6 +1,7 @@
 //! Commit a validated listing before applying the model delta. Only a
 //! conflicting provider edit after that commit can cause a local retry.
 use super::*;
+use moepie_core::catalog::RefreshInput;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ListError {
@@ -95,10 +96,12 @@ impl Pending<'_> {
         let apply = |p: &ProviderSettings, frame: &Frame| {
             self.result.apply(
                 file,
-                p,
-                self.old,
-                &frame.generation.settings.preferences,
-                &frame.db,
+                RefreshInput {
+                    source: p,
+                    old: self.old,
+                    prefs: &frame.generation.settings.preferences,
+                    db: &frame.db,
+                },
             )
         };
         retry_conflicts(apply(self.p, latest).map_err(Into::into), || {

@@ -4,7 +4,8 @@ mod server;
 use jiff::Timestamp;
 use moepie_core::{
     catalog::{
-        Discovery, FetchError, Fetcher, LiveCache, Metadata, MetadataCache, Preferences, Schedule,
+        Discovery, FetchError, Fetcher, LiveCache, Metadata, MetadataCache, Preferences,
+        RefreshInput, Schedule,
     },
     providers::{ProviderFile, ProviderSettings, ProviderStore},
 };
@@ -357,7 +358,15 @@ async fn repaired_sides_survive_a_partial_outage_for_one_or_many_keys() {
         let db = Metadata::default();
         let first = f.fetch(&p, &db, None, at(1)).await.unwrap();
         first
-            .apply(&store, &p, None, &Preferences::default(), &db)
+            .apply(
+                &store,
+                RefreshInput {
+                    source: &p,
+                    old: None,
+                    prefs: &Preferences::default(),
+                    db: &db,
+                },
+            )
             .unwrap();
         let p = store.reload().unwrap().providers[0].clone();
         let repaired = format!("{}/v1", s.base);

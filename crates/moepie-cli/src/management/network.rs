@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{failure, output};
 use moepie_core::{
-    catalog::{Fetcher, LiveCache, MetadataCache},
+    catalog::{Fetcher, LiveCache, MetadataCache, RefreshInput},
     providers::{ProviderSet, ProviderSettings as Provider, ProviderStore, probe::Probe},
 };
 use std::{io, time::Duration};
@@ -58,10 +58,12 @@ fn pull(ctx: &Context<'_>, p: &Provider, secs: u64) -> io::Result<String> {
         .if_current(previous.as_ref(), || {
             result.apply(
                 &file,
-                p,
-                previous.as_ref(),
-                &frame.generation.settings.preferences,
-                &db,
+                RefreshInput {
+                    source: p,
+                    old: previous.as_ref(),
+                    prefs: &frame.generation.settings.preferences,
+                    db: &db,
+                },
             )
         })
         .map_err(|e| match e {

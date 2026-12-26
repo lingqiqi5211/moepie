@@ -59,7 +59,7 @@ impl Service {
         let mut models = Vec::new();
         match self {
             Self::Ollama => {
-                for row in rows::<Ollama>(bytes, false, true)? {
+                for row in rows::<Ollama>(bytes, Envelope::Models)? {
                     if has(&row.capabilities, "decision") {
                         let id = first(row.model, row.name);
                         let fallback = if cloud || !row.remote_host.is_empty() {
@@ -77,7 +77,7 @@ impl Service {
                 }
             }
             Self::Omlx => {
-                for row in rows::<Omlx>(bytes, false, true)? {
+                for row in rows::<Omlx>(bytes, Envelope::Models)? {
                     if !row.id.is_empty()
                         && !row.is_hidden
                         && (row.model_type == "decision" || row.engine_type == "decision")
@@ -92,7 +92,7 @@ impl Service {
                 }
             }
             Self::Mlx => {
-                for row in rows::<Mlx>(bytes, true, true)? {
+                for row in rows::<Mlx>(bytes, Envelope::DataOrModels)? {
                     if has(&row.capabilities, "decisions") {
                         models.push(classifier(
                             row.id,
@@ -104,7 +104,7 @@ impl Service {
                 }
             }
             Self::Llama => {
-                for row in rows::<Llama>(bytes, true, false)? {
+                for row in rows::<Llama>(bytes, Envelope::Data)? {
                     if has(&row.architecture.output_modalities, "decisions") {
                         models.push(classifier(
                             row.id,
@@ -146,14 +146,16 @@ fn classifier(id: String, context: i64, images: Option<bool>, inputs: Vec<String
         ..Model::default()
     }
 }
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "existing local feeds accept data and models envelopes independently"
-)]
+
+enum Envelope {
+    Data,
+    Models,
+    DataOrModels,
+}
+
 fn rows<T: serde::de::DeserializeOwned>(
     bytes: &[u8],
-    data: bool,
-    models: bool,
+    envelope: Envelope,
 ) -> Result<Vec<T>, FetchError> {
     #[derive(Deserialize)]
     struct Page<T> {
@@ -165,11 +167,13 @@ fn rows<T: serde::de::DeserializeOwned>(
     if page.error.is_some_and(|e| e != "") {
         return Err(FetchError::Malformed);
     }
-    page.data
-        .filter(|_| data)
-        .or_else(|| page.models.filter(|_| models))
-        .map(|rows| rows.into_iter().flatten().collect())
-        .ok_or(FetchError::Malformed)
+    match envelope {
+        Envelope::Data => page.data,
+        Envelope::Models => page.models,
+        Envelope::DataOrModels => page.data.or(page.models),
+    }
+    .map(|rows| rows.into_iter().flatten().collect())
+    .ok_or(FetchError::Malformed)
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]

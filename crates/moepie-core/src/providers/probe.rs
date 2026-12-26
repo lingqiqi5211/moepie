@@ -5,7 +5,7 @@ use super::{
     vertex::{Vertex, VertexClient},
 };
 use crate::{
-    catalog::{Discovery, Fetcher, Listing, Outbound, Snapshot},
+    catalog::{Discovery, Fetcher, Listing, ListingSource, Outbound, Snapshot},
     clock::Timestamp,
     routes::groups,
 };
@@ -50,14 +50,13 @@ impl Probe<'_> {
             .fetch(p, db, None, self.now)
             .await
             .ok()?;
-        Some(Listing::build(
+        let source = ListingSource {
             p,
-            &options,
+            d: &options,
             prefs,
             db,
-            Some(&result.live),
-            self.now,
-        ))
+        };
+        Some(Listing::build(source, Some(&result.live), self.now))
     }
 
     pub async fn test(

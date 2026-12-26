@@ -62,7 +62,13 @@ impl Snapshot {
                 return Err(SnapshotError::Duplicate);
             }
             let d = Discovery::read(p).map_err(|_| SnapshotError::Invalid(p.id.clone()))?;
-            let listing = Listing::build(p, &d, prefs, &db, live.get(&p.id), now);
+            let source = Source {
+                p,
+                d: &d,
+                prefs,
+                db: &db,
+            };
+            let listing = Listing::build(source, live.get(&p.id), now);
             // Keep the management view even for a draft. Only ready, enabled
             // providers publish their conversation models to clients.
             if p.enabled && p.ready(now) && !d.unlisted && !merge::decisions_only(p) {
@@ -83,27 +89,16 @@ impl Snapshot {
 }
 
 #[derive(Clone, Copy)]
-struct Source<'a> {
-    p: &'a ProviderSettings,
-    d: &'a Discovery,
-    prefs: &'a Preferences,
-    db: &'a Metadata,
+pub(crate) struct Source<'a> {
+    pub(crate) p: &'a ProviderSettings,
+    pub(crate) d: &'a Discovery,
+    pub(crate) prefs: &'a Preferences,
+    pub(crate) db: &'a Metadata,
 }
 
 impl Listing {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "snapshot publication and refresh share this existing listing constructor"
-    )]
-    pub(crate) fn build(
-        p: &ProviderSettings,
-        d: &Discovery,
-        prefs: &Preferences,
-        db: &Metadata,
-        live: Option<&Live>,
-        now: Timestamp,
-    ) -> Self {
-        let source = Source { p, d, prefs, db };
+    pub(crate) fn build(source: Source<'_>, live: Option<&Live>, now: Timestamp) -> Self {
+        let Source { p, d, prefs, db } = source;
         let mixed = p.plans_mixed(now);
         let live = live.filter(|_| mixed || !merge::static_plan(p, d) || merge::decisions_only(p));
         let cats = catalogs(&d.catalog);

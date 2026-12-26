@@ -2,7 +2,10 @@
 mod server;
 use jiff::Timestamp;
 use moepie_core::{
-    catalog::{FetchError, Fetcher, Kind, LiveCache, Metadata, Preferences, Schedule, Snapshot},
+    catalog::{
+        FetchError, Fetcher, Kind, LiveCache, Metadata, Preferences, RefreshInput, Schedule,
+        Snapshot,
+    },
     providers::{
         Conversation, Protocol, ProviderFile, ProviderSet, ProviderSettings, ProviderStore,
     },
@@ -294,7 +297,15 @@ async fn remote_schedule_and_refresh_preserve_manual_picks_on_failure() {
     let old = cache.refresh(&f, p, &db, NOW).await.unwrap();
     let fresh = cache.refresh(&f, p, &db, at).await.unwrap();
     fresh
-        .apply(&store, p, Some(&old.live), &Preferences::default(), &db)
+        .apply(
+            &store,
+            RefreshInput {
+                source: p,
+                old: Some(&old.live),
+                prefs: &Preferences::default(),
+                db: &db,
+            },
+        )
         .unwrap();
     assert_eq!(store.snapshot().providers[0].models, ["kept", "typed"]);
     assert!(cache.refresh(&f, p, &db, at).await.is_err());

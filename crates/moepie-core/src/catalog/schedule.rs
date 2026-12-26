@@ -1,6 +1,8 @@
 //! Scheduling decisions consume timestamps only. The host owns cancellation
 //! and invokes refreshes on its background beat.
-use super::{Discovery, FetchError, Listing, Live, Metadata, Preferences, Refresh, merge};
+use super::{
+    Discovery, FetchError, Listing, ListingSource, Live, Metadata, Preferences, Refresh, merge,
+};
 use crate::providers::{ProviderError, ProviderSettings, ProviderStore};
 use jiff::Timestamp;
 use regex_lite::Regex;
@@ -260,22 +262,38 @@ impl super::Snapshot {
     }
 }
 
+/// Provider revision and catalog inputs shared by preview and commit.
+pub struct RefreshInput<'a> {
+    pub source: &'a ProviderSettings,
+    pub old: Option<&'a Live>,
+    pub prefs: &'a Preferences,
+    pub db: &'a Metadata,
+}
+
+impl RefreshInput<'_> {
+    fn listing(&self, p: &ProviderSettings, live: &Live) -> Result<Listing, ProviderError> {
+        let updated = Discovery::read(p).map_err(|_| ProviderError::Invalid)?;
+        let at = live.timestamp().unwrap_or(Timestamp::UNIX_EPOCH);
+        let source = ListingSource {
+            p,
+            d: &updated,
+            prefs: self.prefs,
+            db: self.db,
+        };
+        Ok(Listing::build(source, Some(live), at))
+    }
+}
+
 impl Refresh {
     /// Apply changes to the exact record used for this request. Never overwrite
     /// a manual edit, a broken configuration or an explicit header choice.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "keep the public refresh API and its explicit store and snapshot inputs"
-    )]
     pub fn apply(
         &self,
         store: &impl ProviderStore,
-        source: &ProviderSettings,
-        old: Option<&Live>,
-        prefs: &Preferences,
-        db: &Metadata,
+        input: RefreshInput<'_>,
     ) -> Result<(), ProviderError> {
-        let p = self.preview(source, old, prefs, db)?;
+        let source = input.source;
+        let p = self.preview(input)?;
         if p.revision() != source.revision() {
             store.update(&source.id, &source.revision(), |current| {
                 *current = p;
@@ -287,28 +305,18 @@ impl Refresh {
 
     /// Combine a refresh with unsaved discovery rules in a single revision.
     /// Passing no previous list evaluates the rules on all current models.
-    pub fn preview(
-        &self,
-        source: &ProviderSettings,
-        old: Option<&Live>,
-        prefs: &Preferences,
-        db: &Metadata,
-    ) -> Result<ProviderSettings, ProviderError> {
-        self.preview_with_additions(source, old, prefs, db)
-            .map(|(p, _)| p)
+    pub fn preview(&self, input: RefreshInput<'_>) -> Result<ProviderSettings, ProviderError> {
+        self.preview_with_additions(input).map(|(p, _)| p)
     }
 
     /// Report only matches added by rules, excluding inherited picks and
     /// models restored after a temporary disappearance.
     pub fn preview_with_additions(
         &self,
-        source: &ProviderSettings,
-        old: Option<&Live>,
-        prefs: &Preferences,
-        db: &Metadata,
+        input: RefreshInput<'_>,
     ) -> Result<(ProviderSettings, Vec<String>), ProviderError> {
         let mut added = Vec::new();
-        let mut p = source.clone();
+        let mut p = input.source.clone();
         if let Some(v) = &self.learned_auth
             && p.auth_header.as_deref().is_none_or(str::is_empty)
         {
@@ -328,10 +336,10 @@ impl Refresh {
             let d = Discovery::read(&p).map_err(|_| ProviderError::Invalid)?;
             let ids = |live: &Live| {
                 let mut ms = live.models.clone();
-                merge::local_ids(&p, prefs, &mut ms);
+                merge::local_ids(&p, input.prefs, &mut ms);
                 ms.into_iter().map(|m| m.id).collect::<HashSet<_>>()
             };
-            let before = old.map(ids).unwrap_or_default();
+            let before = input.old.map(ids).unwrap_or_default();
             let now = ids(&self.live);
             let mut gone = d.delisted.clone();
             p.models.retain(|m| {
@@ -363,9 +371,7 @@ impl Refresh {
                 .filter_map(|r| compile(r.trim()).ok())
                 .collect();
             if !rules.is_empty() {
-                let updated = Discovery::read(&p).map_err(|_| ProviderError::Invalid)?;
-                let at = self.live.timestamp().unwrap_or(Timestamp::UNIX_EPOCH);
-                let listing = Listing::build(&p, &updated, prefs, db, Some(&self.live), at);
+                let listing = input.listing(&p, &self.live)?;
                 let mut served: Vec<_> =
                     listing.exposed.iter().map(|e| e.model.id.clone()).collect();
                 added = listing

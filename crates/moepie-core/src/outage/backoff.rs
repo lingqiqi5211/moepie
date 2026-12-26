@@ -328,19 +328,25 @@ impl Rest {
         exponential(self.failures, o.rest_cap, MINUTE * 10)
     }
 }
-#[expect(
-    clippy::too_many_arguments,
-    reason = "preserve the classifier boundary while separating rest scheduling"
-)]
+
+pub(super) struct Classified<'a> {
+    pub body: &'a ErrorBody,
+    pub reason: Reason,
+    pub message: &'a str,
+}
+
 pub(super) fn plan(
     t: Target<'_>,
     reply: &Reply<'_>,
     o: &Options<'_>,
     table: &RestTable,
-    b: &ErrorBody,
-    why: Reason,
-    message: &str,
+    classified: Classified<'_>,
 ) -> Option<Rest> {
+    let Classified {
+        body: b,
+        reason: why,
+        message,
+    } = classified;
     let now = reply.now;
     let h = reply.headers;
     let s = &b.words;
