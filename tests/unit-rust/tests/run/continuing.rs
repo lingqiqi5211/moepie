@@ -63,11 +63,25 @@ fn frames(text: &str) -> Vec<Value> {
         .filter_map(|s| serde_json::from_str(s).ok())
         .collect()
 }
+
+fn with_tool() -> Value {
+    let mut body = responses();
+    body["tools"] = json!([{"type":"function","name":"ping","parameters":{"type":"object"}}]);
+    body
+}
+
+fn failed_text(text: &str, expected: &str) {
+    let events = frames(text);
+    let said: String = events.iter().filter_map(|e| e["delta"].as_str()).collect();
+    assert_eq!(said, expected, "{text}");
+    assert_eq!(events.last().unwrap()["type"], "response.failed", "{text}");
+}
+
 const NAMED_START: Step = (
     200,
     concat!(
         "data: {\"type\":\"message_start\",\"message\":{\"model\":\"actual-before-wait\",\"id\":\"msg_a\",\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n",
-        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n"
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello<tool_ca\"}}\n\n"
     ),
 );
 
@@ -78,17 +92,14 @@ async fn resumed_shutdown_preserves_the_served_model() {
     let request = r
         .client
         .post(format!("{}/v1/responses", r.url))
-        .json(&responses());
+        .json(&with_tool());
     let task = tokio::spawn(async move { request.send().await.unwrap().text().await.unwrap() });
     patience::waiting(&r, 1).await;
     r.sockets.drain();
     patience::until(|| task.is_finished()).await;
     let text = task.await.unwrap();
     drop(clock);
-    assert!(
-        text.contains("hello") && text.contains("response.failed"),
-        "{text}"
-    );
+    failed_text(&text, "hello<tool_ca");
     assert_eq!(r.keys(), ["b1"]);
     ledger::settled(&r, 1).await;
     r.gateway.services().shutdown().await.unwrap();
@@ -118,7 +129,7 @@ async fn denied_after_text(step: Step, usage: (i64, i64)) {
     let request = r
         .client
         .post(format!("{}/v1/responses", r.url))
-        .json(&responses());
+        .json(&with_tool());
     let first = tokio::spawn(async move { request.send().await.unwrap().text().await.unwrap() });
     patience::waiting(&r, 1).await;
     // Use up the released key quota while the delivered provider usage is pending.
@@ -145,10 +156,12 @@ async fn denied_after_text(step: Step, usage: (i64, i64)) {
     patience::until(|| first.is_finished()).await;
     let text = first.await.unwrap();
     drop(clock);
-    assert!(
-        text.contains("hello") && text.contains("response.failed"),
-        "{text}"
-    );
+    let expected = if step == NAMED_START {
+        "hello<tool_ca"
+    } else {
+        "hello"
+    };
+    failed_text(&text, expected);
     assert_eq!(r.keys(), ["b1", "a1"]);
     ledger::settled(&r, 2).await;
     r.gateway.services().shutdown().await.unwrap();
@@ -541,14 +554,39 @@ async fn chat_prefix_keeps_message_blocks_and_uses_the_beta_root() {
 }
 
 #[tokio::test]
-async fn cut_tool_text_is_held_until_the_retry_decision() {
-    let cut = (
+async fn failed_resume_releases_only_the_last_streams_tool_text() {
+    let refusal = (400, "does not support assistant message prefill");
+    let second = (
         200,
-        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello<tool_ca\"}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello again<tool_c\"}}\n\n",
     );
-    let mut body = responses();
-    body["tools"] = json!([{"type":"function","name":"ping","parameters":{"type":"object"}}]);
-    let r = messages(&[cut, FINISH]).await;
+    for (next, expected) in [
+        (None, "hello<tool_ca"),
+        (Some((503, "temporary refusal")), "hello<tool_ca"),
+        (Some(second), "hello again<tool_c"),
+        (Some(HALF), "hello"),
+    ] {
+        let mut steps = vec![NAMED_START];
+        steps.extend(next);
+        steps.push(refusal);
+        let r = messages(&steps).await;
+        let waits = [(1, 1), (2, 2)];
+        let text = wait_for(
+            &r,
+            stream(&r, "/v1/responses", with_tool()),
+            &waits[..steps.len() - 1],
+        )
+        .await;
+        failed_text(&text, expected);
+        assert_eq!(r.keys().len(), steps.len());
+        r.gateway.services().shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn cut_tool_text_is_held_until_the_retry_decision() {
+    let body = with_tool();
+    let r = messages(&[NAMED_START, FINISH]).await;
     let text = wait_for(&r, stream(&r, "/v1/responses", body.clone()), &[(1, 1)]).await;
     let events = frames(&text);
     let said: String = events.iter().filter_map(|e| e["delta"].as_str()).collect();

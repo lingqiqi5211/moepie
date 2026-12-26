@@ -67,7 +67,7 @@ async fn resume_after_cut(
     let request = r
         .client
         .post(format!("{}/v1/responses", r.url))
-        .json(&responses());
+        .json(&with_tool());
     let task = tokio::spawn(async move { request.send().await.unwrap().text().await.unwrap() });
     let count = if next.is_some() { 3 } else { 2 };
     for n in 1..count {
@@ -119,8 +119,8 @@ async fn resumed_model_starts_with_a_clean_frame_and_retains_prior_observations(
 async fn resumed_transport_reports_connection_loss_for_connect_and_proxy() {
     for fault in ["connect", "proxy"] {
         for restricted in [false, true] {
-            let (r, text) = resume_after_cut(START.1.into(), Some(fault), restricted).await;
-            assert!(text.contains("response.failed"), "{text}");
+            let (r, text) = resume_after_cut(NAMED_START.1.into(), Some(fault), restricted).await;
+            failed_text(&text, "hello<tool_ca");
             assert!(
                 text.contains("connection lost mid-reply"),
                 "{fault} {restricted} {text}"

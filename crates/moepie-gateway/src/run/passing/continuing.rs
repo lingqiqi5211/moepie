@@ -249,6 +249,11 @@ impl Reply {
         done(outcome, served);
     }
     fn failed(&mut self, error: Error, out: &mut Vec<u8>) {
+        // A failed resume can leave the last decoder's tool text pending.
+        // Admission may already have settled the request, but the client
+        // stream stays writable until the terminal error below.
+        self.codec
+            .release_filtered(out, |events| self.transcript.filter(events));
         let (_, detail) = crate::diagnostics::failure(error, &self.route.provider, true);
         self.codec
             .failure(out, &serde_json::to_value(detail).expect("error fields"));
@@ -276,10 +281,6 @@ impl Reply {
         } else {
             error
         };
-        // Release held tool text through the echo filter, but never emit a
-        // still-matching prefix just because the last stream broke.
-        self.codec
-            .release_filtered(out, |events| self.transcript.filter(events));
         self.failed(error, out);
     }
     async fn next(&mut self) -> Option<Vec<u8>> {
