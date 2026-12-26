@@ -54,6 +54,68 @@ fn retry_keeps_first_backup_and_stops_current_before_rebinding() {
 }
 
 #[test]
+fn unverified_tls_never_overrides_the_last_saved_pair() {
+    for os in [Os::Linux, Os::Mac] {
+        fixture(os, |user, ops| {
+            let unit = daemon::file(user, "moepie");
+            let copy = unit.with_added_extension("previous");
+            let run = |s| daemon::run(user, action(s), Default::default());
+            run("install --tls-cert original.pem --tls-key original.key").unwrap();
+            let original = ops.entry(&unit);
+            ops.pid.set(Some(77));
+            run("install --tls-cert wrong.pem --tls-key wrong.key").unwrap();
+            ops.write(&copy, &original, Mode::Private).unwrap();
+            run("install").unwrap();
+            assert_eq!(ops.entry(&unit), original);
+        });
+    }
+}
+
+#[test]
+fn retry_inherits_tls_and_web_protection_from_the_original_unit() {
+    for os in [Os::Linux, Os::Mac] {
+        fixture(os, |user, ops| {
+            let unit = daemon::file(user, "moepie");
+            let copy = unit.with_added_extension("previous");
+            let run = |s| daemon::run(user, action(s), Default::default());
+            run("install --tls-cert first.pem --tls-key first.key").unwrap();
+            let first = ops.entry(&unit);
+            ops.pid.set(Some(77));
+            run("install --tls-cert wrong.pem --tls-key wrong.key").unwrap();
+            let candidate = ops.entry(&unit);
+            ops.write(&copy, &format!("{first}\n--web=127.0.0.1:0"), Mode::Private)
+                .unwrap();
+            assert!(run("install").unwrap_err().to_string().contains("--no-web"));
+            assert_eq!(ops.entry(&unit), candidate);
+            run("install --no-web").unwrap();
+            assert_eq!(ops.entry(&unit), first);
+        });
+    }
+}
+
+#[test]
+fn a_verified_backup_wins_over_an_interrupted_candidate_and_retired_service() {
+    for os in [Os::Linux, Os::Mac] {
+        fixture(os, |user, ops| {
+            let unit = daemon::file(user, "moepie");
+            let old = daemon::file(user, "magpie");
+            let run = |s| daemon::run(user, action(s), Default::default());
+            ops.write(&old, "--web=127.0.0.1:0", Mode::Private).unwrap();
+            ops.pid.set(Some(77));
+            ops.skip.set("daemon-removed");
+            let err = run("install --no-web --tls-cert good.pem --tls-key good.key").unwrap_err();
+            assert!(err.to_string().contains("Cleanup failed"));
+            let verified = ops.entry(&unit);
+            ops.skip.set("");
+            ops.write(&unit, "interrupted", Mode::Private).unwrap();
+            run("install").unwrap();
+            assert_eq!(ops.entry(&unit), verified);
+            assert!(ops.read(&old).unwrap().is_none());
+        });
+    }
+}
+
+#[test]
 fn failed_start_restores_previous_service_file() {
     for os in [Os::Linux, Os::Mac] {
         fixture(os, |user, ops| {

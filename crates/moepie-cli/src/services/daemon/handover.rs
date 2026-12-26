@@ -29,6 +29,10 @@ impl Previous {
         })
     }
 
+    pub(super) fn confirmed(&self) -> bool {
+        matches!(self, Self::Confirmed(_))
+    }
+
     pub(super) fn unit(&self) -> Option<&str> {
         match self {
             Self::Original(body) => body.as_deref(),
@@ -138,7 +142,7 @@ pub(super) fn replace(
         Ok(answers)
     };
     let answers = start().map_err(|error| {
-        let name = if legacy && !matches!(before, Previous::Confirmed(_)) { "magpie" } else { CURRENT };
+        let name = if legacy && !before.confirmed() { "magpie" } else { CURRENT };
         let reason = format!("New service file written but moepie was not started or verified: {error}.");
         if !replacing {
             return io::Error::other(format!("{reason} Check moepie daemon status and retry moepie daemon install."));

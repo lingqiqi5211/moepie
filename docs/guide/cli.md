@@ -119,7 +119,10 @@ folder. It keeps the old `magpie` file until the responding gateway's process
 ID matches the new service. If startup fails, it tries to restore the previous
 configuration and service. Check `daemon status` and follow the recovery
 instructions if the service manager refuses. Retry `daemon install` after an
-interruption to finish the replacement.
+interruption to finish the replacement. Retries inherit TLS settings and check
+for an existing web page using the last confirmed service configuration.
+Before the first successful switch from `magpie`, a rollback removes the
+unfinished `moepie` service file.
 
 - `daemon` and `daemon status` show the installed services and log locations.
 - `daemon start` and `daemon restart` operate on the new service.

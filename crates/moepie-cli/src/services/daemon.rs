@@ -340,16 +340,22 @@ fn answers(user: &User<'_>) -> bool {
 
 fn install(user: &User<'_>, opts: &Install, env: Vars) -> io::Result<bool> {
     let exe = &user.startup_program()?;
-    let path = file(user, CURRENT);
-    let before = user.ops.read(&path)?;
+    let before = handover::Previous::read(user)?;
     let old = user.ops.read(&file(user, "magpie"))?;
+    // After confirmation a remaining magpie file only needs cleanup. Its TLS
+    // and web settings no longer describe the service being replaced.
+    let inherited = if before.confirmed() {
+        None
+    } else {
+        old.as_deref()
+    };
     let env = options(
         user,
         opts.clone(),
         env,
         [
-            before.as_deref().unwrap_or_default(),
-            old.as_deref().unwrap_or_default(),
+            before.unit().unwrap_or_default(),
+            inherited.unwrap_or_default(),
         ],
     )?;
     if autostart::enabled(user)? {
@@ -367,7 +373,7 @@ fn install(user: &User<'_>, opts: &Install, env: Vars) -> io::Result<bool> {
     };
     handover::replace(
         user,
-        handover::Previous::read(user)?,
+        before,
         old.is_some(),
         &body,
         &Daemon::Install(opts.clone()),
