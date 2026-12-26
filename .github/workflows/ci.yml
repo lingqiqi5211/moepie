@@ -19,9 +19,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macos-latest seldom gets a machine here and is cancelled after 15 minutes
+        os: [ubuntu-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       # with no argument it installs what rust-toolchain.toml names
@@ -35,3 +36,65 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: bun run check
+
+  # A trial that never fails the run: macOS programs on an ARM Linux machine,
+  # which needs no Mac. It stands in for the system, so macos-15-intel above
+  # stays the real check. Everything fetched is pinned, and it gets no secret.
+  macos-on-linux:
+    name: macos arm64 on linux (trial)
+    runs-on: ubuntu-24.04-arm
+    continue-on-error: true
+    timeout-minutes: 60
+    env:
+      WORK: /tmp/idroid-work
+      IDROID: 1a7bdada05131e92e64c99215f5cbeb6381c6528
+      XCODE_URL: https://github.com/owngoal-dev/xcodebuild-linux-action-arm64/releases/download/toolchain-xcode-27.3/xcode-27.3-trimmed.tar.zst
+      XCODE_SHA256: c04a30720cd197c880d288b67346fccc023b634e8106d0053c4f115c22db745d
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The action takes iDroid's newest commit unless a checkout is there, and
+      # does not check the Xcode archive it downloads.
+      - name: Fetch the pinned iDroid and Xcode
+        run: |
+          git init -q "$WORK/iDroid"
+          git -C "$WORK/iDroid" fetch -q --depth 1 https://github.com/tiann/iDroid.git "$IDROID"
+          git -C "$WORK/iDroid" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$WORK/iDroid" rev-parse HEAD)" = "$IDROID"
+          curl -fsSL --retry 5 "$XCODE_URL" -o "$RUNNER_TEMP/xcode.tar.zst"
+          echo "$XCODE_SHA256  $RUNNER_TEMP/xcode.tar.zst" | sha256sum --check -
+      - uses: owngoal-dev/xcodebuild-linux-action-arm64@77bd7c74a290c1eebfb6f4f64ed63a7158b561f1
+        id: mac
+        with:
+          work-dir: ${{ env.WORK }}
+          toolchain-mode: url
+          toolchain-url: file://${{ runner.temp }}/xcode.tar.zst
+      - name: Install Rust for macOS
+        env:
+          ROOT: ${{ steps.mac.outputs.root }}
+        run: |
+          rm -f "$RUNNER_TEMP/xcode.tar.zst"
+          version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          name=rust-$version-aarch64-apple-darwin
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 5 -O "https://static.rust-lang.org/dist/$name.tar.xz" -O "https://static.rust-lang.org/dist/$name.tar.xz.sha256"
+          sha256sum --check "$name.tar.xz.sha256"
+          tar -xJf "$name.tar.xz"
+          "$name/install.sh" --prefix="$ROOT/opt/rust" --disable-ldconfig --without=rust-docs
+          rm -rf "$name" "$name.tar.xz"
+      - name: Test
+        env:
+          MAC: ${{ steps.mac.outputs.runner }}
+          ROOT: ${{ steps.mac.outputs.root }}
+          IKERNEL: ${{ steps.mac.outputs.ikernel }}
+        run: |
+          cat > "$ROOT/work/test.sh" <<'EOF'
+          set -euo pipefail
+          export PATH="/opt/rust/bin:$PATH" TMPDIR=/tmp CARGO_HOME=/work/cargo CARGO_TARGET_DIR=/work/target CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0
+          cd /work/workspace
+          sw_vers
+          rustc --version --verbose
+          cargo test --workspace --locked --no-fail-fast
+          EOF
+          "$MAC" --root "$ROOT" --ikernel "$IKERNEL" --timeout 2400 -- /bin/bash /work/test.sh
