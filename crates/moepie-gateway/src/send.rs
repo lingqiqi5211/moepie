@@ -60,7 +60,9 @@ impl Dispatch<'_> {
         } else {
             match tokio::time::timeout_at(self.deadline, client.execute(request)).await {
                 Ok(Ok(r)) => r,
-                Ok(Err(e)) if e.is_connect() && !e.is_timeout() => return Err(SendError::Connect),
+                // This client is direct. A DNS or TLS timeout also reports
+                // is_timeout(), but the connection was never established.
+                Ok(Err(e)) if e.is_connect() => return Err(SendError::Connect),
                 Ok(Err(e)) if !e.is_timeout() => return Err(SendError::Transport),
                 _ => return Err(SendError::Timeout),
             }

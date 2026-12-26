@@ -2,6 +2,43 @@ use super::*;
 use axum::http::header::{CONTENT_ENCODING, CONTENT_TYPE};
 use moepie_protocol::quirks::Rules;
 
+mod stalled;
+
+#[tokio::test(start_paused = true)]
+async fn connection_timeouts_without_a_pool() {
+    use stalled::Stage;
+    let health = crate::run::offline::Health::default();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    for stage in stalled::STAGES {
+        if matches!(stage, Stage::Tunnel) {
+            continue;
+        }
+        let error = stalled::stalled(stage, async |req, proxy, deadline| {
+            assert!(proxy.is_none());
+            Dispatch {
+                peer: None,
+                health: &health,
+                network: None,
+                // Without a pool, a provider setting cannot redirect this client.
+                proxy: Some("http://unused.invalid"),
+                deadline,
+                permit: None,
+            }
+            .execute(&client, req, None)
+            .await
+        })
+        .await;
+        match stage {
+            Stage::Handshake => assert!(matches!(error, SendError::Connect), "{error:?}"),
+            _ => assert!(matches!(error, SendError::Timeout), "{error:?}"),
+        }
+    }
+}
+
 #[tokio::test]
 async fn cline_normalization_respects_chunks_mime_encoding_and_reset() {
     let envelope = Rules::new("api.cline.bot", "", "m").envelope().unwrap();

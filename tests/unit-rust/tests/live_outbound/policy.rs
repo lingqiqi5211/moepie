@@ -2,6 +2,55 @@ use super::*;
 use std::{cell::Cell, net::SocketAddr};
 use tokio::time::advance;
 
+#[path = "../../src/private/stalled.rs"]
+mod stalled;
+
+#[tokio::test(start_paused = true)]
+async fn connection_timeouts_follow_the_selected_route() {
+    use stalled::Stage;
+    let clients = Clients::default();
+    for stage in stalled::STAGES {
+        let expected = match stage {
+            Stage::Headers | Stage::FirstToken => SendError::Timeout,
+            Stage::Tunnel => SendError::Proxy,
+            Stage::Handshake => SendError::Connect,
+        };
+        let error = stalled::stalled(stage, async |req, proxy, deadline| {
+            clients.send_until(req, proxy.as_deref(), deadline).await
+        })
+        .await;
+        assert_eq!(error, expected);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn connection_timeouts_before_tcp_respect_the_first_token_deadline() {
+    struct Pending;
+    impl reqwest::dns::Resolve for Pending {
+        fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            assert_eq!(name.as_str(), "dial.invalid");
+            Box::pin(std::future::pending())
+        }
+    }
+    let clients = Clients::default();
+    let url: Url = "https://dial.invalid/".parse().unwrap();
+    for (limit, elapsed, expected) in [(2, 2, SendError::Timeout), (20, 10, SendError::Connect)] {
+        clients
+            .cached_with(clients.route(&url, None).unwrap(), |route| {
+                DirectClient::build(route.builder()?.dns_resolver(Arc::new(Pending)))
+            })
+            .unwrap();
+        let request = Request::new(Method::GET, url.clone());
+        let start = Instant::now();
+        let error = clients
+            .send_until(request, None, start + Duration::from_secs(limit))
+            .await
+            .unwrap_err();
+        assert_eq!(start.elapsed().as_secs(), elapsed);
+        assert_eq!(error, expected);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn lan_ttl_capacity_and_deadline() {
     let clients = Clients::new("http://proxy.invalid:8080");

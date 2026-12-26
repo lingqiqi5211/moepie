@@ -531,9 +531,9 @@ impl Clients {
                         .unwrap()
                         .retain(|(_, current)| !Arc::ptr_eq(current, &handle));
                     return Err(match failure {
-                        Ok(Err(err))
-                            if deadline.is_some() && err.is_connect() && !err.is_timeout() =>
-                        {
+                        // A connector timeout also reports is_timeout(). Only
+                        // the routed path attributes failures to a proxy.
+                        Ok(Err(err)) if deadline.is_some() && err.is_connect() => {
                             if proxied {
                                 SendError::Proxy
                             } else {
