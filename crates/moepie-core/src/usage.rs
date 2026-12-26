@@ -2,6 +2,7 @@
 //! to the ledger. Only `try_append` belongs on the response path.
 
 mod aggregate;
+mod aliases;
 mod billing;
 mod cache;
 mod clean;
@@ -21,6 +22,7 @@ mod writer;
 
 use std::{io, path::Path};
 
+pub use aliases::Aliases;
 pub use billing::{UsageNames, UsageView};
 pub use csv::CSV_HEADER;
 pub use ingest::{

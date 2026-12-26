@@ -42,6 +42,9 @@ pub struct Preferences {
     pub ultra_picks: BTreeMap<String, Vec<String>>,
     #[serde(deserialize_with = "super::null_default")]
     pub model_names: BTreeMap<String, String>,
+    /// Report labels use bare model IDs and survive provider renames.
+    #[serde(deserialize_with = "super::null_default")]
+    pub usage_aliases: BTreeMap<String, String>,
     #[serde(deserialize_with = "null_lists")]
     pub model_efforts: BTreeMap<String, Vec<String>>,
     #[serde(deserialize_with = "super::null_default")]
