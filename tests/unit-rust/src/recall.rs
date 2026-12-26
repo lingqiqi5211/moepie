@@ -197,11 +197,23 @@ fn resumed_observer_keeps_reasoning_counters_and_first_model() {
         assert_eq!((usage.input, usage.output), (Some(5), Some(7)));
     });
     let mut observed = Completion::new(Some(done), Protocol::Chat, true, Some(store.tap(scope)));
-    observed.observe(Some(b"data: {\"model\":\"initial\",\"usage\":{\"prompt_tokens\":5},\"choices\":[{\"delta\":{\"reasoning_content\":\"one\"}}]}\n\ndata: {\"partial\":"));
+    observed.observe(Some(concat!(
+        "data: {\"model\":\"initial\",\"usage\":{\"prompt_tokens\":5},\"choices\":[{\"delta\":{\"reasoning_content\":\"one\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"cut\",\"function\":{\"name\":\"\"}}]}}]}\n\n",
+        "data: {\"partial\":"
+    ).as_bytes()));
     observed.restart_stream();
     observed.observe(Some(b"data: {\"model\":\"later\",\"usage\":{\"completion_tokens\":7},\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"a\",\"function\":{\"name\":\"read\"}}]}}]}\n\n"));
     observed.finish(Ended::Complete);
-    let restored = store.tap(scope).restore(RAW.to_vec(), Instant::now());
+    let abandoned = br#"{"messages":[{"role":"assistant","tool_calls":[{"id":"cut","function":{"name":"read"}}]}]}"#;
+    let lookup = store.tap(scope);
+    let abandoned = lookup.restore(abandoned.to_vec(), Instant::now());
+    let old: Value = serde_json::from_slice(&abandoned).unwrap();
+    assert!(
+        old["messages"][0].get("reasoning_content").is_none(),
+        "{old}"
+    );
+    let restored = lookup.restore(RAW.to_vec(), Instant::now());
     let value: Value = serde_json::from_slice(&restored).unwrap();
     assert_eq!(value["messages"][0]["reasoning_content"], "one");
 }

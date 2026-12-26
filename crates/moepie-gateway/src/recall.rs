@@ -207,6 +207,11 @@ impl Tap {
             }
         }
     }
+    pub fn restart_stream(&mut self) {
+        // The decoder never published calls without a name. Their indices
+        // can be reused by unrelated calls on the next connection.
+        self.calls.retain(|_, (_, name)| name.is_some());
+    }
     pub fn finish(self, now: Instant) {
         if self.over || self.calls.is_empty() {
             return;

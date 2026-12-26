@@ -138,11 +138,15 @@ impl Completion {
         }
     }
 
-    // Only framing belongs to one upstream connection. The observed model,
-    // usage and reasoning tap belong to the whole downstream reply.
+    // A new connection starts fresh SSE frames and tool indices. Keep the
+    // model, usage and reasoning accumulated across the downstream reply.
     pub fn restart_stream(&mut self) {
-        if let Some(events) = self.0.as_mut().and_then(|o| o.events.as_mut()) {
+        let Some(o) = self.0.as_mut() else { return };
+        if let Some(events) = &mut o.events {
             *events = Events::default();
+        }
+        if let Some(tap) = &mut o.tap {
+            tap.restart_stream();
         }
     }
 
