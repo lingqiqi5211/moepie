@@ -6,6 +6,7 @@ use tokio::time::sleep_until;
 struct Busy {
     lane: Candidate,
     ready: Instant,
+    overloaded: bool,
     effort: String,
 }
 #[derive(Default)]
@@ -74,6 +75,7 @@ impl Patience {
             self.busy.push(Busy {
                 lane: c.clone(),
                 ready,
+                overloaded,
                 effort,
             });
         }
@@ -86,18 +88,32 @@ impl Patience {
         let start = *self.exhausted.get_or_insert(now);
         let backoff = Duration::from_secs((2u64 << self.rounds).min(30));
         let end = |b: &Busy| start + Duration::from_secs(b.lane.policy.patience.min(240).into());
-        self.busy.retain(|b| b.ready.max(now + backoff) <= end(b));
+        // Retry-After is rounded to seconds. Allow the final partial second.
+        for b in &mut self.busy {
+            let deadline = end(b);
+            if b.ready > deadline && b.ready <= deadline + Duration::from_secs(1) {
+                b.ready = deadline;
+            }
+        }
         let at = self.busy.iter().map(|b| b.ready).min()?.max(now + backoff);
-        if alive.too_quiet(client, at) {
+        self.busy.retain(|b| at <= end(b));
+        if self.busy.is_empty() || alive.too_quiet(client, at) {
             return None;
         }
+        // Only overloads must sit out the whole round. A delayed ordinary
+        // failure can still be tried once the ready lanes have failed.
         let (ready, later): (Vec<_>, _) = self.busy.drain(..).partition(|b| b.ready <= at);
-        self.busy = later;
+        let mut lanes: Vec<_> = ready.into_iter().map(|b| b.lane).collect();
+        let have_ready = !lanes.is_empty();
+        for b in later {
+            if have_ready && b.overloaded {
+                self.busy.push(b);
+            } else {
+                lanes.push(b.lane);
+            }
+        }
         self.rounds += 1;
-        Some(Round {
-            at,
-            lanes: ready.into_iter().map(|b| b.lane).collect(),
-        })
+        Some(Round { at, lanes })
     }
 }
 impl Round {

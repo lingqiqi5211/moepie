@@ -90,6 +90,31 @@ async fn responses_quiet_time_counts_before_the_first_comment() {
 }
 
 #[tokio::test]
+async fn deferred_non_overload_survives_a_nonbusy_failure() {
+    for (budget, steps, seconds, keys) in [
+        (
+            10,
+            vec![NINE, SHORT, (401, "bad key"), OK],
+            2,
+            vec!["a1", "a2", "a2", "a1"],
+        ),
+        (8, vec![NINE, NINE, OK], 8, vec!["a1", "a2", "a1"]),
+        (90, vec![BUSY, SHORT, OK], 2, vec!["a1", "a2", "a2"]),
+    ] {
+        let r = Rig::configured(&steps, |p| p[0].options.patience_seconds = budget, false).await;
+        tokio::time::pause();
+        let task = send(&r, "a/m", false);
+        waiting(&r, 2).await;
+        advance(Duration::from_secs(seconds)).await;
+        until(|| task.is_finished()).await;
+        assert_eq!(task.await.unwrap().status(), 200);
+        assert_eq!(r.keys(), keys);
+        r.idle();
+        tokio::time::resume();
+    }
+}
+
+#[tokio::test]
 async fn budget_expires_across_rounds_not_per_retry() {
     let r = Rig::configured(
         &[SHORT, SHORT, SHORT, SHORT],
