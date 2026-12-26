@@ -354,6 +354,34 @@ async fn off_tracks_the_native_or_translated_model_level() {
 }
 
 #[tokio::test]
+async fn thinking_off_is_none_only_when_translated_to_messages() {
+    for (path, expected) in [
+        (CHAT, "none"),
+        ("/v1/responses", "none"),
+        ("/v1/messages", ""),
+    ] {
+        let r = Rig::configured(
+            &[OK],
+            |p| p[1].endpoints.anthropic = p[1].endpoints.chat.take(),
+            false,
+        )
+        .await;
+        let mut input = request("b/m");
+        if path == CHAT {
+            input["reasoning_effort"] = "none".into();
+        } else if path == "/v1/messages" {
+            input["thinking"] = json!({"type":"disabled"});
+        } else {
+            input = json!({"model":"b/m","input":"hi","reasoning":{"effort":"none"}});
+        }
+        let _ = r.post(path, input).await;
+        let sent = &r.seen.lock().unwrap()[0].1;
+        assert_eq!(sent["thinking"]["type"], "disabled", "{path} {sent}");
+        assert_eq!(cases::route(&r).tries[0].lane.effort, expected, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn off_on_responses_and_small_message_budgets_follow_the_wire() {
     let r = Rig::configured(
         &[],

@@ -422,8 +422,11 @@ impl Prepared<'_> {
                 let Some(thinking) = object("thinking") else {
                     return Some(String::new());
                 };
-                if !matches!(thinking.get("type")?.get(), "\"enabled\"" | "\"adaptive\"") {
-                    return Some(String::new());
+                match thinking.get("type")?.get() {
+                    "\"enabled\"" | "\"adaptive\"" => {}
+                    // Chat and Responses clients name this level "none".
+                    "\"disabled\"" if self.encoding.translated => return Some("none".into()),
+                    _ => return Some(String::new()),
                 }
                 Some(
                     configured_level(&fields, "output_config")
