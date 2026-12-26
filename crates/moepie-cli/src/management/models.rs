@@ -190,6 +190,14 @@ fn query_id(prefs: &Preferences, pid: &str, m: &str) -> String {
 fn single(ctx: &Context<'_>, mut doc: Document, verb: &str, args: &[String]) -> io::Result<String> {
     let (id, rest) = args.split_first().ok_or_else(invalid)?;
     let raw = id.trim().strip_prefix("magpie/").unwrap_or(id.trim());
+    let price = matches!(verb, "price" | "cost");
+    let qualified;
+    let raw = if price && !raw.contains('/') {
+        qualified = format!("*/{raw}");
+        &qualified
+    } else {
+        raw
+    };
     let (pid, m) = raw
         .split_once('/')
         .filter(|(p, m)| !p.is_empty() && !m.is_empty())
@@ -198,15 +206,22 @@ fn single(ctx: &Context<'_>, mut doc: Document, verb: &str, args: &[String]) -> 
     let prefs = &mut doc.settings.preferences;
     let set = ctx.providers()?;
     let provider = providers::lookup(&set, pid);
-    if matches!(verb, "price" | "cost") {
+    if price {
         let out = prices::edit(ctx, prefs, provider.ok(), raw, rest)?;
         commit(ctx, doc, &rev)?;
         return Ok(out);
     }
-    if matches!(verb, "wire" | "upstream") && reset(rest) && prefs.model_wires.remove(raw).is_some()
-    {
-        commit(ctx, doc, &rev)?;
-        return Ok("✓ reset upstream name\n".into());
+    // Exact stored IDs take precedence over another provider's display name.
+    if reset(rest) && matches!(verb, "wire" | "upstream" | "output" | "max-output") {
+        let dropped = if matches!(verb, "wire" | "upstream") {
+            prefs.model_wires.remove(raw).is_some()
+        } else {
+            prefs.model_outputs.remove(raw).is_some()
+        };
+        if dropped {
+            commit(ctx, doc, &rev)?;
+            return Ok(format!("✓ reset {verb}\n"));
+        }
     }
     let p = provider?;
     if verb == "id" {
@@ -254,6 +269,12 @@ fn single(ctx: &Context<'_>, mut doc: Document, verb: &str, args: &[String]) -> 
             .apply(&offered, prefs, &mut next, m)
             .map_err(problem)?,
     };
+    if fields.is_empty()
+        && reset(rest)
+        && matches!(verb, "ctx" | "context" | "output" | "max-output")
+    {
+        return Err(problem("No limit of its own to reset"));
+    }
     let result = describe(&next, m, prefs, &offering(ctx, &next, m, prefs)?)?;
     commit(ctx, doc, &rev)?;
     if fields.contains(&"context") && providers::save(ctx, next, Some(p)).is_err() {

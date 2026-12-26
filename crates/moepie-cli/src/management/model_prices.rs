@@ -87,6 +87,9 @@ pub(super) fn edit(
     args: &[String],
 ) -> io::Result<String> {
     let (pid, m) = raw.split_once('/').ok_or_else(invalid)?;
+    if pid == "*" && (m.trim().is_empty() || m.trim() == "*") {
+        return Err(invalid());
+    }
     let key = if pid == "*" {
         format!("*/{}", m.trim().to_lowercase())
     } else if (reset(args) || args.is_empty()) && prefs.model_prices.contains_key(raw) {
@@ -97,6 +100,9 @@ pub(super) fn edit(
     if reset(args) {
         prefs.set_price(&key, None).map_err(problem)?;
         return Ok("✓ price reset\n".into());
+    }
+    if pid != "*" && provider.is_none() {
+        return Err(invalid());
     }
     if !args.is_empty() {
         if pid != "*" {
@@ -113,12 +119,14 @@ pub(super) fn edit(
         ));
     }
     let (pid, m) = key.split_once('/').ok_or_else(invalid)?;
+    let unknown = || format!("{} · no price is known for it\n", safe(&key));
+    if pid == "*" {
+        return Ok(unknown());
+    }
     let frame = ctx.frame()?;
-    let price = frame
-        .generation
-        .prices
-        .price(pid, m, ctx.now)
-        .ok_or_else(|| problem("No price found for this model"))?;
+    let Some(price) = frame.generation.prices.price(pid, m, ctx.now) else {
+        return Ok(unknown());
+    };
     let r = price.base;
     Ok(format!(
         "{} · {},{},{},{} USD per million tokens\n",
