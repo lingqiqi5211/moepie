@@ -33,6 +33,9 @@ impl Patience {
             });
         }
     }
+    pub fn exclude(&mut self, skip: impl Fn(&Candidate) -> bool) {
+        self.busy.retain(|b| !skip(&b.lane));
+    }
     pub fn solo(&self) -> bool {
         self.busy.is_empty() && self.exhausted.is_none()
     }

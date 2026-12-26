@@ -176,9 +176,11 @@ impl Order {
         if self.regional.insert(member(c)) {
             return true;
         }
-        self.drop_where(|x| {
+        let mate = |x: &Candidate| {
             x.provider.id == c.provider.id && x.row.member.model == c.row.member.model
-        });
+        };
+        self.drop_where(mate);
+        self.patience.exclude(mate);
         false
     }
     pub fn kept(&mut self, r: &Request, c: &Candidate, f: &Failure) -> bool {

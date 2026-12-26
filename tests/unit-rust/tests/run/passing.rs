@@ -317,6 +317,30 @@ async fn edits_do_not_leak_to_the_next_account_or_delayed_visit() {
 }
 
 #[tokio::test]
+async fn region_is_retried_once_and_clears_waiting_peers() {
+    let single = Rig::new(&[REGION, OK]).await;
+    let reply = delayed(&single, request("b/m"), &[(1, 1)]).await;
+    assert_eq!(reply.status(), 200);
+    assert_eq!(single.keys(), ["b1", "b1"]);
+
+    // a1 has joined the busy round. After both a2 and a3 report the same
+    // region, neither the untried a4 nor the waiting a1 may be used.
+    let r = Rig::configured(
+        &[SHORT, REGION, REGION, QUOTA, OK],
+        |p| {
+            p[0].add_key("a3", None).unwrap();
+            p[0].add_key("a4", None).unwrap();
+        },
+        false,
+    )
+    .await;
+    let reply = r.post(CHAT, request("keep")).await;
+    assert_eq!(r.keys(), ["a1", "a2", "a3", "b1"]);
+    assert_eq!(reply.status(), 403);
+    r.idle();
+}
+
+#[tokio::test]
 async fn last_lane_delays_are_bounded_even_when_patience_is_off() {
     for (step, tries) in [(SHORT, 3), (RATE, 4), (REGION, 2)] {
         let r = Rig::configured(&[step; 5], |p| p[1].options.patience_seconds = -1, false).await;
