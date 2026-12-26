@@ -186,7 +186,8 @@ async fn answer(
     }))
 }
 
-/// The body of a reply, over once it is dropped.
+/// Dropping the body means hyper has taken the last frame. Its write buffer
+/// and the transport may still have bytes to flush.
 struct Answer {
     body: Body,
     _answering: Answering,
@@ -213,6 +214,9 @@ enum Beat {
     Headers(Instant),
     /// The handler and the reply have their own limits.
     Answering,
+    Flushing {
+        read: bool,
+    },
     Idle(Instant),
 }
 /// What a connection is doing, and until when it may. hyper can only time the
@@ -234,22 +238,31 @@ impl Pulse {
     }
     fn read(&self) {
         let mut beat = self.beat.lock().unwrap();
-        if let Beat::Idle(_) = *beat {
-            *beat = Beat::Headers(Instant::now() + HEADERS);
-            self.sooner.notify_one();
+        match &mut *beat {
+            Beat::Flushing { read } => *read = true,
+            Beat::Idle(_) => {
+                *beat = Beat::Headers(Instant::now() + HEADERS);
+                self.sooner.notify_one();
+            }
+            Beat::Headers(_) | Beat::Answering => (),
         }
     }
-    /// The end of a long reply may still be on its way to a slow client.
-    fn wrote(&self) {
+    /// A flush between frames of a streaming body is not its end.
+    fn flushed(&self) {
         let mut beat = self.beat.lock().unwrap();
-        if let Beat::Idle(until) = &mut *beat {
-            *until = Instant::now() + IDLE;
+        if let Beat::Flushing { read } = *beat {
+            *beat = if read {
+                Beat::Headers(Instant::now() + HEADERS)
+            } else {
+                Beat::Idle(Instant::now() + IDLE)
+            };
+            self.sooner.notify_one();
         }
     }
     fn until(&self) -> Option<Instant> {
         match *self.beat.lock().unwrap() {
             Beat::Headers(at) | Beat::Idle(at) => Some(at),
-            Beat::Answering => None,
+            Beat::Answering | Beat::Flushing { .. } => None,
         }
     }
     async fn expired(&self) {
@@ -279,9 +292,13 @@ impl Answering {
 }
 impl Drop for Answering {
     fn drop(&mut self) {
-        self.0.set(Beat::Idle(Instant::now() + IDLE));
+        self.0.set(Beat::Flushing { read: false });
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/tests/serving/flush.rs"]
+mod flush;
 
 struct Watched<I> {
     io: I,
@@ -307,24 +324,22 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Watched<I> {
         cx: &mut Context<'_>,
         data: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let sent = ready!(Pin::new(&mut self.io).poll_write(cx, data))?;
-        self.pulse.wrote();
-        Poll::Ready(Ok(sent))
+        Pin::new(&mut self.io).poll_write(cx, data)
     }
     fn poll_write_vectored(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         data: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        let sent = ready!(Pin::new(&mut self.io).poll_write_vectored(cx, data))?;
-        self.pulse.wrote();
-        Poll::Ready(Ok(sent))
+        Pin::new(&mut self.io).poll_write_vectored(cx, data)
     }
     fn is_write_vectored(&self) -> bool {
         self.io.is_write_vectored()
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.io).poll_flush(cx)
+        ready!(Pin::new(&mut self.io).poll_flush(cx))?;
+        self.pulse.flushed();
+        Poll::Ready(Ok(()))
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.io).poll_shutdown(cx)
