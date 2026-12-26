@@ -409,6 +409,28 @@ impl Request {
         } else {
             Protocol::Gemini
         };
+        let turn = Turn {
+            c,
+            ask,
+            name,
+            dest,
+            opts,
+            entry: &self.g.backend,
+        };
+        if c.provider.is_vertex() && ask.protocol == dest {
+            let Login::Vertex { token } = login else {
+                return Err(bad(ask));
+            };
+            let payload = prepare::native(ask, name, &turn.opts);
+            let load = |key: &str| self.frame.signatures.as_ref()?.load(key);
+            let payload = match dest {
+                Protocol::Gemini => crate::vertex::native_gemini(payload, load),
+                Protocol::Chat => moepie_protocol::signature::strip_chat(payload, load),
+                _ => payload,
+            };
+            let tools = Tools::Native(Names::native(dest, &payload));
+            return Ok((dest, tools, turn.vertex(&token, payload, ask.stream)?));
+        }
         let native = ask.protocol == dest && dest == Protocol::Responses;
         let mut request = if native {
             ir::Request::default()
@@ -424,14 +446,6 @@ impl Request {
                 Names::from_tools(&request.tools),
                 std::mem::take(&mut request.aliases),
             )
-        };
-        let turn = Turn {
-            c,
-            ask,
-            name,
-            dest,
-            opts,
-            entry: &self.g.backend,
         };
         let attempt = turn.sign(login, request)?;
         Ok((dest, tools, attempt))
@@ -474,6 +488,17 @@ impl Turn<'_> {
         let data = self.opts.extra(data, ask.protocol)?;
         let p = upstream::relay(relay, t.ids(data, false), None).map_err(|_| bad(ask))?;
         Ok(Attempt::Http(p.request))
+    }
+    fn vertex(&self, token: &str, body: Vec<u8>, stream: bool) -> Result<Attempt, Box<Response>> {
+        let input = crate::vertex::Input {
+            model: self.name,
+            path: "/v1/messages",
+            stream,
+            ids: self.opts.conversation(),
+        };
+        crate::vertex::prepare(self.c, token, input, body)
+            .map(|(_, request)| Attempt::Http(request))
+            .map_err(|_| bad(self.ask))
     }
     fn sign(&self, login: Login, request: ir::Request) -> Result<Attempt, Box<Response>> {
         let (ask, name, c, dest, opts) = (self.ask, self.name, self.c, self.dest, &self.opts);
@@ -545,22 +570,12 @@ impl Turn<'_> {
                 Attempt::Google(code_assist::prepare(c, &login, &v, request).map_err(|_| bad(ask))?)
             }
             Login::Vertex { token } if c.provider.is_vertex() => {
-                let input = crate::vertex::Input {
-                    model: name,
-                    path: "/v1/messages",
-                    stream: true,
-                    ids: opts.conversation(),
-                };
                 let data = if dest == Protocol::Gemini {
                     crate::vertex::gemini(request, name, &c.row.member.levels)
                 } else {
                     encode()
                 };
-                Attempt::Http(
-                    crate::vertex::prepare(c, &token, input, data)
-                        .map_err(|_| bad(ask))?
-                        .1,
-                )
+                self.vertex(&token, data, true)?
             }
             _ => return Err(bad(ask)),
         };

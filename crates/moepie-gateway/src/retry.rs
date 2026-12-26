@@ -279,20 +279,26 @@ impl Budget {
     pub fn vertex(&mut self, req: &mut RouteRequest, err: Refusal<'_>) -> bool {
         self.vertex_parsed(req, &err.parse())
     }
-    pub fn vertex_parsed(&mut self, req: &mut RouteRequest, err: &Parsed) -> bool {
-        if self.vertex
-            || self.tries >= MAX_RETRIES
-            || !moepie_protocol::quirks::vertex::strip_refused(
-                &mut req.0,
-                err.status,
-                err.message(),
-            )
-        {
-            return false;
+    fn retry_vertex<T>(&mut self, edit: impl FnOnce() -> Option<T>) -> Option<T> {
+        if self.vertex || self.tries >= MAX_RETRIES {
+            return None;
         }
+        let changed = edit()?;
         self.vertex = true;
         self.tries += 1;
-        true
+        Some(changed)
+    }
+    pub(crate) fn vertex_native(&mut self, body: &[u8], err: &Parsed) -> Option<Vec<u8>> {
+        self.retry_vertex(|| {
+            moepie_protocol::quirks::vertex::retry_calls(body, err.status, err.message())
+        })
+    }
+    pub fn vertex_parsed(&mut self, req: &mut RouteRequest, err: &Parsed) -> bool {
+        self.retry_vertex(|| {
+            moepie_protocol::quirks::vertex::strip_refused(&mut req.0, err.status, err.message())
+                .then_some(())
+        })
+        .is_some()
     }
     pub fn decide(self, r: Route<'_>, sent: Sent<'_>, err: Refusal<'_>) -> Decision {
         self.decide_parsed(r, sent, &err.parse())

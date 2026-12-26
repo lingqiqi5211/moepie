@@ -19,6 +19,8 @@ mod outage;
 mod retry;
 #[path = "account_review.rs"]
 mod review;
+#[path = "vertex_native.rs"]
+mod vertex_native;
 const CHATGPT: &str = "chatgpt";
 const API: &str = "api";
 const VERTEX: &str = "vertex";
@@ -243,6 +245,9 @@ struct AccountRig {
     network: Arc<Loopback>,
 }
 fn upstream_reply(kind: &str, failure: &str, first: bool) -> Response {
+    if let Some(reply) = vertex_native::fixture(failure, first) {
+        return reply;
+    }
     if let Some(reply) = review::fixture(failure) {
         return reply;
     }
@@ -330,8 +335,11 @@ impl AccountRig {
                     if failure.starts_with("gemini-") {
                         p.models.push("gemini-3-flash".into());
                     }
-                    if failure == "continue" {
+                    if failure == "continue" || failure.starts_with("vn-") {
                         p.models.push("claude-test".into());
+                    }
+                    if failure.starts_with("vn-") {
+                        p.models.push("partner/test".into());
                     }
                     if kind == VERTEX {
                         p.keys.clear();

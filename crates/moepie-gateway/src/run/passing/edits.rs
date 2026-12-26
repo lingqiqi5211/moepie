@@ -158,6 +158,16 @@ impl Edits {
         p: &mut Prepared<'_>,
         err: &retry::Parsed,
     ) -> bool {
+        if !p.encoding.translated
+            && lane.c.provider.is_vertex()
+            && p.delivery.dest == Protocol::Gemini
+        {
+            let Some(body) = self.budget.vertex_native(&p.body, err) else {
+                return false;
+            };
+            p.replace(body);
+            return true;
+        }
         let signed = matches!(p.backend, crate::send::Backend::Account(_));
         if signed && p.encoding.translated {
             p.encoding.ir = call.retry_input(lane, p.delivery.dest);

@@ -27,6 +27,13 @@ pub fn gemini(request: ir::Request, model: &str, levels: &[String]) -> Vec<u8> {
 }
 pub use vertex::strip_refused;
 
+/// Gemini intake already normalized the SDK envelope. Preserve the raw parts
+/// when repairing a model prefill or restoring a signed call ID.
+pub(crate) fn native_gemini(body: Vec<u8>, load: impl FnMut(&str) -> Option<String>) -> Vec<u8> {
+    let body = crate::retry::prefill::gemini(&body, &Default::default()).unwrap_or(body);
+    vertex::restore_calls(body, load)
+}
+
 pub fn prepare(
     c: &Candidate,
     token: &str,

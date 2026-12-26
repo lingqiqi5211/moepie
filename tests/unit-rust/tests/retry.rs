@@ -462,6 +462,10 @@ fn seals_and_vertex() {
     assert!(b.vertex(&mut req, invalid));
     assert!(req.0.turns[0].parts[0].signature.is_none());
     assert!(!b.vertex(&mut req, invalid));
+    // A rebuilt request may carry the original signature again. Its budget
+    // still belongs to the same attempt, even with a fresh request body.
+    assert!(!b.vertex(&mut candidate(), invalid));
+    assert_eq!(b.attempts(), 1);
     let mut next = candidate();
     let mut next_budget = Budget::default();
     assert_eq!(
