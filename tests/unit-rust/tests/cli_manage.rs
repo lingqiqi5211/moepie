@@ -88,6 +88,35 @@ mod oidc_commands;
 mod usage_commands;
 
 #[test]
+fn provider_budget_rejects_amounts_that_cannot_be_enforced() {
+    let s = fixture();
+    seed(&s);
+    let path = s.path("v2/providers.json");
+    invoke(&s, "provider budget relay day 1000000");
+    let before = fs::read(&path).unwrap();
+    for amount in [
+        "1000000.00001",
+        "999999999",
+        "0.00001",
+        "0",
+        "NaN",
+        "inf",
+        "-1",
+    ] {
+        assert!(
+            run(s.home(), &["provider", "budget", "relay", "day", amount]).is_err(),
+            "{amount}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    invoke(&s, "provider budget relay month 0.00005");
+    let set = providers(&s).snapshot();
+    let rows = serde_json::to_value(&set.providers[0].billing).unwrap();
+    assert_eq!(rows["budgets"][0]["usd"], 1_000_000.);
+    assert_eq!(rows["budgets"][1]["usd"], 0.0001);
+}
+
+#[test]
 fn rest_cap_and_at_once_normalize_only_their_keywords() {
     let s = fixture();
     seed(&s);

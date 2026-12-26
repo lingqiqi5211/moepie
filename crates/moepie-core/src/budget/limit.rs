@@ -56,6 +56,20 @@ pub struct Window {
 }
 
 impl Limit {
+    /// Validate a new provider cap before persistence, with the same precision
+    /// the limiter uses. An explicit removal is handled separately by callers.
+    pub fn provider_amount(cost: f64) -> Result<f64, Error> {
+        if cost > 1_000_000. {
+            return Err(Error::Invalid("provider budget exceeds USD 1000000"));
+        }
+        Self {
+            cost,
+            ..Self::default()
+        }
+        .normalized()?
+        .map(|limit| limit.cost)
+        .ok_or(Error::Invalid("amount below limit precision"))
+    }
     fn rounded_cost(self) -> f64 {
         (self.cost * 1e4).round() / 1e4
     }

@@ -152,10 +152,13 @@ fn spend(period: &str, amount: &str) -> io::Result<(&'static str, Option<f64>)> 
         .replace(',', "")
         .parse::<f64>()
         .map_err(|_| invalid())?;
-    if !n.is_finite() || n <= 0. {
-        return Err(invalid());
-    }
-    Ok((period, Some(n)))
+    let usd = Limit::provider_amount(n).map_err(|_| {
+        failure(
+            1,
+            "Budget must round to at least USD 0.0001 and may not exceed USD 1000000",
+        )
+    })?;
+    Ok((period, Some(usd)))
 }
 fn budget(ctx: &Context<'_>, p: &mut Provider, args: &[&str]) -> io::Result<String> {
     if p.account_only {
