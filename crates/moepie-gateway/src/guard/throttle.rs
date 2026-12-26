@@ -28,7 +28,18 @@ pub struct Throttle {
     snapshots: Arc<tokio::sync::Mutex<()>>,
 }
 
+pub(super) enum Screen {
+    Ordinary,
+    Last,
+    Full,
+}
+
 impl Throttle {
+    // Once exhausted, a possible hit still requires a live check, but only
+    // one reader needs to refresh the negative filter if that check fails.
+    pub(super) fn try_snapshot(&self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        self.snapshots.clone().try_lock_owned().ok()
+    }
     // Carry the permit through the blocking read and back to record(). On
     // cancellation the worker or its unclaimed return value releases it.
     pub(super) async fn snapshot(&self) -> tokio::sync::OwnedMutexGuard<()> {
@@ -42,19 +53,23 @@ impl Throttle {
         now: Instant,
         store: &KeyStore,
         keys: &[String],
-    ) -> Result<bool, super::Error> {
+    ) -> Result<Screen, super::Error> {
         let mut bucket = self.bucket.lock().unwrap_or_else(|e| e.into_inner());
         let debt = bucket.next(now);
         if debt <= BURST {
             bucket.hints = None;
-            return Ok(debt + REFILL > BURST);
+            return Ok(if debt + REFILL > BURST {
+                Screen::Last
+            } else {
+                Screen::Ordinary
+            });
         }
         let hints = bucket.hints.clone();
         drop(bucket);
         if keys.is_empty() || hints.is_some_and(|h| h.excludes(store, keys)) {
             return Err(super::Error::Throttled((debt - BURST).as_secs() + 1));
         }
-        Ok(true)
+        Ok(Screen::Full)
     }
     /// The stored instant is when the bucket will next be full. A rejected
     /// attempt does not push that instant out. Preserve Go's whole-second hint.

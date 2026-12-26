@@ -29,7 +29,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     sync::Arc,
 };
-use throttle::Throttle;
+use throttle::{Screen, Throttle};
 use tokio::time::Instant;
 
 pub type OwnLookup =
@@ -214,20 +214,26 @@ impl Guard {
             .layer(middleware::from_fn_with_state(current, enter))
     }
     async fn check(&self, keys: Vec<String>, required: bool) -> Result<Option<Identity>, Error> {
-        let collect = required && self.throttle.screen(Instant::now(), &self.keys, &keys)?;
+        let permit = if required {
+            match self.throttle.screen(Instant::now(), &self.keys, &keys)? {
+                Screen::Ordinary => None,
+                Screen::Last => {
+                    let permit = self.throttle.snapshot().await;
+                    // Another failure may have populated the filter while we waited.
+                    self.throttle.screen(Instant::now(), &self.keys, &keys)?;
+                    Some(permit)
+                }
+                Screen::Full => self.throttle.try_snapshot(),
+            }
+        } else {
+            None
+        };
+        let collect = permit.is_some();
         let (result, permit, hints) = if keys.is_empty() && !collect {
             (Ok(None), None, None)
         } else {
             let store = self.keys.clone();
             let clock = self.clock.clone();
-            let permit = if collect {
-                let permit = self.throttle.snapshot().await;
-                // Another failure may have populated the filter while we waited.
-                self.throttle.screen(Instant::now(), &store, &keys)?;
-                Some(permit)
-            } else {
-                None
-            };
             tokio::task::spawn_blocking(move || {
                 let (result, hints) = store.check_request(&keys, clock.now(), collect);
                 (result, permit, hints)

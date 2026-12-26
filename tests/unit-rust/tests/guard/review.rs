@@ -432,6 +432,34 @@ fn block_worker() -> (std::sync::mpsc::Sender<()>, tokio::task::JoinHandle<()>) 
 }
 
 #[test]
+fn concurrent_hits_never_wait_for_an_unpolled_success() {
+    single_worker().block_on(async {
+        let (_home, mut g) = setup();
+        let another = g.keys.add("another", NewKey::Generated).unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        g.clock = Arc::new(Count(count.clone()));
+        for _ in 0..50 {
+            assert_eq!(code(&g, LAN, &[]).await, 401);
+        }
+        for invalidate in [false, true] {
+            if invalidate {
+                g.keys.add("changed", NewKey::Generated).unwrap();
+            }
+            let n = count.load(Ordering::SeqCst);
+            let h = [("x-api-key", another.secret())];
+            let mut first = Box::pin(code(&g, LAN, &[("x-api-key", GOOD)]));
+            let mut second = Box::pin(code(&g, LAN, &h));
+            assert!(futures_util::poll!(&mut first).is_pending());
+            assert!(futures_util::poll!(&mut second).is_pending());
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+            assert_eq!(count.load(Ordering::SeqCst) - n, 2);
+            assert_eq!(second.await, 200);
+            assert_eq!(first.await, 200);
+        }
+    });
+}
+
+#[test]
 fn pending_filter_rechecks_before_reading() {
     single_worker().block_on(async {
         let (_home, mut g) = setup();
