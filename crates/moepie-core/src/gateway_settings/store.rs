@@ -60,7 +60,8 @@ impl Document {
         )
     }
 
-    fn parse(bytes: &[u8]) -> Result<Self, Error> {
+    /// Validate a detached read before any write lock or backup is created.
+    pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
         #[derive(Deserialize)]
         struct Header {
             version: u64,
