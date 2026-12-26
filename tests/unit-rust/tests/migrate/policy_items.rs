@@ -160,6 +160,7 @@ fn valid_global_proxy_stays_active() {
             let blank = moepie_server::outbound::Clients::with_proxies(
                 "",
                 moepie_server::outbound::Proxies {
+                    http: "http://bad host".into(),
                     https: "proxy.invalid:8888".into(),
                     ..Default::default()
                 },
@@ -167,6 +168,12 @@ fn valid_global_proxy_stays_active() {
             let private = "https://192.168.1.2/".parse().unwrap();
             assert_eq!(blank.proxy(&private, None, &[]), Ok(None));
             assert_eq!(blank.proxy(&ip, None, &[]).unwrap(), Some(proxy));
+            // A LAN request never needs the environment proxy, even when
+            // that proxy is malformed. Only an explicit global is parsed first.
+            let local = "http://192.168.1.2/".parse().unwrap();
+            assert_eq!(blank.proxy(&local, None, &[]), Ok(None));
+            let public = "http://192.0.2.1/".parse().unwrap();
+            assert_eq!(blank.proxy(&public, None, &[]), Err(FetchError::Invalid));
         },
     );
 }
