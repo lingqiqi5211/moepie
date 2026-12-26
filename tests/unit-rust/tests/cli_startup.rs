@@ -182,6 +182,49 @@ fn environment_and_loopback_discovery() {
 }
 
 #[test]
+fn current_and_offline_admission_are_serialized() {
+    let (_tmp, env) = support::sandbox("standard");
+    let host = Control::default();
+    let app = install(&env, &host);
+    let root = env.data_root().unwrap();
+    let job = app.migration();
+    assert!(job.offline(&env.beside).is_err());
+    assert!(job.admit(&env, &root, Data::Current).is_err());
+    let journal = root.with_file_name("moepie.moepie-upgrade.json");
+    fs::write(&journal, b"interrupted").unwrap();
+    assert_eq!(env.data(), Err(moepie_core::migrate::Error::Recovery));
+    assert!(job.offline(&root).is_err());
+    fs::remove_file(journal).unwrap();
+    fs::create_dir(root.join("v2")).unwrap();
+    let (selected, data) = env.data().unwrap();
+    assert_eq!(selected, root);
+    assert_eq!(data, Data::Current);
+    let lease = job.admit(&env, &root, data).unwrap();
+    assert!(job.offline(&root).is_err());
+    assert_eq!(leases(&root), 1);
+    drop(lease);
+    assert_eq!(leases(&root), 0);
+    let gate = job.offline(&root).unwrap();
+    assert!(job.admit(&env, &root, data).is_err());
+    drop(gate);
+    assert_eq!(leases(&root), 0);
+}
+
+#[test]
+fn preview_leaves_legacy_bytes_untouched() {
+    let (_tmp, env) = support::sandbox("standard");
+    let host = Control::default();
+    let app = install(&env, &host);
+    let before = support::image(&env.config);
+    app.explicit(&Command::ImportLegacy { check: true })
+        .unwrap();
+    assert!(!host.stopped.get());
+    assert_eq!(support::image(&env.config), before);
+    assert!(app.explicit(&Command::Rollback).is_err());
+    assert!(app.explicit(&Command::Healthcheck).is_err());
+}
+
+#[test]
 fn physical_and_cgroup_limits() {
     let home = TestSandbox::new();
     for name in [

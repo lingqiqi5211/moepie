@@ -96,6 +96,30 @@ fn conflicting_actions_and_malformed_values_never_dispatch() {
 }
 
 #[test]
+fn early_diagnostics_never_reflect_arguments() {
+    let parse =
+        |args: &[&str]| moepie_cli::parse::parse(args.iter().copied().map(Into::into).collect());
+    for prefix in ["magpie://", "moepie://", "https://usemagpie.ai/import#"] {
+        let link = format!("{prefix}private-test-marker");
+        let failure = parse(&[&link, "--unknown"]).unwrap_err();
+        assert_eq!(failure.code, 1);
+        assert!(!failure.text.contains("private-test-marker"));
+    }
+    for args in [
+        &["install", "private-test-marker"],
+        &["--background", "private-test-marker"],
+    ] {
+        let failure = parse(args).unwrap_err();
+        assert_eq!(failure.code, 2);
+        assert!(!failure.text.contains("private-test-marker"));
+    }
+    let help = parse(&["--help"]).unwrap_err();
+    assert_eq!(help.code, 0);
+    assert!(!help.text.contains("--background"));
+    assert!(help.text.contains("serve"));
+}
+
+#[test]
 fn serve_and_healthcheck_are_commands() {
     use moepie_cli::Command;
     assert!(matches!(
