@@ -72,13 +72,8 @@ impl Order {
     pub fn resume(&mut self, next: Vec<Candidate>) {
         self.queue = next.into();
     }
-    pub fn final_lane(&self, c: &Candidate) -> bool {
-        self.last()
-            && !self
-                .unlisted
-                .iter()
-                .any(|x| x.provider.id == c.provider.id && x.row.member.model == c.row.member.model)
-    }
+    // Only queued lanes can take a slow start or refusal. Unlisted accounts
+    // join the queue only once a listed account reports Unserved.
     pub fn last(&self) -> bool {
         self.queue.is_empty()
     }

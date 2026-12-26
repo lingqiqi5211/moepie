@@ -79,6 +79,16 @@ async fn listen(app: Router) -> (String, JoinHandle<std::io::Result<()>>) {
     (base, task)
 }
 fn reply((code, text): Step) -> Response {
+    if code == 6 {
+        return Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from_stream(
+                futures_util::stream::once(async {
+                    Ok::<_, std::io::Error>("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking now\"}}]}\n\n")
+                }).chain(futures_util::stream::pending()),
+            ))
+            .unwrap();
+    }
     if code == 4 {
         let data = format!(
             r#"{{"choices":[{{"message":{{"content":"{}"#,

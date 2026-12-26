@@ -523,6 +523,54 @@ async fn native_chat_preserves_an_oversized_rejection_before_quota() {
     r.idle();
 }
 
+async fn sole_listed(step: Step, stream: bool) -> (Rig, reqwest::Response) {
+    let r = Rig::configured(
+        &[step],
+        |p| {
+            p[0].name = "logins".into();
+            p[0].options.first_token_seconds = 1;
+        },
+        false,
+    )
+    .await;
+    let mut body = request("a/m");
+    body["stream"] = stream.into();
+    let reply = r.post(CHAT, body).await;
+    assert_eq!(r.keys(), ["a1"]);
+    (r, reply)
+}
+
+#[tokio::test]
+async fn sole_listed_has_no_first_token_deadline() {
+    let (_r, response) = sole_listed((1, ""), true).await;
+    assert_eq!(response.status(), 200);
+    assert!(response.text().await.unwrap().contains("ok"));
+}
+
+#[tokio::test]
+async fn sole_listed_delivers_native_safety_stop() {
+    let stop = (
+        200,
+        r#"{"choices":[{"index":0,"message":{"role":"assistant","content":""},"finish_reason":"content_filter"}],"usage":{"prompt_tokens":5}}"#,
+    );
+    let (_r, response) = sole_listed(stop, false).await;
+    let v = response.json::<Value>().await.unwrap();
+    assert_eq!(v["choices"][0]["finish_reason"], "content_filter", "{v}");
+    assert_eq!(v["usage"]["prompt_tokens"], 5);
+}
+
+#[tokio::test]
+async fn sole_listed_releases_thought_and_json_prefix_before_eof() {
+    for (step, streaming, prefix) in [((6, ""), true, "thinking now"), ((4, ""), false, "choices")]
+    {
+        tokio::time::pause();
+        let (_r, mut response) = sole_listed(step, streaming).await;
+        let first = response.chunk().await.unwrap().unwrap();
+        assert!(String::from_utf8_lossy(&first).contains(prefix), "{prefix}");
+        tokio::time::resume();
+    }
+}
+
 #[tokio::test]
 async fn native_chat_only_keeps_a_safety_stop_without_an_alternative() {
     let stop = (

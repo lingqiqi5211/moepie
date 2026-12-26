@@ -10,6 +10,7 @@ async fn first_event_error_is_not_a_success() {
     body["stream"] = true.into();
     let r = Rig::configured(&[miss, OK], |p| p[0].name = "logins".into(), false).await;
     let reply = r.post(CHAT, body.clone()).await.text().await.unwrap();
+    assert!(reply.contains("ok"), "{reply}");
     assert_eq!(r.keys(), ["a1", "a2"], "{reply}");
     let busy = (
         200,
