@@ -140,6 +140,11 @@ async fn a_new_metadata_file_clears_the_save_error_before_retry() {
     .unwrap();
     workers.changed();
     wait_for("still stale metadata", || runtime.current().serial == 3).await;
+    // Publication precedes the report update. A second pass through the same
+    // watcher guarantees the stale file's report has already been processed.
+    file.insert(provider("after-stale", &base)).unwrap();
+    workers.changed();
+    wait_for("stale report processed", || runtime.current().serial == 4).await;
     assert_eq!(
         problems.borrow().as_deref(),
         Some("cannot read or save model metadata")
@@ -150,7 +155,7 @@ async fn a_new_metadata_file_clears_the_save_error_before_retry() {
     )
     .unwrap();
     workers.changed();
-    wait_for("external metadata", || runtime.current().serial == 4).await;
+    wait_for("external metadata", || runtime.current().serial == 5).await;
     finish(server, workers).await;
     assert_eq!(*problems.borrow(), None);
 }
