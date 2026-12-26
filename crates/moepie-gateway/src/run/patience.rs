@@ -101,12 +101,14 @@ impl Round {
         // final 499 record, separate from any paid handoff.
         run.hand_over();
         run.release();
-        run.key = run
-            .g
-            .services()
-            .billing
-            .as_ref()
-            .map(billing::Billing::unreserved);
+        if matches!(run.key, Some(billing::Lease::Reserved(_))) {
+            run.key = run
+                .g
+                .services()
+                .billing
+                .as_ref()
+                .and_then(billing::Billing::unreserved);
+        }
         let comments = ask.stream && ask.protocol != Protocol::Gemini;
         let mut next = alive.next_comment(run.started);
         loop {

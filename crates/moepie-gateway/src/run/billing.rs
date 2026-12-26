@@ -1,5 +1,6 @@
 //! The blocking worker owns both the limiter and its borrowed tickets. Only
 //! live leases can enqueue a completion. A dropped receiver releases its ticket.
+use super::direct::{Direct, Writer};
 use crate::{live::Generation, plan::Budget};
 use moepie_core::{
     access::Identity,
@@ -12,8 +13,8 @@ use std::{
     io,
     path::Path,
     sync::{
-        Arc, Weak,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Arc,
+        atomic::{AtomicU64, Ordering},
         mpsc,
     },
     time::Duration,
@@ -53,19 +54,14 @@ enum Job {
     ),
     Stop(oneshot::Sender<io::Result<()>>),
 }
-#[derive(Clone)]
-pub(super) struct Writer {
-    db: Weak<SqliteLedger>,
-    rejected: Arc<AtomicUsize>,
-}
 pub(crate) struct Billing {
     tx: UnboundedSender<Job>,
-    writer: Writer,
+    writer: Arc<Writer>,
     next: AtomicU64,
     room: Arc<Semaphore>,
 }
 pub(super) enum Lease {
-    Direct(Writer),
+    Direct(Direct),
     Reserved(Ticket),
 }
 pub(super) struct Ticket {
@@ -99,8 +95,8 @@ impl Lease {
             Self::Direct(w) => {
                 if let Some(mut p) = other {
                     p.end(None, Some(call));
-                } else if !w.db.upgrade().is_some_and(|db| db.try_append(call).is_ok()) {
-                    w.rejected.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    w.append(call);
                 }
             }
         }
@@ -296,7 +292,7 @@ async fn work(
     db: Arc<SqliteLedger>,
     mut rx: UnboundedReceiver<Job>,
     ready: mpsc::Sender<()>,
-    rejected: Arc<AtomicUsize>,
+    writer: Arc<Writer>,
 ) {
     let Ok(l) = Limiter::new(&db) else { return };
     let l = l.with_busy_timeout(Duration::from_millis(25));
@@ -365,18 +361,16 @@ async fn work(
         }
     }
     tickets.retry(true);
-    let mut missing = tickets.pending + rejected.load(Ordering::Relaxed);
+    let mut missing = tickets.pending + writer.seal();
     let active = tickets.slots.len() - tickets.pending;
     drop(tickets);
     drop(l);
-    let result = Arc::try_unwrap(db)
-        .map_err(|_| io::Error::other("active usage writer"))
-        .and_then(|db| {
-            db.close().map_err(|e| {
-                missing += e.unwritten;
-                io::Error::other(e)
-            })
-        });
+    // seal waited for all try_append borrows and prevents any new ones.
+    let db = Arc::into_inner(db).expect("sealed usage ledger has a single owner");
+    let result = db.close().map_err(|e| {
+        missing += e.unwritten;
+        io::Error::other(e)
+    });
     if let Some(tx) = stop {
         let _ = tx.send(if missing != 0 || active != 0 {
             Err(io::Error::other(format!(
@@ -390,17 +384,14 @@ async fn work(
 impl Billing {
     pub fn open(root: &Path) -> io::Result<Self> {
         let db = Arc::new(SqliteLedger::open(root).map_err(io::Error::other)?);
-        let rejected = Arc::new(AtomicUsize::new(0));
-        let writer = Writer {
-            db: Arc::downgrade(&db),
-            rejected: rejected.clone(),
-        };
+        let writer = Writer::new(&db);
+        let worker = writer.clone();
         let (tx, rx) = unbounded_channel();
         let runtime = tokio::runtime::Handle::current();
         let (ready, wait) = mpsc::channel();
         std::thread::Builder::new()
             .name("gateway-budget".into())
-            .spawn(move || runtime.block_on(work(db, rx, ready, rejected)))?;
+            .spawn(move || runtime.block_on(work(db, rx, ready, worker)))?;
         wait.recv()
             .map_err(|_| io::Error::other("cannot open budget limiter"))?;
         Ok(Self {
@@ -425,8 +416,8 @@ impl Billing {
             .ok()?;
         rx.await.ok()
     }
-    pub(super) fn unreserved(&self) -> Lease {
-        Lease::Direct(self.writer.clone())
+    pub(super) fn unreserved(&self) -> Option<Lease> {
+        self.writer.enter(true).map(Lease::Direct)
     }
     pub(super) async fn take(
         &self,
@@ -461,7 +452,11 @@ impl Billing {
             })
         };
         if direct {
-            return Ok(self.unreserved());
+            return self
+                .writer
+                .enter(provider.is_none())
+                .map(Lease::Direct)
+                .ok_or(None);
         }
         let permit = self.room.clone().try_acquire_owned().map_err(|_| None)?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
@@ -486,6 +481,7 @@ impl Billing {
         Ok(lease)
     }
     pub async fn shutdown(&self) -> io::Result<()> {
+        self.writer.drain().await;
         let (tx, rx) = oneshot::channel();
         let _ = self.tx.send(Job::Stop(tx));
         rx.await

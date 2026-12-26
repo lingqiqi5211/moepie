@@ -1,6 +1,7 @@
 //! A single request owns its pinned generation, reservations and completion.
 pub(crate) mod billing;
 mod compact;
+mod direct;
 mod order;
 mod outcome;
 mod patience;

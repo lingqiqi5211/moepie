@@ -108,6 +108,43 @@ async fn final_attempt_reports_unwritten_count() {
     assert_eq!(holds(&db), 2);
 }
 #[tokio::test]
+async fn direct_shutdown_reports_one_inflight_call() {
+    let r = Rig::configured(&[(0, "")], |_| {}, true).await;
+    let mut body = request("b/m");
+    body["stream"] = true.into();
+    let mut response = r.post(CHAT, body).await;
+    assert!(String::from_utf8_lossy(&response.chunk().await.unwrap().unwrap()).contains("hello"));
+    tokio::time::pause();
+    let stop = r.gateway.services().shutdown().await;
+    let e = stop.unwrap_err();
+    assert!(e.to_string().contains("1 uncommitted"), "{e}");
+    drop(response);
+    let ledger = SqliteLedger::open(r.home.home()).unwrap();
+    assert!(ledger.request(1).unwrap().is_none());
+    ledger.close().unwrap();
+}
+
+#[tokio::test]
+async fn direct_shutdown_drains_completion_while_closing() {
+    let r = Rig::configured(&[(0, "")], |_| {}, true).await;
+    let mut body = request("b/m");
+    body["stream"] = true.into();
+    let mut response = r.post(CHAT, body).await;
+    assert!(String::from_utf8_lossy(&response.chunk().await.unwrap().unwrap()).contains("hello"));
+    let (result, ()) = tokio::join!(biased; r.gateway.services().shutdown(), async {
+        drop(response);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while r.gateway.trace().busy().requests != 0 { tokio::task::yield_now().await; }
+        }).await.unwrap();
+    });
+    result.unwrap();
+    let ledger = SqliteLedger::open(r.home.home()).unwrap();
+    assert_eq!(ledger.request(1).unwrap().unwrap().record.status, 499);
+    assert!(ledger.request(2).unwrap().is_none());
+    ledger.close().unwrap();
+}
+
+#[tokio::test]
 async fn cancelled_stream_retries_once_even_after_disconnect() {
     let (r, url, db) = broken(&[(0, "")]).await;
     let mut body = request("a/m");
