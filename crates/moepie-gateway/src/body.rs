@@ -81,15 +81,90 @@ impl Buffer {
             let capacity = needed
                 .max(self.data.capacity().saturating_mul(2))
                 .min(self.limit);
-            // Reserve the new capacity while the old allocation is live.
-            let charge = self.room.reserve(capacity)?;
-            self.data
-                .try_reserve_exact(capacity - self.data.len())
-                .map_err(|_| Error::Full)?;
-            self._allocation = Some(charge);
+            self.allocate(capacity)?;
         }
         self.data.extend_from_slice(part);
         Ok(())
+    }
+    fn allocate(&mut self, capacity: usize) -> Result<(), Error> {
+        // Reserve the new capacity while the old allocation is live.
+        let charge = self.room.reserve(capacity)?;
+        self.data
+            .try_reserve_exact(capacity - self.data.len())
+            .map_err(|_| Error::Full)?;
+        self._allocation = Some(charge);
+        Ok(())
+    }
+    async fn repair(&mut self, headers: &HeaderMap, lease: &mut Lease) -> Result<(), Error> {
+        let mime = header(headers, "content-type")?
+            .map(media_type)
+            .unwrap_or_default();
+        if !matches!(
+            self.data
+                .iter()
+                .find(|b| !matches!(b, b' ' | b'\r' | b'\n' | b'\t')),
+            Some(b'{' | b'[')
+        ) || ["multipart/", "audio/", "image/", "video/"]
+            .iter()
+            .any(|prefix| mime.starts_with(prefix))
+            || matches!(
+                mime.as_str(),
+                "application/octet-stream" | "application/x-www-form-urlencoded"
+            )
+        {
+            return Ok(());
+        }
+        if std::str::from_utf8(&self.data).is_err() {
+            let invalid: usize = self
+                .data
+                .utf8_chunks()
+                .map(|chunk| chunk.invalid().len())
+                .sum();
+            // One three-byte replacement per damaged byte, as in encoding/json.
+            let size = self.data.len() + invalid * 2;
+            if size > self.limit {
+                return Err(Error::TooLarge);
+            }
+            lease.account(size).await?;
+            let mut fixed = Self {
+                data: Vec::new(),
+                _allocation: None,
+                limit: self.limit,
+                room: self.room.clone(),
+            };
+            fixed.allocate(size)?;
+            for chunk in self.data.utf8_chunks() {
+                fixed.data.extend_from_slice(chunk.valid().as_bytes());
+                for _ in chunk.invalid() {
+                    fixed.data.extend_from_slice("�".as_bytes());
+                }
+            }
+            *self = fixed;
+        }
+        repair_escapes(&mut self.data);
+        Ok(())
+    }
+}
+fn unit(bytes: &[u8]) -> Option<u16> {
+    let digits = bytes.strip_prefix(br"\u")?.get(..4)?;
+    if !digits.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    u16::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
+}
+fn repair_escapes(mut data: &mut [u8]) {
+    while let Some(i) = data.iter().position(|b| *b == b'\\') {
+        data = &mut data[i..];
+        match unit(data) {
+            Some(0xd800..=0xdbff) if matches!(unit(&data[6..]), Some(0xdc00..=0xdfff)) => {
+                data = &mut data[12..]
+            }
+            Some(0xd800..=0xdfff) => {
+                data[..6].copy_from_slice(br"\ufffd");
+                data = &mut data[6..];
+            }
+            _ => data = data.get_mut(2..).unwrap_or_default(),
+        }
     }
 }
 struct Held {
@@ -126,24 +201,27 @@ fn length(h: &HeaderMap) -> Result<Option<usize>, Error> {
     }
     Ok(Some(raw.parse().map_err(|_| Error::TooLarge)?))
 }
-/// Keep curl -d compatibility for programs. Browser simple requests cannot
-/// bypass preflight on the inference routes by choosing a form content type.
+fn media_type(raw: &str) -> String {
+    raw.split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+}
+/// Simple browser requests require a successful outer origin check.
 pub fn inference_content_type(h: &HeaderMap) -> bool {
+    accepts(h, false)
+}
+fn accepts(h: &HeaderMap, guarded: bool) -> bool {
     let Ok(raw) = header(h, "content-type") else {
         return false;
     };
-    let mime = raw.map(|s| {
-        s.split(';')
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase()
-    });
+    let mime = raw.map(media_type);
     if mime.as_deref() == Some("application/json") {
         return true;
     }
-    !h.contains_key("origin")
-        && !h.keys().any(|k| k.as_str().starts_with("sec-fetch-"))
+    (guarded
+        || (!h.contains_key("origin") && !h.keys().any(|k| k.as_str().starts_with("sec-fetch-"))))
         && matches!(
             mime.as_deref(),
             None | Some("text/plain" | "application/x-www-form-urlencoded")
@@ -170,7 +248,8 @@ impl Reader {
         let encoding = decode::Encoding::parse(header(headers, "content-encoding")?)?;
         let wire = self.receive(body, declared).await?;
         let mut lease = self.room.take(wire.data.len()).await?;
-        let buffer = encoding.decode(self, wire, &mut lease).await?;
+        let mut buffer = encoding.decode(self, wire, &mut lease).await?;
+        buffer.repair(headers, &mut lease).await?;
         headers.remove("content-encoding");
         headers.remove("transfer-encoding");
         headers.insert("content-length", buffer.data.len().into());
@@ -229,7 +308,10 @@ async fn read_json(
     if !matches!(*req.method(), Method::POST | Method::PUT | Method::PATCH) {
         return Ok(next.run(req).await);
     }
-    if !inference_content_type(req.headers()) {
+    if !accepts(
+        req.headers(),
+        req.extensions().get::<crate::guard::Caller>().is_some(),
+    ) {
         return Err(Error::Unsupported);
     }
     let (mut parts, body) = req.into_parts();

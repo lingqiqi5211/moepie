@@ -147,18 +147,19 @@ pub struct Lease {
     size: usize,
 }
 impl Lease {
-    // The wire or decoded allocation has already passed the hard check. A
-    // small body crossing the threshold queues once, an existing holder never
-    // queues a second time, even when expansion puts it over the target.
-    pub async fn account(&mut self, size: usize) -> Result<(), Error> {
+    // Only a completed upload or a released decoder can join the FIFO.
+    // Inside a decoder, return false to ask the caller to drop it first.
+    pub(super) fn grow(&mut self, size: usize) -> Result<bool, Error> {
         if size < THRESHOLD || size <= self.size {
-            return Ok(());
-        }
-        if self.size == 0 {
-            *self = self.room.take(size).await?;
-            return Ok(());
+            return Ok(true);
         }
         let mut state = self.room.lock();
+        if self.size == 0
+            && (!state.queue.is_empty()
+                || (state.held != 0 && size > self.room.soft.saturating_sub(state.held)))
+        {
+            return Ok(false);
+        }
         let total = state
             .held
             .checked_add(size - self.size)
@@ -166,7 +167,20 @@ impl Lease {
             .ok_or(Error::Full)?;
         state.held = total;
         self.size = size;
+        Ok(true)
+    }
+    pub async fn account(&mut self, size: usize) -> Result<(), Error> {
+        if !self.grow(size)? {
+            *self = self.room.take(size).await?;
+        }
         Ok(())
+    }
+    pub(super) fn release_workspace(&mut self, size: usize) {
+        let keep = if size < THRESHOLD { 0 } else { size };
+        let mut state = self.room.lock();
+        state.held -= self.size - keep;
+        self.size = keep;
+        state.wake();
     }
 }
 impl Drop for Lease {

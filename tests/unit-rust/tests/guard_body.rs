@@ -1,5 +1,7 @@
 #[path = "../../../crates/moepie-gateway/src/body.rs"]
 pub mod body;
+#[path = "../../../crates/moepie-gateway/src/guard.rs"]
+pub mod guard;
 use axum::{
     Router,
     body::{Body, Bytes},
@@ -14,6 +16,9 @@ use body::{
 use futures_util::{StreamExt, poll, stream};
 use std::{io::Write, time::Duration};
 use tokio::time::{Instant, advance};
+#[path = "guard/intake.rs"]
+mod intake;
+
 fn header(name: &'static str, v: &str) -> HeaderMap {
     let mut h = HeaderMap::new();
     h.insert(name, v.parse().unwrap());

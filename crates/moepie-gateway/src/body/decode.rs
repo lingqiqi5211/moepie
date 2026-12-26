@@ -63,33 +63,30 @@ impl Encoding {
         wire: Buffer,
         lease: &mut Lease,
     ) -> Result<Buffer, Error> {
-        let mut output = Buffer::new(reader);
-        match self {
+        let window = match self {
             Self::Identity => return Ok(wire),
-            Self::Zstd => {
-                let window = zstd_window(&wire.data, reader.limit)?;
-                // Budget the history and headroom for the context, block
-                // buffers and output scratch before constructing the decoder.
-                let _work = reader.room.reserve(window + (2 << 20))?;
-                let mut decoder = zstd::stream::read::Decoder::with_buffer(wire.data.as_slice())
-                    .map_err(|_| Error::Invalid)?
-                    .single_frame();
-                decoder
-                    .window_log_max(super::LIMIT.ilog2())
-                    .map_err(|_| Error::Invalid)?;
-                expand(&mut decoder, &mut output, lease).await?;
-                if !decoder.finish().is_empty() {
-                    return Err(Error::Invalid);
-                }
-            }
-            Self::Gzip => {
-                // Includes optional gzip header fields, inflater and scratch.
-                let _work = reader.room.reserve(512 << 10)?;
-                let mut gz = GzDecoder::new(wire.data.as_slice());
-                expand(&mut gz, &mut output, lease).await?;
-                if !gz.into_inner().is_empty() {
-                    return Err(Error::Invalid);
-                }
+            Self::Zstd => zstd_window(&wire.data, reader.limit)?,
+            Self::Gzip => 0,
+        };
+        // Schedule expensive histories before constructing the decoder, even
+        // when a frame does not declare its output length.
+        if window >= reader.room.limits().0 {
+            lease.account(window).await?;
+        }
+        let mut output = Buffer::new(reader);
+        if let Some(required) = self.pass(&wire.data, window, &mut output, lease).await? {
+            // A small wire body crossed the threshold while the FIFO was
+            // busy. Both decoder and scratch are gone. Drop the partial output
+            // too, then replay once with an admitted lease.
+            drop(output);
+            lease.account(required).await?;
+            output = Buffer::new(reader);
+            if self
+                .pass(&wire.data, window, &mut output, lease)
+                .await?
+                .is_some()
+            {
+                return Err(Error::Full);
             }
         }
         if output.data.starts_with(&[0x1f, 0x8b])
@@ -97,24 +94,65 @@ impl Encoding {
         {
             return Err(Error::Invalid);
         }
+        lease.release_workspace(output.data.len());
         Ok(output)
+    }
+    async fn pass(
+        &self,
+        wire: &[u8],
+        window: usize,
+        output: &mut Buffer,
+        lease: &mut Lease,
+    ) -> Result<Option<usize>, Error> {
+        match self {
+            Self::Identity => unreachable!("identity bodies skip the decoder"),
+            Self::Zstd => {
+                // Budget the history and headroom for the context, block
+                // buffers and output scratch before constructing the decoder.
+                let _work = output.room.reserve(window + (2 << 20))?;
+                let mut decoder = zstd::stream::read::Decoder::with_buffer(wire)
+                    .map_err(|_| Error::Invalid)?
+                    .single_frame();
+                decoder
+                    .window_log_max(super::LIMIT.ilog2())
+                    .map_err(|_| Error::Invalid)?;
+                let retry = expand(&mut decoder, output, lease).await?;
+                if retry.is_none() && !decoder.finish().is_empty() {
+                    return Err(Error::Invalid);
+                }
+                Ok(retry)
+            }
+            Self::Gzip => {
+                // Includes optional gzip header fields, inflater and scratch.
+                let _work = output.room.reserve(512 << 10)?;
+                let mut gz = GzDecoder::new(wire);
+                let retry = expand(&mut gz, output, lease).await?;
+                if retry.is_none() && !gz.into_inner().is_empty() {
+                    return Err(Error::Invalid);
+                }
+                Ok(retry)
+            }
+        }
     }
 }
 async fn expand(
     decoder: &mut (impl Read + Send),
     output: &mut Buffer,
     lease: &mut Lease,
-) -> Result<(), Error> {
+) -> Result<Option<usize>, Error> {
     let mut block = vec![0; 64 << 10];
     loop {
         let n = decoder.read(&mut block).map_err(|_| Error::Invalid)?;
         if n == 0 {
-            return Ok(());
+            return Ok(None);
         }
         if n > output.limit - output.data.len() {
             return Err(Error::TooLarge);
         }
-        lease.account(output.data.len() + n).await?;
+        let needed = output.data.len() + n;
+        if !lease.grow(needed)? {
+            return Ok(Some(needed));
+        }
         output.append(&block[..n])?;
         tokio::task::yield_now().await;
     }
