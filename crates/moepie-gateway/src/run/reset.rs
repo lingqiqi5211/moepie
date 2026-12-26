@@ -59,7 +59,8 @@ pub(super) async fn finish(mut reply: Response, client: Protocol, now: Timestamp
         let retry = native
             .google
             .unwrap_or_else(|| format!("{}s", wait.as_secs()));
-        e["details"] = json!([{"@type":ResetFields::GOOGLE,"retryDelay":retry}]);
+        e["details"] =
+            json!([{"@type":moepie_protocol::vendor::GOOGLE_RETRY_INFO,"retryDelay":retry}]);
     } else if client != Protocol::Responses
         || !matches!(
             e["type"].as_str(),

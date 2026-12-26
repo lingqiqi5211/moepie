@@ -97,7 +97,6 @@ pub(super) struct ResetFields {
     pub has_codex: bool,
 }
 impl ResetFields {
-    pub const GOOGLE: &'static str = "type.googleapis.com/google.rpc.RetryInfo";
     fn read(e: &Value, headers: &HeaderMap, key: Option<&str>) -> Self {
         let mut codex = Vec::new();
         for name in ["resets_at", "resets_in_seconds"] {
@@ -112,7 +111,7 @@ impl ResetFields {
         }
         let google = e["details"].as_array().and_then(|list| {
             list.iter().find_map(|v| {
-                if v["@type"] != Self::GOOGLE {
+                if v["@type"] != moepie_protocol::vendor::GOOGLE_RETRY_INFO {
                     return None;
                 }
                 let s = v["retryDelay"].as_str()?;

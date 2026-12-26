@@ -51,6 +51,7 @@ fn domain(host: &str, suffix: &str) -> bool {
 
 pub const GITHUB_ACTIONS_ISSUER: &str = "https://token.actions.githubusercontent.com";
 pub const OPENAI_API: &str = "api.openai.com";
+pub const GOOGLE_RETRY_INFO: &str = "type.googleapis.com/google.rpc.RetryInfo";
 // Fixed account endpoints, independent of catalog presets and key relays.
 pub const CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";
 pub const OPENAI_BASE: &str = "https://api.openai.com/v1";
