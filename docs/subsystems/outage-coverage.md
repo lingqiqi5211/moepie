@@ -37,9 +37,13 @@ On mutation, release expired rests when they no longer affect a decision. Rate h
 | Equivalent Chat replies, thinking before completion and HTTP 200 refusals with and without a named status | `replies::{same_chat_as_a_whole_and_as_events,output_precedes_empty_summary,thinking_before_an_empty_completion,named_refusals_agree,policy_errors_agree_without_a_named_status,nim_string_error_uses_the_envelope}` |
 | Responses output, empty deltas followed by text and Chat boolean content across whole JSON, buffered and live SSE | `hold::thinking::{visible_responses_events,empty_responses_events,false_chat_content_is_output}` |
 | API paths, document URLs and adjacent text, escaped quotes, Basic credentials and symbolic passwords | `redaction::{review_examples,escaped_credentials_in_unknown_fields,basic_and_labelled_passwords}` |
+| Long URL and slash-delimited keys, drive and UNC paths, adjacent API routes, literal escapes, status words and quoted Bearer values | `redaction::review_examples` (including `redaction/boundaries.rs`) |
+| Comma-separated diagnostic assignments preserve subsequent fields through the display limit | `redaction::dense_assignments_keep_the_next_field` |
 | Overlapping secrets, slash-separated Base64, readable prose and refusal fields before classification | `redaction::{generated_secrets_and_prose,ordinary_words_stay,refusal_fields_are_safe_before_classification}` |
 
-Each detector scans the original error text. Overlapping and adjacent spans share one mask. An explicit assignment may hide ordinary words or punctuation up to the next quote or space. Short unlabelled passwords, keys that look like API paths and secrets containing whitespace can escape detection.
+Each detector scans the original error text. Overlapping and adjacent spans share one mask. Empty spans leave the text intact. A readable API route or URL can still contain a long key. An adjacent local path gets its own check. Drive letters must not follow an ASCII letter. Quoted Windows paths can include spaces. In a list of `/key=value,` fields the first comma ends each value.
+
+After `is`, common status words stay visible. Explicit assignments can still hide ordinary words or punctuation up to the next quote or space. Short unlabelled passwords, credentials indistinguishable from status words or API paths, and secrets containing whitespace outside quotes can escape detection.
 
 ## Functions
 

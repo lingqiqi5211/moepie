@@ -76,6 +76,9 @@ const fn keep(text: &str) -> (&str, &str) {
     (text, text)
 }
 
+#[path = "redaction/boundaries.rs"]
+mod boundaries;
+
 const REVIEW: &[(&str, &str)] = &[
     (
         "your token is AbCdEfGhIjKlMnOpQrS",
@@ -362,7 +365,7 @@ const REVIEW: &[(&str, &str)] = &[
 #[test]
 fn review_examples() {
     let mut failures = Vec::new();
-    for &(text, expected) in REVIEW {
+    for &(text, expected) in REVIEW.iter().chain(boundaries::CASES) {
         let actual = if text.starts_with('{') {
             one(500, text).message
         } else {
@@ -373,6 +376,13 @@ fn review_examples() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn dense_assignments_keep_the_next_field() {
+    let input = format!("org{}", "/key=a,".repeat(1_024));
+    let expected = format!("org{}", "/key=[redacted],".repeat(1_024));
+    assert_eq!(said(&input), format!("{}…", &expected[..300]));
 }
 
 #[test]

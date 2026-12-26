@@ -16,11 +16,12 @@ rules! {
     EMAIL = r"(?i)[a-z0-9_.%+-]+@[a-z0-9.-]+";
     KEY = r"(?i)\b(?:sk-|gh[pousr]_|github_pat_|AIza|eyJ)[a-z0-9_.-]+";
     URL = r#"(?i)https?://(?u-i:[^[:space:]"'])*"#;
-    PATH = r#"(?i)(?:^|[\s"'(=:,])((?:[a-z]:[\\/]|\\\\|~/|/(?u-i:[^/[:space:]"'])+/)(?u-i:[^[:space:]"'])*)"#;
+    PATH = r#"(?i)([a-z]:[\\/]|\\\\)|~/|(?:^|[\s"'(=:,;\[]|[a-z0-9]/)(/(?u-i:[^/[:space:]"',;()\[\]])+/)"#;
+    LONG = r"(?i)[a-z0-9_+=-]{40,}";
     RUN = r#"(?i)https?://(?u-i:[^[:space:]"'])*|[a-z0-9_.+/-]{38,}={0,2}"#;
-    LABEL = r#"(?i)\b(?:unrecognized|unexpected|unknown) key:\s*["'][a-z_]{1,32}["']|(password|secret|token|key)([\s\\"']*[:=]\s*|\s+is\s+|\s+)(?:\\*["'])?"#;
+    LABEL = r#"(?i)\b(?:unrecognized|unexpected|unknown) key:\s*\\*["'][a-z_]{1,32}\\*["']|(password|secret|token|key)([\s\\"']*[:=]\s*|\s+is\s+|\s+)(?:\\*["'])?"#;
     BASIC = r#"(?i)\bbasic\s+(?:\\*["'])?([a-z0-9_+/-]+=*)"#;
-    BEARER = r#"(?i)\bbearer\s+(?:\\*["'])?(?u-i:[^[:space:]"'])+"#;
+    BEARER = r#"(?i)\bbearer\s+(?:\\*["'])?((?u-i:[^[:space:]"'])+)"#;
 }
 
 fn api_path(path: &str) -> bool {
@@ -41,19 +42,28 @@ fn digit(s: &str) -> bool {
 fn capitals(s: &str) -> bool {
     s.chars().skip(1).any(|c| c.is_ascii_uppercase())
 }
+// A URL or API route can still contain an opaque segment. Check individual
+// runs independently of the detector for Base64 split across slashes.
+fn long_secret(run: &str) -> bool {
+    run.len() >= 100
+        || run
+            .bytes()
+            .any(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        || run.bytes().all(|b| b.is_ascii_hexdigit())
+}
 fn random_run(token: &str) -> bool {
     if token.contains("://") || api_path(token) {
         return false;
     }
-    token.split('.').filter(|r| r.len() >= 40).any(|run| {
-        if !run.contains('/') {
-            return run.len() >= 100 || digit(run) || run.bytes().any(|b| b.is_ascii_uppercase());
-        }
-        run.split('/').any(|p| {
-            p.bytes().any(|b| b.is_ascii_lowercase())
-                && (capitals(p) || digit(p) && p.starts_with(|c: char| c.is_ascii_uppercase()))
+    token
+        .split('.')
+        .filter(|r| r.len() >= 40 && r.contains('/'))
+        .any(|run| {
+            run.split('/').any(|p| {
+                p.bytes().any(|b| b.is_ascii_lowercase())
+                    && (capitals(p) || digit(p) && p.starts_with(|c: char| c.is_ascii_uppercase()))
+            })
         })
-    })
 }
 fn basic(word: &str) -> bool {
     STANDARD_NO_PAD
@@ -68,13 +78,31 @@ fn credential(word: &str, link: &str) -> bool {
     if link.contains([':', '=']) {
         return true;
     }
-    let inner = word.trim_end_matches(|c: char| c.is_ascii_punctuation());
     if !link.trim().is_empty() {
+        let status = word.trim_end_matches(['.', ',', ':', ';', '!', '?', ')', ']']);
         return !matches!(
-            inner.to_ascii_lowercase().as_str(),
-            "expired" | "invalid" | "missing" | "for"
+            status.to_ascii_lowercase().as_str(),
+            "expired"
+                | "invalid"
+                | "missing"
+                | "for"
+                | "not"
+                | "no"
+                | "already"
+                | "revoked"
+                | "disabled"
+                | "required"
+                | "unavailable"
+                | "inactive"
+                | "valid"
+                | "rejected"
+                | "malformed"
+                | "unauthorized"
+                | "incorrect"
+                | "blocked"
         );
     }
+    let inner = word.trim_end_matches(|c: char| c.is_ascii_punctuation());
     !word.contains("://")
         && inner.is_ascii()
         && (inner.len() >= 20
@@ -94,15 +122,13 @@ fn labels(s: &str) -> impl Iterator<Item = Range<usize>> + '_ {
             return None;
         }
         let tail = &s[start..];
+        // Stop at the first delimiter, even in a dense list of /key=a, fields.
+        let field = link.contains('=') && s[..c.get(1)?.start()].ends_with('/');
         let mut word = tail
-            .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\''))
+            .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'') || field && c == ',')
             .next()?;
         if tail[word.len()..].starts_with(['"', '\'']) {
             word = word.trim_end_matches('\\');
-        }
-        // A comma separates diagnostic key assignments from the next field.
-        if link.contains('=') && s[..c.get(1)?.start()].ends_with('/') {
-            word = word.split(',').next()?;
         }
         if word.is_empty() || !credential(word, link) {
             return None;
@@ -111,32 +137,119 @@ fn labels(s: &str) -> impl Iterator<Item = Range<usize>> + '_ {
         Some(start..end)
     })
 }
+// An escaped opening quote in raw JSON must pair with an escaped closing
+// quote, not the end of the surrounding JSON string.
+fn quoted_path<'a>(before: &str, tail: &'a str) -> Option<&'a str> {
+    let quote = before.chars().next_back()?;
+    if !matches!(quote, '"' | '\'') {
+        return None;
+    }
+    let path = tail.split_once(quote)?.0;
+    if path.contains(['\r', '\n']) {
+        return None;
+    }
+    if before.strip_suffix(quote)?.ends_with('\\') {
+        path.strip_suffix('\\')
+    } else {
+        Some(path)
+    }
+}
+fn paths(s: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut end = 0;
+    PATH.captures_iter(s).filter_map(move |c| {
+        let root = c.get(2).or_else(|| c.get(0))?;
+        let start = root.start();
+        let before = &s[..start];
+        let drive = c.get(1).is_some_and(|m| m.as_str().contains(':'));
+        if start < end || drive && before.ends_with(|c: char| c.is_ascii_alphabetic()) {
+            return None;
+        }
+        let tail = &s[start..];
+        // Only inspect the route itself. A neighbouring path gets its own match.
+        if root.as_str().starts_with('/') {
+            let route = tail
+                .split(|c: char| c.is_whitespace() || "\"',;()[]".contains(c))
+                .next()?;
+            if api_path(route) {
+                return None;
+            }
+        }
+        let part = c
+            .get(1)
+            .and_then(|_| quoted_path(before, tail))
+            .unwrap_or_else(|| {
+                tail.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\''))
+                    .next()
+                    .unwrap_or_default()
+            });
+        // Advance past the entire match even if trimming leaves only escapes.
+        end = start + part.len();
+        let path = part.trim_end_matches([')', ']', ',', ';', '\\']);
+        let masked = if drive {
+            path.len().max(root.len())
+        } else {
+            path.len()
+        };
+        Some(start..start + masked)
+    })
+}
+// A padded Base64 value in a URL can span several path components. Keep
+// the scheme, authority and ordinary route names outside the mask.
+fn urls(s: &str, spans: &mut Vec<Range<usize>>) {
+    for m in URL.find_iter(s) {
+        let url = m.as_str();
+        if url.contains(['?', '@']) {
+            spans.push(m.range());
+        } else if let Some(path) = url.splitn(4, '/').nth(3).filter(|p| p.contains('=')) {
+            let mut start = m.end() - path.len();
+            let mut offset = start;
+            for part in path.split('/') {
+                let end = offset + part.len();
+                if let Some((value, rest)) = part.split_once('=') {
+                    let padded = offset + value.len() + 1 + usize::from(rest.starts_with('='));
+                    if random_run(&s[start..padded]) {
+                        spans.push(start..padded);
+                    }
+                    start = end + 1;
+                } else if part.len() < 8 || !capitals(part) {
+                    start = end + 1;
+                }
+                offset = end + 1;
+            }
+        }
+    }
+}
 fn shown(s: &str) -> String {
     // Every rule sees the original text. Exceptions suppress only their own range.
     let mut spans = Vec::new();
-    for rule in [&HEADER, &EMAIL, &KEY, &BEARER] {
+    for rule in [&HEADER, &EMAIL, &KEY] {
         spans.extend(rule.find_iter(s).map(|m| m.range()));
     }
-    for m in URL.find_iter(s).filter(|m| m.as_str().contains(['?', '@'])) {
-        spans.push(m.range());
-    }
+    urls(s, &mut spans);
     spans.extend(BASIC.captures_iter(s).filter_map(|c| {
         let m = c.get(1)?;
         basic(m.as_str()).then(|| m.range())
     }));
+    spans.extend(BEARER.captures_iter(s).filter_map(|c| {
+        let m = c.get(1)?;
+        if s[..m.start()].ends_with(['"', '\'']) {
+            let value = m.as_str().trim_end_matches('\\');
+            return Some(m.start()..m.start() + value.len());
+        }
+        Some(c.get(0)?.range())
+    }));
+    for m in LONG.find_iter(s).filter(|m| long_secret(m.as_str())) {
+        spans.push(m.range());
+    }
     for m in RUN.find_iter(s).filter(|m| random_run(m.as_str())) {
         spans.push(m.range());
     }
-    spans.extend(PATH.captures_iter(s).filter_map(|c| {
-        let m = c.get(1)?;
-        let path = m.as_str().trim_end_matches([')', ',', ';', '\\']);
-        (!api_path(path)).then(|| m.start()..m.start() + path.len())
-    }));
+    spans.extend(paths(s));
     spans.extend(labels(s));
     spans.sort_unstable_by_key(|r| r.start);
     let mut out = String::new();
     let mut end = 0;
-    for r in spans {
+    for r in spans.into_iter().filter(|r| !r.is_empty()) {
         if r.start > end || out.is_empty() {
             out.push_str(&s[end..r.start]);
             out.push_str(HIDDEN);
