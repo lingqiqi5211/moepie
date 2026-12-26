@@ -164,6 +164,7 @@ impl Request {
     ) -> Response {
         let mut order = Order::new(&self);
         let mut last = None;
+        let mut local = None;
         let mut patience = patience::Patience::default();
         let mut scheduled = None;
         loop {
@@ -182,9 +183,7 @@ impl Request {
             };
             if let Err(reply) = self.admit(&c, &ask).await {
                 self.skip(&c, trace::Skip::Budget);
-                if last.is_none() {
-                    last = Some(reply);
-                }
+                local.get_or_insert(reply);
                 continue;
             }
             let Some(model) = self.model(&c) else {
@@ -206,7 +205,7 @@ impl Request {
                 Ok(p) => p,
                 Err(reply) => {
                     self.release();
-                    last = Some(*reply);
+                    local = Some(*reply);
                     continue;
                 }
             };
@@ -266,7 +265,7 @@ impl Request {
                 break;
             }
         }
-        let reply = order.result(last, ask.protocol, self.now());
+        let reply = order.result(last.or(local), ask.protocol, self.now());
         if ask.purpose == Purpose::Count {
             return self.counted(reply);
         }

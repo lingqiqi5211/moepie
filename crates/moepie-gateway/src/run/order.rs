@@ -20,6 +20,7 @@ pub(super) struct Order {
     unsupported: HashSet<Member>,
     listed: HashSet<Member>,
     signatures: HashMap<Fingerprint, (String, Option<Rest>)>,
+    held: Option<(u16, String)>,
     earliest: Option<Rest>,
     kept: bool,
     refusals: u32,
@@ -30,7 +31,33 @@ impl Order {
         for c in &r.plan.order {
             wire::configure(&r.g, c);
         }
+        let now = r.now();
+        // Probe selection uses the full rest expiry. A lane left out of the
+        // probe may still allow an earlier request than that selected lane.
+        let earliest = r.g.services().with(|table, _| {
+            r.plan
+                .left
+                .iter()
+                .filter(|l| l.reason == moepie_core::routes::Skip::Cooling)
+                .filter_map(|l| {
+                    table.active(
+                        outage::Target {
+                            key: &l.key,
+                            model: &l.model,
+                            ..Default::default()
+                        },
+                        now,
+                    )
+                })
+                .filter(|rest| {
+                    !matches!(rest.reason, Reason::Verify | Reason::Restricted)
+                        && rest.asks_at(now) > now
+                })
+                .min_by_key(|rest| rest.asks_at(now))
+                .cloned()
+        });
         Self {
+            earliest,
             queue: r.plan.order.clone().into(),
             small: r.plan.small.clone(),
             unlisted: r.plan.unlisted.clone(),
@@ -86,13 +113,24 @@ impl Order {
                 let delayed = !rest.remote
                     && rest.asks_at(now) > now
                     && (allowance || rest.vendor_timed() || rest.reason == Reason::Overloaded);
-                (delayed || t.held(target, now).is_some()).then(|| rest.clone())
+                if let Some((status, message)) = t.held(target, now) {
+                    let message = if r.g.identity.as_ref().is_some_and(|id| id.restricted()) {
+                        "no permitted route available"
+                    } else {
+                        message
+                    };
+                    self.held
+                        .get_or_insert_with(|| (status, message.to_owned()));
+                    return Some(None);
+                }
+                delayed.then(|| Some(rest.clone()))
             });
             let Some(rest) = active else { return Some(c) };
-            if self
-                .earliest
-                .as_ref()
-                .is_none_or(|old| rest.until < old.until)
+            if let Some(rest) = rest
+                && self
+                    .earliest
+                    .as_ref()
+                    .is_none_or(|old| rest.asks_at(now) < old.asks_at(now))
             {
                 self.earliest = Some(rest);
             }
@@ -239,6 +277,13 @@ impl Order {
     }
     pub fn exhausted(&self, protocol: Protocol, now: Timestamp) -> Response {
         let Some(rest) = &self.earliest else {
+            if let Some((status, message)) = &self.held {
+                return crate::failure(
+                    StatusCode::from_u16(*status).unwrap_or(StatusCode::FORBIDDEN),
+                    message,
+                    protocol,
+                );
+            }
             return crate::failure(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "no route available",

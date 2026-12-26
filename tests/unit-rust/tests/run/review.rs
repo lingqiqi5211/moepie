@@ -271,3 +271,104 @@ async fn late_overload_rests_only_the_failed_lane() {
     assert_eq!(r.keys(), ["a1", "a2"]);
     r.idle();
 }
+
+#[tokio::test]
+async fn upstream_beats_local_rejection() {
+    let r = Rig::configured(&[QUOTA], |p| reject_lane(&mut p[0]), false).await;
+    let reply = r.post(CHAT, request("keep")).await;
+    assert_eq!(r.keys(), ["b1"]);
+    assert_eq!(reply.status(), 429);
+    assert!(reply.text().await.unwrap().contains("quota exceeded"));
+}
+#[tokio::test]
+async fn preparation_cannot_replace_upstream_error() {
+    let r = Rig::configured(
+        &[(401, "bad key")],
+        |p| {
+            p[0].keys.truncate(1);
+            p[0].endpoints.responses = p[0].endpoints.chat.clone();
+        },
+        false,
+    )
+    .await;
+    let reply = r
+        .post(
+            "/v1/responses",
+            json!({"model":"keep","input":"hello","previous_response_id":"resp_missing"}),
+        )
+        .await;
+    assert_eq!(r.keys(), ["a1"]);
+    assert_eq!(reply.status(), 401, "{}", reply.text().await.unwrap());
+}
+#[tokio::test]
+async fn rate_is_not_quota() {
+    let r = Rig::new(&[(401, "bad key"), (429, "rate limit per minute")]).await;
+    let reply = r.post(CHAT, request("a/m")).await;
+    assert_eq!(reply.status(), 429);
+    assert!(reply.text().await.unwrap().contains("rate limit"));
+}
+fn seed_rests(r: &Rig, held: bool) {
+    use moepie_core::outage::{Reason, Reply, Target, classify};
+    let now = r.gateway.services().clock.now();
+    for (i, k) in r
+        .frame
+        .generation
+        .providers
+        .get("a")
+        .unwrap()
+        .keys
+        .iter()
+        .enumerate()
+    {
+        let key = format!("a#{}", k.id);
+        r.gateway.services().with(|t, _| {
+            let target = Target {
+                key: &key,
+                model: "m",
+                ..Default::default()
+            };
+            let mut rest = classify(
+                target,
+                Reply {
+                    status: 429,
+                    headers: &Default::default(),
+                    body: b"quota exceeded",
+                    now,
+                },
+                &Default::default(),
+                t,
+            )
+            .unwrap()
+            .rest
+            .unwrap();
+            rest.first = false;
+            rest.until = now + Duration::from_secs(if i == 0 { 900 } else { 300 });
+            rest.ask_at = (i == 0).then_some(now + Duration::from_secs(60));
+            if held {
+                rest.reason = Reason::Restricted;
+                rest.status = 403;
+                rest.message = "appeal required".into();
+            }
+            t.record(rest, now);
+        });
+    }
+}
+#[tokio::test]
+async fn earliest_ask_beats_shortest_rest() {
+    let r = Rig::new(&[]).await;
+    seed_rests(&r, false);
+    let reply = r.post(CHAT, request("a/m")).await;
+    assert_eq!(reply.status(), 429);
+    assert_eq!(reply.headers()["retry-after"], "60");
+    assert!(r.keys().is_empty());
+}
+#[tokio::test]
+async fn held_explanation_has_no_retry() {
+    let r = Rig::new(&[]).await;
+    seed_rests(&r, true);
+    let reply = r.post(CHAT, request("a/m")).await;
+    assert_eq!(reply.status(), 403);
+    assert!(!reply.headers().contains_key("retry-after"));
+    assert!(reply.text().await.unwrap().contains("appeal required"));
+    assert!(r.keys().is_empty());
+}

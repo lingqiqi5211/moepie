@@ -37,7 +37,7 @@ impl Failure {
         }
     }
     pub fn quota(&self) -> bool {
-        matches!(self.reason, Reason::Credit | Reason::Quota | Reason::Rate)
+        matches!(self.reason, Reason::Credit | Reason::Quota)
     }
     pub fn transport(err: SendError, client: Protocol) -> Self {
         Self::new(match err {

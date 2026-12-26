@@ -155,7 +155,7 @@ fn error(status: StatusCode, message: &'static str) -> Response {
     failure(status, message, Protocol::Chat)
 }
 
-fn failure(status: StatusCode, message: &'static str, client: Protocol) -> Response {
+fn failure(status: StatusCode, message: &str, client: Protocol) -> Response {
     rejection(
         status,
         ErrorDetail {
