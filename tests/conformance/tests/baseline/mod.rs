@@ -32,6 +32,7 @@ fn catalog(url: &str) -> Value {
 
 pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases) {
     let g = target.launch(catalog(&up.url), None, false).await;
+    listed(&g, cases).await;
     gemini_validation(&g, cases).await;
     responses_validation(&g, cases).await;
     messages_validation(&g, cases).await;
@@ -57,7 +58,7 @@ pub(super) async fn run(target: &Target, up: &mut Upstream, cases: &mut Cases) {
     web(target, up, cases).await;
 }
 
-async fn discovery(g: &Gateway, cases: &mut Cases) {
+async fn listed(g: &Gateway, cases: &mut Cases) {
     let path = "/v1/models?format=text";
     let text = expect(g.get(path), 200, path).await.text().await.unwrap();
     assert_eq!(
@@ -71,6 +72,9 @@ async fn discovery(g: &Gateway, cases: &mut Cases) {
         ]
     );
     cases.record("catalog: plain text with auto group".into());
+}
+
+async fn discovery(g: &Gateway, cases: &mut Cases) {
     for (path, pointer, expected) in [
         ("/v1/codex/models", "/models/0/slug", json!("auto/m1")),
         ("/muse-code/models", "/data/0/id", json!("auto/m1")),

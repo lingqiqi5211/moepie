@@ -244,6 +244,34 @@ impl Snapshot {
     pub fn unlisted(&self, id: &str) -> &[String] {
         self.unlisted.get(id).map_or(&[], Vec::as_slice)
     }
+    /// What `agent` is offered: the groups, then the models that no group
+    /// lists in their place. A named client keeps its signed-in subscription's
+    /// models beside such a group.
+    pub fn listed(&self, agent: &str) -> Vec<&Entry> {
+        let subscription = |e: &Entry| {
+            !agent.trim().is_empty()
+                && self
+                    .inputs
+                    .providers
+                    .get(&e.provider)
+                    .is_some_and(|p| p.account_only)
+        };
+        let groups = self.entries.iter().map(|g| catalog::Listed {
+            entry: &g.entry,
+            group: Some(&g.group),
+        });
+        let models = self
+            .inputs
+            .catalog
+            .models()
+            .iter()
+            .map(AsRef::as_ref)
+            .filter(|e| self.unlisted(&e.id).is_empty() || subscription(e))
+            .map(|entry| catalog::Listed { entry, group: None });
+        self.inputs
+            .preferences
+            .for_agent(groups.chain(models), agent, |id| self.public_ref(id))
+    }
 }
 impl Group {
     pub(super) fn strip_matches(&mut self) {

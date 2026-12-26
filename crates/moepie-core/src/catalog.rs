@@ -125,6 +125,14 @@ impl Entry {
     }
 }
 
+/// One row of the public list. A group's entry borrows its first member's
+/// provider, so the group is named beside it.
+#[derive(Clone, Copy)]
+pub struct Listed<'a> {
+    pub entry: &'a Entry,
+    pub group: Option<&'a str>,
+}
+
 /// Lists share entries. `available` precedes picks and the implicit list bound.
 #[derive(Default)]
 pub struct Listing {

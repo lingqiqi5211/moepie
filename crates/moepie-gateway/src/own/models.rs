@@ -56,10 +56,9 @@ impl Inventory<'_> {
         if !call.allowed() {
             return vec![];
         }
-        self.preferences
-            .for_agent(self.catalog, call.agent)
+        self.groups
+            .listed(call.agent)
             .into_iter()
-            .chain(self.groups.entries().iter().map(|g| &g.entry))
             .filter(|e| self.visible(call.who, e))
             .collect()
     }

@@ -1,10 +1,17 @@
 use moepie_core::{
-    catalog::{Kind, Live, Metadata, Model, Preferences, Snapshot},
+    catalog::{Entry, Kind, Listed, Live, Metadata, Model, Preferences, Snapshot},
     providers::{Protocol, ProviderSet, ProviderSettings},
 };
 use serde_json::{json, value::to_raw_value};
 use std::collections::HashMap;
 
+fn listed<'a>(prefs: &Preferences, snap: &'a Snapshot, agent: &str) -> Vec<&'a Entry> {
+    let entries = snap.models().iter().map(|e| Listed {
+        entry: e,
+        group: None,
+    });
+    prefs.for_agent(entries, agent, str::to_owned)
+}
 fn model(id: &str) -> Model {
     Model {
         id: id.into(),
@@ -132,10 +139,10 @@ fn ordered_agent_picks_hide_disabled_entries_and_keep_empty_selections() {
     );
     assert_eq!(snap.models().len(), 2);
     assert_eq!(snap.resolve("x").unwrap().id, "one/x");
-    let entries = prefs.for_agent(&snap, "codex");
+    let entries = listed(&prefs, &snap, "codex");
     assert_eq!(prefs.labels("codex", &entries), ["x · two", "x · one"]);
-    assert!(prefs.for_agent(&snap, "empty").is_empty());
-    assert_eq!(prefs.for_agent(&snap, "other")[0].id, "two/x");
+    assert!(listed(&prefs, &snap, "empty").is_empty());
+    assert_eq!(listed(&prefs, &snap, "other")[0].id, "two/x");
 }
 #[test]
 fn implicit_limits_do_not_clip_manual_picks_or_expand_delisted_ones() {
@@ -184,8 +191,7 @@ fn unplaced_models_follow_the_last_sorted_sibling_even_if_hidden() {
         vec![model("a"), model("b"), model("new")],
     );
     assert_eq!(
-        prefs
-            .for_agent(&snap, "cli")
+        listed(&prefs, &snap, "cli")
             .iter()
             .map(|e| e.id.as_str())
             .collect::<Vec<_>>(),
@@ -213,7 +219,7 @@ fn drafts_are_inspectable_but_only_ready_providers_publish_bare_ids() {
     assert_eq!(old.listing("kept").unwrap().exposed.len(), 2);
     assert!(old.listing("none").unwrap().exposed.is_empty());
     assert_eq!(old.models().len(), 4);
-    let shown = prefs.for_agent(&old, "cli");
+    let shown = listed(&prefs, &old, "cli");
     let aliases = old.bare_entries(&shown);
     assert_eq!(aliases.len(), 1);
     assert_eq!((aliases[0].0, aliases[0].1.id.as_str()), ("x", "one/x"));

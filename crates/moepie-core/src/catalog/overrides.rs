@@ -1,11 +1,11 @@
 use super::{
-    Discovery, Entry, Kind, Metadata, Model, Preferences, Snapshot, facts::bare, levels::LEVELS,
+    Discovery, Entry, Kind, Listed, Metadata, Model, Preferences, facts::bare, levels::LEVELS,
     metadata::window, same_model,
 };
 use crate::providers::{Protocol, ProviderSettings};
 use regex_lite::Regex;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::LazyLock,
 };
 
@@ -271,27 +271,30 @@ impl Preferences {
                 .any(|v| !v.is_empty() && glob(pat.as_bytes(), v.as_bytes()))
         })
     }
-    pub fn for_agent<'a>(&self, snapshot: &'a Snapshot, agent: &str) -> Vec<&'a Entry> {
+    /// Narrow and order the public list for one client. Groups follow the same
+    /// choices as models. `public` spells a saved reference as it is listed now.
+    pub fn for_agent<'a>(
+        &self,
+        listed: impl IntoIterator<Item = Listed<'a>>,
+        agent: &str,
+        public: impl Fn(&str) -> String,
+    ) -> Vec<&'a Entry> {
         let agent = agent.trim().to_lowercase();
+        let saved = |ids: &Vec<String>| ids.iter().map(|id| public(id)).collect::<HashSet<_>>();
         let order: HashMap<_, _> = self
             .ordered_models
             .get(&agent)
             .into_iter()
             .flatten()
             .enumerate()
-            .map(|(i, s)| (s, i))
+            .map(|(i, s)| (public(s), i))
             .collect();
-        let mut entries: Vec<_> = snapshot
-            .models()
-            .iter()
-            .map(AsRef::as_ref)
-            .filter(|e: &&Entry| {
-                self.visible.get(&agent).is_none_or(|v| {
-                    v.iter().any(|s| {
-                        s.eq_ignore_ascii_case(&e.provider)
-                            || !e.family.is_empty() && s.eq_ignore_ascii_case(&e.family)
-                    })
-                })
+        let mut entries: Vec<_> = listed
+            .into_iter()
+            .filter(|e| {
+                self.visible
+                    .get(&agent)
+                    .is_none_or(|names| names.iter().any(|name| e.answers_to(name)))
             })
             .collect();
         if !order.is_empty() {
@@ -299,27 +302,26 @@ impl Preferences {
             // explicitly placed model from the same provider.
             let mut last = HashMap::new();
             for e in &entries {
-                if let Some(&rank) = order.get(&e.id) {
-                    let at = last.entry(order_key(e)).or_insert(0);
+                if let Some(&rank) = order.get(&e.entry.id) {
+                    let at = last.entry(e.section()).or_insert(0);
                     *at = rank.max(*at);
                 }
             }
-            entries.sort_by_key(|e| match order.get(&e.id) {
+            entries.sort_by_key(|e| match order.get(&e.entry.id) {
                 Some(&rank) => (rank, false),
-                None => (last.get(order_key(e)).copied().unwrap_or(usize::MAX), true),
+                None => (last.get(e.section()).copied().unwrap_or(usize::MAX), true),
             });
         }
-        entries.retain(|e| {
-            self.picked_models.get(&agent).map_or_else(
-                || {
-                    self.hidden_models
-                        .get(&agent)
-                        .is_none_or(|v| !v.contains(&e.id))
-                },
-                |v| v.contains(&e.id),
-            )
-        });
+        let picked = self.picked_models.get(&agent).map(saved);
+        let hidden = self.hidden_models.get(&agent).map(saved);
         entries
+            .into_iter()
+            .map(|e| e.entry)
+            .filter(|e| match &picked {
+                Some(ids) => ids.contains(&e.id),
+                None => hidden.as_ref().is_none_or(|ids| !ids.contains(&e.id)),
+            })
+            .collect()
     }
     pub fn labels(&self, agent: &str, entries: &[&Entry]) -> Vec<String> {
         let key = agent.trim().to_lowercase();
@@ -373,11 +375,30 @@ impl Preferences {
             .collect()
     }
 }
-fn order_key(e: &Entry) -> &str {
-    if e.provider_name.is_empty() {
-        &e.provider
-    } else {
-        &e.provider_name
+impl<'a> Listed<'a> {
+    fn answers_to(&self, name: &str) -> bool {
+        let e = self.entry;
+        if !e.family.is_empty() && name.eq_ignore_ascii_case(&e.family) {
+            return true;
+        }
+        match self.group {
+            Some(id) => {
+                let name = name.to_lowercase();
+                let id = id.to_lowercase();
+                name == id
+                    || name.strip_prefix("group/") == Some(id.as_str())
+                    || name == e.id.to_lowercase()
+            }
+            None => name.eq_ignore_ascii_case(&e.provider),
+        }
+    }
+    /// What one client's saved order keeps together: all groups, or one provider.
+    fn section(self) -> &'a str {
+        match self.group {
+            Some(_) => "\0groups",
+            None if self.entry.provider_name.is_empty() => &self.entry.provider,
+            None => &self.entry.provider_name,
+        }
     }
 }
 fn plain(e: &Entry) -> &str {
