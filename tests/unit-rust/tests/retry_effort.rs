@@ -12,6 +12,7 @@ fn r(wire: Protocol) -> Route<'static> {
         wire,
         provider: "p",
         model: "ns/gpt-6-test",
+        key_id: None,
         account: Some("one"),
     }
 }
@@ -332,6 +333,29 @@ fn turn(e: &str, n: usize) -> Vec<u8> {
     serde_json::to_vec(&json!({"input":items,"reasoning":{"effort":e},"prompt_cache_key":"keep"}))
         .unwrap()
 }
+#[test]
+fn update_threads_use_the_api_key_but_bound_blocks_do_not() {
+    let key = |id| Route {
+        account: None,
+        key_id: Some(id),
+        ..r(Responses)
+    };
+    let ctx_for = |id| Update {
+        route: key(id),
+        vendor: Vendor::OpenAi,
+        ..ctx()
+    };
+    let mut t = Threads::default();
+    assert!(t.prepare(ctx_for("k1"), &turn("high", 1), 0).is_none());
+    assert!(t.prepare(ctx_for("k2"), &turn("medium", 3), 1).is_none());
+    assert!(t.prepare(ctx_for("k1"), &turn("medium", 3), 2).is_some());
+    let mut facts = Table::default();
+    let bound = Fact::Bound([42; 32]);
+    facts.remember(key("k1"), &[Fact::NoUpdates, bound.clone()], 0);
+    assert_eq!(facts.known(key("k2"), 1), [bound]);
+    assert!(facts.known(key("k1"), 1).contains(&Fact::NoUpdates));
+}
+
 #[test]
 fn updates() {
     let mut t = Threads::default();

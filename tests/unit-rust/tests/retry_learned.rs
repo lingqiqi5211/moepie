@@ -6,6 +6,7 @@ fn route(wire: Protocol) -> Route<'static> {
         provider: "p",
         model: "m",
         wire,
+        key_id: None,
         account: Some("a"),
     }
 }

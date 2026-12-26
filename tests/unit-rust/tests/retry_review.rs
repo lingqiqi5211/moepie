@@ -29,6 +29,7 @@ fn route(wire: Protocol) -> Route<'static> {
         provider: "relay",
         model: "gpt-6-test",
         wire,
+        key_id: None,
         account: Some("one"),
     }
 }

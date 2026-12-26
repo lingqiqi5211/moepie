@@ -238,7 +238,8 @@ impl Fact {
         use Fact::*;
         let (wire, model, account) = match self {
             Output(_) | Sampling(_) => (None, Some(r.model), None),
-            Account { .. } | NoUpdates => (None, Some(r.model), r.account),
+            Account { .. } => (None, Some(r.model), r.account),
+            NoUpdates => (None, Some(r.model), r.update_owner()),
             Bound(_) => (None, None, r.account),
             Prefill | Forced | Filled | NoChannel | Endpoint | Off | Level(_) | Enabled => {
                 (Some(r.wire), Some(r.model), None)
@@ -293,8 +294,11 @@ impl Scope {
         self.provider == r.provider
             && self.wire.is_none_or(|w| w == r.wire)
             && self.model.as_deref().is_none_or(|m| m == r.model)
-            && (!matches!(f, Fact::Account { .. } | Fact::Bound(_) | Fact::NoUpdates)
-                || self.account.as_deref() == r.account)
+            && match f {
+                Fact::Account { .. } | Fact::Bound(_) => self.account.as_deref() == r.account,
+                Fact::NoUpdates => self.account.as_deref() == r.update_owner(),
+                _ => true,
+            }
     }
 }
 struct Entry {

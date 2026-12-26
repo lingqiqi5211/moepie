@@ -2011,6 +2011,45 @@ async fn zen_keeps_wire_rules_across_reencoding_and_field_edits() {
     }
 }
 
+#[tokio::test]
+async fn update_refusal_is_local_to_one_api_key() {
+    let mut cfg = RigConfig::default();
+    let p = &mut cfg.providers[2];
+    p.models = vec!["gpt-6-test".into()];
+    p.endpoints.chat = None;
+    p.endpoints.anthropic = None;
+    p.endpoints.responses = Some("https://api.openai.com/v1".into());
+    p.routing.insert(
+        "routing".into(),
+        serde_json::value::to_raw_value("order").unwrap(),
+    );
+    p.add_key("sk-second-test", None).unwrap();
+    let steps = Mutex::new(VecDeque::from([200, 400, 200, 429, 200, 200]));
+    let rig = Rig::start(cfg, Arc::new(move |_, _, _| {
+        match steps.lock().unwrap().pop_front() {
+            Some(400) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":"Invalid value 'configuration_update'"}}))).into_response(),
+            Some(429) => refused("quota", "quota exceeded"),
+            _ => axum::Json(json!({"id":"resp_test","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]})).into_response(),
+        }
+    })).await;
+    for effort in ["high", "medium", "high", "medium"] {
+        let body = json!({"model":"relay/gpt-6-test","input":[{"role":"user","content":"hi"}], "reasoning":{"effort":effort},"prompt_cache_key":"keep"});
+        let (status, text) = rig.ask(&rig.url, "/v1/responses", body).await;
+        assert_eq!(status, 200, "{text}");
+    }
+    let seen = rig.take_captured();
+    assert_eq!(seen.len(), 6);
+    assert_ne!(
+        seen[0].header("authorization"),
+        seen[4].header("authorization")
+    );
+    let updates: Vec<_> = seen
+        .iter()
+        .map(|s| s.json()["input"][1]["type"] == "configuration_update")
+        .collect();
+    assert_eq!(updates, [false, true, false, false, false, true]);
+}
+
 #[test]
 fn zen_free_events_filter_handles_stream_interleaving_and_cut() {
     use moepie_protocol::{

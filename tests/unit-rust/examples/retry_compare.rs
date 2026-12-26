@@ -165,6 +165,7 @@ fn compare(row: &Value) -> (bool, String, String) {
         provider: "p",
         model: "m",
         wire,
+        key_id: None,
         account: Some("a"),
     };
     let sent = Sent {

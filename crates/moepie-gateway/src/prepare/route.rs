@@ -13,6 +13,7 @@ pub(crate) fn route(c: &Candidate, wire: Protocol) -> Route<'_> {
         provider: &c.provider.id,
         model: &c.row.member.model,
         wire,
+        key_id: matches!(c.credential, Credential::Key(_)).then_some(&c.row.key),
         account: match &c.credential {
             Credential::Account { id, .. } => Some(id),
             _ => None,

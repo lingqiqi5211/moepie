@@ -27,6 +27,13 @@ pub struct Route<'a> {
     pub model: &'a str,
     pub wire: Protocol,
     pub account: Option<&'a str>,
+    /// Stable routing ID for an API key. Never the key's secret.
+    pub key_id: Option<&'a str>,
+}
+impl<'a> Route<'a> {
+    fn update_owner(self) -> Option<&'a str> {
+        self.account.or(self.key_id)
+    }
 }
 #[derive(Default, Clone, Copy)]
 pub struct Sent<'a> {

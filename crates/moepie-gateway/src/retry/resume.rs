@@ -421,7 +421,7 @@ impl Threads {
                 ctx.conversation,
                 string(&v["prompt_cache_key"]),
                 r.provider,
-                r.account.unwrap_or_default(),
+                r.update_owner().unwrap_or_default(),
                 r.model,
             ]
             .into_iter()
