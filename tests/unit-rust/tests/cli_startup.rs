@@ -688,4 +688,21 @@ async fn auto_upgrade_then_serve_with_registered_steps() {
             .contains("Usage:")
     );
     cycle(&home).await;
+    let env = Environment {
+        home: home.home().to_owned(),
+        app_data: home.path("AppData/Roaming"),
+        beside: home.path("bin"),
+        config: home.path(".config"),
+        docker: None,
+    };
+    install(&env, &Control::default())
+        .explicit(&Command::Rollback)
+        .unwrap();
+    assert_eq!(env.data().unwrap(), (root.clone(), Data::Legacy));
+    assert!(!root.join("v2").exists());
+    assert_eq!(
+        fs::read(root.join("settings.json")).unwrap(),
+        br#"{"port":12345}"#
+    );
+    assert_eq!(fs::read(root.join("usage.jsonl")).unwrap(), usage);
 }
