@@ -12,6 +12,8 @@ pub mod outbound;
 #[doc(hidden)]
 pub mod refresh;
 #[doc(hidden)]
+pub mod tls;
+#[doc(hidden)]
 pub mod wsl;
 
 pub use openapi::{openapi, openapi_json};
