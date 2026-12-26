@@ -194,6 +194,71 @@ fn bad_edits_are_set_aside_once_never_publish_and_recover_after_repair() {
 }
 
 #[test]
+fn checking_provider_recovery_leaves_both_files_untouched() {
+    let home = TestSandbox::new();
+    let path = home.path("providers.json");
+    let backup = path.with_added_extension("bak");
+    let check = || ProviderFile::check_writable(&path);
+    assert_eq!(check(), Err(Error::Missing));
+    let file = ProviderFile::create(&path).unwrap();
+    assert_eq!(check(), Ok(()));
+    assert!(!backup.exists());
+    file.insert(entry("p")).unwrap();
+    let saved = || {
+        [&path, &backup].map(|p| {
+            (
+                fs::read(p).unwrap(),
+                fs::metadata(p).unwrap().modified().unwrap(),
+            )
+        })
+    };
+    let before = saved();
+    let lock = FileLock::take(&path.with_added_extension("lock"), Duration::ZERO).unwrap();
+    assert_eq!(check(), Err(Error::Busy));
+    drop(lock);
+    #[cfg(windows)]
+    for (target, expected) in [(&path, Error::Io), (&backup, Error::Backup)] {
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = fs::File::options()
+            .read(true)
+            .share_mode(3)
+            .open(target)
+            .unwrap();
+        assert_eq!(check(), Err(expected));
+        drop(held);
+        let mut mode = fs::metadata(target).unwrap().permissions();
+        let original = mode.clone();
+        mode.set_readonly(true);
+        fs::set_permissions(target, mode).unwrap();
+        let result = check();
+        fs::set_permissions(target, original).unwrap();
+        assert!(result.is_err());
+    }
+    assert_eq!(check(), Ok(()));
+    assert_eq!(saved(), before);
+    fs::remove_file(&backup).unwrap();
+    fs::create_dir(&backup).unwrap();
+    assert_eq!(check(), Err(Error::Backup));
+    fs::remove_dir(&backup).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&path, &backup).unwrap();
+        assert_eq!(check(), Err(Error::Backup));
+        fs::remove_file(&backup).unwrap();
+    }
+    fs::write(&path, "{").unwrap();
+    assert_eq!(check().unwrap_err().kind(), &Error::Invalid);
+    assert_eq!(fs::read(&path).unwrap(), b"{");
+    assert!(!path.with_added_extension("bad-1").exists());
+    assert!(
+        !fs::read_dir(home.home())
+            .unwrap()
+            .flatten()
+            .any(|e| e.path().extension().is_some_and(|ext| ext == "tmp"))
+    );
+}
+
+#[test]
 fn unreadable_quarantine_slot_never_gets_replaced() {
     let home = TestSandbox::new();
     let path = home.path("p");

@@ -79,6 +79,33 @@ pub fn write_atomic(path: &Path, data: &[u8], access: Access) -> io::Result<()> 
     Ok(())
 }
 
+/// Check the prerequisites for an atomic replacement without touching the
+/// target or following a backup link. Only a later rename can prove success.
+pub(crate) fn probe_replace(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => return Err(io::Error::other("not a regular file")),
+        #[cfg(windows)]
+        Ok(meta) if meta.permissions().readonly() => return Err(ErrorKind::PermissionDenied.into()),
+        Ok(_) => {
+            let mut options = File::options();
+            options.read(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                // Request DELETE as well as GENERIC_READ to detect an open
+                // handle that denies FILE_SHARE_DELETE, without deleting.
+                options.access_mode(0x0001_0000 | 0x8000_0000);
+            }
+            options.open(path)?;
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    let (mut file, _temp) = Temp::create(path)?;
+    file.write_all(&[0])?;
+    file.sync_all()
+}
+
 /// Windows refuses to open a file that is being replaced, and to replace one
 /// that is open, for the few milliseconds either takes.
 fn patiently<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {

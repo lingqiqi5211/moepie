@@ -51,6 +51,17 @@ impl ProviderFile {
         })
     }
 
+    /// After a failed save, check both destinations without publishing, editing
+    /// a row or overwriting the previous backup. Do not wait on a busy editor.
+    pub fn check_writable(path: &Path) -> Result<(), ProviderError> {
+        let path = target(path)?;
+        let _lock = try_lock(&path)?;
+        let bytes = read(&path)?.ok_or(ProviderError::Missing)?;
+        ProviderSet::parse(&bytes)?;
+        fs_store::probe_replace(&beside(&path, ".bak")).map_err(|_| ProviderError::Backup)?;
+        fs_store::probe_replace(&path).map_err(|_| ProviderError::Io)
+    }
+
     fn publish(&self, set: ProviderSet) -> Arc<ProviderSet> {
         let next = Arc::new(set);
         *self.current.lock().unwrap_or_else(PoisonError::into_inner) = Arc::clone(&next);
