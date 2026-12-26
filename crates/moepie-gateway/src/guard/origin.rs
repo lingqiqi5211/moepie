@@ -103,9 +103,35 @@ impl Origin {
         {
             return None;
         }
+        let scheme = scheme.to_ascii_lowercase();
+        let parsed = Host::parse(host).or_else(|| {
+            // Desktop schemes can use non-DNS authorities such as `.` and
+            // `local_ui`. Keep the web parser and configured origins strict.
+            if matches!(scheme.as_str(), "http" | "https") {
+                return None;
+            }
+            let (name, port) = match host.split_once(':') {
+                Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => {
+                    (name, Some(port.parse().ok()?))
+                }
+                _ => (host, None),
+            };
+            if name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'~'))
+            {
+                return None;
+            }
+            Some(Host {
+                name: name.to_ascii_lowercase(),
+                dotted: name.ends_with('.'),
+                port,
+            })
+        })?;
         let mut origin = Self {
-            scheme: scheme.to_ascii_lowercase(),
-            host: Host::parse(host)?,
+            scheme,
+            host: parsed,
         };
         if origin.web() && origin.host.port == Some(origin.default_port()) {
             origin.host.port = None;

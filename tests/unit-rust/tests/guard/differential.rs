@@ -102,7 +102,11 @@ fn observed(r: &Response) -> (u16, BTreeMap<String, Vec<u8>>) {
         .collect();
     (r.status().as_u16(), headers)
 }
-async fn baseline(home: &TestSandbox, client: &Client) -> (moepie_core::proc::Child, SocketAddr) {
+async fn baseline(
+    home: &TestSandbox,
+    client: &Client,
+    allow: &str,
+) -> (moepie_core::proc::Child, SocketAddr) {
     let program = home.path(if cfg!(windows) { "old.exe" } else { "old" });
     fs::copy(std::env::var_os("MOEPIE_BASELINE").unwrap(), &program).unwrap();
     let dir = home.path(".config/moepie");
@@ -129,6 +133,7 @@ async fn baseline(home: &TestSandbox, client: &Client) -> (moepie_core::proc::Ch
         .arg("serve")
         .env("PATH", home.path("tmp"))
         .env("MAGPIE_ADDR", addr.to_string())
+        .env("MAGPIE_ALLOW_IPS", allow)
         .env("MAGPIE_NO_STATS", "1")
         .env("MAGPIE_NO_ACCOUNTS", "1")
         .env("DO_NOT_TRACK", "1")
@@ -163,11 +168,12 @@ async fn compare() {
         .unwrap();
     let mut counts = BTreeMap::new();
     let mut mismatches = 0;
-    for _ in 0..4 {
+    for allow in ["", "198.51.100.5"].repeat(4) {
         // At most 48 unkeyed remote failures per fresh bucket.
         let home = TestSandbox::new();
-        let (mut child, old) = baseline(&home, &client).await;
-        let (_keys, guard) = setup();
+        let (mut child, old) = baseline(&home, &client, allow).await;
+        let (_keys, mut guard) = setup();
+        policy(&mut guard).allow = Allow::new(Some(&[]), allow);
         let routes = Router::new().fallback(|req: Request| async move {
             if req.uri().path() != "/missing" && matches!(*req.method(), Method::GET | Method::HEAD)
             {
@@ -213,4 +219,184 @@ async fn compare() {
     }
     eprintln!("status pairs {counts:?}");
     assert_eq!(mismatches, 0);
+}
+
+// Replay the 0.1.17 fromWSL/asFromLoopback, local and allowedIn table
+// with injected socket addresses. No host network configuration is involved.
+#[tokio::test]
+async fn wsl_replay() {
+    let (home, mut g) = setup();
+    let dir = home.path("guest");
+    let key = WslKey::provision(&dir).unwrap();
+    policy(&mut g).wsl = Some(Wsl::new(
+        WslKey::load(&dir).unwrap().unwrap(),
+        &["172.17.32.1/20"],
+        vec![ip("::ffff:192.0.2.7")],
+    ));
+    let mut statuses = std::collections::BTreeMap::new();
+    for list in ["", "198.51.100.5"] {
+        policy(&mut g).allow = Allow::new(Some(&[]), list);
+        for shared in [false, true] {
+            policy(&mut g).shared = shared;
+            for (peer, dest, matched) in [
+                ("172.17.38.240", "172.17.32.1", true),
+                ("172.17.38.240", LAN, true),
+                (LAN, LAN, true),
+                (LAN, "172.17.32.1", false),
+                ("172.17.38.240", HERE, false),
+                ("192.0.2.8", LAN, false),
+            ] {
+                for (value, guest) in [(key.as_str(), true), ("bad", false), (GOOD, false)] {
+                    let mut r = request(peer, "/v1/models", &[("x-api-key", value)]);
+                    r.extensions_mut().insert(Destination(ip(dest)));
+                    let expected = if matched && guest {
+                        200
+                    } else if !list.is_empty() || !shared {
+                        403
+                    } else if value == GOOD {
+                        200
+                    } else {
+                        401
+                    };
+                    let actual = status(&g, &mut r).await;
+                    assert_eq!(
+                        actual, expected,
+                        "{peer} -> {dest} shared={shared} list={list}"
+                    );
+                    if actual == 200 {
+                        assert_eq!(caller(&r).local, matched && guest);
+                    }
+                    *statuses.entry(actual).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    eprintln!("WSL {statuses:?}");
+}
+
+const TEXT: &str = "/v1/chat/completions";
+async fn text_server(guard: Guard) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let reader = body::Reader::new(body::room::Room::for_memory(0), 1024);
+    let routes = Router::new().route(
+        TEXT,
+        axum::routing::post(|payload: axum::body::Bytes| async move {
+            assert_eq!(payload, "{");
+            StatusCode::BAD_REQUEST
+        }),
+    );
+    let socket = TcpListener::bind((HERE, 0)).await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(
+            socket,
+            guard
+                .wrap(reader.wrap(routes))
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    (addr, task)
+}
+
+async fn plain(client: &Client, addr: SocketAddr, origin: &str, keyed: bool) -> Response {
+    let mut r = client
+        .post(format!("http://{addr}{TEXT}"))
+        .header("content-type", "text/plain;charset=UTF-8")
+        .header("sec-fetch-site", "cross-site")
+        .body("{");
+    if !origin.is_empty() {
+        r = r.header("origin", origin);
+    }
+    if keyed {
+        r = r.bearer_auth(GOOD);
+    }
+    r.send().await.unwrap()
+}
+const PAGES: [(&str, u16, u16); 10] = [
+    ("", 400, 400),
+    ("http://localhost:8070", 400, 400),
+    ("https://127.0.0.1", 400, 400),
+    ("app://.", 400, 400),
+    ("app://desktop_ui", 400, 400),
+    ("file://", 400, 400),
+    ("null", 403, 400),
+    ("http://bad.localhost", 403, 400),
+    (APP, 401, 400),
+    ("https://foreign.example", 403, 403),
+];
+async fn text_cases(old: Option<SocketAddr>) {
+    let (_keys, g) = setup();
+    let (new, server) = text_server(g).await;
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let mut failures = 0;
+    for (page, without, with) in PAGES {
+        for (keyed, status) in [(false, without), (true, with)] {
+            let after = observed(&plain(&client, new, page, keyed).await);
+            let before = if let Some(old) = old {
+                let before = observed(&plain(&client, old, page, keyed).await);
+                eprintln!(
+                    "origin={page} keyed={keyed} old={} new={}",
+                    before.0, after.0
+                );
+                before
+            } else {
+                (status, after.1.clone())
+            };
+            if before != after || before.0 != status {
+                failures += 1;
+                eprintln!("origin={page} keyed={keyed} want={status} got={after:?}");
+            }
+        }
+    }
+    server.abort();
+    assert_eq!(failures, 0);
+}
+
+#[tokio::test]
+async fn text_origins() {
+    text_cases(None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated 0.1.17 binary in MOEPIE_BASELINE"]
+async fn compare_text() {
+    let home = TestSandbox::new();
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let (mut child, old) = baseline(&home, &client, "198.51.100.5").await;
+    let checks = tokio::spawn(text_cases(Some(old))).await;
+    child.kill().await.unwrap();
+    checks.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated 0.1.17 binary in MOEPIE_BASELINE"]
+async fn compare_absent() {
+    let home = TestSandbox::new();
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let (mut child, old) = baseline(&home, &client, "").await;
+    let file = home.path(".config/moepie/caller-keys.json");
+    fs::remove_file(&file).unwrap();
+    let response = client
+        .get(format!("http://{old}/v1/models"))
+        .bearer_auth("magpie")
+        .send()
+        .await
+        .unwrap();
+    let missing = !file.exists();
+    child.kill().await.unwrap();
+    assert!(missing);
+    assert_eq!(response.status(), 200);
 }

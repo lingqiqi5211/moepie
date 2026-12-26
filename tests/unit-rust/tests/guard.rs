@@ -1,10 +1,14 @@
 // Staged source. Replace the path import with moepie_gateway::guard at wiring.
+#[path = "../../../crates/moepie-gateway/src/body.rs"]
+pub mod body;
 #[path = "guard/differential.rs"]
 mod differential;
 #[path = "../../../crates/moepie-gateway/src/guard.rs"]
 pub mod guard;
 #[path = "guard/cases.rs"]
 mod guard_cases;
+#[path = "guard/review.rs"]
+mod review;
 use axum::{
     Router,
     body::Body,
@@ -194,7 +198,7 @@ async fn allow_before_auth() {
     );
     assert_eq!(
         code(&g, HERE, &[("x-forwarded-for", LAN), ("x-api-key", GOOD)]).await,
-        403
+        200
     );
     policy(&mut g).allow = Allow::new(None, "");
     assert_eq!(code(&g, LAN, &[("x-api-key", GOOD)]).await, 403);

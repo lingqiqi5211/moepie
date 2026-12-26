@@ -273,22 +273,45 @@ pub(super) fn credentials(req: &mut Request) -> Result<Vec<String>, Error> {
     Ok(keys)
 }
 
-pub(super) fn scrub(req: &mut Request) {
+pub(super) fn scrub(req: &mut Request, oidc: bool) {
     let h = req.headers_mut();
     for name in ["x-api-key", "x-goog-api-key"] {
         if h.contains_key(name) {
             h.insert(name, HeaderValue::from_static("magpie"));
         }
     }
-    if h.contains_key("authorization") {
+    if !oidc && h.contains_key("authorization") {
         h.insert("authorization", HeaderValue::from_static("Bearer magpie"));
     }
     req.extensions_mut().remove::<axum::extract::OriginalUri>();
 }
 
+// Decode one path layer. Preserve literal '+' and reject malformed escapes,
+// residual '%' and separators that could change meaning on another pass.
+fn decode_path(raw: &str) -> Option<std::borrow::Cow<'_, str>> {
+    if !raw.contains('%') {
+        return Some(raw.into());
+    }
+    let mut bytes = Vec::with_capacity(raw.len());
+    let mut input = raw.bytes();
+    while let Some(b) = input.next() {
+        if b == b'%' {
+            let high = char::from(input.next()?).to_digit(16)?;
+            let low = char::from(input.next()?).to_digit(16)?;
+            bytes.push(u8::try_from(high * 16 + low).ok()?);
+        } else {
+            bytes.push(b);
+        }
+    }
+    Some(String::from_utf8(bytes).ok()?.into())
+}
 pub fn client_path(path: &str) -> bool {
-    let p = path.strip_suffix('/').unwrap_or(path);
+    let Some(path) = decode_path(path) else {
+        return false;
+    };
+    let p = path.strip_suffix('/').unwrap_or(&path);
     if !p.starts_with('/')
+        || p.chars().any(char::is_control)
         || p.contains(['\\', '%', '?', '#'])
         || p[1..].split('/').any(|s| matches!(s, "" | "." | ".."))
     {

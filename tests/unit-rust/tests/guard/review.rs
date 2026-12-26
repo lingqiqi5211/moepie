@@ -1,0 +1,304 @@
+use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const OIDC: &str = "/v1/magpie/keys/oidc";
+const TOKEN: &str = "Bearer fixture.oidc.token";
+
+#[tokio::test]
+async fn exchange_only() {
+    let (_h, mut g) = setup();
+    for peer in [LAN, HERE] {
+        let mut r = request(peer, OIDC, &[("authorization", TOKEN)]);
+        *r.method_mut() = Method::POST;
+        assert_eq!(status(&g, &mut r).await, 200);
+        assert_eq!(r.headers()["authorization"], TOKEN);
+        assert!(caller(&r).who.is_none());
+        assert_eq!(caller(&r).local, peer == HERE);
+    }
+    for (path, method, expected) in [
+        (OIDC, Method::GET, 401),
+        (OIDC, Method::OPTIONS, 401),
+        ("/v1/magpie/keys/oidc/", Method::POST, 401),
+        ("/v1/magpie/keys/%6fidc", Method::POST, 401),
+        ("/v1/magpie/keys", Method::POST, 401),
+        ("/mcp/magpie/image/files/a?token=x", Method::GET, 401),
+        (OIDC, Method::POST, 200),
+    ] {
+        let mut r = request(LAN, path, &[]);
+        *r.method_mut() = method;
+        assert_eq!(status(&g, &mut r).await, expected, "{path}");
+    }
+    for (name, v, expected) in [
+        ("origin", "https://foreign.example", 403),
+        ("origin", "null", 403),
+        ("x-api-key", "sk-magpie-revoked", 401),
+        ("x-api-key", GOOD, 200),
+    ] {
+        let mut r = request(LAN, OIDC, &[("authorization", TOKEN), (name, v)]);
+        *r.method_mut() = Method::POST;
+        assert_eq!(status(&g, &mut r).await, expected);
+        if expected == 200 {
+            assert_eq!(r.headers()["authorization"], TOKEN);
+            assert_eq!(r.headers()["x-api-key"], "magpie");
+        }
+    }
+    for restricted in [false, true] {
+        policy(&mut g).shared = restricted;
+        policy(&mut g).allow = Allow::new(Some(&[]), if restricted { "198.51.100.1" } else { "" });
+        let mut r = request(LAN, OIDC, &[("authorization", TOKEN)]);
+        *r.method_mut() = Method::POST;
+        assert_eq!(status(&g, &mut r).await, 403);
+    }
+}
+
+#[tokio::test]
+async fn exchange_router() {
+    let (_home, g) = setup();
+    let routes = Router::new().route(
+        OIDC,
+        axum::routing::post(
+            |Extension(c): Extension<Caller>, h: axum::http::HeaderMap| async move {
+                assert!(!c.local && c.who.is_none());
+                assert_eq!(h["authorization"], TOKEN);
+                StatusCode::ACCEPTED
+            },
+        ),
+    );
+    let socket = tokio::net::TcpListener::bind((HERE, 0)).await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            socket,
+            g.wrap(routes)
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap()
+        .post(format!("http://{addr}{OIDC}"))
+        .header("x-forwarded-for", LAN)
+        .header("authorization", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    server.abort();
+    assert_eq!(response.status(), 202);
+}
+
+#[tokio::test]
+async fn listed_indirect() {
+    let (_home, mut g) = setup();
+    policy(&mut g).allow = Allow::new(Some(&[]), "198.51.100.5");
+    for name in [
+        "x-forwarded-for",
+        "forwarded",
+        "cf-connecting-ip",
+        "x-magpie-page-port",
+    ] {
+        for (value, expected) in [("", 401), ("bad", 401), (GOOD, 200)] {
+            let mut r = request(HERE, "/v1/models", &[(name, HERE), ("x-api-key", value)]);
+            assert_eq!(status(&g, &mut r).await, expected, "{name}");
+            if expected == 200 {
+                assert!(!caller(&r).local);
+            }
+        }
+    }
+    policy(&mut g).trust_proxy = true;
+    for header in ["x-forwarded-for", "x-magpie-page-port"] {
+        assert_eq!(code(&g, HERE, &[(header, LAN)]).await, 401);
+    }
+    for peer in ["0.0.0.0", "ff02::1"] {
+        assert_eq!(code(&g, peer, &[("x-api-key", GOOD)]).await, 403);
+    }
+    assert_eq!(
+        code(&g, LAN, &[("x-forwarded-for", HERE), ("x-api-key", GOOD)]).await,
+        403
+    );
+}
+
+#[tokio::test]
+async fn wsl_list_and_via() {
+    let (home, mut g) = setup();
+    let dir = home.path("wsl");
+    let key = WslKey::provision(&dir).unwrap();
+    policy(&mut g).shared = false;
+    policy(&mut g).wsl = Some(Wsl::new(
+        WslKey::load(&dir).unwrap().unwrap(),
+        &["172.17.32.1/20"],
+        vec![ip("::ffff:192.0.2.7")],
+    ));
+    for list in ["", "198.51.100.5"] {
+        policy(&mut g).allow = Allow::new(Some(&[]), list);
+        for dest in ["172.17.32.1", LAN, "::ffff:192.0.2.7"] {
+            let mut r = request("172.17.38.240", "/", &[("x-api-key", &key)]);
+            r.extensions_mut().insert(Destination(ip(dest)));
+            assert_eq!(status(&g, &mut r).await, 200, "list={list} dest={dest}");
+            assert!(caller(&r).local);
+        }
+    }
+    for mark in ["x-forwarded-for", "x-magpie-page-port"] {
+        let mut r = request("172.17.38.240", "/", &[("x-api-key", &key), (mark, HERE)]);
+        r.extensions_mut().insert(Destination(ip(LAN)));
+        assert_eq!(status(&g, &mut r).await, 403);
+    }
+}
+
+#[test]
+fn encoded_paths() {
+    for path in [
+        "/v1beta/models/gemini-2.5-pro%3AgenerateContent",
+        "/v1%2Fmodels",
+        "/mcp/a%2fb",
+        "/%76%31/models",
+        "/v1/a+b",
+    ] {
+        assert!(client_path(path), "{path}");
+    }
+    for path in [
+        "/v1%2f..%2fapi",
+        "/v1/%2e./api",
+        "/v1/a%2f%2fb",
+        "/v1/%252e%252e/api",
+        "/v1/%5c",
+        "/v1/%3f",
+        "/v1/%23",
+        "/v1/%00",
+        "/v1/%7f",
+        "/v1/%ff",
+        "/v1/%",
+        "/v1/%4",
+        "/v1/%xz",
+        "/%61pi",
+    ] {
+        assert!(!client_path(path), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn app_authorities() {
+    let (_home, g) = setup();
+    for origin in [
+        "app://.",
+        "app://local_ui",
+        "custom+ui://_my_app:80",
+        "vscode-webview://pane_1",
+    ] {
+        assert_eq!(code(&g, HERE, &[("origin", origin)]).await, 200, "{origin}");
+    }
+    for origin in [
+        "http://.",
+        "https://desk_app",
+        "HTTP://_app",
+        "https://a_b:443",
+        "app://a,https://x",
+        "app://a b",
+        "app://user@host",
+        "app://a/path",
+        "app://",
+        "app://local_ui:bad",
+        "app://local_ui:65536",
+    ] {
+        assert_eq!(code(&g, HERE, &[("origin", origin)]).await, 403, "{origin}");
+    }
+}
+
+struct Count(Arc<AtomicUsize>);
+impl Clock for Count {
+    fn now(&self) -> Timestamp {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        NOW
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn throttle_before_lookup() {
+    let (_home, mut g) = setup();
+    let lookups = Arc::new(AtomicUsize::new(0));
+    g.clock = Arc::new(Count(lookups.clone()));
+    for i in 0..52 {
+        let mut r = request(
+            LAN,
+            "/?key=four",
+            &[
+                ("authorization", &format!("Bearer unknown-{i}")),
+                ("x-api-key", "two"),
+                ("x-goog-api-key", "three"),
+            ],
+        );
+        assert_eq!(status(&g, &mut r).await, if i < 50 { 401 } else { 429 });
+    }
+    assert_eq!(lookups.load(Ordering::SeqCst), 50);
+    assert_eq!(code(&g, LAN, &[("x-api-key", GOOD)]).await, 200);
+    let listing = g.keys.list().unwrap();
+    g.keys
+        .edit(
+            &listing.keys[0].id,
+            &listing.revision,
+            Edit::Enabled(false),
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(code(&g, LAN, &[("x-api-key", GOOD)]).await, 429);
+    let fresh = g.keys.add("fresh", NewKey::Generated).unwrap();
+    assert_eq!(code(&g, LAN, &[("x-api-key", fresh.secret())]).await, 200);
+    assert_eq!(code(&g, LAN, &[("x-api-key", "wrong-again")]).await, 429);
+    assert_eq!(
+        code(
+            &g,
+            LAN,
+            &[("x-api-key", fresh.secret()), ("authorization", "wrong")]
+        )
+        .await,
+        200
+    );
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(code(&g, LAN, &[("x-api-key", "other")]).await, 401);
+}
+
+#[tokio::test(start_paused = true)]
+async fn empty_burst() {
+    let (_home, mut g) = setup();
+    let lookups = Arc::new(AtomicUsize::new(0));
+    g.clock = Arc::new(Count(lookups.clone()));
+    for _ in 0..50 {
+        assert_eq!(code(&g, LAN, &[]).await, 401);
+    }
+    let before = lookups.load(Ordering::SeqCst);
+    assert_eq!(code(&g, LAN, &[("x-api-key", "fresh-failure")]).await, 429);
+    assert_eq!(lookups.load(Ordering::SeqCst), before);
+    assert_eq!(code(&g, HERE, &[("x-api-key", "magpie")]).await, 200);
+    assert_eq!(code(&g, LAN, &[("x-api-key", GOOD)]).await, 200);
+    assert_eq!(status(&g, &mut request(LAN, "/me", &[])).await, 200);
+    let mut post = request(LAN, OIDC, &[("authorization", TOKEN)]);
+    *post.method_mut() = Method::POST;
+    assert_eq!(status(&g, &mut post).await, 200);
+}
+
+#[tokio::test]
+async fn missing_file() {
+    let (home, g) = setup();
+    std::fs::remove_file(home.path("keys.json")).unwrap();
+    assert_eq!(
+        code(&g, HERE, &[("authorization", "Bearer magpie")]).await,
+        200
+    );
+    assert_eq!(
+        code(&g, HERE, &[("x-api-key", "sk-magpie-removed")]).await,
+        401
+    );
+    assert_eq!(
+        code(&g, LAN, &[("authorization", "Bearer magpie")]).await,
+        401
+    );
+    assert!(!home.path("keys.json").exists());
+    std::fs::write(home.path("keys.json"), b"broken").unwrap();
+    assert_eq!(
+        code(&g, HERE, &[("authorization", "Bearer magpie")]).await,
+        503
+    );
+}

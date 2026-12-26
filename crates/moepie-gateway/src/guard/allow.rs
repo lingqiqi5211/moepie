@@ -88,8 +88,8 @@ impl Allow {
                 || self.networks.iter().any(|n| n.contains(ip))
                 || own.contains(&ip))
     }
-    pub(super) fn indirect_loopback(&self, ip: IpAddr) -> bool {
-        !self.open && ip.is_loopback()
+    pub(super) fn unrestricted(&self) -> bool {
+        self.open
     }
 }
 
@@ -201,7 +201,7 @@ impl Wsl {
         Self {
             key,
             interfaces: networks.iter().filter_map(|v| Network::parse(v)).collect(),
-            via,
+            via: via.into_iter().map(|addr| addr.to_canonical()).collect(),
         }
     }
     pub(super) fn agent<'a>(

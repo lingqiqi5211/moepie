@@ -21,7 +21,7 @@ use axum::{
 pub use caller::Caller;
 use moepie_core::{
     access::{Denied, Identity, KeyStore},
-    clock::{Clock, Timestamp},
+    clock::Clock,
     gateway_settings::GatewaySettings,
 };
 use origin::{Check, Origin};
@@ -75,9 +75,10 @@ impl Policy {
             .to_canonical();
         let page = req.headers().contains_key(caller::PAGE);
         let proxy = allow::forwarded(req.headers());
-        let local = peer.is_loopback() && !page && (!proxy || self.trust_proxy);
-        // A tunnel peer on loopback cannot prove that its origin is listed.
-        if !self.allow.permits(peer, &self.own) || !local && self.allow.indirect_loopback(peer) {
+        let local = peer.is_loopback()
+            && !page
+            && (!proxy || self.trust_proxy && self.allow.unrestricted());
+        if peer.is_unspecified() || peer.is_multicast() {
             return Err(Error::Forbidden);
         }
         Ok(Source {
@@ -163,23 +164,8 @@ fn single<'a>(h: &'a HeaderMap, key: &str) -> Result<Option<&'a str>, Error> {
     Ok(first)
 }
 
-/// A local program can send an arbitrary placeholder. Known refused keys,
-/// reserved spellings and unreadable records cannot fall back to that rule.
-fn identify(store: &KeyStore, keys: &[String], now: Timestamp) -> Result<Option<Identity>, Error> {
-    let mut refused = false;
-    for key in keys {
-        match store.check(key, now) {
-            Ok(who) => return Ok(Some(who)),
-            Err(Denied::Unreadable) => return Err(Error::Unavailable),
-            Err(Denied::Refused(_)) => refused = true,
-            Err(Denied::Unknown) => refused |= store.named(key).map_err(|_| Error::Unavailable)?,
-        }
-    }
-    if refused {
-        Err(Error::Unauthorized)
-    } else {
-        Ok(None)
-    }
+fn exchange(req: &Request) -> bool {
+    req.method() == Method::POST && req.uri().path() == "/v1/magpie/keys/oidc"
 }
 
 fn public_page(req: &Request) -> bool {
@@ -193,20 +179,27 @@ impl Guard {
             .fallback_service(routes)
             .layer(middleware::from_fn_with_state(self, enter))
     }
-    fn failed(&self) -> Error {
-        self.throttle
-            .failed(Instant::now())
-            .map_or(Error::Unauthorized, Error::Throttled)
-    }
-    async fn check(&self, keys: Vec<String>) -> Result<Option<Identity>, Error> {
-        if keys.is_empty() {
-            return Ok(None);
+    async fn check(&self, keys: Vec<String>, required: bool) -> Result<Option<Identity>, Error> {
+        let collect = required && self.throttle.screen(Instant::now(), &self.keys, &keys)?;
+        let (result, hints) = if keys.is_empty() && !collect {
+            (Ok(None), None)
+        } else {
+            let store = self.keys.clone();
+            let clock = self.clock.clone();
+            tokio::task::spawn_blocking(move || store.check_request(&keys, clock.now(), collect))
+                .await
+                .map_err(|_| Error::Unavailable)?
+        };
+        if required && !matches!(result, Ok(Some(_))) {
+            return Err(self
+                .throttle
+                .record(Instant::now(), hints)
+                .map_or(Error::Unauthorized, Error::Throttled));
         }
-        let store = self.keys.clone();
-        let clock = self.clock.clone();
-        tokio::task::spawn_blocking(move || identify(&store, &keys, clock.now()))
-            .await
-            .map_err(|_| Error::Unavailable)?
+        result.map_err(|e| match e {
+            Denied::Unreadable => Error::Unavailable,
+            Denied::Unknown | Denied::Refused(_) => Error::Unauthorized,
+        })
     }
     pub(crate) async fn authorize(&self, req: &mut Request) -> Result<origin::Cors, Error> {
         let policy = &self.policy;
@@ -218,19 +211,19 @@ impl Guard {
             .wsl
             .and_then(|dest| policy.wsl.as_ref()?.agent(source.peer, dest, &keys));
         source.local |= wsl.is_some();
-        if !source.local && !policy.shared {
+        if !source.local && (!policy.shared || !policy.allow.permits(source.peer, &policy.own)) {
             return Err(Error::Forbidden);
         }
         let placeholder = wsl
             .or_else(|| keys.first()?.strip_prefix("magpie-"))
             .map(str::to_owned);
-        let result = self.check(keys).await;
+        let oidc = exchange(req);
+        let result = self
+            .check(keys, !source.local && !public_page(req) && !oidc)
+            .await;
         let keyed = matches!(result, Ok(Some(_)));
         if source.local && page.rebound && !keyed {
             return Err(Error::Forbidden);
-        }
-        if !source.local && !keyed && !public_page(req) {
-            return Err(self.failed());
         }
         let who = result?;
         let cors = page.cors(req.method(), req.headers(), keyed)?;
@@ -243,7 +236,7 @@ impl Guard {
             .as_deref()
             .or(if keyed { None } else { placeholder.as_deref() });
         let caller = Caller::take(req.headers_mut(), policy, source, who, hint)?;
-        caller::scrub(req);
+        caller::scrub(req, oidc);
         req.extensions_mut().insert(caller);
         Ok(cors)
     }

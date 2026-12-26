@@ -1,23 +1,66 @@
-//! One token bucket shared across all peers, including proxy connections.
-//! There is no per-IP allocation and nothing to evict or persist.
-use std::{sync::Mutex, time::Duration};
+//! One failure bucket shared by all remote peers. A negative filter lives
+//! only until refill. It can reject a miss, never accept a credential.
+use moepie_core::access::{KeyHints, KeyStore};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::time::Instant;
 
 const BURST: Duration = Duration::from_secs(50);
+const REFILL: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
-pub struct Throttle(Mutex<Option<Instant>>);
+struct Bucket {
+    full: Option<Instant>,
+    hints: Option<Arc<KeyHints>>,
+}
+impl Bucket {
+    fn next(&self, now: Instant) -> Duration {
+        self.full.unwrap_or(now).saturating_duration_since(now) + REFILL
+    }
+}
+#[derive(Default)]
+pub struct Throttle(Mutex<Bucket>);
 
 impl Throttle {
+    /// The last permitted miss builds the filter from that same read. Do
+    /// this even if it had no credentials, so a keyless burst cannot lock
+    /// out real clients. Drop the lock before hashing input or reading files.
+    pub(super) fn screen(
+        &self,
+        now: Instant,
+        store: &KeyStore,
+        keys: &[String],
+    ) -> Result<bool, super::Error> {
+        let mut bucket = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let debt = bucket.next(now);
+        if debt <= BURST {
+            bucket.hints = None;
+            return Ok(debt + REFILL > BURST);
+        }
+        let hints = bucket.hints.clone();
+        drop(bucket);
+        if keys.is_empty() || hints.is_some_and(|h| h.excludes(store, keys)) {
+            return Err(super::Error::Throttled((debt - BURST).as_secs() + 1));
+        }
+        Ok(true)
+    }
     /// The stored instant is when the bucket will next be full. A rejected
     /// attempt does not push that instant out. Preserve Go's whole-second hint.
     pub fn failed(&self, now: Instant) -> Option<u64> {
-        let mut full = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let debt = full.unwrap_or(now).saturating_duration_since(now) + Duration::from_secs(1);
+        self.record(now, None)
+    }
+    pub(super) fn record(&self, now: Instant, hints: Option<KeyHints>) -> Option<u64> {
+        let mut bucket = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let debt = bucket.next(now);
+        if let Some(hints) = hints {
+            bucket.hints = Some(Arc::new(hints));
+        }
         if debt > BURST {
             return Some((debt - BURST).as_secs() + 1);
         }
-        *full = Some(now + debt);
+        bucket.full = Some(now + debt);
         None
     }
 }
