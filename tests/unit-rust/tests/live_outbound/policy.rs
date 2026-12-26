@@ -60,6 +60,22 @@ async fn inherited_socks_does_not_poll_the_resolver() {
     }
 }
 
+#[tokio::test]
+async fn upgrades_keep_the_resolved_proxy_and_separate_http_version() {
+    let clients = Clients::default();
+    let url: Url = "https://relay.invalid:8443/responses".parse().unwrap();
+    let proxy = Some("http://proxy.invalid:8080");
+    clients.for_request(&url, proxy).await.unwrap();
+    clients.for_upgrade(&url, proxy).await.unwrap();
+    clients.for_upgrade(&url, proxy).await.unwrap();
+    let pool = clients.pool.lock().unwrap();
+    assert_eq!(pool.len(), 2);
+    assert!(pool[0].0.health == Health::Normal);
+    assert!(pool[1].0.health == Health::Http1);
+    assert_eq!(pool[1].0.proxy, pool[0].0.proxy);
+    assert_eq!(pool[1].0.proxy.as_ref().unwrap().port(), Some(8080));
+}
+
 #[test]
 fn recent_hit_skips_build_and_a_concurrent_winner_keeps_its_handle() {
     let clients = Clients::new("direct");

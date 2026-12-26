@@ -63,6 +63,11 @@ pub trait Outbound: Send + Sync {
         DirectClient::build(self.client(url, proxy)?)
     }
 
+    /// WebSocket Upgrade needs HTTP/1.1 at TLS negotiation, before any headers.
+    fn for_upgrade<'a>(&'a self, url: &'a Url, proxy: Option<&'a str>) -> ClientFuture<'a> {
+        Box::pin(async move { DirectClient::build(self.client(url, proxy)?.http1_only()) })
+    }
+
     fn for_request<'a>(&'a self, url: &'a Url, proxy: Option<&'a str>) -> ClientFuture<'a> {
         Box::pin(async move { self.shared(url, proxy) })
     }

@@ -537,6 +537,14 @@ impl Outbound for Clients {
         self.route(url, proxy)?.builder()
     }
 
+    fn for_upgrade<'a>(&'a self, url: &'a Url, choice: Option<&'a str>) -> ClientFuture<'a> {
+        Box::pin(async move {
+            let mut route = self.resolved(url, choice).await?;
+            route.health = Health::Http1;
+            Ok(self.cached(route)?.as_ref().clone())
+        })
+    }
+
     fn for_request<'a>(&'a self, url: &'a Url, choice: Option<&'a str>) -> ClientFuture<'a> {
         Box::pin(async move {
             Ok(self
