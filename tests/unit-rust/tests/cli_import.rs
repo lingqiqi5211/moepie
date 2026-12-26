@@ -1,0 +1,124 @@
+use moepie_core::providers::ProviderSet;
+
+fn empty() -> ProviderSet {
+    ProviderSet {
+        version: ProviderSet::VERSION,
+        providers: vec![],
+    }
+}
+
+#[test]
+fn import_requires_an_exact_https_origin_without_even_default_ports() {
+    let set = empty();
+    let payload = "name=Relay&chat=https://relay.example/v1&key=synthetic-import";
+    for origin in ["https://usemagpie.ai", "HTTPS://USEMAGPIE.AI"] {
+        let p = set
+            .parse_import(&format!("{origin}/import#{payload}"))
+            .unwrap();
+        assert_eq!(p.id, "relay");
+        assert_eq!(p.keys[0].secret(), "synthetic-import");
+    }
+    for origin in [
+        "http://usemagpie.ai",
+        "https://usemagpie.ai.evil.com",
+        "https://@usemagpie.ai",
+        "https://me@usemagpie.ai",
+        "https://usemagpie.ai:443",
+        "https://usemagpie.ai:80",
+        "https://usemagpie.ai/..",
+        "https://usemagpie.ai.",
+        "https://usemagpie.ai\\@other.example",
+    ] {
+        assert!(
+            set.parse_import(&format!("{origin}/import#{payload}"))
+                .is_err(),
+            "{origin}"
+        );
+    }
+}
+
+#[test]
+fn import_checks_the_base_and_keeps_subscription_ids_free() {
+    let mut set = empty();
+    for base in [
+        "https://u@relay.example",
+        "http://relay.example",
+        "https://relay.example?foo",
+        "https://relay.example%23foo",
+        "file:///tmp",
+        "https:///",
+        "",
+        "http://169.254.169.254",
+    ] {
+        assert!(
+            set.parse_import(&format!("magpie://import?name=test&chat={base}"))
+                .is_err(),
+            "{base}"
+        );
+    }
+    for base in [
+        "http://localhost",
+        "http://[::1]",
+        "http://127.0.0.1",
+        "http://10.0.1.2",
+        "http://box.local",
+        "https://relay.example",
+    ] {
+        let p = set
+            .parse_import(&format!("moepie://import?name=Claude&chat={base}"))
+            .unwrap();
+        assert_eq!(p.id, "claude-2");
+    }
+    let link = "magpie:import?name=Claude&responses=https://relay.example&models=a,,b";
+    set.providers.push(set.parse_import(link).unwrap());
+    let p = set.parse_import(link).unwrap();
+    assert_eq!(p.id, "claude-3");
+    assert_eq!(p.models, ["a", "b"]);
+    assert_eq!(
+        set.parse_import(&format!("{link}&id=claude-2")).unwrap().id,
+        "claude-2"
+    );
+}
+
+#[test]
+fn import_limits_and_rejection_do_not_expose_link_contents() {
+    let set = empty();
+    let base = "magpie://import?preset=deepseek";
+    for suffix in [
+        "&id=magpie",
+        "&icon=http://relay.example",
+        "&icon=https://localhost",
+        "&key=synthetic%0Dsecret",
+        "&key=%FF",
+        "&region=unknown",
+        &format!("&key={}", "a".repeat(4097)),
+        &"&a=b".repeat(64),
+        &format!("&a={}", "a".repeat(65536)),
+    ] {
+        let err = set
+            .parse_import(&format!("{base}{suffix}"))
+            .err()
+            .expect("bad link");
+        assert!(!err.to_string().contains("synthetic"));
+    }
+    for bad in [
+        "magpie://import?preset=google-vertex",
+        "magpie://other?preset=deepseek",
+        "magpie://import?name=relay",
+        "magpie://import?chat=https://relay.example",
+    ] {
+        assert!(set.parse_import(bad).is_err());
+    }
+    let p = set
+        .parse_import(&format!(
+            "{base}&name={}&models={}",
+            "界".repeat(30),
+            (0..201)
+                .map(|i| format!("m{i}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        ))
+        .unwrap();
+    assert_eq!(p.name.len(), 78);
+    assert_eq!(p.models.len(), 200);
+}

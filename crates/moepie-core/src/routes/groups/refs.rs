@@ -1,7 +1,7 @@
 use super::*;
 use catalog::same_model;
 
-pub(super) fn slug(name: &str, dots: bool) -> String {
+pub(crate) fn slug(name: &str, dots: bool) -> String {
     let mut s = String::new();
     for c in name.to_lowercase().chars() {
         if c.is_ascii_alphanumeric() {

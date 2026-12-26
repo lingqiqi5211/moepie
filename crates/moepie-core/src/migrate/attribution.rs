@@ -39,6 +39,10 @@ const BUILTINS: [&str; 6] = [
     "chatgpt-api",
 ];
 
+pub(crate) fn reserved(id: &str) -> bool {
+    BUILTINS.contains(&id) || RETIRED.contains(&id)
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub struct Attribution {
     current: BTreeMap<String, String>,

@@ -7,7 +7,7 @@ mod expand;
 mod folder;
 mod member;
 mod pattern;
-mod refs;
+pub(crate) mod refs;
 mod rule;
 mod ruled;
 mod share;

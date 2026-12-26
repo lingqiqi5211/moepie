@@ -35,7 +35,7 @@ pub enum Error {
     NotUpgraded,
 }
 
-mod attribution;
+pub(crate) mod attribution;
 pub use attribution::Attribution;
 mod engine;
 mod failed;

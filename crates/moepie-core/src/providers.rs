@@ -3,6 +3,8 @@
 mod addresses;
 pub(crate) mod config;
 mod diagnostics;
+mod import;
+pub use import::provider_slug;
 mod keys;
 mod local;
 mod plans;

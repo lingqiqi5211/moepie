@@ -43,6 +43,8 @@ const REFERRERS = ["https://cline.bot", "https://kilocode.ai"];
 // Each exception is tied to a file and an exact value. These are destinations,
 // fixed headers, or security checks on credentials and verification links.
 const ENDPOINT_VALUES: Record<string, string[]> = {
+  // Validate the exact import link origin locally. No request goes to this host.
+  [`${CORE}/providers/import.rs`]: ["usemagpie.ai"],
   [`${CORE}/catalog/cache.rs`]: ["https://models.dev/api.json"],
   [`${CORE}/catalog/fetch.rs`]: ["https://aihubmix.com/api/v1/models"],
   [`${CORE}/catalog/transport.rs`]: REFERRERS,
