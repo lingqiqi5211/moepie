@@ -428,6 +428,74 @@ fn settings_only_sharing_and_revocation() {
     }
 }
 #[test]
+fn invalid_guards_are_isolated_without_dropping_known_credentials() {
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    fs::write(
+        root.join("settings.json"),
+        r#"{"lan":true,"lanKey":"synthetic-old-lan","redact":false,"proxy":null,"visible":null}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("caller-keys.json"),
+        r#"[
+        {"id":"alias","Secret":"synthetic-alias","LAN":true,"extra":true},
+        {"ID":"same","secret":"synthetic-disabled","off":true},
+        {"id":"same","secret":"synthetic-repeated"},
+        {"id":"a","secret":"synthetic-managed","Secret":"synthetic-other"},
+        {"id":"healthy","name":"Kept","secret":"synthetic-healthy","accounts":["sign-in/user-id"]}
+    ]"#,
+    )
+    .unwrap();
+    let report = standard(&Control::default(), &env)
+        .import_legacy(false)
+        .unwrap();
+    assert!(!report.contains("Privacy") && !report.contains("synthetic"));
+    let keys = keyring(&root);
+    for suffix in ["alias", "disabled", "repeated", "managed", "other"] {
+        assert!(
+            matches!(
+                keys.check_request(&[format!("synthetic-{suffix}")], Fixed.now(), false)
+                    .0,
+                Err(Denied::Refused(_))
+            ),
+            "{suffix}"
+        );
+    }
+    assert!(keys.check("synthetic-old-lan", Fixed.now()).is_err());
+    let k = keys.check("synthetic-healthy", Fixed.now()).unwrap();
+    assert_eq!(k.key_name, "Kept");
+    assert!(k.allows_account("sign-in", "user-id"));
+    assert!(!k.allows_account("sign-in", "other"));
+}
+
+#[test]
+fn unknown_rules_and_empty_groups_do_not_affect_valid_siblings() {
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    fs::write(root.join("providers.json"),r#"{"groups":[
+        {"id":"healthy","members":["east/m"]},
+        {"id":"","name":"bad","members":["east/m"]},
+        {"id":"auto","auto":true,"members":["east/m"]},
+        {"id":"w","members":["east/m"],"rules":[{"use":"east/m","extra":true,"images":true}]},
+        {"id":"t","members":["east/m"],"rules":[{"use":"east/m","time":{"from":"10:00","to":"16:00","bad":1}}]},
+        {"id":"empty"},
+        {"id":"broken","match":["["]}
+    ]}"#).unwrap();
+    let report = standard(&Control::default(), &env)
+        .import_legacy(false)
+        .unwrap();
+    for i in 1..=6 {
+        assert!(report.contains(&format!("group #{i} disabled")), "{report}");
+    }
+    let config = moepie_core::routes::groups::GroupFile::open(&root.join("v2/groups.json"))
+        .unwrap()
+        .snapshot();
+    assert_eq!(config.groups[0].name, "healthy");
+    assert_eq!(config.groups.iter().filter(|g| !g.disabled).count(), 1);
+}
+
+#[test]
 fn fallback_and_rollback_keep_original_bytes() {
     let (_tmp, env) = sandbox("damaged");
     let root = env.locate().unwrap().unwrap();
