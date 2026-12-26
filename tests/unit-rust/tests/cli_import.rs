@@ -13,6 +13,8 @@ fn direct_links_dispatch_only_from_the_registered_schemes_and_exact_origin() {
     use moepie_core::providers::import::is_link;
     for prefix in [
         "magpie://import?",
+        "magpie:import?",
+        "MoEpIe:import?",
         "MoEpIe://import?",
         "https://usemagpie.ai/import#",
         "HtTpS://UseMagpie.AI/import#",
@@ -29,6 +31,8 @@ fn direct_links_dispatch_only_from_the_registered_schemes_and_exact_origin() {
         assert_eq!(help.code, 0);
         assert!(!help.text.contains("synthetic-private"));
     }
+    assert!(!is_link("magpie:import.evil?key=synthetic-private"));
+    assert!(!is_link("magpie:other?key=synthetic-private"));
     for origin in [
         "https://usemagpie.ai.evil.com",
         "https://evil.com/usemagpie.ai",

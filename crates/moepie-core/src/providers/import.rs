@@ -34,7 +34,7 @@ fn classify(link: &str) -> Option<Link<'_>> {
 /// validated separately, so even a malformed secret stays out of diagnostics.
 pub fn is_link(link: &str) -> bool {
     match classify(link) {
-        Some(Link::Direct(rest)) => rest.starts_with("//"),
+        Some(Link::Direct(rest)) => rest.starts_with("//") || rest.starts_with("import?"),
         Some(Link::Wrapped(_)) => true,
         None => false,
     }
