@@ -222,3 +222,101 @@ async fn guarded_socket_reuses_the_incoming_trail_for_each_turn() {
     assert_eq!(hops[..2], ["first", "second"]);
     assert_eq!(hops[2].len(), 32);
 }
+
+const PREFIX: Step = (
+    200,
+    concat!(
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_a\",\"model\":\"actual-first\",\"usage\":{\"input_tokens\":5}}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n"
+    ),
+);
+const SUFFIX: Step = (
+    200,
+    concat!(
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_b\",\"model\":\"actual-second\",\"usage\":{\"input_tokens\":7}}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello world\"}}\n\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\n",
+        "data: {\"type\":\"message_stop\"}\n\n"
+    ),
+);
+
+#[tokio::test]
+async fn resumed_peer_keeps_the_first_vendor_model_and_the_same_hops() {
+    let name = "claude-sonnet-4-5";
+    for (style, expected) in [
+        ("member", "a/claude-sonnet-4-5"),
+        ("vendor", "actual-first"),
+    ] {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let found = seen.clone();
+        let (base, task) = listen(Router::new().fallback(move |headers: HeaderMap| {
+            let mut requests = found.lock().unwrap();
+            requests.push(headers);
+            let step = if requests.len() == 1 { PREFIX } else { SUFFIX };
+            async move { reply(step) }
+        }))
+        .await;
+        let mut r = Rig::configured(
+            &[],
+            |p| {
+                p[0].models.push(name.into());
+                p[0].preset = Some("remote-magpie".into());
+                p[0].endpoints.chat = Some(format!("{base}/v1"));
+                p[0].endpoints.anthropic = Some(base);
+            },
+            true,
+        )
+        .await;
+        r.tasks.push(task);
+        let clock = frozen();
+        let post = r
+            .client
+            .post(format!("{}/v1/responses", r.url))
+            .header(TRAIL, "before")
+            .header("x-magpie-response-model", style)
+            .json(&json!({"model":name,"input":"go","stream":true,"max_output_tokens":4096}));
+        let send = tokio::spawn(async move {
+            let res = post.send().await.unwrap();
+            assert_eq!(res.status(), 200);
+            assert_eq!(res.headers()["x-magpie-provider"], "a");
+            assert_eq!(res.headers()["x-magpie-model"], "a/claude-sonnet-4-5");
+            res.text().await.unwrap()
+        });
+        patience::until(|| {
+            send.is_finished()
+                || (seen.lock().unwrap().len() == 1
+                    && r.gateway.admission().lanes().values().all(|l| l.busy == 0))
+        })
+        .await;
+        tokio::time::advance(Duration::from_millis(1002)).await;
+        let text = send.await.unwrap();
+        drop(clock);
+        let events: Vec<Value> = text
+            .lines()
+            .filter_map(|s| s.strip_prefix("data: "))
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        let last = events.last().unwrap();
+        assert_eq!(last["type"], "response.completed", "{text}");
+        assert_eq!(events[0]["response"]["model"], expected);
+        assert_eq!(last["response"]["model"], expected);
+        {
+            let got = seen.lock().unwrap();
+            assert_eq!(got.len(), 2);
+            assert_eq!(got[0][TRAIL], got[1][TRAIL]);
+            assert_eq!(got[0][TRAIL].to_str().unwrap().split(',').count(), 2);
+            for h in got.iter() {
+                assert!(h[TRAIL].to_str().unwrap().starts_with("before,"));
+                assert_eq!(h["x-magpie-response-model"], "vendor");
+            }
+        }
+        assert_eq!(cases::route(&r).result.served, "actual-first");
+        r.gateway.services().shutdown().await.unwrap();
+        let db = SqliteLedger::open(r.home.home()).unwrap();
+        let row = db.request(1).unwrap().unwrap().record;
+        assert_eq!(row.served, "actual-first");
+        assert_eq!((row.input, row.tries), (12, 2));
+        assert!(db.request(2).unwrap().is_none());
+        db.close().unwrap();
+    }
+}
