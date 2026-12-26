@@ -2,6 +2,32 @@ use super::*;
 use std::time::Duration;
 
 #[test]
+fn probe_deadline_depends_on_the_requested_model_list() {
+    use moepie_core::providers::probe::Probe;
+    assert_eq!(Probe::timeout(&[]), Duration::from_secs(30));
+    assert_eq!(Probe::timeout(&["alpha".into()]), Duration::from_secs(90));
+}
+
+#[test]
+fn decision_only_providers_cannot_simulate_chat_clients() {
+    let s = fixture();
+    let socket = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = socket.local_addr().unwrap();
+    assert!(!matches!(addr.port(), 3425 | 3430));
+    socket.set_nonblocking(true).unwrap();
+    let mut p = ProviderSettings::new("judge");
+    p.decide = Some(format!("http://{addr}/v1"));
+    p.add_key("synthetic-decision", None).unwrap();
+    providers(&s).insert(p).unwrap();
+    let error = run(s.home(), &["provider", "test", "judge", "--as=codex"]).unwrap_err();
+    assert!(error.to_string().contains("Invalid management arguments"));
+    assert_eq!(
+        socket.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
 fn declined_import_keeps_the_snapshot_and_never_contacts_the_upstream() {
     use moepie_cli::management::Commands;
     let s = fixture();
