@@ -56,7 +56,9 @@ async fn failed_cache_write_is_reported_after_the_provider_is_saved() {
     let base = upstream.base.clone();
     tokio::task::spawn_blocking(move || {
         let (s, cache) = setup(&base);
-        fs::create_dir(cache.path().with_added_extension("bak")).unwrap();
+        let backup = cache.path().with_added_extension("bak");
+        fs::remove_file(&backup).unwrap();
+        fs::create_dir(backup).unwrap();
         let err = run(s.home(), &["provider", "refresh", "relay"]).unwrap_err();
         assert!(err.to_string().contains("cache"), "{err}");
         assert_eq!(cache.load().unwrap().unwrap().value.models[0].id, "a");
