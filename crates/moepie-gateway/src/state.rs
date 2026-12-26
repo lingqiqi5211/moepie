@@ -67,6 +67,7 @@ pub struct Gateway {
     pub(super) caller: Arc<str>,
     /// Original API entry when a local adapter delegates to Chat.
     pub(super) endpoint: &'static str,
+    pub(super) hostname: Arc<str>,
     pub(super) trail: Arc<str>,
     pub(super) relay: Arc<axum::http::HeaderMap>,
     pub(super) identity: Option<Arc<Identity>>,
@@ -98,6 +99,7 @@ impl Gateway {
             backend: Default::default(),
             caller: "api".into(),
             endpoint: "",
+            hostname: "".into(),
             trail: "".into(),
             relay: Default::default(),
             identity: None,
@@ -121,6 +123,11 @@ impl Gateway {
                 zen_sessions: Default::default(),
             }),
         }
+    }
+    /// Listener-local first hop, supplied by the host at assembly.
+    pub fn with_hostname(mut self, hostname: &str) -> Self {
+        self.hostname = hostname.into();
+        self
     }
     pub(super) fn caller_key(&self) -> &str {
         self.identity.as_ref().map_or("", |who| who.key_id.as_str())

@@ -55,13 +55,11 @@ impl Input {
             header::CONTENT_TYPE,
             header::HeaderValue::from_static("application/json"),
         );
-        let mut gateway = self.host.gateway.clone();
+        let mut gateway = self.host.gateway.for_caller(&self.caller);
         gateway.endpoint = match mode {
             ollama::Mode::Chat => "/api/chat",
             ollama::Mode::Generate => "/api/generate",
         };
-        gateway.caller = self.caller.agent.into();
-        gateway.identity = self.caller.who;
         gateway.source = Arc::new(move || frame.clone());
         Ok(Prepared {
             gateway,

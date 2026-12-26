@@ -137,7 +137,7 @@ impl GatewayServer {
         let sockets = Sockets::default();
         let mut options = Options::new(addresses, sockets.clone());
         options.tls = tls;
-        let (running, keys) = match source {
+        let (mut running, keys) = match source {
             Source::Catalog(config) => (
                 Running::from_catalog(config, sockets)?,
                 KeyStore::unconfigured(),
@@ -158,6 +158,7 @@ impl GatewayServer {
                 (running, keys)
             }
         };
+        running.gateway = running.gateway.with_hostname(&env.hostname);
         let mut policy = policy(&place, settings.as_deref(), &env);
         policy.hosts = hosts(&place, &env, options.tls.is_some());
         policy.lookup = live.as_ref().map(|_| network::local());

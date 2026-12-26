@@ -130,8 +130,7 @@ pub(crate) async fn handler(
     let Some(caller) = parts.extensions.get::<Caller>() else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    g.identity.clone_from(&caller.who);
-    g.caller = caller.agent.as_str().into();
+    g = g.for_caller(caller);
     if endpoint == Endpoint::Socket {
         g.backend = Entry::Socket;
         let replay = parts

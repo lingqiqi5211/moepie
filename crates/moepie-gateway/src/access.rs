@@ -18,10 +18,18 @@ impl FromRequestParts<Gateway> for Gateway {
             .extensions
             .get::<Caller>()
             .ok_or(StatusCode::FORBIDDEN)?;
-        let mut gateway =
-            state.with_caller(&caller.agent, &caller.trail, caller.remote_headers(""));
+        Ok(state.for_caller(caller))
+    }
+}
+impl Gateway {
+    pub(crate) fn for_caller(&self, caller: &Caller) -> Self {
+        let mut gateway = self.with_caller(
+            &caller.agent,
+            &caller.trail,
+            caller.remote_headers(&self.hostname),
+        );
         gateway.identity.clone_from(&caller.who);
-        Ok(gateway)
+        gateway
     }
 }
 
