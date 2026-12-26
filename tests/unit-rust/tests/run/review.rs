@@ -443,3 +443,24 @@ async fn budgets_are_isolated_and_subscription_limits_are_ignored() {
         r.gateway.services().shutdown().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn restricted_pins_are_indistinguishable() {
+    let mut r = Rig::configured(&[QUOTA], |p| p[0].name = "logins".into(), false).await;
+    scoped(&mut r, "keep").await;
+    let post = |pin: &str| {
+        r.client
+            .post(format!("{}{CHAT}", r.url))
+            .header("x-magpie-account", pin)
+            .json(&request("keep"))
+    };
+    assert_eq!(post("a@listed").send().await.unwrap().status(), 429);
+    let mut errors = vec![];
+    for pin in ["a@extra", "a@listed", "no-such-user"] {
+        let reply = post(pin).send().await.unwrap();
+        assert_eq!(reply.status(), 403, "{}", reply.text().await.unwrap());
+        errors.push(reply.text().await.unwrap());
+    }
+    assert!(errors.iter().all(|s| s == &errors[0] && !s.contains("a@")));
+    assert_eq!(r.keys(), ["a1"]);
+}

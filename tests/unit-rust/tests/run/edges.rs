@@ -271,6 +271,7 @@ async fn settlement_of_paid_refusal_keeps_key_budget_and_closes_both_tickets() {
     assert_eq!(denied.status(), 429);
     assert!(denied.headers().contains_key("retry-after"));
     let msg = denied.text().await.unwrap();
+    assert!(msg.contains("gateway budget unavailable"), "{msg}");
     assert!(!msg.contains(&who.key_id) && !msg.contains("a#"));
     assert_eq!(r.keys(), ["a1", "a2"]);
     r.idle();

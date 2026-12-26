@@ -103,7 +103,9 @@ pub(super) fn serve<'a>(
                 return call.counted(crate::messages::estimate(ask.input.unwrap()));
             }
             let status = StatusCode::from_u16(e.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
-            let message = if call.g.identity.is_some() && matches!(e.status, 403 | 429 | 503) {
+            let message = if call.g.identity.as_ref().is_some_and(|id| id.restricted())
+                && matches!(e.status, 403 | 429 | 503)
+            {
                 "no permitted route available".into()
             } else {
                 e.message

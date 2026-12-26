@@ -572,6 +572,9 @@ impl Expansion<'_> {
                 return Ok(());
             }
         }
+        if restricted(self.view) {
+            return Err(denied(true));
+        }
         if !rests.is_empty() {
             let mut reply = error(429, format!("{HEADER}: {}{STOP}", rests.join("; ")));
             reply.recover_at_ms = back;
@@ -604,9 +607,6 @@ impl Expansion<'_> {
             if matches!(c, Credential::Account { .. }) && !have.contains(&who) {
                 have.push(who);
             }
-        }
-        if restricted(self.view) {
-            return Err(denied(true));
         }
         let mut msg = format!("{HEADER}: no account {want:?} serves this model");
         if !have.is_empty() {
