@@ -63,7 +63,10 @@ async fn future_preset() {
     db.flush().unwrap();
     let mut data = source(&db);
     data.time.now = "2026-06-15T23:55:00Z".parse().unwrap();
-    for period in ["today", "7d", "30d"] {
+    let all = body(summary(call(&request("/?period=all"), None), &data), 200).await;
+    assert!(all["since"].is_string());
+    assert_eq!(all["series"][0]["calls"], 1);
+    for period in ["today", "7d", "30d", "last:2h", "last:60h"] {
         let v = query(&data, &format!("period={period}")).await;
         assert_eq!(v["total"], 0);
         assert_eq!(v["calls"], 0);
@@ -220,7 +223,7 @@ async fn summary_uses_current_destinations_and_billing() {
     db.flush().unwrap();
     let config = Provider {
         id: "p",
-        place: "current",
+        place: "other as current",
         free: true,
         keyed: true,
         ..Default::default()
@@ -242,4 +245,80 @@ async fn summary_uses_current_destinations_and_billing() {
     assert_eq!(v["billing"]["actual_calls"], 3);
     assert_eq!(v["sessionCount"], 2);
     assert_eq!(v["sessions"][0]["agent"], "b");
+}
+#[tokio::test]
+async fn mismatch_and_billing() {
+    let h = TestSandbox::new();
+    let db = SqliteLedger::open(h.home()).unwrap();
+    for (p, host, rejected, cost) in [
+        ("p", "api as one", false, 0.25),
+        ("p", "api as two", false, 0.25),
+        ("p", "api as three", true, 0.25),
+        ("session-unknown", "", false, 0.0),
+    ] {
+        let r = Record {
+            provider: p.into(),
+            host: host.into(),
+            session: host.into(),
+            model: "tiny".into(),
+            served: "large".into(),
+            input: 1,
+            cost: Some(cost),
+            status: 200,
+            rejected,
+            ..Record::start(now(), &TimeZone::UTC)
+        };
+        db.try_append(r.recorded().unwrap()).unwrap();
+    }
+    db.flush().unwrap();
+    let d = source(&db);
+    let v = query(&d, "group=session&mismatch=1&period=all").await;
+    assert_eq!(v["groupCount"], 3, "{v}");
+    assert!(
+        v["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|g| g["swaps"] == 1)
+    );
+    let v = body(
+        summary_with_providers(
+            call(&request("/?period=all"), None),
+            &d,
+            &[Provider {
+                id: "p",
+                subscription: true,
+                place: "one",
+                ..Default::default()
+            }],
+        ),
+        200,
+    )
+    .await;
+    assert_eq!(v["billing"]["sub_value"], 0.5);
+    assert_eq!(v["billing"]["direct_calls"], 1);
+    assert!(v["billing"].get("direct_value").is_none());
+    for host in ["one", "two"] {
+        assert!(
+            v["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["host"] == host
+                    && g["sub"] == format!("p · {host}")
+                    && g["billing"] == "sub")
+        );
+    }
+}
+#[tokio::test]
+async fn rolling_cross_midnight() {
+    let h = TestSandbox::new();
+    let db = SqliteLedger::open(h.home()).unwrap();
+    seed(&db, "2026-06-15T01:10:00Z", 0);
+    db.flush().unwrap();
+    let mut d = source(&db);
+    d.time.now = "2026-06-15T02:00:00Z".parse().unwrap();
+    let v = query(&d, "period=last:60h").await;
+    assert_eq!(v["calls"], 1);
+    assert_eq!(v["series"].as_array().unwrap().last().unwrap()["calls"], 1);
 }

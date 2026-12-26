@@ -7,6 +7,8 @@ mod ledger;
 mod ollama_cases;
 #[path = "own/reference.rs"]
 mod reference;
+#[path = "own/second.rs"]
+mod second;
 #[path = "own/visibility.rs"]
 mod visibility;
 use axum::{body::to_bytes, http::Request, response::Response};

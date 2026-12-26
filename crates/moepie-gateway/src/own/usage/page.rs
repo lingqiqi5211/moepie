@@ -254,7 +254,7 @@ impl Report {
                 .or_default()
                 .merge(&sum);
         }
-        if day && !q.group.is_empty() && (keep || counted && pick.group) {
+        if day && !q.group.is_empty() && (counted && pick.group || keep && !q.mismatch()) {
             self.groups.add(q, row, agent, at, (&sum, keep));
         }
         if detail {

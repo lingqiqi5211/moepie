@@ -92,6 +92,11 @@ impl Chart {
             t.now
         };
         let mut end = day(last, t)?;
+        if q.period == "all"
+            && let Some((&latest, _)) = self.cells.last_key_value()
+        {
+            end = end.max(latest);
+        }
         let hours = hourly(q, t);
         let step = if !rolling && end - start >= 60 { 7 } else { 1 };
         let bucket = if hours {
@@ -108,9 +113,6 @@ impl Chart {
             );
             "week"
         } else {
-            if rolling {
-                end = start + t.now.duration_since(from).as_secs() / DAY;
-            }
             "day"
         };
         if (end - start) / step >= 100_000 {

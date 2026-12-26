@@ -13,6 +13,7 @@ fn period(raw: &str, t: Time<'_>) -> Result<(String, Filter), Error> {
             raw.into(),
             Filter {
                 from: Some(from),
+                to: t.now.checked_add(std::time::Duration::from_nanos(1)).ok(),
                 ..Default::default()
             },
         ));

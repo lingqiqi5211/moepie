@@ -278,6 +278,8 @@ async fn bare_names_are_scoped() {
     key.models = vec!["a/y".into()];
     let shown = post("/api/show", br#"{"model":"y:latest"}"#);
     let hidden = post("/api/show", br#"{"model":"x"}"#);
+    assert_eq!(ollama::show(call(&shown, Some(&key)), &inv).status(), 404);
+    key.models = vec!["a/y".into(), "group/auto-y".into()];
     let view = body(ollama::show(call(&shown, Some(&key)), &inv), 200).await;
     assert_eq!(view["model_info"]["general.architecture"], "magpie");
     assert_eq!(ollama::show(call(&hidden, Some(&key)), &inv).status(), 404);
@@ -286,6 +288,39 @@ async fn bare_names_are_scoped() {
         .unwrap();
     assert_eq!(r.headers()["content-type"], "application/json");
     assert_eq!(body(*r, 200).await["response"], "");
+}
+#[test]
+fn restricted_terminal_errors() {
+    let src = setup();
+    let snap = Snapshot::build(src.clone(), Default::default());
+    let mut key = id();
+    key.models = vec!["a/x".into()];
+    let req = post("/api/generate", br#"{"model":"a/x","prompt":"hi"}"#);
+    let writer = || {
+        ollama::prepare(
+            call(&req, Some(&key)),
+            &inventory(&src, &snap, &[]),
+            Mode::Generate,
+            now(),
+        )
+        .unwrap()
+        .reply
+    };
+    let expected = [json!({"error":"chat request failed"})];
+    for data in [
+        "event: error\ndata: {\"message\":\"provider account\"}\n\n",
+        "data: {\"error\":{\"message\":\"provider account\"}}\n\n",
+    ] {
+        let mut w = writer();
+        assert_eq!(lines(&w.push(data.as_bytes(), now()).unwrap()), expected);
+        assert!(w.finish(now()).unwrap().is_empty());
+    }
+    let data = br#"{"error":"provider account"}"#;
+    assert_eq!(lines(&writer().whole(data, now()).unwrap()), expected);
+    assert_eq!(
+        lines(&chat(false).whole(data, now()).unwrap()),
+        [json!({"error":"provider account"})]
+    );
 }
 #[test]
 fn contiguous_data_and_tool_cap() {

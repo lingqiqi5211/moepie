@@ -65,18 +65,7 @@ fn read<T: serde::de::DeserializeOwned>(call: Call<'_>) -> Result<T, Box<Respons
         .map_err(|_| Box::new(error(StatusCode::BAD_REQUEST, "invalid request")))
 }
 fn resolve<'a>(call: Call<'_>, inv: &'a Inventory<'_>, name: &str) -> Option<(&'a Entry, String)> {
-    let shown = inv.shown(call);
-    let lookup = |s: &str| {
-        shown.iter().copied().find(|e| e.id == s).or_else(|| {
-            if !inv.preferences.bare_model_ids {
-                return None;
-            }
-            inv.aliases(&shown)
-                .into_iter()
-                .find(|(id, _)| *id == s)
-                .map(|(_, e)| e)
-        })
-    };
+    let lookup = |s: &str| inv.find(call, s);
     if let Some(e) = lookup(name) {
         return Some((e, name.into()));
     }
@@ -144,7 +133,7 @@ pub fn prepare(
         return Err(Box::new(error(StatusCode::NOT_FOUND, "model not found")));
     }
     req.model = resolved.map_or_else(|| name.into(), |(_, id)| id);
-    let reply = Writer::new(&req, mode, now);
+    let reply = Writer::new(&req, mode, now, call.held().is_some());
     if empty {
         return Err(Box::new(reply.loaded(now)));
     }

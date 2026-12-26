@@ -33,6 +33,9 @@ fn check_groups(a: &Value, b: &Value, key: &str) {
                     g["model"],
                     g["provider"],
                     g["account"],
+                    g["host"],
+                    g["asked"],
+                    g["sub"],
                     g["billing"],
                     g["first"],
                     g["last"]
@@ -65,7 +68,16 @@ fn check_chart(a: &Value, b: &Value) {
                     .as_object()
                     .into_iter()
                     .flatten()
-                    .map(|(k, v)| (k.clone(), json!([v["calls"], v["tokens"]])))
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            json!([
+                                v["calls"],
+                                v["tokens"],
+                                v["cost"].as_f64().unwrap_or_default()
+                            ]),
+                        )
+                    })
                     .collect::<std::collections::BTreeMap<_, _>>()
             };
             assert_eq!(parts(p), parts(r), "{dim}");
@@ -130,6 +142,11 @@ async fn replay_calendar() {
             assert_eq!(cost(&v), 0.0);
             assert_eq!(cost(&got), 1.75);
             assert_eq!(got["unpriced"], 0);
+            assert_eq!(v["billing"]["sub_value"], 0);
+            assert_eq!(
+                got["billing"],
+                json!({"sub_calls":7,"sub_value":1.75,"actual_calls":0,"actual_cost":0.0})
+            );
         } else {
             assert_eq!(cost(&got), cost(&v), "cost {raw}");
             assert_eq!(got["unpriced"], v["unpriced"]);
@@ -149,6 +166,18 @@ async fn replay_calendar() {
         }
         for panel in ["by", "chartBy"] {
             for dim in ["provider", "modelAt", "agent", "callerKey", "model"] {
+                for (a, b) in got[panel][dim]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .zip(v[panel][dim].as_array().into_iter().flatten())
+                {
+                    assert_eq!(
+                        a["cost"].as_f64().unwrap_or_default(),
+                        b["cost"].as_f64().unwrap_or_default(),
+                        "{panel} {dim}"
+                    );
+                }
                 check_groups(&got[panel], &v[panel], dim)
             }
         }

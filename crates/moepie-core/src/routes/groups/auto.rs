@@ -20,8 +20,12 @@ impl Snapshot {
             let Some(list) = self.inputs.catalog.listing(&p.id) else {
                 continue;
             };
+            // Recovery must not turn a decision endpoint into an unlisted chat provider.
+            if (restore || p.account_only) && catalog::decisions_only(p) {
+                continue;
+            }
             if p.account_only {
-                if !signed_in.contains(&p.id) || catalog::decisions_only(p) {
+                if !signed_in.contains(&p.id) {
                     continue;
                 }
             } else if !p.ready(self.inputs.now) {

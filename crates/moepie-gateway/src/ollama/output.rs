@@ -41,6 +41,7 @@ struct Output {
     model: String,
     mode: Mode,
     stream: bool,
+    restricted: bool,
     suppress: bool,
     start: Timestamp,
     first: Option<Timestamp>,
@@ -62,12 +63,13 @@ fn line(out: &mut Vec<u8>, v: Value) {
     out.push(b'\n');
 }
 impl Writer {
-    pub(super) fn new(req: &Request, mode: Mode, start: Timestamp) -> Self {
+    pub(super) fn new(req: &Request, mode: Mode, start: Timestamp, restricted: bool) -> Self {
         Self {
             frames: Frames::default(),
             out: Output {
                 model: req.model.clone(),
                 mode,
+                restricted,
                 stream: req.stream.unwrap_or(true),
                 suppress: req.think == false,
                 start,
@@ -224,7 +226,7 @@ impl Output {
         ]
         .into_iter()
         .filter_map(Value::as_str)
-        .find(|s| !s.is_empty())
+        .find(|s| !self.restricted && !s.is_empty())
         .unwrap_or("chat request failed");
         line(lines, json!({"error":msg}));
         self.done = true;

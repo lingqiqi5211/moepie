@@ -211,15 +211,17 @@ pub fn refresh(
         }
     } else {
         let mut found = false;
+        let mut cached = false;
         for row in source.read(Read::Cards) {
             let p = field(&row, "provider");
             let u = field(&row, "user");
+            cached |= p == id;
             if p.is_empty()
                 || p.contains('/')
                 || !field(&row, "from").is_empty()
                 || !id.is_empty()
                     && (p != id
-                        || !user.is_empty()
+                        || !user.trim().is_empty()
                             && u.trim().to_lowercase() != user.trim().to_lowercase())
                 || !scope.visible(&row)
                 || source.remote(p)
@@ -233,6 +235,13 @@ pub fn refresh(
         }
         if !found && !id.is_empty() && scope.who.is_some() {
             return held_error(HELD);
+        }
+        if !cached
+            && !id.is_empty()
+            && inv.catalog.listing(&id).is_some()
+            && gap.claim(&id, "", now)
+        {
+            source.refresh(&id, "");
         }
     }
     scope.reply(source.read(Read::Cards), true)

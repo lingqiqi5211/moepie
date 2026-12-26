@@ -41,7 +41,7 @@ impl<'a> Call<'a> {
     pub fn allowed(self) -> bool {
         self.who.map_or(self.local, |id| !id.browser)
     }
-    fn held(self) -> Option<&'a Identity> {
+    pub(crate) fn held(self) -> Option<&'a Identity> {
         self.who.filter(|id| id.limited() || id.restricted())
     }
     fn browser(self) -> bool {

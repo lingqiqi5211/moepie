@@ -84,14 +84,28 @@ impl Inventory<'_> {
         if !self.preferences.bare_model_ids {
             return vec![];
         }
+        let visible: std::collections::HashMap<_, _> = shown
+            .iter()
+            .map(|&e| (self.groups.canonical_ref(&e.id), e))
+            .collect();
         let mut taken: std::collections::HashSet<_> = shown.iter().map(|e| e.id.as_str()).collect();
         shown
             .iter()
             .copied()
             .filter_map(|e| {
                 let id = e.model.id.as_str();
-                (!id.is_empty() && self.catalog.lookup(&e.id).is_some() && taken.insert(id))
-                    .then_some((id, e))
+                if id.is_empty() || self.catalog.lookup(&e.id).is_none() || !taken.insert(id) {
+                    return None;
+                }
+                // Follow the request target first. A hidden target never falls
+                // through to a different provider that happens to be visible.
+                let target = if let Some(group) = self.groups.group_for(id) {
+                    group
+                } else {
+                    let (p, m) = self.groups.resolve(id)?;
+                    format!("{p}/{m}")
+                };
+                Some((id, *visible.get(&target)?))
             })
             .collect()
     }
@@ -230,7 +244,13 @@ pub fn one(call: Call<'_>, source: &Inventory<'_>, id: &str) -> Response {
         return forbidden();
     }
     match source.find(call, id) {
-        Some(e) => Json(object(e)).into_response(),
+        Some(e) => {
+            let mut v = object(e);
+            if source.groups.canonical_ref(id) != source.groups.canonical_ref(&e.id) {
+                v["id"] = json!(id);
+            }
+            Json(v).into_response()
+        }
         None => crate::error(StatusCode::NOT_FOUND, "unknown model"),
     }
 }

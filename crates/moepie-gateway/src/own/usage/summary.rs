@@ -57,6 +57,9 @@ fn list(groups: Groups) -> Value {
             .collect(),
     )
 }
+fn destination(place: &str) -> &str {
+    place.rsplit(" as ").next().unwrap_or_default()
+}
 impl Summary {
     pub fn add(&mut self, r: &Record, agent: &str, s: &Sum, names: &dyn UsageNames) {
         let p = r.provider.as_str();
@@ -102,7 +105,7 @@ impl Summary {
         } else {
             format!("{model} → {}", names.alias(picked))
         };
-        let host = r.host.rsplit(" as ").next().unwrap_or_default();
+        let host = destination(&r.host);
         if !host.is_empty() {
             self.hosts.entry(p.into()).or_default().insert(host.into());
         }
@@ -138,7 +141,7 @@ impl Summary {
             let p = g.fields["provider"].as_str().unwrap_or_default().to_owned();
             let config = providers.iter().find(|c| c.id == p);
             if !host.is_empty()
-                && (self.hosts[&p].len() > 1 || config.is_none_or(|c| c.place != host))
+                && (self.hosts[&p].len() > 1 || config.is_none_or(|c| destination(c.place) != host))
             {
                 g.fields["host"] = json!(host);
                 g.fields["id"] = json!(format!("{id} @ {host}"));
@@ -160,6 +163,9 @@ impl Summary {
             // Rows with no stored host share the default destination's group.
             let target = add(&mut models, &p, g.fields["id"].as_str().unwrap(), &g.sum);
             target.fields = g.fields;
+        }
+        if billing["direct_value"].as_f64() == Some(0.) {
+            billing.as_object_mut().unwrap().remove("direct_value");
         }
         if out["calls"] != 0 {
             out["billing"] = billing;

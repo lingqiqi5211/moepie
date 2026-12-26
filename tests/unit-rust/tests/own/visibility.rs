@@ -250,14 +250,15 @@ async fn agent_and_key_before_aliases() {
     let v = body(models::list(c, &inv), 200).await;
     assert_eq!(v["first_id"], "b/x");
     assert_eq!(v["last_id"], "z");
-    assert!(v["data"].as_array().unwrap().iter().any(|r| r["id"] == "x"));
-    assert_eq!(body(models::one(c, &inv, "x"), 200).await["id"], "b/x");
+    assert!(!v["data"].as_array().unwrap().iter().any(|r| r["id"] == "x"));
+    assert_eq!(models::one(c, &inv, "x").status(), 404);
     let c = Call {
         agent: "codex",
         ..call(&req, None)
     };
     assert_eq!(models::one(c, &inv, "a/x").status(), 404);
-    assert_eq!(body(models::one(c, &inv, "x"), 200).await["id"], "b/x");
+    assert_eq!(body(models::one(c, &inv, "x"), 200).await["id"], "x");
+    assert_eq!(inv.find(c, "x").unwrap().id, "auto/x");
 }
 #[derive(Default)]
 struct Cards {
