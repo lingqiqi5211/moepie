@@ -54,6 +54,7 @@ fn model_limit(t: Target<'_>, why: Reason, b: &ErrorBody, h: &HeaderMap) -> bool
     if why == Quota
         && ((RESETS_WHEN.is_match(s) && OTHER_MODELS.is_match(s))
             || t.vendor == Vendor::Cline && CLINE_FREE_LIMIT.is_match(s)
+            || t.vendor == Vendor::OpenCode && FREE_USAGE_LIMIT.is_match(s)
             || trial(t, b))
     {
         return true;

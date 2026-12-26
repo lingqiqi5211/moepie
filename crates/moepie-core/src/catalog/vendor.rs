@@ -110,6 +110,8 @@ impl<'a> Vendor<'a> {
             let zen = record("opencode");
             e.zen_free = (cat == "opencode" || own.is_none_or(|r| r.cost.is_none()))
                 && (free_id(&e.original)
+                    || m.free
+                    || m.cost.as_ref().is_some_and(|c| free_cost(c.get()))
                     || zen
                         .and_then(|r| r.cost.as_ref())
                         .is_some_and(|c| free_cost(c.get())));

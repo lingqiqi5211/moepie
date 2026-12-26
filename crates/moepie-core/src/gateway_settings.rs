@@ -38,6 +38,9 @@ pub struct GatewaySettings {
     pub group_sink: bool,
     #[serde(default)]
     pub fallback: Vec<String>,
+    /// Optional override for OpenCode Zen free-model routing; `None` uses the default switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zen_free: Option<bool>,
     /// Temporary stops overlay enabled providers. Never enable a disabled record.
     #[serde(default, with = "deadlines")]
     pub provider_off_until: BTreeMap<String, Timestamp>,

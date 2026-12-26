@@ -100,6 +100,7 @@ fn vendor_reason(t: Target<'_>, b: &ErrorBody) -> Option<Reason> {
         {
             Some(Quota)
         }
+        Vendor::OpenCode if code == 429 && FREE_USAGE_LIMIT.is_match(s) => Some(Quota),
         Vendor::Copilot if code == 402 && t.agent == "copilot" => Some(Quota),
         _ => None,
     }
@@ -416,6 +417,17 @@ fn reason(
 fn explanation(t: Target<'_>, b: &ErrorBody, o: &Options<'_>, why: Reason, base: Reason) -> String {
     let mut msg = message(b);
     match why {
+        Quota
+            if t.vendor == Vendor::OpenCode
+                && b.status == 429
+                && FREE_USAGE_LIMIT.is_match(&b.words) =>
+        {
+            if !msg.to_ascii_lowercase().contains("opencode free tier") {
+                msg = format!(
+                    "OpenCode free tier usage limit or restriction reached (not an API key error): {msg}"
+                );
+            }
+        }
         Refused => {
             if let Some(note) = &b.refusal {
                 // Long enough for the vendor's own advice after its reason.

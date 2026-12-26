@@ -69,6 +69,7 @@ pattern!(
     r##"(?i)credentials for (?:the requested )?model (?u:.){0,200}?cooling down"##
 );
 pattern!(CLINE_FREE_LIMIT, r##"(?i)free limit reached on model"##);
+pattern!(FREE_USAGE_LIMIT, r##"(?i)\bFreeUsageLimitError\b"##);
 pattern!(
     QUOTA_CODES,
     r##"(?i)limit reached\|\d{10}\b|usage_limit_reached|RESOURCE_EXHAUSTED"##
