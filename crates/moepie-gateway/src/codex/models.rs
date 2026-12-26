@@ -175,6 +175,15 @@ impl Options {
         cache: Vec<Value>,
         listed: &[Value],
     ) -> Buffered {
+        self.reply_with(upstream, cache, listed, |_| true)
+    }
+    pub(super) fn reply_with(
+        &self,
+        upstream: Option<Buffered>,
+        cache: Vec<Value>,
+        listed: &[Value],
+        enabled: impl Fn(&str) -> bool,
+    ) -> Buffered {
         let mut own = cache;
         let mut etag = String::new();
         if let Some(mut r) = upstream {
@@ -205,6 +214,7 @@ impl Options {
                     .into();
             }
         }
+        own.retain(|entry| slug(entry).is_empty() || enabled(slug(entry)));
         let mut result = output(
             json!({"models":self.merge(own,listed)})
                 .to_string()

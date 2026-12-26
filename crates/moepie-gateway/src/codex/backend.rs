@@ -304,7 +304,12 @@ async fn models_reply(g: &Gateway, mut headers: HeaderMap, uri: &Uri) -> Respons
             Err(_) => None,
         }
     };
-    response(cfg.options.reply(native, cfg.cached, &visible))
+    response(
+        cfg.options
+            .reply_with(native, cfg.cached, &visible, |slug| {
+                !f.generation.groups.model_disabled("codex", slug)
+            }),
+    )
 }
 
 pub(crate) async fn socket(
