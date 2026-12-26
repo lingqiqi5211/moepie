@@ -73,7 +73,19 @@ snapshot, including resolved tiers, per-key usage order and picks, as input.
 | `codex_backend` | `CodexOwnModelPassesThrough`, `CodexOwnModelCompactionPassesThrough` | native_and_api |
 | `codex_backend` | `CodexOwnModelRecordedAsCodexAccount`, `CodexAPIKeyRecordedAsOpenAI`, `CodexKeyRefusedCarriesItsRoute`, `CodexEmptyFailureCarriesItsRoute`, `CodexCompactEmptyFailureRecordsNoRoute` | W |
 | `codex_backend` | `CodexServedNamesTheAccountThatSigned`, `CodexOwnRelayAnswersNoLead`, `CodexOwnModelTraced`, `CodexOwnModelRefusalPassesThrough`, `CodexOwnModelKeyRefused` | W |
-| `codex_backend` | `CodexOwnModelKindAccounting`, `CodexOwnModelLogsEffort` | W |
+| `codex_backend` | `CodexOwnModelKindAccounting`, `CodexOwnModelLogsEffort`, `RenamedProviderAnsweredItsLead`, `CodexOwnSignInTellsWhereItsTimeWent`, `CodexOwnSignInKeepsItsMaskingTime` | W |
+| `side_call_kind` | `CallKindThreadSource` | session::metadata_and_parent_precedence |
+| `side_call_kind` | `WebSearchCallSaysWhose` | W (search attribution) |
+| `provider/codex_models` | `CodexVersionSeen`, `CodexVersionPublished` | account_headers_and_body + T2 (version discovery) |
+| `provider/codex_zstd` | `CodexCompressed`, `CodexCompressedLargeImageTurn` | native_and_api + T2-2 (image payloads) |
+| `provider/codex_http1` | `CodexBackendOwnRequestsOverHTTP1` | W (host transport) |
+| `provider/agy_unified_signin` | `AgyUnifiedOnlyAccountSignsRequests` | google::google_requests + T2 (login) |
+| `provider/google` | `GeminiModelsAsTheCLIOffersThem` | google::google_requests + P (wire aliases) |
+| `provider/vertex` | `VertexAddress`, `VertexSignOnlyAtItsAddress`, `VertexClaudeRequest` | google::vertex_paths + provider_vertex::claude_count_keeps_model_and_messages_move_it_to_the_path |
+| `codexcat/fit` | `FitKeepsUsedModelsWhereTheCodexAppReads`, `FitLeavesAShortListsOrder`, `CatalogUsedFits`, `FitOwnKeepsCodexsOwnInTheAppsHundred`, `CatalogUsedKeepsChatGPTOwn` | models::first_hundred + models::picks_and_order |
+| `codexcat/fit` | `UsedTagIsTheSet` | models::denial_cache_and_tag + models::escaped_tag |
+| `codexcat/tag` | `EntriesCarryContextWindow`, `ETagTag` | models::metadata + models::denial_cache_and_tag |
+| `codexcat/codexcat_v1` | `CodexAgentsV1Entries` | T4-1 (agent version) |
 | `codex_backend` | `CodexOwnModelOmitsNonemptyReasoning`, `CodexOwnModelAfterAnotherVendor`, `CodexMagpieModelKeepsReasoningInput`, `CodexOwnModelKeepsReasoningWithNullContent` | 3c-1 (codex-coverage.md) |
 | `codex_backend` | `CodexMagpieModelServed` | routing::route_native + W (actual plan) |
 | `codex_backend` | `CodexReadsCompressedBody` | 7-2 (incoming body) |
