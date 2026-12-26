@@ -5,25 +5,28 @@ use crate::{
     services::{Os, User, daemon},
 };
 use std::{
-    fs::{self, File, Metadata},
-    io::{self, Read, Write},
+    fs::{self, File},
+    io::{self, Read, Seek, Write},
     path::Path,
     time::Duration,
 };
 
-fn same(a: &Metadata, b: &Metadata) -> bool {
+fn rotated(old: &File, path: &Path) -> io::Result<bool> {
+    let before = old.metadata()?;
+    let Ok(current) = fs::metadata(path) else {
+        return Ok(false);
+    };
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        a.dev() == b.dev() && a.ino() == b.ino()
+        Ok(before.dev() != current.dev() || before.ino() != current.ino())
     }
     #[cfg(not(unix))]
     {
-        // NTFS can reuse the creation time for a replacement at the same
-        // path. The old handle still reports the rotated file's own size.
-        a.created().ok() == b.created().ok()
-            && a.len() == b.len()
-            && a.modified().ok() == b.modified().ok()
+        // Append-only: the length at the path falls between the two handle
+        // observations. Equal-size replacements become visible on growth.
+        let after = old.metadata()?;
+        Ok(!(before.len()..=after.len()).contains(&current.len()))
     }
 }
 
@@ -63,23 +66,22 @@ impl Tail {
         })
     }
     pub fn poll(&mut self, path: &Path, w: &mut impl Write) -> io::Result<()> {
-        if let Ok(now) = fs::metadata(path)
-            && (now.len() < self.at
-                || self.file.as_ref().is_none_or(|old| {
-                    !old.metadata().is_ok_and(|m| {
-                        // A concurrent append can change metadata between
-                        // probes. Recheck the path before replaying any data.
-                        same(&m, &now) || fs::metadata(path).is_ok_and(|next| same(&m, &next))
-                    })
-                }))
-        {
-            let next = File::open(path)?;
+        let reopen = match &self.file {
+            Some(old) => rotated(old, path)?,
+            None => true,
+        };
+        // A missing path or a sharing violation during rename is transient.
+        if reopen && let Ok(next) = File::open(path) {
             if let Some(mut old) = self.file.replace(next) {
                 io::copy(&mut old, w)?;
             }
             self.at = 0;
         }
         if let Some(file) = &mut self.file {
+            if file.metadata()?.len() < self.at {
+                file.rewind()?;
+                self.at = 0;
+            }
             self.at += io::copy(file, w)?;
             w.flush()?;
         }
