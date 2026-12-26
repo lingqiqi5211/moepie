@@ -22,7 +22,7 @@ interception, direct link dispatch and redaction of parser errors.
 | `provider budget`, `budgets`, `queue` | id [day/week/month amount or off], id [length [seconds]] | 0/1 | controls.rs |
 | `provider rpm`, `first-token`, `at-once`, `accounts-at-once` | id [n or off], at-once also takes default | 0/1 | controls.rs |
 | `provider quota-rest`, `rest-cap` | id [duration, default, off], quota-rest also takes until HH:MM[+hh:mm] | 0/1 | controls.rs |
-| `import` | [-y or --yes] magpie://import?… or https://usemagpie.ai/import#… | 0/1 | import.rs, core providers |
+| `import` | [-y or --yes] magpie://import?…, magpie:import?…, their moepie equivalents or https://usemagpie.ai/import#… | 0/1 | import.rs, core providers |
 | `gateway-key`, `gateway-key list` | none | 0/1 | keys.rs |
 | `gateway-key add`, `rotate`, `remove` | name [--key value or --key -], rotate/remove take id | 0/1 | keys.rs |
 | `gateway-key move`, `models`, `accounts` | id place (from 1), id [all or scoped identifiers …] | 0/1 | keys.rs |
@@ -38,7 +38,7 @@ interception, direct link dispatch and redaction of parser errors.
 | `visible` | [agent [csv, all, --only-picked or --show-new]] | 0/1 | models.rs (batch 2) |
 | `groups`, `group [show]`, `group add/new`, `set/edit`, `rm/remove/delete` | list, id, name k=v …, id k=v …, id … | 0/1 | groups.rs (batch 2) |
 | `group pick/use`, `copy/duplicate/dup/clone`, `template/templates/tpl`, `auto/found`, `restore/unhide` | id model, id [name], [kind [name]], [on/off/skip providers… or none], id | 0/1 | groups.rs (batch 2) |
-| `group rule/rules` | group, add/new group words…, rm/remove/delete group n, mv/move group n to, classifier/classify group model | 0/1 | groups.rs (batch 2) |
+| `group rule/rules` | group, add/new group words…, rm/remove/delete group n, mv/move group n to, classifier/classify group model | 0/1 | group_rules.rs (batch 2) |
 | `provider pool` | id [--accounts csv [--for duration]] [--cap percent/off] [--stop on/off] [--careful on/off] | 0/1 | pool.rs (batch 2), subscription state T2-5 |
 | `provider account-models/account-model`, `account-cap/account-caps`, `account-concurrency/account-limit`, `account-weight/account-weights` | id [account or key [ids/all, percent/off [--window name], n/off/default, weight/default]] | 0/1 | pool.rs (batch 2), subscription state T2-5 |
 | `usage` | [--csv [--account name]] [today/day, 7d/week, 30d/month, all, --days n or --last duration] | 0/1 | usage.rs (batch 2) |
@@ -67,7 +67,25 @@ agents after removal or disablement also belongs to T4-1. T3 owns live currency
 rates. Without a learned rate, CNY budgets fail and usage estimates use 7.2.
 OIDC commands use the shared `access::oidc` store. The CLI lists an unusable
 entry with its problem and a removal handle tied to that exact file revision.
-A new listing is required after another writer edits the file.
+A new listing is required after another writer edits the file. The Codex probe
+uses default headers until client capture is available. Concurrent adds with
+different IDs can still name the same endpoint, as in 0.1.17.
+
+## Second batch boundaries
+
+- `visible` lists existing restrictions. Agent-specific lookups and edits
+  (`visible`, `models`, `model suffix`) return 1 pending the T4 registry.
+  Global suffix changes are available. Subscription pool, weight and cap
+  changes need T2-5. API key model and concurrency edits use the provider store.
+- `model id` queries and `model ids` work. Editing or resetting an ID, including
+  `group set ID id=...`, returns 1 pending coordinated renames across provider
+  selections, key scopes, groups and settings. A display name is independent.
+- `model spec` checks all options on detached snapshots and saves gateway
+  settings before provider context. A second-write failure lists the saved
+  fields. `model_prices.rs` parses rates and tiers. Usage aliases are resolved
+  for summaries only. CSV exports and billing use the recorded identity.
+- `usage` reads the retained currency setting for display only. Unknown or
+  unreadable settings default to USD. CNY displays warn on stderr. CSV is USD.
 
 ## Test map
 
@@ -91,9 +109,27 @@ partial coverage where a real service would be required.
 | `TestProviderDecidePairs`, `TestRemoteMagpieAddReportsModels` | `provider_timing_and_decision_fields`, `remote_add_keeps_the_provider_on_fetch_failure` |
 | `TestProviderRefreshCmd` | `add_fetch_import_and_probe_use_only_the_selected_upstream` |
 | `TestRefreshEveryAndAutoIncludeCmds`, `TestProviderModelsAddsRemovesAndSaysWhatItReplaced`, `TestProviderModelsBest` | `auto_include_uses_cached_rows_and_does_not_undo_them_on_clear`, `provider_fields_and_controls_keep_stable_ids_and_reject_partial_edits` |
-| `TestModelsSayWhatIsNotExposed`, `TestGroupMemberNotExposedSaysHow` | Batch 2, model and group listings |
+| `TestModelsSayWhatIsNotExposed`, `TestGroupMemberNotExposedSaysHow` | `list_names_wires_disabled_and_saved_agent_restrictions`, `group_edits_keep_references_and_reject_invalid_changes` (shorter diagnostics) |
 | `TestProvidersSaySignedOut`, `TestShowMovedProvider` | T2-5 subscription state and plugin integration respectively |
 
 Additional tests cover import origin and size limits in `cli_import.rs`, direct
 link diagnostics in `cli_args.rs`, and the no-confirmation boundary in
 `importing_requires_confirmation_before_network_or_files`.
+
+The second batch uses the same test directory. Old test names omit `Test`.
+Each row groups related cases by their nearest behavioral check or owner.
+
+| 0.1.17 cases | 0.2 scenario or owner |
+| --- | --- |
+| `ModelNameCmd`, `ModelWireCmd`, `ModelCompactCmd`, `ModelIDsKeepTheirSpace`, `ModelSuffixCmd`, `ModelSuffixIDCmd`, `ModelSuffixFirstCmd`, `ModelDisableCmd`, `ModelWireResetWildcardNamesTheModelsThatKeepAName`, `ModelWireResetWildcardRefusalNamesTheModelsThatKeepAName`, `ModelWireNamesTheModelsWithAStarInTheirOwnName`, `ModelWireWildcardSaysTheModelsItDoesNotReach`, `ModelWiresCmd`, `ModelWiresCmdSkipsANameOfOnlyWhitespace`, `ModelWireResetRefusesANameThereIsNot`, `ModelWireResetAfterTheProviderIsGone`, `ModelWireResetUnderAProviderShownAsTheGoneId` | `list_names_wires_disabled_and_saved_agent_restrictions`, `reset_requires_an_override_and_handles_a_removed_provider` cover the stored settings and effective wire names. Example prose and layout changed. |
+| `ModelPriceCmd`, `ModelPricesCmd`, `ModelPriceResetAfterTheProviderIsGone`, `ModelPriceResetTakesTheKeyThePriceIsStoredAt`, `ModelPriceResetByTheNameTheUserAsksFor`, `ModelPriceResetSaysWhenThereIsNoPriceToTakeAway`, `PriceFrom`, `ModelPriceCmdSaysWhereThePriceCameFrom`, `ModelAliasCmd`, `ModelPriceTierCmd` | `prices_sort_tiers_and_usage_aliases_do_not_change_wire_names`, `reset_requires_an_override_and_handles_a_removed_provider`, `usage_aliases_leave_routes_prices_exports_and_persisted_ids_intact`. Price source explanations are shorter. |
+| `ModelHelpNamesThePricesListing`, `ModelUsageAlignsEveryDescription`, `ModelUsageSaysPerProviderOnce`, `ModelUsageGivesEveryCommandADescription`, `ModelCmdQuotesAWildcardInEveryCommandItShows`, `CloseMatches`, `ModelWireExampleIsAModelTheUserIsShown`, `ModelWireExampleStandsOnAModelWithNoNameOfItsOwn`, `ModelUsageLinesUpItsDescriptions`, `ModelUsageGivesEveryCommandItsOwnDescription` | Clap help and terse diagnostics replace styled alignment, spelling suggestions and command examples. `cli_args.rs` covers early help and redaction. |
+| `ModelLimitCmd`, `ModelOutputCmdWithinTheWindow`, `ModelLimitCmdOnAProviderTheCatalogHasNot`, `ModelLimitCmdResetsAModelTheProviderHasNot`, `ModelLimitCmdResetsALimitOfAProviderThatIsGone`, `ModelLimitCmdResetsTheKeyTheEntryIsStoredUnder`, `ModelLimitCmdSaysWhereResetGoes`, `ModelLimitCmdSaysWhenThereIsNoLimitToTakeAway`, `ModelLimitCmdZeroNamesEveryModelOfTheProvider`, `ModelLimitCmdResetDoesNotPointAtAnotherProvidersModel`, `ModelLimitCmdSaysWhatALimitIsInTheVerbOfItsOwnCommand`, `ModelSpecCmd` | `spec_stages_every_field_before_either_store_is_opened_for_writing`, `spec_reports_the_committed_fields_if_provider_backup_fails`, `reset_requires_an_override_and_handles_a_removed_provider`. Checks focus on saved fields and reset errors. |
+| `ModelIDCmd`, `GroupSetID` | Read-only until coordinated ID changes can update all references together. See `list_names_wires_disabled_and_saved_agent_restrictions` and `group_edits_keep_references_and_reject_invalid_changes`. |
+| `ModelSuffixAgentCmd`, `VisibleKeyLowered`, `WSLAgentByIDInModelsAndVisible` | T4 must resolve Agent aliases and WSL instances. `list_names_wires_disabled_and_saved_agent_restrictions` checks the interim behavior. |
+| `GroupUsesTakesTheOneMMarkOff`, `ParseRoutingStays`, `ApplyGroupPairs`, `GroupAddSetRemove`, `GroupRenameSaysTheIDStays`, `GroupAddDecisionModels`, `GroupMembersFast`, `GroupSetLevels`, `GroupPick`, `GroupCopyCLI`, `GroupWeightCLI`, `FallbackCmdTakesGroup` | `group_edits_keep_references_and_reject_invalid_changes` and `group_edit.rs` cover group edits. Selection of decision models and fallback targets also depends on the configured catalog. |
+| `GroupAutoSkip`, `GroupPatternsCLI`, `GroupTemplateCLI` | `patterns_and_automatic_groups` and `group_author.rs` |
+| `GroupMembersWithEfforts`, `ParseTokens`, `GroupRuleCmd`, `GroupRuleIntentCmd`, `GroupMemberNames`, `GroupRuleSeveralModelsCmd`, `GroupRuleTimeZoneCmd` | `rules_resolve_members_validate_time_and_prune_removed_targets` and `group_rules.rs` |
+| `UsageCSV`, `UsageProviderKeys`, `UsageShowsCallsNotThroughMagpie`, `UsageAskedAtMidnight`, `UsageSaysCallsUnpriced`, `UsageSaysCredits`, `UsageRollingWindow`, `UsageRollingWindowRejectsJunk`, `UsageRollingWindowWithAccount` | `usage_period_aliases_rolling_windows_and_account_export`, `usage_ranks_sessions_and_excludes_rejected_calls`, `invalid_usage_does_not_open_a_store`, `usage_aliases_leave_routes_prices_exports_and_persisted_ids_intact` |
+| `AccountCapCmd`, `AccountWeightCmd`, `PoolCmd`, `PoolCmdOffFor`, `ParseOffFor` | T2-5 owns subscription policy. `key_specific_model_lists_and_limits_accept_labels_and_stable_ids` checks refusal without writing. |
+| `AccountModelsCmd`, `AccountConcurrencyCmd` | `key_specific_model_lists_and_limits_accept_labels_and_stable_ids` for API keys. Subscription selectors require T2-5. |

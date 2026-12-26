@@ -48,10 +48,34 @@ same record, read it again before retrying the change.
   to fetch models from the provider for up to 15 seconds. A failed fetch
   leaves the saved provider in place. Retry with `provider refresh ID`.
 - `provider test --as claude-code` exits with an error until the gateway can
-  capture sanitized client headers. It will not read 0.1 client data.
+  capture sanitized client headers. Codex simulation uses the built-in client
+  defaults until the same capture feature is available. Neither reads 0.1
+  client data. Provider refresh saves any change in model selection before
+  publishing the cache. A cache error can leave the new selection in place.
 - `gateway-key oidc list` shows the reason an invalid rule cannot be used.
   Copy its full `@` identifier to `gateway-key oidc remove` to delete it. The
   identifier expires whenever the rule file changes. List the rules again
   before removing another invalid entry. Valid rules keep their original IDs.
 - Set provider budgets in USD until a learned exchange rate is available.
-  Currency retrieval belongs to the exchange-rate work in T3.
+  Currency retrieval belongs to the exchange-rate work in T3. With `cny`
+  selected, `usage` estimates amounts at 7.2 CNY per USD and warns on stderr.
+  CSV amounts stay in USD.
+
+## Model and routing settings
+
+- `model id PROVIDER/MODEL` and `model ids` show existing local IDs. Changing
+  or resetting a local ID and changing `group set ID id=...` are unavailable
+  until all references can be moved together. Editing a display name leaves
+  the ID unchanged.
+- `model spec` validates the entire edit, then saves output, vision and
+  reasoning in gateway settings before saving context on the provider. If the
+  second write fails, the error lists the fields that were saved. Retry the
+  context change after resolving the provider error.
+- `visible` lists existing restrictions. Agent-specific `visible`, `models`
+  and `model suffix` require the T4 Agent registry. Global suffix settings
+  still apply. Subscription account pools, caps and weights require T2.
+  Use `provider account-models` and `provider account-concurrency` for API
+  keys, selecting a key by its stable ID or display label.
+- `model alias` changes the model label used for usage totals. The original
+  model still determines routing, billing and CSV rows. Lists and command
+  confirmations use shorter text and omit terminal styling.
