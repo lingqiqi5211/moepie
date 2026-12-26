@@ -2,7 +2,11 @@ use crate::{args, platform::Facts, signals};
 use moepie_core::gateway_settings::GatewaySettings;
 use moepie_server::{
     assembly::{Environment, GatewayServer},
-    listen::{Place, advertise::PublicUrl},
+    listen::{
+        Place,
+        advertise::{self, PublicUrl},
+        interfaces,
+    },
     live::Runtime,
     tls::Files,
 };
@@ -54,10 +58,21 @@ pub fn probe_addr(addr: &str, root: Option<&Path>) -> io::Result<SocketAddr> {
     let place = Place::new(addr, settings.as_ref())?;
     let url = place.local_url();
     let raw = url.trim_start_matches("http://");
-    if raw.starts_with("localhost:") {
+    if raw
+        .split_once(':')
+        .is_some_and(|(host, _)| host.eq_ignore_ascii_case("localhost"))
+    {
         return Ok(([127, 0, 0, 1], place.port()).into());
     }
     moepie_server::local_addr(raw)
+}
+
+pub fn key_note(place: &Place) -> &'static str {
+    if place.serves_others() {
+        "Remote clients need an enabled gateway key."
+    } else {
+        "The gateway only listens on localhost."
+    }
 }
 
 pub async fn run(runtime: Arc<Runtime>, env: Environment) -> io::Result<()> {
@@ -72,15 +87,30 @@ pub async fn listen(
     let tls = !env.cert.trim().is_empty();
     let public = PublicUrl::parse(&env.public_url, tls).ok().flatten();
     let cert = env.cert.clone();
+    let settings = runtime.pin().generation.settings.clone();
+    let place = Place::new(&env.addr, Some(&settings))?;
     let server = GatewayServer::open(runtime, env).await?;
-    if let Some(at) = server.control().address() {
-        eprintln!("gateway listening on http://{at}");
-    }
+    eprintln!("{}", key_note(&place));
     if let Some(url) = public {
         eprintln!("public gateway: {}", url.as_str());
+    } else if settings.lan
+        && place.port() != 0
+        && server
+            .control()
+            .keys()
+            .list()
+            .is_ok_and(|list| list.keys.iter().any(|key| key.lan && !key.off))
+    {
+        let addresses = interfaces::read().unwrap_or_default();
+        for url in advertise::urls(&place, None, &addresses, tls) {
+            eprintln!("network: {url}");
+        }
     }
     if tls {
         eprintln!("TLS: {cert} (HTTPS for other computers, HTTP also accepted locally)");
+    }
+    if let Some(at) = server.control().address() {
+        eprintln!("gateway listening on http://{at}");
     }
     server
         .run(async {

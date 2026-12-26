@@ -36,7 +36,7 @@ pub enum Command {
     /// Show the version.
     #[command(short_flag = 'v')]
     Version,
-    /// Print third-party notices.
+    /// Print the project license and third-party notice availability.
     Licenses,
     /// Locate, tail or follow the application log.
     #[command(alias = "logs")]

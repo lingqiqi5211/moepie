@@ -172,11 +172,22 @@ fn environment_and_loopback_discovery() {
         serve::probe_addr("", Some(home.home())).unwrap().port(),
         12401
     );
-    for name in ["localhost:0", "0.0.0.0:0", ":0"] {
+    for name in ["localhost:0", "LOCALHOST:0", "0.0.0.0:0", ":0"] {
         assert_eq!(
             serve::probe_addr(name, None).unwrap().to_string(),
             "127.0.0.1:0"
         );
+    }
+    for (addr, expected) in [
+        ("", "localhost"),
+        ("[::1]:0", "localhost"),
+        ("LocalHost:0", "localhost"),
+        ("0.0.0.0:0", "gateway key"),
+        (":0", "gateway key"),
+        ("192.0.2.1:1", "gateway key"),
+    ] {
+        let place = moepie_server::listen::Place::new(addr, None).unwrap();
+        assert!(serve::key_note(&place).contains(expected));
     }
     assert!(serve::probe_addr("192.0.2.1:1", None).is_err());
 }
@@ -354,6 +365,12 @@ async fn cycle(home: &TestSandbox) {
         let mut errors = vec![];
         while let Some(line) = lines.next_line().await.unwrap() {
             if let Some(s) = line.strip_prefix("gateway listening on http://") {
+                assert!(
+                    errors
+                        .iter()
+                        .any(|line: &String| line.contains("only listens on localhost")),
+                    "{errors:?}"
+                );
                 return s.parse::<std::net::SocketAddr>().unwrap();
             }
             errors.push(line);
