@@ -2,13 +2,14 @@ use crate::support::*;
 use moepie_server::tls::{Admitted, Files, Problem, Tls, WAITING};
 use std::{
     fs,
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpSocket, TcpStream},
+    net::{TcpListener, TcpStream},
     time::timeout,
 };
 
@@ -66,7 +67,11 @@ impl Pair {
     }
 }
 fn trusting(cert: &str) -> reqwest::Client {
+    trusting_from(cert, None)
+}
+fn trusting_from(cert: &str, source: impl Into<Option<IpAddr>>) -> reqwest::Client {
     reqwest::Client::builder()
+        .local_address(source)
         .no_proxy()
         .tls_built_in_root_certs(false)
         .add_root_certificate(reqwest::Certificate::from_pem(cert.as_bytes()).unwrap())
@@ -108,9 +113,11 @@ async fn pair_of_streams() -> (TcpStream, TcpStream) {
 /// Other computers can't be simulated with an address, so say so directly.
 async fn from_elsewhere(tls: &Arc<Tls>) -> (TcpStream, tokio::task::JoinHandle<Option<Admitted>>) {
     let (client, stream) = pair_of_streams().await;
+    (client, elsewhere(tls, stream))
+}
+fn elsewhere(tls: &Arc<Tls>, stream: TcpStream) -> tokio::task::JoinHandle<Option<Admitted>> {
     let tls = tls.clone();
-    let admitted = tokio::spawn(async move { tls.admit(stream, false).await });
-    (client, admitted)
+    tokio::spawn(async move { tls.admit(stream, false).await })
 }
 
 #[tokio::test]
@@ -206,10 +213,14 @@ async fn a_crowd_without_a_handshake_loses_its_oldest() {
         for _ in 0..WAITING + 2 {
             assert_eq!(quick(server.at).await, "a");
         }
-        // Nor do those of other computers.
+        // Nor do those of other computers. They share a listener, as taking a
+        // port each can use up the watchdog's time.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
         let mut others = Vec::new();
         for _ in 0..=WAITING {
-            others.push(from_elsewhere(&tls).await);
+            let (client, taken) = tokio::join!(TcpStream::connect(at), listener.accept());
+            others.push((client.unwrap(), elsewhere(&tls, taken.unwrap().0)));
         }
         assert!((&mut others[0].1).await.unwrap().is_none());
         assert!(
@@ -255,17 +266,16 @@ async fn busy_source() {
     // turn over the entire queue before polling that handshake again.
     for i in 0..=2 * WAITING {
         if i == WAITING {
-            let client = trusting(FIRST[0]);
+            // Only this one asks for its address, which can be slow.
+            let client = trusting_from(FIRST[0], beside(at).ip());
             request = Some(tokio::spawn(async move {
                 fetch(&client, format!("https://{at}/")).await
             }));
         } else {
-            let socket = TcpSocket::new_v4().unwrap();
-            socket.bind("127.0.0.2:0".parse().unwrap()).unwrap();
-            clients.push(socket.connect(at).await.unwrap());
+            clients.push(TcpStream::connect(at).await.unwrap());
         }
         let (stream, peer) = listener.accept().await.unwrap();
-        assert_eq!(peer.ip() == at.ip(), i == WAITING);
+        assert_eq!(peer.ip() != at.ip(), i == WAITING);
         let mut pending = Box::pin(tls.admit(stream, false));
         assert!(futures_util::poll!(&mut pending).is_pending());
         if i == WAITING {

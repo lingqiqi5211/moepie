@@ -227,10 +227,10 @@ async fn answers(at: SocketAddr, want: bool) {
 async fn listeners_come_and_go_with_the_networks() {
     let (app, _streams) = App::new("a");
     let (fake, look) = Fake::new();
-    let mut options = options();
+    let mut options = shared_options();
     options.wsl = Some(look);
     let mut server = Running::start(&app, options);
-    let at = SocketAddr::new(ip("127.0.0.2"), server.at.port());
+    let at = beside(server.at);
     assert!(within(refused(at)).await);
     fake.set(Some(network()), &server);
     answers(at, true).await;
@@ -247,7 +247,7 @@ async fn listeners_come_and_go_with_the_networks() {
     fake.set(Some(network()), &server);
     answers(at, true).await;
     // It follows the gateway to another port, without a look of its own.
-    let to = free();
+    let to = shared();
     assert_eq!(within(server.handle.relisten(vec![to])).await, Ok(to));
     answers(SocketAddr::new(at.ip(), to.port()), true).await;
     answers(at, false).await;
@@ -260,10 +260,10 @@ async fn listeners_come_and_go_with_the_networks() {
 async fn a_handover_lets_go_of_them_too() {
     let (app, _streams) = App::new("a");
     let (fake, look) = Fake::new();
-    let mut options = options();
+    let mut options = shared_options();
     options.wsl = Some(look);
     let mut server = Running::start(&app, options);
-    let at = SocketAddr::new(ip("127.0.0.2"), server.at.port());
+    let at = beside(server.at);
     fake.set(Some(network()), &server);
     answers(at, true).await;
     let _copy = server.handle.share_listener().await.unwrap();
@@ -318,13 +318,13 @@ async fn handing_over_does_not_look_again() {
     let (app, _streams) = App::new("a");
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
-    let mut options = options();
+    let mut options = shared_options();
     options.wsl = Some(Arc::new(move || {
         count.fetch_add(1, Ordering::SeqCst);
         Ok(network())
     }));
     let mut server = Running::start(&app, options);
-    let at = SocketAddr::new(ip("127.0.0.2"), server.at.port());
+    let at = beside(server.at);
     answers(at, true).await;
     within(server.handle.hand_over()).await;
     answers(at, false).await;
@@ -337,10 +337,10 @@ async fn handing_over_does_not_look_again() {
 async fn the_same_address_switches_between_network_and_via() {
     let (app, _streams) = App::new("a");
     let (fake, look) = Fake::new();
-    let mut options = options();
+    let mut options = shared_options();
     options.wsl = Some(look);
     let mut server = Running::start(&app, options);
-    let at = SocketAddr::new(ip("127.0.0.2"), server.at.port());
+    let at = beside(server.at);
     let marker = SocketAddr::new(ip("127.0.0.5"), server.at.port());
     fake.set(Some(network()), &server);
     answers(at, true).await;
@@ -377,7 +377,7 @@ async fn the_same_address_switches_between_network_and_via() {
 async fn a_via_closes_connections_from_the_local_network() {
     let (app, _streams) = App::new("a");
     let (fake, look) = Fake::new();
-    let mut options = options();
+    let mut options = shared_options();
     options.wsl = Some(look);
     let server = Running::start(&app, options);
     let at = SocketAddr::new(ip("127.0.0.4"), server.at.port());

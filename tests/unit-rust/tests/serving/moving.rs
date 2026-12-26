@@ -1,6 +1,6 @@
 use crate::support::*;
 use moepie_server::listen::{Problem, bind};
-use std::{io::ErrorKind, net::SocketAddr};
+use std::io::ErrorKind;
 
 #[tokio::test]
 async fn another_port_is_served_before_the_old_one_is_let_go() {
@@ -62,10 +62,10 @@ async fn the_same_place_is_not_reopened() {
 #[tokio::test]
 async fn another_address_on_the_same_port_replaces_the_old_one() {
     let (app, _streams) = App::new("a");
-    let server = Running::start(&app, options());
+    let server = Running::start(&app, shared_options());
     let mut kept = Client::to(server.at).await;
     assert_eq!(within(kept.get("/")).await.body, "a");
-    let to = SocketAddr::new("127.0.0.2".parse().unwrap(), server.at.port());
+    let to = beside(server.at);
     assert_eq!(within(server.handle.relisten(vec![to])).await, Ok(to));
     assert_eq!(within(quick(to)).await, "a");
     assert!(within(refused(server.at)).await);
@@ -75,8 +75,8 @@ async fn another_address_on_the_same_port_replaces_the_old_one() {
 #[tokio::test]
 async fn an_address_that_cannot_be_had_puts_the_old_one_back() {
     let (app, _streams) = App::new("a");
-    let server = Running::start(&app, options());
-    let to = SocketAddr::new("127.0.0.2".parse().unwrap(), server.at.port());
+    let server = Running::start(&app, shared_options());
+    let to = beside(server.at);
     let other = bind(&[to], false).unwrap();
     let moved = within(server.handle.relisten(vec![to])).await;
     assert_eq!(moved, Err(Problem::Taken(to.port())));
@@ -95,7 +95,7 @@ async fn an_address_that_cannot_be_had_puts_the_old_one_back() {
 async fn losing_both_addresses_ends_the_server() {
     use moepie_server::handover::Inherited;
     let (app, _streams) = App::new("a");
-    let ours = bind(&loopback(), true).unwrap();
+    let ours = bind(&[shared()], true).unwrap();
     let at = ours.local_addr().unwrap();
     let _squatter = bind(&[at], true).unwrap();
     let mut options = options();
@@ -105,7 +105,7 @@ async fn losing_both_addresses_ends_the_server() {
         ack: Box::new(|| ()),
     });
     let mut server = Running::start(&app, options);
-    let to = SocketAddr::new("127.0.0.2".parse().unwrap(), at.port());
+    let to = beside(at);
     let _other = bind(&[to], false).unwrap();
     let problem = within(server.handle.relisten(vec![to])).await.unwrap_err();
     assert_eq!(problem, Problem::Lost(Box::new(Problem::Taken(at.port()))));
@@ -121,8 +121,8 @@ async fn losing_both_addresses_ends_the_server() {
 #[tokio::test]
 async fn a_caller_that_goes_away_does_not_stop_the_move_halfway() {
     let (app, _streams) = App::new("a");
-    let server = Running::start(&app, options());
-    let to = SocketAddr::new("127.0.0.2".parse().unwrap(), server.at.port());
+    let server = Running::start(&app, shared_options());
+    let to = beside(server.at);
     let handle = server.handle.clone();
     let mut asked = Box::pin(async move { handle.relisten(vec![to]).await });
     assert!(futures_util::poll!(asked.as_mut()).is_pending());

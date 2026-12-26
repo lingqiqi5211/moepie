@@ -122,6 +122,33 @@ pub fn free() -> SocketAddr {
 pub fn options() -> Options {
     Options::new(loopback(), Sockets::default())
 }
+/// Loopback at a port that the other addresses used here can have as well.
+/// Whatever else runs may hold a port at one of them alone, and for long.
+pub fn shared() -> SocketAddr {
+    let all = || {
+        let first = bind(&loopback(), false).unwrap();
+        let at = first.local_addr().unwrap();
+        let free = |last| {
+            bind(
+                &[SocketAddr::new([127, 0, 0, last].into(), at.port())],
+                false,
+            )
+        };
+        [2, 4, 5, 6]
+            .map(free)
+            .iter()
+            .all(Result::is_ok)
+            .then_some(at)
+    };
+    (0..50).find_map(|_| all()).expect("no port free at all")
+}
+/// The same port on the other address.
+pub fn beside(at: SocketAddr) -> SocketAddr {
+    SocketAddr::new([127, 0, 0, 2].into(), at.port())
+}
+pub fn shared_options() -> Options {
+    Options::new(vec![shared()], Sockets::default())
+}
 impl Running {
     pub fn start(app: &App, options: Options) -> Self {
         let server = Server::open(app.router(), options).unwrap();
