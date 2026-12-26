@@ -9,6 +9,10 @@ The serving listener does not start these workers yet. Run the `live*`,
 `Runtime::create(root, settings, clock)` is explicit initialization. Use
 `Runtime::open(root, clock)` on an existing directory. Both block. The private
 `v2/gateway.json` envelope contains `version`, `revision` and `settings`.
+Only imports with an invalid global proxy add `legacy_proxy_hash`, the SHA-256
+of the exact stored proxy string. This allows the unchanged proxy to survive a
+reload or an unrelated edit. Requests that need it fail until the user repairs
+it. Replacing the proxy through `GatewayFile::replace` removes the exception.
 Version 1 retains the old setting names below. Only `port` is mirrored into
 `settings.json`. A failed mirror returns `Discovery` after the private commit.
 Retry with the current revision. A failed access read keeps the published
