@@ -378,7 +378,7 @@ fn auto_include_reports_only_new_matches_beyond_the_default_limit() {
     };
     LiveCache::new(&s.path("v2"), "relay").store(live).unwrap();
     invoke(&s, "provider models relay all");
-    let result = invoke(&s, "provider auto-include relay beta");
+    let result = invoke(&s, "provider auto-include relay beta*");
     assert!(
         result.ends_with("exposed now, as its rules match them: beta\n"),
         "{result}"
@@ -387,7 +387,7 @@ fn auto_include_reports_only_new_matches_beyond_the_default_limit() {
         providers(&s).snapshot().get("relay").unwrap().models,
         ["beta", "alpha"]
     );
-    assert!(!invoke(&s, "provider auto-include relay beta").contains("exposed now"));
+    assert!(!invoke(&s, "provider auto-include relay beta*").contains("exposed now"));
 }
 
 #[test]
