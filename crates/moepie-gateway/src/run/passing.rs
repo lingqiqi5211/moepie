@@ -195,19 +195,16 @@ impl Request {
                     translated: prepared.delivery.translated(),
                 },
             );
+            let dispatch = self.dispatch(c, rules.first_wait);
+            let send = prepared.backend.send(
+                (&self.g, &dispatch),
+                &model.provider,
+                (prepared.body.clone(), prepared.delta.take()),
+                (dest == Protocol::Messages).then(|| edits.betas()),
+            );
             let up = order
                 .comments
-                .wait(
-                    ask.protocol,
-                    self.started,
-                    true,
-                    prepared.backend.send(
-                        (&self.g, &self.dispatch(c, rules.first_wait)),
-                        &model.provider,
-                        (prepared.body.clone(), prepared.delta.take()),
-                        (dest == Protocol::Messages).then(|| edits.betas()),
-                    ),
-                )
+                .wait(ask.protocol, self.started, true, send)
                 .await;
             let mut f = match self
                 .accept(up, rules, alive, (&model.provider, ask.protocol))

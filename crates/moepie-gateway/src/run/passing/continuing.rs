@@ -412,20 +412,17 @@ impl Reply {
         if run.renew(c, &mut r.backend, &bytes).await.is_none() {
             return Err(original);
         }
+        let dispatch = run.dispatch(c, rules.first_wait);
+        let send = r.backend.send(
+            (&run.g, &dispatch),
+            &r.provider,
+            (bytes.clone(), None),
+            (r.wire == Protocol::Messages).then_some(&r.betas[..]),
+        );
         let up = r
             .order
             .comments
-            .wait(
-                r.client,
-                run.started,
-                true,
-                r.backend.send(
-                    (&run.g, &run.dispatch(c, rules.first_wait)),
-                    &r.provider,
-                    (bytes.clone(), None),
-                    (r.wire == Protocol::Messages).then_some(&r.betas[..]),
-                ),
-            )
+            .wait(r.client, run.started, true, send)
             .await;
         let transport = matches!(
             &up,
