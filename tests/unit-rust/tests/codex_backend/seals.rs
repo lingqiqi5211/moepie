@@ -274,6 +274,49 @@ fn different_message_and_checkpoint_readers() {
     assert!(req.task);
 }
 #[test]
+fn message_substitution_is_atomic() {
+    use moepie_protocol::quirks::codex::{AgentError, without_sealed_messages};
+    let escaped = br#"{"in\u0070ut":[{"type":"agent_\u006dessage","con\u0074ent":[{"type":"input_text","text":"Message Type: MESS\u0041GE\n"},{"type":"encrypted_content","encrypted_content":"gAAAAABfirst"},{ "type":"input_text", "text":"between" },{"type":"encrypted_content","encrypted_content":"gAAAAABsecond"}]}]}"#;
+    let out = without_sealed_messages(escaped.to_vec()).unwrap();
+    let s = std::str::from_utf8(&out).unwrap();
+    assert_eq!(s.matches("cannot open").count(), 2);
+    assert!(!s.contains("gAAAAAB"));
+    assert!(s.contains(r#"{ "type":"input_text", "text":"between" }"#));
+    let task: Value = serde_json::from_slice(&agent_body("NEW_TASK")).unwrap();
+    let msg = String::from_utf8(agent_body("MESSAGE")).unwrap();
+    for b in [
+        with_extra("MESSAGE", task["input"][0].clone()),
+        msg.replace("\"content\"", "\"Content\"").into_bytes(),
+        msg.replace(r#""type":"agent_message""#, r#""Type":"agent_message""#)
+            .into_bytes(),
+    ] {
+        assert_eq!(without_sealed_messages(b), Err(AgentError::SealedTask));
+    }
+    let b = br#"{ "input": "agent_message" }"#;
+    assert_eq!(without_sealed_messages(b.to_vec()).unwrap(), b);
+}
+#[test]
+fn duplicate_message_fields_are_rejected() {
+    use moepie_protocol::quirks::codex::{AgentError, without_sealed_messages};
+    let hidden = r#"[{"type":"encrypted_content","encrypted_content":"gAAAAABtask1"}]"#;
+    let msg = String::from_utf8(agent_body("MESSAGE")).unwrap();
+    for b in [
+        msg.replace(
+            r#""input":"#,
+            &format!(r#""input":[{{"type":"agent_message","content":{hidden}}}],"input":"#),
+        ),
+        msg.replace(
+            r#""content":"#,
+            &format!(r#""content":{hidden},"content":"#),
+        ),
+    ] {
+        assert_eq!(
+            without_sealed_messages(b.into_bytes()),
+            Err(AgentError::SealedTask)
+        );
+    }
+}
+#[test]
 fn carriers() {
     let mut c = candidate("copilot");
     let other = candidate("gemini");

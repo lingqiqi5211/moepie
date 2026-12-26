@@ -85,6 +85,13 @@ fn agent_parts(item: &Object) -> Option<List> {
         .find(|parts| parts.iter().any(|p| sealed_part(p)))
 }
 
+fn possible_agent(raw: &RawValue) -> Option<Object> {
+    if !raw.get().contains("agent_message") && !raw.get().contains(r"\u") {
+        return None;
+    }
+    serde_json::from_str(raw.get()).ok()
+}
+
 pub fn has_sealed_agent(body: &[u8]) -> bool {
     if memchr::memmem::find(body, b"agent_message").is_none()
         && memchr::memmem::find(body, br"\u").is_none()
@@ -98,11 +105,9 @@ pub fn has_sealed_agent(body: &[u8]) -> bool {
         return false;
     };
     serde_json::from_str::<Vec<&RawValue>>(input.get()).is_ok_and(|a| {
-        a.into_iter().any(|raw| {
-            (raw.get().contains("agent_message") || raw.get().contains(r"\u"))
-                && serde_json::from_str::<Object>(raw.get())
-                    .is_ok_and(|m| agent_parts(&m).is_some())
-        })
+        a.into_iter()
+            .filter_map(possible_agent)
+            .any(|m| agent_parts(&m).is_some())
     })
 }
 
@@ -170,41 +175,8 @@ fn substitute(item: &mut Object, mut parts: List) -> Result<Action, AgentError> 
     Ok(Action::Update)
 }
 
-/// Before vendor selection, replace only sealed MESSAGE fragments. Copy every
-/// other byte from the request, including the original reasoning history.
-pub fn without_sealed_messages(body: Vec<u8>) -> Result<Vec<u8>, AgentError> {
-    let Some(items) = serde_json::from_slice::<Fields>(&body)
-        .ok()
-        .and_then(|root| serde_json::from_str::<Vec<&RawValue>>(root.get("input")?.get()).ok())
-    else {
-        return Ok(body);
-    };
-    let mut out = Vec::new();
-    let mut at = 0;
-    for raw in items {
-        let Ok(item) = serde_json::from_str::<Object>(raw.get()) else {
-            continue;
-        };
-        let Some(parts) = agent_parts(&item) else {
-            continue;
-        };
-        let replacement = notice(&item, &parts)?;
-        let fields: Fields = serde_json::from_str(raw.get()).expect("parsed item");
-        let original: Vec<&RawValue> =
-            serde_json::from_str(fields["content"].get()).expect("parsed parts");
-        for part in original.into_iter().filter(|p| sealed_part(p)) {
-            let span = crate::chat::span(&body, part);
-            out.extend_from_slice(&body[at..span.start]);
-            out.extend_from_slice(replacement.get().as_bytes());
-            at = span.end;
-        }
-    }
-    if at == 0 {
-        return Ok(body);
-    }
-    out.extend_from_slice(&body[at..]);
-    Ok(out)
-}
+mod message;
+pub use message::without_sealed_messages;
 
 impl Target<'_> {
     pub fn reads_agent(self, reader: Reader) -> bool {
