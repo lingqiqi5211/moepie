@@ -14,7 +14,6 @@ const REFILL: Duration = Duration::from_secs(1);
 struct Bucket {
     full: Option<Instant>,
     hints: Option<Arc<KeyHints>>,
-    issued: u64,
     published: u64,
 }
 impl Bucket {
@@ -23,15 +22,21 @@ impl Bucket {
         self.full = Some(full);
         full.saturating_duration_since(now) + REFILL
     }
-    fn ticket(&mut self) -> u64 {
-        self.issued += 1;
-        self.issued
-    }
 }
 #[derive(Default)]
-pub struct Throttle(Mutex<Bucket>);
+pub struct Throttle {
+    bucket: Mutex<Bucket>,
+    snapshots: Arc<tokio::sync::Mutex<u64>>,
+}
 
 impl Throttle {
+    // Only reads that build a filter need ordering. Keep this guard in the
+    // blocking task so even cancellation cannot let a second read overtake it.
+    pub(super) async fn snapshot(&self) -> tokio::sync::OwnedMutexGuard<u64> {
+        let mut ticket = self.snapshots.clone().lock_owned().await;
+        *ticket += 1;
+        ticket
+    }
     /// The last permitted miss builds the filter from that same read. Do
     /// this even if it had no credentials, so a keyless burst cannot lock
     /// out real clients. Drop the lock before hashing input or reading files.
@@ -40,20 +45,19 @@ impl Throttle {
         now: Instant,
         store: &KeyStore,
         keys: &[String],
-    ) -> Result<Option<u64>, super::Error> {
-        let mut bucket = self.0.lock().unwrap_or_else(|e| e.into_inner());
+    ) -> Result<bool, super::Error> {
+        let mut bucket = self.bucket.lock().unwrap_or_else(|e| e.into_inner());
         let debt = bucket.next(now);
         if debt <= BURST {
             bucket.hints = None;
-            return Ok((debt + REFILL > BURST).then(|| bucket.ticket()));
+            return Ok(debt + REFILL > BURST);
         }
-        let ticket = bucket.ticket();
         let hints = bucket.hints.clone();
         drop(bucket);
         if keys.is_empty() || hints.is_some_and(|h| h.excludes(store, keys)) {
             return Err(super::Error::Throttled((debt - BURST).as_secs() + 1));
         }
-        Ok(Some(ticket))
+        Ok(true)
     }
     /// The stored instant is when the bucket will next be full. A rejected
     /// attempt does not push that instant out. Preserve Go's whole-second hint.
@@ -61,7 +65,7 @@ impl Throttle {
         self.record(now, None)
     }
     pub(super) fn record(&self, now: Instant, snapshot: Option<(u64, KeyHints)>) -> Option<u64> {
-        let mut bucket = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut bucket = self.bucket.lock().unwrap_or_else(|e| e.into_inner());
         let debt = bucket.next(now);
         // Failure accounting follows completion order. The filter must not.
         if let Some((ticket, hints)) = snapshot

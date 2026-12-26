@@ -62,6 +62,21 @@ async fn token_only_bypasses_lookup() {
     let (home, mut g) = setup();
     let lookups = Arc::new(AtomicUsize::new(0));
     g.clock = Arc::new(Count(lookups.clone()));
+    let shadow = g
+        .keys
+        .add("three parts", NewKey::Custom("fixture.oidc.token"))
+        .unwrap();
+    g.keys
+        .edit(
+            &shadow.key.id,
+            &g.keys.list().unwrap().revision,
+            Edit::Enabled(false),
+            NOW,
+        )
+        .unwrap();
+    let mut r = post_exchange(LAN, &[("authorization", TOKEN)]);
+    assert_eq!(status(&g, &mut r).await, 200);
+    assert!(caller(&r).who.is_none());
     std::fs::write(home.path("keys.json"), b"broken").unwrap();
     for token in [TOKEN, "bEaReR a_B.c-0.D"] {
         for (origin, expected) in [(None, 200), (Some("null"), 403), (Some(APP), 401)] {
@@ -355,23 +370,56 @@ async fn throttle_before_lookup() {
     assert_eq!(code(&g, LAN, &[("x-api-key", "other")]).await, 401);
 }
 
-#[test]
-fn late_snapshot_cannot_hide_a_new_key() {
-    // Keep the first result ready but unpolled. With one blocking worker the
-    // marker cannot finish until that worker has read the original file.
-    let rt = tokio::runtime::Builder::new_current_thread()
+fn single_worker() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .start_paused(true)
         .max_blocking_threads(1)
         .build()
-        .unwrap();
-    rt.block_on(async {
+        .unwrap()
+}
+
+fn block_worker() -> (std::sync::mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
+    let (release, blocked) = std::sync::mpsc::channel();
+    let gate = tokio::task::spawn_blocking(move || {
+        let _ = blocked.recv();
+    });
+    (release, gate)
+}
+
+#[test]
+fn pending_filter_rechecks_before_reading() {
+    single_worker().block_on(async {
+        let (_home, mut g) = setup();
+        let lookups = Arc::new(AtomicUsize::new(0));
+        g.clock = Arc::new(Count(lookups.clone()));
+        for _ in 0..49 {
+            assert_eq!(g.throttle.failed(Instant::now()), None);
+        }
+        // Poll the first task through admission but stop before its file read.
+        let (release, gate) = block_worker();
+        let mut first = Box::pin(code(&g, LAN, &[("x-api-key", "first")]));
+        let mut next = Box::pin(code(&g, LAN, &[("x-api-key", "second")]));
+        assert!(futures_util::poll!(&mut first).is_pending());
+        assert!(futures_util::poll!(&mut next).is_pending());
+        release.send(()).unwrap();
+        gate.await.unwrap();
+        assert_eq!(first.await, 401);
+        assert_eq!(next.await, 429);
+        assert_eq!(lookups.load(Ordering::SeqCst), 1);
+    });
+}
+
+#[test]
+fn late_snapshot_cannot_hide_a_new_key() {
+    // Keep the first result ready but unpolled. With one blocking worker the
+    // marker cannot finish until that worker has read the original file.
+    single_worker().block_on(async {
         let (home, g) = setup();
         for _ in 0..49 {
             assert_eq!(g.throttle.failed(Instant::now()), None);
         }
-        let (release, blocked) = std::sync::mpsc::channel();
-        let gate = tokio::task::spawn_blocking(move || blocked.recv().unwrap());
+        let (release, gate) = block_worker();
         let mut first = Box::pin(code(&g, LAN, &[("x-api-key", "old-miss")]));
         assert!(futures_util::poll!(&mut first).is_pending());
         release.send(()).unwrap();

@@ -180,25 +180,31 @@ impl Guard {
             .layer(middleware::from_fn_with_state(self, enter))
     }
     async fn check(&self, keys: Vec<String>, required: bool) -> Result<Option<Identity>, Error> {
-        let ticket = if required {
-            self.throttle.screen(Instant::now(), &self.keys, &keys)?
-        } else {
-            None
-        };
-        let collect = ticket.is_some();
-        let (result, hints) = if keys.is_empty() && !collect {
+        let collect = required && self.throttle.screen(Instant::now(), &self.keys, &keys)?;
+        let (result, snapshot) = if keys.is_empty() && !collect {
             (Ok(None), None)
         } else {
             let store = self.keys.clone();
             let clock = self.clock.clone();
-            tokio::task::spawn_blocking(move || store.check_request(&keys, clock.now(), collect))
-                .await
-                .map_err(|_| Error::Unavailable)?
+            let ticket = if collect {
+                let permit = self.throttle.snapshot().await;
+                // Another failure may have populated the filter while we waited.
+                self.throttle.screen(Instant::now(), &store, &keys)?;
+                Some(permit)
+            } else {
+                None
+            };
+            tokio::task::spawn_blocking(move || {
+                let (result, hints) = store.check_request(&keys, clock.now(), collect);
+                (result, ticket.zip(hints).map(|(n, hints)| (*n, hints)))
+            })
+            .await
+            .map_err(|_| Error::Unavailable)?
         };
         if required && !matches!(result, Ok(Some(_))) {
             return Err(self
                 .throttle
-                .record(Instant::now(), ticket.zip(hints))
+                .record(Instant::now(), snapshot)
                 .map_or(Error::Unauthorized, Error::Throttled));
         }
         result.map_err(|e| match e {
