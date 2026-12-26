@@ -84,8 +84,13 @@ impl Snapshot {
             .filter_map(|s| self.group_id(s))
             .any(|s| test(&s))
     }
-    fn reserved(&self, id: &str) -> bool {
-        self.groups.iter().any(|g| g.id == id) || self.config.groups.iter().any(|g| g.id == id)
+    pub(super) fn reserved(&self, id: &str) -> bool {
+        self.groups.iter().any(|g| g.id.eq_ignore_ascii_case(id))
+            || self
+                .config
+                .groups
+                .iter()
+                .any(|g| g.id.eq_ignore_ascii_case(id))
     }
     pub(super) fn free_name(&self, name: &str, slug: &str) -> (String, String) {
         let mut new = name.to_string();

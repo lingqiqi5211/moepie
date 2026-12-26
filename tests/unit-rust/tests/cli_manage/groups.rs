@@ -241,6 +241,34 @@ fn fast_members_keep_rules_and_accept_pick_and_weight_in_one_edit() {
     assert_eq!(g.rules.len(), 1);
 }
 #[test]
+fn hidden_auto_ids_are_not_available_for_new_groups() {
+    let s = fixture();
+    seed(&s);
+    let store = GroupFile::open(&s.path("v2/groups.json")).unwrap();
+    let mut c = (*store.snapshot()).clone();
+    let rev = c.revision();
+    c.groups.push(Group {
+        id: "auto-absent".into(),
+        name: "Absent".into(),
+        hidden: true,
+        ..Default::default()
+    });
+    store.replace(&rev, c).unwrap();
+    invoke(&s, "group add Later models=relay/b");
+    rejected(&s, &["group add Another id=auto-absent models=relay/a"]);
+}
+#[test]
+fn saved_patterns_report_current_matches_without_persisting_them() {
+    let s = fixture();
+    seed(&s);
+    let out = invoke(&s, "group add Listed models=relay/*");
+    assert!(
+        out.contains("2 models") && out.contains("relay/a · matched"),
+        "{out}"
+    );
+    assert!(group(&s).members.is_empty());
+}
+#[test]
 fn patterns_and_automatic_groups() {
     let s = fixture();
     seed(&s);

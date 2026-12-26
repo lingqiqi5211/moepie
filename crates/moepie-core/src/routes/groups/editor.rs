@@ -40,11 +40,7 @@ impl Snapshot {
                 .iter()
                 .find(|g| !g.hidden && g.name.eq_ignore_ascii_case(&group.name))
                 .map_or_else(|| self.free_name(&group.name, "").1, |g| g.id.clone());
-        } else if self
-            .groups
-            .iter()
-            .any(|g| g.id.eq_ignore_ascii_case(&group.id))
-        {
+        } else if self.reserved(&group.id) {
             return Err(Error::Exists);
         }
         self.save(group)

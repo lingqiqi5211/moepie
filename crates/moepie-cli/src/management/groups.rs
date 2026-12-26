@@ -268,7 +268,7 @@ impl Edit<'_> {
     }
     fn saved(&self, c: Config, id: &str) -> io::Result<String> {
         let g = c.groups.iter().find(|g| g.id == id).ok_or_else(invalid)?;
-        let text = show(self.s, g);
+        let text = show(self.s, &self.s.refresh_matches(g.clone()));
         self.write(c)?;
         Ok(format!("✓ saved {text}"))
     }
@@ -285,14 +285,18 @@ impl Edit<'_> {
             ..Default::default()
         };
         pairs(self.s, &mut g, words)?;
-        let previous = self
-            .s
-            .groups()
-            .iter()
-            .find(|o| g.id.is_empty() && !o.hidden && o.name.eq_ignore_ascii_case(&g.name));
+        let id = if g.id.is_empty() {
+            self.s
+                .groups()
+                .iter()
+                .find(|o| !o.hidden && o.name.eq_ignore_ascii_case(&g.name))
+                .map(|o| o.id.clone())
+        } else {
+            Some(g.id.clone())
+        };
         let c = self.s.save_named(g).map_err(problem)?;
-        if let Some(o) = previous {
-            self.saved(c, &o.id)
+        if let Some(id) = id {
+            self.saved(c, &id)
         } else {
             self.appended(c)
         }
