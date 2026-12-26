@@ -113,7 +113,13 @@ pub trait Accounts: Send + Sync {
         generation: &'a Generation,
         now: Timestamp,
     ) -> BoxFuture<'a, Option<Readings>>;
-    /// Apply backend evidence for sealed tasks and compaction checkpoints.
+    /// A known sealed checkpoint restricts retries even across compatible logins.
+    /// Resolve this once outside the scheduler lock.
+    fn checkpoint(&self, _body: &[u8]) -> bool {
+        false
+    }
+    /// Consult precomputed backend evidence here. This callback runs under
+    /// the routing locks and must not parse the request or perform I/O.
     fn eligible(&self, _body: &[u8], _candidate: &crate::plan::Candidate) -> bool {
         true
     }

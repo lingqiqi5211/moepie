@@ -403,10 +403,7 @@ fn apply_affinity(
     work.retain_for_advance(decision.kept, &result.order);
     decision.apply(scheduler, &mut result.order);
     if decision.why == "strict" {
-        let owner = &result.order[0];
-        result
-            .unlisted
-            .retain(|c| c.row.key == owner.row.key && c.row.member.model == owner.row.member.model);
+        result.unlisted.clear();
     }
     result.affinity = Some(decision);
 }

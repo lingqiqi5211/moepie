@@ -18,7 +18,6 @@ pub(super) struct Order {
     unlisted: Vec<Candidate>,
     regional: HashSet<Member>,
     unsupported: HashSet<Member>,
-    listed: HashSet<Member>,
     signatures: HashMap<Fingerprint, (String, Option<Rest>)>,
     held: Option<(u16, String)>,
     earliest: Option<Rest>,
@@ -194,18 +193,15 @@ impl Order {
         };
         if f.reason == Reason::Unserved {
             self.unsupported.insert(key.clone());
-        } else {
-            self.listed.insert(key.clone());
         }
-        if self.unsupported.contains(&key)
-            && !self.listed.contains(&key)
-            && !self.queue.iter().any(mate)
-        {
+        if self.unsupported.contains(&key) && !self.queue.iter().any(mate) {
             let (batch, other) = std::mem::take(&mut self.unlisted)
                 .into_iter()
                 .partition::<Vec<_>, _>(mate);
             self.unlisted = other;
-            self.queue.extend(batch);
+            for candidate in batch.into_iter().rev() {
+                self.queue.push_front(candidate);
+            }
         }
         match f.reason {
             Reason::Refused => {

@@ -139,6 +139,16 @@ impl Request {
                     if mode == Mode::Peek {
                         p.routing_key = None;
                     }
+                    if ask.protocol == Protocol::Responses
+                        && self
+                            .g
+                            .services()
+                            .accounts
+                            .as_ref()
+                            .is_some_and(|a| a.checkpoint(ask.body))
+                    {
+                        p.unlisted.clear();
+                    }
                     self.plan = p;
                     self.routed();
                     return Ok(());

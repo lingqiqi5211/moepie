@@ -372,3 +372,41 @@ async fn held_explanation_has_no_retry() {
     assert!(reply.text().await.unwrap().contains("appeal required"));
     assert!(r.keys().is_empty());
 }
+
+#[tokio::test]
+async fn unlisted_precedes_the_next_member_after_mixed_failures() {
+    for pair in [[QUOTA, MISS], [MISS, QUOTA]] {
+        let r = Rig::configured(
+            &[pair[0], pair[1], OK],
+            |p| {
+                p[0].name = "logins".into();
+                p[0].add_key("a3", None).unwrap();
+            },
+            false,
+        )
+        .await;
+        let reply = r.post(CHAT, request("keep")).await;
+        assert_eq!(reply.status(), 200);
+        assert_eq!(r.keys(), ["a1", "a2", "a3"]);
+    }
+}
+#[tokio::test]
+async fn checkpoint_does_not_expand_unlisted() {
+    let r = Rig::configured(
+        &[MISS, OK],
+        |p| {
+            p[0].name = "logins".into();
+            p[0].endpoints.responses = p[0].endpoints.chat.clone();
+        },
+        false,
+    )
+    .await;
+    let reply = r
+        .post(
+            "/v1/responses",
+            json!({"model":"a/m","input":[{"type":"compaction","encrypted_content":"known-seal"}]}),
+        )
+        .await;
+    assert_eq!(r.keys(), ["a1"]);
+    assert!(reply.status().is_client_error());
+}

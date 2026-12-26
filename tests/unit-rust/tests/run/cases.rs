@@ -66,15 +66,17 @@ pub(super) struct Logins;
 impl Accounts for Logins {
     fn readings<'a>(
         &'a self,
-        _: &'a Generation,
+        generation: &'a Generation,
         _: Timestamp,
     ) -> futures_util::future::BoxFuture<'a, Option<Readings>> {
-        Box::pin(async {
+        Box::pin(async move {
             let mut r = Readings::default();
+            let more = generation.providers.get("a").unwrap().keys.len() == 3;
             r.accounts.insert(
                 "a".into(),
-                ["listed", "extra"]
+                ["listed", "second", "extra"]
                     .into_iter()
+                    .filter(|id| more || *id != "second")
                     .map(|id| Account {
                         id: id.into(),
                         agent: "codex".into(),
@@ -87,9 +89,11 @@ impl Accounts for Logins {
             Some(r)
         })
     }
+    fn checkpoint(&self, body: &[u8]) -> bool {
+        body.windows(10).any(|s| s == b"known-seal")
+    }
     fn eligible(&self, body: &[u8], c: &Candidate) -> bool {
-        let input: Value = serde_json::from_slice(body).unwrap();
-        c.provider.id != "a" || input.get("fixture_evidence").is_none()
+        c.provider.id != "a" || !body.windows(16).any(|s| s == b"fixture_evidence")
     }
     fn provider(&self, c: &Candidate) -> Option<Provider> {
         let Credential::Account { id, .. } = &c.credential else {
@@ -97,7 +101,11 @@ impl Accounts for Logins {
         };
         Provider::selected(
             &c.provider,
-            c.provider.keys.get(usize::from(id == "extra")),
+            c.provider.keys.get(match id.as_str() {
+                "second" => 1,
+                "extra" => c.provider.keys.len() - 1,
+                _ => 0,
+            }),
             None,
         )
     }
