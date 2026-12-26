@@ -76,18 +76,16 @@ async fn translated_member_setting_has_client_exemptions_and_explicit_overrides(
         ("api", "vendor", "m-20261017"),
     ] {
         let r = Rig::custom(&[DATED], |_| {}, false, |s| s.member_model = true).await;
-        let relay = r.gateway.with_caller(agent, &[], HeaderMap::new());
-        let (url, t) = listen(moepie_gateway::routes(relay)).await;
         let reply = r
             .client
-            .post(format!("{url}/v1/responses"))
+            .post(format!("{}/v1/responses", r.url))
+            .header("user-agent", format!("{agent}/1"))
             .header("x-magpie-response-model", style)
             .json(&json!({"model":"team","input":"hi"}))
             .send()
             .await
             .unwrap();
         let body = reply.json::<Value>().await.unwrap();
-        t.abort();
         assert_eq!(body["model"], want, "{agent} {style} {body}");
         assert_eq!(cases::route(&r).result.served, "m-20261017");
     }
