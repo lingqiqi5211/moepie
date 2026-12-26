@@ -119,7 +119,7 @@ pub(super) fn open(
         crate::translate::continuation(ask, p.dest, (p.tools, p.repairs, p.zen_free), p.provider);
     // The opening response consumed the original receiver. From here the
     // client body owns both the comment channel and the in-flight read.
-    let (mut alive, comments) = hold::KeepAlive::channel();
+    let (mut alive, comments) = order.comments.reopen();
     if ask.protocol == Protocol::Gemini {
         alive.comments = Default::default();
     }

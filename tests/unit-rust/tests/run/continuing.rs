@@ -1,5 +1,7 @@
 //! A second upstream response belongs to the original client stream.
 use super::passing::wait_for;
+#[path = "continued.rs"]
+mod continued;
 use super::*;
 
 const START: Step = (

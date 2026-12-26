@@ -228,6 +228,15 @@ struct Output {
     last: Option<Instant>,
 }
 impl Comments {
+    pub(crate) fn reopen(&self) -> (KeepAlive, mpsc::Receiver<Bytes>) {
+        // The response body replaces the opening receiver. Its first comment
+        // must still respect the last one sent during selection or admission.
+        let (alive, rx) = KeepAlive::channel();
+        if let Some(output) = &alive.comments.0 {
+            output.lock().unwrap().last = self.last();
+        }
+        (alive, rx)
+    }
     fn last(&self) -> Option<Instant> {
         self.0.as_ref()?.lock().unwrap().last
     }
