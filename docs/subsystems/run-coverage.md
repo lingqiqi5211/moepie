@@ -48,7 +48,7 @@ The names below are filters for `cargo test --locked -p moepie-unit-tests --test
 | 1, 2, 4 | `safety_prompt_protection_region_and_context_order`, `demoting_mates` |
 | 3, 5 | `overflow_skips_small_windows`, `region_is_retried_once` |
 | 6 | `alike_forbidden`, `same_server_error` |
-| 7, 8, 9 | `exhausted_overload`, `held_tails`, `overload_is_bounded` |
+| 7, 8, 9 | `exhausted_overload`, `held_tails`, `overload_is_bounded`, `last_overload_answers`, `sent_failure_uses_earliest`, `sent_failure_preserves_vendor` |
 | 10, 11 | `disconnect_releases`, `kept_lane` |
 | 12, 13 | `round_waits`, `budget_expires`, `overload_obeys`, `comment_commits`, `responses_declines`, `cancellation_during_pause`, `drain_interrupts` |
 | 14 | `unlisted_only`, `small_routes` |
@@ -72,6 +72,8 @@ The two ignored memory cases run in fresh processes with `MOEPIE_TEST_PARALLEL=1
 ## Settlement, waiting and review fixes (5d-5b)
 
 Failed settlements retain the call, both reservations and a permit from the same 4096-slot pool. The worker tries one transaction at a time with a 25 ms lock timeout. It retries pending calls before granting another reservation. Each key or provider reservation waits in FIFO order for up to five seconds, the same retry budget as the direct writer at close. A dropped receiver cancels the waiter. `locks::brief_write_lock`, `write_lock_has_one_deadline` and `corrupted_hold_table` distinguish contention from corruption. `immediate_shutdown_retries_fifty` holds the database write lock during shutdown. Reservations drain through second 22 of the 30-second storage timeout, leaving five seconds for the direct writer and three for I/O and joins. `ledger::retry_keeps`, `locked_writer_denies`, `final_attempt_reports` and `cancelled_stream_retries` check recovery, uncapped writes and shutdown errors. An invalid provider budget makes that provider ineligible. Classifier requests inherit account restrictions and reserve against the caller's limits. `scoped_classifier` checks both conditions, including a key with room for one request.
+
+`run::order` remembers distinct attempted credential and model pairs until the request ends. On a final overload or 429 it keeps an explicit upstream delay. Without one, it computes the earliest ask time across those pairs, provided all are resting (`fallback.go` `soonestBack`). On a replan that only encounters cooling lanes, `last_overload_answers` checks the current remaining delay rounded up. The gateway keeps the generic cooling message for both ordinary and restricted callers.
 
 `quiet_keepalive_test.go` covers waiting before headers, switching while silent, comments on held and passing streams, protocol exclusions and the five-minute cutoff. See `gateway_wait::headers`, `run::waiting`, `run::patience` and `hold`. A single `hold::Comments` shares the last successful write across admission, header waits, backoff and response reads. It sends after three seconds and every five seconds while held, with a one-item channel. Only upstream silence cuts off these comments after five minutes. Responses keeps its separate four-minute release and retry decisions. `shutdown::drain_refuses_new_work` checks that pending keys own a final record and drain is distinct from exhaustion.
 

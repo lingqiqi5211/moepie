@@ -66,6 +66,9 @@ impl Failure {
         ))
     }
 }
+#[derive(Clone)]
+pub(super) struct Overload;
+
 pub(super) fn target(c: &Candidate, vendor: Vendor) -> outage::Target<'_> {
     let mut t = outage::Target {
         key: &c.row.key,
@@ -237,9 +240,7 @@ impl Request {
                         .ready_after
                         .max(rest.until.duration_since(now).unsigned_abs());
                     if let Some(reply) = &mut f.reply {
-                        reply.headers_mut().entry(RETRY_AFTER).or_insert_with(|| {
-                            (f.ready_after.as_secs_f64().ceil() as u64).max(1).into()
-                        });
+                        reply.extensions_mut().insert(Overload);
                     }
                 }
                 self.rest(table, c, &mut d, now);

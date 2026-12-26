@@ -203,6 +203,49 @@ async fn budget_expires_across_rounds_not_per_retry() {
     r.idle();
 }
 #[tokio::test]
+async fn last_overload_answers_with_the_remaining_cooldown() {
+    let r = Rig::configured(&[BUSY, OK], |p| p[1].options.patience_seconds = 29, false).await;
+    let _clock = frozen();
+    let task = send(&r, "b/m", false);
+    waiting(&r, 1).await;
+    advance(Duration::from_secs(29)).await;
+    let reply = task.await.unwrap();
+    assert_eq!(r.keys(), ["b1"]);
+    assert_eq!(reply.status(), 503);
+    assert_eq!(reply.headers()["retry-after"], "1");
+}
+
+#[tokio::test]
+async fn sent_failure_uses_earliest_cooldown_when_header_is_absent() {
+    let r = Rig::configured(
+        &[BUSY, (10, BUSY.1)],
+        |p| p[0].options.patience_seconds = -1,
+        false,
+    )
+    .await;
+    let _clock = frozen();
+    let reply = r.post(CHAT, request("a/m")).await;
+    assert_eq!(r.keys(), ["a1", "a2"]);
+    assert_eq!(reply.status(), 503);
+    // The first lane has 24.75 seconds left when the second one fails.
+    assert_eq!(reply.headers()["retry-after"], "25");
+    assert!(reply.text().await.unwrap().contains("high demand"));
+}
+#[tokio::test]
+async fn sent_failure_preserves_vendor_cooldown_without_waiting() {
+    let r = Rig::configured(
+        &[BUSY, (10, "overloaded for thirty")],
+        |p| p[0].options.patience_seconds = -1,
+        false,
+    )
+    .await;
+    let _clock = frozen();
+    let reply = r.post(CHAT, request("a/m")).await;
+    assert_eq!(r.keys(), ["a1", "a2"]);
+    assert_eq!(reply.status(), 503);
+    assert_eq!(reply.headers()["retry-after"], "30");
+}
+#[tokio::test]
 async fn overload_obeys_cooldown_and_only_two_asks() {
     // The second cooldown ends at 90s. Leave room for a third attempt so
     // only the per-lane limit can prevent it, not the default 60s window.

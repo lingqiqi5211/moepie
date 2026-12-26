@@ -244,7 +244,7 @@ impl Request {
                 break;
             }
         }
-        let reply = order.result(last.or(local), ask.protocol, self.now());
+        let reply = order.result(last.or(local), ask.protocol, &self);
         stream::final_error(&ask, self.stop(reply, trace::Failure::Http)).await
     }
 }

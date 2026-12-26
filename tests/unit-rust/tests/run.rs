@@ -185,6 +185,9 @@ fn reply((code, text): Step) -> Response {
     if code == 503 && (text == "busy for nine" || text.contains("paid wait")) {
         r.headers_mut().insert("retry-after", 9.into());
     }
+    if text == "overloaded for thirty" {
+        r.headers_mut().insert("retry-after", 30.into());
+    }
     if text == "short rate limit" {
         r.headers_mut().insert("retry-after", 2.into());
     } else if code == 429 && text != "slow down" {
@@ -251,6 +254,10 @@ impl Rig {
             sink.lock().unwrap().push((key, input));
             let step = steps.lock().unwrap().pop_front().unwrap_or(OK);
             async move {
+                if step.0 == 10 {
+                    tokio::time::advance(Duration::from_millis(5250)).await;
+                    return reply((503, step.1));
+                }
                 if step.0 == 8 {
                     // Before the first comment, but 2 + 239 exceeds the Responses quiet limit.
                     tokio::time::advance(Duration::from_secs(2)).await;

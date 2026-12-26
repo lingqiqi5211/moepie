@@ -22,6 +22,9 @@ pub(super) struct Order {
     signatures: HashMap<Fingerprint, (String, Option<Rest>)>,
     held: Option<(u16, String)>,
     earliest: Option<Rest>,
+    // Per request, one entry per distinct attempted credential and model.
+    tried: HashSet<(String, String)>,
+    cooling_round: bool,
     pub passing: passing::Passing,
     pub comments: hold::Comments,
     pub patience: patience::Patience,
@@ -83,6 +86,8 @@ impl Order {
     }
     pub fn resume(&mut self, next: Vec<Candidate>) {
         self.queue = next.into();
+        self.earliest = None;
+        self.cooling_round = true;
     }
     // Only queued lanes can take a slow start or refusal. Unlisted accounts
     // join the queue only once a listed account reports Unserved.
@@ -139,7 +144,10 @@ impl Order {
                 }
                 delayed.then(|| Some(told(r, rest)))
             });
-            let Some(rest) = active else { return Some(c) };
+            let Some(rest) = active else {
+                self.cooling_round = false;
+                return Some(c);
+            };
             if let Some(rest) = rest
                 && self
                     .earliest
@@ -239,6 +247,8 @@ impl Order {
         self.unlisted.retain(|x| !exclude(x));
     }
     pub fn failed(&mut self, r: &Request, c: &Candidate, f: &Failure) -> bool {
+        self.tried
+            .insert((c.row.key.clone(), c.row.member.model.clone()));
         self.outgrew = f.reason == Reason::Overflow || f.status == 413;
         let down = f.status >= 500 && matches!(f.reason, Reason::Other | Reason::Overloaded);
         if !f.quota() && !down {
@@ -301,18 +311,45 @@ impl Order {
         self.resort = last.take();
         true
     }
-    pub fn result(
-        mut self,
-        last: Option<Response>,
-        protocol: Protocol,
-        now: Timestamp,
-    ) -> Response {
+    // Like soonestBack, a single ready lane means there is no shared delay.
+    fn soonest(&self, run: &Request, now: Timestamp) -> Option<Timestamp> {
+        run.g.services().with(|table, _| {
+            let mut first = None;
+            for (key, model) in &self.tried {
+                let target = outage::Target {
+                    key,
+                    model,
+                    ..Default::default()
+                };
+                let at = table.active(target, now)?.asks_at(now);
+                first = Some(first.map_or(at, |old: Timestamp| old.min(at)));
+            }
+            first.filter(|at| *at > now)
+        })
+    }
+    pub fn result(mut self, last: Option<Response>, protocol: Protocol, run: &Request) -> Response {
+        let now = run.now();
+        // Only a fresh round with no available lane supersedes the earlier reply.
+        if self.resort.is_none() && self.cooling_round && self.earliest.is_some() {
+            return self.exhausted(protocol, now);
+        }
         // Told that a fallback is too small, the client can compact its history.
         // Any other failure there keeps the cause of asking it.
-        self.resort
+        let Some(mut reply) = self
+            .resort
             .take_if(|_| !self.outgrew || last.is_none())
             .or(last)
-            .unwrap_or_else(|| self.exhausted(protocol, now))
+        else {
+            return self.exhausted(protocol, now);
+        };
+        if (reply.status() == StatusCode::TOO_MANY_REQUESTS
+            || reply.extensions().get::<outcome::Overload>().is_some())
+            && !reply.headers().contains_key(RETRY_AFTER)
+            && let Some(at) = self.soonest(run, now)
+        {
+            retry_at(&mut reply, at, now);
+        }
+        reply
     }
     pub fn exhausted(&self, protocol: Protocol, now: Timestamp) -> Response {
         let Some(rest) = &self.earliest else {
@@ -345,8 +382,11 @@ impl Order {
             "all routes temporarily unavailable"
         };
         let mut reply = crate::failure(status, message, protocol);
-        let delay = (rest.asks_at(now).duration_since(now).as_secs_f64().ceil() as u64).max(1);
-        reply.headers_mut().insert(RETRY_AFTER, delay.into());
+        retry_at(&mut reply, rest.asks_at(now), now);
         reply
     }
+}
+fn retry_at(reply: &mut Response, at: Timestamp, now: Timestamp) {
+    let delay = (at.duration_since(now).as_secs_f64().ceil() as u64).max(1);
+    reply.headers_mut().insert(RETRY_AFTER, delay.into());
 }
