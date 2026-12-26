@@ -126,7 +126,17 @@ fn old(exe: &Path, root: &Path, mirror_only: bool) -> Value {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    serde_json::from_slice(&output.stdout).unwrap()
+    // Go serializes a nil map as null. Rust uses an empty map for the
+    // same absence of overrides. Compare the effective mappings.
+    let mut result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    if !mirror_only {
+        for index in [12, 13] {
+            if result["settings"][index].is_null() {
+                result["settings"][index] = json!({});
+            }
+        }
+    }
+    result
 }
 async fn guard(root: &Path, policy: Policy) -> Vec<bool> {
     let mut result: Vec<_> = ["192.0.2.7", "198.51.100.1"]
@@ -219,13 +229,21 @@ async fn differential() {
     let mut generator = Seed(seed);
     let probe = std::env::var_os("T18_ORACLE").map(std::path::PathBuf::from);
     if probe.is_none() {
-        eprintln!("未做对照 (T18_ORACLE unset), Rust assertions only");
+        use std::io::Write;
+        writeln!(
+            std::io::stderr(),
+            "未做对照 (T18_ORACLE unset), Rust assertions only"
+        )
+        .unwrap();
     }
-    for n in 0usize..12 {
+    for n in 0usize..=12 {
         eprintln!("T18_SEED={seed} case {n}");
         let (_tmp, env) = sandbox("standard");
         let root = env.locate().unwrap().unwrap();
         let weight = case(&root, n, &mut generator);
+        if n == 12 {
+            fs::write(root.join("settings.json"), "{}").unwrap();
+        }
         let expected = probe.as_ref().map(|p| old(p, &root, false));
         standard(&Control::default(), &env)
             .import_legacy(false)
@@ -239,6 +257,12 @@ async fn differential() {
         assert_eq!(actual["group"][4], weight);
         assert_eq!(actual["group"][8], n.is_multiple_of(2));
         assert_eq!(actual["mirror"], n % 4 == 2);
+        if n == 12 {
+            assert_eq!(actual["settings"][1], false);
+            assert_eq!(actual["settings"][7], 8);
+            assert_eq!(actual["guard"], json!([true, true, false, false]));
+            continue;
+        }
         assert_eq!(actual["extra"][0][0], n % 3 != 1);
         assert_eq!(actual["extra"][1][0], false);
         assert_eq!(actual["extra"][2][1].as_array().unwrap().len(), 1);
@@ -262,6 +286,7 @@ async fn differential() {
             )
             .unwrap();
             fs::write(root.join("caller-keys.json"), body).unwrap();
+            eprintln!("T18_SEED={seed} sharing fallback {body}");
             let want = old(&exe, &root, true);
             standard(&Control::default(), &env)
                 .import_legacy(false)
@@ -273,6 +298,8 @@ async fn differential() {
                 want
             );
         }
-        eprintln!("T18_SEED={seed} compared 12 cases and 4 mirror decisions with 0.1.17");
+        eprintln!(
+            "T18_SEED={seed} compared 12 generated cases, defaults and 4 mirror decisions with 0.1.17"
+        );
     }
 }

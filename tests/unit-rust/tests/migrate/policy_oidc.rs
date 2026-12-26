@@ -1,7 +1,7 @@
 use super::*;
 use moepie_core::access::oidc;
 
-const ACTIVE: &str = r#"{"id":"good","key":"owner","issuer":"https://issuer.invalid","audience":"test","claims":{"repository":"test/example"},"ttl":600}"#;
+pub(super) const ACTIVE: &str = r#"{"id":"good","key":"owner","issuer":"https://issuer.invalid","audience":"test","claims":{"repository":"test/example"},"ttl":600}"#;
 const UNKNOWN: &str = r#"{ "id":"bad","key":"owner","issuer":"https://issuer.invalid","audience":"test","claims":{"repo":"synthetic-repo"},"ttl":600,"more":true }"#;
 #[test]
 fn only_valid_rules_reach_the_new_store() {

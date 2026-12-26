@@ -71,10 +71,13 @@ fn offline_still_rejects_structural_errors() {
     let groups = json!([
         {"id":"a","members":["group/missing","group/b"]},
         {"id":"b","members":["group/a"]},
-        {"id":"c","match":["east/*"],"rules":[{"use":"east/a","tokens":-1}]},
+        {"id":"c","match":["east/*"],"rules":[{"use":"east/a","tokens":-1,"images":true}]},
         {"id":"d","members":["group/missing"],"levels":["nope"]},
         {"id":"e","members":["group/missing"],"weights":{"future/x":1001}},
-        {"id":"f","members":["group/missing"],"rules":[{"use":"east/a","images":true}]}
+        {"id":"f","members":["group/missing"],"rules":[{"use":"east/a","images":true}]},
+        {"id":"g","match":["east/*"],"rules":[{"images":true}]},
+        {"id":"h","members":["group/i:fast"]},
+        {"id":"i","members":["group/h:fast"]}
     ]);
     fs::write(
         root.join("providers.json"),
@@ -87,7 +90,7 @@ fn offline_still_rejects_structural_errors() {
     let runtime = Runtime::open(&root, Arc::new(Fixed)).unwrap();
     let frame = runtime.pin();
     let groups = &frame.generation.groups.config().groups;
-    assert_eq!(groups.len(), 6);
+    assert_eq!(groups.len(), 9);
     assert!(groups.iter().all(|g| g.disabled));
 }
 
@@ -293,6 +296,7 @@ fn group_envelope_case_and_duplicates() {
 #[test]
 fn privacy_warning_for_partial_configuration() {
     for raw in [
+        r#"{"redact":true}"#,
         r#"{"redactPersonal":true}"#,
         r#"{"redactWords":["synthetic-private"]}"#,
         r#"{"redactWords":[],"redactPersonal":false}"#,

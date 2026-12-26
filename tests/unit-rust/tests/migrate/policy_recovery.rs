@@ -6,8 +6,18 @@ fn setup(kind: &str) -> (tempfile::TempDir, Environment, PathBuf) {
     let (tmp, env) = sandbox(kind);
     let root = env.locate().unwrap().unwrap();
     sample(&root);
+    fs::write(
+        root.join("oidc-rules.json"),
+        format!("[{}]", oidc_rules::ACTIVE),
+    )
+    .unwrap();
     if kind == "damaged" {
-        for file in ["settings.json", "providers.json", "caller-keys.json"] {
+        for file in [
+            "settings.json",
+            "providers.json",
+            "caller-keys.json",
+            "oidc-rules.json",
+        ] {
             fs::copy(root.join(file), root.join(format!("{file}.bak"))).unwrap();
             fs::write(root.join(file), "damaged").unwrap();
         }
@@ -63,6 +73,10 @@ fn original_bytes_after_power_loss() {
         assert_eq!(runtime.pin().generation.settings.port, 5200);
         assert!(keyring(&root).check("synthetic-owner", Fixed.now()).is_ok());
         assert!(runtime.pin().generation.groups.find("group/main").is_some());
+        assert_eq!(
+            moepie_core::access::oidc::rules(&root).unwrap()[0].parent,
+            "owner"
+        );
         let events = c.events.into_inner();
         let mut partial = 0;
         for (i, event) in events.iter().enumerate() {
