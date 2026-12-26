@@ -148,6 +148,62 @@ fn denial_cache_and_tag() {
     assert_eq!(o.tagged("u"), "u+magpie-abc");
 }
 #[test]
+fn denial_keeps_only_content_type() {
+    for code in [401, 403] {
+        let mut headers = HeaderMap::new();
+        for (k, v) in [
+            ("connection", "close"),
+            ("transfer-encoding", "chunked"),
+            ("set-cookie", "old"),
+            ("content-length", "42"),
+            ("content-encoding", "gzip"),
+            ("content-type", "application/problem+json"),
+        ] {
+            headers.insert(k, v.parse().unwrap());
+        }
+        let body = br#"{ "error":{"code":"access_denied","message":"no permission"} }"#;
+        let denied = Options::default().reply(
+            Some(Buffered {
+                status: axum::http::StatusCode::from_u16(code).unwrap(),
+                headers,
+                body: body.to_vec(),
+            }),
+            own(),
+            &[],
+        );
+        assert_eq!(denied.status.as_u16(), code);
+        assert_eq!(denied.body, body);
+        assert_eq!(denied.headers["content-type"], "application/problem+json");
+        assert_eq!(denied.headers.len(), 1);
+    }
+}
+#[test]
+fn vendor_compaction_threshold() {
+    let mut e = Entry {
+        id: "p/m".into(),
+        ..Default::default()
+    };
+    e.model.context = 1000;
+    for raw in [json!({"auto_compact_token_limit":800}), json!({})] {
+        e.model.codex = Some(serde_json::value::to_raw_value(&raw).unwrap());
+        e.compact = 0;
+        let row = listed(&e, "", "", &[], Window::Default(272));
+        assert_eq!(
+            listed(&e, "", "", &[], Window::Configured(310))["auto_compact_token_limit"],
+            310
+        );
+        assert_eq!(
+            row.get("auto_compact_token_limit"),
+            raw.get("auto_compact_token_limit")
+        );
+        e.compact = 120;
+        assert_eq!(
+            listed(&e, "", "", &[], Window::Configured(272))["auto_compact_token_limit"],
+            120
+        );
+    }
+}
+#[test]
 fn sparse_vendor() {
     let mut e = Entry {
         id: "p/m".into(),
@@ -159,7 +215,7 @@ fn sparse_vendor() {
         serde_json::value::to_raw_value(&json!({"description":"","supported_reasoning_levels":[]}))
             .unwrap(),
     );
-    let row = listed(&e, "fill", "", &[], 0);
+    let row = listed(&e, "fill", "", &[], Window::Default(0));
     assert_eq!(row["base_instructions"], "fill");
     assert_eq!(row["default_reasoning_level"], "high");
     assert_eq!(row["description"], "Example via magpie");
@@ -184,7 +240,7 @@ fn metadata() {
     e.model.name = "Demo".into();
     e.model.context = 200;
     e.model.efforts = vec!["low".into(), "medium".into()];
-    let row = listed(&e, "prompt", "high", &[], 120);
+    let row = listed(&e, "prompt", "high", &[], Window::Default(120));
     assert_eq!(row["supports_reasoning_summaries"], true);
     assert_eq!(row["auto_compact_token_limit"], 120);
     assert_eq!(row["default_reasoning_level"], "medium");
@@ -201,7 +257,7 @@ fn metadata() {
         ("p/m", false, true),
     ] {
         e.id = id.into();
-        let row = listed(&e, "", "", &[], 100);
+        let row = listed(&e, "", "", &[], Window::Default(100));
         assert_eq!(row["shell_type"] == "shell_command", shell);
         assert_eq!(
             row["description"].as_str().unwrap().contains("text only"),
@@ -211,7 +267,7 @@ fn metadata() {
         assert!(row.get("supports_image_detail_original").is_none());
     }
     e.model.codex=Some(serde_json::value::to_raw_value(&json!({"base_instructions":"own","upgrade":{},"availability_nux":{},"description":" test ","input_modalities":["image","text"],"supported_reasoning_levels":[{"effort":"low","description":"fast"}],"default_reasoning_level":"high"})).unwrap());
-    let row = listed(&e, "prompt", "low", &[], 0);
+    let row = listed(&e, "prompt", "low", &[], Window::Default(0));
     assert_eq!(row["description"], "test via magpie");
     assert_eq!(row["base_instructions"], "own");
     assert!(row.get("upgrade").is_none() && row.get("availability_nux").is_none());
@@ -223,9 +279,12 @@ fn metadata() {
     assert_eq!(row["default_reasoning_level"], "low");
     e.model.efforts.pop();
     e.images = true;
-    let row = listed(&e, "prompt", "", &[], 0);
+    let row = listed(&e, "prompt", "", &[], Window::Default(0));
     assert_eq!(row["default_reasoning_level"], "high");
     assert_eq!(row["input_modalities"], json!(["image", "text"]));
     e.id = "codex/a".into();
-    assert_eq!(listed(&e, "", "", &[], 0)["description"], " test ");
+    assert_eq!(
+        listed(&e, "", "", &[], Window::Default(0))["description"],
+        " test "
+    );
 }

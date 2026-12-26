@@ -167,8 +167,8 @@ impl Options {
             h.insert("x-models-etag", value);
         }
     }
-    /// A revoked login may use the supplied cache. Other denials must reach
-    /// the client unmodified. An empty successful list overrides cached rows.
+    /// A revoked login may use the supplied cache. Keep only the status, media
+    /// type and body of other denials. An empty successful list overrides cache.
     pub fn reply(
         &self,
         upstream: Option<Buffered>,
@@ -177,10 +177,15 @@ impl Options {
     ) -> Buffered {
         let mut own = cache;
         let mut etag = String::new();
-        if let Some(r) = upstream {
+        if let Some(mut r) = upstream {
             if matches!(r.status.as_u16(), 401 | 403)
                 && !moepie_core::outage::revoked_sign_in(r.status.as_u16(), &r.body)
             {
+                let content_type = r.headers.remove("content-type");
+                r.headers.clear();
+                if let Some(value) = content_type {
+                    r.headers.insert("content-type", value);
+                }
                 return r;
             }
             #[derive(serde::Deserialize)]
@@ -316,9 +321,16 @@ fn defaults(row: &mut Value, e: &Entry) {
     }
 }
 
+/// Effective working window, with the origin of the global setting preserved.
+#[derive(Clone, Copy)]
+pub enum Window {
+    Default(u32),
+    Configured(u32),
+}
+
 /// Use the original vendor entry when available. The snapshot supplies resolved
 /// tiers, the client's instructions and working window, without reading settings.
-pub fn listed(e: &Entry, prompt: &str, effort: &str, tiers: &[Value], working: u32) -> Value {
+pub fn listed(e: &Entry, prompt: &str, effort: &str, tiers: &[Value], working: Window) -> Value {
     let m = &e.model;
     let raw = m
         .codex
@@ -354,7 +366,11 @@ pub fn listed(e: &Entry, prompt: &str, effort: &str, tiers: &[Value], working: u
         .filter(|v| !v.is_empty())
         .unwrap_or(&m.name);
     row["description"] = format!("{desc} via magpie").into();
-    let cap = if e.compact > 0 { e.compact } else { working };
+    let cap = match (e.compact, working) {
+        (0, Window::Default(_)) if !synthetic => 0,
+        (0, Window::Default(w) | Window::Configured(w)) => w,
+        (explicit, _) => explicit,
+    };
     if cap > 0 && cap < m.context {
         row["auto_compact_token_limit"] = cap.into();
     }
