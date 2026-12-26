@@ -56,8 +56,10 @@ next list check drops them for removed, disabled or temporarily stopped rows
 and for ordinary providers with automatic refresh turned off. An initial-only
 row also drops its save errors when it loses readiness or no longer needs
 initial data. Each error tracks its own listing timestamp. A fresh external
-replacement can clear either error. The listing saved by a failed pair does
-not count as an external repair.
+replacement can clear either error, even when `providers.json` is still
+unwritable. This warning tracks a missed addition for that listing, not
+ongoing file health. The listing saved by a failed pair does not count as
+an external repair.
 
 While a provider save error is pending, the worker checks `providers.json`
 once per beat. It tries the writer lock, parses the current file, checks both
