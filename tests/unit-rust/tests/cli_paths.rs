@@ -41,5 +41,20 @@ fn no_missing_input_may_select_a_host_directory() {
     assert_eq!(env.config, sandbox.path("config"));
     assert_eq!(env.home, sandbox.path("home"));
     assert_eq!(env.app_data, sandbox.path("roaming"));
+    assert_eq!(env.data_root().unwrap(), sandbox.path("config/moepie"));
     assert!(!env.config.exists());
+}
+
+#[test]
+fn commands_can_return_specific_exit_codes() {
+    use moepie_cli::{failure, finish};
+    use std::process::ExitCode;
+    assert_eq!(finish(Ok(())), ExitCode::SUCCESS);
+    assert_eq!(
+        finish(Err(std::io::Error::other("io error"))),
+        ExitCode::FAILURE
+    );
+    let error = failure(17, "usage unavailable");
+    assert_eq!(error.to_string(), "usage unavailable");
+    assert_eq!(finish(Err(error)), ExitCode::from(17));
 }

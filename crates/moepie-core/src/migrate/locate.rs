@@ -163,6 +163,18 @@ struct Pointer {
 
 impl Locate for Environment {
     fn locate(&self) -> Result<Option<PathBuf>> {
+        let (path, present) = self.selection()?;
+        Ok(present.then_some(path))
+    }
+}
+
+impl Environment {
+    /// The selected location even on first use. Never creates the directory.
+    pub fn data_root(&self) -> Result<PathBuf> {
+        self.selection().map(|(root, _)| root)
+    }
+
+    pub(super) fn selection(&self) -> Result<(PathBuf, bool)> {
         for path in [&self.home, &self.app_data, &self.config, &self.beside]
             .into_iter()
             .chain(self.docker.as_ref())
@@ -187,16 +199,17 @@ impl Locate for Environment {
                 _ => return Err(Error::Pointer),
             };
             return if populated(&target)? {
-                Ok(Some(target))
+                Ok((target, true))
             } else if target.is_dir() {
-                Ok(None)
+                Ok((target, false))
             } else {
                 Err(Error::Pointer)
             };
         }
         let marker = base.join(".portable");
         if exists(&marker)? && marker.is_file() {
-            return Ok(populated(&portable)?.then_some(portable));
+            let present = populated(&portable)?;
+            return Ok((portable, present));
         }
         // In a folder that every download or app shares, installed data wins.
         if beside_data(&portable)?
@@ -204,13 +217,13 @@ impl Locate for Environment {
                 || exists(&journal(&portable)?)?
                 || (shared_data(&portable)? && !shared_data(&installed)?))
         {
-            return Ok(Some(portable));
+            return Ok((portable, true));
         }
-        for target in [installed, old] {
-            if populated(&target)? {
-                return Ok(Some(target));
+        for target in [&installed, &old] {
+            if populated(target)? {
+                return Ok((target.clone(), true));
             }
         }
-        Ok(None)
+        Ok((installed, false))
     }
 }

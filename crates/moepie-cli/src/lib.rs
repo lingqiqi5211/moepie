@@ -10,7 +10,9 @@ use clap::{Parser, Subcommand};
 pub mod args;
 pub mod management;
 mod paths;
-pub use paths::Paths;
+pub use paths::{Paths, paths};
+mod output;
+pub use output::{failure, finish, output};
 
 /// Every agent's model, one local gateway.
 #[derive(Debug, Parser)]
