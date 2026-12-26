@@ -158,6 +158,81 @@ fn a_budget_preserves_model_exclusions_and_plan_fallback() {
 }
 
 #[test]
+fn a_budget_holds_only_the_keys_that_would_have_served() {
+    let refusal = |f: &Fixture, model: &str, pin: &str| {
+        let q = Query {
+            pin,
+            ..query(model)
+        };
+        let e = plan(&f.generation, &mut Scheduler::default(), &f.view(), &q)
+            .err()
+            .unwrap_or_else(|| panic!("{model} is served by {pin}"));
+        (e.status, e.message)
+    };
+    // The coding plan lacks this model, so only the metered key serves it.
+    let mut p = ProviderSettings::from_preset("volcengine", None).unwrap();
+    p.models = vec!["api-only".into()];
+    p.add_key("coding", None).unwrap();
+    let id = p.add_key("metered", None).unwrap();
+    p.set_key_plan(&id, Some("api")).unwrap();
+    let planless = format!("volcengine#{}", p.keys[0].id);
+    let metered = format!("volcengine#{id}");
+    let team = |first: &str| json!({"groups":[{"id":"team","members":[first,"b/y"]}]});
+    let plans = Fixture::build(
+        vec![p, provider("b", &["y"])],
+        team("volcengine/api-only"),
+        Preferences::default(),
+    );
+
+    let mut a = provider("a", &[]);
+    a.add_key("second", None).unwrap();
+    for (k, id) in a.keys.iter_mut().zip(["listed", "unlisted"]) {
+        k.id = id.into();
+        k.label = Some(id.into());
+    }
+    let model = |id: &str, key: &str| catalog::Model {
+        id: id.into(),
+        name: id.into(),
+        keys: vec![key.into()],
+        ..Default::default()
+    };
+    let live = catalog::Live {
+        models: vec![model("x", "listed"), model("other", "unlisted")],
+        ..Default::default()
+    };
+    let lists = Fixture::with_live(
+        vec![a, provider("b", &["y"])],
+        team("a/x"),
+        Preferences::default(),
+        (&[], Defaults::default()),
+        &[("a".into(), live)].into(),
+    );
+    for (mut f, model, out, status, serving) in [
+        (
+            plans,
+            "volcengine/api-only",
+            planless.as_str(),
+            404,
+            metered.as_str(),
+        ),
+        (lists, "a/x", "unlisted", 400, "listed"),
+    ] {
+        let before = refusal(&f, "team", out);
+        assert_eq!(before.0, status, "{}", before.1);
+        let provider = model.split_once('/').unwrap().0;
+        f.readings.budgets.insert(provider.into(), capped());
+        assert_eq!(refusal(&f, "team", out), before);
+        assert_eq!(refusal(&f, "team", serving).0, 429);
+        // The key left out must not step in for the one the budget holds. The
+        // provider asked by itself falls back to the group's other member.
+        for asked in ["team", model] {
+            let served = f.run(asked).unwrap().order;
+            assert!(served.iter().all(|c| c.provider.id == "b"), "{asked}");
+        }
+    }
+}
+
+#[test]
 fn restricted_decision_model_is_redacted() {
     let f = listed(vec![catalog::Model {
         id: "decider".into(),

@@ -278,10 +278,25 @@ impl<'a> Expansion<'a> {
                 } else {
                     ("budget", budget.renew_ms)
                 };
+                // Hold the keys that would have served. Scheduler::split tries
+                // the next tier once they are out, so take that one out too,
+                // each key keeping its own reason.
+                let tier = |s: &Slot| match s.skip {
+                    None => Some(0),
+                    Some(Skip::Unlisted) => Some(1),
+                    Some(Skip::Planless) => Some(2),
+                    _ => None,
+                };
+                let serving = b.slots.iter().filter_map(tier).min();
                 for slot in &mut b.slots {
-                    if matches!(slot.skip, None | Some(Skip::Unlisted | Skip::Planless)) {
-                        slot.exclude(Skip::Capped, reason);
-                        slot.until = until;
+                    match (tier(slot), slot.skip) {
+                        (t, _) if t.is_some() && t == serving => {
+                            slot.exclude(Skip::Capped, reason);
+                            slot.until = until;
+                        }
+                        (_, Some(Skip::Unlisted)) => slot.skip = Some(Skip::Held),
+                        (_, Some(Skip::Planless)) => slot.skip = Some(Skip::Unavailable),
+                        _ => (),
                     }
                 }
             }

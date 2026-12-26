@@ -64,6 +64,16 @@ fn digest(fields: &[&[u8]]) -> [u8; 32] {
     hash.finalize().into()
 }
 
+/// A helper may reuse both the main conversation ID and its first words. Its
+/// separate identity cannot replace the lead or its rule history. A compaction
+/// and a turn on Luna Reserve are steps of the conversation itself.
+fn helper_root(kind: &str, root: [u8; 32]) -> [u8; 32] {
+    match kind {
+        "" | "compact" | "luna_reserve" => root,
+        _ => digest(&[b"helper", &root, kind.as_bytes()]),
+    }
+}
+
 fn header<'a>(h: &'a HeaderMap, name: &str) -> &'a str {
     h.get(name)
         .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
@@ -103,13 +113,8 @@ impl Session {
         let kind = call_kind(headers, &meta.thread_source);
         let agent = short(get("x-claude-code-agent-id"), 128);
         let parent_agent = short(get("x-claude-code-parent-agent-id"), 128);
-        let (turn, words, text_opening) = inspect(request);
-        // A later caption must not change the identity of an image opening.
-        let rule_conversation = if native.is_empty() && !text_opening {
-            conversation
-        } else {
-            digest(&[native.as_bytes(), &words])
-        };
+        let (turn, words) = inspect(request, conversation);
+        let rule_conversation = helper_root(&kind, digest(&[native.as_bytes(), &words]));
         Self {
             turn,
             words,
@@ -136,14 +141,7 @@ impl Session {
     /// Opening words partition ruled routes, never the conversation digest
     /// or the scope used to look up the lead of a subagent.
     pub fn routing_key(&self, key_id: &str, scope: &str, ruled: bool) -> SessionKey {
-        // A helper may reuse both the main conversation ID and its first
-        // words. Its separate routing identity cannot replace the lead.
-        let root = if self.kind.is_empty() {
-            self.conversation
-        } else {
-            digest(&[b"helper", &self.conversation, self.kind.as_bytes()])
-        };
-        let mut key = self.scoped(key_id, scope, root);
+        let mut key = self.scoped(key_id, scope, helper_root(&self.kind, self.conversation));
         if ruled {
             key.lead_scope = Some(key.scope);
             key.scope = digest(&[&key.scope, &self.words]);
@@ -440,13 +438,17 @@ fn prompt_digest(id: &str, req: &Request) -> [u8; 32] {
     hash.finalize().into()
 }
 
-fn inspect(req: &Request) -> (Turn, [u8; 32], bool) {
+/// The turn, and a digest of what the user opened with. An opening without words
+/// of the user's own, such as an image, goes by the conversation and its first
+/// message as sent: a later caption must not change its identity.
+fn inspect(req: &Request, conversation: [u8; 32]) -> (Turn, [u8; 32]) {
     let mut turn = Turn::default();
     let (mut answered, mut results) = (false, false);
-    let mut first = None;
+    let (mut first, mut closed) = (None, false);
     let mut words = None;
     for m in &req.turns {
         if m.role == Role::Assistant {
+            closed |= first.is_some();
             answered = true;
             results = false;
             continue;
@@ -473,7 +475,7 @@ fn inspect(req: &Request) -> (Turn, [u8; 32], bool) {
                 _ => {}
             }
         }
-        if said && words.is_none() {
+        if said && !closed && words.is_none() {
             words = Some(hash.finalize().into());
         }
         if result {
@@ -496,6 +498,7 @@ fn inspect(req: &Request) -> (Turn, [u8; 32], bool) {
     }
     let words = words.unwrap_or_else(|| {
         let mut h = Sha256::new();
+        h.update(conversation);
         for part in first.into_iter().flat_map(|m| &m.parts) {
             if let Content::Text(t) = &part.content {
                 h.update(t);
@@ -503,12 +506,7 @@ fn inspect(req: &Request) -> (Turn, [u8; 32], bool) {
         }
         h.finalize().into()
     });
-    let text_opening = first.is_some_and(|m| {
-        m.parts
-            .iter()
-            .any(|p| matches!(&p.content, Content::Text(t) if !t.trim().is_empty()))
-    });
-    (turn, words, text_opening)
+    (turn, words)
 }
 
 fn user_words(text: &str) -> Cow<'_, str> {
