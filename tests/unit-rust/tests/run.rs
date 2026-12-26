@@ -289,6 +289,8 @@ impl Rig {
             assert!(!headers.contains_key("x-moepie-trail"));
             let key = headers
                 .get("authorization")
+                .or_else(|| headers.get("x-api-key"))
+                .or_else(|| headers.get("x-goog-api-key"))
                 .and_then(|h| h.to_str().ok())
                 .unwrap_or_default()
                 .trim_start_matches("Bearer ")
