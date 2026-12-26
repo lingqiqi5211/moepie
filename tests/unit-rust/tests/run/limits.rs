@@ -160,9 +160,21 @@ async fn protocol_limits_distinguish_refusal_from_unavailable() {
             for name in ["retry-after", "x-magpie-limit-reset"] {
                 assert_eq!(headers.contains_key(name), exhausted, "{path} {name}");
             }
+            let delay = exhausted.then(|| {
+                headers["retry-after"]
+                    .to_str()
+                    .unwrap()
+                    .parse::<u64>()
+                    .unwrap()
+            });
             let body = reply.json::<Value>().await.unwrap();
             assert_eq!(body["error"]["message"], message);
-            if path.starts_with("/v1beta/") {
+            if path == "/v1/responses"
+                && let Some(seconds) = delay.filter(|s| *s > 300)
+            {
+                assert_eq!(body["error"]["type"], "usage_limit_reached");
+                assert_eq!(body["error"]["resets_in_seconds"], seconds);
+            } else if path.starts_with("/v1beta/") {
                 assert_eq!(body["error"]["code"], code);
                 assert_eq!(body["error"]["status"], status);
             } else {
