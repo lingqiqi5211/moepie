@@ -92,30 +92,35 @@ impl Schedule {
         self.initial.insert(p.id.clone(), now);
         true
     }
+    /// These directories have no recurring fetch to repair a damaged file.
+    pub fn initial_only(p: &ProviderSettings) -> bool {
+        p.account_only || merge::decisions_only(p)
+    }
+    /// Recurring schedule independent of the last attempt and its backoff.
+    pub fn interval(p: &ProviderSettings, now: Timestamp) -> Option<Duration> {
+        if !p.enabled || Self::initial_only(p) {
+            return None;
+        }
+        let d = Discovery::read(p).ok()?;
+        if merge::static_plan(p, &d) && !p.plans_mixed(now) {
+            return None;
+        }
+        if d.refresh_every.trim().is_empty() && p.is_remote() {
+            Some(Duration::from_secs(600))
+        } else if d.refresh_every.trim().is_empty() && super::vendor::opencode(p).is_some() {
+            Some(Duration::from_secs(21600))
+        } else {
+            refresh_interval(&d.refresh_every).ok().flatten()
+        }
+    }
     pub fn list_due(
         &mut self,
         p: &ProviderSettings,
         last: Option<Timestamp>,
         now: Timestamp,
     ) -> bool {
-        if !p.enabled || p.account_only || merge::decisions_only(p) {
+        let Some(every) = Self::interval(p, now) else {
             return false;
-        }
-        let Ok(d) = Discovery::read(p) else {
-            return false;
-        };
-        if merge::static_plan(p, &d) && !p.plans_mixed(now) {
-            return false;
-        }
-        let every = if d.refresh_every.trim().is_empty() && p.is_remote() {
-            Duration::from_secs(600)
-        } else if d.refresh_every.trim().is_empty() && super::vendor::opencode(p).is_some() {
-            Duration::from_secs(21600)
-        } else {
-            let Ok(Some(every)) = refresh_interval(&d.refresh_every) else {
-                return false;
-            };
-            every
         };
         if !elapsed(now, last, every)
             || !elapsed(
