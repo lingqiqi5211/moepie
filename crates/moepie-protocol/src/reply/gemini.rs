@@ -43,7 +43,7 @@ struct State {
 }
 
 impl State {
-    fn record(&mut self, data: &[u8]) -> Result<Option<Range<usize>>, Error> {
+    fn record(&mut self, data: &[u8]) -> Result<[Option<Range<usize>>; 2], Error> {
         let fields: Fields = serde_json::from_slice(data).map_err(|_| Error::Invalid)?;
         let nested = fields
             .get("response")
@@ -75,10 +75,20 @@ impl State {
             serde_json::from_str::<Fields>(c.get())
                 .is_ok_and(|f| !field(&f, "finishReason").is_empty())
         });
-        Ok(fields
-            .get("modelVersion")
-            .filter(|_| !self.model.is_empty())
-            .map(|m| span(data, m)))
+        // Both levels may name the model. Restrict edits to these two slots,
+        // in wire order, without decoding or rewriting provider extensions.
+        let version = |f: &Fields<'_>| {
+            f.get("modelVersion")
+                .filter(|_| !self.model.is_empty())
+                .map(|m| span(data, m))
+        };
+        let mut names = [version(&fields), nested.as_ref().and_then(version)];
+        if let [Some(a), Some(b)] = &names
+            && a.start > b.start
+        {
+            names.swap(0, 1);
+        }
+        Ok(names)
     }
     fn end(&self) -> Result<(), Error> {
         if self.candidate && !self.stopped {
@@ -114,7 +124,7 @@ impl Gemini {
         if data.len() > LIMIT {
             return Err(Error::Limit);
         }
-        if let Some(at) = self.state.record(&data)? {
+        for at in self.state.record(&data)?.into_iter().rev().flatten() {
             data.splice(at, serde_json::to_vec(&self.state.model).expect("model"));
         }
         self.state.end()?;
@@ -136,13 +146,13 @@ impl Gemini {
                 };
                 out.reserve(data.len() + 8);
                 out.extend_from_slice(b"data: ");
-                if let Some(at) = model {
-                    out.extend_from_slice(&data[..at.start]);
+                let mut offset = 0;
+                for at in model.into_iter().flatten() {
+                    out.extend_from_slice(&data[offset..at.start]);
                     serde_json::to_writer(&mut *out, &self.state.model).expect("model");
-                    out.extend_from_slice(&data[at.end..]);
-                } else {
-                    out.extend_from_slice(&data);
+                    offset = at.end;
                 }
+                out.extend_from_slice(&data[offset..]);
                 out.extend_from_slice(b"\n\n");
             }
             Ok(false)

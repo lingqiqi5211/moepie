@@ -145,6 +145,92 @@ async fn native_names_use_protocol_fields_and_ignore_tool_models() {
 }
 
 #[tokio::test]
+async fn wrapped_google_native_hides_both_versions() {
+    use moepie_core::access::Edit;
+    const JSON: &str = r#"{"modelVersion":"outer-real","response":{"modelVersion":"inner-real","candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]},"finishReason":"STOP"}],"extra":1.2300}}"#;
+    for (path, answer) in [
+        ("generateContent", JSON),
+        (
+            "streamGenerateContent?alt=sse",
+            concat!(
+                "data: ",
+                r#"{"response":{"modelVersion":"inner-real","candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]},"finishReason":"STOP"}],"extra":1.2300},"modelVersion":"outer-real"}"#,
+                "\n\n"
+            ),
+        ),
+    ] {
+        for (restricted, mode, expected) in [
+            (true, "vendor", "a/m"),
+            (false, "vendor", ""),
+            (false, "member", "a/m"),
+        ] {
+            let mut r = Rig::configured(
+                &[(200, answer)],
+                |p| {
+                    p[0].keys.truncate(1);
+                    p[0].endpoints.gemini = p[0].endpoints.chat.take();
+                },
+                false,
+            )
+            .await;
+            if restricted {
+                r.restricted([Edit::Models(vec!["a/m".into()])]).await;
+            }
+            let response = r
+                .client
+                .post(format!("{}/v1beta/models/a/m:{path}", r.url))
+                .header("x-magpie-response-model", mode)
+                .json(&json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}]}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+            let text = response.text().await.unwrap();
+            assert_eq!(r.keys(), ["a1"]);
+            if path == "generateContent" {
+                // The gateway collects this path through the cross-protocol encoder.
+                let body: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(
+                    body["modelVersion"],
+                    if expected.is_empty() {
+                        "inner-real"
+                    } else {
+                        expected
+                    },
+                    "{text}"
+                );
+            } else {
+                let want = if expected.is_empty() {
+                    answer.to_owned()
+                } else {
+                    answer
+                        .replace("inner-real", expected)
+                        .replace("outer-real", expected)
+                };
+                assert_eq!(text, want, "{path} {mode} restricted={restricted}");
+            }
+            assert_eq!(cases::route(&r).result.served, "inner-real");
+        }
+    }
+}
+
+#[test]
+fn wrapped_google_whole_replaces_only_model_fields() {
+    use moepie_protocol::reply::Gemini;
+    for data in [
+        r#"{"response":{"modelVersion":"secret","extra":1.2300,"tool":{"modelVersion":"owned"}}}"#,
+        r#"{"modelVersion":"secret-top","response":{"modelVersion":"secret"}}"#,
+        r#"{"response":{"modelVersion":"secret"},"modelVersion":"secret-top"}"#,
+    ] {
+        let actual = Gemini::new("public").whole(data.as_bytes()).unwrap();
+        let want = data
+            .replace("secret-top", "public")
+            .replace("secret", "public");
+        assert_eq!(actual, want.as_bytes());
+    }
+}
+
+#[tokio::test]
 async fn native_names_preserve_the_vendor_version_in_each_gemini_frame() {
     let stream = concat!(
         "data: {\"modelVersion\":\"first\",\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hi\"}]}}]}\n\n",
