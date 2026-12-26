@@ -25,6 +25,21 @@ async fn translated_json_error_is_never_repeated() {
 }
 
 #[tokio::test]
+async fn translated_json_status_does_not_retry() {
+    for stream in [false, true] {
+        let first = (
+            200,
+            r#"{"error":{"status":503,"message":"service unavailable"}}"#,
+        );
+        let r = Rig::new(&[first, NEXT]).await;
+        let body = json!({"model":"b/m","input":"hi","stream":stream});
+        let reply = passing::wait_for(&r, r.post("/v1/responses", body), &[(1, 1)]).await;
+        assert_eq!(r.keys(), ["b1"]);
+        assert_eq!(reply.status(), 503);
+    }
+}
+
+#[tokio::test]
 async fn translated_json_error_hands_off_to_a_streaming_lane() {
     let r = Rig::new(&[JSON_ERROR, NEXT]).await;
     let body = json!({"model":"group/fit","input":"hi","stream":true});

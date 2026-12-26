@@ -236,11 +236,7 @@ impl Request {
             // The translator asked for events even for a buffered client. A
             // whole JSON error (0.1.17's "did not stream") can move to the
             // next lane, but neither a short retry nor a later round helps.
-            if translated
-                && f.in_band
-                && f.status == 502
-                && f.body.trim_ascii_start().starts_with(b"{")
-            {
+            if translated && f.in_band && f.body.trim_ascii_start().starts_with(b"{") {
                 d.passing = None;
                 d.busy = false;
                 d.plain = None;
