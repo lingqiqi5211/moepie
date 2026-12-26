@@ -47,7 +47,7 @@ pub(super) async fn hello() -> Json<Hello> {
     (status = 403, description = "Local access required", body = GatewayError)
 ))]
 pub(super) async fn info(g: Gateway, req: Request) -> Response {
-    discovery(g, req, None)
+    discovery(g, req, None).await
 }
 
 #[derive(Serialize, ToSchema)]
@@ -86,7 +86,7 @@ struct ModelList<'a> {
     (status = 403, description = "Local access required", body = GatewayError)
 ))]
 pub(super) async fn models(g: Gateway, req: Request) -> Response {
-    discovery(g, req, None)
+    discovery(g, req, None).await
 }
 
 #[utoipa::path(get, path = "/v1/models/{id}",
@@ -98,5 +98,5 @@ pub(super) async fn models(g: Gateway, req: Request) -> Response {
     )
 )]
 pub(super) async fn model(g: Gateway, Path(id): Path<String>, req: Request) -> Response {
-    discovery(g, req, Some(&id))
+    discovery(g, req, Some(id)).await
 }

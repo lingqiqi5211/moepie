@@ -34,7 +34,6 @@ struct Host {
 }
 struct Input {
     host: Arc<Host>,
-    frame: Arc<Frame>,
     caller: Caller,
     parts: axum::http::request::Parts,
     now: Timestamp,
@@ -103,7 +102,6 @@ async fn handle(State(host): State<Arc<Host>>, req: Request) -> Response {
     let Some(caller) = parts.extensions.remove::<Caller>() else {
         return super::forbidden();
     };
-    let frame = host.gateway.pin();
     let now = host.gateway.services().clock.now();
     let head = axum::http::Request::from_parts(parts, &[][..]);
     if head.method() == Method::POST
@@ -139,7 +137,6 @@ async fn handle(State(host): State<Arc<Host>>, req: Request) -> Response {
     };
     Input {
         host,
-        frame,
         caller,
         parts,
         now,
@@ -147,6 +144,11 @@ async fn handle(State(host): State<Arc<Host>>, req: Request) -> Response {
     }
     .dispatch()
     .await
+}
+async fn blocking(f: impl FnOnce() -> Response + Send + 'static) -> Response {
+    tokio::task::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|_| unavailable())
 }
 impl Input {
     async fn dispatch(self) -> Response {
@@ -160,21 +162,19 @@ impl Input {
                 } else {
                     12
                 };
-                timeout(Duration::from_secs(secs), async { self.sync() })
+                // This only stops waiting for a synchronous worker. T2-5 must
+                // propagate cancellation into the real quota source itself.
+                timeout(Duration::from_secs(secs), blocking(move || self.sync()))
                     .await
                     .unwrap_or_else(|_| unavailable())
             }
             "/api/chat" | "/api/generate" => self.conversation().await,
-            p if p.starts_with("/api/") => self.sync(),
-            _ => tokio::task::spawn_blocking(move || self.sync())
-                .await
-                .unwrap_or_else(|_| unavailable()),
+            _ => blocking(move || self.sync()).await,
         }
     }
     fn sync(self) -> Response {
         let Self {
             host,
-            frame,
             caller,
             parts,
             now,
@@ -183,11 +183,14 @@ impl Input {
         let request = axum::http::Request::from_parts(parts, bytes.as_ref());
         let call = Call::authenticated(&request, &caller);
         let path = request.uri().path();
+        if path == "/api/version" {
+            return ollama::version(call);
+        }
+        let frame = host.gateway.pin();
         if path.starts_with("/v1/magpie/keys") {
             return host.key(call, &frame, now);
         }
         catalog::with_inventory(&frame, now, |inv| match path {
-            "/api/version" => ollama::version(call),
             "/api/tags" => ollama::tags(call, inv),
             "/api/show" => ollama::show(call, inv),
             "/v1/magpie/quotas/refresh" => {

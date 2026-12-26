@@ -55,9 +55,12 @@ pub(crate) fn with_inventory<T>(
         extra: &extra,
     })
 }
-pub(crate) fn discovery(g: Gateway, req: Request, id: Option<&str>) -> Response {
-    let frame = g.pin();
+pub(crate) async fn discovery(g: Gateway, req: Request, id: Option<String>) -> Response {
     let (parts, _) = req.into_parts();
+    blocking(move || discover(g, parts, id.as_deref())).await
+}
+fn discover(g: Gateway, parts: axum::http::request::Parts, id: Option<&str>) -> Response {
+    let frame = g.pin();
     let request = axum::http::Request::from_parts(parts, &[][..]);
     let Some(caller) = request.extensions().get::<Caller>() else {
         return super::super::forbidden();

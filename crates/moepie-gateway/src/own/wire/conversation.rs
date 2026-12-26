@@ -11,8 +11,30 @@ use moepie_protocol::reply::LIMIT;
 use ollama::Writer;
 use std::io;
 
+struct Prepared {
+    gateway: Gateway,
+    headers: axum::http::HeaderMap,
+    forward: ollama::Forward,
+    restricted: bool,
+}
 impl Input {
     pub(super) async fn conversation(self) -> Response {
+        let Prepared {
+            gateway,
+            headers,
+            forward,
+            restricted,
+        } = match tokio::task::spawn_blocking(move || self.prepare()).await {
+            Ok(Ok(prepared)) => prepared,
+            Ok(Err(response)) => return *response,
+            Err(_) => return unavailable(),
+        };
+        let clock = gateway.services().clock.clone();
+        let response = crate::chat::forward(gateway, headers, Ok(forward.body.into())).await;
+        adapt(response, forward.reply, clock, restricted).await
+    }
+    fn prepare(self) -> Result<Prepared, Box<Response>> {
+        let frame = self.host.gateway.pin();
         let req = axum::http::Request::from_parts(self.parts, self.bytes.as_ref());
         let call = Call::authenticated(&req, &self.caller);
         let mode = if req.uri().path() == "/api/chat" {
@@ -20,13 +42,9 @@ impl Input {
         } else {
             ollama::Mode::Generate
         };
-        let forward = catalog::with_inventory(&self.frame, self.now, |inv| {
+        let forward = catalog::with_inventory(&frame, self.now, |inv| {
             ollama::prepare(call, inv, mode, self.now)
-        });
-        let forward = match forward {
-            Ok(f) => f,
-            Err(response) => return *response,
-        };
+        })?;
         let restricted = call.held().is_some();
         let (parts, _) = req.into_parts();
         let mut headers = parts.headers;
@@ -44,10 +62,13 @@ impl Input {
         };
         gateway.caller = self.caller.agent.into();
         gateway.identity = self.caller.who;
-        gateway.source = Arc::new(move || self.frame.clone());
-        let clock = gateway.services().clock.clone();
-        let response = crate::chat::forward(gateway, headers, Ok(forward.body.into())).await;
-        adapt(response, forward.reply, clock, restricted).await
+        gateway.source = Arc::new(move || frame.clone());
+        Ok(Prepared {
+            gateway,
+            headers,
+            forward,
+            restricted,
+        })
     }
 }
 
@@ -78,19 +99,19 @@ async fn adapt(
     {
         return (content, lines(body, writer, clock)).into_response();
     }
-    let lines = to_bytes(body, LIMIT)
-        .await
-        .ok()
-        .and_then(|b| writer.whole(&b, clock.now()).ok());
-    match lines {
-        Some(bytes) => (content, bytes).into_response(),
-        None => Writer::failure(
-            StatusCode::BAD_GATEWAY,
-            &parts.headers,
-            "chat request failed",
-            restricted,
-        ),
-    }
+    let body = to_bytes(body, LIMIT).await.ok();
+    blocking(
+        move || match body.and_then(|b| writer.whole(&b, clock.now()).ok()) {
+            Some(bytes) => (content, bytes).into_response(),
+            None => Writer::failure(
+                StatusCode::BAD_GATEWAY,
+                &parts.headers,
+                "chat request failed",
+                restricted,
+            ),
+        },
+    )
+    .await
 }
 
 fn lines(body: Body, writer: Writer, clock: Arc<dyn Clock>) -> Body {
