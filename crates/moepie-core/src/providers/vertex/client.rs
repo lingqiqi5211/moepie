@@ -135,6 +135,40 @@ impl VertexClient {
             .await
             .map_err(|_| VertexError::Network)?
             .into_client();
+        Self::apply_headers(provider, &mut request, ids)?;
+        let token = self.access(vertex, proxy).await?;
+        request
+            .headers_mut()
+            .insert("authorization", token.value.clone());
+        client
+            .execute(request)
+            .await
+            .map_err(|_| VertexError::Network)
+    }
+    /// Prepare a request for the provider's configured project without opening ADC.
+    #[doc(hidden)]
+    pub fn prepare(
+        provider: &ProviderSettings,
+        request: &mut Request,
+        ids: Conversation<'_>,
+    ) -> Result<(), VertexError> {
+        let base = provider
+            .vertex()
+            .ok()
+            .flatten()
+            .ok_or(VertexError::Address)?
+            .base()
+            .map_err(|_| VertexError::Address)?;
+        if !allowed(request.url(), &base) {
+            return Err(VertexError::Address);
+        }
+        Self::apply_headers(provider, request, ids)
+    }
+    fn apply_headers(
+        provider: &ProviderSettings,
+        request: &mut Request,
+        ids: Conversation<'_>,
+    ) -> Result<(), VertexError> {
         let headers = request.headers_mut();
         let blocked: Vec<_> = headers
             .keys()
@@ -157,12 +191,7 @@ impl VertexClient {
                 headers.insert(name, value);
             }
         }
-        let token = self.access(vertex, proxy).await?;
-        headers.insert("authorization", token.value.clone());
-        client
-            .execute(request)
-            .await
-            .map_err(|_| VertexError::Network)
+        Ok(())
     }
     async fn access(&self, v: &Vertex, proxy: Option<&str>) -> ResultToken {
         let (file, source) = self.paths.resolve(&v.credentials)?;

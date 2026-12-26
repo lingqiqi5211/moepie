@@ -1,5 +1,5 @@
 //! Gateway-owned state across catalog generations. Times are Unix milliseconds.
-mod policy;
+pub(crate) mod policy;
 mod seals;
 pub use seals::SealKind;
 mod store;

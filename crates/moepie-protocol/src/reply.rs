@@ -173,17 +173,23 @@ impl Translation {
 
     /// Some providers ignore stream=true. Feed their single JSON answer
     /// through the same event collector as a stream.
+    /// Write already decoded account events through the normal client encoder.
+    #[doc(hidden)]
+    pub fn write_events(&mut self, mut events: Vec<Event>, out: &mut Vec<u8>) -> Result<(), Error> {
+        if let Some(t) = &mut self.written {
+            events = t.filter(events)?;
+        }
+        self.encoder.write(events, out)
+    }
+
     pub fn whole(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Error> {
         if bytes.len() > LIMIT {
             return Err(Error::Limit);
         }
         let value = self.decoder.object(bytes)?;
         let mut out = Vec::new();
-        let mut events = self.decoder.whole(&value)?;
-        if let Some(t) = &mut self.written {
-            events = t.filter(events)?;
-        }
-        self.encoder.write(events, &mut out)?;
+        let events = self.decoder.whole(&value)?;
+        self.write_events(events, &mut out)?;
         Ok(out)
     }
 }

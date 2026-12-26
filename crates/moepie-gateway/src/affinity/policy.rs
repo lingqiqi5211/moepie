@@ -76,11 +76,13 @@ pub(super) fn upstream<'a>(c: &Candidate, model: &'a str) -> &'a str {
         model.split_once('/').map_or("", |v| v.0)
     }
 }
+pub(crate) fn same_vendor(c: &Candidate, key: &str, model: &str) -> bool {
+    key == c.row.key && (model.is_empty() || upstream(c, model) == upstream(c, &c.row.member.model))
+}
+
 impl Answer {
     pub fn same_vendor(&self, c: &Candidate) -> bool {
-        self.key == c.row.key
-            && (self.model.is_empty()
-                || upstream(c, &self.model) == upstream(c, &c.row.member.model))
+        same_vendor(c, &self.key, &self.model)
     }
     fn exact(&self, c: &Candidate) -> bool {
         self.key == c.row.key
