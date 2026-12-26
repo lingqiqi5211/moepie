@@ -139,10 +139,6 @@ pub async fn diagnostics(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     }
 
     for (message, expected) in [
-        (
-            "Model task-router-7b is overloaded",
-            "Model task-router-7b is overloaded",
-        ),
         ("disk-full on worker", "disk-full on worker"),
         (
             "x-api-key header is required",
@@ -176,14 +172,25 @@ pub async fn diagnostics(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
             r#"bad {"x-api-key":"abc secret"} supplied"#,
             r#"bad {"x-api-key":"[redacted]"} supplied"#,
         ),
+        (
+            "Model task-router-7b is overloaded",
+            "Model task-router-7b is overloaded",
+        ),
     ] {
-        let response = Response::builder()
+        let mut response = Response::builder()
             .status(400)
             .header("content-type", "application/json")
             .body(Body::from(
                 json!({"error": {"message": message}}).to_string(),
             ))
             .unwrap();
+        // The peer has only one reply. Give an overloaded model a real
+        // reset outside the default patience window so its error is final.
+        if message.ends_with("is overloaded") {
+            response
+                .headers_mut()
+                .insert("retry-after", "120".parse().unwrap());
+        }
         let (_, reply) = up.exchange(g.post(CHAT, REQUEST), response).await;
         assert_eq!(reply.status(), 400);
         assert_eq!(

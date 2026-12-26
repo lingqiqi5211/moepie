@@ -370,7 +370,11 @@ async fn gateway_contract() {
     let mut local = Cases::default();
     if !target.legacy {
         relay::unknown_content(&gateway, &mut upstream, &mut local).await;
-        relay::diagnostics(&gateway, &mut upstream, &mut local).await;
+        // The overload diagnostic leaves the fake model cooling. Keep it
+        // independent of all later requests, including the shutdown stream.
+        let diagnostics = target.start(&upstream.url).await;
+        relay::diagnostics(&diagnostics, &mut upstream, &mut local).await;
+        drop(diagnostics);
         local_only(&gateway, &mut upstream, &mut local).await;
         target.check_invalid_config().await;
         local.record("reject invalid catalog".into());
