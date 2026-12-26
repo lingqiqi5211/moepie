@@ -78,6 +78,12 @@ fn index(v: &Value) -> Option<u64> {
     (n >= 0. && n.fract() == 0. && n < u64::MAX as f64).then_some(n as u64)
 }
 
+struct ToolCall<'a> {
+    key: &'a str,
+    id: &'a str,
+    name: &'a str,
+}
+
 impl Decoder {
     pub(super) fn restart(&mut self, repairs: super::Repairs) {
         let mut next = Self::new(self.wire, self.client, &self.id);
@@ -284,7 +290,7 @@ impl Decoder {
                     continue;
                 }
                 let i = if first {
-                    self.open(slot as u64, id, id, name, out)?
+                    self.open(slot as u64, ToolCall { key: id, id, name }, out)?
                 } else if let Some(&i) = self.by_index.get(&(slot as u64)) {
                     i
                 } else {
@@ -325,11 +331,10 @@ impl Decoder {
     fn open(
         &mut self,
         slot: u64,
-        key: &str,
-        id: &str,
-        name: &str,
+        call: ToolCall<'_>,
         out: &mut Vec<Event>,
     ) -> Result<usize, Error> {
+        let ToolCall { key, id, name } = call;
         let index = self.calls.len();
         self.retained += key.len() + id.len() + name.len() + 256;
         if self.retained > LIMIT {
@@ -428,7 +433,11 @@ impl Decoder {
                 } else if name.is_empty() {
                     return Ok(());
                 } else {
-                    self.open(slot.unwrap_or(self.calls.len() as u64), key, id, name, out)?
+                    self.open(
+                        slot.unwrap_or(self.calls.len() as u64),
+                        ToolCall { key, id, name },
+                        out,
+                    )?
                 };
                 let full;
                 let args = if item["arguments"].is_object() {

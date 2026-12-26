@@ -1,3 +1,4 @@
+use moepie_protocol::reply::ReplyMeta;
 use moepie_protocol::{
     Protocol::{self, Chat, Gemini, Messages, Responses},
     ir::{Choice, Content, Part, Request, Role, Tool, Turn},
@@ -395,7 +396,12 @@ fn claude_code_tools_and_round_trip_stream_and_whole() {
     );
 
     for stream in [true, false] {
-        let mut codec = Translation::new(Messages, Chat, "mimo-v2.6-flash-free", stream, "id", 1);
+        let mut codec = Translation::new(
+            Messages,
+            Chat,
+            ReplyMeta::new("mimo-v2.6-flash-free", "id", 1),
+            stream,
+        );
         let mut out = Vec::new();
         for chunk in sse_raw.as_bytes().chunks(7) {
             codec.read(Some(chunk), &mut out).unwrap();
@@ -451,7 +457,12 @@ fn codex_stubs_and_round_trip() {
         chat_sse_frame(text, None),
         chat_sse_frame(end["delta"].clone(), end["finish_reason"].as_str())
     );
-    let mut codec = Translation::new(Responses, Chat, "mimo-v2.6-flash-free", true, "id", 1);
+    let mut codec = Translation::new(
+        Responses,
+        Chat,
+        ReplyMeta::new("mimo-v2.6-flash-free", "id", 1),
+        true,
+    );
     let mut out = Vec::new();
     codec.read(Some(sse_raw.as_bytes()), &mut out).unwrap();
     assert!(codec.complete());
@@ -1229,7 +1240,12 @@ fn round_trip_translated_stream_for_messages_and_responses() {
         "{}data: [DONE]\n\n",
         chat_sse_frame(end["delta"].clone(), end["finish_reason"].as_str())
     );
-    let mut codec = Translation::new(Chat, Chat, "mimo-v2.6-flash-free", true, "id", 1);
+    let mut codec = Translation::new(
+        Chat,
+        Chat,
+        ReplyMeta::new("mimo-v2.6-flash-free", "id", 1),
+        true,
+    );
     let mut out = Vec::new();
     for b in sse_raw.as_bytes().chunks(3) {
         codec.read(Some(b), &mut out).unwrap();

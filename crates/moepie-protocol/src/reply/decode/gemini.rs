@@ -37,7 +37,15 @@ impl Decoder {
                 && !sig.is_empty()
                 && self.gemini.keep.as_ref().is_some_and(|keep| keep(sig));
             let id = signature::signed_id(&raw, sig, kept);
-            self.open(index as u64, "", &id, name(string(&f["name"])), out)?;
+            self.open(
+                index as u64,
+                super::ToolCall {
+                    key: "",
+                    id: &id,
+                    name: name(string(&f["name"])),
+                },
+                out,
+            )?;
             Self::arguments(index, &arguments(&f["args"]), out);
         } else if p["thought"] == true {
             if !t.is_empty() {

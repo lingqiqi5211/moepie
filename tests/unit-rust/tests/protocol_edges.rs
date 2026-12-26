@@ -1,4 +1,5 @@
 //! Edge cases that span request parsing, tool aliases and reply events.
+use moepie_protocol::reply::ReplyMeta;
 use moepie_protocol::{
     Protocol::{Chat, Responses},
     chat::{Reply, Request},
@@ -53,7 +54,8 @@ fn custom_and_namespaced_tools_restore_ids_and_stream_escaped_input() {
             .contains("start: word")
     );
     assert_eq!(sent["tool_choice"]["function"]["name"], "patch");
-    let mut t = Translation::new(Responses, Chat, "p/m", true, "id", 1).with_aliases(ir.aliases);
+    let mut t = Translation::new(Responses, Chat, ReplyMeta::new("p/m", "id", 1), true)
+        .with_aliases(ir.aliases);
     let first=t.push(&delta(json!({"tool_calls":[
         {"index":0,"id":"A","function":{"name":"patch","arguments":r#"{"nested":{"input":"ignore"},"input":"line"#}},
         {"index":1,"id":"B","function":{"name":flat,"arguments":"{}"}}]}))).unwrap();
@@ -119,8 +121,8 @@ fn client_tool_search_round_trips_definitions_and_call_objects() {
             c["messages"][2]["tool_calls"][0]["function"]["name"],
             "box__read"
         );
-        let mut t =
-            Translation::new(Responses, Chat, "p/m", stream, "id", 42).with_aliases(ir.aliases);
+        let mut t = Translation::new(Responses, Chat, ReplyMeta::new("p/m", "id", 42), stream)
+            .with_aliases(ir.aliases);
         let mut wire=t.push(&delta(json!({"tool_calls":[{"index":0,"id":"s2","function":{"name":"tool_search","arguments":"{\"query\":"}}]}))).unwrap();
         wire.extend(
             t.push(&delta(
@@ -156,7 +158,7 @@ fn client_tool_search_round_trips_definitions_and_call_objects() {
 
 #[test]
 fn initial_tool_placeholder_does_not_prefix_later_deltas() {
-    let mut t = Translation::new(Chat, Responses, "m", false, "id", 1);
+    let mut t = Translation::new(Chat, Responses, ReplyMeta::new("m", "id", 1), false);
     for e in [
         json!({"type":"response.output_item.added","item":{"type":"function_call","id":"a","name":"run","arguments":"{}"}}),
         json!({"type":"response.function_call_arguments.delta","item_id":"a","delta":"{\"n\":"}),
@@ -181,7 +183,7 @@ fn thinking_tags_cross_deltas_and_respect_markdown_and_explicit_reasoning() {
         let content = format!(" \n<{tag}>{thought}</{tag}>\r\nvisible");
         for split in content.char_indices().map(|(i, _)| i) {
             let (a, b) = content.split_at(split);
-            let mut t = Translation::new(Responses, Chat, "p/m", false, "id", 1);
+            let mut t = Translation::new(Responses, Chat, ReplyMeta::new("p/m", "id", 1), false);
             for piece in [a, b] {
                 assert!(t.push(&delta(json!({"content":piece}))).unwrap().is_empty());
             }
@@ -190,7 +192,7 @@ fn thinking_tags_cross_deltas_and_respect_markdown_and_explicit_reasoning() {
             assert_eq!(v["output"][1]["content"][0]["text"], "visible");
         }
     }
-    let mut t = Translation::new(Responses, Chat, "p/m", true, "id", 1);
+    let mut t = Translation::new(Responses, Chat, ReplyMeta::new("p/m", "id", 1), true);
     let bytes = t
         .push(&delta(
             json!({"reasoning":"earlier","content":"<think>literal"}),
@@ -208,7 +210,7 @@ fn snapshots_only_fill_items_without_prior_deltas() {
     let a = json!({"type":"message","id":"a","content":[{"text":"first"}]});
     let b = json!({"type":"message","id":"b","content":[{"text":"second"}]});
     let c = json!({"type":"message","id":"c","content":[{"text":"third"}]});
-    let mut t = Translation::new(Chat, Responses, "p/m", false, "id", 1);
+    let mut t = Translation::new(Chat, Responses, ReplyMeta::new("p/m", "id", 1), false);
     let mut reply = Vec::new();
     for event in [
         json!({"type":"response.output_text.delta","item_id":"a","output_index":0,"delta":"first"}),

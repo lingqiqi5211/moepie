@@ -15,12 +15,11 @@ pub fn chat_failure(out: &mut Vec<u8>, detail: &Value, done: bool) {
 pub(super) fn response_failure(
     out: &mut Vec<u8>,
     detail: &Value,
-    id: &str,
-    created: u64,
-    model: &str,
+    meta: super::ReplyMeta<'_>,
     next: u64,
     output: Vec<Value>,
 ) {
+    let super::ReplyMeta { model, id, created } = meta;
     let code = detail["code"].as_str().unwrap_or("server_error");
     let event = json!({"type": FAILED, "sequence_number": next, "response": {
         "id": id, "object": "response", "created_at": created, "model": model,

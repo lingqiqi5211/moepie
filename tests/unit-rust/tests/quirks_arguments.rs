@@ -1,3 +1,4 @@
+use moepie_protocol::reply::ReplyMeta;
 use moepie_protocol::{
     Protocol,
     Protocol::{Chat, Gemini, Messages, Responses},
@@ -10,7 +11,7 @@ use serde_json::{Value, json};
 fn translated_call_flushes_a_literal_backslash_but_discards_a_lone_cr() {
     let rules = Rules::new("relay.test", "", "glm-5.3-flash");
     for (tail, expected) in [("\\", "\\"), ("\\r", "")] {
-        let mut reply = Translation::new(Responses, Chat, "m", true, "id", 0)
+        let mut reply = Translation::new(Responses, Chat, ReplyMeta::new("m", "id", 0), true)
             .with_repairs(rules.repairs(Chat, b"{}"));
         let call = json!({"index":0,"id":"c","function":{"name":"run","arguments":format!("{{\"a\":\"x{tail}")}});
         let frame =
@@ -42,7 +43,7 @@ fn translated_calls_preserve_real_crlf_and_fix_whole_numbers_across_wires() {
             if client == wire {
                 continue;
             }
-            let mut reply = Translation::new(client, wire, "m", false, "id", 0)
+            let mut reply = Translation::new(client, wire, ReplyMeta::new("m", "id", 0), false)
                 .with_repairs(rules.repairs(wire, b"{}"));
             let bytes = reply.whole(data.to_string().as_bytes()).unwrap();
             let v: Value = serde_json::from_slice(&bytes).unwrap();
@@ -118,8 +119,8 @@ fn frames(bytes: &[u8]) -> impl Iterator<Item = Value> + '_ {
 fn translated_stream(client: Protocol, wire: Protocol, input: &str) -> Vec<u8> {
     let mut out = Vec::new();
     let rules = Rules::new("relay.test", "", "glm-5.3-flash");
-    let mut reply =
-        Translation::new(client, wire, "m", true, "id", 0).with_repairs(rules.repairs(wire, b"{}"));
+    let mut reply = Translation::new(client, wire, ReplyMeta::new("m", "id", 0), true)
+        .with_repairs(rules.repairs(wire, b"{}"));
     for byte in input.as_bytes() {
         reply
             .read(Some(std::slice::from_ref(byte)), &mut out)
@@ -248,7 +249,7 @@ fn gemini_wrapped_calls_repair_arguments_in_json_and_sse() {
     let rules = Rules::new("relay.test", "", "glm-5.3-flash");
     let raw = r#"{"response":{"candidates":[{"content":{"parts":[{"functionCall":{"name":"run","args":{"n":8.0,"line":"x\ry"}}}]},"finishReason":"STOP"}]}}"#;
     let fixed = r#"{"n":8,"line":"xy"}"#;
-    let mut reply = Translation::new(Responses, Gemini, "m", false, "id", 0)
+    let mut reply = Translation::new(Responses, Gemini, ReplyMeta::new("m", "id", 0), false)
         .with_repairs(rules.repairs(Gemini, b"{}"));
     let value: Value = serde_json::from_slice(&reply.whole(raw.as_bytes()).unwrap()).unwrap();
     assert_eq!(value["output"][0]["arguments"], fixed);

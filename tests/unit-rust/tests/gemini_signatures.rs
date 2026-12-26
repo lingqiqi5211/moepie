@@ -1,4 +1,5 @@
 use moepie_core::fs_store::Signatures;
+use moepie_protocol::reply::ReplyMeta;
 use moepie_protocol::signature::{key, signed_id, unsigned_id};
 use std::{
     fs::{self, File},
@@ -82,8 +83,13 @@ fn atomic_write_failure_inlines_the_signature_in_the_reply() {
             .unwrap()
     };
     let store = Signatures::new(&parent);
-    let mut codec = Translation::new(Protocol::Chat, Protocol::Gemini, "m", false, "local", 1)
-        .with_signature_sink(move |s| store.keep(&key(s), s));
+    let mut codec = Translation::new(
+        Protocol::Chat,
+        Protocol::Gemini,
+        ReplyMeta::new("m", "local", 1),
+        false,
+    )
+    .with_signature_sink(move |s| store.keep(&key(s), s));
     let data = serde_json::json!({"candidates":[{"content":{"parts":[{"functionCall":{"id":"id","name":"f","args":{}},"thoughtSignature":sig}]},"finishReason":"STOP"}]});
     let raw = codec.whole(data.to_string().as_bytes()).unwrap();
     #[cfg(windows)]

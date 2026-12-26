@@ -15,6 +15,7 @@ use moepie_core::{
     clock::{Clock, SystemClock},
     providers::Provider,
 };
+use moepie_protocol::reply::ReplyMeta;
 use moepie_protocol::{
     Protocol,
     chat::Reply,
@@ -71,10 +72,11 @@ impl Codec {
         let (id, created) = identity();
         let names = match tools {
             Tools::Cross(names, aliases) => {
-                let mut t = Translation::new(client, dest, model, stream, &id, created)
-                    .with_repairs(repairs)
-                    .with_tools(names, &id)
-                    .with_aliases(aliases);
+                let mut t =
+                    Translation::new(client, dest, ReplyMeta::new(model, &id, created), stream)
+                        .with_repairs(repairs)
+                        .with_tools(names, &id)
+                        .with_aliases(aliases);
                 if let Some(zen_free) = zen_free {
                     t = t.with_zen_free(zen_free);
                 }

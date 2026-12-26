@@ -1,3 +1,4 @@
+use moepie_protocol::reply::ReplyMeta;
 use moepie_protocol::{
     Protocol::{self, Chat, Responses},
     chat::Reply,
@@ -9,10 +10,8 @@ fn codec(client: Protocol, stream: bool) -> Translation {
     Translation::new(
         client,
         if client == Chat { Responses } else { Chat },
-        "p/real",
+        ReplyMeta::new("p/real", "unique", 1234),
         stream,
-        "unique",
-        1234,
     )
 }
 fn value(bytes: &[u8]) -> Value {

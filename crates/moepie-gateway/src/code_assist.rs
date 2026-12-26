@@ -5,6 +5,7 @@ use crate::{
     plan::Candidate,
 };
 use axum::http::{HeaderValue, Method};
+use moepie_protocol::reply::ReplyMeta;
 use moepie_protocol::{
     Protocol, ir,
     quirks::code_assist::{self, Account},
@@ -126,7 +127,12 @@ impl Reply {
     pub fn new(client: Protocol, model: &str, stream: bool, id: &str, created: u64) -> Self {
         Self {
             decoder: code_assist::Reply::new(client, id),
-            client: reply::Translation::new(client, Protocol::Gemini, model, stream, id, created),
+            client: reply::Translation::new(
+                client,
+                Protocol::Gemini,
+                ReplyMeta::new(model, id, created),
+                stream,
+            ),
             inherit_model: model.is_empty(),
         }
     }

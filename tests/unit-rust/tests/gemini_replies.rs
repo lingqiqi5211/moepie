@@ -1,3 +1,4 @@
+use moepie_protocol::reply::ReplyMeta;
 use moepie_protocol::{
     Protocol::{self, *},
     reply::{Error, Translation},
@@ -5,7 +6,12 @@ use moepie_protocol::{
 use serde_json::{Value, json};
 
 fn reply(client: Protocol, stream: bool) -> Translation {
-    Translation::new(client, Gemini, "visible", stream, "local", 7)
+    Translation::new(
+        client,
+        Gemini,
+        ReplyMeta::new("visible", "local", 7),
+        stream,
+    )
 }
 const BODY: &str = r#"{"responseId":"rx","candidates":[{"content":{"parts":[{"thought":true,"text":"think","thoughtSignature":"private"},{"thought":true,"inlineData":{"data":"draft"}},{"text":"答","thoughtSignature":"text-signature"},{"inlineData":{"mimeType":"image/png","data":"YQ=="}},{"functionCall":{"name":"default_api._x_7a","id":"c","args":{"z":1.50,"a":9223372036854775808123}},"thoughtSignature":"c2ln"}]},"groundingMetadata":{"webSearchQueries":["a","b"],"groundingChunks":[{"web":{"uri":"https://a.invalid","title":"A"}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":8,"cachedContentTokenCount":3,"candidatesTokenCount":4,"thoughtsTokenCount":2}}"#;
 
@@ -197,7 +203,7 @@ fn image_and_search_from_each_upstream() {
         ),
     ] {
         for stream in [false, true] {
-            let mut c = Translation::new(Gemini, src, "m", stream, "local", 7);
+            let mut c = Translation::new(Gemini, src, ReplyMeta::new("m", "local", 7), stream);
             let out = String::from_utf8(c.whole(obj.to_string().as_bytes()).unwrap()).unwrap();
             assert_eq!(out.matches("AQID").count(), 1, "{out}");
             assert_eq!(out.matches("image/png").count(), 1);
@@ -263,7 +269,7 @@ fn separate_text_signature_and_late_usage_survive_parallel_calls() {
 fn search_grounding_deduplicates_by_url() {
     let v = json!({"output":[{"type":"web_search_call","action":{"query":"a; b","sources":[{"url":"https://a.invalid","title":"A"},{"url":"https://a.invalid"},{"url":"https://b.invalid"}]}}]});
     for stream in [true, false] {
-        let mut t = Translation::new(Gemini, Responses, "m", stream, "local", 7);
+        let mut t = Translation::new(Gemini, Responses, ReplyMeta::new("m", "local", 7), stream);
         let bytes = t.whole(v.to_string().as_bytes()).unwrap();
         let s = String::from_utf8(bytes).unwrap();
         let v: Value =

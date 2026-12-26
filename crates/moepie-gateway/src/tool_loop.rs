@@ -1,4 +1,5 @@
 //! Inspect only the conversation tail, before planning. Route local replies through the codecs.
+use moepie_protocol::reply::ReplyMeta;
 use moepie_protocol::{
     Protocol,
     ir::{Content, Part, Request, Role, Turn},
@@ -351,7 +352,12 @@ impl Loop {
         let id = format!("msg_magpie_{created}");
         let local = json!({"id":id,"object":"chat.completion","model":model,"created":created,
             "choices":[{"index":0,"message":{"role":"assistant","content":notice},"finish_reason":"stop"}]});
-        reply::Translation::new(protocol, Protocol::Chat, model, stream, &id, created)
-            .whole(local.to_string().as_bytes())
+        reply::Translation::new(
+            protocol,
+            Protocol::Chat,
+            ReplyMeta::new(model, &id, created),
+            stream,
+        )
+        .whole(local.to_string().as_bytes())
     }
 }

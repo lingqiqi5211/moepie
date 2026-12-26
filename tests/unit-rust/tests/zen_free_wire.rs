@@ -22,6 +22,7 @@ use moepie_gateway::{
     Gateway, Services,
     live::{Frame, Generation, Network, NetworkError},
 };
+use moepie_protocol::reply::ReplyMeta;
 use moepie_protocol::{
     Protocol::{self, Chat, Gemini, Messages, Responses},
     quirks::{
@@ -2072,7 +2073,8 @@ fn resumed_zen_drops_pending_shell_but_keeps_binding() {
     // Also finish with plain text so any leftover shell would be flushed.
     for tool in [false, true] {
         let zen = Events::new(std::slice::from_ref(&bash), &[("shell", Some("Bash"))]).unwrap();
-        let mut codec = Translation::new(Chat, Chat, "m", true, "id", 1).with_zen_free(zen);
+        let mut codec =
+            Translation::new(Chat, Chat, ReplyMeta::new("m", "id", 1), true).with_zen_free(zen);
         let mut out = Vec::new();
         codec
             .read_filtered(
@@ -2235,8 +2237,13 @@ fn zen_free_events_filter_handles_stream_interleaving_and_cut() {
     };
     let plan = rules.prepare_zen_free(&mut req, Chat, &ctx).unwrap();
     let events = plan.events(&original).unwrap();
-    let mut codec =
-        Translation::new(Chat, Chat, "mimo-v2.6-flash-free", true, "id", 1).with_zen_free(events);
+    let mut codec = Translation::new(
+        Chat,
+        Chat,
+        ReplyMeta::new("mimo-v2.6-flash-free", "id", 1),
+        true,
+    )
+    .with_zen_free(events);
     let mut out = Vec::new();
     // Interleaved shell (index 0) and read (index 1), cut before shell JSON closes.
     let sse = concat!(

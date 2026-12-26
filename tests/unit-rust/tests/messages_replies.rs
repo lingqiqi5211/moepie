@@ -1,4 +1,5 @@
 //! Reply tests compare the bytes seen by a client, including object arguments.
+use moepie_protocol::reply::ReplyMeta;
 use moepie_protocol::{
     Protocol::{self, Chat, Messages, Responses},
     reply::{self, Translation},
@@ -7,7 +8,7 @@ use serde_json::{Value, json};
 
 const EXACT: &str = r#"{"n":12345678901234567890123,"z":1.50,"a":1}"#;
 fn codec(client: Protocol, upstream: Protocol, stream: bool) -> Translation {
-    Translation::new(client, upstream, "a/m", stream, "new", 42)
+    Translation::new(client, upstream, ReplyMeta::new("a/m", "new", 42), stream)
 }
 fn data(v: Value) -> String {
     format!("data:{v}\r\n\r\n")

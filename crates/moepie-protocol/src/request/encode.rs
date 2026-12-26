@@ -104,33 +104,22 @@ pub(crate) fn plain(parts: &[Part]) -> String {
     text
 }
 
-fn media(part: &Part, chat: bool, assistant: bool) -> Option<Value> {
+fn media(part: &Part, chat: bool, role: Role) -> Option<Value> {
+    let kind = if chat {
+        "text"
+    } else if role == Role::Assistant {
+        "output_text"
+    } else {
+        "input_text"
+    };
     match &part.content {
-        Content::Text(t) => {
-            let kind = if chat {
-                "text"
-            } else if assistant {
-                "output_text"
-            } else {
-                "input_text"
-            };
-            Some(json!({"type":kind,"text":t}))
-        }
+        Content::Text(t) => Some(json!({"type":kind,"text":t})),
         Content::File {
             media_type,
             file_id,
             ..
-        } => {
-            let kind = if chat {
-                "text"
-            } else if assistant {
-                "output_text"
-            } else {
-                "input_text"
-            };
-            Some(json!({"type":kind,"text":attachment(media_type, file_id)}))
-        }
-        Content::Image { url, detail } if !assistant => {
+        } => Some(json!({"type":kind,"text":attachment(media_type, file_id)})),
+        Content::Image { url, detail } if role != Role::Assistant => {
             if chat {
                 let mut im = json!({"url":url});
                 match detail.as_str() {
@@ -156,7 +145,12 @@ fn content(parts: &[Part], chat: bool) -> Value {
         .iter()
         .any(|p| matches!(p.content, Content::Image { .. }))
     {
-        Value::Array(parts.iter().filter_map(|p| media(p, chat, false)).collect())
+        Value::Array(
+            parts
+                .iter()
+                .filter_map(|p| media(p, chat, Role::User))
+                .collect(),
+        )
     } else {
         plain(parts).into()
     }
@@ -181,7 +175,7 @@ fn responses_input(req: &Request, replay: bool) -> Vec<Value> {
             out.push(json!({"type":"message","role":role,"content":std::mem::take(parts)}));
         };
         for (j, part) in turn.parts.iter().enumerate() {
-            if let Some(item) = media(part, false, assistant) {
+            if let Some(item) = media(part, false, turn.role) {
                 if !assistant && parts.is_empty() {
                     missing(&mut out, &mut pending);
                 }
@@ -332,7 +326,7 @@ fn chat_results(out: &mut Vec<Value>, pending: &mut Vec<String>, parts: &[Part])
             let media: Vec<_> = parts
                 .iter()
                 .filter(|p| matches!(p.content, Content::Image { .. }))
-                .filter_map(|p| media(p, true, false))
+                .filter_map(|p| media(p, true, Role::User))
                 .collect();
             if !media.is_empty() {
                 if !result.is_empty() {
@@ -378,7 +372,7 @@ fn chat_results(out: &mut Vec<Value>, pending: &mut Vec<String>, parts: &[Part])
         }
     }
     if !images.is_empty() {
-        images.extend(parts.iter().filter_map(|p| media(p, true, false)));
+        images.extend(parts.iter().filter_map(|p| media(p, true, Role::User)));
         out.push(json!({"role":"user","content":images}));
         return parts
             .iter()

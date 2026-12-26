@@ -1,3 +1,4 @@
+use moepie_protocol::reply::ReplyMeta;
 use moepie_protocol::{Protocol, reply::Written, textcalls::Names};
 use serde_json::{Value, json};
 
@@ -350,7 +351,7 @@ fn cutoff_requires_complete_delimiters_in_native_and_translated_replies() {
                 Responses => json!({"type":"response.incomplete","response":v}),
             };
             out += &send(&mut r, &frame(&end), true);
-            let mut t = Translation::new(Chat, p, "m", false, "turn", 0)
+            let mut t = Translation::new(Chat, p, ReplyMeta::new("m", "turn", 0), false)
                 .with_tools(Names::new(["run"]), "turn");
             let translated: Value = serde_json::from_slice(&t.whole(&input).unwrap()).unwrap();
             let choice = &translated["choices"][0];
@@ -476,7 +477,7 @@ fn nothing_follows_a_native_chat_call_for_spaces_or_a_dsml_close() {
         assert_eq!(events.len(), 2, "{out}");
         assert_eq!(events[0]["choices"][0]["delta"]["tool_calls"][0], call);
         for client in [Responses, Messages, Gemini] {
-            let mut t = Translation::new(client, Chat, "m", true, "turn", 0)
+            let mut t = Translation::new(client, Chat, ReplyMeta::new("m", "turn", 0), true)
                 .with_tools(Names::new(["run"]), "turn");
             let out = String::from_utf8(t.push(raw.as_bytes()).unwrap()).unwrap();
             let events = rows(&out);
@@ -629,8 +630,13 @@ fn dsml_arguments_reach_messages_with_their_original_types() {
     ) + &frame(&json!({"choices":[{"delta":{},"finish_reason":"stop"}]}))
         + "data: [DONE]\n\n";
     for stream in [false, true] {
-        let mut t = Translation::new(Protocol::Messages, Protocol::Chat, "m", stream, "turn", 0)
-            .with_tools(Names::new(["run"]), "turn");
+        let mut t = Translation::new(
+            Protocol::Messages,
+            Protocol::Chat,
+            ReplyMeta::new("m", "turn", 0),
+            stream,
+        )
+        .with_tools(Names::new(["run"]), "turn");
         let out = String::from_utf8(t.push(raw.as_bytes()).unwrap()).unwrap();
         assert!(
             out.contains("Running it.")
@@ -699,10 +705,8 @@ fn unoffered_glm_and_invoke_stay_visible_and_invented_results_do_not() {
     let mut t = moepie_protocol::reply::Translation::new(
         Protocol::Responses,
         Protocol::Chat,
-        "m",
+        ReplyMeta::new("m", "t", 0),
         true,
-        "t",
-        0,
     )
     .with_tools(Names::new(["run"]), "t");
     let translated =

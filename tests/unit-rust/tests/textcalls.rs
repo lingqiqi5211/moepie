@@ -1,3 +1,4 @@
+use moepie_protocol::reply::ReplyMeta;
 use moepie_protocol::{
     Protocol,
     ir::Content,
@@ -433,8 +434,13 @@ fn pseudo_history_requires_a_repeated_result_in_an_assistant_text_turn() {
 
 #[test]
 fn translated_marker_is_released_on_reset_before_the_failure() {
-    let mut t = Translation::new(Protocol::Messages, Protocol::Chat, "m", true, "abc", 0)
-        .with_tools(Names::new(["run"]), "abc");
+    let mut t = Translation::new(
+        Protocol::Messages,
+        Protocol::Chat,
+        ReplyMeta::new("m", "abc", 0),
+        true,
+    )
+    .with_tools(Names::new(["run"]), "abc");
     let data = json!({"choices":[{"delta":{"content":"prefix<tool_call>run"}}]});
     let mut out = t.push(format!("data: {data}\n\n").as_bytes()).unwrap();
     let first = String::from_utf8(out.clone()).unwrap();

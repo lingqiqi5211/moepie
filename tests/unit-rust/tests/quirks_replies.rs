@@ -1,3 +1,4 @@
+use moepie_protocol::reply::ReplyMeta;
 use moepie_protocol::{
     Protocol::*,
     chat::Reply,
@@ -97,7 +98,7 @@ fn tool_arguments_cross_chat_messages_and_translated_responses() {
         native["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"],
         FIXED
     );
-    let mut t = Translation::new(Responses, Chat, "m", false, "id", 0)
+    let mut t = Translation::new(Responses, Chat, ReplyMeta::new("m", "id", 0), false)
         .with_repairs(rules.repairs(Chat, b"{}"));
     let made: Value = serde_json::from_slice(&t.whole(whole.as_bytes()).unwrap()).unwrap();
     assert_eq!(made["output"][0]["arguments"], FIXED);
@@ -204,7 +205,7 @@ fn translated_and_whole_reasoning_emit_a_single_summary() {
     let foreign = json!({"output":[{"id":"r","type":"reasoning","content":[{"type":"reasoning_text","text":"once"}],"encrypted_content":"foreign"}]});
     let raw = native("m").whole(foreign.to_string().as_bytes()).unwrap();
     let chat = json!({"choices":[{"message":{"reasoning_content":"once","content":"answer"},"finish_reason":"stop"}]});
-    let translated = Translation::new(Responses, Chat, "m", false, "id", 0)
+    let translated = Translation::new(Responses, Chat, ReplyMeta::new("m", "id", 0), false)
         .whole(chat.to_string().as_bytes())
         .unwrap();
     for data in [raw, translated] {
@@ -245,7 +246,7 @@ fn gemini_chat_only_fills_a_lost_stop_after_final_usage() {
                     .chunks(1)
                     .try_for_each(|b| r.read(Some(b), &mut out))
                     .and_then(|_| r.read(None, &mut out));
-                let mut t = Translation::new(Messages, Chat, "m", false, "id", 0)
+                let mut t = Translation::new(Messages, Chat, ReplyMeta::new("m", "id", 0), false)
                     .with_repairs(rules.repairs(Chat, b"{}"));
                 let mut translated = vec![];
                 let other = t

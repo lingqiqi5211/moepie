@@ -50,7 +50,15 @@ impl Decoder {
             "redacted_thinking" => out.push(Event::Redacted(opaque(b.to_string()))),
             "tool_use" => {
                 let id = string(&b["id"]);
-                let i = self.open(slot, id, id, string(&b["name"]), out)?;
+                let i = self.open(
+                    slot,
+                    super::ToolCall {
+                        key: id,
+                        id,
+                        name: string(&b["name"]),
+                    },
+                    out,
+                )?;
                 if let Some(input) = b["input"]
                     .as_str()
                     .filter(|s| !s.trim_matches(['{', '}']).trim().is_empty())

@@ -54,7 +54,7 @@ pub(super) fn turns(v: Value, raw: Option<&RawValue>) -> Result<Vec<Turn>, Strin
             (Some("user"), _) | (None, "user_input") => "user",
             (Some(s), _) => return Err(format!("{at}: unknown role {s:?}")),
             _ => {
-                block(&mut out, item, raw, &at, None, false)?;
+                block(&mut out, item, raw, &at, BlockRole::default())?;
                 continue;
             }
         };
@@ -72,7 +72,16 @@ pub(super) fn turns(v: Value, raw: Option<&RawValue>) -> Result<Vec<Turn>, Strin
                     if !b.is_object() {
                         return Err(format!("{path}: expected an object"));
                     }
-                    block(&mut out, b, raw, &path, Some(target), role.is_some())?;
+                    block(
+                        &mut out,
+                        b,
+                        raw,
+                        &path,
+                        BlockRole {
+                            target: Some(target),
+                            explicit: role.is_some(),
+                        },
+                    )?;
                 }
             }
             _ => return Err(format!("{at}.content: expected a string or a list")),
@@ -84,16 +93,21 @@ pub(super) fn turns(v: Value, raw: Option<&RawValue>) -> Result<Vec<Turn>, Strin
     Ok(out)
 }
 
+#[derive(Default)]
+struct BlockRole {
+    target: Option<&'static str>,
+    explicit: bool,
+}
+
 fn block(
     out: &mut Vec<Turn>,
     b: &Value,
     raw: &RawValue,
     at: &str,
-    role: Option<&'static str>,
-    turn: bool,
+    role: BlockRole,
 ) -> Result<(), String> {
-    let user = role.unwrap_or("user");
-    let model = role.unwrap_or("model");
+    let user = role.target.unwrap_or("user");
+    let model = role.target.unwrap_or("model");
     match string(&b["type"]) {
         "text" => {
             if let Some(t) = nonempty(&b["text"]) {
@@ -157,7 +171,7 @@ fn block(
             let response = result(b, fields.get("result").copied(), at)?;
             push(
                 out,
-                if turn { "user" } else { user },
+                if role.explicit { "user" } else { user },
                 std::collections::BTreeMap::from([("functionResponse", response)]),
             );
         }

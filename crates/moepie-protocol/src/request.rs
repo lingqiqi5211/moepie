@@ -151,7 +151,14 @@ fn decode(source: Protocol, mut v: Value, function_turns: bool) -> Option<Reques
                         }
                         continue;
                     }
-                    responses_item(&mut request, item, replied, interrupted && !function_turns)?;
+                    responses_item(
+                        &mut request,
+                        item,
+                        ResponseHistory {
+                            replied,
+                            interrupted: interrupted && !function_turns,
+                        },
+                    )?;
                     replied |= item["role"] == "assistant"
                         || matches!(
                             string(&item["type"]),
@@ -410,7 +417,16 @@ fn chat_turn(req: &mut Request, m: &Value, interrupted: bool) -> Option<()> {
     Some(())
 }
 
-fn responses_item(req: &mut Request, item: &Value, replied: bool, interrupted: bool) -> Option<()> {
+struct ResponseHistory {
+    replied: bool,
+    interrupted: bool,
+}
+
+fn responses_item(req: &mut Request, item: &Value, history: ResponseHistory) -> Option<()> {
+    let ResponseHistory {
+        replied,
+        interrupted,
+    } = history;
     match string(&item["type"]) {
         "message" | "" => match item["role"].as_str()? {
             "system" | "developer" => req.instruction(&item["content"], replied),

@@ -3,6 +3,7 @@
 use super::*;
 use axum::body::{Bytes, to_bytes};
 use futures_util::{StreamExt, stream};
+use moepie_protocol::reply::ReplyMeta;
 use moepie_protocol::reply::Translation;
 use tokio::sync::mpsc::Receiver;
 
@@ -81,7 +82,7 @@ async fn failure(client: Protocol, model: &str, response: Response) -> Body {
         .unwrap_or_else(|| serde_json::json!({"message":"upstream request failed","code":status}));
     let mut out = Vec::new();
     let (id, created) = crate::translate::identity();
-    let mut reply = Translation::new(client, client, model, true, &id, created);
+    let mut reply = Translation::new(client, client, ReplyMeta::new(model, &id, created), true);
     // No provider frame has reached the client yet. The initial Chat chunk
     // and message_start both identify the requested model, even on failure.
     if matches!(client, Protocol::Chat | Protocol::Messages) {

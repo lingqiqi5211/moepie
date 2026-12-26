@@ -338,9 +338,7 @@ impl Encoder {
             super::failure::response_failure(
                 out,
                 detail,
-                &self.id,
-                self.created,
-                &self.model,
+                super::ReplyMeta::new(&self.model, &self.id, self.created),
                 self.seq,
                 output,
             );

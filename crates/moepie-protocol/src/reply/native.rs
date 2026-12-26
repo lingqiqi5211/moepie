@@ -117,9 +117,7 @@ impl Responses {
         super::failure::response_failure(
             out,
             detail,
-            &self.id,
-            self.created,
-            &model,
+            super::ReplyMeta::new(&model, &self.id, self.created),
             self.next,
             Vec::new(),
         );

@@ -40,6 +40,19 @@ pub enum Error {
     Limit,
 }
 
+/// Client-facing model and fallback identity for an upstream reply.
+pub struct ReplyMeta<'a> {
+    model: &'a str,
+    id: &'a str,
+    created: u64,
+}
+
+impl<'a> ReplyMeta<'a> {
+    pub fn new(model: &'a str, id: &'a str, created: u64) -> Self {
+        Self { model, id, created }
+    }
+}
+
 pub struct Translation {
     frames: sse::Frames,
     decoder: Decoder,
@@ -50,14 +63,8 @@ pub struct Translation {
 
 impl Translation {
     /// The gateway supplies a request-unique fallback ID and creation time.
-    pub fn new(
-        client: Protocol,
-        upstream: Protocol,
-        model: &str,
-        stream: bool,
-        id: &str,
-        created: u64,
-    ) -> Self {
+    pub fn new(client: Protocol, upstream: Protocol, meta: ReplyMeta<'_>, stream: bool) -> Self {
+        let ReplyMeta { model, id, created } = meta;
         Self {
             frames: sse::Frames::default(),
             decoder: Decoder::new(upstream, client, id),

@@ -1,3 +1,4 @@
+use moepie_protocol::reply::ReplyMeta;
 use moepie_protocol::{
     Protocol::{Chat, Gemini, Messages, Responses},
     ir::Tool,
@@ -259,7 +260,7 @@ fn missing_only_does_not_fabricate_calls_or_success() {
 }
 
 fn translated(last: Value, stream: bool) -> Vec<u8> {
-    let mut codec = Translation::new(Chat, Chat, "m", stream, "id", 1);
+    let mut codec = Translation::new(Chat, Chat, ReplyMeta::new("m", "id", 1), stream);
     let frame = json!({"choices":[last]});
     let raw = format!("data: {frame}\r\n\r\ndata: [DONE]\r\n\r\n");
     let mut out = Vec::new();
@@ -304,7 +305,7 @@ fn chat_stream_and_whole_preserve_the_same_call() {
     assert_eq!(name, "Bash");
     assert_eq!(args, f["arguments"]);
     for client in [Messages, Responses, Gemini] {
-        let mut codec = Translation::new(client, Chat, "m", false, "id", 1);
+        let mut codec = Translation::new(client, Chat, ReplyMeta::new("m", "id", 1), false);
         let bytes = codec.whole(&serde_json::to_vec(&whole).unwrap()).unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         let tool = match client {
@@ -364,7 +365,7 @@ fn cut_releases_incomplete_shell_json_without_a_terminal() {
         last["delta"]["tool_calls"][0]["function"],
         json!({"name":"Bash","arguments":raw})
     );
-    let mut codec = Translation::new(Chat, Chat, "m", true, "id", 1);
+    let mut codec = Translation::new(Chat, Chat, ReplyMeta::new("m", "id", 1), true);
     let mut out = Vec::new();
     let frame = json!({"choices":[last]});
     codec
