@@ -1,0 +1,152 @@
+use super::{
+    Context, invalid,
+    providers::{self, error},
+    safe,
+};
+use crate::{failure, output};
+use moepie_core::{
+    catalog::{Fetcher, LiveCache, MetadataCache},
+    providers::{ProviderSet, ProviderSettings as Provider, ProviderStore, probe::Probe},
+};
+use std::{io, time::Duration};
+
+fn runtime() -> io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+}
+fn unavailable() -> io::Error {
+    failure(1, "Could not refresh the provider's model list")
+}
+fn pull(ctx: &Context<'_>, p: &Provider, secs: u64) -> io::Result<String> {
+    let frame = ctx.frame()?;
+    let row = frame
+        .generation
+        .providers
+        .get(&p.id)
+        .filter(|row| row.revision() == p.revision())
+        .ok_or_else(unavailable)?;
+    let dir = ctx.root.join("v2");
+    let cache = LiveCache::new(&dir, &p.id);
+    let db = MetadataCache::new(&dir)
+        .load()
+        .map_err(|_| unavailable())?
+        .metadata;
+    let previous = cache.load().map_err(|_| unavailable())?.map(|v| v.value);
+    let fetcher = Fetcher::new(frame.connections.clients.as_ref());
+    let result = runtime()?
+        .block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(secs),
+                fetcher.fetch(row, &db, previous.as_deref(), ctx.now),
+            )
+            .await
+        })
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?;
+    let file = providers::file(ctx)?;
+    if file
+        .snapshot()
+        .get(&p.id)
+        .is_none_or(|v| v.revision() != p.revision())
+    {
+        return Err(failure(1, "Provider changed while fetching models"));
+    }
+    cache
+        .store(result.live.clone())
+        .map_err(|_| unavailable())?;
+    result
+        .apply(
+            &file,
+            p,
+            previous.as_deref(),
+            &frame.generation.settings.preferences,
+            &db,
+        )
+        .map_err(error)?;
+    let host = [
+        &p.endpoints.chat,
+        &p.endpoints.responses,
+        &p.endpoints.anthropic,
+        &p.endpoints.gemini,
+        &p.decide,
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|s| url::Url::parse(s).ok()?.host_str().map(str::to_owned))
+    .unwrap_or_else(|| p.id.clone());
+    Ok(format!(
+        "✓ {} models from {host}\n",
+        result.live.models.len()
+    ))
+}
+pub(super) fn announce(ctx: &Context<'_>, p: &Provider) -> String {
+    match pull(ctx, p, 15) {
+        Ok(text) => text,
+        Err(_) => "! Provider saved. Could not fetch the model list.\n".into(),
+    }
+}
+pub(super) fn refresh(ctx: &Context<'_>, p: &Provider) -> io::Result<String> {
+    let text = pull(ctx, p, 30)?;
+    let set = ctx.providers()?;
+    Ok(text + &providers::show(set.get(&p.id).ok_or_else(unavailable)?))
+}
+pub(super) fn test(ctx: &Context<'_>, set: &ProviderSet, args: &[String]) -> io::Result<String> {
+    let mut client = "";
+    let mut args = args.iter();
+    let mut words = Vec::new();
+    while let Some(arg) = args.next() {
+        if arg == "--as" {
+            client = args.next().ok_or_else(invalid)?;
+        } else if let Some(v) = arg.strip_prefix("--as=") {
+            client = v;
+        } else if arg.starts_with("--") {
+            return Err(invalid());
+        } else {
+            words.push(arg.clone());
+        }
+    }
+    if !matches!(client, "" | "codex" | "claude-code") {
+        return Err(invalid());
+    }
+    let (id, models) = words.split_first().ok_or_else(invalid)?;
+    let p = providers::lookup(set, id)?;
+    let frame = ctx.frame()?;
+    let probe = Probe {
+        http: frame.connections.clients.as_ref(),
+        vertex: &frame.connections.vertex,
+        catalog: &frame.generation.catalog,
+        groups: &frame.generation.groups,
+        now: ctx.now,
+    };
+    let wait = Duration::from_secs(if models.is_empty() { 30 } else { 90 });
+    let rows = runtime()?
+        .block_on(async { tokio::time::timeout(wait, probe.test(p, client, models)).await })
+        .map_err(|_| failure(1, "Provider test timed out"))?;
+    let mut text = String::new();
+    let mut ok = !rows.is_empty();
+    for row in rows {
+        let protocol = row
+            .protocol
+            .map_or_else(|| "unknown".into(), |api| format!("{api:?}"));
+        if row.available {
+            text.push_str(&format!(
+                "  ✓ {protocol:<10} {} ms · {}\n",
+                row.elapsed.as_millis(),
+                safe(&row.model)
+            ));
+        } else {
+            ok = false;
+            let status = row
+                .status
+                .map_or_else(|| "unavailable".into(), |s| s.to_string());
+            text.push_str(&format!("  ✗ {protocol:<10} {status}\n"));
+        }
+    }
+    let text = providers::redact(p, text);
+    if !ok {
+        output(text)?;
+        return Err(failure(1, "Provider test failed"));
+    }
+    Ok(text)
+}

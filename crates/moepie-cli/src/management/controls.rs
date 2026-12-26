@@ -1,0 +1,246 @@
+use super::{
+    Context, duration,
+    fields::{get, put},
+    invalid,
+    providers::error,
+    safe,
+};
+use crate::failure;
+use moepie_core::{
+    budget::{Account, Limit, Limits, Scope},
+    catalog::{Discovery, refresh_interval},
+    clock::TimeZone,
+    outage::next_reset,
+    providers::ProviderSettings as Provider,
+    usage::{SqliteLedger, UsageView},
+};
+use serde_json::{Value, json};
+use std::io;
+
+fn num(s: &str, max: u32) -> io::Result<u32> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "off" | "none" | "no" | "-" => Ok(0),
+        s => s
+            .parse()
+            .ok()
+            .filter(|n: &u32| *n <= max)
+            .ok_or_else(invalid),
+    }
+}
+fn rest(s: &str) -> io::Result<i32> {
+    let n = match s {
+        "default" | "off" | "none" | "-" => 0,
+        v if v.ends_with('d') => num(&v[..v.len() - 1], 8)? * 1440,
+        v if v.parse::<u32>().is_ok() => num(v, 11520)?,
+        v => {
+            let mins = duration(v)?.as_secs() / 60;
+            if !(1..=11520).contains(&mins) {
+                return Err(invalid());
+            }
+            mins as u32
+        }
+    };
+    Ok(n as i32)
+}
+fn timing(ctx: &Context<'_>, p: &mut Provider, cmd: &str, values: &[&str]) -> io::Result<String> {
+    let field = match cmd {
+        "queue" => "queueLimit",
+        "rpm" => "maxRPM",
+        "at-once" | "accounts-at-once" => "maxAccounts",
+        "rest-cap" => "restCap",
+        "quota-rest" => "quotaRest",
+        _ => return Err(invalid()),
+    };
+    let m = &mut p.routing;
+    let words = match (cmd, values) {
+        ("quota-rest", ["until" | "at", t]) => std::slice::from_ref(t),
+        _ => values,
+    };
+    match (field, words) {
+        (_, []) => (),
+        ("queueLimit", [s] | [s, _]) => {
+            put(m, field, json!(num(s, 10000)?))?;
+            if let Some(wait) = words.get(1) {
+                put(m, "queueWait", json!(num(wait, 3600)?))?;
+            }
+        }
+        ("maxAccounts", ["plugin" | "default"]) => {
+            m.remove(field);
+        }
+        ("maxAccounts", [s]) => put(m, field, json!(num(s, 1000)?))?,
+        ("maxRPM", [s]) => put(m, field, json!(num(s, 10000)?))?,
+        ("restCap", ["off" | "never" | "no"]) => put(m, field, json!(-1))?,
+        ("restCap", [s]) => put(m, field, json!(rest(s)?))?,
+        ("quotaRest", [s]) if s.contains(':') => {
+            next_reset(s, ctx.now, &TimeZone::system()).ok_or_else(invalid)?;
+            m.remove(field);
+            put(m, "quotaResetAt", json!(s))?;
+        }
+        ("quotaRest", [s]) => {
+            m.remove("quotaResetAt");
+            put(m, field, json!(rest(s)?))?;
+        }
+        _ => return Err(invalid()),
+    }
+    let mut text = get(m, field).map_or_else(|| "default".into(), |v| v.to_string());
+    if cmd == "queue" {
+        text.push_str(&format!(
+            ", wait {}s",
+            get(m, "queueWait").unwrap_or(json!(0))
+        ));
+    }
+    if cmd == "quota-rest"
+        && let Some(Value::String(time)) = get(m, "quotaResetAt")
+    {
+        text = format!("until {time}");
+    }
+    Ok(text)
+}
+fn spend(period: &str, amount: &str) -> io::Result<(&'static str, Option<f64>)> {
+    let period = match period.to_ascii_lowercase().as_str() {
+        "day" | "daily" | "a-day" | "per-day" => "day",
+        "week" | "weekly" | "a-week" | "per-week" => "week",
+        "month" | "monthly" | "a-month" | "per-month" => "month",
+        _ => return Err(invalid()),
+    };
+    let s = amount.trim().to_ascii_lowercase();
+    if matches!(s.as_str(), "off" | "none" | "no" | "-") {
+        return Ok((period, None));
+    }
+    if s.starts_with(['¥', '￥'])
+        || ["cny", "rmb", "元", "yuan"]
+            .iter()
+            .any(|a| s.ends_with(a) || s.starts_with(a))
+    {
+        return Err(failure(
+            1,
+            "No exchange rate has been learned yet. Set the budget in USD.",
+        ));
+    }
+    let n = s
+        .trim_start_matches('$')
+        .trim_end_matches("usd")
+        .trim()
+        .replace(',', "")
+        .parse::<f64>()
+        .map_err(|_| invalid())?;
+    if !n.is_finite() || n <= 0. {
+        return Err(invalid());
+    }
+    Ok((period, Some(n)))
+}
+fn budget(ctx: &Context<'_>, p: &mut Provider, args: &[&str]) -> io::Result<String> {
+    if p.account_only {
+        return Err(invalid());
+    }
+    let mut rows: Vec<Value> =
+        serde_json::from_value(get(&p.billing, "budgets").unwrap_or_else(|| json!([])))
+            .map_err(|_| invalid())?;
+    if let [period, amount] = args {
+        let (period, amount) = spend(period, amount)?;
+        rows.retain(|r| r["period"] != period);
+        if let Some(usd) = amount {
+            rows.push(json!({"period":period,"usd":usd}));
+        }
+        rows.sort_by_key(|r| match r["period"].as_str() {
+            Some("day") => 0,
+            Some("week") => 1,
+            _ => 2,
+        });
+        put(&mut p.billing, "budgets", json!(rows))?;
+    } else if !args.is_empty() {
+        return Err(invalid());
+    }
+    if rows.is_empty() {
+        return Ok("no budget".into());
+    }
+    let limits = Limits::new(
+        rows.iter()
+            .map(|r| {
+                Ok(Limit {
+                    period: serde_json::from_value(r["period"].clone()).map_err(|_| invalid())?,
+                    cost: r["usd"].as_f64().ok_or_else(invalid)?,
+                    ..Default::default()
+                })
+            })
+            .collect::<io::Result<Vec<_>>>()?,
+    )
+    .map_err(|_| invalid())?;
+    let db = SqliteLedger::reporting(
+        &ctx.root.join("v2"),
+        UsageView {
+            prices: ctx.frame()?.generation.prices.clone(),
+            ..Default::default()
+        },
+    );
+    let statuses = db
+        .budget_status(
+            Account {
+                scope: Scope::Provider,
+                id: &p.id,
+                limits: &limits,
+            },
+            ctx.now,
+            &TimeZone::system(),
+        )
+        .ok();
+    let mut out = vec![];
+    for (i, row) in rows.iter().enumerate() {
+        let period = row["period"].as_str().ok_or_else(invalid)?;
+        let usd = row["usd"].as_f64().ok_or_else(invalid)?;
+        out.push(if let Some(s) = statuses.as_ref().and_then(|v| v.get(i)) {
+            format!(
+                "${:.2} of ${usd:.2} per {period} · ${:.2} left",
+                s.cost,
+                s.cost_left()
+            )
+        } else {
+            format!("${usd:.2} per {period} · usage unavailable")
+        });
+    }
+    Ok(out.join("\n"))
+}
+pub(super) fn run(
+    ctx: &Context<'_>,
+    p: &mut Provider,
+    cmd: &str,
+    args: &[String],
+) -> io::Result<String> {
+    let words = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let value = match (cmd, words.as_slice()) {
+        ("budget" | "budgets", args) => budget(ctx, p, args)?,
+        ("first-token", [] | [_]) => {
+            if let Some(s) = words.first() {
+                p.options.first_token_seconds = num(s.strip_suffix('s').unwrap_or(s), 600)?;
+            }
+            format!("{}s", p.options.first_token_seconds)
+        }
+        ("refresh-every", [] | [_]) => {
+            if let Some(v) = words.first() {
+                let interval = refresh_interval(v).map_err(|_| invalid())?;
+                put(
+                    &mut p.discovery,
+                    "refreshEvery",
+                    json!(if interval.is_none() { "off" } else { v }),
+                )?;
+            }
+            Discovery::read(p).map_err(|_| invalid())?.refresh_every
+        }
+        ("auto-include", _) => {
+            if !args.is_empty() {
+                let rules = if args == ["none"] || args == ["off"] {
+                    vec![]
+                } else {
+                    Discovery::clean_rules(args).map_err(error)?
+                };
+                put(&mut p.discovery, "autoInclude", json!(rules))?;
+            }
+            Discovery::read(p)
+                .map_err(|_| invalid())?
+                .auto_include
+                .join(", ")
+        }
+        _ => timing(ctx, p, cmd, &words)?,
+    };
+    Ok(format!("{} {cmd} {value}\n", safe(&p.name)))
+}

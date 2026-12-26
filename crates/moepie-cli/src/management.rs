@@ -13,11 +13,34 @@ use std::{
     time::Duration,
 };
 
+mod controls;
+mod fields;
+mod import;
 mod keys;
 mod limits;
+mod network;
+mod providers;
 
 #[derive(clap::Subcommand)]
 pub enum Commands {
+    /// Show configured providers without revealing their secrets.
+    Providers,
+    /// List built-in provider presets.
+    Presets,
+    /// Show a provider by ID, add or set fields, change key, models, fallback or test.
+    #[command(
+        after_help = "provider add NAME [KEY] [FIELD=VALUE ...]\nprovider set ID FIELD=VALUE ...\nprovider key ID KEY (use - for stdin)\nprovider models ID [all|best|none|MODEL ...|+MODEL -MODEL ...]\nprovider test ID [--as codex|claude-code] [MODEL ...]\nprovider fallback ID [none|TARGET ...]\nOther actions: rm, icon, on, off, listed, refresh, fetch, refresh-every, auto-include, budget, queue, rpm, first-token, at-once, accounts-at-once, quota-rest, rest-cap"
+    )]
+    Provider {
+        #[arg(required=true,allow_hyphen_values=true,num_args=1..)]
+        args: Vec<String>,
+    },
+    /// Preview a local import link and ask before replacing any existing provider.
+    Import {
+        link: String,
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
     /// Manage gateway credentials, scopes and spending limits.
     GatewayKey {
         #[command(subcommand)]
@@ -47,6 +70,10 @@ impl Commands {
         }
         let ctx = Context { root, now };
         match self {
+            Self::Presets => Ok(providers::presets()),
+            Self::Providers => providers::list(&ctx),
+            Self::Provider { args } => providers::run(&ctx, &args),
+            Self::Import { link, yes } => import::run(&ctx, &link, yes),
             Self::GatewayKey { action } => action.unwrap_or(keys::Action::List).run(&ctx),
         }
     }

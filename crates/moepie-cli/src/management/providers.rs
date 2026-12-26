@@ -1,0 +1,281 @@
+use super::{Context, controls, fields, invalid, network, safe};
+use crate::failure;
+use moepie_core::providers::{
+    self, ProviderError, ProviderFile, ProviderSet, ProviderSettings as Provider, ProviderStore,
+};
+use std::io;
+
+pub(super) fn presets() -> String {
+    let mut out = String::from("ID\tNAME\tREGIONS\n");
+    for p in &providers::presets().presets {
+        let regions = p
+            .regions
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        out.push_str(&format!("{}\t{}\t{regions}\n", p.id, p.name));
+    }
+    out
+}
+fn mask(p: &Provider) -> &'static str {
+    if p.keys.is_empty() {
+        "-"
+    } else {
+        "••••"
+    }
+}
+pub(super) fn redact(p: &Provider, mut text: String) -> String {
+    for key in &p.keys {
+        text = text.replace(key.secret(), "••••");
+    }
+    text
+}
+pub(super) fn list(ctx: &Context<'_>) -> io::Result<String> {
+    let mut text = String::from("ID\tNAME\tSTATE\tKEY\tMODELS\n");
+    for p in &ctx.providers()?.providers {
+        let state = if p.enabled { "on" } else { "off" };
+        text.push_str(&redact(
+            p,
+            format!(
+                "{}\t{}\t{state}\t{}\t{}\n",
+                p.id,
+                safe(&p.name),
+                mask(p),
+                p.models.len()
+            ),
+        ));
+    }
+    Ok(text)
+}
+pub(super) fn show(p: &Provider) -> String {
+    let mut out = format!("{} ({})\nKey\t{}\n", safe(&p.name), p.id, mask(p));
+    for (name, base) in [
+        ("Chat", &p.endpoints.chat),
+        ("Responses", &p.endpoints.responses),
+        ("Anthropic", &p.endpoints.anthropic),
+        ("Gemini", &p.endpoints.gemini),
+        ("Decide", &p.decide),
+    ] {
+        if let Some(url) = base.as_deref().and_then(|s| url::Url::parse(s).ok()) {
+            out.push_str(&format!("{name}\t{}\n", url.origin().ascii_serialization()));
+        }
+    }
+    out.push_str(&format!("Models\t{}\n", safe(&p.models.join(", "))));
+    redact(p, out)
+}
+pub(super) fn lookup<'a>(set: &'a ProviderSet, id: &str) -> io::Result<&'a Provider> {
+    set.get(id)
+        .or_else(|| {
+            set.providers
+                .iter()
+                .find(|p| p.id.eq_ignore_ascii_case(id) || p.name.eq_ignore_ascii_case(id))
+        })
+        .ok_or_else(|| failure(1, "Provider not found"))
+}
+pub(super) fn file(ctx: &Context<'_>) -> io::Result<ProviderFile> {
+    ProviderFile::open(&ctx.root.join("v2/providers.json")).map_err(error)
+}
+pub(super) fn error(e: ProviderError) -> io::Error {
+    match e {
+        ProviderError::Field { problem, .. } => error(*problem),
+        other => io::Error::other(other),
+    }
+}
+pub(super) fn save(ctx: &Context<'_>, p: Provider, old: Option<&Provider>) -> io::Result<()> {
+    let store = file(ctx)?;
+    if let Some(previous) = old {
+        store
+            .update(&previous.id, &previous.revision(), |row| {
+                *row = p;
+                Ok(())
+            })
+            .map_err(error)?;
+    } else {
+        store.insert(p).map_err(error)?;
+    }
+    Ok(())
+}
+pub(super) fn added(p: &Provider) -> String {
+    redact(p, format!("✓ added {} ({})\n", safe(&p.name), p.id))
+}
+fn add(
+    ctx: &Context<'_>,
+    set: &ProviderSet,
+    name: &str,
+    mut args: &[String],
+) -> io::Result<String> {
+    let id = name.to_ascii_lowercase();
+    let mut p = if providers::presets().get(&id).is_some() {
+        let mut p = Provider::from_preset(&id, None).map_err(error)?;
+        if let Some((val, tail)) = args.split_first().filter(|(v, _)| !v.contains('=')) {
+            fields::key(&mut p, val)?;
+            args = tail;
+        }
+        p
+    } else {
+        let mut p = Provider::new("");
+        p.name = name.into();
+        p
+    };
+    let icon = fields::apply(&mut p, args)?;
+    set.prepare_add(&mut p).map_err(error)?;
+    if let Some(value) = icon {
+        p.select_icon(&ctx.root.join("v2"), value).map_err(error)?;
+    }
+    let mut msg = added(&p);
+    let id = p.id.clone();
+    save(ctx, p, None)?;
+    msg.push_str(&announce(ctx, &id));
+    Ok(msg)
+}
+pub(super) fn announce(ctx: &Context<'_>, id: &str) -> String {
+    match ctx.providers().ok().and_then(|set| set.get(id).cloned()) {
+        Some(p) => redact(&p, network::announce(ctx, &p)),
+        None => "! Provider changed after saving\n".into(),
+    }
+}
+fn picks(ctx: &Context<'_>, p: &mut Provider, args: &[String]) -> io::Result<()> {
+    let mode = if args.len() == 1 {
+        args[0].as_str()
+    } else {
+        ""
+    };
+    let edit = |s: &String| s.len() > 1 && s.starts_with(['+', '-']);
+    if matches!(mode, "all" | "-" | "none" | "best") {
+        p.models.clear();
+    } else if !args.iter().any(edit) {
+        p.models = args.to_vec();
+    } else {
+        if !args.iter().all(edit) {
+            return Err(invalid());
+        }
+        if p.models.is_empty()
+            && let Some(l) = ctx.frame()?.generation.catalog.listing(&p.id)
+        {
+            p.models = l.exposed.iter().map(|e| e.model.id.clone()).collect();
+        }
+        let prefix = format!("{}/", p.id);
+        for word in args {
+            let id = word[1..].strip_prefix(&prefix).unwrap_or(&word[1..]);
+            if word.starts_with('+') {
+                if !p.models.iter().any(|s| s == id) {
+                    p.models.push(id.into());
+                }
+            } else {
+                let n = p.models.iter().position(|s| s == id).ok_or_else(invalid)?;
+                p.models.remove(n);
+            }
+        }
+        if p.models.is_empty() {
+            return Err(failure(
+                1,
+                "Use provider models ID none to remove the last model",
+            ));
+        }
+    }
+    fields::put(&mut p.discovery, "noModels", (mode == "none").into())?;
+    fields::put(&mut p.discovery, "bestInFamily", (mode == "best").into())
+}
+fn fallback(ctx: &Context<'_>, p: &mut Provider, args: &[String]) -> io::Result<String> {
+    if !args.is_empty() {
+        let targets = if args == ["none"] { &[][..] } else { args };
+        let f = ctx.frame()?;
+        for t in targets {
+            let g = &f.generation;
+            if g.catalog.resolve(t).is_none()
+                && !t
+                    .strip_prefix("group/")
+                    .is_some_and(|id| g.groups.find(id).is_some())
+            {
+                return Err(failure(1, "Unknown model or group"));
+            }
+        }
+        fields::put(&mut p.routing, "fallback", serde_json::json!(targets))?;
+    }
+    let ids: Vec<String> = serde_json::from_value(
+        fields::get(&p.routing, "fallback").unwrap_or_else(|| serde_json::json!([])),
+    )
+    .map_err(|_| invalid())?;
+    if ids.is_empty() {
+        Ok(format!("{} has no fallback\n", safe(&p.name)))
+    } else {
+        Ok(format!(
+            "✓ {} falls back to {}\n",
+            safe(&p.name),
+            safe(&ids.join(" → "))
+        ))
+    }
+}
+
+pub(super) fn run(ctx: &Context<'_>, words: &[String]) -> io::Result<String> {
+    let (verb, rest) = words.split_first().ok_or_else(invalid)?;
+    if verb == "set"
+        && rest.iter().skip(1).any(|s| {
+            s.split_once('=')
+                .is_some_and(|(k, _)| k.eq_ignore_ascii_case("id"))
+        })
+    {
+        return Err(failure(
+            1,
+            "This version cannot rename a provider ID yet. Add a new provider, then remove the old one.",
+        ));
+    }
+    let set = ctx.providers()?;
+    if verb == "test" {
+        return network::test(ctx, &set, rest);
+    }
+    let Some((id, args)) = rest.split_first() else {
+        return Ok(show(lookup(&set, verb)?));
+    };
+    if verb == "add" {
+        return add(ctx, &set, id, args);
+    }
+    let old = lookup(&set, id)?;
+    let mut p = old.clone();
+    let verb = verb.as_str();
+    let msg = match (verb, args) {
+        ("rm" | "remove" | "delete", []) => {
+            file(ctx)?.delete(&p.id, &p.revision()).map_err(error)?;
+            return Ok(redact(&p, format!("✓ removed {}\n", safe(&p.name))));
+        }
+        ("models" | "refresh" | "fetch", []) => return network::refresh(ctx, old),
+        ("models", _) => {
+            picks(ctx, &mut p, args)?;
+            show(&p)
+        }
+        ("fallback", _) => fallback(ctx, &mut p, args)?,
+        ("set", [_, ..]) => {
+            if let Some(value) = fields::apply(&mut p, args)? {
+                p.select_icon(&ctx.root.join("v2"), value).map_err(error)?;
+            }
+            format!("✓ saved {} ({})\n", safe(&p.name), p.id)
+        }
+        ("key", [value]) => {
+            fields::key(&mut p, value)?;
+            format!("✓ {} key {}\n", safe(&p.name), mask(&p))
+        }
+        ("icon", [icon]) if p.preset.is_none() && !p.account_only => {
+            p.select_icon(
+                &ctx.root.join("v2"),
+                if icon.is_empty() { "generic" } else { icon },
+            )
+            .map_err(error)?;
+            format!("✓ {} icon updated\n", safe(&p.name))
+        }
+        ("on" | "off", []) => {
+            p.enabled = verb == "on";
+            format!("✓ {} is switched {verb}\n", safe(&p.name))
+        }
+        ("listed", [value]) if matches!(value.as_str(), "yes" | "no") => {
+            fields::put(&mut p.discovery, "unlisted", (value == "no").into())?;
+            format!("✓ {} listed {value}\n", safe(&p.name))
+        }
+        _ => controls::run(ctx, &mut p, verb, args)?,
+    };
+    let msg = redact(old, redact(&p, msg));
+    if p.revision() != old.revision() {
+        save(ctx, p, Some(old))?;
+    }
+    Ok(msg)
+}
