@@ -401,16 +401,29 @@ async fn each_list_request_observes_current_enablement_and_endpoint() {
 async fn put_watcher_in_backoff(root: &Path, workers: &Workers) {
     let path = GatewayFile::path(root);
     let saved = fs::read(&path).unwrap();
+    let problems = workers.problems();
+    // A watcher may already be backing off from a transient read when the
+    // test injects its missing file. Force that ordering on every platform.
+    let retry = Instant::now();
+    fs::write(&path, b"{").unwrap();
+    workers.changed();
+    drive_until("watcher parse error", || {
+        problems
+            .borrow()
+            .as_deref()
+            .is_some_and(|s| s.contains("invalid gateway settings"))
+    })
+    .await;
     fs::remove_file(&path).unwrap();
     workers.changed();
-    let problems = workers.problems();
-    wait_for("watcher retry", || {
+    drive_until("watcher retry", || {
         problems
             .borrow()
             .as_deref()
             .is_some_and(|s| s.contains("missing"))
     })
     .await;
+    assert!(retry.elapsed() >= SECOND);
     moepie_core::fs_store::write_atomic(&path, &saved, moepie_core::fs_store::Access::Private)
         .unwrap();
 }
