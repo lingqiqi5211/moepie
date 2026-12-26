@@ -200,6 +200,9 @@ impl Request {
         (order, alive, client): (&mut Order, &hold::KeepAlive, Protocol),
         translated: bool,
     ) -> Failure {
+        if f.account_refused {
+            return f;
+        }
         let now = self.now();
         let t = self.outage_target(c, vendor);
         let mut opts = self.options(c);
@@ -247,7 +250,6 @@ impl Request {
                 f.delay = None;
                 return;
             }
-            f.retryable |= f.account_refused;
             f.busy = d.busy;
             if order.pass(self, c, &f, (alive, client)) {
                 f.repeat = true;

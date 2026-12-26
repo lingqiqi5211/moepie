@@ -135,7 +135,17 @@ impl Request {
             .lock()
             .unwrap()
             .known(route(c, Protocol::Chat), self.now().as_millisecond());
-        retry::learned::takes(&facts, &self.effort(c), None)
+        let effort = self.effort(c);
+        if effort.is_empty() {
+            return true;
+        }
+        let listed = self
+            .g
+            .services()
+            .accounts
+            .as_ref()
+            .and_then(|host| host.levels(c, self.upstream_name(c)));
+        retry::learned::takes(&facts, &effort, listed.as_deref())
     }
     async fn resend(
         &mut self,
@@ -207,7 +217,7 @@ impl Request {
                 }
                 Err(f) => *f,
             };
-            if !edits.correct(self, &lane, &mut prepared, (&mut order.passing, &mut f)) {
+            if !edits.correct(self, &lane, &mut prepared, (order, &mut f)) {
                 if f.alternate {
                     visited.push(dest);
                     let pending = prepared.delivery.pending.clone();
@@ -237,6 +247,14 @@ impl Request {
             }
             if let Err(end) = self.resend(&lane, order, f).await {
                 return end;
+            }
+            if edits.reissue(self, &lane, &mut prepared).await.is_none() {
+                self.release();
+                return ResultOf::Skip(crate::failure(
+                    StatusCode::BAD_GATEWAY,
+                    "cannot renew account request",
+                    ask.protocol,
+                ));
             }
         }
     }

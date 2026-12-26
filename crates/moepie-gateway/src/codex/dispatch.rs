@@ -22,6 +22,53 @@ impl Attempt {
             Self::Refresh(url, _) => url,
         }
     }
+    /// The retry body is already in wire form. Replace credentials only for
+    /// the same adapter and account, without restoring removed parameters.
+    pub(crate) fn renew(
+        &mut self,
+        c: &crate::plan::Candidate,
+        login: super::host::Login,
+        body: &[u8],
+    ) -> Result<(), upstream::Error> {
+        use super::host::Login;
+        let (req, token) = match (self, login) {
+            (
+                Self::Codex(p, _),
+                Login::ChatGpt {
+                    id,
+                    token,
+                    account,
+                    version,
+                    platform,
+                    ..
+                },
+            ) if upstream::agent(c, &id)? == "codex" => {
+                let login = upstream::Login {
+                    id: &id,
+                    token: &token,
+                    account: &account,
+                    version: &version,
+                    platform: &platform,
+                };
+                return upstream::sign(p.request.headers_mut(), &login, body);
+            }
+            (Self::Http(req), Login::OpenAi { id, token })
+                if upstream::agent(c, &id)? == "codex" =>
+            {
+                (req, token)
+            }
+            (Self::Http(req), Login::Vertex { token }) if c.provider.is_vertex() => (req, token),
+            (Self::Google(req), Login::Google { id, token, .. })
+                if matches!(upstream::agent(c, &id)?, "gemini" | "antigravity") =>
+            {
+                (req, token)
+            }
+            _ => return Err(upstream::Error::Credential),
+        };
+        req.headers_mut()
+            .insert("authorization", upstream::bearer(&token)?);
+        Ok(())
+    }
     pub fn bytes(&self) -> &[u8] {
         let req = match self {
             Self::Codex(p, ..) => {

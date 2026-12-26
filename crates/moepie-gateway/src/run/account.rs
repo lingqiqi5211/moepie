@@ -214,6 +214,23 @@ impl Request {
         }
         Ok((payload != ask.body).then_some(payload))
     }
+    /// A signed lane asks the host again after every new admission. The
+    /// host decides whether its cached login is still usable.
+    async fn login(&self, c: &Candidate) -> Result<Login, crate::codex::host::Refresh> {
+        use crate::codex::host::Refresh;
+        let host = self
+            .g
+            .services()
+            .accounts
+            .as_ref()
+            .ok_or(Refresh::Unavailable)?;
+        tokio::time::timeout_at(
+            self.attempt + Duration::from_secs(30),
+            host.login(c, self.now()),
+        )
+        .await
+        .unwrap_or(Err(Refresh::Timeout))
+    }
     pub(super) async fn prepare_attempt<'a>(
         &self,
         model: &'a Model,
@@ -243,19 +260,7 @@ impl Request {
             }
             return self.prepare(model, ask, c, pending);
         }
-        let host = self
-            .g
-            .services()
-            .accounts
-            .as_ref()
-            .ok_or_else(|| bad(ask))?;
-        let login = tokio::time::timeout_at(
-            self.attempt + Duration::from_secs(30),
-            host.login(c, self.now()),
-        )
-        .await
-        .unwrap_or(Err(crate::codex::host::Refresh::Timeout));
-        let (dest, tools, attempt) = match login {
+        let (dest, tools, attempt) = match self.login(c).await {
             Ok(login) => self.signed(model, &local, c, login)?,
             Err(err) => {
                 let base = match agent(c) {
@@ -306,6 +311,96 @@ impl Request {
             },
         })
     }
+    fn account_input(
+        &self,
+        c: &Candidate,
+        ask: &Ask<'_>,
+        dest: Protocol,
+        body: &[u8],
+    ) -> Option<crate::retry::RouteRequest> {
+        use crate::{
+            prepare::route,
+            retry::{self, Fact},
+        };
+        let opts = self.wire_options(c);
+        let mut request = moepie_protocol::request::for_upstream(ask.protocol, dest, body).ok()?;
+        moepie_protocol::gemini::restore(&mut request, |k| self.frame.signatures.as_ref()?.load(k));
+        if !opts.effort.is_empty() {
+            request.effort = Some(opts.effort);
+        }
+        if matches!(dest, Protocol::Responses | Protocol::Chat) && request.cache_key.is_none() {
+            request.cache_key = opts.cache;
+        }
+        let mut ir = retry::RouteRequest(request);
+        if self
+            .g
+            .listener
+            .retry
+            .lock()
+            .unwrap()
+            .known(route(c, dest), self.now().as_millisecond())
+            .contains(&Fact::Forced)
+        {
+            retry::unforce(&mut ir);
+        }
+        Some(ir)
+    }
+    pub(super) fn retry_input(
+        &self,
+        lane: &passing::Lane<'_>,
+        dest: Protocol,
+    ) -> Option<crate::retry::RouteRequest> {
+        let passing::Lane { c, ask } = *lane;
+        let model = self.model(c)?;
+        let clean = self.sanitized(ask, &model, c).ok()?;
+        let body = clean
+            .as_deref()
+            .or_else(|| self.text_body(c))
+            .unwrap_or(ask.body);
+        self.account_input(c, ask, dest, body)
+    }
+    pub(super) async fn renew(
+        &self,
+        c: &Candidate,
+        backend: &mut Backend,
+        body: &[u8],
+    ) -> Option<()> {
+        let Backend::Account(attempt) = backend else {
+            return Some(());
+        };
+        if self.relaying() {
+            return Some(());
+        }
+        match self.login(c).await {
+            Ok(login) => attempt.renew(c, login, body).ok()?,
+            Err(err) => *attempt = Attempt::Refresh(attempt.url().clone(), err),
+        }
+        Some(())
+    }
+    pub(super) async fn rebuild(
+        &self,
+        lane: &passing::Lane<'_>,
+        p: &mut Prepared<'_>,
+        ir: crate::retry::RouteRequest,
+    ) -> Option<()> {
+        let passing::Lane { c, ask } = *lane;
+        let model = self.model(c)?;
+        let turn = Turn {
+            c,
+            ask,
+            name: &model.upstream,
+            dest: p.delivery.dest,
+            entry: &self.g.backend,
+            opts: self.wire_options(c),
+        };
+        let attempt = match self.login(c).await {
+            Ok(login) => turn.sign(login, ir.0).ok()?,
+            Err(err) => Attempt::Refresh(p.backend.url(), err),
+        };
+        p.body = axum::body::Bytes::copy_from_slice(attempt.bytes());
+        p.backend = Backend::Account(attempt);
+        Some(())
+    }
     fn signed(
         &self,
         m: &Model,
@@ -326,16 +421,10 @@ impl Request {
         let mut request = if native {
             ir::Request::default()
         } else {
-            moepie_protocol::request::for_upstream(ask.protocol, dest, ask.body)
-                .map_err(|_| bad(ask))?
+            self.account_input(c, ask, dest, ask.body)
+                .ok_or_else(|| bad(ask))?
+                .0
         };
-        moepie_protocol::gemini::restore(&mut request, |k| m.provider.signatures.as_ref()?.load(k));
-        if !opts.effort.is_empty() {
-            request.effort = Some(opts.effort.clone());
-        }
-        if matches!(dest, Protocol::Responses | Protocol::Chat) && request.cache_key.is_none() {
-            request.cache_key.clone_from(&opts.cache);
-        }
         let tools = if native {
             Tools::Native(Names::native(dest, ask.body))
         } else {

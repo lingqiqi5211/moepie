@@ -140,6 +140,10 @@ impl Edits {
             .encoding
             .encode_again(r.wire, &opts, lane.ask.protocol)?
             .into();
+        self.replay(call, c, p)
+    }
+    fn replay(&mut self, call: &Request, c: &Candidate, p: &mut Prepared<'_>) -> Option<()> {
+        let r = route(c, p.delivery.dest);
         p.delta = None;
         self.before_updates = None;
         // Do not call Threads::prepare on a replay, even before NoUpdates commits.
@@ -158,6 +162,10 @@ impl Edits {
         p: &mut Prepared<'_>,
         err: &retry::Parsed,
     ) -> bool {
+        let signed = matches!(p.backend, crate::send::Backend::Account(_));
+        if signed && p.encoding.translated {
+            p.encoding.ir = call.retry_input(lane, p.delivery.dest);
+        }
         let Some(ir) = p.encoding.ir.as_mut() else {
             return false;
         };
@@ -166,7 +174,7 @@ impl Edits {
         if fact.is_none() && !(lane.c.provider.is_vertex() && next.vertex_parsed(ir, err)) {
             return false;
         }
-        if self.encode_again(call, lane, p).is_none() {
+        if !signed && self.encode_again(call, lane, p).is_none() {
             return false;
         }
         if let Some(fact) = fact {
@@ -180,9 +188,9 @@ impl Edits {
         call: &Request,
         lane: &Lane<'_>,
         p: &mut Prepared<'_>,
-        trial: (&mut Passing, &mut Failure),
+        trial: (&mut Order, &mut Failure),
     ) -> bool {
-        let (outer, f) = trial;
+        let (order, f) = trial;
         if f.body.is_empty() || f.reason != Reason::Other {
             return false;
         }
@@ -232,8 +240,21 @@ impl Edits {
                 call.note(c, r.wire, &[mark]);
                 f.alternate = true;
             }
-            if d.now.iter().any(|x| matches!(x, Fact::Account { .. })) {
+            if let Some(Fact::Account { refused, takes }) =
+                d.now.iter().find(|x| matches!(x, Fact::Account { .. }))
+            {
                 f.account_refused = true;
+                if order.last() {
+                    f.status = 400;
+                    f.reply = Some(crate::diagnostics::effort_refusal(
+                        p.delivery.provider,
+                        lane.ask.protocol,
+                        &message,
+                        refused,
+                        takes,
+                    ));
+                }
+                return false;
             }
             return http.is_some_and(|parsed| self.change_ir(call, lane, p, &parsed));
         };
@@ -243,10 +264,10 @@ impl Edits {
         self.advance(p, &d.now);
         self.advance(p, &d.on_success);
         if let Some(n) = d.replay.room() {
-            outer.room = Some((key(c), n));
+            order.passing.room = Some((key(c), n));
         }
         if d.on_success.contains(&Fact::NoUpdates) {
-            outer.plain = Some(key(c));
+            order.passing.plain = Some(key(c));
         }
         if let Some(edit) = d.replay.request_edit() {
             outer.corrections.push(edit);
@@ -258,6 +279,20 @@ impl Edits {
         self.betas = d.betas;
         self.budget = d.next;
         true
+    }
+    pub async fn reissue(
+        &mut self,
+        call: &Request,
+        lane: &Lane<'_>,
+        p: &mut Prepared<'_>,
+    ) -> Option<()> {
+        if matches!(p.backend, crate::send::Backend::Account(_))
+            && let Some(ir) = p.encoding.ir.take()
+        {
+            call.rebuild(lane, p, ir).await?;
+            return self.replay(call, lane.c, p);
+        }
+        call.renew(lane.c, &mut p.backend, &p.body).await
     }
     pub fn betas(&self) -> &[String] {
         &self.betas

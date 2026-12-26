@@ -137,6 +137,11 @@ pub trait Accounts: Send + Sync {
     fn provider(&self, _candidate: &crate::plan::Candidate) -> Option<Provider> {
         None
     }
+    /// Per-login levels for the vendor's model ID, from the host's local snapshot.
+    /// None means the account has not published a list for this model.
+    fn levels(&self, _candidate: &crate::plan::Candidate, _model: &str) -> Option<Vec<String>> {
+        None
+    }
     /// Resolve or refresh only the admitted login, never the entire pool.
     fn login<'a>(
         &'a self,

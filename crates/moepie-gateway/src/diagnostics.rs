@@ -209,6 +209,40 @@ pub(super) fn visible(provider: &Provider, detail: ErrorDetail, status: StatusCo
     }
 }
 
+pub(super) fn effort_refusal(
+    provider: &Provider,
+    client: moepie_protocol::Protocol,
+    message: &str,
+    refused: &[String],
+    takes: &[String],
+) -> Response {
+    let status = StatusCode::BAD_REQUEST;
+    let mut reason = format!(
+        "{} doesn't take reasoning effort {:?}",
+        provider_name(provider),
+        refused.join(", ")
+    );
+    if !takes.is_empty() {
+        reason.push_str(" (it takes ");
+        reason.push_str(&takes.join(", "));
+        reason.push(')');
+    }
+    reason.push_str(
+        ", and no other account that does could answer; pick a lower effort or another account",
+    );
+    if !provider.hide_identity
+        && message.len() <= ERROR_LIMIT
+        && let Ok(data) = serde_json::from_str(message)
+    {
+        let detail = filtered(&data, provider.key(), status);
+        if detail.message != FALLBACK {
+            reason.push_str(": ");
+            reason.push_str(&detail.message);
+        }
+    }
+    crate::failure(status, &reason, client)
+}
+
 pub(super) fn provider_name(provider: &Provider) -> String {
     if provider.hide_identity {
         return "provider".into();

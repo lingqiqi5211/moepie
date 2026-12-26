@@ -80,7 +80,7 @@ fn semver(s: &str) -> Option<(&str, [u64; 3])> {
     None
 }
 
-fn sign(h: &mut HeaderMap, login: &Login<'_>, body: &[u8]) -> Result<(), Error> {
+pub(super) fn sign(h: &mut HeaderMap, login: &Login<'_>, body: &[u8]) -> Result<(), Error> {
     h.insert(header::AUTHORIZATION, bearer(login.token)?);
     h.remove("chatgpt-account-id");
     if !login.account.is_empty() {

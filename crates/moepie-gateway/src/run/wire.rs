@@ -41,6 +41,12 @@ pub(super) fn configure(g: &Gateway, c: &Candidate) -> bool {
     true
 }
 impl Request {
+    pub(super) fn upstream_name<'a>(&'a self, c: &'a Candidate) -> &'a str {
+        self.entry(c)
+            .map(|e| e.upstream.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&c.row.member.model)
+    }
     pub(super) fn model(&self, c: &Candidate) -> Option<Model> {
         let p = &c.provider;
         let mut provider = if matches!(&c.credential, Credential::Account { .. })
@@ -56,12 +62,7 @@ impl Request {
             Provider::selected(p, key, self.frame.signatures.clone())?
         };
         provider.hide_identity = self.g.identity.as_ref().is_some_and(|who| who.restricted());
-        let upstream = self
-            .entry(c)
-            .map(|e| &e.upstream)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&c.row.member.model)
-            .clone();
+        let upstream = self.upstream_name(c).to_owned();
         Some(Model {
             id: format!("{}/{}", p.id, c.row.member.model),
             provider: Arc::new(provider),

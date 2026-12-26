@@ -108,9 +108,33 @@ impl Order {
             .alternative(&list, 0, r.plan.scope.starts_with("group/"), false)
             .unwrap_or(0)
     }
+    // An effort refusal changes preference, not eligibility. Keep the
+    // original candidate available if its mate cannot serve the request.
+    fn effort_mate(&self, r: &Request, at: usize) -> usize {
+        let Some(c) = self.queue.get(at) else {
+            return at;
+        };
+        if r.takes(c) {
+            return at;
+        }
+        self.queue
+            .iter()
+            .enumerate()
+            .skip(at + 1)
+            .find(|(_, x)| {
+                matches!(x.credential, Credential::Account { .. })
+                    && x.provider.id == c.provider.id
+                    && x.row.member.model == c.row.member.model
+                    && x.row.member.effort == c.row.member.effort
+                    && x.row.key != c.row.key
+                    && r.takes(x)
+            })
+            .map_or(at, |(i, _)| i)
+    }
     pub fn next(&mut self, r: &mut Request) -> Option<Candidate> {
         loop {
-            let c = self.queue.remove(self.alternative(r))?;
+            let i = self.effort_mate(r, self.alternative(r));
+            let c = self.queue.remove(i)?;
             if self.patience.spent(&c) {
                 r.skip(&c, trace::Skip::Cooling);
                 self.expand(&c);
@@ -258,6 +282,10 @@ impl Order {
         let mate = |x: &Candidate| {
             x.provider.id == c.provider.id && x.row.member.model == c.row.member.model
         };
+        if f.account_refused {
+            self.queue.make_contiguous().sort_by_key(|x| !mate(x));
+            return !self.last();
+        }
         if f.reason == Reason::Unserved {
             self.unsupported.insert(key.clone());
         }

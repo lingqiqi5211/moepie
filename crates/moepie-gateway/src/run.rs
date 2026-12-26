@@ -184,11 +184,6 @@ impl Request {
                 }
                 continue;
             };
-            if !self.takes(&c) {
-                self.skip(&c, trace::Skip::Unavailable);
-                order.expand(&c);
-                continue;
-            }
             if let Err(reply) = self.admit(&c, &ask, &mut order).await {
                 self.skip(&c, trace::Skip::Budget);
                 order.expand(&c);

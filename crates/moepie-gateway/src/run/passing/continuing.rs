@@ -391,6 +391,9 @@ impl Reply {
         if plan.beta {
             r.backend.prefix_api();
         }
+        if run.renew(c, &mut r.backend, &bytes).await.is_none() {
+            return false;
+        }
         let up = r
             .order
             .comments
