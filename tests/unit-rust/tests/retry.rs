@@ -445,13 +445,10 @@ fn seals_and_vertex() {
             name: "f".into(),
             arguments: "{}".into(),
         });
-        let sig = || {
-            Some(Opaque {
-                issuer: "gemini".into(),
-                data: "abc".into(),
-            })
-        };
-        call.signature = sig();
+        call.signature = Some(Opaque {
+            issuer: "gemini".into(),
+            data: "abc".into(),
+        });
         req.turns.push(Turn {
             role: Role::Assistant,
             parts: vec![call],
