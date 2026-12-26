@@ -167,6 +167,45 @@ async fn vendor_survives_translation_into_stream_events() {
 }
 
 #[tokio::test]
+async fn native_responses_keep_vendor_events_when_adding_the_final_phase() {
+    let events = concat!(
+        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"dated-a\"}}\n\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"model\":\"dated-b\",",
+        "\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",",
+        "\"content\":[{\"type\":\"output_text\",\"text\":\"hi\"}]}]}}\n\n"
+    );
+    for (style, created, completed) in [("vendor", "dated-a", "dated-b"), ("member", "a/m", "a/m")]
+    {
+        let r = Rig::configured(
+            &[(200, events)],
+            |p| p[0].endpoints.responses = p[0].endpoints.chat.take(),
+            false,
+        )
+        .await;
+        let reply = r
+            .client
+            .post(format!("{}/v1/responses", r.url))
+            .header("x-magpie-response-model", style)
+            .json(&json!({"model":"team","input":"hi","stream":true}))
+            .send()
+            .await
+            .unwrap();
+        let text = reply.text().await.unwrap();
+        let items: Vec<Value> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|data| serde_json::from_str(data).unwrap())
+            .collect();
+        assert_eq!(items.len(), 3, "{text}");
+        assert_eq!(items[0]["response"]["model"], created);
+        assert_eq!(items[2]["response"]["model"], completed);
+        assert_eq!(items[2]["response"]["output"][0]["phase"], "final_answer");
+        assert_eq!(cases::route(&r).result.served, "dated-a");
+    }
+}
+
+#[tokio::test]
 async fn vendor_keeps_late_and_changing_names_in_native_chat() {
     let late = (
         200,
