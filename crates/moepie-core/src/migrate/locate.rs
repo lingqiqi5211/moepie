@@ -225,7 +225,11 @@ impl Environment {
         {
             // An empty directory is the documented opt-in. Never initialize
             // another program's nonempty folder on its name alone.
-            if fs::read_dir(&portable)?.next().transpose()?.is_none() {
+            // A first launch creates its runtime gate before it creates the
+            // stores. A racing launcher must still contend for this directory.
+            if fs::read_dir(&portable)?.next().transpose()?.is_none()
+                || exists(&portable.join(engine::RUNTIME))?
+            {
                 return Ok((portable, false));
             }
             ignored();

@@ -210,6 +210,13 @@ fn empty_portable_folder_wins_even_with_installed_data() {
         "No legacy data found.\n"
     );
     assert!(!host.stopped.get());
+    // A second launcher can arrive between taking the lease and creating v2.
+    let lease = app.migration().admit(&env, &portable, Data::Empty).unwrap();
+    assert_eq!(env.data().unwrap(), (portable.clone(), Data::Empty));
+    assert_eq!(env.locate().unwrap(), None);
+    assert!(app.open().is_err());
+    assert!(!host.stopped.get());
+    drop(lease);
     let first = app.open().unwrap();
     assert!(portable.join("v2/gateway.json").exists());
     assert_eq!(env.locate().unwrap(), Some(portable.clone()));
