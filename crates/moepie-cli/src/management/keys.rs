@@ -1,11 +1,30 @@
-use super::{Context, duration, invalid, limits, oidc, safe, secret};
+use super::{Context, duration, invalid, limits, oidc, safe};
 use crate::failure;
 use moepie_core::{
     access::{self, AccountRef, Accounts, Edit, Issue, Key, KeyStore, NewKey},
     clock::{TimeZone, Timestamp},
 };
 use serde_json::json;
-use std::io;
+use std::io::{self, Read};
+
+fn custom_key(value: String) -> io::Result<String> {
+    if value != "-" {
+        return Ok(value);
+    }
+    let mut input = String::new();
+    io::stdin()
+        .lock()
+        .take(4097)
+        .read_to_string(&mut input)
+        .map_err(|_| invalid())?;
+    if input.len() > 4096 || input.trim().is_empty() {
+        return Err(failure(
+            1,
+            "Expected one key of at most 4096 bytes on stdin",
+        ));
+    }
+    Ok(input.trim().into())
+}
 
 #[derive(clap::Subcommand)]
 pub enum Action {
@@ -192,7 +211,7 @@ impl Action {
         let store = KeyStore::new(ctx.root.join("v2").join(access::FILE_NAME));
         match self {
             Self::Add { name, key } => {
-                let raw = key.as_deref().map(secret).transpose()?;
+                let raw = key.map(custom_key).transpose()?;
                 let kind = raw.as_deref().map_or(NewKey::Generated, NewKey::Custom);
                 let c = store.add(&name, kind).map_err(io::Error::other)?;
                 return Ok(format!("{}\n", c.secret()));

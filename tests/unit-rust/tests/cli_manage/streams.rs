@@ -170,16 +170,66 @@ fn read_keys() {
         listener.accept().unwrap_err().kind(),
         io::ErrorKind::WouldBlock
     );
-    let add = || run(&root, &["gateway-key", "add", "stdin", "--key", "-"]);
+    if std::env::var_os("CHECK_GATEWAY_STDIN").is_some() {
+        let result = run(&root, &["gateway-key", "add", "stdin", "--key", "-"]);
+        if std::env::var_os("EXPECT_SUCCESS").is_some() {
+            assert_eq!(result.unwrap().trim(), "synthetic-stdin");
+        } else {
+            assert!(result.is_err());
+        }
+        return;
+    }
+    let add = || run(&root, &["provider", "key", "relay", "-"]);
     assert!(add().is_err());
     assert!(add().is_err());
     let inserted = add().unwrap();
-    assert_eq!(inserted.trim(), "synthetic-stdin");
+    assert!(!inserted.contains("synthetic-stdin"));
     let output = run(&root, &["provider", "key", "relay", "-"]).unwrap();
     assert!(output.contains("••••") && !output.contains("synthetic"));
     assert!(add().is_err());
 }
 
+#[tokio::test]
+async fn gateway_stdin_requires_one_complete_bounded_key() {
+    for (bytes, ok) in [
+        ("synthetic-first\nsynthetic-extra\n".to_owned(), false),
+        (
+            format!(
+                "synthetic-stdin{}",
+                " ".repeat(4097 - "synthetic-stdin".len())
+            ),
+            false,
+        ),
+        (
+            format!(
+                "synthetic-stdin{}",
+                " ".repeat(4096 - "synthetic-stdin".len())
+            ),
+            true,
+        ),
+        ("\n synthetic-stdin\r\n".into(), true),
+        ("  \n".into(), false),
+    ] {
+        let s = fixture();
+        let input = s.path("input");
+        fs::write(&input, bytes).unwrap();
+        let mut cmd = s.command(std::env::current_exe().unwrap());
+        if ok {
+            cmd = cmd.env("EXPECT_SUCCESS", "1");
+        }
+        let out = cmd
+            .args(["streams::read_keys", "--exact"])
+            .env("MOEPIE_TEST_ROLE", "management-input")
+            .env("CHECK_GATEWAY_STDIN", "1")
+            .stdin(fs::File::open(input).unwrap())
+            .output(Duration::from_secs(20))
+            .await
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(keys(&s).list().unwrap().keys.len(), usize::from(ok));
+        assert_eq!(keys(&s).check("synthetic-stdin", now()).is_ok(), ok);
+    }
+}
 #[tokio::test]
 async fn stdin_is_bounded_and_consumes_just_one_line_per_secret() {
     let s = fixture();
@@ -202,8 +252,7 @@ async fn stdin_is_bounded_and_consumes_just_one_line_per_secret() {
         .await
         .unwrap();
     assert!(out.status.success());
-    assert_eq!(keys(&s).list().unwrap().keys.len(), 1);
-    assert!(keys(&s).check("synthetic-stdin", now()).is_ok());
+    assert!(keys(&s).list().unwrap().keys.is_empty());
     assert_eq!(
         providers(&s).snapshot().get("relay").unwrap().keys[0].secret(),
         "synthetic-provider-stdin"
