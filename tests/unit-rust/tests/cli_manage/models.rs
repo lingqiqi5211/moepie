@@ -199,6 +199,56 @@ fn list_names_wires_disabled_and_saved_agent_restrictions() {
     }
 }
 #[test]
+fn reset_orphaned_spec_without_editing_another_provider() {
+    let s = fixture();
+    seed(&s);
+    invoke(
+        &s,
+        "model spec relay/a --output 8k --vision on --reasoning low",
+    );
+    invoke(&s, "model price relay/a 1,2,3,4");
+    invoke(&s, "provider rm relay");
+    let before = fs::read(s.path("v2/providers.json")).unwrap();
+    assert!(invoke(&s, "model specs-of relay/a --reset").contains("reset"));
+    let prefs = preferences(&s);
+    assert!(
+        prefs.model_outputs.is_empty()
+            && prefs.model_images.is_empty()
+            && prefs.model_efforts.is_empty()
+    );
+    assert!(prefs.model_prices.contains_key("relay/a"));
+    assert_eq!(fs::read(s.path("v2/providers.json")).unwrap(), before);
+    reject(&s, "model spec relay/a --reset");
+    reject(&s, "model price relay/a");
+    assert!(invoke(&s, "model prices").contains("relay/a"));
+}
+#[test]
+fn mirror_failure_identifies_saved_output_and_pending_context() {
+    let s = fixture();
+    seed(&s);
+    fs::write(s.path("settings.json"), b"[]").unwrap();
+    let err = run(
+        s.home(),
+        &[
+            "model",
+            "spec",
+            "relay/a",
+            "--context",
+            "200k",
+            "--output",
+            "16k",
+        ],
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(preferences(&s).model_outputs["relay/a"], 16000);
+    assert!(contexts(&s).is_empty());
+    assert!(
+        err.contains("Saved output") && err.contains("port") && err.contains("context"),
+        "{err}"
+    );
+}
+#[test]
 fn reset_requires_an_override_and_handles_a_removed_provider() {
     let s = fixture();
     seed(&s);

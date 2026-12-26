@@ -29,13 +29,47 @@ fn document(ctx: &Context<'_>) -> io::Result<Document> {
     Document::parse(&bytes).map_err(|_| bad())
 }
 fn commit(ctx: &Context<'_>, doc: Document, revision: &str) -> io::Result<()> {
+    commit_fields(ctx, doc, revision, &[])
+}
+fn saved_fields(fields: &[&str]) -> String {
+    fields
+        .iter()
+        .copied()
+        .filter(|&name| name != "context")
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+fn mirror_error(fields: &[&str]) -> io::Error {
+    let saved = saved_fields(fields);
+    let saved = if saved.is_empty() {
+        "gateway settings"
+    } else {
+        &saved
+    };
+    let pending = if fields.contains(&"context") {
+        " The provider context was not saved."
+    } else {
+        ""
+    };
+    failure(
+        1,
+        format!("Saved {saved}. Could not publish the gateway port to settings.json.{pending}"),
+    )
+}
+fn commit_fields(
+    ctx: &Context<'_>,
+    doc: Document,
+    revision: &str,
+    fields: &[&str],
+) -> io::Result<()> {
     if revision == doc.revision() {
         return Ok(());
     }
     GatewayFile::open(ctx.root)
         .and_then(|store| store.replace(revision, doc.settings))
-        .map_err(|_| {
-            problem("Cannot save gateway settings. Check for concurrent changes and retry.")
+        .map_err(|e| match e {
+            moepie_core::gateway_settings::Error::Discovery => mirror_error(fields),
+            _ => problem("Cannot save gateway settings. Check for concurrent changes and retry."),
         })?;
     Ok(())
 }
@@ -187,6 +221,17 @@ fn query_id(prefs: &Preferences, pid: &str, m: &str) -> String {
     }
     format!("{} · listed by its own id\n", safe(&key))
 }
+fn reset_missing(prefs: &mut Preferences, verb: &str, raw: &str) -> io::Result<Vec<&'static str>> {
+    let (pid, model) = raw.split_once('/').ok_or_else(invalid)?;
+    match verb {
+        "spec" | "specs-of" => prefs
+            .reset_spec(&mut ProviderSettings::new(pid), model)
+            .map_err(|_| invalid()),
+        "wire" | "upstream" if prefs.model_wires.remove(raw).is_some() => Ok(vec!["wire"]),
+        "output" | "max-output" if prefs.model_outputs.remove(raw).is_some() => Ok(vec!["output"]),
+        _ => Ok(vec![]),
+    }
+}
 fn single(ctx: &Context<'_>, mut doc: Document, verb: &str, args: &[String]) -> io::Result<String> {
     let (id, rest) = args.split_first().ok_or_else(invalid)?;
     let raw = id.trim().strip_prefix("magpie/").unwrap_or(id.trim());
@@ -212,14 +257,10 @@ fn single(ctx: &Context<'_>, mut doc: Document, verb: &str, args: &[String]) -> 
         return Ok(out);
     }
     // Exact stored IDs take precedence over another provider's display name.
-    if reset(rest) && matches!(verb, "wire" | "upstream" | "output" | "max-output") {
-        let dropped = if matches!(verb, "wire" | "upstream") {
-            prefs.model_wires.remove(raw).is_some()
-        } else {
-            prefs.model_outputs.remove(raw).is_some()
-        };
-        if dropped {
-            commit(ctx, doc, &rev)?;
+    if reset(rest) && (set.get(pid).is_none() || !matches!(verb, "spec" | "specs-of")) {
+        let cleared = reset_missing(prefs, verb, raw)?;
+        if !cleared.is_empty() {
+            commit_fields(ctx, doc, &rev, &cleared)?;
             return Ok(format!("✓ reset {verb}\n"));
         }
     }
@@ -276,13 +317,13 @@ fn single(ctx: &Context<'_>, mut doc: Document, verb: &str, args: &[String]) -> 
         return Err(problem("No limit of its own to reset"));
     }
     let result = describe(&next, m, prefs, &offering(ctx, &next, m, prefs)?)?;
-    commit(ctx, doc, &rev)?;
+    commit_fields(ctx, doc, &rev, &fields)?;
     if fields.contains(&"context") && providers::save(ctx, next, Some(p)).is_err() {
-        let saved: Vec<_> = fields.iter().copied().filter(|&f| f != "context").collect();
+        let saved = saved_fields(&fields);
         let saved = if saved.is_empty() {
             String::new()
         } else {
-            format!("Saved {}. ", saved.join(", "))
+            format!("Saved {saved}. ")
         };
         return Err(failure(
             1,
