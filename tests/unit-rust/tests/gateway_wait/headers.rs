@@ -14,8 +14,10 @@ async fn check(streaming: bool, test: impl AsyncFnOnce(Check)) {
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = json!({"providers":[{"id":"p", "models":["m"],
         "chat":format!("http://{}/v1", upstream.local_addr().unwrap())}]});
-    let app = moepie_gateway::router(GatewayConfig::parse(config.to_string().as_bytes()).unwrap())
-        .unwrap();
+    // Exercise the two last-lane retries independently of additional patience rounds.
+    let mut config = GatewayConfig::parse(config.to_string().as_bytes()).unwrap();
+    config.providers.providers[0].options.patience_seconds = -1;
+    let app = moepie_gateway::router(config).unwrap();
     let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
     for server in [&upstream, &gateway] {
         assert!(!matches!(server.local_addr().unwrap().port(), 3425 | 3430));
@@ -125,7 +127,10 @@ async fn no_response_headers_in_ten_minutes_times_out() {
             }
             let reply = c.reply.await.unwrap();
             assert_eq!(reply.status(), if streaming { 200 } else { 504 });
-            let text = reply.text().await.unwrap();
+            let text = tokio::select! {
+                text = reply.text() => text.unwrap(),
+                extra = c.arrived.recv() => panic!("unexpected fourth attempt: {extra:?}"),
+            };
             assert_eq!(text.starts_with(": keepalive\n"), streaming, "{text}");
             let frame = text
                 .lines()
