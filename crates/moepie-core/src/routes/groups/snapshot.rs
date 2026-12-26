@@ -216,6 +216,9 @@ impl Snapshot {
     pub fn disabled_patterns(&self) -> &[String] {
         &self.inputs.preferences.disabled_models
     }
+    pub(crate) fn catalog_sources(&self) -> (&Preferences, &Metadata) {
+        (&self.inputs.preferences, &self.inputs.metadata)
+    }
     pub fn model_disabled(&self, provider: &str, model: &str) -> bool {
         self.inputs.preferences.disabled(provider, model)
     }

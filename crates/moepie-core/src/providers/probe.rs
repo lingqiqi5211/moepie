@@ -5,7 +5,7 @@ use super::{
     vertex::{Vertex, VertexClient},
 };
 use crate::{
-    catalog::{Outbound, Snapshot},
+    catalog::{Discovery, Fetcher, Listing, Outbound, Snapshot},
     clock::Timestamp,
     routes::groups,
 };
@@ -35,6 +35,25 @@ pub struct ResultRow {
 }
 
 impl Probe<'_> {
+    /// Probe the current upstream list without editing the administrator's
+    /// picks or publishing a partial refresh to the live cache.
+    async fn discover(&self, p: &ProviderSettings) -> Option<Listing> {
+        let (prefs, db) = self.groups.catalog_sources();
+        let options = Discovery::read(p).ok()?;
+        let result = Fetcher::new(self.http)
+            .fetch(p, db, None, self.now)
+            .await
+            .ok()?;
+        Some(Listing::build(
+            p,
+            &options,
+            prefs,
+            db,
+            Some(&result.live),
+            self.now,
+        ))
+    }
+
     pub async fn test(
         &self,
         p: &ProviderSettings,
@@ -57,24 +76,28 @@ impl Probe<'_> {
             // Claude Code requires headers captured by the gateway.
             _ => None,
         };
-        let listing = self.catalog.listing(&p.id);
         if models.is_empty() {
-            let enabled = |id: &str| !self.groups.model_disabled(&p.id, id);
-            let fallback = p
-                .models
-                .iter()
-                .find(|m| enabled(m))
-                .map(String::as_str)
-                .unwrap_or_default();
-            let model = listing
-                .and_then(|l| {
-                    l.exposed
-                        .iter()
-                        .chain(&l.available)
-                        .find(|m| enabled(&m.model.id))
-                })
-                .map_or(fallback, |e| e.model.id.as_str());
+            let fresh = if p.is_vertex() || p.account_only {
+                None
+            } else {
+                self.discover(p).await
+            };
+            let listing = fresh.as_ref().or_else(|| self.catalog.listing(&p.id));
+            let (prefs, _) = self.groups.catalog_sources();
+            let preferred = |api| {
+                listing
+                    .and_then(|l| l.probe_model(api, prefs))
+                    .map(|e| e.model.id.as_str())
+                    .or_else(|| {
+                        p.models
+                            .iter()
+                            .find(|m| !self.groups.model_disabled(&p.id, m))
+                            .map(String::as_str)
+                    })
+                    .unwrap_or_default()
+            };
             if !client.is_empty() {
+                let model = selected.map_or("", preferred);
                 out.push(self.one(p, selected, model, simulate).await);
             } else if let Ok(Some(vertex)) = p.vertex() {
                 let model = vertex
@@ -85,18 +108,7 @@ impl Probe<'_> {
                 out.push(self.one(p, Some(Protocol::Gemini), &model, false).await);
             } else {
                 for api in apis.into_iter().filter(supported) {
-                    let preferred = listing
-                        .and_then(|l| {
-                            l.exposed.iter().chain(&l.available).find(|e| {
-                                enabled(&e.model.id)
-                                    && (e.model.apis.contains(&api)
-                                        || e.model.apis.is_empty()
-                                            && (api != Protocol::Messages
-                                                || moepie_protocol::claude_model(&e.model.id)))
-                            })
-                        })
-                        .map_or(model, |e| e.model.id.as_str());
-                    out.push(self.one(p, Some(api), preferred, false).await);
+                    out.push(self.one(p, Some(api), preferred(api), false).await);
                 }
             }
         }

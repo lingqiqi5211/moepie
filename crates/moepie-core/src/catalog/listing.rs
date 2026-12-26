@@ -95,7 +95,7 @@ impl Listing {
         clippy::too_many_arguments,
         reason = "snapshot publication and refresh share this existing listing constructor"
     )]
-    pub(super) fn build(
+    pub(crate) fn build(
         p: &ProviderSettings,
         d: &Discovery,
         prefs: &Preferences,

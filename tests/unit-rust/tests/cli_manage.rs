@@ -386,6 +386,8 @@ async fn add_fetch_import_and_probe_use_only_the_selected_upstream() {
     let list = r#"{"data":[{"id":"alpha"},{"id":"beta"}]}"#;
     let upstream = server::Server::new([
         server::ok(list),
+        server::ok(list),
+        server::ok(r#"{"choices":[{"message":{"content":"hi"}}]}"#),
         server::ok("data: {\"choices\":[{\"delta\":{\"content\":\"pong\"}}]}\n\n"),
         server::reply(401, r#"{"error":{"message":"synthetic-injected"}}"#),
         server::ok(r#"{"data":[{"id":"alpha"},{"id":"gamma"}]}"#),
@@ -421,6 +423,9 @@ async fn add_fetch_import_and_probe_use_only_the_selected_upstream() {
         )
         .unwrap_err();
         assert!(err.to_string().contains("no Claude Code request"));
+        let default = invoke(&s, "provider test relay");
+        assert!(default.contains("✓") && default.contains("alpha"));
+        assert_eq!(fs::read(s.path("v2/providers.json")).unwrap(), before);
         let probe = invoke(&s, "provider test relay --as=codex alpha");
         assert!(probe.contains("✓") && probe.contains("alpha"));
         let err = run(s.home(), &["provider", "test", "relay", "alpha"]).unwrap_err();
@@ -461,19 +466,19 @@ async fn add_fetch_import_and_probe_use_only_the_selected_upstream() {
     .await
     .unwrap();
     let requests = upstream.finish().await;
-    assert_eq!(requests.len(), 5);
+    assert_eq!(requests.len(), 7);
     for (i, request) in requests.iter().enumerate() {
-        let url = if matches!(i, 1 | 2) {
+        let url = if matches!(i, 2..=4) {
             "post /v1/chat/completions"
         } else {
             "get /v1/models"
         };
         assert!(request.starts_with(url));
-        if i == 1 {
+        if i == 3 {
             assert!(request.contains("originator: codex_cli_rs"));
             assert!(!request.contains("anthropic-version:"));
         }
-        assert!(request.contains(if i == 4 {
+        assert!(request.contains(if i == 6 {
             "bearer synthetic-import"
         } else {
             "bearer synthetic-provider"
