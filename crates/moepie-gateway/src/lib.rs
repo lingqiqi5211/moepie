@@ -126,7 +126,8 @@ pub fn guarded_routes(
     additional: Router,
     guard: tokio::sync::watch::Receiver<guard::Guard>,
 ) -> Router {
-    let app = models(reader)
+    let app = models(reader.clone())
+        .layer(axum::Extension(reader))
         .method_not_allowed_fallback(missing)
         .fallback(missing)
         .layer(DefaultBodyLimit::max(body::LIMIT))

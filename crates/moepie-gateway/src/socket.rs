@@ -1,11 +1,11 @@
 //! Client Responses sockets. A turn is an ordinary Responses POST whose
 //! body is polled only as fast as the next frame can be delivered.
 mod turn;
-use crate::{Gateway, access::BODY_LIMIT, chat};
+use crate::{Gateway, access::BODY_LIMIT, body::Reader, chat, guard::Replay};
 use axum::{
     body::Bytes,
     extract::{
-        ConnectInfo,
+        Extension, FromRequestParts, State,
         ws::{
             CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code,
             rejection::WebSocketUpgradeRejection,
@@ -19,7 +19,7 @@ use axum::{
 };
 use moepie_protocol::continuation::{Input, Items};
 use serde_json::json;
-use std::{collections::VecDeque, net::SocketAddr, time::Duration};
+use std::{collections::VecDeque, time::Duration};
 use tokio::{sync::watch, time::timeout};
 use tokio_tungstenite::tungstenite::Error as WireError;
 
@@ -62,8 +62,9 @@ impl Sockets {
     (status=400,description="Invalid WebSocket handshake"),(status=403,description="Local same-origin access required"),
     (status=405,description="Use POST or a WebSocket upgrade"),(status=503,description="Gateway draining")))]
 pub(super) async fn upgrade(
-    g: Gateway,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    State(g): State<Gateway>,
+    Extension(reader): Extension<Reader>,
+    replay: Option<Extension<Replay>>,
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
@@ -73,6 +74,9 @@ pub(super) async fn upgrade(
     {
         return chat::post_only().await;
     }
+    let Some(Extension(replay)) = replay else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
     let mut phase = g.sockets.0.subscribe();
     if *phase.borrow() != Phase::Serving {
         return (StatusCode::SERVICE_UNAVAILABLE, RESTART).into_response();
@@ -105,12 +109,39 @@ pub(super) async fn upgrade(
                 queued_bytes: 0,
                 held: VecDeque::new(),
             };
-            let run = session.serve(g, peer, headers, phase.clone());
+            let client = Client {
+                g,
+                replay,
+                reader,
+                headers,
+            };
+            let run = session.serve(client, phase.clone());
             tokio::select! {
                 _ = run => (),
                 _ = phase.wait_for(|p| *p == Phase::Abort) => (),
             }
         })
+}
+
+struct Client {
+    g: Gateway,
+    replay: Replay,
+    reader: Reader,
+    headers: HeaderMap,
+}
+impl Client {
+    async fn authorize(&self) -> Result<(Gateway, std::net::IpAddr), crate::guard::Error> {
+        let mut parts = self.replay.turn().await?;
+        let peer = parts
+            .extensions
+            .get::<crate::guard::Caller>()
+            .ok_or(crate::guard::Error::Forbidden)?
+            .peer;
+        let gateway = Gateway::from_request_parts(&mut parts, &self.g)
+            .await
+            .map_err(|_| crate::guard::Error::Forbidden)?;
+        Ok((gateway, peer))
+    }
 }
 
 enum End {
@@ -126,14 +157,8 @@ struct Session {
     held: VecDeque<(String, Vec<Items>)>,
 }
 impl Session {
-    async fn serve(
-        &mut self,
-        g: Gateway,
-        peer: SocketAddr,
-        headers: HeaderMap,
-        mut phase: watch::Receiver<Phase>,
-    ) {
-        let result = self.run(g, peer, headers, &mut phase).await;
+    async fn serve(&mut self, client: Client, mut phase: watch::Receiver<Phase>) {
+        let result = self.run(&client, &mut phase).await;
         if let Err(End::Close(code, reason)) = result {
             let close = Message::Close(Some(CloseFrame {
                 code,
@@ -142,13 +167,7 @@ impl Session {
             let _ = timeout(WRITE_WAIT, self.socket.send(close)).await;
         }
     }
-    async fn run(
-        &mut self,
-        g: Gateway,
-        peer: SocketAddr,
-        headers: HeaderMap,
-        phase: &mut watch::Receiver<Phase>,
-    ) -> ResultOf<()> {
+    async fn run(&mut self, client: &Client, phase: &mut watch::Receiver<Phase>) -> ResultOf<()> {
         loop {
             if *phase.borrow() != Phase::Serving {
                 return Err(End::Close(close_code::AWAY, RESTART));
@@ -163,7 +182,7 @@ impl Session {
                     next = self.read() => next?,
                 }
             };
-            self.create(g.clone(), peer.ip(), &headers, frame).await?;
+            self.create(client, frame).await?;
         }
     }
     async fn read(&mut self) -> ResultOf<Bytes> {

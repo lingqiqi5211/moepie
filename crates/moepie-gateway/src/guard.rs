@@ -284,12 +284,54 @@ impl Guard {
         Ok(cors)
     }
 }
+/// Private, connection-scoped evidence. The scrubbed headers alone cannot
+/// prove WSL origin again, or distinguish a real key from a placeholder.
+#[derive(Clone)]
+pub(crate) struct Replay {
+    current: tokio::sync::watch::Receiver<Guard>,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    peer: ConnectInfo<SocketAddr>,
+    destination: Option<Destination>,
+    original: Caller,
+}
+impl Replay {
+    pub(crate) async fn turn(&self) -> Result<axum::http::request::Parts, Error> {
+        let mut req = Request::new(axum::body::Body::empty());
+        *req.method_mut() = Method::POST;
+        *req.uri_mut() = self.uri.clone();
+        *req.headers_mut() = self.headers.clone();
+        req.extensions_mut().insert(self.peer);
+        if let Some(dest) = self.destination {
+            req.extensions_mut().insert(dest);
+        }
+        let guard = self.current.borrow().clone();
+        let cors = guard.authorize(&mut req).await?;
+        let caller = req
+            .extensions_mut()
+            .get_mut::<Caller>()
+            .ok_or(Error::Forbidden)?;
+        // A deleted custom key must not turn into an anonymous local request.
+        if cors.needs_key || (self.original.who.is_some() && caller.who.is_none()) {
+            return Err(Error::Unauthorized);
+        }
+        // Source and permissions are live. Attribution belongs to the
+        // handshake even if a registry alias changes while connected.
+        caller.agent.clone_from(&self.original.agent);
+        caller.trail.clone_from(&self.original.trail);
+        caller.session.clone_from(&self.original.session);
+        Ok(req.into_parts().0)
+    }
+}
+
 async fn enter(
     State(current): State<tokio::sync::watch::Receiver<Guard>>,
     mut req: Request,
     next: Next,
 ) -> Response {
     let guard = current.borrow().clone();
+    let upgrade = (req.method() == Method::GET && req.headers().contains_key("upgrade"))
+        .then(|| (req.uri().clone(), req.headers().clone()));
     let cors = match guard.authorize(&mut req).await {
         Ok(cors) => cors,
         Err(error) => return error.reply(crate::access::protocol(req.uri().path())),
@@ -299,6 +341,20 @@ async fn enter(
     } else if cors.needs_key {
         Error::Unauthorized.reply(crate::access::protocol(req.uri().path()))
     } else {
+        if let Some((uri, headers)) = upgrade
+            && matches!(req.uri().path(), crate::RESPONSES | crate::SHORT_RESPONSES)
+        {
+            let ext = req.extensions_mut();
+            let replay = Replay {
+                current,
+                uri,
+                headers,
+                peer: *ext.get::<ConnectInfo<SocketAddr>>().expect("checked peer"),
+                destination: ext.get().copied(),
+                original: ext.get::<Caller>().expect("checked caller").clone(),
+            };
+            ext.insert(replay);
+        }
         next.run(req).await
     };
     for (key, value) in &cors.headers {

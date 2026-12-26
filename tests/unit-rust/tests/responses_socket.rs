@@ -22,6 +22,9 @@ use tokio_tungstenite::{
     tungstenite::{Error, Message, client::IntoClientRequest},
 };
 
+#[path = "responses_socket/live.rs"]
+mod live;
+
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 type Call = (HeaderMap, Value, oneshot::Sender<Response>);
 struct Fixture {
@@ -39,6 +42,13 @@ impl Fixture {
         Self::configured(|_| {}).await
     }
     async fn configured(edit: impl FnOnce(&mut GatewayConfig)) -> Self {
+        Self::routed(async |mut config, sockets| {
+            edit(&mut config);
+            moepie_gateway::with_sockets(config, sockets).unwrap()
+        })
+        .await
+    }
+    async fn routed(routes: impl AsyncFnOnce(GatewayConfig, Sockets) -> Router) -> Self {
         let up = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let root = format!("http://{}/v1", up.local_addr().unwrap());
         let cfg = json!({"providers":[{"id":"r","key":"synthetic-provider","models":["m"],"responses":root},{"id":"c","models":["m"],"chat":root}]});
@@ -55,9 +65,8 @@ impl Fixture {
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/responses", server.local_addr().unwrap());
         let sockets = Sockets::default();
-        let mut config = GatewayConfig::parse(cfg.to_string().as_bytes()).unwrap();
-        edit(&mut config);
-        let app = moepie_gateway::with_sockets(config, sockets.clone()).unwrap();
+        let config = GatewayConfig::parse(cfg.to_string().as_bytes()).unwrap();
+        let app = routes(config, sockets.clone()).await;
         tokio::spawn(
             axum::serve(
                 server,

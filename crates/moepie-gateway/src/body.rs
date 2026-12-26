@@ -261,6 +261,24 @@ impl Reader {
             ..Self::new(room, LIMIT)
         }
     }
+    /// The WebSocket's wire frame may be a small delta. Account the whole
+    /// reconstructed JSON, including history, as it is written. Text frames
+    /// are already UTF-8, but their JSON can still contain lone surrogates.
+    pub(crate) async fn socket(
+        &self,
+        input: &moepie_protocol::continuation::Input<'_>,
+        items: &[moepie_protocol::continuation::Items],
+    ) -> Result<Bytes, Error> {
+        let mut buffer = Buffer::new(self);
+        input.write_socket(items, |part| buffer.append(part))?;
+        let size = buffer.data.len();
+        let lease = self.room.take(size).await?;
+        buffer.repair(Some(size))?;
+        Ok(Bytes::from_owner(Held {
+            buffer,
+            _lease: lease,
+        }))
+    }
     pub async fn read(&self, headers: &mut HeaderMap, body: Body) -> Result<Bytes, Error> {
         let declared = length(headers)?;
         if declared.is_some_and(|n| n > self.limit) {

@@ -6,7 +6,6 @@ use moepie_protocol::{
     quirks,
 };
 use serde_json::{Value, value::RawValue};
-use std::net::IpAddr;
 
 #[derive(Default)]
 struct Output {
@@ -53,13 +52,7 @@ impl Output {
 }
 
 impl Session {
-    pub(super) async fn create(
-        &mut self,
-        g: Gateway,
-        peer: IpAddr,
-        headers: &HeaderMap,
-        frame: Bytes,
-    ) -> ResultOf<()> {
+    pub(super) async fn create(&mut self, client: &Client, frame: Bytes) -> ResultOf<()> {
         let Some(q) = Input::parse(&frame) else {
             return self
                 .error("invalid_json", "response.create is not a JSON object", None)
@@ -78,6 +71,14 @@ impl Session {
                     .await;
             }
         }
+        let (g, peer) = match self.wait(&[], client.authorize()).await? {
+            Ok(authorized) => authorized,
+            Err(error) => {
+                return self
+                    .relay(error.into_response(), &mut Output::default())
+                    .await;
+            }
+        };
         let Some(fresh) = q.fresh() else {
             return self
                 .error(
@@ -103,35 +104,49 @@ impl Session {
         if fresh.count > 0 {
             items.push(fresh);
         }
-        let Some(body) = q.expand(&items, true, BODY_LIMIT) else {
-            return Err(End::Close(close_code::SIZE, "expanded request too large"));
+        let body = match self.wait(&[], client.reader.socket(&q, &items)).await? {
+            Ok(body) => body,
+            Err(error) => {
+                let (status, message) = error.detail();
+                return self
+                    .relay(crate::error(status, message), &mut Output::default())
+                    .await;
+            }
         };
         if matches!(q.field("generate"), Some("false" | "null")) {
-            let (id, created) = crate::translate::identity();
-            let id = format!("resp_{id}");
-            let mut response = json!({"id":id,"object":"response","status":"in_progress","created_at":created,"output":[]});
-            if let Some(model) = q
-                .field("model")
-                .and_then(|v| serde_json::from_str::<Value>(v).ok())
-            {
-                response["model"] = model;
-            }
-            self.send(json!({"type":"response.created","response":response}).to_string())
-                .await?;
-            response["status"] = "completed".into();
-            response["usage"] = json!({"input_tokens":0,"output_tokens":0,"total_tokens":0});
-            self.send(json!({"type":"response.completed","response":response}).to_string())
-                .await?;
-            self.keep(id, items);
-            return Ok(());
+            return self.warmup(&q, items).await;
         }
-        let caller = crate::recall::caller(headers);
-        let headers = post_headers(headers, q.field("client_metadata"));
+        let caller = crate::recall::caller(&client.headers);
+        let headers = post_headers(&client.headers, q.field("client_metadata"));
         drop(q);
         drop(frame);
-        let mut out = Output::default();
-        let post = chat::turn(g, peer, headers, body.into(), Some(caller));
+        let post = chat::turn(g, peer, headers, body.clone(), Some(caller));
         let response = self.wait(&[], post).await?;
+        let outcome = self.finish(response, items).await;
+        drop(body);
+        outcome
+    }
+    async fn warmup(&mut self, q: &Input<'_>, items: Vec<Items>) -> ResultOf<()> {
+        let (id, created) = crate::translate::identity();
+        let id = format!("resp_{id}");
+        let mut response = json!({"id":id,"object":"response","status":"in_progress","created_at":created,"output":[]});
+        if let Some(model) = q
+            .field("model")
+            .and_then(|v| serde_json::from_str::<Value>(v).ok())
+        {
+            response["model"] = model;
+        }
+        self.send(json!({"type":"response.created","response":response}).to_string())
+            .await?;
+        response["status"] = "completed".into();
+        response["usage"] = json!({"input_tokens":0,"output_tokens":0,"total_tokens":0});
+        self.send(json!({"type":"response.completed","response":response}).to_string())
+            .await?;
+        self.keep(id, items);
+        Ok(())
+    }
+    async fn finish(&mut self, response: Response, mut items: Vec<Items>) -> ResultOf<()> {
+        let mut out = Output::default();
         match self.relay(response, &mut out).await {
             Err(End::Interrupt(id)) => {
                 let keep = out.interrupted();

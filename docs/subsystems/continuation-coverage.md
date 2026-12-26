@@ -25,7 +25,7 @@ Use these short names for the longer tests.
 | Source | Responsibility | Owner |
 | --- | --- | --- |
 | `prev_response.go`, `middleware.go`, `gateway.go` | Restore before masking and translation, retain client input and successful output, isolate callers, reject a lost translated handle. | 3a. Native storage capabilities and refusal handling are separate from translated history. |
-| `responses_ws.go`, `request_bounds.go` | Client handshake, per-turn POST, frames, two held responses, interruption, drain and message bound. | 3a. Key checks and budgets require batch 7. |
+| `responses_ws.go`, `request_bounds.go` | Client handshake, per-turn POST, frames, two held responses, interruption, drain and message bound. | `socket`, `guard::Replay`, `body::Reader` and the normal request budget. |
 | `continuation.go`, `prefill.go` | Protocol ends and cut detection, plus automatic upstream attempts to continue text. | Existing codecs and 3a for the client stream, 3b for vendor modes, 5 for retry policy. |
 | `codex_backend.go`, `codex_socket.go`, `codex_socket_keep.go` | ChatGPT account turn over an upstream WebSocket, reuse and HTTP fallback. | 3c. No upstream socket for ordinary HTTP providers. |
 
@@ -58,7 +58,7 @@ The additional boundary checks pin six cases independently of helper calculation
 | `TestResponsesSocketUpstreamError` | HTTP refusal becomes a status and message frame, next turn succeeds. | Shared `WS upstream HTTP error frame` and `WS alias usable after refusal`. |
 | `TestResponsesSocketInterrupt` | Reject wrong ID, accept active ID, emit interrupted end, cancel upstream and allow another turn. | Calls and Text. |
 | `TestResponsesSocketCutReplyFails` | Emit failure and refuse reuse of the cut reply. | Cut. |
-| `TestResponsesSocketGuards` | Reject foreign origins and rebound hosts, replace caller credentials, recheck disabled keys and limits per turn. | Shared `WS reject`, Guards and Calls. Batch 7 owns key enforcement. |
+| `TestResponsesSocketGuards` | Reject foreign origins and browser rebinding, allow private DNS for agents, replace caller credentials, recheck disabled keys and limits per turn. | Shared `WS reject`, `custom_socket_host_only_needs_trust_for_browser_requests` and [live socket tests](../../tests/unit-rust/tests/responses_socket/live.rs). |
 | `TestResponsesSocketDrains` | Drain idle connections with 1001 and refuse new upgrades with 503 while draining. | Drain also checks an active response. |
 | `TestCodexSocketServed` | Account path converts two turns to POST with account headers, metadata, catalog tag and limit events. | 3c |
 | `TestCodexSocketOtherPaths` | Other Codex backend upgrades return 426 without dispatch. | 3c |
@@ -68,6 +68,12 @@ The additional boundary checks pin six cases independently of helper calculation
 | `responses_ws_interrupt_resume_test.go` · `TestResponsesSocketInterruptedResponseContinues` | With and without prior history, reject wrong and foreign IDs, cancel, discard text, continue twice without duplication. | Calls and Text for Responses, 3c for the backend alias. |
 | `TestResponsesSocketInterruptedResponseKeepsCompletedToolCalls` | Pair a delivered custom call with its result and retain reasoning, including interruption while a completed backend stream stays open. | Calls for active turns, 3c for the account path. |
 | `responses_ws_mem_test.go` · `TestSocketTurnBodiesFreed` | Release all twelve expanded bodies after disconnect, including a 256 KiB first item. | Cut checks release of the upstream. The external `socket_memory.py` probe samples process memory across repeated batches of eight simultaneous twelve-turn sessions. |
+
+## Admission on an upgraded connection
+
+`Replay` keeps one copy of the original handshake evidence per connection until the socket closes. The gateway passes only scrubbed headers to the model handlers. Each `response.create` takes a new policy snapshot when dequeued and checks the original peer, destination, WSL proof and gateway credentials. The fresh caller retains the initial agent, trail and session. A rejected turn sends an error frame and leaves the connection open, as in `responses_ws.go` lines 35–40 and 928–957. Remote authentication failures use the listener's existing bucket. `live` tests exercise revocation, expiry, scope and account edits, the usage ledger, proxy-independent guest proof, sharing, allow lists and queued turns over loopback with injected addresses.
+
+`Input::write_socket` emits the expanded POST into the same bounded buffer used for HTTP. The size includes prior turns (`responses_ws.go` lines 514–527 and `request_bounds.go` lines 47–64). `Reader::socket` repairs escaped surrogates and holds the charge through streaming. The two retained histories and the bounded incoming frame queue stay separate. `live` checks admission, cancellation, release on disconnect and the 413 frame. Warmups also pass through the guard and reader even though 0.1.17 returned early for `generate: false`. Deleting a previously recognized custom key also rejects the next local turn to prevent an anonymous fallback.
 
 ## Stream completion and automatic retries
 
