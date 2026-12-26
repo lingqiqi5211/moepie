@@ -68,7 +68,13 @@ fn responses(case: &str, whole: bool) -> String {
     format!("data: {}\n\n", json!({"type":kind,"response":v}))
 }
 
-fn check(s: &str, code: u16, path: &str, stream: bool, fail: bool) {
+struct ExpectedReply {
+    stream: bool,
+    fail: bool,
+}
+
+fn check(s: &str, code: u16, path: &str, expected: ExpectedReply) {
+    let ExpectedReply { stream, fail } = expected;
     assert_eq!(code, if fail && !stream { 502 } else { 200 }, "{s}");
     assert_eq!(s.contains(ERROR), fail, "{s}");
     if stream {
@@ -138,7 +144,15 @@ pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) 
                     if let Some(raw) = expected {
                         assert_eq!(answer, raw, "{case}");
                     }
-                    check(&answer, status, path, streaming, fail);
+                    check(
+                        &answer,
+                        status,
+                        path,
+                        ExpectedReply {
+                            stream: streaming,
+                            fail,
+                        },
+                    );
                     if case == "input" {
                         assert!(answer.contains("11"), "{answer}");
                     }

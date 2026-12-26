@@ -1,5 +1,8 @@
 //! Native providers can include an empty error envelope on successful replies.
-use super::{C_END, C_HEAD, CHAT, Cases, Gateway, R_HEAD, RESPONSES, Upstream, endings::send};
+use super::{
+    C_END, C_HEAD, CHAT, Cases, Gateway, R_HEAD, RESPONSES, Upstream,
+    endings::{Route, send},
+};
 use serde_json::{Value, json};
 
 pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases, native: bool) {
@@ -26,9 +29,7 @@ pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases, 
             let r = send(
                 g,
                 up,
-                client,
-                model,
-                false,
+                Route::new(client, model, false),
                 Some("application/json"),
                 whole.to_string(),
             )
@@ -66,46 +67,57 @@ pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases, 
                 (false, _) => "",
             };
             let wire = format!("{head}data: {delta}\n\n{end}");
-            let r = send(g, up, client, model, true, Some("text/event-stream"), wire).await;
+            let r = send(
+                g,
+                up,
+                Route::new(client, model, true),
+                Some("text/event-stream"),
+                wire,
+            )
+            .await;
             assert_eq!(r.status(), 200, "{case}");
             let raw = r.text().await.unwrap();
-            let events: Vec<Value> = raw
-                .lines()
-                .filter_map(|line| line.strip_prefix("data:"))
-                .filter(|data| data.trim() != "[DONE]")
-                .map(|data| serde_json::from_str(data).unwrap())
-                .collect();
-            if native {
-                assert!(events.contains(&delta), "{case} {raw}");
-            }
-            if client == CHAT {
-                assert!(
-                    events
-                        .iter()
-                        .any(|v| v["choices"][0]["delta"]["content"] == "ok"),
-                    "{case} {raw}"
-                );
-                assert!(
-                    events
-                        .iter()
-                        .any(|v| v["choices"][0]["finish_reason"] == "stop"),
-                    "{case} {raw}"
-                );
-                assert!(raw.trim_end().ends_with("data: [DONE]"), "{case} {raw}");
-            } else {
-                assert!(
-                    events
-                        .iter()
-                        .any(|v| v["type"] == "response.output_text.delta" && v["delta"] == "ok"),
-                    "{case} {raw}"
-                );
-                assert_eq!(
-                    events.last().unwrap()["type"],
-                    "response.completed",
-                    "{case} {raw}"
-                );
-            }
+            check_events(&raw, &case, client, native, &delta);
             cases.record(format!("{case} SSE"));
         }
+    }
+}
+
+fn check_events(raw: &str, case: &str, client: &str, native: bool, delta: &Value) {
+    let events: Vec<Value> = raw
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .filter(|data| data.trim() != "[DONE]")
+        .map(|data| serde_json::from_str(data).unwrap())
+        .collect();
+    if native {
+        assert!(events.contains(delta), "{case} {raw}");
+    }
+    if client == CHAT {
+        assert!(
+            events
+                .iter()
+                .any(|v| v["choices"][0]["delta"]["content"] == "ok"),
+            "{case} {raw}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|v| v["choices"][0]["finish_reason"] == "stop"),
+            "{case} {raw}"
+        );
+        assert!(raw.trim_end().ends_with("data: [DONE]"), "{case} {raw}");
+    } else {
+        assert!(
+            events
+                .iter()
+                .any(|v| v["type"] == "response.output_text.delta" && v["delta"] == "ok"),
+            "{case} {raw}"
+        );
+        assert_eq!(
+            events.last().unwrap()["type"],
+            "response.completed",
+            "{case} {raw}"
+        );
     }
 }

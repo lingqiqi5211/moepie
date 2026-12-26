@@ -31,6 +31,61 @@ fn failure(s: &str, path: &str) {
     assert!(s.ends_with("\n\n"));
 }
 
+fn check_live_result(s: &str, mode: &str, model: &str, path: &str) {
+    if model == "msg/m" {
+        let rows = frames(s);
+        let text: String = rows
+            .iter()
+            .flat_map(|v| {
+                v["candidates"][0]["content"]["parts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+            })
+            .filter_map(|part| part["text"].as_str())
+            .collect();
+        assert_eq!(
+            text,
+            if mode == "resume" {
+                "先到🪶再见"
+            } else {
+                "先到🪶"
+            },
+            "{s}"
+        );
+        assert!(
+            !s.contains("does not support assistant message prefill"),
+            "{s}"
+        );
+        if mode == "resume" {
+            assert!(rows.iter().all(|v| v.get("error").is_none()), "{s}");
+            assert_eq!(
+                rows.iter()
+                    .filter(|v| v["candidates"][0]["finishReason"] == "STOP")
+                    .count(),
+                1,
+                "{s}"
+            );
+        }
+    }
+    if mode == "other refusal" {
+        failure(s, path);
+        assert!(s.contains("prefill is not supported for this model"), "{s}");
+        assert!(!s.contains("connection lost mid-reply"), "{s}");
+    } else if mode == "reset" {
+        failure(s, path);
+        assert!(s.contains("connection lost mid-reply"), "{s}");
+    } else {
+        let marker = match path {
+            CHAT => "[DONE]",
+            MSG => "message_stop",
+            RESPONSES => "response.completed",
+            _ => "\"finishReason\":\"STOP\"",
+        };
+        assert!(s.contains(marker), "{s}");
+    }
+}
+
 async fn live(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str, model: &str) {
     let (head, tail) = match model {
         "ch/m" => (C_HEAD, C_END),
@@ -96,58 +151,7 @@ async fn live(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str, mod
             .await
             .expect("gateway stalled after first delta");
             let s = String::from_utf8(out).unwrap();
-            if model == "msg/m" {
-                let rows = frames(&s);
-                let text: String = rows
-                    .iter()
-                    .flat_map(|v| {
-                        v["candidates"][0]["content"]["parts"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                    })
-                    .filter_map(|part| part["text"].as_str())
-                    .collect();
-                assert_eq!(
-                    text,
-                    if mode == "resume" {
-                        "先到🪶再见"
-                    } else {
-                        "先到🪶"
-                    },
-                    "{s}"
-                );
-                assert!(
-                    !s.contains("does not support assistant message prefill"),
-                    "{s}"
-                );
-                if mode == "resume" {
-                    assert!(rows.iter().all(|v| v.get("error").is_none()), "{s}");
-                    assert_eq!(
-                        rows.iter()
-                            .filter(|v| v["candidates"][0]["finishReason"] == "STOP")
-                            .count(),
-                        1,
-                        "{s}"
-                    );
-                }
-            }
-            if mode == "other refusal" {
-                failure(&s, path);
-                assert!(s.contains("prefill is not supported for this model"), "{s}");
-                assert!(!s.contains("connection lost mid-reply"), "{s}");
-            } else if mode == "reset" {
-                failure(&s, path);
-                assert!(s.contains("connection lost mid-reply"), "{s}");
-            } else {
-                let marker = match path {
-                    CHAT => "[DONE]",
-                    MSG => "message_stop",
-                    RESPONSES => "response.completed",
-                    _ => "\"finishReason\":\"STOP\"",
-                };
-                assert!(s.contains(marker), "{s}");
-            }
+            check_live_result(&s, mode, model, path);
         }
         up.assert_idle();
         cases.record(format!("Gemini first bytes {path} via {model} then {mode}"));

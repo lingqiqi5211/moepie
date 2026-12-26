@@ -70,15 +70,33 @@ pub(super) fn failure(text: &str, path: &str, model: &str, reason: &str, cut: bo
     );
 }
 
+pub(super) struct Route<'a> {
+    path: &'a str,
+    model: &'a str,
+    streaming: bool,
+}
+impl<'a> Route<'a> {
+    pub(super) fn new(path: &'a str, model: &'a str, streaming: bool) -> Self {
+        Self {
+            path,
+            model,
+            streaming,
+        }
+    }
+}
+
 pub(super) async fn send(
     g: &Gateway,
     up: &mut Upstream,
-    path: &str,
-    model: &str,
-    streaming: bool,
+    route: Route<'_>,
     mime: Option<&str>,
     data: String,
 ) -> reqwest::Response {
+    let Route {
+        path,
+        model,
+        streaming,
+    } = route;
     let mut reply = Response::builder();
     if let Some(mime) = mime {
         reply = reply.header("content-type", mime);
@@ -92,7 +110,7 @@ pub(super) async fn send(
     response
 }
 
-pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cases) {
+async fn initial_rejections(target: &Target, up: &mut Upstream, cases: &mut Cases) {
     for (status, detail) in [
         (
             400,
@@ -110,9 +128,7 @@ pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cas
         let r = send(
             &fresh,
             up,
-            CHAT,
-            "resp/m",
-            false,
+            Route::new(CHAT, "resp/m", false),
             Some(SSE),
             format!("data: {data}\n\n"),
         )
@@ -132,6 +148,116 @@ pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cas
         }
         cases.record(format!("initial SSE rejection {status} {message}"));
     }
+}
+
+async fn interruptions(
+    target: &Target,
+    up: &mut Upstream,
+    cases: &mut Cases,
+    path: &str,
+    model: &str,
+) {
+    let chat = model.starts_with("chat/");
+    // Failures may rest a provider in the reference gateway. Give each
+    // interruption a fresh process, independent of routing or cooldowns.
+    let ends = if (path == CHAT) == chat {
+        // Native 0.1.17 waits for upstream HTTP EOF even after the marker.
+        &[End::Eof, End::Disconnect, End::Cancel][..]
+    } else {
+        &[End::Complete, End::Eof, End::Disconnect, End::Cancel][..]
+    };
+    for &end in ends {
+        let fresh = launch(target, up).await;
+        exercise_stream(&fresh, up, path, model, end).await;
+        cases.record(format!("{path} via {model} first delta then {end:?}"));
+    }
+    if chat && path == CHAT {
+        let fresh = launch(target, up).await;
+        exercise_stream(&fresh, up, path, model, End::CutAfterJson).await;
+        cases.record("native Chat reset preserves unterminated whole JSON".into());
+    }
+}
+
+async fn translated_events(
+    g: &Gateway,
+    up: &mut Upstream,
+    cases: &mut Cases,
+    path: &str,
+    model: &str,
+) {
+    let chat = model.starts_with("chat/");
+    let (head, tail) = if chat {
+        (C_HEAD, C_END)
+    } else {
+        (R_HEAD, R_END)
+    };
+    let terminal = if path == CHAT {
+        "[DONE]"
+    } else {
+        "response.completed"
+    };
+    for mime in [None, Some("application/json"), Some("text/plain")] {
+        let r = send(
+            g,
+            up,
+            Route::new(path, model, true),
+            mime,
+            format!("{head}{tail}"),
+        )
+        .await;
+        assert_eq!(r.status(), 200);
+        assert!(
+            r.headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with(SSE)
+        );
+        let text = r.text().await.unwrap();
+        assert!(text.contains("先到🪶") && text.contains(terminal), "{text}");
+        cases.record(format!("{path} detects SSE under {mime:?}"));
+    }
+    let noise = if chat {
+        "data: {\"type\":\"ping\"}\n\ndata: {\"choices\":null}\n\n"
+    } else {
+        "data: {\"x\":1}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"lost\",\"output_index\":7,\"delta\":\"bad\"}\n\n"
+    };
+    let r = send(
+        g,
+        up,
+        Route::new(path, model, false),
+        Some(SSE),
+        format!("{head}data: not-json\n\n{noise}{head}{tail}"),
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    let json = r.json::<Value>().await.unwrap();
+    let text = if chat {
+        &json["output"][0]["content"][0]["text"]
+    } else {
+        &json["choices"][0]["message"]["content"]
+    };
+    assert_eq!(text, "先到🪶先到🪶");
+    cases.record(format!("{path} skips unknown records between deltas"));
+    if chat {
+        let r = send(
+            g,
+            up,
+            Route::new(path, model, false),
+            Some(SSE),
+            head.into(),
+        )
+        .await;
+        assert_eq!(r.status(), 200);
+        assert_eq!(
+            r.json::<Value>().await.unwrap()["output"][0]["content"][0]["text"],
+            "先到🪶"
+        );
+        cases.record("Chat EOF without finish or DONE collects JSON".into());
+    }
+}
+
+pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cases) {
+    initial_rejections(target, up, cases).await;
     for (path, model) in [
         (CHAT, "resp/m"),
         (RESPONSES, "chat/m"),
@@ -153,9 +279,7 @@ pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cas
         let r = send(
             &g,
             up,
-            path,
-            model,
-            true,
+            Route::new(path, model, true),
             Some(SSE),
             format!("{head}{}", tail.trim_end()),
         )
@@ -168,54 +292,16 @@ pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cas
         );
         cases.record(format!("{path} via {model} bare final record"));
         if (path == CHAT) != chat {
-            for mime in [None, Some("application/json"), Some("text/plain")] {
-                let r = send(&g, up, path, model, true, mime, format!("{head}{tail}")).await;
-                assert_eq!(r.status(), 200);
-                assert!(
-                    r.headers()["content-type"]
-                        .to_str()
-                        .unwrap()
-                        .starts_with(SSE)
-                );
-                let text = r.text().await.unwrap();
-                assert!(text.contains("先到🪶") && text.contains(terminal), "{text}");
-                cases.record(format!("{path} detects SSE under {mime:?}"));
-            }
-            let noise = if chat {
-                "data: {\"type\":\"ping\"}\n\ndata: {\"choices\":null}\n\n"
-            } else {
-                "data: {\"x\":1}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"lost\",\"output_index\":7,\"delta\":\"bad\"}\n\n"
-            };
+            translated_events(&g, up, cases, path, model).await;
+            let fresh = launch(target, up).await;
             let r = send(
-                &g,
+                &fresh,
                 up,
-                path,
-                model,
-                false,
+                Route::new(path, model, false),
                 Some(SSE),
-                format!("{head}data: not-json\n\n{noise}{head}{tail}"),
+                error.into(),
             )
             .await;
-            assert_eq!(r.status(), 200);
-            let json = r.json::<Value>().await.unwrap();
-            let text = if chat {
-                &json["output"][0]["content"][0]["text"]
-            } else {
-                &json["choices"][0]["message"]["content"]
-            };
-            assert_eq!(text, "先到🪶先到🪶");
-            cases.record(format!("{path} skips unknown records between deltas"));
-            if chat {
-                let r = send(&g, up, path, model, false, Some(SSE), head.into()).await;
-                assert_eq!(r.status(), 200);
-                assert_eq!(
-                    r.json::<Value>().await.unwrap()["output"][0]["content"][0]["text"],
-                    "先到🪶"
-                );
-                cases.record("Chat EOF without finish or DONE collects JSON".into());
-            }
-            let fresh = launch(target, up).await;
-            let r = send(&fresh, up, path, model, false, Some(SSE), error.into()).await;
             assert_eq!(r.status(), 429);
             let json = r.json::<Value>().await.unwrap();
             assert!(
@@ -226,32 +312,13 @@ pub(super) async fn exercise(target: &Target, up: &mut Upstream, cases: &mut Cas
             );
             cases.record(format!("{path} initial SSE quota refusal"));
         }
-        // Failures may rest a provider in the reference gateway. Give each
-        // interruption a fresh process, independent of routing or cooldowns.
-        let ends = if (path == CHAT) == chat {
-            // Native 0.1.17 waits for upstream HTTP EOF even after the marker.
-            &[End::Eof, End::Disconnect, End::Cancel][..]
-        } else {
-            &[End::Complete, End::Eof, End::Disconnect, End::Cancel][..]
-        };
-        for &end in ends {
-            let fresh = launch(target, up).await;
-            exercise_stream(&fresh, up, path, model, end).await;
-            cases.record(format!("{path} via {model} first delta then {end:?}"));
-        }
-        if chat && path == CHAT {
-            let fresh = launch(target, up).await;
-            exercise_stream(&fresh, up, path, model, End::CutAfterJson).await;
-            cases.record("native Chat reset preserves unterminated whole JSON".into());
-        }
+        interruptions(target, up, cases, path, model).await;
         // One upstream body frame: the test reads bytes through HTTP to EOF,
         // so a dropped prefix or an aborted chunked response fails here.
         let r = send(
             &g,
             up,
-            path,
-            model,
-            true,
+            Route::new(path, model, true),
             Some(SSE),
             format!("{head}{error}"),
         )

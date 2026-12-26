@@ -52,8 +52,7 @@ async fn launch(target: &Target, up: &Upstream) -> Gateway {
     ]),None,false).await
 }
 
-pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases) {
-    let g = launch(target, up).await;
+async fn count_and_discover(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     for wrapped in [false, true] {
         let body = if wrapped {
             format!(r#"{{"generateContentRequest":{Q}}}"#)
@@ -88,6 +87,11 @@ pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases
     let info = object(g.get("/v1/models/both/m"), 200, "mixed endpoint").await;
     assert_eq!(info["native_endpoints"], json!([CHAT]));
     cases.record("Gemini generation methods and mixed catalog".into());
+}
+
+pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases) {
+    let g = launch(target, up).await;
+    count_and_discover(&g, up, cases).await;
     let query = ask(&g, GEN, "gen/vendor/tag:abc", true)
         .bearer_auth("test-caller")
         .header("x-goog-api-key", "test-caller");

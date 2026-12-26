@@ -84,6 +84,28 @@ fn request(path: &str, model: &str, streaming: bool) -> String {
     body.to_string()
 }
 
+async fn first_delta(response: &mut reqwest::Response, path: &str) -> (Vec<u8>, &'static str) {
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["cache-control"], "no-cache");
+    let mut got = Vec::new();
+    timeout(Duration::from_secs(4), async {
+        while !String::from_utf8_lossy(&got).contains("先到🪶") {
+            let bytes = response.chunk().await.unwrap().expect("missing delta");
+            got.extend_from_slice(&bytes);
+            assert!(got.len() < 32768);
+        }
+    })
+    .await
+    .expect("first delta waits for the final event");
+    let terminal = if path == CHAT {
+        "[DONE]"
+    } else {
+        "response.completed"
+    };
+    assert!(!String::from_utf8_lossy(&got).contains(terminal));
+    (got, terminal)
+}
+
 async fn exercise_stream(g: &Gateway, up: &mut Upstream, path: &str, model: &str, end: End) {
     let (head, tail) = if model.starts_with("chat/") {
         (C_HEAD, C_END)
@@ -119,24 +141,7 @@ async fn exercise_stream(g: &Gateway, up: &mut Upstream, path: &str, model: &str
             RESPONSES
         }
     );
-    assert_eq!(response.status(), 200);
-    assert_eq!(response.headers()["cache-control"], "no-cache");
-    let mut got = Vec::new();
-    timeout(Duration::from_secs(4), async {
-        while !String::from_utf8_lossy(&got).contains("先到🪶") {
-            let bytes = response.chunk().await.unwrap().expect("missing delta");
-            got.extend_from_slice(&bytes);
-            assert!(got.len() < 32768);
-        }
-    })
-    .await
-    .expect("first delta waits for the final event");
-    let terminal = if path == CHAT {
-        "[DONE]"
-    } else {
-        "response.completed"
-    };
-    assert!(!String::from_utf8_lossy(&got).contains(terminal));
+    let (mut got, terminal) = first_delta(&mut response, path).await;
     match end {
         End::Cancel => {
             drop(response);
@@ -255,9 +260,7 @@ pub(super) async fn shared(target: &Target, up: &mut Upstream, cases: &mut Cases
     let r = endings::send(
         &g,
         up,
-        CHAT,
-        "resp/m",
-        false,
+        endings::Route::new(CHAT, "resp/m", false),
         Some("text/event-stream"),
         format!("data: {added}\n\ndata: {done}\n\ndata: {end}\n\n"),
     )

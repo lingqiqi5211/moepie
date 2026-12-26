@@ -145,6 +145,14 @@ async fn count(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
         );
         cases.record(format!("estimate when count unsupported {msg}"));
     }
+    count_errors(up, cases, ask).await;
+}
+
+async fn count_errors(
+    up: &mut Upstream,
+    cases: &mut Cases,
+    ask: impl Fn() -> reqwest::RequestBuilder,
+) {
     for (status, msg) in [
         (401, "invalid API key"),
         (403, "access denied"),

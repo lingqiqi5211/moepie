@@ -19,6 +19,23 @@ fn failure(s: &str, path: &str) {
     data(s);
 }
 
+fn reset_tail(mode: &str) -> &'static str {
+    match mode {
+        "delta" => {
+            r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"retained"}}"#
+        }
+        "reason" => WHY,
+        "bare reason" => WHY.trim_end(),
+        "bare stop" => STOP.trim_end(),
+        "bare done" => "data: [DONE]",
+        "reason and done" => {
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\ndata: [DONE]\n\n"
+        }
+        "cut" => "data: {\"type\":",
+        _ => "",
+    }
+}
+
 async fn reset(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str, model: &str) {
     let head = match model {
         "ch/m" => super::super::C_HEAD,
@@ -44,20 +61,7 @@ async fn reset(g: &Gateway, up: &mut Upstream, cases: &mut Cases, path: &str, mo
             continue;
         }
         let (reply, tx) = stream();
-        let tail = match mode {
-            "delta" => {
-                r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"retained"}}"#
-            }
-            "reason" => WHY,
-            "bare reason" => WHY.trim_end(),
-            "bare stop" => STOP.trim_end(),
-            "bare done" => "data: [DONE]",
-            "reason and done" => {
-                "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\ndata: [DONE]\n\n"
-            }
-            "cut" => "data: {\"type\":",
-            _ => "",
-        };
+        let tail = reset_tail(mode);
         let bytes = format!("{head}{tail}").into_bytes();
         let offset = bytes.iter().position(|b| !b.is_ascii()).unwrap() + 1;
         for part in [&bytes[..2], &bytes[2..offset], &bytes[offset..]] {

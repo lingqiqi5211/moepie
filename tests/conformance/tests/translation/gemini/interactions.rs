@@ -44,6 +44,52 @@ fn shape(text: &str) -> Vec<Value> {
         })
         .collect()
 }
+fn check_recorded_request(name: &str, v: &Value) {
+    let c = &v["contents"];
+    assert_eq!(c[0]["role"], "user");
+    assert_eq!(v["generationConfig"]["maxOutputTokens"], 2048);
+    assert_eq!(
+        v["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+        "low"
+    );
+    match name {
+        "text" => assert_eq!(
+            c[0]["parts"][0]["text"],
+            "Reply with exactly one word: hello"
+        ),
+        "tool1" => {
+            let decl = &v["tools"][0]["functionDeclarations"][0];
+            assert_eq!(decl["name"], "get_weather");
+            assert_eq!(decl["description"], "Get current weather for a city.");
+            assert_eq!(
+                v["toolConfig"]["functionCallingConfig"],
+                json!({"mode":"ANY","allowedFunctionNames":["get_weather"]})
+            );
+            assert_eq!(
+                v["systemInstruction"]["parts"][0]["text"],
+                "Use get_weather for weather questions. Answer concisely after receiving the result."
+            );
+        }
+        _ => {
+            assert_eq!(c.as_array().unwrap().len(), 3);
+            assert_eq!(c[1]["role"], "model");
+            assert_eq!(c[2]["role"], "user");
+            let p = &c[1]["parts"];
+            assert_eq!(p[0]["thoughtSignature"], "fixture-sig-2");
+            assert_eq!(p[1]["thoughtSignature"], "fixture-sig-3");
+            assert_eq!(p[1]["functionCall"]["name"], "get_weather");
+            assert_eq!(p[1]["functionCall"]["args"], json!({"city":"Paris"}));
+            let fr = &c[2]["parts"][0]["functionResponse"];
+            assert_eq!(fr["name"], "get_weather");
+            assert_eq!(
+                fr["response"],
+                json!({"temperature":22,"condition":"sunny"})
+            );
+            assert_eq!(v["toolConfig"]["functionCallingConfig"]["mode"], "NONE");
+        }
+    }
+}
+
 async fn recordings(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     let call = json!({"functionCall":{"id":"call_fixture","name":"get_weather","args":{"city":"Paris"}},"thoughtSignature":"fixture-sig-3"});
     for (name, req, expected, sig, parts, n, m) in [
@@ -114,49 +160,7 @@ async fn recordings(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
         );
         assert_eq!(sent.uri, "/v1beta/models/m:streamGenerateContent?alt=sse");
         let v: Value = serde_json::from_slice(&sent.body).unwrap();
-        let c = &v["contents"];
-        assert_eq!(c[0]["role"], "user");
-        assert_eq!(v["generationConfig"]["maxOutputTokens"], 2048);
-        assert_eq!(
-            v["generationConfig"]["thinkingConfig"]["thinkingLevel"],
-            "low"
-        );
-        match name {
-            "text" => assert_eq!(
-                c[0]["parts"][0]["text"],
-                "Reply with exactly one word: hello"
-            ),
-            "tool1" => {
-                let decl = &v["tools"][0]["functionDeclarations"][0];
-                assert_eq!(decl["name"], "get_weather");
-                assert_eq!(decl["description"], "Get current weather for a city.");
-                assert_eq!(
-                    v["toolConfig"]["functionCallingConfig"],
-                    json!({"mode":"ANY","allowedFunctionNames":["get_weather"]})
-                );
-                assert_eq!(
-                    v["systemInstruction"]["parts"][0]["text"],
-                    "Use get_weather for weather questions. Answer concisely after receiving the result."
-                );
-            }
-            _ => {
-                assert_eq!(c.as_array().unwrap().len(), 3);
-                assert_eq!(c[1]["role"], "model");
-                assert_eq!(c[2]["role"], "user");
-                let p = &c[1]["parts"];
-                assert_eq!(p[0]["thoughtSignature"], "fixture-sig-2");
-                assert_eq!(p[1]["thoughtSignature"], "fixture-sig-3");
-                assert_eq!(p[1]["functionCall"]["name"], "get_weather");
-                assert_eq!(p[1]["functionCall"]["args"], json!({"city":"Paris"}));
-                let fr = &c[2]["parts"][0]["functionResponse"];
-                assert_eq!(fr["name"], "get_weather");
-                assert_eq!(
-                    fr["response"],
-                    json!({"temperature":22,"condition":"sunny"})
-                );
-                assert_eq!(v["toolConfig"]["functionCallingConfig"]["mode"], "NONE");
-            }
-        }
+        check_recorded_request(name, &v);
         cases.record(format!("Interactions OpenCode {name}"));
     }
 }

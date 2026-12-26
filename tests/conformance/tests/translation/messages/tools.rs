@@ -27,13 +27,7 @@ fn finish() -> String {
     WHY.replace("end_turn", "tool_use") + STOP
 }
 
-pub(super) async fn loop_back(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
-    let blocks = [
-        json!({"type":"thinking","thinking":"Signed text","signature":"opaque+/sig=="}),
-        json!({"type":"redacted_thinking","data":"sealed+/=="}),
-        json!({"type":"thinking","thinking":"","signature":"no-text"}),
-        tool(3),
-    ];
+fn signed_tool_stream(blocks: &[Value]) -> String {
     let mut answer = HEAD.split("event: content").next().unwrap().to_string();
     for (i, b) in blocks.iter().enumerate() {
         let mut first = b.clone();
@@ -54,6 +48,17 @@ pub(super) async fn loop_back(g: &Gateway, up: &mut Upstream, cases: &mut Cases)
         answer += &close(i);
     }
     answer += &finish();
+    answer
+}
+
+pub(super) async fn loop_back(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
+    let blocks = [
+        json!({"type":"thinking","thinking":"Signed text","signature":"opaque+/sig=="}),
+        json!({"type":"redacted_thinking","data":"sealed+/=="}),
+        json!({"type":"thinking","thinking":"","signature":"no-text"}),
+        tool(3),
+    ];
+    let answer = signed_tool_stream(&blocks);
     for streaming in [true, false] {
         let mut req = json!({"model":CLAUDE,"stream":streaming,"store":false,"instructions":"be brief","reasoning":{"effort":"medium"},"include":["reasoning.encrypted_content"],"input":[{"role":"user","content":"go"}],"tools":[{"type":"function","name":"patch","parameters":{"type":"object"}}]});
         let (_, r) = up
@@ -229,7 +234,13 @@ pub(super) async fn call_ids(g: &Gateway, up: &mut Upstream, cases: &mut Cases) 
     }
 }
 
-fn calls(text: &str, path: &str, streaming: bool, custom: bool) -> Vec<String> {
+struct CallFormat {
+    streaming: bool,
+    custom: bool,
+}
+
+fn calls(text: &str, path: &str, format: CallFormat) -> Vec<String> {
+    let CallFormat { streaming, custom } = format;
     let mut args: Vec<String> = vec![];
     let frames = if streaming {
         data(text)
@@ -315,7 +326,14 @@ async fn interleaved(
         let (_, r) = up.exchange(ask(), reply(200, SSE, s)).await;
         assert_eq!(r.status(), 200);
         assert_eq!(
-            calls(&r.text().await.unwrap(), path, streaming, false),
+            calls(
+                &r.text().await.unwrap(),
+                path,
+                CallFormat {
+                    streaming,
+                    custom: false
+                }
+            ),
             [r#"{"a":1}"#, r#"{"b":2}"#]
         );
         cases.record(format!(
@@ -339,7 +357,14 @@ async fn interleaved(
             )
             .await;
         assert_eq!(
-            calls(&r.text().await.unwrap(), path, streaming, false),
+            calls(
+                &r.text().await.unwrap(),
+                path,
+                CallFormat {
+                    streaming,
+                    custom: false
+                }
+            ),
             [EXACT]
         );
         cases.record(format!(
@@ -374,7 +399,14 @@ async fn custom(g: &Gateway, up: &mut Upstream, cases: &mut Cases, streaming: bo
             json!({"input":raw})
         );
         assert_eq!(
-            calls(&r.text().await.unwrap(), CHAT, streaming, nested),
+            calls(
+                &r.text().await.unwrap(),
+                CHAT,
+                CallFormat {
+                    streaming,
+                    custom: nested
+                }
+            ),
             [if nested { raw } else { wrapped.as_str() }]
         );
         cases.record(format!(

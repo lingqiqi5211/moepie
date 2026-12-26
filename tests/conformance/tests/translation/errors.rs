@@ -1,7 +1,7 @@
 //! Intentional improvements over the reference gateway.
 use super::{
     C_HEAD, CHAT, Cases, Gateway, R_HEAD, RESPONSES, Upstream,
-    endings::{C_ERROR, R_ERROR, send},
+    endings::{C_ERROR, R_ERROR, Route, send},
 };
 use serde_json::{Value, json};
 
@@ -26,7 +26,7 @@ fn first_failure(text: &str, model: &str) {
 
 pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     let sse = Some("text/event-stream");
-    let r = send(g, up, CHAT, "resp/m", false, sse, R_HEAD.into()).await;
+    let r = send(g, up, Route::new(CHAT, "resp/m", false), sse, R_HEAD.into()).await;
     assert_eq!(r.status(), 502);
     assert!(!r.text().await.unwrap().contains("先到"));
     cases.record("Responses EOF refuses an incomplete buffered response".into());
@@ -46,7 +46,14 @@ pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) 
             json!({"choices":[{"message":{"content":"完整"}}]}),
         ),
     ] {
-        let r = send(g, up, path, model, false, sse, format!("{head}{error}")).await;
+        let r = send(
+            g,
+            up,
+            Route::new(path, model, false),
+            sse,
+            format!("{head}{error}"),
+        )
+        .await;
         assert_eq!(r.status(), 502);
         let data = r.json::<Value>().await.unwrap();
         assert_eq!(data["error"]["message"], "quota is gone");
@@ -56,7 +63,14 @@ pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) 
             "{path} does not return partial JSON after an error"
         ));
         for stream in [false, true] {
-            let r = send(g, up, path, model, stream, None, json.to_string()).await;
+            let r = send(
+                g,
+                up,
+                Route::new(path, model, stream),
+                None,
+                json.to_string(),
+            )
+            .await;
             assert_eq!(r.status(), 200);
             let text = r.text().await.unwrap();
             assert!(text.contains("完整"));
@@ -73,6 +87,12 @@ pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) 
             ));
         }
     }
+    in_band_redaction(g, up, cases).await;
+    oversized_diagnostics(g, up, cases).await;
+}
+
+async fn in_band_redaction(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
+    let sse = Some("text/event-stream");
     for (path, model, key) in [
         (CHAT, "resp/m", "resp-key"),
         (RESPONSES, "chat/m", "chat-key"),
@@ -100,7 +120,7 @@ pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) 
             } else {
                 (Some("application/json"), payload.to_string())
             };
-            let r = send(g, up, path, model, stream, mime, body).await;
+            let r = send(g, up, Route::new(path, model, stream), mime, body).await;
             assert_eq!(r.status(), if stream { 200 } else { 502 });
             let text = r.text().await.unwrap();
             assert!(
@@ -117,15 +137,17 @@ pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) 
             ));
         }
     }
+}
+
+async fn oversized_diagnostics(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
+    let sse = Some("text/event-stream");
     let prefix = "upstream did not stream: ";
     let too_long =
         json!({"type":"error","message":format!("{prefix}{}", "a".repeat(8193 - prefix.len()))});
     let r = send(
         g,
         up,
-        CHAT,
-        "resp/m",
-        false,
+        Route::new(CHAT, "resp/m", false),
         sse,
         format!("data: {too_long}\n\n"),
     )
@@ -146,7 +168,7 @@ pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) 
         } else {
             (Some("application/json"), payload.to_string())
         };
-        let r = send(g, up, CHAT, "chat/m", stream, mime, body).await;
+        let r = send(g, up, Route::new(CHAT, "chat/m", stream), mime, body).await;
         let status = r.status();
         let text = r.text().await.unwrap();
         assert!(!text.contains("chat-key") && !text.contains("privateXYZ"));
