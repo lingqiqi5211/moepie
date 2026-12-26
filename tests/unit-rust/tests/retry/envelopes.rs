@@ -226,6 +226,24 @@ fn opaque_history() {
     );
 }
 #[test]
+fn shallow_edits() {
+    let raw =
+        br#"{"messages":[ { "role" : "user","n":18446744073709551621 } ],"max_tokens":16000}"#;
+    let (b, _) = prepare(route(Chat), sent(raw), &[Fact::Output(8192)]);
+    assert_eq!(
+        &*b,
+        br#"{"max_tokens":8192,"messages":[ { "role" : "user","n":18446744073709551621 } ]}"#
+    );
+    let input=br#"{"input":[{"type":"configuration_update","reasoning":{"effort":"none"}},{ "role" : "assistant", "text":"configuration_update" }],"reasoning":{"effort":"high"}}"#;
+    let (b, _) = prepare(route(Responses), sent(input), &[Fact::Off]);
+    assert_eq!(&*b,br#"{"input":[{"reasoning":{"effort":"low"},"type":"configuration_update"},{ "role" : "assistant", "text":"configuration_update" }],"reasoning":{"effort":"high"}}"#);
+    let (b, _) = prepare(route(Responses), sent(input), &[Fact::Off, Fact::Prefill]);
+    let v: Value = serde_json::from_slice(&b).unwrap();
+    assert_eq!(v["input"][0]["reasoning"]["effort"], "low");
+    assert_eq!(v["input"][2]["role"], "user");
+    assert_eq!(v["reasoning"]["effort"], "high");
+}
+#[test]
 fn nested_locations() {
     let raw =
         json!({"detail":[{"loc":["body","tools",0,"function","strict"],"type":"extra_forbidden"}]})

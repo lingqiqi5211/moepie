@@ -11,8 +11,9 @@ use moepie_protocol::{
     quirks::Rules,
 };
 use moepie_protocol::{string, vendor::Vendor};
+use serde_json::value::{RawValue, to_raw_value};
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Default)]
 pub struct Cut<'a> {
@@ -48,10 +49,6 @@ pub fn plan(rules: Rules<'_>, wire: Protocol, original: &[u8], cut: Cut<'_>) -> 
         return None;
     }
     let text = cut.text.trim_end();
-    let mut old: Value = serde_json::from_slice(original).ok()?;
-    let origins = super::learned::Origins::track(&mut old);
-    let mut body = old.clone();
-    let turns = body.get_mut("messages")?.as_array_mut()?;
     let body = match wire {
         Protocol::Chat => {
             let mode = rules.prefill()?;
@@ -59,15 +56,15 @@ pub fn plan(rules: Rules<'_>, wire: Protocol, original: &[u8], cut: Cut<'_>) -> 
             if !cut.thinking.is_empty() {
                 turn["reasoning_content"] = cut.thinking.into();
             }
-            turns.push(turn);
-            origins.encode(original, &old, &body)?
+            super::body::append(original, "messages", &turn)?
         }
         // Messages cannot replay unsigned thinking. Ask anew if that was all.
         Protocol::Messages if text.is_empty() => original.to_vec(),
-        Protocol::Messages => {
-            turns.push(json!({"role":"assistant","content":[{"type":"text","text":text}]}));
-            origins.encode(original, &old, &body)?
-        }
+        Protocol::Messages => super::body::append(
+            original,
+            "messages",
+            &json!({"role":"assistant","content":[{"type":"text","text":text}]}),
+        )?,
         _ => return None,
     };
     Some(Resume {
@@ -262,8 +259,8 @@ impl Budget {
             parsed.status = 400;
             return self.decide_parsed(r, sent, &parsed);
         }
-        if let Ok(v) = serde_json::from_slice(sent.body) {
-            let level = effort::sent(r.wire, &v);
+        if let Some(view) = super::Body::open(sent.body, r.wire, super::History::Opaque) {
+            let level = effort::sent(r.wire, &view.before);
             if effort::stream_for(&parsed, level, named)
                 || self.tool_fallback && effort::refuses_off(&parsed)
             {
@@ -320,7 +317,7 @@ impl Thread {
     fn current(&self) -> &str {
         self.updates.last().map_or(&self.base, |(_, s)| s)
     }
-    fn change(&mut self, items: &[Value], e: &str) {
+    fn change(&mut self, items: &[Turn], e: &str) {
         if self.current() == e {
             return;
         }
@@ -328,7 +325,7 @@ impl Thread {
             .iter()
             .enumerate()
             .skip(self.n)
-            .find(|(_, v)| v["role"] == "user" && matches!(string(&v["type"]), "" | "message"))
+            .find(|(_, v)| v.role == "user" && matches!(string(&v.kind), "" | "message"))
             .map_or(items.len(), |(i, _)| i);
         if self.updates.last().is_some_and(|(i, _)| *i == at) {
             self.updates.pop();
@@ -337,24 +334,41 @@ impl Thread {
             self.updates.push((at, e.into()));
         }
     }
-    fn render(&self, old: &Value, body: &[u8]) -> Option<Vec<u8>> {
+    fn render(&self, raw: BTreeMap<String, &RawValue>, items: Vec<&RawValue>) -> Option<Vec<u8>> {
         if self.updates.is_empty() {
             return None;
         }
-        let mut old = old.clone();
-        let origins = super::learned::Origins::track(&mut old);
-        let mut v = old.clone();
-        let items = v["input"].as_array_mut()?;
-        for (at, e) in self.updates.iter().rev() {
-            let e = if e == "ultra" { "max" } else { e };
-            items.insert(
-                *at,
-                json!({"type":"configuration_update","reasoning":{"effort":e}}),
-            );
+        let mut fields = raw;
+        let mut list = items;
+        let updates: Vec<_> = self
+            .updates
+            .iter()
+            .map(|(_, e)| {
+                let level = if e == "ultra" { "max" } else { e.as_str() };
+                to_raw_value(&json!({"type":"configuration_update","reasoning":{"effort":level}}))
+                    .ok()
+            })
+            .collect::<Option<_>>()?;
+        for ((at, _), item) in self.updates.iter().zip(&updates).rev() {
+            list.insert(*at, item);
         }
-        v["reasoning"]["effort"] = self.base.clone().into();
-        origins.encode(body, &old, &v)
+        let input = to_raw_value(&list).ok()?;
+        let mut reasoning: BTreeMap<String, &RawValue> =
+            serde_json::from_str(fields.get("reasoning")?.get()).ok()?;
+        let base = to_raw_value(&self.base).ok()?;
+        reasoning.insert("effort".into(), &base);
+        let reason = to_raw_value(&reasoning).ok()?;
+        fields.insert("reasoning".into(), &reason);
+        fields.insert("input".into(), &input);
+        serde_json::to_vec(&fields).ok()
     }
+}
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct Turn {
+    role: Value,
+    #[serde(rename = "type")]
+    kind: Value,
 }
 pub struct Update<'a> {
     pub route: Route<'a>,
@@ -381,8 +395,18 @@ impl Threads {
         {
             return None;
         }
-        let v: Value = serde_json::from_slice(body).ok()?;
-        let items = v["input"].as_array()?;
+        let raw: BTreeMap<String, &RawValue> = serde_json::from_slice(body).ok()?;
+        let list: Vec<&RawValue> = serde_json::from_str(raw.get("input")?.get()).ok()?;
+        let items: Vec<Turn> = list
+            .iter()
+            .map(|i| serde_json::from_str(i.get()).unwrap_or_default())
+            .collect();
+        let mut v = json!({});
+        for name in ["reasoning", "prompt_cache_key", "truncation"] {
+            if let Some(field) = raw.get(name) {
+                v[name] = serde_json::from_str(field.get()).ok()?;
+            }
+        }
         let key = digest(
             [
                 ctx.conversation,
@@ -404,17 +428,13 @@ impl Threads {
         let rank = |s: &str| LEVELS.iter().position(|l| *l == s);
         if items.is_empty()
             || rank(e)? == 0
-            || v.get("previous_response_id").is_some()
-            || v.get("context_management").is_some()
+            || raw.contains_key("previous_response_id")
+            || raw.contains_key("context_management")
             || v["truncation"] == "auto"
-            || items.iter().any(|i| i["type"] == "configuration_update")
+            || items.iter().any(|i| i.kind == "configuration_update")
         {
             return None;
         }
-        let raw: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
-            serde_json::from_slice(body).ok()?;
-        let list: Vec<&serde_json::value::RawValue> =
-            serde_json::from_str(raw.get("input")?.get()).ok()?;
         let sum = |n| digest(list.iter().take(n).map(|i| i.get().as_bytes()));
         let n = items.len();
         let mut t = old
@@ -429,11 +449,11 @@ impl Threads {
                 updates: vec![],
                 at: now,
             });
-        t.change(items, e);
+        t.change(&items, e);
         t.n = n;
         t.sum = sum(n);
         t.at = now;
-        let result = t.render(&v, body);
+        let result = t.render(raw, list);
         if self.0.len() == super::learned::LIMIT {
             self.0.pop_front();
         }

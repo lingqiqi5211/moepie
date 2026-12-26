@@ -1,7 +1,5 @@
 //! One accepted attempt's edits. Retain in request order, never in the learning table.
-use super::{
-    Fact, Route, SealKind, Sent, effort, learned::Origins, output, prepare, remove, resume,
-};
+use super::{Body, Fact, History, Route, SealKind, Sent, effort, output, prepare, remove, resume};
 use moepie_core::outage::with_token_floor;
 use moepie_protocol::string;
 use serde_json::Value;
@@ -30,8 +28,9 @@ impl Replay {
         let (body, betas) = prepare(r, sent, &self.facts);
 
         let Some(edit) = &self.once else {
-            return Some((body, betas));
+            return Some((body.into_owned(), betas));
         };
+        let body = body.into_owned();
         let result = match edit {
             Once::Floor(n) => with_token_floor(&body, *n).unwrap_or(body),
             Once::Rollback => match sent.before_updates {
@@ -39,9 +38,13 @@ impl Replay {
                 None => body,
             },
             _ => {
-                let mut old: Value = serde_json::from_slice(&body).ok()?;
-                let origins = Origins::track(&mut old);
-                let mut v = old.clone();
+                let history = if matches!(edit, Once::Unseal(_)) {
+                    History::All
+                } else {
+                    History::Opaque
+                };
+                let view = Body::open(&body, r.wire, history)?;
+                let mut v = view.before.clone();
                 match edit {
                     Once::Room(n) => output::cap(&mut v, r.wire, *n, true),
                     Once::Filled => {
@@ -65,7 +68,11 @@ impl Replay {
                     }
                     Once::Floor(_) | Once::Rollback => unreachable!(),
                 }
-                origins.encode(&body, &old, &v)?
+                if v == view.before {
+                    body
+                } else {
+                    view.encode(&v, &[])?
+                }
             }
         };
         Some((result, betas))

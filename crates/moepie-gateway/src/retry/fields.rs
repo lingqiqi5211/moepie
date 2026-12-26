@@ -285,6 +285,13 @@ pub(super) fn token(s: &str) -> Option<&'static str> {
     None
 }
 
+pub(super) fn history(wire: Protocol, err: &Parsed) -> bool {
+    match wire {
+        Protocol::Chat => THOUGHT.iter().any(|k| message(err, k)),
+        Protocol::Responses => passthrough(&err.text).is_some(),
+        _ => false,
+    }
+}
 pub(super) fn refused(wire: Protocol, body: &Value, err: &Parsed) -> Vec<Fact> {
     let mut facts = Vec::new();
     for &k in OPTIONAL.iter().chain(SAMPLING) {

@@ -93,6 +93,9 @@ impl Origins {
         Self::collect(old, raw, &mut src)?;
         Some(self.merge(raw, old, new, &src)?.get().as_bytes().to_vec())
     }
+    pub(super) fn field(&self, raw: &RawValue, old: &Value, new: &Value) -> Option<Box<RawValue>> {
+        self.merge(raw, old, new, &vec![])
+    }
     fn merge(
         &self,
         raw: &RawValue,

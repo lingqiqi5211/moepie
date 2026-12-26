@@ -117,7 +117,7 @@ fn gemini_wire() {
     assert_eq!(d.body.unwrap(),br#"{"contents":[{"parts":[{"text":"x"}],"role":"model"},{"role":"user","parts":[{"text":"Continue."}]}]}"#);
     let tools=sent(br#"{"contents":[{"role":"model","parts":[{"text":"x"},{"functionResponse":{"id":18446744073709551619}}]}]}"#);
     let out = prepare(route(Gemini), tools, &d.on_success).0;
-    assert_eq!(out,br#"{"contents":[{"role":"model","parts":[{"text":"x"}]},{"role":"user","parts":[{"functionResponse":{"id":18446744073709551619}}]}]}"#);
+    assert_eq!(&*out,br#"{"contents":[{"role":"model","parts":[{"text":"x"}]},{"role":"user","parts":[{"functionResponse":{"id":18446744073709551619}}]}]}"#);
 }
 #[test]
 fn cut_refusal() {
@@ -222,7 +222,7 @@ fn betas() {
     assert_eq!(got(&d)["anthropic_beta"], json!(["ok"]));
     assert_eq!(
         prepare(route(Messages), s, &d.now),
-        (d.body.unwrap(), d.betas)
+        (std::borrow::Cow::Owned(d.body.unwrap()), d.betas)
     );
     let s = Sent {
         betas: &lines,
@@ -317,7 +317,9 @@ fn bound_thinking() {
         .is_empty()
     );
     assert_eq!(
-        prepare(r, sent(&serde_json::to_vec(&v).unwrap()), &t.known(r, 1)).0,
+        prepare(r, sent(&serde_json::to_vec(&v).unwrap()), &t.known(r, 1))
+            .0
+            .into_owned(),
         d.body.unwrap()
     );
     for msg in [
@@ -377,7 +379,7 @@ fn scopes() {
     assert!(!known.contains(&Fact::Token("max_tokens")));
     let body = sent(br#"{"max_tokens":5000,"top_p":0.2,"store":true}"#);
     assert_eq!(
-        prepare(r, body, &known).0,
+        prepare(r, body, &known).0.as_ref(),
         br#"{"max_completion_tokens":4096}"#
     );
     assert!(t.known(r, 86_400_020).is_empty());

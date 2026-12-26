@@ -1,5 +1,8 @@
 //! Same-route decisions only. Callers own the HTTP exchange and the clock.
+mod body;
 pub mod effort;
+use body::{Body, History};
+use std::borrow::Cow;
 mod fields;
 mod output;
 mod refusal;
@@ -188,11 +191,17 @@ fn edits(r: Route<'_>, sent: Sent<'_>, err: &Parsed, v: &mut Value, d: &mut Deci
 }
 
 /// Reapply only the matching facts to a fresh outbound body.
-pub fn prepare(r: Route<'_>, request: Sent<'_>, facts: &[Fact]) -> (Vec<u8>, Vec<String>) {
-    let mut body = request.body.to_vec();
-    if let Ok(mut v @ Value::Object(_)) = serde_json::from_slice(&body) {
-        let origins = learned::Origins::track(&mut v);
-        let old = v.clone();
+pub fn prepare<'a>(
+    r: Route<'_>,
+    request: Sent<'a>,
+    facts: &[Fact],
+) -> (Cow<'a, [u8]>, Vec<String>) {
+    let mut body = Cow::Borrowed(request.body);
+    if !facts.iter().any(|f| body::applicable(f, request)) {
+        return (body, request.betas.to_vec());
+    }
+    if let Some(view) = Body::open(request.body, r.wire, History::known(facts)) {
+        let mut v = view.before.clone();
         if !request.count_tokens
             && let Some(n) = facts.iter().find_map(|f| {
                 if let Fact::Output(n) = f {
@@ -205,29 +214,19 @@ pub fn prepare(r: Route<'_>, request: Sent<'_>, facts: &[Fact]) -> (Vec<u8>, Vec
             cap(&mut v, r.wire, n, false);
         }
         learned::apply(&mut v, r, facts, &request);
-        if old != v {
-            body = encode(&origins, request.body, &old, &v, facts).unwrap_or(body);
+        if view.before != v
+            && let Some(bytes) = view.encode(&v, facts)
+        {
+            body = Cow::Owned(bytes);
         }
     }
-    if r.wire == Protocol::Gemini && facts.contains(&Fact::Prefill) {
-        body = prefill::gemini(&body, &request).unwrap_or(body);
+    if r.wire == Protocol::Gemini
+        && facts.contains(&Fact::Prefill)
+        && let Some(bytes) = prefill::gemini(&body, &request)
+    {
+        body = Cow::Owned(bytes);
     }
     (body, headers(request.betas, facts))
-}
-
-fn encode(
-    origins: &learned::Origins,
-    raw: &[u8],
-    old: &Value,
-    new: &Value,
-    facts: &[Fact],
-) -> Option<Vec<u8>> {
-    if let [Fact::Token(to)] = facts
-        && let Some(renamed) = learned::rename(raw, to)
-    {
-        return Some(renamed);
-    }
-    origins.encode(raw, old, new)
 }
 
 impl Budget {
@@ -257,21 +256,23 @@ impl Budget {
             next: self,
             ..Decision::default()
         };
-        if err.status < 400 {
+        let relevant = matches!(err.status, 400 | 422)
+            || r.wire == Protocol::Responses && foreign(err.message())
+            || err.status < 500 && r.account.is_some();
+        if err.status < 400 || !relevant {
             return stop();
         }
-        let Ok(mut v @ Value::Object(_)) = serde_json::from_slice(sent.body) else {
+        let Some(view) = Body::open(sent.body, r.wire, History::refused(r, err)) else {
             return stop();
         };
         let exhausted = self.tries >= MAX_RETRIES;
         if exhausted || self.tool_fallback {
-            let last = resume::finish(r, sent, err, &v, stop());
+            let last = resume::finish(r, sent, err, &view.before, stop());
             if exhausted || last.restore_tools_error {
                 return last;
             }
         }
-        let origins = learned::Origins::track(&mut v);
-        let before = v.clone();
+        let mut v = view.before.clone();
         let mut d = stop();
         edits(r, sent, err, &mut v, &mut d);
         let mut facts = d.now.clone();
@@ -286,21 +287,15 @@ impl Budget {
         learned::apply(&mut v, r, &facts, &sent);
         learned::apply(&mut v, r, &d.on_success, &sent);
         d.betas = headers(sent.betas, &d.now);
-        if v != before || d.betas != sent.betas {
-            d.body = if v == before {
-                Some(sent.body.to_vec())
-            } else {
-                encode(
-                    &origins,
-                    sent.body,
-                    &before,
-                    &v,
-                    if d.on_success.is_empty() { &d.now } else { &[] },
-                )
-            };
-        }
-        if d.body.is_none() || d.body.as_deref() == Some(sent.body) && d.betas == sent.betas {
-            return resume::finish(r, sent, err, &before, stop());
+        if v != view.before {
+            d.body = view.encode(&v, if d.on_success.is_empty() { &d.now } else { &[] });
+            if d.body.is_none() {
+                return stop();
+            }
+        } else if d.betas != sent.betas {
+            d.body = Some(sent.body.to_vec());
+        } else if d.body.is_none() || d.body.as_deref() == Some(sent.body) {
+            return resume::finish(r, sent, err, &view.before, stop());
         }
         d.replay.facts = facts;
         d.replay.facts.extend_from_slice(&d.on_success);

@@ -227,6 +227,21 @@ fn display(v: &Value, msg: &str) -> Option<Shape> {
     None
 }
 
+pub(super) fn history_error(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    [
+        "messages.",
+        "messages[",
+        "mid-conversation reasoning effort",
+        "tool_reference",
+        "missing field",
+        "invalid signature",
+        "conversation",
+        "redacted_thinking",
+    ]
+    .iter()
+    .any(|p| lower.contains(p))
+}
 pub(super) fn refused_shapes(v: &Value, msg: &str, headers: &[String]) -> Vec<Fact> {
     let mut facts = vec![];
     for name in beta(msg) {

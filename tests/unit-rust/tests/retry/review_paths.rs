@@ -55,13 +55,13 @@ fn array_origins() {
     let raw=br#"{"messages":[{"role":"system","content":"","output_config":{}},{"role":"user","content":[{"type":"tool_result","content":[{"type":"tool_reference","tool_name":"a","id":18446744073709551620,"\u00000":"keep"}]}],"output_config":{}}]}"#;
     let facts = [Fact::Shape(Shape::RefsOnly), Fact::Shape(Shape::TurnEffort)];
     let (b, _) = prepare(route(Messages), sent(raw), &facts);
-    let s = String::from_utf8(b).unwrap();
+    let s = String::from_utf8(b.into_owned()).unwrap();
     assert!(s.contains(r#"{"type":"tool_reference","tool_name":"a","id":18446744073709551620,"\u00000":"keep"}"#),"{s}");
     assert_eq!(s.matches(r"\u0000").count(), 1);
     assert!(!s.contains("output_config"));
     let raw=br#"{"messages":[{"role":"system","content":[{"type":"text","text":"keep","n":18446744073709551620}]},{"role":"user","content":"x"}]}"#;
     let (b, _) = prepare(route(Messages), sent(raw), &[Fact::Shape(Shape::System)]);
-    let s = String::from_utf8(b).unwrap();
+    let s = String::from_utf8(b.into_owned()).unwrap();
     assert!(
         s.contains(r#"{"type":"text","text":"keep","n":18446744073709551620}"#),
         "{s}"
@@ -177,7 +177,7 @@ fn level_parameter_and_unrelated_errors() {
 fn moved_definition_keeps_raw_numbers() {
     let raw=br#"{"messages":[{"role":"assistant","content":[{"type":"tool_addition","tool":{"type":"tool_definition","definition":{"name":"f","schema":{"const":18446744073709551620}}}}]}]}"#;
     let (out, _) = prepare(route(Messages), sent(raw), &[Fact::Shape(Shape::Deferred)]);
-    let s = String::from_utf8(out).unwrap();
+    let s = String::from_utf8(out.into_owned()).unwrap();
     assert!(
         s.contains(r#"{"name":"f","schema":{"const":18446744073709551620}}"#),
         "{s}"

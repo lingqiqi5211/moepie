@@ -258,7 +258,8 @@ fn duplicate_token() {
             sent(raw.as_bytes()),
             &[Fact::Token("max_completion_tokens")]
         )
-        .0,
+        .0
+        .as_ref(),
         expected
     );
 }
@@ -283,7 +284,7 @@ fn inserted_text() {
         sent(REF.as_bytes()),
         &[Fact::Shape(Shape::RefsOnly)],
     );
-    let s = String::from_utf8(b).unwrap();
+    let s = String::from_utf8(b.into_owned()).unwrap();
     assert!(
         s.contains(r#"{"type":"tool_reference","tool_name":"a","id":18446744073709551620}"#),
         "{s}"
@@ -372,7 +373,7 @@ fn combined_levels() {
             },
             &[Fact::Off, Fact::Level("none".into())],
         );
-        assert_eq!(b, br#"{"reasoning_effort":"low"}"#);
+        assert_eq!(&*b, br#"{"reasoning_effort":"low"}"#);
     }
 }
 #[test]
