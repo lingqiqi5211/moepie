@@ -165,6 +165,26 @@ async fn repair_waits_with_wire_only() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn fragmented_small_body_caps_spare_capacity() {
+    let room = Room::new(4 * MIB, 16 * MIB);
+    let reader = Reader::new(room.clone(), LIMIT);
+    let small = reader
+        .read(
+            &mut HeaderMap::new(),
+            chunks(vec![
+                Bytes::from(vec![1; 600 * 1024]),
+                Bytes::from(vec![2; 100 * 1024]),
+            ]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(small.len(), 700 * 1024);
+    assert_eq!(room.usage(), (0, MIB, 0));
+    drop(small);
+    assert_eq!(room.usage(), (0, 0, 0));
+}
+
+#[tokio::test(start_paused = true)]
 async fn queued_uploads_leave_decode_space() {
     let room = Room::new(4 * MIB, 16 * MIB);
     let reader = Reader::new(room.clone(), LIMIT);
