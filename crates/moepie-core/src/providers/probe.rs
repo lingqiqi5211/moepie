@@ -22,6 +22,9 @@ pub struct Probe<'a> {
     pub catalog: &'a Snapshot,
     pub groups: &'a groups::Snapshot,
     pub now: Timestamp,
+    /// Reserved for the gateway's sanitized client headers. Callers without
+    /// captured headers must leave this unset.
+    pub client_headers: Option<&'a reqwest::header::HeaderMap>,
 }
 pub struct ResultRow {
     pub protocol: Option<Protocol>,
@@ -51,9 +54,7 @@ impl Probe<'_> {
             "codex" => [Protocol::Responses, Protocol::Chat]
                 .into_iter()
                 .find(supported),
-            // Without a captured, sanitized Claude Code request shape the
-            // original CLI declines the probe. Never invent agent credentials.
-            "claude-code" => None,
+            // Claude Code requires headers captured by the gateway.
             _ => None,
         };
         let listing = self.catalog.listing(&p.id);
