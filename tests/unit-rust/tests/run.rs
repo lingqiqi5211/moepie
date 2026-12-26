@@ -611,6 +611,8 @@ async fn fifty_requests_settle_then_shutdown() {
     assert_eq!(results.len(), 50);
     r.idle();
     assert_eq!(r.keys().len(), 50);
+    // A completed client body can still have a settlement on the budget worker.
+    ledger::settled(&r, 50).await;
     r.gateway.services().shutdown().await.unwrap();
     let db = SqliteLedger::open(r.home.home()).unwrap();
     let totals = db.totals(&Default::default()).unwrap();
