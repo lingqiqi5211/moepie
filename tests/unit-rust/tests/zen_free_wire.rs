@@ -262,7 +262,10 @@ impl Default for RigConfig {
                     {"id": "paid-then-free", "routing": "order", "members": ["zen/kimi-k2.6", "zen/mimo-v2.6-flash-free"]}
                 ]
             }),
-            settings: GatewaySettings::default(),
+            settings: GatewaySettings {
+                zen_free: Some(true),
+                ..Default::default()
+            },
             now: "2026-12-02T12:00:00Z".parse().unwrap(),
         }
     }
@@ -1333,7 +1336,16 @@ async fn free_usage_limit_429_classifies_cools_model_only_and_explains_without_b
 }
 
 #[tokio::test]
+async fn free_models_are_off_unless_turned_on() {
+    rejects_free_and_allows_paid(None).await;
+}
+
+#[tokio::test]
 async fn switch_disabled_rejects_free_model_without_sending_and_allows_paid() {
+    rejects_free_and_allows_paid(Some(false)).await;
+}
+
+async fn rejects_free_and_allows_paid(setting: Option<bool>) {
     let handler: Handler = Arc::new(|_, _, _| {
         let ok = json!({
             "id": "paid-ok",
@@ -1348,7 +1360,7 @@ async fn switch_disabled_rejects_free_model_without_sending_and_allows_paid() {
             .into_response()
     });
     let mut cfg = RigConfig::default();
-    cfg.settings.zen_free = Some(false);
+    cfg.settings.zen_free = setting;
     let rig = Rig::start(cfg, handler).await;
 
     // 1. Direct free models (both `-free` suffix and zero-cost catalog model) rejected with 501, 0 upstream requests.

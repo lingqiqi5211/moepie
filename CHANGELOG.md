@@ -14,4 +14,5 @@ A rewrite. 0.1.x data is upgraded in place, after a full copy is kept.
 | Custom window buttons, scrollbars and drop-downs | The system's own |
 | The window's private `/api/*` routes | The documented management API; routes known to be used by others are kept |
 | `heap`, `cpu` and `goroutines` commands | Diagnostics for the new runtime |
+| OpenCode Zen free models, off by default: OpenCode refused the request made to check them | Paid Zen models, or another provider |
 | Anonymous usage counting | Nothing; 0.2.0 sends no usage statistics |

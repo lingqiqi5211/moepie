@@ -22,9 +22,10 @@ use std::{
     sync::Mutex,
 };
 
-/// Default switch for OpenCode Zen free-model routing.
+/// Default switch for OpenCode Zen free-model routing. Off: OpenCode refused
+/// the one live request made for 0.2.0 with `429 FreeUsageLimitError`.
 /// Can be overridden via `GatewaySettings::zen_free` without adding UI.
-pub const ENABLED: bool = true;
+pub const ENABLED: bool = false;
 
 pub(crate) const LIMIT: &str =
     "OpenCode free tier usage limit or restriction reached (not an API key error)";
