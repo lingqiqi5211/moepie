@@ -80,9 +80,18 @@ pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) 
         (RESPONSES, "resp/m", "resp-key"),
     ] {
         for stream in [false, true] {
-            let message = format!("rejected {key} Bearer private");
+            // A temporary 502 is retried. This relay reports a permanent
+            // protocol mismatch so we can inspect the first diagnostic.
+            let diagnostic = format!("rejected {key} Bearer private");
+            let message = if !stream && (path == CHAT) != (model == "chat/m") {
+                diagnostic
+            } else {
+                format!("upstream did not stream: {diagnostic}")
+            };
             let payload = if stream && model == "chat/m" {
                 json!({"error":message})
+            } else if stream {
+                json!({"type":"error","error":{"message":message,"debug":"hidden"}})
             } else {
                 json!({"error":{"message":message,"debug":"hidden"}})
             };
@@ -102,6 +111,7 @@ pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) 
                 first_failure(&text, model);
             }
             assert!(!text.contains(key) && !text.contains("private") && !text.contains("hidden"));
+            up.assert_idle();
             cases.record(format!(
                 "{path} via {model} filters in-band errors stream={stream}"
             ));
