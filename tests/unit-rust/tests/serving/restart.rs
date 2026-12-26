@@ -87,6 +87,31 @@ async fn only_a_program_on_this_computer_may_ask() {
 }
 
 #[tokio::test]
+async fn no_user_info_in_either_authority() {
+    let server = serve(&Restart::default(), local);
+    let (status, _) = ask(&server, "user@localhost:4555", "", "{}").await;
+    assert_eq!(status, 403);
+    let mut client = Client::to(server.at).await;
+    client.send("POST http://user@127.0.0.1/v1/magpie/restart HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n").await;
+    assert_eq!(within(client.reply()).await.status, 403);
+    assert_eq!(ask(&server, "[::ffff:127.0.0.1]", "", "{}").await.0, 200);
+}
+
+#[tokio::test]
+async fn a_second_user_agent_also_counts() {
+    let server = serve(&Restart::default(), local);
+    let agents = "User-Agent: cli\r\nUser-Agent: Mozilla/5.0\r\n";
+    let (status, reply) = ask(&server, "localhost", agents, "{}").await;
+    assert_eq!(status, 403);
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("web page")
+    );
+}
+
+#[tokio::test]
 async fn no_verdict_from_the_guard_is_a_refusal() {
     let server = serve(&Restart::default(), |_| false);
     let (status, _) = ask(&server, "127.0.0.1", "", "{}").await;

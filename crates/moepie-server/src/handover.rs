@@ -152,8 +152,9 @@ fn from_browser(headers: &HeaderMap) -> bool {
             .keys()
             .any(|name| name.as_str().starts_with("sec-fetch-"))
         || headers
-            .get(USER_AGENT)
-            .is_some_and(|agent| agent.as_bytes().starts_with(b"Mozilla/"))
+            .get_all(USER_AGENT)
+            .iter()
+            .any(|agent| agent.as_bytes().starts_with(b"Mozilla/"))
 }
 
 fn loopback_host(parts: &Parts) -> bool {
@@ -168,9 +169,14 @@ fn loopback_host(parts: &Parts) -> bool {
         .into_iter()
         .flatten()
         .all(|authority| {
+            if authority.as_str().contains('@') {
+                return false;
+            }
             let host = authority.host().trim_matches(['[', ']']);
             host.eq_ignore_ascii_case("localhost")
-                || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+                || host
+                    .parse::<IpAddr>()
+                    .is_ok_and(|ip| ip.to_canonical().is_loopback())
         })
 }
 
