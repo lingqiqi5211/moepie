@@ -148,7 +148,7 @@ fn reply((code, text): Step) -> Response {
     if text == "shape marker" {
         r.headers_mut().insert("x-magpie-shape-told", 1.into());
     }
-    if code == 503 && text == "back later" {
+    if code == 503 && matches!(text, "back later" | "hidden provider a/m refused a1") {
         r.headers_mut().insert("retry-after", 230.into());
     }
     if code == 503 && text == "busy for nine" {

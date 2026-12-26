@@ -108,13 +108,21 @@ async fn first_event_error_is_billed_as_failed_even_when_delivered_in_band() {
         200,
         "data: {\"error\":{\"message\":\"rejected b1 Bearer private\"}}\n\n",
     );
-    let r = Rig::configured(&[error], |_| {}, true).await;
+    let r = Rig::configured(&[error; 3], |p| p[1].options.patience_seconds = -1, true).await;
     let mut body = request("b/m");
     body["stream"] = true.into();
-    let reply = r.post(CHAT, body).await;
-    assert_eq!(reply.status(), 200);
-    assert_eq!(reply.headers()["content-type"], "text/event-stream");
-    let text = reply.text().await.unwrap();
+    let text = super::passing::wait_for(
+        &r,
+        async {
+            let reply = r.post(CHAT, body).await;
+            assert_eq!(reply.status(), 200);
+            assert_eq!(reply.headers()["content-type"], "text/event-stream");
+            reply.text().await.unwrap()
+        },
+        &[(1, 1), (2, 2)],
+    )
+    .await;
+    assert_eq!(r.keys(), ["b1"; 3]);
     assert!(
         text.contains("rejected [redacted] Bearer [redacted]"),
         "{text}"

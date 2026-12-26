@@ -352,10 +352,17 @@ async fn fixed_member_effort_precedes_a_rule() {
 
 #[tokio::test]
 async fn ordinary_failure_allows_a_followup_probe() {
-    let r = Rig::new(&[(500, "internal server error"), OK]).await;
-    assert_eq!(r.post(CHAT, request("b/m")).await.status(), 500);
+    let fail = (500, "internal server error");
+    let r = Rig::configured(
+        &[fail, fail, fail, OK],
+        |p| p[1].options.patience_seconds = -1,
+        false,
+    )
+    .await;
+    let failed = super::passing::delayed(&r, request("b/m"), &[(1, 1), (2, 2)]).await;
+    assert_eq!(failed.status(), 500);
     assert_eq!(r.post(CHAT, request("b/m")).await.status(), 200);
-    assert_eq!(r.keys(), ["b1", "b1"]);
+    assert_eq!(r.keys(), ["b1"; 4]);
 }
 
 #[tokio::test]

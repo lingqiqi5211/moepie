@@ -193,6 +193,14 @@ async fn commit_optional_fields_only_on_complete_delivery() {
 }
 
 pub(super) async fn delayed(r: &Rig, body: Value, waits: &[(usize, u64)]) -> reqwest::Response {
+    wait_for(r, r.post(CHAT, body), waits).await
+}
+
+pub(super) async fn wait_for<T>(
+    r: &Rig,
+    send: impl Future<Output = T>,
+    waits: &[(usize, u64)],
+) -> T {
     let (release, gate) = std::sync::mpsc::channel::<()>();
     let watchdog = tokio::task::spawn_blocking(move || gate.recv_timeout(Duration::from_secs(20)));
     tokio::time::pause();
@@ -210,7 +218,7 @@ pub(super) async fn delayed(r: &Rig, body: Value, waits: &[(usize, u64)]) -> req
     };
     let response = tokio::select! {
         _=watchdog=>panic!("delay stalled at {:?}",r.keys()),
-        result=async {tokio::join!(r.post(CHAT,body),driver)}=>result.0,
+        result=async {tokio::join!(send,driver)}=>result.0,
     };
     tokio::time::resume();
     drop(release);

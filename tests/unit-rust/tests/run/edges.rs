@@ -31,13 +31,18 @@ async fn quota_rest_in_minutes_and_negative_rest_cap() {
         assert!((418..=420).contains(&rest.until.duration_since(now).as_secs()));
     });
     let r = Rig::configured(
-        &[(500, "internal server error")],
-        |p| setting(&mut p[1], "restCap", json!(-1)),
+        &[(500, "internal server error"); 3],
+        |p| {
+            p[1].options.patience_seconds = -1;
+            setting(&mut p[1], "restCap", json!(-1));
+        },
         false,
     )
     .await;
-    assert_eq!(r.post(CHAT, request("b/m")).await.status(), 500);
-    assert!(!route(&r).tries[0].result.rested);
+    let failed = super::passing::delayed(&r, request("b/m"), &[(1, 1), (2, 2)]).await;
+    assert_eq!(failed.status(), 500);
+    assert_eq!(r.keys(), ["b1"; 3]);
+    assert!(route(&r).tries.iter().all(|t| !t.result.rested));
 }
 #[tokio::test]
 async fn last_lane_is_not_subject_to_first_token_rerouting() {
@@ -415,7 +420,7 @@ async fn naming_header_and_key_scope_do_not_leak_members_or_cooldowns() {
         !msg.contains("a/m") && !msg.contains("a1") && !msg.contains("hidden provider"),
         "{msg}"
     );
-    assert_eq!(r.keys().len(), 4);
+    assert_eq!(&r.keys()[3..], ["b1"]);
     r.idle();
 }
 
