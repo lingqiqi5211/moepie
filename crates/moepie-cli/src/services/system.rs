@@ -172,6 +172,11 @@ impl Actions for System<'_> {
         }
         Ok(())
     }
+    fn sync_parent(&self, path: &Path) -> io::Result<()> {
+        let parent = path.parent().ok_or_else(|| io::Error::other("no parent"))?;
+        check(parent)?;
+        fs::File::open(parent)?.sync_all()
+    }
     fn remove(&self, path: &Path) -> io::Result<()> {
         check(path)?;
         match fs::remove_file(path) {

@@ -236,6 +236,35 @@ fn sandbox(test: impl FnOnce(&System<'_>, &Path)) {
     test(&System { paths: &paths }, &root);
 }
 
+#[cfg(unix)]
+#[test]
+fn service_backup_sync_requires_a_real_parent() {
+    use moepie_cli::services::Mode;
+    sandbox(|system, root| {
+        let copy = root.join("unit.previous");
+        assert!(system.sync_parent(&copy).is_err());
+        system.write(&copy, "original", Mode::Private).unwrap();
+        system
+            .write(&copy, "\0moepie\nverified", Mode::Private)
+            .unwrap();
+        system.sync_parent(&copy).unwrap();
+        assert_eq!(
+            system.read(&copy).unwrap().as_deref(),
+            Some("\0moepie\nverified")
+        );
+        system.remove(&copy).unwrap();
+        system.sync_parent(&copy).unwrap();
+        assert!(!copy.exists());
+        let redirected = root.join("alias");
+        std::os::unix::fs::symlink(root, &redirected).unwrap();
+        assert!(
+            system
+                .sync_parent(&redirected.join("unit.previous"))
+                .is_err()
+        );
+    });
+}
+
 #[test]
 fn initialized_directory_including_gate_can_be_removed() {
     sandbox(|system, root| {

@@ -1,5 +1,9 @@
-//! A replacement is committed only once the manager and the gateway agree on a PID.
+//! A replacement commits when the PID check passes and its recovery copy is durable.
 use super::*;
+
+// A raw backup predates verification. Neither a unit nor a plist can start
+// with NUL. A confirmed copy supersedes even a leftover magpie service.
+const CONFIRMED: &str = "\0moepie\n";
 
 pub(super) fn backup(user: &User<'_>) -> PathBuf {
     file(user, CURRENT).with_added_extension("previous")
@@ -35,9 +39,15 @@ fn recovery(user: &User<'_>, name: &str) -> String {
     }
 }
 
-fn restore(user: &User<'_>, previous: Option<&str>, name: &str, action: &Daemon) -> io::Result<()> {
+fn restore(
+    user: &User<'_>,
+    previous: Option<&str>,
+    name: &str,
+    legacy: bool,
+    action: &Daemon,
+) -> io::Result<()> {
     // Never start a fallback while the candidate might still be draining.
-    let stopped = park(user, name == "magpie");
+    let stopped = park(user, legacy);
     let path = file(user, CURRENT);
     if let Some(body) = previous {
         user.ops.write(&path, body, Mode::Private)?;
@@ -50,7 +60,8 @@ fn restore(user: &User<'_>, previous: Option<&str>, name: &str, action: &Daemon)
     if service_pid(&manage(user, name, &Daemon::Status)?).is_none() {
         return Err(io::Error::other("No service PID reported"));
     }
-    if previous.is_some() {
+    // While the retired file exists the record is also our choice of service.
+    if previous.is_some() && !(legacy && name == CURRENT) {
         user.ops.remove(&backup(user))?;
     }
     Ok(())
@@ -72,7 +83,8 @@ pub(super) fn replace(
     {
         user.ops.write(&copy, original, Mode::Private)?;
     }
-    let previous = saved.as_deref().or(before);
+    let confirmed = saved.as_deref().and_then(|s| s.strip_prefix(CONFIRMED));
+    let previous = confirmed.or(saved.as_deref()).or(before);
     user.ops.write(&path, body, Mode::Private)?;
     let replacing = legacy || previous.is_some();
     let start = || {
@@ -86,15 +98,21 @@ pub(super) fn replace(
                 "Gateway did not answer with the new service PID",
             ));
         }
+        if replacing {
+            // Commit both the service name and the exact verified bytes in one
+            // atomic replacement. No cleanup may precede this write.
+            user.ops
+                .write(&copy, &format!("{CONFIRMED}{body}"), Mode::Private)?;
+        }
         Ok(answers)
     };
     let answers = start().map_err(|error| {
-        let name = if legacy { "magpie" } else { CURRENT };
+        let name = if legacy && confirmed.is_none() { "magpie" } else { CURRENT };
         let reason = format!("New service file written but moepie was not started or verified: {error}.");
         if !replacing {
             return io::Error::other(format!("{reason} Check moepie daemon status and retry moepie daemon install."));
         }
-        match restore(user, previous, name, action) {
+        match restore(user, previous, name, legacy, action) {
             Ok(()) => io::Error::other(format!("{reason} Restored {name}.")),
             Err(e) => io::Error::other(format!("{reason} The previous {name} service may be stopped. Recovery failed: {e}. Check moepie daemon status. Once both services have stopped and released the directory, run: {}",recovery(user,name))),
         }
@@ -102,14 +120,20 @@ pub(super) fn replace(
     // A cleanup failure must leave the verified replacement running. Retrying
     // install repeats the handover with both names stopped before any start.
     let finish = || -> io::Result<()> {
+        if replacing {
+            user.ops.sync_parent(&copy)?;
+        }
         user.ops.remove(&user.root.join("daemon-removed"))?;
         if legacy {
             user.ops.remove(&file(user, "magpie"))?;
+            // Persist retirement before dropping the only evidence that
+            // magpie must no longer be restored after a power loss.
+            user.ops.sync_parent(&copy)?;
             if user.os == Os::Linux {
                 systemctl(user, &["daemon-reload"])?;
             }
         }
-        if previous.is_some() {
+        if replacing {
             user.ops.remove(&copy)?;
         }
         Ok(())

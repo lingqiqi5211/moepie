@@ -132,6 +132,118 @@ fn scenario(os: Os, name: &'static str, fault: usize, crash: bool) -> usize {
 }
 
 #[test]
+fn cleanup_failure_never_reverts_a_verified_service() {
+    for os in [Os::Linux, Os::Mac] {
+        exercise_cleanup(os, "moepie", false);
+        exercise_cleanup(os, "magpie", false);
+    }
+}
+
+#[test]
+fn power_loss_never_reactivates_a_retired_legacy_service() {
+    for os in [Os::Linux, Os::Mac] {
+        exercise_cleanup(os, "magpie", true);
+        exercise_cleanup(os, "moepie", true);
+    }
+}
+
+fn exercise_cleanup(os: Os, origin: &'static str, crash: bool) {
+    fixture(os, |u, _| {
+        let ops = Fake {
+            model: Some(Manager {
+                running: Cell::new(Some(origin)),
+                enabled: Cell::new(Some(origin)),
+                fault: Cell::new(0),
+                crash,
+            }),
+            ..Default::default()
+        };
+        let model = ops.model.as_ref().unwrap();
+        let user = User { ops: &ops, ..*u };
+        let current = daemon::file(&user, "moepie");
+        let install = |value: &str| {
+            let env = BTreeMap::from([("PATH".to_owned(), value.to_owned())]);
+            daemon::run(&user, action("install"), env)
+        };
+        let reset = || {
+            ops.calls.borrow_mut().clear();
+            ops.entries.borrow_mut().clear();
+            model.running.set(Some(origin));
+            model.enabled.set(Some(origin));
+            ops.entries.borrow_mut().insert(
+                daemon::file(&user, origin),
+                ("original".into(), Mode::Private),
+            );
+        };
+        reset();
+        install("verified").unwrap();
+        let verified = ops.entry(&current);
+        let calls = ops.calls.borrow().clone();
+        let first = calls
+            .iter()
+            .position(|s| s.starts_with("sync parent "))
+            .unwrap();
+        let probe = calls.iter().position(|s| s == "probe 5").unwrap();
+        assert!(first > probe);
+        assert!(calls[first - 1].starts_with("write ") && calls[first - 1].ends_with(".previous"));
+        assert!(calls[first + 1].ends_with("daemon-removed"));
+        if origin == "magpie" {
+            assert!(calls[first + 2].starts_with("remove ") && calls[first + 2].contains("magpie"));
+            assert!(calls[first + 3].starts_with("sync parent "));
+        }
+        assert!(
+            calls.last().unwrap().ends_with(".previous")
+                && calls.last().unwrap().starts_with("remove ")
+        );
+        for (step, call) in calls.iter().enumerate().skip(first) {
+            reset();
+            model.fault.set(step + 1);
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| install("verified")));
+            if crash {
+                assert_eq!(
+                    result.unwrap_err().downcast_ref::<usize>(),
+                    Some(&(step + 1))
+                );
+            } else {
+                assert!(
+                    result
+                        .unwrap()
+                        .unwrap_err()
+                        .to_string()
+                        .contains("Cleanup failed")
+                );
+            }
+            assert_eq!(model.running.get(), Some("moepie"));
+            assert_eq!(ops.entry(&current), verified);
+            // Simulate two later candidates failing verification. A leftover legacy
+            // unit must not win on the second retry either.
+            ops.skip.set("probe 5");
+            for _ in 0..2 {
+                ops.calls.borrow_mut().clear();
+                let err = install("broken").unwrap_err().to_string();
+                assert!(err.contains("Restored moepie"), "{call}: {err}");
+                if os == Os::Linux && ops.read(&daemon::file(&user, "magpie")).unwrap().is_some() {
+                    assert_eq!(
+                        ops.history()
+                            .matches("disable --now magpie.service")
+                            .count(),
+                        2
+                    );
+                }
+                assert_eq!(model.running.get(), Some("moepie"));
+                assert_eq!(model.enabled.get(), Some("moepie"));
+                assert_eq!(ops.entry(&current), verified, "{call}");
+            }
+            ops.skip.set("");
+            install("fixed").unwrap();
+            assert!(ops.entry(&current).contains("fixed"));
+            assert_eq!(ops.entries.borrow().len(), 1);
+        }
+    });
+}
+
+#[test]
 fn single_failure_or_interruption_never_leaves_two_services() {
     for os in [Os::Linux, Os::Mac] {
         for name in ["magpie", "moepie"] {

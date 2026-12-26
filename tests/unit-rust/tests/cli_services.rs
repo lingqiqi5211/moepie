@@ -86,6 +86,9 @@ impl Actions for Fake {
     fn directory(&self, path: &Path) -> io::Result<()> {
         self.step(&format!("mkdir {}", path.display()))
     }
+    fn sync_parent(&self, path: &Path) -> io::Result<()> {
+        self.step(&format!("sync parent {}", path.display()))
+    }
     fn remove(&self, path: &Path) -> io::Result<()> {
         self.step(&format!("remove {}", path.display()))?;
         self.entries.borrow_mut().remove(path);

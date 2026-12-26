@@ -92,6 +92,7 @@ pub trait Actions {
     fn validate_tls(&self, files: moepie_server::tls::Files) -> io::Result<()>;
     fn directory(&self, path: &Path) -> io::Result<()>;
     fn remove(&self, path: &Path) -> io::Result<()>;
+    fn sync_parent(&self, path: &Path) -> io::Result<()>;
     fn registry(&self, name: &str, op: Registry<'_>) -> io::Result<String>;
     fn command(&self, program: &str, args: &[&str]) -> io::Result<Reply> {
         self.timed_command(program, args, std::time::Duration::from_secs(45))
