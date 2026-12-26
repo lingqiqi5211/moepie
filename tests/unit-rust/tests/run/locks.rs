@@ -55,6 +55,34 @@ async fn brief_write_lock_keeps_the_key_and_provider_candidate() {
 }
 
 #[tokio::test]
+async fn write_lock_released_in_the_last_tenth_of_a_second_still_succeeds() {
+    let (r, url, db) = ledger::broken(&[OK]).await;
+    db.execute_batch("DROP TRIGGER fault; BEGIN IMMEDIATE")
+        .unwrap();
+    let clock = frozen();
+    let task = blocked(&r, &url).await;
+    tokio::time::advance(Duration::from_millis(4900)).await;
+    // Give the reservation worker a turn at 4.9 s while the lock still holds.
+    // Merely checking task.is_finished() here would race the HTTP response.
+    contention(&r).await;
+    db.execute_batch("ROLLBACK").unwrap();
+    tokio::time::advance(Duration::from_millis(50)).await;
+    let reply = task.await.unwrap();
+    assert_eq!(reply.status(), 200);
+    reply.bytes().await.unwrap();
+    drop(clock);
+    r.gateway.services().shutdown().await.unwrap();
+    assert_eq!(r.keys(), ["a1"]);
+    assert_eq!(ledger::holds(&db), 0);
+    assert_eq!(
+        db.query_row("SELECT sum(input) FROM calls", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        8
+    );
+}
+
+#[tokio::test]
 async fn waiting_survives_another_callers_cancellation() {
     let (r, url, db) = ledger::broken(&[OK]).await;
     db.execute_batch("DROP TRIGGER fault; BEGIN IMMEDIATE")
