@@ -53,6 +53,12 @@ impl Input {
                     let entries = rests.lifted();
                     (!entries.is_empty()).then(|| entries.clone())
                 });
+                let lifted = lifted.map(|entries| {
+                    entries
+                        .into_iter()
+                        .map(|(id, at)| (id, at.to_string()))
+                        .collect::<std::collections::HashMap<_, _>>()
+                });
                 Json(json!({
                     "object":"trace", "now":self.now.to_string(), "seq":r.seq,
                     "routes":r.routes, "totals":r.totals, "ids":r.ids,
