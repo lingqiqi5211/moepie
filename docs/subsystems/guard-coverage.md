@@ -9,6 +9,7 @@ This is an integration map against 0.1.17 (53919f2f82). The modules are staged. 
 | lan.go `lanGuard`, `callerGuard`, `identifyCaller`, `sharedWith`, `callerKey`, `callerKeys`, `managedKey`, `refusedKey`, `local`, `proxied`, `trustProxy` | `guard.rs`, `guard/caller.rs`, `guard/allow.rs`. Resolve once before routing. Read `Caller` afterwards. Key validation belongs to core/access. |
 | `rebound`, `fromBrowser`, `ownHost` | `guard/origin.rs` validates both authorities. |
 | `addCallback`, `dropCallback`, `ownCallback` | T2-4 Claude callback registry and handover. No callback exemption before there is an owner. |
+| `keyPageOpen`, `oidcExchange`, `imageTokenAsked` | `guard.rs` admits GET/HEAD `/me` and exact POST `/v1/magpie/keys/oidc` after sharing and peer checks. The OIDC handler in 7-5 receives the original Authorization, verifies the token and calls `Throttle::failed` on remote rejection. No exemption for key page data. Image file tokens belong to T4-5 with the token verifier and store, so the guard does not yet exempt them. |
 | `accountOf`, `appendUsage` | 5d-5 completion uses caller identity and the attempted account. |
 | cors.go `corsGuard`, `keyedCaller`, `foreignPage`, `localhostSubdomain`, `hostPort`, `corsAllowed`, `corsHeaders` | `guard/origin.rs`. No removed theme exception. |
 | allow.go `AllowIPs`, `allowList`, `allowPrefixes`, `peerAddr`, `AllowedFrom`, `allowedIn`, `allowedListFrom`, `KeepsOut`, `allowed`, `notAllowed`, `AllowGuard`, `refuseNotAllowed` | `guard/allow.rs`. The listener supplies the last good settings or unknown, the environment override and connection metadata. Management can use the same predicate. |
@@ -20,6 +21,7 @@ This is an integration map against 0.1.17 (53919f2f82). The modules are staged. 
 | wsl.go `wslKeyPath`, `WSLKey`, `WSLKeyMade`, `wslKeyHeld`, `wslToken`, `fromWSL`, `asFromLoopback` | `guard/allow.rs` handles private key setup, matching and the local exception. 7-4 injects local socket address and WSL networks. Preserve the real peer. |
 | body_room.go `bodyRoomSize`, `bodyFull.Error`, `take`, `letIn`, `give` | `body/room.rs`, admission and drop. Listener supplies the memory limit. |
 | request_bounds.go `requestBody`, `readRequestBody`, `idleBody.Read`, `readBoundedRequestBody`, `readChunked`, `readSized`, `overLimit`, `sizeWord` | `body.rs`, limit and idle errors. Use fixed public messages. |
+| body_text.go `textBody`, `jsonBody`, `needsText`, `lowNext`, `fixText` | `body.rs` after decoding. Preserve valid escape spelling, repair lone surrogates in place and budget one replacement per invalid UTF-8 byte. Exclude binary and form media. |
 | `decodedBody`, `pooledZstd.Read`, `pooledZstd.Close` | `body/decode.rs`, single-frame bounded decoding, release on drop. |
 
 ## Test map
@@ -35,13 +37,16 @@ This is an integration map against 0.1.17 (53919f2f82). The modules are staged. 
 | CORSOrigins, CORSKeyThroughTheServer, CORSExtensionOrigin | `preflight`, `cors_exact_names`, `browser_origins`, `loopback_router` |
 | AllowList, AllowListServed, KeepsOut, AllowListUnreadableSettings | `allowed_peers`, `allow_before_auth` |
 | OwnAddrsReadOncePerSecond, OwnAddrsFailedRead, OwnAddrsAsRead | `interface_cache` with injected interface results. OS comparison in 7-4. |
-| AuthThrottleBurstThenRefills, AuthThrottleSparesValidAndLocal, AuthThrottleKeepsFirstRefusalHelpful | `throttle_and_redaction`. Never include the secret suffix. |
+| AuthThrottleBurstThenRefills, AuthThrottleSparesValidAndLocal, AuthThrottleKeepsFirstRefusalHelpful | `throttle_and_redaction`, `throttle_before_lookup`, `empty_burst`, `request_keys_and_negative_hints`. Never include the secret suffix. |
+| Review cases for the OIDC exchange and local token | `exchange_only`, `exchange_router`, `missing_file`, `compare_absent`. Absent keys behave as an empty set for request checks. A corrupt file still fails closed. |
+| Review cases for proxy, application and guest traffic | `listed_indirect`, `wsl_list_and_via`, `wsl_replay`, `app_authorities`, `encoded_paths`, `text_origins`, `compare_text`. |
 | ClientPathCoversHandler, ClientPathOnlyClean | `client_paths`. Check every registered handler in 7-5. |
 | RemoteMagpieNativeAPI | `remote_metadata` for inbound metadata. Upstream transport in 5d-5. |
 | WSLCallerServedWithSharingOff, WSLViaCallerServed | `wsl_boundary` |
 | ServeWSLListensBesideLoopback, WSLViaListenerLetsInWindowsAndWSLOnly, ServeWSLListensAtVia | 7-4 listeners |
 | BodyRoomWaitsForARequestToEnd, BodyRoomBiggerThanTheRoomRunsAlone, BodyRoomKeepsOrder, BodyRoomGoneWaiterLeaves, BodyRoomTakesNothingItCantGiveBack | `fifo_and_cancellation`, `expansion` |
-| BodyRoomRefusesAfterTheWait, BodyRoomSize, BodyRoomFullAnswers503 | `wait_limit`, `expansion` |
+| BodyRoomRefusesAfterTheWait, BodyRoomSize, BodyRoomFullAnswers503 | `wait_limit`, `expansion`, `queued_zstd`, `queued_unknown_zstd`, `queued_gzip`, `queued_wires_leave_space`, `only_waiters_leave_headroom`, `expansion_respects_older_waiter` |
+| TextBody, GoodTextGoesAsSent, BadTextReachesVendorsAsReplacement, BadTextOnSocketAndGemini | `repair_json`, `repair_limits` compare the exact bytes entering every route. End-to-end forwarding belongs to routing, sockets to 3c-4. |
 | RequestBodyTooLarge, CodexExpandedBodyBound, RequestBodyUnknownLength, RequestBodyReadError, RejectedBodySocketDoesNotDrain | `bounds`, `frames`, `body_socket`, `interrupted_socket` |
 | RequestBodySocketTimeout, RequestBodyDeadlineCleared, RequestBodyProgressRenewsIdleDeadline, RequestBodiesDoNotLimitStreams | `read_deadline`, `empty_chunks_do_not_reset_idle`, `interrupted_socket`, `body_socket` |
 | RequestBodyLargeConversations, RequestBodyChunksCopiedOnce, RequestBodyChunkEdges, RequestBodyReadOnceAtItsLength, RequestBodyNotCopiedForItsLastBytes, RequestBodyLengthNotTrusted, RequestBodyReadAtItsLengthServed | `bounds` for byte integrity, sizes and allocation bounds. Go buffer pooling is implementation-specific. |
@@ -56,26 +61,35 @@ Install `Guard::wrap` around the complete router, outside the JSON reader and th
 
 | Listener state | Limit and release |
 | --- | --- |
-| Failed external authentication | One refill timestamp for all peers. Burst 50, one token per second. No credentials or peer records. |
+| Failed external authentication | One refill timestamp for all peers. Burst 50, one token per second. At exhaustion, a negative filter holds up to 65,536 fixed-size HMAC tags from the same file read. Discard on next refill check or replacement. It never grants access. No plaintext credentials or peer records. |
 | Local interfaces | Up to 256 canonical addresses, renewed after one second. Read failure clears the old set. |
-| Body admission | FIFO of at most 1,024 complete uploads of at least 1 MiB, 100-second maximum wait. The target is the larger of 64 MiB and 1/32 of memory. A single oversized request runs alone. Growth of an admitted body never queues again. |
+| Body admission | FIFO of at most 1,024 completed uploads, 100-second maximum wait. Admit by wire size, expensive decoder window or output growth. Payloads below 1 MiB with small workspaces bypass the queue. The target is the larger of 64 MiB and 1/32 of memory. A single oversized request runs alone. Growth of an admitted body never queues again. |
 | Body allocations | One hard limit of three times the larger of target and 512 MiB, plus 16 MiB. Charges include small bodies, queued wire bytes, decoder workspace and both allocations during growth. A failed reservation returns 503 without waiting. On cancellation local buffers and queue positions drop. The last `Bytes` clone releases retained storage. Transport buffers and application copies are outside this budget. |
+
+## Authentication and admission
+
+Pass clones of one `KeyStore` to the guard and the key writer. A successful edit invalidates negative hints immediately. Independent writers can leave a newly added key unrecognized until the next refill, at most one second. Possible matches always read the live file. Absent hints, an unreadable file or a store larger than the filter limit fall back to live checks. The filter is optional and only suppresses lookups for remote misses. A request with multiple credentials uses one `check_request` snapshot. No local placeholder can bypass a disabled named key or the reserved prefix rule.
+
+`Reader::wrap` accepts simple browser media types only after the guard installed `Caller`. It trusts no forwarded address. Large zstd histories enter the FIFO before decoder allocation. On contention at the decoded threshold the reader drops all decoder storage and partial output before waiting, then replays once from charged wire bytes. A waiting upload cannot take the last 1 MiB. The hard ceiling still applies to active readers. JSON size and allocation checks also cover repaired bytes.
 
 ## Differential replay
 
-Set `MOEPIE_BASELINE` to a 0.1.17 executable and run `cargo test --locked -p moepie-unit-tests --test guard -- differential::compare --ignored --exact --nocapture`. `GUARD_SEED` defaults to 72. Each executable copy gets its own temporary home, fixture key, empty provider list and ephemeral loopback port. Verify the version and PID before comparison. Four fresh pairs of listeners keep each burst below the throttle threshold.
+Set `MOEPIE_BASELINE` to a 0.1.17 executable and run `cargo test --locked -p moepie-unit-tests --test guard -- differential::compare --ignored --nocapture --test-threads=1`. `GUARD_SEED` defaults to 72. Each executable copy gets its own temporary home, fixture key, empty provider list and ephemeral loopback port. Verify the version and PID before comparison. Eight fresh pairs of listeners keep each burst below the throttle threshold.
 
-The 640 cases cover five authorities and five credential combinations (128 each), ten origins including absent, opaque, dotted and application origins (64 each), and four paths, methods and proxy states (160 each). Compare status, all `Access-Control-*` fields, `Vary` and `Retry-After`. A successful fake route responds 200, a missing path or unsupported method 404. A listed preflight can return 204. Real LAN peers are never contacted. Injected LAN, WSL and mapped addresses, malformed headers, file errors and throttle exhaustion have separate tests.
+The 1,280 cases cover five authorities and five credential combinations (256 each), ten origins (128 each), four paths, methods and proxy states (320 each), and empty or restrictive allow lists (640 each). Compare status, all `Access-Control-*` fields, `Vary` and `Retry-After`. A successful fake route responds 200, a missing path or unsupported method 404. A listed preflight can return 204. `compare_text` sends a deliberately incomplete JSON body as text/plain to test ten origins with and without a valid key. A 400 from JSON parsing means the request reached the handler. `compare_absent` checks the local placeholder with the fixture key file removed.
+
+`wsl_replay` uses injected TCP endpoints and a generated guest credential. The same 72 cases were checked against the old `fromWSL`, `asFromLoopback`, `local`, `peerAddr` and `allowedIn` functions with synthetic interfaces. Six endpoint pairs, three credentials, sharing and the allow list yield 18 admitted, 9 unauthorized and 45 forbidden. No real LAN connection is needed.
 
 ## Compression choice
 
-`zstd` 0.13.3 provides both a single-frame streaming reader with a decoder window limit and the level-3 writer needed for Codex in 3c-4. Disable the default legacy and dictionary-builder features. The Rust wrapper is MIT-licensed and upstream Zstandard offers BSD-3-Clause. The local registry index also lists a September 2026 release of the wrapper (0.14). A pure Rust alternative such as `ruzstd` (MIT) avoids the native compilation step. Its release history and equivalent encoder and window controls could not be verified from this offline cache. The selected binding builds libzstd via `cc`, so a C toolchain is needed on both Windows and Linux. Both platforms already compile native dependencies. Cold build time for either candidate is unmeasured because the offline caches lack both distributions.
+`zstd` 0.13.3 provides both a single-frame streaming reader with a decoder window limit and the level-3 writer needed for Codex in 3c-4. Disable the default legacy and dictionary-builder features. The Rust wrapper is MIT-licensed and upstream Zstandard offers BSD-3-Clause. The local registry index also lists a September 2026 release of the wrapper (0.14). A pure Rust alternative such as `ruzstd` (MIT) avoids the native compilation step. Its release history and equivalent encoder and window controls could not be verified from this offline cache. The selected binding builds libzstd via `cc`, so a C toolchain is needed on both Windows and Linux. Both platforms already compile native dependencies. No isolated timing comparison with an alternative was performed.
 
-`zstd_header_budget` covers single-segment sizes, window descriptors, truncation and the 512 MiB ceiling. `frames` and `zstd_stream` specify the end-to-end behavior, including streams with unknown content size. The binding and these zstd cases still require a build with the locked sources available.
+`zstd_header_budget` covers single-segment sizes, window descriptors, truncation and the 512 MiB ceiling. `frames` and `zstd_stream` exercise the locked binding, including streams with unknown content size, every truncated prefix, a trailing byte and concatenated frames.
 
 ## Intentional restrictions
 
 - Reject ambiguous or missing authorities, invalid or repeated origins, repeated credentials of one kind, repeated query keys and any query key on the key page or its data endpoint. Separate supported credential fields still work together. Never echo a rejected key suffix.
-- Check the actual peer before any WSL exemption. Deny unspecified and multicast peers. Reject an indirect loopback source under a restrictive list unless explicitly trusted. Empty forwarding marks and the entire `X-Forwarded-` family count. A page-port mark never inherits proxy trust.
-- A browser cannot use a `.localhost` subdomain as the gateway name, including the legacy Docker alias. Ignore removed theme and token-route exemptions. Only a live callback registry can supply the future callback exception.
+- Deny unspecified and multicast peers. A verified WSL guest qualifies as local before consulting the list, including mapped via addresses. Forwarding and page-port marks disable the guest exception. Under a restrictive list a loopback proxy still needs a key even with proxy trust enabled. Empty forwarding marks and the entire `X-Forwarded-` family count. A page-port mark never inherits proxy trust.
+- `client_path` checks one decoded path layer. Of 19 legacy path inputs, retain seven extra refusals for residual double escaping, backslash, question mark, number sign, NUL, DEL and invalid UTF-8. Valid escaped colons and slashes work. Decoded traversal and duplicate separators remain forbidden.
+- A browser cannot use a `.localhost` subdomain as the gateway name, including the legacy Docker alias. Ignore the removed theme exception. Only a live callback registry can supply the future callback exception. HTTP/2 authority handling belongs to the 7-4 listener.
 - Reject ambiguous lengths, stacked encodings, repeated encoding fields, additional members, nested compressed payloads, incomplete data and trailing bytes. Unlike the Go scheduling target, the allocation ceiling also covers unadmitted uploads. `zstd_header_budget` checks window sizing before allocation.
