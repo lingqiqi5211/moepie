@@ -53,13 +53,19 @@ fn spec_stages_every_field_before_either_store_is_opened_for_writing() {
         result.contains("128000") && result.contains("8000"),
         "{result}"
     );
+    assert!(
+        result.contains("vision on") && result.contains("reasoning low,medium,high"),
+        "{result}"
+    );
     assert_eq!(contexts(&s)["a"], 128000);
     let p = preferences(&s);
     assert_eq!(p.model_outputs["relay/a"], 8000);
     assert!(p.model_images["relay/a"]);
     assert_eq!(p.model_efforts["relay/a"], ["low", "medium", "high"]);
     assert!(invoke(&s, "model specs").contains("relay/a\tcontext 128000"));
-    invoke(&s, "model effort relay/a off");
+    assert!(invoke(&s, "model specs").contains("relay/a\tvision on"));
+    assert!(invoke(&s, "model effort relay/a off").contains("reasoning off"));
+    assert!(invoke(&s, "model names").contains("relay/a\treasoning off"));
     assert!(preferences(&s).model_reasonless["relay/a"]);
     invoke(
         &s,
@@ -132,8 +138,13 @@ fn list_names_wires_disabled_and_saved_agent_restrictions() {
         invoke(&s, &format!("model suffix {mode}"));
         assert_eq!(preferences(&s).suffix(), mode);
     }
-    invoke(&s, "model compact 500k");
-    invoke(&s, "model full-context full");
+    assert!(invoke(&s, "visible").contains("every agent"));
+    assert!(invoke(&s, "model names").contains("No model overrides"));
+    assert!(invoke(&s, "model compact").contains("272000"));
+    assert!(invoke(&s, "model compact 272k").contains("272000"));
+    assert_eq!(preferences(&s).compact_at, 0);
+    assert!(invoke(&s, "model compact 500k").contains("500000"));
+    assert!(invoke(&s, "model full-context full").contains("full context"));
     assert!(preferences(&s).full_context);
     invoke(&s, "model compact on");
     assert_eq!(preferences(&s).compact_at, 500000);
@@ -174,6 +185,11 @@ fn reset_requires_an_override_and_handles_a_removed_provider() {
         "model ctx relay/a --reset",
         "model output relay/a --reset",
         "model price * 1,2,3,4",
+        "model price *",
+        "model price missing/a",
+        "model disable",
+        "model compact off 100",
+        "model names extra",
     ] {
         reject(&s, cmd);
     }

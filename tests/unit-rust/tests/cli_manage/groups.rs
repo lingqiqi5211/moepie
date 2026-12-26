@@ -36,6 +36,21 @@ fn group_edits_keep_references_and_reject_invalid_changes() {
     assert_eq!(g.levels, ["low", "high"]);
     assert!(g.unlists);
     assert_eq!(g.family, "pool");
+    let listing = invoke(&s, "group team");
+    for text in [
+        "\tweight\tstrict\t2 models\n",
+        "relay/a · weight 3",
+        "family=pool",
+        "listed=no",
+        "context=-1",
+    ] {
+        assert!(listing.contains(text), "{listing}");
+    }
+    assert!(
+        !listing.contains(":fast")
+            && !listing.contains(" · found")
+            && !listing.contains(" · removed")
+    );
     invoke(&s, "group pick group/team B");
     assert_eq!(group(&s).pick, "relay/b");
     assert!(invoke(&s, "group show Team").contains("relay/b · picked"));
@@ -88,6 +103,11 @@ fn rules_resolve_members_validate_time_and_prune_removed_targets() {
     assert_eq!(time.from, "09:00");
     assert_eq!(time.days, ["mon", "fri", "sat", "sun"]);
     assert_eq!(g.rules[1].uses(), ["relay/a:high", "relay/b"]);
+    let listing = invoke(&s, "group rule team");
+    assert!(
+        listing.contains("pause relay/b") && listing.contains("relay/a:high, relay/b at high"),
+        "{listing}"
+    );
     assert_eq!(g.rules[1].tokens, 2000);
     invoke(&s, "group rule move team 1 2");
     assert!(group(&s).rules[1].pause);
@@ -112,6 +132,9 @@ fn rules_resolve_members_validate_time_and_prune_removed_targets() {
             "group rule add team use=b time=25:00-00:00",
             "group rule add team use=b days=xyz",
             "group rule add team use=b images at=0",
+            "group rule add team use=b images folders=,",
+            "group rule add team use=b days=",
+            "group rule add team use=b time=-11:00",
         ],
     );
 }
@@ -121,7 +144,12 @@ fn patterns_and_automatic_groups() {
     seed(&s);
     invoke(&s, "group add Match models=relay/*");
     assert_eq!(group(&s).patterns, ["relay/*"]);
-    assert!(invoke(&s, "group Match").contains("2 matches"));
+    let listed = invoke(&s, "group Match");
+    assert!(
+        listed.contains("2 matches") && listed.contains("relay/a · matched"),
+        "{listed}"
+    );
+    assert!(listed.contains("\tauto\t"), "{listed}");
     rejected(
         &s,
         &[
@@ -133,7 +161,9 @@ fn patterns_and_automatic_groups() {
     invoke(&s, "group set match models+=a models-=relay/*");
     assert_eq!(group(&s).members, ["relay/a"]);
     assert!(invoke(&s, "group found skip relay").contains("skip relay"));
-    assert!(!invoke(&s, "group auto skip none").contains("relay"));
+    assert!(invoke(&s, "group auto skip").contains("skip relay"));
+    invoke(&s, "group auto skip none");
+    assert!(!invoke(&s, "group auto").contains("relay"));
     assert!(invoke(&s, "group auto off").contains("groups off"));
     assert!(invoke(&s, "group auto on").contains("groups on"));
     assert!(!invoke(&s, "group tpl").is_empty());
