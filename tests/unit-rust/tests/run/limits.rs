@@ -133,7 +133,7 @@ async fn paid_attempt_exhausts_key_before_reacquiring_after_a_wait() {
         r#"{"error":{"message":"paid wait"},"usage":{"prompt_tokens":6,"completion_tokens":2}}"#,
     );
     let r = limited(&[paid], false).await;
-    tokio::time::pause();
+    let clock = frozen();
     let pending = r
         .client
         .post(format!("{}{CHAT}", r.url))
@@ -142,7 +142,7 @@ async fn paid_attempt_exhausts_key_before_reacquiring_after_a_wait() {
     super::patience::waiting(&r, 1).await;
     tokio::time::advance(Duration::from_millis(9002)).await;
     super::patience::until(|| task.is_finished()).await;
-    tokio::time::resume();
+    drop(clock);
     let reply = task.await.unwrap();
     assert_eq!(reply.status(), 429);
     assert_eq!(reply.headers()["x-should-retry"], "false");

@@ -17,7 +17,7 @@ async fn unlisted_not_opened_for_refusal_prompt_or_overflow() {
 async fn unlisted_after_the_last_listed_account_is_skipped() {
     use moepie_core::outage::{Reason, Reply, Target, classify};
     let r = Rig::configured(&[(9, ""), OK], three_logins, false).await;
-    tokio::time::pause();
+    let _clock = frozen();
     let post = r
         .client
         .post(format!("{}{CHAT}", r.url))

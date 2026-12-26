@@ -304,8 +304,15 @@ async fn resort_waits_for_wide_lanes_first() {
         false,
     )
     .await;
-    tokio::time::pause();
-    let reply = r.post(CHAT, long_request()).await;
+    let _clock = frozen();
+    let post = r
+        .client
+        .post(format!("{}{CHAT}", r.url))
+        .json(&long_request());
+    let task = tokio::spawn(async move { post.send().await.unwrap() });
+    super::patience::waiting(&r, 2).await;
+    tokio::time::advance(Duration::from_millis(2002)).await;
+    let reply = task.await.unwrap();
     assert_eq!(reply.status(), 200);
     assert_eq!(r.keys(), ["b1", "b2", "b1"]);
 }
@@ -313,17 +320,13 @@ async fn resort_waits_for_wide_lanes_first() {
 #[tokio::test]
 async fn resort_rechecks_cooldowns_after_planning() {
     let r = Rig::new(&[(7, ""), OK]).await;
-    tokio::time::pause();
+    let _clock = frozen();
     let post = r
         .client
         .post(format!("{}{CHAT}", r.url))
         .json(&long_request());
     let task = tokio::spawn(async move { post.send().await.unwrap() });
-    let start = std::time::Instant::now();
-    while r.keys().is_empty() {
-        assert!(start.elapsed() < Duration::from_secs(5));
-        tokio::task::yield_now().await;
-    }
+    super::patience::until(|| !r.keys().is_empty()).await;
     // An ordinary 503 rest is not skipped by the normal retry queue.
     // Install it after the plan so only a live check at fallback can see it.
     let now = r.gateway.services().clock.now();

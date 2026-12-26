@@ -568,11 +568,12 @@ async fn sole_listed_delivers_native_safety_stop() {
 async fn sole_listed_releases_thought_and_json_prefix_before_eof() {
     for (step, streaming, prefix) in [((6, ""), true, "thinking now"), ((4, ""), false, "choices")]
     {
-        tokio::time::pause();
+        let _clock = frozen();
+        let start = tokio::time::Instant::now();
         let (_r, mut response) = sole_listed(step, streaming).await;
         let first = response.chunk().await.unwrap().unwrap();
         assert!(String::from_utf8_lossy(&first).contains(prefix), "{prefix}");
-        tokio::time::resume();
+        assert_eq!(start.elapsed(), Duration::ZERO);
     }
 }
 

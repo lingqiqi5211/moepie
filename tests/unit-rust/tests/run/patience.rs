@@ -50,7 +50,7 @@ const NINE: Step = (503, "busy for nine");
 #[tokio::test]
 async fn round_waits_for_exhaustion_and_each_members_reset() {
     let r = Rig::new(&[NINE, SHORT, OK]).await;
-    tokio::time::pause();
+    let _clock = frozen();
     let task = send(&r, "a/m", false);
     waiting(&r, 2).await;
     tokio::time::advance(Duration::from_millis(1999)).await;
@@ -75,7 +75,7 @@ async fn responses_quiet_time_counts_before_the_first_comment() {
             false,
         )
         .await;
-        tokio::time::pause();
+        let _clock = frozen();
         let response = r
             .post(
                 "/v1/responses",
@@ -85,7 +85,6 @@ async fn responses_quiet_time_counts_before_the_first_comment() {
         assert_eq!(response.status(), 503, "native={native}");
         assert_eq!(r.keys(), ["b1"]);
         r.idle();
-        tokio::time::resume();
     }
 }
 
@@ -102,7 +101,7 @@ async fn deferred_non_overload_survives_a_nonbusy_failure() {
         (90, vec![BUSY, SHORT, OK], 2, vec!["a1", "a2", "a2"]),
     ] {
         let r = Rig::configured(&steps, |p| p[0].options.patience_seconds = budget, false).await;
-        tokio::time::pause();
+        let _clock = frozen();
         let task = send(&r, "a/m", false);
         waiting(&r, 2).await;
         advance(Duration::from_secs(seconds)).await;
@@ -110,7 +109,6 @@ async fn deferred_non_overload_survives_a_nonbusy_failure() {
         assert_eq!(task.await.unwrap().status(), 200);
         assert_eq!(r.keys(), keys);
         r.idle();
-        tokio::time::resume();
     }
 }
 
@@ -122,7 +120,7 @@ async fn paid_wait_writes_the_final_status_without_billing_twice() {
     );
     for drain in [true, false] {
         let r = Rig::configured(&[paid], |_| {}, true).await;
-        tokio::time::pause();
+        let _clock = frozen();
         let task = send(&r, "b/m", true);
         waiting(&r, 1).await;
         advance(Duration::from_secs(3)).await;
@@ -141,7 +139,7 @@ async fn paid_wait_writes_the_final_status_without_billing_twice() {
             drop(response);
         }
         until(|| r.gateway.trace().busy().requests == 0).await;
-        tokio::time::resume();
+        drop(_clock);
         r.gateway.services().shutdown().await.unwrap();
         let ledger = SqliteLedger::open(r.home.home()).unwrap();
         let first = ledger.request(1).unwrap().unwrap().record;
@@ -166,7 +164,7 @@ async fn budget_expires_across_rounds_not_per_retry() {
         false,
     )
     .await;
-    tokio::time::pause();
+    let _clock = frozen();
     let task = send(&r, "a/m", false);
     waiting(&r, 2).await;
     advance(Duration::from_secs(2)).await;
@@ -185,7 +183,7 @@ async fn overload_obeys_cooldown_and_only_two_asks() {
         false,
     )
     .await;
-    tokio::time::pause();
+    let _clock = frozen();
     let task = send(&r, "b/m", false);
     waiting(&r, 1).await;
     advance(Duration::from_secs(29)).await;
@@ -231,7 +229,7 @@ async fn kept_overload_counts_both_attempts_before_waiting() {
         tokio::spawn(async move { post.send().await.unwrap() })
     };
     assert_eq!(send_turn().await.unwrap().status(), 200);
-    tokio::time::pause();
+    let _clock = frozen();
     let task = send_turn();
     waiting(&r, 2).await;
     advance(Duration::from_secs(1)).await;
@@ -260,7 +258,7 @@ async fn kept_retry_waits_without_a_permit_and_can_drain() {
             tokio::spawn(async move { post.send().await.unwrap() })
         };
         assert_eq!(send_kept().await.unwrap().status(), 200);
-        tokio::time::pause();
+        let _clock = frozen();
         let task = send_kept();
         waiting(&r, 2).await;
         tokio::time::advance(Duration::from_millis(999)).await;
@@ -278,13 +276,12 @@ async fn kept_retry_waits_without_a_permit_and_can_drain() {
         assert_eq!(task.await.unwrap().status(), if drain { 503 } else { 200 });
         assert_eq!(r.keys(), vec!["a1"; if drain { 2 } else { 3 }]);
         r.idle();
-        tokio::time::resume();
     }
 }
 #[tokio::test]
 async fn drain_interrupts_a_wait_without_retrying() {
     let r = Rig::new(&[NINE, OK]).await;
-    tokio::time::pause();
+    let _clock = frozen();
     let task = send(&r, "b/m", false);
     waiting(&r, 1).await;
     r.sockets.drain();
@@ -298,7 +295,7 @@ async fn drain_interrupts_a_wait_without_retrying() {
 #[tokio::test]
 async fn comment_commits_stream_and_error_stays_in_band() {
     let r = Rig::new(&[NINE, (400, "final error")]).await;
-    tokio::time::pause();
+    let _clock = frozen();
     let task = send(&r, "b/m", true);
     waiting(&r, 1).await;
     advance(Duration::from_secs(3)).await;
@@ -332,7 +329,7 @@ async fn responses_declines_a_pause_that_would_cross_four_minutes() {
         false,
     )
     .await;
-    tokio::time::pause();
+    let _clock = frozen();
     let post = r
         .client
         .post(format!("{}/v1/responses", r.url))
@@ -345,9 +342,6 @@ async fn responses_declines_a_pause_that_would_cross_four_minutes() {
     assert_eq!(response.chunk().await.unwrap().unwrap(), ": keepalive\n");
     advance(Duration::from_secs(6)).await;
     until(|| r.gateway.trace().busy().requests == 0).await;
-    // Resume wall time before the socket drains. With a paused scheduler the
-    // client's timeout can otherwise fire between the last frame and EOF.
-    tokio::time::resume();
     let body = response.text().await.unwrap();
     assert!(body.contains("\"model\":\"b/m\""), "{body}");
     assert!(
@@ -361,7 +355,7 @@ async fn cancellation_during_pause_releases_reservations_and_records_gone() {
     let (mut r, url, db) = super::ledger::broken(&[NINE, NINE, OK]).await;
     db.execute_batch("DROP TRIGGER fault").unwrap();
     r.url = url;
-    tokio::time::pause();
+    let _clock = frozen();
     let task = send(&r, "a/m", true);
     waiting(&r, 2).await;
     until(|| super::ledger::holds(&db) == 0).await;
@@ -369,7 +363,7 @@ async fn cancellation_during_pause_releases_reservations_and_records_gone() {
     until(|| task.is_finished()).await;
     drop(task.await.unwrap());
     until(|| r.gateway.trace().busy().requests == 0).await;
-    tokio::time::resume();
+    drop(_clock);
     r.gateway.services().shutdown().await.unwrap();
     assert_eq!(r.keys(), ["a1", "a2"]);
     let ledger = SqliteLedger::open(r.home.home()).unwrap();

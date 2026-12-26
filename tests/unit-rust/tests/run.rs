@@ -50,6 +50,25 @@ mod runtime;
 #[path = "run/unlisted.rs"]
 mod unlisted;
 
+// A real loopback socket may need another trip through the OS. Keep Tokio
+// from advancing to the next deadline while the reactor is idle. The real
+// watchdog also bounds a broken test that never delivers its next chunk.
+struct Frozen(std::sync::mpsc::Sender<()>);
+fn frozen() -> Frozen {
+    let (release, gate) = std::sync::mpsc::channel();
+    tokio::task::spawn_blocking(move || gate.recv_timeout(Duration::from_secs(5)));
+    tokio::time::pause();
+    Frozen(release)
+}
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        tokio::time::resume();
+        if !std::thread::panicking() {
+            self.0.send(()).expect("loopback stalled on a frozen clock");
+        }
+    }
+}
+
 type Step = (u16, &'static str);
 const OK: Step = (
     200,
@@ -247,11 +266,10 @@ impl Rig {
                 }
                 if step.0 == 1 {
                     let timer = tokio::spawn(async {
-                        tokio::time::pause();
+                        let _clock = frozen();
                         // Advance only this attempt. A cancelled peer may outlive
                         // the response and must not leave the next call paused.
                         tokio::time::advance(Duration::from_millis(1100)).await;
-                        tokio::time::resume();
                     });
                     timer.await.unwrap();
                     return reply(OK);
