@@ -51,6 +51,12 @@ fn removing_a_provider_discards_only_its_live_cache_and_backup() {
     assert!(cache.load().unwrap().is_none());
 }
 #[test]
+fn all_reports_the_exposed_set_instead_of_the_empty_pick_list() {
+    let s = selection(&["a", "b"], &[], &["a", "b", "c"]);
+    let text = invoke(&s, "provider models relay all");
+    assert!(text.contains("2 → 3") && !text.contains("- a, b"), "{text}");
+}
+#[test]
 fn none_stays_empty_after_delisted_models_return() {
     let s = selection(&[], &["gone"], &["gone"]);
     invoke(&s, "provider models relay none");

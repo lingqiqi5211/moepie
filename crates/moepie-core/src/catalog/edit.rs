@@ -10,6 +10,25 @@ pub struct ModelSource<'a> {
     pub now: Timestamp,
 }
 
+impl ModelSource<'_> {
+    /// Compare a pending selection to the current one using the same listing
+    /// and metadata for both, including implicit and best-in-family picks.
+    pub fn exposed(
+        &self,
+        p: &ProviderSettings,
+        prefs: &Preferences,
+    ) -> Result<Vec<String>, serde_json::Error> {
+        let d = Discovery::read(p)?;
+        Ok(
+            Listing::build(p, &d, prefs, self.metadata, self.live, self.now)
+                .exposed
+                .iter()
+                .map(|e| e.model.id.clone())
+                .collect(),
+        )
+    }
+}
+
 pub struct Offering {
     pub entry: Option<Entry>,
     known: Vec<String>,

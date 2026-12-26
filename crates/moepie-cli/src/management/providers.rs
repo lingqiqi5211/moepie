@@ -139,19 +139,32 @@ pub(super) fn details(ctx: &Context<'_>, p: &Provider) -> io::Result<String> {
     }
     Ok(redact(p, out))
 }
-fn changed(old: &Provider, p: &Provider, args: &[String]) -> String {
-    let removed = old
-        .models
+fn changed(ctx: &Context<'_>, old: &Provider, p: &Provider, args: &[String]) -> io::Result<String> {
+    let inputs =
+        moepie_core::gateway_settings::Inputs::read(ctx.root, ctx.now).map_err(|_| invalid())?;
+    let source = moepie_core::catalog::edit::ModelSource {
+        live: inputs.listings.get(&p.id),
+        metadata: &inputs.sources.metadata,
+        now: ctx.now,
+    };
+    let exposed = |row| {
+        source
+            .exposed(row, &inputs.settings.preferences)
+            .map_err(|_| invalid())
+    };
+    let before = exposed(old)?;
+    let after = exposed(p)?;
+    let removed = before
         .iter()
-        .filter(|m| !p.models.contains(*m))
+        .filter(|m| !after.contains(*m))
         .map(|s| safe(s))
         .collect::<Vec<_>>();
     let replace = !p.models.is_empty() && !args.first().is_some_and(|s| s.starts_with(['+', '-']));
     let action = if replace { "replaced" } else { "changed" };
     let mut info = format!(
         "exposed models {action}: {} → {}\n",
-        old.models.len(),
-        p.models.len()
+        before.len(),
+        after.len()
     );
     if !removed.is_empty() {
         info.push_str(&format!("- {}\n", removed.join(", ")));
@@ -159,7 +172,7 @@ fn changed(old: &Provider, p: &Provider, args: &[String]) -> String {
     if replace && !removed.is_empty() {
         info.push_str(&format!("moepie provider models {} +<model>\n", p.id));
     }
-    info
+    Ok(info)
 }
 pub(super) fn lookup<'a>(set: &'a ProviderSet, id: &str) -> io::Result<&'a Provider> {
     set.get(id)
@@ -377,7 +390,7 @@ pub(super) fn run(ctx: &Context<'_>, words: &[String]) -> io::Result<String> {
             let catalog = &frame.generation.catalog;
             picks(catalog, &mut p, args)?;
             catalog.save_picks(old, &mut p).map_err(error)?;
-            changed(old, &p, args) + &show(&p)
+            changed(ctx, old, &p, args)? + &show(&p)
         }
         ("fallback", _) => fallback(ctx, &mut p, args)?,
         ("set", [_, ..]) => {
@@ -399,7 +412,7 @@ pub(super) fn run(ctx: &Context<'_>, words: &[String]) -> io::Result<String> {
             }
             let mut msg = format!("✓ saved {} ({})\n", safe(&p.name), p.id);
             if p.models != old.models {
-                msg.push_str(&changed(old, &p, &[]));
+                msg.push_str(&changed(ctx, old, &p, &[])?);
             }
             msg
         }
