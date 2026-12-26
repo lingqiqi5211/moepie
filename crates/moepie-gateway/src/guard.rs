@@ -180,7 +180,12 @@ impl Guard {
             .layer(middleware::from_fn_with_state(self, enter))
     }
     async fn check(&self, keys: Vec<String>, required: bool) -> Result<Option<Identity>, Error> {
-        let collect = required && self.throttle.screen(Instant::now(), &self.keys, &keys)?;
+        let ticket = if required {
+            self.throttle.screen(Instant::now(), &self.keys, &keys)?
+        } else {
+            None
+        };
+        let collect = ticket.is_some();
         let (result, hints) = if keys.is_empty() && !collect {
             (Ok(None), None)
         } else {
@@ -193,7 +198,7 @@ impl Guard {
         if required && !matches!(result, Ok(Some(_))) {
             return Err(self
                 .throttle
-                .record(Instant::now(), hints)
+                .record(Instant::now(), ticket.zip(hints))
                 .map_or(Error::Unauthorized, Error::Throttled));
         }
         result.map_err(|e| match e {

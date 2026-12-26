@@ -355,6 +355,49 @@ async fn throttle_before_lookup() {
     assert_eq!(code(&g, LAN, &[("x-api-key", "other")]).await, 401);
 }
 
+#[test]
+fn late_snapshot_cannot_hide_a_new_key() {
+    // Keep the first result ready but unpolled. With one blocking worker the
+    // marker cannot finish until that worker has read the original file.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let (home, g) = setup();
+        for _ in 0..49 {
+            assert_eq!(g.throttle.failed(Instant::now()), None);
+        }
+        let (release, blocked) = std::sync::mpsc::channel();
+        let gate = tokio::task::spawn_blocking(move || blocked.recv().unwrap());
+        let mut first = Box::pin(code(&g, LAN, &[("x-api-key", "old-miss")]));
+        assert!(futures_util::poll!(&mut first).is_pending());
+        release.send(()).unwrap();
+        gate.await.unwrap();
+        tokio::task::spawn_blocking(|| ()).await.unwrap();
+        let external = KeyStore::new(home.path("keys.json"));
+        let fresh = external.add("new", NewKey::Generated).unwrap();
+        assert_eq!(code(&g, LAN, &[("x-api-key", "new-miss")]).await, 401);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(first.await, 401);
+        assert_eq!(code(&g, LAN, &[("x-api-key", fresh.secret())]).await, 200);
+        assert_eq!(code(&g, LAN, &[("x-api-key", "still-bad")]).await, 429);
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn clock_rollback_bounds_retry() {
+    let (_home, g) = setup();
+    let now = Instant::now();
+    for _ in 0..50 {
+        assert_eq!(g.throttle.failed(now + Duration::from_secs(600)), None);
+    }
+    assert_eq!(g.throttle.failed(now), Some(2));
+    assert_eq!(g.throttle.failed(now + Duration::from_secs(1)), None);
+}
+
 #[tokio::test(start_paused = true)]
 async fn empty_burst() {
     let (_home, mut g) = setup();
