@@ -17,10 +17,22 @@ pub(crate) struct Checked {
     pub usage: Usage,
     reply: Buffered,
 }
+pub(crate) enum Rejected {
+    Reported(Box<Buffered>),
+    Incomplete,
+}
 impl Checked {
-    pub async fn read(response: reqwest::Response, mode: InputMode) -> Result<Self, Error> {
-        let reply = compact::collect(response, mode).await?;
-        let (digest, usage) = reply.checkpoint()?;
+    pub async fn read(response: reqwest::Response, mode: InputMode) -> Result<Self, Rejected> {
+        let reply = compact::collect(response, mode)
+            .await
+            .map_err(|_| Rejected::Incomplete)?;
+        let (digest, usage) = match reply.checkpoint() {
+            Ok(pair) => pair,
+            Err(Error::Failed(_) | Error::Incomplete(_)) => {
+                return Err(Rejected::Reported(Box::new(reply)));
+            }
+            Err(_) => return Err(Rejected::Incomplete),
+        };
         Ok(Self {
             digest,
             usage,

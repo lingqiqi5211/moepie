@@ -314,7 +314,8 @@ impl AccountRig {
                     if failure == "pool" && p.id == "a" {
                         p.id = "codex".into();
                     }
-                    p.options.native_compaction = matches!(failure, "native" | "cut" | "drop");
+                    p.options.native_compaction = matches!(failure, "native" | "cut" | "drop")
+                        || failure.starts_with("native_");
                     if failure == "thread" {
                         p.models.push("gpt-6".into());
                     }

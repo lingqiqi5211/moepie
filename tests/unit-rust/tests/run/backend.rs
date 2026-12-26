@@ -14,6 +14,13 @@ pub(super) fn fixture(case: &str, first: bool) -> Option<Response> {
             200,
             "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"compaction\",\"encrypted_content\":\"discard-me\"}}\n\n",
         )),
+        "native_partial" if first => reply((
+            200,
+            "data: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"error\":{\"status\":400,\"code\":\"context_length_exceeded\",\"message\":\"maximum context length exceeded\"}}}\n\n",
+        )),
+        "native_quota" | "native_limit" | "native_seal" | "native_partial" if !first => {
+            reply((200, SEALED))
+        }
         "native" | "cut" | "drop" | "own" => reply((200, SEALED)),
         "retry" if first => reply((400, "unsupported_input_item")),
         _ => return None,
@@ -56,6 +63,53 @@ async fn summary_retry_without_a_route_falls_back_and_counts_failures() {
     assert_eq!(response.status(), 400);
     assert!(response.text().await.unwrap().contains("failed repeatedly"));
     assert_eq!(r.keys().len(), 3);
+    r.gateway.services().shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn native_failure_retains_context_error() {
+    for case in ["native_limit", "native_partial"] {
+        let a = AccountRig::new(CHATGPT, case).await;
+        let r = &a.rig;
+        let response = r.post(POST, trigger()).await;
+        let status = response.status();
+        let text = response.text().await.unwrap();
+        assert_eq!(status, 400, "{case} {text}");
+        assert!(text.contains("maximum context length exceeded"), "{text}");
+        assert_eq!(r.keys(), ["sk-fake-first"]);
+        r.gateway.services().shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn native_failure_corrects_rejected_reasoning_before_switching() {
+    let a = AccountRig::new(CHATGPT, "native_seal").await;
+    let r = &a.rig;
+    let mut input = trigger();
+    input["input"].as_array_mut().unwrap().insert(
+        0,
+        json!({"type":"reasoning", "encrypted_content":"gAAAAABc-1_=="}),
+    );
+    let response = r.post(POST, input).await;
+    assert_eq!(response.text().await.unwrap(), SEALED);
+    assert_eq!(r.keys(), ["sk-fake-first"; 2]);
+    let sent = r.seen.lock().unwrap().clone();
+    assert!(sent[0].1.to_string().contains("gAAAAABc-1_=="));
+    assert!(!sent[1].1.to_string().contains("gAAAAABc-1_=="));
+    assert!(sent[1].1.to_string().contains("compaction_trigger"));
+    r.gateway.services().shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn native_failure_routes_rate_limit_to_next_account() {
+    let a = AccountRig::new(CHATGPT, "native_quota").await;
+    let r = &a.rig;
+    let response = r.post(POST, trigger()).await;
+    assert_eq!(response.text().await.unwrap(), SEALED);
+    assert_eq!(r.keys(), ["sk-fake-first", "sk-fake-next"]);
+    let trace = super::super::cases::route(r);
+    assert_eq!(trace.tries[0].result.status, 429);
+    assert!(trace.tries[0].result.rested);
     r.gateway.services().shutdown().await.unwrap();
 }
 

@@ -168,11 +168,44 @@ impl Request {
             return Checked::read(up.unwrap(), mode)
                 .await
                 .map(|v| Accepted::Checked(Box::new(v)))
-                .map_err(|_| Box::new(Failure::new(crate::codex::stage::failed())));
+                .map_err(|error| Box::new(self.compact_error(error, rules.vendor, client)));
         }
         self.receive(up, rules, alive, client)
             .await
             .map(Accepted::Pass)
+    }
+    fn compact_error(
+        &self,
+        error: crate::codex::stage::Rejected,
+        vendor: Vendor,
+        (provider, protocol): (&moepie_core::providers::Provider, Protocol),
+    ) -> Failure {
+        let crate::codex::stage::Rejected::Reported(reply) = error else {
+            return Failure::new(crate::codex::stage::failed());
+        };
+        let status = reply.status.as_u16();
+        let fault = outage::fault(vendor, status, &reply.headers, &reply.body).or_else(|| {
+            // An incomplete response may carry its own nested error without
+            // a response.failed event. Use the same envelope as diagnostics.
+            let detail = crate::diagnostics::stream_detail(&reply.body)?;
+            outage::Fault::whole(vendor, status, &reply.headers, &reply.body, &detail)
+        });
+        self.failure(
+            hold::Failure {
+                status,
+                effective_status: fault.as_ref().map_or(502, |f| f.status),
+                named: fault.as_ref().and_then(|f| f.named),
+                refusal: fault.and_then(|f| f.refusal),
+                headers: reply.headers,
+                body: reply.body.into(),
+                kind: hold::Failed::StreamError,
+                usage: None,
+                timing: Default::default(),
+                stream_error: None,
+            },
+            provider,
+            protocol,
+        )
     }
     pub(super) fn deliver_compact(
         self,

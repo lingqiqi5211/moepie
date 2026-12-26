@@ -14,6 +14,18 @@ pub(super) fn fixture(case: &str, first: bool) -> Option<Response> {
         "missing" => reply((404, "NOT_FOUND")),
         "third_party" => reply((429, "Third-party quota reached")),
         "no_route" => reply((400, "unsupported_input_item")),
+        "native_seal" => reply((
+            200,
+            "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"invalid_encrypted_content\",\"message\":\"The encrypted content could not be verified.\",\"status\":400}}}\n\n",
+        )),
+        "native_limit" => reply((
+            200,
+            "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"maximum context length exceeded\",\"status\":400}}}\n\n",
+        )),
+        "native_quota" => reply((
+            200,
+            "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"too many requests\",\"status\":429}}}\n\n",
+        )),
         _ => return None,
     })
 }
