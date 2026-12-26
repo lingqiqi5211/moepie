@@ -25,3 +25,36 @@ async fn first_event_error_is_not_a_success() {
     );
     assert!(reply.headers().contains_key("retry-after"));
 }
+
+async fn scoped(r: &mut Rig, group: &str) {
+    use moepie_core::access::{FILE_NAME, KeyStore, NewKey};
+    let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();
+    let k = keys.add("limited", NewKey::Generated).unwrap();
+    let mut who = keys.check(k.secret(), SystemClock.now()).unwrap();
+    who.models = vec![format!("group/{group}")];
+    let (url, task) = listen(moepie_gateway::routes(
+        r.gateway.authenticated(Arc::new(who)),
+    ))
+    .await;
+    r.url = url;
+    r.tasks.push(task);
+}
+#[tokio::test]
+async fn scoped_classifier_is_charged_to_the_caller() {
+    let choice = (
+        200,
+        r#"{"id":"choice","model":"n","choices":[{"index":0,"message":{"role":"assistant","content":"1"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":1}}"#,
+    );
+    let mut r = Rig::configured(&[choice, OK], |_| {}, true).await;
+    scoped(&mut r, "class").await;
+    let reply = r.post(CHAT, request("class")).await;
+    assert_eq!(r.keys(), ["a1", "b1"], "{}", reply.text().await.unwrap());
+    r.gateway.services().shutdown().await.unwrap();
+    let db = SqliteLedger::open(r.home.home()).unwrap();
+    let a = db.request(1).unwrap().unwrap().record;
+    let b = db.request(2).unwrap().unwrap().record;
+    assert!(!a.caller_key_id.is_empty());
+    assert_eq!(a.caller_key_id, b.caller_key_id);
+    assert_eq!((a.input, b.input), (7, 8));
+    db.close().unwrap();
+}

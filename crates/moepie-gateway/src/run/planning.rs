@@ -217,14 +217,13 @@ impl Request {
             beta: false,
             purpose: Purpose::Classify,
         };
-        let r = serve(
-            self.g.clone(),
-            self.frame.clone(),
-            ask,
-            None,
-            Default::default(),
-        )
-        .await;
+        // The group chose the decision model. Keep caller and issuer caps,
+        // blocked providers and account scope on the internal call.
+        let mut gateway = self.g.clone();
+        if let Some(who) = &mut gateway.identity {
+            Arc::make_mut(who).models.clear();
+        }
+        let r = serve(gateway, self.frame.clone(), ask, None, Default::default()).await;
         if !r.status().is_success() {
             return Err(Transport);
         }
