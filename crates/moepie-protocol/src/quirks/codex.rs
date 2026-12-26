@@ -6,7 +6,7 @@ pub use compact::{
 };
 mod ids;
 mod items;
-pub use items::instructions_after_input;
+pub use items::{instructions_after_input, quote};
 mod seals;
 pub use seals::{
     Access, AgentError, Reader, Refusal, VendorOptions, has_sealed_agent, without_unreadable,

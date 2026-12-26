@@ -36,6 +36,10 @@ pub fn protection_unavailable(message: &str) -> bool {
     words::PROTECTION_WORDS.is_match(message)
 }
 #[doc(hidden)]
+pub fn revoked_sign_in(status: u16, body: &[u8]) -> bool {
+    status == 401 && words::REVOKED_WORDS.is_match(&String::from_utf8_lossy(body))
+}
+#[doc(hidden)]
 pub fn error_message(value: &serde_json::Value) -> Option<&str> {
     wire::said(value)
 }

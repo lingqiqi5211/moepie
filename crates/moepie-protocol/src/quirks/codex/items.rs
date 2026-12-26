@@ -167,7 +167,9 @@ fn conversation_key(own: &str, input: &List) -> Option<String> {
     None
 }
 
-fn quote(s: &str) -> String {
+/// JSON string spelling shared with the legacy model-list validator.
+#[doc(hidden)]
+pub fn quote(s: &str) -> String {
     serde_json::to_string(s)
         .unwrap()
         .replace('&', "\\u0026")
