@@ -17,13 +17,24 @@ pub struct Network {
     pub bits: u32,
 }
 impl Network {
+    pub(crate) fn canonical(self) -> Self {
+        let address = self.address.to_canonical();
+        // A mapped IPv6 prefix includes the 96 bits before the IPv4 address.
+        let bits = if address != self.address && self.bits >= 96 {
+            self.bits - 96
+        } else {
+            self.bits
+        };
+        Self { address, bits }
+    }
     pub fn contains(self, ip: IpAddr) -> bool {
-        let shared = match (self.address.to_canonical(), ip.to_canonical()) {
+        let network = self.canonical();
+        let shared = match (network.address, ip.to_canonical()) {
             (IpAddr::V4(a), IpAddr::V4(b)) => (a.to_bits() ^ b.to_bits()).leading_zeros(),
             (IpAddr::V6(a), IpAddr::V6(b)) => (a.to_bits() ^ b.to_bits()).leading_zeros(),
             _ => return false,
         };
-        shared >= self.bits
+        shared >= network.bits
     }
 }
 impl std::fmt::Display for Network {
@@ -54,11 +65,13 @@ pub fn read() -> io::Result<Vec<Interface>> {
 /// Windows lists an address apart from the networks its adapter reaches. The
 /// host itself, the broadcast address and multicast are in that list too.
 pub fn on_link(address: IpAddr, prefixes: &[(IpAddr, u32)]) -> Network {
+    let address = address.to_canonical();
     let whole = if address.is_ipv4() { 32 } else { 128 };
     let bits = prefixes
         .iter()
-        .filter(|&&(net, bits)| bits < whole && Network { address: net, bits }.contains(address))
-        .map(|&(_, bits)| bits)
+        .map(|&(address, bits)| Network { address, bits }.canonical())
+        .filter(|net| (1..whole).contains(&net.bits) && net.contains(address))
+        .map(|net| net.bits)
         .max()
         .unwrap_or(whole);
     Network { address, bits }

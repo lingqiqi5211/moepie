@@ -61,7 +61,7 @@ pub fn networks(interfaces: &[Interface]) -> Vec<Network> {
     interfaces
         .iter()
         .filter(|i| i.up && i.name.contains("(WSL"))
-        .flat_map(|i| i.addresses.iter().copied())
+        .flat_map(|i| i.addresses.iter().copied().map(Network::canonical))
         .filter(|n| matches!(n.address, IpAddr::V4(ip) if !ip.is_link_local()))
         .collect()
 }
@@ -81,7 +81,7 @@ pub fn parse_vias(text: &str) -> Vias {
             Some(rest) => (&mut vias.trying, rest.trim()),
             None => (&mut vias.used, line),
         };
-        if let Ok(ip) = address.parse::<IpAddr>()
+        if let Ok(ip) = address.parse::<IpAddr>().map(|ip| ip.to_canonical())
             && !ip.is_unspecified()
             && !list.contains(&ip)
         {
@@ -102,15 +102,22 @@ pub enum Kind {
 /// an address of the user's choice.
 pub fn wanted(main: Option<SocketAddr>, seen: &Seen) -> BTreeMap<SocketAddr, Kind> {
     let mut out = BTreeMap::new();
-    let Some(main) = main.filter(|at| at.ip().is_loopback()) else {
+    let Some(main) = main
+        .map(|at| SocketAddr::new(at.ip().to_canonical(), at.port()))
+        .filter(|at| at.ip().is_loopback())
+    else {
         return out;
     };
     for network in &seen.networks {
-        out.insert((network.address, main.port()).into(), Kind::Network);
+        out.insert(
+            (network.address.to_canonical(), main.port()).into(),
+            Kind::Network,
+        );
     }
-    for via in seen.vias.iter().filter(|ip| seen.own.contains(ip)) {
-        let at = (*via, main.port()).into();
-        if at != main {
+    for via in &seen.vias {
+        let ip = via.to_canonical();
+        let at = SocketAddr::new(ip, main.port());
+        if at != main && seen.own.iter().any(|own| own.to_canonical() == ip) {
             out.entry(at).or_insert(Kind::Via);
         }
     }
@@ -120,5 +127,5 @@ pub fn wanted(main: Option<SocketAddr>, seen: &Seen) -> BTreeMap<SocketAddr, Kin
 /// Windows gives a distro's connection to a via that same address as its
 /// source. Anything else comes from the local network and is closed at once.
 pub fn lets_in(peer: IpAddr, local: IpAddr, networks: &[Network]) -> bool {
-    peer == local || networks.iter().any(|n| n.contains(peer))
+    peer.to_canonical() == local.to_canonical() || networks.iter().any(|n| n.contains(peer))
 }

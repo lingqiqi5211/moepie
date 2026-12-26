@@ -66,6 +66,53 @@ fn a_prefix_list_gives_the_network_of_an_address() {
     assert_eq!(on_link(ip("2001:db8::1"), &prefixes).bits, 128);
 }
 
+#[test]
+fn a_default_route_is_never_an_on_link_prefix() {
+    for (host, default, bits) in [("172.17.32.1", "0.0.0.0", 32), ("fd00::1", "::", 128)] {
+        let prefixes = [(ip(default), 0), (ip(host), bits)];
+        assert_eq!(on_link(ip(host), &prefixes), net(host, bits));
+    }
+    let network = on_link(ip("172.17.32.1"), &[(ip("0.0.0.0"), 0)]);
+    assert!(!lets_in(ip("192.168.1.6"), ip("192.168.1.5"), &[network]));
+}
+
+#[test]
+fn mapped_addresses_have_one_identity() {
+    let vias = parse_vias("::ffff:10.0.0.4\n10.0.0.4\n::ffff:0.0.0.0\ntry ::ffff:10.0.0.5");
+    assert_eq!(vias.used, [ip("10.0.0.4")]);
+    assert_eq!(vias.trying, [ip("10.0.0.5")]);
+    let mapped = ip("::ffff:10.0.0.4");
+    assert_eq!(
+        on_link(mapped, &[(ip("::ffff:10.0.0.0"), 120)]),
+        net("10.0.0.4", 24)
+    );
+    assert_eq!(
+        on_link(mapped, &[(ip("::ffff:0.0.0.0"), 96)]),
+        net("10.0.0.4", 32)
+    );
+    assert!(net("::ffff:10.0.0.1", 120).contains(ip("10.0.0.4")));
+    assert!(!net("::ffff:10.0.0.1", 120).contains(ip("10.0.1.4")));
+    assert!(lets_in(mapped, ip("10.0.0.4"), &[]));
+    assert!(lets_in(ip("10.0.0.4"), mapped, &[]));
+    let adapter = interface("vEthernet (WSL)", true, &[net("::ffff:172.17.32.1", 116)]);
+    assert_eq!(networks(&[adapter]), [net("172.17.32.1", 20)]);
+    let seen = Seen {
+        networks: vec![net("::ffff:172.17.32.1", 116)],
+        vias: vec![mapped, ip("127.0.0.1"), ip("10.0.0.5")],
+        own: vec![ip("10.0.0.4"), ip("127.0.0.1"), ip("::ffff:10.0.0.5")],
+    };
+    let main = Some("[::ffff:127.0.0.1]:4000".parse().unwrap());
+    assert_eq!(
+        wanted(main, &seen),
+        [
+            ("10.0.0.4:4000".parse().unwrap(), Kind::Via),
+            ("10.0.0.5:4000".parse().unwrap(), Kind::Via),
+            ("172.17.32.1:4000".parse().unwrap(), Kind::Network),
+        ]
+        .into()
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn an_unreadable_via_file_keeps_the_last_list_and_reads_interfaces() {
