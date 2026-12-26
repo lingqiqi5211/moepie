@@ -67,6 +67,11 @@ fn issue_requires_a_live_issuer_and_cannot_expand_its_scope() {
     assert!(action("issuer", "on").contains("may issue"));
     assert!(issue("relay/b").is_err());
     let result: serde_json::Value = serde_json::from_str(&issue("relay/a").unwrap()).unwrap();
+    let local = moepie_core::clock::TimeZone::system().to_datetime(now());
+    assert_eq!(
+        result["name"],
+        local.strftime("Issued %Y-%m-%d %H:%M").to_string()
+    );
     assert_eq!(result["issuer"], *id);
     assert_eq!(result["models"], serde_json::json!(["relay/a"]));
     assert_eq!(

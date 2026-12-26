@@ -32,7 +32,10 @@ impl KeyStore {
             .checked_add(input.ttl)
             .map_err(|_| Error::Invalid("expiry"))?;
         let label = if input.name.trim().is_empty() {
-            now.strftime("Issued %Y-%m-%d %H:%M").to_string()
+            crate::clock::TimeZone::system()
+                .to_datetime(now)
+                .strftime("Issued %Y-%m-%d %H:%M")
+                .to_string()
         } else {
             input.name
         };
