@@ -20,6 +20,8 @@ use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle, time::timeout};
 mod caller;
 #[path = "assembly/drain.rs"]
 mod drain;
+#[path = "serving/support.rs"]
+pub mod listener_support;
 #[path = "assembly/moving.rs"]
 mod moving;
 

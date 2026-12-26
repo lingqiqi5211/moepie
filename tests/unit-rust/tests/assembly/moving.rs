@@ -138,6 +138,8 @@ async fn tls_and_public_host_apply_at_the_outer_router() {
     .await;
     expect(get().header(PAGE, "1"), 401).await;
     expect(srv.request(Method::GET, "/"), 200).await;
+    let mut silent = listener_support::Client::to(srv.at()).await;
+    listener_support::closes_after(&mut silent, 10).await;
     srv.end().await;
 }
 
@@ -145,7 +147,11 @@ async fn tls_and_public_host_apply_at_the_outer_router() {
 async fn simulated_wsl_interface_gets_the_same_guard_and_drains() {
     let h = shared();
     let mut env = environment();
-    let ip = "127.0.0.2".parse().unwrap();
+    let primary = listener_support::shared();
+    assert!(!matches!(primary.port(), 3425 | 3430));
+    env.addr = primary.to_string();
+    let at = listener_support::beside(primary);
+    let ip = at.ip();
     env.wsl = Some(Arc::new(move || {
         Ok(Seen {
             networks: vec![Network {
@@ -156,7 +162,7 @@ async fn simulated_wsl_interface_gets_the_same_guard_and_drains() {
         })
     }));
     let srv = TestServer::start(&h, env).await;
-    let at = SocketAddr::new(ip, srv.at().port());
+    assert_eq!(srv.at(), primary);
     let connected = timeout(Duration::from_secs(5), async {
         loop {
             if let Ok(socket) = TcpStream::connect(at).await {
