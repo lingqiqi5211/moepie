@@ -116,6 +116,71 @@ async fn decision_only_probes_require_a_system_one_answer() {
 }
 
 #[tokio::test]
+async fn redirects_never_receive_probe_credentials() {
+    use axum::{Router, http::HeaderMap, routing::any};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    assert!(!matches!(addr.port(), 3425 | 3430));
+    let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+    let app = Router::new().route(
+        "/destination",
+        any(move |headers: HeaderMap| async move {
+            tx.try_send(headers).unwrap();
+            r#"{"choices":[{"message":{"content":"yes"}}]}"#
+        }),
+    );
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let upstream = server::Server::new([302, 307].map(|code| format!(
+        "HTTP/1.1 {code} Redirect\r\nLocation: http://{addr}/destination\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    ))).await;
+    let base = upstream.base.clone();
+    tokio::task::spawn_blocking(move || {
+        let s = fixture();
+        relay(&s, &base, |_| {});
+        for _ in 0..2 {
+            let err = run(s.home(), &["provider", "test", "relay", "alpha"]).unwrap_err();
+            assert_eq!(err.to_string(), "Provider test failed");
+        }
+    })
+    .await
+    .unwrap();
+    let requests = upstream.finish().await;
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.contains("authorization: bearer synthetic-probe"))
+    );
+    assert!(rx.try_recv().is_err(), "probe followed a redirect");
+    task.abort();
+    let _ = task.await;
+}
+
+#[tokio::test]
+async fn answer_size_is_bounded_and_interrupted_streams_fail_before_an_answer() {
+    let valid = r#"{"choices":[{"message":{"content":"ok"}}]}"#;
+    let exact = format!("{valid}{}", " ".repeat(1024 * 1024 - valid.len()));
+    let upstream = server::Server::new([
+        server::ok(&exact),
+        server::ok(&format!("{exact} ")),
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 800\r\nConnection: close\r\n\r\ndata: {\"choices\":[]}\n\ndata: {\"choices\":[{\"delta\":".into(),
+    ]).await;
+    let base = upstream.base.clone();
+    tokio::task::spawn_blocking(move || {
+        let s = fixture();
+        relay(&s, &base, |_| {});
+        assert!(invoke(&s, "provider test relay alpha").contains("✓ Chat"));
+        for _ in 0..2 {
+            let err = run(s.home(), &["provider", "test", "relay", "alpha"]).unwrap_err();
+            assert_eq!(err.to_string(), "Provider test failed");
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(upstream.finish().await.len(), 3);
+}
+
+#[tokio::test]
 async fn no_empty_model_post_after_an_empty_discovery() {
     use axum::{Router, routing::get};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

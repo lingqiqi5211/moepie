@@ -303,6 +303,48 @@ impl Target {
 }
 
 #[tokio::test]
+async fn management_process_respects_recovery_and_hides_import_secrets() {
+    let home = TestSandbox::create();
+    let binary = home.path(&format!("isolated{}", env::consts::EXE_SUFFIX));
+    fs::copy(build_next(), &binary).unwrap();
+    let target = Target {
+        binary,
+        legacy: false,
+    };
+    let run = |args: &[&str]| {
+        let mut cmd = target.command(&home);
+        let output = tempfile::tempfile_in(home.home()).unwrap();
+        cmd.args(args).stdout(output.try_clone().unwrap());
+        async move {
+            let result = bounded_output(cmd).await;
+            let mut file = output;
+            file.rewind().unwrap();
+            let mut text = String::new();
+            file.take(1024 * 1024).read_to_string(&mut text).unwrap();
+            text.push_str(&String::from_utf8_lossy(&result.stderr));
+            assert!(!text.contains("synthetic-import-secret"));
+            (result.status.code(), text)
+        }
+    };
+    let config = home.path(".config");
+    fs::create_dir_all(config.join("moepie/v2")).unwrap();
+    let (code, text) = run(&["presets"]).await;
+    assert_eq!(code, Some(0));
+    assert!(text.contains("google-vertex"));
+    let journal = config.join("moepie.moepie-upgrade.json");
+    fs::write(&journal, b"{}").unwrap();
+    let (code, text) = run(&["presets"]).await;
+    assert_eq!(code, Some(1));
+    assert!(text.to_lowercase().contains("recover"), "{text}");
+    let link = "magpie:import?preset=deepseek&key=synthetic-import-secret";
+    let (code, text) = run(&[link, "--help"]).await;
+    assert_eq!(code, Some(0));
+    assert!(text.contains("moepie import") && text.contains("--yes"));
+    assert_eq!(fs::read(journal).unwrap(), b"{}");
+    assert_eq!(fs::read_dir(config.join("moepie/v2")).unwrap().count(), 0);
+}
+
+#[tokio::test]
 async fn large_cli_diagnostics_do_not_block_exit() {
     const SIZE: usize = 256 * 1024;
     const CHILD: &str = "MOEPIE_TEST_WRITE_STDERR";
