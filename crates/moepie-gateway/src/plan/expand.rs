@@ -483,8 +483,10 @@ impl<'a> Expansion<'a> {
                 ..*input
             };
             scheduler.group(
-                group,
-                &members,
+                routes::GroupSelection {
+                    group,
+                    members: &members,
+                },
                 &self.facts,
                 if defer { &preview } else { input },
                 |m| bundles[&m.at].pool(work),
@@ -552,9 +554,15 @@ impl<'a> Expansion<'a> {
     // Advance rows carry the probe/weight bookkeeping absent from a preview.
     pub fn advance(&mut self, scheduler: &mut Scheduler, decision: &affinity::Decision) {
         let Some(p) = self.pending.take() else { return };
-        let plan = scheduler.group(p.group, &p.members, &self.facts, &self.view.planning, |m| {
-            p.bundles[&m.at].pool(self)
-        });
+        let plan = scheduler.group(
+            routes::GroupSelection {
+                group: p.group,
+                members: &p.members,
+            },
+            &self.facts,
+            &self.view.planning,
+            |m| p.bundles[&m.at].pool(self),
+        );
         // A later rule can cancel the original affinity choice.
         if decision.kept.is_some()
             && let Some((at, key)) = p.kept

@@ -100,9 +100,11 @@ impl Record {
         }
         .quote(
             prices,
-            self.price_id(),
-            &self.model,
-            &self.served,
+            crate::pricing::BillingModel {
+                provider: self.price_id(),
+                model: &self.model,
+                served: &self.served,
+            },
             at,
             self.cost,
         ))
@@ -167,9 +169,11 @@ impl Aggregate<Invoice, String> for Billing {
         }
         let charge = tokens.quote(
             &*self.0,
-            text(ctx, 5)?,
-            text(ctx, 6)?,
-            text(ctx, 7)?,
+            crate::pricing::BillingModel {
+                provider: text(ctx, 5)?,
+                model: text(ctx, 6)?,
+                served: text(ctx, 7)?,
+            },
             instant(ctx, 8)?,
             ctx.get(10)?,
         );

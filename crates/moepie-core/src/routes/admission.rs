@@ -26,16 +26,30 @@ pub struct Limits {
     pub wait: Duration,
     pub rpm: usize,
 }
+pub struct Concurrency {
+    pub provider: Option<i32>,
+    pub plugin: i32,
+    pub account: Option<i32>,
+}
+
+pub enum SearchScope {
+    Provider,
+    Group,
+}
+
 impl Limits {
     /// `Some(0)` explicitly disables an inherited limit on a lane.
     pub fn checked(
-        provider: Option<i32>,
-        plugin: i32,
-        account: Option<i32>,
+        concurrency: Concurrency,
         queue: i32,
         wait_secs: i32,
         rpm: i32,
     ) -> Result<Self, Refusal> {
+        let Concurrency {
+            provider,
+            plugin,
+            account,
+        } = concurrency;
         if [provider, account]
             .into_iter()
             .flatten()
@@ -425,7 +439,7 @@ impl Admission {
         &self,
         candidates: &[Alternative<'_>],
         index: usize,
-        group: bool,
+        scope: SearchScope,
         gave: bool,
     ) -> Option<usize> {
         let c = candidates.get(index)?;
@@ -434,7 +448,10 @@ impl Admission {
         }
         (index + 1..candidates.len()).find(|&i| {
             let m = &candidates[i];
-            m.who != c.who && (group || m.provider == c.provider) && !m.reserve && self.ready(m.who)
+            m.who != c.who
+                && (matches!(scope, SearchScope::Group) || m.provider == c.provider)
+                && !m.reserve
+                && self.ready(m.who)
         })
     }
     async fn wait(&self, who: &str, kind: Kind) -> Result<Duration, Refusal> {

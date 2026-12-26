@@ -12,8 +12,15 @@ fn kept_outsider_reports_unready_targets() {
         tokens: 1,
         ..Default::default()
     };
-    let mut plan =
-        Scheduler::default().group(g, ms, &q, &planning(&rests, &Default::default()), pool);
+    let mut plan = Scheduler::default().group(
+        GroupSelection {
+            group: g,
+            members: ms,
+        },
+        &q,
+        &planning(&rests, &Default::default()),
+        pool,
+    );
     let mut hit = decide_rule(
         g,
         &q,
@@ -48,8 +55,10 @@ fn named_and_partly_shared_rules() {
         ]}));
         let (g, ms) = cfg.find("group/g").unwrap();
         let mut plan = Scheduler::default().group(
-            g,
-            ms,
+            GroupSelection {
+                group: g,
+                members: ms,
+            },
             &q,
             &planning(&Default::default(), &Default::default()),
             pool,
@@ -78,8 +87,10 @@ fn three_level_rule_keeps_alternate_paths() {
         ..Default::default()
     };
     let mut plan = Scheduler::default().group(
-        g,
-        ms,
+        GroupSelection {
+            group: g,
+            members: ms,
+        },
         &q,
         &planning(&Default::default(), &Default::default()),
         pool,

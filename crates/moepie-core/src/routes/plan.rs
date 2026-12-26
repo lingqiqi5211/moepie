@@ -142,6 +142,11 @@ impl Plan {
     }
 }
 
+pub struct GroupSelection<'a> {
+    pub group: &'a Group,
+    pub members: &'a [Member],
+}
+
 struct Unit {
     name: String,
     rows: Vec<PlanRow>,
@@ -168,12 +173,12 @@ impl Scheduler {
     /// request for an editor preview. Apply rule decisions separately.
     pub fn group<'a>(
         &mut self,
-        g: &Group,
-        members: &[Member],
+        selection: GroupSelection<'_>,
         request: &RuleRequest,
         input: &Planning<'_>,
         resolve: impl FnMut(&Member) -> Pool<'a>,
     ) -> Plan {
+        let GroupSelection { group: g, members } = selection;
         let mut query = request.clone();
         query.at = Some(input.now);
         let (live, paused) = g.paused_out(members, &query);

@@ -5,6 +5,7 @@ use moepie_core::{
         Mode::*,
         Samples, Scheduler, Seat, Speed,
         Strategy::{self, *},
+        Timing,
     },
     usage::{Decode, Record},
 };
@@ -333,15 +334,33 @@ fn speed_samples() {
     s.note(
         "a",
         "m",
-        1000,
-        Some(Decode {
-            tokens: 100,
-            ms: 1000,
-        }),
+        Timing {
+            ttft_ms: 1000,
+            decode: Some(Decode {
+                tokens: 100,
+                ms: 1000,
+            }),
+        },
         at(0),
     );
-    s.note("a", "m", 4000, None, at(1200));
-    s.note("a", "m", 0, Some(Decode { tokens: 5, ms: 1 }), at(1300));
+    s.note(
+        "a",
+        "m",
+        Timing {
+            ttft_ms: 4000,
+            decode: None,
+        },
+        at(1200),
+    );
+    s.note(
+        "a",
+        "m",
+        Timing {
+            ttft_ms: 0,
+            decode: Some(Decode { tokens: 5, ms: 1 }),
+        },
+        at(1300),
+    );
     assert_eq!(
         s.speed("a", "m", at(3600)),
         Speed {

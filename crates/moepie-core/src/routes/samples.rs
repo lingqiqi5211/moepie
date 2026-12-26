@@ -59,16 +59,15 @@ pub struct Samples {
     usage: HashMap<String, (f64, Timestamp)>,
     next_sweep: usize,
 }
+pub struct Timing {
+    pub ttft_ms: i64,
+    pub decode: Option<Decode>,
+}
+
 impl Samples {
     /// TTFT and throughput age separately. A burst may tell only TTFT.
-    pub fn note(
-        &mut self,
-        key: &str,
-        model: &str,
-        ttft_ms: i64,
-        decode: Option<Decode>,
-        now: Timestamp,
-    ) {
+    pub fn note(&mut self, key: &str, model: &str, timing: Timing, now: Timestamp) {
+        let Timing { ttft_ms, decode } = timing;
         if ttft_ms <= 0 {
             return;
         }
@@ -89,7 +88,15 @@ impl Samples {
         self.speeds.insert(id, Reading { first, pace });
     }
     pub fn completed(&mut self, key: &str, model: &str, call: &CompletedCall, now: Timestamp) {
-        self.note(key, model, call.record().ttft_ms, call.decode(), now);
+        self.note(
+            key,
+            model,
+            Timing {
+                ttft_ms: call.record().ttft_ms,
+                decode: call.decode(),
+            },
+            now,
+        );
     }
     pub fn speed(&self, key: &str, model: &str, now: Timestamp) -> Speed {
         let Some(r) = self

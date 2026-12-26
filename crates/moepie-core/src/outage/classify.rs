@@ -346,14 +346,19 @@ fn plain(b: &ErrorBody) -> Option<String> {
     hash.write(&bytes[..bytes.len().min(512)]);
     Some(format!("{} {:016x}", b.status, hash.finish()))
 }
+struct Diagnosis {
+    base: Reason,
+    retired: bool,
+}
+
 fn reason(
     t: Target<'_>,
     reply: &Reply<'_>,
     b: &ErrorBody,
     o: &Options<'_>,
-    base: Reason,
-    retired: bool,
+    diagnosis: Diagnosis,
 ) -> Reason {
+    let Diagnosis { base, retired } = diagnosis;
     let s = &b.words;
     let code = b.status;
     if b.refusal.is_some() && code >= 400 || !header(reply.headers, "x-magpie-refused").is_empty() {
@@ -482,7 +487,7 @@ pub fn classify(
     let why = if no_room {
         Other // also for a prompt that looks too long: it was never asked
     } else {
-        reason(target, &reply, &b, options, base, retired)
+        reason(target, &reply, &b, options, Diagnosis { base, retired })
     };
     let walled = b.json["error"]["code"] == "user_model_rate_limited";
     let retryable = retryable(&b, base, retired);

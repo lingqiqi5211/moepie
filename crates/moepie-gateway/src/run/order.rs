@@ -1,6 +1,9 @@
 //! One request's finite queue. Deferred batches are drained at most once.
 use super::*;
-use moepie_core::{outage::Rest, routes::admission::Alternative};
+use moepie_core::{
+    outage::Rest,
+    routes::admission::{Alternative, SearchScope},
+};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -112,7 +115,16 @@ impl Order {
             })
             .collect();
         r.g.admission()
-            .alternative(&list, 0, r.plan.scope.starts_with("group/"), false)
+            .alternative(
+                &list,
+                0,
+                if r.plan.scope.starts_with("group/") {
+                    SearchScope::Group
+                } else {
+                    SearchScope::Provider
+                },
+                false,
+            )
             .unwrap_or(0)
     }
     pub fn next(&mut self, r: &mut Request) -> Option<Candidate> {

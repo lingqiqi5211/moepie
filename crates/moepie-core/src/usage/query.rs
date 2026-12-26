@@ -3,6 +3,7 @@ use std::path::Path;
 use jiff::tz::TimeZone;
 use rusqlite::{Connection, params_from_iter, types::Value};
 
+use super::cache::ReadView;
 use super::{
     CompletedCall, Decode, Dimension, Error, Filter, Ledger, Page, Point, Record, Report, Row,
     Rows, SqliteLedger, Totals, Unit, aggregate, database,
@@ -241,7 +242,15 @@ impl Ledger for SqliteLedger {
         let (db, view) = self.reader()?;
         Ok(self
             .cache
-            .read(&db, &view, filter, None, &Page::default())?
+            .read(
+                ReadView {
+                    db: &db,
+                    view: &view,
+                },
+                filter,
+                None,
+                &Page::default(),
+            )?
             .totals)
     }
 
@@ -250,12 +259,28 @@ impl Ledger for SqliteLedger {
         if page.cursor.is_some() || by == Dimension::ModelSummary {
             return aggregate::groups(&db, Selection::new(filter)?, by, page, None);
         }
-        self.cache.read(&db, &view, filter, Some(by), page)
+        self.cache.read(
+            ReadView {
+                db: &db,
+                view: &view,
+            },
+            filter,
+            Some(by),
+            page,
+        )
     }
 
     fn series(&self, filter: &Filter, unit: Unit, zone: &TimeZone) -> Result<Vec<Point>, Error> {
         let (mut db, view) = self.reader()?;
         let tx = db.transaction()?;
-        self.cache.series(&tx, &view, filter, unit, zone)
+        self.cache.series(
+            ReadView {
+                db: &tx,
+                view: &view,
+            },
+            filter,
+            unit,
+            zone,
+        )
     }
 }

@@ -1,4 +1,6 @@
-use moepie_core::routes::admission::{Admission, Alternative, Lane, Limits, Refusal};
+use moepie_core::routes::admission::{
+    Admission, Alternative, Concurrency, Lane, Limits, Refusal, SearchScope,
+};
 use std::{
     future::Future,
     pin::Pin,
@@ -30,12 +32,26 @@ fn poll<F: Future>(future: &mut Pin<Box<F>>) -> Poll<F::Output> {
 
 #[test]
 fn limit_settings() {
+    let concurrency = |provider, plugin, account| Concurrency {
+        provider,
+        plugin,
+        account,
+    };
     let checked = Limits::checked;
-    assert_eq!(checked(None, 6, None, 0, 0, 0), Ok(limits(6, 0)));
-    assert_eq!(checked(Some(0), 6, None, 0, 0, 0), Ok(limits(0, 0)));
-    assert_eq!(checked(Some(5), 6, Some(0), 0, 0, 0), Ok(limits(0, 0)));
     assert_eq!(
-        checked(Some(5), 6, Some(1000), 10000, 3600, 10000),
+        checked(concurrency(None, 6, None), 0, 0, 0),
+        Ok(limits(6, 0))
+    );
+    assert_eq!(
+        checked(concurrency(Some(0), 6, None), 0, 0, 0),
+        Ok(limits(0, 0))
+    );
+    assert_eq!(
+        checked(concurrency(Some(5), 6, Some(0)), 0, 0, 0),
+        Ok(limits(0, 0))
+    );
+    assert_eq!(
+        checked(concurrency(Some(5), 6, Some(1000)), 10000, 3600, 10000),
         Ok(Limits {
             concurrency: 1000,
             queue: 10000,
@@ -44,8 +60,14 @@ fn limit_settings() {
         })
     );
     for n in [-1, 1001] {
-        assert_eq!(checked(Some(n), 0, None, 0, 0, 0), Err(Refusal::Invalid));
-        assert_eq!(checked(None, 0, Some(n), 0, 0, 0), Err(Refusal::Invalid));
+        assert_eq!(
+            checked(concurrency(Some(n), 0, None), 0, 0, 0),
+            Err(Refusal::Invalid)
+        );
+        assert_eq!(
+            checked(concurrency(None, 0, Some(n)), 0, 0, 0),
+            Err(Refusal::Invalid)
+        );
     }
     for (q, w, r) in [
         (-1, 0, 0),
@@ -55,7 +77,10 @@ fn limit_settings() {
         (0, 3601, 0),
         (0, 0, 10001),
     ] {
-        assert_eq!(checked(None, 0, None, q, w, r), Err(Refusal::Invalid));
+        assert_eq!(
+            checked(concurrency(None, 0, None), q, w, r),
+            Err(Refusal::Invalid)
+        );
     }
 }
 
@@ -206,16 +231,19 @@ async fn ready_alternative() {
         alt("q", "q", false),
         alt("p", "other", false),
     ];
-    assert_eq!(a.alternative(&xs, 0, true, false), None);
+    assert_eq!(a.alternative(&xs, 0, SearchScope::Group, false), None);
     let hold = a.acquire("p", "id").await.unwrap();
-    assert_eq!(a.alternative(&xs, 0, true, true), None);
-    assert_eq!(a.alternative(&xs, 0, true, false), Some(3));
-    assert_eq!(a.alternative(&xs, 0, false, false), Some(4));
+    assert_eq!(a.alternative(&xs, 0, SearchScope::Group, true), None);
+    assert_eq!(a.alternative(&xs, 0, SearchScope::Group, false), Some(3));
+    assert_eq!(a.alternative(&xs, 0, SearchScope::Provider, false), Some(4));
     drop(hold);
-    assert_eq!(a.alternative(&xs, 0, false, false), Some(4));
-    assert_eq!(a.alternative(&xs[..4], 0, false, false), None);
+    assert_eq!(a.alternative(&xs, 0, SearchScope::Provider, false), Some(4));
+    assert_eq!(
+        a.alternative(&xs[..4], 0, SearchScope::Provider, false),
+        None
+    );
     advance(secs(61)).await;
-    assert_eq!(a.alternative(&xs, 0, false, false), None);
+    assert_eq!(a.alternative(&xs, 0, SearchScope::Provider, false), None);
 }
 
 #[tokio::test(start_paused = true)]

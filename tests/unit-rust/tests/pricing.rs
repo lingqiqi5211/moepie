@@ -140,7 +140,16 @@ fn own_then_recorded_then_served_then_effort_family() {
         ..Tokens::default()
     };
     let quote = |model, served, own| {
-        tokens.quote(&Table, "plan", model, served, Timestamp::UNIX_EPOCH, own)
+        tokens.quote(
+            &Table,
+            moepie_core::pricing::BillingModel {
+                provider: "plan",
+                model,
+                served,
+            },
+            Timestamp::UNIX_EPOCH,
+            own,
+        )
     };
     assert_eq!(
         quote("known", "other", Some(0.)),

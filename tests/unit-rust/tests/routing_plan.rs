@@ -94,24 +94,32 @@ fn readings() {
     l.span = Duration::from_secs(604800);
     let mut s = Scheduler::default();
     s.samples.served("a@a", 34, at(0));
-    let plan = s.group(g, ms, &Default::default(), &p, |m| {
-        let a = Candidate {
-            agent: "cli",
-            usage_agent: "codex",
-            route: "a",
-            allowance: Some(&info),
-            spend_credits: true,
-            ..key("a@a")
-        };
-        let b = Candidate {
-            agent: "claude",
-            ..key("b")
-        };
-        Pool {
-            candidates: vec![if m.provider == "a" { a } else { b }],
-            ..Default::default()
-        }
-    });
+    let plan = s.group(
+        GroupSelection {
+            group: g,
+            members: ms,
+        },
+        &Default::default(),
+        &p,
+        |m| {
+            let a = Candidate {
+                agent: "cli",
+                usage_agent: "codex",
+                route: "a",
+                allowance: Some(&info),
+                spend_credits: true,
+                ..key("a@a")
+            };
+            let b = Candidate {
+                agent: "claude",
+                ..key("b")
+            };
+            Pool {
+                candidates: vec![if m.provider == "a" { a } else { b }],
+                ..Default::default()
+            }
+        },
+    );
     assert_eq!(paths(ms), ["a/x", "a/y", "b/x"]);
     assert_eq!(plan.rows[0].key, "b");
     let b = &plan.rows[0].seat;
@@ -288,19 +296,27 @@ fn provider_units() {
         (["bx", "a1", "a2", "bz"], true),
         (["bx", "a2", "a1", "bz"], false),
     ] {
-        let plan = s.group(g, ms, &Default::default(), &p, |m| {
-            if m.provider == "a" {
-                Pool {
-                    routing: "rotate",
-                    candidates: vec![key("a1"), key("a2")],
-                    ..Default::default()
+        let plan = s.group(
+            GroupSelection {
+                group: g,
+                members: ms,
+            },
+            &Default::default(),
+            &p,
+            |m| {
+                if m.provider == "a" {
+                    Pool {
+                        routing: "rotate",
+                        candidates: vec![key("a1"), key("a2")],
+                        ..Default::default()
+                    }
+                } else {
+                    let mut b = pool(m);
+                    b.candidates[0].free = m.model == "x";
+                    b
                 }
-            } else {
-                let mut b = pool(m);
-                b.candidates[0].free = m.model == "x";
-                b
-            }
-        });
+            },
+        );
         assert_eq!(keys(&plan), expected);
         assert_eq!(plan.rows[1].key == "a1", ts);
         assert!(plan.rows[1].turn);
@@ -328,13 +344,21 @@ fn weighted_groups() {
         let p = planning(&r, &d);
         let mut got = [0; 3];
         for i in 0..n {
-            let plan = s.group(g, ms, &Default::default(), &p, |m| {
-                let mut v = pool(m);
-                if m.provider == "b" {
-                    v.candidates[0].allowance = Some(&low);
-                }
-                v
-            });
+            let plan = s.group(
+                GroupSelection {
+                    group: g,
+                    members: ms,
+                },
+                &Default::default(),
+                &p,
+                |m| {
+                    let mut v = pool(m);
+                    if m.provider == "b" {
+                        v.candidates[0].allowance = Some(&low);
+                    }
+                    v
+                },
+            );
             let k = keys(&plan);
             let j = k.iter().position(|&x| x == "bx").unwrap();
             assert_eq!(k[j + 1], "bz");
@@ -422,8 +446,10 @@ fn nested_sink() {
         let mut s = Scheduler::default();
         s.sink("ax", at(0));
         let got = s.group(
-            g,
-            ms,
+            GroupSelection {
+                group: g,
+                members: ms,
+            },
             &Default::default(),
             &planning(
                 &RestTable::default(),
@@ -470,7 +496,15 @@ fn preview() {
         g.routing = strategy.into();
         for _ in 0..5 {
             p.mode = Mode::Peek;
-            let got = s.group(&g, ms, &Default::default(), &p, pool);
+            let got = s.group(
+                GroupSelection {
+                    group: &g,
+                    members: ms,
+                },
+                &Default::default(),
+                &p,
+                pool,
+            );
             assert_eq!(got.stays, "session");
             if strategy == "weight" {
                 for row in &got.rows {
@@ -479,12 +513,28 @@ fn preview() {
             }
             assert_eq!(
                 keys(&got),
-                keys(&s.group(&g, ms, &Default::default(), &p, pool))
+                keys(&s.group(
+                    GroupSelection {
+                        group: &g,
+                        members: ms
+                    },
+                    &Default::default(),
+                    &p,
+                    pool
+                ))
             );
             p.mode = Mode::Advance;
             assert_eq!(
                 keys(&got),
-                keys(&s.group(&g, ms, &Default::default(), &p, pool))
+                keys(&s.group(
+                    GroupSelection {
+                        group: &g,
+                        members: ms
+                    },
+                    &Default::default(),
+                    &p,
+                    pool
+                ))
             );
             assert!(got.rows[0].turn);
         }
@@ -493,11 +543,27 @@ fn preview() {
     p.prices = Some(&Prices);
     g.routing = "cheap".into();
     assert_eq!(
-        keys(&s.group(&g, ms, &Default::default(), &p, pool)),
+        keys(&s.group(
+            GroupSelection {
+                group: &g,
+                members: ms
+            },
+            &Default::default(),
+            &p,
+            pool
+        )),
         ["ax", "ay", "bx"]
     );
     p.now = at(7200);
-    let peak = s.group(&g, ms, &Default::default(), &p, pool);
+    let peak = s.group(
+        GroupSelection {
+            group: &g,
+            members: ms,
+        },
+        &Default::default(),
+        &p,
+        pool,
+    );
     assert_eq!(keys(&peak), ["ay", "ax", "bx"]);
     assert!(peak.rows[1].peak);
     assert_eq!(peak.rows[1].seat.price.unwrap().input, 2.);
@@ -508,7 +574,15 @@ fn preview() {
     ] {
         g.routing = id.into();
         g.pick = "a/y".into();
-        let out = s.group(&g, &cfg.members_of(&g), &Default::default(), &p, pool);
+        let out = s.group(
+            GroupSelection {
+                group: &g,
+                members: &cfg.members_of(&g),
+            },
+            &Default::default(),
+            &p,
+            pool,
+        );
         assert_eq!(out.depends, expect);
         assert_eq!(
             keys(&out),
@@ -528,10 +602,34 @@ fn speed_plan() {
     let mut s = Scheduler::default();
     let cfg = snap(json!({"groups":[{"id":"g","routing":"fast","members":["a/x","b/x","a/y"]}]}));
     let (g, ms) = cfg.find("group/g").unwrap();
-    s.samples.note("bx", "x", 98, None, at(0));
-    s.samples.note("ax", "x", 800, None, at(0));
+    s.samples.note(
+        "bx",
+        "x",
+        Timing {
+            ttft_ms: 98,
+            decode: None,
+        },
+        at(0),
+    );
+    s.samples.note(
+        "ax",
+        "x",
+        Timing {
+            ttft_ms: 800,
+            decode: None,
+        },
+        at(0),
+    );
     for i in 0..18 {
-        let plan = s.group(g, ms, &Default::default(), &p, pool);
+        let plan = s.group(
+            GroupSelection {
+                group: g,
+                members: ms,
+            },
+            &Default::default(),
+            &p,
+            pool,
+        );
         assert_eq!(plan.rows[0].key, if i == 17 { "ay" } else { "bx" });
         if i < 13 {
             s.kept(&plan, 0);
@@ -553,7 +651,15 @@ fn paused_members() {
         folder: "/work/sub".into(),
         ..Default::default()
     };
-    let mut plan = s.group(g, ms, &q, &p, pool);
+    let mut plan = s.group(
+        GroupSelection {
+            group: g,
+            members: ms,
+        },
+        &q,
+        &p,
+        pool,
+    );
     let mut h = decide_rule(g, &q, Turn::Start, 0, &Default::default());
     plan.apply_rule(ms, &mut h, false);
     assert!(h.unready);
@@ -561,7 +667,15 @@ fn paused_members() {
     assert_eq!(plan.out[0].reason, Skip::Paused);
     assert!(plan.paused[0].by_folder);
     q.agent = "cli".into();
-    let empty = s.group(g, ms, &q, &p, |_| panic!("resolved paused member"));
+    let empty = s.group(
+        GroupSelection {
+            group: g,
+            members: ms,
+        },
+        &q,
+        &p,
+        |_| panic!("resolved paused member"),
+    );
     assert_eq!(empty.paused.len(), 2);
     assert!(empty.rows.is_empty());
 }
@@ -639,7 +753,15 @@ fn rule_priority() {
         if !k.is_empty() {
             r.record(rest(k, 9), at(0));
         }
-        let mut plan = s.group(g, ms, &q, &planning(&r, &d), pool);
+        let mut plan = s.group(
+            GroupSelection {
+                group: g,
+                members: ms,
+            },
+            &q,
+            &planning(&r, &d),
+            pool,
+        );
         let mut hit = decide_rule(g, &q, Turn::Start, 0, &Default::default());
         assert_eq!(hit.use_effort, "low");
         plan.apply_rule(ms, &mut hit, false);
@@ -647,16 +769,24 @@ fn rule_priority() {
         assert_eq!(hit.instead, instead);
         assert_eq!(hit.unready, unready);
     }
-    let mut plan = s.group(g, ms, &q, &planning(&RestTable::default(), &d), |m| {
-        if m.model == "y" {
-            Pool {
-                candidates: vec![key("fresh"), key("kept")],
-                ..Default::default()
+    let mut plan = s.group(
+        GroupSelection {
+            group: g,
+            members: ms,
+        },
+        &q,
+        &planning(&RestTable::default(), &d),
+        |m| {
+            if m.model == "y" {
+                Pool {
+                    candidates: vec![key("fresh"), key("kept")],
+                    ..Default::default()
+                }
+            } else {
+                pool(m)
             }
-        } else {
-            pool(m)
-        }
-    });
+        },
+    );
     plan.rows.rotate_right(1);
     let mut hit = decide_rule(
         g,
@@ -696,7 +826,15 @@ fn nested_rules() {
         );
         let (g, ms) = cfg.find("group/g").unwrap();
         for turn in 0..2 {
-            let mut plan = s.group(g, ms, &q, &p, pool);
+            let mut plan = s.group(
+                GroupSelection {
+                    group: g,
+                    members: ms,
+                },
+                &q,
+                &p,
+                pool,
+            );
             let mut h = decide_rule(g, &q, Turn::Start, 0, &Default::default());
             plan.apply_rule(ms, &mut h, false);
             assert_eq!(

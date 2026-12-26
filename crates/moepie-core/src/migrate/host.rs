@@ -14,6 +14,11 @@ pub struct SystemHost<'a> {
 #[cfg(unix)]
 const PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin:/run/current-system/sw/bin";
 
+struct StartupState<'a> {
+    version: Version,
+    saved: &'a [u8],
+}
+
 impl SystemHost<'_> {
     /// Search the same fixed directories for user-service tools as the migration shell.
     #[cfg(unix)]
@@ -31,11 +36,11 @@ impl SystemHost<'_> {
         &self,
         root: &Path,
         action: &str,
-        version: Version,
-        saved: &[u8],
+        state: StartupState<'_>,
         limit: Duration,
     ) -> Result<Vec<u8>> {
         let since = Instant::now();
+        let StartupState { version, saved } = state;
         let token = std::str::from_utf8(saved).map_err(|_| Error::Recovery)?;
         if token.len() > 256 || !token.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
             return Err(Error::Recovery);
@@ -103,7 +108,15 @@ impl Host for SystemHost<'_> {
     fn available(&self, root: &Path) -> Result<u64> {
         // Not knowing the free space says nothing about a running program.
         let bytes = self
-            .invoke(root, "space", Version::Legacy, &[], QUERY)
+            .invoke(
+                root,
+                "space",
+                StartupState {
+                    version: Version::Legacy,
+                    saved: &[],
+                },
+                QUERY,
+            )
             .map_err(|e| if e == Error::Busy { Error::Storage } else { e })?;
         std::str::from_utf8(&bytes)
             .ok()
@@ -111,17 +124,26 @@ impl Host for SystemHost<'_> {
             .ok_or(Error::Storage)
     }
     fn startup(&self, root: &Path, version: Version) -> Result<Vec<u8>> {
-        self.invoke(root, "read", version, &[], QUERY)
+        self.invoke(
+            root,
+            "read",
+            StartupState {
+                version,
+                saved: &[],
+            },
+            QUERY,
+        )
     }
     fn stop(&self, root: &Path, version: Version, saved: &[u8], limit: Duration) -> Result<()> {
-        self.invoke(root, "stop", version, saved, limit).map(drop)
+        self.invoke(root, "stop", StartupState { version, saved }, limit)
+            .map(drop)
     }
     fn restore(&self, root: &Path, version: Version, saved: &[u8]) -> Result<()> {
-        self.invoke(root, "restore", version, saved, QUERY)
+        self.invoke(root, "restore", StartupState { version, saved }, QUERY)
             .map(drop)
     }
     fn discard(&self, root: &Path, version: Version, saved: &[u8]) -> Result<()> {
-        self.invoke(root, "discard", version, saved, QUERY)
+        self.invoke(root, "discard", StartupState { version, saved }, QUERY)
             .map(drop)
     }
 }

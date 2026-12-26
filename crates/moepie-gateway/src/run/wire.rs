@@ -28,9 +28,11 @@ pub(super) fn configure(g: &Gateway, c: &Candidate) -> bool {
         _ => None,
     };
     let Ok(limits) = Limits::checked(
-        plan::setting(p, "maxConcurrency"),
-        0,
-        account,
+        moepie_core::routes::admission::Concurrency {
+            provider: plan::setting(p, "maxConcurrency"),
+            plugin: 0,
+            account,
+        },
         plan::setting(p, "queueLimit"),
         plan::setting(p, "queueWait"),
         plan::setting(p, "maxRPM"),

@@ -53,15 +53,20 @@ impl Entry {
     }
 }
 
+pub(super) struct ReadView<'a> {
+    pub db: &'a Connection,
+    pub view: &'a UsageView,
+}
+
 impl Cache {
     pub fn read(
         &self,
-        db: &Connection,
-        view: &UsageView,
+        snapshot: ReadView<'_>,
         f: &Filter,
         by: Option<Dimension>,
         page: &Page,
     ) -> Result<Report, Error> {
+        let ReadView { db, view } = snapshot;
         page.decode::<()>()?;
         let revision: i64 = db.query_row("SELECT clear_revision()", [], |r| r.get(0))?;
         let limit = usize::from(page.limit);
@@ -133,12 +138,12 @@ impl Cache {
 
     pub fn series(
         &self,
-        db: &Connection,
-        view: &UsageView,
+        snapshot: ReadView<'_>,
         f: &Filter,
         unit: Unit,
         zone: &jiff::tz::TimeZone,
     ) -> Result<Vec<Point>, Error> {
+        let ReadView { db, view } = snapshot;
         let high: i64 = db.query_row("SELECT coalesce(max(id),0) FROM calls", [], |r| r.get(0))?;
         let revision: i64 = db.query_row("SELECT clear_revision()", [], |r| r.get(0))?;
         let cached = self

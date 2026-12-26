@@ -537,7 +537,15 @@ async fn wrong_destinations_are_rejected_before_mint_and_redirects_stop() {
     let (res, _) = tokio::join!(
         timeout(
             Duration::from_secs(5),
-            r.client.send_at(&p, req, Default::default(), &r.v, &root)
+            r.client.send_at(
+                &p,
+                req,
+                Default::default(),
+                InferenceEndpoint {
+                    vertex: &r.v,
+                    base: &root
+                }
+            )
         ),
         async {
             r.next().await.reply(200, TOKEN).await;

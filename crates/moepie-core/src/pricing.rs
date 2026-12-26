@@ -198,6 +198,12 @@ pub struct Charge {
     pub cache_saved_usd: f64,
 }
 
+pub struct BillingModel<'a> {
+    pub provider: &'a str,
+    pub model: &'a str,
+    pub served: &'a str,
+}
+
 impl Tokens {
     pub fn cost(self, price: &Price, at: Timestamp) -> Charge {
         let hourly = self.hourly.clamp(0, self.write.max(0));
@@ -235,12 +241,15 @@ impl Tokens {
     pub fn quote(
         self,
         prices: &dyn PriceLookup,
-        provider: &str,
-        model: &str,
-        served: &str,
+        billed: BillingModel<'_>,
         at: Timestamp,
         own: Option<f64>,
     ) -> Charge {
+        let BillingModel {
+            provider,
+            model,
+            served,
+        } = billed;
         if self.input.saturating_add(self.output) <= 0 {
             return Charge::default();
         }

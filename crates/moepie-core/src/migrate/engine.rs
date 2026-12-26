@@ -173,6 +173,11 @@ pub(super) fn lock(root: &Path) -> Result<FileLock> {
         .ok_or(Error::Busy)
 }
 
+struct InstallPaths<'a> {
+    source: &'a Path,
+    work: &'a Path,
+}
+
 struct Preview {
     files: Manifest,
     config: Converted,
@@ -318,7 +323,15 @@ impl Migration<'_> {
             tx.id,
             tree::size(&plan.files)
         );
-        self.install(&snapshot.join("data"), &work, &plan, receipt, &report)?;
+        self.install(
+            InstallPaths {
+                source: &snapshot.join("data"),
+                work: &work,
+            },
+            &plan,
+            receipt,
+            &report,
+        )?;
         tree::rename(&work.join("v2"), &root.join("v2"), p)?;
         p.stage(Stage::Verify);
         self.confirm(&root.join("v2"), &plan)?;
@@ -443,13 +456,13 @@ impl Migration<'_> {
 
     fn install(
         &self,
-        source: &Path,
-        work: &Path,
+        paths: InstallPaths<'_>,
         plan: &Preview,
         mut receipt: Receipt,
         report: &str,
     ) -> Result<()> {
         let p = self.progress;
+        let InstallPaths { source, work } = paths;
         let v2 = work.join("v2");
         tree::directory(&v2, p)?;
         let config = &plan.config;

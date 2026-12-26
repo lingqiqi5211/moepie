@@ -140,14 +140,18 @@ impl<'a> Limiter<'a> {
         Ok(())
     }
 }
+struct BudgetTime<'a> {
+    now: Timestamp,
+    zone: &'a TimeZone,
+}
+
 impl Cache {
     fn checks(
         &self,
         db: &Connection,
         prices: &std::sync::Arc<dyn PriceLookup>,
         account: Account<'_>,
-        now: Timestamp,
-        zone: &TimeZone,
+        time: BudgetTime<'_>,
     ) -> Result<Vec<Check>, Error> {
         if account.id.is_empty() {
             return Err(Error::Invalid("empty budget identity"));
@@ -168,7 +172,7 @@ impl Cache {
                     _ => return Err(Error::Invalid("provider budget period")),
                 },
             };
-            let window = limit.window(now, zone)?;
+            let window = limit.window(time.now, time.zone)?;
             let start = window.start;
             let sum = self.read(db, prices, account, start)?;
             let (in_flight, reserved, reserved_cost): (i64, i64, f64) = db.query_row(
@@ -221,7 +225,12 @@ impl SqliteLedger {
     ) -> Result<Vec<Status>, Error> {
         let mut db = database::connect(self.database_path(), false)?;
         let tx = db.transaction()?;
-        let checks = Cache::default().checks(&tx, &self.snapshot()?.prices, account, now, zone)?;
+        let checks = Cache::default().checks(
+            &tx,
+            &self.snapshot()?.prices,
+            account,
+            BudgetTime { now, zone },
+        )?;
         Ok(checks.into_iter().map(|c| c.status).collect())
     }
 }
@@ -235,9 +244,12 @@ impl<'a> Limiter<'a> {
         let (mut db, _write) = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         self.reap(&tx)?;
-        let checks = self
-            .cache
-            .checks(&tx, &self.ledger.snapshot()?.prices, account, now, zone)?;
+        let checks = self.cache.checks(
+            &tx,
+            &self.ledger.snapshot()?.prices,
+            account,
+            BudgetTime { now, zone },
+        )?;
         tx.commit()?;
         Ok(checks.into_iter().map(|c| c.status).collect())
     }
@@ -268,7 +280,9 @@ impl<'a> Limiter<'a> {
         let ticket = self.next.fetch_add(1, Ordering::Relaxed);
         let mut rows = 0;
         for &account in accounts {
-            let checks = self.cache.checks(&tx, &view.prices, account, now, zone)?;
+            let checks = self
+                .cache
+                .checks(&tx, &view.prices, account, BudgetTime { now, zone })?;
             if let Some(held) = checks.iter().filter(|c| c.status.held()).reduce(|a, b| {
                 if b.status.window.reset > a.status.window.reset {
                     b

@@ -137,7 +137,20 @@ async fn paid_wait_writes_the_final_status_without_billing_twice() {
             r.frame.generation.providers.get("b").unwrap().keys[0].id
         );
         let admission = r.gateway.admission();
-        admission.configure(&lane, Limits::checked(Some(1), 0, None, 0, 0, 0).unwrap());
+        admission.configure(
+            &lane,
+            Limits::checked(
+                moepie_core::routes::admission::Concurrency {
+                    provider: Some(1),
+                    plugin: 0,
+                    account: None,
+                },
+                0,
+                0,
+                0,
+            )
+            .unwrap(),
+        );
         let earlier = admission.acquire("b", &lane).await.unwrap();
         let task = send(&r, "b/m", true);
         until(|| admission.lanes().values().any(|l| l.waiting == 1)).await;

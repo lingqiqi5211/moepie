@@ -73,7 +73,16 @@ impl Spend {
                 .as_str()
                 .map_err(|_| Error::Invalid("billing identity"))
         };
-        let quote = t.quote(prices, text(4)?, text(5)?, text(6)?, at, r.get(12)?);
+        let quote = t.quote(
+            prices,
+            crate::pricing::BillingModel {
+                provider: text(4)?,
+                model: text(5)?,
+                served: text(6)?,
+            },
+            at,
+            r.get(12)?,
+        );
         // Use the original sequential addition for strict >= comparisons at
         // the cap. Rounding each call or changing the order can change admission.
         if let Some(cost) = quote.cost_usd {

@@ -71,6 +71,11 @@ pub struct VertexClient {
     deadline: Duration,
     tokens: Mutex<HashMap<Identity, State>>,
 }
+struct InferenceEndpoint<'a> {
+    vertex: &'a Vertex,
+    base: &'a str,
+}
+
 impl VertexClient {
     pub fn new(http: Arc<dyn Outbound>, paths: CredentialPaths) -> Self {
         Self {
@@ -115,16 +120,25 @@ impl VertexClient {
             .flatten()
             .ok_or(VertexError::Address)?;
         let base = vertex.base().map_err(|_| VertexError::Address)?;
-        self.send_at(provider, request, ids, &vertex, &base).await
+        self.send_at(
+            provider,
+            request,
+            ids,
+            InferenceEndpoint {
+                vertex: &vertex,
+                base: &base,
+            },
+        )
+        .await
     }
     async fn send_at(
         &self,
         provider: &ProviderSettings,
         mut request: Request,
         ids: Conversation<'_>,
-        vertex: &Vertex,
-        base: &str,
+        endpoint: InferenceEndpoint<'_>,
     ) -> Result<Response, VertexError> {
+        let InferenceEndpoint { vertex, base } = endpoint;
         if !allowed(request.url(), base) {
             return Err(VertexError::Address);
         }
