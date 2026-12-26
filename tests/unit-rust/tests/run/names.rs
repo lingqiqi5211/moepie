@@ -145,6 +145,40 @@ async fn native_names_use_protocol_fields_and_ignore_tool_models() {
 }
 
 #[tokio::test]
+async fn native_names_preserve_the_vendor_version_in_each_gemini_frame() {
+    let stream = concat!(
+        "data: {\"modelVersion\":\"first\",\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hi\"}]}}]}\n\n",
+        "data: {\"modelVersion\":\"last\",\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n"
+    );
+    let r = Rig::configured(
+        &[(200, stream)],
+        |p| p[0].endpoints.gemini = p[0].endpoints.chat.take(),
+        false,
+    )
+    .await;
+    let response = r
+        .client
+        .post(format!(
+            "{}/v1beta/models/team:streamGenerateContent?alt=sse",
+            r.url
+        ))
+        .header("x-magpie-response-model", "vendor")
+        .json(&json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = response.text().await.unwrap();
+    let versions: Vec<_> = body
+        .lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+        .map(|s| serde_json::from_str::<Value>(s).unwrap()["modelVersion"].clone())
+        .collect();
+    assert_eq!(versions, ["first", "last"], "{body}");
+    assert_eq!(cases::route(&r).result.served, "first");
+}
+
+#[tokio::test]
 async fn vendor_survives_translation_into_stream_events() {
     let r = Rig::new(&[STREAM]).await;
     let reply = r
@@ -207,7 +241,7 @@ async fn native_responses_keep_vendor_events_when_adding_the_final_phase() {
 async fn vendor_keeps_late_and_changing_names_in_native_chat() {
     let late = (
         200,
-        "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: {\"model\":\"dated-a\",\"choices\":[{\"delta\":{\"content\":\"!\"}}]}\n\ndata: {\"model\":\"dated-b\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: {\"model\":\"dated-a\",\"choices\":[{\"delta\":{\"content\":\"!\"}}]}\n\ndata: {\"model\":\"dated-b\",\"usage\":{\"completion_tokens\":2},\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
     );
     let r = Rig::new(&[late]).await;
     let mut body = request("b/m");
