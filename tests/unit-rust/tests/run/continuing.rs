@@ -171,6 +171,82 @@ fn check_budget(ledger: &SqliteLedger, who: &moepie_core::access::Identity, deli
 }
 
 #[tokio::test]
+async fn continuation_quiet_limit_uses_last_delivered_text_not_comments() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for emit_more in [false, true] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<&'static str, std::io::Error>>(4);
+        tx.send(Ok(START.1)).await.unwrap();
+        let pending = Arc::new(Mutex::new(Some(rx)));
+        let (base, server) = listen(Router::new().fallback(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            let source = pending.lock().unwrap().take();
+            async move {
+                let Some(rx) = source else {
+                    return reply(FINISH);
+                };
+                let events = futures_util::stream::unfold(rx, |mut rx| async move {
+                    rx.recv().await.map(|v| (v, rx))
+                });
+                Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from_stream(events))
+                    .unwrap()
+            }
+        }))
+        .await;
+        let mut r = Rig::configured(
+            &[],
+            |p| {
+                p[1].endpoints.chat = None;
+                p[1].endpoints.anthropic = Some(base);
+            },
+            false,
+        )
+        .await;
+        r.tasks.push(server);
+        r.client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let _clock = frozen();
+        let mut response = r.post("/v1/responses", responses()).await;
+        let mut out = String::new();
+        while !out.contains("hello") {
+            out.push_str(&String::from_utf8_lossy(
+                &response.chunk().await.unwrap().unwrap(),
+            ));
+        }
+        tokio::time::advance(Duration::from_secs(239)).await;
+        if emit_more {
+            tx.send(Ok("data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"!\"}}\n\n")).await.unwrap();
+            while !out.contains('!') {
+                out.push_str(&String::from_utf8_lossy(
+                    &response.chunk().await.unwrap().unwrap(),
+                ));
+            }
+        }
+        drop(tx);
+        let tail = tokio::spawn(async move { response.text().await.unwrap() });
+        patience::until(|| r.gateway.admission().lanes().values().all(|l| l.busy == 0)).await;
+        tokio::time::advance(Duration::from_millis(1002)).await;
+        patience::until(|| tail.is_finished()).await;
+        out.push_str(&tail.await.unwrap());
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            if emit_more { 2 } else { 1 },
+            "{out}"
+        );
+        assert!(
+            out.contains(if emit_more {
+                "response.completed"
+            } else {
+                "response.failed"
+            }),
+            "{out}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn two_cuts_keep_one_response_and_one_usage_total() {
     let r = messages(&[(400, "max_tokens limit 512"), START, HALF, FINISH]).await;
     let text = wait_for(

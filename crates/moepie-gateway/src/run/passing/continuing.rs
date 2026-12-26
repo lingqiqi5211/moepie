@@ -80,6 +80,7 @@ struct Reply {
     recall: Completion,
     raw: Option<hold::Outcome>,
     first: Instant,
+    alive: hold::KeepAlive,
     pending: Option<(Resume, Error)>,
     // A cut is not a handoff. Keep the outstanding usage covered even if
     // the body is dropped while waiting to renew the key reservation.
@@ -128,8 +129,12 @@ pub(super) fn open(
         betas: edits.betas().to_vec(),
         order,
     };
+    let mut alive = hold::KeepAlive::default();
+    alive.start(ask.protocol, run.started);
+    alive.mark_open();
     let reply = Box::new(Reply {
         first: run.attempt,
+        alive,
         run: Some(run),
         route,
         edits,
@@ -235,18 +240,28 @@ impl Reply {
                 continue;
             }
             let chunk = self.source.as_mut()?.stream.next().await.transpose();
+            // Only content that survives echo suppression and is written to
+            // the client moves the quiet deadline. Comments and usage do not.
+            let mut delivered = false;
+            let mut filter = |events| {
+                let events = self.transcript.filter(events);
+                delivered |= events.iter().any(|e| {
+                    matches!(e,
+                    ir::Event::Text(s) | ir::Event::Thinking(s) if !s.is_empty())
+                });
+                events
+            };
             let result = match chunk {
                 Ok(bytes) => {
                     self.recall.observe(bytes.as_deref());
                     self.codec
-                        .read_filtered(bytes.as_deref(), &mut out, |events| {
-                            self.transcript.filter(events)
-                        })
+                        .read_filtered(bytes.as_deref(), &mut out, &mut filter)
                 }
-                Err(_) => Err(self
-                    .codec
-                    .interrupted_filtered(&mut out, |events| self.transcript.filter(events))),
+                Err(_) => Err(self.codec.interrupted_filtered(&mut out, &mut filter)),
             };
+            if delivered && !out.is_empty() {
+                self.alive.start(self.route.client, Instant::now());
+            }
             if self.codec.complete() {
                 self.settle(Ended::Complete);
             } else if let Err(error) = result {
@@ -281,8 +296,7 @@ impl Reply {
         if r.order.patience.spent(c) {
             return false;
         }
-        let mut alive = hold::KeepAlive::default();
-        alive.mark_open();
+        let alive = &mut self.alive;
         let delay = Duration::from_secs(1 << self.transcript.retries);
         if alive.too_quiet(r.client, Instant::now() + delay) {
             return false;
@@ -301,10 +315,7 @@ impl Reply {
         };
         run.cut_attempt();
         self.held = run.provider.take();
-        if let Err(reply) = patience::Round::backoff(delay)
-            .wait(run, &ask, &mut alive)
-            .await
-        {
+        if let Err(reply) = patience::Round::backoff(delay).wait(run, &ask, alive).await {
             self.denied(reply);
             return false;
         }
@@ -340,10 +351,7 @@ impl Reply {
                 (r.wire == Protocol::Messages).then_some(&r.betas[..]),
             )
             .await;
-        match run
-            .receive(up, rules, &mut alive, (&r.provider, r.client))
-            .await
-        {
+        match run.receive(up, rules, alive, (&r.provider, r.client)).await {
             Ok(pass) if pass.streaming => {
                 self.codec
                     .restart_upstream(r.rules().repairs(r.wire, &bytes));
