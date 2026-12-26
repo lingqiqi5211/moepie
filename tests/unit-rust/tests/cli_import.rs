@@ -52,6 +52,38 @@ fn direct_links_dispatch_only_from_the_registered_schemes_and_exact_origin() {
 }
 
 #[test]
+fn reserved_ids_are_rejected_before_slugging_or_allocating() {
+    use moepie_core::providers::ProviderSettings;
+    for (id, encoded) in [("auto", "auto"), ("a#b", "a%23b"), ("a@b", "a%40b")] {
+        let mut p = ProviderSettings::new(id);
+        p.endpoints.chat = Some("https://relay.invalid/v1".into());
+        assert!(empty().prepare_add(&mut p).is_err(), "{id}");
+        assert!(
+            empty()
+                .parse_import(&format!("magpie://import?preset=deepseek&id={encoded}"))
+                .is_err(),
+            "{id}"
+        );
+    }
+    assert!(
+        empty()
+            .parse_import("magpie://import?name=auto&chat=https://relay.invalid/v1")
+            .is_err()
+    );
+    let mut p = ProviderSettings::new("");
+    p.name = "本地测试".into();
+    p.endpoints.chat = Some("http://127.0.0.1:8080/v1".into());
+    empty().prepare_add(&mut p).unwrap();
+    assert_eq!(p.id, "custom");
+    let mut set = empty();
+    set.providers.push(p);
+    let mut q = ProviderSettings::new("");
+    q.name = "决策服务".into();
+    q.decide = Some("https://decision.invalid/v1".into());
+    set.prepare_add(&mut q).unwrap();
+    assert_eq!(q.id, "custom-2");
+}
+#[test]
 fn import_requires_an_exact_https_origin_without_even_default_ports() {
     let set = empty();
     let payload = "name=Relay&chat=https://relay.example/v1&key=synthetic-import";

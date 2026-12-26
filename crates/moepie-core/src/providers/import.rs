@@ -167,6 +167,13 @@ fn host_id(raw: &str) -> Option<String> {
     (!id.is_empty()).then_some(id)
 }
 
+fn check_new_id(id: &str) -> Result<(), Error> {
+    if id.eq_ignore_ascii_case("auto") || id.contains(['#', '@']) {
+        return Err(Error::Id);
+    }
+    Ok(())
+}
+
 impl ProviderSet {
     /// Validate the draft without opening a writable file. Use the normalized
     /// host and key, so adding a second label cannot split usage by accident.
@@ -175,8 +182,13 @@ impl ProviderSet {
             p.id = provider_slug(&p.name);
         }
         if p.id.is_empty() {
-            p.id = p.endpoints.urls().find_map(host_id).ok_or(Error::Id)?;
+            p.id = p
+                .endpoints
+                .urls()
+                .find_map(host_id)
+                .unwrap_or_else(|| "custom".into());
         }
+        check_new_id(&p.id)?;
         p.id = self.free_provider_id(&p.id);
         p.validate()?;
         p.check_project_save()?;
@@ -263,8 +275,10 @@ impl ProviderSet {
             }
         }
         if let Some(id) = fields.get("id") {
+            check_new_id(id)?;
             p.id = provider_slug(id);
         }
+        check_new_id(&p.id)?;
         if p.id.is_empty() || p.id == "magpie" {
             return Err(Error::Id);
         }
