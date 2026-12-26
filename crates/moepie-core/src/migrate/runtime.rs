@@ -83,6 +83,18 @@ impl Migration<'_> {
         })
     }
 
+    /// Keep both migration and service startup out while the owner removes
+    /// this installation. Never erase a tree with an interrupted transaction.
+    pub fn offline(&self, root: &Path) -> Result<(FileLock, FileLock)> {
+        validate(root)?;
+        let lock = engine::lock(root)?;
+        if self.source.locate()?.as_deref() != Some(root) || exists(&journal(root)?)? {
+            return Err(Error::Conflict);
+        }
+        let gate = self.enter(root)?;
+        Ok((lock, gate))
+    }
+
     /// A new installation exports the same append-only file by both names.
     pub fn create_log(&self, root: &Path) -> Result<()> {
         validate(&root.join("v2"))?;

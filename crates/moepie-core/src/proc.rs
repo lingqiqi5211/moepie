@@ -83,6 +83,19 @@ impl Command {
         self
     }
 
+    /// Login handoff only. The gateway must outlive the short-lived Run launcher,
+    /// so it cannot be put in the launcher's kill-on-close job.
+    #[cfg(windows)]
+    pub fn launch_at_login(self) -> io::Result<()> {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        self.0
+            .into_std()
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map(drop)
+    }
+
     /// Starts it. Needs a tokio runtime.
     pub fn spawn(self) -> io::Result<Child> {
         let mut command = CommandWrap::from(self.0);
