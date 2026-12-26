@@ -23,13 +23,15 @@ pub(super) fn flush(table: &mut RestTable, served: &mut Served, dir: &Path, at: 
 }
 
 async fn until(ready: impl Fn() -> bool) {
-    for _ in 0..100_000 {
-        if ready() {
-            return;
-        }
+    // Tokio time may be paused while the disk catches up, so count real time.
+    let start = std::time::Instant::now();
+    while !ready() {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "writer did not reach expected state"
+        );
         yield_now().await;
     }
-    panic!("writer did not reach expected state");
 }
 
 #[test]
