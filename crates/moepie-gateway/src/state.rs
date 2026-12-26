@@ -61,6 +61,8 @@ pub struct Gateway {
     pub(super) source: Arc<dyn Fn() -> Arc<Frame> + Send + Sync>,
     /// Per-request client name supplied by the caller guard when attached.
     pub(super) caller: Arc<str>,
+    /// Original API entry when a local adapter delegates to Chat.
+    pub(super) endpoint: &'static str,
     pub(super) identity: Option<Arc<Identity>>,
     pub(super) client: Client,
     pub(super) post: fn(&Client, reqwest::Url) -> reqwest::RequestBuilder,
@@ -88,6 +90,7 @@ impl Gateway {
         Self {
             source: Arc::new(source),
             caller: "api".into(),
+            endpoint: "",
             identity: None,
             client,
             post: Client::post,

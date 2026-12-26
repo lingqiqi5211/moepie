@@ -1,4 +1,5 @@
 //! Run the same isolated listener checks with and without MOEPIE_BASELINE.
+mod ollama;
 use super::*;
 
 #[tokio::test]

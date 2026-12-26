@@ -1,6 +1,7 @@
 //! The guard has authenticated the request. Keep the frame, identity and time
 //! together until the response is built, including work on the blocking pool.
 pub(crate) mod catalog;
+mod conversation;
 mod diagnostics;
 mod storage;
 use super::{Call, info, keys, me, models, oidc, quotas, unavailable};
@@ -131,6 +132,7 @@ impl Input {
                     .await
                     .unwrap_or_else(|_| unavailable())
             }
+            "/api/chat" | "/api/generate" => self.conversation().await,
             p if p.starts_with("/api/") => self.sync(),
             _ => tokio::task::spawn_blocking(move || self.sync())
                 .await
@@ -156,17 +158,6 @@ impl Input {
             "/api/version" => ollama::version(call),
             "/api/tags" => ollama::tags(call, inv),
             "/api/show" => ollama::show(call, inv),
-            "/api/chat" | "/api/generate" => {
-                let mode = if path == "/api/chat" {
-                    ollama::Mode::Chat
-                } else {
-                    ollama::Mode::Generate
-                };
-                match ollama::prepare(call, inv, mode, now) {
-                    Err(r) => *r,
-                    Ok(_) => info::unknown(),
-                }
-            }
             "/v1/magpie/quotas/refresh" => {
                 quotas::refresh(call, inv, &Empty(&frame), Instant::now(), &host.cooldown)
             }

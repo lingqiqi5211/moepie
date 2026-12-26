@@ -1,3 +1,5 @@
+#[path = "own/conversation.rs"]
+mod conversation;
 use super::*;
 use moepie_core::{
     access::Edit,
