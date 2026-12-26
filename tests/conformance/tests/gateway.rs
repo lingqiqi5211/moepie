@@ -319,29 +319,6 @@ async fn local_only(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     .await;
     cases.record("reject actual form data".into());
     up.assert_idle();
-    for (status, mime, expected) in [
-        (302, "application/json", 502),
-        (200, "text/html", 502),
-        (401, "application/json", 401),
-        (429, "application/json", 429),
-        (503, "application/json", 503),
-    ] {
-        let response = axum::response::Response::builder()
-            .status(status)
-            .header("content-type", mime)
-            .header("location", format!("{}/redirected", up.url))
-            .header("set-cookie", "session=private")
-            .body(Body::from("provider-test"))
-            .unwrap();
-        let (_, reply) = up.exchange(g.post(CHAT, REQUEST), response).await;
-        assert_eq!(reply.status(), expected);
-        assert!(!reply.headers().contains_key("set-cookie"));
-        assert!(!reply.headers().contains_key("location"));
-        let error: Value = reply.json().await.unwrap();
-        assert!(error["error"]["message"].is_string());
-        assert!(!error.to_string().contains("provider-test"));
-        cases.record(format!("filter upstream response {status} {mime}"));
-    }
     let (response, events) = upstream::stream_reply();
     let (_, mut reply) = up.exchange(g.post(CHAT, STREAM_REQUEST), response).await;
     assert!(reply.chunk().await.unwrap().is_some());
@@ -350,6 +327,75 @@ async fn local_only(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
         .await
         .expect("upstream still open after cancellation");
     cases.record("cancel Chat stream".into());
+}
+
+fn hostile(up: &Upstream, status: u16, mime: &str) -> axum::response::Response {
+    axum::response::Response::builder()
+        .status(status)
+        .header("content-type", mime)
+        .header("retry-after", "120")
+        .header("location", format!("{}/redirected", up.url))
+        .header("set-cookie", "session=private")
+        .body(axum::body::Body::from("provider-test"))
+        .unwrap()
+}
+async fn filtered(reply: reqwest::Response, expected: u16) {
+    assert_eq!(reply.status(), expected);
+    assert!(!reply.headers().contains_key("set-cookie"));
+    assert!(!reply.headers().contains_key("location"));
+    let error: Value = reply.json().await.unwrap();
+    assert!(error["error"]["message"].is_string());
+    assert!(!error.to_string().contains("provider-test"));
+}
+// The named reset is past the patience window, so these are not asked again.
+// A rate limit then rests the model, hence last and on a gateway of its own.
+async fn filter_errors(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
+    for (status, mime, expected) in [
+        (200, "text/html", 502),
+        (401, "application/json", 401),
+        (503, "application/json", 503),
+        (429, "application/json", 429),
+    ] {
+        let response = hostile(up, status, mime);
+        let (_, reply) = up.exchange(g.post(CHAT, REQUEST), response).await;
+        up.assert_idle();
+        filtered(reply, expected).await;
+        cases.record(format!("filter upstream response {status} {mime}"));
+    }
+}
+
+/// A redirect reads as a passing 502 whatever its headers say. Both versions
+/// ask twice more, then four rounds, over about 33 s.
+#[tokio::test]
+async fn redirects_are_retried_in_place_and_stay_private() {
+    use std::time::Duration;
+    let target = Target::selected();
+    if target.legacy {
+        return;
+    }
+    let mut up = Upstream::start().await;
+    let g = target.start(&up.url).await;
+    let request = g
+        .post(CHAT, REQUEST)
+        .timeout(Duration::from_secs(60))
+        .send();
+    let mut request = std::pin::pin!(request);
+    let mut asked = 0;
+    let reply = loop {
+        tokio::select! {
+            reply = &mut request => break reply.unwrap(),
+            call = up.calls.recv() => {
+                let (call, answer) = call.unwrap();
+                assert_eq!(call.uri, CHAT, "followed a redirect");
+                asked += 1;
+                answer.send(hostile(&up, 302, "application/json")).unwrap();
+            }
+        }
+    };
+    assert_eq!(asked, 7);
+    filtered(reply, 502).await;
+    drop(g);
+    up.stop().await;
 }
 
 #[tokio::test]
@@ -378,6 +424,9 @@ async fn gateway_contract() {
         let diagnostics = target.start(&upstream.url).await;
         relay::diagnostics(&diagnostics, &mut upstream, &mut local).await;
         drop(diagnostics);
+        let errors = target.start(&upstream.url).await;
+        filter_errors(&errors, &mut upstream, &mut local).await;
+        drop(errors);
         local_only(&gateway, &mut upstream, &mut local).await;
         target.check_invalid_config().await;
         local.record("reject invalid catalog".into());

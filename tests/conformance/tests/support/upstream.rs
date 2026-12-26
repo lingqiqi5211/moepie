@@ -26,7 +26,7 @@ pub struct Call {
 
 pub struct Upstream {
     pub url: String,
-    calls: mpsc::Receiver<(Call, oneshot::Sender<Response>)>,
+    pub calls: mpsc::Receiver<(Call, oneshot::Sender<Response>)>,
     stop: oneshot::Sender<()>,
     task: JoinHandle<std::io::Result<()>>,
 }

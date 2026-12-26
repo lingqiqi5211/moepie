@@ -93,31 +93,25 @@ pub async fn diagnostics(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
     let error = r#"{"error":{"message":"quota exceeded for prov\u0069der-test","type":"rate_limit_error","code":101,"param":"provider-test","debug":"private"},"headers":{"cookie":"private"}}"#;
     for (status, mime, body, retry) in [
         (429, "application/json", error.to_owned(), date),
-        (503, "text/plain", "temporarily unavailable".into(), "1"),
+        (503, "text/plain", "temporarily unavailable".into(), "120"),
         (
             400,
             "application/json",
             r#"{"error":{"message":"Authorization: Bearer private","code":"bad_request"}}"#.into(),
             "provider-test",
         ),
-        (502, "text/plain", "private".repeat(10_000), "invalid"),
+        (502, "text/plain", "private".repeat(10_000), "120"),
     ] {
-        let response = || {
-            Response::builder()
-                .status(status)
-                .header("content-type", mime)
-                .header("retry-after", retry)
-                .header("set-cookie", "private")
-                .body(Body::from(body.clone()))
-                .unwrap()
-        };
-        // The only provider left is asked twice more after a passing failure.
-        let (_, reply) = if status >= 500 {
-            up.sequence(g.post(CHAT, REQUEST), [response(), response(), response()])
-                .await
-        } else {
-            up.sequence(g.post(CHAT, REQUEST), [response()]).await
-        };
+        // A passing failure is asked again for 30 s, as 0.1.17 does, unless
+        // its reset lies outside the patience window. These are final at once.
+        let response = Response::builder()
+            .status(status)
+            .header("content-type", mime)
+            .header("retry-after", retry)
+            .header("set-cookie", "private")
+            .body(Body::from(body))
+            .unwrap();
+        let (_, reply) = up.exchange(g.post(CHAT, REQUEST), response).await;
         up.assert_idle();
         assert_eq!(reply.status(), status);
         assert!(!reply.headers().contains_key("set-cookie"));
@@ -125,7 +119,7 @@ pub async fn diagnostics(g: &Gateway, up: &mut Upstream, cases: &mut Cases) {
             .headers()
             .get("retry-after")
             .map(|h| h.to_str().unwrap());
-        assert_eq!(delay, matches!(status, 429 | 503).then_some(retry));
+        assert_eq!(delay, (status != 400).then_some(retry));
         let body = reply.json::<Value>().await.unwrap();
         let detail = &body["error"];
         assert!(!body.to_string().contains("provider-test"));
