@@ -41,6 +41,72 @@ fn record(s: &TestSandbox, rows: impl IntoIterator<Item = Record>) {
 }
 
 #[test]
+fn alias_chains_resolve_once_and_cycles_leave_the_original_spelling() {
+    use moepie_core::{
+        catalog::Preferences,
+        usage::{Aliases, UsageNames},
+    };
+    let mut prefs: Preferences = serde_json::from_str(r#"{"usageAliases":null}"#).unwrap();
+    assert_eq!(
+        serde_json::to_value(&prefs).unwrap()["usageAliases"],
+        serde_json::json!({})
+    );
+    for name in ["", "-option", "...", &"x".repeat(81)] {
+        assert!(prefs.set_usage_alias(name, Some("x")).is_err());
+        assert!(prefs.set_usage_alias("x", Some(name)).is_err());
+    }
+    prefs.set_usage_alias("vendor/X-1.2", Some("old")).unwrap();
+    prefs.set_usage_alias("x_1p2", Some("next")).unwrap();
+    assert_eq!(prefs.usage_aliases.len(), 1);
+    prefs.set_usage_alias("next", Some("last")).unwrap();
+    assert!(prefs.set_usage_alias("last", Some("LAST")).is_err());
+    assert!(prefs.set_usage_alias("last", Some("x-1.2")).is_err());
+    let a = Aliases::new(&prefs.usage_aliases);
+    assert_eq!(a.checked_mapping("X 1.2").unwrap(), Some(("x_1p2", "next")));
+    assert_eq!(a.alias("X 1.2"), "last");
+    prefs.usage_aliases.insert("last".into(), "next".into());
+    let a = Aliases::new(&prefs.usage_aliases);
+    assert_eq!(a.alias("X 1.2"), "X 1.2");
+    assert_eq!(a.alias("Next"), "Next");
+    prefs.set_usage_alias("x-1.2", None).unwrap();
+    assert!(!prefs.usage_aliases.contains_key("x_1p2"));
+}
+
+#[test]
+fn usage_aliases_leave_routes_prices_exports_and_persisted_ids_intact() {
+    let s = fixture();
+    seed(&s);
+    let mut row = sample(0, "blue");
+    row.cost = None;
+    row.model = "a".into();
+    row.session = "example".into();
+    record(&s, [row]);
+    let original = invoke(&s, "usage --csv all");
+    let gateway = GatewayFile::open(s.home()).unwrap();
+    let doc = gateway.snapshot();
+    let mut settings = doc.settings.clone();
+    let prefs = &mut settings.preferences;
+    prefs.set_usage_alias("a", Some("priced-label")).unwrap();
+    prefs.model_prices.insert(
+        "relay/priced-label".into(),
+        serde_json::value::to_raw_value(
+            &serde_json::json!({"input":15,"output":45,"cache_read":1,"cache_write":2}),
+        )
+        .unwrap(),
+    );
+    assert_eq!(prefs.upstream("relay", "a"), "a");
+    gateway.replace(&doc.revision(), settings).unwrap();
+    let report = invoke(&s, "usage all");
+    assert!(report.contains("relay/priced-label"), "{report}");
+    assert!(report.contains("1 unpriced call"), "{report}");
+    assert_eq!(invoke(&s, "usage --csv all"), original);
+    let raw = SqliteLedger::reporting(&s.path("v2"), Default::default())
+        .summary(&Default::default())
+        .unwrap();
+    assert_eq!(raw.models[0].value.as_deref(), Some("a"));
+}
+
+#[test]
 fn currency_is_read_only_and_survives_port_publication() {
     let s = fixture();
     record(&s, [sample(0, "blue")]);
