@@ -46,15 +46,18 @@ fn trial_gemini() {
 #[test]
 fn trial_level_guards() {
     for message in [
+        r#"{"error":{"param":"priority","message":"Input should be 'low', 'medium' or 'high'"}}"#,
         "Invalid tool schema: priority must be low, medium, or high",
         "Unsupported shipping priority low, high",
-        "reasoning effort options low, medium, high",
         "invalid priority, expected one of low, medium, high",
         r#"{"param":"priority","message":"Invalid 'none', use low, high"}"#,
     ] {
         check_trial(message, false);
     }
     for message in [
+        r#"{"error":{"param":"reasoning_effort","message":"Input should be 'low', 'medium' or 'high'"}}"#,
+        r#"{"error":{"message":"reasoning_effort must be one of: low, medium, high"}}"#,
+        "reasoning effort options low, medium, high",
         "Invalid reasoning effort, use low, medium, high",
         "Invalid 'none', use low, high",
         r#"{"param":"reasoning_effort","message":"Unsupported value, use low, high"}"#,

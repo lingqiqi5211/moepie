@@ -243,8 +243,12 @@ fn merge_text(turn: Object<'_>, text: &Value) -> Option<Vec<Box<RawValue>>> {
     let first;
     let mut blocks: Vec<&RawValue> = if content.starts_with('"') {
         let old: String = serde_json::from_str(content).ok()?;
-        first = to_raw_value(&serde_json::json!({"type":"text", "text":old})).ok()?;
-        vec![&first]
+        if old.trim().is_empty() {
+            vec![]
+        } else {
+            first = to_raw_value(&serde_json::json!({"type":"text", "text":old})).ok()?;
+            vec![&first]
+        }
     } else {
         serde_json::from_str(content).ok()?
     };

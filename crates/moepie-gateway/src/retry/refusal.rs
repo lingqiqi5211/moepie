@@ -14,6 +14,7 @@ fn excluded(key: &str) -> bool {
         key,
         "input"
             | "messages"
+            | "contents"
             | "content"
             | "role"
             | "schema"
@@ -35,7 +36,11 @@ fn excluded(key: &str) -> bool {
 
 // Some plain-text relays quote an entire inline envelope. Peel only that
 // layer, leaving escapes inside its JSON strings for the JSON decoder.
-fn envelope(s: &str) -> Option<(Value, usize)> {
+fn envelope(s: &str, remaining: &mut usize) -> Option<(Value, usize)> {
+    // Charge a failed parse or an escaped copy for the entire slice. For
+    // successful plain JSON only the consumed prefix was visited.
+    let s = &s[..s.floor_char_boundary(s.len().min(*remaining))];
+    *remaining -= s.len();
     fn decode(s: &str) -> Option<(Value, usize)> {
         let mut values = serde_json::Deserializer::from_str(s).into_iter::<Value>();
         Some((values.next()?.ok()?, values.byte_offset()))
@@ -44,7 +49,9 @@ fn envelope(s: &str) -> Option<(Value, usize)> {
         .trim_start_matches([' ', '\t', '\r', '\n', '{', '['])
         .starts_with(r#"\""#)
     {
-        return decode(s);
+        let (v, n) = decode(s)?;
+        *remaining += s.len() - n;
+        return Some((v, n));
     }
     let mut chars = s.chars().peekable();
     let decoded: String = std::iter::from_fn(|| {
@@ -98,6 +105,7 @@ pub struct Parsed {
     pub(super) issues: Vec<Issue>,
     pub(super) missing_model: bool,
     scans: usize,
+    remaining: usize,
 }
 
 impl Refusal<'_> {
@@ -108,6 +116,7 @@ impl Refusal<'_> {
             issues: vec![],
             missing_model: false,
             scans: 0,
+            remaining: 4 * BYTES,
         };
         let end = self
             .message
@@ -155,11 +164,11 @@ impl Parsed {
         while let Some(offset) = s[cursor..].find(['{', '[']) {
             let at = cursor + offset;
             cursor = at + 1;
-            if self.scans >= SEGMENTS {
+            if self.scans >= SEGMENTS || self.remaining == 0 {
                 break;
             }
             self.scans += 1;
-            let Some((v, len)) = envelope(&s[at..]) else {
+            let Some((v, len)) = envelope(&s[at..], &mut self.remaining) else {
                 continue;
             };
             cursor = at + len;
@@ -202,7 +211,8 @@ impl Parsed {
                 }
                 // A complete conversation turn is itself echoed input, even
                 // when the relay omitted the surrounding messages array.
-                if m.contains_key("role") && m.contains_key("content") {
+                if m.contains_key("role") && (m.contains_key("content") || m.contains_key("parts"))
+                {
                     return;
                 }
                 let param = v["param"].as_str().filter(|s| !s.is_empty());
@@ -220,7 +230,7 @@ impl Parsed {
                     extra: v["type"] == "extra_forbidden" || inherit && parent.extra,
                     unsupported: v["code"] == "unsupported_parameter"
                         || inherit && parent.unsupported,
-                    invalid: parent.invalid
+                    invalid: inherit && parent.invalid
                         || ["code", "type"].iter().any(|k| {
                             matches!(
                                 string(&v[k]),

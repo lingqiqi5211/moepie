@@ -17,6 +17,48 @@ fn scan_limit_keeps_plain_text() {
 }
 
 #[test]
+fn gemini_turns_are_not_limit_errors() {
+    for raw in [
+        r#"{"error":{"message":"Invalid argument","debug":{"contents":[{"role":"user","parts":[{"text":"maxOutputTokens limit 8192"}]}]}}}"#,
+        r#"{"error":{"message":"bad","turn":{"role":"user","parts":[{"text":"maxOutputTokens limit 8192"}]}}}"#,
+        r#"{"contents":[{"parts":[{"text":"maxOutputTokens limit 8192"}]}]}"#,
+    ] {
+        let d = ask(
+            Gemini,
+            r#"{"generationConfig":{"maxOutputTokens":16384}}"#,
+            raw,
+        );
+        assert!(d.now.is_empty() && d.body.is_none(), "{raw}");
+    }
+}
+
+#[test]
+fn invalid_value_is_local_to_its_field() {
+    for outer in ["temperature", "store"] {
+        let raw=json!({"error":{"code":"invalid_value","param":outer,"details":[{"code":"unsupported_parameter","param":"store","message":"Unsupported parameter: 'store'"}]}}).to_string();
+        let d = ask(Chat, r#"{"temperature":2.0,"store":true}"#, &raw);
+        if outer == "store" {
+            assert!(d.body.is_none());
+        } else {
+            assert_eq!(body(&d), json!({"temperature":2.0}));
+        }
+    }
+}
+
+#[test]
+fn scan_work_keeps_unparsed_suffix() {
+    for chunk in [r#"\"a\","#.repeat(10000), r#""a","#.repeat(16000)] {
+        for brackets in [256, 8] {
+            let mut raw = "[".repeat(brackets) + &chunk;
+            let tail = r#"{"message":"tail"}"#;
+            raw.push_str(&" ".repeat(65536 - raw.len() - tail.len()));
+            raw.push_str(tail);
+            assert!(err(&raw).parse().message().ends_with(tail), "{brackets}");
+        }
+    }
+}
+
+#[test]
 fn unknown_wrappers_hide_only_echoes() {
     for raw in [
         r#"{"error":{"message":"bad request; debug={\"body\":{\"messages\":[{\"role\":\"user\",\"content\":\"max_tokens limit 8192\"}]}}"}}"#,
@@ -106,6 +148,7 @@ fn generated_explanations_and_echoes() {
     };
     let echoes = [
         "messages", "input", "request", "tools", "content", "schema", "payload", "role", "prompt",
+        "contents", "turn",
     ];
     for round in 0..512 {
         let mut raw = String::new();
@@ -121,7 +164,12 @@ fn generated_explanations_and_echoes() {
                     2 => json!({key:v,"error":true,"detail":"other"}),
                     _ => json!({key:v}),
                 };
-                v[echoes[next(echoes.len())]] = json!([{"error":"ECHO"}]);
+                let echo = echoes[next(echoes.len())];
+                v[echo] = if echo == "turn" {
+                    json!({"role":"user","parts":[{"text":"ECHO"}]})
+                } else {
+                    json!([{"error":"ECHO"}])
+                };
             }
             raw.push_str(&v.to_string().replace("说明", r"\u8bf4\u660e"));
             markers.push(marker);

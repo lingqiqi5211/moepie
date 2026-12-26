@@ -36,6 +36,8 @@ fn interrupted_prefix() {
 #[test]
 fn assistant_continuation() {
     for content in [
+        r#""""#,
+        r#""   ""#,
         r#""old""#,
         r#"[{"type":"text","text":"old"}]"#,
         r#"[{"type":"thinking","thinking":"a","signature":"sig"},{"type":"tool_use","name":"f","id":"id","input":{ "n":1e400 }}]"#,
@@ -63,6 +65,10 @@ fn assistant_continuation() {
         assert_eq!(messages.len(), if content.contains("sig") { 3 } else { 2 });
         assert_eq!(messages[1]["extra"], 1);
         let blocks = messages[1]["content"].as_array().unwrap();
+        if content.trim_matches('"').trim().is_empty() {
+            assert_eq!(blocks, &[json!({"type":"text","text":"next"})]);
+            continue;
+        }
         if content.contains("sig") {
             assert_eq!(blocks.len(), 3);
             assert_eq!(blocks[0]["signature"], "sig");

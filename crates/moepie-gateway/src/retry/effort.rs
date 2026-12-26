@@ -214,6 +214,7 @@ pub(super) fn refuses_off(err: &Parsed) -> bool {
         || required(&s)
         || needs_enabled(&s)
         || gemini(&s, "none")
+        || levels(&s) && (by_param || names(&s))
         || level_denial(&s, "none", by_param)
         || levels(&s)
             && ["expected one of", "invalid option: expected one of"]

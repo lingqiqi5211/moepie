@@ -209,7 +209,9 @@ The tests in `retry_review.rs` and `retry/review_paths.rs` cover the review find
 
 Second review regressions live in `retry/envelopes.rs`. Cases 1–3, 6 and 10 use `inline_and_unknown`, `decoded_text_is_bounded_and_not_empty`, `limit_targets`, `nested_parameters`, `nested_locations`, `escaped_level` and `unicode_choice`. Case 4 uses `preserve_budget`, `continued_start`, `usage_snapshots`, `held_cases` and `reencode`. Cases 5, 7, 8 and 9 use `opaque_history`, `shallow_edits`, `cap_boundaries`, `speculative_required` and `unexpected_ref`. `nested_array_echo` guards against interpreting a validation input as a rejection inside multiple levels of arrays. `review_paths.rs` also checks named status, tool failure recovery and explicit targets. `thread_level_after_downgrade` respects client updates, `raw_carrier_and_model_code` distinguishes the channel code and relay body, and `history_outside_dom_range` keeps large numeric literals opaque.
 
-Third review tests are grouped by behavior.
+Third review tests are grouped by behavior. Follow-up tests cover Gemini `contents` and `role` with `parts`, field-local invalid values, explicit effort lists during a tools trial, blank assistant tails and a shared 256 KiB scan allowance for malformed envelopes.
+
+Two known limits remain. Nonstandard relays that put explanations in `provider` or `content`, or a `type` example beside other keys, can lose that text during echo filtering. Messages continuation expects already paired protocol output and only repairs the final turn with literal `tool_use` keys, leaving earlier unpaired calls and escaped spellings alone.
 
 | Findings | Tests and boundaries |
 | --- | --- |
