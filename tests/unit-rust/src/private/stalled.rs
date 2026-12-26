@@ -41,6 +41,12 @@ pub async fn stalled<E: std::fmt::Debug>(
     let op = send(request, proxy, start + Duration::from_secs(limit));
     tokio::pin!(op);
     // Prevent automatic clock jumps until CONNECT, GET or a TLS ClientHello.
+    let real = std::time::Instant::now();
+    let active = async {
+        while real.elapsed() < Duration::from_secs(5) {
+            tokio::task::yield_now().await;
+        }
+    };
     let wait = async {
         let (mut peer, _) = listener.accept().await.unwrap();
         assert_eq!(peer.read_u8().await.unwrap(), first);
@@ -49,7 +55,7 @@ pub async fn stalled<E: std::fmt::Debug>(
     let _peer = tokio::select! {
         peer = wait => peer,
         reply = &mut op => panic!("no bytes sent: {reply:?}"),
-        () = async { for _ in 0..250_000 { tokio::task::yield_now().await; } } => panic!("loopback stalled"),
+        () = active => panic!("loopback stalled"),
     };
     let failure = op.await.unwrap_err();
     let seconds = match stage {

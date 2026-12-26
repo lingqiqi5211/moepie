@@ -43,17 +43,16 @@ async fn ollama_shares_one_chat_reservation_and_guard() {
     assert_eq!(v["response"], "ok");
     assert_eq!(v["eval_count"], 3);
     let limit = timeout(Duration::from_secs(5), async {
-        for _ in 0..100 {
+        loop {
             let v = reply(get(balance), 200).await;
             if v["limit"]["calls"] != 0 {
                 return v["limit"].clone();
             }
             tokio::task::yield_now().await;
         }
-        panic!("missing settlement")
     })
     .await
-    .unwrap();
+    .expect("missing settlement");
     assert_eq!(limit["calls"], 1);
     assert_eq!(limit["tokens"], 11);
     assert!(limit.get("inFlight").is_none());

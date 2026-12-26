@@ -164,8 +164,9 @@ async fn only_the_failed_handle_is_retired_before_headers() {
     let url: Url = format!("http://{addr}/").parse().unwrap();
     let clients = Arc::new(Clients::new("direct"));
     // Keep Tokio from jumping to the deadline before loopback I/O completes.
+    let real = std::time::Instant::now();
     let active = async {
-        for _ in 0..250_000 {
+        while real.elapsed() < Duration::from_secs(5) {
             tokio::task::yield_now().await;
         }
     };
