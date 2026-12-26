@@ -123,3 +123,33 @@ async fn last_resort_requires_an_outage_and_keeps_its_cause() {
         }
     }
 }
+
+#[tokio::test]
+async fn compact_rule_leaves_the_owner_alone() {
+    let r = Rig::new(&[OK; 5]).await;
+    for (mark, text) in [
+        ("off", "hi"),
+        ("1", "hi"),
+        ("no", "You are performing a CONTEXT CHECKPOINT COMPACTION."),
+        (
+            "0",
+            "Your task is to create a detailed summary of the conversation so far",
+        ),
+        ("false", "hi"),
+    ] {
+        let mut body = request("summary");
+        body["messages"][0]["content"] = text.into();
+        let reply = r
+            .client
+            .post(format!("{}{CHAT}", r.url))
+            .header("x-claude-code-session-id", "lead")
+            .header("x-deepseek-harness-compact", mark)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 200);
+    }
+    assert_eq!(r.keys(), ["a1", "b1", "b1", "b1", "a1"]);
+    r.idle();
+}

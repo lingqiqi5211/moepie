@@ -42,10 +42,16 @@ impl Request {
         };
         let generation = &self.frame.generation;
         let resolved = plan::resolve(generation, &self.frame.directory, &query)?;
+        let compact = resolved.root.is_some_and(|(g, ms)| {
+            let enabled =
+                |group: &moepie_core::routes::groups::Group| group.live().iter().any(|r| r.compact);
+            (enabled(g) || ms.iter().any(|m| m.via.iter().any(|sub| enabled(sub))))
+                && super::compact::matches(ask.headers, &self.ir)
+        });
         self.budget_model = resolved.target;
         self.reserve_key(ask).await?;
         self.readings().await?;
-        self.choose(ask).await
+        self.choose(ask, compact).await
     }
     pub(super) async fn reserve_key(&mut self, ask: &Ask<'_>) -> Result<(), NoRoute> {
         if let Some(b) = &self.g.services().billing
@@ -64,7 +70,7 @@ impl Request {
         }
         Ok(())
     }
-    async fn choose(&mut self, ask: &Ask<'_>) -> Result<(), NoRoute> {
+    async fn choose(&mut self, ask: &Ask<'_>, compact: bool) -> Result<(), NoRoute> {
         let generation = &self.frame.generation;
         let defaults = generation.settings.group_defaults();
         let query = Query {
@@ -91,6 +97,7 @@ impl Request {
                     session: Some((&self.session, &self.g.services().affinity)),
                     facts: RuleRequest {
                         agent: self.agent.clone(),
+                        compact,
                         images,
                         ..Default::default()
                     },

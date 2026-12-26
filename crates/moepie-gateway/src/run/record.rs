@@ -194,6 +194,9 @@ impl Request {
             served.note(&id, now, now);
             stood
         });
+        if self.plan.rules.iter().any(|r| r.decision.compact) {
+            return;
+        }
         let now = now.as_millisecond();
         if let Some(key) = self.plan.routing_key.take() {
             s.affinity.remember(
