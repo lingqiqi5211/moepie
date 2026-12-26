@@ -15,6 +15,18 @@ pub struct SystemHost<'a> {
 const PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin:/run/current-system/sw/bin";
 
 impl SystemHost<'_> {
+    /// Search the same fixed directories for user-service tools as the migration shell.
+    #[cfg(unix)]
+    pub fn service_tool(name: &str, executable: impl Fn(&Path) -> bool) -> Result<PathBuf> {
+        if !matches!(name, "systemctl" | "loginctl" | "launchctl" | "id") {
+            return Err(Error::Environment);
+        }
+        std::env::split_paths(PATH)
+            .map(|dir| dir.join(name))
+            .find(|path| executable(path))
+            .ok_or(Error::Environment)
+    }
+
     fn invoke(
         &self,
         root: &Path,
