@@ -148,11 +148,15 @@ impl GatewayFile {
     /// Read-only discovery for service management. Never take store locks or
     /// preserve invalid bytes during an uninstall preview.
     pub fn service_settings(root: &Path) -> Result<GatewaySettings, Error> {
-        let public = GatewaySettings::discovery(root).map_err(|_| Error::Discovery)?;
-        if let Some(bytes) = files::read(&Self::path(root))? {
+        let path = Self::path(root);
+        if let Some(bytes) = files::read(&path)? {
             return Ok(Document::parse(&bytes)?.settings);
         }
-        Ok(public)
+        // A dangling private link is not a legacy installation.
+        if path.is_symlink() {
+            return Err(Error::Io);
+        }
+        GatewaySettings::discovery(root).map_err(|_| Error::Discovery)
     }
 
     pub fn open(root: &Path) -> Result<Self, Error> {

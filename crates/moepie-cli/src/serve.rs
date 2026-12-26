@@ -62,10 +62,17 @@ pub fn environment(
 
 /// Resolve the service probe separately from the strict CLI healthcheck.
 pub fn service_addr(addr: &str, root: &Path) -> io::Result<SocketAddr> {
-    let settings = addr.is_empty().then(|| {
-        moepie_core::gateway_settings::GatewayFile::service_settings(root).unwrap_or_default()
-    });
-    probe_target(addr, settings.as_ref())
+    use moepie_core::gateway_settings::{Error, GatewayFile};
+    if !addr.is_empty() {
+        return probe_target(addr, None);
+    }
+    let settings = match GatewayFile::service_settings(root) {
+        Ok(settings) => settings,
+        // Only legacy installations with a damaged public port use the default.
+        Err(Error::Discovery) => GatewaySettings::default(),
+        Err(error) => return Err(io::Error::other(error)),
+    };
+    probe_target(addr, Some(&settings))
 }
 
 pub fn probe_addr(addr: &str, root: Option<&Path>) -> io::Result<SocketAddr> {
