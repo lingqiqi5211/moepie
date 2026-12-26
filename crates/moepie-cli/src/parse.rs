@@ -15,16 +15,17 @@ pub fn parse(mut args: Vec<OsString>) -> Result<Cli, Early> {
         .first()
         .map(|s| s.to_string_lossy())
         .unwrap_or_default();
-    let link = ["magpie://", "moepie://"]
-        .iter()
-        .any(|prefix| first.starts_with(prefix));
+    let link = ["magpie://", "moepie://"].iter().any(|prefix| {
+        first
+            .get(..prefix.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+    });
     let managed = link || management::Commands::has_subcommand(&first);
     if link {
         args.insert(0, "import".into());
     }
-    if managed
-        && (args.iter().any(|a| a == "-h" || a == "--help")
-            || args.get(1).is_some_and(|a| a == "help"))
+    if args.get(1).is_some_and(|a| a == "help")
+        || (managed && args.iter().any(|a| a == "-h" || a == "--help"))
     {
         args.truncate(1);
         args.push("--help".into());

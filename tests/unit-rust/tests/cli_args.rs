@@ -101,10 +101,45 @@ fn conflicting_actions_and_malformed_values_never_dispatch() {
 }
 
 #[test]
+fn second_word_help_precedes_options_and_positional_arguments() {
+    for command in [
+        "serve",
+        "version",
+        "licenses",
+        "log",
+        "logs",
+        "daemon",
+        "autostart",
+        "uninstall",
+        "web",
+        "gui",
+        "app",
+        "tray",
+        "panel",
+        "heap",
+        "cpu",
+        "goroutines",
+        "healthcheck",
+        "import-legacy",
+        "rollback",
+    ] {
+        let parsed = moepie_cli::parse::parse(vec![
+            command.into(),
+            "help".into(),
+            "--private-value".into(),
+        ])
+        .unwrap_err();
+        assert_eq!(parsed.code, 0, "{command}");
+        assert!(parsed.text.contains("Usage:"));
+        assert!(!parsed.text.contains("private-value"));
+    }
+}
+
+#[test]
 fn early_diagnostics_never_reflect_arguments() {
     let parse =
         |args: &[&str]| moepie_cli::parse::parse(args.iter().copied().map(Into::into).collect());
-    for prefix in ["magpie://", "moepie://"] {
+    for prefix in ["magpie://", "moepie://", "MAGPIE://", "MoePie://"] {
         let link = format!("{prefix}private-test-marker");
         let failure = parse(&[&link, "--unknown"]).unwrap_err();
         assert_eq!(failure.code, 1);
