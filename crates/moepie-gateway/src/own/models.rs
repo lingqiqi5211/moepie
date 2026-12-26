@@ -162,7 +162,7 @@ fn object(e: &Entry, catalog: &catalog::Snapshot) -> Value {
     }
     let endpoints: Vec<_> = catalog
         .listing(&e.provider)
-        .filter(|_| e.group.is_none())
+        .filter(|_| e.group.is_none() && !matches!(m.kind, Kind::Image | Kind::Video))
         .into_iter()
         .flat_map(|list| &list.protocols)
         .filter(|p| m.apis.is_empty() || m.apis.contains(p))
@@ -202,6 +202,13 @@ fn extra(call: Call<'_>, e: &Entry, catalog: &catalog::Snapshot) -> Option<Value
     if kind == "decision" {
         row["native_endpoints"] = json!(["/v1/systemone"])
     } else {
+        let name = if e.model.name.is_empty() {
+            &e.model.id
+        } else {
+            &e.model.name
+        };
+        row["display_name"] = json!(name);
+        row["magpie_label"] = json!(format!("{name} · {}", e.provider_name));
         let mut input = vec!["text"];
         if e.images || e.model.images || kind == "video" {
             input.push("image")
@@ -239,15 +246,21 @@ pub fn list(call: Call<'_>, source: &Inventory<'_>) -> Response {
             }
         }
     }
-    let (entries, extras): (Vec<_>, Vec<_>) = source
+    let extras: Vec<_> = source
         .extra
         .iter()
         .filter(|e| source.visible(call.who, e))
         .filter_map(|e| extra(call, e, source.catalog).map(|row| (e, row)))
-        .unzip();
-    let labels = source.preferences.labels(call.agent, &entries);
-    for (mut row, label) in extras.into_iter().zip(labels) {
-        row["magpie_label"] = json!(label);
+        .collect();
+    let decisions: Vec<_> = extras
+        .iter()
+        .filter_map(|(e, _)| (e.model.kind == Kind::Decision).then_some(*e))
+        .collect();
+    let mut labels = source.preferences.labels("", &decisions).into_iter();
+    for (e, mut row) in extras {
+        if e.model.kind == Kind::Decision {
+            row["magpie_label"] = json!(labels.next());
+        }
         data.push(row);
     }
     if call.query("format") == "text" {

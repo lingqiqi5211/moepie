@@ -133,16 +133,17 @@ async fn model_metadata_and_untrusted_calls() {
     let v = body(models::list(c, &inv), 200).await;
     let rows = v["data"].as_array().unwrap();
     let last = rows.last().unwrap();
-    assert_eq!(last["display_name"], "Decision");
+    assert_eq!(last["display_name"], "x");
     assert_eq!(last["context_length"], 4096);
     assert_eq!(last["max_output_tokens"], 4096);
     for entry in &rows[rows.len() - 2..] {
         assert!(entry.get("tool_call").is_none());
         assert!(entry.get("supported_parameters").is_none());
-        assert_eq!(entry["magpie_label"], entry["id"]);
     }
+    assert_eq!(last["magpie_label"], "x · a");
+    assert_eq!(rows[rows.len() - 2]["magpie_label"], "a/x");
     assert_eq!(last["service_tiers"], json!(["fast"]));
-    assert_eq!(last["native_endpoints"], json!(["/v1/chat/completions"]));
+    assert!(last.get("native_endpoints").is_none());
     assert_eq!(
         rows[rows.len() - 2]["native_endpoints"],
         json!(["/v1/systemone"])

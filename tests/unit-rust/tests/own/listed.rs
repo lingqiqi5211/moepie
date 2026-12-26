@@ -28,6 +28,61 @@ async fn small5_subscription_alias_list_and_lookup() {
 }
 
 #[tokio::test]
+async fn small5_media_and_deciders_use_independent_labels() {
+    use moepie_core::catalog::Kind;
+    let prefs =
+        serde_json::from_value(json!({"plainNames":true,"agentSuffix":{"cli":"id"}})).unwrap();
+    let src = groups::inputs(vec![groups::provider("a", &["x"])], prefs);
+    let snap = Snapshot::build(src.clone(), Default::default());
+    let mut inv = inventory(&src, &snap, &[]);
+    let extra = [Kind::Image, Kind::Video, Kind::Decision].map(|kind| {
+        let mut e = inv.catalog.lookup("a/x").unwrap().clone();
+        e.model.kind = kind;
+        e.model.name = if kind == Kind::Video {
+            String::new()
+        } else {
+            "Same".into()
+        };
+        e.model.plain = "Same".into();
+        e.provider_name = "Studio".into();
+        e
+    });
+    inv.extra = &extra;
+    let mut req = request("/v1/models");
+    for header in [
+        "x-magpie-drawers",
+        "x-magpie-videomakers",
+        "x-magpie-deciders",
+    ] {
+        req.headers_mut().insert(header, "1".parse().unwrap());
+    }
+    let v = body(
+        models::list(
+            Call {
+                agent: "cli",
+                ..call(&req, None)
+            },
+            &inv,
+        ),
+        200,
+    )
+    .await;
+    let rows = v["data"].as_array().unwrap();
+    for kind in ["image", "video", "decision"] {
+        let row = rows.iter().find(|r| r["kind"] == kind).unwrap();
+        if kind == "decision" {
+            assert_eq!(row["magpie_label"], "Same");
+            assert_eq!(row["native_endpoints"], json!(["/v1/systemone"]));
+        } else {
+            let name = if kind == "video" { "x" } else { "Same" };
+            assert_eq!(row["display_name"], name);
+            assert_eq!(row["magpie_label"], format!("{name} · Studio"));
+            assert!(row.get("native_endpoints").is_none());
+        }
+    }
+}
+
+#[tokio::test]
 async fn fix3_group_rows() {
     for (mode, group, model, mine) in [
         ("on", "x · routing group", "x · a", "Mine · routing group"),
