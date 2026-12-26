@@ -41,6 +41,14 @@ Pass the data root to `moepie_core::access::oidc`. `path(root)` resolves to `v2/
 
 For migration, `validate_and_encode(bytes, &[Key])` takes the proposed v2 key metadata. It performs no I/O. Save `Migration.bytes` and surface diagnostics from `Migration.entries`. Invalid entries survive for repair without being granted access. For administration, `add(root, Rule)` supplies the legacy defaults for blank id, issuer, audience and zero ttl. `update(root, revision, index, Rule)` and `remove(root, revision, index)` require the zero-based slot and revision from `read_raw`. Refresh after conflicts. Every edit locks, reads again, backs up previous bytes and atomically replaces the array. A backup cannot authorize a caller.
 
+## OIDC exchange
+
+`own/wire/exchange.rs` reads the rules off the I/O thread. It uses the issuer in the signed payload only to select a configured issuer, then checks RS256, expiry, optional start and issue times, audience and all required claim globs. Clock tolerance is 60 seconds. The first matching policy wins. Replay protection runs before the optional 1 MiB body is read. The body may shorten the lifetime or narrow model access. A change to the parent key still applies at issuance.
+
+Each listener keeps up to 256 issuer key sets across reloads. Concurrent misses share a refresh. The normal lifetime is one hour. Unknown key IDs trigger another attempt after at least ten seconds. Failed refreshes keep the last valid set. At capacity, discard idle sets outside that retry interval. Cancellation drops the in-flight fetch and releases the per-issuer lock.
+
+Each document has a ten-second deadline and a 1 MiB limit. Follow at most ten requests including the initial GET. Unlike 0.1.17, require HTTPS throughout, bypass ambient proxies, reject credentials in URLs and check every resolved address on each hop. Local, private, reserved and mixed answers are refused. A missing listener interface list fails closed. Pin the checked answers while keeping the original TLS hostname. The issuer receives no caller headers.
+
 ## Reference test ledger
 
 Names in the left column are Go test functions without `Test`. Rust names without a suite are in `tests/unit-rust/tests/own`. A handler assertion does not cover registration, real peers or outbound transport.
@@ -75,9 +83,9 @@ Names in the left column are Go test functions without `Test`. Rust names withou
 | AdditionalBodyReadersHaveDeadlines, MCPBodyTooLarge, MediaJSONPastOldBodyLimit, BodyRejectionErrorShapes, CodexBodyReadsPastOldLimit, LargeRequestEndpoints, RequestTailAfterOldLimit | Guard body reader and the corresponding protocol batches. The functions here consume already decoded slices. |
 | KeysEndpointWhoMayIssue | `native_administration`, `children_and_delegation` check host, browser marks, delegated scope, administration, masked listing, stale revisions and revocation. |
 | IssuedKeyExpiresOnEveryRoute, IssuedKeysSpendTheirIssuersLimit | `children_and_delegation`, `limit_envelopes_and_issuer` and `budget::issuer_rejection_rolls_back_child_and_cost_holds_settle_atomically`. Guard binding enforces expiry on every route. |
-| OIDCTokenTradedForKey, MatchEachCheck | `exchange_scopes_and_expiry` uses an injected, offline verifier. Checks issuer, audience, time, required claims, token reuse, issuer bounds, generic refusals and throttling. |
-| KeysCachedAndKept, UnreadKeysLetNothingIn | `exchange_scopes_and_expiry` refuses an unverified token. Discovery, key rotation, caching and signature verification belong to the trusted provider adapter at binding. |
-| AddRefuses | `missing_policy_and_unverified_claims` rejects missing policy fields. Rule persistence and GitHub scope validation belong to rule configuration. |
+| OIDCTokenTradedForKey, MatchEachCheck | `signature_and_key_contract`, `verified_exchange_uses_current_rule_and_parent`, `exchange_scopes_and_expiry` and `exchange_fails_closed_before_upload` cover the signature, grant, parent, replay, throttling and listener rejection order. |
+| KeysCachedAndKept, UnreadKeysLetNothingIn | `refresh_and_rotation`, `cancelled_fetch_and_capacity`, `documents_are_bounded_and_bound_to_issuer`, `deadline_and_redirect_scheme` and `address_policy` use a loopback issuer or synthetic responses. |
+| AddRefuses | `storage_and_parent_changes`, `validate_and_repair_without_losing_other_entries`, `concurrent_edits_and_failed_backup` and `missing_policy_and_unverified_claims` check persistence, eligibility, GitHub scope, missing claims and unusable rules. |
 | KeyPageTellsAKeyItsOwn, KeyPageRefusesWithoutItsKey, KeyPageOpensWithoutAKey | `private_totals_and_static_shell` checks independent periods, top eight, filtering, URL-key refusal and the public shell. Only exact GET or HEAD `/me` bypasses key validation in the guard. |
 | OllamaModelRoutes, OllamaRoutesHoldAKey, OllamaRoutesGuarded | `discovery_and_load`, `bare_names_are_scoped` exercise version, tags, show, load and denial before forwarding. Registration and the LAN guard still own peer checks. |
 | OllamaChatStreams | `request_mapping`, `explicit_call_ids_win_over_names`, `fragmented_stream`, `contiguous_data_and_tool_cap` check image parts, tool history, fragmented UTF-8, deltas, accumulated calls, timing and the final usage row. |

@@ -1,5 +1,7 @@
 #[path = "own/conversation.rs"]
 mod conversation;
+#[path = "own/oidc_wire.rs"]
+mod oidc_wire;
 #[path = "own/review.rs"]
 mod review;
 #[path = "own/workers.rs"]

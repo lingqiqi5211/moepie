@@ -126,7 +126,7 @@ pub fn guarded_routes(
     additional: Router,
     guard: tokio::sync::watch::Receiver<guard::Guard>,
 ) -> Router {
-    let management = own::wire::routes(state.clone(), reader.clone(), &guard.borrow());
+    let management = own::wire::routes(state.clone(), reader.clone(), guard.clone());
     let app = models(reader.clone())
         .layer(axum::Extension(reader))
         .fallback(missing)

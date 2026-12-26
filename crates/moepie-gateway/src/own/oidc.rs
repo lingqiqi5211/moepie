@@ -4,7 +4,7 @@ use super::{Call, keys};
 use crate::guard::throttle::Throttle;
 use axum::{http::StatusCode, response::Response};
 use moepie_core::{
-    access::{MAX_TTL, MIN_TTL},
+    access::{MAX_TTL, MIN_TTL, oidc::Policy},
     clock::Timestamp,
 };
 use serde_json::Value;
@@ -94,8 +94,11 @@ fn label(c: &Value) -> String {
     }
     s
 }
-fn valid(rule: &Rule<'_>, c: &Value, now: i64) -> Option<i64> {
-    if c["iss"].as_str()?.trim_end_matches('/') != rule.issuer {
+#[cfg(test)]
+#[path = "../../../../tests/unit-rust/src/oidc_grant.rs"]
+mod tests;
+fn valid(issuer: &str, audience: &str, c: &Value, now: i64) -> Option<i64> {
+    if c["iss"].as_str()?.trim_end_matches('/') != issuer {
         return None;
     }
     let epoch = |v: &Value| v.as_f64().map(|x| x as i64);
@@ -109,41 +112,77 @@ fn valid(rule: &Rule<'_>, c: &Value, now: i64) -> Option<i64> {
         return None;
     }
     let aud = &c["aud"];
-    if aud != rule.audience
+    if aud != audience
         && !aud
             .as_array()
-            .is_some_and(|a| a.iter().any(|s| s == rule.audience))
+            .is_some_and(|a| a.iter().any(|s| s == audience))
     {
         return None;
     }
-    for claim in rule.claims {
-        if !(claim.accepts)(&scalar(&c[claim.name])?) {
-            return None;
-        }
-    }
     Some(end)
+}
+pub(super) fn bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all("authorization").iter();
+    let (prefix, token) = values.next()?.to_str().ok()?.trim().split_once(' ')?;
+    let token = token.trim();
+    (prefix.eq_ignore_ascii_case("bearer")
+        && !token.is_empty()
+        && token.len() <= 65536
+        && values.next().is_none())
+    .then_some(token)
+}
+pub(super) struct Grant {
+    parent: String,
+    name: String,
+    lifetime: Duration,
+}
+impl Grant {
+    pub(super) fn issue(self, call: Call<'_>, data: &keys::Data<'_>) -> Response {
+        keys::exchange(call, data, &self.parent, self.name, self.lifetime)
+    }
+}
+impl Replay {
+    fn accept(&self, c: &Value, issuer: &str, end: i64, now: i64) -> Result<(), StatusCode> {
+        if let Some(jti) = c.get("jti") {
+            let id = scalar(jti).ok_or(StatusCode::UNAUTHORIZED)?;
+            if !id.is_empty() {
+                self.claim(issuer, &id, end, now)?;
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn authorize(
+        &self,
+        policies: &[Policy],
+        c: &Value,
+        now: Timestamp,
+    ) -> Result<Grant, StatusCode> {
+        let now = now.as_second();
+        for policy in policies {
+            let Some(end) = valid(&policy.issuer, &policy.audience, c, now) else {
+                continue;
+            };
+            if policy.claims.is_empty()
+                || !policy
+                    .claims
+                    .iter()
+                    .all(|(k, re)| scalar(&c[k]).is_some_and(|s| re.is_match(&s)))
+            {
+                continue;
+            }
+            self.accept(c, &policy.issuer, end, now)?;
+            return Ok(Grant {
+                parent: policy.parent.clone(),
+                name: label(c),
+                lifetime: policy.lifetime,
+            });
+        }
+        Err(StatusCode::UNAUTHORIZED)
+    }
 }
 impl<'a> Exchange<'a> {
     fn authorize(&self, call: Call<'_>, now: Timestamp) -> Result<(&Rule<'a>, String), StatusCode> {
-        let auth = call.header("authorization");
-        let (prefix, token) = auth
-            .trim()
-            .split_once(' ')
-            .ok_or(StatusCode::UNAUTHORIZED)?;
-        let token = token.trim();
-        if !prefix.eq_ignore_ascii_case("bearer")
-            || token.is_empty()
-            || token.len() > 65536
-            || call
-                .request
-                .headers()
-                .get_all("authorization")
-                .iter()
-                .count()
-                != 1
-        {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
+        let token = bearer(call.request.headers()).ok_or(StatusCode::UNAUTHORIZED)?;
         let now = now.as_second();
         let mut verified = HashMap::new();
         for rule in self.rules {
@@ -158,15 +197,17 @@ impl<'a> Exchange<'a> {
                 .entry(rule.issuer)
                 .or_insert_with(|| self.provider.verify_rs256(token, rule.issuer));
             let Some(c) = saved.as_ref() else { continue };
-            let Some(end) = valid(rule, c, now) else {
+            let Some(end) = valid(rule.issuer, rule.audience, c, now) else {
                 continue;
             };
-            if let Some(jti) = c.get("jti") {
-                let id = scalar(jti).ok_or(StatusCode::UNAUTHORIZED)?;
-                if !id.is_empty() {
-                    self.replay.claim(rule.issuer, &id, end, now)?;
-                }
+            if !rule
+                .claims
+                .iter()
+                .all(|claim| scalar(&c[claim.name]).is_some_and(|s| (claim.accepts)(&s)))
+            {
+                continue;
             }
+            self.replay.accept(c, rule.issuer, end, now)?;
             return Ok((rule, label(c)));
         }
         Err(StatusCode::UNAUTHORIZED)
@@ -176,22 +217,27 @@ pub fn issue(call: Call<'_>, data: &keys::Data<'_>, exchange: &Exchange<'_>) -> 
     if let Some(r) = keys::oversized(call) {
         return r;
     }
-    let result = exchange.authorize(call, data.now);
-    let Ok((rule, name)) = result else {
-        if matches!(result, Err(StatusCode::SERVICE_UNAVAILABLE)) {
-            return super::unavailable();
-        }
-        if !call.local
-            && let Some(retry) = exchange.throttle.failed(exchange.instant)
-        {
-            let mut reply = crate::error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "too many failed authentications",
-            );
-            reply.headers_mut().insert("retry-after", retry.into());
-            return reply;
-        }
-        return crate::error(StatusCode::UNAUTHORIZED, "OIDC authentication failed");
-    };
-    keys::exchange(call, data, rule.parent, name, rule.lifetime)
+    match exchange.authorize(call, data.now) {
+        Ok((rule, name)) => keys::exchange(call, data, rule.parent, name, rule.lifetime),
+        Err(status) => refused(status, call.local, exchange.throttle, exchange.instant),
+    }
+}
+pub(super) fn refused(
+    status: StatusCode,
+    local: bool,
+    throttle: &Throttle,
+    instant: Instant,
+) -> Response {
+    if status == StatusCode::SERVICE_UNAVAILABLE {
+        return super::unavailable();
+    }
+    if !local && let Some(retry) = throttle.failed(instant) {
+        let mut reply = crate::error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many failed authentications",
+        );
+        reply.headers_mut().insert("retry-after", retry.into());
+        return reply;
+    }
+    crate::error(StatusCode::UNAUTHORIZED, "OIDC authentication failed")
 }

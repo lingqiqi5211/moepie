@@ -1,8 +1,12 @@
 //! Blocking rule management. All paths take the data root, never the legacy
 //! file or the v2 subdirectory. Never use a backup to authenticate a caller.
+mod cache;
 mod pattern;
+mod signature;
 mod store;
+mod transport;
 use super::{Key, MAX_TTL, MIN_TTL};
+pub use cache::Issuers;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Duration};

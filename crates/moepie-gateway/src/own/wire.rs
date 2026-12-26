@@ -3,6 +3,7 @@
 pub(crate) mod catalog;
 mod conversation;
 mod diagnostics;
+mod exchange;
 mod storage;
 use super::{Call, info, keys, me, models, oidc, quotas, unavailable};
 use crate::{
@@ -30,6 +31,8 @@ struct Host {
     keys: KeyStore,
     throttle: Arc<Throttle>,
     replay: oidc::Replay,
+    guard: tokio::sync::watch::Receiver<Guard>,
+    issuers: moepie_core::access::oidc::Issuers,
     cooldown: quotas::Cooldown,
 }
 struct Input {
@@ -39,12 +42,19 @@ struct Input {
     now: Timestamp,
     bytes: Bytes,
 }
-pub(crate) fn routes(gateway: Gateway, reader: Reader, guard: &Guard) -> Router {
+pub(crate) fn routes(
+    gateway: Gateway,
+    reader: Reader,
+    guard: tokio::sync::watch::Receiver<Guard>,
+) -> Router {
+    let initial = guard.borrow().clone();
     let host = Arc::new(Host {
         gateway,
         reader,
-        keys: guard.keys.clone(),
-        throttle: guard.throttle.clone(),
+        keys: initial.keys,
+        throttle: initial.throttle,
+        guard,
+        issuers: Default::default(),
         replay: Default::default(),
         cooldown: Default::default(),
     });
@@ -103,6 +113,12 @@ async fn handle(State(host): State<Arc<Host>>, req: Request) -> Response {
         return super::forbidden();
     };
     let now = host.gateway.services().clock.now();
+    // OIDC must validate the bearer and claim its token ID before reading.
+    if parts.method == Method::POST && parts.uri.path() == "/v1/magpie/keys/oidc" {
+        return host
+            .exchange(caller, Request::from_parts(parts, body), now)
+            .await;
+    }
     let head = axum::http::Request::from_parts(parts, &[][..]);
     if head.method() == Method::POST
         && let Some(response) = preflight(Call::authenticated(&head, &caller))
@@ -111,12 +127,7 @@ async fn handle(State(host): State<Arc<Host>>, req: Request) -> Response {
     }
     let (mut parts, _) = head.into_parts();
     let path = parts.uri.path();
-    // Refresh has no payload. With no configured verifier the exchange
-    // rejects the bearer before asking the client for a body.
-    let bytes = if parts.method != Method::POST
-        || path == "/v1/magpie/quotas/refresh"
-        || path == "/v1/magpie/keys/oidc"
-    {
+    let bytes = if parts.method != Method::POST || path == "/v1/magpie/quotas/refresh" {
         Bytes::new()
     } else {
         let limit = match path {

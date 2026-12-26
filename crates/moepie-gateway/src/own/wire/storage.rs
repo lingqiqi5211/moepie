@@ -29,19 +29,6 @@ impl Host {
         if let Some(id) = call.request.extensions().get::<Revoke>() {
             return keys::revoke(call, &data, &id.0);
         }
-        if call.request.uri().path().ends_with("/oidc") {
-            return oidc::issue(
-                call,
-                &data,
-                &oidc::Exchange {
-                    provider: &NoRules,
-                    rules: &[],
-                    replay: &self.replay,
-                    throttle: &self.throttle,
-                    instant: Instant::now(),
-                },
-            );
-        }
         if call.request.method() == Method::POST {
             keys::issue(call, &data)
         } else {
@@ -159,10 +146,4 @@ fn destination(p: &moepie_core::providers::ProviderSettings) -> Option<String> {
         url.host_str()?;
         Some(url[url::Position::BeforeHost..url::Position::AfterPort].to_owned())
     })
-}
-struct NoRules;
-impl oidc::Provider for NoRules {
-    fn verify_rs256(&self, _: &str, _: &str) -> Option<serde_json::Value> {
-        None
-    }
 }
