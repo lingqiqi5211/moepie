@@ -214,6 +214,7 @@ Tests are in `retry_effort.rs`.
 | Credential scopes | `update_threads_use_the_api_key_but_bound_blocks_do_not`, `update_refusal_is_local_to_one_api_key` |
 | Gemini 3 text, image and explicit Antigravity tiers | `gemini_wire_level_and_trace_agree`, `signed_gemini_records_the_level_inside_the_request_envelope`, `account_levels` |
 | Messages caps and pre-adaptive Claude | `message_budget_caps_determine_the_recorded_effort`, `capped_message_budget_is_recorded_after_translation`, `legacy_claude_max_uses_only_the_budget` |
+| Gemini level edits and login-specific plan refusals | `gemini_envelope_edits_only_the_active_level`, `google_level_refusal_rewrites_and_remembers_the_sent_field`, `google_plan_refusal_changes_login_and_keeps_the_level` |
 | Gemini-compatible Chat with thinking off | `gemini_chat_uses_catalog_off_level` |
 | Disconnect before or after decoding resumed usage | `resumed_body_dropped_before_first_poll_keeps_held_usage`, `resumed_disconnect_counts_unread_and_repeated_usage_once` |
 | Gemini error codes and comments | `gemini_coded_resume_error_stops_before_another_send`, `gemini_does_not_forward_provider_comments` |

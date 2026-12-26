@@ -206,6 +206,24 @@ fn stream_levels() {
     }
 }
 #[test]
+fn gemini_envelope_edits_only_the_active_level() {
+    let inner = json!({"generationConfig":{"thinkingConfig":{"thinkingLevel":"high","includeThoughts":true}},"contents":[{"parts":[{"text":"keep"}]}]});
+    let mut wrapped = json!({"request":inner, "project":"fixture", "requestId":"fixture-id"});
+    let refusal = "Thinking level HIGH is not supported";
+    assert_eq!(effort::sent(Gemini, &wrapped), "high");
+    let decision = ask(Gemini, wrapped.clone(), refusal);
+    assert_eq!(decision.now, [Fact::Level("high".into())]);
+    wrapped["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"] = "medium".into();
+    assert_eq!(got(decision), wrapped);
+    wrapped["generationConfig"] = inner["generationConfig"].clone();
+    wrapped["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"] = "low".into();
+    assert_eq!(effort::sent(Gemini, &wrapped), "high");
+    let direct = ask(Gemini, wrapped.clone(), refusal);
+    wrapped["generationConfig"]["thinkingConfig"]["thinkingLevel"] = "medium".into();
+    assert_eq!(got(direct), wrapped);
+}
+
+#[test]
 fn levels() {
     let m = "reasoning effort 'none' is not supported, use low, medium or high";
     let d = ask(Chat, json!({"reasoning_effort":"none"}), m);

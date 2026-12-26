@@ -42,6 +42,16 @@ fn update(v: &Value) -> Option<usize> {
         i["type"] == "configuration_update" && !string(&i["reasoning"]["effort"]).is_empty()
     })
 }
+// Code Assist and non-unified Antigravity wrap the Gemini payload. A
+// top-level configuration always wins, including on unified requests.
+fn gemini_thinking(v: &Value) -> &'static str {
+    if v.get("generationConfig").is_none() && v["request"].get("generationConfig").is_some() {
+        "/request/generationConfig/thinkingConfig"
+    } else {
+        "/generationConfig/thinkingConfig"
+    }
+}
+
 pub fn sent(wire: Protocol, v: &Value) -> &str {
     match wire {
         Protocol::Chat => string(&v["reasoning_effort"]),
@@ -51,7 +61,9 @@ pub fn sent(wire: Protocol, v: &Value) -> &str {
         ),
         Protocol::Messages if v["thinking"]["type"] == "disabled" => "none",
         Protocol::Messages => string(&v["output_config"]["effort"]),
-        Protocol::Gemini => string(&v["generationConfig"]["thinkingConfig"]["thinkingLevel"]),
+        Protocol::Gemini => v
+            .pointer(gemini_thinking(v))
+            .map_or("", |tc| string(&tc["thinkingLevel"])),
     }
 }
 pub(super) fn set(v: &mut Value, wire: Protocol, e: &str) {
@@ -72,8 +84,9 @@ pub(super) fn set(v: &mut Value, wire: Protocol, e: &str) {
             }
         }
         Protocol::Gemini => {
-            if v["generationConfig"]["thinkingConfig"].is_object() {
-                v["generationConfig"]["thinkingConfig"]["thinkingLevel"] = e.into();
+            let path = gemini_thinking(v);
+            if let Some(tc) = v.pointer_mut(path).filter(|tc| tc.is_object()) {
+                tc["thinkingLevel"] = e.into();
             }
         }
     }

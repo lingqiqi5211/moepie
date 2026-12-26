@@ -341,11 +341,12 @@ impl Prepared<'_> {
     // Read only the outgoing settings, leaving opaque history and tool data alone.
     pub(super) fn wire_level(&self) -> Option<String> {
         let mut fields: Fields<'_> = serde_json::from_slice(&self.body).ok()?;
-        // Code Assist signs an envelope around the actual Gemini request.
-        if matches!(
-            self.backend,
-            Backend::Account(crate::codex::dispatch::Attempt::Google(_))
-        ) {
+        // Unified Antigravity sends the generation config at the top level.
+        if self.delivery.dest == Protocol::Gemini
+            && !fields.contains_key("generationConfig")
+            && !fields.contains_key("generation_config")
+            && matches!(self.backend, Backend::Account(_))
+        {
             fields = serde_json::from_str(fields.get("request")?.get()).ok()?;
         }
         let object =

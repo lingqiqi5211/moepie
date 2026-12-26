@@ -181,7 +181,7 @@ impl Accounts for Host {
                     token,
                     project: "fixture".into(),
                     user_agent: "test".into(),
-                    unified: false,
+                    unified: self.failure == "gemini-unified",
                     wire: String::new(),
                     tier: None,
                     prompt_as_written: false,
@@ -322,7 +322,7 @@ impl AccountRig {
                     if failure == "thread" {
                         p.models.push("gpt-6".into());
                     }
-                    if failure == "gemini-level" {
+                    if failure.starts_with("gemini-") {
                         p.models.push("gemini-3-flash".into());
                     }
                     if failure == "continue" {

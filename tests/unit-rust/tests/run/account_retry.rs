@@ -12,7 +12,10 @@ pub(super) fn fixture(case: &str, first: bool) -> Option<Response> {
     if !first && case != "effort_all" {
         return None;
     }
-    if matches!(case, "effort" | "effort_all" | "effort_busy") {
+    if matches!(
+        case,
+        "effort" | "effort_all" | "effort_busy" | "gemini-plan"
+    ) {
         let mut response = reply((
             400,
             r#"{"error":{"message":"Unsupported value: 'high' is not supported. Supported values are: 'low', 'medium'.","param":"reasoning.effort"}}"#,
@@ -28,6 +31,7 @@ pub(super) fn fixture(case: &str, first: bool) -> Option<Response> {
         "unforce" => (400, "tool_choice type tool and any are not supported"),
         "region" => REGION,
         "brief" => (503, "temporary failure"),
+        "gemini-refit" | "gemini-unified" => (400, "Thinking level HIGH is not supported"),
         "signature" => (400, "Invalid thought signature"),
         "wrong_api" => (
             400,
@@ -35,6 +39,88 @@ pub(super) fn fixture(case: &str, first: bool) -> Option<Response> {
         ),
         _ => return None,
     }))
+}
+
+#[tokio::test]
+async fn google_plan_refusal_changes_login_and_keeps_the_level() {
+    for kind in ["gemini", "antigravity"] {
+        let a = AccountRig::new(kind, "gemini-plan").await;
+        let r = &a.rig;
+        for effort in ["high", "high", "low"] {
+            let response = r
+                .post(CHAT, request(&format!("a/gemini-3-flash:{effort}")))
+                .await;
+            let status = response.status();
+            let text = response.text().await.unwrap();
+            assert_eq!(status, 200, "{kind} {text}");
+        }
+        assert_eq!(
+            r.keys(),
+            [
+                "sk-fake-first",
+                "sk-fake-next",
+                "sk-fake-next",
+                "sk-fake-first"
+            ],
+            "{kind}"
+        );
+        let levels: Vec<_> = r
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, v)| {
+                v["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"].clone()
+            })
+            .collect();
+        assert_eq!(levels, ["high", "high", "high", "low"]);
+        r.gateway.services().shutdown().await.unwrap();
+        r.idle();
+    }
+}
+
+#[tokio::test]
+async fn google_level_refusal_rewrites_and_remembers_the_sent_field() {
+    for (kind, case) in [
+        ("gemini", "gemini-refit"),
+        ("antigravity", "gemini-refit"),
+        ("antigravity", "gemini-unified"),
+    ] {
+        let a = AccountRig::new(kind, case).await;
+        let r = &a.rig;
+        for _ in 0..2 {
+            let response = r.post(CHAT, request("a/gemini-3-flash:high")).await;
+            let status = response.status();
+            let text = response.text().await.unwrap();
+            assert_eq!(status, 200, "{kind} {case} {text}");
+        }
+        assert_eq!(r.keys(), ["sk-fake-first"; 3], "{kind} {case}");
+        let sent = r.seen.lock().unwrap().clone();
+        for ((_, body), level) in sent.iter().zip(["high", "medium", "medium"]) {
+            let req = if case == "gemini-unified" {
+                body
+            } else {
+                assert!(body.get("generationConfig").is_none());
+                assert_eq!(body["project"], "fixture");
+                &body["request"]
+            };
+            assert_eq!(
+                req["generationConfig"]["thinkingConfig"]["thinkingLevel"], level,
+                "{kind} {case} {body}"
+            );
+        }
+        assert_eq!(
+            super::super::cases::route(r)
+                .tries
+                .last()
+                .unwrap()
+                .lane
+                .effort,
+            "medium"
+        );
+        r.gateway.services().shutdown().await.unwrap();
+        r.idle();
+    }
 }
 
 #[tokio::test]
