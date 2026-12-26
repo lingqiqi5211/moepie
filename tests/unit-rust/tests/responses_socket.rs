@@ -495,17 +495,43 @@ async fn server_shutdown_waits_for_the_active_socket_before_returning() {
 }
 
 #[tokio::test]
+async fn custom_socket_host_only_needs_trust_for_browser_requests() {
+    let f = Fixture::start().await;
+    let custom = || {
+        let mut request = f.url.as_str().into_client_request().unwrap();
+        request
+            .headers_mut()
+            .insert("host", "gw.local:8123".parse().unwrap());
+        request
+    };
+    for (header, value) in [
+        ("origin", "http://gw.local:8123"),
+        ("origin", "https://foreign.invalid"),
+        ("user-agent", "Mozilla/5.0"),
+        ("sec-fetch-mode", "websocket"),
+    ] {
+        let mut request = custom();
+        request.headers_mut().insert(header, value.parse().unwrap());
+        assert!(
+            matches!(within(connect_async(request)).await, Err(Error::Http(r)) if r.status()==403)
+        );
+    }
+    let (mut socket, reply) = within(connect_async(custom())).await.unwrap();
+    assert_eq!(reply.status(), 101);
+    assert!(
+        warm(&mut socket, "custom host", None)
+            .await
+            .starts_with("resp_")
+    );
+}
+
+#[tokio::test]
 async fn guards_message_limits_and_last_two_warmups() {
     let f = Fixture::start().await;
     let mut req = f.url.as_str().into_client_request().unwrap();
     req.headers_mut()
         .insert("origin", "http://localhost:1".parse().unwrap());
     assert!(matches!(within(connect_async(req)).await,Err(Error::Http(r)) if r.status()==403));
-    let mut rebound = f.url.as_str().into_client_request().unwrap();
-    rebound
-        .headers_mut()
-        .insert("host", "untrusted.invalid".parse().unwrap());
-    assert!(matches!(within(connect_async(rebound)).await, Err(Error::Http(r)) if r.status()==403));
     let mut ws = f.connect().await;
     for (v, code) in [
         (json!({"type":"echo"}), "unsupported_message"),

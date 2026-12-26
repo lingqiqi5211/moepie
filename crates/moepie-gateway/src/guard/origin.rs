@@ -211,10 +211,9 @@ impl Check {
             }
         };
         Ok(Self {
-            // WebSocket clients can omit Origin. Validate the handshake host
-            // even when the usual browser headers are absent.
-            rebound: (browser(headers) || headers.contains_key("upgrade"))
-                && !target.own(&policy.hosts),
+            // A browser WebSocket carries Origin. Upgrade alone is also
+            // sent by agents using a private DNS name.
+            rebound: browser(headers) && !target.own(&policy.hosts),
             access,
         })
     }
