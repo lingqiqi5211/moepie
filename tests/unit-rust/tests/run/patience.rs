@@ -185,6 +185,9 @@ async fn responses_declines_a_pause_that_would_cross_four_minutes() {
     assert_eq!(response.chunk().await.unwrap().unwrap(), ": keepalive\n");
     advance(Duration::from_secs(6)).await;
     until(|| r.gateway.trace().busy().requests == 0).await;
+    // Resume wall time before the socket drains. With a paused scheduler the
+    // client's timeout can otherwise fire between the last frame and EOF.
+    tokio::time::resume();
     let body = response.text().await.unwrap();
     assert!(
         body.contains("response.failed") && body.contains("back later"),
