@@ -117,22 +117,13 @@ pub(super) fn test(ctx: &Context<'_>, set: &ProviderSet, args: &[String]) -> io:
             "no Claude Code request has come through moepie yet. This version cannot capture Claude Code headers.",
         ));
     }
-    if models.is_empty()
-        && p.decision_base().is_some()
-        && !p.is_vertex()
-        && [
-            &p.endpoints.chat,
-            &p.endpoints.responses,
-            &p.endpoints.anthropic,
-            &p.endpoints.gemini,
-        ]
-        .into_iter()
-        .all(Option::is_none)
-    {
+    if p.decisions_only() {
         if !client.is_empty() {
             return Err(invalid());
         }
-        return pull(ctx, p, 30);
+        if models.is_empty() {
+            return pull(ctx, p, 30);
+        }
     }
     let frame = ctx.frame()?;
     let probe = Probe {
@@ -147,12 +138,26 @@ pub(super) fn test(ctx: &Context<'_>, set: &ProviderSet, args: &[String]) -> io:
     let rows = runtime()?
         .block_on(async { tokio::time::timeout(wait, probe.test(p, client, models)).await })
         .map_err(|_| failure(1, "Provider test timed out"))?;
+    if rows.iter().any(|row| row.model.is_empty()) {
+        return Err(failure(
+            1,
+            "no model to try: expose one, or refresh the model list",
+        ));
+    }
     let mut text = String::new();
     let mut ok = !rows.is_empty();
     for row in rows {
-        let protocol = row
-            .protocol
-            .map_or_else(|| "unknown".into(), |api| format!("{api:?}"));
+        let protocol = row.protocol.map_or_else(
+            || {
+                if p.decisions_only() {
+                    "decide"
+                } else {
+                    "unknown"
+                }
+                .into()
+            },
+            |api| format!("{api:?}"),
+        );
         if row.available {
             text.push_str(&format!(
                 "  ✓ {protocol:<10} {} ms · {}\n",

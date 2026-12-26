@@ -13,7 +13,8 @@ use moepie_protocol::{
     quirks::{Auth, Rules},
     sse::{Format, Frames, event},
 };
-use serde_json::json;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 pub struct Probe<'a> {
@@ -154,17 +155,53 @@ impl Probe<'_> {
             available: false,
             elapsed: Duration::ZERO,
         };
-        let Some(api) = protocol else { return row };
-        if p.account_only || self.groups.model_disabled(&p.id, model) {
+        if model.is_empty() || p.account_only || self.groups.model_disabled(&p.id, model) {
             return row;
         }
-        let Some(response) = self.request(p, api, model, simulate).await else {
+        let decision = p.decisions_only();
+        let response = match protocol {
+            None if decision && !simulate => self.question(p, model).await,
+            Some(api) => self.request(p, api, model, simulate).await,
+            None => None,
+        };
+        let Some(response) = response else {
             return row;
         };
         row.status = Some(response.status().as_u16());
-        row.available = response.status().is_success() && answered(response).await;
+        row.available = if decision {
+            response.status() == reqwest::StatusCode::OK && decision_answer(response).await
+        } else {
+            response.status().is_success() && answered(response).await
+        };
         row.elapsed = start.elapsed();
         row
+    }
+    async fn question(&self, p: &ProviderSettings, model: &str) -> Option<reqwest::Response> {
+        let key = p.enabled_keys(self.now).find(|k| {
+            k.protocol.is_none_or(|wire| wire == Protocol::Chat)
+                && k.models
+                    .as_ref()
+                    .is_none_or(|ids| ids.is_empty() || ids.iter().any(|m| m == model))
+        });
+        if key.is_none() && !p.keys.is_empty() {
+            return None;
+        }
+        let mut req = p.decision_question(model).ok()?;
+        let proxy = key.map_or(p.proxy.as_deref(), |k| p.proxy_for(k));
+        let http = self
+            .http
+            .for_request(req.url(), proxy)
+            .await
+            .ok()?
+            .into_client();
+        if let Some(k) = key {
+            let mut value = HeaderValue::from_str(&format!("Bearer {}", k.secret())).ok()?;
+            value.set_sensitive(true);
+            req.headers_mut().insert("authorization", value);
+        }
+        overrides(req.headers_mut(), p)?;
+        *req.timeout_mut() = Some(Duration::from_secs(30));
+        http.execute(req).await.ok()
     }
     async fn request(
         &self,
@@ -195,30 +232,7 @@ impl Probe<'_> {
         }
         let proxy = key.map_or(p.proxy.as_deref(), |k| p.proxy_for(k));
         let target = Provider::selected(p, key, None)?;
-        let (url, mut payload) = match api {
-            Protocol::Chat => (
-                target.chat.clone()?,
-                json!({"model":model,"messages":[{"role":"user","content":"hi"}],"max_tokens":16}),
-            ),
-            Protocol::Responses => (
-                target.responses.clone()?,
-                json!({"model":model,"input":"hi","max_output_tokens":16,"store":false}),
-            ),
-            Protocol::Messages => (
-                target.anthropic.clone()?,
-                json!({"model":model,"messages":[{"role":"user","content":"hi"}],"max_tokens":16}),
-            ),
-            Protocol::Gemini => {
-                let mut u = target.gemini.clone()?;
-                u.path_segments_mut()
-                    .ok()?
-                    .push(&format!("{model}:generateContent"));
-                (
-                    u,
-                    json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":16}}),
-                )
-            }
-        };
+        let (url, mut payload) = question_body(&target, api, model)?;
         let rules = Rules::new(
             url.host_str()?,
             p.preset.as_deref().unwrap_or_default(),
@@ -242,14 +256,14 @@ impl Probe<'_> {
                 .header("accept", "application/json, text/event-stream")
                 .header("originator", "codex_cli_rs");
         }
+        if api == Protocol::Messages {
+            req = req.header("anthropic-version", "2023-06-01");
+        }
         if p.is_remote() {
             return p
                 .send_remote(self.http, key, req.build().ok()?, Conversation::default())
                 .await
                 .ok();
-        }
-        if api == Protocol::Messages {
-            req = req.header("anthropic-version", "2023-06-01");
         }
         if let Some(key) = target.key() {
             let auth = match (rules.auth(api), p.auth_header.as_deref()) {
@@ -270,14 +284,67 @@ impl Probe<'_> {
         for (k, v) in rules.client_headers() {
             req = req.header(*k, *v);
         }
-        for (k, v) in p.request_headers(Conversation::default()) {
-            req = req.header(k, v);
-        }
-        req.send().await.ok()
+        let mut req = req.build().ok()?;
+        overrides(req.headers_mut(), p)?;
+        http.execute(req).await.ok()
     }
 }
 
-fn usable(data: &[u8]) -> Option<bool> {
+fn question_body(target: &Provider, api: Protocol, model: &str) -> Option<(reqwest::Url, Value)> {
+    Some(match api {
+        Protocol::Chat | Protocol::Messages => (
+            if api == Protocol::Chat {
+                target.chat.clone()?
+            } else {
+                target.anthropic.clone()?
+            },
+            json!({"model":model,"messages":[{"role":"user","content":"hi"}],"max_tokens":16}),
+        ),
+        Protocol::Responses => (
+            target.responses.clone()?,
+            json!({"model":model,"input":"hi","max_output_tokens":16,"store":false}),
+        ),
+        Protocol::Gemini => {
+            let mut u = target.gemini.clone()?;
+            u.path_segments_mut()
+                .ok()?
+                .push(&format!("{model}:generateContent"));
+            (
+                u,
+                json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":16}}),
+            )
+        }
+    })
+}
+
+fn overrides(headers: &mut HeaderMap, p: &ProviderSettings) -> Option<()> {
+    for (name, value) in p.request_headers(Conversation::default()) {
+        let name = HeaderName::from_bytes(name.as_bytes()).ok()?;
+        let mut value = HeaderValue::from_str(&value).ok()?;
+        value.set_sensitive(true);
+        headers.insert(name, value);
+    }
+    Some(())
+}
+
+const MAX_ANSWER: usize = 1024 * 1024;
+
+async fn decision_answer(mut response: reqwest::Response) -> bool {
+    let mut data = Vec::new();
+    while let Ok(chunk) = response.chunk().await {
+        let Some(bytes) = chunk else {
+            return serde_json::from_slice::<Value>(&data)
+                .is_ok_and(|v| v["answers"].as_object().is_some_and(|a| !a.is_empty()));
+        };
+        if data.len() + bytes.len() > MAX_ANSWER {
+            return false;
+        }
+        data.extend_from_slice(&bytes);
+    }
+    false
+}
+
+fn usable(data: &[u8], stream: bool) -> Option<bool> {
     let value: serde_json::Value = serde_json::from_slice(data).ok()?;
     if !value.is_object()
         || !value["error"].is_null()
@@ -285,20 +352,35 @@ fn usable(data: &[u8]) -> Option<bool> {
     {
         return Some(false);
     }
-    let content = ["choices", "output", "output_text", "content", "candidates"]
-        .iter()
-        .any(|k| !value[k].is_null());
-    (content
+    if !stream {
+        return Some(
+            ["choices", "output", "output_text", "content", "candidates"]
+                .iter()
+                .any(|k| nonempty(&value[k])),
+        );
+    }
+    let kind = value["type"].as_str().unwrap_or_default();
+    let delta = value["choices"].as_array().is_some_and(|choices| {
+        choices.iter().any(|choice| {
+            ["content", "reasoning", "reasoning_content", "tool_calls"]
+                .iter()
+                .any(|k| nonempty(&choice["delta"][k]))
+        })
+    });
+    (delta
         || matches!(
-            value["type"].as_str(),
-            Some(
-                "response.completed"
-                    | "response.output_text.delta"
-                    | "content_block_delta"
-                    | "message_stop"
-            )
-        ))
+            kind,
+            "content_block_start" | "content_block_delta" | "response.output_item.added"
+        )
+        || kind.starts_with("response.") && kind.ends_with(".delta"))
     .then_some(true)
+}
+fn nonempty(value: &Value) -> bool {
+    match value {
+        Value::String(v) => !v.is_empty(),
+        Value::Array(v) => !v.is_empty(),
+        _ => false,
+    }
 }
 
 async fn answered(mut response: reqwest::Response) -> bool {
@@ -307,7 +389,7 @@ async fn answered(mut response: reqwest::Response) -> bool {
     let mut result = None;
     while let Ok(chunk) = response.chunk().await {
         if let Some(bytes) = &chunk {
-            if data.len() + bytes.len() > 1024 * 1024 {
+            if data.len() + bytes.len() > MAX_ANSWER {
                 return false;
             }
             data.extend_from_slice(bytes);
@@ -318,7 +400,7 @@ async fn answered(mut response: reqwest::Response) -> bool {
                 result = if e.name == Some("error") {
                     Some(false)
                 } else {
-                    usable(&e.data)
+                    usable(&e.data, true)
                 };
                 Ok(result.is_some())
             })
@@ -330,7 +412,7 @@ async fn answered(mut response: reqwest::Response) -> bool {
             return available;
         }
         if chunk.is_none() {
-            return usable(&data) == Some(true);
+            return usable(&data, false) == Some(true);
         }
     }
     false

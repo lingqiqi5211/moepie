@@ -100,11 +100,25 @@ impl Listing {
             .decision_base()
             .filter(|_| peer_or_local(p))
             .ok_or(ProviderError::Endpoint)?;
-        post(
-            &format!("{}/systemone", base.trim_end_matches('/')),
-            json!({"model":e.upstream,"state":{"text":"ping"},"questions":{"ok":{"type":"noul","instructions":"Is this a test?"}}}),
-        )
+        system_one(base, &e.upstream)
     }
+}
+
+impl ProviderSettings {
+    /// Decision-only providers also accept an explicitly named model before
+    /// their first successful discovery.
+    pub fn decisions_only(&self) -> bool {
+        super::decisions_only(self)
+    }
+    pub(crate) fn decision_question(&self, model: &str) -> Result<Request, ProviderError> {
+        system_one(self.decision_base().ok_or(ProviderError::Endpoint)?, model)
+    }
+}
+fn system_one(base: &str, model: &str) -> Result<Request, ProviderError> {
+    post(
+        &format!("{}/systemone", base.trim_end_matches('/')),
+        json!({"model":model,"state":{"text":"ping"},"questions":{"ok":{"type":"noul","instructions":"Is this a test?"}}}),
+    )
 }
 fn peer_or_local(p: &ProviderSettings) -> bool {
     p.is_remote() || Service::of(p).is_some() || p.preset.as_deref() == Some("lmstudio")
