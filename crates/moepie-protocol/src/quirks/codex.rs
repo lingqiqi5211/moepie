@@ -1,8 +1,8 @@
 //! Stage 6 edits for Codex Responses traffic. No routing, sign-in or I/O.
 mod compact;
 pub use compact::{
-    InputMode, PreparedInput, compact_key, local_summary, local_turn, plain_compact, prepare_input,
-    previous_model,
+    InputMode, PreparedInput, compact_key, is_local_checkpoint, local_checkpoint, local_summary,
+    local_turn, plain_compact, prepare_input, previous_model,
 };
 mod ids;
 mod items;

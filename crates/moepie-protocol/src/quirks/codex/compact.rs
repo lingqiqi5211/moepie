@@ -19,6 +19,14 @@ const PREFIX: &str = "Another language model started to solve this problem and p
 const TURN: &str = "x-codex-turn-metadata";
 const MARK: &str = "magpie1:";
 
+pub fn local_checkpoint(text: &str) -> String {
+    format!("{MARK}{}", STANDARD.encode(text))
+}
+
+pub fn is_local_checkpoint(value: &str) -> bool {
+    value.starts_with(MARK)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InputMode {
     /// A turn returning to Codex's own model, including its /compact endpoint.

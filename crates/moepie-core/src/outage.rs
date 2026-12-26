@@ -26,6 +26,19 @@ pub use writer::OutageStore;
 mod wire;
 mod words;
 pub use body::{empty_reply, retry_headers, text_status};
+
+#[doc(hidden)]
+pub fn exceeds_context(message: &str) -> bool {
+    body::too_long(message)
+}
+#[doc(hidden)]
+pub fn protection_unavailable(message: &str) -> bool {
+    words::PROTECTION_WORDS.is_match(message)
+}
+#[doc(hidden)]
+pub fn error_message(value: &serde_json::Value) -> Option<&str> {
+    wire::said(value)
+}
 pub use classify::classify;
 pub use table::{ProbeQueue, RestTable};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
