@@ -209,16 +209,27 @@ fn an_existing_quarantine_copy_survives_a_gap_in_the_numbering() {
     let home = TestSandbox::new();
     let path = home.path("p");
     fs::write(&path, b"{").unwrap();
-    fs::write(home.path("p.bad-3"), b"{").unwrap();
+    let archive = home.path("p.bad-3");
+    fs::write(&archive, b"{").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&archive)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(home.path("p.bad-3"), fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(&archive, fs::Permissions::from_mode(0o644)).unwrap();
     }
     assert!(ProviderFile::open(&path).is_err());
     assert!(!home.path("p.bad-1").exists());
-    private(&home.path("p.bad-3"));
-    assert_eq!(fs::read(home.path("p.bad-3")).unwrap(), b"{");
+    private(&archive);
+    assert_eq!(fs::read(&archive).unwrap(), b"{");
+    assert_eq!(
+        fs::metadata(&archive).unwrap().modified().unwrap(),
+        std::time::UNIX_EPOCH
+    );
 }
 
 #[test]

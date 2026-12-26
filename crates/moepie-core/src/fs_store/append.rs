@@ -21,6 +21,12 @@ pub(crate) fn prepare_private(path: &Path) -> io::Result<bool> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
         Err(e) => return Err(e),
     }
+    restrict_private(path)?;
+    Ok(false)
+}
+
+/// Tighten an existing regular file without replacing it or creating a new one.
+pub(crate) fn restrict_private(path: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_file() {
         return Err(io::Error::other("expected a regular private file"));
@@ -32,7 +38,7 @@ pub(crate) fn prepare_private(path: &Path) -> io::Result<bool> {
             fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
         }
     }
-    Ok(false)
+    Ok(())
 }
 
 /// The caller serializes writers. An interrupted append can leave a prefix

@@ -11,8 +11,8 @@ mod signatures;
 pub use signatures::Signatures;
 mod state;
 
-pub(crate) use append::{AppendFile, prepare_private};
+pub(crate) use append::{AppendFile, prepare_private, restrict_private};
+pub(crate) use atomic::resolve;
 pub use atomic::{Access, read, write_atomic};
-pub(crate) use atomic::{open_to_others, resolve};
 pub use lock::FileLock;
 pub use state::{Loaded, StateFile, StoreError};

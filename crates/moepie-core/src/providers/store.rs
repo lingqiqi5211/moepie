@@ -200,9 +200,8 @@ fn load(path: &Path) -> Result<(ProviderSet, Vec<u8>), ProviderError> {
 
 pub(crate) fn keep_invalid(path: &Path, bytes: &[u8]) -> Result<(), ProviderError> {
     let (copy, kept) = bad_copy(path, bytes)?;
-    // Preserve write_atomic's permission repair on Unix.
-    if kept && !fs_store::open_to_others(&copy, Access::Private) {
-        return Ok(());
+    if kept {
+        return fs_store::restrict_private(&copy).map_err(|_| ProviderError::Backup);
     }
     private_copy(&copy, bytes)
 }

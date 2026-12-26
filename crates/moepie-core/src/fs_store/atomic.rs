@@ -214,14 +214,14 @@ fn expanded(link: &Path, next: &Path) -> io::Result<PathBuf> {
 }
 
 #[cfg(unix)]
-pub(crate) fn open_to_others(path: &Path, access: Access) -> bool {
+fn open_to_others(path: &Path, access: Access) -> bool {
     use std::os::unix::fs::PermissionsExt;
     access == Access::Private
         && fs::metadata(path).is_ok_and(|now| now.permissions().mode() & 0o077 != 0)
 }
 
 #[cfg(not(unix))]
-pub(crate) fn open_to_others(_: &Path, _: Access) -> bool {
+fn open_to_others(_: &Path, _: Access) -> bool {
     false
 }
 
