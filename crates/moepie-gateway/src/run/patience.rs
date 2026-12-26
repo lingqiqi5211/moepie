@@ -134,12 +134,18 @@ impl Round {
         run.hand_over();
         run.release();
         if matches!(run.key, Some(billing::Lease::Reserved(_))) {
-            run.key = run
+            // When drain has stopped accepting new direct writers, the
+            // current reservation still owns this request's final record.
+            let Some(replacement) = run
                 .g
                 .services()
                 .billing
                 .as_ref()
-                .and_then(billing::Billing::unreserved);
+                .and_then(billing::Billing::unreserved)
+            else {
+                return Err(super::planning::shutting_down(ask));
+            };
+            run.key = Some(replacement);
         }
         tokio::select! {
             biased;
