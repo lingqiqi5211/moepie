@@ -55,3 +55,29 @@ fn remote_compaction_uses_the_completed_endpoints() {
     assert!(stored.providers[0].endpoints.responses.is_some());
     assert!(stored.providers[0].options.native_compaction);
 }
+
+#[test]
+fn duration_units_only_follow_numbers() {
+    let s = fixture();
+    seed(&s);
+    let path = s.path("v2/providers.json");
+    let before = fs::read(&path).unwrap();
+    for (verb, bad) in [
+        ("first-token", "offs"),
+        ("first-token", "-s"),
+        ("quota-rest", "offd"),
+        ("quota-rest", "-d"),
+    ] {
+        assert!(
+            run(s.home(), &["provider", verb, "relay", bad]).is_err(),
+            "{bad}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    assert!(
+        run(s.home(), &["provider", "first-token", "relay", " 30S "])
+            .unwrap()
+            .contains("30s")
+    );
+    assert!(invoke(&s, "provider first-token relay off").contains(" 0s"));
+}

@@ -18,21 +18,23 @@ use moepie_core::{
 use serde_json::{Value, json};
 use std::io;
 
+fn bounded(s: &str, max: u32) -> io::Result<u32> {
+    s.parse()
+        .ok()
+        .filter(|n: &u32| *n <= max)
+        .ok_or_else(invalid)
+}
 fn num(s: &str, max: u32) -> io::Result<u32> {
     match s.trim().to_ascii_lowercase().as_str() {
         "off" | "none" | "no" | "-" => Ok(0),
-        s => s
-            .parse()
-            .ok()
-            .filter(|n: &u32| *n <= max)
-            .ok_or_else(invalid),
+        s => bounded(s, max),
     }
 }
 fn rest(s: &str) -> io::Result<i32> {
     let s = s.trim().to_ascii_lowercase();
     let n = match s.as_str() {
         "default" | "off" | "none" | "-" => 0,
-        v if v.ends_with('d') => num(&v[..v.len() - 1], 8)? * 1440,
+        v if v.ends_with('d') => bounded(&v[..v.len() - 1], 8)? * 1440,
         v if v.parse::<u32>().is_ok() => num(v, 11520)?,
         v => {
             let mins = duration(v)?.as_secs() / 60;
@@ -216,23 +218,28 @@ fn budget(ctx: &Context<'_>, p: &mut Provider, args: &[&str]) -> io::Result<Stri
         )
         .ok();
     let mut out = vec![];
-    for (i, row) in rows.iter().enumerate() {
-        let period = row["period"].as_str().ok_or_else(invalid)?;
-        let usd = row["usd"].as_f64().ok_or_else(invalid)?;
-        out.push(if let Some(s) = statuses.as_ref().and_then(|v| v.get(i)) {
-            let when = match period {
-                "day" => "today",
-                "week" => "this week",
-                _ => "this month",
-            };
-            format!(
-                "${:.2} of ${usd:.2} {when} · ${:.2} left (an estimate)",
-                s.cost,
-                s.cost_left()
-            )
-        } else {
-            format!("${usd:.2} per {period} · usage unavailable")
-        });
+    for limit in limits.as_slice() {
+        let (period, when) = match limit.period {
+            Period::Day => ("day", "today"),
+            Period::Week => ("week", "this week"),
+            Period::Month => ("month", "this month"),
+            _ => return Err(invalid()),
+        };
+        let usd = limit.cost;
+        out.push(
+            if let Some(s) = statuses
+                .as_ref()
+                .and_then(|v| v.iter().find(|s| s.limit.period == limit.period))
+            {
+                format!(
+                    "${:.2} of ${usd:.2} {when} · ${:.2} left (an estimate)",
+                    s.cost,
+                    s.cost_left()
+                )
+            } else {
+                format!("${usd:.2} per {period} · usage unavailable")
+            },
+        );
     }
     Ok(out.join("\n"))
 }
