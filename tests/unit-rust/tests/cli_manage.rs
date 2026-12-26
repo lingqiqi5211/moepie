@@ -379,6 +379,8 @@ fn provider_fields_and_controls_keep_stable_ids_and_reject_partial_edits() {
 }
 #[path = "catalog/server.rs"]
 mod server;
+#[path = "cli_manage/streams.rs"]
+mod streams;
 
 #[tokio::test]
 async fn add_fetch_import_and_probe_use_only_the_selected_upstream() {
@@ -605,6 +607,8 @@ fn provider_options_survive_one_edit_and_reset_without_wiping_other_fields() {
     assert_eq!(v["accounts"]["secretAccessKey"], "synthetic-secret");
     assert_eq!(v["transport"]["additionalTools"], false);
     assert_eq!(v["transport"]["additionalToolsOff"], false);
+    let err = run(s.home(), &["provider", "budget", "relay", "day", "10cny"]).unwrap_err();
+    assert!(err.to_string().contains("USD"));
     assert!(invoke(&s, "provider budgets relay").contains("no budget"));
     assert!(invoke(&s, "provider budget relay day 5").contains("$5.00 today"));
     assert!(invoke(&s, "provider budget relay month $10").contains("$10.00 this month"));
