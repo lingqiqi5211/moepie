@@ -4,11 +4,13 @@
 #[doc(hidden)]
 pub mod live;
 pub mod management;
+mod openapi;
 #[doc(hidden)]
 pub mod outbound;
 #[doc(hidden)]
 pub mod refresh;
 
+pub use openapi::{openapi, openapi_json};
 use std::{
     future::{Future, IntoFuture},
     io,
@@ -22,33 +24,6 @@ pub use gateway::Running;
 use moepie_core::providers::GatewayConfig;
 use reqwest::{Client, redirect};
 use tokio::{net::TcpListener, sync::oneshot, time::timeout};
-
-/// The model listener is the only one mounted today. Scope names the backend
-/// a client should address, independently of which port serves the operation.
-pub fn openapi() -> utoipa::openapi::OpenApi {
-    let mut api = moepie_gateway::openapi();
-    api.info.title = "moepie".into();
-    for item in api.paths.paths.values_mut() {
-        for operation in item.get.iter_mut().chain(&mut item.post) {
-            let extensions = operation.extensions.get_or_insert_default();
-            extensions.insert("x-moepie-scope".into(), serde_json::json!("gateway"));
-            extensions.insert("x-moepie-listener".into(), serde_json::json!("gateway"));
-            extensions.insert("x-moepie-implemented".into(), serde_json::json!(true));
-        }
-    }
-    management::describe(&mut api);
-    api
-}
-
-/// Keep the checked-in contract byte-stable even when extension maps iterate
-/// in a different order in the next process.
-pub fn openapi_json() -> serde_json::Result<Vec<u8>> {
-    let mut document = serde_json::to_value(openapi())?;
-    document.sort_all_objects();
-    let mut bytes = serde_json::to_vec_pretty(&document)?;
-    bytes.push(b'\n');
-    Ok(bytes)
-}
 
 pub const DEFAULT_ADDR: &str = "127.0.0.1:3425";
 
