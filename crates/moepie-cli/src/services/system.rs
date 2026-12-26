@@ -19,7 +19,6 @@ pub struct System<'a> {
 impl System<'_> {
     /// Never persist command lines, environment values or error text from a child.
     pub fn login_failure(&self, root: &Path, err: &io::Error) -> io::Result<()> {
-        use std::io::Write;
         let user = super::User {
             paths: self.paths,
             root,
@@ -31,15 +30,11 @@ impl System<'_> {
         self.directory(&dir)?;
         let path = dir.join("serve.log");
         check(&path)?;
-        let mut log = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)?;
-        writeln!(
-            log,
-            "Background gateway failed ({:?}). Run moepie serve for details.",
+        let record = format!(
+            "Background gateway failed ({:?}). Run moepie serve for details.\n",
             err.kind()
-        )
+        );
+        fs_store::append_private(&path, record.as_bytes())
     }
 }
 
