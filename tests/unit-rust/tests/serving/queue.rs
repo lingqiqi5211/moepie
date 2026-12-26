@@ -1,4 +1,8 @@
-use super::{WAITING, Waiting};
+use super::{Files, Tls, WAITING, Waiting};
+use std::{
+    path::Path,
+    task::{Context, Waker},
+};
 use tokio::sync::oneshot::error::TryRecvError;
 
 #[test]
@@ -25,4 +29,35 @@ fn a_mapped_peer_counts_toward_its_ipv4_address() {
     let _new = queue.enter("192.0.2.3".parse().unwrap());
     assert_eq!(other.try_recv(), Err(TryRecvError::Empty));
     assert_eq!(oldest.try_recv(), Err(TryRecvError::Closed));
+}
+
+#[test]
+fn a_cancelled_handshake_leaves_the_reload_serialized() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/unit-rust/fixtures/tls");
+    let tls = Tls::load(Files {
+        cert: dir.join("first.pem"),
+        key: dir.join("first.key"),
+    })
+    .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let blocked = tokio::task::spawn_blocking(move || gate.recv());
+        // Cancel the caller while its job is queued. A later handshake must
+        // still wait for that job before inspecting the files itself.
+        let mut first = Box::pin(tls.current());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(first.as_mut().poll(&mut cx).is_pending());
+        drop(first);
+        assert!(tls.loaded.try_lock().is_err());
+        let mut next = Box::pin(tls.current());
+        assert!(next.as_mut().poll(&mut cx).is_pending());
+        drop(release);
+        let _ = blocked.await.unwrap();
+        let config = next.await.unwrap();
+        assert_eq!(config.alpn_protocols, [b"http/1.1".to_vec()]);
+    });
 }
