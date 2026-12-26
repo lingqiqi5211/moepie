@@ -478,6 +478,41 @@ async fn consume_every_guest_proof_but_keep_other_keys() {
     assert_eq!(status(&g, &mut guest("other")).await, 503);
 }
 
+#[tokio::test]
+async fn bare_guest_proof_keeps_the_bearer_agent() {
+    let (home, mut g) = setup();
+    let key = WslKey::provision(home.home()).unwrap();
+    policy(&mut g).shared = false;
+    policy(&mut g).wsl = Some(Wsl::new(
+        WslKey::load(home.home()).unwrap().unwrap(),
+        &["172.17.32.1/20"],
+        vec![],
+    ));
+    let mut r = request(
+        "172.17.38.240",
+        "/",
+        &[
+            ("authorization", "Bearer magpie-codex"),
+            ("x-api-key", &key),
+        ],
+    );
+    r.extensions_mut().insert(Destination(ip("172.17.32.1")));
+    assert_eq!(status(&g, &mut r).await, 200);
+    assert!(caller(&r).local);
+    assert_eq!(caller(&r).agent, "codex");
+    let mut r = request(
+        "172.17.38.240",
+        "/",
+        &[
+            ("authorization", &format!("Bearer {key}")),
+            ("x-api-key", &format!("{key}-cli")),
+        ],
+    );
+    r.extensions_mut().insert(Destination(ip("172.17.32.1")));
+    assert_eq!(status(&g, &mut r).await, 200);
+    assert_eq!(caller(&r).agent, "codex");
+}
+
 #[test]
 fn concurrent_hits_never_wait_for_an_unpolled_success() {
     single_worker().block_on(async {

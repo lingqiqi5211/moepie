@@ -258,7 +258,9 @@ impl Wsl {
                 return true;
             };
             *bearer_jwt &= slot != 1;
-            hint.get_or_insert_with(|| agent.to_owned());
+            if hint.is_none() || hint.as_deref() == Some("") {
+                hint = Some(agent.to_owned());
+            }
             false
         });
         hint

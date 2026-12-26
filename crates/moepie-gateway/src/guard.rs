@@ -265,7 +265,9 @@ impl Guard {
         let (result, placeholder) = if public || keep_token {
             (Ok(None), wsl)
         } else {
-            let hint = wsl.or_else(|| keys.first()?.strip_prefix("magpie-").map(str::to_owned));
+            let hint = wsl
+                .filter(|agent| !agent.is_empty())
+                .or_else(|| keys.first()?.strip_prefix("magpie-").map(str::to_owned));
             (self.check(keys, !source.local).await, hint)
         };
         let keyed = matches!(result, Ok(Some(_)));
