@@ -21,6 +21,24 @@ pub(crate) fn route(c: &Candidate, wire: Protocol) -> Route<'_> {
     }
 }
 
+// Login failures and Responses thread updates follow the credential even
+// when the host supplies an HTTP endpoint. Wire quirks still use its URL.
+fn vendor_for(c: &Candidate, url: &reqwest::Url) -> Vendor {
+    if let Credential::Account { agent, .. } = &c.credential {
+        match agent.as_str() {
+            "claude" => return Vendor::Claude,
+            "copilot" => return Vendor::Copilot,
+            "workbuddy" => return Vendor::WorkBuddy,
+            "grok" => return Vendor::Grok,
+            "codex" => return Vendor::Codex,
+            "gemini" => return Vendor::Gemini,
+            "antigravity" => return Vendor::Antigravity,
+            _ => (),
+        }
+    }
+    Vendor::from_host(url.host_str().unwrap_or_default())
+}
+
 pub(super) fn snapshot<'a>(
     g: &Gateway,
     model: &'a Model,
@@ -64,7 +82,7 @@ pub(super) fn snapshot<'a>(
         translated: false,
         // Zen's encoder owns its output policy, including Chat's final cap.
         output: if zen { 0 } else { opts.output },
-        vendor: Vendor::from_host(e.url.host_str().unwrap_or_default()),
+        vendor: vendor_for(opts.candidate, e.url),
     };
     Some((e, encoding))
 }
@@ -99,21 +117,12 @@ impl<'a> Encoding<'a> {
         url: &reqwest::Url,
     ) -> Self {
         let now = g.services().clock.now().as_millisecond();
-        // Only built-in adapters take this path. Configured HTTP endpoints
-        // retain the vendor selected in snapshot, including plugin endpoints.
-        let agent = match &c.credential {
-            Credential::Account { agent, .. } => agent.as_str(),
-            _ => "",
-        };
+        // Fixed adapters share the HTTP path's credential identity, but
+        // do not apply endpoint-specific rewrites to their signed bodies.
         Self {
             chat: ChatShape(None),
             rules: Rules::new("", "", model),
-            vendor: match agent {
-                "antigravity" => Vendor::Antigravity,
-                "gemini" => Vendor::Gemini,
-                "codex" => Vendor::Codex,
-                _ => Vendor::from_host(url.host_str().unwrap_or_default()),
-            },
+            vendor: vendor_for(c, url),
             known: g.listener.retry.lock().unwrap().known(route(c, dest), now),
             alternate: false,
             ir: None,
@@ -141,7 +150,7 @@ impl<'a> Encoding<'a> {
         .then(|| payload.clone());
         let can_fill = self.output > 0
             && matches!(wire, Protocol::Chat | Protocol::Responses)
-            && (self.translated || self.vendor == Vendor::DeepSeek)
+            && (self.translated || self.rules.is_deepseek_api())
             && output_field(&payload).is_none();
         let output = (self.output > 0 && !(can_fill && self.known.contains(&Fact::Filled)))
             .then_some(self.output);

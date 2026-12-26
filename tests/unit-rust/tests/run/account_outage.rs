@@ -76,7 +76,11 @@ async fn google_account_cooldown_scope() {
 
 #[tokio::test]
 async fn codex_account_keeps_thread_effort_updates() {
-    let a = AccountRig::new(CHATGPT, "thread").await;
+    thread("thread").await;
+}
+
+pub(super) async fn thread(case: &'static str) {
+    let a = AccountRig::new(CHATGPT, case).await;
     let r = &a.rig;
     let mut input = vec![];
     for level in ["high", "low"] {

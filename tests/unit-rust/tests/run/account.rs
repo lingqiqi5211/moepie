@@ -13,6 +13,8 @@ use moepie_gateway::{
 
 #[path = "backend.rs"]
 mod backend;
+#[path = "account_http.rs"]
+mod http;
 #[path = "account_outage.rs"]
 mod outage;
 #[path = "account_retry.rs"]
@@ -74,6 +76,16 @@ impl moepie_gateway::codex::host::Evidence for Host {
     }
 }
 impl Accounts for Host {
+    fn provider(&self, c: &Candidate) -> Option<moepie_core::providers::Provider> {
+        let Credential::Account { id, .. } = &c.credential else {
+            return None;
+        };
+        if !self.failure.starts_with("http-") {
+            return None;
+        }
+        let key = c.provider.keys.get(usize::from(id == "next"))?;
+        moepie_core::providers::Provider::selected(&c.provider, Some(key), None)
+    }
     fn catalog(&self, _: &str, _: &HeaderMap, _: &str) -> moepie_gateway::codex::host::Catalog {
         moepie_gateway::codex::host::Catalog {
             options: moepie_gateway::codex::models::Options {
@@ -245,6 +257,9 @@ struct AccountRig {
     network: Arc<Loopback>,
 }
 fn upstream_reply(kind: &str, failure: &str, first: bool) -> Response {
+    if let Some(reply) = http::fixture(failure, first) {
+        return reply;
+    }
     if let Some(reply) = vertex_native::fixture(failure, first) {
         return reply;
     }
@@ -329,7 +344,10 @@ impl AccountRig {
                     if failure == "timeout" {
                         p.options.first_token_seconds = 1;
                     }
-                    if failure == "thread" {
+                    if failure == "http-thread" {
+                        p.endpoints.responses = p.endpoints.chat.take();
+                    }
+                    if matches!(failure, "thread" | "http-thread") {
                         p.models.push("gpt-6".into());
                     }
                     if failure.starts_with("gemini-") {
