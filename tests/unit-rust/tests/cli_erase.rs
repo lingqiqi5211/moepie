@@ -11,6 +11,39 @@ fn erase(system: &System<'_>, root: &Path) {
     system.exclusive(root, &paths, Duration::ZERO).unwrap()().unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn only_exact_dev_null_masks_in_the_service_folder_are_ignored() {
+    use std::os::unix::fs::symlink;
+    sandbox(|system, _| {
+        let dir = system.paths.config.join("systemd/user");
+        fs::create_dir_all(&dir).unwrap();
+        for name in ["moepie.service", "magpie.service"] {
+            let target = dir.join(name);
+            symlink("/dev/null", &target).unwrap();
+            assert_eq!(system.read(&target).unwrap(), None);
+            assert!(system.remove(&target).is_err());
+            assert_eq!(fs::read_link(target).unwrap(), Path::new("/dev/null"));
+        }
+        for path in [
+            dir.join("other.service"),
+            system.paths.config.join("moepie.service"),
+        ] {
+            symlink("/dev/null", &path).unwrap();
+            assert!(system.read(&path).is_err());
+        }
+        let other = dir.join("moepie.service");
+        fs::remove_file(&other).unwrap();
+        symlink(system.paths.home.join("unknown"), &other).unwrap();
+        assert!(system.read(&other).is_err());
+        fs::remove_file(&other).unwrap();
+        symlink("/dev/null", &other).unwrap();
+        fs::rename(&dir, dir.with_file_name("real")).unwrap();
+        symlink(dir.with_file_name("real"), &dir).unwrap();
+        assert!(system.read(&other).is_err());
+    });
+}
+
 #[test]
 fn lease_and_sibling_lock_prevent_cleanup() {
     sandbox(|system, root| {

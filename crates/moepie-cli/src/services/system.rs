@@ -97,6 +97,16 @@ fn remove_contents(root: &Path) -> io::Result<bool> {
 
 impl Actions for System<'_> {
     fn read(&self, path: &Path) -> io::Result<Option<String>> {
+        #[cfg(unix)]
+        if ["moepie.service", "magpie.service"]
+            .iter()
+            .any(|name| path == self.paths.config.join("systemd/user").join(name))
+        {
+            check(path.parent().expect("service directory"))?;
+            if fs::read_link(path).is_ok_and(|link| link.as_os_str() == "/dev/null") {
+                return Ok(None);
+            }
+        }
         check(path)?;
         fs_store::read(path)?
             .map(|v| String::from_utf8(v).map_err(io::Error::other))
