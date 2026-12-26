@@ -107,6 +107,7 @@ impl Order {
             let c = self.queue.remove(self.alternative(r))?;
             if self.patience.spent(&c) {
                 r.skip(&c, trace::Skip::Cooling);
+                self.expand(&c);
                 continue;
             }
             let now = r.now();
@@ -147,6 +148,26 @@ impl Order {
                 self.earliest = Some(rest);
             }
             r.skip(&c, trace::Skip::Cooling);
+            self.expand(&c);
+        }
+    }
+    // A skipped last login also exhausts the listed accounts of this member.
+    pub fn expand(&mut self, c: &Candidate) {
+        if self.unlisted.is_empty() || self.unsupported.is_empty() {
+            return;
+        }
+        let mate = |x: &Candidate| {
+            x.provider.id == c.provider.id && x.row.member.model == c.row.member.model
+        };
+        if self.queue.iter().any(mate) || !self.unsupported.remove(&member(c)) {
+            return;
+        }
+        let (batch, other) = std::mem::take(&mut self.unlisted)
+            .into_iter()
+            .partition::<Vec<_>, _>(mate);
+        self.unlisted = other;
+        for candidate in batch.into_iter().rev() {
+            self.queue.push_front(candidate);
         }
     }
     pub fn alike(
@@ -229,14 +250,12 @@ impl Order {
         if f.reason == Reason::Unserved {
             self.unsupported.insert(key.clone());
         }
-        if self.unsupported.contains(&key) && !self.queue.iter().any(mate) {
-            let (batch, other) = std::mem::take(&mut self.unlisted)
-                .into_iter()
-                .partition::<Vec<_>, _>(mate);
-            self.unlisted = other;
-            for candidate in batch.into_iter().rev() {
-                self.queue.push_front(candidate);
-            }
+        if !matches!(
+            f.reason,
+            Reason::Prompt | Reason::Refused | Reason::Overflow
+        ) && f.status != 413
+        {
+            self.expand(c);
         }
         match f.reason {
             Reason::Refused => {

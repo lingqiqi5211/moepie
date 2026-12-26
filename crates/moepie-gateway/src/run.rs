@@ -197,11 +197,13 @@ impl Request {
             }
             if let Err(reply) = self.admit(&c, &ask, &mut order).await {
                 self.skip(&c, trace::Skip::Budget);
+                order.expand(&c);
                 local.get_or_insert(reply);
                 continue;
             }
             let Some(model) = self.model(&c) else {
                 self.skip(&c, trace::Skip::Unavailable);
+                order.expand(&c);
                 self.release();
                 continue;
             };
@@ -209,6 +211,7 @@ impl Request {
                 Ok(p) => p,
                 Err(reply) => {
                     self.release();
+                    order.expand(&c);
                     local = Some(*reply);
                     continue;
                 }

@@ -45,6 +45,8 @@ mod patience;
 mod review;
 #[path = "run/runtime.rs"]
 mod runtime;
+#[path = "run/unlisted.rs"]
+mod unlisted;
 
 type Step = (u16, &'static str);
 const OK: Step = (
@@ -222,6 +224,10 @@ impl Rig {
             sink.lock().unwrap().push((key, input));
             let step = steps.lock().unwrap().pop_front().unwrap_or(OK);
             async move {
+                if step.0 == 9 {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    return reply(MISS);
+                }
                 if step.0 == 7 {
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     return reply(QUOTA);
