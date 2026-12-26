@@ -83,8 +83,6 @@ impl ProviderSettings {
         }
         Ok(())
     }
-    /// Send an already translated request. The key is attached only after the
-    /// final destination check, on a client that cannot follow redirects.
     /// Prepare a peer request for a host-managed transport with a header deadline.
     pub fn prepare_remote(
         &self,
@@ -100,6 +98,8 @@ impl ProviderSettings {
             false,
         )
     }
+    /// Send an already translated request. The key is attached only after the
+    /// final destination check, on a client that cannot follow redirects.
     pub async fn send_remote(
         &self,
         http: &dyn Outbound,
