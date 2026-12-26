@@ -33,6 +33,37 @@ fn interrupted_prefix() {
     }
 }
 
+/// The same request would be refused again, or the client holds something that
+/// cannot be taken back.
+#[test]
+fn what_cannot_continue() {
+    let base = br#"{"messages":[{"role":"user","content":"hi"}]}"#;
+    let goes_on = |change: fn(&mut Cut)| {
+        let mut cut = Cut {
+            text: "hello",
+            ..Default::default()
+        };
+        change(&mut cut);
+        plan(Rules::new("localhost", "", "kimi"), Messages, base, cut).is_some()
+    };
+    assert!(goes_on(|_| ()));
+    assert!(goes_on(|c| c.status = 503));
+    assert!(goes_on(|c| c.retries = 1));
+    for (why, change) in [
+        ("400", (|c| c.status = 400) as fn(&mut Cut)),
+        ("404", |c| c.status = 404),
+        ("422", |c| c.status = 422),
+        ("code", |c| c.code = "rejected"),
+        ("tool", |c| c.tool_started = true),
+        ("cancelled", |c| c.cancelled = true),
+        ("refused", |c| c.refused = true),
+        ("retries", |c| c.retries = 2),
+        ("nothing said", |c| c.text = ""),
+    ] {
+        assert!(!goes_on(change), "{why}");
+    }
+}
+
 #[test]
 fn assistant_continuation() {
     for content in [
