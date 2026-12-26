@@ -9,8 +9,8 @@ use crate::{
     ir::*,
     string, wire,
 };
-pub use config::draws;
 pub(crate) use config::generation;
+pub use config::{draws, with_effort};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 

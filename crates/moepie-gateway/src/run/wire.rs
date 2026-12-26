@@ -98,14 +98,37 @@ impl Request {
                     && r.path.iter().skip(1).zip(&m.via).all(|(a, b)| a == &b.id)
             })
             .map_or("", |r| r.decision.effort.as_str());
-        [
-            m.effort.as_str(),
-            self.plan.rule_effort(c, levels),
-            &self.plan.asked_effort,
-            auto,
-        ]
-        .into_iter()
-        .find(|s| !s.is_empty())
+        use moepie_core::catalog::nearest_effort;
+        let group = self
+            .frame
+            .generation
+            .groups
+            .find(&self.plan.scope)
+            .map(|(g, _)| g);
+        let offered = std::iter::once(m.levels.as_slice())
+            .chain(group.into_iter().map(|g| g.levels.as_slice()))
+            .chain(m.via.iter().map(|g| g.levels.as_slice()))
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+        let fixed = [m.effort.as_str(), self.plan.rule_effort(c, levels)]
+            .into_iter()
+            .find(|s| !s.is_empty());
+        let picked = [self.plan.asked_effort.as_str(), auto]
+            .into_iter()
+            .find(|s| !s.is_empty());
+        let original = self.ir.effort.as_deref().unwrap_or_default();
+        let want = fixed.unwrap_or_else(|| nearest_effort(picked.unwrap_or(original), offered));
+        let fitted = nearest_effort(if want == "ultra" { "max" } else { want }, levels);
+        if fixed.is_none() && picked.is_none() && fitted == original {
+            return None;
+        }
+        Some(
+            if levels.is_empty() && fitted == "xhigh" && (fixed.is_some() || picked.is_some()) {
+                "high"
+            } else {
+                fitted
+            },
+        )
     }
     pub(super) fn effort(&self, c: &Candidate) -> String {
         self.override_effort(c)
@@ -126,6 +149,12 @@ impl Request {
             // The protocol already handles the original request, including
             // inferred effort from native thinking budgets.
             effort: self.override_effort(c).unwrap_or_default().to_owned(),
+            supports_high: self.entry(c).is_some_and(|e| {
+                e.model
+                    .efforts
+                    .iter()
+                    .any(|s| matches!(s.as_str(), "xhigh" | "max"))
+            }),
             cache: self.session.prompt_cache_key(c, &self.ir),
         };
         prepare::prepare(&self.g, model, ask, pending, options)

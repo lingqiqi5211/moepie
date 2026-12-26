@@ -153,6 +153,80 @@ pub(crate) fn generation(model: &str) -> u32 {
         .unwrap_or_default()
 }
 
+fn tokens(level: Option<&str>) -> u32 {
+    match level {
+        Some("low") => 4096,
+        Some("high") => 24000,
+        Some("xhigh" | "max") => 32000,
+        _ => 10000,
+    }
+}
+
+/// Native Gemini keeps the caller's spelling and includeThoughts preference.
+/// Preserve opaque fields outside the updated generation configuration.
+pub fn with_effort(body: Vec<u8>, model: &str, level: &str, above_high: bool) -> Vec<u8> {
+    use serde_json::value::{RawValue, to_raw_value};
+    use std::collections::BTreeMap;
+    type Fields = BTreeMap<String, Box<RawValue>>;
+    let m = model
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .to_ascii_lowercase();
+    if m.starts_with("gemini-1") || m.starts_with("gemini-2.0") {
+        return body;
+    }
+    let Ok(mut top) = serde_json::from_slice::<Fields>(&body) else {
+        return body;
+    };
+    let key = |map: &Fields, camel: &'static str, snake: &'static str| {
+        if !map.contains_key(camel) && map.contains_key(snake) {
+            snake
+        } else {
+            camel
+        }
+    };
+    let gc = key(&top, "generationConfig", "generation_config");
+    let mut config: Fields = top
+        .get(gc)
+        .and_then(|v| serde_json::from_str(v.get()).ok())
+        .unwrap_or_default();
+    let tc = key(&config, "thinkingConfig", "thinking_config");
+    let old: Value = config
+        .get(tc)
+        .and_then(|v| serde_json::from_str(v.get()).ok())
+        .unwrap_or_default();
+    let pro = m.starts_with("gemini-2.5-pro");
+    let flash = m.starts_with("gemini-2.5-flash");
+    let mut next = if pro || flash {
+        let n = if level == "none" {
+            if pro { 128 } else { 0 }
+        } else {
+            tokens(Some(if level == "minimal" { "low" } else { level })).min(if flash {
+                24576
+            } else {
+                32768
+            })
+        };
+        json!({"thinkingBudget":n})
+    } else if m.starts_with("gemini-") {
+        json!({"thinkingLevel":match level {"none"=>"low","max"|"xhigh" if !above_high=>"high",_=>level}})
+    } else if level == "none" {
+        json!({"thinkingBudget":0})
+    } else {
+        json!({"thinkingLevel":level})
+    };
+    if (level != "none" || next.get("thinkingLevel").is_some())
+        && let Some(include) = old
+            .get("includeThoughts")
+            .or_else(|| old.get("include_thoughts"))
+    {
+        next["includeThoughts"] = include.clone();
+    }
+    config.insert(tc.into(), to_raw_value(&next).unwrap());
+    top.insert(gc.into(), to_raw_value(&config).unwrap());
+    serde_json::to_vec(&top).unwrap_or(body)
+}
 fn thinking(req: &Request, model: &str) -> Option<Value> {
     let model = model.to_ascii_lowercase();
     if (req.effort.is_none() && req.thinking != Some(true))
@@ -181,12 +255,7 @@ fn thinking(req: &Request, model: &str) -> Option<Value> {
     {
         return Some(json!({"thinkingBudget":if id.starts_with("gemini-2.5-pro"){128}else{0}}));
     }
-    let budget = match level {
-        Some("low") => 4096,
-        Some("high") => 24000,
-        Some("xhigh" | "max") => 32000,
-        _ => 10000,
-    };
+    let budget = tokens(level);
     Some(json!({"thinkingBudget":budget,"includeThoughts":true}))
 }
 

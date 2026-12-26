@@ -101,6 +101,7 @@ fn endpoint<'a>(model: &'a Model, ask: &Ask<'_>) -> Option<Endpoint<'a>> {
 pub(super) struct Options<'a> {
     pub candidate: &'a crate::plan::Candidate,
     pub session: &'a crate::session::Session,
+    pub supports_high: bool,
     pub effort: String,
     pub cache: Option<String>,
 }
@@ -136,7 +137,11 @@ fn rewrite(
             Some(input) => input.native(&model.upstream, client),
             None => body.to_vec(),
         };
-        let payload = apply_effort(payload, client, &opts.effort);
+        let payload = if client == Protocol::Gemini && !opts.effort.is_empty() {
+            request::gemini::with_effort(payload, &model.upstream, &opts.effort, opts.supports_high)
+        } else {
+            apply_effort(payload, client, &opts.effort)
+        };
         let names = Names::native(client, &payload);
         (payload, crate::translate::Tools::Native(names))
     } else {

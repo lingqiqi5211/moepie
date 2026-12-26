@@ -31,6 +31,8 @@ mod edges;
 mod ledger;
 #[path = "run/memory.rs"]
 mod memory;
+#[path = "run/parity.rs"]
+mod parity;
 #[path = "run/patience.rs"]
 mod patience;
 #[path = "run/review.rs"]
@@ -317,6 +319,7 @@ impl Rig {
                 {"id":"summary","routing":"order","affinity":"session","members":["a/m","b/m"],"rules":[{"compact":true,"use":"b/m"}]},
                 {"id":"strict","routing":"order","affinity":"strict","members":["a/m","b/m"]},
                 {"id":"room","routing":"order","members":["a/n","b/m"]},
+                {"id":"fit","routing":"order","members":["b/m:xhigh","a/m"]},
                 {"id":"fixed","routing":"order","members":["b/m:low","a/m"],"rules":[{"tokens":1,"use":"b/m","useEffort":"high"}]},
                 {"id":"rotate","routing":"rotate","members":["a/m","b/m"]},
                 {"id":"slow","routing":"order","members":["a/m","b/m"],"firstToken":1}
