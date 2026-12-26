@@ -16,6 +16,8 @@ use std::{
     time::Duration,
 };
 
+#[path = "cli/approval.rs"]
+mod approval;
 #[path = "cli/handover.rs"]
 mod handover;
 #[path = "cli/uninstall.rs"]

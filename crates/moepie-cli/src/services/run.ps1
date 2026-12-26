@@ -24,11 +24,15 @@ if ($env:M_ACTION -in 'read', 'stored') {
     $cmd = $key.GetValue($name, '', 'DoNotExpandEnvironmentNames')
     $key.Close()
     if ($env:M_ACTION -eq 'stored') { [Console]::Write($cmd); exit 0 }
-    $key = $hk.OpenSubKey($approved)
-    if ($null -ne $key) {
-        $state = $key.GetValue($name)
-        $key.Close()
-        if ($state -and ($state[0] -band 1)) { exit 0 }
+    # Only an explicit odd first byte in a binary value means disabled.
+    try {
+        $key = $hk.OpenSubKey($approved)
+        if ($null -ne $key) {
+            try { $state = $key.GetValue($name) } finally { $key.Close() }
+            if ($state -is [byte[]] -and $state.Length -gt 0 -and ($state[0] -band 1)) { exit 0 }
+        }
+    } catch {
+        # A missing or inaccessible Task Manager marker leaves Run effective.
     }
     [Console]::Write($cmd)
     exit 0
@@ -37,9 +41,9 @@ if ($env:M_ACTION -eq 'write') {
     $key = $hk.CreateSubKey($run)
     $key.SetValue($name, $env:M_VALUE, 'String')
     $key.Close()
+    $key = $hk.OpenSubKey($approved, $true)
+    if ($null -ne $key) { $key.DeleteValue($name, $false); $key.Close() }
 } elseif ($env:M_ACTION -eq 'remove') {
     $key = $hk.OpenSubKey($run, $true)
     if ($null -ne $key) { $key.DeleteValue($name, $false); $key.Close() }
 } else { exit 2 }
-$key = $hk.OpenSubKey($approved, $true)
-if ($null -ne $key) { $key.DeleteValue($name, $false); $key.Close() }
