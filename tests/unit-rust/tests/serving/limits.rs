@@ -89,6 +89,9 @@ fn this_computer_is_loopback_or_its_own_address() {
         ("127.0.0.9", "127.0.0.1", true),
         ("::1", "::1", true),
         ("192.168.1.5", "192.168.1.5", true),
+        ("::ffff:127.0.0.9", "127.0.0.1", true),
+        ("192.168.1.5", "::ffff:192.168.1.5", true),
+        ("::ffff:192.168.1.5", "192.168.1.5", true),
         ("192.168.1.6", "192.168.1.5", false),
     ] {
         let here = from_here(peer.parse().unwrap(), local.parse().unwrap());

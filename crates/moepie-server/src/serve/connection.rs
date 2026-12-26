@@ -57,7 +57,8 @@ impl Connection {
 /// Loopback, or this computer calling one of its own addresses, which never
 /// leaves the machine.
 pub fn from_here(peer: IpAddr, local: IpAddr) -> bool {
-    peer.is_loopback() || peer == local
+    let peer = peer.to_canonical();
+    peer.is_loopback() || peer == local.to_canonical()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
