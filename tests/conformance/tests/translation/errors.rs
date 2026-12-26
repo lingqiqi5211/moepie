@@ -117,7 +117,9 @@ pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) 
             ));
         }
     }
-    let too_long = json!({"type":"error","message":"a".repeat(8193)});
+    let prefix = "upstream did not stream: ";
+    let too_long =
+        json!({"type":"error","message":format!("{prefix}{}", "a".repeat(8193 - prefix.len()))});
     let r = send(
         g,
         up,
@@ -137,7 +139,7 @@ pub(super) async fn exercise(g: &Gateway, up: &mut Upstream, cases: &mut Cases) 
     for stream in [false, true] {
         // Start the message with the configured test key and run well past
         // the 64 KiB inspection window in one JSON value or SSE data line.
-        let message = format!("chat-key {}", "privateXYZ".repeat(9000));
+        let message = format!("chat-key {prefix}{}", "privateXYZ".repeat(9000));
         let payload = json!({"error":{"message":message}});
         let (mime, body) = if stream {
             (sse, format!("data: {payload}\n\n"))
