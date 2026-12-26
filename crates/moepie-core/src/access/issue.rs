@@ -39,7 +39,7 @@ impl KeyStore {
         let mut r = Record::new(&label, NewKey::Generated)?;
         r.key.models = scope::clean(&input.models)?;
         r.key.accounts = input.accounts.0;
-        self.change(None, |records| {
+        self.insert(|records| {
             prune(records, now);
             if let Some(who) = by {
                 let issuer = issuer(records, who, now)?;

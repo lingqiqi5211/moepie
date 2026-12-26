@@ -1,5 +1,5 @@
 //! Never authenticate from a backup. A previous revision may still contain a
-//! revoked key. Only explicit creation may start from an absent file.
+//! revoked key. Only creation and insertion may start from an absent file.
 use super::*;
 use crate::providers::{ProviderError, store as files};
 use sha2::{Digest, Sha256};
@@ -16,6 +16,16 @@ struct Document {
     version: u64,
     generation: String,
     keys: Vec<Record>,
+}
+
+impl Document {
+    fn empty() -> Self {
+        Self {
+            version: 1,
+            generation: String::new(),
+            keys: vec![],
+        }
+    }
 }
 
 pub(super) mod expiry {
@@ -170,12 +180,7 @@ impl KeyStore {
             Err(e) => return Err(e),
             Ok(_) => return Err(Error::Exists),
         }
-        let doc = Document {
-            version: 1,
-            generation: String::new(),
-            keys: vec![],
-        };
-        save(&path, None, doc)?;
+        save(&path, None, Document::empty())?;
         Ok(Self::new(path))
     }
 
@@ -202,16 +207,36 @@ impl KeyStore {
         expected: Option<&str>,
         edit: impl FnOnce(&mut Vec<Record>) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        self.update(expected, false, edit)
+    }
+
+    pub(super) fn insert<T>(
+        &self,
+        edit: impl FnOnce(&mut Vec<Record>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.update(None, true, edit)
+    }
+
+    fn update<T>(
+        &self,
+        expected: Option<&str>,
+        create: bool,
+        edit: impl FnOnce(&mut Vec<Record>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let path = self.target()?;
         let _lock = files::lock(&path).map_err(io)?;
-        let (mut doc, bytes) = load(&path)?;
-        if expected.is_some_and(|v| v != revision(&bytes)) {
+        let (mut doc, bytes) = match load(&path) {
+            Ok((doc, bytes)) => (doc, Some(bytes)),
+            Err(Error::Missing) if create => (Document::empty(), None),
+            Err(e) => return Err(e),
+        };
+        if expected.is_some_and(|v| bytes.as_deref().is_none_or(|b| v != revision(b))) {
             return Err(Error::Conflict);
         }
         let before = serde_json::to_vec(&doc).map_err(|_| Error::Invalid("document"))?;
         let result = edit(&mut doc.keys)?;
         if serde_json::to_vec(&doc).map_err(|_| Error::Invalid("document"))? != before {
-            save(&path, Some(&bytes), doc)?;
+            save(&path, bytes.as_deref(), doc)?;
             self.edits.fetch_add(1, Ordering::Release);
         }
         Ok(result)

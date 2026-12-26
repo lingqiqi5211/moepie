@@ -277,7 +277,7 @@ impl KeyStore {
 
     pub fn add(&self, label: &str, kind: NewKey<'_>) -> Result<Credential, Error> {
         let record = Record::new(label, kind)?;
-        self.change(None, |records| {
+        self.insert(|records| {
             if identity::find(records, &record.secret).is_some() {
                 return Err(Error::Invalid("duplicate"));
             }

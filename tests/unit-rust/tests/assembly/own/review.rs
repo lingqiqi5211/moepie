@@ -124,3 +124,42 @@ async fn endpoint_read_errors() {
     }
     s.end().await;
 }
+
+#[tokio::test]
+async fn first_issue_only_when_missing() {
+    let h = TestSandbox::new();
+    Inputs::initialize(h.home(), Default::default()).unwrap();
+    let path = h.home().join("v2").join(access::FILE_NAME);
+    let s = TestServer::start(&h, environment()).await;
+    assert!(!path.exists());
+    let issue = || {
+        s.request(Method::POST, "/v1/magpie/keys")
+            .json(&json!({"ttl":300}))
+    };
+    let first = reply(issue(), 201).await;
+    assert_eq!(s.control.keys().list().unwrap().keys[0].id, first["id"]);
+    std::fs::write(&path, b"broken").unwrap();
+    assert!(!issue().send().await.unwrap().status().is_success());
+    assert_eq!(std::fs::read(&path).unwrap(), b"broken");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    expect(issue(), 503).await;
+    assert!(path.is_dir());
+    s.end().await;
+}
+
+#[test]
+fn first_cli_add_is_atomic() {
+    let h = TestSandbox::new();
+    let store = KeyStore::new(h.path(access::FILE_NAME));
+    std::thread::scope(|scope| {
+        for label in ["first", "second"] {
+            let store = store.clone();
+            scope.spawn(move || store.add(label, NewKey::Generated).unwrap());
+        }
+    });
+    let list = store.list().unwrap();
+    assert_eq!(list.keys.len(), 2);
+    assert_ne!(list.keys[0].id, list.keys[1].id);
+    assert!(h.path("gateway-keys.json.bak").is_file());
+}
