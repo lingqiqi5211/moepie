@@ -35,6 +35,8 @@ mod lineage;
 pub mod live;
 mod messages;
 #[doc(hidden)]
+pub mod ollama;
+#[doc(hidden)]
 pub mod own;
 #[doc(hidden)]
 pub mod plan;

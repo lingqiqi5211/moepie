@@ -3,6 +3,8 @@ pub mod groups;
 mod keys_page;
 #[path = "own/ledger.rs"]
 mod ledger;
+#[path = "own/ollama_cases.rs"]
+mod ollama_cases;
 #[path = "own/reference.rs"]
 mod reference;
 #[path = "own/visibility.rs"]
