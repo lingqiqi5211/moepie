@@ -1,0 +1,140 @@
+//! A snapshot belongs to this model, credential and outbound API only.
+use super::*;
+use crate::{
+    plan::{Candidate, Credential},
+    retry::{self, Fact, Route, RouteRequest},
+};
+use moepie_protocol::vendor::Vendor;
+use serde_json::value::RawValue;
+use std::collections::BTreeMap;
+
+pub(crate) fn route(c: &Candidate, wire: Protocol) -> Route<'_> {
+    Route {
+        provider: &c.provider.id,
+        model: &c.row.member.model,
+        wire,
+        account: match &c.credential {
+            Credential::Account { id, .. } => Some(id),
+            _ => None,
+        },
+    }
+}
+
+pub(super) fn snapshot<'a>(
+    g: &Gateway,
+    model: &'a Model,
+    ask: &Ask<'_>,
+    opts: &Options<'_>,
+) -> Option<(Endpoint<'a>, Encoding<'a>)> {
+    let now = g.services().clock.now().as_millisecond();
+    let table = g.listener.retry.lock().unwrap();
+    let usable = |wire| {
+        let facts = table.known(route(opts.candidate, wire), now);
+        !facts
+            .iter()
+            .any(|f| matches!(f, Fact::Endpoint | Fact::NoChannel))
+    };
+    let e = endpoint(model, ask, usable)?;
+    let alternate = select(model, ask.protocol, |wire| wire != e.dest && usable(wire)).is_some();
+    let known = table.known(route(opts.candidate, e.dest), now);
+    let encoding = Encoding {
+        rules: e.rules,
+        known,
+        alternate,
+        ir: None,
+        before_adaptive: None,
+        filled: None,
+        translated: false,
+        // Zen's encoder owns its output policy, including Chat's final cap.
+        output: if e.rules.is_zen_free(e.url.path(), opts.zen.zero_cost) {
+            0
+        } else {
+            opts.output
+        },
+        vendor: Vendor::from_host(e.url.host_str().unwrap_or_default()),
+    };
+    Some((e, encoding))
+}
+
+pub(crate) struct Encoding<'a> {
+    pub rules: Rules<'a>,
+    pub vendor: Vendor,
+    pub known: Vec<Fact>,
+    pub alternate: bool,
+    pub ir: Option<RouteRequest>,
+    pub before_adaptive: Option<Vec<u8>>,
+    pub filled: Option<&'static str>,
+    pub translated: bool,
+    output: u64,
+}
+
+// Inspect only the top-level keys, never materialize the history to find a fill.
+fn output_field(body: &[u8]) -> Option<&'static str> {
+    let map: BTreeMap<String, &RawValue> = serde_json::from_slice(body).ok()?;
+    ["max_tokens", "max_completion_tokens", "max_output_tokens"]
+        .into_iter()
+        .find(|k| map.contains_key(*k))
+}
+impl Encoding<'_> {
+    pub fn normalize(&mut self, wire: Protocol, payload: Vec<u8>, opts: &Options<'_>) -> Vec<u8> {
+        self.before_adaptive = (wire == Protocol::Messages
+            && payload.windows(10).any(|s| s == b"\"thinking\""))
+        .then(|| payload.clone());
+        let can_fill = self.output > 0
+            && matches!(wire, Protocol::Chat | Protocol::Responses)
+            && (self.translated || self.vendor == Vendor::DeepSeek)
+            && output_field(&payload).is_none();
+        let output = (self.output > 0 && !(can_fill && self.known.contains(&Fact::Filled)))
+            .then_some(self.output);
+        let body = self.rules.body(
+            wire,
+            payload,
+            moepie_protocol::quirks::Options {
+                output,
+                translated: self.translated,
+                pin_upstream: opts.candidate.provider.options.pin_upstream,
+                ..Default::default()
+            },
+        );
+        self.filled = if can_fill { output_field(&body) } else { None };
+        body
+    }
+    pub fn encode_again(
+        &mut self,
+        wire: Protocol,
+        opts: &Options<'_>,
+        client: Protocol,
+    ) -> Option<Vec<u8>> {
+        let ir = &self.ir.as_ref()?.0;
+        let payload = request::encode_for(ir, wire, self.rules);
+        let body = self.normalize(wire, payload, opts);
+        opts.extra(body, client).ok()
+    }
+    pub(super) fn before_translation(
+        &mut self,
+        ir: moepie_protocol::ir::Request,
+    ) -> moepie_protocol::ir::Request {
+        self.translated = true;
+        let mut req = RouteRequest(ir);
+        if self.known.contains(&Fact::Forced) {
+            retry::unforce(&mut req);
+        }
+        req.0
+    }
+    pub(super) fn translate(
+        &mut self,
+        mut ir: moepie_protocol::ir::Request,
+        dest: Protocol,
+        vertex: bool,
+    ) -> (Vec<u8>, Tools) {
+        let bytes = request::encode_for(&ir, dest, self.rules);
+        let tools = Tools::Cross(
+            Names::from_tools(&ir.tools),
+            std::mem::take(&mut ir.aliases),
+        );
+        if vertex || ir.choice.is_some() {
+            self.ir = Some(RouteRequest(ir));
+        }
+        (bytes, tools)
+    }
+}

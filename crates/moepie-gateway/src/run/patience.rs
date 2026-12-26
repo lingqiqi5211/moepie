@@ -33,6 +33,9 @@ impl Patience {
             });
         }
     }
+    pub fn solo(&self) -> bool {
+        self.busy.is_empty() && self.exhausted.is_none()
+    }
     pub fn spent(&self, c: &Candidate) -> bool {
         !self.overloads.is_empty()
             && self

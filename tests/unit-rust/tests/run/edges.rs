@@ -114,7 +114,7 @@ async fn exhausted_overload_is_not_sent_twice() {
 async fn region_is_retried_once_then_bypasses_the_member() {
     let r = Rig::new(&[REGION, REGION, OK]).await;
     assert_eq!(r.post(CHAT, request("team")).await.status(), 200);
-    assert_eq!(r.keys(), ["a1", "a1", "b1"]);
+    assert_eq!(r.keys(), ["a1", "a2", "b1"]);
     assert!(!r.resting(0));
     let t = route(&r);
     assert_eq!(

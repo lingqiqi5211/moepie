@@ -1,0 +1,327 @@
+//! Real gateways and ephemeral upstreams. Passing retries own the final short
+//! delay. Multiple busy peers and overload cooldowns belong to Patience.
+use super::*;
+use rusqlite::Connection;
+
+const CAP: Step = (
+    400,
+    r#"{"error":{"message":"max_tokens limit 512"},"usage":{"prompt_tokens":11,"completion_tokens":3}}"#,
+);
+const SHORT: Step = (503, "temporary failure");
+const RATE: Step = (429, "short rate limit");
+const STORE: Step = (400, "Unsupported parameter: store");
+
+fn clients(model: &str) -> [(String, Value); 4] {
+    let mut chat = request(model);
+    chat["max_tokens"] = 4096.into();
+    [
+        (CHAT.into(), chat.clone()),
+        ("/v1/messages".into(), chat),
+        (
+            "/v1/responses".into(),
+            json!({"model":model,"input":"say hi","max_output_tokens":4096}),
+        ),
+        (
+            format!("/v1beta/models/{model}:generateContent"),
+            json!({"contents":[{"role":"user","parts":[{"text":"say hi"}]}],"generationConfig":{"maxOutputTokens":4096}}),
+        ),
+    ]
+}
+
+async fn metered(steps: &[Step]) -> Rig {
+    Rig::configured(
+        steps,
+        |p| {
+            for provider in p {
+                provider.billing.insert(
+                    "budgets".into(),
+                    serde_json::value::to_raw_value(&json!([{"period":"day","usd":1000}])).unwrap(),
+                );
+                provider.routing.insert(
+                    "maxConcurrency".into(),
+                    serde_json::value::to_raw_value(&1).unwrap(),
+                );
+            }
+        },
+        true,
+    )
+    .await
+}
+
+async fn check_bill(r: &Rig, statuses: &[i64], paid: usize) {
+    r.idle();
+    r.gateway.services().shutdown().await.unwrap();
+    let db = Connection::open(r.home.path("usage.sqlite3")).unwrap();
+    assert_eq!(ledger::holds(&db), 0);
+    let ledger = SqliteLedger::open(r.home.home()).unwrap();
+    let rows = ledger
+        .requests(&Default::default(), &Default::default())
+        .unwrap()
+        .items;
+    assert_eq!(rows.len(), paid + 1);
+    let last = ledger.request((paid + 1) as i64).unwrap().unwrap().record;
+    assert!(!last.handed_on);
+    assert_eq!(last.status, *statuses.last().unwrap());
+    assert_eq!(last.tries as usize, statuses.len());
+    assert_eq!(
+        last.attempts
+            .iter()
+            .map(|a| i64::from(a.status.unwrap()))
+            .collect::<Vec<_>>(),
+        statuses
+    );
+    for row in rows.iter().filter(|x| x.record.handed_on) {
+        assert_eq!(row.record.route_id, last.route_id);
+        assert_eq!(
+            (row.record.input, row.record.output, row.record.tries),
+            (11, 3, 1)
+        );
+    }
+    ledger.close().unwrap();
+}
+
+#[tokio::test]
+async fn four_entries_pay_each_refusal_and_rewrite_before_switching() {
+    for (path, body) in clients("team") {
+        let r = metered(&[CAP, OK]).await;
+        let reply = r.post(&path, body).await;
+        assert_eq!(reply.status(), 200, "{path}");
+        assert!(reply.text().await.unwrap().contains("ok"));
+        assert_eq!(r.keys(), ["a1", "a1"], "{path}");
+        assert_eq!(r.seen.lock().unwrap()[1].1["max_tokens"], 512);
+        check_bill(&r, &[400, 200], 1).await;
+    }
+}
+
+#[tokio::test]
+async fn four_entries_exhaust_the_edit_then_switch_or_return_the_last_error() {
+    for (model, switch) in [("team", true), ("b/m", false)] {
+        for (path, body) in clients(model) {
+            let r = metered(&[CAP, DENY, OK]).await;
+            let reply = r.post(&path, body).await;
+            assert_eq!(
+                reply.status(),
+                if switch { 200 } else { 403 },
+                "{path} {:?}",
+                r.keys()
+            );
+            let data = reply.text().await.unwrap();
+            assert!(
+                data.contains(if switch { "ok" } else { "forbidden" }),
+                "{path} {data}"
+            );
+            assert_eq!(r.seen.lock().unwrap()[1].1["max_tokens"], 512);
+            if switch {
+                assert_eq!(r.keys(), ["a1", "a1", "a2"]);
+                check_bill(&r, &[400, 403, 200], 1).await;
+            } else {
+                assert_eq!(r.keys(), ["b1", "b1"]);
+                check_bill(&r, &[400, 403], 1).await;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn tools_trial_is_fresh_on_each_account() {
+    let tools = (
+        400,
+        "tools with reasoning_effort are not supported, set reasoning_effort to 'none'",
+    );
+    let r = metered(&[tools, DENY, tools, OK]).await;
+    let mut body = request("a/m");
+    body["tools"] =
+        json!([{"type":"function","function":{"name":"ping","parameters":{"type":"object"}}}]);
+    body["reasoning_effort"] = "high".into();
+    let reply = r.post(CHAT, body).await;
+    assert_eq!(reply.status(), 200, "{:?}", r.keys());
+    reply.bytes().await.unwrap();
+    assert_eq!(r.keys(), ["a1", "a1", "a2", "a2"]);
+    assert_eq!(
+        r.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, body)| body["reasoning_effort"].clone())
+            .collect::<Vec<_>>(),
+        ["high", "none", "high", "none"]
+    );
+    check_bill(&r, &[400, 403, 400, 200], 0).await;
+}
+
+#[tokio::test]
+async fn rejected_tools_trial_returns_first_error_and_prevents_a_new_trial() {
+    let tools = (
+        400,
+        "tools with reasoning_effort are not supported, set reasoning_effort to 'none'",
+    );
+    let levels = (400, "reasoning_effort must be one of: low, medium, high");
+    let r = Rig::new(&[tools, levels, tools, OK]).await;
+    let mut body = request("b/m");
+    body["tools"] =
+        json!([{"type":"function","function":{"name":"ping","parameters":{"type":"object"}}}]);
+    body["reasoning_effort"] = "high".into();
+    for _ in 0..2 {
+        let reply = r.post(CHAT, body.clone()).await;
+        assert_eq!(reply.status(), 400);
+        let raw = reply.text().await.unwrap();
+        assert!(raw.contains("tools with reasoning_effort"), "{raw}");
+        assert!(!raw.contains(levels.1));
+    }
+    assert_eq!(r.keys(), ["b1"; 3]);
+    let seen = r.seen.lock().unwrap();
+    assert_eq!(seen[1].1["reasoning_effort"], "none");
+    assert_eq!(seen[2].1["reasoning_effort"], "high");
+}
+
+#[tokio::test]
+async fn commit_optional_fields_only_on_complete_delivery() {
+    for second in [OK, DENY] {
+        let r = Rig::new(&[STORE, second, OK]).await;
+        let mut body = request("b/m");
+        body["store"] = true.into();
+        for code in [second.0, 200] {
+            let reply = r.post(CHAT, body.clone()).await;
+            assert_eq!(reply.status(), code);
+            reply.bytes().await.unwrap();
+        }
+        let seen = r.seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert!(seen[1].1.get("store").is_none());
+        assert_eq!(seen[2].1.get("store").is_none(), second == OK);
+    }
+}
+
+pub(super) async fn delayed(r: &Rig, body: Value, waits: &[(usize, u64)]) -> reqwest::Response {
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let watchdog = tokio::task::spawn_blocking(move || gate.recv_timeout(Duration::from_secs(20)));
+    tokio::time::pause();
+    let driver = async {
+        for &(count, seconds) in waits {
+            while r.keys().len() < count
+                || r.gateway.admission().lanes().values().any(|l| l.busy > 0)
+            {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::advance(Duration::from_millis(seconds * 1000 - 1)).await;
+            assert_eq!(r.keys().len(), count);
+            tokio::time::advance(Duration::from_millis(3)).await;
+        }
+    };
+    let response = tokio::select! {
+        _=watchdog=>panic!("delay stalled at {:?}",r.keys()),
+        result=async {tokio::join!(r.post(CHAT,body),driver)}=>result.0,
+    };
+    tokio::time::resume();
+    drop(release);
+    response
+}
+
+#[tokio::test]
+async fn room_survives_a_delay_only_for_its_owner() {
+    let room = (
+        400,
+        "maximum context length is 32768 tokens and your prompt contains at least 769 input tokens",
+    );
+    let r = Rig::new(&[room, SHORT, OK]).await;
+    let mut body = request("b/m");
+    body["max_tokens"] = 64000.into();
+    assert_eq!(delayed(&r, body.clone(), &[(2, 1)]).await.status(), 200);
+    assert_eq!(r.keys(), ["b1"; 3]);
+    assert_eq!(r.seen.lock().unwrap()[2].1["max_tokens"], 31999);
+    let r = Rig::new(&[room, DENY, OK]).await;
+    body["model"] = "a/m".into();
+    assert_eq!(r.post(CHAT, body).await.status(), 200);
+    assert_eq!(r.keys(), ["a1", "a1", "a2"]);
+    assert_eq!(r.seen.lock().unwrap()[2].1["max_tokens"], 64000);
+}
+
+#[tokio::test]
+async fn translated_choice_replays_the_accepted_cap() {
+    let r = Rig::new(&[
+        CAP,
+        (400, "tool_choice type tool and any are not supported"),
+        OK,
+        OK,
+    ])
+    .await;
+    let mut body = request("b/m");
+    body["max_tokens"] = 4096.into();
+    body["tools"] = json!([{"name":"ping","input_schema":{"type":"object"}}]);
+    body["tool_choice"] = json!({"type":"any"});
+    for _ in 0..2 {
+        let reply = r.post("/v1/messages", body.clone()).await;
+        assert_eq!(reply.status(), 200, "{:?}", r.keys());
+        reply.bytes().await.unwrap();
+    }
+    let seen = r.seen.lock().unwrap();
+    assert_eq!(seen.len(), 4);
+    assert_eq!(seen[1].1["tool_choice"], "required");
+    for (_, s) in &seen[2..] {
+        assert_ne!(s["tool_choice"], "required");
+        assert_eq!(s["max_tokens"], 512);
+    }
+}
+
+#[tokio::test]
+async fn refused_channel_uses_the_other_api_without_switching_account() {
+    for refusal in [
+        (400, "not a chat model, use /v1/responses"),
+        (503, "no available channel"),
+    ] {
+        let response = (
+            200,
+            r#"{"id":"resp_test","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}"#,
+        );
+        let r = Rig::configured(
+            &[refusal, response, response],
+            |p| p[0].endpoints.responses = p[0].endpoints.chat.clone(),
+            false,
+        )
+        .await;
+        for _ in 0..2 {
+            let reply = r.post(CHAT, request("a/m")).await;
+            assert_eq!(reply.status(), 200, "{refusal:?} {:?}", r.keys());
+            assert!(reply.text().await.unwrap().contains("ok"));
+        }
+        assert_eq!(r.keys(), ["a1"; 3]);
+        let seen = r.seen.lock().unwrap();
+        assert!(seen[0].1.get("messages").is_some());
+        assert!(seen[1..].iter().all(|(_, v)| v.get("input").is_some()));
+    }
+}
+
+#[tokio::test]
+async fn edits_do_not_leak_to_the_next_account_or_delayed_visit() {
+    let mut body = request("a/m");
+    body["store"] = true.into();
+    let r = Rig::new(&[STORE, DENY, OK]).await;
+    assert_eq!(r.post(CHAT, body.clone()).await.status(), 200);
+    assert_eq!(r.keys(), ["a1", "a1", "a2"]);
+    assert_eq!(r.seen.lock().unwrap()[2].1["store"], true);
+    body["model"] = "b/m".into();
+    let r = Rig::new(&[STORE, SHORT, OK]).await;
+    assert_eq!(delayed(&r, body, &[(2, 1)]).await.status(), 200);
+    assert_eq!(r.keys(), ["b1"; 3]);
+    let seen = r.seen.lock().unwrap();
+    assert_eq!(seen[2].1["store"], true);
+    assert!(seen[1].1.get("store").is_none());
+}
+
+#[tokio::test]
+async fn last_lane_delays_are_bounded_even_when_patience_is_off() {
+    for (step, tries) in [(SHORT, 3), (RATE, 4), (REGION, 2)] {
+        let r = Rig::configured(&[step; 5], |p| p[1].options.patience_seconds = -1, false).await;
+        let waits: &[(usize, u64)] = if step == RATE {
+            &[(1, 2), (2, 2), (3, 2)]
+        } else if step == SHORT {
+            &[(1, 1), (2, 2)]
+        } else {
+            &[(1, 1)]
+        };
+        let reply = delayed(&r, request("b/m"), waits).await;
+        assert_eq!(reply.status(), step.0);
+        assert_eq!(r.keys(), vec!["b1"; tries]);
+        r.idle();
+    }
+}

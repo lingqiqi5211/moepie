@@ -96,10 +96,13 @@ pub fn endpoint(err: Refusal<'_>, alternate: bool) -> Option<Fact> {
     if !alternate || !matches!(err.status, 404 | 503) {
         return None;
     }
-    err.parse().endpoint()
+    err.parse().channel()
 }
 impl Parsed {
-    fn endpoint(&self) -> Option<Fact> {
+    pub(crate) fn channel(&self) -> Option<Fact> {
+        if !matches!(self.status, 404 | 503) {
+            return None;
+        }
         let parsed = self;
         let s = parsed.text.to_ascii_lowercase();
         if ["no available channel", "无可用渠道", "没有可用渠道"]
@@ -244,6 +247,13 @@ pub fn prepare<'a>(
 }
 
 impl Budget {
+    pub(crate) fn returning(room: Option<u64>, plain: bool) -> Self {
+        Self {
+            room: room.is_some(),
+            plain,
+            ..Self::default()
+        }
+    }
     pub fn attempts(self) -> u8 {
         self.tries
     }

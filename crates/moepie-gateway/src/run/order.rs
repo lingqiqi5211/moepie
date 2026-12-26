@@ -22,6 +22,7 @@ pub(super) struct Order {
     signatures: HashMap<Fingerprint, (String, Option<Rest>)>,
     held: Option<(u16, String)>,
     earliest: Option<Rest>,
+    pub passing: passing::Passing,
     pub patience: patience::Patience,
     kept: bool,
     refusals: u32,
@@ -171,6 +172,15 @@ impl Order {
         }
         true
     }
+    pub fn first_region(&mut self, c: &Candidate) -> bool {
+        if self.regional.insert(member(c)) {
+            return true;
+        }
+        self.drop_where(|x| {
+            x.provider.id == c.provider.id && x.row.member.model == c.row.member.model
+        });
+        false
+    }
     pub fn kept(&mut self, r: &Request, c: &Candidate, f: &Failure) -> bool {
         let kept = r
             .plan
@@ -239,13 +249,7 @@ impl Order {
             Reason::Zdr => self.drop_where(mate),
             Reason::Shape => (),
             Reason::Protection => self.drop_where(|x| x.provider.id == c.provider.id),
-            Reason::Region => {
-                if self.regional.insert(key) {
-                    self.queue.push_front(c.clone())
-                } else {
-                    self.drop_where(mate)
-                }
-            }
+            Reason::Region if !f.repeat => (),
             Reason::Overflow => {
                 let bytes = f.status == 413;
                 self.drop_where(|x| {

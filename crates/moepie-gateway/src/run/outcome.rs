@@ -13,6 +13,9 @@ pub(super) struct Failure {
     pub delay: Option<Duration>,
     pub retryable: bool,
     pub empty: bool,
+    pub in_band: bool,
+    pub alternate: bool,
+    pub account_refused: bool,
     pub repeat: bool,
     pub rested: bool,
     pub busy: bool,
@@ -30,6 +33,9 @@ impl Failure {
             headers: Default::default(),
             retryable: true,
             empty: false,
+            in_band: false,
+            alternate: false,
+            account_refused: false,
             repeat: false,
             rested: false,
             busy: false,
@@ -88,6 +94,7 @@ impl Request {
             reply.extensions_mut().insert(stream::InBand);
         }
         let mut problem = Failure::new(reply);
+        problem.in_band = f.kind == Failed::StreamError;
         problem.empty = f.kind == Failed::Empty;
         problem.status = f.effective_status;
         problem.reason = match f.kind {
@@ -171,7 +178,8 @@ impl Request {
     ) -> Failure {
         let now = self.now();
         let t = self.outage_target(c, vendor);
-        let opts = self.options(c);
+        let mut opts = self.options(c);
+        opts.again = order.passing.again;
         self.g.services().with(|table, _| {
             if f.reason == Reason::Slow {
                 f.rested = table.slow_start(t, now, &opts).is_some();
@@ -195,19 +203,17 @@ impl Request {
             if !matches!(d.reason, Reason::Protection | Reason::Prompt) {
                 f.delay = d.passing;
             }
+            if d.reason == Reason::Overloaded {
+                order.patience.overload(c);
+            }
             if order.alike(c, &d, now, table) {
                 f.reason = Reason::Prompt;
                 f.delay = None;
                 return;
             }
-            if d.reason == Reason::Overloaded {
-                order.patience.overload(c);
-            }
+            f.retryable |= f.account_refused;
             f.busy = d.busy;
-            if f.delay
-                .is_some_and(|delay| !alive.too_quiet(client, Instant::now() + delay))
-                && order.kept(self, c, &f)
-            {
+            if order.pass(self, c, &f, (alive, client)) {
                 f.repeat = true;
                 return;
             }

@@ -10,7 +10,10 @@ use axum::{
 use moepie_core::providers::{Model, Provider};
 use moepie_protocol::{Protocol, quirks::Rules, request, textcalls::Names};
 
+mod route;
+pub(super) use route::route;
 pub(super) struct Prepared<'a> {
+    pub encoding: route::Encoding<'a>,
     pub backend: Backend,
     pub body: Bytes,
     pub delta: Option<Bytes>,
@@ -35,6 +38,7 @@ impl Delivery<'_> {
 fn select<'a>(
     model: &'a moepie_core::providers::Model,
     client: Protocol,
+    usable: impl Fn(Protocol) -> bool,
 ) -> Option<(Protocol, &'a reqwest::Url, Rules<'a>)> {
     use Protocol::{Chat, Gemini, Messages, Responses};
     let p = &model.provider;
@@ -52,6 +56,7 @@ fn select<'a>(
     };
     [preferred, Chat, Responses, Messages, Gemini]
         .into_iter()
+        .filter(|wire| usable(*wire))
         .find_map(|wire| {
             let url = match wire {
                 Chat => &p.chat,
@@ -76,7 +81,11 @@ struct Endpoint<'a> {
     rules: Rules<'a>,
 }
 
-fn endpoint<'a>(model: &'a Model, ask: &Ask<'_>) -> Option<Endpoint<'a>> {
+fn endpoint<'a>(
+    model: &'a Model,
+    ask: &Ask<'_>,
+    usable: impl Fn(Protocol) -> bool,
+) -> Option<Endpoint<'a>> {
     let (client, stream, body) = (ask.protocol, ask.stream, ask.body);
     let provider = &model.provider;
     // generateContent assembles an upstream stream. Prefer the normal
@@ -87,7 +96,7 @@ fn endpoint<'a>(model: &'a Model, ask: &Ask<'_>) -> Option<Endpoint<'a>> {
         } else {
             client
         };
-    let (dest, url, rules) = select(model, preferred)?;
+    let (dest, url, rules) = select(model, preferred, usable)?;
     let rules = if dest == Protocol::Messages {
         rules.messages_endpoint(
             provider.chat.as_ref().and_then(|u| u.host_str()),
@@ -107,6 +116,7 @@ fn endpoint<'a>(model: &'a Model, ask: &Ask<'_>) -> Option<Endpoint<'a>> {
 pub(super) struct Options<'a> {
     pub candidate: &'a crate::plan::Candidate,
     pub session: &'a crate::session::Session,
+    pub output: u64,
     pub supports_high: bool,
     pub effort: String,
     pub cache: Option<String>,
@@ -152,6 +162,7 @@ fn rewrite(
     e: &Endpoint<'_>,
     ask: &Ask<'_>,
     opts: &Options<'_>,
+    encoding: &mut route::Encoding<'_>,
     zen_ctx: Option<&moepie_protocol::quirks::zen_free::RequestContext<'_>>,
 ) -> Result<
     (
@@ -226,6 +237,7 @@ fn rewrite(
         if matches!(dest, Protocol::Chat | Protocol::Responses) && ir.cache_key.is_none() {
             ir.cache_key.clone_from(&opts.cache);
         }
+        let mut ir = encoding.before_translation(ir);
         let zen_events = if let Some(ctx) = zen_ctx {
             // One name can only be offered, and answered to, once.
             let mut names = std::collections::HashSet::new();
@@ -243,11 +255,8 @@ fn rewrite(
             rules.prepare(&mut ir, dest);
             None
         };
-        (
-            request::encode_for(&ir, dest, rules),
-            crate::translate::Tools::Cross(Names::from_tools(&ir.tools), ir.aliases),
-            zen_events,
-        )
+        let (bytes, tools) = encoding.translate(ir, dest, opts.candidate.provider.is_vertex());
+        (bytes, tools, zen_events)
     };
 
     // Construct a fresh request. Neither gateway credentials nor auxiliary
@@ -257,15 +266,7 @@ fn rewrite(
     } else {
         payload
     };
-    let payload = rules.body(
-        dest,
-        payload,
-        moepie_protocol::quirks::Options {
-            translated: !native_request,
-            pin_upstream: opts.candidate.provider.options.pin_upstream,
-            ..Default::default()
-        },
-    );
+    let payload = encoding.normalize(dest, payload, opts);
     Ok((payload, tools, zen_events))
 }
 
@@ -384,7 +385,7 @@ pub(super) fn prepare<'a>(
     pending: Option<Pending>,
     opts: Options<'_>,
 ) -> Result<Prepared<'a>, Box<Response>> {
-    let e = endpoint(model, ask).ok_or_else(|| {
+    let (e, mut encoding) = route::snapshot(g, model, ask, &opts).ok_or_else(|| {
         Box::new(crate::failure(
             StatusCode::BAD_GATEWAY,
             "no configured endpoint",
@@ -397,7 +398,7 @@ pub(super) fn prepare<'a>(
     }
     let now = g.services().clock.now();
     let zen_ctx = zen_free.then(|| crate::zen_free::context(e.url.path(), &opts.zen, now));
-    let (payload, tools, zen_events) = rewrite(&e, ask, &opts, zen_ctx.as_ref())?;
+    let (payload, tools, zen_events) = rewrite(&e, ask, &opts, &mut encoding, zen_ctx.as_ref())?;
     let payload = opts.extra(payload, ask.protocol)?;
     let provider = &model.provider;
     let dest = e.dest;
@@ -431,6 +432,7 @@ pub(super) fn prepare<'a>(
     let repairs = e.rules.repairs(dest, &payload);
     let now_ms = now.as_millisecond().max(0) as u64;
     Ok(Prepared {
+        encoding,
         backend: backend(
             g,
             &e,

@@ -35,6 +35,8 @@ mod ledger;
 mod memory;
 #[path = "run/parity.rs"]
 mod parity;
+#[path = "run/passing.rs"]
+mod passing;
 #[path = "run/patience.rs"]
 mod patience;
 #[path = "run/review.rs"]
@@ -152,7 +154,9 @@ fn reply((code, text): Step) -> Response {
     if code == 503 && text == "busy for nine" {
         r.headers_mut().insert("retry-after", 9.into());
     }
-    if code == 429 && text != "slow down" {
+    if text == "short rate limit" {
+        r.headers_mut().insert("retry-after", 2.into());
+    } else if code == 429 && text != "slow down" {
         r.headers_mut().insert("retry-after", 18000.into());
     }
     r
@@ -434,7 +438,7 @@ async fn safety_prompt_protection_region_and_context_order() {
         (FILTER, vec!["a1", "a2"]),
         (PROMPT, vec!["a1", "b1"]),
         (PROTECT, vec!["a1", "b1"]),
-        (REGION, vec!["a1", "a1"]),
+        (REGION, vec!["a1", "a2"]),
         ((413, "too large"), vec!["a1", "b1"]),
         ((400, "prompt is too long"), vec!["a1", "b1"]),
     ] {

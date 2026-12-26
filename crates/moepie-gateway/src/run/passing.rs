@@ -1,0 +1,194 @@
+//! One visit owns its edits. A delayed return is a fresh visit, retaining
+//! only the outer loop's room and update decisions for this account/model.
+mod edits;
+use super::*;
+use crate::{
+    prepare::{Prepared, route},
+    retry,
+};
+use edits::Edits;
+use moepie_core::providers::Model;
+
+pub(super) struct Lane<'a> {
+    pub c: &'a Candidate,
+    pub ask: &'a Ask<'a>,
+}
+
+pub(super) struct Ready<'a> {
+    pub pass: hold::Passing,
+    pub prepared: Prepared<'a>,
+    pub edits: Edits,
+    pub vendor: Vendor,
+}
+pub(super) enum ResultOf<'a> {
+    Ready(Box<Ready<'a>>),
+    Failed(Box<Failure>),
+    Skip(Response),
+}
+#[derive(Default)]
+pub(super) struct Passing {
+    pub again: u32,
+    plain: Option<(String, String)>,
+    room: Option<((String, String), u64)>,
+}
+fn key(c: &Candidate) -> (String, String) {
+    (c.row.key.clone(), c.row.member.model.clone())
+}
+impl Passing {
+    fn prior(&self, c: &Candidate) -> (Option<u64>, bool) {
+        let same = |k: &(String, String)| k.0 == c.row.key && k.1 == c.row.member.model;
+        (
+            self.room.as_ref().filter(|(k, _)| same(k)).map(|(_, n)| *n),
+            self.plain.as_ref().is_some_and(same),
+        )
+    }
+}
+
+impl Order {
+    // Called after counting overloads and before recording a rest. A retained
+    // conversation may retry once before moving. Other busy peers take turns.
+    pub(super) fn pass(
+        &mut self,
+        call: &Request,
+        c: &Candidate,
+        f: &Failure,
+        guard: (&hold::KeepAlive, Protocol),
+    ) -> bool {
+        let (alive, client) = guard;
+        if f.reason == Reason::Region && !self.first_region(c) {
+            return false;
+        }
+        let Some(delay) = f.delay else { return false };
+        if self.patience.spent(c) || alive.too_quiet(client, Instant::now() + delay) {
+            return false;
+        }
+        if !self.kept(call, c, f) {
+            if !self.last()
+                || !self.patience.solo()
+                || matches!(
+                    f.reason,
+                    Reason::Overloaded
+                        | Reason::Refused
+                        | Reason::Protection
+                        | Reason::Prompt
+                        | Reason::Auth
+                        | Reason::Quota
+                        | Reason::Credit
+                        | Reason::Zdr
+                        | Reason::Overflow
+                )
+            {
+                return false;
+            }
+            self.passing.again += 1;
+        }
+        true
+    }
+}
+
+impl Request {
+    pub(super) fn takes(&self, c: &Candidate) -> bool {
+        if !matches!(c.credential, Credential::Account { .. }) {
+            return true;
+        }
+        // Account effort facts have no wire component. Only the account's
+        // advertised levels and its own refusals constrain this choice.
+        let facts = self
+            .g
+            .listener
+            .retry
+            .lock()
+            .unwrap()
+            .known(route(c, Protocol::Chat), self.now().as_millisecond());
+        retry::learned::takes(&facts, &self.effort(c), None)
+    }
+    async fn resend(
+        &mut self,
+        lane: &Lane<'_>,
+        order: &mut Order,
+        f: Failure,
+    ) -> Result<(), ResultOf<'static>> {
+        self.failed(&f, true);
+        self.hand_over();
+        self.admit(lane.c, lane.ask, order).await.map_err(|reply| {
+            self.skip(lane.c, trace::Skip::Budget);
+            ResultOf::Skip(reply)
+        })
+    }
+    pub(super) async fn exchange<'a>(
+        &mut self,
+        lane: Lane<'_>,
+        model: &'a Model,
+        mut prepared: Prepared<'a>,
+        ctx: (&mut Order, &mut hold::KeepAlive),
+    ) -> ResultOf<'a> {
+        let (order, alive) = ctx;
+        let Lane { c, ask } = lane;
+        let mut edits = Edits::start(self, c, &mut prepared, ask, &order.passing);
+        let mut visited = vec![];
+        loop {
+            let dest = prepared.delivery.dest;
+            let target = prepared.backend.url();
+            let vendor = Vendor::from_host(target.host_str().unwrap_or_default());
+            self.begin(c, &model.upstream, prepared.body.len());
+            let rules = self.rules(
+                c,
+                dest,
+                vendor,
+                wire::HoldTarget {
+                    ask,
+                    last: order.last(),
+                    translated: prepared.delivery.translated(),
+                },
+            );
+            let up = prepared
+                .backend
+                .send(
+                    (&self.g, &self.dispatch(c, rules.first_wait)),
+                    &model.provider,
+                    (prepared.body.clone(), prepared.delta.take()),
+                    (dest == Protocol::Messages).then(|| edits.betas()),
+                )
+                .await;
+            let mut f = match self
+                .receive(up, rules, alive, (&model.provider, ask.protocol))
+                .await
+            {
+                Ok(pass) => {
+                    return ResultOf::Ready(Box::new(Ready {
+                        pass,
+                        prepared,
+                        edits,
+                        vendor,
+                    }));
+                }
+                Err(f) => *f,
+            };
+            if !edits.correct(self, &lane, &mut prepared, (&mut order.passing, &mut f)) {
+                if f.alternate {
+                    visited.push(dest);
+                    let pending = prepared.delivery.pending.clone();
+                    let Ok(next) = self.prepare(model, ask, c, pending) else {
+                        return ResultOf::Failed(Box::new(f));
+                    };
+                    if visited.contains(&next.delivery.dest) {
+                        return ResultOf::Failed(Box::new(f));
+                    }
+                    prepared = next;
+                    edits = Edits::start(self, c, &mut prepared, ask, &order.passing);
+                } else {
+                    f = self.classify_failure(c, vendor, f, (order, alive, ask.protocol));
+                    if f.reason == Reason::Region
+                        && let Some(pool) = &self.frame.network
+                    {
+                        pool.retire(&target, wire::proxy(c));
+                    }
+                    return ResultOf::Failed(Box::new(f));
+                }
+            }
+            if let Err(end) = self.resend(&lane, order, f).await {
+                return end;
+            }
+        }
+    }
+}

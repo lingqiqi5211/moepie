@@ -4,6 +4,7 @@ mod compact;
 mod direct;
 mod order;
 mod outcome;
+mod passing;
 mod patience;
 mod planning;
 mod stream;
@@ -190,6 +191,10 @@ impl Request {
                 }
                 continue;
             };
+            if !self.takes(&c) {
+                self.skip(&c, trace::Skip::Unavailable);
+                continue;
+            }
             if let Err(reply) = self.admit(&c, &ask, &mut order).await {
                 self.skip(&c, trace::Skip::Budget);
                 local.get_or_insert(reply);
@@ -208,35 +213,21 @@ impl Request {
                     continue;
                 }
             };
-            let dest = prepared.delivery.dest;
-            let target = prepared.backend.url();
-            let vendor = Vendor::from_host(target.host_str().unwrap_or_default());
-            self.begin(&c, &model.upstream, prepared.body.len());
-            let rules = self.rules(
-                &c,
-                dest,
-                vendor,
-                wire::HoldTarget {
-                    ask: &ask,
-                    last: order.last(),
-                    translated: prepared.delivery.translated(),
-                },
-            );
-            let up = prepared
-                .backend
-                .send(
-                    (&self.g, &self.dispatch(&c, rules.first_wait)),
-                    &model.provider,
-                    prepared.body,
-                    prepared.delta,
-                )
-                .await;
-            let problem = match self
-                .receive(up, rules, &mut alive, (&model.provider, ask.protocol))
+            use passing::{Lane, Ready, ResultOf};
+            let lane = Lane { c: &c, ask: &ask };
+            let mut failure = match self
+                .exchange(lane, &model, prepared, (&mut order, &mut alive))
                 .await
             {
-                Ok(pass) => {
+                ResultOf::Ready(ready) => {
+                    let Ready {
+                        pass,
+                        prepared,
+                        edits,
+                        vendor,
+                    } = *ready;
                     let name = self.outward(&model, &ask);
+                    let done = edits.completion(self, &c, prepared.delivery.dest, vendor);
                     return crate::deliver::finish(
                         pass,
                         prepared.delivery,
@@ -244,19 +235,16 @@ impl Request {
                             model: &name,
                             ..ask
                         },
-                        self.completion(vendor),
+                        done,
                     )
                     .await;
                 }
-                Err(f) => *f,
+                ResultOf::Skip(reply) => {
+                    local.get_or_insert(reply);
+                    continue;
+                }
+                ResultOf::Failed(f) => *f,
             };
-            let mut failure =
-                self.classify_failure(&c, vendor, problem, (&mut order, &alive, ask.protocol));
-            if failure.reason == Reason::Region
-                && let Some(pool) = &self.frame.network
-            {
-                pool.retire(&target, wire::proxy(&c));
-            }
             let mut retry = order.failed(&self, &c, &failure);
             if !failure.quota() || last.is_none() {
                 last = Some(failure.reply.take().unwrap());

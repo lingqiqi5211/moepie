@@ -138,21 +138,49 @@ impl Backend {
             .url()
             .clone()
     }
+    pub fn betas(&self, wire: moepie_protocol::Protocol) -> Vec<String> {
+        if wire != moepie_protocol::Protocol::Messages {
+            return vec![];
+        }
+        let Self::Http(request, _) = self;
+        let req = request
+            .try_clone()
+            .expect("buffered")
+            .build()
+            .expect("validated endpoint");
+        req.headers()
+            .get_all("anthropic-beta")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .map(|s| s.trim().to_owned())
+            .collect()
+    }
     pub async fn send(
-        self,
+        &self,
         context: (&Gateway, &Dispatch<'_>),
         provider: &Provider,
-        body: Bytes,
-        delta: Option<Bytes>,
+        (body, delta): (Bytes, Option<Bytes>),
+        betas: Option<&[String]>,
     ) -> Result<Response, SendError> {
         let (g, dispatch) = context;
-        let Self::Http(request, transport) = self;
+        let Self::Http(builder, transport) = self;
+        let mut request = builder.try_clone().expect("buffered");
+        if let Some(lines) = betas {
+            let (client, req) = request.build_split();
+            let mut req = req.map_err(|_| SendError::Transport)?;
+            req.headers_mut().remove("anthropic-beta");
+            request = reqwest::RequestBuilder::from_parts(client, req);
+            if !lines.is_empty() {
+                request = request.header("anthropic-beta", lines.join(","));
+            }
+        }
         if let Some(delta) = delta {
             let attempt = request.try_clone().expect("no body yet").body(delta);
             let upstream = g
                 .listener
                 .learned
-                .prepared(&provider.id, attempt, &transport, dispatch)
+                .prepared(&provider.id, attempt, transport, dispatch)
                 .await?;
             if !matches!(upstream.status().as_u16(), 400 | 404 | 422) {
                 return Ok(upstream);
@@ -163,7 +191,7 @@ impl Backend {
         }
         g.listener
             .learned
-            .prepared(&provider.id, request.body(body), &transport, dispatch)
+            .prepared(&provider.id, request.body(body), transport, dispatch)
             .await
     }
 }

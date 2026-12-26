@@ -22,6 +22,21 @@ pub(super) enum Once {
 }
 
 impl Replay {
+    pub(crate) fn trial_none(&self) -> bool {
+        matches!(&self.once, Some(Once::Effort(e)) if e=="none")
+    }
+    pub(crate) fn room(&self) -> Option<u64> {
+        match self.once {
+            Some(Once::Room(n)) => Some(n),
+            _ => None,
+        }
+    }
+    pub(crate) fn with_room(n: u64) -> Self {
+        Self {
+            once: Some(Once::Room(n)),
+            ..Self::default()
+        }
+    }
     /// Reapply on the same route after an IR edit. This consumes no attempt.
     /// `None` means the new encoding could not be safely edited.
     pub fn apply(&self, r: Route<'_>, sent: Sent<'_>) -> Option<(Vec<u8>, Vec<String>)> {

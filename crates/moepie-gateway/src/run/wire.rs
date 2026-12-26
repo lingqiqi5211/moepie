@@ -171,8 +171,9 @@ impl Request {
         }
         prepare::prepare(&self.g, model, ask, pending, options)
     }
-    fn wire_options<'a>(&'a self, c: &'a Candidate) -> prepare::Options<'a> {
+    pub(super) fn wire_options<'a>(&'a self, c: &'a Candidate) -> prepare::Options<'a> {
         prepare::Options {
+            output: self.entry(c).map_or(0, |e| e.model.output.into()),
             candidate: c,
             session: &self.session,
             // The protocol already handles the original request, including

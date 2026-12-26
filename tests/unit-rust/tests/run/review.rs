@@ -308,11 +308,26 @@ async fn resort_accepts_overload_and_empty_gateway_failures() {
         (502, "empty gateway failure"),
         (504, "empty gateway failure"),
     ] {
-        let r = Rig::new(&[first, OK]).await;
         let mut body = long_request();
         body["model"] = "no-wait".into();
-        let reply = r.post(CHAT, body).await;
-        assert_eq!(r.keys(), ["b1", "a1"], "{first:?}");
+        let short = first.1 == "empty gateway failure";
+        let mut steps = vec![first; if short { 3 } else { 1 }];
+        steps.push(OK);
+        let r = Rig::new(&steps).await;
+        let reply = if short {
+            super::passing::delayed(&r, body, &[(1, 1), (2, 2)]).await
+        } else {
+            r.post(CHAT, body).await
+        };
+        assert_eq!(
+            r.keys(),
+            if short {
+                vec!["b1", "b1", "b1", "a1"]
+            } else {
+                vec!["b1", "a1"]
+            },
+            "{first:?}"
+        );
         assert_eq!(reply.status(), 200);
     }
 }
@@ -328,19 +343,26 @@ async fn last_resort_requires_an_outage_and_keeps_its_cause() {
             (503, "upstream down"),
             (400, "prompt is too long"),
             400,
-            vec!["b1", "a1"],
+            vec!["b1", "b1", "b1", "a1"],
         ),
-        ((503, "upstream down"), OK, 200, vec!["b1", "a1"]),
+        (
+            (503, "upstream down"),
+            OK,
+            200,
+            vec!["b1", "b1", "b1", "a1"],
+        ),
     ] {
-        let r = Rig::configured(
-            &[first, next, next],
-            |p| p[0].options.patience_seconds = -1,
-            false,
-        )
-        .await;
+        let mut steps = vec![first; if first.0 == 503 { 3 } else { 1 }];
+        steps.extend([next, next]);
+        let r = Rig::configured(&steps, |p| p[0].options.patience_seconds = -1, false).await;
         let mut body = request("room");
         body["messages"][0]["content"] = "x".repeat(8192).into();
-        let reply = r.post(CHAT, body).await;
+        let reply = if first.0 == 503 {
+            body["model"] = "no-wait".into();
+            super::passing::delayed(&r, body, &[(1, 1), (2, 2)]).await
+        } else {
+            r.post(CHAT, body).await
+        };
         assert_eq!(r.keys(), keys, "{first:?}");
         assert_eq!(reply.status(), status, "{}", reply.text().await.unwrap());
         if status == 429 {
