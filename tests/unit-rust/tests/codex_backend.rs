@@ -20,6 +20,10 @@ use std::sync::Arc;
 mod compact;
 #[path = "codex_backend/google.rs"]
 mod google;
+#[path = "codex_backend/models.rs"]
+mod models;
+#[path = "codex_backend/routes.rs"]
+mod routing;
 #[path = "codex_backend/seals.rs"]
 mod seals;
 fn candidate(agent: &str) -> Candidate {
@@ -268,6 +272,41 @@ fn native_and_api() {
     };
     let p = relay(r, body, None).unwrap();
     assert!(p.request.url().query().is_none() && p.plain().is_none());
+}
+
+#[test]
+fn declare_only_native_post() {
+    let mut h = headers();
+    let body = br#"{"input":[{"type":"web_search_call"}]}"#;
+    h.insert(moepie_protocol::quirks::LITE, "True".parse().unwrap());
+    let p = relay(relay_input(&h, "/responses"), body.to_vec(), None).unwrap();
+    assert_eq!(inflated(&p)["input"][0]["type"], "additional_tools");
+    let c = candidate("gemini");
+    assert!(matches!(
+        relay(
+            relay_input(&h, "/responses"),
+            body.to_vec(),
+            Some((&c, &login()))
+        ),
+        Err(Error::Credential)
+    ));
+    for (method, rest, auth) in [
+        (Method::GET, "/responses", "own"),
+        (Method::POST, "/other", "own"),
+        (Method::POST, "/responses", "sk-test"),
+    ] {
+        h.insert("authorization", auth.parse().unwrap());
+        let p = relay(
+            Relay {
+                method,
+                ..relay_input(&h, rest)
+            },
+            body.to_vec(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(bytes(&p.request), body);
+    }
 }
 
 #[tokio::test]

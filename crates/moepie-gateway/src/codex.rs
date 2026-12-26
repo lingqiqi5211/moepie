@@ -2,7 +2,9 @@
 pub mod compact;
 mod frames;
 pub mod limits;
+pub mod models;
 mod pool;
+pub mod routes;
 pub mod seals;
 mod socket;
 pub mod upstream;

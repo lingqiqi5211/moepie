@@ -162,6 +162,14 @@ fn decisions() {
         )
         .unwrap()
     };
+    let refusal = buffer(
+        503,
+        r#"{"error":{"code":"unavailable","message":"retry later","detail":"response protection is unavailable"}}"#,
+    );
+    assert!(matches!(
+        a.summary(refusal, Attempt::Original, "id"),
+        Ok(Next::Retry(Attempt::Plain, _))
+    ));
     for (code, msg) in [
         (404, "missing"),
         (405, "method"),
@@ -228,6 +236,27 @@ fn decisions() {
         Next::Retry(Attempt::ToolRetry, _)
     ));
     assert!(matches!(run(tool, Attempt::ToolRetry), Next::Deliver(_)));
+}
+#[test]
+fn oldest_eviction_only_for_insert() {
+    let mut guard = Failures::default();
+    let mut a = ask();
+    for _ in 0..3 {
+        guard.record(&a, 500, 0);
+    }
+    let mut b = ask();
+    for i in 1..4096 {
+        b.key = Some(i.to_string());
+        guard.record(&b, 500, 1);
+    }
+    guard.record(&b, 500, 2);
+    assert!(guard.held(&a, 3));
+    b.key = Some("extra".into());
+    guard.record(&b, 500, 3);
+    assert!(!guard.held(&a, 4));
+    a.key = Some("4095".into());
+    guard.record(&a, 500, 4);
+    assert!(guard.held(&a, 4));
 }
 #[test]
 fn local_turn_and_hold() {
