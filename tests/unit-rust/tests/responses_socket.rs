@@ -308,8 +308,9 @@ async fn generate_true_is_only_a_socket_control() {
 
 #[tokio::test]
 async fn retry_after_reaches_only_the_refused_socket_turn() {
-    // Each fake lane has exactly one refusal. Disable patience and keep the
-    // second turn on the same socket but outside the first lane's cooldown.
+    // Each fake lane has exactly one refusal. Keep the second turn on the same
+    // socket but outside the first lane's cooldown. A bare 429 is asked again
+    // a moment later, so the turn without the header is refused for good.
     let mut f = Fixture::configured(|config| {
         for provider in &mut config.providers.providers {
             provider.options.patience_seconds = -1;
@@ -317,13 +318,13 @@ async fn retry_after_reaches_only_the_refused_socket_turn() {
     })
     .await;
     let mut ws = f.connect().await;
-    for (model, delay) in [("r/m", Some("37")), ("c/m", None)] {
+    for (model, status, delay) in [("r/m", 429, Some("37")), ("c/m", 400, None)] {
         let mut q = turn("try", None);
         q["model"] = model.into();
         send(&mut ws, q).await;
         let (_, _, reply) = f.call().await;
         let mut error = Response::builder()
-            .status(429)
+            .status(status)
             .header("content-type", "application/json");
         if let Some(delay) = delay {
             error = error.header("retry-after", delay);
@@ -337,7 +338,7 @@ async fn retry_after_reaches_only_the_refused_socket_turn() {
             .unwrap();
         let event = next(&mut ws).await;
         assert_eq!(event["type"], "error");
-        assert_eq!(event["status"], 429);
+        assert_eq!(event["status"], status);
         assert_eq!(event["headers"]["retry-after"].as_str(), delay);
     }
 }
