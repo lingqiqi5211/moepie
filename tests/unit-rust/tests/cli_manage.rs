@@ -767,7 +767,6 @@ fn importing_requires_confirmation_before_network_or_files() {
         socket.local_addr().unwrap()
     );
     for args in [
-        vec!["import", &link],
         vec!["import", &link, "-y", "--help"],
         vec!["import", &link, "--wrong"],
         vec![
@@ -778,10 +777,7 @@ fn importing_requires_confirmation_before_network_or_files() {
             "unknown=1",
         ],
     ] {
-        let error = run(s.home(), &args).unwrap_err();
-        if args.len() == 2 {
-            assert!(error.to_string().contains("not a terminal"));
-        }
+        assert!(run(s.home(), &args).is_err());
         assert_eq!(fs::read(&path).unwrap(), bytes);
         assert_eq!(
             socket.accept().unwrap_err().kind(),

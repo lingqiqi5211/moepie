@@ -2,7 +2,25 @@ use super::{Context, providers, safe};
 use crate::{failure, output};
 use std::io::{self, IsTerminal};
 
-pub(super) fn run(ctx: &Context<'_>, link: &str, yes: bool) -> io::Result<String> {
+pub(super) fn prompt() -> io::Result<String> {
+    if !io::stdin().is_terminal() {
+        return Err(failure(
+            1,
+            "not a terminal: add -y to import without asking",
+        ));
+    }
+    output("Add it? [y/N] ")?;
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    Ok(line)
+}
+
+pub(super) fn run(
+    ctx: &Context<'_>,
+    link: &str,
+    yes: bool,
+    ask: impl FnOnce() -> io::Result<String>,
+) -> io::Result<String> {
     let set = ctx.providers()?;
     let p = set
         .parse_import(link)
@@ -16,19 +34,8 @@ pub(super) fn run(ctx: &Context<'_>, link: &str, yes: bool) -> io::Result<String
         ));
     }
     output(preview)?;
-    if !yes {
-        if !io::stdin().is_terminal() {
-            return Err(failure(
-                1,
-                "not a terminal: add -y to import without asking",
-            ));
-        }
-        output("Add it? [y/N] ")?;
-        let mut line = String::new();
-        io::stdin().read_line(&mut line)?;
-        if !matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
-            return Err(failure(1, "nothing added"));
-        }
+    if !yes && !matches!(ask()?.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        return Err(failure(1, "nothing added"));
     }
     let mut text = providers::added(&p);
     if p.keys.is_empty() && !p.ready(ctx.now) {

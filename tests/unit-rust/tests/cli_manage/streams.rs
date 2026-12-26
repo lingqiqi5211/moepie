@@ -1,6 +1,63 @@
 use super::*;
 use std::time::Duration;
 
+#[test]
+fn declined_import_keeps_the_snapshot_and_never_contacts_the_upstream() {
+    use moepie_cli::management::Commands;
+    let s = fixture();
+    seed(&s);
+    let bytes = fs::read(s.path("v2/providers.json")).unwrap();
+    let socket = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = socket.local_addr().unwrap();
+    assert!(!matches!(addr.port(), 3425 | 3430));
+    socket.set_nonblocking(true).unwrap();
+    for reply in ["", "n", "NO", "not sure"] {
+        let import = Commands::Import {
+            link: format!(
+                "magpie://import?name=Relay&chat=http://{addr}/v1&key=synthetic-replacement"
+            ),
+            yes: false,
+        };
+        let error = import
+            .execute_with_prompt(s.home(), now(), || Ok(reply.into()))
+            .unwrap_err();
+        assert_eq!(error.to_string(), "nothing added");
+        assert_eq!(fs::read(s.path("v2/providers.json")).unwrap(), bytes);
+        assert_eq!(
+            socket.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[tokio::test]
+async fn accepting_the_preview_saves_before_fetching() {
+    use moepie_cli::management::Commands;
+    let upstream = server::Server::new([server::ok(r#"{"data":[{"id":"alpha"}]}"#)]).await;
+    let base = upstream.base.clone();
+    assert!(!base.ends_with(":3425") && !base.ends_with(":3430"));
+    tokio::task::spawn_blocking(move || {
+        let s = fixture();
+        let import = Commands::Import {
+            link: format!("moepie://import?name=Relay&chat={base}/v1&key=synthetic-approve"),
+            yes: false,
+        };
+        let text = import
+            .execute_with_prompt(s.home(), now(), || {
+                assert!(providers(&s).snapshot().providers.is_empty());
+                Ok(" Y\n".into())
+            })
+            .unwrap();
+        assert!(text.contains("1 models from 127.0.0.1"));
+        assert_eq!(providers(&s).snapshot().providers.len(), 1);
+    })
+    .await
+    .unwrap();
+    let requests = upstream.finish().await;
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("get /v1/models"));
+}
+
 // A separate process lets the CLI read its actual stdin without changing
 // the test runner's own input, working directory or environment.
 #[test]
@@ -10,6 +67,17 @@ fn read_keys() {
     }
     let root = std::env::current_dir().unwrap();
     assert!(root.join("input").is_file() && root.join("v2").is_dir());
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    assert!(!matches!(addr.port(), 3425 | 3430));
+    listener.set_nonblocking(true).unwrap();
+    let link = format!("magpie://import?name=Relay&chat=http://{addr}/v1&key=synthetic-private");
+    let err = run(&root, &["import", &link]).unwrap_err();
+    assert!(err.to_string().contains("not a terminal"));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
     let add = || run(&root, &["gateway-key", "add", "stdin", "--key", "-"]);
     assert!(add().is_err());
     assert!(add().is_err());

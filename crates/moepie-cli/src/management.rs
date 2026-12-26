@@ -65,6 +65,18 @@ impl Commands {
 
     /// Use an already selected root. Never search for an alternative directory.
     pub fn execute(self, root: &Path, now: Timestamp) -> io::Result<String> {
+        self.execute_with_prompt(root, now, import::prompt)
+    }
+
+    /// Supply the response to the interactive import preview. The callback
+    /// only runs after validation, and never for an explicit `--yes`.
+    #[doc(hidden)]
+    pub fn execute_with_prompt(
+        self,
+        root: &Path,
+        now: Timestamp,
+        prompt: impl FnOnce() -> io::Result<String>,
+    ) -> io::Result<String> {
         if !root.is_absolute() || !root.join("v2").is_dir() {
             return Err(failure(
                 1,
@@ -76,7 +88,7 @@ impl Commands {
             Self::Presets => Ok(providers::presets()),
             Self::Providers => providers::list(&ctx),
             Self::Provider { args } => providers::run(&ctx, &args),
-            Self::Import { link, yes } => import::run(&ctx, &link, yes),
+            Self::Import { link, yes } => import::run(&ctx, &link, yes, prompt),
             Self::GatewayKey { action } => action.unwrap_or(keys::Action::List).run(&ctx),
         }
     }
