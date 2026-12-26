@@ -52,9 +52,8 @@ fn pull(ctx: &Context<'_>, p: &Provider, secs: u64) -> io::Result<String> {
     {
         return Err(failure(1, "Provider changed while fetching models"));
     }
-    cache
-        .store(result.live.clone())
-        .map_err(|_| unavailable())?;
+    // The next attempt needs the old listing to recompute suspended picks
+    // and additions if the provider revision or its backup fails.
     result
         .apply(
             &file,
@@ -64,6 +63,12 @@ fn pull(ctx: &Context<'_>, p: &Provider, secs: u64) -> io::Result<String> {
             &db,
         )
         .map_err(error)?;
+    cache.store(result.live.clone()).map_err(|_| {
+        failure(
+            1,
+            "Could not save the model list cache. Provider changes were kept.",
+        )
+    })?;
     let host = [
         &p.endpoints.chat,
         &p.endpoints.responses,

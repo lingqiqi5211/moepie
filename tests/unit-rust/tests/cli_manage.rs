@@ -188,6 +188,8 @@ mod server;
 mod answers;
 #[path = "cli_manage/picks.rs"]
 mod picks;
+#[path = "cli_manage/refresh.rs"]
+mod refresh;
 #[path = "cli_manage/streams.rs"]
 mod streams;
 
