@@ -6,6 +6,66 @@ use moepie_cli::{
 use moepie_unit_tests::TestSandbox;
 use std::{fs, path::Path, time::Duration};
 
+#[path = "migrate/support.rs"]
+mod support;
+
+#[test]
+fn uninstall_plan_matches_files_removed_before_and_after_upgrade() {
+    use moepie_cli::services::{Os, User, uninstall};
+    use moepie_core::migrate::{Data, Upgrade, standard_steps};
+    for upgrade in [false, true] {
+        sandbox(|system, root| {
+            let paths = system.paths;
+            let env = paths.environment().unwrap();
+            let host = support::Control::default();
+            fs::create_dir_all(root).unwrap();
+            fs::write(root.join("settings.json"), b"{}").unwrap();
+            fs::write(
+                root.join("usage.jsonl"),
+                include_bytes!("../../fixtures/legacy/standard/usage.jsonl"),
+            )
+            .unwrap();
+            if upgrade {
+                let mut job = host.job(&env);
+                job.steps = standard_steps();
+                job.import_legacy(false).unwrap();
+            }
+            assert_eq!(
+                env.data().unwrap().1,
+                if upgrade { Data::Current } else { Data::Legacy }
+            );
+            let user = User {
+                paths,
+                root,
+                os: Os::Linux,
+                ops: system,
+            };
+            let data = paths.home.join("share");
+            let plan = uninstall::folders(&user, &data).unwrap();
+            assert_eq!(
+                plan,
+                [
+                    root.to_owned(),
+                    paths.cache.join("moepie"),
+                    data.join("magpie")
+                ]
+            );
+            for dir in &plan {
+                fs::create_dir_all(dir).unwrap();
+                fs::write(dir.join("marker"), b"confirmed").unwrap();
+            }
+            let keep = data.join("other");
+            fs::write(&keep, b"keep").unwrap();
+            let erase = system.exclusive(root, &plan, Duration::ZERO).unwrap();
+            assert!(system.exclusive(root, &plan, Duration::ZERO).is_err());
+            assert!(plan.iter().all(|p| p.join("marker").is_file()));
+            erase().unwrap();
+            assert!(plan.iter().all(|p| !p.exists()));
+            assert_eq!(fs::read(keep).unwrap(), b"keep");
+        });
+    }
+}
+
 fn erase(system: &System<'_>, root: &Path) {
     let paths = [root.to_owned()];
     system.exclusive(root, &paths, Duration::ZERO).unwrap()().unwrap();
