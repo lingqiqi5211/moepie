@@ -128,6 +128,30 @@ async fn failed_scan_still_revokes_missing_or_broken_guest_proof() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn cancelled_address_lookup_starts_backoff() {
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Mutex::new(gate);
+    let lookup = network::lookup(move || {
+        let _ = gate.lock().unwrap().recv();
+        Ok(vec![])
+    });
+    let ip = "192.0.2.7".parse().unwrap();
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let mut request = lookup(ip);
+    assert!(request.as_mut().poll(&mut cx).is_pending());
+    tokio::time::advance(Duration::from_millis(800)).await;
+    drop(request);
+    tokio::time::advance(Duration::from_millis(999)).await;
+    assert_eq!(
+        lookup(ip).as_mut().poll(&mut cx),
+        std::task::Poll::Ready(false)
+    );
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert!(lookup(ip).as_mut().poll(&mut cx).is_pending());
+    drop(release);
+}
+
 #[tokio::test]
 async fn a_stalled_address_lookup_never_starts_a_second_read() {
     let (release, gate) = std::sync::mpsc::channel::<()>();
