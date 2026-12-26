@@ -16,6 +16,32 @@ fn lane(r: &Rig, provider: &str) -> String {
     format!("{}#{}", provider, p.keys[0].id)
 }
 #[tokio::test]
+async fn quota_reset_at_precedes_minutes_and_uses_gateway_clock() {
+    use moepie_core::{clock::TimeZone, outage::next_reset};
+    for at in ["00:00+08:00", "00:00-04:00", "8:30", "not a clock"] {
+        let r = Rig::configured(
+            &[(402, "quota exceeded")],
+            |p| {
+                setting(&mut p[1], "quotaRest", json!(7));
+                setting(&mut p[1], "quotaResetAt", json!(at));
+            },
+            false,
+        )
+        .await;
+        let _clock = frozen();
+        let now = r.gateway.services().clock.now();
+        assert_eq!(r.post(CHAT, request("b/m")).await.status(), 402);
+        let expected =
+            next_reset(at, now, &TimeZone::system()).unwrap_or(now + Duration::from_secs(420));
+        r.gateway.services().with(|t, _| {
+            let rest = t.get(&lane(&r, "b"), now).unwrap();
+            assert_eq!(rest.reason, Reason::Quota);
+            assert_eq!(rest.until, expected, "{at}");
+        });
+    }
+}
+
+#[tokio::test]
 async fn quota_rest_in_minutes_and_negative_rest_cap() {
     let r = Rig::configured(
         &[(402, "quota exceeded")],

@@ -152,9 +152,15 @@ impl Request {
         problem.usage = f.usage;
         problem
     }
-    fn options(&self, c: &Candidate) -> outage::Options<'_> {
+    fn options(&self, c: &Candidate, now: Timestamp) -> outage::Options<'_> {
         let minutes = |n: i32| (n > 0).then(|| Duration::from_secs(n as u64 * 60));
         let cap = plan::setting(&c.provider, "restCap");
+        let reset: String = plan::setting(&c.provider, "quotaResetAt");
+        let quota_rest = (!reset.is_empty())
+            .then(|| outage::next_reset(&reset, now, &moepie_core::clock::TimeZone::system()))
+            .flatten()
+            .map(|at| at.duration_since(now).unsigned_abs())
+            .or_else(|| minutes(plan::setting(&c.provider, "quotaRest")));
         outage::Options {
             antigravity_turn: self.antigravity_turn(c),
             allowance: self.readings.allowances.get(&c.row.key),
@@ -162,7 +168,7 @@ impl Request {
             limit_rest_off: plan::setting(&c.provider, "limitRestOff"),
             rest_cap: minutes(cap),
             no_fail_rest: cap == -1,
-            quota_rest: minutes(plan::setting(&c.provider, "quotaRest")),
+            quota_rest,
             context: self.entry(c).map_or(0, |e| e.model.context.into()),
             tokens: self.row.up_bytes as u64 / 4,
             ..Default::default()
@@ -208,7 +214,7 @@ impl Request {
         };
         let t = self.outage_target(c, vendor);
         self.g.services().with(|table, _| {
-            if let Some(mut d) = outage::classify(t, reply, &self.options(c), table)
+            if let Some(mut d) = outage::classify(t, reply, &self.options(c, now), table)
                 && d.late_rests
             {
                 self.rest(table, c, &mut d, now);
@@ -228,7 +234,7 @@ impl Request {
         }
         let now = self.now();
         let t = self.outage_target(c, vendor);
-        let mut opts = self.options(c);
+        let mut opts = self.options(c, now);
         opts.again = order.passing.again;
         self.g.services().with(|table, _| {
             if f.reason == Reason::Slow {
