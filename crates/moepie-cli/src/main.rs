@@ -46,6 +46,16 @@ fn main() -> ExitCode {
     }
 }
 
+fn run_gateway(start: impl Future<Output = io::Result<()>>) -> io::Result<()> {
+    // No user programs are launched during serving. Migration, platform queries
+    // and signal probes run under the inherited limit, before this runtime.
+    #[cfg(unix)]
+    let _limit = platform::gateway_file_limit().inspect_err(|error| {
+        eprintln!("Could not raise the open file limit: {error}");
+    });
+    tokio::runtime::Runtime::new()?.block_on(start)
+}
+
 fn run(cmd: Command) -> io::Result<()> {
     match cmd {
         Command::Version => output(concat!("moepie ", env!("CARGO_PKG_VERSION"), "\n")),
@@ -63,7 +73,7 @@ fn run(cmd: Command) -> io::Result<()> {
                     }
                     Err(_) => return Err(io::Error::other("invalid MAGPIE_ADDR")),
                 };
-                return tokio::runtime::Runtime::new()?.block_on(signals::watch(true, |stop| {
+                return run_gateway(signals::watch(true, |stop| {
                     moepie_server::serve(addr, Some(path), async {
                         let _ = stop.await;
                     })
@@ -71,7 +81,7 @@ fn run(cmd: Command) -> io::Result<()> {
             }
             let env = serve::environment(opts.tls, platform::system(), serve::variables)?;
             let (runtime, _lease) = installation(|i| i.open())?;
-            tokio::runtime::Runtime::new()?.block_on(serve::run(runtime, env))
+            run_gateway(serve::run(runtime, env))
         }
         Command::ImportLegacy { .. } | Command::Rollback => installation(|i| i.explicit(&cmd)),
         Command::Healthcheck | Command::Heap { file: None } => probe(cmd),

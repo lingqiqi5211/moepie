@@ -2,6 +2,10 @@
 //! a `Router` given from outside.
 mod accept;
 mod connection;
+#[cfg(unix)]
+mod limits;
+#[cfg(unix)]
+pub use limits::raise_file_limit;
 
 pub use connection::{Connection, from_here};
 

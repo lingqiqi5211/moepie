@@ -38,11 +38,26 @@ async fn directory_cli_entry() {
         assert!(text.contains(needle) && !text.contains("private-value"));
         assert!(!root.exists());
     }
-    let mut cmd = cli.command(&home);
+    #[cfg(unix)]
+    let mut cmd = {
+        // Only this child gets a small soft limit. Keep the test runner unchanged.
+        let mut cmd = Target {
+            binary: "/bin/sh".into(),
+            legacy: false,
+        }
+        .command(&home);
+        cmd.args(["-c", r#"ulimit -S -n 96 && exec "$1" serve"#, "test"])
+            .arg(&cli.binary);
+        cmd
+    };
+    #[cfg(not(unix))]
+    let mut cmd = {
+        let mut cmd = cli.command(&home);
+        cmd.arg("serve");
+        cmd
+    };
     let log = fs::File::create(home.path("gateway.log")).unwrap();
-    cmd.arg("serve")
-        .env("MAGPIE_ADDR", "127.0.0.1:0")
-        .stderr(log);
+    cmd.env("MAGPIE_ADDR", "127.0.0.1:0").stderr(log);
     let mut child = CliProcess::spawn(cmd);
     let address = timeout(Duration::from_secs(30), async {
         let mut tick = interval(Duration::from_millis(30));
@@ -70,6 +85,21 @@ async fn directory_cli_entry() {
     })
     .await
     .unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        let limits = fs::read_to_string(format!("/proc/{}/limits", child.0.id())).unwrap();
+        let line = limits
+            .lines()
+            .find_map(|s| s.strip_prefix("Max open files"))
+            .unwrap();
+        let mut fields = line.split_whitespace();
+        let soft = fields.next().unwrap();
+        let hard = fields.next().unwrap();
+        assert_eq!(soft, hard, "gateway inherited the reduced soft limit");
+        assert!(soft.parse::<u64>().unwrap() > 96);
+    }
+    #[cfg(target_os = "macos")]
+    let _connections = open_connections(&address).await;
     let response: Value = Client::builder()
         .no_proxy()
         .redirect(redirect::Policy::none())
@@ -85,6 +115,8 @@ async fn directory_cli_entry() {
         .unwrap();
     assert_eq!(response["pid"], child.0.id());
     assert!(root.join("v2/gateway.json").is_file());
+    #[cfg(target_os = "macos")]
+    drop(_connections);
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
@@ -109,4 +141,30 @@ async fn directory_cli_entry() {
     }
     // On Windows the private job ends with CliProcess. This is not a console event.
     drop(child);
+}
+
+#[cfg(target_os = "macos")]
+async fn open_connections(address: &str) -> Vec<tokio::net::TcpStream> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let endpoint = address
+        .strip_prefix("http://")
+        .unwrap()
+        .trim_end_matches('/');
+    timeout(Duration::from_secs(10), async {
+        let mut sockets = Vec::new();
+        for _ in 0..112 {
+            let mut stream = tokio::net::TcpStream::connect(endpoint).await.unwrap();
+            stream
+                .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await
+                .unwrap();
+            let mut status = [0; 12];
+            stream.read_exact(&mut status).await.unwrap();
+            assert_eq!(&status, b"HTTP/1.1 200");
+            sockets.push(stream);
+        }
+        sockets
+    })
+    .await
+    .expect("gateway did not accept more than 96 open files")
 }

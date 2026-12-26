@@ -106,6 +106,23 @@ pub fn powershell(system: &Path, script: &str) -> Tool {
     ])
 }
 
+#[cfg(unix)]
+pub fn gateway_file_limit() -> std::io::Result<impl Drop> {
+    crate::signals::inherited();
+    #[cfg(target_os = "macos")]
+    let cap = Some(
+        query(Tool::new("/usr/sbin/sysctl").args(["-n", "kern.maxfilesperproc"]))
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| std::io::Error::other("cannot read kern.maxfilesperproc"))?,
+    );
+    #[cfg(not(target_os = "macos"))]
+    let cap = None;
+    moepie_server::serve::raise_file_limit(cap)
+}
+
 pub fn system() -> Facts {
     #[cfg(windows)]
     let text = system_root().map(|root| query(powershell(&root, "[Environment]::MachineName; Add-Type -AssemblyName Microsoft.VisualBasic; (New-Object Microsoft.VisualBasic.Devices.ComputerInfo).TotalPhysicalMemory"))).unwrap_or_default();

@@ -13,20 +13,34 @@ async fn next(stream: &mut Option<tokio::signal::unix::Signal>) {
     }
 }
 
+/// On macOS the signal probes are child processes. Finish these probes before
+/// raising the gateway's descriptor budget and before registering any handler.
+#[cfg(unix)]
+pub fn inherited() -> &'static [bool; 3] {
+    static IGNORED: std::sync::OnceLock<[bool; 3]> = std::sync::OnceLock::new();
+    IGNORED.get_or_init(|| {
+        use tokio::signal::unix::SignalKind;
+        [
+            SignalKind::terminate(),
+            SignalKind::interrupt(),
+            SignalKind::hangup(),
+        ]
+        .map(|kind| moepie_core::proc::signal_ignored(kind.as_raw_value() as u8))
+    })
+}
+
 pub(crate) fn subscribe() -> io::Result<mpsc::Receiver<u8>> {
     #[cfg(unix)]
     use tokio::signal::unix::{SignalKind, signal};
     #[cfg(unix)]
-    let watch = |kind: SignalKind| {
-        (!moepie_core::proc::signal_ignored(kind.as_raw_value() as u8))
-            .then(|| signal(kind))
-            .transpose()
-    };
+    let watch = |kind: SignalKind, ignored: bool| (!ignored).then(|| signal(kind)).transpose();
+    #[cfg(unix)]
+    let &[term_ignored, int_ignored, hup_ignored] = inherited();
     #[cfg(unix)]
     let (mut term, mut interrupt, mut hangup) = (
-        watch(SignalKind::terminate())?,
-        watch(SignalKind::interrupt())?,
-        watch(SignalKind::hangup())?,
+        watch(SignalKind::terminate(), term_ignored)?,
+        watch(SignalKind::interrupt(), int_ignored)?,
+        watch(SignalKind::hangup(), hup_ignored)?,
     );
     #[cfg(windows)]
     use tokio::signal::windows;
