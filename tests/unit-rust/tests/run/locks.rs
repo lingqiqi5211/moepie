@@ -75,9 +75,12 @@ async fn waiting_survives_another_callers_cancellation() {
     assert_eq!(r.keys(), ["a1"]);
     assert_eq!(ledger::holds(&db), 0);
     assert_eq!(
-        db.query_row("SELECT count(*) FROM calls WHERE status=499", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
+        db.query_row(
+            "SELECT count(*) FROM details WHERE line->>'status'=499",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
         1
     );
 }

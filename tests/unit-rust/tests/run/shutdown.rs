@@ -29,9 +29,12 @@ async fn drain_refuses_new_work_and_records_pending_reservation() {
     stop.unwrap();
     assert_eq!(ledger::holds(&db), 0);
     assert_eq!(
-        db.query_row("SELECT count(*) FROM calls WHERE status=503", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
+        db.query_row(
+            "SELECT count(*) FROM details WHERE line->>'status'=503",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
         1
     );
 }
@@ -89,9 +92,12 @@ async fn closing_before_backoff_keeps_the_limited_final_row() {
     let db = Connection::open(r.home.path("usage.sqlite3")).unwrap();
     assert_eq!(ledger::holds(&db), 0);
     assert_eq!(
-        db.query_row("SELECT count(*) FROM calls WHERE status=503", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
+        db.query_row(
+            "SELECT count(*) FROM details WHERE line->>'status'=503",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
         1
     );
 }
