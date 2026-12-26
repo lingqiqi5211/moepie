@@ -243,6 +243,9 @@ async fn relay(
     let mut out = Response::builder().status(r.status());
     let mut h = std::mem::take(r.headers_mut());
     clean(&mut h);
+    if h.contains_key("x-models-etag") {
+        catalog(g, &headers, query).options.tag_headers(&mut h);
+    }
     for (k, v) in &h {
         if !matches!(k.as_str(), "set-cookie" | "authorization")
             && (!frames::reserved(k.as_str())
@@ -278,6 +281,14 @@ async fn readings(g: &Gateway, f: &Frame) -> Option<Readings> {
     .ok()
     .flatten()
 }
+fn catalog(g: &Gateway, headers: &HeaderMap, query: &str) -> super::host::Catalog {
+    let scope = g.identity.as_deref().map_or("", |id| id.key_id.as_str());
+    g.services()
+        .accounts
+        .as_ref()
+        .map(|a| a.catalog(scope, headers, query))
+        .unwrap_or_default()
+}
 async fn models_reply(g: &Gateway, mut headers: HeaderMap, uri: &Uri) -> Response {
     let f = g.pin();
     let Some(data) = readings(g, &f).await else {
@@ -288,13 +299,7 @@ async fn models_reply(g: &Gateway, mut headers: HeaderMap, uri: &Uri) -> Respons
     };
     let query = uri.query().unwrap_or_default();
     clean(&mut headers);
-    let scope = g.identity.as_deref().map_or("", |id| id.key_id.as_str());
-    let mut cfg = g
-        .services()
-        .accounts
-        .as_ref()
-        .map(|a| a.catalog(scope, &headers, query))
-        .unwrap_or_default();
+    let mut cfg = catalog(g, &headers, query);
     let visible = super::listing::visible(g, &f, &data, &mut cfg);
     let native = if restricted(g) || !headers.contains_key(header::AUTHORIZATION) {
         None
