@@ -11,21 +11,37 @@ fn change_settings(root: &Path, settings: GatewaySettings) {
         .replace(&gateway.snapshot().revision(), settings)
         .unwrap();
 }
-// A marker may arrive while the previous blocking job is still returning.
-// Advance across the next 15s beat, staying within the 60s HTTP timeout.
+// Observing a request or a published frame does not join the blocking job.
+// Drive timers throughout the wait, yielding between ticks for real I/O.
+// Keep the same wall-clock guard as wait_for, including while advancing.
+async fn drive_until(label: &str, ready: impl Fn() -> bool) {
+    let ticks = async {
+        loop {
+            for _ in 0..2000 {
+                yield_now().await;
+            }
+            step(1).await;
+        }
+    };
+    tokio::select! {
+        () = wait_for(label, ready) => (),
+        () = ticks => unreachable!(),
+    }
+}
 async fn next_beat(seconds: u32, started: impl Fn() -> bool) {
     step(seconds).await;
-    for _ in 0..40 {
-        if started() {
-            return;
-        }
-        for _ in 0..2000 {
-            yield_now().await;
-        }
-        step(1).await;
-    }
-    wait_for("next request", started).await;
+    drive_until("next request", started).await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_late_beat_and_its_response_both_make_progress() {
+    let start = Instant::now();
+    next_beat(65, || start.elapsed() >= SECOND * 115).await;
+    let request = Instant::now();
+    drive_until("delayed response", || request.elapsed() >= SECOND * 3).await;
+    assert_eq!(start.elapsed(), SECOND * 118);
+}
+
 async fn finish(server: tokio::task::JoinHandle<()>, workers: Workers) {
     workers.shutdown().await.unwrap();
     server.abort();
@@ -303,7 +319,7 @@ async fn failed_cache_writes_do_not_restore_deleted_models() {
             fs::remove_dir(backup).unwrap();
         }
         next_beat(601, || gate.seen.lock().unwrap().len() > 2).await;
-        wait_for("cache writable", || {
+        drive_until("cache writable", || {
             runtime.current().catalog.lookup("p/gpt-5").is_some() && problems.borrow().is_none()
         })
         .await;
