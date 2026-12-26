@@ -678,17 +678,7 @@ async fn auto_upgrade_then_serve_with_registered_steps() {
     fs::write(root.join("settings.json"), "{\"port\":12345}").unwrap();
     let usage = include_bytes!("../../fixtures/legacy/standard/usage.jsonl");
     fs::write(root.join("usage.jsonl"), usage).unwrap();
-    if standard_steps().is_empty() {
-        let child = home
-            .helper("cli-listener")
-            .env("MAGPIE_ADDR", "127.0.0.1:0")
-            .output(LIMIT)
-            .await
-            .unwrap();
-        assert!(String::from_utf8_lossy(&child.stderr).contains("cannot migrate"));
-        assert!(!root.join("v2").exists());
-        return;
-    }
+    assert!(!standard_steps().is_empty());
     cycle(&home).await;
     assert!(root.join("moepie-upgraded.json").exists());
     assert_eq!(fs::read(root.join("usage.jsonl")).unwrap(), usage);
