@@ -242,7 +242,7 @@ impl Encoder {
         }
         if self.stream {
             if self.client == Protocol::Chat {
-                self.chat_delta(out, json!({"role":"assistant"}), None);
+                self.chat_delta(out, json!({"role":"assistant","content":""}), None);
             } else {
                 let first = json!({"response":self.response("in_progress",Vec::new())});
                 self.send(out, CREATED, first.clone());

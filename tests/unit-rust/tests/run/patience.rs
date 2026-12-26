@@ -215,7 +215,10 @@ async fn last_overload_answers_with_the_remaining_cooldown() {
     assert_eq!(reply.headers()["retry-after"], "1");
     // The old upstream response can yield the same delay, but must not be replayed.
     let text = reply.text().await.unwrap();
-    assert!(text.contains("all routes temporarily unavailable"), "{text}");
+    assert!(
+        text.contains("all routes temporarily unavailable"),
+        "{text}"
+    );
     assert!(!text.contains("high demand"), "{text}");
 }
 
@@ -369,6 +372,50 @@ async fn drain_interrupts_a_wait_without_retrying() {
     r.idle();
 }
 #[tokio::test]
+async fn resumed_chat_does_not_open_a_second_assistant_turn() {
+    const START: &str = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_first\"}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n";
+    const END: &str = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_second\"}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello world\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n";
+    let r = Rig::configured(
+        &[(200, START), (200, END)],
+        |p| {
+            p[1].endpoints.anthropic = p[1].endpoints.chat.take();
+        },
+        false,
+    )
+    .await;
+    let mut body = request("b/m");
+    body["stream"] = true.into();
+    let text = super::passing::wait_for(
+        &r,
+        async { r.post(CHAT, body).await.text().await.unwrap() },
+        &[(1, 1)],
+    )
+    .await;
+    let frames: Vec<Value> = text
+        .lines()
+        .filter_map(|s| s.strip_prefix("data: "))
+        .filter(|s| *s != "[DONE]")
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    let deltas: Vec<_> = frames.iter().map(|v| &v["choices"][0]["delta"]).collect();
+    assert_eq!(
+        deltas.iter().filter(|d| d["role"] == "assistant").count(),
+        1,
+        "{text}"
+    );
+    assert_eq!(
+        deltas
+            .iter()
+            .filter_map(|d| d["content"].as_str())
+            .collect::<Vec<_>>(),
+        ["", "hello", " world"],
+        "{text}"
+    );
+    assert_eq!(text.matches("[DONE]").count(), 1);
+    assert_eq!(r.keys(), ["b1", "b1"]);
+}
+
+#[tokio::test]
 async fn committed_error_opens_with_the_requested_model() {
     for path in [CHAT, "/v1/messages"] {
         let r = Rig::new(&[NINE, (400, "final error")]).await;
@@ -395,6 +442,7 @@ async fn committed_error_opens_with_the_requested_model() {
         if path == CHAT {
             assert_eq!(frames[0]["model"], "b/m");
             assert_eq!(frames[0]["choices"][0]["delta"]["role"], "assistant");
+            assert_eq!(frames[0]["choices"][0]["delta"]["content"], "");
         } else {
             assert_eq!(frames[0]["type"], "message_start");
             assert_eq!(frames[0]["message"]["model"], "b/m");

@@ -104,13 +104,46 @@ fn every_responses_split_preserves_usage_and_incomplete_status() {
 }
 
 #[test]
+fn translated_chat_opens_once_before_visible_text() {
+    let wire = [
+        frame(json!({"type":"response.output_text.delta","delta":"先到🪶"})),
+        frame(json!({"type":"response.output_text.delta","delta":"再见"})),
+        COMPLETED.to_vec(),
+    ]
+    .concat();
+    let sse = split_stream(Chat, &wire, true);
+    let parts = data(&sse);
+    assert_eq!(
+        parts[0]["choices"][0]["delta"],
+        json!({"role":"assistant","content":""})
+    );
+    let text: Vec<_> = parts
+        .iter()
+        .filter_map(|p| p["choices"][0]["delta"]["content"].as_str())
+        .collect();
+    assert_eq!(text, ["", "先到🪶", "再见"]);
+    assert_eq!(text.concat(), "先到🪶再见");
+    assert!(sse.ends_with(END));
+}
+
+#[test]
 fn interleaved_responses_arguments_commit_the_fuller_snapshot_once() {
     let mut t = codec(Chat, true);
     let mut fragments = [String::new(), String::new()];
     let mut ids = Vec::new();
     for id in ["a", "b"] {
         let out=t.push(&frame(json!({"type":"response.output_item.added","item":{"type":"function_call","id":id,"call_id":format!("call_{id}"),"name":"run"}}))).unwrap();
-        ids.push(data(&out).last().unwrap()["choices"][0]["delta"]["tool_calls"][0]["id"].clone());
+        let parts = data(&out);
+        if id == "a" {
+            assert_eq!(
+                parts[0]["choices"][0]["delta"],
+                json!({"role":"assistant","content":""})
+            );
+            assert_eq!(parts.len(), 2);
+        } else {
+            assert_eq!(parts.len(), 1);
+        }
+        ids.push(parts.last().unwrap()["choices"][0]["delta"]["tool_calls"][0]["id"].clone());
     }
     assert_eq!(ids, vec![json!("call_a"), json!("call_b")]);
     for (id, delta) in [
