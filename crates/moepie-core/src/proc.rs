@@ -24,10 +24,11 @@ use tokio::{
 #[cfg(unix)]
 pub fn resend_signal(code: u8) -> io::Error {
     use std::os::unix::process::CommandExt;
+    // A PID namespace's init can survive a signal with default disposition.
     let script = match code {
-        129 => "kill -HUP $$",
-        130 => "kill -INT $$",
-        143 => "kill -TERM $$",
+        129 => "kill -HUP $$; exit 129",
+        130 => "kill -INT $$; exit 130",
+        143 => "kill -TERM $$; exit 143",
         _ => return ErrorKind::InvalidInput.into(),
     };
     std::process::Command::new("/bin/sh")

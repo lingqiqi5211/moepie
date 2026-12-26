@@ -1,6 +1,48 @@
 use super::*;
 use std::os::unix::process::ExitStatusExt;
 
+#[cfg(target_os = "linux")]
+#[test]
+fn namespace_init() {
+    let Some(role) = moepie_unit_tests::role() else {
+        return;
+    };
+    if role != "cli-init" {
+        return;
+    }
+    assert_eq!(std::process::id(), 1);
+    let code = std::env::var("CLI_TEST_EXIT").unwrap().parse().unwrap();
+    panic!("exec failed: {}", moepie_core::proc::resend_signal(code));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn pid_one_keeps_a_nonzero_status_when_default_signals_are_ignored() {
+    let home = TestSandbox::new();
+    let init = || {
+        home.command("/usr/bin/unshare")
+            .args(["-Urpf", "--mount-proc"])
+    };
+    match init().arg("/bin/true").output(LIMIT).await {
+        Ok(out) if out.status.success() => (),
+        result => {
+            eprintln!("Skipping PID namespace test, unshare unavailable: {result:?}");
+            return;
+        }
+    }
+    for code in [129, 130, 143] {
+        let out = init()
+            .arg(std::env::current_exe().unwrap())
+            .args(["signal_tests::namespace_init", "--exact", "--nocapture"])
+            .env("MOEPIE_TEST_ROLE", "cli-init")
+            .env("CLI_TEST_EXIT", code.to_string())
+            .output(LIMIT)
+            .await
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+    }
+}
+
 async fn signal(home: &TestSandbox, child: &moepie_core::proc::Child, name: &str) {
     let pid = child.id().unwrap().to_string();
     let sent = home
