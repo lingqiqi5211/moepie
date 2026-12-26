@@ -90,6 +90,27 @@ async fn finish_once() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn stale_comments_do_not_start_or_extend_a_new_idle_window() {
+    let (mut alive, mut comments) = KeepAlive::channel();
+    alive.comment(Chat);
+    assert_eq!(comments.try_recv().unwrap(), ": keepalive\n");
+    advance(Duration::from_secs(301)).await;
+    let (up, closed, _) = stalled(None);
+    let mut pending = Box::pin(hold(up, rules(Chat), &mut alive));
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    assert!(comments.try_recv().is_err());
+    advance(Duration::from_secs(3)).await;
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    assert_eq!(comments.try_recv().unwrap(), ": keepalive\n");
+    // The timer scheduled at second eight is overdue when polled at second 300.
+    advance(Duration::from_secs(297)).await;
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    assert!(comments.try_recv().is_err());
+    drop(pending);
+    assert!(closed.await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
 async fn quiet_stream_silent_timeout_and_committed_error() {
     for p in [Chat, Messages, Responses, Gemini] {
         let mut r = rules(p);
