@@ -12,6 +12,8 @@ use std::{fs, path::Path, sync::Arc};
 mod comparison;
 #[path = "migrate/policy_fix.rs"]
 mod fixes;
+#[path = "migrate/policy_items.rs"]
+mod items;
 #[path = "migrate/policy_oidc.rs"]
 mod oidc_rules;
 #[path = "migrate/policy_recovery.rs"]
@@ -317,7 +319,6 @@ fn settings_and_groups_open_in_runtime() {
             "Group #0 member #1 retained",
             "Group #0 member #2 retained",
             "group #2 disabled",
-            "group #3 disabled",
             "group #4 disabled",
             "group #5 disabled",
             "group #6 disabled",
@@ -379,7 +380,10 @@ fn settings_and_groups_open_in_runtime() {
     assert!(g.groups[1].rules[0].images);
     assert_eq!(g.groups[1].rules[0].target, "east/a");
     assert_eq!(g.groups.len(), 6);
-    assert!(g.groups[2..].iter().all(|g| g.disabled));
+    assert_eq!(g.groups[3].id, "other");
+    assert_eq!(g.groups[3].members, ["east/a"]);
+    assert!(!g.groups[3].disabled);
+    assert!(g.groups[2].disabled && g.groups[4..].iter().all(|g| g.disabled));
     assert_eq!(
         fs::read_to_string(root.join("v2/disabled/group-2.json")).unwrap(),
         r#"{"id":"cycle","members":["group/cycle"]}"#

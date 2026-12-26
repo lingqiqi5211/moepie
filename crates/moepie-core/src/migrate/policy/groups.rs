@@ -130,7 +130,6 @@ pub(super) fn convert(
         .map(|p| p.id.clone())
         .collect();
     let view = snapshot(providers, settings, config.clone())?;
-    let mut names = HashSet::new();
     for (group, i) in config.groups.iter_mut().zip(indices) {
         let Some(i) = i else { continue };
         // Hidden entries are tombstones for generated groups. They have no
@@ -139,17 +138,10 @@ pub(super) fn convert(
             group.matched.clear();
             continue;
         }
-        if let Ok(saved) = view.check_structure(group.clone())
-            && names.insert(group.name.to_lowercase())
-        {
+        if let Ok(saved) = view.check_structure(group.clone()) {
             *group = saved;
         } else {
-            out.isolate(
-                "group",
-                i,
-                &raw[i],
-                "invalid rules, cycle, name or configuration",
-            );
+            out.isolate("group", i, &raw[i], "invalid rules, cycle or configuration");
             // Keep a disabled target for parents and prevent an auto group from
             // unexpectedly taking over this identity.
             *group = placeholder(group.id.clone(), group.name.clone());
