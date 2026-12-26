@@ -52,23 +52,21 @@ async fn limited(r: &Rig, url: &str) -> u16 {
         .await
         .unwrap();
     let status = reply.status().as_u16();
-    let body = reply.text().await.unwrap();
-    if status != 200 {
-        eprintln!("limited request: {status} {body}");
-    }
+    reply.bytes().await.unwrap();
     status
 }
 async fn recover(db: &Connection) {
+    let _clock = frozen();
     db.execute_batch("DROP TRIGGER fault").unwrap();
-    tokio::time::pause();
-    for _ in 0..2000 {
+    let start = std::time::Instant::now();
+    while holds(db) != 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "holds remain after recovery"
+        );
         tokio::time::advance(Duration::from_millis(50)).await;
-        if holds(db) == 0 {
-            break;
-        }
+        tokio::task::yield_now().await;
     }
-    tokio::time::resume();
-    assert_eq!(holds(db), 0);
 }
 #[tokio::test]
 async fn retry_keeps_both_guards_but_unlimited_calls_still_run() {
