@@ -23,6 +23,8 @@ use std::{
 };
 use tokio::{net::TcpListener, task::JoinHandle};
 
+#[path = "run/account.rs"]
+mod account;
 #[path = "run/cases.rs"]
 mod cases;
 #[path = "run/continuing.rs"]

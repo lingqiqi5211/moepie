@@ -10,6 +10,7 @@ use std::time::Duration;
 
 // The builder already owns the selected URL, fresh headers and client.
 pub(super) enum Backend {
+    Account(Box<crate::codex::dispatch::Attempt>),
     Http(reqwest::RequestBuilder, crate::vendor::Transport),
 }
 #[derive(Debug)]
@@ -63,7 +64,7 @@ impl Dispatch<'_> {
         }
     }
 }
-fn silence_limit(mut r: Response) -> Response {
+pub(crate) fn silence_limit(mut r: Response) -> Response {
     use futures_util::StreamExt;
     let mut reply = axum::http::Response::new(reqwest::Body::default());
     *reply.status_mut() = r.status();
@@ -129,7 +130,10 @@ mod tests;
 
 impl Backend {
     pub fn url(&self) -> reqwest::Url {
-        let Self::Http(builder, _) = self;
+        let builder = match self {
+            Self::Account(a) => return a.url().clone(),
+            Self::Http(builder, _) => builder,
+        };
         builder
             .try_clone()
             .expect("buffered")
@@ -140,7 +144,7 @@ impl Backend {
     }
     /// DeepSeek serves prefix completions beside the versioned API root.
     pub fn prefix_api(&mut self) {
-        let Self::Http(builder, _) = self;
+        let Self::Http(builder, _) = self else { return };
         let (client, request) = builder.try_clone().expect("buffered").build_split();
         let mut req = request.expect("validated endpoint");
         let path = req.url().path();
@@ -156,7 +160,9 @@ impl Backend {
         if wire != moepie_protocol::Protocol::Messages {
             return vec![];
         }
-        let Self::Http(request, _) = self;
+        let Self::Http(request, _) = self else {
+            return vec![];
+        };
         let req = request
             .try_clone()
             .expect("buffered")
@@ -178,7 +184,10 @@ impl Backend {
         betas: Option<&[String]>,
     ) -> Result<Response, SendError> {
         let (g, dispatch) = context;
-        let Self::Http(builder, transport) = self;
+        let (builder, transport) = match self {
+            Self::Account(a) => return a.send(g, dispatch, body).await,
+            Self::Http(builder, transport) => (builder, transport),
+        };
         let mut request = builder.try_clone().expect("buffered");
         if let Some(lines) = betas {
             let (client, req) = request.build_split();

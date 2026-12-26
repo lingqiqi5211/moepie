@@ -124,6 +124,7 @@ impl Request {
         let minutes = |n: i32| (n > 0).then(|| Duration::from_secs(n as u64 * 60));
         let cap = plan::setting(&c.provider, "restCap");
         outage::Options {
+            antigravity_turn: self.antigravity_turn(c),
             allowance: self.readings.allowances.get(&c.row.key),
             ordered_or_drain: matches!(c.row.routing.as_str(), "order" | "drain"),
             limit_rest_off: plan::setting(&c.provider, "limitRestOff"),

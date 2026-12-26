@@ -1,6 +1,8 @@
 //! Stage 7 transport for prepared Codex account turns.
 pub mod compact;
+pub(crate) mod dispatch;
 mod frames;
+pub mod host;
 pub mod limits;
 pub mod models;
 mod pool;

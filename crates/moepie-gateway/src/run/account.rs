@@ -1,0 +1,481 @@
+//! Stage 4. Capture the authorized preview before affinity and pinning. The
+//! planner also visits the held, capped and unlisted credentials here.
+use super::*;
+use crate::{
+    codex::{
+        dispatch::Attempt,
+        host::Login,
+        seals::{self, Requirements, Route},
+        upstream,
+    },
+    prepare::{self, Delivery, Prepared},
+    send::Backend,
+    translate::Tools,
+};
+use axum::http::HeaderMap;
+use moepie_core::providers::{Model, Provider, vertex::Vertex};
+use moepie_protocol::{
+    quirks::{
+        Rules,
+        codex::{self, Account, Reader, VendorOptions},
+    },
+    textcalls::Names,
+};
+use std::collections::HashMap;
+
+#[derive(Default)]
+pub(super) struct Scope {
+    allowed: Option<HashMap<(String, String), Reader>>,
+    checkpoint: bool,
+    body: Option<Vec<u8>>,
+}
+
+fn lane(c: &Candidate) -> (String, String) {
+    (c.row.key.clone(), c.row.member.model.clone())
+}
+
+fn agent(c: &Candidate) -> &str {
+    match &c.credential {
+        Credential::Account { agent, .. } => agent,
+        _ => "",
+    }
+}
+fn adapter(p: &Provider) -> bool {
+    p.chat.is_none() && p.gemini.is_none() && p.responses.is_none() && p.anthropic.is_none()
+}
+
+impl Scope {
+    pub(super) fn known(&self) -> bool {
+        self.checkpoint
+    }
+    pub(super) fn preview(&self, ask: &Ask<'_>) -> Option<std::cell::RefCell<Vec<Candidate>>> {
+        (ask.protocol == Protocol::Responses && self.allowed.is_none()).then(Default::default)
+    }
+    pub(super) fn eligible(
+        &self,
+        c: &Candidate,
+        preview: Option<&std::cell::RefCell<Vec<Candidate>>>,
+    ) -> bool {
+        if let Some(rows) = preview {
+            rows.borrow_mut().push(c.clone());
+        }
+        self.allowed
+            .as_ref()
+            .is_none_or(|v| v.contains_key(&lane(c)))
+    }
+}
+
+impl Request {
+    pub(super) fn account_provider(&self, c: &Candidate) -> Option<Provider> {
+        let host = self.g.services().accounts.as_ref()?;
+        if let Some(provider) = host.provider(c) {
+            return Some(provider);
+        }
+        (c.provider.is_vertex() || matches!(agent(c), "codex" | "gemini" | "antigravity"))
+            .then(|| Provider::account(&c.provider, self.frame.signatures.clone()))
+    }
+    pub(super) fn antigravity_turn(&self, c: &Candidate) -> bool {
+        agent(c)=="antigravity" && self.ir.instructions.iter().any(|p| matches!(&p.content,ir::Content::Text(t) if moepie_protocol::quirks::antigravity::hint(t).is_some()))
+    }
+    fn route<'a>(&self, c: &'a Candidate) -> Route<'a> {
+        let responses = match agent(c) {
+            "codex" => true,
+            "" | "copilot" if !c.provider.is_vertex() => self.model(c).is_some_and(|m| {
+                prepare::select(&m, Protocol::Responses, |_| true)
+                    .is_some_and(|(d, _, _)| d == Protocol::Responses)
+            }),
+            _ => false,
+        };
+        Route {
+            candidate: c,
+            responses,
+        }
+    }
+    pub(super) fn constrain(
+        &self,
+        ask: &Ask<'_>,
+        candidates: &[Candidate],
+    ) -> Result<Scope, plan::NoRoute> {
+        let rows: Vec<_> = candidates.iter().map(|c| self.route(c)).collect();
+        let host = self
+            .g
+            .services()
+            .accounts
+            .as_ref()
+            .and_then(|a| a.evidence());
+        let key = &self.row.caller_key_id;
+        let mut answers = Vec::new();
+        if codex::has_sealed_agent(ask.body) {
+            let mut id = self.session.key(key, &self.budget_model);
+            if let Some(parent) = id.lead.take() {
+                id.conversation = parent;
+            }
+            if let Some(a) = self
+                .g
+                .services()
+                .affinity
+                .get(id, self.now().as_millisecond())
+            {
+                answers.push(
+                    a.key
+                        .split(['#', '@'])
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned(),
+                );
+            }
+            if !seals::readable(&rows, &answers)
+                && let Some(h) = host
+            {
+                answers.extend(h.answers(key, &self.session));
+            }
+        }
+        let (requirements, body) =
+            Requirements::prepare(ask.body.to_vec(), &rows, &answers, |digest| {
+                host?.writer(key, digest)
+            })
+            .map_err(|e| plan::NoRoute {
+                status: 400,
+                message: e.to_string(),
+                ..Default::default()
+            })?;
+        let allowed = rows
+            .iter()
+            .filter_map(|r| {
+                requirements
+                    .eligible(*r, &answers)
+                    .ok()
+                    .map(|v| (lane(r.candidate), v))
+            })
+            .collect();
+        Ok(Scope {
+            allowed: Some(allowed),
+            checkpoint: requirements.writer.is_some(),
+            body: (body != ask.body).then_some(body),
+        })
+    }
+    fn sanitized(
+        &self,
+        ask: &Ask<'_>,
+        model: &Model,
+        c: &Candidate,
+    ) -> Result<Option<Vec<u8>>, Box<Response>> {
+        if ask.protocol != Protocol::Responses {
+            return Ok(None);
+        }
+        let body = self.account.body.as_deref().unwrap_or(ask.body);
+        let filtered = self.plan.routing_key.and_then(|key| {
+            self.g
+                .services()
+                .affinity
+                .without_refused(key, c, body, self.now().as_millisecond())
+        });
+        let raw = filtered.as_deref().unwrap_or(body);
+        if adapter(&model.provider) && agent(c) == "codex" {
+            return Ok((raw != ask.body).then(|| raw.to_vec()));
+        }
+        let (dest, rules) = prepare::select(model, ask.protocol, |_| true).map_or(
+            (Protocol::Gemini, Rules::new("", "", &model.upstream)),
+            |(d, _, r)| (d, r),
+        );
+        let t = codex::Target {
+            rules,
+            account: match agent(c) {
+                "" => Account::None,
+                "copilot" => Account::Copilot,
+                _ => Account::Other,
+            },
+        };
+        let opts = VendorOptions {
+            reader: self
+                .account
+                .allowed
+                .as_ref()
+                .and_then(|v| v.get(&lane(c)))
+                .copied()
+                .unwrap_or_default(),
+            access: if c.provider.is_remote() {
+                codex::Access::Remote
+            } else {
+                codex::Access::Ordinary
+            },
+            ..Default::default()
+        };
+        let mut payload = t.for_vendor(raw.to_vec(), opts).map_err(|_| bad(ask))?;
+        if dest == Protocol::Responses {
+            payload = t.ids(payload, false);
+        }
+        Ok((payload != ask.body).then_some(payload))
+    }
+    pub(super) async fn prepare_attempt<'a>(
+        &self,
+        model: &'a Model,
+        ask: &Ask<'_>,
+        c: &Candidate,
+        pending: Option<Pending>,
+    ) -> Result<Prepared<'a>, Box<Response>> {
+        let clean = self.sanitized(ask, model, c)?;
+        let body = clean
+            .as_deref()
+            .or_else(|| self.text_body(c))
+            .unwrap_or(ask.body);
+        let input = clean
+            .as_ref()
+            .and_then(|_| moepie_protocol::chat::Request::parse(body));
+        let local = Ask {
+            body,
+            input: input.as_ref().or(ask.input),
+            ..*ask
+        };
+        if !adapter(&model.provider) {
+            if clean.is_some() {
+                return prepare::prepare(&self.g, model, &local, pending, self.wire_options(c));
+            }
+            return self.prepare(model, ask, c, pending);
+        }
+        let host = self
+            .g
+            .services()
+            .accounts
+            .as_ref()
+            .ok_or_else(|| bad(ask))?;
+        let login = tokio::time::timeout_at(
+            self.attempt + Duration::from_secs(30),
+            host.login(c, self.now()),
+        )
+        .await
+        .unwrap_or(Err(crate::codex::host::Refresh::Timeout));
+        let (dest, tools, attempt) = match login {
+            Ok(login) => self.signed(model, &local, c, login)?,
+            Err(err) => {
+                let base = match agent(c) {
+                    "gemini" => moepie_protocol::vendor::CODE_ASSIST,
+                    "antigravity" => moepie_protocol::vendor::ANTIGRAVITY,
+                    _ => upstream::BASE,
+                };
+                let url = if c.provider.is_vertex() {
+                    c.provider
+                        .vertex()
+                        .ok()
+                        .flatten()
+                        .and_then(|v| v.base().ok())
+                        .and_then(|v| v.parse().ok())
+                        .ok_or_else(|| bad(ask))?
+                } else {
+                    base.parse().unwrap()
+                };
+                (
+                    ask.protocol,
+                    Tools::Native(Names::native(ask.protocol, body)),
+                    Attempt::Refresh(url, err),
+                )
+            }
+        };
+        let rules = Rules::new(
+            attempt.url().host_str().unwrap_or_default(),
+            "",
+            &model.upstream,
+        );
+        let repairs = rules.repairs(dest, attempt.bytes());
+        let mut encoding =
+            prepare::Encoding::account(&self.g, c, dest, &model.upstream, attempt.url());
+        encoding.translated = matches!(tools, Tools::Cross(..));
+        Ok(Prepared {
+            encoding,
+            body: axum::body::Bytes::copy_from_slice(attempt.bytes()),
+            backend: Backend::Account(Box::new(attempt)),
+            delta: None,
+            delivery: Delivery {
+                provider: &model.provider,
+                dest,
+                tools,
+                repairs,
+                zen_free: None,
+                recall: None,
+                pending,
+            },
+        })
+    }
+    fn signed(
+        &self,
+        m: &Model,
+        ask: &Ask<'_>,
+        c: &Candidate,
+        login: Login,
+    ) -> Result<(Protocol, Tools, Attempt), Box<Response>> {
+        let opts = self.wire_options(c);
+        let name = &m.upstream;
+        let dest = if c.provider.is_vertex() {
+            Vertex::protocol(name)
+        } else if agent(c) == "codex" {
+            Protocol::Responses
+        } else {
+            Protocol::Gemini
+        };
+        let native = ask.protocol == dest && dest == Protocol::Responses;
+        let mut request = if native {
+            ir::Request::default()
+        } else {
+            moepie_protocol::request::for_upstream(ask.protocol, dest, ask.body)
+                .map_err(|_| bad(ask))?
+        };
+        moepie_protocol::gemini::restore(&mut request, |k| m.provider.signatures.as_ref()?.load(k));
+        if !opts.effort.is_empty() {
+            request.effort = Some(opts.effort.clone());
+        }
+        if matches!(dest, Protocol::Responses | Protocol::Chat) && request.cache_key.is_none() {
+            request.cache_key.clone_from(&opts.cache);
+        }
+        let tools = if native {
+            Tools::Native(Names::native(dest, ask.body))
+        } else {
+            Tools::Cross(
+                Names::from_tools(&request.tools),
+                std::mem::take(&mut request.aliases),
+            )
+        };
+        let turn = Turn {
+            c,
+            ask,
+            name,
+            dest,
+            opts,
+        };
+        let attempt = turn.sign(login, request, &self.frame)?;
+        Ok((dest, tools, attempt))
+    }
+}
+
+struct Turn<'a> {
+    c: &'a Candidate,
+    ask: &'a Ask<'a>,
+    name: &'a str,
+    dest: Protocol,
+    opts: prepare::Options<'a>,
+}
+impl Turn<'_> {
+    fn openai(&self, token: &str, data: Vec<u8>) -> Result<Attempt, Box<Response>> {
+        let ask = self.ask;
+        let mut h = HeaderMap::new();
+        h.insert(
+            "authorization",
+            upstream::bearer(token).map_err(|_| bad(ask))?,
+        );
+        h.insert("content-type", "application/json".parse().unwrap());
+        if !upstream::api_key(&h) {
+            return Err(bad(ask));
+        }
+        let relay = upstream::Relay {
+            method: axum::http::Method::POST,
+            rest: "/responses",
+            query: "",
+            headers: &h,
+        };
+        let t = codex::Target {
+            rules: Rules::new(moepie_protocol::vendor::OPENAI_API, "", self.name),
+            account: Account::None,
+        };
+        let data = self.opts.extra(data, ask.protocol)?;
+        let p = upstream::relay(relay, t.ids(data, false), None).map_err(|_| bad(ask))?;
+        Ok(Attempt::Http(p.request))
+    }
+    fn sign(
+        &self,
+        login: Login,
+        request: ir::Request,
+        frame: &Arc<Frame>,
+    ) -> Result<Attempt, Box<Response>> {
+        let (ask, name, c, dest, opts) = (self.ask, self.name, self.c, self.dest, &self.opts);
+        let encode = || {
+            if ask.protocol == dest && dest == Protocol::Responses {
+                prepare::apply_effort(
+                    ask.input.expect("Responses input").native(name, dest),
+                    dest,
+                    &opts.effort,
+                )
+            } else {
+                moepie_protocol::request::upstream(&request, dest, name)
+            }
+        };
+        let signed = match login {
+            Login::ChatGpt {
+                id,
+                token,
+                account,
+                version,
+                platform,
+                prompt,
+            } => {
+                let creds = upstream::Login {
+                    id: &id,
+                    token: &token,
+                    account: &account,
+                    version: &version,
+                    platform: &platform,
+                };
+                let body = opts.extra(encode(), ask.protocol)?;
+                let p = upstream::account(c, &creds, ask.headers, body, &prompt)
+                    .map_err(|_| bad(ask))?;
+                Attempt::Codex(p, frame.clone(), c.row.key.clone())
+            }
+            Login::OpenAi { id, token } if upstream::agent(c, &id) == Ok("codex") => {
+                self.openai(&token, encode())?
+            }
+            Login::Google {
+                id,
+                token,
+                project,
+                user_agent,
+                unified,
+                wire,
+                tier,
+                prompt_as_written,
+            } => {
+                use crate::code_assist::{self, Login, Variant};
+                let login = Login {
+                    id: &id,
+                    token: &token,
+                    project: &project,
+                    user_agent: &user_agent,
+                    unified,
+                };
+                let nonce = crate::translate::identity().0;
+                let v = Variant {
+                    sent: name,
+                    wire: if wire.is_empty() { name } else { &wire },
+                    tier: tier.as_deref(),
+                    prompt_as_written,
+                    nonce: &nonce,
+                };
+                Attempt::Google(code_assist::prepare(c, &login, &v, request).map_err(|_| bad(ask))?)
+            }
+            Login::Vertex { token } if c.provider.is_vertex() => {
+                let input = crate::vertex::Input {
+                    model: name,
+                    path: "/v1/messages",
+                    stream: true,
+                    ids: opts.conversation(),
+                };
+                let data = if dest == Protocol::Gemini {
+                    crate::vertex::gemini(request, name, &c.row.member.levels)
+                } else {
+                    encode()
+                };
+                Attempt::Http(
+                    crate::vertex::prepare(c, &token, input, data)
+                        .map_err(|_| bad(ask))?
+                        .1,
+                )
+            }
+            _ => return Err(bad(ask)),
+        };
+        Ok(signed)
+    }
+}
+fn bad(ask: &Ask<'_>) -> Box<Response> {
+    Box::new(crate::failure(
+        StatusCode::BAD_GATEWAY,
+        "cannot prepare account request",
+        ask.protocol,
+    ))
+}

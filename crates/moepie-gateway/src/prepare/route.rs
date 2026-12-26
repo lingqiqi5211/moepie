@@ -75,7 +75,28 @@ fn output_field(body: &[u8]) -> Option<&'static str> {
         .into_iter()
         .find(|k| map.contains_key(*k))
 }
-impl Encoding<'_> {
+impl<'a> Encoding<'a> {
+    /// Account adapters own a single fixed API and their own output policy.
+    pub(crate) fn account(
+        g: &Gateway,
+        c: &Candidate,
+        dest: Protocol,
+        model: &'a str,
+        url: &reqwest::Url,
+    ) -> Self {
+        let now = g.services().clock.now().as_millisecond();
+        Self {
+            rules: Rules::new("", "", model),
+            vendor: Vendor::from_host(url.host_str().unwrap_or_default()),
+            known: g.listener.retry.lock().unwrap().known(route(c, dest), now),
+            alternate: false,
+            ir: None,
+            before_adaptive: None,
+            filled: None,
+            translated: false,
+            output: 0,
+        }
+    }
     pub fn normalize(&mut self, wire: Protocol, payload: Vec<u8>, opts: &Options<'_>) -> Vec<u8> {
         self.before_adaptive = (wire == Protocol::Messages
             && payload.windows(10).any(|s| s == b"\"thinking\""))

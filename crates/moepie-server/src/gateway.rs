@@ -30,6 +30,9 @@ impl Network for Clients {
         self.proxy(url, None, &[])
             .map_err(|_| NetworkError::Unreachable)
     }
+    fn upgrades(self: Arc<Self>) -> Option<Arc<dyn moepie_core::catalog::Outbound>> {
+        Some(self)
+    }
     fn send_until<'a>(
         &'a self,
         request: reqwest::Request,

@@ -11,7 +11,7 @@ use moepie_core::providers::{Model, Provider};
 use moepie_protocol::{Protocol, quirks::Rules, request, textcalls::Names};
 
 mod route;
-pub(super) use route::route;
+pub(super) use route::{Encoding, route};
 pub(super) struct Prepared<'a> {
     pub encoding: route::Encoding<'a>,
     pub backend: Backend,
@@ -35,7 +35,7 @@ impl Delivery<'_> {
     }
 }
 
-fn select<'a>(
+pub(super) fn select<'a>(
     model: &'a moepie_core::providers::Model,
     client: Protocol,
     usable: impl Fn(Protocol) -> bool,
@@ -159,7 +159,7 @@ impl Options<'_> {
             ))),
         }
     }
-    fn conversation(&self) -> moepie_core::providers::Conversation<'_> {
+    pub(super) fn conversation(&self) -> moepie_core::providers::Conversation<'_> {
         moepie_core::providers::Conversation {
             session: &self.session.turn_id,
             thread: &self.session.thread_id,
@@ -419,7 +419,7 @@ fn message_level(payload: Vec<u8>, level: &str) -> Vec<u8> {
     serde_json::to_vec(&fields).unwrap_or(payload)
 }
 
-fn apply_effort(payload: Vec<u8>, wire: Protocol, opts: &Options<'_>) -> Vec<u8> {
+pub(super) fn apply_effort(payload: Vec<u8>, wire: Protocol, opts: &Options<'_>) -> Vec<u8> {
     let effort = opts.effort;
     if effort.is_empty() {
         return payload;

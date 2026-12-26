@@ -158,6 +158,7 @@ impl Request {
         let mut turns = Default::default();
         let images = !matches!(self.text_only, TextOnly::Original);
         loop {
+            let preview = self.account.preview(ask);
             let result = self.g.services().with(|rests, _| {
                 let view = View {
                     directory: &self.frame.directory,
@@ -193,11 +194,18 @@ impl Request {
                                 .accounts
                                 .as_ref()
                                 .is_none_or(|a| a.eligible(ask.body, c))
+                            && self.account.eligible(c, preview.as_ref())
                     },
                 );
                 turns = view.turns;
                 result
             });
+            if let Some(preview) = preview
+                && !preview.borrow().is_empty()
+            {
+                self.account = self.constrain(ask, &preview.into_inner())?;
+                continue;
+            }
             match result {
                 Ok(_) if mode == Mode::Peek && ask.purpose != Purpose::Count => {
                     mode = Mode::Advance
@@ -206,13 +214,14 @@ impl Request {
                     if mode == Mode::Peek {
                         p.routing_key = None;
                     }
-                    if ask.protocol == Protocol::Responses
-                        && self
-                            .g
-                            .services()
-                            .accounts
-                            .as_ref()
-                            .is_some_and(|a| a.checkpoint(ask.body))
+                    if self.account.known()
+                        || ask.protocol == Protocol::Responses
+                            && self
+                                .g
+                                .services()
+                                .accounts
+                                .as_ref()
+                                .is_some_and(|a| a.checkpoint(ask.body))
                     {
                         p.unlisted.clear();
                     }

@@ -38,6 +38,10 @@ pub trait Network: Send + Sync {
     fn oidc_proxy(&self, _url: &reqwest::Url) -> Result<Option<reqwest::Url>, NetworkError> {
         Ok(None)
     }
+    /// The same policy object must authorize HTTP and socket upgrades.
+    fn upgrades(self: Arc<Self>) -> Option<Arc<dyn catalog::Outbound>> {
+        None
+    }
     fn send_until<'a>(
         &'a self,
         request: reqwest::Request,
@@ -52,6 +56,7 @@ pub struct Frame {
     pub generation: Arc<Generation>,
     pub directory: Directory,
     pub network: Option<Arc<dyn Network>>,
+    pub(crate) codex: Option<crate::codex::Transport>,
     pub signatures: Option<Arc<moepie_core::fs_store::Signatures>>,
 }
 impl Frame {
@@ -59,6 +64,10 @@ impl Frame {
         Self {
             directory: Directory::new(&generation),
             generation,
+            codex: network
+                .clone()
+                .and_then(Network::upgrades)
+                .map(crate::codex::Transport::new),
             network,
             signatures: None,
         }
@@ -128,5 +137,20 @@ pub trait Accounts: Send + Sync {
     fn eligible(&self, _body: &[u8], _candidate: &crate::plan::Candidate) -> bool {
         true
     }
-    fn provider(&self, candidate: &crate::plan::Candidate) -> Option<Provider>;
+    /// Existing host-supplied HTTP endpoints (including remote gateways).
+    fn provider(&self, _candidate: &crate::plan::Candidate) -> Option<Provider> {
+        None
+    }
+    /// Resolve or refresh only the admitted login, never the entire pool.
+    fn login<'a>(
+        &'a self,
+        _candidate: &'a crate::plan::Candidate,
+        _now: Timestamp,
+    ) -> BoxFuture<'a, Result<crate::codex::host::Login, crate::codex::host::Refresh>> {
+        Box::pin(async { Err(crate::codex::host::Refresh::Unavailable) })
+    }
+    fn limits(&self, _key: &str, _limits: Vec<moepie_core::allowance::Limit>) {}
+    fn evidence(&self) -> Option<&dyn crate::codex::host::Evidence> {
+        None
+    }
 }

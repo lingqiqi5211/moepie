@@ -80,6 +80,7 @@ impl Request {
             paid: None,
             current: None,
             permit: None,
+            account: Default::default(),
             readings: Default::default(),
             plan: Default::default(),
         }

@@ -1,0 +1,478 @@
+//! Signed account turns through the router, admission, hold and the real ledger.
+use super::*;
+use futures_util::future::BoxFuture;
+use moepie_core::{
+    access::{FILE_NAME, KeyStore, NewKey},
+    clock::Timestamp,
+};
+use moepie_gateway::{
+    codex::host::{Login, Refresh},
+    live::{Accounts, Generation, Network, NetworkError},
+    plan::{Account, Candidate, Credential, Readings},
+};
+
+const CHATGPT: &str = "chatgpt";
+const API: &str = "api";
+const VERTEX: &str = "vertex";
+const BACKENDS: [&str; 5] = [CHATGPT, API, "gemini", "antigravity", VERTEX];
+const ANSWER: &str = concat!(
+    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_x\",\"model\":\"m\"}}\n\n",
+    "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"ok\"}\n\n",
+    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_x\",\"status\":\"completed\",\"model\":\"m\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}],\"usage\":{\"input_tokens\":8,\"output_tokens\":2}}}\n\n"
+);
+fn success(kind: &str) -> String {
+    let mut v = json!({"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":2,"totalTokenCount":10}});
+    match kind {
+        CHATGPT | API => return ANSWER.into(),
+        VERTEX => (),
+        _ => v = json!({"response":v}),
+    }
+    format!("data: {v}\n\n")
+}
+#[derive(Default)]
+struct Host {
+    kind: &'static str,
+    failure: &'static str,
+    refreshed: Mutex<Vec<String>>,
+    checkpoints: Mutex<
+        Vec<(
+            String,
+            moepie_gateway::codex::seals::DigestKey,
+            moepie_gateway::codex::seals::Writer,
+        )>,
+    >,
+    observations: Mutex<Vec<(String, u32)>>,
+}
+use moepie_gateway::codex::seals::{DigestKey, Writer};
+impl moepie_gateway::codex::host::Evidence for Host {
+    fn answers(&self, _: &str, _: &moepie_gateway::session::Session) -> Vec<String> {
+        Vec::new()
+    }
+    fn writer(&self, scope: &str, digest: DigestKey) -> Option<Writer> {
+        self.checkpoints
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(s, d, _)| s == scope && *d == digest)
+            .map(|(_, _, w)| w.clone())
+    }
+    fn wrote(&self, scope: &str, digest: DigestKey, writer: Writer) {
+        self.checkpoints
+            .lock()
+            .unwrap()
+            .push((scope.into(), digest, writer));
+    }
+}
+impl Accounts for Host {
+    fn evidence(&self) -> Option<&dyn moepie_gateway::codex::host::Evidence> {
+        Some(self)
+    }
+    fn readings<'a>(&'a self, _: &'a Generation, _: Timestamp) -> BoxFuture<'a, Option<Readings>> {
+        Box::pin(async move {
+            let mut readings = Readings::default();
+            let agent = match self.kind {
+                CHATGPT | API => "codex",
+                a => a,
+            };
+            if self.kind != VERTEX {
+                readings.accounts.insert(
+                    "a".into(),
+                    ["first", "next"]
+                        .map(|id| Account {
+                            id: id.into(),
+                            agent: if self.failure == "mixed" && id == "first" {
+                                "gemini"
+                            } else {
+                                agent
+                            }
+                            .into(),
+                            user: id.into(),
+                            ..Default::default()
+                        })
+                        .into(),
+                );
+            }
+            Some(readings)
+        })
+    }
+    fn login<'a>(
+        &'a self,
+        c: &'a Candidate,
+        _: Timestamp,
+    ) -> BoxFuture<'a, Result<Login, Refresh>> {
+        Box::pin(async move {
+            let id = match &c.credential {
+                Credential::Account { id, .. } => id.clone(),
+                _ => c.provider.id.clone(),
+            };
+            self.refreshed.lock().unwrap().push(id.clone());
+            if matches!(id.as_str(), "a" | "first") {
+                match self.failure {
+                    "revoked" => return Err(Refresh::Revoked),
+                    "timeout" => return Err(Refresh::Timeout),
+                    "unavailable" => return Err(Refresh::Unavailable),
+                    _ => (),
+                }
+            }
+            let token = format!("sk-fake-{id}");
+            Ok(match self.kind {
+                CHATGPT => Login::ChatGpt {
+                    token,
+                    account: id.clone(),
+                    id,
+                    version: "1.2.3".into(),
+                    platform: "test".into(),
+                    prompt: "identify".into(),
+                },
+                API => Login::OpenAi { id, token },
+                VERTEX => Login::Vertex { token },
+                _ => Login::Google {
+                    id,
+                    token,
+                    project: "fixture".into(),
+                    user_agent: "test".into(),
+                    unified: false,
+                    wire: String::new(),
+                    tier: None,
+                    prompt_as_written: false,
+                },
+            })
+        })
+    }
+    fn limits(&self, key: &str, v: Vec<moepie_core::allowance::Limit>) {
+        self.observations
+            .lock()
+            .unwrap()
+            .extend(v.into_iter().map(|x| (key.into(), x.used as u32)));
+    }
+}
+struct Loopback {
+    base: String,
+    client: reqwest::Client,
+    urls: Mutex<Vec<String>>,
+}
+impl Network for Loopback {
+    fn send_until<'a>(
+        &'a self,
+        mut request: reqwest::Request,
+        _: Option<&'a str>,
+        deadline: tokio::time::Instant,
+    ) -> BoxFuture<'a, Result<reqwest::Response, NetworkError>> {
+        Box::pin(async move {
+            self.urls.lock().unwrap().push(request.url().to_string());
+            *request.url_mut() = self.base.parse().unwrap();
+            tokio::time::timeout_at(deadline, self.client.execute(request))
+                .await
+                .map_err(|_| NetworkError::Timeout)?
+                .map_err(|_| NetworkError::Unreachable)
+        })
+    }
+    fn retire(&self, _: &reqwest::Url, _: Option<&str>) {}
+}
+struct AccountRig {
+    rig: Rig,
+    host: Arc<Host>,
+    network: Arc<Loopback>,
+}
+impl AccountRig {
+    async fn new(kind: &'static str, failure: &'static str) -> Self {
+        let host = Arc::new(Host {
+            kind,
+            failure,
+            ..Default::default()
+        });
+        let seen = Arc::new(Mutex::new(vec![]));
+        let sink = seen.clone();
+        let app = Router::new().fallback(move |h: HeaderMap, bytes: Bytes| {
+            assert!(!h.contains_key("x-magpie-private"));
+            let auth = h
+                .get("authorization")
+                .map_or("", |v| v.to_str().unwrap())
+                .strip_prefix("Bearer ")
+                .unwrap_or_default();
+            let bytes = if h.get("content-encoding").is_some_and(|v| v == "zstd") {
+                zstd::bulk::decompress(&bytes, 1 << 20).unwrap()
+            } else {
+                bytes.to_vec()
+            };
+            let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+            let first = {
+                let mut lock = sink.lock().unwrap();
+                lock.push((auth.to_owned(), body));
+                lock.len() == 1
+            };
+            async move {
+                if first && failure == "quota" {
+                    return reply(QUOTA);
+                }
+                (
+                    [
+                        ("content-type", "text/event-stream"),
+                        ("x-codex-primary-used-percent", "36"),
+                        ("x-codex-primary-window-minutes", "300"),
+                    ],
+                    success(kind),
+                )
+                    .into_response()
+            }
+        });
+        let (base, peer) = listen(app).await;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let network = Arc::new(Loopback {
+            base: base.clone(),
+            client: client.clone(),
+            urls: Mutex::default(),
+        });
+        let frame = Rig::frame(&base, |ps| {
+            for p in ps {
+                if kind == VERTEX {
+                    p.keys.clear();
+                    p.endpoints = Default::default();
+                    p.preset = Some("google-vertex".into());
+                    p.discovery.insert(
+                        "vertex".into(),
+                        serde_json::value::to_raw_value(&json!({"project":"fixture"})).unwrap(),
+                    );
+                }
+                p.billing.insert(
+                    "budgets".into(),
+                    serde_json::value::to_raw_value(&json!([{"period":"day","usd":1000}])).unwrap(),
+                );
+            }
+        });
+        let frame = Arc::new(Frame::new(frame.generation.clone(), Some(network.clone())));
+        let home = TestSandbox::new();
+        let mut services = Services::open(home.home(), frame.clone(), Arc::new(SystemClock))
+            .await
+            .unwrap();
+        services.accounts = Some(host.clone());
+        let sockets = moepie_gateway::Sockets::default();
+        let fixed = frame.clone();
+        let gateway = Gateway::listen(
+            move || fixed.clone(),
+            sockets.clone(),
+            client.clone(),
+            services,
+        );
+        let (url, server) = listen(moepie_gateway::routes(gateway.clone())).await;
+        Self {
+            rig: Rig {
+                url,
+                client,
+                gateway,
+                frame,
+                seen,
+                sockets,
+                tasks: vec![peer, server],
+                home,
+            },
+            host,
+            network,
+        }
+    }
+    async fn restrict(&mut self, accounts: &[&str]) {
+        let keys = KeyStore::create(&self.rig.home.path(FILE_NAME)).unwrap();
+        let k = keys.add("limited", NewKey::Generated).unwrap();
+        let mut who = keys.check(k.secret(), SystemClock.now()).unwrap();
+        who.accounts = accounts.iter().map(|s| s.to_string()).collect();
+        let (url, task) = listen(moepie_gateway::routes(
+            self.rig.gateway.authenticated(Arc::new(who)),
+        ))
+        .await;
+        self.rig.url = url;
+        self.rig.tasks.push(task);
+    }
+    async fn settled(&self) {
+        self.rig.idle();
+        self.rig.gateway.services().shutdown().await.unwrap();
+        let db = SqliteLedger::open(self.rig.home.home()).unwrap();
+        let t = db.totals(&Default::default()).unwrap();
+        assert_eq!(
+            (t.requests, t.input, t.output),
+            (1, 8, 2),
+            "{} {}",
+            self.host.kind,
+            self.host.failure
+        );
+        let limits =
+            moepie_core::budget::Limits::read(Ok(br#"[{"period":"day","cost":1000}]"#)).unwrap();
+        let l = moepie_core::budget::Limiter::new(&db).unwrap();
+        for id in ["a", "b"] {
+            let s = l
+                .status(
+                    moepie_core::budget::Account {
+                        scope: moepie_core::budget::Scope::Provider,
+                        id,
+                        limits: &limits,
+                    },
+                    SystemClock.now(),
+                    &moepie_core::clock::TimeZone::UTC,
+                )
+                .unwrap();
+            assert_eq!((s[0].in_flight, s[0].reserved), (0, 0));
+        }
+        drop(l);
+        db.close().unwrap();
+    }
+}
+async fn turn(kind: &'static str, failure: &'static str) {
+    let a = AccountRig::new(kind, failure).await;
+    let r = &a.rig;
+    let model = if kind == VERTEX { "team" } else { "a/m" };
+    let resp = r.post(CHAT, request(model)).await;
+    let status = resp.status();
+    let v = resp.text().await.unwrap();
+    assert_eq!(
+        status,
+        200,
+        "{kind} {failure} {v} {:?} {:?}",
+        r.keys(),
+        a.host.refreshed.lock().unwrap()
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&v).unwrap()["choices"][0]["message"]["content"],
+        "ok",
+        "{kind} {failure} {v}"
+    );
+    let ids = if kind == VERTEX {
+        ["a", "b"]
+    } else {
+        ["first", "next"]
+    };
+    let count = if failure.is_empty() { 1 } else { 2 };
+    assert_eq!(*a.host.refreshed.lock().unwrap(), ids[..count]);
+    let sent = if failure == "quota" {
+        &ids[..]
+    } else {
+        &ids[count - 1..count]
+    };
+    assert_eq!(
+        r.keys(),
+        sent.iter()
+            .map(|id| format!("sk-fake-{id}"))
+            .collect::<Vec<_>>()
+    );
+    let url = a.network.urls.lock().unwrap()[0].clone();
+    let body = r.seen.lock().unwrap()[0].1.clone();
+    assert!(body.to_string().contains("say hi"), "{kind} {body}");
+    match kind {
+        CHATGPT => {
+            assert_eq!(url, "https://chatgpt.com/backend-api/codex/responses");
+            assert_eq!(
+                *a.host.observations.lock().unwrap(),
+                [(format!("a@{}", ids[count - 1]), 36)]
+            );
+        }
+        API => assert_eq!(url, "https://api.openai.com/v1/responses"),
+        VERTEX => assert!(
+            url.contains("aiplatform.googleapis.com/v1/projects/fixture/locations/global/"),
+            "{url}"
+        ),
+        _ => {
+            assert!(url.contains("streamGenerateContent"), "{url}");
+            assert_eq!(body["project"], "fixture");
+        }
+    }
+    a.settled().await;
+}
+fn sealed(kind: &str) -> Value {
+    json!({"model":"a/m","stream":true,"input":[{"role":"user","content":"say hi"},{"type":"agent_message","content":[{"type":"input_text","text":format!("Message Type: {kind}\n")},{"type":"encrypted_content","encrypted_content":"gAAAAABc-1_=="}]}]})
+}
+#[tokio::test]
+async fn readers_before_pin() {
+    let a = AccountRig::new(CHATGPT, "mixed").await;
+    let r = &a.rig;
+    let path = "/v1/responses";
+    let resp = r
+        .client
+        .post(format!("{}{path}", r.url))
+        .header("x-magpie-account", "a@first")
+        .json(&sealed("MESSAGE"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 404);
+    assert!(a.host.refreshed.lock().unwrap().is_empty());
+    let resp = r.post(path, sealed("TASK")).await;
+    assert_eq!(resp.status(), 200);
+    assert!(resp.text().await.unwrap().contains("response.completed"));
+    assert_eq!(r.keys(), ["sk-fake-next"]);
+    assert!(
+        r.seen.lock().unwrap()[0]
+            .1
+            .to_string()
+            .contains("gAAAAABc-1_==")
+    );
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
+}
+#[tokio::test]
+async fn message_replacement_cannot_open_task() {
+    let a = AccountRig::new("gemini", "").await;
+    let r = &a.rig;
+    let denied = r.post("/v1/responses", sealed("TASK")).await;
+    assert_eq!(denied.status(), 400);
+    assert!(denied.text().await.unwrap().contains("sealed agent task"));
+    assert!(r.keys().is_empty());
+    let resp = r.post("/v1/responses", sealed("MESSAGE")).await;
+    assert_eq!(resp.status(), 200);
+    assert!(resp.text().await.unwrap().contains("response.completed"));
+    let sent = r.seen.lock().unwrap()[0].1.to_string();
+    assert!(sent.contains("cannot open it"), "{sent}");
+    assert!(!sent.contains("gAAAAABc-1_=="));
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
+}
+#[tokio::test]
+async fn signed_success() {
+    for kind in BACKENDS {
+        turn(kind, "").await;
+    }
+}
+#[tokio::test]
+async fn quota_uses_next_login() {
+    for kind in BACKENDS {
+        turn(kind, "quota").await;
+    }
+}
+#[tokio::test]
+async fn revoked_never_sends() {
+    for kind in BACKENDS {
+        turn(kind, "revoked").await;
+    }
+}
+#[tokio::test]
+async fn failed_refresh_does_not_use_stale_token() {
+    for f in ["timeout", "unavailable"] {
+        turn(CHATGPT, f).await;
+    }
+}
+#[tokio::test]
+async fn restricted_account_stays_invisible() {
+    let mut a = AccountRig::new(CHATGPT, "").await;
+    a.restrict(&["a/next"]).await;
+    let r = &a.rig;
+    let denied = r
+        .client
+        .post(format!("{}{CHAT}", r.url))
+        .header("x-magpie-account", "a@first")
+        .json(&request("a/m"))
+        .send()
+        .await
+        .unwrap();
+    assert!(matches!(denied.status().as_u16(), 403 | 404));
+    assert!(!denied.text().await.unwrap().contains("first"));
+    assert!(a.host.refreshed.lock().unwrap().is_empty());
+    let reply = r.post(CHAT, request("a/m")).await;
+    assert_eq!(reply.status(), 200);
+    let _ = reply.bytes().await.unwrap();
+    assert_eq!(r.keys(), ["sk-fake-next"]);
+    assert_eq!(*a.host.refreshed.lock().unwrap(), ["next"]);
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
+}

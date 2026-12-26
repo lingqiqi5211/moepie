@@ -1,0 +1,158 @@
+//! A signed attempt uses the pinned network and the runner's permit/deadline.
+use super::{Failure, host::Refresh, limits, upstream};
+use crate::{
+    Gateway,
+    live::Frame,
+    send::{Dispatch, SendError},
+};
+use axum::http::{Response as Http, StatusCode};
+use reqwest::{Request, Response, Url};
+use std::sync::Arc;
+
+pub(crate) enum Attempt {
+    Codex(upstream::Prepared, Arc<Frame>, String),
+    Http(Request),
+    Google(Request),
+    Refresh(Url, Refresh),
+}
+
+impl Attempt {
+    pub fn url(&self) -> &Url {
+        match self {
+            Self::Codex(p, ..) => p.request.url(),
+            Self::Google(r) | Self::Http(r) => r.url(),
+            Self::Refresh(url, _) => url,
+        }
+    }
+    pub fn bytes(&self) -> &[u8] {
+        let req = match self {
+            Self::Codex(p, ..) => {
+                if let Some(body) = p.plain() {
+                    return body;
+                }
+                &p.request
+            }
+            Self::Http(r) | Self::Google(r) => r,
+            Self::Refresh(..) => return &[],
+        };
+        req.body()
+            .and_then(reqwest::Body::as_bytes)
+            .unwrap_or_default()
+    }
+    pub async fn send(
+        &self,
+        g: &Gateway,
+        d: &Dispatch<'_>,
+        body: axum::body::Bytes,
+    ) -> Result<Response, SendError> {
+        let replace = |r: &Request| {
+            let mut request = r.try_clone().ok_or(SendError::Transport)?;
+            *request.body_mut() = Some(body.clone().into());
+            Ok::<_, SendError>(request)
+        };
+        match self {
+            Self::Refresh(_, err) => match err {
+                Refresh::Revoked => Ok(Http::builder().status(StatusCode::UNAUTHORIZED)
+                    .header("content-type", "application/json")
+                    .body(reqwest::Body::from(r#"{"error":{"message":"Sign-in was revoked. Sign in again.","code":"token_revoked"}}"#)).unwrap().into()),
+                Refresh::Timeout => Err(SendError::Timeout),
+                Refresh::Unavailable => Err(SendError::Transport),
+            },
+            Self::Http(r) => d.execute(&g.client, replace(r)?, None).await,
+            Self::Google(r) => google(d.execute(&g.client, replace(r)?, None).await?),
+            Self::Codex(p, frame, key) => {
+                let p = p.with_body(&body).map_err(|_| SendError::Transport)?;
+                let key = key.clone();
+                let r = send(g, frame, d, p).await?;
+                let Some(accounts) = g.services().accounts.clone() else { return Ok(r) };
+                Ok(limits::observe(r, g.services().clock.clone(), move |v| accounts.limits(&key,v)))
+            }
+        }
+    }
+}
+
+pub(crate) async fn send(
+    g: &Gateway,
+    frame: &Frame,
+    d: &Dispatch<'_>,
+    p: upstream::Prepared,
+) -> Result<Response, SendError> {
+    let Some(transport) = &frame.codex else {
+        return d.execute(&g.client, p.request, None).await;
+    };
+    if let Some((permit, id, who)) = d.permit {
+        permit
+            .charge(id, who)
+            .await
+            .map_err(|_| SendError::Transport)?;
+    }
+    let http = Dispatch { permit: None, ..*d };
+    let key = g.identity.as_ref().map_or("", |who| who.key_id.as_str());
+    let work = p.send(transport, key, d.proxy, |req| async {
+        http.execute(&g.client, req, None)
+            .await
+            .map_err(|e| match e {
+                SendError::Timeout => Failure::Timeout,
+                _ => Failure::Network,
+            })
+    });
+    let reply = tokio::time::timeout_at(d.deadline, work)
+        .await
+        .map_err(|_| SendError::Timeout)?
+        .map_err(|e| {
+            if e == Failure::Timeout {
+                SendError::Timeout
+            } else {
+                SendError::Transport
+            }
+        })?;
+    Ok(crate::send::silence_limit(reply.response))
+}
+
+// Give hold ordinary Gemini events. Keep stream failures visible to its
+// classifier, including a failure carried inside a successful RPC envelope.
+fn google(mut response: Response) -> Result<Response, SendError> {
+    use futures_util::{StreamExt, stream};
+    use moepie_protocol::{Protocol, reply::Error};
+    if !response.status().is_success() {
+        return Ok(response);
+    }
+    let mut out = Http::builder().status(response.status());
+    let h = out.headers_mut().unwrap();
+    *h = std::mem::take(response.headers_mut());
+    h.remove("content-length");
+    h.insert("content-type", "text/event-stream".parse().unwrap());
+    let (id, time) = crate::translate::identity();
+    let decoder = crate::code_assist::Reply::new(Protocol::Gemini, "", true, &id, time);
+    let data = stream::try_unfold(
+        (response, decoder, false),
+        |(mut source, mut decoder, done)| async move {
+            if done {
+                return Ok::<_, std::io::Error>(None);
+            }
+            loop {
+                let chunk = source.chunk().await.map_err(std::io::Error::other)?;
+                let mut buf = Vec::new();
+                let mut done = chunk.is_none();
+                match decoder.read(chunk.as_deref(), &mut buf) {
+                    Ok(()) => (),
+                    Err(Error::Failed(e)) => {
+                        moepie_protocol::reply::gemini_failure(&mut buf, &e);
+                        done = true;
+                    }
+                    Err(_) => return Err(std::io::Error::other("incomplete Code Assist stream")),
+                }
+                if !buf.is_empty() {
+                    return Ok(Some((buf, (source, decoder, done))));
+                }
+                if done {
+                    return Ok(None);
+                }
+            }
+        },
+    );
+    Ok(out
+        .body(reqwest::Body::wrap_stream(data.boxed()))
+        .unwrap()
+        .into())
+}

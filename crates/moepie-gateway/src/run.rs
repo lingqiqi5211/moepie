@@ -1,4 +1,5 @@
 //! A single request owns its pinned generation, reservations and completion.
+mod account;
 pub(crate) mod billing;
 mod compact;
 mod direct;
@@ -51,6 +52,7 @@ struct Request {
     text_only: moepie_protocol::request::TextOnly,
     ir: ir::Request,
     agent: String,
+    account: account::Scope,
     readings: Readings,
     plan: Plan,
     trace: Option<trace::Request>,
@@ -194,7 +196,10 @@ impl Request {
                 self.release();
                 continue;
             };
-            let prepared = match self.prepare(&model, &ask, &c, pending.clone()) {
+            let prepared = match self
+                .prepare_attempt(&model, &ask, &c, pending.clone())
+                .await
+            {
                 Ok(p) => p,
                 Err(reply) => {
                     self.release();

@@ -267,6 +267,13 @@ fn prepare(
 }
 
 impl Prepared {
+    pub(super) fn with_body(&self, body: &[u8]) -> Result<Self, Error> {
+        let mut request = self.request.try_clone().ok_or(Error::Body)?;
+        if self.plain.is_some() {
+            request.headers_mut().remove(header::CONTENT_ENCODING);
+        }
+        prepare(request, body.to_vec(), &self.account, self.translated)
+    }
     pub fn plain(&self) -> Option<&[u8]> {
         self.plain.as_deref()
     }

@@ -47,7 +47,7 @@ impl Request {
             || p.is_vertex()
             || p.is_remote()
         {
-            self.g.services().accounts.as_ref()?.provider(c)?
+            self.account_provider(c)?
         } else {
             let key = match &c.credential {
                 Credential::Key(k) => Some(k),
@@ -165,7 +165,7 @@ impl Request {
         self.entry(c)
             .is_some_and(|e| e.model.image_input == Some(false))
     }
-    fn text_body(&self, c: &Candidate) -> Option<&[u8]> {
+    pub(super) fn text_body(&self, c: &Candidate) -> Option<&[u8]> {
         match &self.text_only {
             moepie_protocol::request::TextOnly::Omitted(body) if self.text_lane(c) => Some(body),
             _ => None,
