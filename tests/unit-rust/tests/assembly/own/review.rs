@@ -254,6 +254,68 @@ async fn normalized_disabled() {
 }
 
 #[tokio::test]
+async fn current_provider_billing() {
+    use moepie_core::{
+        clock::TimeZone,
+        usage::{Record, SqliteLedger},
+    };
+    let h = shared();
+    let file = ProviderFile::open(&h.home().join("v2/providers.json")).unwrap();
+    let db = SqliteLedger::open(&h.home().join("v2")).unwrap();
+    for (id, host) in [
+        ("paid", "old.invalid"),
+        ("free", "current.invalid"),
+        ("sub", "current.invalid"),
+    ] {
+        let mut p = ProviderSettings::new(id);
+        p.endpoints.chat = Some("https://current.invalid/v1".into());
+        p.models.push("m".into());
+        p.add_keys(&["test-fixture"], None).unwrap();
+        if id == "free" {
+            p.billing.insert(
+                "countFree".into(),
+                serde_json::value::to_raw_value(&true).unwrap(),
+            );
+        }
+        if id == "sub" {
+            p.keys[0].plan = Some("coding".into());
+        }
+        file.insert(p).unwrap();
+        let row = Record {
+            agent: "test".into(),
+            provider: id.into(),
+            host: host.into(),
+            model: "m".into(),
+            status: 200,
+            input: 8,
+            output: 2,
+            cost: Some(0.25),
+            ..Record::start(SystemClock.now(), &TimeZone::UTC)
+        };
+        db.try_append(row.recorded().unwrap()).unwrap();
+    }
+    db.flush().unwrap();
+    drop(db);
+    let s = TestServer::start(&h, environment()).await;
+    let v = reply(s.request(Method::GET, "/v1/magpie/usage?period=all"), 200).await;
+    assert_eq!(v["calls"], 3, "{v}");
+    for id in ["free/m", "sub/m", "paid/m @ old.invalid"] {
+        assert!(
+            v["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["id"] == id),
+            "{v}"
+        );
+    }
+    assert_eq!(v["billing"]["sub_calls"], 1);
+    assert_eq!(v["billing"]["actual_calls"], 2);
+    assert_eq!(v["billing"]["actual_cost"], 0.25);
+    s.end().await;
+}
+
+#[tokio::test]
 async fn immediate_prune() {
     let h = shared();
     let store = KeyStore::new(h.home().join("v2").join(access::FILE_NAME));

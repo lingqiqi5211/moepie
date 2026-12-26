@@ -114,19 +114,51 @@ impl Host {
         if call.request.uri().path().ends_with("/requests") {
             return usage::requests(call, &data);
         }
-        let providers: Vec<_> = g
-            .providers
-            .providers
+        let configured = &g.providers.providers;
+        let places: Vec<_> = configured.iter().map(destination).collect();
+        let providers: Vec<_> = configured
             .iter()
-            .map(|p| usage::Provider {
+            .zip(&places)
+            .map(|(p, place)| usage::Provider {
                 id: &p.id,
+                place: place.as_deref().unwrap_or_default(),
                 account: p.account_only,
                 keyed: !p.keys.is_empty(),
-                ..Default::default()
+                // Migration puts the legacy primary key before the extra keys.
+                subscription: p.account_only
+                    || p.keys
+                        .first()
+                        .and_then(|k| k.plan.as_deref())
+                        .is_some_and(|v| !v.is_empty()),
+                free: p
+                    .billing
+                    .get("countFree")
+                    .is_some_and(|v| v.get() == "true"),
             })
             .collect();
         usage::summary_with_providers(call, &data, &providers)
     }
+}
+// Historical usage records keep the authority including its port, unlike
+// protocol matching which uses the hostname alone. Never include userinfo.
+fn destination(p: &moepie_core::providers::ProviderSettings) -> Option<String> {
+    let e = &p.endpoints;
+    let vertex = p.vertex().ok().flatten().and_then(|v| v.base().ok());
+    [
+        &vertex,
+        &e.chat,
+        &e.responses,
+        &e.anthropic,
+        &e.gemini,
+        &p.decide,
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|s| {
+        let url = url::Url::parse(s).ok()?;
+        url.host_str()?;
+        Some(url[url::Position::BeforeHost..url::Position::AfterPort].to_owned())
+    })
 }
 struct NoRules;
 impl oidc::Provider for NoRules {
