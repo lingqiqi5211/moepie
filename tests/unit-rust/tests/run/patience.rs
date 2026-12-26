@@ -93,6 +93,40 @@ async fn overload_obeys_cooldown_and_only_two_asks() {
     r.idle();
 }
 #[tokio::test]
+async fn kept_retry_waits_without_a_permit_and_can_drain() {
+    for drain in [false, true] {
+        let r = Rig::new(&[OK, SHORT, OK]).await;
+        let send_kept = || {
+            let post = r
+                .client
+                .post(format!("{}{CHAT}", r.url))
+                .header("x-magpie-session", "fixture")
+                .json(&request("keep"));
+            tokio::spawn(async move { post.send().await.unwrap() })
+        };
+        assert_eq!(send_kept().await.unwrap().status(), 200);
+        tokio::time::pause();
+        let task = send_kept();
+        waiting(&r, 2).await;
+        tokio::time::advance(Duration::from_millis(999)).await;
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(r.keys(), ["a1", "a1"]);
+        assert!(!task.is_finished());
+        if drain {
+            r.sockets.drain();
+        } else {
+            advance(Duration::from_millis(1)).await;
+        }
+        until(|| task.is_finished()).await;
+        assert_eq!(task.await.unwrap().status(), if drain { 503 } else { 200 });
+        assert_eq!(r.keys(), vec!["a1"; if drain { 2 } else { 3 }]);
+        r.idle();
+        tokio::time::resume();
+    }
+}
+#[tokio::test]
 async fn drain_interrupts_a_wait_without_retrying() {
     let r = Rig::new(&[NINE, OK]).await;
     tokio::time::pause();

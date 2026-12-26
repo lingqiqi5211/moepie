@@ -263,6 +263,15 @@ impl Request {
                 retry = scheduled.is_some();
             }
             self.failed(&failure, retry);
+            if retry
+                && failure.repeat
+                && let Some(delay) = failure.delay
+                && let Err(reply) = patience::Round::backoff(delay)
+                    .wait(&mut self, &ask, &mut alive)
+                    .await
+            {
+                return self.stop(reply, trace::Failure::Http);
+            }
             if !retry {
                 break;
             }

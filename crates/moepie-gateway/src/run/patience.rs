@@ -85,6 +85,12 @@ impl Patience {
     }
 }
 impl Round {
+    pub fn backoff(delay: Duration) -> Self {
+        Self {
+            at: Instant::now() + delay,
+            lanes: vec![],
+        }
+    }
     pub async fn wait(
         self,
         run: &mut Request,
