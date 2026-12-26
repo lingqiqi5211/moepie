@@ -32,13 +32,13 @@ fn pull(ctx: &Context<'_>, p: &Provider, secs: u64) -> io::Result<String> {
         .load()
         .map_err(|_| unavailable())?
         .metadata;
-    let previous = cache.load().map_err(|_| unavailable())?.map(|v| v.value);
+    let previous = cache.baseline().map_err(|_| unavailable())?;
     let fetcher = Fetcher::new(frame.connections.clients.as_ref());
     let result = runtime()?
         .block_on(async {
             tokio::time::timeout(
                 Duration::from_secs(secs),
-                fetcher.fetch(row, &db, previous.as_deref(), ctx.now),
+                fetcher.fetch(row, &db, previous.as_ref(), ctx.now),
             )
             .await
         })
@@ -54,14 +54,22 @@ fn pull(ctx: &Context<'_>, p: &Provider, secs: u64) -> io::Result<String> {
     }
     // The next attempt needs the old listing to recompute suspended picks
     // and additions if the provider revision or its backup fails.
-    result
-        .apply(
-            &file,
-            p,
-            previous.as_deref(),
-            &frame.generation.settings.preferences,
-            &db,
-        )
+    cache
+        .if_current(previous.as_ref(), || {
+            result.apply(
+                &file,
+                p,
+                previous.as_ref(),
+                &frame.generation.settings.preferences,
+                &db,
+            )
+        })
+        .map_err(|e| match e {
+            moepie_core::catalog::FetchError::Conflict => {
+                failure(1, "Model list changed while fetching models")
+            }
+            _ => unavailable(),
+        })?
         .map_err(error)?;
     cache.store(result.live.clone()).map_err(|_| {
         failure(

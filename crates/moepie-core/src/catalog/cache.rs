@@ -165,6 +165,26 @@ impl LiveCache {
                 value: Arc::new(v.value.0.clone()),
             }))
     }
+    /// A disposable listing can be rebuilt after a parse failure. Keep IO
+    /// errors distinct from the absence of a usable previous generation.
+    pub fn baseline(&self) -> Result<Option<Live>, FetchError> {
+        Ok(previous(&self.file)?.map(|v| v.value.0.clone()))
+    }
+    /// Keep another publisher out while the editor applies a delta based on
+    /// the old generation. No lock spans the network request.
+    pub fn if_current<T>(
+        &self,
+        old: Option<&Live>,
+        apply: impl FnOnce() -> T,
+    ) -> Result<T, FetchError> {
+        let path = fs_store::resolve(self.path()).map_err(|_| FetchError::Cache)?;
+        let _lock = FileLock::take(&path.with_added_extension("lock"), Duration::from_secs(10))
+            .map_err(|_| FetchError::Cache)?;
+        if self.baseline()?.as_ref().and_then(Live::timestamp) != old.and_then(Live::timestamp) {
+            return Err(FetchError::Conflict);
+        }
+        Ok(apply())
+    }
     /// Revalidate both files under the writer lock before copying any bytes.
     pub fn restore_backup(&self) -> Result<(), FetchError> {
         self.file.restore_backup().map_err(|_| FetchError::Cache)
