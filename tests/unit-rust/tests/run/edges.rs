@@ -239,15 +239,14 @@ async fn settlement_of_live_provider_lease_blocks_a_second_call_and_releases_on_
     );
     assert!(rejected.tries.is_empty());
     assert_eq!(r.keys(), ["a1"]);
+    let db = rusqlite::Connection::open(r.home.path("usage.sqlite3")).unwrap();
+    assert_eq!(super::ledger::holds(&db), 1);
     drop(stream);
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while r.gateway.trace().busy().requests != 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(r.post(CHAT, request("a/m")).await.status(), 200);
+    // Trace completion precedes settlement on the billing worker.
+    super::patience::until(|| super::ledger::holds(&db) == 0).await;
+    drop(db);
+    let next = r.post(CHAT, request("a/m")).await;
+    assert_eq!(next.status(), 200, "{}", next.text().await.unwrap());
     assert_eq!(r.keys(), ["a1", "a1"]);
     r.idle();
     r.gateway.services().shutdown().await.unwrap();
