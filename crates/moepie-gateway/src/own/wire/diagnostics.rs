@@ -49,7 +49,16 @@ impl Input {
                 let Ok(r) = g.trace().poll(reader, after, delay).await else {
                     return super::super::forbidden();
                 };
-                Json(json!({"object":"trace","now":self.now.to_string(),"seq":r.seq,"routes":r.routes,"totals":r.totals,"ids":r.ids,"lifted":[],"pid":std::process::id(),"serves":"serve"})).into_response()
+                let lifted = g.services().with(|rests, _| {
+                    let entries = rests.lifted();
+                    (!entries.is_empty()).then(|| entries.clone())
+                });
+                Json(json!({
+                    "object":"trace", "now":self.now.to_string(), "seq":r.seq,
+                    "routes":r.routes, "totals":r.totals, "ids":r.ids,
+                    "lifted":lifted, "pid":std::process::id(), "serves":"serve"
+                }))
+                .into_response()
             }
             _ => concurrency(g, reader),
         }

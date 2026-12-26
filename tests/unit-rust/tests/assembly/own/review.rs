@@ -309,3 +309,29 @@ async fn route_header_order() {
     );
     s.end().await;
 }
+
+#[tokio::test]
+async fn lifted_null_then_map() {
+    use moepie_gateway::{Gateway, Services, live::Frame, routes};
+    let frame = Arc::new(Frame::explicit(Default::default()));
+    let g = Gateway::listen(
+        move || frame.clone(),
+        Default::default(),
+        client(),
+        Services::memory(Arc::new(SystemClock)),
+    );
+    let app = routes(g.clone()).into_make_service_with_connect_info::<SocketAddr>();
+    let peer = socket().await;
+    let addr = address(&peer);
+    let server = tokio::spawn(async move { axum::serve(peer, app).await.unwrap() });
+    let http = client();
+    let get = || http.get(format!("http://{addr}/v1/magpie/trace"));
+    assert_eq!(reply(get(), 200).await.get("lifted"), Some(&Value::Null));
+    let now = SystemClock.now();
+    g.services().with(|r, _| r.lift("p", now));
+    assert_eq!(
+        reply(get(), 200).await["lifted"],
+        json!({"p":now.to_string()})
+    );
+    server.abort();
+}
