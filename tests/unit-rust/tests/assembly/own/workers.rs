@@ -39,6 +39,54 @@ async fn review_blocking_inventory() {
 }
 
 #[tokio::test]
+async fn quota_wait_deadlines() {
+    for (method, path, seconds) in [
+        (Method::GET, "quotas", 12),
+        (Method::POST, "quotas/refresh", 30),
+    ] {
+        let started = Arc::new(tokio::sync::Notify::new());
+        let entered = started.clone();
+        let (release, hold) = std::sync::mpsc::channel();
+        let hold = std::sync::Mutex::new(hold);
+        let frame = Arc::new(Frame::explicit(Default::default()));
+        let g = Gateway::listen(
+            move || {
+                entered.notify_one();
+                let _ = hold.lock().unwrap().recv_timeout(Duration::from_secs(10));
+                frame.clone()
+            },
+            Default::default(),
+            client(),
+            Services::memory(Arc::new(SystemClock)),
+        );
+        let peer = socket().await;
+        let url = format!("http://{}{ROOT}{path}", address(&peer));
+        let app = routes(g).into_make_service_with_connect_info::<SocketAddr>();
+        let server = tokio::spawn(async move { axum::serve(peer, app).await.unwrap() });
+        let request = client()
+            .request(method, url)
+            .timeout(Duration::from_secs(60));
+        let result = tokio::spawn(request.send());
+        timeout(Duration::from_secs(5), started.notified())
+            .await
+            .unwrap();
+        // The blocked worker prevents automatic time jumps. Resume before I/O.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(seconds + 1)).await;
+        tokio::time::resume();
+        let r = timeout(Duration::from_secs(3), result)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.status(), 503);
+        assert!(r.json::<Value>().await.unwrap()["error"]["message"].is_string());
+        release.send(()).unwrap();
+        server.abort();
+    }
+}
+
+#[tokio::test]
 async fn isolated_workers() {
     let g = Gateway::listen(
         || panic!("fixture: unavailable generation"),
