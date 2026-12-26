@@ -461,6 +461,7 @@ async fn add_fetch_import_and_probe_use_only_the_selected_upstream() {
         );
         let text = run(s.home(), &["import", "-y", &link]).unwrap();
         assert!(text.contains("Replacement") && !text.contains("synthetic-import"));
+        assert!(!text.contains("the link has no key"));
         let set = providers(&s).snapshot();
         assert_eq!(set.providers.len(), 1);
         assert_eq!(set.providers[0].keys[0].secret(), "synthetic-import");
@@ -594,6 +595,10 @@ fn provider_options_survive_one_edit_and_reset_without_wiping_other_fields() {
     assert_eq!(v["discovery"]["contexts"]["*"], 2_000_000);
     let out = invoke(&s, "provider relay");
     assert!(!out.contains("synthetic-secret") && !out.contains("synthetic-token"));
+    cmd("codex=off prompt=as-written");
+    let options = serde_json::to_value(store.reload().unwrap().get("relay").unwrap()).unwrap();
+    assert_eq!(options["transport"]["codexAsSent"], false);
+    assert_eq!(options["transport"]["promptAsWritten"], true);
     cmd(
         "context= header.x-request= compaction=magpie user-agent=default prompt=off codex=off additional-tools=default balance.method=get",
     );
@@ -773,7 +778,10 @@ fn importing_requires_confirmation_before_network_or_files() {
             "unknown=1",
         ],
     ] {
-        assert!(run(s.home(), &args).is_err());
+        let error = run(s.home(), &args).unwrap_err();
+        if args.len() == 2 {
+            assert!(error.to_string().contains("not a terminal"));
+        }
         assert_eq!(fs::read(&path).unwrap(), bytes);
         assert_eq!(
             socket.accept().unwrap_err().kind(),
