@@ -56,7 +56,7 @@ pub fn http_error_text(
         |error| body::message(&error),
     )
 }
-pub use classify::classify;
+pub use classify::{classify, wrong_endpoint};
 pub use table::{ProbeQueue, RestTable};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureClass {

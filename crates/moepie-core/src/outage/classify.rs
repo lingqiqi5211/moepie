@@ -203,6 +203,16 @@ fn missing(t: Target<'_>, b: &ErrorBody) -> bool {
     }
 }
 fn shape(s: &str) -> bool {
+    SHAPE_WORDS.is_match(s)
+        || UNSAID_WORDS.is_match(s)
+        || s.to_ascii_lowercase().contains("upstream request failed")
+        || endpoint_words(s)
+}
+/// Only positive API mismatch evidence may suppress a configured endpoint.
+pub fn wrong_endpoint(status: u16, message: &str) -> bool {
+    (400..500).contains(&status) && endpoint_words(message)
+}
+fn endpoint_words(s: &str) -> bool {
     const ENDPOINT: &[&str] = &[
         "not a chat model",
         "not supported in the v1/chat/completions",
@@ -225,12 +235,9 @@ fn shape(s: &str) -> bool {
         "requires responses",
         "不支持 /v1/chat/completions 接口",
         "改用 /v1/responses",
-        "upstream request failed",
     ];
     let lower = s.to_ascii_lowercase();
-    SHAPE_WORDS.is_match(s)
-        || UNSAID_WORDS.is_match(s)
-        || ENDPOINT.iter().any(|p| lower.contains(p))
+    ENDPOINT.iter().any(|p| lower.contains(p))
 }
 fn arrival(b: &ErrorBody) -> bool {
     let e = &b.json["error"];
