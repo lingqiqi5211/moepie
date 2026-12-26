@@ -24,6 +24,47 @@ async fn resume(alive: &mut KeepAlive, delay: u64) -> HoldRules {
     next
 }
 
+#[tokio::test]
+async fn resumed_body_dropped_before_first_poll_keeps_held_usage() {
+    use moepie_gateway::retry::resume::{Cut, plan};
+    use moepie_protocol::{
+        ir::{Event, Usage},
+        quirks::Rules,
+    };
+    let mut echo = plan(
+        Rules::new("", "", "m"),
+        Messages,
+        br#"{"messages":[{"role":"user","content":"hi"}]}"#,
+        Cut {
+            text: "hello",
+            usage: Usage {
+                input: Some(5),
+                output: Some(2),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .echo;
+    let data = concat!(
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"b\",\"usage\":{\"input_tokens\":7,\"output_tokens\":4}}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello world\"}}\n\n"
+    );
+    let pass = ready(attempt(data, rules(Messages)).await);
+    let (tx, rx) = oneshot::channel();
+    drop(pass.into_body(move |raw| assert!(tx.send(raw.usage).is_ok())));
+    let held = rx.await.unwrap();
+    assert_eq!((held.input, held.output), (Some(7), Some(4)));
+    for _ in 0..2 {
+        let _ = echo.filter(Event::Usage(held)).next();
+        assert_eq!(
+            (echo.usage().input, echo.usage().output),
+            (Some(12), Some(6))
+        );
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn truncated_continuation_can_try_another_route() {
     let mut alive = KeepAlive::default();

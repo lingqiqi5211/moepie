@@ -323,6 +323,17 @@ impl Rig {
                     tokio::time::advance(Duration::from_millis(5250)).await;
                     return reply((503, step.1));
                 }
+                if step.0 == 12 {
+                    return Response::builder()
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from_stream(
+                            futures_util::stream::once(
+                                async move { Ok::<_, std::io::Error>(step.1) },
+                            )
+                            .chain(futures_util::stream::pending()),
+                        ))
+                        .unwrap();
+                }
                 if step.0 == 11 {
                     channels.wait().await;
                     return reply((404, "no available channel"));

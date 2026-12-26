@@ -146,7 +146,7 @@ pub(super) fn open(
         crate::translate::continuation(ask, p.dest, (p.tools, p.repairs, p.zen_free), p.provider);
     // The opening response consumed the original receiver. From here the
     // client body owns both the comment channel and the in-flight read.
-    let (mut alive, comments) = order.comments.reopen();
+    let (mut alive, mut comments) = order.comments.reopen();
     if ask.protocol == Protocol::Gemini {
         alive.comments = Default::default();
     }
@@ -185,14 +185,24 @@ pub(super) fn open(
         let chunk = reply.next().await?;
         Some((Ok::<_, Infallible>(Bytes::from(chunk)), reply))
     });
-    let comments = stream::unfold(comments, |mut rx| async move {
-        Some((Ok::<_, Infallible>(rx.recv().await?), rx))
+    // Keep the pending read alive across comments. Once it yields a terminal
+    // frame, the next poll returns EOF even if a timer queued a comment.
+    let mut body = Box::pin(body);
+    let output = stream::poll_fn(move |cx| {
+        use std::task::Poll;
+        match body.poll_next_unpin(cx) {
+            Poll::Ready(part) => Poll::Ready(part),
+            Poll::Pending => match comments.poll_recv(cx) {
+                Poll::Ready(Some(bytes)) => Poll::Ready(Some(Ok(bytes))),
+                _ => Poll::Pending,
+            },
+        }
     });
     let response = Response::builder()
         .status(status)
         .header(CONTENT_TYPE, "text/event-stream")
         .header("cache-control", "no-cache")
-        .body(Body::from_stream(stream::select(body, comments)))
+        .body(Body::from_stream(output))
         .unwrap();
     match p.pending {
         Some(pending) => pending.capture(response, None),
@@ -206,10 +216,9 @@ impl Reply {
             return;
         };
         let mut raw = source.finish();
+        self.transcript.close_usage(raw.usage);
         if let Some(first) = self.raw.take() {
             raw.timing = first.timing;
-        } else {
-            self.transcript.usage.update(raw.usage);
         }
         self.raw = Some(raw);
     }
@@ -324,14 +333,9 @@ impl Reply {
         // admission status, without reporting another provider cut (502).
         let mut run = self.run.take().unwrap();
         run.provider = self.held.take();
-        let u = self.transcript.usage;
-        let count = |n: Option<u64>| n.unwrap_or_default().min(i64::MAX as u64) as i64;
-        run.row.input = count(u.input);
-        run.row.output = count(u.output);
-        run.row.cache_read = count(u.cache_read);
-        run.row.cache_write = count(u.cache_write);
-        run.row.cache_write_1h = count(u.cache_write_1h);
-        run.row.reasoning = count(u.reasoning);
+        run.attempt = self.first;
+        let first = self.raw.as_ref().expect("resuming a delivered stream");
+        run.reply_metrics(first.timing, self.transcript.usage);
         // Planning a continuation requires text or thinking, even when the
         // upstream did not report usage. This was never an unserved request.
         run.row.rejected = false;
@@ -375,7 +379,7 @@ impl Reply {
             input: None,
             purpose: Purpose::Generate,
         };
-        run.cut_attempt();
+        run.end_segment(502);
         self.held = run.provider.take();
         if let Err(reply) = patience::Round::backoff(delay).wait(run, &ask, alive).await {
             self.denied(reply);
@@ -437,7 +441,7 @@ impl Reply {
                 Ok(())
             }
             Ok(pass) => {
-                run.cut_attempt();
+                run.end_segment(pass.status);
                 let (error, usage) = Source::non_stream(pass, &r.provider).await;
                 self.transcript.usage = echo.accumulate(usage);
                 self.again(error)
@@ -492,9 +496,12 @@ impl Reply {
         data["status"] = f.status.into();
         if f.in_band
             && (run.plan.scope.starts_with("group/")
-                || data["error"]["code"]
-                    .as_str()
-                    .is_some_and(|s| !s.is_empty()))
+                || crate::diagnostics::stream_detail(&f.body).is_some_and(|event| {
+                    event["error"]["code"]
+                        .as_str()
+                        .or_else(|| event["code"].as_str())
+                        .is_some_and(|s| !s.is_empty())
+                }))
         {
             return Err(Error::Failed(data.into()));
         }

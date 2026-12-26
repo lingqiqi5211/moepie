@@ -117,6 +117,7 @@ async fn denied_after_text(step: Step, usage: (i64, i64)) {
     let ledger = SqliteLedger::open(r.home.home()).unwrap();
     let row = ledger.request(2).unwrap().unwrap().record;
     assert_eq!((row.input, row.output), usage);
+    assert_eq!((row.ttft_ms, row.first_text_ms), (1, 1));
     check_budget(&ledger, &who, usage.0 + usage.1);
     assert_eq!(held, 1);
     assert!(!row.rejected && !row.handed_on);
@@ -323,7 +324,12 @@ async fn continuation_comments_during_headers_and_first_frame_share_one_clock() 
         patience::until(|| task.is_finished()).await;
         task.await.unwrap();
         assert_eq!(comments(), if gemini { 0 } else { 2 });
-        assert!(content.lock().unwrap().contains("world"));
+        let content = content.lock().unwrap();
+        assert!(content.contains("world"));
+        if !gemini {
+            let (_, tail) = content.rsplit_once("response.completed").unwrap();
+            assert!(!tail.contains(": keepalive"), "{content}");
+        }
         r.idle();
     }
 }

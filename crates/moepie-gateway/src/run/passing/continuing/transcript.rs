@@ -53,6 +53,15 @@ impl Transcript {
         }
         events
     }
+    pub fn close_usage(&mut self, raw: Usage) {
+        // The hold may have observed more than the decoder. Rebase its last
+        // snapshot on the same pre-segment total, even on an unpolled drop.
+        if let Some(echo) = &mut self.echo {
+            self.usage = echo.accumulate(raw);
+        } else {
+            self.usage.update(raw);
+        }
+    }
     pub fn end(&mut self, end: End) -> Option<Event> {
         self.echo.take()?.end(end)
     }

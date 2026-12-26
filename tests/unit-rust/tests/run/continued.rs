@@ -292,7 +292,108 @@ async fn continuation_error_non_stream_reply_does_not_append_generated_text() {
     );
     assert!(!text.contains("not a continuation"), "{text}");
     assert_eq!(r.keys(), ["b1"; 3]);
+    let route = cases::route(&r);
+    let last = &route.tries[2];
+    assert!(last.done);
+    assert_eq!((last.result.status, last.result.fail), (200, None));
+    assert_eq!(route.result.status, 502);
     r.gateway.services().shutdown().await.unwrap();
+    let db = SqliteLedger::open(r.home.home()).unwrap();
+    let row = db.request(1).unwrap().unwrap().record;
+    assert_eq!(row.attempts[2].status, Some(200));
+    assert_eq!(row.status, 502);
+    db.close().unwrap();
+}
+
+const GEMINI: &str = "/v1beta/models/b/m:streamGenerateContent?alt=sse";
+fn google() -> Value {
+    json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}]})
+}
+
+#[tokio::test]
+async fn gemini_coded_resume_error_stops_before_another_send() {
+    let error = (
+        200,
+        "data: {\"type\":\"error\",\"error\":{\"code\":\"internal_stop\",\"message\":\"cannot continue\"}}\n\n",
+    );
+    let r = messages(&[START, error, FINISH]).await;
+    let _clock = frozen();
+    let send = stream(&r, GEMINI, google());
+    let driver = async {
+        patience::waiting(&r, 1).await;
+        tokio::time::advance(Duration::from_millis(1002)).await;
+        patience::until(|| {
+            r.keys().len() == 2 && r.gateway.admission().lanes().values().all(|l| l.busy == 0)
+        })
+        .await;
+        tokio::time::advance(Duration::from_millis(2002)).await;
+    };
+    let (text, _) = tokio::join!(send, driver);
+    assert_eq!(r.keys(), ["b1"; 2], "{text}");
+    assert!(
+        text.contains("cannot continue") && !text.contains("internal_stop"),
+        "{text}"
+    );
+    r.idle();
+}
+
+#[tokio::test]
+async fn gemini_does_not_forward_provider_comments() {
+    let step = (
+        200,
+        concat!(
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n",
+            ": ping\n\ndata: {\"type\":\"message_stop\"}\n\n"
+        ),
+    );
+    let r = messages(&[step, step]).await;
+    let gemini = stream(&r, GEMINI, google()).await;
+    let chat = stream(&r, "/v1/responses", responses()).await;
+    assert!(
+        gemini.contains("hello") && !gemini.contains(": keepalive"),
+        "{gemini}"
+    );
+    assert!(chat.contains(": keepalive"), "{chat}");
+}
+
+#[tokio::test]
+async fn resumed_disconnect_counts_unread_and_repeated_usage_once() {
+    // Hold sees counters on any event. Only message_start delivers an IR
+    // usage snapshot here. The last snapshot stays local to the transport.
+    const DELTA: &str = "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello world\"},\"usage\":{\"input_tokens\":7,\"output_tokens\":4}}\n\n";
+    const READ: &str = concat!(
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_b\",\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello world\"},\"usage\":{\"input_tokens\":7,\"output_tokens\":4}}\n\n"
+    );
+    for second in [DELTA, READ] {
+        let r = messages(&[START, (12, second)]).await;
+        let response = wait_for(
+            &r,
+            async {
+                let mut response = r.post("/v1/responses", responses()).await;
+                let mut data = String::new();
+                while !data.contains("world") {
+                    let chunk = response.chunk().await.unwrap().unwrap();
+                    data.push_str(&String::from_utf8_lossy(&chunk));
+                }
+                response
+            },
+            &[(1, 1)],
+        )
+        .await;
+        drop(response);
+        ledger::settled(&r, 1).await;
+        r.gateway.services().shutdown().await.unwrap();
+        let db = SqliteLedger::open(r.home.home()).unwrap();
+        let row = db.request(1).unwrap().unwrap().record;
+        assert_eq!(
+            (row.status, row.input, row.output),
+            (499, 12, 6),
+            "{second}"
+        );
+        db.close().unwrap();
+        r.idle();
+    }
 }
 
 #[tokio::test]

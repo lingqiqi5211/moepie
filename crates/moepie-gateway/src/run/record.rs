@@ -159,11 +159,11 @@ impl Request {
         }
     }
     // A continuation has its own trace attempt but shares the final usage row.
-    pub(super) fn cut_attempt(&mut self) {
-        self.end_detail(502);
+    pub(super) fn end_segment(&mut self, status: u16) {
+        self.end_detail(status);
         self.trace.as_mut().unwrap().end_attempt(ResultInfo {
-            status: 502,
-            fail: Some(trace::Failure::Cut),
+            status,
+            fail: (status >= 400).then_some(trace::Failure::Cut),
             ..Default::default()
         });
     }
@@ -258,6 +258,16 @@ impl Request {
             }
         }
     }
+    pub(super) fn reply_metrics(&mut self, timing: hold::Timing, usage: Usage) {
+        let offset = self.attempt.duration_since(self.started);
+        let since = |mark: Option<Duration>| mark.map_or(0, |m| (offset + m).as_millis() as i64);
+        self.row.ttft_ms = since(timing.first);
+        self.row.first_text_ms = since(timing.first_text);
+        self.row.first_reasoning_ms = since(timing.reasoning_start);
+        self.row.reasoning_hidden = timing.hidden_reasoning;
+        self.row.flow_ms = timing.flow.map_or(0, |d| d.as_millis() as i64);
+        tokens(&mut self.row, usage);
+    }
     pub(super) fn completion(mut self, vendor: Vendor) -> crate::deliver::Observed {
         Box::new(
             move |hold::Outcome {
@@ -269,15 +279,7 @@ impl Request {
                   },
                   served| {
                 self.row.served = served;
-                let offset = self.attempt.duration_since(self.started);
-                let since =
-                    |mark: Option<Duration>| mark.map_or(0, |m| (offset + m).as_millis() as i64);
-                self.row.ttft_ms = since(timing.first);
-                self.row.first_text_ms = since(timing.first_text);
-                self.row.first_reasoning_ms = since(timing.reasoning_start);
-                self.row.reasoning_hidden = timing.hidden_reasoning;
-                self.row.flow_ms = timing.flow.map_or(0, |d| d.as_millis() as i64);
-                tokens(&mut self.row, usage);
+                self.reply_metrics(timing, usage);
                 let (status, fail) = match ended {
                     Ended::Complete => {
                         if let Some(c) = self.current.take() {

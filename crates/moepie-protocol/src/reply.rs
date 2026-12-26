@@ -215,7 +215,10 @@ impl Translation {
                 sse::check_error(record, &data)?;
             }
             if data.is_empty() {
-                if self.encoder.streaming() && record.starts_with(b":") {
+                if self.decoder.client != Protocol::Gemini
+                    && self.encoder.streaming()
+                    && record.starts_with(b":")
+                {
                     out.extend_from_slice(b": keepalive\n\n");
                 }
                 return Ok(false);
