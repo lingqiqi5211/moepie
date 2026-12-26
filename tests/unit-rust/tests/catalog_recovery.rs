@@ -55,6 +55,43 @@ async fn rollback_allows_future_generations_but_rejects_slow_replies() {
     s.finish().await;
 }
 #[test]
+fn restore_rechecks_current_primary_and_backup_without_using_memory() {
+    let home = TestSandbox::new();
+    let cache = LiveCache::new(&home.path("db"), "sample");
+    let path = cache.path();
+    let backup = path.with_added_extension("bak");
+    let bytes = br#"{"models":[{"id":"old"}],"fetchedAt":"1970-01-01T00:00:01Z"}"#;
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&backup, bytes).unwrap();
+    fs::write(path, "{").unwrap();
+    assert!(cache.load().unwrap().unwrap().problem.is_some());
+    let newer = br#"{"models":[{"id":"new"}],"fetchedAt":"1970-01-01T00:00:02Z"}"#;
+    fs::write(path, newer).unwrap();
+    cache.restore_backup().unwrap();
+    assert_eq!(fs::read(path).unwrap(), newer);
+    fs::remove_file(path).unwrap();
+    cache.restore_backup().unwrap();
+    assert!(!path.exists());
+    fs::write(path, "{").unwrap();
+    fs::write(&backup, "{}").unwrap();
+    assert_eq!(cache.restore_backup(), Err(FetchError::Cache));
+    assert_eq!(fs::read(path).unwrap(), b"{");
+    fs::remove_file(&backup).unwrap();
+    assert_eq!(cache.restore_backup(), Err(FetchError::Cache));
+    fs::write(&backup, newer).unwrap();
+    cache.restore_backup().unwrap();
+    assert_eq!(fs::read(path).unwrap(), newer);
+    assert_eq!(fs::read(backup).unwrap(), newer);
+    let bad: Vec<_> = fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .filter(|f| f.file_name().to_string_lossy().contains(".bad-"))
+        .map(|f| fs::read(f.path()).unwrap())
+        .collect();
+    assert_eq!(bad, [b"{"]);
+}
+
+#[test]
 fn rollback_resets_due_dates_and_retry_throttles() {
     let p = provider("https://example.invalid");
     let mut schedule = Schedule::default();

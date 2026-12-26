@@ -127,17 +127,8 @@ impl<T: Serialize + DeserializeOwned> StateFile<T> {
     where
         T: Clone + Default,
     {
-        const WAIT: Duration = Duration::from_secs(10);
         let _one = locked(&self.writing);
-        // Derive all companion names from the same target, even for a dangling link.
-        let path = self.target()?;
-        let _lock = FileLock::take(&beside(&path, ".lock"), WAIT).map_err(|e| match e.kind() {
-            ErrorKind::TimedOut => StoreError::Busy {
-                path: self.path.clone(),
-            },
-            _ => self.io(e),
-        })?;
-
+        let (path, _lock) = self.lock_target()?;
         let found = self.find(&path)?;
         let mut value = found.value.as_deref().cloned().unwrap_or_default();
         let result = change(&mut value);
@@ -159,6 +150,41 @@ impl<T: Serialize + DeserializeOwned> StateFile<T> {
         write_atomic(&path, &bytes, Access::Private).map_err(|e| self.io(e))?;
         locked(&self.last).replace(path, Some(Arc::new(value)));
         Ok(result)
+    }
+
+    fn lock_target(&self) -> Result<(PathBuf, FileLock), StoreError> {
+        // Derive all companion names from the same target, even for a dangling link.
+        let path = self.target()?;
+        let lock = FileLock::take(&beside(&path, ".lock"), Duration::from_secs(10)).map_err(
+            |e| match e.kind() {
+                ErrorKind::TimedOut => StoreError::Busy {
+                    path: self.path.clone(),
+                },
+                _ => self.io(e),
+            },
+        )?;
+        Ok((path, lock))
+    }
+
+    /// Repair only a still damaged primary. Never recreate a removed file,
+    /// use a remembered value, or reserialize the backup.
+    pub(crate) fn restore_backup(&self) -> Result<(), StoreError> {
+        let _one = locked(&self.writing);
+        let (path, _lock) = self.lock_target()?;
+        let Some(bad) = read(&path).map_err(|e| self.io(e))? else {
+            return Ok(());
+        };
+        if parse::<T>(&bad).is_ok() {
+            return Ok(());
+        }
+        let copy = read(&beside(&path, ".bak"))
+            .map_err(|e| self.io(e))?
+            .ok_or_else(|| self.unreadable("missing backup".into()))?;
+        let value = parse::<T>(&copy).map_err(|why| self.unreadable(why))?;
+        self.set_aside(&path, &bad).map_err(|e| self.io(e))?;
+        write_atomic(&path, &copy, Access::Private).map_err(|e| self.io(e))?;
+        locked(&self.last).replace(path, Some(Arc::new(value)));
+        Ok(())
     }
 
     fn find(&self, path: &Path) -> Result<Found<T>, StoreError> {

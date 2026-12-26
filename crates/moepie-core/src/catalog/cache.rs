@@ -152,6 +152,10 @@ impl LiveCache {
                 value: Arc::new(v.value.0.clone()),
             }))
     }
+    /// Revalidate both files under the writer lock before copying any bytes.
+    pub fn restore_backup(&self) -> Result<(), FetchError> {
+        self.file.restore_backup().map_err(|_| FetchError::Cache)
+    }
     pub fn store(&self, live: Live) -> Result<(), FetchError> {
         let saved = Saved::try_from(live).map_err(|_| FetchError::Empty)?;
         publish(&self.file, saved, |s| s.0.timestamp())
