@@ -70,8 +70,9 @@ def serve_h2(stream, action):
             try:
                 while stream.recv(4096):
                     pass
-            except ConnectionResetError:
-                # An aborted TLS socket can end with RST instead of FIN.
+            except (ConnectionResetError, BrokenPipeError):
+                # An aborted TLS socket can end with RST instead of FIN, or
+                # fail the write that a TLS read makes.
                 pass
             return
         if kind == 1:
