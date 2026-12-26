@@ -83,17 +83,10 @@ fn remove_contents(root: &Path) -> io::Result<bool> {
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         let name = entry.file_name();
-        let matches = |s: &str| {
-            if cfg!(windows) {
-                name.eq_ignore_ascii_case(std::ffi::OsStr::new(s))
-            } else {
-                name == s
-            }
-        };
-        if matches(".moepie-runtime") {
+        if super::Os::current().same(Path::new(&name), Path::new(".moepie-runtime")) {
             continue;
         }
-        if matches("library") {
+        if name.eq_ignore_ascii_case(std::ffi::OsStr::new("library")) {
             library = true;
             continue;
         }
@@ -275,9 +268,21 @@ impl Actions for System<'_> {
         if selected != root {
             return Err(io::Error::other("Data directory changed."));
         }
-        for path in folders {
-            check(path)?;
-        }
+        let os = super::Os::current();
+        let user = super::User {
+            paths: self.paths,
+            root,
+            os,
+            ops: self,
+        };
+        let validate = move || {
+            let plan = super::uninstall::checked(&user, folders)?;
+            for path in &plan {
+                check(path)?;
+            }
+            Ok::<_, io::Error>(plan)
+        };
+        validate()?;
         let deadline = std::time::Instant::now() + wait;
         let exclusive = if root.try_exists()? {
             loop {
@@ -295,8 +300,9 @@ impl Actions for System<'_> {
             None
         };
         Ok(Box::new(move || {
-            for path in folders {
-                if path != root && path.try_exists()? {
+            let plan = validate()?;
+            for path in &plan {
+                if !os.same(path, root) && path.try_exists()? {
                     check(path)?;
                     fs::remove_dir_all(path)?;
                 }

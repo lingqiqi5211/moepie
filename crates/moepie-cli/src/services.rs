@@ -19,6 +19,22 @@ pub enum Os {
     Android,
 }
 impl Os {
+    fn key(self, path: &Path) -> PathBuf {
+        if matches!(self, Self::Windows | Self::Mac) {
+            crate::plain(path.to_owned())
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+                .collect()
+        } else {
+            path.to_owned()
+        }
+    }
+    fn same(self, a: &Path, b: &Path) -> bool {
+        self.key(a) == self.key(b)
+    }
+    fn within(self, path: &Path, parent: &Path) -> bool {
+        self.key(path).starts_with(self.key(parent))
+    }
     pub fn current() -> Self {
         if cfg!(windows) {
             Self::Windows
@@ -112,11 +128,26 @@ impl User<'_> {
         ]
         .iter()
         .any(|r| r == self.root)
-            || self.paths.home.starts_with(self.root)
+            || self.protected(self.root)
         {
             return Err(io::Error::other("unsafe application directory"));
         }
         Ok(())
+    }
+    fn protected(&self, dir: &Path) -> bool {
+        let p = self.paths;
+        [
+            &p.home,
+            &p.program,
+            &p.config,
+            &p.state,
+            &p.app_data,
+            &p.local,
+            &p.cache,
+        ]
+        .into_iter()
+        .chain(p.image.as_ref())
+        .any(|base| self.os.within(base, dir))
     }
     /// Login programs generally start without the invoking shell's XDG overrides.
     /// Services explicitly carry XDG_CONFIG_HOME when installed with one.
@@ -188,8 +219,7 @@ impl User<'_> {
     pub fn cache(&self) -> PathBuf {
         if self.portable() {
             self.root.join("cache")
-        } else if self.os == Os::Windows && same_windows_path(&self.paths.cache, &self.paths.local)
-        {
+        } else if self.os == Os::Windows && self.os.same(&self.paths.cache, &self.paths.local) {
             self.paths.local.join("moepie/cache")
         } else {
             self.paths.cache.join("moepie")
@@ -205,16 +235,6 @@ impl User<'_> {
             _ => self.paths.state.join("moepie"),
         }
     }
-}
-
-fn same_windows_path(a: &Path, b: &Path) -> bool {
-    let normalized = |path: &Path| {
-        path.components()
-            .collect::<PathBuf>()
-            .to_string_lossy()
-            .to_lowercase()
-    };
-    normalized(a) == normalized(b)
 }
 
 pub(super) fn xml(text: &str) -> String {

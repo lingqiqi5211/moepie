@@ -8,7 +8,6 @@ use std::{
 };
 
 pub fn folders(user: &User<'_>, data: &Path) -> io::Result<Vec<PathBuf>> {
-    user.validate()?;
     let p = user.paths;
     let mut folders = vec![user.root.to_owned()];
     if !user.portable() {
@@ -23,30 +22,36 @@ pub fn folders(user: &User<'_>, data: &Path) -> io::Result<Vec<PathBuf>> {
             Os::Android => (),
         }
     }
-    for dir in &folders {
+    checked(user, &folders)
+}
+
+pub(super) fn checked(user: &User<'_>, folders: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
+    user.validate()?;
+    let mut plan: Vec<PathBuf> = Vec::new();
+    for dir in folders {
+        if plan.iter().any(|p| user.os.same(p, dir)) {
+            continue;
+        }
         if !dir.is_absolute()
             || dir.file_name().is_none()
             || dir.components().any(|c| c == Component::ParentDir)
-            || [
-                &p.home,
-                &p.program,
-                &p.config,
-                &p.state,
-                &p.app_data,
-                &p.local,
-                &p.cache,
-            ]
-            .iter()
-            .any(|base| base.starts_with(dir))
-            || (dir != user.root && (dir.starts_with(user.root) || user.root.starts_with(dir)))
+            || user.protected(dir)
+            || plan
+                .iter()
+                .any(|p| user.os.within(p, dir) || user.os.within(dir, p))
         {
             return Err(io::Error::other(
                 "Unsafe removal path. Nothing was changed.",
             ));
         }
+        plan.push(dir.clone());
     }
-    folders.dedup();
-    Ok(folders)
+    if plan.first().is_none_or(|path| path != user.root) {
+        return Err(io::Error::other(
+            "Removal plan does not start at the data directory.",
+        ));
+    }
+    Ok(plan)
 }
 
 const RELEASE_LIMIT: Duration = Duration::from_secs(45);

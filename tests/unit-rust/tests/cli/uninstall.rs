@@ -1,6 +1,69 @@
 use super::*;
 
 #[test]
+fn folded_boundaries_protect_every_base_and_nested_candidates() {
+    for os in [Os::Windows, Os::Mac] {
+        fixture(os, |u, _| {
+            let alias = u.paths.config.with_file_name("CONFIG").join("Moepie");
+            for index in 0..7 {
+                let mut p = u.paths.clone();
+                let dir = [
+                    &mut p.home,
+                    &mut p.program,
+                    &mut p.state,
+                    &mut p.app_data,
+                    &mut p.local,
+                    &mut p.cache,
+                    &mut p.config,
+                ]
+                .into_iter()
+                .nth(index)
+                .unwrap();
+                *dir = if index == 0 {
+                    alias.clone()
+                } else {
+                    alias.join("inside")
+                };
+                let user = User { paths: &p, ..*u };
+                assert!(user.validate().is_err(), "{os:?} {index}");
+                assert!(uninstall::folders(&user, &p.home).is_err());
+            }
+            let mut p = u.paths.clone();
+            p.program = p.cache.join("MOEPIE/bin/app");
+            assert!(uninstall::folders(&User { paths: &p, ..*u }, &p.home).is_err());
+            p.program = u.paths.program.clone();
+            p.cache = p.config.with_file_name("CONFIG");
+            let plan = uninstall::folders(&User { paths: &p, ..*u }, &p.home).unwrap();
+            assert_eq!(plan[0], u.root);
+            assert_eq!(plan.len(), if os == Os::Mac { 2 } else { 3 });
+            p.cache = p.home.join("Library/Caches/MOEPIE/nested");
+            if os == Os::Mac {
+                assert!(uninstall::folders(&User { paths: &p, ..*u }, &p.home).is_err());
+            }
+        });
+    }
+}
+
+#[test]
+fn nonadjacent_paths_are_listed_once_and_component_prefixes_are_distinct() {
+    fixture(Os::Linux, |u, _| {
+        let root = u.paths.config.join("magpie");
+        let mut p = u.paths.clone();
+        p.state = p.config.join("magpie-other");
+        let user = User {
+            root: &root,
+            paths: &p,
+            ..*u
+        };
+        assert_eq!(
+            uninstall::folders(&user, &p.config).unwrap(),
+            [root.clone(), user.cache()]
+        );
+        assert!(uninstall::folders(&user, &user.cache().join("data")).is_err());
+    });
+}
+
+#[test]
 fn cache_alias_preserves_windows_logs_in_preview_and_deletion() {
     fixture(Os::Windows, |user, ops| {
         let mut paths = user.paths.clone();

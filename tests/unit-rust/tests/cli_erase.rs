@@ -151,7 +151,8 @@ fn failure_removing_other_folders_leaves_the_gate_in_place() {
         let runtime = root.join(".moepie-runtime");
         fs::create_dir_all(&runtime).unwrap();
         fs::write(root.join("usage.jsonl"), b"").unwrap();
-        let file = system.paths.cache.clone();
+        let file = system.paths.cache.join("moepie");
+        fs::create_dir_all(&system.paths.cache).unwrap();
         fs::write(&file, b"not a directory").unwrap();
         let paths = [root.to_owned(), file];
         let erase = system.exclusive(root, &paths, Duration::ZERO).unwrap();
@@ -210,6 +211,45 @@ fn absent_stays_absent_and_empty_is_removed() {
         assert_eq!(fs::read_dir(root).unwrap().count(), 0);
         cleanup().unwrap();
         assert!(!root.exists());
+    });
+}
+
+#[test]
+fn preserve_all_library_spellings_and_reject_redirected_plans() {
+    for name in ["Library", "library", "LiBrArY"] {
+        sandbox(|system, root| {
+            let keep = root.join(name).join("keep");
+            fs::create_dir_all(keep.parent().unwrap()).unwrap();
+            fs::write(&keep, b"keep").unwrap();
+            fs::write(root.join("usage.jsonl"), b"").unwrap();
+            let mut plan = vec![root.to_owned()];
+            if cfg!(any(windows, target_os = "macos")) {
+                plan.push(root.with_file_name("MOEPIE"));
+            }
+            system.exclusive(root, &plan, Duration::ZERO).unwrap()().unwrap();
+            assert_eq!(fs::read(&keep).unwrap(), b"keep");
+            assert!(!root.join("usage.jsonl").exists());
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn recheck_all_paths_before_removing_anything() {
+    sandbox(|system, root| {
+        let first = system.paths.cache.join("moepie");
+        let last = system.paths.home.join("second");
+        for dir in [root, &first, &system.paths.home] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("untouched"), b"sentinel").unwrap();
+        }
+        let plan = [root.to_owned(), first.clone(), last.clone()];
+        let cleanup = system.exclusive(root, &plan, Duration::ZERO).unwrap();
+        std::os::unix::fs::symlink(&system.paths.home, &last).unwrap();
+        assert!(cleanup().is_err());
+        for dir in [root, &first, &system.paths.home] {
+            assert_eq!(fs::read(dir.join("untouched")).unwrap(), b"sentinel");
+        }
     });
 }
 
