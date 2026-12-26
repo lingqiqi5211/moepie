@@ -5,7 +5,7 @@ use crate::{
     Paths, serve,
     startup::{Console, Installation},
 };
-use moepie_core::{fs_store, migrate::SystemHost, proc::Command};
+use moepie_core::{fs_store, migrate::SystemHost, proc::Command as Tool};
 use std::{
     fs, io,
     path::{Component, Path, PathBuf},
@@ -44,7 +44,7 @@ fn check(path: &Path) -> io::Result<()> {
     }
     Ok(())
 }
-fn execute(tool: Command) -> io::Result<Reply> {
+fn execute(tool: Tool) -> io::Result<Reply> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -138,7 +138,7 @@ impl Actions for System<'_> {
             _ => return Err(io::ErrorKind::Unsupported.into()),
         };
         execute(
-            Command::new(exe)
+            Tool::new(exe)
                 .args(args)
                 .env("HOME", &self.paths.home)
                 .env("XDG_CONFIG_HOME", &self.paths.config),

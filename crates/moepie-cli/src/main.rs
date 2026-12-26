@@ -7,17 +7,18 @@ use moepie_cli::{
     startup::{Console, Installation},
 };
 use moepie_core::migrate::{SystemHost, standard_steps};
+#[cfg(windows)]
+use moepie_core::proc::Command as Tool;
 use std::{env, io, process::ExitCode};
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     #[cfg(windows)]
     if args == ["--background", autostart::START] {
-        return finish(env::current_exe().and_then(|exe| {
-            moepie_core::proc::Command::new(exe)
-                .arg(autostart::START)
-                .launch_at_login()
-        }));
+        return finish(
+            env::current_exe()
+                .and_then(|exe| Tool::new(exe).arg(autostart::START).launch_at_login()),
+        );
     }
     match parse::parse(args) {
         Ok(cli) => finish(run(cli.command)),

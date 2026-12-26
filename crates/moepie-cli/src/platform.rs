@@ -79,7 +79,10 @@ pub fn linux(root: &Path) -> Facts {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn query(command: moepie_core::proc::Command) -> String {
+use moepie_core::proc::Command as Tool;
+
+#[cfg(any(windows, target_os = "macos"))]
+fn query(command: Tool) -> String {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -94,20 +97,20 @@ fn query(command: moepie_core::proc::Command) -> String {
 }
 
 #[cfg(windows)]
-pub fn powershell(system: &Path, script: &str) -> moepie_core::proc::Command {
-    moepie_core::proc::Command::new(system.join("System32/WindowsPowerShell/v1.0/powershell.exe"))
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+pub fn powershell(system: &Path, script: &str) -> Tool {
+    Tool::new(system.join("System32/WindowsPowerShell/v1.0/powershell.exe")).args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        script,
+    ])
 }
 
 pub fn system() -> Facts {
     #[cfg(windows)]
     let text = system_root().map(|root| query(powershell(&root, "[Environment]::MachineName; Add-Type -AssemblyName Microsoft.VisualBasic; (New-Object Microsoft.VisualBasic.Devices.ComputerInfo).TotalPhysicalMemory"))).unwrap_or_default();
     #[cfg(target_os = "macos")]
-    let text = query(moepie_core::proc::Command::new("/usr/sbin/sysctl").args([
-        "-n",
-        "kern.hostname",
-        "hw.memsize",
-    ]));
+    let text = query(Tool::new("/usr/sbin/sysctl").args(["-n", "kern.hostname", "hw.memsize"]));
     #[cfg(any(windows, target_os = "macos"))]
     {
         let mut values = text.lines();
@@ -144,16 +147,11 @@ pub fn rss(pid: u32) -> Option<usize> {
     .parse()
     .ok();
     #[cfg(target_os = "macos")]
-    return query(moepie_core::proc::Command::new("/bin/ps").args([
-        "-o",
-        "rss=",
-        "-p",
-        &pid.to_string(),
-    ]))
-    .trim()
-    .parse::<usize>()
-    .ok()?
-    .checked_mul(1024);
+    return query(Tool::new("/bin/ps").args(["-o", "rss=", "-p", &pid.to_string()]))
+        .trim()
+        .parse::<usize>()
+        .ok()?
+        .checked_mul(1024);
     #[cfg(not(any(windows, target_os = "macos")))]
     field(
         &fs::read_to_string(format!("/proc/{pid}/status")).ok()?,
