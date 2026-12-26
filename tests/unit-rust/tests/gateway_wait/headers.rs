@@ -134,7 +134,8 @@ async fn no_response_headers_in_ten_minutes_times_out() {
             assert_eq!(text.starts_with(": keepalive\n"), streaming, "{text}");
             let frame = text
                 .lines()
-                .find_map(|line| line.strip_prefix("data: "))
+                .filter_map(|line| line.strip_prefix("data: "))
+                .find(|payload| payload.contains("\"error\""))
                 .unwrap_or(&text);
             let data: serde_json::Value = serde_json::from_str(frame).unwrap();
             assert_eq!(data["error"]["message"], "provider timed out", "{text}");
