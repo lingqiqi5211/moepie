@@ -112,8 +112,7 @@ losing both, and a caller that goes away halfway.
    `hand_over`, then signal the shutdown. Without an ack do nothing. This
    gateway goes on serving.
 
-The listener stays on loopback in `serve(addr, …)` until the guard of 7-2 is
-installed. `Place` and `bind` accept other addresses, so don't pass them before.
+`serve(addr, …)` and `assembly::serve` now use the [same guarded listener](assembly-coverage.md). The CLI still parses a loopback address. An explicit catalog has no persistent credentials. Hosts that need live keys and reloads supply a `Runtime`.
 
 ## Intentional differences
 

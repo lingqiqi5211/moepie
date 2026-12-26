@@ -1,6 +1,6 @@
 # Outer guard and inbound body coverage (T1 7-2)
 
-This is an integration map against 0.1.17 (53919f2f82). The modules are staged. Only the unit test router installs them. The model listener still uses its temporary guard. Test names below omit the Go `Test` prefix.
+This is an integration map against 0.1.17 (53919f2f82). The model listener installs the same modules that the socket tests exercise. See [gateway assembly](assembly-coverage.md) for registration and reload order. Test names below omit the Go `Test` prefix.
 
 ## Function inventory and ownership
 
@@ -28,7 +28,7 @@ This is an integration map against 0.1.17 (53919f2f82). The modules are staged. 
 
 | Go tests | Rust cases or deferred check |
 | --- | --- |
-| LANGuard, LANModelsWithKeyBesideAnotherToken, NetworkGatewayGuardsEveryRoute | `keys_and_routes`, `loopback_router`. Route enumeration after 7-5 registration. |
+| LANGuard, LANModelsWithKeyBesideAnotherToken, NetworkGatewayGuardsEveryRoute | `keys_and_routes`, `loopback_router`, `every_path_and_both_fallbacks_are_inside_the_guard`. Extend the list when 7-5 registers more routes. |
 | AgentOf | `agent_and_remote`, `remote_metadata` |
 | URLOfWildcard, PublicURLShared, InContainer, SharedKeepsPinnedAddr, LANHostsKeepAPublicAddress, LANHostsLeaveOutAProxysTUN | 7-4 binding and advertised URLs. Sharing policy in `proxy_and_page`. |
 | LANModelsAsText | 7-5 discovery format |
@@ -57,9 +57,9 @@ This is an integration map against 0.1.17 (53919f2f82). The modules are staged. 
 
 ## Wiring and lifetime
 
-Install `Guard::wrap` around the complete router, outside the JSON reader and the path and method fallbacks. Supply the real `ConnectInfo<SocketAddr>` and local `Destination` from the socket. Build `Policy` from trusted settings, environment, listener names, addresses and Agent registry. Resetting the policy must not reset the global authentication bucket or the body room. The listener owns both across reloads. Only `Caller` in request extensions carries identity downstream. `managed_credentials` exercises expiry, issuer disabling, browser scope, two simultaneous credentials and a broken key file. Core owns permission intersection and account checks. No quota decisions are made here.
+`Guard::follow` wraps the complete router, outside the JSON reader and the path and method fallbacks. Supply the real `ConnectInfo<SocketAddr>` and local `Destination` from the socket. Build `Policy` from trusted settings, environment, listener names, addresses and Agent registry. Resetting the policy must not reset the global authentication bucket or the body room. The listener owns both across reloads. Only `Caller` in request extensions carries identity downstream. `managed_credentials` exercises expiry, issuer disabling, browser scope, two simultaneous credentials and a broken key file. Core owns permission intersection and account checks. No quota decisions are made here.
 
-`Reader::wrap` applies to JSON routes. Keep the existing extractor limit at `body::LIMIT`. Other routes call `Reader::read` once and keep the returned `Bytes` alive while using the data. Error adapters can use `Error::detail` and close the connection on rejection. The handler applies its protocol envelope. The 60-second read deadline ends at EOF.
+`access::intake` uses `Reader::prepare` on JSON methods. Keep the existing extractor limit at `body::LIMIT`. Other routes call `Reader::read` once and keep the returned `Bytes` alive while using the data. Error adapters can use `Error::detail` and close the connection on rejection. The handler applies its protocol envelope. The 60-second read deadline ends at EOF.
 
 | Listener state | Limit and release |
 | --- | --- |

@@ -67,7 +67,7 @@ The two ignored memory cases run in fresh processes with `MOEPIE_TEST_PARALLEL=1
 
 ## Caller guard integration
 
-Set `Gateway.caller` on the request clone from `guard/caller.rs`. Until then the caller is `api`. Verify client-specific route and pause rules, the Claude and Codex `member_model` exemptions and `busy().codex` when connecting the guard. A subagent ID belongs only to the subagent field. A classifier inherits account restrictions, blocked providers and both key budgets, even though the group picks the model.
+`access.rs` copies `Caller.agent` and the verified identity into the request's `Gateway` clone, including for upgrades. `caller_drives_routing_pauses_and_member_names` checks route and pause rules plus Claude and Codex `member_model` exemptions. `stream_ends_before_the_last_save_including_usage_and_rests` checks `busy().codex` and the recorded agent and key ID. A subagent ID belongs only to the subagent field. A classifier inherits account restrictions, blocked providers and both key budgets, even though the group picks the model.
 
 ## Settlement, waiting and review fixes (5d-5b)
 
