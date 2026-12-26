@@ -1,0 +1,429 @@
+//! Every host effect is recorded in memory. No real user service manager,
+//! startup directory, registry key, process or port can be reached here.
+use clap::Parser;
+use moepie_cli::{
+    Cli, Command, Paths,
+    args::{Daemon, Switch},
+    log::{Tail, last},
+    services::{Actions, Mode, Os, Registry, Reply, User, autostart, daemon, uninstall},
+};
+use moepie_unit_tests::TestSandbox;
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+#[derive(Default)]
+struct Fake {
+    entries: RefCell<BTreeMap<PathBuf, (String, Mode)>>,
+    calls: RefCell<Vec<String>>,
+    skip: Cell<&'static str>,
+    pid: Cell<Option<u32>>,
+    erased: RefCell<Vec<PathBuf>>,
+}
+impl Fake {
+    fn step(&self, op: &str) -> io::Result<()> {
+        self.calls.borrow_mut().push(op.into());
+        if !self.skip.get().is_empty() && op.contains(self.skip.get()) {
+            return Err(io::Error::other("refused"));
+        }
+        Ok(())
+    }
+    fn entry(&self, path: &Path) -> String {
+        self.entries.borrow()[path].0.clone()
+    }
+    fn history(&self) -> String {
+        self.calls.borrow().join("\n")
+    }
+}
+impl Actions for Fake {
+    fn read(&self, path: &Path) -> io::Result<Option<String>> {
+        Ok(self.entries.borrow().get(path).map(|v| v.0.clone()))
+    }
+    fn executable(&self, path: &Path) -> io::Result<bool> {
+        Ok(self.entries.borrow()[path].1 == Mode::Executable)
+    }
+    fn write(&self, path: &Path, text: &str, mode: Mode) -> io::Result<()> {
+        self.step(&format!("write {}", path.display()))?;
+        self.entries
+            .borrow_mut()
+            .insert(path.into(), (text.into(), mode));
+        Ok(())
+    }
+    fn directory(&self, path: &Path) -> io::Result<()> {
+        self.step(&format!("mkdir {}", path.display()))
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        self.step(&format!("remove {}", path.display()))?;
+        self.entries.borrow_mut().remove(path);
+        Ok(())
+    }
+    fn registry(&self, name: &str, op: Registry<'_>) -> io::Result<String> {
+        let key = Path::new(name);
+        match op {
+            Registry::Read => return Ok(self.read(key)?.unwrap_or_default()),
+            Registry::Set(cmd) => self.write(key, cmd, Mode::Private)?,
+            Registry::Remove => self.remove(key)?,
+            Registry::Cleanup(_) => self.step("remove owned protocol")?,
+        }
+        Ok(String::new())
+    }
+    fn command(&self, exe: &str, args: &[&str]) -> io::Result<Reply> {
+        let cmd = format!("{exe} {}", args.join(" "));
+        self.step(&cmd)?;
+        let text = match exe {
+            "id" => "501",
+            "launchctl" => "state = running\npid = 77\nlast exit code = 2\nSECRET = do-not-print",
+            "systemctl" => "ActiveState=active\nMainPID=77\nUnitFileState=enabled",
+            "loginctl" => "no",
+            _ => unreachable!(),
+        };
+        Ok(Reply {
+            success: true,
+            text: text.into(),
+        })
+    }
+    fn gateway(&self, _: &Path, wait: Duration) -> io::Result<Option<u32>> {
+        self.step(&format!("probe {}", wait.as_secs()))?;
+        Ok(self.pid.get())
+    }
+    fn erase(&self, root: &Path, paths: &[PathBuf]) -> io::Result<()> {
+        assert_eq!(root, paths[0]);
+        self.step("erase")?;
+        *self.erased.borrow_mut() = paths.to_vec();
+        Ok(())
+    }
+}
+
+fn fixture(os: Os, test: impl FnOnce(&User<'_>, &Fake)) {
+    let home = TestSandbox::new();
+    let paths = Paths {
+        home: home.path("home"),
+        config: home.path("config"),
+        app_data: home.path("roaming"),
+        cache: home.path("cache"),
+        state: home.path("state"),
+        local: home.path("local"),
+        program: home.path("bin & % '$/moepie"),
+        image: None,
+        mount: None,
+    };
+    let ops = Fake::default();
+    let root = paths.config.join("moepie");
+    test(
+        &User {
+            paths: &paths,
+            root: &root,
+            ops: &ops,
+            os,
+        },
+        &ops,
+    );
+    assert!(!home.path("config").exists());
+    assert!(!home.path("home").exists());
+}
+fn action(input: &str) -> Daemon {
+    let cli = Cli::try_parse_from(
+        ["moepie", "daemon"]
+            .into_iter()
+            .chain(input.split_whitespace()),
+    )
+    .unwrap();
+    let Command::Daemon { action } = cli.command else {
+        panic!()
+    };
+    action.unwrap_or_default()
+}
+
+#[test]
+fn units_use_private_files_and_keep_tls_without_copying_secrets() {
+    for os in [Os::Linux, Os::Mac] {
+        fixture(os, |user, ops| {
+            let path = daemon::file(user, "moepie");
+            let env = daemon::environment(|k| {
+                Ok(match k {
+                    "MAGPIE_ADDR" => "127.0.0.1:0",
+                    "PATH" => "a&b%",
+                    "MAGPIE_WEB_KEY" | "API_KEY" => "secret",
+                    _ => "",
+                }
+                .to_owned())
+            })
+            .unwrap();
+            let run = |s| daemon::run(user, action(s), env.clone());
+            assert!(run("").unwrap().contains("not installed"));
+            assert!(run("start").is_err());
+            for cmd in [
+                "install --web",
+                "install --addr 127.0.0.1:0",
+                "install --lan",
+                "install --tls-cert orphan",
+                "web on",
+            ] {
+                assert!(run(cmd).is_err());
+            }
+            assert!(ops.entries.borrow().is_empty());
+            let output = run("install --tls-cert cert.pem --tls-key private.key").unwrap();
+            assert!(output.contains("installed") && output.contains("not answered"));
+            let body = ops.entry(&path);
+            assert!(!body.contains("secret"));
+            assert!(
+                body.contains("MAGPIE_ADDR")
+                    && body.contains("cert.pem")
+                    && body.contains("private.key")
+            );
+            assert_eq!(ops.entries.borrow()[&path].1, Mode::Private);
+            let history = ops.history();
+            if os == Os::Linux {
+                assert_eq!(path, user.paths.config.join("systemd/user/moepie.service"));
+                assert!(
+                    body.contains("ExecStart=\"")
+                        && body.contains("\" serve\n")
+                        && body.contains("PATH=a&b%%")
+                        && body.contains("Restart=on-failure")
+                );
+                assert!(history.contains("systemctl --user daemon-reload\nsystemctl --user enable moepie.service\nsystemctl --user restart moepie.service"));
+            } else {
+                assert_eq!(
+                    path,
+                    user.paths
+                        .home
+                        .join("Library/LaunchAgents/com.yetone.moepie.serve.plist")
+                );
+                assert!(
+                    body.contains("com.yetone.moepie.serve")
+                        && body.contains("<string>serve</string>")
+                        && body.contains("a&amp;b%")
+                );
+                assert!(history.contains(
+                    "launchctl bootout gui/501/com.yetone.moepie.serve\nlaunchctl bootstrap gui/501"
+                ));
+            }
+            run("install").unwrap();
+            assert!(ops.entry(&path).contains("cert.pem"));
+            run("install --no-tls").unwrap();
+            assert!(!ops.entry(&path).contains("MAGPIE_TLS"));
+            ops.pid.set(Some(77));
+            assert!(run("restart").unwrap().contains("Gateway answers"));
+            assert!(run("start").unwrap().contains("started"));
+            assert!(ops.history().contains("probe 5"));
+        });
+    }
+}
+
+#[test]
+fn status_stop_and_remove_also_see_old_names() {
+    for os in [Os::Linux, Os::Mac] {
+        fixture(os, |user, ops| {
+            let old = daemon::file(user, "magpie");
+            ops.write(&old, "fixture", Mode::Private).unwrap();
+            let run = |s| daemon::run(user, action(s), Default::default());
+            assert!(run("restart").is_err());
+            let state = run("status").unwrap();
+            assert!(
+                state.contains("77") && state.contains("magpie") && !state.contains("do-not-print")
+            );
+            assert!(run("stop").unwrap().contains("stopped"));
+            assert!(ops.history().contains(if os == Os::Mac {
+                "bootout gui/501/com.yetone.magpie.serve"
+            } else {
+                "--user stop magpie.service"
+            }));
+            run("remove").unwrap();
+            assert!(!ops.entries.borrow().contains_key(&old));
+            assert_eq!(ops.entry(&user.root.join("daemon-removed")), "");
+            if os == Os::Linux {
+                assert!(ops.history().contains("disable --now magpie.service"));
+            }
+            assert!(run("stop").is_err());
+        });
+    }
+}
+
+#[test]
+fn unsupported_host_and_service_manager_failures_do_not_install() {
+    for os in [Os::Windows, Os::Android, Os::Linux] {
+        fixture(os, |user, ops| {
+            ops.skip.set("is-system-running");
+            assert!(daemon::run(user, action("install"), Default::default()).is_err());
+            assert!(ops.entries.borrow().is_empty());
+            ops.skip.set("");
+            autostart::run(user, Some(Switch::On)).unwrap();
+            assert!(daemon::run(user, action("install"), Default::default()).is_err());
+            assert_eq!(ops.entries.borrow().len(), 1);
+        });
+    }
+}
+
+#[test]
+fn startup_records_on_four_platforms() {
+    for os in [Os::Linux, Os::Mac, Os::Windows, Os::Android] {
+        fixture(os, |user, ops| {
+            assert!(autostart::run(user, None).unwrap().contains("off"));
+            let on = autostart::run(user, Some(Switch::On)).unwrap();
+            assert!(on.contains("background") && on.contains("No tray"));
+            assert!(autostart::enabled(user).unwrap());
+            let (path, (text, mode)) = ops
+                .entries
+                .borrow()
+                .first_key_value()
+                .map(|(p, v)| (p.clone(), v.clone()))
+                .unwrap();
+            assert!(text.contains("serve") && !text.contains("tray"));
+            match os {
+                Os::Windows => {
+                    assert_eq!(path, Path::new("moepie"));
+                    assert!(text.ends_with("\" --background serve"));
+                }
+                Os::Android => {
+                    assert_eq!(path, user.paths.home.join(".termux/boot/moepie"));
+                    assert!(text.contains("'\"'\"'") && text.contains("</dev/null"));
+                    assert_eq!(mode, Mode::Executable);
+                    assert!(on.contains("Termux:Boot"));
+                }
+                Os::Mac => {
+                    assert!(text.contains("&amp;") && text.contains("RunAtLoad"));
+                    assert!(path.ends_with("com.yetone.moepie.plist"));
+                }
+                Os::Linux => {
+                    assert!(
+                        text.contains("Exec=\"") && text.contains("\\$") && text.contains("%%")
+                    );
+                    assert!(path.ends_with("autostart/moepie.desktop"));
+                }
+            }
+            autostart::run(user, Some(Switch::Off)).unwrap();
+            assert!(ops.entries.borrow().is_empty());
+        });
+    }
+}
+
+#[test]
+fn replace_legacy_after_success_only_and_report_remove_failures() {
+    fixture(Os::Windows, |user, ops| {
+        let old = Path::new("magpie");
+        ops.write(old, "old tray", Mode::Private).unwrap();
+        let run = |s| autostart::run(user, s);
+        assert!(run(None).unwrap().contains("moepie autostart on"));
+        ops.skip.set("write moepie");
+        assert!(run(Some(Switch::On)).is_err());
+        assert_eq!(ops.entry(old), "old tray");
+        ops.skip.set("remove magpie");
+        assert!(
+            run(Some(Switch::On))
+                .unwrap_err()
+                .to_string()
+                .contains("old magpie")
+        );
+        assert_eq!(ops.entries.borrow().len(), 2);
+        ops.skip.set("");
+        let msg = run(Some(Switch::On)).unwrap();
+        assert!(msg.contains("old tray") && msg.contains("background"));
+        assert_eq!(ops.entries.borrow().len(), 1);
+        ops.write(old, "old serve", Mode::Private).unwrap();
+        assert!(run(Some(Switch::Off)).unwrap().contains("old serve"));
+        assert!(ops.entries.borrow().is_empty());
+    });
+}
+
+#[test]
+fn uninstall_refuses_foreground_and_preserves_foreign_handlers() {
+    fixture(Os::Linux, |user, ops| {
+        let data = user.paths.home.join("share");
+        let handler = data.join("applications/moepie.desktop");
+        let run = |yes| uninstall::run(user, &data, |_| Ok(yes));
+        assert!(run(false).is_err());
+        assert!(ops.history().is_empty());
+        ops.pid.set(Some(99));
+        assert!(run(true).unwrap_err().to_string().contains("Quit"));
+        assert!(ops.erased.borrow().is_empty());
+        assert!(ops.entries.borrow().is_empty());
+        ops.write(&handler, "Exec=foreign %u", Mode::Private)
+            .unwrap();
+        ops.write(&daemon::file(user, "moepie"), "unit", Mode::Private)
+            .unwrap();
+        ops.pid.set(Some(77));
+        assert!(run(true).unwrap().contains("Kept any Library"));
+        assert_eq!(ops.entry(&handler), "Exec=foreign %u");
+        assert_eq!(
+            &*ops.erased.borrow(),
+            &[
+                user.root.to_owned(),
+                user.paths.cache.join("moepie"),
+                data.join("magpie")
+            ]
+        );
+        assert!(ops.history().contains("disable --now moepie.service"));
+        assert!(uninstall::folders(user, Path::new("../other")).is_err());
+        assert!(uninstall::WARNING.contains("NOT be disconnected"));
+    });
+}
+
+#[test]
+fn portable_and_platform_specific_locations() {
+    for os in [Os::Mac, Os::Windows, Os::Linux] {
+        fixture(os, |u, ops| {
+            let portable = u.paths.program.parent().unwrap().join("data");
+            let user = User {
+                root: &portable,
+                os,
+                ops,
+                paths: u.paths,
+            };
+            assert_eq!(user.logs(), portable.join("logs"));
+            assert_eq!(user.cache(), portable.join("cache"));
+            assert_eq!(
+                uninstall::folders(&user, &u.paths.home).unwrap(),
+                vec![portable]
+            );
+            let path = match os {
+                Os::Mac => u.paths.home.join("Library/Logs/moepie"),
+                Os::Windows => u.paths.local.join("moepie/logs"),
+                _ => u.paths.state.join("moepie"),
+            };
+            assert_eq!(u.logs(), path);
+            let invalid = User {
+                root: &u.paths.home,
+                os,
+                ops,
+                paths: u.paths,
+            };
+            assert!(autostart::run(&invalid, Some(Switch::On)).is_err());
+            assert!(ops.history().is_empty());
+        });
+    }
+}
+
+#[test]
+fn log_tail_wait_append_truncate_and_rotation() {
+    for (text, n, want) in [
+        ("x\ny\n", 1, "y\n"),
+        ("x\ny", 1, "y"),
+        ("x\n\n", 1, "\n"),
+        ("x\n", 0, ""),
+        ("", 10, ""),
+        ("x\n", 10, "x\n"),
+    ] {
+        assert_eq!(last(text.as_bytes(), n), want.as_bytes());
+    }
+    let home = TestSandbox::new();
+    let path = home.path("app.log");
+    let mut bytes = Vec::new();
+    assert!(Tail::start(&path, 10, false, &mut bytes).is_err());
+    let mut tail = Tail::start(&path, 10, true, &mut bytes).unwrap();
+    fs::write(&path, "a\nb\n").unwrap();
+    tail.poll(&path, &mut bytes).unwrap();
+    fs::write(&path, "c\n").unwrap();
+    tail.poll(&path, &mut bytes).unwrap();
+    fs::write(&path, "c\nd\n").unwrap();
+    fs::rename(&path, home.path("app.old.log")).unwrap();
+    fs::write(&path, "e").unwrap();
+    tail.poll(&path, &mut bytes).unwrap();
+    assert_eq!(&bytes, b"a\nb\nc\nd\ne");
+    bytes.clear();
+    let _ = Tail::start(&home.path("app.old.log"), 1, false, &mut bytes).unwrap();
+    assert_eq!(&bytes, b"d\n");
+}
