@@ -64,9 +64,7 @@ impl Manager {
                 }
                 self.running.set(Some(name));
             }
-            ("systemctl", ["--user", "daemon-reload" | "is-system-running"]) | ("loginctl", _) => {
-                ()
-            }
+            ("systemctl", ["--user", "daemon-reload" | "is-system-running"]) | ("loginctl", _) => {}
             _ => panic!("unexpected {exe} {args:?}"),
         }
         Ok(Reply {

@@ -30,6 +30,30 @@ fn reinstall_waits_for_current_label_and_directory() {
 }
 
 #[test]
+fn retry_keeps_first_backup_and_stops_current_before_rebinding() {
+    for os in [Os::Linux, Os::Mac] {
+        fixture(os, |user, ops| {
+            let path = daemon::file(user, "moepie");
+            let backup = path.with_added_extension("previous");
+            ops.write(&path, "original", Mode::Private).unwrap();
+            ops.skip.set("exclusive");
+            let run = || daemon::run(user, action("install"), Default::default());
+            assert!(run().is_err());
+            assert_eq!(ops.entry(&backup), "original");
+            if os == Os::Linux {
+                assert!(ops.history().contains("disable --now moepie.service"));
+            }
+            ops.skip.set("");
+            ops.write(&path, "interrupted", Mode::Private).unwrap();
+            ops.pid.set(Some(99));
+            assert!(run().unwrap_err().to_string().contains("Restored moepie"));
+            assert_eq!(ops.entry(&path), "original");
+            assert!(ops.read(&backup).unwrap().is_none());
+        });
+    }
+}
+
+#[test]
 fn failed_start_restores_previous_service_file() {
     for os in [Os::Linux, Os::Mac] {
         fixture(os, |user, ops| {
