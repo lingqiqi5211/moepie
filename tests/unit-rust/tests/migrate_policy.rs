@@ -248,6 +248,7 @@ fn settings_and_groups_open_in_runtime() {
     assert_eq!(g.groups[0].patience, 9);
     assert!(g.groups[1].rules[0].images);
     assert_eq!(g.groups[1].rules[0].target, "east/a");
+    assert_eq!(g.groups.len(), 6);
     assert!(g.groups[2..].iter().all(|g| g.disabled));
     assert_eq!(
         fs::read_to_string(root.join("v2/disabled/group-2.json")).unwrap(),

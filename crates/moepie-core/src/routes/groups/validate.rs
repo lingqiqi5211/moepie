@@ -44,8 +44,36 @@ impl Snapshot {
         self.validate_group(g, true)
     }
     /// A saved group can refer to models that only exist after discovery or login.
-    pub(crate) fn check_structure(&self, g: Group) -> Result<(), Error> {
-        self.validate_group(g, false).map(drop)
+    pub(crate) fn check_structure(&self, g: Group) -> Result<Group, Error> {
+        self.validate_group(g, false)
+    }
+    // Keep overrides for absent providers and pattern matches. The editor's
+    // intersection with the current membership would discard them.
+    fn saved_members(&self, g: &mut Group) -> Result<(), Error> {
+        let keys = |ids: &[String]| unique(ids.iter().map(|m| self.key(m)));
+        for m in &g.members {
+            let (base, fast) = self.fast_suffix(m);
+            if fast {
+                g.fast.push(base.to_owned());
+            }
+            let (id, effort) = self.member_effort(base);
+            if !effort.is_empty() && self.group_id(id).is_some() {
+                return Err(Error::Invalid("group effort suffix"));
+            }
+        }
+        g.members = keys(&g.members);
+        g.off = keys(&g.off);
+        g.fast = keys(&g.fast);
+        g.placed = keys(&g.placed);
+        g.pick = self.key(unprefix(&g.pick));
+        for (id, weight) in std::mem::take(&mut g.weights) {
+            if !(0..=1000).contains(&weight) {
+                return Err(Error::Invalid("member weight"));
+            }
+            let current = g.weights.entry(self.key(&id)).or_default();
+            *current = weight.max(*current);
+        }
+        Ok(())
     }
     fn validate_group(&self, mut g: Group, editing: bool) -> Result<Group, Error> {
         g.id = g.id.trim().to_lowercase();
@@ -76,18 +104,23 @@ impl Snapshot {
         }
         g.former = trimmed(&g.former);
         g.former.retain(|s| s != &g.id);
+        if !editing {
+            g.matched = trimmed(&g.matched);
+        }
         g.own_members();
         g.patterns = pattern::clean(g.patterns)?;
         g.members = unique(g.members.iter().map(|id| self.canonical_ref(id)));
         if g.members.is_empty() && g.patterns.is_empty() {
             return Err(Error::Invalid("empty group"));
         }
-        let own = self.normalize_members(&mut g)?;
-        if editing {
+        let own = if editing {
+            let own = self.normalize_members(&mut g)?;
             self.check_member_settings(&mut g)?;
-        } else if g.weights.values().any(|w| !(0..=1000).contains(w)) {
-            return Err(Error::Invalid("member weight"));
-        }
+            own
+        } else {
+            self.saved_members(&mut g)?;
+            g.members.clone()
+        };
         self.check_tree(&g, &mut vec![], editing)?;
         g.classifier = self.canonical_ref(unprefix(&g.classifier));
         g.effort = g.effort.trim().to_lowercase();
@@ -173,7 +206,7 @@ impl Snapshot {
             g.affinity.clear()
         }
         g.pick = self.normal(unprefix(&g.pick));
-        if !g.members.contains(&g.pick) {
+        if editing && !g.members.contains(&g.pick) {
             g.pick = if g.routing == "manual" {
                 g.members.first().cloned().unwrap_or_default()
             } else {
@@ -181,7 +214,7 @@ impl Snapshot {
             }
         }
         for (i, r) in g.rules.iter_mut().enumerate() {
-            r.map_targets(|m| self.normal(m));
+            r.map_targets(|m| if editing { self.normal(m) } else { self.key(m) });
             let members = (editing || g.patterns.is_empty()).then_some(g.members.as_slice());
             r.clean(members).map_err(|s| Error::Rule(i + 1, s))?;
         }
@@ -226,7 +259,8 @@ impl Snapshot {
         }
         path.push(&g.id);
         for m in &g.members {
-            if let Some(id) = self.group_id(m) {
+            let reference = if editing { m } else { &self.key(m) };
+            if let Some(id) = self.group_id(reference) {
                 if path.first() == Some(&id.as_str()) {
                     return Err(Error::Invalid("circular group"));
                 }

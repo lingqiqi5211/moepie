@@ -90,6 +90,39 @@ fn offline_still_rejects_structural_errors() {
     assert_eq!(groups.len(), 6);
     assert!(groups.iter().all(|g| g.disabled));
 }
+
+fn run_file(name: &str, text: &str, check: impl FnOnce(&Path, &str)) {
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    fs::write(root.join(name), text).unwrap();
+    let report = standard(&Control::default(), &env)
+        .import_legacy(false)
+        .unwrap();
+    check(&root, &report);
+}
+#[test]
+fn broken_children_keep_their_ids() {
+    run_file(
+        "providers.json",
+        r#"{"groups":[{"id":"parent","members":["group/child","east/a"]},{"id":"child","members":42},{"id":"auto-gpt-5","unknown":true},{"name":"no-id"}]}"#,
+        |root, report| {
+            let runtime = Runtime::open(root, Arc::new(Fixed)).unwrap();
+            let frame = runtime.pin();
+            let view = &frame.generation.groups;
+            assert_eq!(view.config().groups.len(), 3, "{report}");
+            assert_eq!(
+                view.find("group/parent").unwrap().0.members,
+                ["group/child", "east/a"]
+            );
+            for name in ["group/child", "group/auto-gpt-5"] {
+                assert!(view.disabled(name).is_some());
+            }
+            for n in 1..4 {
+                assert!(root.join(format!("v2/disabled/group-{n}.json")).exists())
+            }
+        },
+    );
+}
 #[test]
 fn receipt_requires_policy() {
     let (_tmp, env) = sandbox("standard");
@@ -104,4 +137,51 @@ fn receipt_requires_policy() {
     let before = image(&root);
     assert_eq!(job.import_legacy(false), Err(Error::Recovery));
     assert_eq!(before, image(&root));
+}
+#[test]
+fn normalized_members_keep_off_pause_and_overrides() {
+    let mut file: Value = serde_json::from_str(GROUPS).unwrap();
+    file["groups"] = json!([{"id":"pool","members":[" east/a:fast "," east/b "],"off":[" east/a "],"weights":{" east/a:fast ":8," gone/c ":5},"placed":[" east/a:fast "," gone/c "],"rules":[{"use":" east/b:fast ","pause":true,"agents":["codex"]}]}]);
+    run_file("providers.json", &file.to_string(), |root, _| {
+        let runtime = Runtime::open(root, Arc::new(Fixed)).unwrap();
+        let frame = runtime.pin();
+        let groups = &frame.generation.groups;
+        let (g, ms) = groups.find("group/pool").unwrap();
+        assert_eq!(g.members, ["east/a", "east/b"]);
+        assert_eq!(g.off, ["east/a"]);
+        assert_eq!(g.fast, ["east/a"]);
+        assert_eq!(g.weight("east/a"), 8);
+        assert_eq!(g.weight("gone/c"), 5);
+        assert_eq!(g.placed, ["east/a", "gone/c"]);
+        assert_eq!(g.rules[0].target, "east/b");
+        assert_eq!(ms.len(), 1);
+        assert_eq!(ms[0].model, "b");
+        let q = moepie_core::routes::groups::RuleRequest {
+            agent: "codex".into(),
+            ..Default::default()
+        };
+        assert!(g.paused_out(ms, &q).0.is_empty());
+    });
+}
+#[test]
+fn custom_wins_over_hidden() {
+    let mut groups = [
+        json!({"id":"auto-m","hidden":true}),
+        json!({"id":"auto-m","members":["east/m"]}),
+    ];
+    for _ in 0..2 {
+        run_file(
+            "providers.json",
+            &json!({"groups":groups}).to_string(),
+            |root, report| {
+                let runtime = Runtime::open(root, Arc::new(Fixed)).unwrap();
+                let frame = runtime.pin();
+                let view = &frame.generation.groups;
+                assert_eq!(view.config().groups.len(), 1);
+                assert_eq!(view.find("group/auto-m").unwrap().0.members, ["east/m"]);
+                assert!(!report.contains("duplicate id"));
+            },
+        );
+        groups.reverse();
+    }
 }

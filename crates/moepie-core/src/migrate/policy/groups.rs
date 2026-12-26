@@ -58,6 +58,56 @@ fn decode(raw: &RawValue) -> Option<Group> {
     (!group.id.is_empty()).then_some(group)
 }
 
+fn placeholder(id: String, name: String) -> Group {
+    Group {
+        id,
+        name,
+        disabled: true,
+        ..Default::default()
+    }
+}
+
+fn read_groups(raw: &[Box<RawValue>], config: &mut Config, out: &mut Output) -> Vec<Option<usize>> {
+    #[derive(serde::Deserialize)]
+    struct Header {
+        id: String,
+    }
+    let mut ids = HashSet::new();
+    let mut decoded = Vec::new();
+    for (i, value) in raw.iter().enumerate() {
+        if let Some(group) = decode(value) {
+            decoded.push((Some(i), group));
+        } else {
+            out.isolate("group", i, value, "invalid record");
+            if let Ok(header) = serde_json::from_str::<Header>(value.get()) {
+                let id = header.id.trim().to_lowercase();
+                if !id.is_empty() {
+                    decoded.push((None, placeholder(id.clone(), id)));
+                }
+            }
+        }
+    }
+    // Hidden markers suppress generated groups only, regardless of file order.
+    let custom: HashSet<_> = decoded
+        .iter()
+        .filter(|(_, g)| !g.hidden)
+        .map(|(_, g)| g.id.clone())
+        .collect();
+    let mut indices = Vec::new();
+    for (index, group) in decoded {
+        if group.hidden && custom.contains(&group.id) {
+            continue;
+        }
+        if ids.insert(group.id.clone()) {
+            config.groups.push(group);
+            indices.push(index);
+        } else if let Some(i) = index {
+            out.isolate("group", i, &raw[i], "duplicate id");
+        }
+    }
+    indices
+}
+
 pub(super) fn convert(
     source: &Path,
     providers: ProviderSet,
@@ -72,18 +122,7 @@ pub(super) fn convert(
         no_auto_groups: file.no_auto_groups.unwrap_or_default(),
         ..Default::default()
     };
-    let mut ids = HashSet::new();
-    let mut indices = vec![];
-    for (index, value) in raw.iter().enumerate() {
-        if let Some(group) = decode(value)
-            && ids.insert(group.id.clone())
-        {
-            indices.push(index);
-            config.groups.push(group);
-        } else {
-            out.isolate("group", index, value, "invalid record or duplicate id");
-        }
-    }
+    let indices = read_groups(&raw, &mut config, out);
     let active: HashSet<_> = providers
         .providers
         .iter()
@@ -93,14 +132,18 @@ pub(super) fn convert(
     let view = snapshot(providers, settings, config.clone())?;
     let mut names = HashSet::new();
     for (group, i) in config.groups.iter_mut().zip(indices) {
+        let Some(i) = i else { continue };
         // Hidden entries are tombstones for generated groups. They have no
         // membership and cannot pass the ordinary group editor's checks.
         if group.hidden {
             group.matched.clear();
             continue;
         }
-        if view.check_structure(group.clone()).is_err() || !names.insert(group.name.to_lowercase())
+        if let Ok(saved) = view.check_structure(group.clone())
+            && names.insert(group.name.to_lowercase())
         {
+            *group = saved;
+        } else {
             out.isolate(
                 "group",
                 i,
@@ -109,12 +152,7 @@ pub(super) fn convert(
             );
             // Keep a disabled target for parents and prevent an auto group from
             // unexpectedly taking over this identity.
-            *group = Group {
-                id: group.id.clone(),
-                name: group.name.clone(),
-                disabled: true,
-                ..Default::default()
-            };
+            *group = placeholder(group.id.clone(), group.name.clone());
             continue;
         }
         if !group.patterns.is_empty()
@@ -131,10 +169,6 @@ pub(super) fn convert(
                 "Group #{i} retained. Check references against the live catalog after login."
             ));
         }
-        // Matched entries are generated again from the catalog. Do not use
-        // the edit validator's normalized copy: it drops offline overrides.
-        group.members.retain(|m| !group.matched.contains(m));
-        group.matched.clear();
         for (j, m) in group.members.iter().enumerate() {
             if let Some((p, _)) = m.split_once('/')
                 && !matches!(p, "group" | "auto")
