@@ -118,7 +118,8 @@ pub(super) struct Options<'a> {
     pub session: &'a crate::session::Session,
     pub output: u64,
     pub supports_high: bool,
-    pub effort: String,
+    pub effort: &'a str,
+    pub fixed: bool,
     pub cache: Option<String>,
     pub zen: crate::zen_free::CatalogFacts,
 }
@@ -192,14 +193,19 @@ fn rewrite(
             None => body.to_vec(),
         };
         let payload = if client == Protocol::Gemini && !opts.effort.is_empty() {
-            request::gemini::with_effort(payload, &model.upstream, &opts.effort, opts.supports_high)
+            request::gemini::with_effort(payload, &model.upstream, opts.effort, opts.supports_high)
         } else {
-            apply_effort(payload, client, &opts.effort)
+            apply_effort(payload, client, opts)
         };
         let names = Names::native(client, &payload);
         (payload, crate::translate::Tools::Native(names), None)
     } else {
-        let mut ir = match request::for_upstream(client, dest, body) {
+        // Messages with a small output limit may not have room to turn
+        // thinking on. Apply its budget before decoding, as on the native path.
+        let adjusted = (client == Protocol::Messages && !opts.effort.is_empty())
+            .then(|| apply_effort(body.to_vec(), client, opts));
+        let mut ir = match request::for_upstream(client, dest, adjusted.as_deref().unwrap_or(body))
+        {
             Ok(ir) => ir,
             Err(request::InputError::PreviousResponse(id)) => {
                 let status = StatusCode::BAD_REQUEST;
@@ -231,8 +237,11 @@ fn rewrite(
         };
         // Restore call IDs before encoding, including Google-compatible Chat.
         moepie_protocol::gemini::restore(&mut ir, load);
-        if !opts.effort.is_empty() {
-            ir.effort = Some(opts.effort.clone());
+        if !opts.effort.is_empty() && client != Protocol::Messages {
+            ir.effort = Some(opts.effort.to_owned());
+            if opts.fixed {
+                ir.thinking = Some(opts.effort != "none");
+            }
         }
         if matches!(dest, Protocol::Chat | Protocol::Responses) && ir.cache_key.is_none() {
             ir.cache_key.clone_from(&opts.cache);
@@ -270,39 +279,138 @@ fn rewrite(
     Ok((payload, tools, zen_events))
 }
 
-fn apply_effort(payload: Vec<u8>, wire: Protocol, effort: &str) -> Vec<u8> {
-    if effort.is_empty() {
-        return payload;
+use serde_json::value::{RawValue, to_raw_value};
+type Fields<'a> = std::collections::BTreeMap<String, &'a RawValue>;
+
+fn with_level(raw: Option<&&RawValue>, effort: &str) -> Option<Box<RawValue>> {
+    let mut fields: Fields<'_> = match raw.map(|v| v.get()) {
+        None | Some("null") => Fields::new(),
+        Some(s) => serde_json::from_str(s).ok()?,
+    };
+    let level = to_raw_value(effort).ok()?;
+    fields.insert("effort".into(), &level);
+    to_raw_value(&fields).ok()
+}
+
+// A Responses configuration update takes precedence over top-level reasoning.
+// Only the last effort change is part of this turn. Preserve opaque item data.
+fn last_update(input: &RawValue, effort: &str) -> Option<Box<RawValue>> {
+    if !input.get().contains("\"configuration_update\"") {
+        return None;
     }
-    use serde_json::value::{RawValue, to_raw_value};
-    type Fields<'a> = std::collections::BTreeMap<String, &'a RawValue>;
+    let mut items: Vec<&RawValue> = serde_json::from_str(input.get()).ok()?;
+    for index in (0..items.len()).rev() {
+        let Ok(mut item) = serde_json::from_str::<Fields<'_>>(items[index].get()) else {
+            continue;
+        };
+        if item.get("type").map(|s| s.get()) != Some("\"configuration_update\"") {
+            continue;
+        }
+        let Some(reasoning) = item.get("reasoning") else {
+            continue;
+        };
+        let Ok(fields) = serde_json::from_str::<Fields<'_>>(reasoning.get()) else {
+            continue;
+        };
+        if !fields
+            .get("effort")
+            .is_some_and(|v| v.get().starts_with('"') && v.get().len() > 2)
+        {
+            continue;
+        }
+        let updated = with_level(Some(reasoning), effort)?;
+        item.insert("reasoning".into(), &updated);
+        let value = to_raw_value(&item).ok()?;
+        items[index] = &value;
+        return to_raw_value(&items).ok();
+    }
+    None
+}
+
+fn message_level(payload: Vec<u8>, level: &str) -> Vec<u8> {
     let Ok(mut fields) = serde_json::from_slice::<Fields<'_>>(&payload) else {
         return payload;
     };
-    let level = to_raw_value(effort).expect("string");
-    let nested;
-    let (key, value) = match wire {
-        Protocol::Chat => ("reasoning_effort", level.as_ref()),
-        Protocol::Responses | Protocol::Messages => {
-            let parent = if wire == Protocol::Responses {
-                "reasoning"
-            } else {
-                "output_config"
+    let old = fields
+        .get("thinking")
+        .and_then(|v| serde_json::from_str::<serde_json::Value>(v.get()).ok());
+    let kind = old
+        .as_ref()
+        .and_then(|v| v["type"].as_str())
+        .unwrap_or_default();
+    let level = if level == "minimal" { "low" } else { level };
+    let thinking;
+    if level == "none" {
+        thinking = to_raw_value(&serde_json::json!({"type":"disabled"})).unwrap();
+        fields.insert("thinking".into(), &thinking);
+        return serde_json::to_vec(&fields).unwrap_or(payload);
+    }
+    if kind != "adaptive" {
+        let mut budget: u64 = match level {
+            "low" => 4096,
+            "high" => 24000,
+            "xhigh" | "max" => 32000,
+            _ => 10000,
+        };
+        if let Some(max) = fields
+            .get("max_tokens")
+            .and_then(|v| v.get().parse::<u64>().ok())
+            .filter(|v| *v > 0)
+        {
+            budget = budget.min(max - 1);
+        }
+        if budget < 1024 {
+            return payload;
+        }
+        thinking =
+            to_raw_value(&serde_json::json!({"type":"enabled","budget_tokens":budget})).unwrap();
+        fields.insert("thinking".into(), &thinking);
+    }
+    let config = fields.get("output_config");
+    let has_level = config
+        .and_then(|v| serde_json::from_str::<Fields<'_>>(v.get()).ok())
+        .is_some_and(|c| c.contains_key("effort"));
+    let updated;
+    if (kind == "adaptive" || kind == "enabled" && has_level || level == "max")
+        && let Some(value) = with_level(config, level)
+    {
+        updated = value;
+        fields.insert("output_config".into(), &updated);
+    }
+    serde_json::to_vec(&fields).unwrap_or(payload)
+}
+
+fn apply_effort(payload: Vec<u8>, wire: Protocol, opts: &Options<'_>) -> Vec<u8> {
+    let effort = opts.effort;
+    if effort.is_empty() {
+        return payload;
+    }
+    if wire == Protocol::Messages {
+        return message_level(payload, effort);
+    }
+    let Ok(mut fields) = serde_json::from_slice::<Fields<'_>>(&payload) else {
+        return payload;
+    };
+    let level;
+    let input;
+    match wire {
+        Protocol::Chat => {
+            level = to_raw_value(effort).expect("string");
+            fields.insert("reasoning_effort".into(), &level);
+        }
+        Protocol::Responses => {
+            let Some(reasoning) = with_level(fields.get("reasoning"), effort) else {
+                return payload;
             };
-            let mut child = match fields.get(parent).map(|v| v.get()) {
-                None | Some("null") => Fields::new(),
-                Some(raw) => match serde_json::from_str(raw) {
-                    Ok(map) => map,
-                    Err(_) => return payload,
-                },
-            };
-            child.insert("effort".into(), &level);
-            nested = to_raw_value(&child).expect("raw object");
-            (parent, nested.as_ref())
+            level = reasoning;
+            fields.insert("reasoning".into(), &level);
+            if let Some(value) = fields.get("input").and_then(|v| last_update(v, effort)) {
+                input = value;
+                fields.insert("input".into(), &input);
+            }
         }
         _ => return payload,
-    };
-    fields.insert(key.into(), value);
+    }
     serde_json::to_vec(&fields).unwrap_or(payload)
 }
 struct BackendWire<'a> {

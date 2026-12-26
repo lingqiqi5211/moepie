@@ -89,7 +89,7 @@ impl Request {
         }
         ask.model.into()
     }
-    fn override_effort<'a>(&'a self, c: &'a Candidate) -> Option<&'a str> {
+    fn override_effort<'a>(&'a self, c: &'a Candidate) -> (&'a str, bool) {
         let m = &c.row.member;
         let levels = self
             .entry(c)
@@ -116,36 +116,36 @@ impl Request {
             .chain(m.via.iter().map(|g| g.levels.as_slice()))
             .find(|s| !s.is_empty())
             .unwrap_or_default();
-        let fixed = [m.effort.as_str(), self.plan.rule_effort(c, levels)]
-            .into_iter()
-            .find(|s| !s.is_empty());
-        let picked = [self.plan.asked_effort.as_str(), auto]
+        // A model suffix is fixed just like a member setting. The automatic
+        // turn pick only adjusts reasoning that the caller already enabled.
+        let suffix = nearest_effort(&self.plan.asked_effort, offered);
+        let fixed = [m.effort.as_str(), self.plan.rule_effort(c, levels), suffix]
             .into_iter()
             .find(|s| !s.is_empty());
         let original = self.ir.effort.as_deref().unwrap_or_default();
-        // The IR normalizes both "none" and "minimal" to low. Only the
-        // former switches thinking off. Fixed or selected levels still win.
-        if self.ir.thinking == Some(false) && fixed.is_none() && picked.is_none() {
-            return None;
+        if fixed.is_none() && self.ir.thinking != Some(true) {
+            return ("", false);
         }
-        let want = fixed.unwrap_or_else(|| nearest_effort(picked.unwrap_or(original), offered));
+        let picked = if auto.is_empty() { original } else { auto };
+        let want = fixed.unwrap_or_else(|| nearest_effort(picked, offered));
         let fitted = nearest_effort(if want == "ultra" { "max" } else { want }, levels);
-        if fixed.is_none() && picked.is_none() && fitted == original {
-            return None;
+        if fixed.is_none() && fitted == original {
+            return ("", false);
         }
-        Some(
-            if levels.is_empty() && fitted == "xhigh" && (fixed.is_some() || picked.is_some()) {
+        let level =
+            if levels.is_empty() && fitted == "xhigh" && (fixed.is_some() || !auto.is_empty()) {
                 "high"
             } else {
                 fitted
-            },
-        )
+            };
+        (level, fixed.is_some())
     }
     pub(super) fn effort(&self, c: &Candidate) -> String {
-        self.override_effort(c)
-            .or(self.ir.effort.as_deref())
-            .unwrap_or_default()
-            .to_owned()
+        let (level, _) = self.override_effort(c);
+        if level.is_empty() {
+            return self.ir.effort.clone().unwrap_or_default();
+        }
+        level.to_owned()
     }
     pub(super) fn text_lane(&self, c: &Candidate) -> bool {
         self.entry(c)
@@ -177,13 +177,15 @@ impl Request {
         prepare::prepare(&self.g, model, ask, pending, options)
     }
     pub(super) fn wire_options<'a>(&'a self, c: &'a Candidate) -> prepare::Options<'a> {
+        let (effort, fixed) = self.override_effort(c);
         prepare::Options {
             output: self.entry(c).map_or(0, |e| e.model.output.into()),
             candidate: c,
             session: &self.session,
             // The protocol already handles the original request, including
             // inferred effort from native thinking budgets.
-            effort: self.override_effort(c).unwrap_or_default().to_owned(),
+            effort,
+            fixed,
             supports_high: self.entry(c).is_some_and(|e| {
                 e.model
                     .efforts

@@ -356,6 +356,10 @@ impl Rig {
             model_efforts: [
                 ("b/m".into(), vec!["low".into(), "high".into()]),
                 ("b/n".into(), vec!["medium".into(), "high".into()]),
+                (
+                    "b/off".into(),
+                    vec!["none".into(), "low".into(), "high".into()],
+                ),
             ]
             .into(),
             ..Default::default()
@@ -399,6 +403,7 @@ impl Rig {
                 {"id":"strict","routing":"order","affinity":"strict","members":["a/m","b/m"]},
                 {"id":"room","routing":"order","members":["a/n","b/m"]},
                 {"id":"no-wait","routing":"order","members":["a/n","b/m"],"patience":-1},
+                {"id":"ruled","routing":"order","members":["b/m","a/m"],"rules":[{"tokens":1,"use":"b/m","useEffort":"high"}]},
                 {"id":"fit","routing":"order","members":["b/m:xhigh","a/m"]},
                 {"id":"fixed","routing":"order","members":["b/m:low","a/m"],"rules":[{"tokens":1,"use":"b/m","useEffort":"high"}]},
                 {"id":"rotate","routing":"rotate","members":["a/m","b/m"]},

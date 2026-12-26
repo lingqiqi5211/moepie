@@ -29,6 +29,126 @@ async fn explicit_none_does_not_enable_reasoning() {
 }
 
 #[tokio::test]
+async fn fixed_messages_override_disabled_and_leave_room_for_the_answer() {
+    let r = Rig::configured(
+        &[],
+        |p| {
+            p[1].models.push("off".into());
+            p[1].endpoints.anthropic = p[1].endpoints.chat.take();
+        },
+        false,
+    )
+    .await;
+    for (model, max, from, expected) in [
+        (
+            "fixed",
+            8192,
+            "disabled",
+            json!({"type":"enabled","budget_tokens":4096}),
+        ),
+        (
+            "ruled",
+            30000,
+            "disabled",
+            json!({"type":"enabled","budget_tokens":24000}),
+        ),
+        (
+            "b/m:high",
+            1025,
+            "disabled",
+            json!({"type":"enabled","budget_tokens":1024}),
+        ),
+        ("b/m:high", 1024, "disabled", json!({"type":"disabled"})),
+        ("b/off:none", 8192, "enabled", json!({"type":"disabled"})),
+        ("b/m", 8192, "disabled", json!({"type":"disabled"})),
+    ] {
+        let mut body = request(model);
+        body["max_tokens"] = max.into();
+        body["thinking"] = json!({"type":from});
+        if from == "enabled" {
+            body["thinking"]["budget_tokens"] = 2048.into();
+        }
+        let _ = r.post("/v1/messages", body).await;
+        let (_, sent) = r.seen.lock().unwrap().pop().unwrap();
+        assert_eq!(sent["thinking"], expected, "{model} {max} {sent}");
+        assert!(sent["output_config"]["effort"].is_null(), "{sent}");
+    }
+}
+
+#[tokio::test]
+async fn fixed_and_rule_levels_override_off_before_translation() {
+    let r = Rig::configured(
+        &[],
+        |p| {
+            p[1].models.push("off".into());
+            p[1].endpoints.anthropic = p[1].endpoints.chat.take();
+        },
+        false,
+    )
+    .await;
+    for (model, from, expected) in [
+        (
+            "fixed",
+            "none",
+            json!({"type":"enabled","budget_tokens":4096}),
+        ),
+        (
+            "ruled",
+            "none",
+            json!({"type":"enabled","budget_tokens":24000}),
+        ),
+        ("b/off:none", "high", json!({"type":"disabled"})),
+        ("b/m", "none", json!({"type":"disabled"})),
+    ] {
+        let mut body = request(model);
+        body["max_tokens"] = 32000.into();
+        body["reasoning_effort"] = from.into();
+        let _ = r.post(CHAT, body).await;
+        let (_, sent) = r.seen.lock().unwrap().pop().unwrap();
+        assert_eq!(sent["thinking"], expected, "{model} {sent}");
+    }
+    let r = Rig::configured(
+        &[],
+        |p| {
+            p[1].models.push("gemini-2.5-flash".into());
+            p[1].endpoints.gemini = p[1].endpoints.chat.take();
+        },
+        false,
+    )
+    .await;
+    let mut input = request("b/gemini-2.5-flash:high");
+    input["reasoning_effort"] = "none".into();
+    let _ = r.post(CHAT, input).await;
+    let seen = r.seen.lock().unwrap();
+    assert_eq!(
+        seen[0].1["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+        24000
+    );
+}
+
+#[tokio::test]
+async fn fixed_responses_updates_the_last_in_thread_pick() {
+    let r = Rig::configured(
+        &[],
+        |p| p[1].endpoints.responses = p[1].endpoints.chat.take(),
+        false,
+    )
+    .await;
+    let body = json!({"model":"fixed","reasoning":{"effort":"none","context":"all_turns"},"input":[
+        {"type":"configuration_update","reasoning":{"effort":"high"}},
+        {"type":"configuration_update","reasoning":{"effort":"none"}},
+        {"role":"user","content":"hi"}]});
+    let _ = r.post("/v1/responses", body).await;
+    let seen = r.seen.lock().unwrap();
+    assert_eq!(
+        seen[0].1["reasoning"],
+        json!({"effort":"low","context":"all_turns"})
+    );
+    assert_eq!(seen[0].1["input"][0]["reasoning"]["effort"], "high");
+    assert_eq!(seen[0].1["input"][1]["reasoning"]["effort"], "low");
+}
+
+#[tokio::test]
 async fn native_gemini_overrides_the_level_and_keeps_thoughts() {
     let r = Rig::configured(
         &[OK],
