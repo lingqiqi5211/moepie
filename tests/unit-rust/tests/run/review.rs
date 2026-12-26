@@ -410,3 +410,36 @@ async fn checkpoint_does_not_expand_unlisted() {
     assert_eq!(r.keys(), ["a1"]);
     assert!(reply.status().is_client_error());
 }
+
+#[tokio::test]
+async fn budgets_are_isolated_and_subscription_limits_are_ignored() {
+    for (value, login, key) in [
+        (json!(null), false, "a1"),
+        (json!({}), true, "a1"),
+        (json!({}), false, "b1"),
+    ] {
+        let r = Rig::configured(
+            &[OK],
+            |p| {
+                if login {
+                    p[0].name = "logins".into();
+                }
+                p[0].billing.insert(
+                    "budgets".into(),
+                    serde_json::value::to_raw_value(&value).unwrap(),
+                );
+            },
+            true,
+        )
+        .await;
+        let reply = r.post(CHAT, request("keep")).await;
+        assert_eq!(reply.status(), 200);
+        assert_eq!(r.keys(), [key], "{value} {login}");
+        if key == "b1" {
+            let denied = r.post(CHAT, request("a/m")).await;
+            assert_eq!(denied.status(), 503);
+            assert_eq!(r.keys(), [key]);
+        }
+        r.gateway.services().shutdown().await.unwrap();
+    }
+}

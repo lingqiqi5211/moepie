@@ -31,7 +31,7 @@ struct Take {
     generation: Arc<Generation>,
     now: Timestamp,
     who: Option<Arc<Identity>>,
-    provider: Option<String>,
+    provider: Option<(String, Limits)>,
     model: String,
     bytes: i64,
     reply: oneshot::Sender<Result<(), Denial>>,
@@ -40,6 +40,7 @@ enum Job {
     Reserve(Take),
     Read(
         Arc<Generation>,
+        Vec<String>,
         Timestamp,
         oneshot::Sender<Budgets>,
         OwnedSemaphorePermit,
@@ -114,7 +115,11 @@ impl Drop for Ticket {
 fn limits(
     p: &moepie_core::providers::ProviderSettings,
 ) -> Result<Limits, moepie_core::usage::Error> {
-    match p.billing.get("budgets") {
+    match p
+        .billing
+        .get("budgets")
+        .filter(|v| v.get().trim() != "null")
+    {
         Some(v) => {
             #[derive(serde::Deserialize)]
             struct SpendCap {
@@ -132,9 +137,18 @@ fn limits(
         None => Limits::new([]),
     }
 }
-fn readings(l: &Limiter<'_>, generation: &Generation, now: Timestamp, zone: &TimeZone) -> Budgets {
+fn readings(
+    l: &Limiter<'_>,
+    generation: &Generation,
+    subscriptions: &[String],
+    now: Timestamp,
+    zone: &TimeZone,
+) -> Budgets {
     let mut out = Budgets::new();
     for p in &generation.providers.providers {
+        if !p.enabled || p.account_only || subscriptions.contains(&p.id) {
+            continue;
+        }
         // Readings are advisory. The authoritative reserve below still fails
         // closed for this provider, without taking other providers offline.
         let Ok(limits) = limits(p) else { continue };
@@ -173,13 +187,11 @@ fn readings(l: &Limiter<'_>, generation: &Generation, now: Timestamp, zone: &Tim
 }
 fn reserve<'a>(l: &'a Limiter<'a>, t: &Take, zone: &TimeZone) -> Result<Reservation<'a>, Denial> {
     let mut accounts = Vec::new();
-    let policy;
-    if let Some(id) = &t.provider {
-        policy = limits(t.generation.providers.get(id).ok_or(None)?).map_err(|_| None)?;
+    if let Some((id, policy)) = &t.provider {
         accounts.push(Account {
             scope: Scope::Provider,
             id,
-            limits: &policy,
+            limits: policy,
         });
     } else if let Some(who) = &t.who {
         accounts.push(Account {
@@ -322,9 +334,9 @@ async fn work(
             .is_ok()
         };
         match job {
-            Job::Read(g, now, tx, _slot) => {
+            Job::Read(g, subscriptions, now, tx, _slot) => {
                 let _ = tx.send(if healthy && view(&g) {
-                    readings(&l, &g, now, &zone)
+                    readings(&l, &g, &subscriptions, now, &zone)
                 } else {
                     Budgets::new()
                 });
@@ -398,12 +410,19 @@ impl Billing {
             room: Arc::new(Semaphore::new(4096)),
         })
     }
-    pub async fn read(&self, g: Arc<Generation>, now: Timestamp) -> Option<Budgets> {
+    pub async fn read(
+        &self,
+        g: Arc<Generation>,
+        subscriptions: Vec<String>,
+        now: Timestamp,
+    ) -> Option<Budgets> {
         let Ok(slot) = self.room.clone().try_acquire_owned() else {
             return Some(Budgets::new());
         };
         let (tx, rx) = oneshot::channel();
-        self.tx.send(Job::Read(g, now, tx, slot)).ok()?;
+        self.tx
+            .send(Job::Read(g, subscriptions, now, tx, slot))
+            .ok()?;
         rx.await.ok()
     }
     pub(super) fn unreserved(&self) -> Lease {
@@ -416,10 +435,22 @@ impl Billing {
         model: String,
         bytes: i64,
     ) -> Result<Lease, Denial> {
-        let direct = if let Some(id) = &provider {
-            let p = run.frame.generation.providers.get(id).ok_or(None)?;
-            limits(p).map_err(|_| None)?.as_slice().is_empty()
-                && !matches!(run.key, Some(Lease::Reserved(_)))
+        let provider = if let Some(id) = provider {
+            let p = run.frame.generation.providers.get(&id).ok_or(None)?;
+            let policy = if p.account_only || run.readings.accounts.contains_key(&id) {
+                Limits::new([]).map_err(|_| None)?
+            } else {
+                limits(p).map_err(|_| {
+                    eprintln!("gateway: invalid budget for provider {id:?}");
+                    None
+                })?
+            };
+            Some((id, policy))
+        } else {
+            None
+        };
+        let direct = if let Some((_, policy)) = &provider {
+            policy.as_slice().is_empty() && !matches!(run.key, Some(Lease::Reserved(_)))
         } else {
             run.g.identity.as_ref().is_none_or(|who| {
                 who.limits.as_slice().is_empty()

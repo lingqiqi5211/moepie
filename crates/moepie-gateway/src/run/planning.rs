@@ -28,9 +28,13 @@ impl Request {
         }
         if let Some(b) = &services.billing {
             self.readings.budgets.extend(
-                b.read(self.frame.generation.clone(), self.now())
-                    .await
-                    .ok_or_else(unavailable)?,
+                b.read(
+                    self.frame.generation.clone(),
+                    self.readings.accounts.keys().cloned().collect(),
+                    self.now(),
+                )
+                .await
+                .ok_or_else(unavailable)?,
             );
         }
         Ok(())
