@@ -120,9 +120,9 @@ pub struct Listing {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Record {
-    key: Key,
-    secret: String,
+pub(crate) struct Record {
+    pub(crate) key: Key,
+    pub(crate) secret: String,
 }
 
 /// The explicit administrator copy path. Do not serialize this as a list item.

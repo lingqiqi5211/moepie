@@ -66,7 +66,7 @@ fn load(path: &Path) -> Result<(Config, Vec<u8>), Error> {
         }
     }
 }
-fn write(path: &Path, prev: Option<&[u8]>, c: &mut Config) -> Result<(), Error> {
+fn encode(c: &mut Config) -> Result<Vec<u8>, Error> {
     validate(c)?;
     let mut nonce = [0; 16];
     getrandom::fill(&mut nonce).map_err(|_| Error::Io)?;
@@ -77,9 +77,15 @@ fn write(path: &Path, prev: Option<&[u8]>, c: &mut Config) -> Result<(), Error> 
     })
     .map_err(|_| Error::Invalid("group JSON"))?;
     bytes.push(b'\n');
-    files::save_bytes(path, prev, &bytes).map_err(io)
+    Ok(bytes)
+}
+fn write(path: &Path, prev: Option<&[u8]>, c: &mut Config) -> Result<(), Error> {
+    files::save_bytes(path, prev, &encode(c)?).map_err(io)
 }
 impl GroupFile {
+    pub(crate) fn import_bytes(mut config: Config) -> Result<Vec<u8>, Error> {
+        encode(&mut config)
+    }
     pub fn create(path: &Path) -> Result<Self, Error> {
         let path = files::target(path).map_err(io)?;
         let _lock = files::lock(&path).map_err(io)?;

@@ -101,6 +101,10 @@ pub struct GatewayFile {
 }
 
 impl GatewayFile {
+    /// Encode without creating a lock, publishing or mirroring the port.
+    pub(crate) fn import_bytes(settings: GatewaySettings) -> Result<Vec<u8>, Error> {
+        encode(&Document { version: 1, revision: 1, settings })
+    }
     pub fn path(root: &Path) -> PathBuf {
         root.join("v2/gateway.json")
     }
@@ -223,9 +227,12 @@ fn load(path: &Path) -> Result<(Document, Vec<u8>), Error> {
     }
 }
 
-fn write(path: &Path, old: Option<&[u8]>, doc: &Document) -> Result<(), Error> {
+fn encode(doc: &Document) -> Result<Vec<u8>, Error> {
     doc.validate()?;
     let mut bytes = serde_json::to_vec_pretty(doc).map_err(|_| Error::Invalid)?;
     bytes.push(b'\n');
-    files::save_bytes(path, old, &bytes).map_err(Error::from)
+    Ok(bytes)
+}
+fn write(path: &Path, old: Option<&[u8]>, doc: &Document) -> Result<(), Error> {
+    files::save_bytes(path, old, &encode(doc)?).map_err(Error::from)
 }

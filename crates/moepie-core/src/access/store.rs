@@ -60,11 +60,11 @@ fn revision(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn validate(doc: &Document) -> Result<(), Error> {
+fn validate(records: &[Record]) -> Result<(), Error> {
     let mut ids = HashSet::new();
     let mut secrets = HashSet::new();
     let mut sharing = false;
-    for Record { key: k, secret } in &doc.keys {
+    for Record { key: k, secret } in records {
         if k.id.trim().is_empty()
             || !ids.insert(&k.id)
             || name(&k.name)? != k.name
@@ -99,7 +99,7 @@ fn parse(bytes: &[u8]) -> Result<Document, Error> {
     if doc.generation.is_empty() {
         return Err(Error::Invalid("generation"));
     }
-    validate(&doc)?;
+    validate(&doc.keys)?;
     Ok(doc)
 }
 
@@ -140,15 +140,24 @@ fn preserve(path: &Path, problem: Error) -> Result<(Document, Vec<u8>), Error> {
     }
 }
 
-fn save(path: &Path, before: Option<&[u8]>, mut doc: Document) -> Result<(), Error> {
-    validate(&doc)?;
+fn encode(mut doc: Document) -> Result<Vec<u8>, Error> {
+    validate(&doc.keys)?;
     doc.generation = random::<16>()?;
     let mut bytes = serde_json::to_vec_pretty(&doc).map_err(|_| Error::Invalid("document"))?;
     bytes.push(b'\n');
-    files::save_bytes(path, before, &bytes).map_err(io)
+    Ok(bytes)
+}
+fn save(path: &Path, before: Option<&[u8]>, doc: Document) -> Result<(), Error> {
+    files::save_bytes(path, before, &encode(doc)?).map_err(io)
 }
 
 impl KeyStore {
+    pub(crate) fn valid_import(record: &Record) -> bool {
+        validate(std::slice::from_ref(record)).is_ok()
+    }
+    pub(crate) fn import_bytes(keys: Vec<Record>) -> Result<Vec<u8>, Error> {
+        encode(Document { version: 1, generation: String::new(), keys })
+    }
     pub fn create(path: &Path) -> Result<Self, Error> {
         let path = files::target(path).map_err(io)?;
         let _lock = files::lock(&path).map_err(io)?;
