@@ -181,9 +181,7 @@ impl<T: Serialize + DeserializeOwned> StateFile<T> {
             .map_err(|e| self.io(e))?
             .ok_or_else(|| self.unreadable("missing backup".into()))?;
         let value = parse::<T>(&copy).map_err(|why| self.unreadable(why))?;
-        if !already_archived(&path, &bad).map_err(|e| self.io(e))? {
-            self.set_aside(&path, &bad).map_err(|e| self.io(e))?;
-        }
+        self.set_aside(&path, &bad).map_err(|e| self.io(e))?;
         write_atomic(&path, &copy, Access::Private).map_err(|e| self.io(e))?;
         locked(&self.last).replace(path, Some(Arc::new(value)));
         Ok(())
@@ -223,6 +221,9 @@ impl<T: Serialize + DeserializeOwned> StateFile<T> {
     }
 
     fn set_aside(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        if already_archived(path, bytes)? {
+            return Ok(());
+        }
         let stamp = self.clock.now().strftime("%Y%m%d-%H%M%S").to_string();
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);

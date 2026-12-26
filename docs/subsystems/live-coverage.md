@@ -40,7 +40,9 @@ recurring fetch. On a regular check, the worker revalidates a damaged primary
 and its backup under the writer lock, archives the damage and restores the
 exact backup bytes. Before retrying a failed replacement, the worker reuses
 an existing regular `.bad-YYYYMMDD-HHMMSS[-N]` copy of the same file with
-identical bytes. It tightens Unix permissions without rewriting the copy.
+identical bytes. Both ordinary state updates and backup restoration skip
+unreadable historical copies and reuse a matching readable one. They tighten
+Unix permissions without rewriting the copy.
 If it cannot finish checking the directory within 65,536 entries, it leaves
 the damaged primary in place. A concurrent repair or removal wins. A failed repair
 leaves the warning visible and does not trigger a download.

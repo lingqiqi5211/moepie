@@ -336,6 +336,20 @@ fn a_ruined_file_is_read_from_its_copy_and_kept_when_written_over() {
 }
 
 #[test]
+fn update_reuses_an_archive_of_the_same_damage() {
+    let home = TestSandbox::new();
+    let path = home.path("settings.json");
+    let store = state(&path);
+    store.update(|a| a.insert("one".into(), 1)).unwrap();
+    for value in [2, 3] {
+        fs::write(&path, b"{").unwrap();
+        store.update(|a| a.insert("one".into(), value)).unwrap();
+        assert_eq!(store.read().unwrap().unwrap().value["one"], value);
+        assert_eq!(named(home.home(), ".bad-").len(), 1);
+    }
+}
+
+#[test]
 fn a_ruined_file_without_a_copy_is_never_written_over() {
     let home = TestSandbox::new();
     let path = home.path("logins.json");
