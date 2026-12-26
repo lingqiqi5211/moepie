@@ -83,7 +83,12 @@ different IDs can still name the same endpoint, as in 0.1.17.
 - `model spec` checks all options on detached snapshots and saves gateway
   settings before provider context. A second-write failure lists the saved
   fields. `model_prices.rs` parses rates and tiers. Usage aliases are resolved
-  for summaries only. CSV exports and billing use the recorded identity.
+  for summaries and their clear marks. CSV exports and billing use the recorded identity.
+- `provider budget` and `gateway-key limit` use prices alone in `UsageView`.
+  In 0.1.17 both `usage/provider_spend.go` and `budget/budget.go` use `Visit`,
+  which counts calls hidden by `usage/cleared.go`. The same holds for
+  `budget_status` in `controls.rs` and `limits.rs`. See
+  `alias_clear_hides_the_summary_but_keeps_provider_and_key_spend`.
 - `usage` reads the retained currency setting for display only. Unknown or
   unreadable settings default to USD. CNY displays warn on stderr. CSV is USD.
 

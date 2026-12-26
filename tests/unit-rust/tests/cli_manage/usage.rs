@@ -107,6 +107,31 @@ fn usage_aliases_leave_routes_prices_exports_and_persisted_ids_intact() {
 }
 
 #[test]
+fn alias_clear_hides_the_summary_but_keeps_provider_and_key_spend() {
+    let s = fixture();
+    seed(&s);
+    invoke(&s, "model alias alpha merged");
+    invoke(&s, "gateway-key add lab");
+    let id = keys(&s).list().unwrap().keys[0].id.clone();
+    let mut call = sample(0, "blue");
+    call.caller_key_id = id.clone();
+    call.cache_write = 0;
+    record(&s, [call]);
+    assert!(invoke(&s, "usage all").contains("relay/merged"));
+    let db = SqliteLedger::open(&s.path("v2")).unwrap();
+    db.clear_usage("relay", "merged", now()).unwrap();
+    db.close().unwrap();
+    assert!(invoke(&s, "usage all").starts_with("no calls all time"));
+    let budget = invoke(&s, "provider budget relay day 10");
+    assert!(
+        budget.contains("$2.00 of $10.00 today · $8.00 left"),
+        "{budget}"
+    );
+    let limit = invoke(&s, &format!("gateway-key limit {id} day --tokens 150"));
+    assert!(limit.contains("100 used of 150, 50 left"), "{limit}");
+}
+
+#[test]
 fn usage_aliases_merge_router_picks_after_detecting_the_original_router() {
     let s = fixture();
     record(
