@@ -119,6 +119,47 @@ fn missing_directories_and_guard_aliases_fail_closed() {
 }
 
 #[test]
+fn all_catalog_preferences_and_private_settings_keep_their_boundaries() {
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    let prefs = json!({
+        "defaultModelLimit":8,"visible":{"agent":["east"]},"hiddenModels":{"east":["x"]},
+        "disabledModels":["east/y"],"pickedModels":{"agent":["east/x"]},"ownModelsHidden":["east/m"],
+        "orderedModels":{"agent":["east/x"]},"agentEfforts":{"agent":"high"},
+        "fastPicks":{"east":["x"]},"ultraPicks":{"east":["y"]},"modelNames":{"east/x":"Example"},
+        "modelEfforts":{"east/x":["high"]},"modelReasonless":{"east/m":true},"modelImages":{"east/x":false},
+        "modelPrices":{"east/x":{"input":5,"output":8}},"modelOutputs":{"east/x":500},
+        "modelCompacts":{"east/x":100},"modelWires":{"east/x":"alias"},"modelIDs":{"east/x":"upstream"},
+        "modelAPIs":{"east/x":"responses"},"modelSameAs":{"east/x":"other"},"modelKinds":{"east/m":"image"},
+        "plainNames":true,"plainOwnNames":true,"idNames":true,"providerFirst":true,
+        "agentSuffix":{"agent":"suffix"},"bareModelIDs":true,"compactAt":600,"fullContext":true
+    });
+    let mut old = prefs.clone();
+    let private = json!({"proxyCustom":"synthetic-private","tlsCert":"synthetic-cert","tlsKey":"synthetic-key",
+        "redact":true,"redactActions":{"mail":"mask"},"redactWords":["synthetic-word"],"redactAllow":["synthetic-allow"],
+        "redactModel":"synthetic-model","otel":{"example":true},"custom":{"nested":[null,1]}});
+    old.as_object_mut()
+        .unwrap()
+        .extend(private.as_object().unwrap().clone());
+    let text = serde_json::to_string_pretty(&old).unwrap();
+    fs::write(root.join("settings.json"), &text).unwrap();
+    let report = standard(&Control::default(), &env)
+        .import_legacy(false)
+        .unwrap();
+    assert!(report.contains("Privacy") && !report.contains("synthetic"));
+    assert_eq!(
+        fs::read_to_string(root.join("settings.json")).unwrap(),
+        text
+    );
+    let gateway = json(root.join("v2/gateway.json"));
+    assert_eq!(gateway["settings"]["preferences"], prefs);
+    for key in private.as_object().unwrap().keys() {
+        assert!(gateway["settings"].get(key).is_none());
+    }
+    assert!(!root.join("v2/disabled").exists());
+}
+
+#[test]
 fn settings_and_groups_open_in_runtime() {
     let (_tmp, env) = sandbox("standard");
     let root = env.locate().unwrap().unwrap();
@@ -155,6 +196,21 @@ fn settings_and_groups_open_in_runtime() {
         SETTINGS
     );
     let runtime = Runtime::open(&root, Arc::new(Fixed)).unwrap();
+    #[cfg(unix)]
+    for path in [
+        "gateway-keys.json",
+        "gateway.json",
+        "groups.json",
+        "oidc-rules.json",
+        "disabled/caller-3.json",
+    ] {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(root.join("v2").join(path))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0, "{path}");
+    }
     let frame = runtime.pin();
     let s = &frame.generation.settings;
     assert!(s.lan && s.group_sink && s.no_loop_guard && s.member_model);
