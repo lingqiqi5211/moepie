@@ -152,7 +152,7 @@ impl<T: Serialize + DeserializeOwned> StateFile<T> {
         Ok(result)
     }
 
-    fn lock_target(&self) -> Result<(PathBuf, FileLock), StoreError> {
+    pub(crate) fn lock_target(&self) -> Result<(PathBuf, FileLock), StoreError> {
         // Derive all companion names from the same target, even for a dangling link.
         let path = self.target()?;
         let lock = FileLock::take(&beside(&path, ".lock"), Duration::from_secs(10)).map_err(

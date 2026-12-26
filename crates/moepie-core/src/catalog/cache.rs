@@ -177,9 +177,7 @@ impl LiveCache {
         old: Option<&Live>,
         apply: impl FnOnce() -> T,
     ) -> Result<T, FetchError> {
-        let path = fs_store::resolve(self.path()).map_err(|_| FetchError::Cache)?;
-        let _lock = FileLock::take(&path.with_added_extension("lock"), Duration::from_secs(10))
-            .map_err(|_| FetchError::Cache)?;
+        let (_, _lock) = self.file.lock_target().map_err(|_| FetchError::Cache)?;
         if self.baseline()?.as_ref().and_then(Live::timestamp) != old.and_then(Live::timestamp) {
             return Err(FetchError::Conflict);
         }
