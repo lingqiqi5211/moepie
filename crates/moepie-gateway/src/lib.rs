@@ -30,6 +30,8 @@ mod messages;
 pub mod plan;
 mod recall;
 #[doc(hidden)]
+pub mod retry;
+#[doc(hidden)]
 pub mod session;
 mod socket;
 #[cfg(test)]
