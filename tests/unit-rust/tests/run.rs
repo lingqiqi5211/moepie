@@ -31,6 +31,8 @@ mod cases;
 mod continuing;
 #[path = "run/credentials.rs"]
 mod credentials;
+#[path = "run/disclosure.rs"]
+mod disclosure;
 #[path = "run/edges.rs"]
 mod edges;
 #[path = "run/first_error.rs"]
