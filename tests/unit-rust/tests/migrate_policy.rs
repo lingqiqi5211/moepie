@@ -176,9 +176,14 @@ fn settings_and_groups_open_in_runtime() {
         preview,
         fs::read_to_string(root.join("v2/migration.txt")).unwrap(),
     ] {
+        assert_eq!(
+            text.matches("inactive or missing provider").count(),
+            2,
+            "{text}"
+        );
         for needle in [
-            "member #1 retained",
-            "member #2 retained",
+            "Group #0 member #1 retained",
+            "Group #0 member #2 retained",
             "group #2 disabled",
             "group #3 disabled",
             "group #4 disabled",
