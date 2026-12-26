@@ -183,7 +183,7 @@ impl Request {
             } else {
                 prepared.encoding.vendor
             };
-            self.row.effort = self.sent_effort(c, ask.protocol, &prepared);
+            self.row.effort = self.sent_effort(c, &prepared);
             self.begin(c, &model.upstream, prepared.body.len());
             let rules = self.rules(
                 c,

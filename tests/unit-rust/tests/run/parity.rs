@@ -1,6 +1,152 @@
 use super::*;
 
 #[tokio::test]
+async fn final_effort_chat_retry_and_learned_level() {
+    let r = Rig::configured(
+        &[(400, "thinking level xhigh is not supported"), OK, OK],
+        |_| {},
+        true,
+    )
+    .await;
+    let mut body = request("a/m");
+    body["reasoning_effort"] = "xhigh".into();
+    for _ in 0..2 {
+        let reply = r.post(CHAT, body.clone()).await;
+        assert_eq!(reply.status(), 200, "{}", reply.text().await.unwrap());
+        reply.bytes().await.unwrap();
+    }
+    let sent = r.seen.lock().unwrap().clone();
+    assert_eq!(
+        sent.iter()
+            .map(|s| &s.1["reasoning_effort"])
+            .collect::<Vec<_>>(),
+        ["xhigh", "high", "high"]
+    );
+    r.gateway.services().shutdown().await.unwrap();
+    let db = SqliteLedger::open(r.home.home()).unwrap();
+    for id in [1, 2] {
+        assert_eq!(db.request(id).unwrap().unwrap().record.effort, "high");
+    }
+    db.close().unwrap();
+}
+
+#[tokio::test]
+async fn final_effort_chat_removal() {
+    let r = Rig::new(&[
+        (
+            400,
+            "reasoning is mandatory for this endpoint and cannot be disabled",
+        ),
+        OK,
+    ])
+    .await;
+    let mut body = request("a/m");
+    body["reasoning_effort"] = "none".into();
+    let _ = r.post(CHAT, body).await;
+    let sent = r.seen.lock().unwrap();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent[1].1.get("reasoning_effort").is_none());
+    let route = cases::route(&r);
+    assert_eq!(route.tries[0].lane.effort, "none");
+    assert_eq!(route.tries[1].lane.effort, "");
+}
+
+#[tokio::test]
+async fn final_effort_responses_retry() {
+    let r = Rig::configured(
+        &[(400, "thinking level xhigh is not supported"), OK],
+        |p| p[0].endpoints.responses = p[0].endpoints.chat.take(),
+        false,
+    )
+    .await;
+    let body = json!({"model":"a/m","input":"hi","reasoning":{"effort":"xhigh"}});
+    let _ = r.post("/v1/responses", body).await;
+    let sent = r.seen.lock().unwrap();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[1].1["reasoning"]["effort"], "high");
+    let route = cases::route(&r);
+    assert_eq!(route.tries[0].lane.effort, "xhigh");
+    assert_eq!(route.tries[1].lane.effort, "high");
+}
+
+#[tokio::test]
+async fn final_effort_responses_without_room_for_thinking() {
+    let r = Rig::configured(
+        &[OK],
+        |p| p[0].endpoints.responses = p[0].endpoints.chat.take(),
+        false,
+    )
+    .await;
+    let mut body = request("a/m:high");
+    body["max_tokens"] = 1024.into();
+    let _ = r.post("/v1/messages", body).await;
+    let sent = &r.seen.lock().unwrap()[0].1;
+    assert!(sent["reasoning"]["effort"].is_null(), "{sent}");
+    assert_eq!(cases::route(&r).tries[0].lane.effort, "");
+}
+
+#[tokio::test]
+async fn final_effort_gemini_absent_and_budget_only() {
+    for (model, budget, expected) in [
+        ("gemini-2.5-flash", Some(24000), "high"),
+        ("gpt-oss-20b", None, ""),
+    ] {
+        let r = Rig::configured(
+            &[],
+            |p| {
+                p[1].models.push(model.into());
+                p[1].endpoints.gemini = p[1].endpoints.chat.take();
+            },
+            false,
+        )
+        .await;
+        let _ = r.post(CHAT, request(&format!("b/{model}:high"))).await;
+        let sent = &r.seen.lock().unwrap()[0].1;
+        let tc = &sent["generationConfig"]["thinkingConfig"];
+        assert_eq!(tc["thinkingBudget"].as_u64(), budget, "{sent}");
+        assert_eq!(tc.is_null(), budget.is_none(), "{sent}");
+        assert_eq!(cases::route(&r).tries[0].lane.effort, expected, "{sent}");
+    }
+}
+
+#[tokio::test]
+async fn final_effort_adaptive_keeps_only_present_turn_levels() {
+    for explicit in [false, true] {
+        let r = Rig::configured(
+            &[
+                (
+                    400,
+                    "messages.0.output_config: Extra inputs are not permitted",
+                ),
+                OK,
+            ],
+            |p| p[0].endpoints.anthropic = p[0].endpoints.chat.take(),
+            false,
+        )
+        .await;
+        let mut body = request("a/m");
+        body["thinking"] = json!({"type":"adaptive"});
+        body["max_tokens"] = 8192.into();
+        if explicit {
+            body["messages"][0]["output_config"] = json!({"effort":"high"});
+        }
+        let _ = r.post("/v1/messages", body).await;
+        let sent = r.seen.lock().unwrap();
+        let route = cases::route(&r);
+        assert_eq!(
+            route.tries[0].lane.effort,
+            if explicit { "high" } else { "" }
+        );
+        if explicit {
+            assert_eq!(sent.len(), 2, "{sent:?}");
+            assert_eq!(sent[1].1["thinking"]["type"], "adaptive");
+            assert!(sent[1].1["messages"][0].get("output_config").is_none());
+            assert_eq!(route.tries[1].lane.effort, "");
+        }
+    }
+}
+
+#[tokio::test]
 async fn fit_fixed_and_requested_levels_to_the_model() {
     for (model, asked) in [("fit", "low"), ("b/m", "medium"), ("b/m:xhigh", "low")] {
         let r = Rig::new(&[OK]).await;

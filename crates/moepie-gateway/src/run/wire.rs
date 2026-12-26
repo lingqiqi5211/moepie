@@ -179,17 +179,8 @@ impl Request {
             _ => None,
         }
     }
-    pub(super) fn sent_effort(&self, c: &Candidate, client: Protocol, p: &Prepared<'_>) -> String {
-        let requested = self.requested_effort(c);
-        let fitted = matches!(p.delivery.dest, Protocol::Gemini | Protocol::Messages)
-            || p.encoding.translated
-                && (client == Protocol::Messages
-                    || self.ir.thinking == Some(false)
-                    || requested == "none");
-        if fitted && let Some(level) = p.wire_level() {
-            return level;
-        }
-        requested
+    pub(super) fn sent_effort(&self, c: &Candidate, p: &Prepared<'_>) -> String {
+        p.wire_level().unwrap_or_else(|| self.requested_effort(c))
     }
     pub(super) fn wire_options<'a>(&'a self, c: &'a Candidate) -> prepare::Options<'a> {
         let (effort, fixed) = self.override_effort(c);

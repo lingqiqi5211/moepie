@@ -340,8 +340,43 @@ fn rewrite(
 use serde_json::value::{RawValue, to_raw_value};
 type Fields<'a> = std::collections::BTreeMap<String, &'a RawValue>;
 
+fn configured_level(fields: &Fields<'_>, key: &str) -> Option<String> {
+    let config: Fields<'_> = serde_json::from_str(fields.get(key)?.get()).ok()?;
+    serde_json::from_str::<String>(config.get("effort")?.get())
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
+// Only inspect settings on the turn itself. Tool arguments and chat content
+// may contain identical keys, or numbers outside the JSON DOM's range.
+fn turn_level(history: &RawValue, responses: bool) -> Option<String> {
+    let text = history.get();
+    let marker = if responses {
+        "configuration_update"
+    } else {
+        "output_config"
+    };
+    if !text.contains(marker) && !text.contains("\\u") {
+        return None;
+    }
+    let items: Vec<&RawValue> = serde_json::from_str(text).ok()?;
+    items.into_iter().rev().find_map(|raw| {
+        let fields: Fields<'_> = serde_json::from_str(raw.get()).ok()?;
+        if responses {
+            let kind: String = serde_json::from_str(fields.get("type")?.get()).ok()?;
+            if kind != "configuration_update" {
+                return None;
+            }
+            configured_level(&fields, "reasoning")
+        } else {
+            configured_level(&fields, "output_config")
+        }
+    })
+}
+
 impl Prepared<'_> {
-    // Read only the outgoing settings, leaving opaque history and tool data alone.
+    // An absent setting clears the previous level. Only fall back to the
+    // request when the wire is unreadable or Gemini carries just a budget.
     pub(super) fn wire_level(&self) -> Option<String> {
         let mut fields: Fields<'_> = serde_json::from_slice(&self.body).ok()?;
         // Unified Antigravity sends the generation config at the top level.
@@ -349,24 +384,39 @@ impl Prepared<'_> {
             && !fields.contains_key("generationConfig")
             && !fields.contains_key("generation_config")
             && matches!(self.backend, Backend::Account(_))
+            && let Some(request) = fields.get("request")
         {
-            fields = serde_json::from_str(fields.get("request")?.get()).ok()?;
+            fields = serde_json::from_str(request.get()).ok()?;
         }
         let object =
             |key: &str| -> Option<Fields<'_>> { serde_json::from_str(fields.get(key)?.get()).ok() };
         let level = |raw: &RawValue| serde_json::from_str::<String>(raw.get()).ok();
         match self.delivery.dest {
             Protocol::Gemini => {
-                let config = object("generationConfig").or_else(|| object("generation_config"))?;
-                let tc = config
+                let Some(config) =
+                    object("generationConfig").or_else(|| object("generation_config"))
+                else {
+                    return Some(String::new());
+                };
+                let Some(tc) = config
                     .get("thinkingConfig")
-                    .or_else(|| config.get("thinking_config"))?;
+                    .or_else(|| config.get("thinking_config"))
+                else {
+                    return Some(String::new());
+                };
                 let thinking: Fields<'_> = serde_json::from_str(tc.get()).ok()?;
-                level(
-                    thinking
-                        .get("thinkingLevel")
-                        .or_else(|| thinking.get("thinking_level"))?,
-                )
+                if let Some(name) = thinking
+                    .get("thinkingLevel")
+                    .or_else(|| thinking.get("thinking_level"))
+                {
+                    return level(name);
+                }
+                if thinking.contains_key("thinkingBudget")
+                    || thinking.contains_key("thinking_budget")
+                {
+                    return None;
+                }
+                Some(String::new())
             }
             Protocol::Messages => {
                 let Some(thinking) = object("thinking") else {
@@ -375,12 +425,15 @@ impl Prepared<'_> {
                 if !matches!(thinking.get("type")?.get(), "\"enabled\"" | "\"adaptive\"") {
                     return Some(String::new());
                 }
-                object("output_config")
-                    .and_then(|c| level(c.get("effort")?))
-                    .or_else(|| {
-                        let tokens = thinking.get("budget_tokens")?.get().parse().ok()?;
-                        request::budget_effort(tokens).map(String::from)
-                    })
+                Some(
+                    configured_level(&fields, "output_config")
+                        .or_else(|| turn_level(fields.get("messages")?, false))
+                        .or_else(|| {
+                            let tokens = thinking.get("budget_tokens")?.get().parse().ok()?;
+                            request::budget_effort(tokens).map(String::from)
+                        })
+                        .unwrap_or_default(),
+                )
             }
             Protocol::Chat => Some(
                 fields
@@ -389,8 +442,10 @@ impl Prepared<'_> {
                     .unwrap_or_default(),
             ),
             Protocol::Responses => Some(
-                object("reasoning")
-                    .and_then(|r| level(r.get("effort")?))
+                fields
+                    .get("input")
+                    .and_then(|input| turn_level(input, true))
+                    .or_else(|| configured_level(&fields, "reasoning"))
                     .unwrap_or_default(),
             ),
         }

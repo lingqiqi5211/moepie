@@ -32,6 +32,7 @@ pub(super) fn fixture(case: &str, first: bool) -> Option<Response> {
         "region" => REGION,
         "brief" => (503, "temporary failure"),
         "gemini-refit" | "gemini-unified" => (400, "Thinking level HIGH is not supported"),
+        "retry-update-level" => (400, "thinking level xhigh is not supported"),
         "signature" => (400, "Invalid thought signature"),
         "wrong_api" => (
             400,
@@ -170,6 +171,29 @@ async fn rewritten_body_uses_new_login_and_releases_both_holds() {
         a.settled().await;
         let db = rusqlite::Connection::open(r.home.path("usage.sqlite3")).unwrap();
         assert_eq!(ledger::holds(&db), 0);
+    }
+}
+
+#[tokio::test]
+async fn final_effort_responses_uses_last_nonempty_update() {
+    let a = AccountRig::new(CHATGPT, "retry-update-level").await;
+    let r = &a.rig;
+    let body = json!({"model":"a/m","reasoning":{"effort":"low"},"input":[
+        {"type":"configuration_update","reasoning":{"effort":"medium"}},
+        {"type":"configuration_update","reasoning":{"effort":"xhigh"}},
+        {"type":"configuration_update","reasoning":{"summary":"auto"}},
+        {"role":"user","content":"hi"}]});
+    let response = r.post("/v1/responses", body).await;
+    assert_eq!(response.status(), 200);
+    response.bytes().await.unwrap();
+    let sent = r.seen.lock().unwrap();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let route = super::super::cases::route(r);
+    for (i, level) in ["xhigh", "high"].into_iter().enumerate() {
+        let body = &sent[i].1;
+        assert_eq!(body["reasoning"]["effort"], "low", "{body}");
+        assert_eq!(body["input"][1]["reasoning"]["effort"], level, "{body}");
+        assert_eq!(route.tries[i].lane.effort, level);
     }
 }
 
