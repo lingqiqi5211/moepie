@@ -43,6 +43,30 @@ async fn codex_probe_discovers_the_model_and_requests_a_stream() {
     let _ = task.await;
 }
 
+#[tokio::test]
+async fn saved_lan_http_probe_reaches_the_configured_loopback_proxy() {
+    let proxy =
+        server::Server::new([server::ok(r#"{"choices":[{"message":{"content":"ok"}}]}"#)]).await;
+    let base = proxy.base.clone();
+    assert!(!base.ends_with(":3425") && !base.ends_with(":3430"));
+    tokio::task::spawn_blocking(move || {
+        let s = fixture();
+        let mut p = ProviderSettings::new("office");
+        // The loopback proxy answers the absolute-form request itself. No DNS
+        // lookup or connection to the name in the request target is needed.
+        p.endpoints.chat = Some("http://office.invalid/v1".into());
+        p.proxy = Some(base);
+        p.add_key("synthetic-lan", None).unwrap();
+        providers(&s).insert(p).unwrap();
+        assert!(invoke(&s, "provider test office alpha").contains("✓ Chat"));
+    })
+    .await
+    .unwrap();
+    let request = proxy.finish().await.remove(0);
+    assert!(request.starts_with("post http://office.invalid/v1/chat/completions "));
+    assert!(request.contains("authorization: bearer synthetic-lan"));
+}
+
 #[test]
 fn probe_deadline_depends_on_the_requested_model_list() {
     use moepie_core::providers::probe::Probe;
