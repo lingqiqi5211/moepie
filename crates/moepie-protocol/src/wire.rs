@@ -9,6 +9,7 @@ use crate::{
 use serde_json::{Value, value::RawValue};
 use std::ops::Range;
 
+pub(crate) mod images;
 type Edits = Vec<(Range<usize>, Vec<u8>)>;
 
 fn object(raw: &RawValue) -> Fields<'_> {

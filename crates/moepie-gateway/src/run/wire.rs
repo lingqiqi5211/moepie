@@ -136,6 +136,16 @@ impl Request {
             .unwrap_or_default()
             .to_owned()
     }
+    pub(super) fn text_lane(&self, c: &Candidate) -> bool {
+        self.entry(c)
+            .is_some_and(|e| e.model.image_input == Some(false))
+    }
+    fn text_body(&self, c: &Candidate) -> Option<&[u8]> {
+        match &self.text_only {
+            moepie_protocol::request::TextOnly::Omitted(body) if self.text_lane(c) => Some(body),
+            _ => None,
+        }
+    }
     pub(super) fn prepare<'a>(
         &self,
         model: &'a Model,
@@ -143,7 +153,17 @@ impl Request {
         c: &Candidate,
         pending: Option<Pending>,
     ) -> Result<Prepared<'a>, Box<Response>> {
-        prepare::prepare(&self.g, model, ask, pending, self.wire_options(c))
+        let options = self.wire_options(c);
+        if let Some(body) = self.text_body(c) {
+            let input = moepie_protocol::chat::Request::parse(body);
+            let local = Ask {
+                body,
+                input: input.as_ref(),
+                ..*ask
+            };
+            return prepare::prepare(&self.g, model, &local, pending, options);
+        }
+        prepare::prepare(&self.g, model, ask, pending, options)
     }
     fn wire_options<'a>(&'a self, c: &'a Candidate) -> prepare::Options<'a> {
         prepare::Options {
@@ -176,9 +196,16 @@ impl Request {
                 last.get_or_insert(reply);
                 continue;
             }
+            let text = self
+                .text_body(&c)
+                .and_then(moepie_protocol::chat::Request::parse);
+            let local = Ask {
+                input: text.as_ref().or(ask.input),
+                ..ask
+            };
             let result = messages::count_on(
                 &self.g,
-                &ask,
+                &local,
                 &model,
                 &self.dispatch(&c, None),
                 self.wire_options(&c),

@@ -46,6 +46,7 @@ struct Request {
     g: Gateway,
     frame: Arc<Frame>,
     session: Session,
+    text_only: moepie_protocol::request::TextOnly,
     ir: ir::Request,
     agent: String,
     readings: Readings,

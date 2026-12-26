@@ -27,6 +27,8 @@ use tokio::{net::TcpListener, task::JoinHandle};
 mod cases;
 #[path = "run/edges.rs"]
 mod edges;
+#[path = "run/images.rs"]
+mod images;
 #[path = "run/ledger.rs"]
 mod ledger;
 #[path = "run/memory.rs"]

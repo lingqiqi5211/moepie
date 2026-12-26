@@ -67,6 +67,7 @@ impl Request {
             g,
             frame,
             session,
+            text_only: moepie_protocol::request::text_only(ask.protocol, ask.body),
             ir,
             agent,
             row,

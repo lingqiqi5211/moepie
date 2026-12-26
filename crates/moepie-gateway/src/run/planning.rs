@@ -4,7 +4,7 @@ use crate::{
     plan::{Classification, NoRoute, PlanError, Query, RuleNeed, View},
 };
 use moepie_core::routes::{Mode, Planning, TimeZone, groups::RuleRequest};
-use moepie_protocol::ir::Content;
+use moepie_protocol::request::TextOnly;
 
 fn unavailable() -> NoRoute {
     NoRoute {
@@ -85,12 +85,7 @@ impl Request {
         let mut budget = classify::Budget::new(generation.settings.classify_wait());
         let mut mode = Mode::Peek;
         let mut turns = Default::default();
-        let images = self
-            .ir
-            .turns
-            .iter()
-            .flat_map(|t| &t.parts)
-            .any(|p| matches!(p.content, Content::Image { .. }));
+        let images = !matches!(self.text_only, TextOnly::Original);
         loop {
             let result = self.g.services().with(|rests, _| {
                 let view = View {
@@ -120,10 +115,7 @@ impl Request {
                     &view,
                     &query,
                     |c| {
-                        (!images
-                            || self
-                                .entry(c)
-                                .is_none_or(|e| e.model.image_input != Some(false)))
+                        (!matches!(self.text_only, TextOnly::Current) || !self.text_lane(c))
                             && self
                                 .g
                                 .services()

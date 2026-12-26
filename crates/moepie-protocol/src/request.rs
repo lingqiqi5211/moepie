@@ -10,6 +10,7 @@ pub(crate) mod tools;
 use crate::{Protocol, array, ir::*, string};
 use serde_json::{Value, json};
 
+pub use crate::wire::images::{TextOnly, text_only};
 pub use encode::{encode_for, upstream};
 pub(crate) use messages::version;
 
