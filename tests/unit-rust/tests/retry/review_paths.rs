@@ -1,0 +1,216 @@
+use super::*;
+
+#[test]
+fn rollback_keeps_other_edits() {
+    let plain = br#"{"input":[{"role":"user"}],"reasoning":{"effort":"low"},"store":true}"#;
+    let current=br#"{"input":[{"type":"configuration_update","reasoning":{"effort":"low"}},{"role":"user"}],"reasoning":{"effort":"high"},"store":true}"#;
+    let request = Sent {
+        before_updates: Some(plain),
+        ..sent(current)
+    };
+    let d = Budget::default().decide(route(Responses), request, err("Unknown field 'store'"));
+    let rollback = d.next.decide(
+        route(Responses),
+        Sent {
+            body: d.body.as_ref().unwrap(),
+            ..request
+        },
+        err("Invalid value: 'configuration_update'."),
+    );
+    assert_eq!(rollback.on_success, [Fact::NoUpdates]);
+    assert_eq!(
+        body(&rollback),
+        json!({"input":[{"role":"user"}],"reasoning":{"effort":"low"}})
+    );
+}
+
+#[test]
+fn held_stream() {
+    let b = Budget::default();
+    let s = sent(br#"{"reasoning_effort":"none"}"#);
+    let failure = Refusal {
+        status: 502,
+        message: r#"{"response":{"error":{"message":"Unsupported value: 'none' is not supported. Use low, medium or high."}}}"#,
+    };
+    assert!(b.decide(route(Chat), s, failure).body.is_none());
+    assert!(b.stream(route(Chat), s, failure, Some(429)).body.is_none());
+    let d = b.stream(route(Chat), s, failure, None);
+    assert_eq!(d.now, [Fact::Off]);
+    assert_eq!(d.next.attempts(), 1);
+    assert_eq!(body(&d)["reasoning_effort"], "low");
+    assert!(
+        b.stream(
+            route(Chat),
+            s,
+            err("Unsupported shipping priority low, high"),
+            None
+        )
+        .body
+        .is_none()
+    );
+}
+
+#[test]
+fn array_origins() {
+    let raw=br#"{"messages":[{"role":"system","content":"","output_config":{}},{"role":"user","content":[{"type":"tool_result","content":[{"type":"tool_reference","tool_name":"a","id":18446744073709551620,"\u00000":"keep"}]}],"output_config":{}}]}"#;
+    let facts = [Fact::Shape(Shape::RefsOnly), Fact::Shape(Shape::TurnEffort)];
+    let (b, _) = prepare(route(Messages), sent(raw), &facts);
+    let s = String::from_utf8(b).unwrap();
+    assert!(s.contains(r#"{"type":"tool_reference","tool_name":"a","id":18446744073709551620,"\u00000":"keep"}"#),"{s}");
+    assert_eq!(s.matches(r"\u0000").count(), 1);
+    assert!(!s.contains("output_config"));
+    let raw=br#"{"messages":[{"role":"system","content":[{"type":"text","text":"keep","n":18446744073709551620}]},{"role":"user","content":"x"}]}"#;
+    let (b, _) = prepare(route(Messages), sent(raw), &[Fact::Shape(Shape::System)]);
+    let s = String::from_utf8(b).unwrap();
+    assert!(
+        s.contains(r#"{"type":"text","text":"keep","n":18446744073709551620}"#),
+        "{s}"
+    );
+    assert!(!s.contains(r"\u0000"));
+}
+
+#[test]
+fn error_envelopes() {
+    let chat = r#"{"max_tokens":16384}"#;
+    assert_eq!(
+        ask(Chat, chat, "max_tokens must be less than 8192 (2013)").now,
+        [Fact::Output(8192)]
+    );
+    let validation = r#"{"detail":[{"type":"less_than_equal","loc":["body","max_tokens"],"msg":"Input should be less than or equal to 8192","input":16384}]}"#;
+    assert_eq!(ask(Chat, chat, validation).now, [Fact::Output(8192)]);
+    let seal = r#"{"error":{"code":"invalid_encrypted_content","message":"bad item"}}"#;
+    assert_eq!(
+        body(&ask(Responses, r#"{"input":[{"type":"reasoning"}]}"#, seal)),
+        json!({"input":[]})
+    );
+    let relay = json!({"error":{"metadata":{"raw":json!({"error":{"message":"gpt-6.1-sol does not support reasoning effort \"none\"; use low, medium, high"}}).to_string()}}});
+    assert_eq!(body(&ask(Messages, OFF, &relay.to_string())), json!({}));
+    let array = r#"[{"error":{"message":"\u601d\u8003\u4e0d\u53ef\u5173\u95ed"}}]"#;
+    assert_eq!(ask(Messages, OFF, array).now, [Fact::Off]);
+}
+
+#[test]
+fn level_parameter_and_unrelated_errors() {
+    let m = r#"{"error":{"param":"reasoning.effort","message":"Invalid value. Use low, medium or high."}}"#;
+    assert!(effort::stream(err(m), "none", None));
+    assert_eq!(ask(Responses, LEVEL, m).now, [Fact::Off]);
+    let history = r#"{"error":{"param":"reasoning.effort","message":"The reasoning is missing"}}"#;
+    assert!(ask(Responses, LEVEL, history).body.is_none());
+    let other = r#"{"error":{"param":"text.verbosity","message":"Unsupported value: 'minimal' is not supported. Use low, medium, high."}}"#;
+    assert!(ask(Responses, LEVEL, other).body.is_none());
+    assert!(!effort::stream(err(other), "minimal", None));
+}
+
+#[test]
+fn moved_definition_keeps_raw_numbers() {
+    let raw=br#"{"messages":[{"role":"assistant","content":[{"type":"tool_addition","tool":{"type":"tool_definition","definition":{"name":"f","schema":{"const":18446744073709551620}}}}]}]}"#;
+    let (out, _) = prepare(route(Messages), sent(raw), &[Fact::Shape(Shape::Deferred)]);
+    let s = String::from_utf8(out).unwrap();
+    assert!(
+        s.contains(r#"{"name":"f","schema":{"const":18446744073709551620}}"#),
+        "{s}"
+    );
+    assert!(!s.contains(r"\u0000"));
+}
+
+#[test]
+fn marker_collisions_and_reverse_spelling() {
+    let raw =
+        br#"{"messages":[{"role":"user","\u00000":"mine","content":"x","output_config":{}}]}"#;
+    let (bytes, _) = prepare(
+        route(Messages),
+        sent(raw),
+        &[Fact::Shape(Shape::TurnEffort)],
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"messages":[{"role":"user","\0\u{30}":"mine","content":"x"}]})
+    );
+    let d = ask(
+        Chat,
+        r#"{ "max_completion_tokens" : 8 }"#,
+        "Use max_tokens instead",
+    );
+    assert_eq!(d.body.unwrap(), br#"{ "max_tokens" : 8 }"#);
+}
+
+#[test]
+fn reference_distance_and_direction() {
+    for m in [
+        "unsupported tool_reference".to_owned(),
+        format!("got{}tool_reference", " ".repeat(40)),
+    ] {
+        assert_eq!(ask(Messages, REF, &m).now, [Fact::Shape(Shape::Refs)]);
+    }
+    for m in [
+        "gotten tool_reference".to_owned(),
+        "got other_tool_reference".to_owned(),
+        format!("got{}tool_reference", " ".repeat(41)),
+    ] {
+        assert!(ask(Messages, REF, &m).body.is_none());
+    }
+}
+
+#[test]
+fn seal_distance() {
+    let raw = r#"{"input":[{"type":"reasoning"}]}"#;
+    for n in [40, 41] {
+        let m = format!("could not decrypt{}encrypted content", " ".repeat(n));
+        assert_eq!(ask(Responses, raw, &m).body.is_some(), n == 40);
+        let m = format!(
+            "encrypted content{}could not be verified",
+            " ".repeat(n + 40)
+        );
+        assert_eq!(ask(Responses, raw, &m).body.is_some(), n == 40);
+    }
+}
+
+#[test]
+fn rollback_ultra() {
+    let baseline = br#"{ "input":[{}],"reasoning":{"effort":"ultra"} }"#;
+    let current=br#"{"input":[{}, {"type":"configuration_update","reasoning":{"effort":"max"}}],"reasoning":{"effort":"high"}}"#;
+    let d = Budget::default().decide(
+        route(Responses),
+        Sent {
+            before_updates: Some(baseline),
+            ..sent(current)
+        },
+        err("invalid configuration_update"),
+    );
+    assert_eq!(d.body.unwrap(), baseline);
+}
+
+#[test]
+fn speculative_none_keeps_unrelated_retries() {
+    let first = Budget::default().decide(
+        route(Chat),
+        Sent {
+            chat_only: true,
+            ..sent(br#"{"tools":[{}],"store":true,"reasoning_effort":"high"}"#)
+        },
+        err("tools with reasoning_effort are not supported here, set reasoning_effort to 'none'"),
+    );
+    let second = first.next.decide(
+        route(Chat),
+        sent(first.body.as_ref().unwrap()),
+        err("Unknown field 'store'"),
+    );
+    assert_eq!(
+        body(&second),
+        json!({"tools":[{}],"reasoning_effort":"none"})
+    );
+    assert_eq!(second.next.attempts(), 2);
+    let last = second
+        .next
+        .decide(route(Chat), sent(second.body.as_ref().unwrap()), err(NONE));
+    assert!(last.restore_tools_error && last.body.is_none());
+}
+
+#[test]
+fn nested_and_escaped_rename() {
+    let raw = r#"{"max_\u0074okens":10,"max_tokens":20,"messages":[{"max_tokens":4}]}"#;
+    assert_eq!(
+        body(&ask(Chat, raw, "use max_completion_tokens")),
+        json!({"max_completion_tokens":20,"messages":[{"max_tokens":4}]})
+    );
+}

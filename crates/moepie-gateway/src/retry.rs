@@ -80,14 +80,7 @@ pub struct Decision {
 fn remove(v: &mut Value, k: &str) -> bool {
     v.as_object_mut().and_then(|m| m.remove(k)).is_some()
 }
-fn headers(lines: &[String], facts: &[Fact]) -> Vec<String> {
-    lines
-        .iter()
-        .filter(|s| !facts.iter().any(|f| matches!(f,Fact::Beta(b) if b==*s)))
-        .cloned()
-        .collect()
-}
-
+use learned::headers;
 /// Use the existing protocol capper on the limit and its dependent budget only.
 /// Reapplying all the vendor transformations here could undo a previous retry.
 fn cap(v: &mut Value, wire: Protocol, n: u64, fill: bool) {
@@ -179,20 +172,41 @@ const LIMIT_WORDS: &[&str] = &[
     "maxoutputtokens",
 ];
 fn stated(s: &str, asked: u64) -> Option<u64> {
-    let least = |t: &str| {
+    fn least(t: &str, asked: u64) -> Option<u64> {
+        let mut end = 0;
         t.split(|c: char| !c.is_ascii_digit())
-            .filter(|n| (3..=9).contains(&n.len()))
-            .filter_map(|n| n.parse::<u64>().ok())
-            .filter(|n| *n >= 512 && *n < asked)
+            .filter_map(|n| {
+                let prefix = &t[..end.min(t.len())];
+                end += n.len() + t[end + n.len()..].chars().next().map_or(0, char::len_utf8);
+                if !(3..=9).contains(&n.len()) {
+                    return None;
+                }
+                let label = prefix.trim_end_matches(|c: char| !c.is_alphanumeric());
+                if ["error", "code", "status", "http", "request id", "错误码"]
+                    .iter()
+                    .any(|w| label.ends_with(w))
+                    || prefix.ends_with('(')
+                {
+                    return None;
+                }
+                n.parse::<u64>().ok().filter(|n| *n >= 512 && *n < asked)
+            })
             .min()
-    };
+    }
     LIMIT_WORDS
         .iter()
-        .chain(&["max output tokens", "max completion tokens", "max tokens"])
         .flat_map(|k| s.match_indices(k).map(|(at, w)| at + w.len()))
         .filter_map(|end| {
-            least(&s[end..s.floor_char_boundary((end + 120).min(s.len()))])
-                .or_else(|| least(&s[s.ceil_char_boundary(end.saturating_sub(120))..end]))
+            least(
+                &s[end..s.floor_char_boundary((end + 120).min(s.len()))],
+                asked,
+            )
+            .or_else(|| {
+                least(
+                    &s[s.ceil_char_boundary(end.saturating_sub(120))..end],
+                    asked,
+                )
+            })
         })
         .min()
 }
@@ -248,82 +262,60 @@ fn fit_output(
     false
 }
 
-/// A relay without another usable API must surface its own error. Permanent
-/// endpoint mismatch is supplied by the classifier, never inferred from a 404.
+/// Temporary channel failures only. A broad Shape classification cannot prove Endpoint.
 pub fn endpoint(err: Refusal<'_>, alternate: bool) -> Option<Fact> {
     if !alternate || !matches!(err.status, 404 | 503) {
         return None;
     }
-    let s = err.message.to_ascii_lowercase();
+    let s = effort::text(err.message).to_ascii_lowercase();
     if ["no available channel", "无可用渠道", "没有可用渠道"]
         .iter()
         .any(|p| s.contains(p))
     {
         return Some(Fact::NoChannel);
     }
-    let v = fields::embedded(&s)?;
+    let v = fields::embedded(err.message)?;
     let e = &v["error"];
     (err.status == 404
         && (e["code"] == "model_not_found" || e["type"] == "model_not_found")
         && ["channel", "渠道", "分组", "under group"]
             .iter()
-            .any(|p| string(&e["message"]).contains(p)))
+            .any(|p| string(&e["message"]).to_ascii_lowercase().contains(p)))
     .then_some(Fact::NoChannel)
 }
 
-fn foreign(s: &str) -> bool {
-    let s = s.to_ascii_lowercase().replace('_', " ");
-    s.contains("invalid encrypted content")
-        || s.contains("invalid encrypted summary")
-        || s.split_once("encrypted content")
-            .is_some_and(|(left, right)| {
-                ["could not verify", "could not decrypt"]
-                    .iter()
-                    .any(|p| left.rsplit_once(p).is_some_and(|(_, t)| t.len() <= 40))
-                    || ["could not be verified", "could not be decrypted"]
-                        .iter()
-                        .any(|p| right.find(p).is_some_and(|i| i <= 80))
-            })
-}
-fn unseal(v: &mut Value, request: Sent<'_>, d: &mut Decision) -> bool {
-    let Some(items) = v.get_mut("input").and_then(Value::as_array_mut) else {
-        return false;
-    };
-    let n = items.len();
-    if !d.next.reasoning {
-        d.next.reasoning = true;
-        items.retain(|i| i["type"] != "reasoning");
-        if items.len() != n {
-            d.seal = Some(SealKind::Reasoning);
-            return true;
-        }
-    }
-    let compact = |i: &Value| matches!(string(&i["type"]), "compaction" | "compaction_summary");
-    if !d.next.compaction
-        && !request.native_compaction
-        && !request.checkpoint
-        && items
-            .iter()
-            .any(|i| compact(i) && !string(&i["encrypted_content"]).is_empty())
-    {
-        d.next.compaction = true;
-        items.retain(|i| !compact(i));
-        d.seal = Some(SealKind::Compaction);
-        return true;
-    }
-    false
-}
+use resume::{foreign, unseal};
 
 fn edits(r: Route<'_>, sent: Sent<'_>, err: Refusal<'_>, v: &mut Value, d: &mut Decision) {
     let wire = r.wire;
-    let msg = err.message;
+    let text = effort::text(err.message);
+    let msg = text.as_ref();
     if wire == Protocol::Responses && foreign(msg) && unseal(v, sent, d) {
         return;
     }
     if !matches!(err.status, 400 | 422) {
         return;
     }
-    if fit_output(r, sent, err, v, d) {
+    if wire == Protocol::Chat
+        && let Some(to) = fields::token(msg)
+        && v.get(fields::opposite(to)).is_some()
+    {
+        if !d.next.token {
+            d.next.token = true;
+            d.now.push(Fact::Token(to));
+        }
+        return;
+    }
+    if fit_output(
+        r,
+        sent,
+        Refusal {
+            message: msg,
+            ..err
+        },
+        v,
+        d,
+    ) {
         return;
     }
     if wire == Protocol::Messages && d.next.shapes < 3 {
@@ -334,13 +326,8 @@ fn edits(r: Route<'_>, sent: Sent<'_>, err: Refusal<'_>, v: &mut Value, d: &mut 
             return;
         }
     }
-    for fact in fields::refused(wire, v, msg) {
+    for fact in fields::refused(wire, v, err.message) {
         match fact {
-            Fact::Token(_) if !d.next.token => {
-                d.next.token = true;
-                d.now.push(fact);
-            }
-            Fact::Token(_) => (),
             Fact::Sampling(_) if sent.translated_turn => d.now.push(fact),
             Fact::Optional(_) if wire == Protocol::Messages => (),
             _ => d.on_success.push(fact),
@@ -370,14 +357,16 @@ fn edits(r: Route<'_>, sent: Sent<'_>, err: Refusal<'_>, v: &mut Value, d: &mut 
                 .any(|i| i["type"] == "configuration_update")
         {
             d.next.plain = true;
-            d.body = Some(body.to_vec());
+            d.body = resume::rollback(sent.body, body);
             d.on_success.push(Fact::NoUpdates);
             return;
         }
         if wire == Protocol::Chat && effort::tools(v, &sent, msg, d) {
             return;
         }
-        d.now = effort::correct(v, wire, msg, &sent);
+        if let Some(by_param) = effort::targeted(err.message) {
+            d.now = effort::correct(v, wire, msg, &sent, by_param);
+        }
     }
 }
 
@@ -385,6 +374,7 @@ fn edits(r: Route<'_>, sent: Sent<'_>, err: Refusal<'_>, v: &mut Value, d: &mut 
 pub fn prepare(r: Route<'_>, request: Sent<'_>, facts: &[Fact]) -> (Vec<u8>, Vec<String>) {
     let mut body = request.body.to_vec();
     if let Ok(mut v @ Value::Object(_)) = serde_json::from_slice(&body) {
+        let origins = learned::Origins::track(&mut v);
         let old = v.clone();
         if !request.count_tokens
             && let Some(n) = facts.iter().find_map(|f| {
@@ -399,7 +389,7 @@ pub fn prepare(r: Route<'_>, request: Sent<'_>, facts: &[Fact]) -> (Vec<u8>, Vec
         }
         learned::apply(&mut v, r, facts, &request);
         if old != v {
-            body = encode(request.body, &old, &v, facts).unwrap_or(body);
+            body = encode(&origins, request.body, &old, &v, facts).unwrap_or(body);
         }
     }
     if r.wire == Protocol::Gemini && facts.contains(&Fact::Prefill) {
@@ -408,13 +398,19 @@ pub fn prepare(r: Route<'_>, request: Sent<'_>, facts: &[Fact]) -> (Vec<u8>, Vec
     (body, headers(request.betas, facts))
 }
 
-fn encode(raw: &[u8], old: &Value, new: &Value, facts: &[Fact]) -> Option<Vec<u8>> {
+fn encode(
+    origins: &learned::Origins,
+    raw: &[u8],
+    old: &Value,
+    new: &Value,
+    facts: &[Fact],
+) -> Option<Vec<u8>> {
     if let [Fact::Token(to)] = facts
         && let Some(renamed) = learned::rename(raw, to)
     {
         return Some(renamed);
     }
-    learned::encode(raw, old, new)
+    origins.encode(raw, old, new)
 }
 
 impl Budget {
@@ -438,19 +434,31 @@ impl Budget {
             next: self,
             ..Decision::default()
         };
-        if self.tries >= MAX_RETRIES || err.status < 400 {
+        if err.status < 400 {
             return stop();
         }
         let Ok(mut v @ Value::Object(_)) = serde_json::from_slice(sent.body) else {
             return stop();
         };
+        let exhausted = self.tries >= MAX_RETRIES;
+        if exhausted || self.tool_fallback {
+            let last = resume::finish(r, sent, err, &v, stop());
+            if exhausted || last.restore_tools_error {
+                return last;
+            }
+        }
+        let origins = learned::Origins::track(&mut v);
         let before = v.clone();
         let mut d = stop();
         edits(r, sent, err, &mut v, &mut d);
-        if d.restore_tools_error {
-            return d;
-        }
         let mut facts = d.now.clone();
+        // The immediate retry turns reasoning on even if only one off level
+        // was refused. Future requests may still use the other level.
+        if matches!(r.wire, Protocol::Chat | Protocol::Responses)
+            && matches!(facts.as_slice(), [Fact::Level(e)] if matches!(e.as_str(), "none"|"minimal"))
+        {
+            facts.push(Fact::Off);
+        }
         learned::exclude(&mut facts, &mut d.next.rejected_levels);
         learned::apply(&mut v, r, &facts, &sent);
         learned::apply(&mut v, r, &d.on_success, &sent);
@@ -460,6 +468,7 @@ impl Budget {
                 Some(sent.body.to_vec())
             } else {
                 encode(
+                    &origins,
                     sent.body,
                     &before,
                     &v,
@@ -468,22 +477,7 @@ impl Budget {
             };
         }
         if d.body.is_none() || d.body.as_deref() == Some(sent.body) && d.betas == sent.betas {
-            let mut no = stop();
-            if sent.resuming
-                && matches!(r.wire, Protocol::Chat | Protocol::Messages)
-                && matches!(err.status, 400 | 422)
-                && prefill::refused(err.message)
-                && array(&before["messages"])
-                    .last()
-                    .is_some_and(|m| m["role"] == "assistant")
-            {
-                no.now.push(Fact::Prefill);
-            } else if let Some(f) =
-                effort::account(r, err, effort::sent(r.wire, &before), sent.levels)
-            {
-                no.now.push(f);
-            }
-            return no;
+            return resume::finish(r, sent, err, &before, stop());
         }
         d.next.tries += 1;
         d

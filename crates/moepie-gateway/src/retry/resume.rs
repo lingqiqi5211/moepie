@@ -1,6 +1,14 @@
-//! The stream owner supplies what reached the client. Framing and usage stay in hold.
+//! Thread updates and interrupted replies. The caller owns framing and usage.
+use super::{
+    Budget, Decision, Fact, Refusal, Route, Sent,
+    effort::{self, LEVELS},
+    learned::digest,
+    prefill,
+};
 use moepie_protocol::{Protocol, ir::Event, quirks::Rules};
+use moepie_protocol::{string, vendor::Vendor};
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 
 #[derive(Default)]
 pub struct Cut<'a> {
@@ -17,6 +25,8 @@ pub struct Cut<'a> {
 pub struct Resume {
     pub body: Vec<u8>,
     pub echo: Echo,
+    /// DeepSeek prefix requests go through the beta API root.
+    pub beta: bool,
 }
 
 /// Start with the original request every time, including on the second cut.
@@ -32,7 +42,8 @@ pub fn plan(rules: Rules<'_>, wire: Protocol, original: &[u8], cut: Cut<'_>) -> 
         return None;
     }
     let text = cut.text.trim_end();
-    let old: Value = serde_json::from_slice(original).ok()?;
+    let mut old: Value = serde_json::from_slice(original).ok()?;
+    let origins = super::learned::Origins::track(&mut old);
     let mut body = old.clone();
     let turns = body.get_mut("messages")?.as_array_mut()?;
     let body = match wire {
@@ -43,18 +54,19 @@ pub fn plan(rules: Rules<'_>, wire: Protocol, original: &[u8], cut: Cut<'_>) -> 
                 turn["reasoning_content"] = cut.thinking.into();
             }
             turns.push(turn);
-            super::learned::encode(original, &old, &body)?
+            origins.encode(original, &old, &body)?
         }
         // Messages cannot replay unsigned thinking. Ask anew if that was all.
         Protocol::Messages if text.is_empty() => original.to_vec(),
         Protocol::Messages => {
             turns.push(json!({"role":"assistant","content":[{"type":"text","text":text}]}));
-            super::learned::encode(original, &old, &body)?
+            origins.encode(original, &old, &body)?
         }
         _ => return None,
     };
     Some(Resume {
         body,
+        beta: wire == Protocol::Chat && rules.prefill() == Some("prefix"),
         echo: Echo {
             prefix: text.into(),
             matched: 0,
@@ -85,16 +97,288 @@ impl Echo {
         out
     }
 
-    pub fn filter(&mut self, event: Event) -> Option<Event> {
-        match event {
+    /// Flush a partial match before forwarding a tool or terminal event, or at EOF.
+    pub fn finish(&mut self) -> Option<Event> {
+        let pending = self.prefix[..self.matched].to_owned();
+        self.prefix.clear();
+        self.matched = 0;
+        (!pending.is_empty()).then_some(Event::Text(pending))
+    }
+    pub fn filter(&mut self, event: Event) -> impl Iterator<Item = Event> {
+        let pair = match event {
             Event::ThinkingStart
             | Event::Thinking(_)
             | Event::Signature(_)
-            | Event::Redacted(_) => None,
-            Event::Text(s) => Some(self.text(&s))
-                .filter(|s| !s.is_empty())
-                .map(Event::Text),
-            other => Some(other),
+            | Event::Redacted(_) => [None, None],
+            Event::Text(s) => [
+                Some(self.text(&s))
+                    .filter(|s| !s.is_empty())
+                    .map(Event::Text),
+                None,
+            ],
+            other @ (Event::Start(_) | Event::Usage(_)) => [None, Some(other)],
+            other => [self.finish(), Some(other)],
+        };
+        pair.into_iter().flatten()
+    }
+}
+
+use super::SealKind;
+pub(super) fn foreign(s: &str) -> bool {
+    let s = s.to_ascii_lowercase().replace('_', " ");
+    s.contains("invalid encrypted content")
+        || s.contains("invalid encrypted summary")
+        || s.match_indices("encrypted content").any(|(at, phrase)| {
+            let (left, right) = (&s[..at], &s[at + phrase.len()..]);
+            ["could not verify", "could not decrypt"]
+                .iter()
+                .any(|p| left.rsplit_once(p).is_some_and(|(_, t)| t.len() <= 40))
+                || ["could not be verified", "could not be decrypted"]
+                    .iter()
+                    .any(|p| right.find(p).is_some_and(|i| i <= 80))
+        })
+}
+pub(super) fn unseal(v: &mut Value, request: Sent<'_>, d: &mut Decision) -> bool {
+    let Some(items) = v.get_mut("input").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let n = items.len();
+    if !d.next.reasoning {
+        d.next.reasoning = true;
+        items.retain(|i| i["type"] != "reasoning");
+        if items.len() != n {
+            d.seal = Some(SealKind::Reasoning);
+            return true;
         }
+    }
+    let compact = |i: &Value| matches!(string(&i["type"]), "compaction" | "compaction_summary");
+    if !d.next.compaction
+        && !request.native_compaction
+        && !request.checkpoint
+        && items
+            .iter()
+            .any(|i| compact(i) && !string(&i["encrypted_content"]).is_empty())
+    {
+        d.next.compaction = true;
+        items.retain(|i| !compact(i));
+        d.seal = Some(SealKind::Compaction);
+        return true;
+    }
+    false
+}
+
+/// No extra send is allowed here. The last response can still carry evidence.
+pub(super) fn finish(
+    r: Route<'_>,
+    sent: Sent<'_>,
+    err: Refusal<'_>,
+    v: &Value,
+    mut d: Decision,
+) -> Decision {
+    let msg = effort::text(err.message);
+    if r.wire == Protocol::Chat
+        && err.status == 400
+        && d.next.tool_fallback
+        && v["reasoning_effort"] == "none"
+        && effort::levels(&msg.to_ascii_lowercase())
+    {
+        d.restore_tools_error = true;
+        d.now.push(Fact::Off);
+    } else if sent.resuming
+        && matches!(r.wire, Protocol::Chat | Protocol::Messages)
+        && matches!(err.status, 400 | 422)
+        && prefill::refused(&msg)
+        && moepie_protocol::array(&v["messages"])
+            .last()
+            .is_some_and(|m| m["role"] == "assistant")
+    {
+        d.now.push(Fact::Prefill);
+    } else if let Some(f) = effort::account(r, err, effort::sent(r.wire, v), sent.levels) {
+        d.now.push(f);
+    }
+    d
+}
+
+impl Budget {
+    /// Only for a held failure before any downstream content. The stream
+    /// observer must supply the status carried by the event, when present.
+    pub fn stream(
+        self,
+        r: Route<'_>,
+        sent: Sent<'_>,
+        err: Refusal<'_>,
+        named: Option<u16>,
+    ) -> Decision {
+        if let Ok(v) = serde_json::from_slice(sent.body)
+            && effort::stream(err, effort::sent(r.wire, &v), named)
+        {
+            return self.decide(r, sent, Refusal { status: 400, ..err });
+        }
+        Decision {
+            next: self,
+            ..Decision::default()
+        }
+    }
+}
+
+/// The original is evidence of gateway ownership. Undo only our inserted
+/// updates on the latest sent body so earlier edits cannot be resurrected.
+pub(super) fn rollback(current: &[u8], original: &[u8]) -> Option<Vec<u8>> {
+    let plain: Value = serde_json::from_slice(original).ok()?;
+    let mut old: Value = serde_json::from_slice(current).ok()?;
+    let origins = super::learned::Origins::track(&mut old);
+    let mut v = old.clone();
+    let level = effort::sent(Protocol::Responses, &old);
+    v["input"]
+        .as_array_mut()?
+        .retain(|item| item["type"] != "configuration_update");
+    v["reasoning"]["effort"] = if plain["reasoning"]["effort"] == "ultra" && level == "max" {
+        "ultra"
+    } else {
+        level
+    }
+    .into();
+    let result = origins.encode(current, &old, &v)?;
+    if serde_json::from_slice::<Value>(&result).ok()? == plain {
+        Some(original.to_vec())
+    } else {
+        Some(result)
+    }
+}
+
+/// A thread contains only digests, insertion positions and known effort names.
+#[derive(Default)]
+pub struct Threads(VecDeque<Thread>);
+struct Thread {
+    key: [u8; 32],
+    base: String,
+    n: usize,
+    sum: [u8; 32],
+    updates: Vec<(usize, String)>,
+    at: i64,
+}
+impl Thread {
+    fn current(&self) -> &str {
+        self.updates.last().map_or(&self.base, |(_, s)| s)
+    }
+    fn change(&mut self, items: &[Value], e: &str) {
+        if self.current() == e {
+            return;
+        }
+        let at = items
+            .iter()
+            .enumerate()
+            .skip(self.n)
+            .find(|(_, v)| v["role"] == "user" && matches!(string(&v["type"]), "" | "message"))
+            .map_or(items.len(), |(i, _)| i);
+        if self.updates.last().is_some_and(|(i, _)| *i == at) {
+            self.updates.pop();
+        }
+        if self.current() != e {
+            self.updates.push((at, e.into()));
+        }
+    }
+    fn render(&self, old: &Value, body: &[u8]) -> Option<Vec<u8>> {
+        if self.updates.is_empty() {
+            return None;
+        }
+        let mut old = old.clone();
+        let origins = super::learned::Origins::track(&mut old);
+        let mut v = old.clone();
+        let items = v["input"].as_array_mut()?;
+        for (at, e) in self.updates.iter().rev() {
+            let e = if e == "ultra" { "max" } else { e };
+            items.insert(
+                *at,
+                json!({"type":"configuration_update","reasoning":{"effort":e}}),
+            );
+        }
+        v["reasoning"]["effort"] = self.base.clone().into();
+        origins.encode(body, &old, &v)
+    }
+}
+pub struct Update<'a> {
+    pub route: Route<'a>,
+    pub conversation: &'a str,
+    pub vendor: Vendor,
+    pub enabled: bool,
+}
+impl Threads {
+    /// Call only when NoUpdates is absent. Keep the original for an exact rollback.
+    pub fn prepare(&mut self, ctx: Update<'_>, body: &[u8], now: i64) -> Option<Vec<u8>> {
+        let r = ctx.route;
+        if !ctx.enabled
+            || r.wire != Protocol::Responses
+            || !matches!(
+                (r.account, ctx.vendor),
+                (None, Vendor::OpenAi) | (Some(_), Vendor::Codex)
+            )
+            || !r
+                .model
+                .rsplit('/')
+                .next()?
+                .to_ascii_lowercase()
+                .starts_with("gpt-6")
+        {
+            return None;
+        }
+        let v: Value = serde_json::from_slice(body).ok()?;
+        let items = v["input"].as_array()?;
+        let key = digest(
+            [
+                ctx.conversation,
+                string(&v["prompt_cache_key"]),
+                r.provider,
+                r.account.unwrap_or_default(),
+                r.model,
+            ]
+            .into_iter()
+            .map(str::as_bytes),
+        );
+        self.0.retain(|t| now.saturating_sub(t.at) <= 86_400_000);
+        let old = self
+            .0
+            .iter()
+            .position(|t| t.key == key)
+            .and_then(|i| self.0.remove(i));
+        let e = string(&v["reasoning"]["effort"]);
+        let rank = |s: &str| LEVELS.iter().position(|l| *l == s);
+        if items.is_empty()
+            || rank(e)? == 0
+            || v.get("previous_response_id").is_some()
+            || v.get("context_management").is_some()
+            || v["truncation"] == "auto"
+            || items.iter().any(|i| i["type"] == "configuration_update")
+        {
+            return None;
+        }
+        let raw: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
+            serde_json::from_slice(body).ok()?;
+        let list: Vec<&serde_json::value::RawValue> =
+            serde_json::from_str(raw.get("input")?.get()).ok()?;
+        let sum = |n| digest(list.iter().take(n).map(|i| i.get().as_bytes()));
+        let n = items.len();
+        let mut t = old
+            .filter(|t| {
+                t.n <= n && rank(e) <= rank(&t.base) && sum(t.n) == t.sum && t.updates.len() < 128
+            })
+            .unwrap_or_else(|| Thread {
+                key,
+                base: e.into(),
+                n,
+                sum: [0; 32],
+                updates: vec![],
+                at: now,
+            });
+        t.change(items, e);
+        t.n = n;
+        t.sum = sum(n);
+        t.at = now;
+        let result = t.render(&v, body);
+        if self.0.len() == super::learned::LIMIT {
+            self.0.pop_front();
+        }
+        self.0.push_back(t);
+        result
     }
 }

@@ -25,6 +25,7 @@ fn resume_marks() {
         )
         .unwrap();
         let v: Value = serde_json::from_slice(&p.body).unwrap();
+        assert_eq!(p.beta, key == "prefix");
         assert_eq!(
             v["messages"][1],
             json!({"role":"assistant","content":"hi","reasoning_content":"why",(key):true})
@@ -132,9 +133,9 @@ fn echo() {
         Event::Thinking("repeat".into()),
         Event::Text("你".into()),
     ] {
-        assert!(e.filter(event).is_none());
+        assert!(e.filter(event).next().is_none());
     }
-    assert!(matches!(e.filter(Event::Text("好呀".into())),Some(Event::Text(s)) if s=="呀"));
+    assert!(matches!(e.filter(Event::Text("好呀".into())).next(),Some(Event::Text(s)) if s=="呀"));
     assert_eq!(e.text("你好"), "你好");
     let mut e = echo();
     assert_eq!(e.text("你"), "");

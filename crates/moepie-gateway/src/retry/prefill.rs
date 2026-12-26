@@ -43,7 +43,9 @@ pub(super) fn gemini(body: &[u8], sent: &Sent<'_>) -> Option<Vec<u8>> {
         return None;
     }
     let parts: Vec<&RawValue> =
-        serde_json::from_str(last.get("parts").map_or("[]", |v| v.get())).ok()?;
+        serde_json::from_str::<Option<_>>(last.get("parts").map_or("[]", |v| v.get()))
+            .ok()?
+            .unwrap_or_default();
     let (mut before, mut results, mut after) = (vec![], vec![], vec![]);
     for raw in parts {
         let part: Value = serde_json::from_str(raw.get()).ok()?;
@@ -146,36 +148,51 @@ fn known(s: &Value) -> bool {
 }
 fn refs_named(msg: &str) -> bool {
     let s = msg.to_ascii_lowercase();
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let near = |side: &str, terms: &[&str], left: bool| {
+        terms.iter().any(|&term| {
+            side.match_indices(term).any(|(at, _)| {
+                let (a, b) = (&side[..at], &side[at + term.len()..]);
+                !a.ends_with(word)
+                    && !b.starts_with(word)
+                    && (if left { b } else { a }).chars().count() <= 40
+            })
+        })
+    };
     s.match_indices("tool_reference").any(|(i, _)| {
-        let left = s[..i]
-            .rsplit(['{', '}', '\n'])
-            .next()
-            .unwrap_or_default()
-            .trim_end_matches(['`', '\'', '"', '\\']);
+        let left = s[..i].rsplit(['{', '}', '\n']).next().unwrap_or_default();
         let right = s[i + 14..]
             .split(['{', '}', '\n'])
             .next()
             .unwrap_or_default();
-        !left.ends_with("expected ")
-            && [
-                "got",
-                "unknown",
-                "unsupported",
-                "not supported",
-                "invalid",
-                "unexpected",
-                "not allowed",
-                "not permitted",
-                "does not support",
-                "cannot",
-                "can't",
-            ]
-            .iter()
-            .any(|w| {
-                left.rfind(w)
-                    .is_some_and(|pos| left.len() - pos - w.len() <= 40)
-                    || right.find(w).is_some_and(|pos| pos <= 40)
-            })
+        let both = [
+            "not supported",
+            "unsupported",
+            "not allowed",
+            "not permitted",
+            "invalid",
+        ];
+        !left.ends_with(word)
+            && !right.starts_with(word)
+            && !left
+                .trim_end_matches(['`', '\'', '"', '\\'])
+                .ends_with("expected ")
+            && (near(left, &both, true)
+                || near(right, &both, false)
+                || near(
+                    left,
+                    &[
+                        "got",
+                        "unknown",
+                        "unexpected",
+                        "does not support",
+                        "doesn't support",
+                        "doesnot support",
+                        "cannot",
+                        "can't",
+                    ],
+                    true,
+                ))
     })
 }
 fn display(v: &Value, msg: &str) -> Option<Shape> {

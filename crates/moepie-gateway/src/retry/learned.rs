@@ -6,66 +6,174 @@ use serde_json::value::{RawValue, to_raw_value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
 
-/// Keep original JSON tokens for untouched subtrees, including large tool arguments.
-/// The parsed Value is for comparison only. Never round-trip a whole request via f64.
-pub(super) fn encode(body: &[u8], old: &Value, new: &Value) -> Option<Vec<u8>> {
-    let raw: &RawValue = serde_json::from_slice(body).ok()?;
-    Some(merge(raw, old, new)?.get().as_bytes().to_vec())
+/// Keep an identity for each editable array member through insertion,
+/// deletion and moves. The key is absent from the input. It is never emitted.
+pub(super) struct Origins {
+    key: String,
 }
-fn merge(raw: &RawValue, old: &Value, new: &Value) -> Option<Box<RawValue>> {
-    if old == new {
-        return Some(raw.to_owned());
-    }
-    if let (Some(before), Some(after)) = (old.as_object(), new.as_object()) {
-        let fields: BTreeMap<String, &RawValue> = serde_json::from_str(raw.get()).ok()?;
-        let mut out = BTreeMap::new();
-        for (key, value) in after {
-            let field = match before.get(key) {
-                Some(prev) => merge(fields.get(key)?, prev, value)?,
-                None => to_raw_value(value).ok()?,
-            };
-            out.insert(key, field);
+type Sources<'a> = Vec<(&'a Value, &'a RawValue)>;
+impl Origins {
+    pub(super) fn track(v: &mut Value) -> Self {
+        fn keys(v: &Value, used: &mut std::collections::HashSet<String>) {
+            match v {
+                Value::Object(m) => {
+                    for (k, x) in m {
+                        if k.starts_with('\0') {
+                            used.insert(k.clone());
+                        }
+                        keys(x, used);
+                    }
+                }
+                Value::Array(a) => {
+                    for x in a {
+                        keys(x, used);
+                    }
+                }
+                _ => (),
+            }
         }
-        return to_raw_value(&out).ok();
+        fn mark(v: &mut Value, key: &str, n: &mut usize) {
+            // Deferred tool definitions can move out of a block into tools.
+            if let Some(def) = v
+                .get_mut("tool")
+                .and_then(|x| x.get_mut("definition"))
+                .and_then(Value::as_object_mut)
+            {
+                def.insert(key.into(), (*n).into());
+                *n += 1;
+            }
+            for field in ["messages", "input", "content"] {
+                if let Some(list) = v.get_mut(field).and_then(Value::as_array_mut) {
+                    for entry in list {
+                        if let Some(m) = entry.as_object_mut() {
+                            m.insert(key.into(), (*n).into());
+                            *n += 1;
+                        }
+                        mark(entry, key, n);
+                    }
+                }
+            }
+        }
+        let mut used = std::collections::HashSet::new();
+        keys(v, &mut used);
+        let key = (0..)
+            .map(|i| format!("\0{i}"))
+            .find(|k| !used.contains(k))
+            .unwrap();
+        mark(v, &key, &mut 0);
+        Self { key }
     }
-    if let (Some(before), Some(after)) = (old.as_array(), new.as_array()) {
-        let list: Vec<&RawValue> = serde_json::from_str(raw.get()).ok()?;
+    fn collect<'a>(old: &'a Value, raw: &'a RawValue, src: &mut Sources<'a>) -> Option<()> {
+        let mut fields = None;
+        if old["tool"]["definition"].is_object() {
+            let map: BTreeMap<String, &RawValue> = serde_json::from_str(raw.get()).ok()?;
+            let tool: BTreeMap<String, &RawValue> =
+                serde_json::from_str(map.get("tool")?.get()).ok()?;
+            src.push((&old["tool"]["definition"], *tool.get("definition")?));
+            fields = Some(map);
+        }
+        for k in ["messages", "input", "content"] {
+            if let Some(a) = old[k].as_array() {
+                let map: &BTreeMap<String, &RawValue> = fields
+                    .get_or_insert_with(|| serde_json::from_str(raw.get()).unwrap_or_default());
+                let list: Vec<&RawValue> = serde_json::from_str(map.get(k)?.get()).ok()?;
+                for (x, token) in a.iter().zip(list) {
+                    if x.is_object() {
+                        src.push((x, token));
+                        Self::collect(x, token, src)?;
+                    }
+                }
+            }
+        }
+        Some(())
+    }
+    pub(super) fn encode(&self, body: &[u8], old: &Value, new: &Value) -> Option<Vec<u8>> {
+        let raw: &RawValue = serde_json::from_slice(body).ok()?;
+        let mut src = vec![];
+        Self::collect(old, raw, &mut src)?;
+        Some(self.merge(raw, old, new, &src)?.get().as_bytes().to_vec())
+    }
+    fn merge(
+        &self,
+        raw: &RawValue,
+        old: &Value,
+        new: &Value,
+        src: &Sources<'_>,
+    ) -> Option<Box<RawValue>> {
+        if old == new {
+            return Some(raw.to_owned());
+        }
+        if let (Some(before), Some(after)) = (old.as_object(), new.as_object()) {
+            let fields: BTreeMap<String, &RawValue> = serde_json::from_str(raw.get()).ok()?;
+            let mut out = BTreeMap::new();
+            for (key, value) in after {
+                if key == &self.key {
+                    continue;
+                }
+                let field = match before.get(key) {
+                    Some(prev) => self.merge(fields.get(key)?, prev, value, src)?,
+                    None if value.is_array() => self.list(&[], value.as_array()?, src)?,
+                    None => to_raw_value(value).ok()?,
+                };
+                out.insert(key, field);
+            }
+            return to_raw_value(&out).ok();
+        }
+        if let Some(after) = new.as_array() {
+            let list: Vec<&RawValue> = if old.is_array() {
+                serde_json::from_str(raw.get()).ok()?
+            } else {
+                vec![]
+            };
+            let before: Vec<_> = array(old).iter().zip(list).collect();
+            return self.list(&before, after, src);
+        }
+        to_raw_value(new).ok()
+    }
+    fn list(
+        &self,
+        before: &[(&Value, &RawValue)],
+        after: &[Value],
+        src: &Sources<'_>,
+    ) -> Option<Box<RawValue>> {
         let mut out = Vec::with_capacity(after.len());
-        let mut at = 0;
-        for (index, value) in after.iter().enumerate() {
-            if before.len() < after.len()
-                && value["type"] == "configuration_update"
-                && before.get(at) != Some(value)
-            {
-                out.push(to_raw_value(value).ok()?);
-                continue;
-            }
-            let skip = before.len().saturating_sub(at + after.len() - index);
-            if skip > 0
-                && let Some(i) = before[at..=at + skip].iter().position(|v| v == value)
-            {
-                at += i;
-            }
-            out.push(match before.get(at) {
-                Some(prev) => merge(list[at], prev, value)?,
+        for (i, value) in after.iter().enumerate() {
+            let original = if let Some(id) = value.get(&self.key).and_then(Value::as_u64) {
+                Some(src.get(usize::try_from(id).ok()?)?)
+            } else {
+                before
+                    .get(i)
+                    .filter(|(prev, _)| prev.get(&self.key).is_none())
+            };
+            out.push(match original {
+                Some((prev, token)) => self.merge(token, prev, value, src)?,
                 None => to_raw_value(value).ok()?,
             });
-            at += 1;
         }
-        return to_raw_value(&out).ok();
+        to_raw_value(&out).ok()
     }
-    to_raw_value(new).ok()
 }
 
 /// The alternate spelling is the sole edit. Only replace the key that owns
 /// the top-level raw value, never a nested key or a string in user content.
 pub(super) fn rename(body: &[u8], to: &str) -> Option<Vec<u8>> {
-    let map: BTreeMap<String, &RawValue> = serde_json::from_slice(body).ok()?;
-    if map.contains_key(to) {
-        return None;
+    // Struct decoding rejects duplicate keys (also escaped spellings). Fall
+    // back to one canonical object with the effective, last value in that case.
+    #[derive(serde::Deserialize)]
+    struct Tokens<'a> {
+        #[serde(borrow)]
+        max_tokens: Option<&'a RawValue>,
+        #[serde(borrow)]
+        max_completion_tokens: Option<&'a RawValue>,
     }
+    let t: Tokens<'_> = serde_json::from_slice(body).ok()?;
     let from = fields::opposite(to);
-    let raw = map.get(from)?.get();
+    let raw = match (t.max_tokens, t.max_completion_tokens) {
+        (Some(n), None) if from == "max_tokens" => n,
+        (None, Some(n)) if from == "max_completion_tokens" => n,
+        _ => return None,
+    }
+    .get();
     let at = raw.as_ptr() as usize - body.as_ptr() as usize;
     let s = std::str::from_utf8(&body[..at])
         .ok()?
@@ -77,6 +185,13 @@ pub(super) fn rename(body: &[u8], to: &str) -> Option<Vec<u8>> {
     Some([&body[..i], to.as_bytes(), &body[s.len()..]].concat())
 }
 
+pub(super) fn headers(lines: &[String], facts: &[Fact]) -> Vec<String> {
+    lines
+        .iter()
+        .filter(|s| !facts.iter().any(|f| matches!(f,Fact::Beta(b) if b==*s)))
+        .cloned()
+        .collect()
+}
 const HOUR: i64 = 3_600_000;
 pub const LIMIT: usize = 4096;
 
@@ -188,31 +303,40 @@ struct Entry {
 /// Unix milliseconds. Expired entries are invisible immediately, reclaimed on write.
 /// Oldest writes leave first, including when a caller supplies identical timestamps.
 #[derive(Default)]
-pub struct Table(VecDeque<Entry>);
+pub struct Table {
+    rules: VecDeque<Entry>,
+    blocks: VecDeque<Entry>,
+}
+pub const BLOCK_LIMIT: usize = 16_384;
 impl Table {
     pub fn remember(&mut self, r: Route<'_>, facts: &[Fact], now: i64) {
-        self.0.retain(|e| e.until > now);
+        self.rules.retain(|e| e.until > now);
+        self.blocks.retain(|e| e.until > now);
         for mut fact in facts.iter().cloned() {
+            let (entries, limit) = if matches!(fact, Fact::Bound(_)) {
+                (&mut self.blocks, BLOCK_LIMIT)
+            } else {
+                (&mut self.rules, LIMIT)
+            };
             let scope = fact.scope(r);
-            if let Some(i) = self
-                .0
+            if let Some(i) = entries
                 .iter()
                 .position(|e| e.scope == scope && e.fact.same_slot(&fact))
             {
-                if fact == Fact::NoChannel && self.0[i].fact == Fact::Endpoint {
+                if fact == Fact::NoChannel && entries[i].fact == Fact::Endpoint {
                     continue;
                 }
-                fact.merge(&self.0.remove(i).unwrap().fact);
+                fact.merge(&entries.remove(i).unwrap().fact);
             }
             let ttl = match fact {
                 Fact::NoChannel => 300_000,
                 Fact::Account { .. } => HOUR + 1,
                 _ => 24 * HOUR,
             };
-            if self.0.len() == LIMIT {
-                self.0.pop_front();
+            if entries.len() == limit {
+                entries.pop_front();
             }
-            self.0.push_back(Entry {
+            entries.push_back(Entry {
                 scope,
                 fact,
                 until: now.saturating_add(ttl),
@@ -221,8 +345,9 @@ impl Table {
     }
     /// Return an owned snapshot so request editing never holds the table lock.
     pub fn known(&self, r: Route<'_>, now: i64) -> Vec<Fact> {
-        self.0
+        self.rules
             .iter()
+            .chain(&self.blocks)
             .filter(|e| e.until > now && e.scope.matches(r, &e.fact))
             .map(|e| e.fact.clone())
             .collect()

@@ -329,7 +329,7 @@ fn passthrough(s: &str) -> Option<String> {
     None
 }
 
-fn token(s: &str) -> Option<&'static str> {
+pub(super) fn token(s: &str) -> Option<&'static str> {
     let lower = s.to_ascii_lowercase();
     for (i, _) in lower.match_indices("use ") {
         if !suffix(&lower[..i + 3], "use") {
@@ -363,14 +363,9 @@ pub(super) fn refused(wire: Protocol, body: &Value, msg: &str) -> Vec<Fact> {
                 facts.push(Fact::Message(k));
             }
         }
-        if let Some(k) = token(msg)
-            && body.get(opposite(k)).is_some()
-        {
-            facts.push(Fact::Token(k));
-        }
     }
     if wire == Protocol::Responses
-        && let Some(k) = passthrough(msg)
+        && let Some(k) = passthrough(&super::effort::text(msg))
         && array(&body["input"]).iter().any(|m| {
             m.get(PASS)
                 .is_some_and(|p| k.is_empty() || p.get(&k).is_some())
