@@ -181,7 +181,9 @@ impl<T: Serialize + DeserializeOwned> StateFile<T> {
             .map_err(|e| self.io(e))?
             .ok_or_else(|| self.unreadable("missing backup".into()))?;
         let value = parse::<T>(&copy).map_err(|why| self.unreadable(why))?;
-        self.set_aside(&path, &bad).map_err(|e| self.io(e))?;
+        if !already_archived(&path, &bad).map_err(|e| self.io(e))? {
+            self.set_aside(&path, &bad).map_err(|e| self.io(e))?;
+        }
         write_atomic(&path, &copy, Access::Private).map_err(|e| self.io(e))?;
         locked(&self.last).replace(path, Some(Arc::new(value)));
         Ok(())
@@ -264,6 +266,45 @@ impl<T: Serialize + DeserializeOwned> StateFile<T> {
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+// A failed replacement leaves both the damage and its timestamped copy.
+// Look across previous attempts under the same writer lock. An incomplete
+// scan must not turn a permanent failure into a new archive on every beat.
+fn already_archived(path: &Path, bad: &[u8]) -> io::Result<bool> {
+    static SUFFIX: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {
+        regex_lite::Regex::new(r"^\.bad-[0-9]{8}-[0-9]{6}(-[0-9]+)?$").unwrap()
+    });
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("missing file name"))?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    for (index, entry) in std::fs::read_dir(parent)?.enumerate() {
+        if index >= 65_536 {
+            return Err(io::Error::other(
+                "too many entries to check for prior damage",
+            ));
+        }
+        let entry = entry?;
+        let file = entry.file_name();
+        let matches = file
+            .as_encoded_bytes()
+            .strip_prefix(name.as_encoded_bytes())
+            .and_then(|suffix| std::str::from_utf8(suffix).ok())
+            .is_some_and(|suffix| SUFFIX.is_match(suffix));
+        if !matches || !entry.file_type()?.is_file() {
+            continue;
+        }
+        let copy = entry.path();
+        if entry.metadata()?.len() == bad.len() as u64 && read(&copy)?.as_deref() == Some(bad) {
+            super::restrict_private(&copy)?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn beside(path: &Path, suffix: &str) -> PathBuf {

@@ -92,6 +92,83 @@ fn restore_rechecks_current_primary_and_backup_without_using_memory() {
 }
 
 #[test]
+fn restoration_reuses_only_a_matching_private_archive_for_this_file() {
+    let home = TestSandbox::new();
+    let cache = LiveCache::new(&home.path("db"), "sample");
+    let path = cache.path();
+    let dir = path.parent().unwrap();
+    fs::create_dir_all(dir).unwrap();
+    let good = br#"{"models":[{"id":"new"}],"fetchedAt":"1970-01-01T00:00:02Z"}"#;
+    fs::write(path.with_added_extension("bak"), good).unwrap();
+    let archive = path.with_added_extension("bad-19700101-000000-2");
+    fs::write(&archive, "{").unwrap();
+    let stamp = fs::metadata(&archive).unwrap().modified().unwrap();
+    let count = || {
+        fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".bad-"))
+            .count()
+    };
+    fs::write(path, "{").unwrap();
+    cache.restore_backup().unwrap();
+    assert_eq!(count(), 1);
+    assert_eq!(fs::metadata(&archive).unwrap().modified().unwrap(), stamp);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&archive).unwrap().permissions().mode() & 0o077,
+            0
+        );
+        std::os::unix::fs::symlink(path, path.with_added_extension("bad-19700101-000001")).unwrap();
+    }
+    fs::write(dir.join("other.json.bad-19700101-000000"), "[").unwrap();
+    fs::write(path.with_added_extension("bad-unrelated"), "[").unwrap();
+    let initial = count();
+    for _ in 0..2 {
+        fs::write(path, "[").unwrap();
+        cache.restore_backup().unwrap();
+        assert_eq!(fs::read(path).unwrap(), good);
+        assert_eq!(count(), initial + 1);
+        assert_eq!(fs::read(&archive).unwrap(), b"{");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn failed_replacements_keep_one_copy_until_the_primary_is_released() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let home = TestSandbox::new();
+    let cache = LiveCache::new(&home.path("db"), "locked");
+    let path = cache.path();
+    let dir = path.parent().unwrap();
+    fs::create_dir_all(dir).unwrap();
+    let good = br#"{"models":[{"id":"ok"}],"fetchedAt":"1970-01-01T00:00:02Z"}"#;
+    fs::write(path.with_added_extension("bak"), good).unwrap();
+    fs::write(path, "{").unwrap();
+    let held = fs::File::options()
+        .read(true)
+        .share_mode(3)
+        .open(path)
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(cache.restore_backup(), Err(FetchError::Cache));
+        assert_eq!(fs::read(path).unwrap(), b"{");
+    }
+    drop(held);
+    cache.restore_backup().unwrap();
+    assert_eq!(fs::read(path).unwrap(), good);
+    let copies: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".bad-"))
+        .map(|entry| fs::read(entry.path()).unwrap())
+        .collect();
+    assert_eq!(copies, [b"{"]);
+}
+
+#[test]
 fn rollback_resets_due_dates_and_retry_throttles() {
     let p = provider("https://example.invalid");
     let mut schedule = Schedule::default();
