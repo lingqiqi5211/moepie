@@ -62,6 +62,10 @@ pub(super) fn headers(
             .and_then(|s| s.to_str().ok())
             .unwrap_or_default()
     };
+    let zen_free = req
+        .try_clone()
+        .and_then(|r| r.build().ok())
+        .is_some_and(|r| rules.is_zen_free(r.url().path(), false));
     let mut map = HeaderMap::new();
     map.insert(
         ACCEPT,
@@ -74,7 +78,7 @@ pub(super) fn headers(
             .cloned()
             .unwrap_or_else(|| "2023-06-01".parse().unwrap());
         map.insert("anthropic-version", version);
-        if get("user-agent").starts_with("claude-cli/") {
+        if !zen_free && get("user-agent").starts_with("claude-cli/") {
             for (k, v) in incoming {
                 if quirks::claude_header(k.as_str()) {
                     map.append(k, v.clone());
@@ -91,7 +95,8 @@ pub(super) fn headers(
         if !list.is_empty() {
             req = req.header("anthropic-beta", list.join(","));
         }
-    } else if matches!(wire, Protocol::Chat | Protocol::Responses)
+    } else if !zen_free
+        && matches!(wire, Protocol::Chat | Protocol::Responses)
         && [get("user-agent"), get("originator")].iter().any(|s| {
             let id = s.to_ascii_lowercase();
             id.starts_with("codex") || id.starts_with("acp-extension-codex")

@@ -153,6 +153,125 @@ fn compresses_only_opencode_https_once() {
     }
 }
 
+#[test]
+fn zen_free_headers_strip_agent_identity_and_leave_others_untouched() {
+    let c = Client::builder().no_proxy().build().unwrap();
+    let mut claude = axum::http::HeaderMap::new();
+    for (k, v) in [
+        ("user-agent", "claude-cli/2.1.0 (external, cli)"),
+        ("anthropic-version", "2023-06-01"),
+        ("anthropic-beta", "prompt-caching-2024-07-31"),
+        ("x-app", "cli"),
+        ("x-stainless-lang", "js"),
+        (
+            "x-opencode-project",
+            "0123456789abcdef0123456789abcdef01234567",
+        ),
+    ] {
+        claude.insert(k, v.parse().unwrap());
+    }
+    let free_rules =
+        moepie_protocol::quirks::Rules::new("opencode.ai", "opencode", "mimo-v2.6-flash-free");
+    let msg_req = vendor::headers(
+        c.post("https://opencode.ai/inference/anthropic/v1/messages"),
+        free_rules,
+        &claude,
+        Protocol::Messages,
+        Some("public"),
+        b"{}",
+    )
+    .build()
+    .unwrap();
+    assert_eq!(msg_req.headers()["user-agent"], "opencode/latest/2.4.4/cli");
+    assert_eq!(msg_req.headers()["accept"], "*/*");
+    assert_eq!(msg_req.headers()["x-opencode-client"], "cli");
+    assert_eq!(
+        msg_req.headers()["x-opencode-project"],
+        "0123456789abcdef0123456789abcdef01234567"
+    );
+    assert_eq!(msg_req.headers()["anthropic-version"], "2023-06-01");
+    assert_eq!(
+        msg_req.headers()["anthropic-beta"],
+        "prompt-caching-2024-07-31"
+    );
+    assert_eq!(msg_req.headers()["authorization"], "Bearer public");
+    assert_eq!(msg_req.headers()["x-api-key"], "public");
+    assert!(!msg_req.headers().contains_key("x-app"));
+    assert!(!msg_req.headers().contains_key("x-stainless-lang"));
+
+    let mut codex = axum::http::HeaderMap::new();
+    for (k, v) in [
+        ("user-agent", "codex_cli_rs/0.200.0"),
+        ("originator", "codex_cli_rs"),
+        ("x-codex-turn-metadata", "{}"),
+        ("session-id", "sid-1"),
+    ] {
+        codex.insert(k, v.parse().unwrap());
+    }
+    let resp_req = vendor::headers(
+        c.post("https://opencode.ai/inference/openai/v1/responses"),
+        free_rules,
+        &codex,
+        Protocol::Responses,
+        Some("public"),
+        b"{}",
+    )
+    .build()
+    .unwrap();
+    assert_eq!(
+        resp_req.headers()["user-agent"],
+        "opencode/latest/2.4.4/cli"
+    );
+    assert_eq!(resp_req.headers()["authorization"], "Bearer public");
+    assert!(!resp_req.headers().contains_key("originator"));
+    assert!(!resp_req.headers().contains_key("x-codex-turn-metadata"));
+    assert!(!resp_req.headers().contains_key("session-id"));
+    assert!(!resp_req.headers().contains_key("x-api-key"));
+
+    // Negative controls: paid Zen, OpenCode Go, and unrelated host keep agent headers.
+    let paid = moepie_protocol::quirks::Rules::new("opencode.ai", "opencode", "kimi-k2.6");
+    let paid_req = vendor::headers(
+        c.post("https://opencode.ai/zen/v1/messages"),
+        paid,
+        &claude,
+        Protocol::Messages,
+        Some("sk-paid"),
+        b"{}",
+    )
+    .build()
+    .unwrap();
+    assert_eq!(paid_req.headers()["x-app"], "cli");
+    assert_eq!(paid_req.headers()["x-stainless-lang"], "js");
+
+    let go_req = vendor::headers(
+        c.post("https://opencode.ai/inference/go/openai/v1/responses"),
+        free_rules,
+        &codex,
+        Protocol::Responses,
+        Some("sk-go"),
+        b"{}",
+    )
+    .build()
+    .unwrap();
+    assert_eq!(go_req.headers()["originator"], "codex_cli_rs");
+    assert_eq!(go_req.headers()["x-codex-turn-metadata"], "{}");
+
+    let relay_rules =
+        moepie_protocol::quirks::Rules::new("relay.example", "", "mimo-v2.6-flash-free");
+    let relay_req = vendor::headers(
+        c.post("https://relay.example/zen/v1/responses"),
+        relay_rules,
+        &codex,
+        Protocol::Responses,
+        Some("sk-relay"),
+        b"{}",
+    )
+    .build()
+    .unwrap();
+    assert_eq!(relay_req.headers()["originator"], "codex_cli_rs");
+    assert!(!relay_req.headers().contains_key("x-opencode-client"));
+}
+
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "launched by the conformance runner with private loopback endpoints"]
 async fn vendor_fixture() {
