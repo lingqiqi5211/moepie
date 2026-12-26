@@ -23,7 +23,134 @@ fn vertex(err: Refusal<'_>) -> bool {
         role: Role::Assistant,
         parts: vec![call],
     });
-    Budget::default().vertex(&mut RouteRequest(req), err)
+    let mut first = RouteRequest(req);
+    let changed = Budget::default().vertex(&mut first, err);
+    if changed {
+        assert!(first.0.turns[0].parts[0].signature.is_none());
+    }
+    changed
+}
+
+fn refuse(message: &str) -> Refusal<'_> {
+    Refusal {
+        status: 400,
+        message,
+    }
+}
+fn filled(r: Route<'_>, sent: Sent<'_>, err: Refusal<'_>) -> Vec<u8> {
+    let first = Budget::default().decide(
+        r,
+        Sent {
+            filled: Some("max_tokens"),
+            ..sent
+        },
+        err,
+    );
+    let next = Sent {
+        body: first.body.as_ref().unwrap(),
+        filled: Some("max_completion_tokens"),
+        ..sent
+    };
+    let second = first.next.decide(
+        r,
+        next,
+        refuse(r#"{"param":"max_completion_tokens","message":"Invalid value"}"#),
+    );
+    let renamed = first.replay.apply(r, sent).unwrap().0;
+    let replayed = second
+        .replay
+        .apply(
+            r,
+            Sent {
+                body: &renamed,
+                ..sent
+            },
+        )
+        .unwrap()
+        .0;
+    assert_eq!(second.body.unwrap(), replayed);
+    replayed
+}
+
+fn trial(r: Route<'_>, sent: Sent<'_>, err: Refusal<'_>) -> bool {
+    let s = Sent {
+        chat_only: true,
+        translated_turn: true,
+        ..sent
+    };
+    let first = Budget::default().decide(
+        r,
+        s,
+        refuse("tools with reasoning_effort are not supported, set reasoning_effort to 'none'"),
+    );
+    let next = Sent {
+        body: first.body.as_ref().unwrap(),
+        ..s
+    };
+    let d = first.next.decide(r, next, err);
+    let stream = first
+        .next
+        .stream(r, next, Refusal { status: 502, ..err }, None);
+    assert_eq!(stream.restore_tools_error, d.restore_tools_error);
+    for result in [&stream, &d] {
+        assert!(result.body.is_none());
+        assert_eq!(result.now.contains(&Fact::Off), result.restore_tools_error);
+    }
+    d.restore_tools_error
+}
+
+fn review(
+    row: &Value,
+    r: Route<'_>,
+    sent: Sent<'_>,
+    err: Refusal<'_>,
+) -> Option<(bool, String, String)> {
+    let bytes = |body: Vec<u8>| Some((true, String::from_utf8(body).unwrap(), String::new()));
+    match string(&row["kind"]) {
+        "merged" => {
+            let cut = resume::Cut {
+                text: err.message,
+                ..Default::default()
+            };
+            let plan = resume::plan(Rules::new("", "", ""), r.wire, sent.body, cut).unwrap();
+            let v: Value = serde_json::from_slice(&plan.body).unwrap();
+            bytes(serde_json::to_vec(&v).unwrap())
+        }
+        "cap" if row["sent"] == "adaptive" => {
+            let body = br#"{"max_tokens":32000,"thinking":{"type":"adaptive"}}"#;
+            let adapted = Sent {
+                body,
+                before_adaptive: Some(sent.body),
+                ..sent
+            };
+            let enabled = refuse("thinking.type must be enabled");
+            let mut results = Vec::new();
+            for (a, b) in [(enabled, err), (err, enabled)] {
+                let first = Budget::default().decide(r, adapted, a);
+                let next = Sent {
+                    body: first.body.as_ref().unwrap(),
+                    ..adapted
+                };
+                let second = first.next.decide(r, next, b);
+                results.push(second.body.unwrap());
+            }
+            assert_eq!(results[0], results[1]);
+            bytes(results.pop().unwrap())
+        }
+        "filled" => bytes(filled(r, sent, err)),
+        "update" => {
+            let d = Budget::default().decide(r, sent, err);
+            let encoded = Sent {
+                body: sent.before_updates.unwrap(),
+                ..Sent::default()
+            };
+            let replayed = d.replay.apply(r, encoded).unwrap().0;
+            assert_eq!(d.body.unwrap(), replayed);
+            bytes(replayed)
+        }
+        "trial" => Some((trial(r, sent, err), String::new(), String::new())),
+        _ => None,
+    }
 }
 fn compare(row: &Value) -> (bool, String, String) {
     let flag = |ok| (ok, String::new(), String::new());
@@ -40,6 +167,17 @@ fn compare(row: &Value) -> (bool, String, String) {
         wire,
         account: Some("a"),
     };
+    let sent = Sent {
+        body,
+        before_updates: (row["kind"] == "update").then(|| string(&row["plain"]).as_bytes()),
+        chat_only: row["kind"] == "tools",
+        ..Sent::default()
+    };
+    if row["format"] == "review"
+        && let Some(result) = review(row, r, sent, err)
+    {
+        return result;
+    }
     match string(&row["kind"]) {
         "channel" => return flag(moepie_gateway::retry::endpoint(err, true).is_some()),
         "account" => {
@@ -80,20 +218,14 @@ fn compare(row: &Value) -> (bool, String, String) {
                 .iter()
                 .map(|v| echo.text(string(v)))
                 .collect();
+            if row["format"] == "review" {
+                assert!(echo.end(resume::End::Retry).is_none());
+            }
             return (true, output, String::new());
         }
         _ => (),
     }
-    let d = Budget::default().decide(
-        r,
-        Sent {
-            body,
-            before_updates: (row["kind"] == "update").then(|| string(&row["plain"]).as_bytes()),
-            chat_only: row["kind"] == "tools",
-            ..Sent::default()
-        },
-        err,
-    );
+    let d = Budget::default().decide(r, sent, err);
     (
         d.body.is_some(),
         String::from_utf8(d.body.unwrap_or_default()).unwrap(),
@@ -212,6 +344,19 @@ fn main() {
         let key = format!("{}/{}", string(&row["kind"]), string(&row["wire"]));
         let group = counts.entry(key).or_insert([0usize; 6]);
         group[usize::from(retry)] += 1;
+        let expected = &row["contract"];
+        if !expected.is_null() {
+            assert_eq!(row["format"], "review");
+            let reference = serde_json::json!([row["retry"], row["out"], row["mark"]]);
+            assert_eq!(reference, expected[0], "legacy outcome for {row}");
+            assert_eq!(
+                serde_json::json!(actual),
+                expected[1],
+                "retry contract for {row}"
+            );
+            group[5] += usize::from(expected[0] != expected[1]);
+            continue;
+        }
         if row["retry"] != retry || row["out"] != *bytes || row["mark"] != *mark {
             if decoded_difference(&row, &plain, &actual) {
                 group[4] += 1;

@@ -58,12 +58,15 @@ MAIN = r'''
 func main(){
  scan:=bufio.NewScanner(os.Stdin); enc:=json.NewEncoder(os.Stdout)
  for scan.Scan(){
- var q struct{ Wire Protocol; Kind,Msg,Body,Format,Source,Sent,Plain string; Status int; Chunks []string }
+ var q struct{ Wire Protocol; Kind,Msg,Body,Format,Source,Sent,Plain string; Status int; Chunks []string; Contract json.RawMessage }
  if err:=json.Unmarshal(scan.Bytes(),&q);err!=nil{panic(err)}
  b,m,w,h:=[]byte(q.Body),[]byte(q.Msg),q.Wire,q.Status
  p:=Provider{ID:"p"};s:=Server{unfit:map[string]bool{}}
  out:=b; ok:=false;mark:=""
  switch q.Kind {
+ case "merged":out=merged(b,q.Msg);ok=true
+ case "filled":out,ok=WithTokenField(b,TokenFieldWanted(m));if ok{out=withoutFields(out,"max_completion_tokens")}
+ case "trial":ok=effortLevelsNamed.Match(m);out=nil
  case "channel":ok=NoChannel(h,m);out=nil
  case "seal":if h>=400&&foreignReasoning.Match(m){out,ok=withoutReasoning(b);if !ok{out,ok=withoutCompaction(b)}}
  case "tools":if h==400&&toolsWithoutEffort.Match(m)&&bodyEffort(w,b)!="none"{out=withBodyEffort(w,b,"none");ok=true}
@@ -101,7 +104,7 @@ func main(){
  default:panic(q.Kind)
  }
  if !ok{out=nil}
- enc.Encode(map[string]any{"wire":w,"kind":q.Kind,"status":h,"msg":q.Msg,"body":q.Body,"retry":ok,"out":string(out),"chunks":q.Chunks,"format":q.Format,"source":q.Source,"sent":q.Sent,"mark":mark,"plain":q.Plain})
+ enc.Encode(map[string]any{"wire":w,"kind":q.Kind,"status":h,"msg":q.Msg,"body":q.Body,"retry":ok,"out":string(out),"chunks":q.Chunks,"format":q.Format,"source":q.Source,"sent":q.Sent,"mark":mark,"plain":q.Plain,"contract":q.Contract})
  };if err:=scan.Err();err!=nil{panic(err)}
 }
 '''
@@ -110,7 +113,20 @@ func main(){
 def build(old, dest):
     root = old / 'internal/gateway'
     g = lambda a, b: fragment(root, 'gateway', a, b)
-    chunks = [HEADER, functions(root,'gateway','fits markUnfit withFields withoutFields withBodyEffort bodyEffort withoutReasoningOff'),
+    # Use the exact same-role merge and missing-tool pairing from anthropicBody.
+    merge = fragment(root, 'anthropic', 'var msgs []aMessage\n\tpush :=', '\n\tfor _, m := range r.Messages')
+    chunks = [HEADER,
+              fragment(root,'anthropic','type aBlock struct', '// ephemeral marks'),
+              fragment(root,'anthropic','type aMessage struct','// buildAnthropic renders'),
+              functions(root,'anthropic','pairToolBlocks blocksCallsLast resultSaid'),
+              '''func merged(body []byte,text string) []byte {
+              var req struct{Messages []aMessage}; if err:=json.Unmarshal(body,&req);err!=nil{panic(err)}
+              ''' + merge + '''
+              for _,m:=range req.Messages{push(m.Role,m.Content)}
+              push("assistant",[]aBlock{{Type:"text",Text:strings.TrimSpace(text)}})
+              raw,_:=json.Marshal(pairToolBlocks(msgs));var turns any;json.Unmarshal(raw,&turns)
+              out,_:=json.Marshal(map[string]any{"messages":turns});return out}''',
+              functions(root,'gateway','fits markUnfit withFields withoutFields withBodyEffort bodyEffort withoutReasoningOff'),
               g('var optionalFields =', 'func samplingFieldRefused'),
               g('func refusedFields(', 'func (s *Server) withoutRefused('),
               g('func refusedInMessages(', 'func wrongEndpoint('),
@@ -301,9 +317,66 @@ def envelope_cases():
     yield row('forced','anthropic',{},r'{"error":{"message":"tool_choice: type \u0022tool\u0022 and \u0022any\u0022 are not supported for this model."}}')
 
 
+def review_cases(seed):
+    rng = random.Random(seed)
+    def row(kind, body, msg, wire='chat', **kw):
+        return dict(kind=kind, body=body, msg=msg, wire=wire, status=400, format='review', **kw)
+
+    # Record independent outcomes before invoking either implementation.
+    # A zero cap means no retry. No expected output is taken from Rust.
+    def cap(msg, old, new):
+        def result(n):
+            return [bool(n), '{"max_tokens":%d}' % n if n else '', '']
+        return row('cap', ask, msg, contract=[result(old),result(new)])
+
+    ask = {'max_tokens':16384}
+    for _ in range(8):
+        limit = rng.randrange(4096, 8193)
+        text = f'max_tokens limit {limit}'
+        wrapper = f'wrap{rng.randrange(10000)}'
+        for run in ['[0]', '{']:
+            yield cap(run*257 + text, limit, limit)
+        for obj in [{'input':16384,'info':text}, {'error':True,'info':text},
+                    {'content':'echo','info':text}, {wrapper:[{'reason':text}]}]:
+            yield cap(json.dumps(obj), limit, limit)
+        for key in ['messages','input']:
+            yield cap(json.dumps({wrapper:[{key:[{'content':text}]}]}), limit, 0)
+        for path in [{'param':'max_tokens'}, {'loc':['body','max_tokens']}]:
+            msg = 'exceeds the configured limit for this model ' * 4 + f'requested 16384, request_id 1234, error code 1210, at most {limit}'
+            yield cap(json.dumps({'error':dict(path,message=msg)}), 0, limit)
+    for outer in [{'param':'store','code':'unsupported_parameter'},
+                  {'loc':['body','store'],'type':'extra_forbidden'}]:
+        for child in [{'detail':'not accepted'}, {'param':'metadata','detail':'not accepted'}]:
+            yield row('optional', {'store':True,'metadata':{}}, json.dumps(dict(outer,message=json.dumps(child))))
+    for level in ['none','minimal']:
+        yield row('effort', {'reasoning_effort':level}, rf"model does not support reasoning effort \'{level}\'; use low, medium, high")
+    yield row('optional', '{"custom":1e400,"store":true}', "Unknown field 'store'")
+    yield cap(r'relay {\"input\":\"max_tokens limit 8192\",\"info\":\"bad value\"}', 8192, 0)
+    for n in [1024,1025,8192,16000,18000]:
+        body = {'max_tokens':32000,'thinking':{'type':'enabled','budget_tokens':16000}}
+        yield row('cap', body, f'max_tokens limit {n}', 'anthropic', sent='adaptive')
+    yield row('forced', {}, 'tool_choice: type "tool" and "any" are not supported for this model.', 'anthropic')
+    yield row('vertex', {}, 'Invalid thought signature', 'gemini')
+    yield row('filled', dict(ask,tool_choice='auto'), 'Use max_completion_tokens')
+    yield row('update', {'input':[{'type':'configuration_update','reasoning':{'effort':'low'}},{'role':'user','content':'hi'}], 'reasoning':{'effort':'high'},'tool_choice':'auto'}, 'Invalid configuration_update', 'responses')
+    for wire in ['chat','anthropic']:
+        yield row('echo', {}, 'Hello world', wire, chunks=['Hello'])
+    for blocks in [[{'type':'text','text':'old'}], [{'type':'thinking','thinking':'a','signature':'sig'},
+                    {'type':'tool_use','id':'id','name':'f','input':{'n':1}}]]:
+        yield row('merged', {'messages':[{'role':'assistant','content':blocks}]}, 'next  ', 'anthropic')
+    # The Go column tests the non-Vertex Chat restoration predicate at
+    # gateway.go:7402. Other legacy branches can make a new send first.
+    for msg, old, new in [('thinking.type must be enabled',False,True),
+                          ('thinking level none is not supported',False,True),
+                          ('priority must be low, medium, or high',True,False),
+                          ('Invalid reasoning effort, use low, medium, high',True,True)]:
+        yield row('trial', {'reasoning_effort':'high','tools':[{}]}, msg,
+                  contract=[[old,'',''],[new,'','']])
+
+
 def expanded(seed, old):
     from itertools import chain
-    for q in chain(map(json.loads,fixtures(seed)),extra(),cases(old/'internal/gateway'),targeted_cases(),envelope_cases()):
+    for q in chain(map(json.loads,fixtures(seed)),extra(),cases(old/'internal/gateway'),targeted_cases(),envelope_cases(),review_cases(seed)):
         kind=q['kind']
         if not isinstance(q['body'],str): q['body']=json.dumps(q['body'],sort_keys=True,separators=(',',':'))
         if kind=='update':
