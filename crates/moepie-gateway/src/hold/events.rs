@@ -123,6 +123,24 @@ impl Event {
             incomplete,
         }
     }
+    // With no fallback the codec owns empty completions and safety stops.
+    // It turns them into protocol-specific endings, including in-band errors.
+    pub fn codec_stop(&self, problem: Option<Failed>) -> bool {
+        if matches!(self.kind.as_str(), "error" | "response.failed")
+            || !self.value["response"]["error"].is_null()
+            || !self.value["error"].is_null()
+        {
+            return false;
+        }
+        match problem {
+            Some(Failed::Refused) => {
+                self.content.stop || self.value["promptFeedback"]["blockReason"].is_string()
+            }
+            Some(Failed::StreamError) => self.kind == "response.completed" && self.empty,
+            _ => false,
+        }
+    }
+
     pub fn problem(&self, r: &HoldRules, visible: bool, thinking: bool) -> Option<Failed> {
         if let Some(f) = &self.fault {
             if f.refusal.is_none() {

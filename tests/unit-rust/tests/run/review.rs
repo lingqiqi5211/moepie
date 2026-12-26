@@ -77,6 +77,30 @@ async fn first_event_error_and_gemini_feedback_take_different_paths() {
     }
 }
 
+#[tokio::test]
+async fn first_event_error_empty_completion_keeps_the_stream_envelope() {
+    let empty = (
+        200,
+        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n",
+    );
+    let r = Rig::configured(
+        &[empty],
+        |p| p[1].endpoints.responses = p[1].endpoints.chat.take(),
+        false,
+    )
+    .await;
+    let mut body = request("b/m");
+    body["stream"] = true.into();
+    let reply = r.post(CHAT, body).await;
+    let status = reply.status();
+    let text = reply.text().await.unwrap();
+    assert_eq!(status, 200, "{text}");
+    assert!(
+        text.contains("an empty reply") && !text.contains("[DONE]"),
+        "{text}"
+    );
+}
+
 async fn scoped(r: &mut Rig, group: &str) {
     use moepie_core::access::{FILE_NAME, KeyStore, NewKey};
     let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();

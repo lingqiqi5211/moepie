@@ -78,13 +78,7 @@ pub(super) async fn start(
                     && a.rules.last
                     && a.reader.declared_stream
                     && !a.rules.whole
-                    && (problem.is_none()
-                        || problem == Some(Failed::Refused)
-                            && (e.content.stop
-                                || e.value["promptFeedback"]["blockReason"].is_string())
-                            && !matches!(e.kind.as_str(), "error" | "response.failed")
-                            && e.value["response"]["error"].is_null()
-                            && e.value.get("error").is_none())
+                    && (problem.is_none() || e.codec_stop(problem))
                 {
                     a.reader.stop_comments();
                     return a.pass(true);
