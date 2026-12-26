@@ -315,6 +315,62 @@ async fn current_provider_billing() {
     s.end().await;
 }
 
+// The summary counts both IDs as one model. Request rows keep the ID used.
+#[tokio::test]
+async fn usage_alias_in_summary_only() {
+    use moepie_core::{
+        clock::TimeZone,
+        usage::{Record, SqliteLedger},
+    };
+    let h = shared();
+    let db = SqliteLedger::open(&h.home().join("v2")).unwrap();
+    for model in ["old-name", "new-name"] {
+        let row = Record {
+            agent: "test".into(),
+            provider: "one".into(),
+            model: model.into(),
+            status: 200,
+            input: 8,
+            output: 2,
+            ..Record::start(SystemClock.now(), &TimeZone::UTC)
+        };
+        db.try_append(row.recorded().unwrap()).unwrap();
+    }
+    db.flush().unwrap();
+    drop(db);
+    let s = TestServer::start(&h, environment()).await;
+    let ids = async |path: &str, list: &str, field: &str| {
+        let v = reply(s.request(Method::GET, path), 200).await;
+        let mut ids: Vec<_> = v[list]
+            .as_array()
+            .unwrap_or_else(|| panic!("{v}"))
+            .iter()
+            .map(|e| e[field].as_str().unwrap().to_owned())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let summary = "/v1/magpie/usage?period=all";
+    assert_eq!(
+        ids(summary, "models", "id").await,
+        ["one/new-name", "one/old-name"]
+    );
+    let file = GatewayFile::open(h.home()).unwrap();
+    let old = file.snapshot();
+    let mut cfg = old.settings.clone();
+    cfg.preferences
+        .set_usage_alias("old-name", Some("new-name"))
+        .unwrap();
+    file.replace(&old.revision(), cfg).unwrap();
+    s.runtime.reload().unwrap();
+    assert_eq!(ids(summary, "models", "id").await, ["one/new-name"]);
+    assert_eq!(
+        ids("/v1/magpie/usage/requests", "rows", "model").await,
+        ["new-name", "old-name"]
+    );
+    s.end().await;
+}
+
 #[tokio::test]
 async fn immediate_prune() {
     let h = shared();

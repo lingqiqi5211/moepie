@@ -3,7 +3,7 @@ use super::*;
 use moepie_core::{
     access::AccountRef,
     clock::TimeZone,
-    usage::{SqliteLedger, UsageView},
+    usage::{Aliases, SqliteLedger, UsageView},
 };
 
 impl Host {
@@ -49,7 +49,7 @@ impl Host {
         let g = &frame.generation;
         let view = UsageView {
             prices: g.prices.clone(),
-            ..Default::default()
+            names: std::sync::Arc::new(Aliases::new(&g.settings.preferences.usage_aliases)),
         };
         let ledger = self
             .gateway
