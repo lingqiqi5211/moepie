@@ -499,7 +499,7 @@ impl Turn<'_> {
             stream,
             ids: self.opts.conversation(),
         };
-        crate::vertex::prepare(self.c, token, input, body)
+        crate::vertex::prepare_turn(self.c, token, input, body, self.ask.headers)
             .map(|(_, request)| Attempt::Http(request))
             .map_err(|_| bad(self.ask))
     }

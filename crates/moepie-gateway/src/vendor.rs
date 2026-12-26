@@ -82,6 +82,26 @@ pub(super) fn headers(
     headers_with(req, rules, incoming, wire, context)
 }
 
+pub(super) fn messages_headers(map: &mut HeaderMap, incoming: &HeaderMap, relay: bool) {
+    let version = incoming
+        .get("anthropic-version")
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_else(|| "2023-06-01".parse().unwrap());
+    map.insert("anthropic-version", version);
+    if relay
+        && incoming
+            .get("user-agent")
+            .is_some_and(|v| v.as_bytes().starts_with(b"claude-cli/"))
+    {
+        for (k, v) in incoming {
+            if quirks::claude_header(k.as_str()) && !quirks::codex_login_header(k.as_str()) {
+                map.append(k, v.clone());
+            }
+        }
+    }
+}
+
 pub(super) fn headers_with(
     mut req: RequestBuilder,
     rules: Rules<'_>,
@@ -102,19 +122,7 @@ pub(super) fn headers_with(
         "application/json, text/event-stream".parse().unwrap(),
     );
     if wire == Protocol::Messages {
-        let version = incoming
-            .get("anthropic-version")
-            .filter(|s| !s.is_empty())
-            .cloned()
-            .unwrap_or_else(|| "2023-06-01".parse().unwrap());
-        map.insert("anthropic-version", version);
-        if !zen_free && get("user-agent").starts_with("claude-cli/") {
-            for (k, v) in incoming {
-                if quirks::claude_header(k.as_str()) {
-                    map.append(k, v.clone());
-                }
-            }
-        }
+        messages_headers(&mut map, incoming, !zen_free);
         let list = rules.betas(
             incoming
                 .get_all("anthropic-beta")

@@ -1,9 +1,32 @@
 use super::*;
 use moepie_gateway::trace::Failure;
 
+const SEARCH: &str = "tool-search-tool-2025-10-19";
+const ADVANCED: &str = "advanced-tool-use-2025-11-20";
+
 pub(super) fn providers(case: &str, ps: &mut [ProviderSettings], base: &str) {
     if case == "net-proxy" {
         ps[0].proxy = Some(base.into());
+    }
+    if case == "vn-ua" {
+        ps[0].options.pass_user_agent = true;
+    }
+    if case.starts_with("vn-beta") {
+        ps[0].headers.insert(
+            "anthropic-beta".into(),
+            format!("{ADVANCED}, from-user, refused"),
+        );
+    }
+}
+pub(super) fn fixture(case: &str, attempt: usize) -> Option<Response> {
+    match (case, attempt) {
+        ("vn-beta" | "vn-beta-cross", 1) => Some(reply((
+            400,
+            "Unexpected value(s) `refused` for the `anthropic-beta` header",
+        ))),
+        ("vn-beta" | "vn-ua", _) => vertex_native::fixture("vn-claude", false),
+        ("vn-beta-cross", _) => vertex_native::fixture("vn-claude-stream", false),
+        _ => None,
     }
 }
 async fn failed_transport(case: &'static str, expected: Failure) {
@@ -52,4 +75,119 @@ async fn proxy_does_not_rest_codex() {
 #[tokio::test]
 async fn offline_does_not_rest_codex() {
     failed_transport("net-offline", Failure::Offline).await;
+}
+
+async fn betas(case: &'static str, path: &str) {
+    let a = AccountRig::new(VERTEX, case).await;
+    let r = &a.rig;
+    for _ in 0..2 {
+        let mut body = request("a/claude-test");
+        body["max_tokens"] = 128.into();
+        let res = r
+            .client
+            .post(format!("{}{path}", r.url))
+            .header("user-agent", "claude-cli/1")
+            .header("anthropic-version", "fixture-version")
+            .header(
+                "anthropic-beta",
+                format!("oauth-login, {ADVANCED}, keep, keep"),
+            )
+            .header(
+                "anthropic-beta",
+                format!("{SEARCH}, redact-thinking-2026-02-12"),
+            )
+            .header("x-stainless-lang", "ts")
+            .header("x-app", "cli")
+            .header("x-claude-code-test", "marker")
+            .header("anthropic-api-key", "private")
+            .header("x-stainless-api-key", "private")
+            .header("x-claude-code-authorization", "private")
+            .header("x-api-key", "private")
+            .header("x-goog-api-key", "private")
+            .header("authorization", "Bearer private")
+            .header("x-other", "ignore")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = res.status();
+        let text = res.text().await.unwrap();
+        assert_eq!(status, 200, "{text}");
+    }
+    let headers = a.network.sent.lock().unwrap().clone();
+    assert_eq!(headers.len(), 3);
+    for (i, h) in headers.iter().enumerate() {
+        let refused = if i == 0 { ",refused" } else { "" };
+        assert_eq!(
+            h["anthropic-beta"],
+            format!("{SEARCH},keep,redact-thinking-2026-02-12,from-user{refused}")
+        );
+        assert_eq!(h.get_all("anthropic-beta").iter().count(), 1);
+        assert_eq!(h["anthropic-version"], "fixture-version");
+        assert_eq!(h["x-stainless-lang"], "ts");
+        assert_eq!(h["x-app"], "cli");
+        assert_eq!(h["x-claude-code-test"], "marker");
+        assert_eq!(h["user-agent"], "claude-cli/1");
+        assert_eq!(h["authorization"], "Bearer sk-fake-a");
+        for name in [
+            "anthropic-api-key",
+            "x-stainless-api-key",
+            "x-claude-code-authorization",
+            "x-api-key",
+            "x-goog-api-key",
+            "x-other",
+        ] {
+            assert!(!h.contains_key(name), "{name}");
+        }
+    }
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
+}
+#[tokio::test]
+async fn native_betas() {
+    betas("vn-beta", "/v1/messages").await;
+}
+#[tokio::test]
+async fn translated_betas() {
+    betas("vn-beta-cross", CHAT).await;
+}
+#[tokio::test]
+async fn vertex_client_identity_is_scoped() {
+    for case in ["vn-claude", "vn-ua"] {
+        let a = AccountRig::new(VERTEX, case).await;
+        let r = &a.rig;
+        for ua in [
+            "sdk/1",
+            "magpie/2",
+            "magpie-router/1",
+            "sdk/2 magpie-image/1",
+            "",
+        ] {
+            let res = r
+                .client
+                .post(format!("{}/v1/messages", r.url))
+                .header("user-agent", ua)
+                .header("x-stainless-lang", "private")
+                .header("anthropic-beta", "oauth-only")
+                .json(&request("a/claude-test"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), 200);
+            res.bytes().await.unwrap();
+            let sent = a.network.sent.lock().unwrap();
+            let h = sent.last().unwrap();
+            if case == "vn-ua" && ua == "sdk/1" {
+                assert_eq!(h["user-agent"], ua);
+            } else {
+                assert!(h["user-agent"].to_str().unwrap().starts_with("magpie/"));
+                assert_ne!(h["user-agent"], ua);
+            }
+            assert_eq!(h["anthropic-version"], "2023-06-01");
+            assert!(!h.contains_key("x-stainless-lang"));
+            assert!(!h.contains_key("anthropic-beta"));
+        }
+        r.gateway.services().shutdown().await.unwrap();
+        r.idle();
+    }
 }

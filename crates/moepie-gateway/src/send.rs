@@ -138,6 +138,15 @@ async fn normalize(
 #[path = "../../../tests/unit-rust/src/private/envelope.rs"]
 mod tests;
 
+pub(crate) fn set_betas(req: &mut reqwest::Request, lines: &[String]) -> Result<(), SendError> {
+    req.headers_mut().remove("anthropic-beta");
+    if !lines.is_empty() {
+        let value = HeaderValue::from_str(&lines.join(",")).map_err(|_| SendError::Transport)?;
+        req.headers_mut().insert("anthropic-beta", value);
+    }
+    Ok(())
+}
+
 impl Backend {
     pub fn url(&self) -> reqwest::Url {
         let builder = match self {
@@ -170,15 +179,20 @@ impl Backend {
         if wire != moepie_protocol::Protocol::Messages {
             return vec![];
         }
-        let Self::Http(request, _) = self else {
-            return vec![];
+        let req;
+        let headers = match self {
+            Self::Account(crate::codex::dispatch::Attempt::Http(r)) => r.headers(),
+            Self::Account(_) => return vec![],
+            Self::Http(request, _) => {
+                req = request
+                    .try_clone()
+                    .expect("buffered")
+                    .build()
+                    .expect("validated endpoint");
+                req.headers()
+            }
         };
-        let req = request
-            .try_clone()
-            .expect("buffered")
-            .build()
-            .expect("validated endpoint");
-        req.headers()
+        headers
             .get_all("anthropic-beta")
             .iter()
             .filter_map(|v| v.to_str().ok())
@@ -208,18 +222,15 @@ impl Backend {
     ) -> Result<Response, SendError> {
         let (g, dispatch) = context;
         let (builder, transport) = match self {
-            Self::Account(a) => return a.send(g, dispatch, body).await,
+            Self::Account(a) => return a.send(g, dispatch, body, betas).await,
             Self::Http(builder, transport) => (builder, transport),
         };
         let mut request = builder.try_clone().expect("buffered");
         if let Some(lines) = betas {
             let (client, req) = request.build_split();
             let mut req = req.map_err(|_| SendError::Transport)?;
-            req.headers_mut().remove("anthropic-beta");
+            set_betas(&mut req, lines)?;
             request = reqwest::RequestBuilder::from_parts(client, req);
-            if !lines.is_empty() {
-                request = request.header("anthropic-beta", lines.join(","));
-            }
         }
         if let Some(delta) = delta {
             let attempt = request.try_clone().expect("no body yet").body(delta);

@@ -89,6 +89,7 @@ impl Attempt {
         g: &Gateway,
         d: &Dispatch<'_>,
         body: axum::body::Bytes,
+        betas: Option<&[String]>,
     ) -> Result<Response, SendError> {
         let replace = |r: &Request| {
             let mut request = r.try_clone().ok_or(SendError::Transport)?;
@@ -104,7 +105,13 @@ impl Attempt {
                 // consume the provider's first-token budget.
                 Refresh::Timeout | Refresh::Unavailable => Err(SendError::Transport),
             },
-            Self::Http(r) => d.execute(&g.client, replace(r)?, None).await,
+            Self::Http(r) => {
+                let mut req = replace(r)?;
+                if let Some(lines) = betas {
+                    crate::send::set_betas(&mut req, lines)?;
+                }
+                d.execute(&g.client, req, None).await
+            }
             Self::Google(r) => google(d.execute(&g.client, replace(r)?, None).await?),
             Self::Codex(p, key) => {
                 let p = p.with_body(&body).map_err(|_| SendError::Transport)?;

@@ -38,8 +38,20 @@ impl Rules<'_> {
         self.vendor == Vendor::Anthropic || self.model.is_empty() || anthropic_model(self.model)
     }
     pub fn betas<'b>(self, lines: impl IntoIterator<Item = &'b str>, fast: bool) -> Vec<&'b str> {
-        let mut result = Vec::new();
         let extra = (fast && self.vendor == Vendor::Anthropic).then_some("fast-mode-2026-02-01");
+        self.fit_betas(lines, extra, self.vendor.is_bedrock())
+    }
+    /// Vertex uses Bedrock's tool search spelling but accepts its own set of betas.
+    pub fn vertex_betas<'b>(self, lines: impl IntoIterator<Item = &'b str>) -> Vec<&'b str> {
+        self.fit_betas(lines, None, true)
+    }
+    fn fit_betas<'b>(
+        self,
+        lines: impl IntoIterator<Item = &'b str>,
+        extra: Option<&'b str>,
+        rename_search: bool,
+    ) -> Vec<&'b str> {
+        let mut result = Vec::new();
         for mut b in lines
             .into_iter()
             .flat_map(|s| s.split(','))
@@ -52,12 +64,16 @@ impl Rules<'_> {
             {
                 continue;
             }
-            if self.vendor.is_bedrock() {
-                match b {
-                    "advanced-tool-use-2025-11-20" => b = "tool-search-tool-2025-10-19",
-                    "prompt-caching-scope-2026-01-05" | "redact-thinking-2026-02-12" => continue,
-                    _ => (),
-                }
+            if rename_search && b == "advanced-tool-use-2025-11-20" {
+                b = "tool-search-tool-2025-10-19";
+            }
+            if self.vendor.is_bedrock()
+                && matches!(
+                    b,
+                    "prompt-caching-scope-2026-01-05" | "redact-thinking-2026-02-12"
+                )
+            {
+                continue;
             }
             if !result.contains(&b) {
                 result.push(b);

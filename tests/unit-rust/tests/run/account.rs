@@ -229,6 +229,7 @@ impl Accounts for Host {
 }
 struct Loopback {
     case: &'static str,
+    sent: Mutex<Vec<HeaderMap>>,
     base: String,
     client: reqwest::Client,
     urls: Mutex<Vec<String>>,
@@ -258,6 +259,7 @@ impl Network for Loopback {
             );
             self.proxies.lock().unwrap().push(proxy.map(str::to_owned));
             self.urls.lock().unwrap().push(request.url().to_string());
+            self.sent.lock().unwrap().push(request.headers().clone());
             if request
                 .headers()
                 .get("chatgpt-account-id")
@@ -348,7 +350,8 @@ impl AccountRig {
                         lock.push((auth.to_owned(), body));
                         lock.len()
                     };
-                    upstream_reply(kind, failure, attempt == 1)
+                    last::fixture(failure, attempt)
+                        .unwrap_or_else(|| upstream_reply(kind, failure, attempt == 1))
                 }
             },
         );
@@ -361,6 +364,7 @@ impl AccountRig {
             .unwrap();
         let network = Arc::new(Loopback {
             case: failure,
+            sent: Mutex::default(),
             base: base.clone(),
             client: client.clone(),
             urls: Mutex::default(),
@@ -424,6 +428,7 @@ impl AccountRig {
         if matches!(failure, "denied" | "shutdown" | "net-proxy" | "net-offline") {
             let initial = Arc::new(Loopback {
                 case: "initial",
+                sent: Mutex::default(),
                 base: base.clone(),
                 client: client.clone(),
                 urls: Mutex::default(),
