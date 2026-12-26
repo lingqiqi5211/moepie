@@ -626,7 +626,13 @@ async fn four_protocols_stream_and_non_stream_always_translate_and_restore_tools
     let expected_date = local_date_string(cfg.now);
     let rig = Rig::start(cfg, handler).await;
 
-    // 1. Chat (stream & non-stream)
+    check_chat_tools(&rig, custom, &custom_wire, &expected_date).await;
+    check_messages_tools(&rig, custom, &custom_wire).await;
+    check_responses_tools(&rig, custom, &custom_wire).await;
+    check_gemini_tools(&rig, custom, &custom_wire).await;
+}
+
+async fn check_chat_tools(rig: &Rig, custom: &str, custom_wire: &str, expected_date: &str) {
     for stream in [false, true] {
         let resp = rig
             .client
@@ -666,10 +672,11 @@ async fn four_protocols_stream_and_non_stream_always_translate_and_restore_tools
         );
         assert!(body.contains(&format!("\"{custom}\"")));
         assert!(!body.contains("\"skill\""));
-        assert!(!body.contains(&custom_wire));
+        assert!(!body.contains(custom_wire));
     }
+}
 
-    // 2. Messages (stream & non-stream)
+async fn check_messages_tools(rig: &Rig, custom: &str, custom_wire: &str) {
     for stream in [false, true] {
         let resp = rig
             .client
@@ -700,10 +707,11 @@ async fn four_protocols_stream_and_non_stream_always_translate_and_restore_tools
         assert!(body.contains("\"Bash\""));
         assert!(body.contains(&format!("\"{custom}\"")));
         assert!(!body.contains("\"skill\""));
-        assert!(!body.contains(&custom_wire));
+        assert!(!body.contains(custom_wire));
     }
+}
 
-    // 3. Responses (stream & non-stream)
+async fn check_responses_tools(rig: &Rig, custom: &str, custom_wire: &str) {
     for stream in [false, true] {
         let resp = rig
             .client
@@ -730,10 +738,11 @@ async fn four_protocols_stream_and_non_stream_always_translate_and_restore_tools
         assert_eq!(cap.json()["stream"], true);
         assert!(body.contains("\"Bash\""));
         assert!(body.contains(&format!("\"{custom}\"")));
-        assert!(!body.contains(&custom_wire));
+        assert!(!body.contains(custom_wire));
     }
+}
 
-    // 4. Gemini (generateContent & streamGenerateContent)
+async fn check_gemini_tools(rig: &Rig, custom: &str, custom_wire: &str) {
     for (method, stream) in [("generateContent", false), ("streamGenerateContent", true)] {
         let resp = rig
             .client
@@ -769,7 +778,7 @@ async fn four_protocols_stream_and_non_stream_always_translate_and_restore_tools
         assert!(body.contains("\"Bash\""));
         assert!(body.contains(&format!("\"{custom}\"")));
         assert!(!body.contains("\"skill\""));
-        assert!(!body.contains(&custom_wire));
+        assert!(!body.contains(custom_wire));
     }
 }
 
@@ -838,6 +847,13 @@ async fn switch_between_free_and_paid_or_other_vendor_isolates_tools_prompt_and_
     });
     let rig = Rig::start(RigConfig::default(), handler).await;
 
+    check_free_fallback(&rig, custom, &custom_wire).await;
+    // Advance past Direction 1 cooldowns before exercising Direction 2 on the same rig.
+    rig.clock.advance(Duration::from_secs(3600));
+    check_paid_fallback(&rig, custom, &custom_wire).await;
+}
+
+async fn check_free_fallback(rig: &Rig, custom: &str, custom_wire: &str) {
     // Direction 1: free -> paid Zen -> other relay
     let resp = rig
         .client
@@ -869,14 +885,14 @@ async fn switch_between_free_and_paid_or_other_vendor_isolates_tools_prompt_and_
             .unwrap()
             .starts_with("You are an AI agent running in OpenCode")
     );
-    assert!(b0.to_string().contains(&custom_wire));
+    assert!(b0.to_string().contains(custom_wire));
 
     // Candidate 2 (Zen paid): /zen path, keeps originator, NO OpenCode prompt, original tool name.
     assert_eq!(caps[1].path, "/zen/v1/chat/completions");
     assert_eq!(caps[1].header("originator"), Some("codex_cli_rs"));
     let b1 = caps[1].json();
     assert!(!b1.to_string().contains("running in OpenCode"));
-    assert!(!b1.to_string().contains(&custom_wire));
+    assert!(!b1.to_string().contains(custom_wire));
     assert_eq!(b1["tools"][0]["function"]["name"], custom);
     assert_eq!(b1["tools"].as_array().unwrap().len(), 1);
 
@@ -887,11 +903,11 @@ async fn switch_between_free_and_paid_or_other_vendor_isolates_tools_prompt_and_
     assert!(caps[2].header("x-opencode-client").is_none());
     let b2 = caps[2].json();
     assert!(!b2.to_string().contains("running in OpenCode"));
-    assert!(!b2.to_string().contains(&custom_wire));
+    assert!(!b2.to_string().contains(custom_wire));
     assert_eq!(b2["tools"][0]["function"]["name"], custom);
+}
 
-    // Advance past Direction 1 cooldowns before exercising Direction 2 on the same rig.
-    rig.clock.advance(Duration::from_secs(3600));
+async fn check_paid_fallback(rig: &Rig, custom: &str, custom_wire: &str) {
     // Direction 2: paid Zen -> free Zen (reverse switch must fully apply Zen free rules + restore tools)
     let resp2 = rig
         .client
@@ -922,10 +938,10 @@ async fn switch_between_free_and_paid_or_other_vendor_isolates_tools_prompt_and_
     assert_eq!(caps2[1].path, "/inference/openai/v1/chat/completions");
     assert!(caps2[1].header("originator").is_none());
     assert!(caps2[1].json().to_string().contains("running in OpenCode"));
-    assert!(caps2[1].json().to_string().contains(&custom_wire));
+    assert!(caps2[1].json().to_string().contains(custom_wire));
     assert!(body2.contains(&format!("\"{custom}\"")));
     assert!(body2.contains("\"Bash\""));
-    assert!(!body2.contains(&custom_wire));
+    assert!(!body2.contains(custom_wire));
 }
 
 #[tokio::test]
@@ -1175,148 +1191,165 @@ async fn free_usage_limit_429_classifies_cools_model_only_and_explains_without_b
         let mut rig = Rig::start(cfg, handler).await;
         let start_time = rig.clock.now();
 
-        // 1. Free model hits 429 FreeUsageLimitError.
-        let r1 = rig
-            .client
-            .post(format!("{}/v1/chat/completions", rig.url))
-            .json(&json!({
-                "model": "zen/mimo-v2.6-flash-free",
-                "stream": false,
-                "messages": [{"role": "user", "content": "hi"}]
-            }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r1.status(), StatusCode::TOO_MANY_REQUESTS, "{name}");
-        let err1: Value = r1.json().await.unwrap();
-        let msg1 = err1["error"]["message"].as_str().unwrap();
-        assert!(
-            msg1.to_ascii_lowercase().contains("opencode free tier"),
-            "{name}: {msg1}"
-        );
-        assert_ne!(err1["error"]["type"], "authentication_error", "{name}");
-        assert_eq!(rig.take_captured().len(), 1);
-
-        // Inspect RestTable: only the free model rests, with Reason::Quota, By::RetryAfter, exact duration.
-        let (free_rest, paid_rest) = rig.gateway.services().with(|table, _| {
-            let now = rig.clock.now();
-            let free = table
-                .active(
-                    Target {
-                        key: &zen_rest_key,
-                        model: "mimo-v2.6-flash-free",
-                        vendor: Vendor::OpenCode,
-                        ..Default::default()
-                    },
-                    now,
-                )
-                .cloned();
-            let paid = table
-                .active(
-                    Target {
-                        key: &zen_rest_key,
-                        model: "kimi-k2.6",
-                        vendor: Vendor::OpenCode,
-                        ..Default::default()
-                    },
-                    now,
-                )
-                .cloned();
-            (free, paid)
-        });
-        let rest = free_rest.expect("free model should be resting");
-        assert_eq!(rest.scope(), Scope::Model, "{name}");
-        assert_eq!(rest.reason, Reason::Quota, "{name}");
-        assert_eq!(rest.by, By::RetryAfter, "{name}");
-        assert_eq!(
-            rest.until.duration_since(start_time).as_secs(),
-            want_secs as i64,
-            "{name}"
-        );
-        assert!(paid_rest.is_none(), "{name}: paid model must not rest");
-
-        // 2. Second request to free model while cooling is held locally with clear explanation.
-        let r2 = rig
-            .client
-            .post(format!("{}/v1/chat/completions", rig.url))
-            .json(&json!({
-                "model": "zen/mimo-v2.6-flash-free",
-                "stream": false,
-                "messages": [{"role": "user", "content": "hi again"}]
-            }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r2.status(), StatusCode::TOO_MANY_REQUESTS, "{name}");
-        assert!(r2.headers().contains_key("retry-after"), "{name}");
-        let err2: Value = r2.json().await.unwrap();
-        assert!(
-            err2["error"]["message"]
-                .as_str()
-                .unwrap()
-                .to_ascii_lowercase()
-                .contains("opencode free tier"),
-            "{name}: {err2}"
-        );
-        assert!(
-            rig.take_captured().is_empty(),
-            "{name}: must not hit upstream while cooling"
-        );
-        // The upstream's own words are not kept for later callers, and a key
-        // limited to some models is not told which provider rests.
-        assert!(!err2.to_string().contains("Free models work"), "{err2}");
-        let home = moepie_unit_tests::TestSandbox::new();
-        let at = rig.limited(&home, "zen/*").await;
-        let held = rig
-            .client
-            .post(format!("{at}/v1/chat/completions"))
-            .json(&json!({
-                "model": "zen/mimo-v2.6-flash-free",
-                "stream": false,
-                "messages": [{"role": "user", "content": "hi"}]
-            }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(held.status(), StatusCode::TOO_MANY_REQUESTS, "{name}");
-        let text = held.text().await.unwrap().to_ascii_lowercase();
-        assert!(!text.contains("opencode"), "{name}: {text}");
-        assert!(rig.take_captured().is_empty(), "{name}");
-        // 3. Paid model on the same Zen key still succeeds immediately.
-        let r_paid = rig
-            .client
-            .post(format!("{}/v1/chat/completions", rig.url))
-            .json(&json!({
-                "model": "zen/kimi-k2.6",
-                "stream": false,
-                "messages": [{"role": "user", "content": "paid work"}]
-            }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r_paid.status(), StatusCode::OK, "{name}");
-        assert_eq!(rig.take_captured().len(), 1);
-
-        // 4. Advance clock past cooldown -> free model is asked again.
-        rig.clock.advance(Duration::from_secs(want_secs + 1));
-        let r3 = rig
-            .client
-            .post(format!("{}/v1/chat/completions", rig.url))
-            .json(&json!({
-                "model": "zen/mimo-v2.6-flash-free",
-                "stream": false,
-                "messages": [{"role": "user", "content": "after cooldown"}]
-            }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r3.status(), StatusCode::TOO_MANY_REQUESTS, "{name}");
-        assert_eq!(
-            rig.take_captured().len(),
-            1,
-            "{name}: should retry after cooldown expires"
-        );
+        check_free_refusal(&rig, name).await;
+        check_model_rest(&rig, name, &zen_rest_key, start_time, want_secs);
+        check_requests_during_and_after_cooldown(&mut rig, name, want_secs).await;
     }
+}
+
+async fn check_free_refusal(rig: &Rig, name: &str) {
+    // 1. Free model hits 429 FreeUsageLimitError.
+    let r1 = rig
+        .client
+        .post(format!("{}/v1/chat/completions", rig.url))
+        .json(&json!({
+            "model": "zen/mimo-v2.6-flash-free",
+            "stream": false,
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), StatusCode::TOO_MANY_REQUESTS, "{name}");
+    let err1: Value = r1.json().await.unwrap();
+    let msg1 = err1["error"]["message"].as_str().unwrap();
+    assert!(
+        msg1.to_ascii_lowercase().contains("opencode free tier"),
+        "{name}: {msg1}"
+    );
+    assert_ne!(err1["error"]["type"], "authentication_error", "{name}");
+    assert_eq!(rig.take_captured().len(), 1);
+}
+
+fn check_model_rest(
+    rig: &Rig,
+    name: &str,
+    zen_rest_key: &str,
+    start_time: Timestamp,
+    want_secs: u64,
+) {
+    // Inspect RestTable: only the free model rests, with Reason::Quota, By::RetryAfter, exact duration.
+    let (free_rest, paid_rest) = rig.gateway.services().with(|table, _| {
+        let now = rig.clock.now();
+        let free = table
+            .active(
+                Target {
+                    key: zen_rest_key,
+                    model: "mimo-v2.6-flash-free",
+                    vendor: Vendor::OpenCode,
+                    ..Default::default()
+                },
+                now,
+            )
+            .cloned();
+        let paid = table
+            .active(
+                Target {
+                    key: zen_rest_key,
+                    model: "kimi-k2.6",
+                    vendor: Vendor::OpenCode,
+                    ..Default::default()
+                },
+                now,
+            )
+            .cloned();
+        (free, paid)
+    });
+    let rest = free_rest.expect("free model should be resting");
+    assert_eq!(rest.scope(), Scope::Model, "{name}");
+    assert_eq!(rest.reason, Reason::Quota, "{name}");
+    assert_eq!(rest.by, By::RetryAfter, "{name}");
+    assert_eq!(
+        rest.until.duration_since(start_time).as_secs(),
+        want_secs as i64,
+        "{name}"
+    );
+    assert!(paid_rest.is_none(), "{name}: paid model must not rest");
+}
+
+async fn check_requests_during_and_after_cooldown(rig: &mut Rig, name: &str, want_secs: u64) {
+    // 2. Second request to free model while cooling is held locally with clear explanation.
+    let r2 = rig
+        .client
+        .post(format!("{}/v1/chat/completions", rig.url))
+        .json(&json!({
+            "model": "zen/mimo-v2.6-flash-free",
+            "stream": false,
+            "messages": [{"role": "user", "content": "hi again"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r2.status(), StatusCode::TOO_MANY_REQUESTS, "{name}");
+    assert!(r2.headers().contains_key("retry-after"), "{name}");
+    let err2: Value = r2.json().await.unwrap();
+    assert!(
+        err2["error"]["message"]
+            .as_str()
+            .unwrap()
+            .to_ascii_lowercase()
+            .contains("opencode free tier"),
+        "{name}: {err2}"
+    );
+    assert!(
+        rig.take_captured().is_empty(),
+        "{name}: must not hit upstream while cooling"
+    );
+    // The upstream's own words are not kept for later callers, and a key
+    // limited to some models is not told which provider rests.
+    assert!(!err2.to_string().contains("Free models work"), "{err2}");
+    let home = moepie_unit_tests::TestSandbox::new();
+    let at = rig.limited(&home, "zen/*").await;
+    let held = rig
+        .client
+        .post(format!("{at}/v1/chat/completions"))
+        .json(&json!({
+            "model": "zen/mimo-v2.6-flash-free",
+            "stream": false,
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(held.status(), StatusCode::TOO_MANY_REQUESTS, "{name}");
+    let text = held.text().await.unwrap().to_ascii_lowercase();
+    assert!(!text.contains("opencode"), "{name}: {text}");
+    assert!(rig.take_captured().is_empty(), "{name}");
+
+    // 3. Paid model on the same Zen key still succeeds immediately.
+    let r_paid = rig
+        .client
+        .post(format!("{}/v1/chat/completions", rig.url))
+        .json(&json!({
+            "model": "zen/kimi-k2.6",
+            "stream": false,
+            "messages": [{"role": "user", "content": "paid work"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_paid.status(), StatusCode::OK, "{name}");
+    assert_eq!(rig.take_captured().len(), 1);
+
+    // 4. Advance clock past cooldown -> free model is asked again.
+    rig.clock.advance(Duration::from_secs(want_secs + 1));
+    let r3 = rig
+        .client
+        .post(format!("{}/v1/chat/completions", rig.url))
+        .json(&json!({
+            "model": "zen/mimo-v2.6-flash-free",
+            "stream": false,
+            "messages": [{"role": "user", "content": "after cooldown"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r3.status(), StatusCode::TOO_MANY_REQUESTS, "{name}");
+    assert_eq!(
+        rig.take_captured().len(),
+        1,
+        "{name}: should retry after cooldown expires"
+    );
 }
 
 #[tokio::test]
@@ -1438,9 +1471,8 @@ impl Rng {
     }
 }
 
-#[tokio::test]
-async fn wired_gateway_matches_pure_functions_across_360_randomized_cases() {
-    let ok_reply: Handler = Arc::new(|uri, _, _| {
+fn success_stream() -> Handler {
+    Arc::new(|uri, _, _| {
         let p = uri.path();
         if p.contains("/anthropic/") {
             let body = [
@@ -1487,8 +1519,10 @@ async fn wired_gateway_matches_pure_functions_across_360_randomized_cases() {
             )
                 .into_response()
         }
-    });
+    })
+}
 
+fn single_endpoint_providers() -> RigConfig {
     // Build single-endpoint Zen/Go/Relay providers so each test case picks exact dest protocol.
     let mut cfg = RigConfig::default();
     cfg.providers.clear();
@@ -1543,6 +1577,234 @@ async fn wired_gateway_matches_pure_functions_across_360_randomized_cases() {
         p.add_key("sk-diff", None).unwrap();
         cfg.providers.push(p);
     }
+    cfg
+}
+
+#[derive(Default)]
+struct Coverage {
+    zen_free_count: usize,
+    neg_paid: usize,
+    neg_go: usize,
+    neg_relay: usize,
+    pairs: HashMap<String, usize>,
+}
+
+struct Destination {
+    provider_id: &'static str,
+    dest: Protocol,
+    raw_model: &'static str,
+    model_name: &'static str,
+    output_limit: Option<u64>,
+    zero_cost: bool,
+    base_path: &'static str,
+}
+
+const FREE_CASES: usize = 240;
+
+fn destination(case: usize, rng: &mut Rng, coverage: &mut Coverage) -> Destination {
+    let is_free_case = case < FREE_CASES;
+    let (provider_id, dest, raw_model, model_name, output_limit, zero_cost, base_path) =
+        if is_free_case {
+            coverage.zen_free_count += 1;
+            let dest = match rng.usize(3) {
+                0 => Chat,
+                1 => Messages,
+                _ => Responses,
+            };
+            let zero_only = rng.coin() && rng.coin();
+            let (m, name, out) = if zero_only {
+                ("alpha-zero", "Alpha Zero", Some(64_000u64))
+            } else {
+                (
+                    "mimo-v2.6-flash-free",
+                    "MiMo V2.6 Flash Free",
+                    Some(32_000u64),
+                )
+            };
+            let (pid, path) = match dest {
+                Chat => ("zen-chat", "/zen/v1/chat/completions"),
+                Messages => ("zen-msg", "/zen/v1/messages"),
+                Responses => ("zen-resp", "/zen/v1/responses"),
+                Gemini => unreachable!(),
+            };
+            (pid, dest, m, name, out, true, path)
+        } else {
+            match case % 3 {
+                0 => {
+                    coverage.neg_paid += 1;
+                    (
+                        "zen-chat",
+                        Chat,
+                        "kimi-k2.6",
+                        "Kimi K2.6",
+                        Some(32_000),
+                        false,
+                        "/zen/v1/chat/completions",
+                    )
+                }
+                1 => {
+                    coverage.neg_go += 1;
+                    (
+                        "go-chat",
+                        Chat,
+                        "mimo-v2.6-flash-free",
+                        "",
+                        None,
+                        false,
+                        "/zen/go/v1/chat/completions",
+                    )
+                }
+                _ => {
+                    coverage.neg_relay += 1;
+                    (
+                        "relay-chat",
+                        Chat,
+                        "mimo-v2.6-flash-free",
+                        "",
+                        None,
+                        false,
+                        "/v1/chat/completions",
+                    )
+                }
+            }
+        };
+    Destination {
+        provider_id,
+        dest,
+        raw_model,
+        model_name,
+        output_limit,
+        zero_cost,
+        base_path,
+    }
+}
+
+fn random_tools(rng: &mut Rng) -> Vec<(String, String, Value)> {
+    // Build tools subset covering exact core, case core, compatible Bash, incompatible Bash, custom.
+    let mut tool_defs: Vec<(String, String, Value)> = Vec::new();
+    if rng.coin() {
+        tool_defs.push(("read".into(), "read file".into(), json!({"type":"object"})));
+    }
+    if rng.coin() {
+        tool_defs.push(("Glob".into(), "find files".into(), json!({"type":"object"})));
+    }
+    if rng.coin() {
+        tool_defs.push(("Bash".into(), "run cmd".into(), bash_schema()));
+    } else if rng.coin() {
+        tool_defs.push((
+                "Bash".into(),
+                "strict bash".into(),
+                json!({"type":"object","properties":{"command":{"type":"string","enum":["ls"]}},"required":["command"]}),
+            ));
+    }
+    if rng.coin() {
+        tool_defs.push((
+            "CustomOne".into(),
+            "first custom tool".into(),
+            json!({"type":"object"}),
+        ));
+    }
+    if rng.coin() {
+        tool_defs.push((
+            "CustomTwo".into(),
+            "second custom tool".into(),
+            json!({"type":"object"}),
+        ));
+    }
+    tool_defs
+}
+
+async fn capture_request(
+    rig: &Rig,
+    src: Protocol,
+    body_bytes: Vec<u8>,
+    hdr_profile: usize,
+    case: usize,
+) -> Captured {
+    let endpoint_path = match src {
+        Chat => "/v1/chat/completions",
+        Messages => "/v1/messages",
+        Responses => "/v1/responses",
+        Gemini => unreachable!(),
+    };
+    let mut req = rig
+        .client
+        .post(format!("{}{endpoint_path}", rig.url))
+        .header("content-type", "application/json")
+        .body(body_bytes);
+    match hdr_profile {
+        0 => {
+            req = req
+                .header("user-agent", "claude-cli/2.1.0 (external, cli)")
+                .header("x-app", "cli")
+                .header("x-stainless-lang", "js");
+        }
+        1 => {
+            req = req
+                .header("user-agent", "codex_cli_rs/0.200.0")
+                .header("originator", "codex_cli_rs");
+        }
+        2 => {
+            req = req.header("user-agent", "opencode/latest/2.4.4/cli");
+        }
+        _ => {}
+    }
+    let resp = req.send().await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "case {case}");
+    let _ = resp.text().await.unwrap();
+    rig.take_captured().pop().unwrap()
+}
+
+fn random_request(src: Protocol, qualified: &str, rng: &mut Rng) -> (Vec<u8>, usize) {
+    let max_tok = [10u64, 512, 16_000, 99_999][rng.usize(4)];
+    let sys_kind = rng.usize(3);
+    let sys_text = match sys_kind {
+        0 => None,
+        1 => Some("You are a helpful coding agent.".to_owned()),
+        _ => Some(format!(
+            "You are an AI agent running in OpenCode, a coding agent harness.\n{}",
+            Environment::default().render()
+        )),
+    };
+
+    let tool_defs = random_tools(rng);
+    let with_history = rng.coin() && !tool_defs.is_empty();
+    let cache_key = rng.coin().then_some("ck-360-test");
+    let choice_mode = rng.usize(4);
+
+    let body_json = ProtocolRequest {
+        model: qualified,
+        max_tokens: max_tok,
+        system: sys_text.as_deref(),
+        tools: &tool_defs,
+        with_history,
+        cache_key,
+        choice_mode,
+    }
+    .build(src);
+    (serde_json::to_vec(&body_json).unwrap(), sys_kind)
+}
+
+fn check_free_headers(cap: &Captured, case: usize) {
+    assert!(cap.header("x-app").is_none(), "case {case} leaked x-app");
+    assert!(
+        cap.header("x-stainless-lang").is_none(),
+        "case {case} leaked stainless"
+    );
+    assert!(
+        cap.header("originator").is_none(),
+        "case {case} leaked originator"
+    );
+    assert_eq!(cap.header("user-agent"), Some("opencode/latest/2.4.4/cli"));
+    assert!(is_real_session(
+        cap.header("x-opencode-session-id").unwrap()
+    ));
+}
+
+#[tokio::test]
+async fn wired_gateway_matches_pure_functions_across_360_randomized_cases() {
+    let ok_reply = success_stream();
+    let cfg = single_endpoint_providers();
     let now = cfg.now;
     let rig = Rig::start(cfg, ok_reply).await;
     let local_date = {
@@ -1555,179 +1817,32 @@ async fn wired_gateway_matches_pure_functions_across_360_randomized_cases() {
     };
 
     let mut rng = Rng(20261226);
-    let mut zen_free_count = 0usize;
-    let mut neg_paid = 0usize;
-    let mut neg_go = 0usize;
-    let mut neg_relay = 0usize;
-    let mut pairs = HashMap::<String, usize>::new();
+    let mut coverage = Coverage::default();
 
     for case in 0..360usize {
-        let is_free_case = case < 240;
+        let is_free_case = case < FREE_CASES;
         let src = match rng.usize(3) {
             0 => Chat,
             1 => Messages,
             _ => Responses,
         };
-        let (provider_id, dest, raw_model, model_name, output_limit, zero_cost, base_path) =
-            if is_free_case {
-                zen_free_count += 1;
-                let dest = match rng.usize(3) {
-                    0 => Chat,
-                    1 => Messages,
-                    _ => Responses,
-                };
-                let zero_only = rng.coin() && rng.coin();
-                let (m, name, out) = if zero_only {
-                    ("alpha-zero", "Alpha Zero", Some(64_000u64))
-                } else {
-                    (
-                        "mimo-v2.6-flash-free",
-                        "MiMo V2.6 Flash Free",
-                        Some(32_000u64),
-                    )
-                };
-                let (pid, path) = match dest {
-                    Chat => ("zen-chat", "/zen/v1/chat/completions"),
-                    Messages => ("zen-msg", "/zen/v1/messages"),
-                    Responses => ("zen-resp", "/zen/v1/responses"),
-                    Gemini => unreachable!(),
-                };
-                (pid, dest, m, name, out, true, path)
-            } else {
-                match case % 3 {
-                    0 => {
-                        neg_paid += 1;
-                        (
-                            "zen-chat",
-                            Chat,
-                            "kimi-k2.6",
-                            "Kimi K2.6",
-                            Some(32_000),
-                            false,
-                            "/zen/v1/chat/completions",
-                        )
-                    }
-                    1 => {
-                        neg_go += 1;
-                        (
-                            "go-chat",
-                            Chat,
-                            "mimo-v2.6-flash-free",
-                            "",
-                            None,
-                            false,
-                            "/zen/go/v1/chat/completions",
-                        )
-                    }
-                    _ => {
-                        neg_relay += 1;
-                        (
-                            "relay-chat",
-                            Chat,
-                            "mimo-v2.6-flash-free",
-                            "",
-                            None,
-                            false,
-                            "/v1/chat/completions",
-                        )
-                    }
-                }
-            };
-        *pairs.entry(format!("{src:?}->{dest:?}")).or_default() += 1;
+        let Destination {
+            provider_id,
+            dest,
+            raw_model,
+            model_name,
+            output_limit,
+            zero_cost,
+            base_path,
+        } = destination(case, &mut rng, &mut coverage);
+        *coverage
+            .pairs
+            .entry(format!("{src:?}->{dest:?}"))
+            .or_default() += 1;
 
         let qualified = format!("{provider_id}/{raw_model}");
-        let max_tok = [10u64, 512, 16_000, 99_999][rng.usize(4)];
-        let sys_kind = rng.usize(3);
-        let sys_text = match sys_kind {
-            0 => None,
-            1 => Some("You are a helpful coding agent.".to_owned()),
-            _ => Some(format!(
-                "You are an AI agent running in OpenCode, a coding agent harness.\n{}",
-                Environment::default().render()
-            )),
-        };
-
-        // Build tools subset covering exact core, case core, compatible Bash, incompatible Bash, custom.
-        let mut tool_defs: Vec<(String, String, Value)> = Vec::new();
-        if rng.coin() {
-            tool_defs.push(("read".into(), "read file".into(), json!({"type":"object"})));
-        }
-        if rng.coin() {
-            tool_defs.push(("Glob".into(), "find files".into(), json!({"type":"object"})));
-        }
-        if rng.coin() {
-            tool_defs.push(("Bash".into(), "run cmd".into(), bash_schema()));
-        } else if rng.coin() {
-            tool_defs.push((
-                "Bash".into(),
-                "strict bash".into(),
-                json!({"type":"object","properties":{"command":{"type":"string","enum":["ls"]}},"required":["command"]}),
-            ));
-        }
-        if rng.coin() {
-            tool_defs.push((
-                "CustomOne".into(),
-                "first custom tool".into(),
-                json!({"type":"object"}),
-            ));
-        }
-        if rng.coin() {
-            tool_defs.push((
-                "CustomTwo".into(),
-                "second custom tool".into(),
-                json!({"type":"object"}),
-            ));
-        }
-        let with_history = rng.coin() && !tool_defs.is_empty();
-        let cache_key = rng.coin().then_some("ck-360-test");
-        let choice_mode = rng.usize(4);
-
-        let body_json = build_protocol_request(
-            src,
-            &qualified,
-            max_tok,
-            sys_text.as_deref(),
-            &tool_defs,
-            with_history,
-            cache_key,
-            choice_mode,
-        );
-        let body_bytes = serde_json::to_vec(&body_json).unwrap();
-        let (endpoint_path, hdr_profile) = (
-            match src {
-                Chat => "/v1/chat/completions",
-                Messages => "/v1/messages",
-                Responses => "/v1/responses",
-                Gemini => unreachable!(),
-            },
-            rng.usize(4),
-        );
-        let mut req = rig
-            .client
-            .post(format!("{}{endpoint_path}", rig.url))
-            .header("content-type", "application/json")
-            .body(body_bytes.clone());
-        match hdr_profile {
-            0 => {
-                req = req
-                    .header("user-agent", "claude-cli/2.1.0 (external, cli)")
-                    .header("x-app", "cli")
-                    .header("x-stainless-lang", "js");
-            }
-            1 => {
-                req = req
-                    .header("user-agent", "codex_cli_rs/0.200.0")
-                    .header("originator", "codex_cli_rs");
-            }
-            2 => {
-                req = req.header("user-agent", "opencode/latest/2.4.4/cli");
-            }
-            _ => {}
-        }
-        let resp = req.send().await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK, "case {case}");
-        let _ = resp.text().await.unwrap();
-        let cap = rig.take_captured().pop().unwrap();
+        let (body_bytes, sys_kind) = random_request(src, &qualified, &mut rng);
+        let cap = capture_request(&rig, src, body_bytes.clone(), rng.usize(4), case).await;
 
         if is_free_case {
             let rules = Rules::new("opencode.ai", "opencode", raw_model);
@@ -1748,19 +1863,7 @@ async fn wired_gateway_matches_pure_functions_across_360_randomized_cases() {
                 cap.raw_body, want_bytes,
                 "case {case} ({src:?}->{dest:?} model={raw_model}) wired bytes differ from pure function"
             );
-            assert!(cap.header("x-app").is_none(), "case {case} leaked x-app");
-            assert!(
-                cap.header("x-stainless-lang").is_none(),
-                "case {case} leaked stainless"
-            );
-            assert!(
-                cap.header("originator").is_none(),
-                "case {case} leaked originator"
-            );
-            assert_eq!(cap.header("user-agent"), Some("opencode/latest/2.4.4/cli"));
-            assert!(is_real_session(
-                cap.header("x-opencode-session-id").unwrap()
-            ));
+            check_free_headers(&cap, case);
         } else {
             assert!(
                 !cap.path.starts_with("/inference/"),
@@ -1776,131 +1879,176 @@ async fn wired_gateway_matches_pure_functions_across_360_randomized_cases() {
         }
     }
 
+    let Coverage {
+        zen_free_count,
+        neg_paid,
+        neg_go,
+        neg_relay,
+        pairs,
+    } = coverage;
     assert_eq!(zen_free_count, 240);
     assert_eq!(neg_paid + neg_go + neg_relay, 120);
     assert!(pairs.len() >= 9);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_protocol_request(
-    src: Protocol,
-    model: &str,
+struct ProtocolRequest<'a> {
+    model: &'a str,
     max_tokens: u64,
-    system: Option<&str>,
-    tools: &[(String, String, Value)],
+    system: Option<&'a str>,
+    tools: &'a [(String, String, Value)],
     with_history: bool,
-    cache_key: Option<&str>,
+    cache_key: Option<&'a str>,
     choice_mode: usize,
-) -> Value {
-    let first_tool = tools.first().map(|(n, _, _)| n.as_str());
-    match src {
-        Chat => {
-            let mut msgs = Vec::new();
-            if let Some(s) = system {
-                msgs.push(json!({"role": "system", "content": s}));
-            }
-            msgs.push(json!({"role": "user", "content": "hello"}));
-            if with_history && let Some(name) = first_tool {
-                let args = if name == "Bash" {
-                    r#"{"command":"ls","description":"list","run_in_background":true}"#
-                } else {
-                    r#"{"x":1}"#
-                };
-                msgs.push(json!({"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":name,"arguments":args}}]}));
-                msgs.push(json!({"role":"tool","tool_call_id":"c1","content":"done"}));
-                msgs.push(json!({"role":"user","content":"next"}));
-            }
-            let mut body =
-                json!({"model": model, "stream": true, "max_tokens": max_tokens, "messages": msgs});
-            if let Some(k) = cache_key {
-                body["prompt_cache_key"] = k.into();
-            }
-            if !tools.is_empty() {
-                body["tools"] = Value::Array(
-                    tools
-                        .iter()
-                        .map(|(n, d, s)| json!({"type":"function","function":{"name":n,"description":d,"parameters":s}}))
-                        .collect(),
-                );
-                body["tool_choice"] = match choice_mode {
-                    0 => json!("auto"),
-                    1 => json!("none"),
-                    2 => json!("required"),
-                    _ => json!({"type":"function","function":{"name":first_tool.unwrap()}}),
-                };
-            }
-            body
+}
+
+impl ProtocolRequest<'_> {
+    fn build(self, src: Protocol) -> Value {
+        match src {
+            Chat => self.chat(),
+            Messages => self.messages(),
+            Responses => self.responses(),
+            Gemini => unreachable!(),
         }
-        Messages => {
-            let mut msgs = vec![json!({"role": "user", "content": "hello"})];
-            if with_history && let Some(name) = first_tool {
-                let input = if name == "Bash" {
-                    json!({"command":"ls","description":"list","run_in_background":true})
-                } else {
-                    json!({"x":1})
-                };
-                msgs.push(json!({"role":"assistant","content":[{"type":"tool_use","id":"tu1","name":name,"input":input}]}));
-                msgs.push(json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"done"}]}));
-            }
-            let mut body =
-                json!({"model": model, "stream": true, "max_tokens": max_tokens, "messages": msgs});
-            if let Some(s) = system {
-                body["system"] = s.into();
-            }
-            if !tools.is_empty() {
-                body["tools"] = Value::Array(
-                    tools
-                        .iter()
-                        .map(|(n, d, s)| json!({"name":n,"description":d,"input_schema":s}))
-                        .collect(),
-                );
-                body["tool_choice"] = match choice_mode {
-                    0 => json!({"type":"auto"}),
-                    1 => json!({"type":"none"}),
-                    2 => json!({"type":"any"}),
-                    _ => json!({"type":"tool","name":first_tool.unwrap()}),
-                };
-            }
-            body
+    }
+
+    fn chat(self) -> Value {
+        let Self {
+            model,
+            max_tokens,
+            system,
+            tools,
+            with_history,
+            cache_key,
+            choice_mode,
+            ..
+        } = self;
+        let first_tool = tools.first().map(|(n, _, _)| n.as_str());
+        let mut msgs = Vec::new();
+        if let Some(s) = system {
+            msgs.push(json!({"role": "system", "content": s}));
         }
-        Responses => {
-            let mut input = vec![json!({"type": "message", "role": "user", "content": "hello"})];
-            if with_history && let Some(name) = first_tool {
-                let args = if name == "Bash" {
-                    r#"{"command":"ls","description":"list","run_in_background":true}"#
-                } else {
-                    r#"{"x":1}"#
-                };
-                input.push(
-                    json!({"type":"function_call","call_id":"fc1","name":name,"arguments":args}),
-                );
-                input.push(json!({"type":"function_call_output","call_id":"fc1","output":"done"}));
-                input.push(json!({"type":"message","role":"user","content":"next"}));
-            }
-            let mut body = json!({"model": model, "stream": true, "max_output_tokens": max_tokens, "input": input});
-            if let Some(s) = system {
-                body["instructions"] = s.into();
-            }
-            if let Some(k) = cache_key {
-                body["prompt_cache_key"] = k.into();
-            }
-            if !tools.is_empty() {
-                body["tools"] = Value::Array(
-                    tools
-                        .iter()
-                        .map(|(n, d, s)| json!({"type":"function","name":n,"description":d,"parameters":s}))
-                        .collect(),
-                );
-                body["tool_choice"] = match choice_mode {
-                    0 => json!("auto"),
-                    1 => json!("none"),
-                    2 => json!("required"),
-                    _ => json!({"type":"function","name":first_tool.unwrap()}),
-                };
-            }
-            body
+        msgs.push(json!({"role": "user", "content": "hello"}));
+        if with_history && let Some(name) = first_tool {
+            let args = if name == "Bash" {
+                r#"{"command":"ls","description":"list","run_in_background":true}"#
+            } else {
+                r#"{"x":1}"#
+            };
+            msgs.push(json!({"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":name,"arguments":args}}]}));
+            msgs.push(json!({"role":"tool","tool_call_id":"c1","content":"done"}));
+            msgs.push(json!({"role":"user","content":"next"}));
         }
-        Gemini => unreachable!(),
+        let mut body =
+            json!({"model": model, "stream": true, "max_tokens": max_tokens, "messages": msgs});
+        if let Some(k) = cache_key {
+            body["prompt_cache_key"] = k.into();
+        }
+        if !tools.is_empty() {
+            body["tools"] = Value::Array(
+                tools
+                    .iter()
+                    .map(|(n, d, s)| json!({"type":"function","function":{"name":n,"description":d,"parameters":s}}))
+                    .collect(),
+            );
+            body["tool_choice"] = match choice_mode {
+                0 => json!("auto"),
+                1 => json!("none"),
+                2 => json!("required"),
+                _ => json!({"type":"function","function":{"name":first_tool.unwrap()}}),
+            };
+        }
+        body
+    }
+
+    fn messages(self) -> Value {
+        let Self {
+            model,
+            max_tokens,
+            system,
+            tools,
+            with_history,
+            choice_mode,
+            ..
+        } = self;
+        let first_tool = tools.first().map(|(n, _, _)| n.as_str());
+        let mut msgs = vec![json!({"role": "user", "content": "hello"})];
+        if with_history && let Some(name) = first_tool {
+            let input = if name == "Bash" {
+                json!({"command":"ls","description":"list","run_in_background":true})
+            } else {
+                json!({"x":1})
+            };
+            msgs.push(json!({"role":"assistant","content":[{"type":"tool_use","id":"tu1","name":name,"input":input}]}));
+            msgs.push(json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"done"}]}));
+        }
+        let mut body =
+            json!({"model": model, "stream": true, "max_tokens": max_tokens, "messages": msgs});
+        if let Some(s) = system {
+            body["system"] = s.into();
+        }
+        if !tools.is_empty() {
+            body["tools"] = Value::Array(
+                tools
+                    .iter()
+                    .map(|(n, d, s)| json!({"name":n,"description":d,"input_schema":s}))
+                    .collect(),
+            );
+            body["tool_choice"] = match choice_mode {
+                0 => json!({"type":"auto"}),
+                1 => json!({"type":"none"}),
+                2 => json!({"type":"any"}),
+                _ => json!({"type":"tool","name":first_tool.unwrap()}),
+            };
+        }
+        body
+    }
+
+    fn responses(self) -> Value {
+        let Self {
+            model,
+            max_tokens,
+            system,
+            tools,
+            with_history,
+            cache_key,
+            choice_mode,
+            ..
+        } = self;
+        let first_tool = tools.first().map(|(n, _, _)| n.as_str());
+        let mut input = vec![json!({"type": "message", "role": "user", "content": "hello"})];
+        if with_history && let Some(name) = first_tool {
+            let args = if name == "Bash" {
+                r#"{"command":"ls","description":"list","run_in_background":true}"#
+            } else {
+                r#"{"x":1}"#
+            };
+            input
+                .push(json!({"type":"function_call","call_id":"fc1","name":name,"arguments":args}));
+            input.push(json!({"type":"function_call_output","call_id":"fc1","output":"done"}));
+            input.push(json!({"type":"message","role":"user","content":"next"}));
+        }
+        let mut body = json!({"model": model, "stream": true, "max_output_tokens": max_tokens, "input": input});
+        if let Some(s) = system {
+            body["instructions"] = s.into();
+        }
+        if let Some(k) = cache_key {
+            body["prompt_cache_key"] = k.into();
+        }
+        if !tools.is_empty() {
+            body["tools"] = Value::Array(
+                tools
+                    .iter()
+                    .map(|(n, d, s)| json!({"type":"function","name":n,"description":d,"parameters":s}))
+                    .collect(),
+            );
+            body["tool_choice"] = match choice_mode {
+                0 => json!("auto"),
+                1 => json!("none"),
+                2 => json!("required"),
+                _ => json!({"type":"function","name":first_tool.unwrap()}),
+            };
+        }
+        body
     }
 }
 
