@@ -57,6 +57,40 @@ async fn queued_zstd() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn queued_wires_leave_space() {
+    let room = Room::new(MIB, 4 * MIB);
+    let reader = Reader::new(room.clone(), LIMIT);
+    let first = room.take(MIB).await.unwrap();
+    let mut waiters = Vec::new();
+    for _ in 0..4 {
+        let reader = reader.clone();
+        let mut future = Box::pin(async move {
+            reader
+                .read(&mut HeaderMap::new(), Body::from(vec![1; MIB]))
+                .await
+        });
+        match poll!(&mut future) {
+            std::task::Poll::Pending => waiters.push(future),
+            std::task::Poll::Ready(result) => assert_eq!(result, Err(Error::Full)),
+        }
+    }
+    assert_eq!(room.usage(), (MIB, 3 * MIB, 3));
+    let tiny = reader
+        .read(&mut HeaderMap::new(), Body::from(vec![3; MIB - 1]))
+        .await
+        .unwrap();
+    assert_eq!(tiny.len(), MIB - 1);
+    drop((first, waiters, tiny));
+    assert_eq!(room.usage(), (0, 0, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_unknown_zstd() {
+    let wire = zstd::stream::encode_all(&vec![7; 2 * MIB][..], 3).unwrap();
+    crowded(Room::for_memory(2048 * MIB), "zstd", wire).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn queued_gzip() {
     // Scale down the hard cap to expose the same problem with three waiters.
     crowded(Room::new(MIB, 5 * MIB), "gzip", gzip(&vec![7; 2 * MIB])).await;

@@ -20,6 +20,9 @@ struct State {
     queue: VecDeque<Arc<Notify>>,
 }
 impl State {
+    fn fits(&self, soft: usize, bytes: usize) -> bool {
+        self.held == 0 || bytes <= soft.saturating_sub(self.held)
+    }
     fn wake(&self) {
         if let Some(next) = self.queue.front() {
             next.notify_one();
@@ -70,7 +73,7 @@ impl Room {
         if bytes > self.hard {
             return Err(Error::Full);
         }
-        let mut waiter = Waiter::join(self)?;
+        let mut waiter = Waiter::join(self, bytes)?;
         timeout(WAIT, async {
             while !waiter.admit(bytes) {
                 waiter.signal.notified().await;
@@ -102,9 +105,12 @@ struct Waiter<'a> {
     queued: bool,
 }
 impl<'a> Waiter<'a> {
-    fn join(room: &'a Room) -> Result<Self, Error> {
+    fn join(room: &'a Room, bytes: usize) -> Result<Self, Error> {
         let mut state = room.lock();
-        if state.queue.len() >= MAX_WAITERS {
+        // Queued wire copies alone must not consume the last small-body slot.
+        let waiting = !state.queue.is_empty() || !state.fits(room.soft, bytes);
+        if state.queue.len() >= MAX_WAITERS || (waiting && room.hard - state.allocated < THRESHOLD)
+        {
             return Err(Error::Full);
         }
         let signal = Arc::new(Notify::new());
@@ -121,7 +127,7 @@ impl<'a> Waiter<'a> {
             .queue
             .front()
             .is_some_and(|s| Arc::ptr_eq(s, &self.signal))
-            || (state.held != 0 && n > self.room.soft.saturating_sub(state.held))
+            || !state.fits(self.room.soft, n)
         {
             return false;
         }
@@ -154,10 +160,7 @@ impl Lease {
             return Ok(true);
         }
         let mut state = self.room.lock();
-        if self.size == 0
-            && (!state.queue.is_empty()
-                || (state.held != 0 && size > self.room.soft.saturating_sub(state.held)))
-        {
+        if self.size == 0 && (!state.queue.is_empty() || !state.fits(self.room.soft, size)) {
             return Ok(false);
         }
         let total = state
