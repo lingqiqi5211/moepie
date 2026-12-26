@@ -1,12 +1,12 @@
 //! Only this test executable can be the child. Its launch environment is
 //! cleared, its host is fake, and it binds loopback port zero. No vendor IO.
+#[path = "cli/resume.rs"]
+mod resume;
 #[cfg(unix)]
 #[path = "cli/signals.rs"]
 mod signal_tests;
 #[path = "migrate/support.rs"]
 mod support;
-#[path = "cli/resume.rs"]
-mod resume;
 use moepie_cli::{
     Command,
     args::Tls,

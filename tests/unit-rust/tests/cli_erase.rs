@@ -19,6 +19,12 @@ fn lease_and_sibling_lock_prevent_cleanup() {
         let lease = fs::File::create(dir.join("run-test")).unwrap();
         let paths = [root.to_owned()];
         lease.lock().unwrap();
+        assert!(system.leased(&system.paths.home).is_err());
+        assert!(
+            system
+                .exclusive(&system.paths.home, &paths, Duration::ZERO)
+                .is_err()
+        );
         assert!(system.leased(root).unwrap());
         assert!(system.exclusive(root, &paths, Duration::ZERO).is_err());
         drop(lease);
@@ -90,7 +96,10 @@ fn absent_stays_absent_and_empty_is_removed() {
         erase(system, root);
         assert!(!system.paths.config.exists());
         fs::create_dir_all(root).unwrap();
-        erase(system, root);
+        let paths = [root.to_owned()];
+        let cleanup = system.exclusive(root, &paths, Duration::ZERO).unwrap();
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+        cleanup().unwrap();
         assert!(!root.exists());
     });
 }

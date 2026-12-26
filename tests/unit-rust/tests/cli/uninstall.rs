@@ -23,6 +23,26 @@ fn no_confirmation_before_foreground_check_and_no_changes_before_lock() {
 }
 
 #[test]
+fn old_service_has_an_actionable_restart_on_timeout() {
+    for os in [Os::Linux, Os::Mac] {
+        fixture(os, |user, ops| {
+            let file = daemon::file(user, "magpie");
+            ops.write(&file, "old", Mode::Private).unwrap();
+            ops.skip.set("exclusive");
+            let error = uninstall::run(user, &user.paths.home, |_| Ok(true))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(if os == Os::Mac {
+                "launchctl bootstrap"
+            } else {
+                "systemctl --user start magpie.service"
+            }));
+            assert_eq!(ops.entry(&file), "old");
+        });
+    }
+}
+
+#[test]
 fn own_service_waits_for_release_before_any_cleanup() {
     for os in [Os::Linux, Os::Mac] {
         fixture(os, |u, ops| {

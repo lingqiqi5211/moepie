@@ -47,6 +47,26 @@ fn incomplete_first_launch_resumes_without_replacing_existing_bytes() {
 }
 
 #[test]
+fn an_existing_public_log_is_never_truncated_by_a_retry() {
+    let (_temp, mut env) = support::sandbox("standard");
+    env.config = env.home.join("fresh");
+    let root = env.data_root().unwrap();
+    let host = Control::default();
+    let app = install(&env, &host);
+    drop(app.open().unwrap());
+    let marker = root.join(".moepie-runtime/initializing");
+    fs::create_dir(&marker).unwrap();
+    assert!(app.open().is_err());
+    fs::remove_dir(&marker).unwrap();
+    fs::write(&marker, b"").unwrap();
+    fs::write(root.join("usage.jsonl"), b"kept").unwrap();
+    fs::remove_file(root.join("v2/usage.jsonl")).unwrap();
+    drop(app.open().unwrap());
+    assert_eq!(fs::read(root.join("v2/usage.jsonl")).unwrap(), b"kept");
+    assert!(!marker.exists());
+}
+
+#[test]
 fn interrupted_initialization_retries_after_each_storage_checkpoint() {
     let (_tmp, mut env) = support::sandbox("standard");
     env.config = env.home.join("fresh");
