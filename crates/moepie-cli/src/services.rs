@@ -96,6 +96,22 @@ impl User<'_> {
         }
         Ok(())
     }
+    /// Login programs generally start without the invoking shell's XDG overrides.
+    /// Services explicitly carry XDG_CONFIG_HOME when installed with one.
+    pub fn login_notice(&self, xdg: Option<&str>) -> io::Result<String> {
+        let mut env = self.paths.environment().map_err(io::Error::other)?;
+        env.config = crate::config_home(&env.home, xdg.map(Into::into));
+        env.docker = None;
+        let chosen = env.data_root().map_err(io::Error::other)?;
+        if self.root == chosen {
+            return Ok(String::new());
+        }
+        Ok(format!(
+            "Warning: startup would select {} instead of {}. Check XDG_CONFIG_HOME in the login environment.\n",
+            chosen.display(),
+            self.root.display()
+        ))
+    }
     pub fn executable(&self) -> io::Result<&str> {
         self.validate()?;
         let p = self.paths;

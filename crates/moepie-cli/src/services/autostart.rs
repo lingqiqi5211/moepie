@@ -115,7 +115,10 @@ pub fn run(user: &User<'_>, action: Option<Switch>) -> io::Result<String> {
     let mut out = String::new();
     if let Some(switch) = action {
         match switch {
-            Switch::On => enable(user)?,
+            Switch::On => {
+                out.push_str(&user.login_notice(None)?);
+                enable(user)?;
+            }
             Switch::Off => remove(user, CURRENT)?,
         }
         remove(user, OLD).map_err(|_| {

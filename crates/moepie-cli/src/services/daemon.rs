@@ -297,16 +297,17 @@ pub fn run(user: &User<'_>, action: Daemon, env: Vars) -> io::Result<String> {
             "The web page is not available in this build.",
         ));
     }
+    let mut result = String::new();
     if let Daemon::Install(ref opts) = action {
         if opts.web || opts.page.addr.is_some() || opts.page.lan {
             return Err(io::Error::other(
                 "The web page is not available in this build.",
             ));
         }
+        result.push_str(&user.login_notice(env.get("XDG_CONFIG_HOME").map(String::as_str))?);
         install(user, opts.clone(), env)?;
     }
     let both = matches!(action, Daemon::Status | Daemon::Stop | Daemon::Uninstall);
-    let mut result = String::new();
     for name in NAMES {
         if !both && name != CURRENT {
             continue;

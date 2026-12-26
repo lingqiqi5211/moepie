@@ -259,6 +259,29 @@ fn unsupported_host_and_service_manager_failures_do_not_install() {
 }
 
 #[test]
+fn login_selection_compares_the_directory_and_captured_config() {
+    fixture(Os::Linux, |u, ops| {
+        let on = autostart::run(u, Some(Switch::On)).unwrap();
+        assert!(on.contains("Warning:") && on.contains("XDG_CONFIG_HOME"));
+        assert!(on.contains(u.root.to_str().unwrap()));
+        assert!(on.contains(u.paths.home.join(".config/moepie").to_str().unwrap()));
+        autostart::run(u, Some(Switch::Off)).unwrap();
+        let env = BTreeMap::from([(
+            "XDG_CONFIG_HOME".into(),
+            u.paths.config.display().to_string(),
+        )]);
+        let same = daemon::run(u, action("install"), env).unwrap();
+        assert!(!same.contains("Warning:"));
+        assert!(
+            ops.entry(&daemon::file(u, "moepie"))
+                .contains("XDG_CONFIG_HOME=")
+        );
+        let other = daemon::run(u, action("install"), Default::default()).unwrap();
+        assert!(other.contains("Warning:") && other.contains("XDG_CONFIG_HOME"));
+    });
+}
+
+#[test]
 fn startup_records_on_four_platforms() {
     for os in [Os::Linux, Os::Mac, Os::Windows, Os::Android] {
         fixture(os, |user, ops| {
