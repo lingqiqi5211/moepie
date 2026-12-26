@@ -36,6 +36,7 @@ pub struct SessionKey {
 }
 
 /// Raw ancestry is request-local. Do not log or serialize this structure.
+#[derive(Clone)]
 pub struct Session {
     /// Bounded caller session for accounting and trace lookups only.
     pub id: String,
@@ -51,7 +52,8 @@ pub struct Session {
     pub turn_id: String,
     pub thread_id: String,
     pub installation_id: String,
-    seal_parent: Option<[u8; 32]>,
+    seal_parent: Option<String>,
+    seal_scope: Option<String>,
     rule_conversation: [u8; 32],
     conversation: [u8; 32],
     words: [u8; 32],
@@ -124,7 +126,8 @@ impl Session {
             .into_iter()
             .find(|id| !id.is_empty());
         Self {
-            seal_parent: parent.map(|id| digest(&[b"native", id.as_bytes()])),
+            seal_parent: parent.map(str::to_owned),
+            seal_scope: None,
             turn,
             words,
             id: id.to_owned(),
@@ -143,15 +146,30 @@ impl Session {
         }
     }
 
-    // A Codex task can name its parent without a thread_source. Keep this
-    // evidence separate from display ancestry and ordinary request routing.
+    /// A Codex task can name its parent without declaring a subagent.
+    /// Keep this request-local lookup separate from display ancestry.
+    pub fn seal_parent_id(&self) -> Option<&str> {
+        self.seal_parent.as_deref()
+    }
+
+    /// During Evidence::answers, match this route as well as the caller key.
+    pub fn seal_scope(&self) -> Option<&str> {
+        self.seal_scope.as_deref()
+    }
+
+    pub(crate) fn for_answers(&self, scope: String) -> Self {
+        Self {
+            seal_scope: Some(scope),
+            ..self.clone()
+        }
+    }
     pub(crate) fn seal_keys(&self, key_id: &str, scope: &str) -> impl Iterator<Item = SessionKey> {
         let mut current = self.key(key_id, scope);
         current.conversation = current.lead.take().unwrap_or(current.conversation);
-        self.seal_parent
+        self.seal_parent_id()
             .into_iter()
-            .map(move |conversation| SessionKey {
-                conversation,
+            .map(move |parent| SessionKey {
+                conversation: digest(&[b"native", parent.as_bytes()]),
                 ..current
             })
             .chain(std::iter::once(current))

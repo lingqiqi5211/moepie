@@ -88,9 +88,13 @@ pub(super) fn providers(case: &str, ps: &mut [ProviderSettings]) {
     }
     if case == "lead" {
         ps[1].endpoints.responses = ps[1].endpoints.chat.take();
+        ps[1].models.extend(["solo".into(), "local".into()]);
     }
 }
 pub(super) fn preferences(case: &str, p: &mut moepie_core::catalog::Preferences) {
+    if case == "lead" {
+        p.model_ids.insert("b/local".into(), "vendor-name".into());
+    }
     if case == "alias" {
         p.model_ids.insert("a/m".into(), "original".into());
     }
@@ -339,6 +343,89 @@ async fn task(model: &str, meta: bool) {
     assert_eq!(r.keys(), ["b1", "b1"]);
     assert!(r.seen.lock().unwrap()[1].1.to_string().contains("gAAAAABc"));
     r.gateway.services().shutdown().await.unwrap();
+}
+#[tokio::test]
+async fn bare_parent() {
+    task("solo", false).await;
+}
+#[tokio::test]
+async fn alias_parent() {
+    task("local", true).await;
+}
+
+async fn child(r: &Rig, model: &str, metadata: Option<&str>, header: &str) -> StatusCode {
+    let mut body = sealed("TASK");
+    body["model"] = model.into();
+    if let Some(id) = metadata {
+        body["client_metadata"] = json!({"parent_thread_id":id});
+    }
+    let res = r
+        .client
+        .post(format!("{}/v1/responses", r.url))
+        .header("session_id", "child")
+        .header("x-codex-parent-thread-id", header)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let status = res.status();
+    let text = res.text().await.unwrap();
+    if status.is_success() {
+        assert!(text.contains("response.completed"), "{text}");
+    }
+    status
+}
+
+#[tokio::test]
+async fn affinity_parent_stays_on_one_key_and_group() {
+    let mut a = AccountRig::new("gemini", "lead").await;
+    let r = &mut a.rig;
+    let (keys, owner) = r.credential([]);
+    let other = keys.add("other", NewKey::Generated).unwrap();
+    let url = r.keyed_url(keys.clone(), &owner).await;
+    let lead = r
+        .client
+        .post(format!("{url}/v1/responses"))
+        .header("session_id", "main")
+        .json(&json!({"model":"ruled","stream":true,"input":"hello"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(lead.text().await.unwrap().contains("response.completed"));
+    r.url = r.keyed_url(keys, &other).await;
+    assert_eq!(child(r, "ruled", None, "main").await, 400);
+    r.url = url;
+    assert_eq!(child(r, "keep", None, "main").await, 400);
+    assert_eq!(child(r, "ruled", None, "main").await, 200);
+    assert_eq!(r.keys(), ["b1", "b1"]);
+    r.gateway.services().shutdown().await.unwrap();
+}
+
+async fn logged_parent(meta: Option<&str>, header: &str) {
+    let mut a = AccountRig::new("gemini", "lead").await;
+    let r = &mut a.rig;
+    let (keys, owner) = r.credential([]);
+    let other = keys.add("other", NewKey::Generated).unwrap();
+    *a.host.logged.lock().unwrap() =
+        Some((owner.key.id.clone(), "group/ruled".into(), "main".into()));
+    r.url = r.keyed_url(keys.clone(), &other).await;
+    assert_eq!(child(r, "ruled", meta, header).await, 400);
+    r.url = r.keyed_url(keys, &owner).await;
+    assert_eq!(child(r, "keep", meta, header).await, 400);
+    assert_eq!(child(r, "ruled", Some("other"), "main").await, 400);
+    assert!(r.keys().is_empty());
+    assert_eq!(child(r, "ruled", meta, header).await, 200);
+    assert_eq!(r.keys(), ["b1"]);
+    assert!(r.seen.lock().unwrap()[0].1.to_string().contains("gAAAAABc"));
+    r.gateway.services().shutdown().await.unwrap();
+}
+#[tokio::test]
+async fn logged_parent_from_header() {
+    logged_parent(None, "main").await;
+}
+#[tokio::test]
+async fn logged_parent_metadata_precedes_header() {
+    logged_parent(Some("main"), "other").await;
 }
 #[tokio::test]
 async fn metadata_parent() {

@@ -53,11 +53,21 @@ struct Host {
     refreshed: Mutex<Vec<String>>,
     checkpoints: Mutex<Vec<(String, DigestKey, Writer)>>,
     observations: Mutex<Vec<(String, u32)>>,
+    logged: Mutex<Option<(String, String, String)>>,
     fail_next_read: std::sync::atomic::AtomicBool,
 }
 use moepie_gateway::codex::seals::{DigestKey, Writer};
 impl moepie_gateway::codex::host::Evidence for Host {
-    fn answers(&self, _: &str, _: &moepie_gateway::session::Session) -> Vec<String> {
+    fn answers(&self, key: &str, session: &moepie_gateway::session::Session) -> Vec<String> {
+        let logged = self.logged.lock().unwrap();
+        if let Some((owner, scope, parent)) = logged.as_ref()
+            && owner == key
+            && session.seal_scope() == Some(scope.as_str())
+            && session.seal_parent_id() == Some(parent.as_str())
+        {
+            assert!(session.subagent_parent.is_none());
+            return vec!["b".into()];
+        }
         Vec::new()
     }
     fn writer(&self, scope: &str, digest: DigestKey) -> Option<Writer> {

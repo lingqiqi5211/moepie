@@ -112,14 +112,17 @@ impl Request {
         let key = &self.row.caller_key_id;
         let mut answers = Vec::new();
         if codex::has_sealed_agent(ask.body) {
-            let scope = self
-                .frame
-                .generation
-                .groups
-                .find(&self.budget_model)
-                .map(|(group, _)| format!("group/{}", group.id));
-            let scope = scope.as_deref().unwrap_or(&self.budget_model);
-            for id in self.session.seal_keys(key, scope) {
+            // Match plan::filtered's group or direct member ID, including
+            // local aliases. A direct client relay may be outside the directory.
+            let groups = &self.frame.generation.groups;
+            let scope = if let Some((group, _)) = groups.find(&self.budget_model) {
+                format!("group/{}", group.id)
+            } else if let Some((provider, model)) = groups.resolve(&self.budget_model) {
+                format!("{provider}/{model}")
+            } else {
+                self.budget_model.clone()
+            };
+            for id in self.session.seal_keys(key, &scope) {
                 if let Some(a) = self
                     .g
                     .services()
@@ -138,7 +141,7 @@ impl Request {
             if !seals::readable(&rows, &answers)
                 && let Some(h) = host
             {
-                answers.extend(h.answers(key, &self.session));
+                answers.extend(h.answers(key, &self.session.for_answers(scope)));
             }
         }
         let (compact, input) = self.compact_input(ask, &rows)?;
