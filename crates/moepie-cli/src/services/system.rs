@@ -1,0 +1,219 @@
+//! Only accessed by the installed binary. Program names, registry operations
+//! and command arguments are separate from all user-supplied values.
+use super::{Actions, Mode, Registry, Reply};
+use crate::{
+    Paths, serve,
+    startup::{Console, Installation},
+};
+use moepie_core::{fs_store, migrate::SystemHost, proc::Command};
+use std::{
+    fs, io,
+    path::{Component, Path, PathBuf},
+    time::Duration,
+};
+
+pub struct System<'a> {
+    pub paths: &'a Paths,
+}
+
+fn check(path: &Path) -> io::Result<()> {
+    let invalid = || io::Error::other("unsafe service or removal path");
+    if !path.is_absolute()
+        || path.file_name().is_none()
+        || path.components().any(|p| p == Component::ParentDir)
+    {
+        return Err(invalid());
+    }
+    for part in path.ancestors() {
+        match fs::symlink_metadata(part) {
+            Ok(meta) => {
+                if meta.is_symlink() {
+                    return Err(invalid());
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    if meta.file_attributes() & 0x400 != 0 {
+                        return Err(invalid());
+                    }
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+fn execute(tool: Command) -> io::Result<Reply> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let result = rt.block_on(tool.output(Duration::from_secs(30)))?;
+    Ok(Reply {
+        success: result.status.success(),
+        text: String::from_utf8(result.stdout).map_err(io::Error::other)?,
+    })
+}
+
+impl Actions for System<'_> {
+    fn read(&self, path: &Path) -> io::Result<Option<String>> {
+        check(path)?;
+        fs_store::read(path)?
+            .map(|v| String::from_utf8(v).map_err(io::Error::other))
+            .transpose()
+    }
+    fn executable(&self, path: &Path) -> io::Result<bool> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            Ok(fs::metadata(path)?.permissions().mode() & 0o111 != 0)
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(path.is_file())
+        }
+    }
+    fn directory(&self, path: &Path) -> io::Result<()> {
+        check(path)?;
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.recursive(true).create(path)
+    }
+    fn write(&self, path: &Path, text: &str, mode: Mode) -> io::Result<()> {
+        check(path)?;
+        self.directory(path.parent().ok_or_else(|| io::Error::other("no parent"))?)?;
+        fs_store::write_atomic(path, text.as_bytes(), fs_store::Access::Private)?;
+        if mode == Mode::Executable {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+            }
+        }
+        Ok(())
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        check(path)?;
+        match fs::remove_file(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            v => v,
+        }
+    }
+    #[cfg(windows)]
+    fn registry(&self, name: &str, op: Registry<'_>) -> io::Result<String> {
+        if !matches!(name, "magpie" | "moepie") {
+            return Err(io::Error::other("invalid startup name"));
+        }
+        let (action, value) = match op {
+            Registry::Read => ("read", ""),
+            Registry::Set(cmd) => ("write", cmd),
+            Registry::Remove => ("remove", ""),
+            Registry::Cleanup(exe) => (
+                "cleanup",
+                exe.to_str()
+                    .ok_or_else(|| io::Error::other("invalid executable"))?,
+            ),
+        };
+        let tool =
+            crate::platform::powershell(&crate::platform::system_root()?, include_str!("run.ps1"))
+                .env("M_NAME", name)
+                .env("M_ACTION", action)
+                .env("M_VALUE", value);
+        execute(tool)?.require()
+    }
+    #[cfg(not(windows))]
+    fn registry(&self, _: &str, _: Registry<'_>) -> io::Result<String> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn command(&self, program: &str, args: &[&str]) -> io::Result<Reply> {
+        let exe = match program {
+            "systemctl" => "/usr/bin/systemctl",
+            "loginctl" => "/usr/bin/loginctl",
+            "launchctl" => "/bin/launchctl",
+            "id" => "/usr/bin/id",
+            _ => return Err(io::ErrorKind::Unsupported.into()),
+        };
+        execute(
+            Command::new(exe)
+                .args(args)
+                .env("HOME", &self.paths.home)
+                .env("XDG_CONFIG_HOME", &self.paths.config),
+        )
+    }
+    fn gateway(&self, root: &Path, wait: Duration) -> io::Result<Option<u32>> {
+        let addr = serve::variables("MAGPIE_ADDR")?;
+        let at = serve::probe_addr(&addr, addr.is_empty().then_some(root))?;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        rt.block_on(async {
+            let end = tokio::time::Instant::now() + wait;
+            loop {
+                if let Ok(pid) = moepie_server::serve::gateway_pid(at).await {
+                    return Ok(Some(pid.unwrap_or(0)));
+                }
+                if tokio::time::Instant::now() >= end {
+                    return Ok(None);
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        })
+    }
+    fn erase(&self, root: &Path, folders: &[PathBuf]) -> io::Result<()> {
+        let env = self.paths.environment().map_err(io::Error::other)?;
+        let host = SystemHost {
+            paths: &env,
+            #[cfg(windows)]
+            system_root: crate::platform::system_root()?,
+        };
+        let app = Installation {
+            paths: &env,
+            host: &host,
+            progress: &Console,
+            steps: &[],
+        };
+        let (selected, data) = env.data().map_err(io::Error::other)?;
+        if selected != root {
+            return Err(io::Error::other("Data directory changed."));
+        }
+        for path in folders {
+            check(path)?;
+        }
+        let _exclusive = if data != moepie_core::migrate::Data::Empty {
+            Some(app.migration().offline(root).map_err(io::Error::other)?)
+        } else {
+            None
+        };
+        for path in folders {
+            if !path.try_exists()? {
+                continue;
+            }
+            if path == root {
+                if _exclusive.is_none() {
+                    continue;
+                }
+                for entry in fs::read_dir(root)? {
+                    let entry = entry?;
+                    if entry.file_name() == "library" {
+                        continue;
+                    }
+                    if entry.file_type()?.is_dir() {
+                        fs::remove_dir_all(entry.path())?;
+                    } else {
+                        fs::remove_file(entry.path())?;
+                    }
+                }
+                if !root.join("library").try_exists()? {
+                    fs::remove_dir(root)?;
+                }
+            } else {
+                fs::remove_dir_all(path)?;
+            }
+        }
+        Ok(())
+    }
+}

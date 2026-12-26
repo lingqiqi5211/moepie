@@ -8,11 +8,13 @@ use std::{
 use clap::{Parser, Subcommand};
 
 pub mod args;
+pub mod log;
 pub mod management;
 pub mod parse;
 mod paths;
 pub mod platform;
 pub mod serve;
+pub mod services;
 pub mod signals;
 pub mod startup;
 pub use paths::{Paths, paths};

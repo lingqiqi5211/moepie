@@ -1,0 +1,148 @@
+//! User services and startup entries. No operation implicitly selects a home.
+use crate::Paths;
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+
+pub mod autostart;
+pub mod daemon;
+mod system;
+pub mod uninstall;
+pub use system::System;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Os {
+    Linux,
+    Mac,
+    Windows,
+    Android,
+}
+impl Os {
+    pub fn current() -> Self {
+        if cfg!(windows) {
+            Self::Windows
+        } else if cfg!(target_os = "macos") {
+            Self::Mac
+        } else if cfg!(target_os = "android") {
+            Self::Android
+        } else {
+            Self::Linux
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Private,
+    Executable,
+}
+#[derive(Debug, Default)]
+pub struct Reply {
+    pub success: bool,
+    pub text: String,
+}
+impl Reply {
+    fn require(self) -> io::Result<String> {
+        if self.success {
+            Ok(self.text)
+        } else {
+            Err(io::Error::other(
+                "The service manager rejected the request. Check the user session and service logs.",
+            ))
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Registry<'a> {
+    Read,
+    Set(&'a str),
+    Remove,
+    Cleanup(&'a Path),
+}
+
+/// No test constructs `System`. Implementations must reject redirected writes.
+pub trait Actions {
+    fn read(&self, path: &Path) -> io::Result<Option<String>>;
+    fn executable(&self, path: &Path) -> io::Result<bool>;
+    fn write(&self, path: &Path, text: &str, mode: Mode) -> io::Result<()>;
+    fn directory(&self, path: &Path) -> io::Result<()>;
+    fn remove(&self, path: &Path) -> io::Result<()>;
+    fn registry(&self, name: &str, op: Registry<'_>) -> io::Result<String>;
+    fn command(&self, program: &str, args: &[&str]) -> io::Result<Reply>;
+    fn gateway(&self, root: &Path, wait: std::time::Duration) -> io::Result<Option<u32>>;
+    fn erase(&self, root: &Path, folders: &[PathBuf]) -> io::Result<()>;
+}
+
+pub struct User<'a> {
+    pub paths: &'a Paths,
+    pub root: &'a Path,
+    pub os: Os,
+    pub ops: &'a dyn Actions,
+}
+impl User<'_> {
+    pub fn validate(&self) -> io::Result<()> {
+        let env = self.paths.environment().map_err(io::Error::other)?;
+        if ![
+            env.beside.join("data"),
+            env.config.join("moepie"),
+            env.config.join("magpie"),
+        ]
+        .iter()
+        .any(|r| r == self.root)
+            || self.paths.home.starts_with(self.root)
+        {
+            return Err(io::Error::other("unsafe application directory"));
+        }
+        Ok(())
+    }
+    pub fn executable(&self) -> io::Result<&str> {
+        self.validate()?;
+        let p = self.paths;
+        let image = p.image.as_deref().filter(|file| {
+            file.is_absolute()
+                && p.mount
+                    .as_ref()
+                    .is_some_and(|dir| dir.is_absolute() && p.program.starts_with(dir))
+        });
+        image
+            .unwrap_or(&p.program)
+            .to_str()
+            .filter(|path| {
+                !path.contains(['\n', '\r', '\0'])
+                    && !path.contains("/AppTranslocation/")
+                    && !path.contains("/go-build")
+            })
+            .ok_or_else(|| io::Error::other("Move moepie to a permanent location first."))
+    }
+    pub fn portable(&self) -> bool {
+        self.root.file_name().is_some_and(|n| n == "data")
+    }
+    pub fn cache(&self) -> PathBuf {
+        if self.portable() {
+            self.root.join("cache")
+        } else if self.os == Os::Windows && self.paths.cache == self.paths.local {
+            self.paths.cache.join("moepie/cache")
+        } else {
+            self.paths.cache.join("moepie")
+        }
+    }
+    pub fn logs(&self) -> PathBuf {
+        if self.portable() {
+            return self.root.join("logs");
+        }
+        match self.os {
+            Os::Mac => self.paths.home.join("Library/Logs/moepie"),
+            Os::Windows => self.paths.local.join("moepie/logs"),
+            _ => self.paths.state.join("moepie"),
+        }
+    }
+}
+
+pub(super) fn xml(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}

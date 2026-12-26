@@ -1,7 +1,7 @@
 use clap::{Args, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
-#[derive(Args, Debug, Default)]
+#[derive(Args, Debug, Default, Clone)]
 pub struct Tls {
     /// PEM certificate chain. May also come from MAGPIE_TLS_CERT.
     #[arg(long)]
@@ -30,7 +30,7 @@ fn address(input: &str) -> Result<String, String> {
         .ok_or_else(|| "expected host:port".to_owned())
 }
 
-#[derive(Args, Debug)]
+#[derive(Args, Debug, Clone)]
 pub struct Page {
     #[arg(long)]
     pub lan: bool,
@@ -50,7 +50,7 @@ pub struct Web {
     pub gateway: bool,
 }
 
-#[derive(Args, Debug)]
+#[derive(Args, Debug, Clone)]
 pub struct Install {
     #[command(flatten)]
     pub tls: Tls,

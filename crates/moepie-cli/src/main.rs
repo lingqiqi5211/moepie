@@ -1,14 +1,25 @@
 use moepie_cli::{
     Command,
     args::Daemon,
-    finish, output, parse, paths, platform, serve, signals,
+    finish, output, parse, paths, platform, serve,
+    services::{Os, System, User, autostart, daemon, uninstall},
+    signals,
     startup::{Console, Installation},
 };
 use moepie_core::migrate::{SystemHost, standard_steps};
 use std::{env, io, process::ExitCode};
 
 fn main() -> ExitCode {
-    match parse::parse(env::args_os().skip(1).collect()) {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    #[cfg(windows)]
+    if args == ["--background", autostart::START] {
+        return finish(env::current_exe().and_then(|exe| {
+            moepie_core::proc::Command::new(exe)
+                .arg(autostart::START)
+                .launch_at_login()
+        }));
+    }
+    match parse::parse(args) {
         Ok(cli) => finish(run(cli.command)),
         Err(early) => {
             if early.code == 0 {
@@ -23,6 +34,10 @@ fn main() -> ExitCode {
 fn run(cmd: Command) -> io::Result<()> {
     match cmd {
         Command::Version => output(concat!("moepie ", env!("CARGO_PKG_VERSION"), "\n")),
+        Command::Licenses => output(concat!(
+            include_str!("../../../LICENSE"),
+            "\n此版本尚未附带第三方组件公告\n"
+        )),
         Command::Management(command) => command.run(),
         Command::Serve(opts) if opts.web.is_none() => {
             if let Some(path) = opts.config {
@@ -58,9 +73,74 @@ fn run(cmd: Command) -> io::Result<()> {
         Command::Cpu { .. } | Command::Heap { .. } | Command::Goroutines { .. } => Err(
             io::Error::other("Go profiles are unavailable. Use moepie heap for process memory."),
         ),
-        _ => Err(io::Error::other(
-            "This command is not available in this build.",
-        )),
+        Command::Log(_)
+        | Command::Daemon { .. }
+        | Command::Autostart { .. }
+        | Command::Uninstall { .. } => service(cmd),
+    }
+}
+
+fn service(cmd: Command) -> io::Result<()> {
+    use std::io::{IsTerminal, Write};
+    if let Command::Daemon {
+        action: Some(Daemon::Install(ref opts)),
+    } = cmd
+        && (opts.web || opts.page.addr.is_some() || opts.page.lan)
+    {
+        return Err(io::Error::other(
+            "The web page is not available in this build.",
+        ));
+    }
+    let paths = paths()?;
+    let root = paths.data_root()?;
+    let user = User {
+        paths: &paths,
+        root: &root,
+        os: Os::current(),
+        ops: &System { paths: &paths },
+    };
+    match cmd {
+        Command::Log(opts) => moepie_cli::log::run(&user, opts),
+        Command::Daemon { action } => {
+            let env = if matches!(action, Some(Daemon::Install(_))) {
+                daemon::environment(serve::variables)?
+            } else {
+                Default::default()
+            };
+            output(daemon::run(&user, action.unwrap_or_default(), env)?)
+        }
+        Command::Autostart { action } => output(autostart::run(&user, action)?),
+        Command::Uninstall { yes } => {
+            eprintln!("{}", uninstall::WARNING);
+            let data = env::var_os("XDG_DATA_HOME")
+                .map(std::path::PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .unwrap_or_else(|| paths.home.join(".local/share"));
+            output(uninstall::run(&user, &data, |dirs| {
+                if yes {
+                    return Ok(true);
+                }
+                if !io::stdin().is_terminal() {
+                    return Err(io::Error::other(
+                        "Use --yes to remove services, settings, keys and usage without a prompt.",
+                    ));
+                }
+                for dir in dirs {
+                    eprintln!("Delete {}", dir.display());
+                }
+                eprint!(
+                    "Uninstall moepie and delete its data (except Library and backups)? [y/N] "
+                );
+                io::stderr().flush()?;
+                let mut answer = String::new();
+                io::stdin().read_line(&mut answer)?;
+                Ok(matches!(
+                    answer.trim().to_ascii_lowercase().as_str(),
+                    "y" | "yes"
+                ))
+            })?)
+        }
+        _ => unreachable!(),
     }
 }
 
