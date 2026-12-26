@@ -7,7 +7,7 @@ pub(super) fn fixture(case: &str, first: bool) -> Option<Response> {
     }
     Some(match case {
         "prompt" => reply((429, "Resource has been exhausted. Check quota.")),
-        "disabled" => reply((
+        "suspended" => reply((
             403,
             "disabled in this account for violation of Terms of Service",
         )),
@@ -48,7 +48,7 @@ async fn antigravity_prompt_is_not_account_exhaustion() {
 #[tokio::test]
 async fn google_account_cooldown_scope() {
     for (kind, case, reason, scope) in [
-        ("gemini", "disabled", Reason::Restricted, Scope::Account),
+        ("gemini", "suspended", Reason::Restricted, Scope::Account),
         ("gemini", "missing", Reason::Unserved, Scope::Model),
         ("antigravity", "third_party", Reason::Quota, Scope::Model),
     ] {
@@ -66,7 +66,7 @@ async fn google_account_cooldown_scope() {
                 .active(lane, now)
                 .unwrap_or_else(|| panic!("{case}: {} {:?}", response.status(), r.keys()));
             assert_eq!((rest.reason, rest.scope()), (reason, scope), "{case}");
-            if case == "disabled" {
+            if case == "suspended" {
                 assert_eq!(rest.by, By::Disabled);
             }
         });
