@@ -521,6 +521,7 @@ fn fallback_and_rollback_keep_original_bytes() {
         fs::write(root.join(name), "synthetic-after").unwrap();
     }
     let report = job.rollback().unwrap();
+    assert!(report.contains("keys revoked only in 0.2 may work again"));
     assert!(!report.contains("synthetic"));
     let moved = sibling(&root, "moepie-0.2.x-");
     for name in names {

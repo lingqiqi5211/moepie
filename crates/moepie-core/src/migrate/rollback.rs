@@ -106,7 +106,7 @@ impl Outcome {
             ),
         };
         format!(
-            "Rollback complete. Preserved current data beside the original in moepie-0.2.x-{id}. Changed configuration left there: {kept}. Public settings return to their snapshot because only usage and newer credentials carry forward. Newer credential files: {}. Usage bytes carried back: {}.{exported}{lost} Permanent private snapshot retained.\n",
+            "Rollback complete. Preserved current data beside the original in moepie-0.2.x-{id}. Changed configuration left there: {kept}. Public settings return to their snapshot because only usage and newer credentials carry forward. Review sharing before restarting: keys revoked only in 0.2 may work again. Newer credential files: {}. Usage bytes carried back: {}.{exported}{lost} Permanent private snapshot retained.\n",
             self.updated, self.added
         )
     }
