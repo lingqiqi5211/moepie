@@ -386,11 +386,10 @@ async fn fresh_backup_triggers_early_repair_with_bounded_retry() {
     assert!((earliest..Timestamp::UNIX_EPOCH + SECOND * 930).contains(&at));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     step(300).await;
-    drive_until("repaired primary", || {
-        listing.load().unwrap().unwrap().problem.is_none() && problems.borrow().is_none()
-    })
-    .await;
+    drive_until("repaired primary", || problems.borrow().is_none()).await;
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    assert_eq!(listing.load().unwrap().unwrap().value.models[1].id, "gpt-5");
+    let repaired = listing.load().unwrap().unwrap();
+    assert!(repaired.problem.is_none());
+    assert_eq!(repaired.value.models[1].id, "gpt-5");
     finish(server, workers).await;
 }

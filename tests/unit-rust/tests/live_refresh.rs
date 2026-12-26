@@ -58,11 +58,14 @@ async fn wait_for(label: &str, mut done: impl FnMut() -> bool) {
 }
 // For publication and later beats, a completed HTTP exchange does not mean
 // that the blocking job has returned or that the watcher's retry has fired.
-// Keep wait_for's real deadline and give loopback I/O time between ticks.
+// Throttle the paused clock independently of executor speed. Never catch up
+// after descheduling: real I/O must get a turn before each simulated second.
+// The 15s guard still covers the entire wait, including advances.
 async fn drive_until(label: &str, ready: impl Fn() -> bool) {
     let ticks = async {
         loop {
-            for _ in 0..2000 {
+            let tick = std::time::Instant::now();
+            while tick.elapsed() < Duration::from_millis(80) {
                 yield_now().await;
             }
             step(1).await;
