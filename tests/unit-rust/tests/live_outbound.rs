@@ -89,6 +89,23 @@ impl Server {
 }
 
 #[tokio::test]
+async fn peer_deadline_returns_the_original_redirect() {
+    let server = Server::start().await;
+    let pool = Clients::new("direct");
+    let url = format!("{}/redirect", server.base).parse().unwrap();
+    let mut req = reqwest::Request::new(Method::POST, url);
+    req.headers_mut()
+        .insert("x-moepie-trail", "here".parse().unwrap());
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let response = pool.send_until(req, None, deadline).await.unwrap();
+    assert_eq!(response.status(), 307);
+    assert_eq!(response.headers()[header::LOCATION], "/never");
+    assert_eq!(response.text().await.unwrap(), "stay");
+    assert_eq!(server.seen.requests.lock().unwrap().len(), 1);
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn remote_calls_reuse_tcp_do_not_follow_and_retire_after_region_failure() {
     let s = Server::start().await;
     let mut provider = ProviderSettings::from_preset("remote-magpie", None).unwrap();

@@ -498,6 +498,9 @@ impl Clients {
         deadline: Option<Instant>,
     ) -> Result<Response, SendError> {
         let started = Instant::now();
+        // The gateway strips inbound trails and sets one only on a checked
+        // peer request. Return the original response just like send_remote.
+        let peer = deadline.is_some() && request.headers().contains_key("x-moepie-trail");
         let budget = request.timeout().copied();
         let can_replay = request.body().is_none_or(|body| body.as_bytes().is_some());
         let mut hops = 0;
@@ -543,7 +546,7 @@ impl Clients {
                 }
             };
             let code = response.status().as_u16();
-            if !matches!(code, 301 | 302 | 303 | 307 | 308) {
+            if peer || !matches!(code, 301 | 302 | 303 | 307 | 308) {
                 return Ok(response);
             }
             if self.fixed_endpoints || (!can_replay && matches!(code, 307 | 308)) {

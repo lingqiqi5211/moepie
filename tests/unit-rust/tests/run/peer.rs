@@ -73,9 +73,57 @@ async fn loop_response_skips_cooldown_and_all_alternatives() {
     assert_eq!(cases::route(&r).tries.len(), 1);
     let res = r.post("/v1/messages/count_tokens", request("a/m")).await;
     assert_eq!(res.status(), 508);
+    let body = res.json::<Value>().await.unwrap();
+    assert_eq!(body["type"], "error");
+    assert_eq!(body["error"]["message"], "gateway forwarding loop");
     assert_eq!(seen.lock().unwrap().len(), 2);
     assert!(seen.lock().unwrap()[1].contains_key(TRAIL));
 }
+#[tokio::test]
+async fn only_peers_decline_same_origin_redirects() {
+    for remote in [false, true] {
+        let paths = Arc::new(Mutex::new(Vec::new()));
+        let seen = paths.clone();
+        let (base, task) = listen(Router::new().fallback(move |uri: Uri| {
+            seen.lock().unwrap().push(uri.path().to_owned());
+            async move {
+                if uri.path() == "/next" {
+                    return reply(OK);
+                }
+                Response::builder()
+                    .status(307)
+                    .header("location", "/next")
+                    .body(Body::empty())
+                    .unwrap()
+            }
+        }))
+        .await;
+        let mut r = Rig::configured(
+            &[OK],
+            |p| {
+                if remote {
+                    p[0].preset = Some("remote-magpie".into());
+                }
+                p[0].keys.truncate(1);
+                p[0].endpoints.chat = Some(format!("{base}/v1"));
+            },
+            false,
+        )
+        .await;
+        r.tasks.push(task);
+        let response = r.post(CHAT, request("group/keep")).await;
+        assert_eq!(response.status(), 200);
+        let paths = paths.lock().unwrap();
+        if remote {
+            assert_eq!(*paths, [CHAT]);
+            assert_eq!(r.keys(), ["b1"]);
+        } else {
+            assert_eq!(*paths, [CHAT, "/next"]);
+            assert!(r.keys().is_empty());
+        }
+    }
+}
+
 #[tokio::test]
 async fn malformed_trails_and_hop_bound_are_checked_before_forwarding() {
     let (r, seen) = peer(OK).await;
