@@ -335,6 +335,7 @@ async fn gemini_coded_resume_error_stops_before_another_send() {
         "{text}"
     );
     r.idle();
+    r.gateway.services().shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -354,6 +355,7 @@ async fn gemini_does_not_forward_provider_comments() {
         "{gemini}"
     );
     assert!(chat.contains(": keepalive"), "{chat}");
+    r.gateway.services().shutdown().await.unwrap();
 }
 
 #[tokio::test]
