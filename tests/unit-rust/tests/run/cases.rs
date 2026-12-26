@@ -118,6 +118,11 @@ impl Accounts for Logins {
         Box::pin(async move {
             let mut r = Readings::default();
             let provider = generation.providers.get("a").unwrap();
+            if provider.name == "login-after-first"
+                && !self.0.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                return Some(r);
+            }
             if provider.name == "cap-after-first"
                 && self.0.swap(true, std::sync::atomic::Ordering::SeqCst)
             {

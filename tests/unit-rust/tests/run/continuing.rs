@@ -612,21 +612,25 @@ async fn cut_tool_text_is_held_until_the_retry_decision() {
 
 #[tokio::test]
 async fn coded_error_after_text_cannot_resume() {
-    let error = (
-        200,
+    for error in [
         concat!(
             "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"visible\"}}\n\n",
             "data: {\"type\":\"error\",\"error\":{\"code\":\"rejected\",\"message\":\"unavailable\"}}\n\n"
         ),
-    );
-    let r = messages(&[error, FINISH]).await;
-    let text = stream(&r, "/v1/responses", responses()).await;
-    assert!(
-        text.contains("visible") && text.contains("response.failed"),
-        "{text}"
-    );
-    assert_eq!(r.keys(), ["b1"]);
-    r.gateway.services().shutdown().await.unwrap();
+        concat!(
+            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"visible\"}}\n\n",
+            "data: {\"type\":\"error\",\"error\":{\"status\":400,\"message\":\"unavailable\"}}\n\n"
+        ),
+    ] {
+        let r = messages(&[(200, error), FINISH]).await;
+        let text = stream(&r, "/v1/responses", responses()).await;
+        assert!(
+            text.contains("visible") && text.contains("response.failed"),
+            "{text}"
+        );
+        assert_eq!(r.keys(), ["b1"]);
+        r.gateway.services().shutdown().await.unwrap();
+    }
 }
 #[tokio::test]
 async fn held_effort_uses_only_the_status_from_the_event() {

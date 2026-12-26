@@ -14,7 +14,7 @@ pub(super) fn fixture(case: &str, first: bool) -> Option<Response> {
     }
     if matches!(
         case,
-        "effort" | "effort_all" | "effort_busy" | "gemini-plan"
+        "effort" | "effort_all" | "effort_busy" | "gemini-plan" | "gemini-mates"
     ) {
         let mut response = reply((
             400,
@@ -78,6 +78,23 @@ async fn google_plan_refusal_changes_login_and_keeps_the_level() {
         r.gateway.services().shutdown().await.unwrap();
         r.idle();
     }
+}
+
+/// Only another login of the same provider goes ahead of the group's order.
+#[tokio::test]
+async fn a_level_refusal_does_not_favour_another_providers_login() {
+    let a = AccountRig::new("gemini", "gemini-mates").await;
+    let r = &a.rig;
+    let response = r.post(CHAT, request("mates")).await;
+    let status = response.status();
+    let text = response.text().await.unwrap();
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(r.keys(), ["sk-fake-first", "sk-fake-next"]);
+    let seen = r.seen.lock().unwrap().clone();
+    let models: Vec<_> = seen.iter().map(|(_, v)| v["model"].clone()).collect();
+    assert_eq!(models, ["gemini-3-flash", "m"]);
+    r.gateway.services().shutdown().await.unwrap();
+    r.idle();
 }
 
 #[tokio::test]

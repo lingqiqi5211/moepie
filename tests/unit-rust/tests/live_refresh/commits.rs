@@ -102,6 +102,37 @@ async fn isolated_row_preserves_bytes_and_all_healthy_listings_refresh() {
     finish(server, workers).await;
 }
 
+/// Beside an unreadable row the listing is saved without opening the file, so
+/// only the reloaded frame can tell that the provider was edited meanwhile.
+#[tokio::test(start_paused = true)]
+async fn a_listing_is_dropped_when_its_row_changed_beside_an_isolated_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (tcp, base) = listener().await;
+    let file = setup(root);
+    file.insert(provider("a", &base)).unwrap();
+    file.insert(provider("end", &base)).unwrap();
+    let path = root.join("v2/providers.json");
+    let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let rows = doc["providers"].as_array_mut().unwrap();
+    rows.push(serde_json::json!({"id":"incomplete"}));
+    fs::write(&path, doc.to_string()).unwrap();
+    let runtime = open(root);
+    assert_eq!(runtime.pin().skipped, [2]);
+    let gate = Arc::new(Gate::default());
+    let server = serve(tcp, gate.router());
+    let workers = Workers::with_metadata(runtime.clone(), base);
+    yield_now().await;
+    step(30).await;
+    wait_for("fetch", || !gate.seen.lock().unwrap().is_empty()).await;
+    doc["providers"][0]["name"] = "edited".into();
+    fs::write(&path, doc.to_string()).unwrap();
+    gate.release.notify_one();
+    wait_for("the next listing", || cache(root, "end").path().exists()).await;
+    finish(server, workers).await;
+    assert!(!cache(root, "a").path().exists());
+}
+
 #[tokio::test(start_paused = true)]
 async fn auto_include_uses_the_latest_published_alias() {
     let dir = tempfile::tempdir().unwrap();

@@ -412,6 +412,15 @@ fn reject_links_contention_and_changed_snapshot() {
     let c = Control::default();
     let root = env.locate().unwrap().unwrap();
     let job = c.job(&env);
+    // Someone's folder that no upgrade of ours made is never replaced.
+    let foreign = root.join("v2");
+    fs::create_dir(&foreign).unwrap();
+    fs::write(foreign.join("keep"), "mine").unwrap();
+    for check_only in [true, false] {
+        assert_eq!(job.import_legacy(check_only), Err(Error::Conflict));
+    }
+    assert_eq!(fs::read_to_string(foreign.join("keep")).unwrap(), "mine");
+    fs::remove_dir_all(foreign).unwrap();
     #[cfg(unix)]
     {
         let path = root.join("settings.json");

@@ -122,6 +122,29 @@ fn vendor_scope() {
     }
 }
 #[test]
+fn a_long_dashscope_window_is_not_a_rate() {
+    let t = Target {
+        vendor: Vendor::DashScope,
+        ..target()
+    };
+    let said = "Allocated quota exceeded, please increase your quota limit";
+    let why = |s: &str| decide(t, 429, s, now(), &RestTable::default()).reason;
+    assert_eq!(why(said), Reason::Rate);
+    // Words in a link say nothing about the window.
+    assert_eq!(
+        why(&format!("{said}: https://help.invalid/daily")),
+        Reason::Rate
+    );
+    for long in [
+        "per day",
+        "每天",
+        "(5 hours)",
+        "Free allocated quota exceeded",
+    ] {
+        assert_eq!(why(&format!("{said} {long}")), Reason::Quota, "{long}");
+    }
+}
+#[test]
 fn model_scope() {
     use Vendor::*;
     for (v, agent, model, s) in [

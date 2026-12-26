@@ -60,6 +60,7 @@ fn unknown_backup_never_becomes_a_service_file() {
         "\0unknown\nsecret",
         "\0absent\nextra",
         "\0saved\n",
+        "\0saved\nsecret\0unit",
         "\0moepie\n",
     ] {
         fixture(Os::Mac, |user, ops| {

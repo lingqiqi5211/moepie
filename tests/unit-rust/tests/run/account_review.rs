@@ -24,6 +24,11 @@ pub(super) fn account(case: &str, id: &str) -> Account {
 pub(super) fn deferred(case: &str, readings: &mut Readings) {
     use moepie_core::allowance::{Allowance, Limit};
     let key = "codex@first".to_owned();
+    if case == "gemini-mates" {
+        let logins = readings.accounts.get_mut("a").unwrap();
+        let other = logins.split_off(1);
+        readings.accounts.insert("b".into(), other);
+    }
     if case == "pool-writer" {
         readings.accounts.get_mut("codex").unwrap().insert(
             1,

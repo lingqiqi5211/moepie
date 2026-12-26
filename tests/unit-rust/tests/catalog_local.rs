@@ -92,6 +92,37 @@ async fn mlx_capabilities_and_llama_architecture_keep_input_facts() {
     assert!(snap.listing("lmstudio").unwrap().decisions.is_empty());
 }
 
+/// Ollama and oMLX list under `models` alone, llama.cpp under `data`. Rows under
+/// the other name are some other program's.
+#[tokio::test]
+async fn a_feed_under_the_wrong_name_is_malformed() {
+    for (id, wrong) in [
+        (
+            "ollama",
+            r#"{"data":[{"name":"judge","capabilities":["decision"]}]}"#,
+        ),
+        (
+            "omlx",
+            r#"{"data":[{"id":"judge","model_type":"decision"}]}"#,
+        ),
+        (
+            "llamacpp",
+            r#"{"models":[{"id":"judge","architecture":{"output_modalities":["decisions"]}}]}"#,
+        ),
+    ] {
+        let s = Server::new([ok(CHAT), ok(wrong)]).await;
+        let mut p = presets().get(id).unwrap().at_address(&s.base).unwrap();
+        p.decide = None;
+        let r = Fetcher::new(&Local)
+            .fetch(&p, &Metadata::default(), None, NOW)
+            .await
+            .unwrap();
+        assert_eq!(r.failures, [FetchError::Malformed], "{id}");
+        assert!(r.live.decisions.is_empty(), "{id}");
+        s.finish().await;
+    }
+}
+
 #[tokio::test]
 async fn empty_capabilities_retire_classifiers_but_bad_feeds_cannot_replace_them() {
     for (id, good, empty) in [

@@ -73,6 +73,29 @@ fn lost_sign_in() {
     assert!(d.rest.is_some());
 }
 
+/// Claude's own words say so for it, and Copilot renews its token by itself.
+#[test]
+fn revoked_words_are_for_other_sign_ins() {
+    for (agent, plugin, status, lost) in [
+        ("codex", false, 401, true),
+        ("codex", false, 403, false),
+        ("codex", true, 401, false),
+        ("claude", false, 401, false),
+        ("copilot", false, 401, false),
+        ("", false, 401, false),
+    ] {
+        let t = Target {
+            agent,
+            plugin,
+            user: "u",
+            key: "login@u",
+            ..target()
+        };
+        let d = decide(t, status, "token_revoked", now(), &RestTable::default());
+        assert_eq!(d.rest.is_none(), lost, "{agent} {plugin} {status}");
+    }
+}
+
 #[test]
 fn a_full_claude_process_pool_rests_nobody() {
     let full = "2 Claude Code processes are running, as many as may run at once (configured)";

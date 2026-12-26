@@ -47,15 +47,19 @@ async fn browser_boundary() {
         .await,
         200
     );
-    assert_eq!(
-        code(
-            &g,
-            HERE,
-            &[("host", "wails.localhost"), ("user-agent", "Mozilla/5")]
-        )
-        .await,
-        403
-    );
+    // Only the bare name is this computer: anyone can register the others.
+    for host in [
+        "wails.localhost",
+        "localhost.example",
+        "localhost.example:8080",
+        "localhostile",
+    ] {
+        assert_eq!(
+            code(&g, HERE, &[("host", host), ("user-agent", "Mozilla/5")]).await,
+            403,
+            "{host}"
+        );
+    }
 }
 
 #[tokio::test]

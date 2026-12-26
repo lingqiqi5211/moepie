@@ -20,9 +20,10 @@ async fn serving_accounts_and_groups() {
     );
     let snap = Snapshot::build(
         src.clone(),
-        serde_json::from_value(
-            json!({"groups":[{"id":"pair","name":"Pair","members":["a/x","b/z"]}]}),
-        )
+        serde_json::from_value(json!({"groups":[
+            {"id":"pair","name":"Pair","members":["a/x","b/z"]},
+            {"id":"gone","name":"Gone","members":["a/y"]}
+        ]}))
         .unwrap(),
     );
     let accounts = [
@@ -95,6 +96,12 @@ async fn serving_accounts_and_groups() {
     key.models = vec!["group/pair".into()];
     let v = text(models::list(call(&req, Some(&key)), &inv), 200).await;
     assert!(v.contains("pair"), "{v}");
+    // The key may use the group, but its only account serves none of it.
+    key.models = vec!["group/gone".into()];
+    assert_eq!(
+        text(models::list(call(&req, Some(&key)), &inv), 200).await,
+        ""
+    );
     key.models = vec!["a/*".into()];
     key.accounts.clear();
     key.blocked_providers.push("a".into());

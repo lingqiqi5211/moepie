@@ -19,7 +19,7 @@ use std::{
     net::SocketAddr,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU16, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -114,10 +114,16 @@ pub struct Running {
 pub fn loopback() -> Vec<SocketAddr> {
     vec!["127.0.0.1:0".parse().unwrap()]
 }
-/// An address that nothing listens on now.
+/// An address that nothing listens on now. It lies below the ports that systems
+/// hand out by themselves, or another test could be given it before its use.
 pub fn free() -> SocketAddr {
-    let taken = bind(&loopback(), false).unwrap();
-    taken.local_addr().unwrap()
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let first = std::process::id() as u16 % 10_000;
+    (0..200)
+        .map(|_| 20_000 + (first + NEXT.fetch_add(1, Ordering::SeqCst)) % 10_000)
+        .map(|port| SocketAddr::new([127, 0, 0, 1].into(), port))
+        .find(|at| bind(&[*at], false).is_ok())
+        .expect("no port free at all")
 }
 pub fn options() -> Options {
     Options::new(loopback(), Sockets::default())

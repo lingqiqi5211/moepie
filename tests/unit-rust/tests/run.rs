@@ -390,7 +390,7 @@ impl Rig {
         ));
         let logins = matches!(
             frame.generation.providers.providers[0].name.as_str(),
-            "logins" | "cap-after-first" | "mixed-logins"
+            "logins" | "cap-after-first" | "login-after-first" | "mixed-logins"
         );
         let home = TestSandbox::new();
         let mut services = if disk {
@@ -516,6 +516,7 @@ impl Rig {
                 {"id":"fit","routing":"order","members":["b/m:xhigh","a/m"]},
                 {"id":"fixed","routing":"order","members":["b/m:low","a/m"],"rules":[{"tokens":1,"use":"b/m","useEffort":"high"}]},
                 {"id":"rotate","routing":"rotate","members":["a/m","b/m"]},
+                {"id":"mates","routing":"order","members":["a/gemini-3-flash:high","b/m","b/gemini-3-flash:high"]},
                 {"id":"slow","routing":"order","members":["a/m","b/m"],"firstToken":1}
             ]}),
         )

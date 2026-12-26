@@ -820,6 +820,55 @@ async fn budgets_are_isolated_and_subscription_limits_are_ignored() {
     }
 }
 
+/// The key was used for a call when the provider's sign-in was added. Its spend
+/// must not hold back the subscription.
+#[tokio::test]
+async fn a_spent_budget_does_not_stop_a_later_sign_in() {
+    let r = Rig::configured(
+        &[(0, ""), OK],
+        |p| {
+            p[1].enabled = false;
+            p[0].name = "login-after-first".into();
+            p[0].billing.insert(
+                "budgets".into(),
+                serde_json::value::to_raw_value(&json!([{"period":"day","usd":0.0001}])).unwrap(),
+            );
+        },
+        true,
+    )
+    .await;
+    let mut first = request("a/m");
+    first["stream"] = true.into();
+    let mut open = r.post(CHAT, first).await;
+    assert!(String::from_utf8_lossy(&open.chunk().await.unwrap().unwrap()).contains("hello"));
+    let db = rusqlite::Connection::open(r.home.path("usage.sqlite3")).unwrap();
+    assert_eq!(super::ledger::holds(&db), 1);
+    drop(db);
+    let next = r.post(CHAT, request("a/m")).await;
+    assert_eq!(next.status(), 200, "{}", next.text().await.unwrap());
+    drop(open);
+    r.gateway.services().shutdown().await.unwrap();
+}
+
+/// The reason names the vendor, which a restricted key must not learn.
+#[tokio::test]
+async fn only_an_unrestricted_key_is_told_of_the_free_tier() {
+    use moepie_core::access::Edit;
+    for restricted in [false, true] {
+        let spent = (429, "OpenCode free tier used up");
+        let mut r = Rig::configured(&[spent], |_| {}, false).await;
+        if restricted {
+            r.restricted([Edit::Models(vec!["b/m".into()])]).await;
+        }
+        r.post(CHAT, request("b/m")).await.bytes().await.unwrap();
+        let resting = r.post(CHAT, request("b/m")).await;
+        assert_eq!(resting.status(), 429);
+        let text = resting.text().await.unwrap();
+        assert_eq!(r.keys(), ["b1"]);
+        assert_eq!(text.contains("OpenCode"), !restricted, "{text}");
+    }
+}
+
 #[tokio::test]
 async fn restricted_pins_are_indistinguishable() {
     let mut r = Rig::configured(&[QUOTA], |p| p[0].name = "logins".into(), false).await;

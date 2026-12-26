@@ -59,6 +59,32 @@ async fn coalesced_and_shutdown() {
     assert!(Affinity::open(path, 0).await.get(k, 0).is_none());
 }
 
+/// Standing in and what an hour's cache holds belong to one login and model.
+#[tokio::test]
+async fn another_login_starts_its_own_answer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let t = Affinity::open(tmp.path().join("sessions"), 0).await;
+    let k = session("s").key("", "m");
+    let written = Usage {
+        cache_write_1h: Some(5),
+        ..Default::default()
+    };
+    let read = Usage {
+        cache_read: Some(5),
+        ..Default::default()
+    };
+    t.remember(k, &route("a"), completion(1, &written, true, 0));
+    t.remember(k, &route("a"), completion(2, &read, false, 1));
+    let same = t.get(k, 1).unwrap();
+    assert!(same.stood_in);
+    t.remember(k, &route("b"), completion(3, &read, false, 2));
+    let other = t.get(k, 2).unwrap();
+    assert_eq!(other.key, "b");
+    assert!(!other.stood_in);
+    let hour = |answer| serde_json::to_value(answer).unwrap()["hour"]["tokens"].clone();
+    assert_eq!((hour(same), hour(other)), (json!(5), json!(0)));
+}
+
 #[tokio::test]
 async fn ruled_scope_survives_a_restart() {
     let tmp = tempfile::tempdir().unwrap();
