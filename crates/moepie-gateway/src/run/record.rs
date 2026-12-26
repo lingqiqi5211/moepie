@@ -78,7 +78,6 @@ impl Request {
             key: None,
             provider: None,
             paid: None,
-            settled: false,
             current: None,
             permit: None,
             readings: Default::default(),
@@ -108,7 +107,6 @@ impl Request {
     }
     pub(super) fn begin(&mut self, c: &Candidate, upstream: &str, bytes: usize) {
         self.hand_over();
-        self.settled = false;
         self.current = Some(c.clone());
         self.row.tries += 1;
         self.row.attempts.push(moepie_core::usage::Attempt {
@@ -209,8 +207,9 @@ impl Request {
             row.tries = 1;
             tokens(&mut row, usage);
             if let Ok(call) = row.finish(elapsed) {
+                // Only this copy carries the paid usage. The key still owns
+                // the final outcome even if no later attempt ever begins.
                 ticket.settle(call, None);
-                self.settled = true;
             }
         }
     }
@@ -332,9 +331,7 @@ impl Request {
             self.provider = Some(paid.ticket);
             tokens(&mut self.row, paid.usage);
         }
-        if let Some(ticket) = self.key.take()
-            && !self.settled
-        {
+        if let Some(ticket) = self.key.take() {
             self.row.status = status.into();
             self.row.err_type = fail.map_or_else(String::new, |f| format!("{f:?}"));
             if let Ok(call) = std::mem::take(&mut self.row).finish(self.started.elapsed()) {

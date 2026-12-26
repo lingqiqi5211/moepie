@@ -115,6 +115,50 @@ async fn deferred_non_overload_survives_a_nonbusy_failure() {
 }
 
 #[tokio::test]
+async fn paid_wait_writes_the_final_status_without_billing_twice() {
+    let paid = (
+        503,
+        r#"{"error":{"message":"paid wait"},"usage":{"prompt_tokens":6,"completion_tokens":2}}"#,
+    );
+    for drain in [true, false] {
+        let r = Rig::configured(&[paid], |_| {}, true).await;
+        tokio::time::pause();
+        let task = send(&r, "b/m", true);
+        waiting(&r, 1).await;
+        advance(Duration::from_secs(3)).await;
+        until(|| task.is_finished()).await;
+        let response = task.await.unwrap();
+        if drain {
+            r.sockets.drain();
+            assert!(
+                response
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains("gateway shutting down")
+            );
+        } else {
+            drop(response);
+        }
+        until(|| r.gateway.trace().busy().requests == 0).await;
+        tokio::time::resume();
+        r.gateway.services().shutdown().await.unwrap();
+        let ledger = SqliteLedger::open(r.home.home()).unwrap();
+        let first = ledger.request(1).unwrap().unwrap().record;
+        assert!(first.handed_on);
+        assert_eq!((first.input, first.output), (6, 2));
+        let end = ledger.request(2).unwrap().unwrap().record;
+        assert!(!end.handed_on);
+        assert_eq!(
+            (end.status, end.input, end.output),
+            (if drain { 503 } else { 499 }, 0, 0)
+        );
+        assert!(ledger.request(3).unwrap().is_none());
+        ledger.close().unwrap();
+    }
+}
+
+#[tokio::test]
 async fn budget_expires_across_rounds_not_per_retry() {
     let r = Rig::configured(
         &[SHORT, SHORT, SHORT, SHORT],

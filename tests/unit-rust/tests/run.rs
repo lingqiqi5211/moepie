@@ -155,7 +155,7 @@ fn reply((code, text): Step) -> Response {
     if code == 503 && matches!(text, "back later" | "hidden provider a/m refused a1") {
         r.headers_mut().insert("retry-after", 230.into());
     }
-    if code == 503 && text == "busy for nine" {
+    if code == 503 && (text == "busy for nine" || text.contains("paid wait")) {
         r.headers_mut().insert("retry-after", 9.into());
     }
     if text == "short rate limit" {
