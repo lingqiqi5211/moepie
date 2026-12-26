@@ -210,6 +210,37 @@ fn spaced_selection_distinguishes_offered_models_from_current_members() {
 }
 
 #[test]
+fn pattern_edits_only_prune_rules_whose_target_disappears() {
+    let s = fixture();
+    seed(&s);
+    invoke(&s, "group add Team models=relay/a*,relay/b");
+    invoke(&s, "group rule add team use=a images");
+    invoke(&s, "group set team models=relay/a*,relay/b");
+    assert_eq!(group(&s).rules.len(), 1);
+    invoke(&s, "group set team models-=relay/a*");
+    assert!(group(&s).rules.is_empty());
+    assert_eq!(group(&s).members, ["relay/b"]);
+}
+#[test]
+fn fast_members_keep_rules_and_accept_pick_and_weight_in_one_edit() {
+    let s = fixture();
+    let mut p = ProviderSettings::from_preset("openai", None).unwrap();
+    p.add_key("synthetic-openai", None).unwrap();
+    p.models = vec!["gpt-5".into()];
+    providers(&s).insert(p).unwrap();
+    invoke(&s, "group add Team models=openai/gpt-5");
+    invoke(&s, "group rule add team use=gpt-5 images");
+    invoke(
+        &s,
+        "group set team models=openai/gpt-5:fast pick=gpt-5 weight=gpt-5=3",
+    );
+    let g = group(&s);
+    assert_eq!(g.fast, ["openai/gpt-5"]);
+    assert_eq!(g.pick, "openai/gpt-5");
+    assert_eq!(g.weight(&g.pick), 3);
+    assert_eq!(g.rules.len(), 1);
+}
+#[test]
 fn patterns_and_automatic_groups() {
     let s = fixture();
     seed(&s);

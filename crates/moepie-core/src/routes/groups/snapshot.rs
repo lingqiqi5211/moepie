@@ -168,10 +168,13 @@ impl Snapshot {
             .or_else(|| self.group_id(&self.group_for(id)?))?;
         self.group(&gid).filter(|g| g.disabled).map(AsRef::as_ref)
     }
+    /// Recompute live members after editing the patterns or explicit list.
+    pub fn refresh_matches(&self, mut group: Group) -> Group {
+        group.strip_matches();
+        self.with_matches(group)
+    }
     pub fn members_of(&self, group: &Group) -> Vec<Member> {
-        let mut g = group.clone();
-        g.strip_matches();
-        self.expand(&self.with_matches(g))
+        self.expand(&self.refresh_matches(group.clone()))
     }
     pub fn fallback_ids(&self, provider: &str) -> Vec<String> {
         let mut out: Vec<String> = self

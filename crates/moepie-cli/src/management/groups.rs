@@ -146,7 +146,9 @@ fn members(s: &Snapshot, g: &mut Group, k: &str, v: &str, keep: &[String]) -> io
             }
             g.members.retain(|x| x != &id);
         } else {
-            let id = s.member_id(m, keep).map_err(problem)?;
+            let member = s.member_id(m, keep).map_err(problem)?;
+            let (base, fast) = s.fast_suffix(&member);
+            let id = base.to_owned();
             if g.matched.contains(&id) {
                 g.matched.retain(|x| x != &id);
                 g.members.retain(|x| x != &id);
@@ -154,8 +156,12 @@ fn members(s: &Snapshot, g: &mut Group, k: &str, v: &str, keep: &[String]) -> io
             if !g.members.contains(&id) {
                 g.members.push(id);
             }
+            if fast {
+                g.set_fast(base, true);
+            }
         }
     }
+    *g = s.refresh_matches(std::mem::take(g));
     Ok(())
 }
 fn weights(s: &Snapshot, g: &mut Group, v: &str) -> io::Result<()> {
