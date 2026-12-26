@@ -124,6 +124,29 @@ fn broken_children_keep_their_ids() {
     );
 }
 #[test]
+fn disabled_parent_rule_is_dormant() {
+    use moepie_core::access::{Edit, oidc};
+    let (_tmp, env) = sandbox("standard");
+    let root = env.locate().unwrap().unwrap();
+    fs::write(root.join("caller-keys.json"),r#"[{"id":"owner","secret":"synthetic-owner","issues":true,"off":true},{"id":"cannot","secret":"synthetic-cannot","off":true}]"#).unwrap();
+    let rules:Vec<_>=["owner","missing","cannot"].map(|id|json!({"id":id,"key":id,"issuer":"https://issuer.invalid","audience":"ci","claims":{"repository":"org/app"},"ttl":600})).into();
+    fs::write(root.join("oidc-rules.json"), json!(rules).to_string()).unwrap();
+    standard(&Control::default(), &env)
+        .import_legacy(false)
+        .unwrap();
+    assert_eq!(json(oidc::path(&root)), json!([rules[0]]));
+    assert!(oidc::rules(&root).unwrap().is_empty());
+    let keys = keyring(&root);
+    keys.edit(
+        "owner",
+        &keys.list().unwrap().revision,
+        Edit::Enabled(true),
+        Fixed.now(),
+    )
+    .unwrap();
+    assert_eq!(oidc::rules(&root).unwrap()[0].parent, "owner");
+}
+#[test]
 fn receipt_requires_policy() {
     let (_tmp, env) = sandbox("standard");
     let root = env.locate().unwrap().unwrap();

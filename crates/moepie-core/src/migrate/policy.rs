@@ -139,9 +139,6 @@ impl Step for Policy {
         let root = v2.parent().ok_or(Error::Environment)?;
         GatewayFile::open(root).map_err(|_| Error::Verify)?;
         GroupFile::open(&v2.join("groups.json")).map_err(|_| Error::Verify)?;
-        KeyStore::new(v2.join(access::FILE_NAME))
-            .list()
-            .map_err(|_| Error::Verify)?;
         rules::verify(root)
     }
 }
