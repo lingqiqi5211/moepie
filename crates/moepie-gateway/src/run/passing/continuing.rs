@@ -339,6 +339,7 @@ impl Reply {
         // Planning a continuation requires text or thinking, even when the
         // upstream did not report usage. This was never an unserved request.
         run.row.rejected = false;
+        run.row.served = self.recall.served().unwrap_or_default().to_owned();
         self.recall.finish(Ended::Failed);
         run.stop(reply, trace::Failure::Http);
     }

@@ -63,13 +63,49 @@ fn frames(text: &str) -> Vec<Value> {
         .filter_map(|s| serde_json::from_str(s).ok())
         .collect()
 }
+const NAMED_START: Step = (
+    200,
+    concat!(
+        "data: {\"type\":\"message_start\",\"message\":{\"model\":\"actual-before-wait\",\"id\":\"msg_a\",\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n"
+    ),
+);
+
+#[tokio::test]
+async fn resumed_shutdown_preserves_the_served_model() {
+    let r = messages(&[NAMED_START]).await;
+    let clock = frozen();
+    let request = r
+        .client
+        .post(format!("{}/v1/responses", r.url))
+        .json(&responses());
+    let task = tokio::spawn(async move { request.send().await.unwrap().text().await.unwrap() });
+    patience::waiting(&r, 1).await;
+    r.sockets.drain();
+    patience::until(|| task.is_finished()).await;
+    let text = task.await.unwrap();
+    drop(clock);
+    assert!(
+        text.contains("hello") && text.contains("response.failed"),
+        "{text}"
+    );
+    assert_eq!(r.keys(), ["b1"]);
+    ledger::settled(&r, 1).await;
+    r.gateway.services().shutdown().await.unwrap();
+    let db = SqliteLedger::open(r.home.home()).unwrap();
+    let row = db.request(1).unwrap().unwrap().record;
+    db.close().unwrap();
+    assert_eq!((row.status, row.input, row.output), (503, 5, 2));
+    assert_eq!(row.served, "actual-before-wait");
+}
+
 #[tokio::test]
 async fn resumed_key_denial_counts_the_delivered_segment_once() {
     const UNMETERED: Step = (
         200,
         "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n",
     );
-    for (step, usage) in [(START, (5, 2)), (UNMETERED, (0, 0))] {
+    for (step, usage) in [(NAMED_START, (5, 2)), (UNMETERED, (0, 0))] {
         denied_after_text(step, usage).await;
     }
 }
@@ -128,6 +164,14 @@ async fn denied_after_text(step: Step, usage: (i64, i64)) {
         (429, "gateway_key_limit")
     );
     assert_eq!(row.error, "gateway key limit reached");
+    assert_eq!(
+        row.served,
+        if step == NAMED_START {
+            "actual-before-wait"
+        } else {
+            ""
+        }
+    );
     ledger.close().unwrap();
 }
 
