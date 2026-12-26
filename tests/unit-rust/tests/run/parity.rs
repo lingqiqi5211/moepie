@@ -269,6 +269,26 @@ async fn message_budget_caps_determine_the_recorded_effort() {
 }
 
 #[tokio::test]
+async fn message_budget_caps_and_removed_thinking_are_reflected_on_resend() {
+    let r = Rig::configured(
+        &[(400, "Invalid input at thinking"), OK],
+        |p| p[1].endpoints.anthropic = p[1].endpoints.chat.take(),
+        false,
+    )
+    .await;
+    let mut input = request("b/m:high");
+    input["max_tokens"] = 4096.into();
+    let _ = r.post("/v1/messages", input).await;
+    let sent = r.seen.lock().unwrap();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[0].1["thinking"]["budget_tokens"], 4095);
+    assert!(sent[1].1.get("thinking").is_none(), "{sent:?}");
+    let route = cases::route(&r);
+    assert_eq!(route.tries[0].lane.effort, "low");
+    assert_eq!(route.tries[1].lane.effort, "");
+}
+
+#[tokio::test]
 async fn capped_message_budget_is_recorded_after_translation() {
     for (max, expected) in [(1000, ""), (4096, "low")] {
         let r = Rig::new(&[OK]).await;
