@@ -40,6 +40,18 @@ async fn translated_json_error_hands_off_to_a_streaming_lane() {
 }
 
 #[tokio::test]
+async fn translated_whole_failures_do_not_blame_the_prompt() {
+    let r = Rig::new(&[OK, JSON_ERROR, JSON_ERROR, NEXT]).await;
+    assert_eq!(r.post(CHAT, request("a/m")).await.status(), 200);
+    let body = json!({"model":"team","input":"hi","stream":true});
+    let reply = r.post("/v1/responses", body).await;
+    assert_eq!(reply.status(), 200);
+    assert!(reply.text().await.unwrap().contains("response.completed"));
+    assert_eq!(r.keys(), ["a1", "a1", "a2", "b1"]);
+    assert!(r.resting(0) && r.resting(1));
+}
+
+#[tokio::test]
 async fn translated_temporary_http_and_sse_errors_still_retry() {
     for first in [
         (502, "temporary failure"),

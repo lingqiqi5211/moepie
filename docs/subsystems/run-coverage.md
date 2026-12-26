@@ -81,6 +81,10 @@ Failed settlements retain the call, both reservations and a permit from the same
 
 `compacting_test.go` CompactRuleWords and RuleCompact map to `compact_rule` for header and prompt matching and owner preservation. `image_input_test.go` TextOnlyModelOmitsHistoricalImages and TextOnlyModelOmitsToolImages map to `only_text_lanes` and `tool_images`. AnthropicTextOnlyToolResultImage and GeminiTextOnlyBodyKeepsNonImageFileData map to `wire_examples`. KnownTextOnlyModelRejectsImagesBeforeUpstream maps to `eligibility_filters` and `native_handles`. Capability discovery and image description belong to their respective hosts. `fit_fixed`, `native_gemini`, `count_honors`, `count_switches` and `local_count` check effort and count forwarding against the Go request path.
 
+## First reply errors
+
+`run::first_error` follows `streamless_member_test.go` for a translated error returned as a whole JSON object. Both buffered and streaming callers move to another lane if possible. Neither a short retry nor a later patience round repeats the same failure. The gateway still accepts valid whole JSON answers in translation, as covered by `translation::errors`. Native error envelopes and real SSE failures can retry. HTTP 200 does not supply the delay for that retry. `translation::gemini::endings` checks `continuation_test.go` with one assistant prefill, an echoed prefix, and both refusal wordings.
+
 ## Remaining policy (5d-5b)
 
 `run::reset` applies the configured cap only to final client headers. For a distant 429 preserve native errors where applicable and render the protocol-specific reset at the HTTP and socket boundary. `run::offline` attributes connection failures before cooldown. Check remote hops before dispatch and keep protocol model naming in the reply codecs.
