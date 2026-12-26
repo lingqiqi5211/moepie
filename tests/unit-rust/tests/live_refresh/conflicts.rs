@@ -23,7 +23,11 @@ fn setup(label: &str) -> (Home, Runtime, ProviderFile) {
     let mut p = ProviderSettings::new("p");
     p.endpoints.chat = Some("http://127.0.0.1/v1".into());
     p.models.push("gpt-4".into());
-    p.add_key("sample-test-only", None).unwrap();
+    // With keys, proxy_for also observes an inherited provider proxy. Exercise
+    // the provider check independently for an anonymous listing.
+    if label != "provider" {
+        p.add_key("sample-test-only", None).unwrap();
+    }
     p.discovery
         .insert("autoInclude".into(), to_raw_value(&["gpt-*"]).unwrap());
     file.insert(p).unwrap();
