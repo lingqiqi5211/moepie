@@ -21,3 +21,33 @@ from `autostart on` or `daemon install`, especially if your terminal exports
 
 See [command reference](cli.md) for the current migration restrictions and
 [the changelog](../../CHANGELOG.md) for removals.
+
+## Manage providers and keys from the terminal
+
+Run `moepie serve` to initialize the selected folder before using management
+commands. They require existing 0.2 files. If a concurrent editor changes the
+same record, read it again before retrying the change.
+
+- `provider set ID name=...` changes the display name. Changing `id=` must
+  wait for coordinated updates to agent files, groups and key scopes. For now,
+  create a provider, update its references and then remove the old provider.
+  Removing or disabling a provider does not rewrite agent files yet.
+- Provider details show masked credentials and endpoint origins. Command
+  summaries use plain text and tab-separated columns. Errors omit supplied
+  arguments, credential paths and upstream response bodies. Use `-` in place
+  of the secret in `provider key ID -`, `key=-` or `gateway-key add NAME --key -`
+  to read one line from stdin. Save the secret when you create, issue or
+  rotate a gateway key. A later listing shows only a masked value.
+- `gateway-key add` and `gateway-key issue` still reject `--read-only`. The
+  0.1.17 help advertised this unsupported flag. It has been removed from help.
+- Both `magpie://` and `moepie://` import links work. The HTTPS wrapper must
+  have the exact `usemagpie.ai` host, `/import` path, no user information and
+  no port. The preview is local. Importing an existing ID replaces that
+  provider including its credentials. Confirm interactively or pass `-y`.
+  Imported icon URLs are never fetched. After saving, both add and import try
+  to fetch models from the provider for up to 15 seconds. A failed fetch
+  leaves the saved provider in place. Retry with `provider refresh ID`.
+- `provider test --as claude-code` exits with an error until the gateway can
+  capture sanitized client headers. It will not read 0.1 client data.
+- Set provider budgets in USD until a learned exchange rate is available.
+  Currency retrieval belongs to the exchange-rate work in T3.

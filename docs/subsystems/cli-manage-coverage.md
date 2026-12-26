@@ -53,11 +53,44 @@ routing/strategy icon header.NAME`. `gateway_keys_cli.go` accepts `accounts`
 and custom `--key` values. Its parser rejects `--read-only` on both add and
 issue despite the main help text. Never interpret an unknown switch as data.
 
+## First batch boundaries
+
+The CLI uses the selected v2 directory. T12a owns initialization and recovery.
+Provider writes compare the previewed revision under `ProviderFile`'s lock.
+Key edits use `KeyStore` revisions. Import classification and local parsing
+share `providers::import`. The CLI only fetches through `Fetcher` after saving.
+`provider test` uses `providers::probe::Probe` with the gateway's clients.
+`--as claude-code` returns 1 pending gateway capture of sanitized client request
+headers. No 0.1 shape is read. `provider set ID id=...` returns 1 before any
+edit until T4-1 can coordinate the agent, group and key references. Reseating
+agents after removal or disablement also belongs to T4-1. T3 owns live currency
+rates. Without a learned rate, CNY budgets fail and usage estimates use 7.2.
+OIDC commands follow in batch 2 with the shared `access::oidc` store.
+
 ## Test map
 
-The first batch covers `providers_cli.go`, `gateway_keys_cli.go` and import.
-`TestGatewayKeyListWithReadOnlyMigration` belongs to migration (T1-8). The
-CLI only opens the selected 0.2 directory. Subscription discovery, signed-out
-and moved-plugin messages belong to T2-5 and plugin integration. `help_cli.go`
-interception is shared with T12a. The model, visibility, group, pool and usage
-CLI tests follow their corresponding batch 2 rows above.
+Names on the right are in `tests/unit-rust/tests/cli_manage.rs` unless a file
+or follow-up task is named. A mapping identifies the scenario, including
+partial coverage where a real service would be required.
+
+| 0.1.17 tests | 0.2 scenario or owner |
+| --- | --- |
+| `TestGatewayKeyCLI`, `TestGatewayKeyCLIOwnValue`, `TestGatewayKeyCLIMove` | `list_move_rotate_remove_and_stale_writes` |
+| `TestGatewayKeyModelsCLI`, `TestGatewayKeyAccountsCLI`, `TestGatewayKeyQuotasCLI`, `TestGatewayKeyIssueCLI` | `issue_requires_a_live_issuer_and_cannot_expand_its_scope` |
+| `TestGatewayKeyLimitCLI`, `TestGatewayKeySeveralLimitsCLI` | `limits_replace_by_window_and_reset_only_the_requested_slot` |
+| `TestGatewayKeyListWithReadOnlyMigration` | T1-8 owns legacy data migration |
+| `TestGatewayKeyOIDCCLI` | Batch 2, shared rule store |
+| `TestProviderSetFree`, `TestProviderRoutingPair`, `TestRPMCmd`, `TestAtOnceCmd`, `TestFirstTokenCmd`, `TestQuotaRestUntil`, `TestRestCapCmd`, `TestRestMinutes` | `provider_fields_and_controls_keep_stable_ids_and_reject_partial_edits`, `provider_timing_and_decision_fields` |
+| `TestProviderSetBalanceMethod`, `TestProviderUserAgentPair`, `TestProviderCompactionPair`, `TestBudgetCmd` | `provider_options_survive_one_edit_and_reset_without_wiping_other_fields` |
+| `TestProvidersCmdSaysUnreadable` | `icons_wait_for_validation_and_unreadable_files_stay_intact` |
+| `TestProviderAddressMovesALocalServer`, `TestProviderAddressPairs`, `TestProviderAddVertexPairs`, `TestProvidersShowVertexCredentials` | `vertex_and_local_addresses_do_not_expose_credential_files` |
+| `TestProvidersShowVertexWithoutProject`, `TestProviderTestVertex` | Vertex validation and request construction in the core provider tests. No live credentials or Google requests in CLI tests. |
+| `TestProviderDecidePairs`, `TestRemoteMagpieAddReportsModels` | `provider_timing_and_decision_fields`, `remote_add_keeps_the_provider_on_fetch_failure` |
+| `TestProviderRefreshCmd` | `add_fetch_import_and_probe_use_only_the_selected_upstream` |
+| `TestRefreshEveryAndAutoIncludeCmds`, `TestProviderModelsAddsRemovesAndSaysWhatItReplaced`, `TestProviderModelsBest` | `auto_include_uses_cached_rows_and_does_not_undo_them_on_clear`, `provider_fields_and_controls_keep_stable_ids_and_reject_partial_edits` |
+| `TestModelsSayWhatIsNotExposed`, `TestGroupMemberNotExposedSaysHow` | Batch 2, model and group listings |
+| `TestProvidersSaySignedOut`, `TestShowMovedProvider` | T2-5 subscription state and plugin integration respectively |
+
+Additional tests cover import origin and size limits in `cli_import.rs`, direct
+link diagnostics in `cli_args.rs`, and the no-confirmation boundary in
+`importing_requires_confirmation_before_network_or_files`.
