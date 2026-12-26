@@ -226,6 +226,10 @@ impl Wsl {
             via: via.into_iter().map(|addr| addr.to_canonical()).collect(),
         }
     }
+    /// A failed scan may keep the previous network evidence, never an old key.
+    pub fn rekey(&mut self, key: WslKey) {
+        self.key = key;
+    }
     pub(super) fn consume(
         &self,
         peer: IpAddr,

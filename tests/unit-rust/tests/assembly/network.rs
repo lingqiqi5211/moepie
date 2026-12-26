@@ -68,6 +68,67 @@ async fn address_exception_is_lazy_shared_and_cleared_on_failure() {
 }
 
 #[tokio::test]
+async fn failed_scan_still_revokes_missing_or_broken_guest_proof() {
+    use moepie_gateway::guard::allow::WslKey;
+    async fn trusted(guard: Guard, proof: &str) -> bool {
+        let mut req = Request::builder()
+            .uri("/me")
+            .header("host", "localhost")
+            .header("x-api-key", proof)
+            .extension(ConnectInfo(
+                "172.17.32.1:12345".parse::<SocketAddr>().unwrap(),
+            ))
+            .extension(Destination("172.17.32.1".parse().unwrap()))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        guard.authorize(&mut req).await.is_ok()
+    }
+    for corrupt in [false, true] {
+        let dir = peers::home::TestSandbox::create();
+        let original = WslKey::provision(dir.home()).unwrap();
+        let (tx, rx) = watch::channel(Guard {
+            policy: Arc::new(Policy::new(None, "")),
+            keys: KeyStore::unconfigured(),
+            clock: Arc::new(SystemClock),
+            throttle: Default::default(),
+        });
+        let tx = Arc::new(tx);
+        let calls = AtomicUsize::new(0);
+        let scan = network::observe(
+            Arc::new(move || {
+                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Ok(crate::wsl::Seen {
+                        vias: vec!["172.17.32.1".parse().unwrap()],
+                        ..Default::default()
+                    })
+                } else {
+                    Err(io::ErrorKind::Interrupted.into())
+                }
+            }),
+            dir.home().into(),
+            Arc::downgrade(&tx),
+        );
+        scan().unwrap();
+        let current = || rx.borrow().clone();
+        assert!(trusted(current(), &original).await);
+        let path = dir.path("wsl-key");
+        std::fs::remove_file(&path).unwrap();
+        let rotated = WslKey::provision(dir.home()).unwrap();
+        assert_eq!(scan().unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert!(!trusted(current(), &original).await);
+        assert!(trusted(current(), &rotated).await);
+        if corrupt {
+            std::fs::write(path, b"broken").unwrap();
+        } else {
+            std::fs::remove_file(path).unwrap();
+        }
+        assert_eq!(scan().unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert!(rx.borrow().policy.wsl.is_none(), "corrupt={corrupt}");
+        assert!(!trusted(current(), &rotated).await);
+    }
+}
+
+#[tokio::test]
 async fn a_stalled_address_lookup_never_starts_a_second_read() {
     let (release, gate) = std::sync::mpsc::channel::<()>();
     let gate = std::sync::Mutex::new(gate);

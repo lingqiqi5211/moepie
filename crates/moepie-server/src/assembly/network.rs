@@ -49,17 +49,29 @@ pub(super) fn observe(
     publish: std::sync::Weak<watch::Sender<Guard>>,
 ) -> Look {
     Arc::new(move || {
-        let seen = look()?;
-        // A failed network scan preserves the last observation. A missing
-        // or unreadable proof file must never extend an old key's authority.
-        let wsl = WslKey::load(&dir).ok().flatten().map(|key| {
-            let networks: Vec<_> = seen.networks.iter().map(ToString::to_string).collect();
-            let prefixes: Vec<_> = networks.iter().map(String::as_str).collect();
-            Wsl::new(key, &prefixes, seen.vias.clone())
-        });
+        let Some(key) = WslKey::load(&dir).ok().flatten() else {
+            // Revoke before entering a potentially stalled system call.
+            if let Some(publish) = publish.upgrade() {
+                publish.send_modify(|guard| Arc::make_mut(&mut guard.policy).wsl = None);
+            }
+            return look();
+        };
+        let seen = look();
         if let Some(publish) = publish.upgrade() {
-            publish.send_modify(|guard| Arc::make_mut(&mut guard.policy).wsl = wsl);
+            let next = seen.as_ref().ok().map(|seen| {
+                let networks: Vec<_> = seen.networks.iter().map(ToString::to_string).collect();
+                let prefixes: Vec<_> = networks.iter().map(String::as_str).collect();
+                Wsl::new(key.clone(), &prefixes, seen.vias.clone())
+            });
+            publish.send_modify(|guard| {
+                let wsl = &mut Arc::make_mut(&mut guard.policy).wsl;
+                if let Some(next) = next {
+                    *wsl = Some(next);
+                } else if let Some(previous) = wsl {
+                    previous.rekey(key);
+                }
+            });
         }
-        Ok(seen)
+        seen
     })
 }
