@@ -2,8 +2,11 @@
 //! runs synchronous store operations on a blocking worker. No route registration.
 pub mod disabled;
 pub mod info;
+pub mod keys;
 pub mod limit;
+pub mod me;
 pub mod models;
+pub mod oidc;
 pub mod quotas;
 pub mod usage;
 
@@ -66,6 +69,33 @@ impl<'a> Call<'a> {
 pub struct Time<'a> {
     pub now: Timestamp,
     pub zone: &'a TimeZone,
+}
+
+use std::time::Duration;
+
+fn duration(raw: &str) -> Option<Duration> {
+    let mut rest = raw.strip_prefix('+').unwrap_or(raw);
+    let mut seconds = 0.;
+    while !rest.is_empty() {
+        let end = rest.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+        let n = rest[..end].parse::<f64>().ok()?;
+        let (unit, factor) = [
+            ("ns", 1e-9),
+            ("us", 1e-6),
+            ("µs", 1e-6),
+            ("μs", 1e-6),
+            ("ms", 0.001),
+            ("s", 1.),
+            ("m", 60.),
+            ("h", 3600.),
+        ]
+        .into_iter()
+        .find(|(unit, _)| rest[end..].starts_with(unit))?;
+        seconds += n * factor;
+        rest = &rest[end + unit.len()..];
+    }
+    let d = Duration::try_from_secs_f64(seconds).ok()?;
+    (!d.is_zero() && d.as_nanos() <= i64::MAX as u128).then_some(d)
 }
 
 pub(crate) fn forbidden() -> Response {

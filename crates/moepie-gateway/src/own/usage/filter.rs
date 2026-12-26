@@ -1,31 +1,7 @@
+use super::super::duration;
 use super::{Call, Time};
 use moepie_core::usage::{Error, Filter, Record};
-use std::time::Duration;
 
-pub(crate) fn duration(raw: &str) -> Option<Duration> {
-    let mut rest = raw.strip_prefix('+').unwrap_or(raw);
-    let mut seconds = 0.;
-    while !rest.is_empty() {
-        let end = rest.find(|c: char| !c.is_ascii_digit() && c != '.')?;
-        let n = rest[..end].parse::<f64>().ok()?;
-        let (unit, factor) = [
-            ("ns", 1e-9),
-            ("us", 1e-6),
-            ("µs", 1e-6),
-            ("μs", 1e-6),
-            ("ms", 0.001),
-            ("s", 1.),
-            ("m", 60.),
-            ("h", 3600.),
-        ]
-        .into_iter()
-        .find(|(unit, _)| rest[end..].starts_with(unit))?;
-        seconds += n * factor;
-        rest = &rest[end + unit.len()..];
-    }
-    let d = Duration::try_from_secs_f64(seconds).ok()?;
-    (!d.is_zero() && d.as_nanos() <= i64::MAX as u128).then_some(d)
-}
 fn period(raw: &str, t: Time<'_>) -> Result<(String, Filter), Error> {
     if raw == "all" {
         return Ok((raw.into(), Filter::default()));

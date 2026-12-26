@@ -1,4 +1,6 @@
 pub mod groups;
+#[path = "own/keys_page.rs"]
+mod keys_page;
 #[path = "own/ledger.rs"]
 mod ledger;
 #[path = "own/reference.rs"]
