@@ -13,6 +13,11 @@ foreign hosts and known proxy forwarding headers are refused with 403. The
 gateway does not grant cross-origin browser access. It has no gateway key or
 remote access mode yet. Never expose this listener through a forwarding proxy.
 
+The [listener's lifetime](serving-coverage.md) covers its deadlines and the two
+seconds a stop gives unfinished replies. Moving to another address, TLS, WSL
+listeners, handing the socket to the next process and the restart request are
+implemented there too, but nothing starts them yet.
+
 Provider requests use a shared HTTP client with redirects and system proxy
 lookup disabled and a 10-second connection timeout. The deadline for sending a
 model request and receiving response headers is ten minutes. Once headers arrive,
