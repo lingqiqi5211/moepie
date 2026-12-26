@@ -106,11 +106,15 @@ pub fn migration(
 
 /// The configuration folder of 0.1.x. An empty or relative variable is unset.
 pub fn config_home(home: &Path, xdg: Option<OsString>) -> PathBuf {
+    xdg_home(home, xdg, ".config")
+}
+
+pub fn xdg_home(home: &Path, xdg: Option<OsString>, fallback: &str) -> PathBuf {
     xdg.map(PathBuf::from)
         .filter(|path| path.has_root())
         // A drive-less Windows root is on the current drive, even `/c/...`.
         .map(|path| std::path::absolute(&path).unwrap_or(path))
-        .unwrap_or_else(|| home.join(".config"))
+        .unwrap_or_else(|| home.join(fallback))
 }
 
 /// Where 0.1.x keeps portable data: beside the program, its `.app` or its

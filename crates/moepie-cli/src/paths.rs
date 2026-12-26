@@ -15,7 +15,7 @@ pub fn paths() -> io::Result<Paths> {
     };
     let home = required(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
     let config = crate::config_home(&home, env::var_os("XDG_CONFIG_HOME"));
-    let xdg = |key: &str, fallback: &str| required(key).unwrap_or_else(|_| home.join(fallback));
+    let xdg = |key: &str, fallback: &str| crate::xdg_home(&home, env::var_os(key), fallback);
     let cache = xdg("XDG_CACHE_HOME", ".cache");
     let state = xdg("XDG_STATE_HOME", ".local/state");
     let (app_data, local) = if cfg!(windows) {

@@ -137,10 +137,8 @@ fn service(cmd: Command) -> io::Result<()> {
         Command::Autostart { action } => output(autostart::run(&user, action)?),
         Command::Uninstall { yes } => {
             eprintln!("{}", uninstall::WARNING);
-            let data = env::var_os("XDG_DATA_HOME")
-                .map(std::path::PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .unwrap_or_else(|| paths.home.join(".local/share"));
+            let data =
+                moepie_cli::xdg_home(&paths.home, env::var_os("XDG_DATA_HOME"), ".local/share");
             output(uninstall::run(&user, &data, |dirs| {
                 if yes {
                     return Ok(true);
