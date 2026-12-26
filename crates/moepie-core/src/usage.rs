@@ -15,6 +15,7 @@ mod period;
 mod query;
 mod record;
 mod reported;
+mod summary;
 mod timing;
 mod writer;
 
@@ -29,6 +30,7 @@ use jiff::{Timestamp, tz::TimeZone};
 pub use period::viewer_zone;
 pub use record::{Attempt, CompletedCall, Decode, Record, UpParts};
 pub use reported::{IngestRecord, IngestResult, IngestStatus};
+pub use summary::Summary;
 pub use writer::{CloseError, SqliteLedger};
 
 #[derive(Debug, thiserror::Error)]

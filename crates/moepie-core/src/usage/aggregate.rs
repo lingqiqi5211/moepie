@@ -98,13 +98,29 @@ impl Selection {
 
 pub(super) fn groups(
     db: &Connection,
-    mut s: Selection,
+    s: Selection,
     by: Dimension,
     page: &Page,
     ceiling: Option<i64>,
 ) -> Result<Report, Error> {
-    let cursor = page.decode::<(i64, String, String, String)>()?;
-    let high = s.snapshot(db, cursor.as_ref().map(|c| c.0).or(ceiling))?;
+    group_rows(db, s, by, Some((page, ceiling)))
+}
+
+/// A full summary already holds a read transaction and has calculated its
+/// totals. Scan each dimension once, without repeating the invoice per page.
+pub(super) fn group_rows(
+    db: &Connection,
+    mut s: Selection,
+    by: Dimension,
+    paging: Option<(&Page, Option<i64>)>,
+) -> Result<Report, Error> {
+    let (cursor, high, limit) = if let Some((page, ceiling)) = paging {
+        let cursor = page.decode::<(i64, String, String, String)>()?;
+        let high = s.snapshot(db, cursor.as_ref().map(|c| c.0).or(ceiling))?;
+        (cursor, high, usize::from(page.limit))
+    } else {
+        (None, 0, usize::MAX)
+    };
     let column = match by {
         Dimension::ModelSummary => "usage_model(model)",
         _ => by.column(),
@@ -127,7 +143,10 @@ pub(super) fn groups(
         }
         _ => "''",
     };
-    let totals = totals(db, &s)?;
+    let totals = match paging {
+        Some(_) => totals(db, &s)?,
+        None => Totals::default(),
+    };
     if let Some((_, dimension, key, scope)) = cursor {
         if dimension != tag {
             return Err(Error::Invalid("wrong group cursor"));
@@ -136,7 +155,8 @@ pub(super) fn groups(
         s.args.push(key.into());
         s.args.push(scope.into());
     }
-    s.args.push((i64::from(page.limit) + 1).into());
+    s.args
+        .push(paging.map_or(-1, |(p, _)| i64::from(p.limit) + 1).into());
     let sql = format!(
         "SELECT {column} AS bucket, {owner} AS owner, {} FROM {table} {} AND flags & {UNCOUNTED}=0
         GROUP BY bucket,owner ORDER BY bucket,owner LIMIT ?",
@@ -149,13 +169,13 @@ pub(super) fn groups(
     let mut next_cursor = None;
     let mut last = None;
     while let Some(row) = rows.next()? {
-        if groups.len() == usize::from(page.limit) {
+        if groups.len() == limit {
             next_cursor = last;
             break;
         }
         let key: String = row.get("bucket")?;
         let scope: String = row.get("owner")?;
-        if groups.len() + 1 == usize::from(page.limit) {
+        if groups.len() + 1 == limit {
             last = Some(
                 serde_json::to_string(&(high, tag, &key, &scope))
                     .map_err(|_| Error::Invalid("group cursor"))?,
