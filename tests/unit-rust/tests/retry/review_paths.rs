@@ -360,6 +360,42 @@ fn explicit_targets() {
 }
 
 #[test]
+fn raw_carrier_and_model_code() {
+    let msg =
+        r#"{"error":{"metadata":{"raw":{"message":"max_tokens limit 8192"},"provider":"relay"}}}"#;
+    assert_eq!(err(msg).parse().message(), "max_tokens limit 8192");
+    assert_eq!(ask(Chat, ASK, msg).now, [Fact::Output(8192)]);
+    let channel = |message| {
+        endpoint(
+            Refusal {
+                status: 404,
+                message,
+            },
+            true,
+        )
+    };
+    assert_eq!(
+        channel(r#"{"error":{"code":"model_not_found","message":"missing under group"}}"#),
+        Some(Fact::NoChannel)
+    );
+    assert_eq!(
+        channel(r#"{"error":{"code":"not_found","message":"missing under group"}}"#),
+        None
+    );
+}
+
+#[test]
+fn history_outside_dom_range() {
+    let raw = br#"{"messages":[{"role":"user","data":1e400}],"store":true}"#;
+    let expected = br#"{"messages":[{"role":"user","data":1e400}]}"#;
+    let r = route(Chat);
+    let (prepared, _) = prepare(r, sent(raw), &[Fact::Optional("store")]);
+    assert_eq!(&*prepared, expected);
+    let d = Budget::default().decide(r, sent(raw), err("Unknown field 'store'"));
+    assert_eq!(d.body.as_deref(), Some(expected.as_slice()));
+}
+
+#[test]
 fn thread_level_after_downgrade() {
     let mut t = Threads::default();
     let ctx = || Update {
@@ -385,6 +421,13 @@ fn thread_level_after_downgrade() {
         serde_json::from_slice::<Value>(&raised).unwrap()["input"][3]["reasoning"]["effort"],
         "max"
     );
+    let mut client: Value = serde_json::from_slice(&turn("low", 4)).unwrap();
+    client["input"][3] = json!({"type":"configuration_update","reasoning":{"effort":"low"}});
+    assert!(
+        t.prepare(ctx(), &serde_json::to_vec(&client).unwrap(), 3)
+            .is_none()
+    );
+    assert!(t.prepare(ctx(), &turn("low", 5), 4).is_none());
 }
 
 #[test]
