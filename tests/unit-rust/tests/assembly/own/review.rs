@@ -252,3 +252,26 @@ async fn normalized_disabled() {
     ws.close(None).await.unwrap();
     s.end().await;
 }
+
+#[tokio::test]
+async fn immediate_prune() {
+    let h = shared();
+    let store = KeyStore::new(h.home().join("v2").join(access::FILE_NAME));
+    let keep = store.add("permanent", NewKey::Generated).unwrap();
+    store
+        .issue(
+            None,
+            access::Issue {
+                ttl: access::MIN_TTL,
+                ..Default::default()
+            },
+            SystemClock.now() - Duration::from_secs(7200),
+        )
+        .unwrap();
+    assert_eq!(store.list().unwrap().keys.len(), 2);
+    let s = TestServer::start(&h, environment()).await;
+    s.end().await;
+    let listed = store.list().unwrap();
+    assert_eq!(listed.keys.len(), 1);
+    assert_eq!(listed.keys[0].id, keep.key.id);
+}
