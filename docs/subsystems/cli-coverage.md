@@ -1,0 +1,52 @@
+# CLI compatibility and test index
+
+This index covers startup and service commands from 0.1.17. Legacy names below
+omit `Test`. Rust names refer to `tests/unit-rust/tests/`. The gateway tests
+use a child of the test executable, a cleared environment, a temporary home,
+a fake migration host, synthetic data and a loopback port assigned by the OS.
+They pass a local metadata source and replace WSL discovery. Production service
+commands, user startup records and deletion are never exercised on the host.
+
+## Entry point and storage
+
+| 0.1.17 cases | Rust coverage or remaining work |
+| --- | --- |
+| `cli/Main`, `StaysOffTheNetwork`, `HelpOnEveryCommandDoesNothing`, `NeedsData` | `cli_args.rs` has one early-exit test per command and daemon verb, `unknown_flags_and_values_are_refused`, `help_and_version_stop_before_anything_runs` and `early_diagnostics_never_reflect_arguments`. Parsing precedes directory lookup and dispatch. Management help and aliases belong to the management CLI. |
+| `MoepieVersionAliases`, `MakeDirs` | `conflicting_actions_and_malformed_values_never_dispatch`, `help_and_version_stop_before_anything_runs`. Version and help deliberately leave the home untouched. The first writer creates its own folders. |
+| `appdir/Resolve`, `ResolveSymlinkedExe`, `ResolveAppImage`, `ResolveSharedFolder`, `ResolveDownloads`, `SharedFolders`, `SharedFolderIsApplications`, `BlockedNamesTheFolderInTheWay`, `ModeFileComesFirst`, `ModeFileBroken`, `FoldersJoinedOnce` | `migrate.rs` and `migrate_legacy.rs` cover the resolver. See `select_only_one_tree_and_honor_pointer`, `portable_data_yields_only_where_0_1_x_did`, `program_and_configuration_folders_follow_0_1_x`, `marker_directory_is_not_a_portable_request` and `shared_selection_requires_legacy_files_on_both_sides`. The CLI resolves the program before selecting the data folder. |
+| `HomeRefusesEmptyOrRelative`, `ConfigNeverRelative`, `RelativeFolderVariablesIgnoredNotUnset`, `TildeFolderVariables`, `RootedOnWindows` | `cli_paths.rs` checks all seven injected paths in `no_missing_input_may_select_a_host_directory`. `current_drive_config_locates_installed_and_portable_data` covers rooted XDG paths. Windows requires explicit profile, roaming and local application folders. Agent-specific variables and registry following belong to agent integration. |
+| `DataStartupDoesNotBlockLegacyConfigMigrate`, `DarwinDataStartupThenMigrateEndToEnd`, `LeaseFree` | `cli_startup.rs` covers `first_start_second_writer_signal_and_reopen`, `auto_upgrade_then_serve_with_registered_steps`, `interruption_is_recovered_before_admission`, `preview_leaves_legacy_bytes_untouched`, `missing_registry_never_converts_an_old_tree`, `runtime_rechecks_migration_state_and_refuses_damaged_stores`, `current_and_offline_admission_are_serialized`. The test injects conversion steps when present. The production import gate stays closed until integration. The 0.1.x data mover and desktop prompt are outside the CLI. |
+| `SignalEndsMagpie`, `SignalWaitsForGatewayShutdown`, `HangupDrainsTheGatewayFirst`, `InterruptWhileEndingProbes` | The child receives SIGTERM on Unix and an injected interrupt on Windows. Both startup cycles check the released lease, exit status and reopened SQLite ledger. `second_signal_bypasses_stalled_save` holds the shutdown future pending. Native Windows console events and Unix hangup delivery need platform testing. |
+| `OwnSignalsHandsThemBack`, `OwnSignalsKeepsHangUp`, `TUIKeepsSignalsWhileLoading`, `SignalSavesTheSessionIndex`, `WindowEntry` | Interactive shell, desktop and session-index owners will cover their own signal handling. The gateway owns its signal receiver for its whole lifetime. |
+| `Healthcheck`, `KeyNote`, `AdvertisedURL`, `ShareLines`, `TLSFlags`, `CommandsRefuseHalfAPair` | `environment_and_loopback_discovery`, `physical_and_cgroup_limits`, both startup cycles, `serving/address.rs` and `serving/tls.rs`. Discovery reads the public port without opening a writable store. A PID is for diagnostics only. |
+
+## User services and login startup
+
+`cli_services.rs` records each action and its order in memory. It tests the
+contents of files and argument vectors. It cannot confirm that a real OS
+accepts a unit, plist or Run value, or how a login session displays a window.
+
+| 0.1.17 cases | Rust coverage or remaining work |
+| --- | --- |
+| `daemon/Main`, `SystemdInstallAndUninstall`, `NotInstalled`, `SystemdStatus`, `LaunchdInstall`, `Pick`, `Environ`, `InstallCarriesTLS`, `UninstallRecordsTheUsersNo`, `cli/DaemonCmd`, `ParseDaemon`, `ServeArgs`, `DaemonReinstallKeepsTLS` | `units_use_private_files_and_keep_tls_without_copying_secrets`, `status_stop_and_remove_also_see_old_names`, `service_reinstall_checks_env_and_does_not_drop_an_existing_page`, `conflicting_actions_and_malformed_values_never_dispatch`. The installer writes `moepie.service` or `com.yetone.moepie.serve`. Status, stop and uninstall also handle the `magpie` names. |
+| `SystemdUnreachable`, `RefusedBesideAutostart`, `Unsupported` | `unsupported_host_and_service_manager_failures_do_not_install`. |
+| `InstallFindsNvmNode`, `GatewayStartsGetUserPath` | Carry the installing shell's PATH. Login-shell probing, Node discovery and agent path overrides need the plugin and agent runtimes. |
+| `InstallWithWeb`, `WebNotInstalled`, `WebOptions`, `DaemonStatusPrintsPage`, `WebProxyLink`, `WebSamePort`, `TermuxOpenInBrowser` | The CLI parses the options and rejects page requests until the web interface ships. The service reinstall test protects an existing page unless explicitly removed. |
+| `autostart/Main`, `Set`, `BootScript`, `LaunchAgentLetsTheRelaunchLive`, `LaunchAgentNamesItsApp`, both `SetThenTruncatedRecordReadsAsOff` | `startup_records_on_four_platforms`, `startup_rejects_incomplete_records_and_preserves_the_mac_bundle`. T1 uses `serve` until the tray is available. |
+| `RefreshOlderLaunchAgent`, `EnabledFollowsTheSystemsSwitch`, `LegacyStatusAsksTheSystem` | Explicit `on` rewrites the record. Automatic refresh after desktop updates and native ServiceManagement approval queries need the macOS shell. |
+| `DisableReportsAKeyItCannotReach`, `EnabledUnreadableKeyIsNotOff`, `ClearApprovedMarkerReportsOneItCannotReach`, `SwitchedOffUnreadableOrAbsentMarkerIsNotOff`, `EnabledWithNoMarkerIsOn` | `replace_legacy_after_success_only_and_report_remove_failures` covers ordering and errors. Both Run names and StartupApproved markers are handled in `services/run.ps1`. Registry ACLs, marker handling and the no-window launcher need a disposable Windows login. |
+
+## Logs, diagnostics and removal
+
+| 0.1.17 cases | Rust coverage or remaining work |
+| --- | --- |
+| `Folders`, `WebView`, `LogsOnEachSystem`, `LogSaysWhere`, `LogLastLines`, `LogRefusesWhatItDoesntKnow`, `LogFollows` | `portable_and_platform_specific_locations`, `log_tail_wait_append_truncate_and_rotation`, `cli_args.rs` log cases. `TheAppWritesItsLog` belongs to the desktop application. |
+| `CPUArgs`, `CPUHelpAndBadArgsWriteNothing`, `HeapHelpAndBadArgsWriteNothing`, `GoroutinesHelpAndBadArgsWriteNothing` | `cli_args.rs` checks each command, filename validation and CPU duration bounds. |
+| `CPUKeepsAFileThere`, `CPUWritesTheRunningGatewaysProfile`, `CPUWithNoGateway`, `HeapWritesTheRunningGatewaysProfile`, `HeapWithNoGateway`, `GoroutinesWritesTheRunningGatewaysDump`, `GoroutinesWithAnOlderOrNoGateway` | Go profile output is unavailable. Requests for files fail without creating them. `heap` without a filename reads resident bytes for the gateway PID. |
+| `uninstall/Main`, `RunOrder`, `RunSaysWhatFailed`, `DataKeepsLibraryInUse`, `FoldersNeverHome`, `UnregisterScheme`, `cli/UninstallRefusesWhileMagpieRuns`, `UninstallAsksFirst`, `UninstallHelp` | `uninstall_refuses_foreground_and_preserves_foreign_handlers`, `owned_handler_and_service_errors_are_reported_before_erasure`, `portable_and_platform_specific_locations`, `current_and_offline_admission_are_serialized`, `cli_args.rs`. The real eraser preserves Library even when empty. Only the planned folders and simulated actions are tested. |
+| `RunCodexAppLeft`, `RunTakesClaudeMagpie`, `AgentHelpLeavesSnowWired` | Agent integration will restore client settings. This CLI warns before confirmation. |
+| `AfterExit`, `UninstallDataAfterNeedsAProcess`, `InstalledAppsUninstallOpensTheWindow`, `WindowsIconIsResourceThree` | Desktop uninstall, package integration and resource tests await the desktop build. The CLI rejects private desktop arguments. |
+
+Account and quota commands, provider and model administration, routing groups,
+gateway keys, usage, plugins, agents, sessions, library, sync and updater tests
+belong with their command families. They are outside this startup index.
