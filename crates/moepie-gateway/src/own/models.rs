@@ -29,7 +29,7 @@ pub struct Inventory<'a> {
     pub extra: &'a [Entry],
 }
 impl Inventory<'_> {
-    fn serves(&self, who: &Identity, provider: &str, model: &str) -> bool {
+    pub(crate) fn serves(&self, who: &Identity, provider: &str, model: &str) -> bool {
         let mut refs = self
             .accounts
             .iter()
@@ -41,16 +41,24 @@ impl Inventory<'_> {
         refs.any(|a| who.allows_account(provider, a.id) && (a.serves)(model))
     }
     pub fn visible(&self, who: Option<&Identity>, e: &Entry) -> bool {
+        self.visible_with(who, e, |who, p, m| self.serves(who, p, m))
+    }
+    pub(crate) fn visible_with(
+        &self,
+        who: Option<&Identity>,
+        e: &Entry,
+        serves: impl Fn(&Identity, &str, &str) -> bool,
+    ) -> bool {
         let Some(who) = who.filter(|id| id.restricted()) else {
             return true;
         };
         if let Some((g, ms)) = self.groups.find(&e.id) {
             return who.allows_group(self.groups, g, ms)
-                && ms.iter().any(|m| self.serves(who, &m.provider, &m.model));
+                && ms.iter().any(|m| serves(who, &m.provider, &m.model));
         }
         !e.provider.is_empty()
             && who.allows_model(self.groups, &e.provider, &e.model.id)
-            && self.serves(who, &e.provider, &e.model.id)
+            && serves(who, &e.provider, &e.model.id)
     }
     pub fn shown(&self, call: Call<'_>) -> Vec<&Entry> {
         if !call.allowed() {

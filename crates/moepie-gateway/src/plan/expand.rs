@@ -366,9 +366,9 @@ impl<'a> Expansion<'a> {
         slot.free = review && !a.plan.trim().eq_ignore_ascii_case("free");
         if a.disabled {
             slot.exclude(Skip::Disabled, "account disabled");
-        } else if a.expires_ms.is_some_and(|t| t <= now.as_millisecond()) {
+        } else if !a.current(now.as_millisecond()) {
             slot.exclude(Skip::Disabled, "account expired");
-        } else if barred(&a.models, &m.model, own) && !review {
+        } else if !a.permits(&m.model, own) {
             slot.exclude(Skip::Held, "barred");
         } else if let Some(cap) = self.view.readings.caps.get(&slot.key) {
             let allowance = self.view.readings.allowances.get(&slot.key);
@@ -701,6 +701,15 @@ pub(super) fn rows(result: &mut Plan) -> routes::Plan {
     routes::Plan {
         rows: result.order.drain(..).map(|c| c.row).collect(),
         ..Default::default()
+    }
+}
+impl Account {
+    pub(crate) fn current(&self, now_ms: i64) -> bool {
+        !self.disabled && self.expires_ms.is_none_or(|t| t > now_ms)
+    }
+    pub(crate) fn permits(&self, model: &str, original: &str) -> bool {
+        !barred(&self.models, model, original)
+            || self.agent == "codex" && model.eq_ignore_ascii_case("codex-auto-review")
     }
 }
 fn barred(ids: &Option<Vec<String>>, model: &str, own: &str) -> bool {
