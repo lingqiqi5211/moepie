@@ -270,6 +270,9 @@ fn v2_evidence_never_follows_a_link() {
     fs::remove_file(v2.join("gateway.json")).unwrap();
     fs::remove_dir(&v2).unwrap();
     std::os::unix::fs::symlink(source, &v2).unwrap();
+    // Check selection itself. Runtime admission performs its own validation
+    // after selection and would otherwise conceal traversal of this link.
+    assert!(env.data_root().is_err());
     assert!(env.data().is_err());
 }
 
