@@ -131,7 +131,8 @@ fn period(l: Limit) -> String {
     }
 }
 fn local(t: Timestamp) -> String {
-    t.to_zoned(TimeZone::system())
+    TimeZone::system()
+        .to_datetime(t)
         .strftime("%Y-%m-%d %H:%M")
         .to_string()
 }

@@ -258,7 +258,7 @@ fn state(k: &Key, now: Timestamp) -> String {
         Some(t) if t <= now => "expired".into(),
         Some(t) => format!(
             "until {}",
-            t.to_zoned(TimeZone::system()).strftime("%m-%d %H:%M")
+            TimeZone::system().to_datetime(t).strftime("%m-%d %H:%M")
         ),
         None => "enabled".into(),
     };
