@@ -2,8 +2,7 @@
 
 `moepie serve` opens the persistent gateway. Use `serve --config PATH` to
 try a catalog without opening any installation. Keep using 0.1.x for a desktop
-installation. The web page, tray and automatic legacy conversion are still
-under development.
+installation. The web page and tray are still under development.
 
 ## Try it from source
 
@@ -67,9 +66,10 @@ same installation, even on a different port. Each running gateway holds a
 
 An interrupted migration is recovered before opening the stores. Start again
 after a successful recovery. `import-legacy --check` previews the legacy data
-without stopping a service or changing files. This development build blocks
-new imports of 0.1.x data until the complete converter is integrated. Existing
-completed upgrades can be opened. `rollback` restores a verified migration
+without stopping a service or changing files. On 0.1.x data, `serve` runs
+the standard migration and prints a report before starting the gateway.
+Use `import-legacy` for the same upgrade without starting the gateway.
+`rollback` restores a verified migration
 snapshot and retains the displaced tree alongside it.
 
 The gateway runs in the foreground. On the first interrupt it stops accepting
@@ -125,7 +125,10 @@ The CLI checks the responding gateway's process ID against the service manager.
   and `com.yetone.magpie.serve` names. Removing a service keeps application data.
 
 Use `moepie autostart` to check login startup. `autostart on` starts the gateway
-in the background without a tray icon. Windows may briefly show the launcher.
+in the background without a tray icon. Both startup methods prefer a `moepie`
+link on `PATH` when it resolves to the running executable. Windows may briefly
+show the launcher. If the launcher or gateway fails, check `serve.log` in the
+cache directory for the error category and run `moepie serve` for details.
 Linux uses an XDG desktop entry, macOS a login agent and Android a Termux:Boot
 script that runs at boot. A successful update replaces the old `magpie` entry.
 `autostart off` removes both names. Turn login startup off before installing a
@@ -154,6 +157,6 @@ settings, credentials, usage and caches. It keeps the executable, Library and
 migration backups. `--yes` skips confirmation and is required when stdin is
 not a terminal.
 
-`--help` exits before any command runs. Syntax errors in the commands above
+`--help` and `moepie <command> help` exit before any command runs. Syntax errors in the commands above
 exit 2. Operational failures, including failed health checks, exit 1. Ordinary
 success exits 0.
