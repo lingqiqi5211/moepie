@@ -443,6 +443,116 @@ async fn simultaneous_channel_marks_fall_back_to_preference_or_first_api() {
     }
 }
 
+const PLAN: Step = (
+    403,
+    "reasoning_effort not supported on your plan. Supported values are 'low', 'medium'. privateXYZ",
+);
+fn high() -> Value {
+    let mut body = request("a/m");
+    body["reasoning_effort"] = "high".into();
+    body
+}
+
+#[tokio::test]
+async fn effort_refusal_still_asks_the_only_account_and_explains_levels() {
+    let r = Rig::configured(&[PLAN, PLAN, OK], |p| p[0].name = "logins".into(), false).await;
+    for _ in 0..2 {
+        let reply = r.post(CHAT, high()).await;
+        let status = reply.status();
+        let text = reply.text().await.unwrap();
+        assert_eq!(status, 400, "{text}");
+        assert!(
+            text.contains("high") && text.contains("low, medium"),
+            "{text}"
+        );
+        assert!(!r.gateway.services().with(|t, _| {
+            t.active(
+                moepie_core::outage::Target {
+                    key: "a@listed",
+                    model: "m",
+                    ..Default::default()
+                },
+                r.gateway.services().clock.now(),
+            )
+            .is_some()
+        }));
+    }
+    let mut low = high();
+    low["reasoning_effort"] = "low".into();
+    assert_eq!(r.post(CHAT, low).await.status(), 200);
+    assert_eq!(r.keys(), ["a1"; 3]);
+}
+
+#[tokio::test]
+async fn effort_refusal_is_safe_for_restricted_keys() {
+    use moepie_core::access::{FILE_NAME, KeyStore, NewKey};
+    let mut r = Rig::configured(&[PLAN], |p| p[0].name = "logins".into(), false).await;
+    let keys = KeyStore::create(&r.home.path(FILE_NAME)).unwrap();
+    let key = keys.add("limited", NewKey::Generated).unwrap();
+    let mut who = keys.check(key.secret(), SystemClock.now()).unwrap();
+    who.models = vec!["a/m".into()];
+    let (url, task) = listen(moepie_gateway::routes(
+        r.gateway.authenticated(Arc::new(who)),
+    ))
+    .await;
+    r.tasks.push(task);
+    let reply = r
+        .client
+        .post(format!("{url}{CHAT}"))
+        .json(&high())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 400);
+    let text = reply.text().await.unwrap();
+    assert!(text.contains("low, medium"), "{text}");
+    for hidden in ["listed", "logins", "privateXYZ", "your plan", "a/m"] {
+        assert!(!text.contains(hidden), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn effort_refusal_promotes_a_reserve_before_other_providers() {
+    for (bad, next) in [(PLAN, "a2"), (DENY, "b1")] {
+        let r = Rig::configured(
+            &[bad, OK],
+            |p| {
+                p[0].name = "logins".into();
+                p[0].add_key("a3", None).unwrap();
+                p[0].routing.insert(
+                    "maxAccounts".into(),
+                    serde_json::value::to_raw_value(&1).unwrap(),
+                );
+            },
+            false,
+        )
+        .await;
+        let mut body = high();
+        body["model"] = "keep".into();
+        assert_eq!(r.post(CHAT, body).await.status(), 200);
+        assert_eq!(r.keys(), ["a1", next], "{bad:?}");
+    }
+}
+
+#[tokio::test]
+async fn effort_refusal_keeps_deferred_account_as_last_resort() {
+    let r = Rig::configured(
+        &[(400, PLAN.1), OK, (400, PLAN.1), OK],
+        |p| {
+            p[0].name = "logins".into();
+            p[0].add_key("a3", None).unwrap();
+        },
+        false,
+    )
+    .await;
+    for _ in 0..2 {
+        let reply = r.post(CHAT, high()).await;
+        assert_eq!(reply.status(), 200, "{:?}", r.keys());
+        reply.bytes().await.unwrap();
+    }
+    assert_eq!(r.keys(), ["a1", "a2", "a2", "a1"]);
+}
+
 #[tokio::test]
 async fn last_lane_delays_are_bounded_even_when_patience_is_off() {
     for (step, tries) in [(SHORT, 3), (RATE, 4), (REGION, 2)] {

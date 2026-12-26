@@ -8,6 +8,13 @@ type Member = (String, String);
 fn member(c: &Candidate) -> Member {
     (c.provider.id.clone(), c.row.member.model.clone())
 }
+fn effort_mate(c: &Candidate, other: &Candidate) -> bool {
+    matches!(other.credential, Credential::Account { .. })
+        && c.provider.id == other.provider.id
+        && c.row.member.model == other.row.member.model
+        && c.row.member.effort == other.row.member.effort
+        && c.row.key != other.row.key
+}
 type Fingerprint = (Member, String);
 #[derive(Default)]
 pub(super) struct Order {
@@ -108,33 +115,10 @@ impl Order {
             .alternative(&list, 0, r.plan.scope.starts_with("group/"), false)
             .unwrap_or(0)
     }
-    // An effort refusal changes preference, not eligibility. Keep the
-    // original candidate available if its mate cannot serve the request.
-    fn effort_mate(&self, r: &Request, at: usize) -> usize {
-        let Some(c) = self.queue.get(at) else {
-            return at;
-        };
-        if r.takes(c) {
-            return at;
-        }
-        self.queue
-            .iter()
-            .enumerate()
-            .skip(at + 1)
-            .find(|(_, x)| {
-                matches!(x.credential, Credential::Account { .. })
-                    && x.provider.id == c.provider.id
-                    && x.row.member.model == c.row.member.model
-                    && x.row.member.effort == c.row.member.effort
-                    && x.row.key != c.row.key
-                    && r.takes(x)
-            })
-            .map_or(at, |(i, _)| i)
-    }
     pub fn next(&mut self, r: &mut Request) -> Option<Candidate> {
         loop {
-            let i = self.effort_mate(r, self.alternative(r));
-            let c = self.queue.remove(i)?;
+            let index = self.alternative(r);
+            let c = self.queue.remove(index)?;
             if self.patience.spent(&c) {
                 r.skip(&c, trace::Skip::Cooling);
                 self.expand(&c);
@@ -169,6 +153,19 @@ impl Order {
                 delayed.then(|| Some(told(r, rest)))
             });
             let Some(rest) = active else {
+                // A plan may have changed. Defer this login just past a peer
+                // that might accept the level, keeping intervening lanes in order.
+                if !r.takes(&c)
+                    && let Some((at, _)) = self
+                        .queue
+                        .iter()
+                        .enumerate()
+                        .skip(index)
+                        .find(|(_, x)| effort_mate(&c, x) && r.takes(x))
+                {
+                    self.queue.insert(at + 1, c);
+                    continue;
+                }
                 self.cooling_round = false;
                 return Some(c);
             };
@@ -282,10 +279,6 @@ impl Order {
         let mate = |x: &Candidate| {
             x.provider.id == c.provider.id && x.row.member.model == c.row.member.model
         };
-        if f.account_refused {
-            self.queue.make_contiguous().sort_by_key(|x| !mate(x));
-            return !self.last();
-        }
         if f.reason == Reason::Unserved {
             self.unsupported.insert(key.clone());
         }
@@ -295,6 +288,18 @@ impl Order {
         ) && f.status != 413
         {
             self.expand(c);
+        }
+        if f.account_refused {
+            let now = r.now();
+            r.g.services().with(|table, _| {
+                self.queue.make_contiguous().sort_by_cached_key(|x| {
+                    !effort_mate(c, x)
+                        || table
+                            .active(outcome::target(x, Vendor::Other), now)
+                            .is_some()
+                });
+            });
+            return !self.last();
         }
         match f.reason {
             Reason::Refused => {
