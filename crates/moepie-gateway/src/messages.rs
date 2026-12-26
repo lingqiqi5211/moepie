@@ -183,9 +183,8 @@ pub(super) async fn count_on(
     let incoming = ask.headers;
     let input = ask.input.expect("messages count");
     let payload = input.count_body(&model.upstream);
-    let estimate = || estimate_bytes(&payload);
     let Some(mut url) = model.provider.anthropic.clone() else {
-        return estimate();
+        return estimate_bytes(&payload);
     };
     url.path_segments_mut()
         .expect("validated endpoint")
@@ -211,7 +210,7 @@ pub(super) async fn count_on(
     .headers(crate::vendor::bili(url.path(), incoming))
     .header(CONTENT_TYPE, "application/json")
     .body(count);
-    let mut upstream = match g
+    let upstream = match g
         .listener
         .learned
         .prepared(
@@ -231,17 +230,25 @@ pub(super) async fn count_on(
             );
         }
     };
+    count_reply(upstream, model, &payload).await
+}
+
+async fn count_reply(
+    mut upstream: reqwest::Response,
+    model: &moepie_core::providers::Model,
+    payload: &[u8],
+) -> Response {
     let status = upstream.status();
     if !status.is_success() {
         if matches!(status.as_u16(), 404 | 405 | 501) {
-            return estimate();
+            return estimate_bytes(payload);
         }
         if status.is_redirection() {
             return error(StatusCode::BAD_GATEWAY, "unexpected provider status");
         }
-        let (_, mut detail, delay) = diagnostics::read(upstream, key).await;
+        let (_, mut detail, delay) = diagnostics::read(upstream, model.provider.key()).await;
         if status == StatusCode::BAD_REQUEST && unsupported(&detail.message) {
-            return estimate();
+            return estimate_bytes(payload);
         }
         let prefix = if detail.message.contains("超过模型最大上下文长度") {
             "prompt is too long: "
